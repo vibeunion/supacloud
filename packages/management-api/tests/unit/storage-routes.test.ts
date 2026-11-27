@@ -589,7 +589,7 @@ describe("storage management routes", () => {
     bucketSpy.mockRestore();
   });
 
-  test("image transforms stream source bytes to imagor instead of a remote url", async () => {
+  test("image transforms stream source bytes to the native image service instead of a remote url", async () => {
     const bucketSpy = spyOn(StorageRLS, "getLogicalBucket").mockResolvedValue({
       id: "evidence",
       name: "evidence",

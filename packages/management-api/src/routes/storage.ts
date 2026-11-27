@@ -21,11 +21,13 @@ import { logger } from "../utils/logger";
 import { config } from "../config";
 import { requireAdminAuth, requireProjectOrAdminAuth } from "../middleware/auth";
 import {
-    buildImagorRequest,
-    checkImagorHealth,
-    imagorOutputContentType,
-    runImagor,
-} from "../services/imagor.service";
+    buildImageTransformRequest,
+    checkImageTransformHealth,
+    ImageTransformRequestError,
+    imageTransformOutputContentType,
+    runImageTransform,
+    runImageTransformWithRequest,
+} from "../services/image-transform.service";
 
 const ErrorResponse = t.Object({ message: t.String() });
 const SuccessResponse = t.Object({ success: t.Boolean(), message: t.String() });
@@ -142,8 +144,8 @@ class TransformSourceTooLargeError extends Error {}
 
 /**
  * Load the source image through the storage driver. Transform routes no longer
- * hand imagor a remote URL: private buckets need no anonymous access and the
- * imagor HTTP loader is not required.
+ * hand the image service a remote URL: private buckets need no anonymous
+ * access and the service HTTP loader is not required.
  */
 async function loadTransformSource(ref: string, bucket: string, path: string): Promise<TransformSource | null> {
     if (!isValidBucketName(bucket)) throw new Error("Invalid bucket name");
@@ -450,7 +452,7 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         };
     })
 
-    // ── Supabase-compatible Image Transform (via imagor) ──────────
+    // ── Supabase-compatible Image Transform (native image service) ──
     // Matches: GET /v1/storage/:ref/render/image/public/:bucket/*
     // This is the exact pattern that supabase-js SDK sends for .download(path, { transform })
     .get('/:ref/render/image/public/:bucket/*', { detail: { tags: ["storage"], summary: "Render a public image with transforms" } }, async ({ params, query, request, set }) => {
@@ -459,48 +461,52 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         if ('error' in resolved) return resolved.error;
 
         try {
-            const imagorRequest = buildImagorRequest(query as Record<string, unknown>);
-            const res = await runImagor(query as Record<string, unknown>, resolved.source);
+            const { request: transformRequest, response: res } = await runImageTransformWithRequest(
+                query as Record<string, unknown>,
+                resolved.source,
+            );
             if (!res.ok) {
                 await res.body?.cancel();
-                logger.error("Imagor image transform failed:", { status: res.status });
+                logger.error("Image transform failed:", { status: res.status });
                 return status(502, { message: "Image transform failed", code: "502" });
             }
 
-            // Stream the processed image back to client with caching headers
-            set.headers['Content-Type'] = imagorOutputContentType(res, imagorRequest, resolved.source.contentType) || "image/webp";
+            set.headers['Content-Type'] = imageTransformOutputContentType(res, transformRequest, resolved.source.contentType) || "image/webp";
             set.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-            set.headers['X-Image-Engine'] = 'imagor/libvips';
+            set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch (err: unknown) {
-            logger.error('Imagor image transform proxy failed');
+            if (err instanceof ImageTransformRequestError) {
+                return status(400, { message: err.message, code: '400' });
+            }
+            logger.error('Image transform proxy failed');
             return status(502, { message: 'Image processing service unavailable', code: '502' });
         }
     })
 
-    // ── Enhanced imagor Features (beyond Supabase standard) ───────
+    // ── Native image features ─────────────────────────────────────
 
-    // Smart Crop: intelligent focus-point detection
+    // Smart Crop: focus-point aware crop
     // GET /v1/storage/:ref/transform/smartcrop/:bucket/*?width=300&height=300
     .get('/:ref/transform/smartcrop/:bucket/*', { detail: { tags: ["storage"], summary: "Smart crop an image with focus detection" } }, async ({ params, query, request, set }) => {
         const resolved = await resolveTransformSource(request, params.ref, params.bucket, params['*']);
         if ('error' in resolved) return resolved.error;
         try {
             const transformQuery = { ...query, width: query.width || 300, height: query.height || 300, smartcrop: true };
-            const res = await runImagor(
-                transformQuery,
-                resolved.source,
-                "smartcrop",
-            );
+            const res = await runImageTransform(transformQuery, resolved.source, "smartcrop");
             if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imagorOutputContentType(
+            set.headers['Content-Type'] = imageTransformOutputContentType(
                 res,
-                buildImagorRequest(transformQuery, "smartcrop"),
+                buildImageTransformRequest(transformQuery, "smartcrop"),
                 resolved.source.contentType,
             ) || 'image/webp';
             set.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+            set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch (err: unknown) {
+            if (err instanceof ImageTransformRequestError) {
+                return status(400, { message: err.message, code: '400' });
+            }
             return status(502, { message: 'Smartcrop service unavailable', code: '502' });
         }
     })
@@ -518,16 +524,20 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
                 opacity: query.opacity || 0.3,
                 quality: query.quality || 85,
             };
-            const res = await runImagor(transformQuery, resolved.source, "watermark");
+            const res = await runImageTransform(transformQuery, resolved.source, "watermark");
             if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imagorOutputContentType(
+            set.headers['Content-Type'] = imageTransformOutputContentType(
                 res,
-                buildImagorRequest(transformQuery, "watermark"),
+                buildImageTransformRequest(transformQuery, "watermark"),
                 resolved.source.contentType,
             ) || 'image/webp';
             set.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+            set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch (err: unknown) {
+            if (err instanceof ImageTransformRequestError) {
+                return status(400, { message: err.message, code: '400' });
+            }
             return status(502, { message: 'Watermark service unavailable', code: '502' });
         }
     })
@@ -543,16 +553,20 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
                 sigma: query.sigma || 10,
                 quality: query.quality || 60,
             };
-            const res = await runImagor(transformQuery, resolved.source, "blur");
+            const res = await runImageTransform(transformQuery, resolved.source, "blur");
             if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imagorOutputContentType(
+            set.headers['Content-Type'] = imageTransformOutputContentType(
                 res,
-                buildImagorRequest(transformQuery, "blur"),
+                buildImageTransformRequest(transformQuery, "blur"),
                 resolved.source.contentType,
             ) || 'image/webp';
             set.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+            set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch (err: unknown) {
+            if (err instanceof ImageTransformRequestError) {
+                return status(400, { message: err.message, code: '400' });
+            }
             return status(502, { message: 'Blur service unavailable', code: '502' });
         }
     })
@@ -563,10 +577,13 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         const resolved = await resolveTransformSource(request, params.ref, params.bucket, params['*']);
         if ('error' in resolved) return resolved.error;
         try {
-            const res = await runImagor(query as Record<string, unknown>, resolved.source, "info");
+            const res = await runImageTransform(query as Record<string, unknown>, resolved.source, "info");
             if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
             return res.json();
         } catch (err: unknown) {
+            if (err instanceof ImageTransformRequestError) {
+                return status(400, { message: err.message, code: '400' });
+            }
             return status(502, { message: 'Image info service unavailable', code: '502' });
         }
     })
@@ -582,29 +599,33 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
                 width: query.width || 150,
                 quality: query.quality || 70,
             };
-            const res = await runImagor(transformQuery, resolved.source, "thumbnail");
+            const res = await runImageTransform(transformQuery, resolved.source, "thumbnail");
             if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imagorOutputContentType(
+            set.headers['Content-Type'] = imageTransformOutputContentType(
                 res,
-                buildImagorRequest(transformQuery, "thumbnail"),
+                buildImageTransformRequest(transformQuery, "thumbnail"),
                 resolved.source.contentType,
             ) || 'image/webp';
             set.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+            set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch (err: unknown) {
+            if (err instanceof ImageTransformRequestError) {
+                return status(400, { message: err.message, code: '400' });
+            }
             return status(502, { message: 'Thumbnail service unavailable', code: '502' });
         }
     })
 
-    // Health check for imagor service
-    .get('/imagor/health', { detail: { tags: ["storage"], summary: "Check imagor image service health" } }, async () => {
+    // Health check for the native image service
+    .get('/image-transform/health', { detail: { tags: ["storage"], summary: "Check image transform service health" } }, async () => {
         try {
-            const res = await checkImagorHealth();
+            const res = await checkImageTransformHealth();
             if (!res.ok) return { status: 'unhealthy', statusCode: res.status };
-            return { status: 'healthy', engine: 'imagor/libvips' };
+            return { status: 'healthy', engine: 'supacloud-image/napi-rs' };
         } catch (err: unknown) {
-            logger.warn(`[Storage] Imagor service health check failed: ${(err as Error).message}`);
-            return { status: 'unreachable', message: 'Cannot connect to imagor service' };
+            logger.warn(`[Storage] Image service health check failed: ${(err as Error).message}`);
+            return { status: 'unreachable', message: 'Cannot connect to image transform service' };
         }
     });
 

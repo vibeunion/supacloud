@@ -32,10 +32,11 @@ import { StorageService } from "../services/storage.service";
 import { StorageVectorError, StorageVectorService } from "../services/storage-vector.service";
 import { StorageRLS, mockObjects, normalizeStorageObjectSize } from "../services/storage-rls";
 import {
-    buildImagorRequest,
-    imagorOutputContentType,
-    runImagor,
-} from "../services/imagor.service";
+    buildImageTransformRequest,
+    ImageTransformRequestError,
+    imageTransformOutputContentType,
+    runImageTransform,
+} from "../services/image-transform.service";
 import { logger } from "../utils/logger";
 import { config } from "../config";
 import { matchProjectRefFromHost } from "../utils/project-routing";
@@ -810,9 +811,9 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
         if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
 
-        // If transform params are present, proxy to imagor
+        // If transform params are present, proxy to the native image service
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImagor(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true);
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true);
         }
 
 
@@ -851,7 +852,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         if (!permitted.permitted) return status(permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? 404 : 403, { statusCode: permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? '404' : '403', error: permitted.error === 'Object not found' ? 'Not Found' : 'Forbidden', message: permitted.error || 'Access Denied.' });
 
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImagor(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
         }
 
         try {
@@ -948,7 +949,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         if (!permitted.permitted) return status(permitted.error === 'Object not found' ? 404 : 403, { statusCode: permitted.error === 'Object not found' ? '404' : '403', error: permitted.error === 'Object not found' ? 'Not Found' : 'Forbidden', message: permitted.error || 'Access Denied.' });
 
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImagor(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
         }
 
         try {
@@ -1214,7 +1215,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
         // Transform support for signed URLs
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImagor(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
         }
 
         try {
@@ -1251,7 +1252,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
         }
 
-        return proxyToImagor(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
+        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
     })
 
     // GET /render/image/authenticated/:bucket/* — Download authenticated transformed file
@@ -1288,7 +1289,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             if (!permitted.permitted) return status(403, { statusCode: "403", error: 'Forbidden', message: permitted.error || 'Access Denied.' });
         }
 
-        return proxyToImagor(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
+        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> });
     })
 
     // ════════════════════════════════════════════════════════
@@ -1626,7 +1627,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
         if (!bucket || !bucket.public) return status(400, { message: 'Bucket is not public' });
 
-        return proxyToImagor(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true);
+        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true);
     })
 
     // ════════════════════════════════════════════════════════
@@ -2008,13 +2009,13 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
     });
 
 
-// ── Shared imagor proxy helper ────────────────────────────────────
-// POST image body directly to imagor instead of having imagor fetch via URL.
-// This works for both local/JuiceFS and S3 storage backends.
+// ── Shared image transform proxy helper ───────────────────────────
+// POST image body directly to the native image service instead of making it
+// fetch via URL. This works for both local/JuiceFS and S3 storage backends.
 const transformRateLimits = new Map<string, { count: number; windowStart: number }>();
 const MAX_TRANSFORMS_PER_MINUTE = 500;
 
-async function proxyToImagor(
+async function proxyToImageTransform(
     ref: string,
     logicalBucket: string,
     filePath: string,
@@ -2045,13 +2046,14 @@ async function proxyToImagor(
     const sourceInfo = await StorageRLS.getObjectInfo(ref, logicalBucket, filePath, undefined, true);
     const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
 
-    // Validate source file is actually an image before wasting resources on imagor
+    // Validate source file is actually an image before wasting resources on it.
     if (sourceContentType && !sourceContentType.startsWith('image/')) {
         return status(400, { message: `Cannot transform non-image file (Content-Type: ${sourceContentType})` }) as unknown as { message: string };
     }
 
-    // Imagor uses one path grammar for all operations. The operation label
-    // selects compatibility defaults while the service maps the full query.
+    // The native service uses one path grammar for all operations. The
+    // operation label selects compatibility defaults while the service maps
+    // the full query.
     const resizeMode = query.resize || 'cover';
     const operation = query.smartcrop === 'true' || query.smartcrop === '1' || resizeMode === 'smartcrop'
         ? 'smartcrop'
@@ -2062,21 +2064,21 @@ async function proxyToImagor(
                 : 'standard';
 
     try {
-        // POST the raw image body to imagor (no URL fetch needed).
+        // POST the raw image body to the image service (no URL fetch needed).
         const imageBody = await downloadRes.arrayBuffer();
-        const imagorQuery = query as Record<string, unknown>;
-        const imagorRequest = buildImagorRequest(imagorQuery, operation);
-        const res = await runImagor(imagorQuery, {
+        const transformQuery = query as Record<string, unknown>;
+        const transformRequest = buildImageTransformRequest(transformQuery, operation);
+        const res = await runImageTransform(transformQuery, {
             bytes: imageBody,
             contentType: sourceContentType,
         }, operation);
         if (!res.ok) {
             const errText = await res.text();
-            logger.error(`Imagor ${operation} failed:`, { status: res.status, error: errText });
+            logger.error(`Image transform ${operation} failed:`, { status: res.status, error: errText });
             return status(502, { message: `Image transform failed: ${errText}`, code: "502" }) as unknown as { message: string };
         }
 
-        set.headers['Content-Type'] = imagorOutputContentType(res, imagorRequest, sourceContentType) || 'image/webp';
+        set.headers['Content-Type'] = imageTransformOutputContentType(res, transformRequest, sourceContentType) || 'image/webp';
 
         if (isPublic) {
             set.headers['Cache-Control'] = 'public, max-age=31536000, immutable';
@@ -2084,10 +2086,13 @@ async function proxyToImagor(
             set.headers['Cache-Control'] = 'private, max-age=3600';
         }
         setDownloadDisposition(query as Record<string, string | undefined>, filePath, set as { headers: Record<string, string> });
-        set.headers['X-Image-Engine'] = 'imagor/libvips';
+        set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
         return new Response(await res.arrayBuffer());
     } catch (err: unknown) {
-        logger.error('Imagor proxy error:', { error: err instanceof Error ? err.message : String(err) });
+        if (err instanceof ImageTransformRequestError) {
+            return status(400, { message: err.message, code: '400' }) as unknown as { message: string };
+        }
+        logger.error('Image transform proxy error:', { error: err instanceof Error ? err.message : String(err) });
         return status(502, { message: 'Image processing service unavailable', code: "502" }) as unknown as { message: string };
     }
 }

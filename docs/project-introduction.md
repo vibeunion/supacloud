@@ -595,7 +595,7 @@ Lite 适合本地开发、小规模单项目和边缘部署，但不能作为 Fu
 | 边缘函数 | Bun + Elysia Worker Thread Pool、Deno 兼容层 |
 | 队列与工作流 | PGMQ、pgflow、持久命令、审批 |
 | 缓存 | pgredis-runtime（私有数据面） |
-| 存储 | JuiceFS + PostgreSQL 元数据（默认）、项目级 S3 绑定、imagor 图像变换 |
+| 存储 | JuiceFS + PostgreSQL 元数据（默认）、项目级 S3 绑定、原生图像变换（Rust 编解码） |
 | 可观测性 | VictoriaLogs、Prometheus、SLO 规则、SSE、日志 Drain |
 | 构建与工作区 | Bun workspaces、Nx、TypeScript project references |
 | 打包与发布 | 单二进制编译、npm 包、Release manifest、SHA256、Sigstore provenance |
