@@ -1303,6 +1303,7 @@ describe("runtime companion version assets", () => {
     const runtime = readRepoFile("scripts/lib/tenant_runtime.sh");
     const gotrueUpgrade = readRepoFile("scripts/lib/gotrue_upgrade.sh");
     const postgrestUpgrade = readRepoFile("scripts/lib/postgrest_upgrade.sh");
+    const postrustPin = readRepoFile("scripts/lib/postrust_pin.sh");
 
     expect(runtime).toContain('local version="${POSTGREST_VERSION:-$POSTGREST_DEFAULT_VERSION}"');
     expect(runtime).toContain('installed_version=$(postgrest_binary_version "$POSTGREST_BIN")');
@@ -1311,8 +1312,26 @@ describe("runtime companion version assets", () => {
     expect(runtime).toContain("POSTGREST_VERSION must be a v-prefixed release");
     expect(installer).toContain('source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"');
     expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTGREST_BIN"');
-    expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-static-x86-64"');
-    expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-static-aarch64"');
+    expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-amd64"');
+    expect(postgrestUpgrade).toContain("publishes no official linux/arm64 image");
+    expect(postgrestUpgrade).toContain('supacloud_build_patched_postrust "$staged_binary"');
+    expect(postgrestUpgrade).toContain("postrust-v3.4.0-null-rpc-args");
+    expect(postgrestUpgrade).toContain("the official image is not installed");
+    expect(postgrestUpgrade).not.toContain("registry-1.docker.io/v2/postrust/postrust/blobs/${SUPACLOUD_POSTRUST_LAYER_AMD64}");
+    expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_VERSION")).toBe(
+      "v3.4.0+supacloud.1",
+    );
+    expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256")).toBe(
+      "e9e721400159b4e2cce78a860b2989cb67b3eb3628a232a57a0bd8a0072be79e",
+    );
+    expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256")).toBe(
+      "647e3f3d649f96adca20db8d8b774167d8b4129d186dfa76839e6ed8866c457e",
+    );
+    expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_UPSTREAM_VERSION")).toBe("v3.4.0");
+    expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_RUSTC_VERSION")).toBe("1.98.1");
+    expect(readShellConstant(runtime, "POSTGREST_DEFAULT_VERSION")).toBe(
+      readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_VERSION"),
+    );
     expect(postgrestUpgrade).toContain('supacloud_postgrest_active_units > "$active_units"');
     expect(postgrestUpgrade).toContain('supacloud_stop_postgrest_units "$active_units" "$stopped_units"');
     expect(postgrestUpgrade).toContain('supacloud_restart_postgrest_units "$active_units" "$binary_path" "$target_version"');
@@ -1382,7 +1401,7 @@ describe("runtime companion version assets", () => {
     expect(installer).toContain('CADDY_VERSION:-2.11.9');
     expect(caddyBuilder).toContain('CADDY_VERSION="${CADDY_VERSION:-v2.11.9}"');
 
-    expect(runtime).toContain('POSTGREST_DEFAULT_VERSION="v16.6"');
+    expect(runtime).toContain('POSTGREST_DEFAULT_VERSION="v3.4.0+supacloud.1"');
     expect(runtime).toContain('GOTRUE_DEFAULT_VERSION="v2.198.0"');
     const realtimeDigest =
       "sha256:2843107437cb746edb925155504558683882e65d119c1321fda40fc43d51d847";
@@ -1398,26 +1417,40 @@ describe("runtime companion version assets", () => {
     );
     const ciWorkflow = Bun.YAML.parse(workflow) as {
       jobs: Record<string, {
+        needs?: string | string[];
         services?: Record<string, { image: string }>;
         steps: { name?: string; run?: string }[];
       }>;
     };
     const integrationJob = ciWorkflow.jobs["integration-test"];
-    expect(integrationJob?.services?.["realtime"]?.image).toBe(
-      "ghcr.io/supabase/realtime:v2.150.0",
-    );
+    const integrationNeeds = Array.isArray(integrationJob?.needs)
+      ? integrationJob.needs
+      : [integrationJob?.needs];
+    expect(integrationNeeds).toContain("realtime-gateway-binary");
+    expect(integrationJob?.services?.["realtime"]).toBeUndefined();
+    expect(workflow).not.toContain("ghcr.io/supabase/realtime");
     expect(workflow).not.toContain("public.ecr.aws/supabase/realtime");
+    expect(integrationJob?.steps.find((step) => step.name === "Start Rust Realtime gateway")?.run)
+      .toContain("supacloud-realtime-gateway");
     expect(integrationJob?.steps.find((step) => step.name === "Wait for CI services")?.run)
-      .toContain('realtime_container_id="${{ job.services.realtime.id }}"');
+      .toContain("supacloud-realtime-gateway/rust");
     expect(integrationJob?.steps.find((step) => step.name === "Restart flaky services")?.run)
-      .toContain('docker start "${{ job.services.realtime.id }}"');
+      .not.toContain("job.services.realtime");
     for (const unit of podmanUnits) {
       expect(unit).toContain("Image=");
     }
     expect(podmanUnits[0]).toContain("localhost/supacloud-caddy:local");
     expect(podmanUnits[1]).toContain("supabase/gotrue:v2.198.0");
-    expect(podmanUnits[2]).toContain("postgrest/postgrest:v16.6");
-    expect(workflow).toContain("postgrest/postgrest:v16.6");
+    expect(podmanUnits[2]).toContain("localhost/supacloud-postrust:local");
+    expect(podmanUnits[2]).not.toContain("docker.io/postrust/postrust:");
+    expect(workflow).toContain("postrust-v3.4.0-null-rpc");
+    expect(workflow).toContain("scripts/build_supacloud_postrust.sh");
+    expect(workflow).toContain("rust-1.98.1");
+    expect(workflow).not.toContain("postrust-v3.4.0-supacloud.1");
+    expect(workflow).not.toContain("docker.io/postrust/postrust:v3.4.0@sha256:4de17b6c68403317a33c0a8ab78edb347e6b3131e9784c25b5c700554ac61809");
+    const temporaryWorkflow = readRepoFile(".github/workflows/postrust-temporary-fixes.yml");
+    expect(temporaryWorkflow).toContain('RUSTUP_TOOLCHAIN: "1.94.1"');
+    expect(temporaryWorkflow).toContain("scripts/build_postrust_temporary_fixes.sh");
     expect(workflow).toContain("supabase/gotrue:v2.198.0");
     expect(podmanPostgresContainerfile).toContain("FROM postgres:18-bookworm");
     expect(workflow).toContain("SupaCloud deployment remains PostgreSQL 18");
@@ -1440,7 +1473,7 @@ describe("runtime companion version assets", () => {
     expect(readDocumentedComponentVersion(upgradeNotes, "GoTrue")).toBe(
       readShellConstant(gotrueUpgrade, "SUPACLOUD_GOTRUE_DEFAULT_VERSION"),
     );
-    expect(readDocumentedComponentVersion(upgradeNotes, "PostgREST")).toBe(
+    expect(readDocumentedComponentVersion(upgradeNotes, "Postrust")).toBe(
       readShellConstant(tenantRuntime, "POSTGREST_DEFAULT_VERSION"),
     );
     expect(readDocumentedComponentVersion(upgradeNotes, "Realtime")).toBe(

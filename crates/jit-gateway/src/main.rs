@@ -31,13 +31,23 @@ fn control_authorized(headers: &HeaderMap) -> bool {
         .is_some_and(|token| token == expected)
 }
 
+/// Refuses a control request before any body extractor runs.
+async fn require_control_token(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if !control_authorized(request.headers()) {
+        return unauthorized().into_response();
+    }
+    next.run(request).await
+}
+
 fn unauthorized() -> (StatusCode, Json<serde_json::Value>) {
     (
         StatusCode::UNAUTHORIZED,
         Json(json!({ "status": "error", "message": "unauthorized" })),
     )
 }
-
 
 #[tokio::main]
 async fn main() {
@@ -52,7 +62,8 @@ async fn main() {
     .expect("invalid JIT gateway control bind address");
 
     let bind_host = std::env::var("JIT_GATEWAY_BIND_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let upstream_host = std::env::var("JIT_GATEWAY_UPSTREAM_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let upstream_host =
+        std::env::var("JIT_GATEWAY_UPSTREAM_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let upstream_port = std::env::var("JIT_GATEWAY_UPSTREAM_PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
@@ -61,15 +72,25 @@ async fn main() {
     let manager = GatewayManager::new(bind_host, upstream_host, upstream_port);
     let state = Arc::new(manager);
 
-    let app = Router::new()
-        .route("/healthcheck", get(healthcheck))
-        .route("/health", get(healthcheck))
-        .route("/manifest", get(manifest))
+    // The control routes sit behind one guard so authorization runs before the
+    // JSON extractor. Without it an unauthenticated caller reaches
+    // `Json<CreateBindingRequest>` first and gets 422 — the expected body shape —
+    // instead of 401, which both leaks the schema and answers a different
+    // question than "may I call this at all". The handlers keep their own check
+    // as the defence in depth they already had.
+    let control = Router::new()
         .route("/v1/bindings", post(create_binding).get(list_bindings))
         .route(
             "/v1/bindings/{credential_id}",
             delete(delete_binding).get(get_binding),
         )
+        .route_layer(axum::middleware::from_fn(require_control_token));
+
+    let app = Router::new()
+        .route("/healthcheck", get(healthcheck))
+        .route("/health", get(healthcheck))
+        .route("/manifest", get(manifest))
+        .merge(control)
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 
@@ -95,19 +116,28 @@ async fn healthcheck() -> impl IntoResponse {
     )
 }
 
+/// Every route the control listener registers, in `METHOD /path` form.
+///
+/// The manifest is the artifact downstream drift checks compare against, so it
+/// has to be the same list the router uses; a manifest that omits a live route
+/// makes the check pass while the surface is larger than declared.
+const JIT_GATEWAY_ROUTES: &[&str] = &[
+    "GET /health",
+    "GET /healthcheck",
+    "GET /manifest",
+    "POST /v1/bindings",
+    "GET /v1/bindings",
+    "GET /v1/bindings/:credential_id",
+    "DELETE /v1/bindings/:credential_id",
+];
+
 async fn manifest() -> impl IntoResponse {
-    let mut manifest = BoundaryManifest::new(
-        "jit-gateway",
-        env!("CARGO_PKG_VERSION"),
-        "axum-tower",
-    );
+    let mut manifest =
+        BoundaryManifest::new("jit-gateway", env!("CARGO_PKG_VERSION"), "axum-tower");
     manifest.capabilities.push("database-gateway".to_owned());
-    manifest.routes.extend([
-        "GET /health".to_owned(),
-        "POST /v1/bindings".to_owned(),
-        "GET /v1/bindings".to_owned(),
-        "DELETE /v1/bindings/:credential_id".to_owned(),
-    ]);
+    manifest
+        .routes
+        .extend(JIT_GATEWAY_ROUTES.iter().map(|route| (*route).to_owned()));
     Json(manifest)
 }
 
@@ -139,7 +169,10 @@ async fn create_binding(
     }
 }
 
-async fn list_bindings(State(manager): State<Arc<GatewayManager>>, headers: HeaderMap) -> impl IntoResponse {
+async fn list_bindings(
+    State(manager): State<Arc<GatewayManager>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     if !control_authorized(&headers) {
         return unauthorized();
     }
@@ -192,4 +225,74 @@ async fn delete_binding(
             "credential_id": credential_id
         })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JIT_GATEWAY_ROUTES;
+
+    /// Axum spells path parameters as `{name}`; the manifest uses `:name`.
+    fn normalize(path: &str) -> String {
+        let mut out = String::with_capacity(path.len());
+        let mut chars = path.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '{' => {
+                    out.push(':');
+                    for inner in chars.by_ref() {
+                        if inner == '}' {
+                            break;
+                        }
+                        out.push(inner);
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn manifest_routes_cover_every_registered_route() {
+        // The manifest is what downstream drift checks compare against, so it
+        // must not silently omit a route the router actually registers.
+        let source = include_str!("main.rs");
+        let mut registered = Vec::new();
+        for chunk in source.split(".route(").skip(1) {
+            let Some(rest) = chunk.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            if let Some(end) = rest.find('"') {
+                let path = &rest[..end];
+                // Only real route paths start with '/'; this also keeps the
+                // scan from matching string literals in this test itself.
+                if path.starts_with('/') {
+                    registered.push(normalize(path));
+                }
+            }
+        }
+        assert!(!registered.is_empty(), "no routes were detected in main.rs");
+        for path in registered {
+            assert!(
+                JIT_GATEWAY_ROUTES
+                    .iter()
+                    .any(|route| route.ends_with(&format!(" {path}"))),
+                "route {path} is registered but missing from JIT_GATEWAY_ROUTES"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_entries_are_method_and_path_pairs() {
+        for route in JIT_GATEWAY_ROUTES {
+            let (method, path) = route
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("manifest route must be 'METHOD /path': {route}"));
+            assert!(
+                ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method),
+                "unsupported method in manifest: {route}"
+            );
+            assert!(path.starts_with('/'), "path must be absolute: {route}");
+        }
+    }
 }

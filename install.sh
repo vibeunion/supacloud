@@ -2165,7 +2165,7 @@ cleanup_legacy_supabase_compose_stack() {
         done
         if [[ ${#leftovers[@]} -gt 0 ]]; then
             log_warn "Leaving possible legacy data-plane containers in place: ${leftovers[*]}"
-            log_warn "After confirming per-project supacloud-pgrst@*/supacloud-gotrue@* services are healthy, rerun with SUPACLOUD_REMOVE_LEGACY_DATA_PLANE=true to remove them."
+            log_warn "After confirming per-project supacloud-postrust@*/supacloud-gotrue@* services are healthy, rerun with SUPACLOUD_REMOVE_LEGACY_DATA_PLANE=true to remove them."
         fi
     fi
 }
@@ -2960,7 +2960,7 @@ install_systemd_unit_broker() {
 
 install_postgrest_launcher() {
     local launcher_src="${SCRIPT_DIR}/scripts/lib/postgrest_launcher.sh"
-    local launcher_target="/usr/local/libexec/supacloud/postgrest-launcher"
+    local launcher_target="/usr/local/libexec/supacloud/postrust-launcher"
 
     if [[ ! -f "$launcher_src" ]]; then
         log_error "PostgREST launcher asset is missing"
@@ -2968,6 +2968,19 @@ install_postgrest_launcher() {
     fi
 
     install -D -m 0755 "$launcher_src" "$launcher_target"
+}
+
+install_postrust_compat_symlink() {
+    local binary="$1"
+    local compat="/usr/local/bin/postgrest"
+    [[ "$binary" == "$compat" ]] && return 0
+    if [[ -L "$compat" ]]; then
+        ln -sfn "$binary" "$compat"
+    elif [[ ! -e "$compat" ]]; then
+        ln -s "$binary" "$compat"
+    else
+        log_info "Keeping the existing PostgREST compatibility binary at ${compat}"
+    fi
 }
 
 install_realtime_file() {
@@ -3317,7 +3330,7 @@ capture_management_api_install() {
         supacloud_capture_file_snapshot /etc/systemd/system/supacloud-tenant-user@.service "${transaction_dir}/tenant-user-unit" &&
         supacloud_capture_file_snapshot /usr/local/libexec/supacloud/systemd-unit "${transaction_dir}/systemd-unit-helper" &&
         supacloud_capture_file_snapshot /etc/systemd/system/supacloud-systemd-unit@.service "${transaction_dir}/systemd-unit-unit" &&
-        supacloud_capture_file_snapshot /usr/local/libexec/supacloud/postgrest-launcher "${transaction_dir}/postgrest-launcher" &&
+        supacloud_capture_file_snapshot /usr/local/libexec/supacloud/postrust-launcher "${transaction_dir}/postrust-launcher" &&
         capture_management_edge_runtime_source_state "${transaction_dir}/edge-source-prior" &&
         capture_management_edge_runtime_service_state "${transaction_dir}/edge-service-prior"
 }
@@ -3365,7 +3378,7 @@ recover_management_api_install() {
     supacloud_restore_file_snapshot /etc/systemd/system/supacloud-tenant-user@.service "${transaction_dir}/tenant-user-unit" || return 1
     supacloud_restore_file_snapshot /usr/local/libexec/supacloud/systemd-unit "${transaction_dir}/systemd-unit-helper" || return 1
     supacloud_restore_file_snapshot /etc/systemd/system/supacloud-systemd-unit@.service "${transaction_dir}/systemd-unit-unit" || return 1
-    supacloud_restore_file_snapshot /usr/local/libexec/supacloud/postgrest-launcher "${transaction_dir}/postgrest-launcher" || return 1
+    supacloud_restore_file_snapshot /usr/local/libexec/supacloud/postrust-launcher "${transaction_dir}/postrust-launcher" || return 1
     if [[ "$keep_current_env" != "true" ]]; then
         supacloud_restore_file_snapshot "$MANAGEMENT_ENV_FILE" "${transaction_dir}/env" || return 1
     fi
@@ -3748,7 +3761,7 @@ install_management_api() {
         REALTIME_SECRET_KEY_BASE "$REALTIME_SECRET_KEY_BASE" \
         REALTIME_DB_ENC_KEY "$REALTIME_DB_ENC_KEY" \
         REALTIME_API_SECRET "$JWT_SECRET" \
-        SUPACLOUD_REALTIME_ENGINE "${SUPACLOUD_REALTIME_ENGINE:-container}" \
+        SUPACLOUD_REALTIME_ENGINE "${SUPACLOUD_REALTIME_ENGINE:-rust}" \
         REALTIME_ADMIN_URL "${REALTIME_ADMIN_URL:-http://127.0.0.1:4000}" \
         SUPACLOUD_REALTIME_CONTAINER_ENV_FILE "${SUPACLOUD_REALTIME_CONTAINER_ENV_FILE:-/etc/supabase/realtime-container.env}" \
         REALTIME_IMAGE "${REALTIME_IMAGE:-$REALTIME_PINNED_IMAGE}" \
@@ -3968,7 +3981,7 @@ install_jit_gateway_binary() {
         return 0
     elif [[ -d "${SCRIPT_DIR}/crates/jit-gateway" ]] && command -v cargo >/dev/null 2>&1; then
         log_info "Compiling crates/jit-gateway release binary..."
-        cargo build --release --manifest-path "${SCRIPT_DIR}/crates/jit-gateway/Cargo.toml" || return 1
+        cargo build --release --locked --manifest-path "${SCRIPT_DIR}/crates/jit-gateway/Cargo.toml" || return 1
         install -m 0755 "${SCRIPT_DIR}/crates/jit-gateway/target/release/supacloud-jit-gateway" "$target"
         log_info "Installed supacloud-jit-gateway to $target"
         return 0
@@ -4016,14 +4029,15 @@ deploy_jit_gateway_service() {
     deploy_jit_gateway_service
 
     # 7a. Upgrade the shared PostgREST binary as one global runtime transaction.
-    local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postgrest}"
+    local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
     local POSTGREST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
-    log_info "Verifying PostgREST ${POSTGREST_VERSION} with staged upgrade and rollback protection..."
+    log_info "Verifying Postrust ${POSTGREST_VERSION} (PostgREST-compatible REST) with staged upgrade and rollback protection..."
     supacloud_upgrade_postgrest_binary "$POSTGREST_BIN" || {
-        log_error "PostgREST ${POSTGREST_VERSION} upgrade failed"
+        log_error "Postrust ${POSTGREST_VERSION} upgrade failed"
         return 1
     }
-    log_info "PostgREST ${POSTGREST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
+    install_postrust_compat_symlink "$POSTGREST_BIN"
+    log_info "Postrust ${POSTGREST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
 
     # 7b. Upgrade GoTrue only from this explicit install/upgrade transaction.
     local GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
@@ -5346,7 +5360,7 @@ install_realtime_gateway_binary() {
 deploy_rust_realtime_gateway() {
     log_info "Deploying native Rust Realtime Push Gateway service..."
     if ! install_realtime_gateway_binary; then
-        log_warn "Failed to install native Realtime gateway binary; falling back to container"
+        log_error "The Rust Realtime gateway binary is missing. It is the default Realtime server. Set SUPACLOUD_REALTIME_ENGINE=container only to roll back to the Elixir container."
         return 1
     fi
 
@@ -5402,19 +5416,30 @@ deploy_service_containers() {
     fi
     supacloud_wait_http_health "http://127.0.0.1:9010/healthcheck" || return 1
 
-    # --- 2. Deploy Supabase Realtime (Multi-tenant WebSocket) ---
-    if [[ "${SUPACLOUD_REALTIME_ENGINE:-container}" == "rust" ]] && deploy_rust_realtime_gateway; then
-        log_info "Native Rust Realtime gateway is active; skipping the legacy container"
-    else
+    # --- 2. Deploy Realtime (Multi-tenant WebSocket) ---
+    # Rust is the default and the only server on port 4000. Elixir starts only
+    # when SUPACLOUD_REALTIME_ENGINE=container, and that path stops the gateway
+    # first so the two processes cannot both bind the port.
+    if [[ "${SUPACLOUD_REALTIME_ENGINE:-rust}" == "container" ]]; then
+        if systemctl is-active --quiet supacloud-realtime-gateway 2>/dev/null || systemctl is-enabled --quiet supacloud-realtime-gateway 2>/dev/null; then
+            log_info "Stopping the Rust Realtime gateway before the Elixir rollback"
+            systemctl stop supacloud-realtime-gateway 2>/dev/null || true
+            systemctl disable supacloud-realtime-gateway 2>/dev/null || true
+        fi
         local REALTIME_UNIT_SRC="${SCRIPT_DIR}/infrastructure/systemd/supacloud-realtime.service"
         local REALTIME_IMAGE_VALUE="${REALTIME_IMAGE:-$REALTIME_PINNED_IMAGE}"
         if [[ -f "$REALTIME_UNIT_SRC" ]]; then
-            log_info "Building and activating a transactional SupaCloud Realtime generation..."
+            log_info "Rolling back to the Elixir Realtime container because SUPACLOUD_REALTIME_ENGINE=container"
             deploy_realtime_service_transaction "$RUNTIME" "$REALTIME_IMAGE_VALUE" "$REALTIME_UNIT_SRC" || return 1
         else
             log_error "SupaCloud Realtime systemd unit is missing; refusing an unpatched container fallback"
             return 1
         fi
+    elif ! deploy_rust_realtime_gateway; then
+        log_error "The Rust Realtime gateway did not start. Set SUPACLOUD_REALTIME_ENGINE=container only to roll back to the Elixir container."
+        return 1
+    else
+        log_info "Native Rust Realtime gateway is active on port 4000"
     fi
 
     # --- 3. Atomically merge management API container references ---

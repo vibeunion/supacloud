@@ -3,6 +3,7 @@
  * Handles: health, status, usage, restart, individual service control
  */
 import { Elysia, t, status } from "elysia";
+import { config } from "../config";
 import { projectService } from "../services";
 import {
   getAuthContext,
@@ -324,15 +325,15 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       }
 
       const projectUnitMap: Record<string, string> = {
-        postgrest: `supacloud-pgrst@${ref}`,
-        rest: `supacloud-pgrst@${ref}`,
+        postgrest: `supacloud-postrust@${ref}`,
+        rest: `supacloud-postrust@${ref}`,
         dataplane: dataPlaneRuntimeService.unit(ref),
         gotrue: `supacloud-gotrue@${ref}`,
         auth: `supacloud-gotrue@${ref}`,
       };
       const sharedUnitMap: Record<string, string> = {
         postgresql: "patroni",
-        realtime: "supacloud-realtime",
+        realtime: config.realtimeEngine === "container" ? "supacloud-realtime" : "supacloud-realtime-gateway",
         storage: "supacloud-storage",
         gateway: "supacloud-caddy",
         caddy: "supacloud-caddy",

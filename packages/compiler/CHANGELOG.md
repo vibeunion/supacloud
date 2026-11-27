@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.66.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.66.1...compiler-v0.66.2) (2026-11-25)
+
+
+### Bug Fixes
+
+* **compiler:** stop repeated library loads from timing out route-contract checks ([#2804](https://github.com/vibeunion/supacloud/issues/2804)) ([25f181e](https://github.com/vibeunion/supacloud/commit/25f181ec8b6aa2d92b6d277d883701c04af3f6fe))
+
+## [0.66.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.66.0...compiler-v0.66.1) (2026-11-24)
+
+
+### Bug Fixes
+
+* **db:** stop default library ASTs from stalling noImplicitThis ([#2799](https://github.com/vibeunion/supacloud/issues/2799)) ([12bdda1](https://github.com/vibeunion/supacloud/commit/12bdda13f08404626a6a881051dee2fc9b3e969b))
+
+## [0.66.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.65.0...compiler-v0.66.0) (2026-11-24)
+
+
+### Features
+
+* serve public /graphql/v1 with Postrust GraphQL ([ce7b167](https://github.com/vibeunion/supacloud/commit/ce7b167a57b4d22971865e8b07e7e55187be1033))
+
+## [0.65.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.64.0...compiler-v0.65.0) (2026-11-24)
+
+
+### Features
+
+* **app:** complete inference and ownership rollout ([#2776](https://github.com/vibeunion/supacloud/issues/2776)) ([4b48472](https://github.com/vibeunion/supacloud/commit/4b484728eecca66f3e2ae3c3c9949e8324900e16))
+
 ## [0.64.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.63.1...compiler-v0.64.0) (2026-11-23)
 
 

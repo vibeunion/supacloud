@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.141.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.141.1...management-api-v0.141.2) (2026-11-26)
+
+
+### Bug Fixes
+
+* **management-api:** self-heal stale systemd-unit helper and clear failed broker jobs ([#2834](https://github.com/vibeunion/supacloud/issues/2834)) ([b825023](https://github.com/vibeunion/supacloud/commit/b825023ea831d69a2afbd1d08a6d34d07771d9a7))
+
+## [0.141.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.141.0...management-api-v0.141.1) (2026-11-26)
+
+
+### Bug Fixes
+
+* **ci:** run Integration & Compliance Tests on the Rust Realtime gateway ([#2831](https://github.com/vibeunion/supacloud/issues/2831)) ([9ac97e3](https://github.com/vibeunion/supacloud/commit/9ac97e3320a92c6270df2358089865aaf03bc8c0))
+* **postgrest:** attest the env-only Postrust launcher ([#2827](https://github.com/vibeunion/supacloud/issues/2827)) ([67bd06c](https://github.com/vibeunion/supacloud/commit/67bd06c30be54c4235c9a83cebac0c8831e1847f))
+* **realtime:** reconcile sealed project credentials ([#2828](https://github.com/vibeunion/supacloud/issues/2828)) ([3b4f503](https://github.com/vibeunion/supacloud/commit/3b4f503b422699f8f03caa0d55ecc4a160926ac7))
+
+
+### Elegance & Refactoring
+
+* **postrust:** canonicalize runtime component naming ([#2832](https://github.com/vibeunion/supacloud/issues/2832)) ([6e5cb56](https://github.com/vibeunion/supacloud/commit/6e5cb5653b7f5d446012500ad13ede4e06ad36f5))
+
+## [0.141.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.140.0...management-api-v0.141.0) (2026-11-25)
+
+
+### Features
+
+* **realtime:** default to the Rust gateway and filter CDC with apply_rls ([#2817](https://github.com/vibeunion/supacloud/issues/2817)) ([832c452](https://github.com/vibeunion/supacloud/commit/832c4526a420fc14761f410ff122ff03215006d6))
+
+
+### Bug Fixes
+
+* **realtime:** install the pinned tenant schema for the Rust gateway ([#2822](https://github.com/vibeunion/supacloud/issues/2822)) ([cb1c986](https://github.com/vibeunion/supacloud/commit/cb1c98629aa06a97efefe8b50fd0122cd9b0a1af))
+* **realtime:** share the pinned 2.150.0 tenant schema artifact ([#2825](https://github.com/vibeunion/supacloud/issues/2825)) ([87fbe49](https://github.com/vibeunion/supacloud/commit/87fbe498a6f3d9718916d92ad922463cc2451f05))
+
+## [0.140.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.139.1...management-api-v0.140.0) (2026-11-24)
+
+
+### Features
+
+* serve public /graphql/v1 with Postrust GraphQL ([ce7b167](https://github.com/vibeunion/supacloud/commit/ce7b167a57b4d22971865e8b07e7e55187be1033))
+
 ## [0.139.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.139.0...management-api-v0.139.1) (2026-11-24)
 
 

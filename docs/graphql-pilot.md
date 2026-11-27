@@ -2,9 +2,11 @@
 
 ## Scope
 
-This pilot runs a real PostgreSQL + pg_graphql + PostgREST stack in isolated
-local Docker containers with synthetic order data. It does not connect to an
-existing project, alter a shared cluster, or deploy a production application.
+This pilot runs a real PostgreSQL + pg_graphql + Postrust stack in isolated
+local Docker containers with synthetic order data. It still calls `pg_graphql`
+at `/rpc/graphql`. It is not the hosted `/graphql/v1` Postrust Hasura route.
+It does not connect to an existing project, alter a shared cluster, or deploy
+a production application.
 The read-only order detail includes a customer, line items and deliveries.
 
 The migration/contract gate is explicit:
@@ -22,7 +24,7 @@ Prerequisites: Bun, Docker, and installed compiler dependencies. From the reposi
 
 ```sh
 docker build -t supacloud-graphql-test:pg18 docker/graphql-test
-docker pull postgrest/postgrest:v16.6
+docker build -f docker/self-host/postrust/Dockerfile -t supacloud-postrust:3.4.0-null-rpc .
 bun run scripts/check_graphql_pilot.ts
 # Run the same acceptance suite and retain the local page until Ctrl-C:
 bun run scripts/check_graphql_pilot.ts --serve

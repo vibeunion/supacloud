@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ApplicationDeployRequest } from "@supacloud/delivery";
@@ -381,7 +381,18 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     let registerIn = args.register_in;
     let inferredRegistration: { target: string; evidence: string[] } | undefined;
     let inferredModule: { name: string; evidence: string[] } | undefined;
-    if (registerIn === undefined && (kind === "module" || kind === "resource" || kind === "feature")) {
+    let existingModuleTarget = false;
+    if (kind === "module" && args.name !== undefined && /^[A-Za-z][A-Za-z0-9_-]*$/.test(args.name.trim())) {
+        try {
+            existingModuleTarget = existsSync(scaffoldPath(
+                root, join(dir, args.name.trim(), `${args.name.trim()}.module.ts`),
+            ));
+        } catch {
+            // Let the normal scaffold path validation report malformed targets.
+        }
+    }
+    if (registerIn === undefined && !existingModuleTarget
+        && (kind === "module" || kind === "resource" || kind === "feature")) {
         try {
             const project = await projectCompileConfig({ ...args, action: "check" });
             const inference = createInferencePlan(project.result.graph, {
@@ -393,9 +404,9 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
                 ? project.result.graph.modules.find((module) => module.name === inference.rootModuleCandidates[0])
                 : undefined;
             if (rootModule !== undefined) {
-                registerIn = rootModule.file;
+                registerIn = projectRelativeSourcePath(project.root, project.sourceDir, rootModule.file);
                 inferredRegistration = {
-                    target: rootModule.file,
+                    target: registerIn,
                     evidence: ["exactly one top-level application module was found"],
                 };
             }
@@ -570,6 +581,18 @@ function parseInclude(include: string | undefined): string[] | undefined {
     return patterns && patterns.length > 0 ? patterns : undefined;
 }
 
+/** Convert compiler source-relative files back to the project-root contract used by scaffolding. */
+function projectRelativeSourcePath(root: string, sourceDir: string, file: string): string {
+    const normalized = file.replaceAll("\\", "/");
+    if (isAbsolute(file)) return relative(root, file).replaceAll("\\", "/");
+    const sourcePrefix = relative(root, resolve(root, sourceDir)).replaceAll("\\", "/");
+    if (!sourcePrefix || sourcePrefix === "."
+        || normalized === sourcePrefix || normalized.startsWith(`${sourcePrefix}/`)) {
+        return normalized;
+    }
+    return `${sourcePrefix}/${normalized}`;
+}
+
 function sourceRoot(args: AppToolArguments, root: string, configured: string | undefined): string | undefined {
     const hasConfig = ["ts", "mts", "js", "mjs"].some((extension) =>
         existsSync(join(root, `supacloud.config.${extension}`)));
@@ -727,6 +750,7 @@ async function runContext(args: AppToolArguments): Promise<ToolResult> {
                 ["supacloud", "app", "compile"],
                 ...verification.commands,
             ],
+            completion: verification.completion,
             release: {
                 first: ["supacloud", "app", "check", "--format", "json"],
                 rule: "Check committed artifacts before any regeneration; never repair drift to make this gate pass",
@@ -741,6 +765,7 @@ async function runContext(args: AppToolArguments): Promise<ToolResult> {
             ...verification.manual.map(item => `  manual: ${item}`),
             "  fixes: preview first; business policy requires explicit input",
             "  release: app check before regeneration; local tests do not prove deployment",
+            `  completion: not done until ${verification.completion.commands.map(command => command.join(" ")).join("; ")}`,
         ].join("\n"));
     }
     const semantic = await createProjectSemanticSnapshot(result.graph, root, outDir);

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { logger } from "../../src/utils/logger";
-import { assertRealtimeSecretAlignment, RealtimeService, validateRealtimeSecretConfiguration } from "../../src/services/realtime.service";
+import { assertRealtimeSecretAlignment, realtimeDatabaseHost, RealtimeService, validateRealtimeSecretConfiguration } from "../../src/services/realtime.service";
 import { buildRealtimeTenantPayload } from "../../src/services/realtime-tenant-payload";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,18 @@ const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+});
+
+describe("Realtime database host", () => {
+  test("uses the published Postgres address for the Rust gateway", () => {
+    expect(realtimeDatabaseHost({ ci: true, engine: "rust", pgHost: "127.0.0.1" })).toBe("127.0.0.1");
+    expect(realtimeDatabaseHost({ ci: false, engine: "rust", pgHost: "10.0.0.8" })).toBe("10.0.0.8");
+  });
+
+  test("keeps the Actions service hostname for the Elixir rollback", () => {
+    expect(realtimeDatabaseHost({ ci: true, engine: "container", pgHost: "127.0.0.1" })).toBe("postgres");
+    expect(realtimeDatabaseHost({ ci: false, engine: "container", pgHost: "10.0.0.8" })).toBe("10.0.0.8");
+  });
 });
 
 describe("RealtimeService tenant payloads", () => {
@@ -137,15 +149,16 @@ describe("RealtimeService tenant payloads", () => {
     }
   });
 
-  test("fails closed when the container env file is missing or omits API_JWT_SECRET", () => {
+  test("the Elixir rollback still requires the container API JWT secret", () => {
     const dir = mkdtempSync(join(tmpdir(), "supacloud-realtime-secret-"));
     try {
-      expect(() => validateRealtimeSecretConfiguration(join(dir, "missing.env")))
+      expect(() => validateRealtimeSecretConfiguration(join(dir, "missing.env"), "container"))
         .toThrow("container API JWT secret is missing");
       const emptyFile = join(dir, "empty.env");
       writeFileSync(emptyFile, "OTHER_SECRET=value\n");
-      expect(() => validateRealtimeSecretConfiguration(emptyFile))
+      expect(() => validateRealtimeSecretConfiguration(emptyFile, "container"))
         .toThrow("container API JWT secret is missing");
+      expect(() => validateRealtimeSecretConfiguration(emptyFile, "rust")).not.toThrow();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -218,6 +231,9 @@ describe("RealtimeService tenant payloads", () => {
       'import { buildRealtimeTenantPayload } from "../src/services/realtime-tenant-payload"',
     );
     expect(reconcileSource).toContain("return buildRealtimeTenantPayload({");
+    expect(reconcileSource).toContain("revealProjectSecrets(rawProject)");
+    expect(reconcileSource).toContain("db_password_encrypted");
+    expect(reconcileSource).toContain("jwt_secret_encrypted");
     expect(reconcileSource).not.toContain("function tenantPayload(");
   });
 });

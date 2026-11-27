@@ -19,6 +19,7 @@
 ## Vibecoding
 
 - [Vibecoding Golden Paths](./vibecoding-golden-paths.md) - Single entry point, conventional structure, generators, AI context and executable diagnostics ([中文](./vibecoding-golden-paths.zh-CN.md))
+- [Vibecoding Lite agent contract](./vibecoding-lite-agent-contract.md) - One database per worktree, JSON handoff, migration ledger, plan-only production MCP, and required RLS completion
 - [Vibecoding Default Policy](./vibecoding-default-policy.md) - Best-path defaults, explicit alternatives and AI decision boundaries ([中文](./vibecoding-default-policy.zh-CN.md))
 - [Engineering Goals](./engineering-goals.md) - Ownership contract and implementation priorities ([中文](./engineering-goals.zh-CN.md))
 - [Type Safety](./type-safety.md) - Compiler-enforced type and governance boundaries
@@ -44,6 +45,7 @@
 - [OAuth Providers](./oauth-providers.md) - OAuth provider configuration
 - [OAuth 2.1 / OIDC Provider](./oauth-oidc-provider.md) - Project-scoped OAuth server migration, discovery, JWKS, and OAuth client management
 - [Enterprise governance](./enterprise-governance.md) - Organization teams, collaborator capability allowlists, audit export, key rotation, and the SSO, SCIM, and BYOK gaps
+- [GoTrue v2.198.0 adoption review](./gotrue-v2.198-adoption.md) - Current stable pin, checksums, startup migrations, and why v2.199.0-rc.5 is not adopted
 - [GoTrue v2.191.0 to v2.193.0 Historical Upgrade Baseline](./gotrue-v2.193-upgrade.md) - Historical checksums, additive migration read-back, opt-in provider linking, MFA acceptance, and rollback boundary
 - [China OAuth Integration](./china-oauth-integration.md) - China OAuth (WeChat, Alipay, DingTalk)
 - [WeChat Auth Integration](./wechat-auth-integration.md) - WeChat Mini Program login

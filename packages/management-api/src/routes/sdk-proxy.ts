@@ -18,6 +18,17 @@ import { getAuthRuntimeDescriptor } from "../services/auth-runtime.service";
 import { GOTRUE_USER_ID_PATTERN } from "../utils/project-user-lifecycle";
 import { beginRequestObservability } from "../utils/observability";
 import { governGraphqlProjectRequest } from "../services/graphql-request-governance";
+import {
+    isBlockedPostrustUpstreamPath,
+    normalizePostgrestColumnsParam,
+} from "../services/postrust-rest-guard";
+import {
+    POSTRUST_GRAPHQL_EVALUATION_PATHS,
+    POSTRUST_GRAPHQL_UPSTREAM_URI,
+    postrustGraphqlEvaluationEnabled,
+} from "../services/postrust-graphql-evaluation";
+
+export { normalizePostgrestColumnsParam };
 
 const MAX_ASYNC_BODY_BYTES = 256 * 1024;
 const MAX_TASK_LINK_ID_BYTES = 255;
@@ -857,12 +868,22 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
             if (isOpenApiSchemaRequest(request) && !(await hasProjectServiceRoleCredential(request, ref))) {
                 return openApiSchemaForbiddenResponse();
             }
+            const url = new URL(request.url);
+            let targetPath = url.pathname.replace(/^\/rest\/v1/, "");
+            if (!targetPath || targetPath === "") targetPath = "/";
+            if (isBlockedPostrustUpstreamPath(targetPath)) {
+                return new Response(JSON.stringify({ message: "Not found" }), {
+                    status: 404,
+                    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+                });
+            }
             const ports = await getTenantPorts(ref);
             if (!ports) return new Response(JSON.stringify({ message: 'Tenant backend not active' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
-            
-            const url = new URL(request.url);
-            let targetPath = url.pathname.replace(/^\/rest\/v1/, '');
-            if (!targetPath || targetPath === '') targetPath = '/';
+
+            const columns = url.searchParams.get("columns");
+            if (columns !== null) {
+                url.searchParams.set("columns", normalizePostgrestColumnsParam(columns));
+            }
             const targetUrl = `http://127.0.0.1:${ports.pgrstPort}${targetPath}${url.search}`;
             const linkOrigin = `${url.protocol}//${url.host}/rest/v1`;
             return executeProxy(request, targetUrl, { linkOrigin, ref, host: resolveProjectApiHost(ref, undefined), timeoutMs: config.restProxyTimeoutMs });
@@ -888,20 +909,16 @@ const graphqlHandler = async ({ request }: { request: Request }) => {
     if (!ports) return new Response(JSON.stringify({ message: 'Tenant backend not active' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
     
     const url = new URL(request.url);
-    const targetUrl = `http://127.0.0.1:${ports.pgrstPort}/rpc/graphql${url.search}`;
-    
+    const targetUrl = `http://127.0.0.1:${ports.pgrstPort}${POSTRUST_GRAPHQL_UPSTREAM_URI}${url.search}`;
+
     return executeProxy(request, targetUrl, {
         ref,
         host: resolveProjectApiHost(ref, undefined),
         timeoutMs: config.restProxyTimeoutMs,
-        extraHeaders: {
-            'Accept-Profile': 'graphql_public',
-            'Content-Profile': 'graphql_public'
-        }
     });
 };
 
-// HTTP /realtime/v1 is the Elixir admin proxy. WebSocket upgrades are owned by
+// HTTP /realtime/v1 is the Realtime admin proxy. WebSocket upgrades are owned by
 // the Bun.serve handler in index.ts and use the same REALTIME_ADMIN_URL.
 const realtimeHandler = async ({ request }: { request: Request }) => {
     const ref = await getProjectRef(request);
@@ -933,7 +950,30 @@ const functionsHandler = async ({ request }: { request: Request }) => {
     return executeProxy(request, targetUrl, { ref });
 };
 
+const postrustGraphqlEvaluationHandler = async ({ request }: { request: Request }) => {
+    if (!postrustGraphqlEvaluationEnabled()) {
+        return new Response(JSON.stringify({ message: "Not found" }), { status: 404, headers: { "Content-Type": "application/json" } });
+    }
+    const ref = await getProjectRef(request);
+    if (!ref) return new Response(JSON.stringify({ message: "Missing tenant reference" }), { status: 400, headers: { "Content-Type": "application/json" } });
+    if (!(await hasProjectServiceRoleCredential(request, ref))) {
+        return new Response(JSON.stringify({ message: "Project service_role credential required" }), { status: 401, headers: { "Content-Type": "application/json" } });
+    }
+    const ports = await getTenantPorts(ref);
+    if (!ports) return new Response(JSON.stringify({ message: "Tenant backend not active" }), { status: 502, headers: { "Content-Type": "application/json" } });
+    const url = new URL(request.url);
+    const targetUrl = `http://127.0.0.1:${ports.pgrstPort}${POSTRUST_GRAPHQL_UPSTREAM_URI}${url.search}`;
+    return executeProxy(request, targetUrl, {
+        ref,
+        host: resolveProjectApiHost(ref, undefined),
+        timeoutMs: config.restProxyTimeoutMs,
+    });
+};
+
 export const sdkProxyRoutes = sdkProxyRoutesBase
+    .get(POSTRUST_GRAPHQL_EVALUATION_PATHS[0], { detail: { tags: ["sdk-proxy"], summary: "Evaluate Postrust GraphQL" } }, postrustGraphqlEvaluationHandler)
+    .post(POSTRUST_GRAPHQL_EVALUATION_PATHS[0], { detail: { tags: ["sdk-proxy"], summary: "Evaluate Postrust GraphQL" } }, postrustGraphqlEvaluationHandler)
+    .post(POSTRUST_GRAPHQL_EVALUATION_PATHS[1], { detail: { tags: ["sdk-proxy"], summary: "Evaluate Postrust GraphQL" } }, postrustGraphqlEvaluationHandler)
     .get("/graphql/v1", { detail: { tags: ["sdk-proxy"], summary: "Proxy GraphQL request" } }, graphqlHandler)
     .post("/graphql/v1", { detail: { tags: ["sdk-proxy"], summary: "Proxy GraphQL request" } }, graphqlHandler)
     .options("/graphql/v1", graphqlHandler)

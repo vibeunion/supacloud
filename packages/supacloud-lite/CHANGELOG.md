@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.44.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.43.2...supacloud-lite-v0.44.0) (2026-11-24)
+
+
+### Features
+
+* serve public /graphql/v1 with Postrust GraphQL ([ce7b167](https://github.com/vibeunion/supacloud/commit/ce7b167a57b4d22971865e8b07e7e55187be1033))
+
+## [0.43.2](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.43.1...supacloud-lite-v0.43.2) (2026-11-24)
+
+
+### Bug Fixes
+
+* **lite:** restore the start banner sentinel and fail fast when it moves ([#2793](https://github.com/vibeunion/supacloud/issues/2793)) ([963389a](https://github.com/vibeunion/supacloud/commit/963389a9c73708fd68fa5c40b0288e118b34ba6b))
+
+## [0.43.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.43.0...supacloud-lite-v0.43.1) (2026-11-24)
+
+
+### Documentation
+
+* **lite:** state the data-directory lock and list the new commands ([#2791](https://github.com/vibeunion/supacloud/issues/2791)) ([86c5cb7](https://github.com/vibeunion/supacloud/commit/86c5cb70aab741974f75b978a00307c364768fce))
+
 ## [0.43.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.42.2...supacloud-lite-v0.43.0) (2026-11-23)
 
 

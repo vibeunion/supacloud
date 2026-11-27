@@ -30,7 +30,7 @@ const LEGACY_CONFIG = [
   "jwt-secret = \"sensitive-jwt-secret\"",
   "",
   "server-port = 54321",
-  "server-host = \"0.0.0.0\"",
+  "server-host = \"127.0.0.1\"",
   "db-pool = 10",
   "db-pool-acquisition-timeout = 10",
   "log-level = \"warn\"",
@@ -57,7 +57,7 @@ function generation(content: string): PostgrestPoolGeneration {
   const revision = postgrestConfigRevision(PROJECT_REF, canonicalContent);
   return {
     content: canonicalContent,
-    pointerTarget: `${PROJECT_REF}_postgrest.d/${revisionHex(revision)}.conf`,
+    pointerTarget: `${PROJECT_REF}_postrust.d/${revisionHex(revision)}.conf`,
     revision,
   };
 }
@@ -166,6 +166,7 @@ describe("managed PostgREST pool rendering", () => {
       LEGACY_CONFIG.replace('log-level = "warn"', 'log-level = "info"'),
       LEGACY_CONFIG.replace('jwt-secret = "sensitive-jwt-secret"', "jwt-secret = unquoted"),
       LEGACY_CONFIG.replace('db-schemas = "public, storage, graphql_public"', 'db-schemas = ""'),
+      LEGACY_CONFIG.replace('server-host = "127.0.0.1"', 'server-host = "0.0.0.0"'),
       LEGACY_CONFIG.replace("server-port = 54321", "server-port = 054321"),
       LEGACY_CONFIG.replace("server-port = 54321", "server-port = 65536"),
       LEGACY_CONFIG.replace("db-pool = 10", "db-pool = 9007199254740992"),
@@ -212,7 +213,7 @@ describe("managed PostgREST pool reconciliation", () => {
     expect(harness.current().content)
       .toBe(canonicalPostgrestConfig(LEGACY_CONFIG.replace("db-pool = 10", "db-pool = 3")));
     expect(harness.current().pointerTarget).toMatch(
-      new RegExp(`^${PROJECT_REF}_postgrest\\.d/[a-f0-9]{64}\\.conf$`),
+      new RegExp(`^${PROJECT_REF}_postrust\\.d/[a-f0-9]{64}\\.conf$`),
     );
     expect(await reconcileManagedPostgrestPool(request(harness.operations)))
       .toEqual({ state: "unchanged" });

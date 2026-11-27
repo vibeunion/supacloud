@@ -322,7 +322,7 @@ export const config: Config = {
   caddyBinaryPath: getEnv("CADDY_BINARY_PATH", "/usr/local/bin/supacloud-caddy"),
   grafanaUrl: getEnv("GRAFANA_URL", "http://127.0.0.1:3000/grafana"),
   victoriaMetricsUrl: getEnv("VICTORIAMETRICS_URL", "http://127.0.0.1:8428"),
-  realtimeEngine: getEnv("SUPACLOUD_REALTIME_ENGINE", "container"),
+  realtimeEngine: getEnv("SUPACLOUD_REALTIME_ENGINE", "rust"),
   realtimeAdminUrl: getEnv("REALTIME_ADMIN_URL", "http://127.0.0.1:4000"),
   realtimeApiSecret: getEnv("REALTIME_API_SECRET", ""),
   realtimeContainerEnvFile: getEnv(
@@ -380,7 +380,7 @@ export const config: Config = {
   jitDatabaseGatewayControlUrl: getEnv("JIT_DATABASE_GATEWAY_CONTROL_URL", "http://127.0.0.1:9012"),
   jitDatabaseGatewayControlToken: getEnv("JIT_DATABASE_GATEWAY_CONTROL_TOKEN", ""),
   minDiskGb: Number(getEnv("MIN_DISK_GB", "10")),
-  postgrestBin: getEnv("POSTGREST_BIN", "/usr/local/bin/postgrest"),
+  postgrestBin: getEnv("POSTGREST_BIN", "/usr/local/bin/postrust"),
   postgrestRts: getEnv("POSTGREST_RTS", "-N1 -M256m -I0.5 -A4m"),
   postgrestMemoryMax: getEnv("POSTGREST_MEMORY_MAX", "384M"),
   postgrestCpuWeight: Number(getEnv("POSTGREST_CPU_WEIGHT", "40")),

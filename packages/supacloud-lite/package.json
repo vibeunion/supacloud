@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/lite",
-  "version": "0.43.0",
+  "version": "0.44.0",
   "description": "Bun-native, single-project Supabase-compatible backend powered by PGlite or native PostgreSQL",
   "type": "module",
   "license": "Apache-2.0",
@@ -35,6 +35,9 @@
     "build:standalone:macos": "bun run scripts/build-standalone.ts macos-x64 macos-arm64",
     "build:standalone:windows": "bun run scripts/build-standalone.ts windows-x64",
     "build:standalone:release": "bun run scripts/build-standalone.ts linux-x64 linux-arm64 macos-x64 macos-arm64 windows-x64",
+    "build:realtime-core": "bun run scripts/build-realtime-core.ts",
+    "build:realtime-core:debug": "bun run scripts/build-realtime-core.ts --debug",
+    "build:realtime-core:embed": "bun run scripts/build-realtime-core.ts --embed",
     "build:types": "bun x tsc --emitDeclarationOnly -p tsconfig.build.json",
     "check": "bun run typecheck && bun run test && bun run build && bun run test:package && bun run build:standalone:host && bun run test:standalone",
     "check:fast": "bun run typecheck && bun run test:fast && bun run build && bun run test:package && bun run build:standalone:host && bun run test:standalone",
@@ -64,6 +67,7 @@
     "@electric-sql/pglite-postgis": "0.2.16",
     "@supacloud/db": "file:../db",
     "exact-mirror": "1.2.7",
+    "graphql": "16.14.2",
     "fast-xml-parser": "5.12.1",
     "tar": "^7.5.22",
     "typebox": "1.4.3"

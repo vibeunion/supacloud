@@ -1013,7 +1013,7 @@ async function cleanupOrphanServices() {
 
   // List running supacloud-gotrue and supacloud-pgrst services
   const result =
-    await $`systemctl list-units 'supacloud-gotrue@*' 'supacloud-pgrst@*' --all --plain --no-pager`
+    await $`systemctl list-units 'supacloud-gotrue@*' 'supacloud-postrust@*' --all --plain --no-pager`
       .nothrow()
       .quiet();
   const output = result.text();
@@ -1265,6 +1265,10 @@ async function bootstrap() {
   } else if (args.length === 0 || args.includes("--server")) {
     const { validateRealtimeSecretConfiguration } = await import("./services/realtime.service");
     validateRealtimeSecretConfiguration();
+    const { ensureSystemdUnitBrokerForStartup } = await import(
+      "./services/systemd-unit-broker-maintenance"
+    );
+    ensureSystemdUnitBrokerForStartup({ logger });
     const { sql: controlPlaneSql } = await import("./db");
     const { assertPlatformMigrationCompleted } = await import("./db/audit-chain-migration");
     const {
@@ -1278,6 +1282,12 @@ async function bootstrap() {
     await migrateLegacyProjectWebhooks(controlPlaneSql);
     await migrateWebhookSecretsToControlStore(controlPlaneSql);
     await migrateLegacyProviderLinkingConfig(controlPlaneSql);
+
+    const { migratePostrustNaming } = await import("./services/postrust-naming-migration");
+    const namingMigration = await migratePostrustNaming();
+    if (namingMigration.changed) {
+      logger.warn("[Bootstrap] Migrated PostgREST runtime names to Postrust", namingMigration);
+    }
 
     const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
     const jitGatewayState = await jitDatabaseAccessService.startGateway();
@@ -1419,8 +1429,8 @@ async function bootstrap() {
         const url = new URL(request.url);
 
         // ── Realtime WebSocket proxy ──────────────────────────────
-        // Published supabase-js upgrades for /realtime/v1 are an Elixir proxy.
-        // Do not import src/internal/realtime-listen. LISTEN/NOTIFY is not failover.
+        // Published supabase-js upgrades for /realtime/v1 are proxied to the
+        // Realtime gateway (Rust by default). There is no LISTEN/NOTIFY failover.
         if (
           url.pathname === "/ws/tasks" &&
           request.headers.get("upgrade")?.toLowerCase() === "websocket"
@@ -1463,7 +1473,7 @@ async function bootstrap() {
             candidateKey: apikey,
             resolved: resolvedApiKey,
           });
-          // Elixir Realtime expects /socket/websocket, not /realtime/v1/websocket.
+          // The Realtime gateway expects /socket/websocket, not /realtime/v1/websocket.
           const upstreamUrl = publicRealtimeUpstream(
             config.realtimeAdminUrl,
             url.pathname,
@@ -1475,7 +1485,7 @@ async function bootstrap() {
           // from the Host header and matching it against registered external_id
           // (which is the project ref). Custom domains like "sapi.aorist.net" would
           // extract "sapi" instead of the project ref, breaking tenant resolution.
-          // Therefore, the Host header to Elixir must always use the ref-based format.
+          // Therefore, the Host header to the Realtime gateway must always use the ref-based format.
           const isCI = process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
           const tenantHost = isCI
             ? "realtime-dev.supabase-realtime"
@@ -1502,6 +1512,16 @@ async function bootstrap() {
         );
       },
     });
+    const { cleanupFailedSystemdUnitBrokerJobs } = await import(
+      "./services/systemd-unit-broker-maintenance"
+    );
+    try {
+      await cleanupFailedSystemdUnitBrokerJobs({ logger });
+    } catch (err: unknown) {
+      logger.warn("[Bootstrap] Failed to clear stale systemd-unit broker jobs (non-fatal)", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     const { taskWorker } = await import("./services/task.worker");
     taskWorker.start();
     const { applicationDeploymentWorker } = await import("./routes");

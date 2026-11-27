@@ -14,6 +14,46 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.128.4](https://github.com/vibeunion/supacloud/compare/cli-v0.128.3...cli-v0.128.4) (2026-11-25)
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#2807](https://github.com/vibeunion/supacloud/issues/2807)) ([32dd56a](https://github.com/vibeunion/supacloud/commit/32dd56a7df6a4377536430385a265c12a665eeab))
+
+## [0.128.3](https://github.com/vibeunion/supacloud/compare/cli-v0.128.2...cli-v0.128.3) (2026-11-25)
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#2802](https://github.com/vibeunion/supacloud/issues/2802)) ([0d08469](https://github.com/vibeunion/supacloud/commit/0d084690b97b4bc26c60c4333dea4abd2c43c90d))
+
+## [0.128.2](https://github.com/vibeunion/supacloud/compare/cli-v0.128.1...cli-v0.128.2) (2026-11-24)
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#2801](https://github.com/vibeunion/supacloud/issues/2801)) ([851bd01](https://github.com/vibeunion/supacloud/commit/851bd0109d37d9c6908ef99935a84477039b6496))
+
+
+### Miscellaneous Chores
+
+* release main ([#2798](https://github.com/vibeunion/supacloud/issues/2798)) ([9b2e005](https://github.com/vibeunion/supacloud/commit/9b2e005033d27f30b2c51ae1dcf06d6d1f348892))
+
+## [0.128.1](https://github.com/vibeunion/supacloud/compare/cli-v0.128.0...cli-v0.128.1) (2026-11-24)
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#2780](https://github.com/vibeunion/supacloud/issues/2780)) ([fa8000e](https://github.com/vibeunion/supacloud/commit/fa8000e0c177f15035925937cd18488c92705a64))
+
+## [0.128.0](https://github.com/vibeunion/supacloud/compare/cli-v0.127.1...cli-v0.128.0) (2026-11-24)
+
+
+### Features
+
+* **app:** complete inference and ownership rollout ([#2776](https://github.com/vibeunion/supacloud/issues/2776)) ([4b48472](https://github.com/vibeunion/supacloud/commit/4b484728eecca66f3e2ae3c3c9949e8324900e16))
+
 ## [0.127.1](https://github.com/vibeunion/supacloud/compare/cli-v0.127.0...cli-v0.127.1) (2026-11-23)
 
 

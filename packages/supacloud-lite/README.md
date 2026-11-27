@@ -168,7 +168,7 @@ sso_domains = ["acme.example"]
 
 Lite 支持平铺 SQL 与 `时间戳目录/migration.sql`，执行前检查重复版本和已应用 SQL 的内容漂移；目标绑定复用 `@supacloud/db`，`migrate --json` 可输出不含参数值的校验记录。`--runtime-mode strict` 对齐函数默认限制并拒绝无效配置、缺失函数和未声明的后台任务。`max_heap_bytes` 接受与生产 Edge Runtime 相同的 1 字节到 512 MiB 声明；strict 模式拒绝非法值。Lite 在进程内执行函数，不按该预算采样堆或回收进程。
 
-`/graphql/v1` 使用真正的 `pg_graphql` 扩展和调用者的数据库角色/RLS，不模拟扩展。默认 PGlite 和标准 native 下载包均不包含该扩展；native 可通过 `--postgres-dir` 选择已经安装匹配扩展的 PostgreSQL。配置 `[lite.graphql] enabled = true` 会在运行时启动前验证扩展，`doctor --json` 区分已支持、缺失与尚未验证。
+`/graphql/v1` executes Hasura-shaped reads as SQL under the caller role and RLS. It does not require `pg_graphql`. Mutations, aggregates, subscriptions, and Relay documents are rejected. See the English GraphQL paragraph below.
 
 `doctor --production` 在能力报告之外检查单机生产阻断项和运维义务：strict 运行时、非内存存储、外部身份同源代理、公开地址、数据库/存储目录隔离、状态目录位置和快照新鲜度。阻断项使命令以非零退出码结束；警告项表示必须由部署方承担的运维责任（例如 S3 对象不在快照内、PGlite 容量验证、TLS 必须由反代终止）。
 
@@ -192,7 +192,9 @@ supacloud-lite start \
 ### CLI
 
 ```text
-supacloud-lite start
+supacloud-lite start [--json]
+supacloud-lite handoff
+supacloud-lite complete [--json] [--module-file supabase/db/modules.ts]
 supacloud-lite migrate
 supacloud-lite status
 supacloud-lite keys [--service-role]
@@ -214,7 +216,7 @@ supacloud-lite version
 
 `import` 把本地 Supabase 项目的 config、migrations、seed / `import/data.sql`、Auth 用户、Storage 对象和 Functions 导入 Lite，并打印验收清单。无法在本机核对的行保持未勾选并写明原因。这不是部署。详见 `docs/supabase-import-lab.md`。
 
-首次初始化或 state 目录不存在/为空时，先运行 `supacloud-lite migrate`。`db reset` 只接受已经初始化且保留有效 `secrets.json` 标记的 state；它不会为 reset 创建或覆盖项目 secrets。
+首次初始化或 state 目录不存在/为空时，先运行 `supacloud-lite migrate`。`db reset` 只接受已经初始化且保留有效 `secrets.json` 标记的 state；它不会为 reset 创建或覆盖项目 secrets。`migrate`、`complete`、`db check`、`db reset`、`auth create-user` 会自行打开项目数据库并持有数据目录锁，因此在 `start` 运行期间会以 `database data directory is already in use` 失败：这是单进程单数据库的既有约束，不是缺陷。需要执行这些命令时先停止 Lite 进程。
 
 #### 创建本地 Auth 账号
 
@@ -641,13 +643,23 @@ chmod +x ./supacloud-lite-linux-x64
 
 The single binary still reads the project's `supabase/` directory and writes `.supacloud-lite/` persistent state outside the project; it does not include a web console or Supabase Studio. Linux x64/arm64, macOS x64/arm64, and Windows x64 use separate artifacts and cannot be mixed across operating systems or CPU architectures.
 
+Agent handoff after start. The JSON contains only the project URL, the anon key, and the next commands:
+
+```bash
+bunx supacloud-lite start --json
+bunx supacloud-lite handoff
+bunx supacloud-lite complete --module-file supabase/db/modules.ts
+```
+
+`complete` runs the existing RLS reconcile. Skipping it is not done. The handoff never includes the `service_role` key. `keys --json` and `start --json` reject `--service-role`.
+
 Get the anon key:
 
 ```bash
 bunx supacloud-lite keys
 ```
 
-Print the `service_role` key only when the server side genuinely needs to bypass RLS:
+Print the privileged key only for an operator process that must bypass RLS. Do not pass it to an agent or model context:
 
 ```bash
 bunx supacloud-lite keys --service-role
@@ -735,7 +747,9 @@ automatic discovery of unconfigured providers.
 ### CLI
 
 ```text
-supacloud-lite start
+supacloud-lite start [--json]
+supacloud-lite handoff
+supacloud-lite complete [--json] [--module-file supabase/db/modules.ts]
 supacloud-lite migrate
 supacloud-lite status
 supacloud-lite keys [--service-role]
@@ -757,7 +771,7 @@ supacloud-lite version
 
 `import` loads a local Supabase project's config, migrations, seed or `import/data.sql`, Auth users, Storage objects, and Functions into Lite, then prints a verify checklist. Rows that this machine cannot check stay unchecked with a blocker. This is not a deployment. See `docs/supabase-import-lab.md`.
 
-Run `supacloud-lite migrate` first when initializing a project or when the state directory is missing or empty. `db reset` only accepts initialized state with a valid `secrets.json` marker; it never creates or replaces project secrets for a reset.
+Run `supacloud-lite migrate` first when initializing a project or when the state directory is missing or empty. `db reset` only accepts initialized state with a valid `secrets.json` marker; it never creates or replaces project secrets for a reset. `migrate`, `complete`, `db check`, `db reset` and `auth create-user` open the project database themselves and hold the data-directory lock, so they fail with `database data directory is already in use` while `start` is running. That is the one-process-per-database rule, not a defect: stop the Lite process before running them.
 
 #### Create a Local Auth User
 
@@ -943,11 +957,14 @@ invalid declarations, missing functions and undeclared background work.
 is rejected when invalid in strict mode. Lite does not sample or retire on
 that budget, because functions run in-process.
 
-`/graphql/v1` requires real `pg_graphql` and uses the caller's role/RLS. Neither
-bundled PGlite nor stock native downloads include the extension. Native can use
-an operator-managed installation selected with `--postgres-dir`. Required
-GraphQL fails startup when missing; `doctor --json` reports actual or unverified
-capability. External SupAuth can reuse the shared Elysia verifier through
+`/graphql/v1` serves Hasura-shaped reads (`query_root`, `where`, `order_by`,
+`limit`, and foreign-key fields) as SQL in the caller's transaction, so
+PostgreSQL `GRANT` and RLS apply. A hosted read document of that shape is a
+Lite document. Mutations, aggregates, subscriptions, relationship filters, and
+Relay `*Collection` documents are rejected. Lite does not embed Postrust and
+does not require the `pg_graphql` extension for this route. `doctor --json`
+reports the route as supported once the database is open, and unverified
+before that. External SupAuth can reuse the shared Elysia verifier through
 `createSupAuthLiteIdentity` and an explicit application-owned local user mapping.
 
 When the browser application and the identity service have different origins and

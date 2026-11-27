@@ -17,7 +17,6 @@ test("public integration fixtures initialize without unavailable fork PR secrets
   const services = object(integration.services);
   for (const [name, image] of [
     ["postgres", "supabase/postgres:17.11.0.011"],
-    ["postgrest", "postgrest/postgrest:v16.6"],
     ["gotrue", "supabase/gotrue:v2.198.0"],
   ]) {
     const service = object(services[name!]);
@@ -25,6 +24,10 @@ test("public integration fixtures initialize without unavailable fork PR secrets
     expect(service.credentials).toBeUndefined();
     expect(service.env).toBeDefined();
   }
+  expect(services.postgrest).toBeUndefined();
+  const needs = integration.needs;
+  const needList = Array.isArray(needs) ? needs : [needs];
+  expect(needList).toContain("postrust-patched-binary");
   expect(integration.if).toBeUndefined();
 });
 
