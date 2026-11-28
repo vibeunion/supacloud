@@ -5263,12 +5263,28 @@ install_image_service_binary() {
         ensure_bun_version || return 1
     fi
 
-    log_info "Building supacloud-image with Bun..."
+    local bun_target
+    local image_outfile
+    case "$arch" in
+        amd64)
+            bun_target="bun-linux-x64"
+            image_outfile="supacloud-image-linux-amd64"
+            ;;
+        arm64)
+            bun_target="bun-linux-arm64"
+            image_outfile="supacloud-image-linux-arm64"
+            ;;
+    esac
+
+    log_info "Building supacloud-image for target ${bun_target} with Bun..."
     local temp_out
     temp_out=$(mktemp -d)
     trap 'rm -rf "${temp_out:-}"' RETURN
-    OUT_DIR="$temp_out" "${SCRIPT_DIR}/scripts/build_supacloud_image.sh" || return 1
-    install -m 0755 "${temp_out}/supacloud-image" "$target"
+    SUPACLOUD_IMAGE_TARGET="$bun_target" \
+        SUPACLOUD_IMAGE_OUTFILE="$image_outfile" \
+        OUT_DIR="$temp_out" \
+        "${SCRIPT_DIR}/scripts/build_supacloud_image.sh" || return 1
+    install -m 0755 "${temp_out}/${image_outfile}" "$target"
     log_info "Installed supacloud-image to $target"
 }
 
