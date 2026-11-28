@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.143.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.2...management-api-v0.143.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **release:** include native image assets in manifest ([#2878](https://github.com/vibeunion/supacloud/issues/2878)) ([a9e82bd](https://github.com/vibeunion/supacloud/commit/a9e82bd929bec61edf6bce5547c9110228b30e04))
+
 ## [0.143.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.1...management-api-v0.143.2) (2026-11-28)
 
 
