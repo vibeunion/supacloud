@@ -44,7 +44,7 @@ PostgREST remains a per-tenant process. Authentication supports two explicit pro
 - **Local mode (default):** the project owns its own `gotrue` process and `auth` schema.
 - **SupAuth shared mode:** `SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>` designates one project as the authentication authority. Other projects do not start local GoTrue; their public `/auth/v1` traffic is routed to the owner's GoTrue runtime.
 
-In local mode, we spin up unique `postgrest` and `gotrue` processes dynamically using `systemd` templates (`supacloud-pgrst@.service` and `supacloud-gotrue@.service`):
+In local mode, we spin up unique `postgrest` and `gotrue` processes dynamically using `systemd` templates (`supacloud-postrust@.service` and `supacloud-gotrue@.service`):
 - They bind to unique deterministically generated ports (e.g., PostgREST starts from 3100, GoTrue starts from 4100).
 - They connect securely to the tenant's isolated Postgres database (`supa_<ref>`) using unique credentials.
 - They possess isolated `JWT_SECRET`s to ensure cryptographic boundary security (users from Tenant A cannot authenticate into Tenant B).

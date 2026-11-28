@@ -15,7 +15,7 @@ services:
     depends_on:
       - postgres
       - gotrue
-      - postgrest
+      - postrust
       - management-api
       - edge-runtime
     networks:
@@ -75,8 +75,12 @@ services:
     networks:
       - supacloud-dev
 
-  postgrest:
-    image: postgrest/postgrest:v16.4
+  postrust:
+    build:
+      context: ../..
+      dockerfile: docker/self-host/postrust/Dockerfile
+    image: supacloud-postrust:3.4.0-null-rpc
+    pull_policy: build
     restart: always
     environment:
       PGRST_DB_URI: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres

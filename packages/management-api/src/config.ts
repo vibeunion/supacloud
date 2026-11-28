@@ -326,7 +326,7 @@ export const config: Config = {
   jitDatabaseGatewayPublicHost: getEnv("JIT_DATABASE_GATEWAY_PUBLIC_HOST", pgHost),
   jitDatabaseGatewayPortRange: getEnv("JIT_DATABASE_GATEWAY_PORT_RANGE", "6600-6699"),
   minDiskGb: Number(getEnv("MIN_DISK_GB", "10")),
-  postgrestBin: getEnv("POSTGREST_BIN", "/usr/local/bin/postgrest"),
+  postgrestBin: getEnv("POSTGREST_BIN", "/usr/local/bin/postrust"),
   postgrestRts: getEnv("POSTGREST_RTS", "-N1 -M256m -I0.5 -A4m"),
   postgrestMemoryMax: getEnv("POSTGREST_MEMORY_MAX", "384M"),
   postgrestCpuWeight: Number(getEnv("POSTGREST_CPU_WEIGHT", "40")),

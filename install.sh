@@ -2217,7 +2217,7 @@ cleanup_legacy_supabase_compose_stack() {
         done
         if [[ ${#leftovers[@]} -gt 0 ]]; then
             log_warn "Leaving possible legacy data-plane containers in place: ${leftovers[*]}"
-            log_warn "After confirming per-project supacloud-pgrst@*/supacloud-gotrue@* services are healthy, rerun with SUPACLOUD_REMOVE_LEGACY_DATA_PLANE=true to remove them."
+            log_warn "After confirming per-project supacloud-postrust@*/supacloud-gotrue@* services are healthy, rerun with SUPACLOUD_REMOVE_LEGACY_DATA_PLANE=true to remove them."
         fi
     fi
 }
@@ -3015,7 +3015,7 @@ install_systemd_unit_broker() {
 
 install_postgrest_launcher() {
     local launcher_src="${SCRIPT_DIR}/scripts/lib/postgrest_launcher.sh"
-    local launcher_target="/usr/local/libexec/supacloud/postgrest-launcher"
+    local launcher_target="/usr/local/libexec/supacloud/postrust-launcher"
 
     if [[ ! -f "$launcher_src" ]]; then
         log_error "PostgREST launcher asset is missing"
@@ -3023,6 +3023,25 @@ install_postgrest_launcher() {
     fi
 
     install -D -m 0755 "$launcher_src" "$launcher_target"
+}
+
+install_postgrest_watchdog() {
+    local systemd_src="${SCRIPT_DIR}/infrastructure/systemd"
+    local service_src="${systemd_src}/supacloud-postgrest-watchdog.service"
+    local timer_src="${systemd_src}/supacloud-postgrest-watchdog.timer"
+    local service_target="/etc/systemd/system/supacloud-postgrest-watchdog.service"
+    local timer_target="/etc/systemd/system/supacloud-postgrest-watchdog.timer"
+
+    [[ -f "$service_src" && -f "$timer_src" ]] || {
+        log_error "PostgREST watchdog systemd assets are missing"
+        return 1
+    }
+
+    install -m 0644 "$service_src" "$service_target"
+    install -m 0644 "$timer_src" "$timer_target"
+    systemctl daemon-reload
+    systemctl enable --now supacloud-postgrest-watchdog.timer \
+        || log_warn "PostgREST watchdog timer start failed; check journalctl -u supacloud-postgrest-watchdog.service"
 }
 
 install_realtime_file() {
@@ -3372,7 +3391,7 @@ capture_management_api_install() {
         supacloud_capture_file_snapshot /etc/systemd/system/supacloud-tenant-user@.service "${transaction_dir}/tenant-user-unit" &&
         supacloud_capture_file_snapshot /usr/local/libexec/supacloud/systemd-unit "${transaction_dir}/systemd-unit-helper" &&
         supacloud_capture_file_snapshot /etc/systemd/system/supacloud-systemd-unit@.service "${transaction_dir}/systemd-unit-unit" &&
-        supacloud_capture_file_snapshot /usr/local/libexec/supacloud/postgrest-launcher "${transaction_dir}/postgrest-launcher" &&
+        supacloud_capture_file_snapshot /usr/local/libexec/supacloud/postrust-launcher "${transaction_dir}/postgrest-launcher" &&
         capture_management_edge_runtime_source_state "${transaction_dir}/edge-source-prior" &&
         capture_management_edge_runtime_service_state "${transaction_dir}/edge-service-prior"
 }
@@ -3420,7 +3439,7 @@ recover_management_api_install() {
     supacloud_restore_file_snapshot /etc/systemd/system/supacloud-tenant-user@.service "${transaction_dir}/tenant-user-unit" || return 1
     supacloud_restore_file_snapshot /usr/local/libexec/supacloud/systemd-unit "${transaction_dir}/systemd-unit-helper" || return 1
     supacloud_restore_file_snapshot /etc/systemd/system/supacloud-systemd-unit@.service "${transaction_dir}/systemd-unit-unit" || return 1
-    supacloud_restore_file_snapshot /usr/local/libexec/supacloud/postgrest-launcher "${transaction_dir}/postgrest-launcher" || return 1
+    supacloud_restore_file_snapshot /usr/local/libexec/supacloud/postrust-launcher "${transaction_dir}/postgrest-launcher" || return 1
     if [[ "$keep_current_env" != "true" ]]; then
         supacloud_restore_file_snapshot "$MANAGEMENT_ENV_FILE" "${transaction_dir}/env" || return 1
     fi
@@ -3933,29 +3952,21 @@ install_management_api() {
     rm -rf "$management_transaction_dir"
     trap - ERR EXIT HUP INT TERM
 
-    local SYSTEMD_SRC="${SCRIPT_DIR}/infrastructure/systemd"
-    if [[ -f "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.service" ]]; then
-        cp "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.service" /etc/systemd/system/supacloud-postgrest-watchdog.service
-    fi
-    if [[ -f "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.timer" ]]; then
-        cp "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.timer" /etc/systemd/system/supacloud-postgrest-watchdog.timer
-    fi
-    if [[ -f /etc/systemd/system/supacloud-postgrest-watchdog.timer ]]; then
-        systemctl enable supacloud-postgrest-watchdog.timer
-        systemctl start supacloud-postgrest-watchdog.timer || log_warn "PostgREST watchdog timer start failed, please check journalctl -u supacloud-postgrest-watchdog.service"
-    fi
+    install_postgrest_watchdog
 
-    # 7a. Upgrade the shared PostgREST binary as one global runtime transaction.
-    local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postgrest}"
-    local POSTGREST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
-    log_info "Verifying PostgREST ${POSTGREST_VERSION} with staged upgrade and rollback protection..."
-    supacloud_upgrade_postgrest_binary "$POSTGREST_BIN" || {
-        log_error "PostgREST ${POSTGREST_VERSION} upgrade failed"
+    # Install or attest only the pinned Postrust runtime. The installer never
+    # downloads a PostgREST release or restores the legacy binary path.
+    local POSTRUST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
+    local POSTRUST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
+    log_info "Installing Postrust ${POSTRUST_VERSION} (PostgREST-compatible REST runtime)..."
+    POSTGREST_BIN="$POSTRUST_BIN" POSTGREST_VERSION="$POSTRUST_VERSION" \
+        supacloud_upgrade_postgrest_binary "$POSTRUST_BIN" || {
+        log_error "Postrust ${POSTRUST_VERSION} installation failed"
         return 1
     }
-    log_info "PostgREST ${POSTGREST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
+    log_info "Postrust ${POSTRUST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
 
-    # 7b. Upgrade GoTrue only from this explicit install/upgrade transaction.
+    # Upgrade GoTrue only from this explicit install/upgrade transaction.
     local GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
     local GOTRUE_VERSION="${GOTRUE_VERSION:-$SUPACLOUD_GOTRUE_DEFAULT_VERSION}"
     log_info "Verifying GoTrue ${GOTRUE_VERSION} with staged upgrade and rollback protection..."

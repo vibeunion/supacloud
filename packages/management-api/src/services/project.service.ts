@@ -494,7 +494,7 @@ export class ProjectService {
       gatewaySystemd,
       realtimeDocker,
     ] = await Promise.all([
-      checkService(`supacloud-pgrst@${ref}`),
+      checkService(`supacloud-postrust@${ref}`),
       checkService(`supacloud-gotrue@${ref}`),
       checkService("supacloud-realtime"),
       checkService("supacloud-caddy"),

@@ -985,9 +985,9 @@ async function cleanupOrphanServices() {
     activeProjects.map((p: Record<string, unknown>) => p.ref),
   );
 
-  // List running supacloud-gotrue and supacloud-pgrst services
+  // List running supacloud-gotrue and supacloud-postrust services
   const result =
-    await $`systemctl list-units 'supacloud-gotrue@*' 'supacloud-pgrst@*' --all --plain --no-pager`
+    await $`systemctl list-units 'supacloud-gotrue@*' 'supacloud-postrust@*' --all --plain --no-pager`
       .nothrow()
       .quiet();
   const output = result.text();

@@ -50,7 +50,7 @@ describe("readCurrentPostgrestGeneration", () => {
     });
 
     const expectedRevision = postgrestConfigRevision(PROJECT_REF, legacyContent);
-    const pointerPath = join(directory, `${PROJECT_REF}_postgrest.current`);
+    const pointerPath = join(directory, `${PROJECT_REF}_postrust.current`);
     const generationPath = join(directory, generation.pointerTarget);
 
     expect(generation.revision).toBe(expectedRevision);

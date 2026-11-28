@@ -859,15 +859,6 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-      postgrest:
-        image: postgrest/postgrest:v16.4
-        ports:
-          - 3000:3000
-        env:
-          PGRST_DB_URI: postgres://supabase_admin:postgres@postgres:5432/postgres
-          PGRST_DB_SCHEMA: public
-          PGRST_DB_ANON_ROLE: anon
-          PGRST_JWT_SECRET: super-secret-jwt-token-with-at-least-32-characters-long
       gotrue:
         image: supabase/gotrue:v2.197.0
         ports:
@@ -954,6 +945,29 @@ jobs:
           cache-from: type=gha,scope=caddy-integration
           cache-to: type=gha,scope=caddy-integration,mode=max,ignore-error=true
 
+      - name: Build Postrust integration image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/self-host/postrust/Dockerfile
+          load: true
+          push: false
+          tags: supacloud-postrust:3.4.0-null-rpc
+          cache-from: type=gha,scope=postrust-integration
+          cache-to: type=gha,scope=postrust-integration,mode=max,ignore-error=true
+
+      - name: Start Postrust fixture
+        run: |
+          docker run --detach --rm \
+            --name supacloud-ci-postrust \
+            --publish 127.0.0.1:3000:3000 \
+            --add-host host.docker.internal:host-gateway \
+            --env PGRST_DB_URI=postgres://supabase_admin:postgres@host.docker.internal:5432/postgres \
+            --env PGRST_DB_SCHEMAS=public,storage,graphql_public \
+            --env PGRST_DB_ANON_ROLE=anon \
+            --env PGRST_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long \
+            supacloud-postrust:3.4.0-null-rpc
+
       - name: Start MinIO fixture
         run: |
           docker run --detach --rm \
@@ -1013,6 +1027,22 @@ jobs:
 
       - name: Wait for CI services
         run: |
+          echo "Waiting for Postrust container to be ready..."
+          postrust_ready=false
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:3000/ >/dev/null 2>&1; then
+              echo "✅ Postrust container is ready"
+              postrust_ready=true
+              break
+            fi
+            echo "  Attempt $i/60: Postrust not ready, waiting 2s..."
+            sleep 2
+          done
+          if [ "${postrust_ready}" != "true" ]; then
+            echo "::error title=Postrust service not ready::Postrust did not become reachable on :3000"
+            docker logs --tail 200 supacloud-ci-postrust || true
+            exit 1
+          fi
           echo "Waiting for Realtime container to be ready..."
           JWT_SECRET="super-secret-jwt-token-with-at-least-32-characters-long"
           # Realtime v2.111+ validates Bearer tokens as HS256 JWTs signed with API_JWT_SECRET;
@@ -1084,7 +1114,8 @@ jobs:
 
       - name: Restart flaky services
         run: |
-          echo "Restarting Auth and Realtime Containers..."
+          echo "Restarting Postrust, Auth, and Realtime Containers..."
+          docker restart supacloud-ci-postrust || true
           docker start $(docker ps -a -q --filter "ancestor=supabase/gotrue:v2.197.0") || true
           docker start "${{ job.services.realtime.id }}" || true
           sleep 4

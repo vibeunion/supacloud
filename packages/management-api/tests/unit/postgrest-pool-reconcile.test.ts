@@ -57,7 +57,7 @@ function generation(content: string): PostgrestPoolGeneration {
   const revision = postgrestConfigRevision(PROJECT_REF, canonicalContent);
   return {
     content: canonicalContent,
-    pointerTarget: `${PROJECT_REF}_postgrest.d/${revisionHex(revision)}.conf`,
+    pointerTarget: `${PROJECT_REF}_postrust.d/${revisionHex(revision)}.conf`,
     revision,
   };
 }

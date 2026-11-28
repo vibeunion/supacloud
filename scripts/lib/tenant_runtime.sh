@@ -11,7 +11,7 @@ PROJECT_REF="${2:-}"
 
 # Configuration
 TENANT_CONFIG_DIR="${TENANT_CONFIG_DIR:-/etc/supabase/tenants}"
-POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postgrest}"
+POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
 GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
 PG_HOST="${PG_HOST:-${POSTGRES_HOST:-localhost}}"
 PG_PORT="${PG_PORT:-${POSTGRES_PORT:-6432}}"
@@ -22,17 +22,34 @@ SUPACLOUD_META_DB="${SUPACLOUD_META_DB:-supacloud_meta}"
 POSTGREST_RTS="${POSTGREST_RTS:--N1 -M256m -I0.5 -A4m}"
 POSTGREST_MEMORY_MAX="${POSTGREST_MEMORY_MAX:-384M}"
 POSTGREST_CPU_WEIGHT="${POSTGREST_CPU_WEIGHT:-40}"
-POSTGREST_DEFAULT_VERSION="v16.4"
-POSTGREST_X86_64_SHA256="b47ecc82fce1dcebbbc4183d839e52f07f7630c9d7ad0f54db753d1939299354"
-POSTGREST_ARM64_SHA256="bf544f94f305a1ff37d82f5ef1298d584f1f98b51dfd8182d1437a02073d8731"
+POSTGREST_DEFAULT_VERSION="v3.4.0+supacloud.1"
+# The host default is the pinned Postrust temporary layer. The official
+# unpatched Postrust artifact is never accepted.
+# shellcheck source=postrust_pin.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postrust_pin.sh"
+# Postrust v3.4.0 publishes no official linux/arm64 image or release binary.
 GOTRUE_DEFAULT_VERSION="v2.197.0"
 
 postgrest_binary_version() {
     local binary_path="$1"
-    local version
-    [ -x "$binary_path" ] || return 1
+    local stamp="${binary_path}.postrust-version" version checksum actual magic
+    [ -x "$binary_path" ] && [ -f "$binary_path" ] && [ ! -L "$binary_path" ] || return 1
+    if [ -f "$stamp" ] && [ ! -L "$stamp" ]; then
+        {
+            IFS= read -r version
+            IFS= read -r checksum
+        } < "$stamp" || return 1
+        if [[ "$version" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?([+-][A-Za-z0-9._-]+)?$ \
+            && "$checksum" =~ ^[0-9a-f]{64}$ ]]; then
+            actual=$(sha256sum "$binary_path" | awk '{print $1}' | tr '[:upper:]' '[:lower:]') || return 1
+            [ "$actual" = "$checksum" ] && printf '%s' "$version" && return 0
+        fi
+    fi
+    magic=$(od -An -t x1 -N 2 -- "$binary_path" | tr -d ' \n') || return 1
+    [ "$magic" = "2321" ] || return 1
     version=$("$binary_path" --version 2>/dev/null | head -1) || return 1
     version="${version#PostgREST }"
+    version="${version#postrust }"
     version="${version#v}"
     [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([+-][A-Za-z0-9._-]+)?$ ]] || return 1
     printf 'v%s' "$version"
@@ -108,12 +125,12 @@ is_management_api_managed_file() {
 
 management_postgrest_generation() {
     local ref="$1"
-    local pointer="${TENANT_CONFIG_DIR}/${ref}_postgrest.current"
+    local pointer="${TENANT_CONFIG_DIR}/${ref}_postrust.current"
     local pointer_target pointer_bytes generation
     [ -f "$pointer" ] && [ ! -L "$pointer" ] || return 1
     pointer_bytes=$(wc -c < "$pointer") || return 1
     IFS= read -r pointer_target < "$pointer" || return 1
-    [[ "$pointer_target" =~ ^${ref}_postgrest\.d/[a-f0-9]{64}\.conf$ \
+    [[ "$pointer_target" =~ ^${ref}_postrust\.d/[a-f0-9]{64}\.conf$ \
         && "$pointer_bytes" -eq $((${#pointer_target} + 1)) ]] || return 1
     generation="${TENANT_CONFIG_DIR}/${pointer_target}"
     [ -f "$generation" ] && [ ! -L "$generation" ] \
@@ -161,8 +178,8 @@ preserve_management_api_config_if_present() {
     local shared_marker
     shared_marker=$(shared_auth_marker_path "$ref")
 
-    if { [ -e "${TENANT_CONFIG_DIR}/${ref}_postgrest.current" ] \
-        || [ -L "${TENANT_CONFIG_DIR}/${ref}_postgrest.current" ]; } \
+    if { [ -e "${TENANT_CONFIG_DIR}/${ref}_postrust.current" ] \
+        || [ -L "${TENANT_CONFIG_DIR}/${ref}_postrust.current" ]; } \
         && ! management_postgrest_generation "$ref"; then
         echo "ERROR: Managed PostgREST generation for ${ref} is invalid; re-apply it through SupaCloud Management API" >&2
         return 1
@@ -717,19 +734,34 @@ ensure_postgrest() {
         return 1
     }
 
-    if command -v postgrest &>/dev/null; then
-        POSTGREST_BIN=$(command -v postgrest)
+    if command -v postrust &>/dev/null; then
+        POSTGREST_BIN=$(command -v postrust)
     fi
     local installed_version
     installed_version=$(postgrest_binary_version "$POSTGREST_BIN") || {
-        echo "ERROR: PostgREST is missing or has no readable version at $POSTGREST_BIN; run the explicit SupaCloud installer/upgrade" >&2
+        echo "ERROR: Postrust is missing or has no readable version at $POSTGREST_BIN; run the explicit SupaCloud installer/upgrade" >&2
         return 1
     }
     if [ "$installed_version" = "$version" ]; then
+        local magic actual_sha
+        magic=$(od -An -t x1 -N 2 -- "$POSTGREST_BIN" | tr -d ' \n') || return 1
+        if [ "$magic" != "2321" ]; then
+            if [ "$version" = "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" ]; then
+                actual_sha=$(sha256sum "$POSTGREST_BIN" | awk '{print $1}' | tr '[:upper:]' '[:lower:]') || return 1
+                [ "$actual_sha" = "$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256" ] || {
+                    echo "ERROR: Postrust ${version} at $POSTGREST_BIN does not match the pinned temporary binary" >&2
+                    return 1
+                }
+            elif [ "$version" = "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" ] \
+                && ! supacloud_postrust_patch_stamp_matches "$POSTGREST_BIN"; then
+                echo "ERROR: Postrust ${version} at $POSTGREST_BIN is missing the pinned SupaCloud patch stamp" >&2
+                return 1
+            fi
+        fi
         return 0
     fi
     if [ "$installed_version" != "$version" ]; then
-        echo "ERROR: PostgREST $installed_version does not match required $version; run the explicit SupaCloud installer/upgrade" >&2
+        echo "ERROR: Postrust $installed_version does not match required $version; run the explicit SupaCloud installer/upgrade" >&2
         return 1
     fi
 }
@@ -991,10 +1023,10 @@ systemd_unit_has_canonical_start_limits() {
 }
 
 install_systemd_template() {
-    local pgrst_unit="/etc/systemd/system/supacloud-pgrst@.service"
+    local pgrst_unit="/etc/systemd/system/supacloud-postrust@.service"
     if [ ! -f "$pgrst_unit" ] \
         || grep -Eq -- '-M30m|MemoryMax=45M|^User=nobody$|^EnvironmentFile=/etc/supabase/tenants/%i\.env$' "$pgrst_unit" \
-        || ! grep -Fq 'ExecStart=/usr/local/libexec/supacloud/postgrest-launcher %i' "$pgrst_unit" \
+        || ! grep -Fq 'ExecStart=/usr/local/libexec/supacloud/postrust-launcher %i' "$pgrst_unit" \
         || ! systemd_unit_has_canonical_start_limits "$pgrst_unit"; then
         cat > "$pgrst_unit" <<EOF
 [Unit]
@@ -1016,7 +1048,7 @@ Environment="SUPACLOUD_POSTGREST_CONFIG_DIR=${TENANT_CONFIG_DIR}"
 Environment="SUPACLOUD_POSTGREST_CONFIG_TRUST_ROOT=$(dirname "$TENANT_CONFIG_DIR")"
 Environment="SUPACLOUD_POSTGREST_BINARY_TRUST_ROOT=$(dirname "$(dirname "$POSTGREST_BIN")")"
 Environment="SUPACLOUD_POSTGREST_CONTROL_UID=0"
-ExecStart=/usr/local/libexec/supacloud/postgrest-launcher %i +RTS ${POSTGREST_RTS} -RTS
+ExecStart=/usr/local/libexec/supacloud/postrust-launcher %i +RTS ${POSTGREST_RTS} -RTS
 Restart=on-failure
 RestartSec=5
 
@@ -1096,8 +1128,8 @@ start_runtime() {
     generate_tenant_config "$ref" "$pgrst_port" "$gotrue_port"
 
     # Start systemd services
-    systemctl enable "supacloud-pgrst@${ref}" 2>/dev/null || true
-    systemctl start "supacloud-pgrst@${ref}"
+    systemctl enable "supacloud-postrust@${ref}" 2>/dev/null || true
+    systemctl start "supacloud-postrust@${ref}"
     
     if [ "$shared_auth" = true ]; then
         stop_shared_gotrue_checked "$ref"
@@ -1153,8 +1185,8 @@ stop_runtime() {
     local preserve_config=false
     if should_preserve_runtime_config_on_stop "$ref"; then preserve_config=true; fi
 
-    systemctl stop "supacloud-pgrst@${ref}" 2>/dev/null || true
-    systemctl disable "supacloud-pgrst@${ref}" 2>/dev/null || true
+    systemctl stop "supacloud-postrust@${ref}" 2>/dev/null || true
+    systemctl disable "supacloud-postrust@${ref}" 2>/dev/null || true
     
     systemctl stop "supacloud-gotrue@${ref}" 2>/dev/null || true
     systemctl disable "supacloud-gotrue@${ref}" 2>/dev/null || true
@@ -1166,8 +1198,8 @@ stop_runtime() {
 
     rm -rf "${TENANT_CONFIG_DIR}/${ref}.env" \
         "${TENANT_CONFIG_DIR}/${ref}.conf" \
-        "${TENANT_CONFIG_DIR}/${ref}_postgrest.current" \
-        "${TENANT_CONFIG_DIR}/${ref}_postgrest.d" \
+        "${TENANT_CONFIG_DIR}/${ref}_postrust.current" \
+        "${TENANT_CONFIG_DIR}/${ref}_postrust.d" \
         "${TENANT_CONFIG_DIR}/${ref}_gotrue.env" \
         "${TENANT_CONFIG_DIR}/${ref}_gotrue.d" \
         "$(shared_auth_marker_path "$ref")"
@@ -1181,7 +1213,7 @@ restart_runtime() {
     local shared_auth=false
     if is_shared_auth_runtime "$ref"; then shared_auth=true; fi
 
-    if systemctl is-active "supacloud-pgrst@${ref}" >/dev/null 2>&1 || systemctl is-active "supacloud-gotrue@${ref}" >/dev/null 2>&1; then
+    if systemctl is-active "supacloud-postrust@${ref}" >/dev/null 2>&1 || systemctl is-active "supacloud-gotrue@${ref}" >/dev/null 2>&1; then
         # Bug Fix: Before restart, also need to ensure binary and systemd template exist, prevent crash if .service not allocated
         ensure_postgrest
         if [ "$shared_auth" = false ]; then ensure_gotrue; fi
@@ -1195,7 +1227,7 @@ restart_runtime() {
         
         generate_tenant_config "$ref" "$pgrst_port" "$gotrue_port"
         
-        systemctl restart "supacloud-pgrst@${ref}"
+        systemctl restart "supacloud-postrust@${ref}"
         if [ "$shared_auth" = true ]; then
             stop_shared_gotrue_checked "$ref"
         else
@@ -1217,7 +1249,7 @@ check_status() {
     local pgrst_running=false
     local gotrue_running=false
     
-    systemctl is-active "supacloud-pgrst@${ref}" >/dev/null 2>&1 && pgrst_running=true
+    systemctl is-active "supacloud-postrust@${ref}" >/dev/null 2>&1 && pgrst_running=true
     systemctl is-active "supacloud-gotrue@${ref}" >/dev/null 2>&1 && gotrue_running=true
 
     if [ "$pgrst_running" = true ] || [ "$gotrue_running" = true ]; then

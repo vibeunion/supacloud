@@ -12,7 +12,7 @@ const JOURNAL_UNITS = [
   "supacloud-realtime.service",
   "patroni.service",
   "supacloud-gotrue@*.service",
-  "supacloud-pgrst@*.service",
+  "supacloud-postrust@*.service",
   "supacloud-storage@*.service",
   "supacloud-postgres@*.service",
 ] as const;

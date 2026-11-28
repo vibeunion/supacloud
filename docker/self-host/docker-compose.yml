@@ -68,8 +68,12 @@ services:
       GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: ${WEBAUTHN_RP_DISPLAY_NAME:-SupaCloud}
       GOTRUE_WEBAUTHN_RP_ORIGINS: ${WEBAUTHN_RP_ORIGINS:-${STUDIO_URL}}
 
-  postgrest:
-    image: postgrest/postgrest:v16.4
+  postrust:
+    build:
+      context: ../..
+      dockerfile: docker/self-host/postrust/Dockerfile
+    image: supacloud-postrust:3.4.0-null-rpc
+    pull_policy: build
     restart: unless-stopped
     depends_on:
       postgres:

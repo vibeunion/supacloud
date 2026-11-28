@@ -1298,7 +1298,7 @@ describe("runtime companion version assets", () => {
     expect(upgrade).not.toContain(".tar.gz");
   });
 
-  test("installer upgrades PostgREST globally while tenant starts only attest pinned runtimes", () => {
+  test("installer installs pinned Postrust and re-enables the watchdog", () => {
     const installer = readRepoFile("install.sh");
     const runtime = readRepoFile("scripts/lib/tenant_runtime.sh");
     const gotrueUpgrade = readRepoFile("scripts/lib/gotrue_upgrade.sh");
@@ -1310,14 +1310,19 @@ describe("runtime companion version assets", () => {
     expect(runtime).toContain("run the explicit SupaCloud installer/upgrade");
     expect(runtime).toContain("POSTGREST_VERSION must be a v-prefixed release");
     expect(installer).toContain('source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"');
-    expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTGREST_BIN"');
-    expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-static-x86-64"');
-    expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-static-aarch64"');
+    expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTRUST_BIN"');
+    expect(installer).not.toContain("verify_existing_postgrest_runtime");
+    expect(installer).toContain("/usr/local/bin/postrust");
+    expect(installer).toContain("install_postgrest_watchdog");
+    expect(installer).toContain("systemctl enable --now supacloud-postgrest-watchdog.timer");
+    expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-amd64"');
+    expect(postgrestUpgrade).toContain("publishes no official linux/arm64 image");
     expect(postgrestUpgrade).toContain('supacloud_postgrest_active_units > "$active_units"');
     expect(postgrestUpgrade).toContain('supacloud_stop_postgrest_units "$active_units" "$stopped_units"');
     expect(postgrestUpgrade).toContain('supacloud_restart_postgrest_units "$active_units" "$binary_path" "$target_version"');
     expect(postgrestUpgrade).toContain("supacloud_rollback_postgrest_upgrade");
     expect(postgrestUpgrade).toContain("expected v-prefixed release");
+    expect(postgrestUpgrade).toContain("SUPACLOUD_POSTRUST_TEMPORARY_VERSION");
 
     expect(readShellConstant(runtime, "GOTRUE_DEFAULT_VERSION")).toBe(
       readShellConstant(gotrueUpgrade, "SUPACLOUD_GOTRUE_DEFAULT_VERSION"),
@@ -1376,7 +1381,7 @@ describe("runtime companion version assets", () => {
     expect(installer).toContain('CADDY_VERSION:-2.11.4');
     expect(caddyBuilder).toContain('CADDY_VERSION="${CADDY_VERSION:-v2.11.4}"');
 
-    expect(runtime).toContain('POSTGREST_DEFAULT_VERSION="v16.4"');
+    expect(runtime).toContain('POSTGREST_DEFAULT_VERSION="v3.4.0+supacloud.1"');
     expect(runtime).toContain('GOTRUE_DEFAULT_VERSION="v2.197.0"');
     const realtimeDigest =
       "sha256:7a6d995635f747b566079e51b1a1388dded8b2d0dfef1eda5afe98f6c9e5567e";
@@ -1408,9 +1413,10 @@ describe("runtime companion version assets", () => {
     for (const compose of [devCompose, selfHostCompose]) {
       expect(compose).toContain("image: supacloud-caddy:2.11.4-ratelimit");
       expect(compose).toContain("supabase/gotrue:v2.197.0");
-      expect(compose).toContain("postgrest/postgrest:v16.4");
+      expect(compose).toContain("supacloud-postrust:3.4.0-null-rpc");
     }
-    expect(workflow).toContain("postgrest/postgrest:v16.4");
+    expect(workflow).toContain("tags: supacloud-postrust:3.4.0-null-rpc");
+    expect(workflow).not.toContain("postgrest/postgrest:v16.4");
     expect(workflow).toContain("supabase/gotrue:v2.197.0");
     expect(postgresDockerfile).toContain("FROM postgres:18-bookworm");
     expect(devCompose).toContain("context: ../self-host/postgres");
@@ -1435,7 +1441,7 @@ describe("runtime companion version assets", () => {
     expect(readDocumentedComponentVersion(upgradeNotes, "GoTrue")).toBe(
       readShellConstant(gotrueUpgrade, "SUPACLOUD_GOTRUE_DEFAULT_VERSION"),
     );
-    expect(readDocumentedComponentVersion(upgradeNotes, "PostgREST")).toBe(
+    expect(readDocumentedComponentVersion(upgradeNotes, "Postrust")).toBe(
       readShellConstant(tenantRuntime, "POSTGREST_DEFAULT_VERSION"),
     );
     expect(readDocumentedComponentVersion(upgradeNotes, "Realtime")).toBe(
