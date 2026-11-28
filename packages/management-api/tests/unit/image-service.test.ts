@@ -64,6 +64,7 @@ test("scripts/build_supacloud_image.sh compiles the Bun service", () => {
   expect(buildScript).toContain("--cpu");
   expect(buildScript).toContain("@napi-rs/image-linux-x64-gnu");
   expect(buildScript).toContain("@napi-rs/canvas-linux-x64-gnu");
+  expect(buildScript).not.toContain("SHA256SUMS.${OUTFILE}");
   expect(buildScript).not.toContain("cargo build");
 });
 
