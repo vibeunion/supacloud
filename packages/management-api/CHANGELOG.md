@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.143.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.1...management-api-v0.143.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **release:** avoid extra image checksum assets ([#2876](https://github.com/vibeunion/supacloud/issues/2876)) ([0d937a2](https://github.com/vibeunion/supacloud/commit/0d937a2b20ea5533d20ce51db38f0301a3268880))
+
 ## [0.143.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.0...management-api-v0.143.1) (2026-11-28)
 
 
