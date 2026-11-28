@@ -738,8 +738,8 @@ ensure_postgrest() {
         return 1
     }
 
-    if command -v postgrest &>/dev/null; then
-        POSTGREST_BIN=$(command -v postgrest)
+    if command -v postrust &>/dev/null; then
+        POSTGREST_BIN=$(command -v postrust)
     fi
     local installed_version
     installed_version=$(postgrest_binary_version "$POSTGREST_BIN") || {
