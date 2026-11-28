@@ -160,6 +160,12 @@ describe("signed release manifest", () => {
     expect(workflow.match(/id: attest-(?:management|edge-runtime)-release/g)).toHaveLength(2);
     expect(managementPackage).toContain('"release:manifest"');
     expect(edgePackage).toContain('"release:manifest"');
+    expect(releaseAssetNames("management-api")).toEqual(expect.arrayContaining([
+      "supacloud-image-linux-amd64",
+      "supacloud-image-linux-arm64",
+      "supacloud-image-macos-amd64",
+      "supacloud-image-macos-arm64",
+    ]));
   });
 
   test("Management CLI exposes the exact offline component contract without probing Edge version", () => {
