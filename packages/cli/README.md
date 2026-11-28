@@ -73,6 +73,10 @@ business policy remains explicit.
 never automatically migrates or seeds. The command recipe includes a durable host.
 `app verify-plan --target <module>` lists focused single-file tests without
 executing them; missing ownership or tests never falls back to the whole suite.
+`app verify --changed --format json` reads the Git worktree, identifies affected
+modules from the compiled graph, and runs only their colocated tests. It requires
+`--changed`, skips tests after a compiler/artifact/database-source failure, and
+returns machine-readable `next` repair commands instead of guessing a full suite.
 
 `app compile` and `app check` resolve `supacloud.config.ts` from `--root` (the
 project directory). `app check` runs the complete compiler and artifact-drift
