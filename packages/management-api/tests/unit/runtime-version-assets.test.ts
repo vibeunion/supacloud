@@ -1298,7 +1298,7 @@ describe("runtime companion version assets", () => {
     expect(upgrade).not.toContain(".tar.gz");
   });
 
-  test("installer upgrades PostgREST globally while tenant starts only attest pinned runtimes", () => {
+  test("installer installs pinned Postrust while tenant starts only attest pinned runtimes", () => {
     const installer = readRepoFile("install.sh");
     const runtime = readRepoFile("scripts/lib/tenant_runtime.sh");
     const gotrueUpgrade = readRepoFile("scripts/lib/gotrue_upgrade.sh");
@@ -1311,7 +1311,9 @@ describe("runtime companion version assets", () => {
     expect(runtime).toContain("run the explicit SupaCloud installer/upgrade");
     expect(runtime).toContain("POSTGREST_VERSION must be a v-prefixed release");
     expect(installer).toContain('source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"');
-    expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTGREST_BIN"');
+    expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTRUST_BIN"');
+    expect(installer).not.toContain("install_postrust_compat_symlink");
+    expect(installer).not.toContain('local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postgrest}"');
     expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-amd64"');
     expect(postgrestUpgrade).toContain("publishes no official linux/arm64 image");
     expect(postgrestUpgrade).toContain('supacloud_build_patched_postrust "$staged_binary"');
