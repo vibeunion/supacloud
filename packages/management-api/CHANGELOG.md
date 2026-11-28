@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.143.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.0...management-api-v0.143.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **image:** build native binaries for target platforms ([#2874](https://github.com/vibeunion/supacloud/issues/2874)) ([96bd310](https://github.com/vibeunion/supacloud/commit/96bd3106c5e256fef8d7032cae8f50202f5c5d1c))
+
 ## [0.143.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.142.0...management-api-v0.143.0) (2026-11-28)
 
 
