@@ -1390,13 +1390,45 @@ jobs:
         run: |
           mkdir -p dist
           bun run build:linux
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-linux-x64 --outfile supacloud-image-linux-amd64
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-linux-arm64 --outfile supacloud-image-linux-arm64
           mv supacloud-linux-amd64 dist/
           mv supacloud-linux-arm64 dist/
+
+      - name: Smoke native image service Linux amd64 binary
+        working-directory: packages/management-api
+        run: |
+          IMAGE_SERVICE_HOST=127.0.0.1 IMAGE_SERVICE_PORT=19000 \
+            ./dist/supacloud-image-linux-amd64 > /tmp/supacloud-image-smoke.log 2>&1 &
+          pid=$!
+          cleanup() {
+            kill "$pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:19000/healthcheck >/tmp/supacloud-image-health.json; then
+              cat /tmp/supacloud-image-health.json
+              exit 0
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              cat /tmp/supacloud-image-smoke.log
+              exit 1
+            fi
+            sleep 0.5
+          done
+          cat /tmp/supacloud-image-smoke.log
+          exit 1
 
       - name: Build macOS developer binaries
         working-directory: packages/management-api
         run: |
           bun run build:macos
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-darwin-x64 --outfile supacloud-image-macos-amd64
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-darwin-arm64 --outfile supacloud-image-macos-arm64
           mv supacloud-macos-amd64 dist/
           mv supacloud-macos-arm64 dist/
 
