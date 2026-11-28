@@ -137,6 +137,10 @@ Authorization always runs before receipt lookup/replay and before business
 aspects. Missing declared transaction, idempotency or audit adapters fail closed.
 RPC adapters must advertise each required capability; inherited registry keys
 are not accepted. Storage adapters, not the aspect system, implement atomicity.
+Declare adapter capabilities with `defineCommandCapabilities` so the TypeScript
+boundary distinguishes database and external effects. External adapters cannot
+claim database transactions; the runtime helper repeats this guard for dynamic
+configuration.
 
 The standard order is authorization, idempotency, transaction, handler, success
 audit, transaction completion, then receipt completion. Success audit is awaited

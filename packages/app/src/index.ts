@@ -16,6 +16,7 @@ export type {
   CommandRuntimeAudit,
   CommandRuntimeAuthorizer,
   CommandRuntimeCapabilities,
+  CommandRuntimeCapabilitiesFor,
   CommandRuntimeDescriptor,
   CommandRuntimeGovernance,
   CommandRuntimeInput,
@@ -23,6 +24,7 @@ export type {
   CommandRuntimeMiddleware,
   CommandRuntimeMode,
 } from "./command_runtime";
+export { defineCommandCapabilities } from "./command_runtime";
 export { InjectionToken } from "./token";
 export type { InjectionTokenOptions } from "./token";
 export {

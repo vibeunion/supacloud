@@ -21,6 +21,7 @@ export async function createVerificationPlan(root: string, graph: ApplicationGra
   const requestedRoot = resolve(root);
   const sources = [
     owner.file, ...owner.providers.map(item => item.file), ...owner.controllers.map(item => item.file),
+    ...(graph.moduleHandlerFiles?.[owner.name] ?? []),
   ].filter((file): file is string => typeof file === "string");
   const directories = [...new Set(sources.map(file => dirname(resolve(sourceRoot, file))))].sort();
   const tests = new Set<string>();

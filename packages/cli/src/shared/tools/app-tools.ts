@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ApplicationDeployRequest } from "@supacloud/delivery";
@@ -45,6 +47,19 @@ import { featureScaffold } from "./app-feature";
 import { runLocalDevelopment } from "./app-local-dev";
 import { createVerificationPlan } from "./app-verification-plan";
 import { applyScaffoldWrites, planScaffoldWrites, scaffoldPath, ScaffoldError, type ScaffoldWrite } from "./app-scaffold-writes";
+
+const execFileAsync = promisify(execFile);
+
+function readGitOutput(root: string, args: string[]): string {
+    const result = Bun.spawnSync(["git", "-C", root, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    if (result.exitCode !== 0) {
+        throw new Error(result.stderr.toString().trim() || `git ${args.join(" ")} failed`);
+    }
+    return result.stdout.toString();
+}
 
 const REMOTE_APP_ACTIONS = {
     upload: "upload_release",
@@ -120,7 +135,7 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 }
 
 export interface AppToolArguments {
-    action: "init" | "generate" | "dev" | "watch" | "verify-plan" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "doctor" | "fix"
+    action: "init" | "generate" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "doctor" | "fix"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
     ref?: string;
     id?: string;
@@ -170,6 +185,8 @@ export interface AppToolArguments {
     strict?: boolean;
     format?: "text" | "json";
     target?: string;
+    /** `app verify`: select changed source files from Git and run affected tests. */
+    changed?: boolean;
     fix?: string;
     from_doctor?: string;
     fix_index?: number;
@@ -561,6 +578,75 @@ interface ProjectContextPack {
     };
 }
 
+interface VibecodingTaskPack {
+    schema: "supacloud.vibecoding-task.v1";
+    intent: string;
+    ownedFiles: string[];
+    referenceFiles: string[];
+    invariants: string[];
+    allowedCommands: string[];
+    requiredInputs: string[];
+    verification: {
+        tests: string[];
+        commands: string[][];
+        releaseGates: string[];
+    };
+    next: string[][];
+}
+
+function createVibecodingTaskPack(
+    pack: ReturnType<typeof createContextPack>,
+    verification: Awaited<ReturnType<typeof createVerificationPlan>>,
+): VibecodingTaskPack {
+    const commands = pack.modules.flatMap((module) => module.commands);
+    const jobs = pack.modules.flatMap((module) => module.jobs ?? []);
+    const invariants = [
+        "Edit only ownedFiles and keep generated artifacts read-only.",
+        "Business permissions, tenant rules and persistence remain explicit application inputs.",
+        "Write operations use Command governance; external side effects require receipt reconciliation.",
+        ...commands.map((command) =>
+            `${command.name}: permission=${command.permission ?? "required-input"}, transaction=${command.transaction}, idempotency=${command.idempotency}`),
+        ...jobs.map((job) => `${job.name}: background execution must declare its host and retry/idempotency policy.`),
+    ];
+    const requiredInputs = [
+        ...commands.filter((command) => !command.permission)
+            .map((command) => `${command.name}: explicit permission`),
+        ...commands.filter((command) => command.transaction === "required" && !command.rpc)
+            .map((command) => `${command.name}: persistent transaction adapter`),
+        ...commands.filter((command) => command.rpc && command.transaction === "required")
+            .map((command) => `${command.name}: verify the named RPC transaction contract`),
+    ];
+    const next = [
+        ["supacloud", "app", "doctor", "--target", pack.subject, "--format", "json"],
+        ["supacloud", "app", "compile"],
+        ...verification.commands,
+    ];
+    return {
+        schema: "supacloud.vibecoding-task.v1",
+        intent: `Change the ${pack.subject} application boundary while preserving its declared contracts and governance.`,
+        ownedFiles: verification.files,
+        referenceFiles: pack.files,
+        invariants,
+        allowedCommands: [
+            "supacloud app context --format json",
+            "supacloud app generate",
+            "supacloud app doctor",
+            "supacloud app fix",
+            "supacloud app compile",
+            "supacloud app verify --changed",
+            "bun test <focused-file>",
+            "git diff --check",
+        ],
+        requiredInputs,
+        verification: {
+            tests: verification.tests,
+            commands: verification.commands,
+            releaseGates: verification.releaseOnly,
+        },
+        next,
+    };
+}
+
 /** Declared package dependencies, so an agent can tell allowed imports from new packages. */
 async function readAllowedDependencies(root: string): Promise<{
     dependencies: string[];
@@ -625,6 +711,7 @@ async function runContext(args: AppToolArguments): Promise<ToolResult> {
         );
         const verification = await createVerificationPlan(root, result.graph, pack.subject, sourceDir);
         const repairs = createDiagnosticRepairPlan(pack.diagnostics);
+        const task = createVibecodingTaskPack(pack, verification);
         const workflow = {
             root,
             sourceRoot: sourceDir,
@@ -653,8 +740,11 @@ async function runContext(args: AppToolArguments): Promise<ToolResult> {
             },
             executed: false,
         };
-        return textResult(args.format === "json" ? JSON.stringify({ ...pack, ...(execution ? { execution } : {}), workflow }, null, 2) : [
+        return textResult(args.format === "json" ? JSON.stringify({ ...pack, ...(execution ? { execution } : {}), task, workflow }, null, 2) : [
             formatModuleContextPack(pack),
+            `  task: ${task.intent}`,
+            `  owned files: ${task.ownedFiles.join(", ") || "-"}`,
+            `  required inputs: ${task.requiredInputs.join(", ") || "-"}`,
             `  edit files (project-relative): ${workflow.editFiles.join(", ") || "-"}`,
             `  focused tests: ${verification.tests.join(", ") || "-"}`,
             ...verification.manual.map(item => `  manual: ${item}`),
@@ -1101,6 +1191,150 @@ async function runCheck(args: AppToolArguments): Promise<ToolResult> {
         ...(database ? [`${database.ok ? "OK" : "FAIL"} ${database.name}: ${database.detail}`] : []),
         "", summary,
     ].join("\n"), hasError);
+}
+
+function projectRelativePath(root: string, path: string): string | undefined {
+    const value = relative(root, path).replaceAll("\\", "/");
+    return value === ".." || value.startsWith("../") || value.startsWith("/") ? undefined : value;
+}
+
+async function readChangedProjectFiles(root: string): Promise<string[]> {
+    try {
+        const repoRootOutput = readGitOutput(root, ["rev-parse", "--show-toplevel"]);
+        const repoRoot = resolve(repoRootOutput.trim());
+        const [realRepoRoot, realProjectRoot] = await Promise.all([realpath(repoRoot), realpath(root)]);
+        const diff = readGitOutput(repoRoot, ["diff", "--name-only", "HEAD", "--"]);
+        const untracked = readGitOutput(repoRoot, ["ls-files", "--others", "--exclude-standard"]);
+        const paths = `${diff}\n${untracked}`
+            .split(/\r?\n/)
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+            .map((entry) => projectRelativePath(realProjectRoot, resolve(realRepoRoot, entry)))
+            .filter((entry): entry is string => entry !== undefined);
+        return [...new Set(paths)].sort();
+    } catch {
+        throw new Error("app verify --changed requires a Git worktree with a readable HEAD");
+    }
+}
+
+function moduleOwnsChangedPath(
+    module: ModuleNode,
+    graph: Awaited<ReturnType<typeof projectCompileConfig>>["result"]["graph"],
+    projectRoot: string,
+    sourceDir: string,
+    changedPath: string,
+): boolean {
+    const changed = resolve(projectRoot, changedPath);
+    const files = [
+        module.file,
+        ...module.providers.map((provider) => provider.file),
+        ...module.controllers.map((controller) => controller.file),
+        ...(module.featureSpec?.file ? [module.featureSpec.file] : []),
+        ...(graph.moduleHandlerFiles?.[module.name] ?? []),
+    ].map((file) => resolve(sourceDir, file));
+    return files.some((file) => changed === file);
+}
+
+async function runFocusedVerificationTests(root: string, tests: string[]): Promise<{
+    executed: boolean;
+    ok: boolean;
+    exitCode: number | null;
+}> {
+    if (tests.length === 0) return { executed: false, ok: true, exitCode: null };
+    const executable = process.versions.bun ? process.execPath : "bun";
+    try {
+        await execFileAsync(executable, ["--no-env-file", "test", ...tests], {
+            cwd: root,
+            encoding: "utf8",
+            maxBuffer: 2 * 1024 * 1024,
+        });
+        return { executed: true, ok: true, exitCode: 0 };
+    } catch (error) {
+        const exitCode = error && typeof error === "object" && "code" in error && typeof error.code === "number"
+            ? error.code : 1;
+        return { executed: true, ok: false, exitCode };
+    }
+}
+
+async function runDiffCheck(root: string): Promise<{ ok: boolean; exitCode: number }> {
+    try {
+        await execFileAsync("git", ["-C", root, "diff", "--check"], {
+            encoding: "utf8",
+            maxBuffer: 512 * 1024,
+        });
+        return { ok: true, exitCode: 0 };
+    } catch (error) {
+        const exitCode = error && typeof error === "object" && "code" in error && typeof error.code === "number"
+            ? error.code : 1;
+        return { ok: false, exitCode };
+    }
+}
+
+async function runVerify(args: AppToolArguments): Promise<ToolResult> {
+    if (args.changed !== true) {
+        throw new Error("app verify requires --changed; use app verify-plan --target <module> for a read-only plan");
+    }
+    const { root, sourceDir, outDir, result } = await projectCompileConfig(args);
+    const changed = await readChangedProjectFiles(root);
+    const affectedModules = result.graph.modules
+        .filter((module) => changed.some((path) => moduleOwnsChangedPath(module, result.graph, root, sourceDir, path)))
+        .map((module) => module.name)
+        .sort();
+    const plans = await Promise.all(affectedModules.map((target) =>
+        createVerificationPlan(root, result.graph, target, sourceDir)));
+    const tests = [...new Set(plans.flatMap((plan) => plan.tests))].sort();
+    const diagnosticError = result.diagnostics.some((diagnostic) => diagnostic.severity === "error");
+    const artifactError = result.mismatches.length > 0;
+    const database = checkAppDatabaseSources(root);
+    const databaseError = database?.ok === false;
+    const testsResult = diagnosticError || artifactError || databaseError
+        ? { executed: false, ok: false, exitCode: null }
+        : await runFocusedVerificationTests(root, tests);
+    const diff = await runDiffCheck(root);
+    const ok = !diagnosticError && !artifactError && !databaseError && testsResult.ok && diff.ok;
+    const next = ok
+        ? [["git", "diff", "--check"], ["supacloud", "app", "check", "--format", "json"]]
+        : [["supacloud", "app", "doctor", "--format", "json"], ["supacloud", "app", "context", "--format", "json"]];
+    const payload = {
+        version: 1,
+        schema: "supacloud.vibecoding-verification.v1",
+        ok,
+        root,
+        sourceRoot: sourceDir,
+        generatedDir: outDir,
+        changed,
+        affectedModules,
+        tests,
+        plans,
+        diagnostics: result.diagnostics,
+        mismatches: result.mismatches,
+        ...(database ? { database } : {}),
+        checks: {
+            compiler: { ok: !diagnosticError },
+            generatedArtifacts: { ok: !artifactError },
+            database: database ? { ok: !databaseError } : { ok: true, skipped: true },
+            focusedTests: testsResult,
+            diffCheck: diff,
+        },
+        next,
+    };
+    if (args.format === "json") return textResult(JSON.stringify(payload, null, 2), !ok);
+    const lines = [
+        `app verify --changed: ${ok ? "PASS" : "FAIL"}`,
+        `  changed: ${changed.join(", ") || "-"}`,
+        `  affected modules: ${affectedModules.join(", ") || "-"}`,
+        `  focused tests: ${tests.join(", ") || "-"}`,
+        `  compiler: ${diagnosticError ? "FAIL" : "OK"}`,
+        `  generated artifacts: ${artifactError ? "FAIL" : "OK"}`,
+        `  focused tests: ${testsResult.executed ? (testsResult.ok ? "OK" : `FAIL (exit ${testsResult.exitCode ?? 1})`) : "SKIPPED"}`,
+        `  git diff --check: ${diff.ok ? "OK" : "FAIL"}`,
+        ...result.diagnostics.map(formatDiagnostic),
+        ...result.mismatches.map((path) => `generated artifact mismatch: ${path}`),
+        ...plans.flatMap((plan) => plan.manual.map((item) => `manual: ${plan.target}: ${item}`)),
+        "",
+        ok ? "Changed-scope verification passed." : "Verification failed. Run app doctor/context for the next repair step.",
+    ];
+    return textResult(lines.join("\n"), !ok);
 }
 
 async function readManifest(root: string, args: AppToolArguments): Promise<AppManifest> {
@@ -1798,6 +2032,9 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
     if (request.database_url !== undefined && request.action !== "dev" && request.action !== "watch") {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--database-url applies only to app dev --profile integration");
     }
+    if (request.changed !== undefined && request.action !== "verify") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--changed applies only to app verify");
+    }
     if (request.action === "promote") {
         const delegate = options.getApplications?.();
         if (!delegate) return textResult("App remote actions require a Management API context.", true);
@@ -1867,6 +2104,7 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
             const ready = plan.ready && !result.diagnostics.some(item => item.severity === "error");
             return textResult(JSON.stringify({ ...plan, ready, diagnostics: result.diagnostics }, null, 2), !ready);
         }
+        case "verify": return runVerify(request);
         case "dev":
         case "watch": return runAppDev(request, options);
         case "plan":
@@ -1902,7 +2140,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "dev", "watch", "verify-plan", "compile", "check", "graph", "explain", "export-tools", "context", "doctor", "fix",
+            action: withDescription(stringEnum(["init", "generate", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "doctor", "fix",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
@@ -1933,6 +2171,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             database_url: optional(Type.String(), "[dev] Explicit loopback integration URL; watch/once only inspect its shape"),
             "database-url": optional(Type.String(), "[dev] CLI alias of database_url"),
             target: optional(Type.String(), "[explain/context/verify-plan] Provider class name / token name / command name / job name / module name"),
+            changed: optional(Type.Boolean(), "[verify] Read changed files from Git and run only affected focused tests"),
             events: optional(Type.String(), "[context] Project-relative execution metadata JSON or generated JSON-lines file"),
             request_id: optional(Type.String(), "[context] Opaque request ID or Workflow run ID selected from --events"),
             fix: optional(Type.String(), "[fix] Path to a DiagnosticFix JSON file produced by `doctor --format json`"),
@@ -1945,7 +2184,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
     );
 }
 
-const APP_ALIAS_ACTIONS = ["generate", "compile", "check", "graph", "explain", "context", "doctor", "fix"] as const;
+const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix"] as const;
 
 /**
  * Promotes the single-entry development verbs to top-level commands so an AI or
@@ -1975,6 +2214,7 @@ export function registerAppAliases(server: ToolServer): void {
         strict: optional(Type.Boolean(), "[compile/check] Promote warnings to errors"),
         format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
         target: optional(Type.String(), "[explain/context] Provider class name / token name / command name / job name / module name"),
+        changed: optional(Type.Boolean(), "[verify] Read changed files from Git and run only affected focused tests"),
         events: optional(Type.String(), "[context] Project-relative execution metadata JSON or generated JSON-lines file"),
         request_id: optional(Type.String(), "[context] Opaque request ID or Workflow run ID selected from --events"),
         fix: optional(Type.String(), "[fix] Path to a DiagnosticFix JSON file produced by `doctor --format json`"),
@@ -1994,4 +2234,5 @@ export const __internal = {
     camelName,
     formatGraphText,
     reverseDependencies,
+    readChangedProjectFiles,
 };

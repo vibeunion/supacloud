@@ -3,6 +3,7 @@ import type {
   CommandRuntimeGovernance,
   CommandRuntimeInvocation,
 } from "./command_runtime";
+import { defineCommandCapabilities } from "./command_runtime";
 
 interface FixtureCommand {
   readonly name: string;
@@ -15,6 +16,23 @@ interface FixtureCommand {
 type FixtureInvocation = CommandRuntimeInvocation<FixtureCommand>;
 
 describe("command runtime contract", () => {
+  it("keeps external effects from claiming database transactions", () => {
+    expect(defineCommandCapabilities({
+      boundary: "database",
+      transaction: true,
+    })).toEqual({ boundary: "database", transaction: true });
+    expect(defineCommandCapabilities({
+      boundary: "external",
+      transaction: false,
+    })).toEqual({ boundary: "external", transaction: false });
+    expect(() => defineCommandCapabilities({
+      boundary: "external",
+      transaction: true,
+    } as { boundary: "external"; transaction: boolean })).toThrow(
+      "cannot claim database transactions",
+    );
+  });
+
   it("describes one adapter boundary for authorization, receipt, transaction and audit", async () => {
     const events: string[] = [];
     const governance: CommandRuntimeGovernance<FixtureInvocation> = {

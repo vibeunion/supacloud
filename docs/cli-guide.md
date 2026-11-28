@@ -259,6 +259,8 @@ supacloud app graph --format json
 supacloud app explain --target CaseService
 supacloud app export-tools
 supacloud app export-tools --format json
+supacloud app context --target case --format json
+supacloud app verify --changed --format json
 
 # one entry: source contract + module lint + optional live Catalog reconcile
 supacloud db check --module_file db/modules.ts
@@ -356,7 +358,7 @@ before replacement; combine it with `--dry_run` to preview the backup path.
 
 The packaged Skill enforces these defaults for agents:
 
-- local application work uses the `app init/context/generate/check/doctor/fix/verify-plan` loop;
+- local application work uses the `app init/context/generate/check/doctor/fix/verify-plan/verify` loop;
 - database schema, functions/RPC, triggers, RLS, indexes, grants, extensions,
   and reference-data changes are migration-first;
 - `database query` is read-only by default;

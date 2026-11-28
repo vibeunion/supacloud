@@ -21,6 +21,7 @@ supacloud app init --root ./orders-api --name orders-api   # 默认最小项目�
 cd orders-api && bun install && bun run check
 
 supacloud app context --format json > context.json   # AI 读取已编译的项目图
+supacloud app verify --changed --format json         # 只验证 Git 变更影响的模块
 supacloud app doctor --format json > doctor.json     # 可执行诊断 + 修复计划
 supacloud app fix --from-doctor doctor.json --fix-index 0  # 从诊断报告预览一个修复
 ```
@@ -34,6 +35,7 @@ supacloud app init        # 最小项目；业务切片位于 src/features/<feat
 supacloud app dev         # 运行项目现有的本地开发脚本
 supacloud app watch       # 仅编译器 watch
 supacloud app verify-plan --target health  # 聚焦测试，不默认回退到全量测试
+supacloud app verify --changed --format json  # 读取 Git 变更，只跑受影响的 colocated tests
 supacloud app generate ...        # 生成器
 supacloud app check               # 编译器治理检查
 supacloud app context --format json
@@ -42,7 +44,8 @@ supacloud app fix --from-doctor doctor.json --fix-index 0  # 默认预览，--wr
 supacloud deploy              # 交付
 ```
 
-`app` 命名空间是唯一的应用开发入口；不再提供顶层动词别名，统一使用 `supacloud app <verb>`。
+`app` 命名空间是规范的应用开发入口；已有顶层 aliases 与它共享同一实现和执行策略，
+但 Agent 应优先使用 `supacloud app <verb>` 以保持上下文完整。
 
 > 生成项目中的本地开发循环是 `bun run dev`（watch、编译、重启）；
 > `supacloud dev ...` 是独立的远程项目 sync/watch/migrate 模块，二者不同。
@@ -94,9 +97,20 @@ Query、受治理 Command、状态声明、异步任务边界、HTTP 路由、�
 
 ## AI 专用上下文
 
-`supacloud app context --format json` 输出已编译的模块图、Provider、路由/Command/Job、诊断与建议命令。`--target <name>` 支持模块名/类名，以及模块拥有的 Provider、Controller、Command、Job 和 Query 名称；结果仍以所属模块的邻域为边界，`subject` 保持规范模块名，版本 1 数据结构不变。存在多个所属模块时会报歧义，要求显式指定模块。AI 读结构化上下文，不接触凭据或真实用户数据。`app check --format json` 与
+`supacloud app context --format json` 输出已编译的模块图、Provider、路由/Command/Job、诊断与建议命令。`--target <name>` 支持模块名/类名，以及模块拥有的 Provider、Controller、Command、Job 和 Query 名称；结果仍以所属模块的邻域为边界，`subject` 保持规范模块名，版本 1 数据结构不变。存在多个所属模块时会报歧义，要求显式指定模块。带 `--target` 时还会输出版本化 `task` pack，明确 `ownedFiles`、`referenceFiles`、`requiredInputs`、允许命令和验证计划，避免 AI 自行扫描仓库或猜测权限。AI 读结构化上下文，不接触凭据或真实用户数据。`app check --format json` 与
 `app doctor --format json` 还会返回 `next` 命令列表，Agent 可以从失败检查或
 preview-ready 修复直接进入下一步验证，不必自行猜测命令。
+
+变更验证使用 Git 作为唯一变更来源：
+
+```bash
+supacloud app verify --changed --format json
+```
+
+它先运行编译器、生成物漂移和数据库源契约检查，再按模块所有权选择
+colocated `*.test.*`/`*.spec.*` 文件；没有 `--changed` 会直接拒绝，编译或
+契约失败时不会执行测试。它不会替你修复生成物、运行全量测试或证明真实数据库、
+RLS、交付读回；失败后按输出的 `next` 进入 `doctor`/`context`。
 
 数据库任务使用同样的边界化上下文：
 

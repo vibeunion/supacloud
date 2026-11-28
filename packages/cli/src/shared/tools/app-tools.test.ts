@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executionMode } from "../execution-policy";
-import { registerAppAliases, registerAppTools, type AppToolArguments } from "./app-tools";
+import { __internal, registerAppAliases, registerAppTools, type AppToolArguments } from "./app-tools";
 
 type AppCallback = (args: Partial<AppToolArguments>) => Promise<{
     isError: boolean;
@@ -70,6 +70,12 @@ const FIXTURE_FILES: Record<string, string> = {
   String: (_options?: Record<string, unknown>) => ({ type: "string" }),
   Integer: (_options?: Record<string, unknown>) => ({ type: "integer" }),
 };
+`,
+    "src/effect.ts": `export interface Effect<Success, Failure, Requirements> {
+  readonly success: Success;
+  readonly failure?: Failure;
+  readonly requirements?: Requirements;
+}
 `,
 
     "src/features/shared/tokens.ts": `import { InjectionToken } from "../../runtime";
@@ -140,6 +146,7 @@ export const CaseResponse = {
 `,
 
     "src/features/case/case.controller.ts": `import { Body, Controller, Get, Inject, Post } from "../../runtime";
+import type { Effect } from "../../effect";
 import { CaseService } from "./case.service";
 import { AcceptCaseCommand } from "./accept-case.command";
 import { AcceptCaseBody, AcceptCaseParams, AcceptCaseQuery, DetailParams, CaseResponse } from "./contracts";
@@ -148,9 +155,13 @@ import { AcceptCaseBody, AcceptCaseParams, AcceptCaseQuery, DetailParams, CaseRe
 export class CaseController {
   constructor(@Inject(CaseService) readonly cases: unknown) {}
 
-  @Get("/:caseId", { params: DetailParams, response: CaseResponse })
-  detail(): { ok: boolean } {
-    return { ok: true };
+  @Get("/:caseId", {
+    params: DetailParams,
+    response: CaseResponse,
+    effect: { required: true, dependencies: [], errors: [], retry: "none" },
+  })
+  detail(): Effect<{ ok: boolean }, never, never> {
+    return { success: { ok: true } };
   }
 
   @Post("/accept", {
@@ -159,9 +170,10 @@ export class CaseController {
     params: AcceptCaseParams,
     query: AcceptCaseQuery,
     response: CaseResponse,
+    effect: { required: true, dependencies: [], errors: [], retry: "none" },
   })
-  accept(@Body() _body: unknown): { ok: boolean } {
-    return { ok: true };
+  accept(@Body() _body: unknown): Effect<{ ok: boolean }, never, never> {
+    return { success: { ok: true } };
   }
 }
 `,
@@ -190,6 +202,23 @@ import { RebuildJob } from "./rebuild.job";
 export class CaseModule {}
 `,
 };
+
+async function writeFixtureProject(root: string): Promise<void> {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { dirname } = await import("node:path");
+    for (const [relativePath, content] of Object.entries(FIXTURE_FILES)) {
+        const absolute = join(root, relativePath);
+        await mkdir(dirname(absolute), { recursive: true });
+        await writeFile(absolute, content, "utf8");
+    }
+}
+
+function runGit(root: string, args: string[]): void {
+    const result = Bun.spawnSync(["git", "-C", root, ...args], { stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) {
+        throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString()}`);
+    }
+}
 
 describe("app tools", () => {
     let root: string;
@@ -467,6 +496,19 @@ describe("app tools", () => {
         expect(modulePack.modules.map((entry: { name: string }) => entry.name))
             .toEqual(expect.arrayContaining(["case", "audit"]));
         expect(modulePack.relatedModules.imports).toEqual(expect.arrayContaining(["audit"]));
+        expect(modulePack.task.schema).toBe("supacloud.vibecoding-task.v1");
+        expect(modulePack.task.ownedFiles).toEqual(expect.arrayContaining([
+            "src/features/case/case.service.ts",
+            "src/features/case/case.controller.ts",
+        ]));
+        expect(modulePack.task.requiredInputs).toEqual(expect.arrayContaining([
+            "case.accept: persistent transaction adapter",
+        ]));
+        expect(modulePack.task.verification.tests).toEqual([]);
+        expect(modulePack.task.verification.commands).toEqual([
+            ["git", "diff", "--check"],
+        ]);
+        expect(modulePack.task.allowedCommands).toContain("supacloud app verify --changed");
         for (const target of ["CaseModule", "CaseService", "case.accept", "case.rebuild"]) {
             const result = await app({ action: "context", root, target, format: "json" });
             expect(result.isError).toBe(false);
@@ -516,6 +558,110 @@ describe("app tools", () => {
             rmSync(isolatedRoot, { recursive: true, force: true });
         }
     });
+
+    test("app and top-level tool schemas expose changed-scope verification", () => {
+        let appSchema: unknown;
+        registerAppTools({
+            tool(_name, _description, schema) {
+                appSchema = schema;
+            },
+        });
+        expect(JSON.stringify(appSchema)).toContain('"verify"');
+        expect(JSON.stringify(appSchema)).toContain('"changed"');
+
+        const aliases = captureAliasCallbacks();
+        expect(aliases.verify).toBeDefined();
+    });
+
+    test("verify refuses an implicit full-suite fallback", async () => {
+        await expect(app({ action: "verify", root })).rejects.toThrow(
+            "app verify requires --changed",
+        );
+    });
+
+    test("verify --changed selects owned modules and only their focused tests", async () => {
+        const isolatedRoot = mkdtempSync(join(tmpdir(), "supacloud-verify-git-"));
+        try {
+            await writeFixtureProject(isolatedRoot);
+            const testFile = join(isolatedRoot, "src/features/case/case.test.ts");
+            writeFileSync(testFile, `import { expect, test } from "bun:test";
+test("case fixture", () => expect(true).toBe(true));
+`);
+            const compiled = await app({ action: "compile", root: isolatedRoot });
+            expect(compiled.isError, compiled.content.map((chunk) => chunk.text).join("\n")).toBe(false);
+
+            runGit(isolatedRoot, ["init", "--quiet"]);
+            runGit(isolatedRoot, ["config", "user.email", "test@example.com"]);
+            runGit(isolatedRoot, ["config", "user.name", "Supacloud Test"]);
+            runGit(isolatedRoot, ["add", "."]);
+            runGit(isolatedRoot, ["commit", "--quiet", "-m", "fixture"]);
+
+            const caseService = join(isolatedRoot, "src/features/case/case.service.ts");
+            writeFileSync(caseService, `${readFileSync(caseService, "utf8")}\n// focused change\n`);
+            const result = await app({ action: "verify", root: isolatedRoot, changed: true, format: "json" });
+            expect(result.isError, result.content.map((chunk) => chunk.text).join("\n")).toBe(false);
+            const payload = JSON.parse(result.content[0].text);
+            expect(payload.ok).toBe(true);
+            expect(payload.affectedModules).toEqual(["case"]);
+            expect(payload.changed).toEqual(["src/features/case/case.service.ts"]);
+            expect(payload.checks.focusedTests.executed).toBe(true);
+            expect(payload.tests).toEqual(["src/features/case/case.test.ts"]);
+
+            runGit(isolatedRoot, ["add", "."]);
+            runGit(isolatedRoot, ["commit", "--quiet", "-m", "case change"]);
+            const auditService = join(isolatedRoot, "src/features/audit/audit.service.ts");
+            writeFileSync(auditService, `${readFileSync(auditService, "utf8")}\n// unrelated module change\n`);
+            const unrelated = await app({ action: "verify", root: isolatedRoot, changed: true, format: "json" });
+            const unrelatedPayload = JSON.parse(unrelated.content[0].text);
+            expect(unrelatedPayload.affectedModules).toEqual(["audit"]);
+            expect(unrelatedPayload.tests).toEqual([]);
+        } finally {
+            rmSync(isolatedRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    test("verify reports compiler failure without executing focused tests", async () => {
+        const isolatedRoot = mkdtempSync(join(tmpdir(), "supacloud-verify-failure-"));
+        try {
+            await writeFixtureProject(isolatedRoot);
+            const testFile = join(isolatedRoot, "src/features/case/case.test.ts");
+            writeFileSync(testFile, `import { expect, test } from "bun:test";
+test("case fixture", () => expect(true).toBe(true));
+`);
+            const compiled = await app({ action: "compile", root: isolatedRoot });
+            expect(compiled.isError).toBe(false);
+            runGit(isolatedRoot, ["init", "--quiet"]);
+            runGit(isolatedRoot, ["config", "user.email", "test@example.com"]);
+            runGit(isolatedRoot, ["config", "user.name", "Supacloud Test"]);
+            runGit(isolatedRoot, ["add", "."]);
+            runGit(isolatedRoot, ["commit", "--quiet", "-m", "fixture"]);
+
+            const commandFile = join(isolatedRoot, "src/features/case/accept-case.command.ts");
+            writeFileSync(commandFile, readFileSync(commandFile, "utf8").replace('  idempotency: "required",\n', ""));
+            const result = await app({ action: "verify", root: isolatedRoot, changed: true, format: "json" });
+            expect(result.isError).toBe(true);
+            const payload = JSON.parse(result.content[0].text);
+            expect(payload.checks.compiler.ok).toBe(false);
+            expect(payload.checks.focusedTests.executed).toBe(false);
+            expect(payload.next).toEqual([
+                ["supacloud", "app", "doctor", "--format", "json"],
+                ["supacloud", "app", "context", "--format", "json"],
+            ]);
+        } finally {
+            rmSync(isolatedRoot, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    test("verify explains when the project is not a readable Git worktree", async () => {
+        const isolatedRoot = mkdtempSync(join(tmpdir(), "supacloud-verify-no-git-"));
+        try {
+            await writeFixtureProject(isolatedRoot);
+            await expect(__internal.readChangedProjectFiles(isolatedRoot))
+                .rejects.toThrow("requires a Git worktree");
+        } finally {
+            rmSync(isolatedRoot, { recursive: true, force: true });
+        }
+    }, 30_000);
 
     test("doctor separates preview and manual repairs and exports an executable preview payload", async () => {
         const isolatedRoot = mkdtempSync(join(tmpdir(), "supacloud-repair-readiness-"));
@@ -726,7 +872,7 @@ describe("app tools", () => {
     test("top-level aliases delegate generate/check/context/doctor to app actions", async () => {
         const aliases = captureAliasCallbacks();
         expect(Object.keys(aliases)).toEqual(expect.arrayContaining([
-            "generate", "compile", "check", "graph", "explain", "context", "doctor", "fix",
+            "generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix",
         ]));
 
         await app({ action: "compile", root });
@@ -746,7 +892,7 @@ describe("app tools", () => {
     });
 
     test("all app actions are classified as local in the execution policy", () => {
-        for (const action of ["generate", "compile", "check", "graph", "explain", "export-tools", "context", "doctor", "fix"]) {
+        for (const action of ["generate", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "doctor", "fix"]) {
             expect(executionMode("app", action, {})).toBe("local");
         }
     });
