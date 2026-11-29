@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.145.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.1...management-api-v0.145.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **release:** checksum the configured realtime gateway output ([#2892](https://github.com/vibeunion/supacloud/issues/2892)) ([5e140df](https://github.com/vibeunion/supacloud/commit/5e140df40b379d33c2c1ccce807d6b7d70dd33cc))
+
 ## [0.145.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.0...management-api-v0.145.1) (2026-11-29)
 
 
