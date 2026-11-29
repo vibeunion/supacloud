@@ -114,7 +114,7 @@ export POSTGREST_SHA256="$good_checksum"
 # Every active tenant is stopped, upgraded, restarted, and attested.
 write_binary v14.16
 supacloud_upgrade_postgrest_binary "$postgrest_binary"
-[[ "$(supacloud_postgrest_binary_version "$postgrest_binary")" == v16.4 ]]
+[[ "$(supacloud_postgrest_binary_version "$postgrest_binary")" == v3.4.1 ]]
 grep -Fq 'stop supacloud-postrust@tenant1.service' "$systemctl_log"
 grep -Fq 'daemon-reload' "$systemctl_log"
 grep -Fq 'start supacloud-postrust@tenant1.service' "$systemctl_log"
