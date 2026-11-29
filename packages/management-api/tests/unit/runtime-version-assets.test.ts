@@ -1312,6 +1312,11 @@ describe("runtime companion version assets", () => {
     expect(runtime).toContain("POSTGREST_VERSION must be a v-prefixed release");
     expect(installer).toContain('source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"');
     expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTRUST_BIN"');
+    expect(installer).toContain("install_postgrest_watchdog");
+    expect(installer).toContain("systemctl enable --now supacloud-postgrest-watchdog.timer");
+    expect(installer).toContain("systemctl is-active --quiet supacloud-postgrest-watchdog.timer");
+    expect(installer).toContain("continuing without watchdog");
+    expect(installer).toContain("Ignoring legacy POSTGREST_BIN path");
     expect(installer).not.toContain("install_postrust_compat_symlink");
     expect(installer).not.toContain('local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postgrest}"');
     expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-amd64"');

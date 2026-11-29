@@ -2981,11 +2981,14 @@ install_postgrest_watchdog() {
         return 1
     }
 
-    install -m 0644 "$service_src" "$service_target"
-    install -m 0644 "$timer_src" "$timer_target"
-    systemctl daemon-reload
-    systemctl enable --now supacloud-postgrest-watchdog.timer \
-        || log_warn "PostgREST watchdog timer start failed; check journalctl -u supacloud-postgrest-watchdog.service"
+    install -m 0644 "$service_src" "$service_target" || return 1
+    install -m 0644 "$timer_src" "$timer_target" || return 1
+    systemctl daemon-reload || return 1
+    systemctl enable --now supacloud-postgrest-watchdog.timer || return 1
+    systemctl is-active --quiet supacloud-postgrest-watchdog.timer || {
+        log_error "PostgREST watchdog timer did not become active"
+        return 1
+    }
 }
 
 install_realtime_file() {
@@ -3937,7 +3940,7 @@ install_management_api() {
     fi
 
     # Management and pgredis are now one healthy control-plane baseline. Commit
-    # both before optional watchdog and GoTrue follow-up work can fail.
+    # both before best-effort watchdog and GoTrue follow-up work can fail.
     commit_pgredis_install_transaction
     trap - ERR
     rm -rf "$management_transaction_dir"
@@ -4019,13 +4022,18 @@ deploy_jit_gateway_service() {
     fi
 }
 
-    install_postgrest_watchdog
+    install_postgrest_watchdog \
+        || log_warn "PostgREST watchdog activation failed; continuing without watchdog"
 
     deploy_jit_gateway_service
 
     # Install or attest only the pinned Postrust runtime. The installer never
     # downloads a PostGREST release or restores the legacy binary path.
     local POSTRUST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
+    if [[ "$POSTRUST_BIN" == "/usr/local/bin/postgrest" ]]; then
+        log_warn "Ignoring legacy POSTGREST_BIN path; installing Postrust to /usr/local/bin/postrust"
+        POSTRUST_BIN="/usr/local/bin/postrust"
+    fi
     local POSTRUST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
     log_info "Installing Postrust ${POSTRUST_VERSION} (PostGREST-compatible REST runtime)..."
     POSTGREST_BIN="$POSTRUST_BIN" POSTGREST_VERSION="$POSTRUST_VERSION" \
