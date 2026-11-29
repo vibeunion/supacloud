@@ -70,6 +70,8 @@ test("scripts/build_supacloud_image.sh compiles the Bun service", () => {
 
 test("install.sh builds the image service for the host Linux target", () => {
   const installer = readRepoFile("install.sh");
+  expect(installer).toContain("supacloud_resolve_artifact_policy");
+  expect(installer).toContain("Release artifact policy requires a valid $(basename");
   expect(installer).toContain('bun_target="bun-linux-x64"');
   expect(installer).toContain('bun_target="bun-linux-arm64"');
   expect(installer).toContain("SUPACLOUD_IMAGE_TARGET");

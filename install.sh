@@ -5226,6 +5226,25 @@ start_realtime_container() {
 # ========== Deploy Service Containers (Image + Realtime) ==========
 install_image_service_binary() {
     local target="/usr/local/bin/supacloud-image"
+    supacloud_resolve_artifact_policy || return 1
+    local release_candidate=""
+    if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
+        case "$(uname -m)" in
+            x86_64|amd64) release_candidate="${SCRIPT_DIR}/dist/supacloud-image-linux-amd64" ;;
+            aarch64|arm64) release_candidate="${SCRIPT_DIR}/dist/supacloud-image-linux-arm64" ;;
+            *)
+                log_error "Unsupported architecture for image service: $(uname -m)"
+                return 1
+                ;;
+        esac
+        [[ -f "$release_candidate" ]] && supacloud_validate_binary "$release_candidate" "$(basename "$release_candidate")" || {
+            log_error "Release artifact policy requires a valid $(basename "$release_candidate")"
+            return 1
+        }
+        install -m 0755 "$release_candidate" "$target"
+        log_info "Installed supacloud-image from $release_candidate"
+        return 0
+    fi
     # Older Rust builds do not implement --version and would start a server, so
     # bound the probe and replace anything that is not the napi-rs engine.
     if [[ -x "$target" ]] && timeout 5 "$target" --version 2>/dev/null | grep -q 'napi-rs'; then
@@ -5357,6 +5376,25 @@ deploy_image_service() {
 
 install_realtime_gateway_binary() {
     local target="/usr/local/bin/supacloud-realtime-gateway"
+    supacloud_resolve_artifact_policy || return 1
+    local release_candidate=""
+    if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
+        case "$(uname -m)" in
+            x86_64|amd64) release_candidate="${SCRIPT_DIR}/dist/supacloud-realtime-gateway-linux-amd64" ;;
+            aarch64|arm64) release_candidate="${SCRIPT_DIR}/dist/supacloud-realtime-gateway-linux-arm64" ;;
+            *)
+                log_error "Unsupported architecture for native Realtime gateway: $(uname -m)"
+                return 1
+                ;;
+        esac
+        [[ -f "$release_candidate" ]] && supacloud_validate_binary "$release_candidate" "$(basename "$release_candidate")" || {
+            log_error "Release artifact policy requires a valid $(basename "$release_candidate")"
+            return 1
+        }
+        install -m 0755 "$release_candidate" "$target"
+        log_info "Installed supacloud-realtime-gateway binary from $release_candidate"
+        return 0
+    fi
     if [[ -x "$target" ]]; then
         log_info "supacloud-realtime-gateway already installed: $($target --version 2>/dev/null || echo installed)"
         return 0
