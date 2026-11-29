@@ -589,7 +589,7 @@ Lite 适合本地开发、小规模单项目和边缘部署，但不能作为 Fu
 | 控制面框架 | Elysia 2 beta、TypeBox、OpenAPI |
 | Web 控制台 | SvelteKit 3、Svelte 5、Vite 8、Tailwind CSS 4、bits-ui、`@svadmin/*` |
 | 数据库 | PostgreSQL 18（Pigsty 4.5.0 基线）、PGlite（Lite） |
-| 数据库 API | PostgREST、pg-meta 风格元数据 API、pg_graphql 兼容治理 |
+| 数据库 API | PostgREST、Postrust Hasura GraphQL、pg-meta 风格元数据 API |
 | 认证 | GoTrue、项目级 OAuth 2.1 / OIDC、JWT/JWKS、MFA、SSO、中国区 OAuth |
 | 网关 | Caddy + Admin API、自动 HTTPS、CORS、限流 |
 | 边缘函数 | Bun + Elysia Worker Thread Pool、Deno 兼容层 |

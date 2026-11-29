@@ -329,7 +329,7 @@ def main() -> None:
         "WEBAUTHN_RP_ID=localhost",
         "WEBAUTHN_RP_DISPLAY_NAME=SupaCloud",
         f"WEBAUTHN_RP_ORIGINS={args.studio_url}",
-        "PGRST_DB_SCHEMAS=public,storage,graphql_public",
+        "PGRST_DB_SCHEMAS=public,storage",
         "CADDY_HTTP_PORT=8000",
         "CADDY_HTTPS_PORT=8443",
         "# CADDY_ADMIN_PORT=2019 (internal only)",

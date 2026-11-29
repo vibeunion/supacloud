@@ -31,7 +31,8 @@ The PostgreSQL image stays on `postgres:18-bookworm` and installs PGDG, Pigsty/P
 - `hypopg`
 - `pg_stat_kcache`
 - `http`
-- `pg_graphql` 1.6.2 (checksum-verified official packages)
+- Postrust GraphQL is provided by the tenant Postrust runtime; no PostgreSQL
+  GraphQL extension is installed or required.
 - `pg_jsonschema`
 - `wrappers`
 - `index_advisor`

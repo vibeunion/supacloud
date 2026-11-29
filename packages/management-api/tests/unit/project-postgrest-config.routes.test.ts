@@ -12,7 +12,6 @@ const getProjectSettings = mock(async () => ({ postgrest: { exposed_schemas: ["a
 const updateProjectSettings = mock(async (_ref: string, settings: unknown) => settings);
 const databaseUnsafe = mock(async () => [
   { nspname: "api" },
-  { nspname: "graphql_public" },
   { nspname: "pgmq_public" },
   { nspname: "public" },
   { nspname: "storage" },
@@ -67,7 +66,7 @@ beforeEach(() => {
   updateProjectSettings.mockImplementation(async (_ref, settings) => settings as never);
   databaseUnsafe.mockReset();
   databaseUnsafe.mockResolvedValue([
-    { nspname: "api" }, { nspname: "graphql_public" }, { nspname: "pgmq_public" },
+    { nspname: "api" }, { nspname: "pgmq_public" },
     { nspname: "public" }, { nspname: "rpc" }, { nspname: "storage" },
   ]);
   statusPostgrest.mockReset();
@@ -82,7 +81,7 @@ describe("project PostgREST schema config routes", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       exposed_schemas: ["api"],
-      effective_schemas: ["public", "storage", "graphql_public", "pgmq_public", "api"],
+      effective_schemas: ["public", "storage", "pgmq_public", "api"],
       missing_schemas: [],
     });
   });
@@ -102,7 +101,7 @@ describe("project PostgREST schema config routes", () => {
   });
 
   test("PATCH rejects missing schemas before persistence", async () => {
-    databaseUnsafe.mockResolvedValue([{ nspname: "public" }, { nspname: "storage" }, { nspname: "graphql_public" }]);
+    databaseUnsafe.mockResolvedValue([{ nspname: "public" }, { nspname: "storage" }]);
     const response = await request("PATCH", { exposed_schemas: ["missing_api"] });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({

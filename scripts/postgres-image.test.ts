@@ -72,20 +72,14 @@ describe("PostgreSQL image release contract", () => {
     expect(read("docker/self-host/docker-compose.yml")).not.toContain("args:\n        ENABLE_PG_DURABLE");
   });
 
-  test("uses checksum-verified official GraphQL packages instead of unpinned apt selection", () => {
-    expect(dockerfile).not.toContain("postgresql-18-pg-graphql");
-    expect(dockerfile).toContain("pg_graphql-v1.6.2-pg18-${TARGETARCH}-linux-gnu.deb");
-    expect(dockerfile).toContain("271063ea2b8f99e00458473aa3b0e6dc0f88d341b2269401dc0b55a77b23970d");
-    expect(dockerfile).toContain("3c6c3e0b65a267dc2f26e5048dbf5af288ff8b0c5546c23ec2d74407c818c2ed");
-    expect(dockerfile).toContain('echo "$graphql_sha  /tmp/pg_graphql.deb" | sha256sum -c -');
-    expect(dockerfile).toContain('rm -f "$target"');
-    expect(dockerfile).toContain('cp -L "$source" "$target"');
+  test("does not package the retired PostgreSQL GraphQL extension", () => {
+    expect(dockerfile).not.toContain("pg_graphql");
+    expect(verifier).not.toContain("pg_graphql");
   });
 
   test("fails builds unless isolated PostgreSQL can install the exact versions", () => {
     expect(dockerfile).toContain("RUN gosu postgres bash /usr/local/bin/verify-postgres-extensions");
     expect(verifier).toContain("CREATE EXTENSION pg_durable VERSION '0.2.8'");
-    expect(verifier).toContain("CREATE EXTENSION pg_graphql VERSION '1.6.2'");
     expect(verifier).toContain("default_version FROM pg_available_extensions");
     expect(verifier).toContain("ON_ERROR_STOP=1");
     expect(verifier).toContain("trap cleanup EXIT");

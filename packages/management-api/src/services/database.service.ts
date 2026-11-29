@@ -484,11 +484,9 @@ export class DatabaseService {
       await tenantDb.unsafe(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
       await tenantDb.unsafe(`CREATE EXTENSION IF NOT EXISTS "pgcrypto"`);
 
-      // Graciously attempt to create Supabase-specific extensions
-      // Core Supabase extensions
-      // pg_graphql intentionally stays opt-in through ExtensionService. Enabling
-      // it by default exposes an additional API surface that Supabase disabled
-      // for new projects in 2026.
+      // Graciously attempt to create Supabase-specific extensions. Hosted
+      // GraphQL is provided by the tenant Postrust runtime, so pg_graphql is
+      // intentionally absent from this list.
       const coreExts = ["pg_net", "pgsodium", "vault"];
       // Ecosystem extensions (P1-1 ~ P1-4): available if host PostgreSQL has the packages installed
       const ecosystemExts = [

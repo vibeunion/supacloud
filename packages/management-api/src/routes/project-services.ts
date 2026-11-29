@@ -21,6 +21,8 @@ import {
   getAuthRuntimeDescriptor,
   getAuthRuntimeManagedError,
 } from "../services/auth-runtime.service";
+import { normalizeProjectRoutingConfig, resolveTenantPorts } from "../utils/project-routing";
+import { postgrestAdminPort } from "../services/tenant-runtime.service";
 
 async function controlSystemUnit(action: string, unitName: string) {
   return $`systemctl ${action} ${unitName}`.nothrow().quiet();
@@ -264,6 +266,51 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
         return status(404, { message: "Project not found" });
       }
       return tenantRuntimeService.statusPostgrest(params.ref);
+    },
+  )
+
+  // Protected proxy for the tenant-local Postrust admin listener. It is never
+  // rendered into a public Caddy route.
+  .get(
+    "/:ref/postgrest/admin/:endpoint",
+    {
+      params: t.Object({
+        ref: t.String(),
+        endpoint: t.String(),
+      }),
+      detail: { tags: ["projects"], summary: "Read protected Postrust admin endpoint" },
+    },
+    async ({ params, request }) => {
+      const authError = await requireAdminAuth(request);
+      if (authError) return status(authError.status, authError.body);
+      const project = await projectService.getProject(params.ref);
+      if (!project) return status(404, { message: "Project not found" });
+      const endpoint = params.endpoint.toLowerCase();
+      if (!["live", "ready", "health", "metrics"].includes(endpoint)) {
+        return status(404, { message: "Postrust admin endpoint not found" });
+      }
+      const ports = resolveTenantPorts(normalizeProjectRoutingConfig(project.config));
+      if (!ports) return status(503, { message: "Tenant backend not active" });
+      let response: Response;
+      try {
+        response = await fetch(`http://127.0.0.1:${postgrestAdminPort(ports.pgrstPort)}/${endpoint}`, {
+          signal: AbortSignal.timeout(3_000),
+        });
+      } catch (error: unknown) {
+        return status(503, {
+          message: error instanceof Error ? error.message : String(error),
+          code: "POSTRUST_ADMIN_UNREACHABLE",
+        });
+      }
+      const body = await response.arrayBuffer();
+      return new Response(body, {
+        status: response.status,
+        headers: {
+          "Content-Type": response.headers.get("content-type")
+            || (endpoint === "metrics" ? "text/plain; version=0.0.4" : "application/json"),
+          "Cache-Control": "no-store",
+        },
+      });
     },
   )
 

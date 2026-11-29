@@ -32,6 +32,7 @@ export type VictoriaLogWrite = {
   activationId?: string;
   severity?: "debug" | "info" | "warning" | "error";
   unit?: string;
+  metadata?: Record<string, string | number | boolean>;
 };
 
 type VictoriaLogsServiceOptions = {
@@ -221,6 +222,7 @@ export class VictoriaLogsService {
       ...(event.activationId ? { activation_id: event.activationId } : {}),
       severity: event.severity || "info",
       _SYSTEMD_UNIT: event.unit || "supacloud-edge-function",
+      ...(event.metadata || {}),
     })).join("\n");
     const response = await this.fetcher(`${this.baseUrl}/insert/jsonline`, {
       method: "POST",

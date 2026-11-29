@@ -44,13 +44,13 @@ Tenant databases now install and expose the `pgmq` foundation:
 For self-hosted deployments, keep the safe baseline first:
 
 ```env
-PGRST_DB_SCHEMAS=public,storage,graphql_public
+PGRST_DB_SCHEMAS=public,storage
 ```
 
 After the tenant database has the `pgmq_public` wrapper schema, you can add it back explicitly:
 
 ```env
-PGRST_DB_SCHEMAS=public,storage,graphql_public,pgmq_public
+PGRST_DB_SCHEMAS=public,storage,pgmq_public
 ```
 
 The bundled self-hosted PostgreSQL image installs `postgresql-18-pgmq` and bootstraps `pgmq` during initdb.

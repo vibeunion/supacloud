@@ -23,7 +23,6 @@ END
 $$;
 
 CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin;
-CREATE SCHEMA IF NOT EXISTS graphql_public;
 ALTER ROLE supabase_auth_admin SET search_path TO auth, public;
 ALTER ROLE postgres SET search_path TO auth, public;
 GRANT USAGE, CREATE ON SCHEMA auth TO supabase_auth_admin;

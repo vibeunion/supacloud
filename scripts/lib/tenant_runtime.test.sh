@@ -100,6 +100,34 @@ if resolve_postgrest_db_pool >/dev/null 2>&1; then
 fi
 unset POSTGREST_DB_POOL
 
+unset POSTGREST_DB_POOL_ACQUISITION_TIMEOUT
+[[ "$(resolve_postgrest_db_pool_acquisition_timeout)" == "10" ]]
+POSTGREST_DB_POOL_ACQUISITION_TIMEOUT=7
+[[ "$(resolve_postgrest_db_pool_acquisition_timeout)" == "7" ]]
+POSTGREST_DB_POOL_ACQUISITION_TIMEOUT=0
+if resolve_postgrest_db_pool_acquisition_timeout >/dev/null 2>&1; then
+    echo "POSTGREST_DB_POOL_ACQUISITION_TIMEOUT accepted a non-positive value" >&2
+    exit 1
+fi
+unset POSTGREST_DB_POOL_ACQUISITION_TIMEOUT
+
+unset POSTGREST_DB_PREPARED_STATEMENTS
+[[ "$(resolve_postgrest_prepared_statements)" == "true" ]]
+POSTGREST_DB_PREPARED_STATEMENTS=false
+[[ "$(resolve_postgrest_prepared_statements)" == "false" ]]
+POSTGREST_DB_PREPARED_STATEMENTS=invalid
+if resolve_postgrest_prepared_statements >/dev/null 2>&1; then
+    echo "POSTGREST_DB_PREPARED_STATEMENTS accepted an invalid value" >&2
+    exit 1
+fi
+unset POSTGREST_DB_PREPARED_STATEMENTS
+
+[[ "$(resolve_postgrest_admin_port 3101)" == "13101" ]]
+if resolve_postgrest_admin_port 55536 >/dev/null 2>&1; then
+    echo "resolve_postgrest_admin_port accepted an unsafe REST port" >&2
+    exit 1
+fi
+
 unset GOTRUE_DB_MAX_POOL_SIZE
 [[ "$(resolve_gotrue_db_pool)" == "2" ]]
 GOTRUE_DB_MAX_POOL_SIZE=4
@@ -376,8 +404,20 @@ grep -Fq 'mv -f "$install_tmp" "$target_path"' "$RUNTIME_SCRIPT"
 
 grep -Fqx "PGRST_DB_URI=\"postgres://authenticator_abc123:${encoded_special}@localhost:6432/supa_abc123\"" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_DB_POOL=3" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_SERVER_HOST=\"127.0.0.1\"" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_ADMIN_SERVER_PORT=13101" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_DB_POOL_ACQUISITION_TIMEOUT=10" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_DB_PREPARED_STATEMENTS=true" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_DB_CHANNEL_ENABLED=true" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_LOG_FORMAT=\"json\"" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "db-uri = \"postgres://authenticator_abc123:${encoded_special}@localhost:6432/supa_abc123\"" "$tmp_dir/tenants/abc123.conf"
 grep -Fqx "db-pool = 3" "$tmp_dir/tenants/abc123.conf"
+grep -Fqx "server-host = \"127.0.0.1\"" "$tmp_dir/tenants/abc123.conf"
+grep -Fqx "admin-server-port = 13101" "$tmp_dir/tenants/abc123.conf"
+grep -Fqx "db-pool-acquisition-timeout = 10" "$tmp_dir/tenants/abc123.conf"
+grep -Fqx "db-prepared-statements = true" "$tmp_dir/tenants/abc123.conf"
+grep -Fqx "db-channel-enabled = true" "$tmp_dir/tenants/abc123.conf"
+grep -Fqx "log-format = \"json\"" "$tmp_dir/tenants/abc123.conf"
 grep -Fqx "GOTRUE_DB_DATABASE_URL=\"postgres://supabase_auth_admin:${encoded_special}@localhost:6432/supa_abc123\"" "$tmp_dir/tenants/abc123_gotrue.env"
 grep -Fqx "GOTRUE_DB_MAX_POOL_SIZE=2" "$tmp_dir/tenants/abc123_gotrue.env"
 grep -Fq 'PGRST_JWT_SECRET="p@:/#?% space '\''\"\\"' "$tmp_dir/tenants/abc123.env"
