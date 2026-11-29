@@ -1251,16 +1251,16 @@ class TenantRuntimeService {
 
     /**
      * Ensure binaries exist at their configured paths.
-     * PostgREST and GoTrue must be pre-installed; no container fallback.
+     * Postrust and GoTrue must be pre-installed; no container fallback.
      */
     private async ensurePostgrestBinary() {
-        const pgrstCheck = await $`which postgrest`.nothrow().quiet();
+        const postrustCheck = await $`which postrust`.nothrow().quiet();
         const hasPgrstBin = await Bun.file(this.POSTGREST_BIN).exists();
 
-        if (pgrstCheck.exitCode !== 0 && !hasPgrstBin) {
+        if (postrustCheck.exitCode !== 0 && !hasPgrstBin) {
             const runtimeInstaller = path.join(config.scriptsPath, "lib", "tenant_runtime.sh");
             throw new Error(
-                `PostgREST binary not found at ${this.POSTGREST_BIN} or in PATH. ` +
+                `Postrust binary not found at ${this.POSTGREST_BIN} or in PATH. ` +
                 `Use the trusted SHA-pinned ensure_postgrest function in ${runtimeInstaller}; ` +
                 "do not download an unverified latest release manually."
             );

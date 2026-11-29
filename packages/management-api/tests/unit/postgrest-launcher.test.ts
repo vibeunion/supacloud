@@ -30,7 +30,7 @@ type LauncherFixture = {
 };
 
 function createLauncherFixture(): LauncherFixture {
-  const root = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "supacloud-pgrst-launcher-")));
+  const root = realpathSync(mkdtempSync(join(realpathSync(tmpdir()), "supacloud-postrust-launcher-")));
   const configRoot = join(root, "tenants");
   const generationDirectory = join(configRoot, `${projectRef}_postrust.d`);
   const generationPath = join(configRoot, generationTarget);
