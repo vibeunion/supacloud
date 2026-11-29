@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.145.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.2...management-api-v0.145.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **release:** install the pinned-toolchain Rust targets for Management binaries ([#2894](https://github.com/vibeunion/supacloud/issues/2894)) ([8da6621](https://github.com/vibeunion/supacloud/commit/8da662193f9172808a41c454d2e91bf52c8e266f))
+
 ## [0.145.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.1...management-api-v0.145.2) (2026-11-29)
 
 
