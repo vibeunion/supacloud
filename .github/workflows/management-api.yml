@@ -110,7 +110,7 @@ jobs:
 
       - name: Type check
         working-directory: packages/management-api
-        run: bun run tsc --noEmit
+        run: bun run typecheck
 
       - name: Audit Management API dependencies
         working-directory: packages/management-api
@@ -203,7 +203,7 @@ jobs:
               node ../../scripts/workspace/prepare.mjs supacloud-js
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile)
-              bun x --no-install tsc -p tsconfig.commands.json
+              bun check --no-script -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
               bun run build
@@ -347,7 +347,7 @@ jobs:
               # scripts/lib/starter-source-fixture.ts and import its built entry,
               # so install and build its runtime output.
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
-              bun x --no-install tsc -p tsconfig.commands.json
+              bun check --no-script -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
               bun test
@@ -1160,6 +1160,17 @@ jobs:
           tags: supacloud-caddy:2.11.9-ratelimit
           cache-from: type=gha,scope=caddy-integration
           cache-to: type=gha,scope=caddy-integration,mode=max,ignore-error=true
+
+      - name: Build Postrust integration image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/self-host/postrust/Dockerfile
+          load: true
+          push: false
+          tags: supacloud-postrust:3.4.0-null-rpc
+          cache-from: type=gha,scope=postrust-integration
+          cache-to: type=gha,scope=postrust-integration,mode=max,ignore-error=true
 
       - name: Start MinIO fixture
         run: |

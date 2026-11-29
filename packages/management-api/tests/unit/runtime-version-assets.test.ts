@@ -1298,7 +1298,7 @@ describe("runtime companion version assets", () => {
     expect(upgrade).not.toContain(".tar.gz");
   });
 
-  test("installer installs pinned Postrust while tenant starts only attest pinned runtimes", () => {
+  test("installer installs pinned Postrust and re-enables the watchdog", () => {
     const installer = readRepoFile("install.sh");
     const runtime = readRepoFile("scripts/lib/tenant_runtime.sh");
     const gotrueUpgrade = readRepoFile("scripts/lib/gotrue_upgrade.sh");
@@ -1339,6 +1339,7 @@ describe("runtime companion version assets", () => {
     expect(postgrestUpgrade).toContain('supacloud_restart_postgrest_units "$active_units" "$binary_path" "$target_version"');
     expect(postgrestUpgrade).toContain("supacloud_rollback_postgrest_upgrade");
     expect(postgrestUpgrade).toContain("expected v-prefixed release");
+    expect(postgrestUpgrade).toContain("SUPACLOUD_POSTRUST_TEMPORARY_VERSION");
 
     expect(readShellConstant(runtime, "GOTRUE_DEFAULT_VERSION")).toBe(
       readShellConstant(gotrueUpgrade, "SUPACLOUD_GOTRUE_DEFAULT_VERSION"),

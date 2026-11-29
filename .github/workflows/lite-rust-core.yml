@@ -2,8 +2,8 @@ name: SupaCloud Lite Rust Realtime core
 
 # Rust protocol core, bun:ffi bridge, TypeScript/Rust parity vectors,
 # lifecycle regression against real databases, per-target standalone
-# embedding and the synchronous FFI benchmark. Lite serves Realtime through
-# this core; the TypeScript engine is only a parity reference in tests.
+# embedding and the synchronous FFI benchmark. The TypeScript engine stays
+# the default; every Rust path exercised here is opt-in.
 
 on:
   pull_request:
@@ -78,9 +78,6 @@ jobs:
       - name: Install dependencies
         working-directory: packages/supacloud-lite
         run: bun install --frozen-lockfile
-      - name: Install database adapter dependencies for typecheck
-        working-directory: packages/db-zenstack
-        run: bun install --force --frozen-lockfile
       - name: Build the Realtime core
         working-directory: packages/supacloud-lite
         run: bun run build:realtime-core
@@ -200,8 +197,10 @@ jobs:
         run: bun run ${{ matrix.build-script }}
       - name: The embedded module must be reset after the build
         run: git diff --exit-code -- packages/supacloud-lite/src/runtime/realtime/embedded-core.ts
-      - name: Smoke the host-architecture binary with the embedded Rust core
+      - name: Smoke the host-architecture binary with the Rust core enabled
         working-directory: packages/supacloud-lite
+        env:
+          SUPACLOUD_LITE_REALTIME_CORE_MODE: rust
         run: |
           case "$(uname -m)" in
             arm64|aarch64) arch=arm64 ;;
@@ -209,7 +208,10 @@ jobs:
           esac
           binary="$GITHUB_WORKSPACE/packages/supacloud-lite/dist/standalone/supacloud-lite-${{ matrix.platform }}-${arch}${{ matrix.extension }}"
           test -x "$binary"
-          bun run scripts/standalone-core-smoke.ts "$binary"
+          smoke_dir=$(mktemp -d)
+          cd "$smoke_dir"
+          "$binary" gen types --output types.ts
+          test -s types.ts
       - uses: actions/upload-artifact@v7
         with:
           name: supacloud-lite-rust-core-${{ matrix.platform }}

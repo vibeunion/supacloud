@@ -125,6 +125,8 @@ export interface CompiledRoute {
   query?: unknown;
   headers?: unknown;
   cookie?: unknown;
+  /** Compiler-selected request fields passed to positional route invokers. */
+  inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   /** @deprecated Use `responses` with an explicit HTTP status map. */
   response?: unknown;
   responses?: Record<string | number, unknown>;
@@ -1270,7 +1272,7 @@ export function createModulePlugin<
   const supportedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
   const supportedFields = new Set([
     "method", "path", "handler", "body", "params", "query", "headers", "cookie",
-    "response", "responses", "contract", "schemaKinds", "nativeResponse", "invoker",
+    "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode",
     "effect",
     "directInvoker", "directInvokerFast", "executionMode",
@@ -1581,7 +1583,7 @@ export function createModulePlugin<
             controller.scope === "request" ? requestScope : services;
           const instance = source?.[controller.serviceKey];
           const normalizedCookie = ctx.cookie === undefined ? undefined : cookieValues(ctx.cookie);
-          const input = {
+          const input = route.inputFields === undefined ? {
             body: ctx.body,
             params: ctx.params,
             query: ctx.query,
@@ -1591,6 +1593,15 @@ export function createModulePlugin<
             request: ctx.request,
             ...(requestScope ? { scope: requestScope } : {}),
             requestContext,
+          } : {
+            body: ctx.body,
+            params: ctx.params,
+            query: ctx.query,
+            ...(route.inputFields.includes("headers")
+              ? { headers: ctx.headers ?? Object.fromEntries(ctx.request.headers.entries()) } : {}),
+            ...(route.inputFields.includes("cookie") && normalizedCookie !== undefined
+              ? { cookie: normalizedCookie } : {}),
+            ...(route.inputFields.includes("context") ? { context: requestContext } : {}),
           };
           const handlerCall = () => {
             if (route.invoker) return route.invoker(instance as CompiledControllerInvokerTarget, input);

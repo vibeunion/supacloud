@@ -4,13 +4,13 @@
 
 ## Source of truth
 
-`assets/readme/labels.json` contains English and Simplified Chinese labels. `scripts/readme-diagrams.mjs` owns shared geometry, node order and edges. The six generated SVGs are editable vector deliverables, checked into Git so the README works without a build step. They contain selectable text, a title and description, no scripts, embedded fonts, external images or remote assets. System font fallbacks are used; do not commit font files.
+`assets/readme/labels.json` contains English, Simplified Chinese and Spanish labels. `scripts/readme-diagrams.mjs` owns shared geometry, node order and edges. The nine generated SVGs are editable vector deliverables, checked into Git so the README works without a build step. They contain selectable text, a title and description, no scripts, embedded fonts, external images or remote assets. System font fallbacks are used; do not commit font files.
 
 | Pair | Meaning | Do not imply |
 | --- | --- | --- |
-| `overview.{en,zh-CN}.svg` | The full platform as the primary product, with optional application engineering and bounded Lite hosting | Three interchangeable editions or verified deployment parity |
-| `build-runtime.{en,zh-CN}.svg` | Compile-time artifacts vs runtime adapter and application service responsibilities | Elysia-free hosts, arbitrary framework support or business correctness from compilation |
-| `project-storage.{en,zh-CN}.svg` | Project-scoped routing and one backend per project | Bucket-level backend selection, replication or automatic failover |
+| `overview.{en,zh-CN,es-ES}.svg` | The full platform as the primary product, with optional application engineering and bounded Lite hosting | Three interchangeable editions or verified deployment parity |
+| `build-runtime.{en,zh-CN,es-ES}.svg` | Compile-time artifacts vs runtime adapter and application service responsibilities | Elysia-free hosts, arbitrary framework support or business correctness from compilation |
+| `project-storage.{en,zh-CN,es-ES}.svg` | Project-scoped routing and one backend per project | Bucket-level backend selection, replication or automatic failover |
 
 Regenerate from the repository root using Node.js 22 or newer:
 

@@ -55,7 +55,7 @@ test('homepage and operations commands remain identical across languages', () =>
   checkParity(read('README.md'),read('README.es-ES.md'),'README Spanish');
   checkParity(read('docs/platform-operations.md'),read('docs/platform-operations.zh-CN.md'),'operations');
   assert.deepEqual(sectionIds(read('README.md')),['goals','choose','start','architecture','compatibility','docs','license']);
-  assert.equal(codeBlocks(read('README.md')).length,4);
+  assert.equal(codeBlocks(read('README.md')).length,7);
   assert.throws(() => checkParity('```sh\na\n```','```sh\nb\n```','fixture'),/differ/);
   assert.throws(() => checkParity('<!-- section:a -->','<!-- section:b -->','README'),/order/);
 });

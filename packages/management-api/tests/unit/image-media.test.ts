@@ -12,7 +12,6 @@ test("detects PDF and video sources without misclassifying raster images", () =>
     expect(detectMediaKind(new Uint8Array(), undefined, "video/webm")).toBe("video");
     expect(detectMediaKind(new Uint8Array(), "png", "image/png")).toBeUndefined();
 });
-
 test("reports unavailable media helpers as 422", async () => {
     resetImgproxyConfigCache();
     process.env.IMGPROXY_FFMPEG_PATH = "/definitely/missing/ffmpeg";
@@ -74,4 +73,3 @@ test("renders a PDF page when pdftocairo is installed", async () => {
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     ]));
 });
-
