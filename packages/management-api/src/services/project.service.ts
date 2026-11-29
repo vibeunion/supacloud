@@ -681,8 +681,8 @@ export class ProjectService {
     const shouldRestartRuntime = routingKeys.some((key) =>
       JSON.stringify(currentConfig[key]) !== JSON.stringify(updatedConfig[key])
     );
-    const graphqlAllowlistChanged = JSON.stringify(currentConfig.graphql_allowlist)
-      !== JSON.stringify(updatedConfig.graphql_allowlist);
+    const graphqlAllowlistChanged = JSON.stringify(currentConfig["graphql_allowlist"])
+      !== JSON.stringify(updatedConfig["graphql_allowlist"]);
 
     if (shouldRestartRuntime) {
       try {

@@ -15,7 +15,7 @@ services:
     depends_on:
       - postgres
       - gotrue
-      - postrust
+      - postgrest
       - management-api
       - edge-runtime
     networks:

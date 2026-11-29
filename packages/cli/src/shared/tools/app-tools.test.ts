@@ -22,6 +22,16 @@ function captureAppCallback(): AppCallback {
     return callback;
 }
 
+function captureAliasCallbacks(): Record<string, AppCallback> {
+    const callbacks: Record<string, AppCallback> = {};
+    registerAppAliases({
+        tool(name, _description, _schema, registered) {
+            callbacks[name] = registered as AppCallback;
+        },
+    });
+    return callbacks;
+}
+
 const FIXTURE_TSCONFIG = `{
   "compilerOptions": {
     "target": "ES2022",

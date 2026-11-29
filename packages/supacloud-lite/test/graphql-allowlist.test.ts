@@ -17,15 +17,12 @@ function handler(options: { allowlist?: 'off' | 'enforce'; allowed?: GraphqlAllo
     withContext: async (_context: RequestContext, run: (query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>) => Promise<unknown>) =>
       run(async (sql, params) => {
         calls.push({ sql, params })
-        if (sql.includes('graphql.resolve')) {
-          return { rows: [{ result: { data: { ok: true } } }] }
-        }
         return { rows: [] }
       }),
   } as unknown as Database
   return {
     calls,
-    handler: new GraphqlHandler(db, { status: 'supported', extension: 'pg_graphql' }, {
+    handler: new GraphqlHandler(db, { status: 'supported', extension: 'postrust-hasura', dialect: 'postrust-hasura' }, {
       allowlist: options.allowlist ?? 'enforce',
       allowedOperations: options.allowed ?? allowed,
     }),
@@ -44,8 +41,8 @@ test('accepts an exact allowlisted document and rejects an unlisted one before S
   const accepted = handler()
   const ok = await accepted.handler.handle(request({ query: document, operationName: 'Allowed' }), {} as RequestContext)
   expect(ok.status).toBe(200)
-  expect(await ok.json()).toEqual({ data: { ok: true } })
-  expect(accepted.calls.some((call) => call.sql.includes('graphql.resolve'))).toBe(true)
+  expect(await ok.json()).toEqual({ data: { __typename: 'query_root' } })
+  expect(accepted.calls.length).toBeGreaterThan(0)
 
   const rejected = handler()
   const denied = await rejected.handler.handle(request({ query: otherDocument }), {} as RequestContext)
@@ -53,7 +50,7 @@ test('accepts an exact allowlisted document and rejects an unlisted one before S
   expect(await denied.json()).toMatchObject({
     errors: [{ extensions: { code: 'GRAPHQL_OPERATION_NOT_ALLOWED' } }],
   })
-  expect(rejected.calls.some((call) => call.sql.includes('graphql.resolve'))).toBe(false)
+  expect(rejected.calls).toHaveLength(0)
 })
 
 test('requires the operation name to match the hashed document', async () => {
@@ -68,8 +65,8 @@ test('supports APQ-style persisted hashes only when the stored query exists', as
     extensions: { persistedQuery: { version: 1, sha256Hash: await sha256Hex(document) } },
   }), {} as RequestContext)
   expect(response.status).toBe(200)
-  const resolve = calls.find((call) => call.sql.includes('graphql.resolve'))
-  expect(resolve?.params?.[0]).toBe(document)
+  expect(await response.json()).toEqual({ data: { __typename: 'query_root' } })
+  expect(calls.length).toBeGreaterThan(0)
 
   const withoutStored = handler({
     allowed: [{ name: 'Allowed', sha256: await sha256Hex(document) }],

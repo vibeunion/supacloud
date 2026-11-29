@@ -117,7 +117,7 @@ export function handleScramSha256(password: string, serverFirstMsg: string, scra
   const clientSignature = createHmac('sha256', storedKey).update(authMessage).digest();
   
   const clientProof = Buffer.alloc(32);
-  for (let i = 0; i < 32; i++) clientProof[i] = clientKey[i] ^ clientSignature[i];
+  for (let i = 0; i < 32; i++) clientProof[i] = (clientKey[i] ?? 0) ^ (clientSignature[i] ?? 0);
 
   return `c=biws,r=${r},p=${clientProof.toString('base64')}`;
 }
@@ -183,7 +183,7 @@ export function parseMessages(
     // Need at least 5 bytes: type(1) + length(4)
     if (data.length - offset < 5) break;
 
-    const type = String.fromCharCode(data[offset]);
+    const type = String.fromCharCode(data[offset] ?? 0);
     const bodyLen = data.readInt32BE(offset + 1); // includes self (4 bytes) but not type byte
     const totalLen = 1 + bodyLen;
 
@@ -212,7 +212,14 @@ function parseConnectionUrl(url: string): {
     /postgres(?:ql)?:\/\/([^:]+):([^@]+)@([^:]+):(\d+)\/([^?]+)/
   );
   if (!match) throw new Error(`Invalid PostgreSQL URL: ${url}`);
-  const [, username, password, hostname, port, database] = match;
+  const username = match[1];
+  const password = match[2];
+  const hostname = match[3];
+  const port = match[4];
+  const database = match[5];
+  if (!username || !password || !hostname || !port || !database) {
+    throw new Error(`Invalid PostgreSQL URL: ${url}`);
+  }
   return {
     hostname,
     port: parseInt(port, 10),

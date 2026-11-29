@@ -559,26 +559,6 @@
       "signature": "export interface EffectRouteNode {\n    required: true;\n    errors?: EffectErrorMappingNode[];\n    dependencies?: string[];\n    retry?: EffectRetryPolicy;\n    maxAttempts?: number;\n    timeoutMs?: number;\n}"
     },
     {
-      "name": "EffectCompilerOptions",
-      "kind": "type",
-      "signature": "export interface EffectCompilerOptions {\n    requireRouteEffects?: boolean;\n    requireErrorMappings?: boolean;\n    requireDependencies?: boolean;\n    requireTaggedErrorTypes?: boolean;\n    requireExactDependencyTypes?: boolean;\n    requireTimeoutForDependencies?: boolean;\n    forbidDirectRuntimeExecution?: boolean;\n    forbidDirectThrows?: boolean;\n    requireRetryPolicy?: boolean;\n    defaultRetry?: \"none\";\n}"
-    },
-    {
-      "name": "EffectErrorMappingNode",
-      "kind": "type",
-      "signature": "export interface EffectErrorMappingNode {\n    tag: string;\n    status: number;\n    code: string;\n    message?: string;\n    codeFromError?: boolean;\n    messageFromError?: boolean;\n    statusFromError?: boolean;\n    retryable?: boolean;\n    outcomeUnknown?: boolean;\n}"
-    },
-    {
-      "name": "EffectRetryPolicy",
-      "kind": "type",
-      "signature": "export type EffectRetryPolicy = \"none\" | \"explicit\";"
-    },
-    {
-      "name": "EffectRouteNode",
-      "kind": "type",
-      "signature": "export interface EffectRouteNode {\n    required: true;\n    errors?: EffectErrorMappingNode[];\n    dependencies?: string[];\n    retry?: EffectRetryPolicy;\n    maxAttempts?: number;\n    timeoutMs?: number;\n}"
-    },
-    {
       "name": "ENVIRONMENT_BINDING_REFERENCE_PATTERN",
       "kind": "value",
       "signature": "export declare const ENVIRONMENT_BINDING_REFERENCE_PATTERN = \"^(?:local|[a-z][a-z0-9-]{0,15}:[A-Za-z0-9][A-Za-z0-9_.-]{0,63})$\";"
@@ -1327,16 +1307,6 @@
       "name": "scanQuerySql",
       "kind": "value",
       "signature": "export declare function scanQuerySql(sourceFile: ts.SourceFile, checker: ts.TypeChecker, file: string, strict: boolean): Promise<Diagnostic[]>;"
-    },
-    {
-      "name": "schemaFromSource",
-      "kind": "value",
-      "signature": "export declare function schemaFromSource(source: string, path?: string): GraphQLSchema;"
-    },
-    {
-      "name": "scanQuerySql",
-      "kind": "value",
-      "signature": "export declare function scanQuerySql(sourceFile: ts.SourceFile, checker: ts.TypeChecker, file: string, strict: boolean): Diagnostic[];"
     },
     {
       "name": "schemaFromSource",
