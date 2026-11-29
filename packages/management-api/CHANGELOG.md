@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.144.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.3...management-api-v0.144.0) (2026-11-29)
+
+
+### Features
+
+* **runtime:** replace legacy PostgREST with pinned Postrust ([#2880](https://github.com/vibeunion/supacloud/issues/2880)) ([d09d882](https://github.com/vibeunion/supacloud/commit/d09d8822de555bfa8ea154a0fad77ec470a66302))
+
 ## [0.143.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.2...management-api-v0.143.3) (2026-11-28)
 
 
