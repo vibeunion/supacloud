@@ -27,12 +27,13 @@ if [[ ! -f "$TARGET_BIN" ]]; then
     exit 1
 fi
 
-DEST_BIN="${OUT_DIR}/${SUPACLOUD_REALTIME_GATEWAY_OUTFILE:-supacloud-realtime-gateway}"
+OUTFILE="${SUPACLOUD_REALTIME_GATEWAY_OUTFILE:-supacloud-realtime-gateway}"
+DEST_BIN="${OUT_DIR}/${OUTFILE}"
 install -m 0755 "$TARGET_BIN" "$DEST_BIN"
 echo "=> Successfully built: ${DEST_BIN}"
 
 if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$OUT_DIR" && sha256sum "supacloud-realtime-gateway" > SHA256SUMS.realtime-gateway)
+    (cd "$OUT_DIR" && sha256sum "$OUTFILE" > SHA256SUMS.realtime-gateway)
 elif command -v shasum >/dev/null 2>&1; then
-    (cd "$OUT_DIR" && shasum -a 256 "supacloud-realtime-gateway" > SHA256SUMS.realtime-gateway)
+    (cd "$OUT_DIR" && shasum -a 256 "$OUTFILE" > SHA256SUMS.realtime-gateway)
 fi
