@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.145.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.144.0...management-api-v0.145.0) (2026-11-29)
+
+
+### Features
+
+* complete Postrust GraphQL cutover ([#2886](https://github.com/vibeunion/supacloud/issues/2886)) ([6e57421](https://github.com/vibeunion/supacloud/commit/6e5742141c432d43b776c34f2d75747801fe5dec))
+* **management-api:** publish native runtime artifacts ([#2883](https://github.com/vibeunion/supacloud/issues/2883)) ([9061053](https://github.com/vibeunion/supacloud/commit/906105364f35e8e94436992dc297cb97dc58008f))
+* **vibecoding:** integrate runtime, image, and developer workflow improvements ([#2882](https://github.com/vibeunion/supacloud/issues/2882)) ([427ee9a](https://github.com/vibeunion/supacloud/commit/427ee9a44be13e23213b6ed51703d0c441146647))
+
+
+### Bug Fixes
+
+* **runtime:** verify Postrust watchdog activation ([#2885](https://github.com/vibeunion/supacloud/issues/2885)) ([fd8c888](https://github.com/vibeunion/supacloud/commit/fd8c88897ac919a3d1bdfb02a9d82afcd5271541))
+
 ## [0.144.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.3...management-api-v0.144.0) (2026-11-29)
 
 
