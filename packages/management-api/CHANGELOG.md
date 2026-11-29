@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.145.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.0...management-api-v0.145.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **image:** restore cross-target image service builds ([#2887](https://github.com/vibeunion/supacloud/issues/2887)) ([e62fdd5](https://github.com/vibeunion/supacloud/commit/e62fdd58a0d3dfa288d2578209f1bbde04396bf6))
+
 ## [0.145.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.144.0...management-api-v0.145.0) (2026-11-29)
 
 
