@@ -67,6 +67,19 @@ function readGitOutput(root: string, args: string[]): string {
     return result.stdout.toString();
 }
 
+const execFileAsync = promisify(execFile);
+
+function readGitOutput(root: string, args: string[]): string {
+    const result = Bun.spawnSync(["git", "-C", root, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    if (result.exitCode !== 0) {
+        throw new Error(result.stderr.toString().trim() || `git ${args.join(" ")} failed`);
+    }
+    return result.stdout.toString();
+}
+
 const REMOTE_APP_ACTIONS = {
     upload: "upload_release",
     "transfer-plan": "get_release_transfer_plan",

@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 
 export interface AppDatabaseCheck {
   name: "database-source-contracts";
+  layer: "source";
   ok: boolean;
   detail: string;
   /** `source` when the checker reports; `runtime` when that checker cannot run. */

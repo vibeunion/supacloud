@@ -1011,14 +1011,14 @@ async function cleanupOrphanServices() {
     activeProjects.map((p: Record<string, unknown>) => p.ref),
   );
 
-  // List running supacloud-gotrue and supacloud-pgrst services
+  // List running supacloud-gotrue and supacloud-postrust services
   const result =
     await $`systemctl list-units 'supacloud-gotrue@*' 'supacloud-postrust@*' --all --plain --no-pager`
       .nothrow()
       .quiet();
   const output = result.text();
 
-  const serviceRegex = /supacloud-(gotrue|pgrst)@([^.]+)\.service/g;
+  const serviceRegex = /supacloud-(gotrue|postrust)@([^.]+)\.service/g;
   let match;
   let orphanCount = 0;
 
@@ -1571,6 +1571,8 @@ async function bootstrap() {
 
     const { startWebhookDeliveryWorker } = await import("./workers/webhook-delivery.worker");
     startWebhookDeliveryWorker();
+    const { startGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
+    startGraphqlAllowlistInvalidation();
 
     const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
     postgresMajorUpgradeService.startWorker();
@@ -1660,6 +1662,8 @@ export function startManagementApi(): void {
       const { stopWebhookDeliveryWorker } =
         await import("./workers/webhook-delivery.worker");
       stopWebhookDeliveryWorker();
+      const { stopGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
+      stopGraphqlAllowlistInvalidation();
       const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
       postgresMajorUpgradeService.stopWorker();
       const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");

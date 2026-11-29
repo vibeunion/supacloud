@@ -10,6 +10,7 @@ import {
     resolveProjectStudioHost,
 } from "../utils/project-routing";
 import { normalizeProjectConfig, resolveExternalAuthEndpointConfig } from "../utils/project-config";
+import { parseGraphqlAllowlistConfig } from "../utils/graphql-allowlist";
 import { uniqueStrings } from "../utils/strings";
 import { isRecord, recordOrEmpty } from "../utils/record";
 import { stableStringify } from "../utils/stable-json";
@@ -2004,6 +2005,14 @@ export class CaddyGatewayProvider implements GatewayProvider {
             const authUpstreamTls = sharedAuthPort === null ? externalAuthUpstream?.tls : false;
             const authUpstreamTlsInsecureSkipVerify = sharedAuthPort === null
                 && externalAuth?.auth_upstream_tls_insecure_skip_verify;
+            let graphqlAllowlistEnforced = false;
+            try {
+                graphqlAllowlistEnforced = parseGraphqlAllowlistConfig(projectConfig.graphql_allowlist)?.mode === "enforce";
+            } catch {
+                // Invalid allowlist configuration is a closed failure. Route
+                // through the Management API so it can reject the request.
+                graphqlAllowlistEnforced = true;
+            }
             const hosts = uniqueStrings(resolveProjectApiHosts(projectRef, routingConfig));
             const hostSet = new Set(hosts.map(normalizeCaddyHost));
             const authHosts = uniqueStrings([resolveProjectAuthHost(projectRef, routingConfig)])

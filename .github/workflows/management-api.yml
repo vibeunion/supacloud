@@ -110,7 +110,7 @@ jobs:
 
       - name: Type check
         working-directory: packages/management-api
-        run: bun run tsc --noEmit
+        run: bun run typecheck
 
       - name: Audit Management API dependencies
         working-directory: packages/management-api
@@ -1161,6 +1161,29 @@ jobs:
           cache-from: type=gha,scope=caddy-integration
           cache-to: type=gha,scope=caddy-integration,mode=max,ignore-error=true
 
+      - name: Build Postrust integration image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/self-host/postrust/Dockerfile
+          load: true
+          push: false
+          tags: supacloud-postrust:3.4.0-null-rpc
+          cache-from: type=gha,scope=postrust-integration
+          cache-to: type=gha,scope=postrust-integration,mode=max,ignore-error=true
+
+      - name: Start Postrust fixture
+        run: |
+          docker run --detach --rm \
+            --name supacloud-ci-postrust \
+            --publish 127.0.0.1:3000:3000 \
+            --add-host host.docker.internal:host-gateway \
+            --env PGRST_DB_URI=postgres://supabase_admin:postgres@host.docker.internal:5432/postgres \
+            --env PGRST_DB_SCHEMAS=public,storage,graphql_public \
+            --env PGRST_DB_ANON_ROLE=anon \
+            --env PGRST_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long \
+            supacloud-postrust:3.4.0-null-rpc
+
       - name: Start MinIO fixture
         run: |
           docker run --detach --rm \
@@ -1618,13 +1641,45 @@ jobs:
         run: |
           mkdir -p dist
           bun run build:linux
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-linux-x64 --outfile supacloud-image-linux-amd64
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-linux-arm64 --outfile supacloud-image-linux-arm64
           mv supacloud-linux-amd64 dist/
           mv supacloud-linux-arm64 dist/
+
+      - name: Smoke native image service Linux amd64 binary
+        working-directory: packages/management-api
+        run: |
+          IMAGE_SERVICE_HOST=127.0.0.1 IMAGE_SERVICE_PORT=19000 \
+            ./dist/supacloud-image-linux-amd64 > /tmp/supacloud-image-smoke.log 2>&1 &
+          pid=$!
+          cleanup() {
+            kill "$pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:19000/healthcheck >/tmp/supacloud-image-health.json; then
+              cat /tmp/supacloud-image-health.json
+              exit 0
+            fi
+            if ! kill -0 "$pid" 2>/dev/null; then
+              cat /tmp/supacloud-image-smoke.log
+              exit 1
+            fi
+            sleep 0.5
+          done
+          cat /tmp/supacloud-image-smoke.log
+          exit 1
 
       - name: Build macOS developer binaries
         working-directory: packages/management-api
         run: |
           bun run build:macos
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-darwin-x64 --outfile supacloud-image-macos-amd64
+          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
+            --target bun-darwin-arm64 --outfile supacloud-image-macos-arm64
           mv supacloud-macos-amd64 dist/
           mv supacloud-macos-arm64 dist/
 

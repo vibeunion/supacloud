@@ -40,14 +40,12 @@ loading, empty, and error shell use `PagePattern` and `FilterToolbar` from
 Use versions published on npm when upgrading these packages. A GitHub release
 alone does not make a package version installable.
 
-Tailwind v4 configuration lives in `src/app.css`. Import
-`@svadmin/ui/app.theme.css` once after Tailwind, not alongside
-`@svadmin/ui/app.css`. This entry includes precompiled component styles and
-semantic theme metadata, so the host does not scan UI package sources.
-AI elements import `@svadmin/ai-elements/ai.theme.css`, which now re-exports the
-precompiled plain `ai.css` entry instead of declaring raw Tailwind theme tokens.
-The host therefore declares its own `@theme inline` bridge so SVAdmin semantic
-tokens remain usable as utilities (`bg-background`, `border-border`, …).
+Tailwind v4 configuration lives in `src/app.css`. Import the precompiled
+`@svadmin/ui/app.css` and `@svadmin/ai-elements/ai.css` entries once after
+Tailwind. The host no longer scans SVAdmin sources with `@source`; the shipped
+styles include component utilities and compatibility aliases. The host keeps
+its `@theme inline` bridge so SVAdmin semantic tokens remain usable as
+utilities (`bg-background`, `border-border`, …).
 
 Use public component entries such as
 `@svadmin/ui/components/AutoTable.svelte`. The root UI entry re-exports

@@ -279,6 +279,46 @@ function sanitizeContextModule(module: ModuleNode): ModuleNode {
   };
 }
 
+/** Context packs describe structure only; never expose source expressions or provider values. */
+function sanitizeContextModule(module: ModuleNode): ModuleNode {
+  const sanitizeAspect = (aspect: AspectRefNode): AspectRefNode => ({
+    ...aspect,
+    expression: "[omitted]",
+  });
+  return {
+    ...module,
+    providers: module.providers.map((provider: ProviderNode) => ({
+      ...provider,
+      ...(provider.useValueExpr === undefined ? {} : { useValueExpr: "[omitted]" }),
+      ...(provider.useFactoryName === undefined ? {} : { useFactoryName: "[omitted]" }),
+      ...(provider.functionalInjects === undefined ? {} : {
+        functionalInjects: provider.functionalInjects.map((inject) => ({ ...inject, expression: "[omitted]" })),
+      }),
+    })),
+    ...(module.aspects === undefined ? {} : { aspects: module.aspects.map(sanitizeAspect) }),
+    controllers: module.controllers.map((controller) => ({
+      ...controller,
+      ...(controller.functionalInjects === undefined ? {} : {
+        functionalInjects: controller.functionalInjects.map((inject) => ({ ...inject, expression: "[omitted]" })),
+      }),
+      routes: controller.routes.map((route) => ({
+        ...route,
+        ...(route.aspects === undefined ? {} : { aspects: route.aspects.map(sanitizeAspect) }),
+      })),
+    })),
+    commands: module.commands.map((command) => ({
+      ...command,
+      ...(command.aspects === undefined ? {} : { aspects: command.aspects.map(sanitizeAspect) }),
+    })),
+    ...(module.jobs === undefined ? {} : {
+      jobs: module.jobs.map((job) => ({
+        ...job,
+        ...(job.aspects === undefined ? {} : { aspects: job.aspects.map(sanitizeAspect) }),
+      })),
+    }),
+  };
+}
+
 function resolveContextModule(graph: ApplicationGraph, subject: string): ModuleNode {
   // Exact module names retain precedence for existing callers.
   const exact = graph.modules.find((module) => module.name === subject);

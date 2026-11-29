@@ -10,7 +10,7 @@ COPY packages/db/package.json ./packages/db/package.json
 COPY packages/contracts/package.json ./packages/contracts/package.json
 COPY packages/web-console/package.json ./packages/web-console/package.json
 
-RUN bun install
+RUN bun pm fetch && bun install --offline --frozen-lockfile
 
 RUN mkdir -p /etc/supabase/pgredis-tenants \
     && chown bun:bun /etc/supabase/pgredis-tenants

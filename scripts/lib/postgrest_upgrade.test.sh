@@ -11,6 +11,16 @@ source "${SCRIPT_DIR}/release_assets.sh"
 # shellcheck source=postgrest_upgrade.sh
 source "${SCRIPT_DIR}/postgrest_upgrade.sh"
 
+# The release-layer fixture is amd64-only. Exercise that deterministic path
+# on every developer host; production still rejects unsupported host arches.
+uname() {
+    if [[ "${1:-}" == "-m" ]]; then
+        printf 'x86_64\n'
+    else
+        command uname "$@"
+    fi
+}
+
 tmp_dir=$(mktemp -d)
 trap 'rm -rf "$tmp_dir"' EXIT
 
@@ -26,10 +36,10 @@ make_postgrest_archive() {
 }
 
 postgrest_binary="${tmp_dir}/postgrest"
-good_archive="${tmp_dir}/postgrest-v16.4.tar.xz"
-wrong_version_archive="${tmp_dir}/postgrest-v16.1.tar.xz"
-make_postgrest_archive v16.4 "$good_archive"
-make_postgrest_archive v16.1 "$wrong_version_archive"
+good_archive="${tmp_dir}/postrust-v3.4.1.tar.xz"
+wrong_version_archive="${tmp_dir}/postrust-v3.4.0.tar.xz"
+make_postgrest_archive v3.4.1 "$good_archive"
+make_postgrest_archive v3.4.0 "$wrong_version_archive"
 good_checksum=$(sha256sum "$good_archive" | awk '{print $1}')
 
 write_binary() {
@@ -80,7 +90,7 @@ curl() {
 
 supacloud_postgrest_unit_uses_binary() {
     if [[ "${FORCE_NEW_ATTESTATION_FAILURE:-false}" == true \
-        && "$(supacloud_postgrest_binary_version "$postgrest_binary")" == v16.4 ]]; then
+        && "$(supacloud_postgrest_binary_version "$postgrest_binary")" == v3.4.1 ]]; then
         return 1
     fi
     [[ "$runtime_binary_current" == true ]]
@@ -98,7 +108,7 @@ export SUPACLOUD_POSTGREST_TENANT_CONFIG_DIR="$tenant_dir"
 export SUPACLOUD_POSTGREST_BACKUP_ROOT="$backup_root"
 export SUPACLOUD_POSTGREST_HEALTH_ATTEMPTS=1
 export SUPACLOUD_POSTGREST_HEALTH_DELAY_SECONDS=0
-export POSTGREST_VERSION=v16.4
+export POSTGREST_VERSION=v3.4.1
 export POSTGREST_SHA256="$good_checksum"
 
 # Every active tenant is stopped, upgraded, restarted, and attested.
@@ -127,15 +137,15 @@ grep -Fq 'start supacloud-postrust@tenant1.service' "$systemctl_log"
 runtime_binary_current=true
 
 # Release tags without the required v prefix are rejected before mutation.
-POSTGREST_VERSION=16.2
+POSTGREST_VERSION=3.4.1
 if supacloud_upgrade_postgrest_binary "$postgrest_binary" >/dev/null 2>&1; then
     echo "PostgREST accepted a version without the v prefix" >&2
     exit 1
 fi
-[[ "$(supacloud_postgrest_binary_version "$postgrest_binary")" == v16.4 ]]
+[[ "$(supacloud_postgrest_binary_version "$postgrest_binary")" == v3.4.1 ]]
 
 # Failed runtime attestation restores the previous binary and restarts it.
-POSTGREST_VERSION=v16.4
+POSTGREST_VERSION=v3.4.1
 write_binary v14.16
 download_source="$good_archive"
 POSTGREST_SHA256="$good_checksum"

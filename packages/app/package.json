@@ -85,8 +85,8 @@
     "check:package": "node ../../.github/scripts/esm-package-policy.mjs --pack .",
     "prepublishOnly": "bun run build && bun run check:package",
     "test": "bun test",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -p tsconfig.test.json"
   },
   "keywords": [
     "supacloud",

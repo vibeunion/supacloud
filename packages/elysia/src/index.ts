@@ -1473,6 +1473,13 @@ export function createModulePlugin<
         } } : {}),
       };
       const policies = compileHttpPolicies(route, path, options.httpPolicies);
+      const routeNeedsRequestState = sharedRequestState
+        || route.executionMode !== "direct"
+        || route.command !== undefined
+        || route.aspectPipeline !== undefined
+        || (route.aspects?.length ?? 0) > 0
+        || policies.length > 0;
+      const routeRegistrar = (routeNeedsRequestState ? getStatefulPlugin() : directPlugin) as unknown as Elysia;
       if (policies.length > 0) {
         Object.assign(schema, {
           beforeHandle: async (context: ApplicationHttpContext<Http>) => {
@@ -1581,7 +1588,7 @@ export function createModulePlugin<
             controller.scope === "request" ? requestScope : services;
           const instance = source?.[controller.serviceKey];
           const normalizedCookie = ctx.cookie === undefined ? undefined : cookieValues(ctx.cookie);
-          const input = {
+          const input = route.inputFields === undefined ? {
             body: ctx.body,
             params: ctx.params,
             query: ctx.query,
@@ -1591,6 +1598,15 @@ export function createModulePlugin<
             request: ctx.request,
             ...(requestScope ? { scope: requestScope } : {}),
             requestContext,
+          } : {
+            body: ctx.body,
+            params: ctx.params,
+            query: ctx.query,
+            ...(route.inputFields.includes("headers")
+              ? { headers: ctx.headers ?? Object.fromEntries(ctx.request.headers.entries()) } : {}),
+            ...(route.inputFields.includes("cookie") && normalizedCookie !== undefined
+              ? { cookie: normalizedCookie } : {}),
+            ...(route.inputFields.includes("context") ? { context: requestContext } : {}),
           };
           const handlerCall = () => {
             if (route.invoker) return route.invoker(instance as CompiledControllerInvokerTarget, input);
@@ -1707,6 +1723,8 @@ export function createModulePlugin<
     });
   }
 
+  if (directPlugin !== plugin) plugin.use(directPlugin);
+  if (statefulPlugin) plugin.use(statefulPlugin);
   return plugin;
 }
 

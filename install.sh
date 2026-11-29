@@ -82,7 +82,6 @@ source "${SCRIPT_DIR}/scripts/lib/release_assets.sh"
 source "${SCRIPT_DIR}/scripts/lib/gotrue_upgrade.sh"
 # shellcheck source=scripts/lib/postgrest_upgrade.sh
 source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"
-
 # Installation values are layered deterministically:
 # explicit environment/CLI > persisted root-only input > legacy root state >
 # tracked template. Indexed arrays keep this compatible with Bash 3.2.
@@ -4039,7 +4038,7 @@ deploy_jit_gateway_service() {
     install_postrust_compat_symlink "$POSTGREST_BIN"
     log_info "Postrust ${POSTGREST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
 
-    # 7b. Upgrade GoTrue only from this explicit install/upgrade transaction.
+    # Upgrade GoTrue only from this explicit install/upgrade transaction.
     local GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
     local GOTRUE_VERSION="${GOTRUE_VERSION:-$SUPACLOUD_GOTRUE_DEFAULT_VERSION}"
     log_info "Verifying GoTrue ${GOTRUE_VERSION} with staged upgrade and rollback protection..."
