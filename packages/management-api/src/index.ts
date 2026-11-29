@@ -992,7 +992,7 @@ async function cleanupOrphanServices() {
       .quiet();
   const output = result.text();
 
-  const serviceRegex = /supacloud-(gotrue|pgrst)@([^.]+)\.service/g;
+  const serviceRegex = /supacloud-(gotrue|postrust)@([^.]+)\.service/g;
   let match;
   let orphanCount = 0;
 

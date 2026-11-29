@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "benchmark": "node runner.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "profile": "node profile.mjs"
   },
   "dependencies": {
     "@supacloud/elysia": "file:../../packages/elysia",

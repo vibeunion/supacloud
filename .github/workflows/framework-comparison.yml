@@ -16,7 +16,7 @@ on:
       rounds:
         description: Measured rounds per adapter and scenario
         required: false
-        default: "5"
+        default: "10"
       concurrency:
         description: Concurrent fetch workers
         required: false
@@ -45,7 +45,7 @@ jobs:
     env:
       BUN_VERSION: "1.4.4"
       REQUESTS: ${{ inputs.requests || '10000' }}
-      ROUNDS: ${{ inputs.rounds || '5' }}
+      ROUNDS: ${{ inputs.rounds || '10' }}
       CONCURRENCY: ${{ inputs.concurrency || '32' }}
     steps:
       - name: Check out released source

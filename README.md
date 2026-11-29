@@ -2,160 +2,179 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es-ES.md)
 
-**A self-hosted multi-project application platform for AI-assisted development.**
+**Build typed business applications with AI, then run isolated projects on infrastructure you control.**
 
-Operate multiple isolated Supabase-style projects on your own infrastructure
-through one control plane, console, operator CLI, delivery path, observability
-surface, upgrade procedure, and recovery process. The optional application
-engineering layer adds explicit modules, static contracts, generated clients,
-compiler diagnostics, and AI-assisted development workflows.
+SupaCloud combines a self-hosted multi-project control plane with an optional
+application engineering layer. The control plane handles project isolation,
+delivery, observability, upgrades and recovery. The application layer gives an
+AI agent a stable project shape, generators, compiler diagnostics and
+changed-scope verification.
 
-[Get started](#quick-start) · [Architecture](#architecture) · [Documentation](#documentation) · [Compatibility](#compatibility-and-evidence)
+[Start vibecoding](#quick-start) · [Choose a runtime](#choose-your-boundary) · [Understand the architecture](#architecture) · [Read the docs](#documentation)
 
-The English README is canonical. See the [translation policy](docs/translation-policy.md) for synchronization status.
+The English README is canonical. See the [translation policy](docs/translation-policy.md)
+for synchronization rules and evidence boundaries.
 
-![The full platform is the primary self-hosted product; application engineering is optional and Lite has a separate single-project boundary.](docs/assets/readme/overview.en.svg)
+![SupaCloud separates the multi-project platform, optional application engineering, and single-project Lite runtime into clear operational boundaries.](docs/assets/readme/overview.en.svg)
 
 <!-- section:goals -->
-## Engineering goals
+## What SupaCloud is for
 
-| Goal | Approach |
+SupaCloud is for teams that want the speed of AI-assisted development without
+letting an agent invent project structure, authorization boundaries or delivery
+steps on every task.
+
+| Need | SupaCloud gives you |
 | --- | --- |
-| Reliable foundations | Reuse execution, persistence and governance contracts instead of rebuilding recurring mechanics. |
-| Convenient AI-assisted development | Standard starters, focused application context, compiler diagnostics and a local verification loop. |
-| Earlier error detection | Combine types, static compilation and runtime schemas. Compilation is not proof of business correctness. |
-| Maintainable applications | Explicit module ownership and statically declared aspects for cross-cutting behavior. |
+| Start a feature quickly | A conventional TypeScript project, generators and a single `supacloud app` entry point. |
+| Keep AI work bounded | `app context` emits a redacted module graph and task pack; agents do not need to scan the whole repository. |
+| Catch mistakes early | Static contracts, compiler diagnostics, runtime schemas and focused verification. |
+| Operate real projects | A self-hosted control plane for isolated projects, delivery, logs, upgrades and recovery. |
 
-The framework owns application structure and execution contracts; the platform owns project isolation, infrastructure integration and delivery. **Business policy, relationships and object-level authorization stay application-owned.** SupAuth is the external unified user-center dependency for enterprise applications, not a user system to rebuild in every application. See [engineering goals](docs/engineering-goals.md).
+The application owns business policy, relationships and object-level
+authorization. The platform owns project isolation and infrastructure
+integration. SupAuth remains an external identity-center dependency; SupaCloud
+does not ask every application to rebuild a user system.
 
 <!-- section:choose -->
-## Choose your entry point
+## Choose your boundary
 
-The **full platform** is the primary product. The application engineering
-layer is optional, and Lite is a separate single-project runtime with its own
-operational boundary.
+These are complementary boundaries, not interchangeable editions:
 
-| Your task | Entry point | Boundary |
+| What you are doing | Start here | What it owns |
 | --- | --- | --- |
-| Operate multiple projects on your own servers | [Full platform operations](docs/platform-operations.md) | Pigsty infrastructure, Management API, Web Console, project lifecycle and operator responsibilities. |
-| Build a typed, modular business application | [Application starter](docs/application-starter.md) | Optional development layer; the demo does not supply production identity, persistence or deployment. |
-| Run a local-first or small single-project backend without Docker | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite; one project per process; no multi-project control plane or Supabase Studio. |
+| Build a typed business application with AI | [Application starter](docs/application-starter.md) | `@supacloud/app`, compiler, Elysia adapter, generated contracts and the local development loop. |
+| Run one local-first or small backend | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite, one project per process, with its own storage and recovery boundary. |
+| Operate many isolated projects | [Platform operations](docs/platform-operations.md) | Pigsty, Management API, Web Console, project lifecycle, delivery and operator recovery. |
 
-Read the [self-hosted stable baseline](docs/self-hosted-stable-baseline.md)
-before treating the full platform as a production dependency. The full platform
-is a self-hosted control plane for Supabase-style projects, not a replica of
-Supabase Cloud. Read the [detailed comparison](docs/supacloud-vs-supabase.md)
-for product boundaries.
+Use the full platform when you need a shared control plane or an independent
+GoTrue runtime. Use Lite when a single process is the right operational shape.
+The optional application layer can target either boundary, but its generated
+starter is not a production identity, database or deployment system by itself.
 
 <!-- section:start -->
 ## Quick start
 
-<a id="server-installation"></a>
-### Install the full platform
+### 1. Create an application for AI-assisted development
 
-Review the [supported baseline, host prerequisites, trust boundary and upgrade procedure](docs/self-hosted-stable-baseline.md) before executing a root installer on a server:
+```bash
+npm install -g @supacloud/cli
+supacloud app init --root ./orders-api --name orders-api
+cd orders-api
+bun install
+bun run check
+```
+
+The generated layout is intentionally boring: `src/application.ts`,
+`src/app.module.ts`, `src/features/`, `src/shared/` and `generated/`. Keep
+business slices in `src/features/`; generated files are compiler output and
+should not be edited by hand.
+
+### 2. Use the bounded local loop
+
+```bash
+supacloud app context --format json > context.json
+supacloud app verify --changed --format json
+supacloud app doctor --format json > doctor.json
+supacloud app fix --from-doctor doctor.json --fix-index 0
+```
+
+`context` gives an AI agent the relevant graph and allowed inputs.
+`verify --changed` uses Git to select affected modules and colocated tests.
+`doctor` produces stable diagnostics and a previewable repair plan; `fix`
+defaults to preview and never guesses business permissions.
+
+### 3. Run the application
+
+```bash
+bun run dev
+```
+
+This is a local development workflow, not proof of production readiness.
+Connect real identity, database, authorization and delivery acceptance before
+shipping.
+
+### 4. Choose a runtime when you are ready
+
+For a full self-hosted installation, review the [stable baseline](docs/self-hosted-stable-baseline.md)
+and then use the [operations guide](docs/platform-operations.md):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh | sudo bash
 ```
 
-The bootstrap comes directly from the official repository. An explicitly configured proxy is only a fallback for subsequent Release/API downloads. Network release artifacts require checksum and provenance verification.
-
-### Build an application
-
-Use a published CLI release containing `app init` and the framework versions it generates. The [starter guide](docs/application-starter.md) distinguishes local packed-package acceptance from npm publication.
-
-```bash
-npm install -g @supacloud/cli
-supacloud-cli app init --root ./my-app --name my-app
-cd my-app
-bun install
-bun run check
-bun run dev
-```
-
-This starts a local development workflow, not a production deployment. Replace demo identity and in-memory adapters before integration; run business and database acceptance separately.
-
-<a id="supacloud-lite"></a>
-### Run SupaCloud Lite
-
-In a project with a Supabase CLI layout and a supported Bun version:
+For a single-project local or small deployment:
 
 ```bash
 bun add @supacloud/lite
 bunx supacloud-lite start
 ```
 
-In another terminal, from the same directory:
-
-```bash
-bunx supacloud-lite keys
-```
-
-Use the anonymous key with `@supabase/supabase-js`; never place the service-role key in browser code. Default state lives under `.supacloud-lite/`. Auth runs inside Bun, not in a GoTrue sidecar. Persistent deployments use the documented `upgrade` and snapshot workflow. Read the [Lite guide](packages/supacloud-lite/README.md) for configuration, compatibility and recovery limits.
-
-<a id="human-entrypoints"></a>
-### Use the right CLI
-
-| Command | Owner and purpose |
-| --- | --- |
-| `supacloud-cli` | Project users: development, database, functions, storage, logs and frontend workflows. |
-| `supacloud-admin` | Operators: installation, upgrades, SSH diagnostics and platform-wide project lifecycle. |
-| `supacloudctl` | Optional local dispatcher; not the server binary. |
-
-`supacloud` is reserved for the compiled server binary at `/usr/local/bin/supacloud`, not a project-CLI alias. See the [CLI guide](docs/cli-guide.md) and [operations guide](docs/platform-operations.md) for connection settings and explicit Bun invocation.
+Use the anonymous key with `@supabase/supabase-js`; never put a service-role key
+in browser code. Lite state lives under `.supacloud-lite/`. Read its
+[compatibility and recovery limits](packages/supacloud-lite/README.md) before
+using it as a persistent service.
 
 <!-- section:architecture -->
 ## Architecture
 
-### Application build and runtime
+### From declarations to execution
 
-![Compile-time declarations become factories, client contracts and OpenAPI. The runtime Elysia host consumes compiled modules and invokes application-owned services.](docs/assets/readme/build-runtime.en.svg)
+![The application path moves from TypeScript declarations through static compilation to generated contracts and an Elysia host, while business services remain application-owned.](docs/assets/readme/build-runtime.en.svg)
 
-`@supacloud/app` declares the application model; `@supacloud/compiler` analyzes it and emits wiring and contracts; `@supacloud/elysia` hosts compiled modules. **The HTTP host still installs Elysia.** Application metadata and business modules need not import native Elysia types, but shared schema dependencies still require coordinated upgrades. This does not establish portability to arbitrary frameworks or complete native Elysia feature parity.
+`@supacloud/app` describes modules, providers, commands and route contracts.
+`@supacloud/compiler` analyzes that graph and emits plain factories and
+contracts. `@supacloud/elysia` binds compiled modules to an HTTP host. The host
+still installs Elysia; this layer does not claim arbitrary-framework support or
+business correctness from compilation.
 
-Read the [framework guide](docs/application-framework.md), [dependency policy](docs/elysia-compatibility.md) and [adapter acceptance boundaries](packages/elysia/README.md).
+### From request to isolated project storage
 
-### Project isolation and storage
+![Authorized storage requests resolve a trusted projectRef before routing to one project-owned S3 binding, with no automatic fallback between backends.](docs/assets/readme/project-storage.en.svg)
 
-![Authorized Storage API requests route by projectRef: unbound projects retain platform storage, while projects A and B use independent S3 bindings, without automatic failover.](docs/assets/readme/project-storage.en.svg)
-
-Each bound project uses **one S3-compatible backend** with its own endpoint, credentials, physical bucket and root prefix. All logical buckets in that project use the binding. Unbound projects retain their existing driver and object layout; a disabled, invalid or failing binding does **not** fall back to global storage.
-
-Binding is an administrator operation. Existing platform objects require the documented adoption procedure and a quiesced cutover window. This is not bucket-level backend selection, replication, automatic failover or a universal provider-conformance claim. It applies to the full platform, not Lite's independent storage configuration. See [project-scoped S3](docs/project-scoped-s3.md) for limits, verification and rollback.
+The full platform resolves storage only after authorization. A bound project
+uses one S3-compatible backend with its own endpoint, credentials, physical
+bucket and root prefix. An invalid or failing binding is an error, not a
+fallback to global storage. Existing objects require the documented adoption
+procedure and a quiesced cutover window.
 
 <!-- section:compatibility -->
-## Compatibility and evidence
+## Guarantees and evidence
 
-| Surface | What to verify |
+| Boundary | Read this as |
 | --- | --- |
-| Repository vs releases | A merged change on `main` is not proof that the corresponding package or binary has been published. |
-| Pigsty installation baseline | Installation defaults pin `v4.5.0`. Follow the [current pin and upgrade checks](docs/upgrade-to-pigsty-4.5.md); historical migration identifiers are not the current version. |
-| Elysia and schemas | The exact beta/version tuple lives in [compatibility.json](packages/elysia/compatibility.json). Actual results are dated in the [acceptance record](docs/framework-acceptance.md); the tuple alone is not an execution result. |
-| Generated contracts | Upgrade compiler, TypeBox schemas, generated clients and runtime adapters together. Regenerate and run [contract migration checks](docs/route-contract-migration.md). |
-| Supabase clients and CLI | Compatibility covers documented and tested protocols/workflows, not all Supabase Cloud features or every upstream version. |
-| Lite | In-process Auth does not establish full GoTrue compatibility. Use the full platform when an independent GoTrue runtime is required. |
-| Runtime guarantees | Memory tests do not prove PostgreSQL atomicity or real S3-provider behavior. Preheating and retries are mechanisms, not unconditional zero-latency or lossless-delivery guarantees. |
+| Repository vs release | A merge to `main` does not prove that a package or binary was published. |
+| TypeScript framework | The exact Elysia and schema tuple is in [compatibility.json](packages/elysia/compatibility.json); dated acceptance is in [framework acceptance](docs/framework-acceptance.md). |
+| Generated contracts | Upgrade compiler, TypeBox schemas, generated clients and adapters together, then run [contract migration checks](docs/route-contract-migration.md). |
+| Supabase compatibility | Supported protocols and workflows are documented and tested; this is not a claim of complete Supabase Cloud parity. |
+| Runtime guarantees | Memory tests do not prove PostgreSQL atomicity or a real S3 provider. Retries and preheating are mechanisms, not exactly-once or zero-latency guarantees. |
+
+Before treating the full platform as production infrastructure, read the
+[self-hosted stable baseline](docs/self-hosted-stable-baseline.md). Before
+letting an AI agent change an application, read the
+[Vibecoding golden paths](docs/vibecoding-golden-paths.md).
 
 <!-- section:docs -->
 ## Documentation
 
-| Area | Guides |
+| Area | Start with |
 | --- | --- |
-| Getting started | [Stable baseline](docs/self-hosted-stable-baseline.md) · [Installation and upgrades](docs/platform-operations.md) · [Application starter](docs/application-starter.md) · [Lite](packages/supacloud-lite/README.md) |
-| Application engineering | [Golden paths](docs/vibecoding-golden-paths.md) · [Framework](docs/application-framework.md) · [Engineering goals](docs/engineering-goals.md) |
-| Platform and storage | [Multi-tenant architecture](docs/architecture-multi-tenant.md) · [Project-scoped S3](docs/project-scoped-s3.md) · [Gateway](docs/gateway-customization.md) |
-| Delivery and execution | [CLI](docs/cli-guide.md) · [Frontend hosting](docs/frontend-hosting.md) · [Background functions](docs/background-functions.md) · [Edge runtime](docs/edge-runtime-guide.md) |
-| Identity and access | [Authorization boundary](docs/authorization-boundary.md) · [Project OAuth/OIDC](docs/oauth-oidc-provider.md) |
-| Operations | [Backups and PITR](docs/pigsty-backup-operations.md) · [Observability](docs/observability.en.md) · [Plan-only AI Operations MCP](docs/mcp-ai-operations.md) |
-| Acceptance and maintenance | [Stable baseline](docs/self-hosted-stable-baseline.md) · [Framework acceptance](docs/framework-acceptance.md) · [Enterprise readiness](docs/enterprise-architecture-readiness.md) · [README visual sources](docs/readme-visuals.md) |
+| AI-assisted application work | [Golden paths](docs/vibecoding-golden-paths.md) · [Application starter](docs/application-starter.md) · [Framework guide](docs/application-framework.md) |
+| Platform operations | [Stable baseline](docs/self-hosted-stable-baseline.md) · [Operations](docs/platform-operations.md) · [CLI guide](docs/cli-guide.md) |
+| Runtime choices | [SupaCloud Lite](packages/supacloud-lite/README.md) · [Edge Runtime](docs/edge-runtime-guide.md) · [Background functions](docs/background-functions.md) |
+| Data and delivery | [Database governance](docs/database-governance.md) · [Project-scoped S3](docs/project-scoped-s3.md) · [Frontend hosting](docs/frontend-hosting.md) |
+| Reliability and recovery | [Observability](docs/observability.en.md) · [Backups and PITR](docs/pigsty-backup-operations.md) · [Release evidence](docs/release-evidence.md) |
 
-The [complete documentation index](docs/README.md) retains additional APIs, migration guides and troubleshooting references.
+The [complete documentation index](docs/README.md) contains APIs, migrations,
+architecture records and troubleshooting references.
 
-<a id="license"></a>
 <!-- section:license -->
 ## Contributing and license
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting changes. Keep examples, translations and generated diagrams synchronized; see [visual maintenance](docs/readme-visuals.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting changes. Keep the
+three homepages, examples and generated diagrams synchronized; see
+[README visual maintenance](docs/readme-visuals.md).
 
-SupaCloud project-owned code is licensed under the Apache License, Version 2.0 (`Apache-2.0`). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party components retain their own licenses; previously released copies retain their original grants.
+SupaCloud project-owned code is licensed under Apache License 2.0
+(`Apache-2.0`). See [LICENSE](LICENSE) and [NOTICE](NOTICE). Third-party
+components retain their own licenses.

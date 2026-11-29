@@ -1,5 +1,8 @@
 # SupaCloud 框架性能对比方案
 
+性能优化的准入规则和不可妥协清单见
+[框架性能优化准入规则](./framework-performance-guardrails.zh-CN.md)。
+
 ## 目标
 
 每次 SupaCloud 核心版本发布后，在固定的 CI runner 上自动测量 SupaCloud
@@ -30,8 +33,8 @@ SupaCloud 路径加载发布 tag 对应的本地 `@supacloud/elysia`，并重新
 
 ## 请求场景与指标
 
-每个适配器独立子进程、同一个 Node 原生 `fetch` 客户端、loopback 地址、同一
-并发数、warmup 和旋转后的场景顺序：
+每个适配器独立子进程、同一个 Go `net/http` 负载生成器、loopback 地址、同一
+并发数、warmup 和旋转后的场景顺序。adapter 顺序用记录在报告里的 seed 随机化：
 
 - `GET /json`：路由和 JSON 响应基线；
 - `GET /params/benchmark`：路径参数匹配和响应序列化；
@@ -42,8 +45,17 @@ route schema，Fastify 使用 JSON Schema/Ajv，Express 和 Nest 使用 TypeBox
 middleware/pipe。若未来某个框架确实无法接入 TypeBox，Zod 只能作为单独标记的
 validator 行，不能和 TypeBox 结果混成一个结论。
 
-报告记录每轮 RPS、P50/P95/P99、错误数、运行时和依赖版本。汇总使用轮次中位数，
-不把不同场景或不同 runner 混成一个总分。任何响应错误都会让 CI 失败。
+报告记录每轮 RPS、P50/P95/P99、错误数、服务端进程树 CPU、运行时和依赖版本。
+汇总使用轮次中位数，并附中位数绝对偏差（MAD）；不把不同场景或不同 runner
+混成一个总分。任何响应错误都会让 CI 失败。
+
+默认使用 Go 客户端；`--client node` 可以回到原来的单进程 `fetch` 客户端。
+Node 客户端在多核机器上会先于服务端饱和，只适合冒烟检查，不适合发布对比。
+`--include-baseline` 会加入未校验的 `Bun.serve` 传输基线，但它不参与
+fastest-native 对比。`--normalize false` 用于测量严格、不做 normalize 的校验
+路径，它会改变额外属性的处理语义，只作为 A/B 实验，不作为默认值。
+`--duration 6s` 可以把每轮从固定请求数改成固定时长，适合已经跑到数万 RPS 的
+对比，避免单轮过短。
 
 默认且唯一的 SupaCloud 路径使用编译器生成的 positional `invoker`。生产运行时
 不再保留旧的 input-object 兼容调用路径，避免 benchmark 和正式运行时出现两套

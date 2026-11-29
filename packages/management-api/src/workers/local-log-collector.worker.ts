@@ -64,11 +64,11 @@ function severityFor(priority: unknown, message: string): VictoriaLogWrite["seve
 }
 
 export function projectLogFields(unit: string): { projectRef?: string; service: string } {
-  const match = /^supacloud-(gotrue|pgrst|storage|postgres)@([A-Za-z0-9_-]+)\.service$/.exec(unit);
+  const match = /^supacloud-(gotrue|postrust|storage|postgres)@([A-Za-z0-9_-]+)\.service$/.exec(unit);
   if (match) {
     const serviceByUnit: Record<string, string> = {
       gotrue: "auth",
-      pgrst: "postgrest",
+      postrust: "postgrest",
       storage: "storage",
       postgres: "database",
     };

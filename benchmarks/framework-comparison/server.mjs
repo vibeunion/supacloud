@@ -14,9 +14,17 @@ if (!adapter || !Number.isInteger(port) || port < 1 || port > 65_535) {
 
 const STATIC_RESPONSE = Object.freeze({ ok: true, value: 42 });
 const BODY_RESPONSE = Object.freeze({ ok: true, value: 42, label: "benchmark" });
+const STATIC_BODY = JSON.stringify(STATIC_RESPONSE);
+const PARAMS_BODY = JSON.stringify({ ok: true, id: "benchmark" });
+const normalize = process.env.BENCH_NORMALIZE !== "false";
+const phaseMode = process.env.BENCH_PHASES === "1";
+const phaseTotals = { routeParseValidate: 0, handler: 0, serialize: 0, afterResponse: 0, count: 0 };
+const phaseCounts = { onRequest: 0, beforeHandle: 0, afterHandle: 0, mapResponse: 0, afterResponse: 0 };
+const phaseStarts = new WeakMap();
 const packageVersions = {
   ...(adapter === "elysia-native-contract-bun" || adapter === "supacloud-elysia-bun" ? { elysia: "2.0.0-rc.1" } : {}),
   ...(adapter === "supacloud-elysia-bun" ? { supacloudCore: process.env.SUPACLOUD_CORE_VERSION ?? "source-at-release-tag" } : {}),
+  ...(adapter === "raw-bun" ? { bun: Bun.version } : {}),
   ...(adapter === "express" || adapter === "nestjs-express" ? { express: "5.3.0" } : {}),
   ...(adapter === "fastify" ? { fastify: "5.12.8" } : {}),
   ...(adapter.startsWith("nestjs-")
@@ -144,7 +152,9 @@ async function startElysiaContract() {
     throw new Error("elysia-native-contract-bun must be started by Bun");
   }
   const { Elysia, t } = await import("elysia");
-  const app = new Elysia()
+  const app = new Elysia({ normalize });
+  if (phaseMode) installPhaseHooks(app);
+  app
     .get("/json", () => STATIC_RESPONSE)
     .get("/params/:id", { params: t.Object({ id: t.String() }) }, ({ params }) => ({ ok: true, id: params.id }))
     .post("/echo", { body: t.Object({ value: t.Number(), label: t.String() }) }, ({ body }) => ({ ...body, ok: true }));
@@ -156,9 +166,10 @@ async function startSupaCloudElysia() {
   if (typeof Bun === "undefined") {
     throw new Error("supacloud-elysia-bun must be started by Bun");
   }
-  const [{ t }, { createBunApplication }] = await Promise.all([
+  const [{ t }, { createBunApplication }, { createApplication }] = await Promise.all([
     import("elysia"),
     import("@supacloud/elysia/bun-aot"),
+    import("@supacloud/elysia"),
   ]);
   // Keep this descriptor in the same shape as compiler output. Generated routes
   // carry a positional invoker which calls the controller method with decoded
@@ -229,8 +240,47 @@ async function startSupaCloudElysia() {
       routes,
     }],
   };
-  const app = createBunApplication({ modules: [module] });
+  if (phaseMode) {
+    const { Elysia } = await import("elysia");
+    const phasePlugin = new Elysia();
+    installPhaseHooks(phasePlugin);
+    const app = createApplication({ modules: [module], normalize, http: phasePlugin });
+    const server = Bun.serve({ hostname: HOST, port, fetch: app.fetch });
+    return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
+  }
+  const app = createBunApplication({ modules: [module], normalize });
   const server = app.start({ hostname: HOST, port });
+  return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
+}
+
+async function startRawBun() {
+  if (typeof Bun === "undefined") {
+    throw new Error("raw-bun must be started by Bun");
+  }
+  const server = Bun.serve({
+    hostname: HOST,
+    port,
+    fetch(request) {
+      const url = request.url;
+      if (url.endsWith("/json")) {
+        return new Response(STATIC_BODY, {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/params/benchmark")) {
+        return new Response(PARAMS_BODY, {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/echo") && request.method === "POST") {
+        return request.json().then((body) => new Response(
+          `{"ok":true,"value":${body.value},"label":${JSON.stringify(body.label)}}`,
+          { headers: { "content-type": "application/json" } },
+        ));
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
   return { runtime: `bun ${Bun.version}`, close: () => server.stop(true) };
 }
 
@@ -241,6 +291,7 @@ const starters = {
   "nestjs-node": () => startNest("node"),
   "elysia-native-contract-bun": startElysiaContract,
   "supacloud-elysia-bun": startSupaCloudElysia,
+  "raw-bun": startRawBun,
 };
 const start = starters[adapter];
 if (!start) throw new Error(`Unknown adapter: ${adapter}`);
@@ -253,9 +304,63 @@ async function shutdown() {
   try {
     await server.close();
   } finally {
+    if (phaseMode) printPhases();
     process.exit(0);
   }
 }
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
   console.log(JSON.stringify({ event: "ready", adapter, runtime: server.runtime, packageVersions }));
+
+function installPhaseHooks(app) {
+  app
+    .onRequest(({ request }) => {
+      phaseCounts.onRequest += 1;
+      phaseStarts.set(request, { t0: performance.now() });
+    })
+    .onBeforeHandle(({ request }) => {
+      phaseCounts.beforeHandle += 1;
+      const start = phaseStarts.get(request);
+      if (!start) return;
+      start.t1 = performance.now();
+      phaseTotals.routeParseValidate += start.t1 - start.t0;
+    })
+    .onAfterHandle(({ request }) => {
+      phaseCounts.afterHandle += 1;
+      const start = phaseStarts.get(request);
+      if (!start) return;
+      start.t2 = performance.now();
+      phaseTotals.handler += start.t2 - (start.t1 ?? start.t0);
+    })
+    .mapResponse(({ request }) => {
+      phaseCounts.mapResponse += 1;
+      const start = phaseStarts.get(request);
+      if (!start) return;
+      start.t3 = performance.now();
+      phaseTotals.serialize += start.t3 - (start.t2 ?? start.t1 ?? start.t0);
+    })
+    .onAfterResponse(({ request }) => {
+      phaseCounts.afterResponse += 1;
+      const start = phaseStarts.get(request);
+      if (!start) return;
+      phaseTotals.afterResponse += performance.now() - (start.t3 ?? start.t2 ?? start.t1 ?? start.t0);
+      phaseTotals.count += 1;
+      phaseStarts.delete(request);
+    })
+    .as("global");
+}
+
+function printPhases() {
+  const count = Math.max(1, phaseTotals.count);
+  console.log(JSON.stringify({
+    event: "phases",
+    count: phaseTotals.count,
+    hookCounts: phaseCounts,
+    avgMs: {
+      routeParseValidate: phaseTotals.routeParseValidate / count,
+      handler: phaseTotals.handler / count,
+      serialize: phaseTotals.serialize / count,
+      afterResponse: phaseTotals.afterResponse / count,
+    },
+  }));
+}
