@@ -62,6 +62,14 @@ test("scripts/build_supacloud_image.sh compiles the Bun service", () => {
   expect(buildScript).not.toContain("cargo build");
 });
 
+test("scripts/build_supacloud_image.sh supports explicit cross-build targets", () => {
+  const buildScript = readRepoFile("scripts/build_supacloud_image.sh");
+  expect(buildScript).toContain("--target");
+  expect(buildScript).toContain("--outfile");
+  expect(buildScript).toContain("SUPACLOUD_IMAGE_TARGET");
+  expect(buildScript).toContain("@napi-rs/image-linux-arm64-gnu");
+});
+
 // A valid 2x2 red PNG image with correct IDAT chunk CRC
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
