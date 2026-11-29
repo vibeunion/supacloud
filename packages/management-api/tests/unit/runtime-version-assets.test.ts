@@ -137,8 +137,12 @@ describe("runtime companion version assets", () => {
     expect(setup).toContain('CONFIG_FILE="${SUPACLOUD_INSTALL_CONFIG_FILE:-/etc/supabase/install.env}"');
     expect(setup).not.toContain('CONFIG_FILE="config.env"');
     expect(setup).toContain('CADDY_BIN_NAME="supacloud-caddy-linux-amd64"');
+    expect(setup).toContain('IMAGE_BIN_NAME="supacloud-image-linux-amd64"');
+    expect(setup).toContain('REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-amd64"');
     expect(setup).toContain('web-console-build.tar.gz "$CADDY_BIN_NAME"');
     expect(setup).toContain('supacloud_download_release_asset "$management_release" "$CADDY_BIN_NAME"');
+    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME"');
+    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME"');
     expect(setup).toContain("same-release SHA256 and GitHub attestation verification");
   });
 
@@ -521,6 +525,8 @@ describe("runtime companion version assets", () => {
         "supacloud-linux-amd64",
         "web-console-build.tar.gz",
         "supacloud-caddy-linux-amd64",
+        "supacloud-image-linux-amd64",
+        "supacloud-realtime-gateway-linux-amd64",
         "supacloud-edge-runtime-linux-amd64",
         "supacloud-pgredis-runtime-linux-amd64",
       ]) {
