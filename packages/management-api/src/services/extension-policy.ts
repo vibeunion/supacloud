@@ -22,6 +22,11 @@ export function assertExtensionMutation(name: string, enabling: boolean): void {
             "pgflow is a SQL workflow component, not a CREATE EXTENSION package. Install its reviewed migrations and deploy its workers; pause/resume workers separately without dropping the pgflow schema.",
         );
     }
+    if (name === "pg_graphql" && enabling) {
+        throw new ExtensionOperationError(
+            "pg_graphql is retired. Hosted GraphQL is provided by the tenant Postrust runtime at /graphql/v1.",
+        );
+    }
     if (!enabling && ["pg_durable", "pgmq", "pg_cron", "pg_net", "supabase_vault", "pgsodium", "timescaledb"].includes(name)) {
         throw new ExtensionOperationError(
             `${name} may own persistent data, secrets or scheduled work. Removing it requires a reviewed backup and migration, not the extension toggle.`,

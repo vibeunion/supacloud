@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { normalizeProjectConfig } from "./project-config";
 
-export const BASE_POSTGREST_SCHEMAS = ["public", "storage", "graphql_public"] as const;
+export const BASE_POSTGREST_SCHEMAS = ["public", "storage"] as const;
 export const MAX_CUSTOM_POSTGREST_SCHEMAS = 16;
 
 const SCHEMA_NAME_PATTERN = /^[a-z][a-z0-9_]{0,62}$/;

@@ -319,6 +319,35 @@ resolve_postgrest_db_pool() {
     printf '%s' "$pool"
 }
 
+resolve_postgrest_db_pool_acquisition_timeout() {
+    local timeout="${POSTGREST_DB_POOL_ACQUISITION_TIMEOUT:-10}"
+    if ! [[ "$timeout" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: POSTGREST_DB_POOL_ACQUISITION_TIMEOUT must be a positive integer" >&2
+        return 1
+    fi
+    printf '%s' "$timeout"
+}
+
+resolve_postgrest_prepared_statements() {
+    local prepared="${POSTGREST_DB_PREPARED_STATEMENTS:-true}"
+    case "$prepared" in
+        true|false) printf '%s' "$prepared" ;;
+        *)
+            echo "ERROR: POSTGREST_DB_PREPARED_STATEMENTS must be true or false" >&2
+            return 1
+            ;;
+    esac
+}
+
+resolve_postgrest_admin_port() {
+    local pgrst_port="$1"
+    if ! [[ "$pgrst_port" =~ ^[0-9]+$ ]] || [ "$pgrst_port" -lt 1 ] || [ "$pgrst_port" -gt 55535 ]; then
+        echo "ERROR: Postrust REST port cannot derive a private admin port" >&2
+        return 1
+    fi
+    printf '%s' "$((pgrst_port + 10000))"
+}
+
 resolve_gotrue_db_pool() {
     local pool="${GOTRUE_DB_MAX_POOL_SIZE:-2}"
     if ! [[ "$pool" =~ ^[1-9][0-9]*$ ]]; then
@@ -842,8 +871,8 @@ generate_tenant_config() {
     assert_safe_config_value "PostgreSQL host" "$PG_HOST" || return 1
     assert_safe_config_value "PostgreSQL port" "$PG_PORT" || return 1
 
-    local pgrst_db_schemas="public,storage,graphql_public"
-    local pgrst_db_schemas_conf="public, storage, graphql_public"
+    local pgrst_db_schemas="public,storage"
+    local pgrst_db_schemas_conf="public, storage"
     local pgmq_public_exists=""
     if command -v psql >/dev/null 2>&1; then
         pgmq_public_exists=$(PGPASSWORD="$db_password" psql \
@@ -886,8 +915,11 @@ generate_tenant_config() {
     local auth_db_uri="postgres://${encoded_admin_user}:${encoded_admin_password}@${PG_HOST}:${PG_PORT}/${encoded_db_name}"
 
     # 1. Generate PostgREST .env and .conf
-    local postgrest_db_pool pgrst_env
+    local postgrest_db_pool postgrest_db_pool_acquisition_timeout postgrest_prepared_statements postgrest_admin_port pgrst_env
     postgrest_db_pool=$(resolve_postgrest_db_pool) || return 1
+    postgrest_db_pool_acquisition_timeout=$(resolve_postgrest_db_pool_acquisition_timeout) || return 1
+    postgrest_prepared_statements=$(resolve_postgrest_prepared_statements) || return 1
+    postgrest_admin_port=$(resolve_postgrest_admin_port "$pgrst_port") || return 1
     pgrst_env=$(cat <<EOF
 # SupaCloud Tenant PostgREST Runtime: ${ref}
 PGRST_DB_URI=$(systemd_env_quote "$tenant_db_uri")
@@ -896,9 +928,15 @@ PGRST_DB_EXTRA_SEARCH_PATH="public"
 PGRST_DB_ANON_ROLE="anon"
 PGRST_JWT_SECRET=$(systemd_env_quote "$jwt_secret")
 PGRST_SERVER_PORT=${pgrst_port}
+PGRST_SERVER_HOST="127.0.0.1"
+PGRST_ADMIN_SERVER_PORT=${postgrest_admin_port}
 PGRST_DB_POOL=${postgrest_db_pool}
-PGRST_DB_POOL_ACQUISITION_TIMEOUT=10
+PGRST_DB_POOL_ACQUISITION_TIMEOUT=${postgrest_db_pool_acquisition_timeout}
+PGRST_DB_PREPARED_STATEMENTS=${postgrest_prepared_statements}
+PGRST_DB_CHANNEL_ENABLED=true
+PGRST_LOG_FORMAT="json"
 PGRST_LOG_LEVEL="warn"
+PGRST_DB_CHANNEL=$(systemd_env_quote "pgrst_${ref}")
 EOF
 )
     write_tenant_secret_file "${TENANT_CONFIG_DIR}/${ref}.env" "$runtime_user" "$pgrst_env" || return 1
@@ -913,11 +951,13 @@ db-extra-search-path = $(toml_basic_string "public, extensions, auth, ${ref}")
 db-anon-role = "anon"
 jwt-secret = $(toml_basic_string "$jwt_secret")
 server-port = ${pgrst_port}
-# Loopback only. The host gateway dials 127.0.0.1. The process still serves
-# Postrust's /admin and GraphQL handlers, which the gateway refuses.
 server-host = "127.0.0.1"
+admin-server-port = ${postgrest_admin_port}
 db-pool = ${postgrest_db_pool}
-db-pool-acquisition-timeout = 10
+db-pool-acquisition-timeout = ${postgrest_db_pool_acquisition_timeout}
+db-prepared-statements = ${postgrest_prepared_statements}
+db-channel-enabled = true
+log-format = "json"
 log-level = "warn"
 db-channel = $(toml_basic_string "pgrst_${ref}")
 EOF

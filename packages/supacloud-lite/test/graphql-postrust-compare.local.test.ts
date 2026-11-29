@@ -1,6 +1,5 @@
 // @supacloud-test-isolate
-// Compares one read document set on Lite and on pinned Postrust.
-// Skipped unless SUPACLOUD_TEST_POSTRUST_GRAPHQL=1 and POSTRUST_BIN are set.
+// Opt-in real PostgreSQL + Postrust comparison for Lite's Hasura read contract.
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,58 +8,52 @@ import { afterAll, expect, test } from "bun:test";
 import { createBackend } from "../src/runtime/index.js";
 import { GraphqlHandler } from "../src/runtime/graphql.js";
 
-const enabled = process.env.SUPACLOUD_TEST_POSTRUST_GRAPHQL === "1" && (process.env.POSTRUST_BIN ?? "").length > 0;
+const enabled = process.env.SUPACLOUD_TEST_POSTRUST_GRAPHQL === "1"
+  && (process.env.POSTRUST_BIN ?? "").length > 0;
 const live = enabled ? test : test.skip;
 const postrustBin = process.env.POSTRUST_BIN ?? "";
 const postgresBin = process.env.POSTGRES_BIN ?? "/usr/lib/postgresql/16/bin";
 const secret = randomBytes(32).toString("hex");
 const password = randomBytes(18).toString("hex");
 
-const tablesSql = `
+const schemaSql = `
   CREATE TABLE public.authors (id int PRIMARY KEY, name text);
   CREATE TABLE public.notes (
     id int PRIMARY KEY,
     author_id int REFERENCES public.authors(id),
-    owner text NOT NULL
+    owner text NOT NULL,
+    body text
   );
   ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;
   CREATE POLICY notes_read ON public.notes FOR SELECT TO authenticated
     USING (owner = coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub');
+  INSERT INTO public.authors VALUES (1, 'Alice'), (2, 'Bob');
+  INSERT INTO public.notes VALUES (1, 1, 'alice', 'alice note'), (2, 2, 'bob', 'bob note');
   GRANT SELECT ON public.authors, public.notes TO anon, authenticated;
-  INSERT INTO public.authors VALUES (1, 'Alice'), (2, 'Bob'), (3, NULL);
-  INSERT INTO public.notes VALUES (1, 1, 'alice'), (2, 2, 'bob');
-`;
-const postrustSql = `
-  CREATE ROLE anon NOLOGIN;
-  CREATE ROLE authenticated NOLOGIN;
-  CREATE ROLE authenticator LOGIN NOINHERIT PASSWORD '${password}';
-  GRANT anon, authenticated TO authenticator;
-  ${tablesSql}
 `;
 
 const reads = [
-  "{ authors(order_by: [{ name: asc_nulls_last }]) { id name } }",
-  "{ notes(where: { owner: { _eq: \"alice\" } }, order_by: [{ id: asc }], limit: 10) { id owner author { name } } }",
-  "{ notes { id } }",
+  "{ authors(order_by: [{ id: asc }]) { id name notes(order_by: [{ id: asc }]) { id owner body } } }",
+  "{ notes(order_by: [{ id: asc }]) { id owner author { name } } }",
 ];
+
 const rejected = [
   "{ notesCollection(first: 1) { edges { node { id } } } }",
-  "mutation { insert_notes(objects: [{ id: 9, author_id: 1, owner: \"alice\" }]) { affected_rows } }",
+  'mutation { insert_notes(objects: [{ id: 9, author_id: 1, owner: "alice", body: "write" }]) { affected_rows } }',
 ];
 
 function token(role: string, sub: string): string {
-  const head = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify({
-    role,
-    sub,
-    exp: Math.floor(Date.now() / 1000) + 600,
-  })).toString("base64url");
-  const signature = createHmac("sha256", secret).update(`${head}.${body}`).digest("base64url");
-  return `${head}.${body}.${signature}`;
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ role, sub, exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url");
+  return `${header}.${payload}.${createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url")}`;
 }
 
 async function run(bin: string, args: string[], env: Record<string, string> = {}): Promise<string> {
-  const child = Bun.spawn([bin, ...args], { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn([bin, ...args], {
+    env: { ...process.env, ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [code, out, err] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -68,17 +61,6 @@ async function run(bin: string, args: string[], env: Record<string, string> = {}
   ]);
   if (code !== 0) throw new Error(err || out);
   return out;
-}
-
-function dataOf(payload: unknown): unknown {
-  if (!payload || typeof payload !== "object" || !("data" in payload)) return undefined;
-  return (payload as { data?: unknown }).data;
-}
-
-function hasErrors(payload: unknown): boolean {
-  return Boolean(payload && typeof payload === "object" && "errors" in payload
-    && Array.isArray((payload as { errors?: unknown }).errors)
-    && (payload as { errors: unknown[] }).errors.length > 0);
 }
 
 let dataDir = "";
@@ -93,19 +75,21 @@ afterAll(async () => {
   }
 });
 
-live("Lite and Postrust return the same rows for the shared read contract", async () => {
+live("Lite and Postrust return the same rows for the shared Hasura read contract", async () => {
   dataDir = await mkdtemp(join(tmpdir(), "graphql-compare-"));
   await run(join(postgresBin, "initdb"), ["-D", dataDir, "--username=postgres", "--auth=trust", "--no-sync"]);
   const port = 47000 + Math.floor(Math.random() * 1000);
+  const restPort = port + 1;
   await run(join(postgresBin, "pg_ctl"), [
     "-D", dataDir, "-l", join(dataDir, "server.log"), "-w", "start",
     "-o", `-k ${dataDir} -p ${port} -c listen_addresses=127.0.0.1`,
   ]);
-  await run(join(postgresBin, "psql"), [
+  const psql = join(postgresBin, "psql");
+  await run(psql, [
     "-h", "127.0.0.1", "-p", String(port), "-U", "postgres", "-d", "postgres",
-    "-v", "ON_ERROR_STOP=1", "-c", postrustSql,
+    "-v", "ON_ERROR_STOP=1", "-c",
+    `CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE authenticator LOGIN NOINHERIT PASSWORD '${password}'; GRANT anon, authenticated TO authenticator; ${schemaSql}`,
   ]);
-  const restPort = port + 1;
   postrust = Bun.spawn([postrustBin], {
     env: {
       ...process.env,
@@ -120,18 +104,30 @@ live("Lite and Postrust return the same rows for the shared read contract", asyn
     stdout: "pipe",
     stderr: "pipe",
   });
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  const url = `http://127.0.0.1:${restPort}`;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
     try {
-      if ((await fetch(`http://127.0.0.1:${restPort}/`)).ok) break;
-    } catch { /* still binding */ }
+      if ((await fetch(`${url}/`)).ok) break;
+    } catch { /* process is still binding */ }
     await Bun.sleep(100);
-    if (attempt === 49) throw new Error("Postrust did not become ready");
+    if (attempt === 59) throw new Error("Postrust did not become ready");
   }
 
   const backend = await createBackend({ startRuntimeServices: false });
   try {
-    await backend.db.exec(tablesSql);
+    await backend.db.exec(schemaSql);
     const handler = new GraphqlHandler(backend.db, backend.graphql);
+    function dataOf(payload: unknown): unknown {
+      if (!payload || typeof payload !== "object" || !("data" in payload)) return undefined;
+      return (payload as { data?: unknown }).data;
+    }
+
+    function hasErrors(payload: unknown): boolean {
+      return Boolean(payload && typeof payload === "object" && "errors" in payload
+        && Array.isArray((payload as { errors?: unknown }).errors)
+        && (payload as { errors: unknown[] }).errors.length > 0);
+    }
+
     async function lite(document: string, role: string, sub: string) {
       const response = await handler.handle(new Request("http://local/graphql/v1", {
         method: "POST",
@@ -140,12 +136,13 @@ live("Lite and Postrust return the same rows for the shared read contract", asyn
       }), { role, claims: { role, sub } });
       return await response.json() as unknown;
     }
+
     async function hosted(document: string, role: string, sub: string) {
-      const response = await fetch(`http://127.0.0.1:${restPort}/v1/graphql`, {
+      const response = await fetch(`${url}/v1/graphql`, {
         method: "POST",
         headers: {
-          "content-type": "application/json",
           authorization: `Bearer ${token(role, sub)}`,
+          "content-type": "application/json",
         },
         body: JSON.stringify({ query: document }),
       });
@@ -153,13 +150,14 @@ live("Lite and Postrust return the same rows for the shared read contract", asyn
       return await response.json() as unknown;
     }
 
-    for (const [role, sub] of [["authenticated", "alice"], ["anon", "alice"]] as const) {
+    for (const [role, sub] of [["authenticated", "alice"], ["authenticated", "bob"], ["anon", "alice"]] as const) {
       for (const document of reads) {
         const left = dataOf(await lite(document, role, sub));
         const right = dataOf(await hosted(document, role, sub));
-        expect(left, document).toEqual(right);
+        expect(left, `${role} ${document}`).toEqual(right);
       }
     }
+
     for (const document of rejected) {
       const left = await lite(document, "authenticated", "alice");
       const right = await hosted(document, "authenticated", "alice");

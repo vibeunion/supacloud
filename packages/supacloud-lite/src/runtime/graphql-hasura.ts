@@ -13,7 +13,6 @@ import {
   graphql,
   parse,
   type GraphQLFieldConfig,
-  type GraphQLOutputType,
   type GraphQLScalarType,
 } from 'graphql'
 
@@ -393,7 +392,7 @@ function compileOrder(table: Table, value: unknown): string {
   if (!Array.isArray(value)) throw new GraphQLError('GraphQL order_by is invalid.')
   const terms: string[] = []
   for (const item of value) {
-    if (!isRecord(item)) throw new GraphQLError('GraphQL order_by is invalid.')
+    if (!isRow(item)) throw new GraphQLError('GraphQL order_by is invalid.')
     for (const [column, direction] of Object.entries(item)) {
       if (!table.columns.has(column) || typeof direction !== 'string') throw new GraphQLError('GraphQL order_by is invalid.')
       terms.push(`${quoteIdent('t')}.${quoteIdent(column)} ${direction}`)

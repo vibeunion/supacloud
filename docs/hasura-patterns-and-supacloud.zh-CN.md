@@ -17,7 +17,7 @@
 | Hasura 能力 | 本质价值 | 借鉴结论 | SupaCloud 当前对应物 |
 | --- | --- | --- | --- |
 | 行/列级权限、session variables、inherited roles | 把授权规则变成可读、可测、可预览的产品能力 | **借鉴交互与可解释性，不引入第二套权限引擎** | PostgreSQL RLS/grants、`@supacloud/db` 治理、Command 权限、SupAuth 适配、RLS Tester、角色化 GraphQL 快照 |
-| 聚合查询（count/sum/avg/min/max/group by） | 常用分析读模型，减少为每个指标写一次性接口 | **借鉴“聚合是一等契约”** | 自定义 PostgREST schema、SQL view/RPC、`pg_graphql` 快照、Compiler 类型生成 |
+| 聚合查询（count/sum/avg/min/max/group by） | 常用分析读模型，减少为每个指标写一次性接口 | **借鉴“聚合是一等契约”** | 自定义 PostgREST schema、SQL view/RPC、Postrust 快照、Compiler 类型生成 |
 | Actions（外部 REST webhook 映射为 GraphQL 字段） | 把外部服务纳入统一 API 契约，并复用认证/授权/观测 | **借鉴契约与治理，不用 GraphQL 代理实现** | Edge Functions、Elysia Controller/Command、`@supacloud/commands` 外部适配器、OpenAPI/生成客户端 |
 | Event Triggers（行变更触发 HTTP，带重试/死信/日志） | 把数据库变更可靠地送达外部系统 | **借鉴投递语义，不用“触发器直接发 HTTP”** | `webhook_outbox`/`webhook_deliveries`、PGMQ、Durable Workflows、Lite CDC webhooks |
 | Scheduled/Cron Triggers | 定时任务是一等资源，有运行历史、重试、手工触发 | **重点借鉴，补上持久化运行账本** | `scheduled_functions` 配置、`scheduled-function.worker`、Lite `CronService` |
@@ -50,7 +50,7 @@ Caddy Gateway
 
 租户 PostgreSQL
   ├─ public / 自定义暴露 schema
-  ├─ pg_graphql（opt-in）
+  ├─ Postrust Hasura GraphQL（运行时内置）
   ├─ PGMQ / Durable Workflows
   ├─ supacloud_commands / 审批账本
   └─ RLS、RPC、触发器、审计表
@@ -59,7 +59,7 @@ Caddy Gateway
 与本议题直接相关的已实现能力：
 
 - **数据库治理**：`@supacloud/db` 的 `defineDatabaseModule` 已把 policies、functions、triggers、grants 变成可对账资源；`reconcileModule` 读取 PostgreSQL Catalog，`lintModule` 做静态检查。
-- **GraphQL**：`pg_graphql` 是唯一执行器；Compiler 只做本地 schema/operation 校验、角色快照、feature matrix、复杂度/深度/字段数/分页预算；不提供第二套 resolver。
+- **GraphQL**：Postrust 是 Hosted 唯一执行器；Compiler 只做本地 schema/operation 校验、角色快照、feature matrix、复杂度/深度/字段数/分页预算；Lite 只实现受限的同形状读，不调用 `graphql.resolve`。
 - **权限**：平台控制面 RBAC 与业务 RLS/RPC 分离；Command 通过 `permission` 与 SupAuth 风格授权适配器执行；RLS Tester 提供受限的只读角色模拟。
 - **异步执行**：Background Functions、PGMQ、Durable Workflows、`supacloud_commands`，已有 at-least-once、重试、租约、幂等回执等语义。
 - **定时**：Management API 的 `scheduled_functions` 配置 + 进程内 worker，每 60 秒扫描项目配置并按 5 字段 cron 触发 Edge Function；不依赖租户是否启用 `pg_cron`。
@@ -86,7 +86,7 @@ Caddy Gateway
 
 2. **一个能力只有一个权威。**
    - 权限权威是 RLS/grants/RPC，不是 JWT 里的业务角色。
-   - GraphQL 权威是 `pg_graphql`，不是新的 resolver。
+   - GraphQL 权威是 Postrust，不是新的 resolver。
    - 调度权威是平台 scheduler，不是每个项目各跑一个 cron。
    - 事件投递权威是 outbox，不是数据库触发器里的 HTTP 调用。
 
@@ -111,7 +111,7 @@ Caddy Gateway
 
 #### 现状
 
-- `pg_graphql` 会反射数据库对象；Compiler 的 `graphqlFeatureMatrix` 只检测快照里是否出现 aggregate 形状，不生成聚合实现。
+- Postrust 会反射数据库对象；Compiler 的 `graphqlFeatureMatrix` 只检测快照里是否出现 Hasura/aggregate 形状，不生成聚合实现。
 - PostgREST 支持 `Prefer: count=exact` 这类计数，但没有业务语义的 `sum/avg/group by` DSL。
 - 现有推荐做法是自定义 PostgREST schema + view/RPC，但还缺少统一的声明、权限测试和成本约束。
 
@@ -121,7 +121,7 @@ Caddy Gateway
 
 **A. 简单、固定维度的聚合：`security_invoker` view**
 
-适合按天/按状态/按租户的固定报表，直接暴露给 PostgREST 和 `pg_graphql`。
+适合按天/按状态/按租户的固定报表，直接暴露给 PostgREST 和 Postrust GraphQL。
 
 ```sql
 create schema if not exists api;
@@ -695,7 +695,7 @@ interface ExternalActionManifest {
    - 复用现有 JWT/Command 授权；
    - 不暴露任意 URL；
    - 有独立的超时、错误和审计。
-   这仍然是一个新的 GraphQL 入口，应作为独立 ADR，而不是顺手加到 `pg_graphql` 上。
+   这仍然是一个新的 GraphQL 入口，应作为独立 ADR，而不是顺手加到 Postrust 路由上。
 
 #### 出站安全清单
 
@@ -876,7 +876,7 @@ Hasura metadata 的价值在于：**一个可 diff、可版本化、可回滚的
 {
   "version": 1,
   "projectRef": "demo",
-  "exposedSchemas": ["public", "api", "graphql_public"],
+  "exposedSchemas": ["public", "api"],
   "database": {
     "manifest": "db.manifest.json",
     "roles": ["anon", "authenticated", "service_role"]
@@ -934,7 +934,7 @@ Hasura metadata 的价值在于：**一个可 diff、可版本化、可回滚的
 | 层 | 负责 | 示例 |
 | --- | --- | --- |
 | 网关 | 请求大小、速率、并发、租户配额 | body 上限、每秒请求数、GraphQL 深度快速拒绝 |
-| 运行时 | 协议校验、operation allowlist、超时 | `graphql.resolve` 前检查、statement timeout |
+| 运行时 | 协议校验、operation allowlist、超时 | Postrust `/v1/graphql`、statement timeout |
 | 数据库 | 行数、计划成本、RLS、函数权限 | `db-max-rows`、`statement_timeout`、`security invoker` |
 | 业务 | 语义上限 | 最大时间范围、最大导出条数、分页大小 |
 
@@ -986,7 +986,7 @@ P0 不改变现有 API 契约，风险最低，但能立即提升可审查性和
 ## 6. 明确不做的事
 
 1. **不实现 Hasura metadata server**：不提供运行时动态改 schema、动态加 resolver 的管理面。
-2. **不实现第二套 GraphQL 执行器**：`pg_graphql` 仍是唯一数据库 GraphQL 执行器；Actions 不塞进 `graphql.resolve`。
+2. **不实现第二套 GraphQL 执行器**：Postrust 是 Hosted 数据库 GraphQL 执行器；Lite 只实现受限读契约，Actions 不塞进 `graphql.resolve`。
 3. **不把业务权限放进 JWT 或 metadata**：JWT 只携带身份与粗粒度声明；对象级授权由 RLS/RPC 在事务内决定。
 4. **不允许租户配置任意 SQL/URL/header 的触发器**：调度 target 与外部 endpoint 必须是受控类型/受控配置，出站经过 allowlist 与 SSRF 防护。
 5. **不承诺 exactly-once**：所有异步链路按 at-least-once + 幂等键设计。
@@ -1001,7 +1001,7 @@ P0 不改变现有 API 契约，风险最低，但能立即提升可审查性和
 | 权限权威 | PostgreSQL RLS/grants/RPC | 可执行、可测试、事务内即时生效 |
 | 权限体验 | 角色矩阵 + 角色预览 + 拒绝解释 | 借鉴 Hasura 的产品化，不复制引擎 |
 | 聚合 | SQL view/RPC + 类型契约 | 口径集中、可下推、可限制成本 |
-| GraphQL | `pg_graphql` + 编译期治理 + 可选运行时 allowlist | 避免第二 resolver |
+| GraphQL | Postrust Hasura + 编译期治理 + 可选运行时 allowlist | 避免第二 resolver |
 | 定时 | 控制面持久化 scheduler + PGMQ/任务入口 | 不依赖租户 `pg_cron`，可多实例 |
 | 外部 REST | Command/Function + adapter + 出站策略 | 统一授权、幂等、观测 |
 | 事件 | 事务内 outbox + worker | 可靠、可回放、可隔离 |

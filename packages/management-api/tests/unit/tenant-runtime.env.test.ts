@@ -113,19 +113,19 @@ describe("TenantRuntimeService systemd env quoting", () => {
 
 describe("TenantRuntimeService PostgREST schema rendering", () => {
   test("does not expose pgmq_public by default", () => {
-    expect(renderPostgrestDbSchemas()).toBe("public, storage, graphql_public");
+    expect(renderPostgrestDbSchemas()).toBe("public, storage");
   });
 
   test("exposes pgmq_public only when the wrapper schema exists", () => {
-    expect(renderPostgrestDbSchemas(true)).toBe("public, storage, graphql_public, pgmq_public");
+    expect(renderPostgrestDbSchemas(true)).toBe("public, storage, pgmq_public");
   });
 
   test("appends validated project-owned schemas after platform schemas", () => {
     expect(renderPostgrestDbSchemas(false, ["api", "rpc"])).toBe(
-      "public, storage, graphql_public, api, rpc",
+      "public, storage, api, rpc",
     );
     expect(renderPostgrestDbSchemas(true, ["api"])).toBe(
-      "public, storage, graphql_public, pgmq_public, api",
+      "public, storage, pgmq_public, api",
     );
   });
 

@@ -857,7 +857,6 @@ export async function initDatabase() {
           END
           $$;
           CREATE SCHEMA IF NOT EXISTS storage;
-          CREATE SCHEMA IF NOT EXISTS graphql_public;
           CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid AS $$
           BEGIN
             RETURN COALESCE(
