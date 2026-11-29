@@ -864,6 +864,22 @@ describe("runtime companion version assets", () => {
     expect(readRepoFile("scripts/lib/release_assets.sh")).toContain("--deny-self-hosted-runners");
   });
 
+  test("release workflow installs the pinned-toolchain Rust targets before cross-compiling", () => {
+    const workflow = Bun.YAML.parse(readRepoFile(".github/workflows/release-please.yml")) as {
+      jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+    };
+    const publishSteps = workflow.jobs["publish-management-api-binaries"]?.steps ?? [];
+    const targetStepIndex = publishSteps.findIndex(
+      (step) => step.name === "Ensure the requested Rust targets are installed",
+    );
+    const buildStepIndex = publishSteps.findIndex((step) => step.name === "Build release binaries");
+
+    expect(targetStepIndex).toBeGreaterThan(-1);
+    expect(targetStepIndex).toBeLessThan(buildStepIndex);
+    expect(publishSteps[targetStepIndex]?.run).toContain("rustup target add");
+    expect(publishSteps[targetStepIndex]?.run).toContain("aarch64-unknown-linux-gnu");
+  });
+
   test("artifact verification fails closed by default and only allows an explicit break-glass", () => {
     const denied = spawnSync(
       "/bin/bash",
