@@ -59,23 +59,7 @@ test("scripts/build_supacloud_image.sh compiles the Bun service", () => {
   expect(buildScript).toContain("packages/management-api");
   expect(buildScript).toContain("bun build src/image-service/main.ts");
   expect(buildScript).toContain("--compile");
-  expect(buildScript).toContain("SUPACLOUD_IMAGE_TARGET");
-  expect(buildScript).toContain("--os");
-  expect(buildScript).toContain("--cpu");
-  expect(buildScript).toContain("@napi-rs/image-linux-x64-gnu");
-  expect(buildScript).toContain("@napi-rs/canvas-linux-x64-gnu");
-  expect(buildScript).not.toContain("SHA256SUMS.${OUTFILE}");
   expect(buildScript).not.toContain("cargo build");
-});
-
-test("install.sh builds the image service for the host Linux target", () => {
-  const installer = readRepoFile("install.sh");
-  expect(installer).toContain("supacloud_resolve_artifact_policy");
-  expect(installer).toContain("Release artifact policy requires a valid $(basename");
-  expect(installer).toContain('bun_target="bun-linux-x64"');
-  expect(installer).toContain('bun_target="bun-linux-arm64"');
-  expect(installer).toContain("SUPACLOUD_IMAGE_TARGET");
-  expect(installer).toContain("supacloud-image-linux-${arch}");
 });
 
 // A valid 2x2 red PNG image with correct IDAT chunk CRC

@@ -114,7 +114,7 @@ test('compiler lifecycle rebuilds cannot overlap shared-output consumers', () =>
 test('all legacy consumer preparation closures preserve their previous artifact prerequisites', () => {
   const w=readWorkspace(resolve(import.meta.dirname,'../..'));
   const original={
-    'supacloud-js':['compiler','contracts','db','delivery','query'], 'supacloud-lite':['contracts','supacloud-js','commands','delivery','compiler','db','app','elysia','query'],
+    'supacloud-js':['compiler','contracts','db','delivery','query'], 'supacloud-lite':['contracts','supacloud-js','db-zenstack','commands','delivery','compiler','db','app','elysia','query'],
     app:['contracts'],compiler:['contracts','db','delivery','query'],db:['contracts','commands','delivery','compiler','db','app','elysia'],
     commands:['contracts'],'app-svelte':['contracts'],elysia:['contracts','commands','delivery','compiler','db','app','supacloud-js','query'],
   };

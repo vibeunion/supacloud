@@ -3,6 +3,7 @@ import type { SQL, TransactionSQL } from "bun";
 import { projectService } from "../services";
 import {
   db, getProjectDb, getProjectRoleDb, removeProjectDbCache, resolveAuthenticatorName, resolveDbName,
+  streamPostgresCopy, writePostgresCopy,
   sql as metaSql, type SqlExecutionMode,
 } from "../db";
 import { isDangerousSQL, normalizeSqlForPolicy, sqlContainsTransactionControl, WRITE_SQL_PATTERN } from "../db/sql-policy";
@@ -53,6 +54,7 @@ import {
   runDatabaseModuleCheck,
 } from "../services/database-module-check.service";
 import { runDatabaseRoleCheck } from "../services/database-role-check.service";
+import { readDatabaseRoleMatrix } from "../services/database-role-matrix.service";
 import { readRpcCatalog } from "../services/database-rpc-catalog.service";
 import { explainRlsAccess, explainRlsDatabaseError } from "../services/rls-explanation";
 
@@ -216,6 +218,11 @@ const RLS_TESTER_MUTATION_PATTERN = /\b(?:INSERT|UPDATE|DELETE|MERGE|UPSERT|CREA
 const RLS_TESTER_ROW_LOCK_PATTERN = /\bFOR\s+(?:UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b/i;
 const RLS_TESTER_SELECT_INTO_PATTERN = /\bSELECT\b[\s\S]*?\bINTO\s+(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?(?:TABLE\s+)?/i;
 const RLS_TESTER_EXTERNAL_EFFECT_PATTERN = /\b(?:net\s*\.\s*http_[a-z_]+|(?:extensions\s*\.\s*)?http_(?:get|post|put|patch|delete|head)|pgmq\s*\.\s*send|pg_notify|pg_sleep|pg_advisory_[a-z_]+|dblink(?:_[a-z_]+)?|lo_(?:create|creat|open|write|put|import|export|unlink)|pg_(?:read|write)_file|pg_ls_dir|pg_logical_emit_message|set_config|setval|nextval)\s*\(/i;
+const COPY_TO_STDOUT_PATTERN = /^\s*COPY\b[\s\S]*\bTO\s+STDOUT\b/i;
+
+export function isCopyToStdoutQuery(sqlQuery: string): boolean {
+  return COPY_TO_STDOUT_PATTERN.test(sqlQuery) && !/\bFROM\s+STDIN\b/i.test(sqlQuery);
+}
 
 export function assertRlsTesterQuery(query: string): string {
   const statements = splitSqlStatements(query);
@@ -1034,6 +1041,13 @@ async function executeProjectSqlRoute({
       set.status = 404;
       return { message: "Project database credentials not found", code: "404", status: 404 };
     }
+    if (isCopyToStdoutQuery(sqlQuery)) {
+      if (mode !== "admin") {
+        set.status = 403;
+        return { message: "COPY TO STDOUT requires admin SQL mode", code: "42501", status: 403 };
+      }
+      return streamPostgresCopy(getProjectDb(credentials.db_name), sqlQuery, request.signal);
+    }
     const useRoleConnection = mode !== "admin";
     const execute = async () => {
       if (mode === "migration" && !skipReplacementJournalCheck) {
@@ -1549,6 +1563,38 @@ export const databaseRoutes = new Elysia({ prefix: "/v1/projects/:ref/database" 
         },
     )
     .post(
+        "/copy",
+        {
+            params: t.Object({ ref: t.String({ minLength: 1 }) }),
+            query: t.Object({ sql: t.String({ minLength: 1, maxLength: 100_000 }) }),
+            detail: { tags: ["projects", "database"], summary: "Stream PostgreSQL COPY data" },
+        },
+        async ({ params, query, request, set }) => {
+            const authError = await requireAdminAuth(request);
+            if (authError) return projectAuthResponse(authError, set);
+            const sqlQuery = query.sql;
+            const copyToStdout = isCopyToStdoutQuery(sqlQuery);
+            const copyFromStdin = /^\s*COPY\b[\s\S]*\bFROM\s+STDIN\b/i.test(sqlQuery)
+                && !copyToStdout;
+            if (!copyToStdout && !copyFromStdin) {
+                set.status = 400;
+                return { message: "SQL must be COPY ... TO STDOUT or COPY ... FROM STDIN", code: "COPY_STREAM_REQUIRED", status: 400 };
+            }
+            const credentials = await getProjectDatabaseCredentials(params.ref);
+            if (!credentials) {
+                set.status = 404;
+                return { message: "Project database credentials not found", code: "404", status: 404 };
+            }
+            if (copyToStdout) return streamPostgresCopy(getProjectDb(credentials.db_name), sqlQuery, request.signal);
+            if (!request.body) {
+                set.status = 400;
+                return { message: "COPY FROM STDIN requires a request body", code: "COPY_BODY_REQUIRED", status: 400 };
+            }
+            await writePostgresCopy(getProjectDb(credentials.db_name), sqlQuery, request.body, request.signal);
+            return { copied: true };
+        },
+    )
+    .post(
         "/query",
         {
             params: t.Object({ ref: t.String({ minLength: 1 }) }),
@@ -1609,6 +1655,71 @@ export const databaseRoutes = new Elysia({ prefix: "/v1/projects/:ref/database" 
                 };
             }
         }
+    )
+    .get(
+        "/role-matrix",
+        {
+            params: t.Object({ ref: t.String({ minLength: 1 }) }),
+            query: t.Object({
+                schema: t.Optional(t.String({ maxLength: 63 })),
+                roles: t.Optional(t.String({ maxLength: 1_000 })),
+                tables: t.Optional(t.String({ maxLength: 4_000 })),
+                limit: t.Optional(t.String({ pattern: "^[0-9]+$" })),
+                offset: t.Optional(t.String({ pattern: "^[0-9]+$" })),
+            }),
+            detail: { tags: ["projects", "database"], summary: "Read the table/role/operation privilege matrix" },
+        },
+        async ({ params, query, set, request }) => {
+            const authError = await requireProjectOrAdminAuth(request, params.ref);
+            if (authError) return projectAuthResponse(authError, set);
+            const schema = query.schema?.trim() || "public";
+            if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(schema)) {
+                set.status = 400;
+                return { message: "schema is invalid", code: "400", status: 400 };
+            }
+            const requestedRoles = (query.roles?.trim() || "anon,authenticated,service_role")
+                .split(",").map((role) => role.trim()).filter(Boolean);
+            if (requestedRoles.length === 0 || requestedRoles.length > 12
+                || requestedRoles.some((role) => !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(role) || role === "PUBLIC")) {
+                set.status = 400;
+                return { message: "roles must be 1-12 concrete role names", code: "400", status: 400 };
+            }
+            const requestedTables = query.tables === undefined
+                ? undefined
+                : query.tables.split(",").map((table) => table.trim()).filter(Boolean);
+            if (requestedTables !== undefined
+                && (requestedTables.length === 0 || requestedTables.length > 50
+                    || requestedTables.some((table) => !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(table)))) {
+                set.status = 400;
+                return { message: "tables must be 1-50 concrete table names", code: "400", status: 400 };
+            }
+            const limit = query.limit === undefined ? 100 : Number(query.limit);
+            const offset = query.offset === undefined ? 0 : Number(query.offset);
+            if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200
+                || !Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) {
+                set.status = 400;
+                return { message: "limit must be 1-200 and offset must be 0-1000000", code: "400", status: 400 };
+            }
+            const credentials = await getProjectDatabaseCredentials(params.ref);
+            if (!credentials) {
+                set.status = 404;
+                return { message: "Project database credentials not found", code: "404", status: 404 };
+            }
+            try {
+                return await readDatabaseRoleMatrix(getProjectDb(credentials.db_name), schema, requestedRoles, {
+                    ...(requestedTables === undefined ? {} : { tables: requestedTables }),
+                    limit,
+                    offset,
+                });
+            } catch (error: unknown) {
+                set.status = 400;
+                return {
+                    message: error instanceof Error ? error.message : "Role matrix failed",
+                    code: "400",
+                    status: 400,
+                };
+            }
+        },
     )
     .post(
         "/sql",

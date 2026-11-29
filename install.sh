@@ -82,7 +82,6 @@ source "${SCRIPT_DIR}/scripts/lib/release_assets.sh"
 source "${SCRIPT_DIR}/scripts/lib/gotrue_upgrade.sh"
 # shellcheck source=scripts/lib/postgrest_upgrade.sh
 source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"
-
 # Installation values are layered deterministically:
 # explicit environment/CLI > persisted root-only input > legacy root state >
 # tracked template. Indexed arrays keep this compatible with Bash 3.2.
@@ -2982,11 +2981,14 @@ install_postgrest_watchdog() {
         return 1
     }
 
-    install -m 0644 "$service_src" "$service_target"
-    install -m 0644 "$timer_src" "$timer_target"
-    systemctl daemon-reload
-    systemctl enable --now supacloud-postgrest-watchdog.timer \
-        || log_warn "PostgREST watchdog timer start failed; check journalctl -u supacloud-postgrest-watchdog.service"
+    install -m 0644 "$service_src" "$service_target" || return 1
+    install -m 0644 "$timer_src" "$timer_target" || return 1
+    systemctl daemon-reload || return 1
+    systemctl enable --now supacloud-postgrest-watchdog.timer || return 1
+    systemctl is-active --quiet supacloud-postgrest-watchdog.timer || {
+        log_error "PostgREST watchdog timer did not become active"
+        return 1
+    }
 }
 
 install_realtime_file() {
@@ -3938,7 +3940,7 @@ install_management_api() {
     fi
 
     # Management and pgredis are now one healthy control-plane baseline. Commit
-    # both before optional watchdog and GoTrue follow-up work can fail.
+    # both before best-effort watchdog and GoTrue follow-up work can fail.
     commit_pgredis_install_transaction
     trap - ERR
     rm -rf "$management_transaction_dir"
@@ -4020,13 +4022,18 @@ deploy_jit_gateway_service() {
     fi
 }
 
-    install_postgrest_watchdog
+    install_postgrest_watchdog \
+        || log_warn "PostgREST watchdog activation failed; continuing without watchdog"
 
     deploy_jit_gateway_service
 
     # Install or attest only the pinned Postrust runtime. The installer never
     # downloads a PostGREST release or restores the legacy binary path.
     local POSTRUST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
+    if [[ "$POSTRUST_BIN" == "/usr/local/bin/postgrest" ]]; then
+        log_warn "Ignoring legacy POSTGREST_BIN path; installing Postrust to /usr/local/bin/postrust"
+        POSTRUST_BIN="/usr/local/bin/postrust"
+    fi
     local POSTRUST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
     log_info "Installing Postrust ${POSTRUST_VERSION} (PostGREST-compatible REST runtime)..."
     POSTGREST_BIN="$POSTRUST_BIN" POSTGREST_VERSION="$POSTRUST_VERSION" \
@@ -5279,28 +5286,12 @@ install_image_service_binary() {
         ensure_bun_version || return 1
     fi
 
-    local bun_target
-    local image_outfile
-    case "$arch" in
-        amd64)
-            bun_target="bun-linux-x64"
-            image_outfile="supacloud-image-linux-amd64"
-            ;;
-        arm64)
-            bun_target="bun-linux-arm64"
-            image_outfile="supacloud-image-linux-arm64"
-            ;;
-    esac
-
-    log_info "Building supacloud-image for target ${bun_target} with Bun..."
+    log_info "Building supacloud-image with Bun..."
     local temp_out
     temp_out=$(mktemp -d)
     trap 'rm -rf "${temp_out:-}"' RETURN
-    SUPACLOUD_IMAGE_TARGET="$bun_target" \
-        SUPACLOUD_IMAGE_OUTFILE="$image_outfile" \
-        OUT_DIR="$temp_out" \
-        "${SCRIPT_DIR}/scripts/build_supacloud_image.sh" || return 1
-    install -m 0755 "${temp_out}/${image_outfile}" "$target"
+    OUT_DIR="$temp_out" "${SCRIPT_DIR}/scripts/build_supacloud_image.sh" || return 1
+    install -m 0755 "${temp_out}/supacloud-image" "$target"
     log_info "Installed supacloud-image to $target"
 }
 
@@ -5333,39 +5324,7 @@ deploy_image_service() {
         IMGPROXY_ALLOWED_SOURCES "$IMGPROXY_ALLOWED_SOURCES" \
         IMGPROXY_LOCAL_FILESYSTEM_ROOT "$IMGPROXY_LOCAL_FILESYSTEM_ROOT" \
         IMGPROXY_SOURCE_URL_ENCRYPTION_KEY "$IMGPROXY_SOURCE_URL_ENCRYPTION_KEY" \
-        IMGPROXY_SECRET "$IMGPROXY_SECRET" \
-        IMGPROXY_RESULT_CACHE_DIR "$IMGPROXY_RESULT_CACHE_DIR" \
-        IMGPROXY_RESULT_CACHE_TTL "$IMGPROXY_RESULT_CACHE_TTL" \
-        IMGPROXY_RESULT_CACHE_MAX_BYTES "$IMGPROXY_RESULT_CACHE_MAX_BYTES" \
-        IMGPROXY_RESULT_CACHE_MAX_ENTRIES "$IMGPROXY_RESULT_CACHE_MAX_ENTRIES" \
-        IMGPROXY_S3_ENDPOINT "$IMGPROXY_S3_ENDPOINT" \
-        IMGPROXY_S3_REGION "$IMGPROXY_S3_REGION" \
-        IMGPROXY_S3_ACCESS_KEY_ID "$IMGPROXY_S3_ACCESS_KEY_ID" \
-        IMGPROXY_S3_SECRET_ACCESS_KEY "$IMGPROXY_S3_SECRET_ACCESS_KEY" \
-        IMGPROXY_S3_SESSION_TOKEN "$IMGPROXY_S3_SESSION_TOKEN" \
-        IMGPROXY_S3_VIRTUAL_HOST_STYLE "$IMGPROXY_S3_VIRTUAL_HOST_STYLE" \
-        IMGPROXY_GCS_ENDPOINT "$IMGPROXY_GCS_ENDPOINT" \
-        IMGPROXY_GCS_TOKEN "$IMGPROXY_GCS_TOKEN" \
-        IMGPROXY_AZURE_ENDPOINT "$IMGPROXY_AZURE_ENDPOINT" \
-        IMGPROXY_AZURE_SAS "$IMGPROXY_AZURE_SAS" \
-        IMGPROXY_AZURE_BEARER_TOKEN "$IMGPROXY_AZURE_BEARER_TOKEN" \
-        IMGPROXY_SWIFT_ENDPOINT "$IMGPROXY_SWIFT_ENDPOINT" \
-        IMGPROXY_SWIFT_TOKEN "$IMGPROXY_SWIFT_TOKEN" \
-        IMGPROXY_FFMPEG_PATH "$IMGPROXY_FFMPEG_PATH" \
-        IMGPROXY_PDF_RENDERER_PATH "$IMGPROXY_PDF_RENDERER_PATH" \
-        IMGPROXY_MEDIA_PROCESS_TIMEOUT "$IMGPROXY_MEDIA_PROCESS_TIMEOUT" \
-        IMGPROXY_ONNX_ENABLED "$IMGPROXY_ONNX_ENABLED" \
-        IMGPROXY_ONNX_NATIVE_MODULE "$IMGPROXY_ONNX_NATIVE_MODULE" \
-        IMGPROXY_ONNX_DETECTION_MODEL "$IMGPROXY_ONNX_DETECTION_MODEL" \
-        IMGPROXY_ONNX_CLASSIFICATION_MODEL "$IMGPROXY_ONNX_CLASSIFICATION_MODEL" \
-        IMGPROXY_ONNX_LABELS "$IMGPROXY_ONNX_LABELS" \
-        IMGPROXY_ONNX_THREADS "$IMGPROXY_ONNX_THREADS" \
-        IMGPROXY_ONNX_TIMEOUT "$IMGPROXY_ONNX_TIMEOUT" \
-        IMGPROXY_ONNX_CONFIDENCE "$IMGPROXY_ONNX_CONFIDENCE" \
-        IMGPROXY_ONNX_DETECTION_INPUT_WIDTH "$IMGPROXY_ONNX_DETECTION_INPUT_WIDTH" \
-        IMGPROXY_ONNX_DETECTION_INPUT_HEIGHT "$IMGPROXY_ONNX_DETECTION_INPUT_HEIGHT" \
-        IMGPROXY_ONNX_CLASSIFICATION_INPUT_WIDTH "$IMGPROXY_ONNX_CLASSIFICATION_INPUT_WIDTH" \
-        IMGPROXY_ONNX_CLASSIFICATION_INPUT_HEIGHT "$IMGPROXY_ONNX_CLASSIFICATION_INPUT_HEIGHT" || true
+        IMGPROXY_SECRET "$IMGPROXY_SECRET" || true
 
     install -m 644 "$unit_src" /etc/systemd/system/supacloud-image.service
     systemctl daemon-reload

@@ -1304,7 +1304,7 @@ describe("runtime companion version assets", () => {
     expect(upgrade).not.toContain(".tar.gz");
   });
 
-  test("installer installs pinned Postrust while tenant starts only attest pinned runtimes", () => {
+  test("installer installs pinned Postrust and re-enables the watchdog", () => {
     const installer = readRepoFile("install.sh");
     const runtime = readRepoFile("scripts/lib/tenant_runtime.sh");
     const gotrueUpgrade = readRepoFile("scripts/lib/gotrue_upgrade.sh");
@@ -1318,6 +1318,11 @@ describe("runtime companion version assets", () => {
     expect(runtime).toContain("POSTGREST_VERSION must be a v-prefixed release");
     expect(installer).toContain('source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"');
     expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTRUST_BIN"');
+    expect(installer).toContain("install_postgrest_watchdog");
+    expect(installer).toContain("systemctl enable --now supacloud-postgrest-watchdog.timer");
+    expect(installer).toContain("systemctl is-active --quiet supacloud-postgrest-watchdog.timer");
+    expect(installer).toContain("continuing without watchdog");
+    expect(installer).toContain("Ignoring legacy POSTGREST_BIN path");
     expect(installer).not.toContain("install_postrust_compat_symlink");
     expect(installer).not.toContain('local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postgrest}"');
     expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-amd64"');
@@ -1345,6 +1350,7 @@ describe("runtime companion version assets", () => {
     expect(postgrestUpgrade).toContain('supacloud_restart_postgrest_units "$active_units" "$binary_path" "$target_version"');
     expect(postgrestUpgrade).toContain("supacloud_rollback_postgrest_upgrade");
     expect(postgrestUpgrade).toContain("expected v-prefixed release");
+    expect(postgrestUpgrade).toContain("SUPACLOUD_POSTRUST_TEMPORARY_VERSION");
 
     expect(readShellConstant(runtime, "GOTRUE_DEFAULT_VERSION")).toBe(
       readShellConstant(gotrueUpgrade, "SUPACLOUD_GOTRUE_DEFAULT_VERSION"),

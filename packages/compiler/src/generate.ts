@@ -97,6 +97,7 @@ const INTERFACES = `export interface CompiledRoute {
   query?: unknown;
   headers?: unknown;
   cookie?: unknown;
+  inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
   responses?: Record<string | number, unknown>;
   effect?: {
@@ -1163,6 +1164,12 @@ class ModuleGenerator {
           if (hp.kind === "context") return "(req.context ?? req)";
           return "undefined";
         });
+        if (handlerParams.length > 0) {
+          const inputFields = [...new Set(handlerParams.map((parameter) => parameter.kind)
+            .filter((kind): kind is "body" | "param" | "query" | "headers" | "cookie" | "context" => kind !== "unknown")
+            .map((kind) => kind === "param" ? "params" : kind))];
+          fields.push(`inputFields: ${JSON.stringify(inputFields)}`);
+        }
         const callArgs = invokerArgs.length > 0 ? invokerArgs.join(", ") : "req";
         fields.push(
           `invoker: (ctrl: unknown, req: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown; headers?: Record<string, unknown>; cookie?: Record<string, unknown>; context?: unknown }) => { ` +

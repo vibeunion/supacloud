@@ -245,6 +245,26 @@ export class CaseController {
 export class CaseModule {}
 ```
 
+Adapters can make their boundary capabilities explicit with
+`defineCommandCapabilities`. The generic form keeps TypeScript honest: an
+`external` adapter may not advertise `transaction: true`, while a `database`
+adapter can opt into transaction support. The runtime check still protects
+configuration loaded from JSON or other dynamic sources.
+
+```ts
+import { defineCommandCapabilities } from "@supacloud/app";
+
+const databaseCapabilities = defineCommandCapabilities({
+  boundary: "database",
+  transaction: true,
+});
+
+const externalCapabilities = defineCommandCapabilities({
+  boundary: "external",
+  transaction: false,
+});
+```
+
 ## Scopes
 
 | Scope | Lifetime | May depend on |

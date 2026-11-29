@@ -1018,7 +1018,7 @@ async function cleanupOrphanServices() {
       .quiet();
   const output = result.text();
 
-  const serviceRegex = /supacloud-(gotrue|pgrst)@([^.]+)\.service/g;
+  const serviceRegex = /supacloud-(gotrue|postrust)@([^.]+)\.service/g;
   let match;
   let orphanCount = 0;
 
@@ -1571,6 +1571,8 @@ async function bootstrap() {
 
     const { startWebhookDeliveryWorker } = await import("./workers/webhook-delivery.worker");
     startWebhookDeliveryWorker();
+    const { startGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
+    startGraphqlAllowlistInvalidation();
 
     const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
     postgresMajorUpgradeService.startWorker();
@@ -1660,6 +1662,8 @@ export function startManagementApi(): void {
       const { stopWebhookDeliveryWorker } =
         await import("./workers/webhook-delivery.worker");
       stopWebhookDeliveryWorker();
+      const { stopGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
+      stopGraphqlAllowlistInvalidation();
       const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
       postgresMajorUpgradeService.stopWorker();
       const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");

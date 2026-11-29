@@ -62,7 +62,7 @@
     "test:standalone:native": "bun run scripts/standalone-native-smoke.ts",
     "check:package": "node ../../.github/scripts/esm-package-policy.mjs --pack .",
     "prepack": "bun run build && bun run check:package",
-    "typecheck": "bun x tsc --noEmit -p tsconfig.json"
+    "typecheck": "bun check --no-script -p tsconfig.json"
   },
   "dependencies": {
     "@electric-sql/pglite": "0.6.0",

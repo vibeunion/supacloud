@@ -434,7 +434,7 @@ function descendantsOfKind<T extends ts.Node>(
 }
 
 function makeDiagnostic(
-  code: keyof typeof TYPE_SAFETY_DIAGNOSTIC_CODES,
+  code: Extract<keyof typeof TYPE_SAFETY_DIAGNOSTIC_CODES, string>,
   message: string,
   fileOrSourceFile: string | ts.SourceFile,
   node: ts.Node,
