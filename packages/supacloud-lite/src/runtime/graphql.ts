@@ -32,6 +32,15 @@ export interface GraphqlCapability {
   reason?: string
 }
 
+export interface GraphqlAllowedOperation {
+  /** Operation name emitted by the compiler manifest. */
+  name: string
+  /** SHA-256 of the GraphQL printed document. */
+  sha256: string
+  /** Stored document, required when clients send only a persisted-query hash. */
+  query?: string
+}
+
 export interface GraphqlOptions {
   /** true requires the extension at startup; false disables the endpoint; omitted auto-detects. */
   enabled?: boolean
@@ -121,6 +130,88 @@ export class GraphqlHandler {
       )
     }
   }
+}
+
+export interface GraphqlAllowlistRequest {
+  query?: string
+  operationName?: string
+  extensions?: Record<string, unknown>
+}
+
+/**
+ * Resolve an allowlisted operation from either the document body or an
+ * APQ-style sha256 hash. The hash is always checked against the exact document
+ * bytes; an operationName alone is never sufficient.
+ */
+export async function resolveAllowedGraphqlOperation(
+  request: GraphqlAllowlistRequest,
+  allowed: readonly GraphqlAllowedOperation[],
+): Promise<{ query: string; operationName?: string } | null> {
+  if (allowed.length === 0) return null
+  const persistedHash = persistedQueryHash(request.extensions)
+  let entry: GraphqlAllowedOperation | undefined
+  if (persistedHash !== undefined) {
+    entry = allowed.find((candidate) => candidate.sha256 === persistedHash)
+    if (entry === undefined) return null
+  }
+  if (request.query !== undefined) {
+    const queryHash = await sha256Hex(request.query)
+    if (entry !== undefined && entry.sha256 !== queryHash) return null
+    entry ??= allowed.find((candidate) => candidate.sha256 === queryHash)
+  }
+  if (entry === undefined) return null
+  if (request.operationName !== undefined && request.operationName !== entry.name) return null
+  const query = request.query ?? entry.query
+  if (query === undefined || query.trim() === "") return null
+  return {
+    query,
+    ...(entry.name === undefined ? {} : { operationName: entry.name }),
+  }
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  // Bun's native hasher avoids the per-call async overhead of SubtleCrypto on
+  // the request hot path. Browser/other runtimes keep the Web Crypto fallback.
+  const bun = (globalThis as {
+    Bun?: { CryptoHasher: new (algorithm: string) => { update(data: string): void; digest(encoding: 'hex'): string } }
+  }).Bun
+  if (bun !== undefined) {
+    const hasher = new bun.CryptoHasher('sha256')
+    hasher.update(value)
+    return hasher.digest('hex')
+  }
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function persistedQueryHash(extensions: Record<string, unknown> | undefined): string | undefined {
+  const persisted = extensions?.['persistedQuery']
+  if (!isRecord(persisted)) return undefined
+  const hash = persisted['sha256Hash']
+  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/i.test(hash)) return undefined
+  return hash.toLowerCase()
+}
+
+function normalizeAllowedOperations(entries: readonly GraphqlAllowedOperation[]): readonly GraphqlAllowedOperation[] {
+  const byHash = new Map<string, GraphqlAllowedOperation>()
+  for (const entry of entries) {
+    if (typeof entry.name !== 'string' || entry.name.trim() === '') {
+      throw new Error('GraphQL allowlist entries require a non-empty operation name')
+    }
+    if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(entry.sha256)) {
+      throw new Error('GraphQL allowlist entries require a lowercase sha256 hash')
+    }
+    if (entry.query !== undefined && (typeof entry.query !== 'string' || entry.query.trim() === '')) {
+      throw new Error('GraphQL allowlist query must be a non-empty string')
+    }
+    const sha256 = entry.sha256.toLowerCase()
+    const previous = byHash.get(sha256)
+    if (previous !== undefined && previous.name !== entry.name) {
+      throw new Error('GraphQL allowlist cannot map one document hash to multiple operation names')
+    }
+    byHash.set(sha256, { ...entry, sha256 })
+  }
+  return [...byHash.values()]
 }
 
 async function boundedBody(request: Request, limit: number): Promise<string> {

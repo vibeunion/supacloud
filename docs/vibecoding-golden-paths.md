@@ -39,6 +39,7 @@ cd orders-api && bun install && bun run check
 
 supacloud app init --template client --root ./orders-client --name orders-client  # explicit client only
 supacloud app context --format json > context.json   # AI reads the compiled project graph
+supacloud app verify --changed --format json         # verify only modules affected by Git changes
 supacloud app doctor --format json > doctor.json     # actionable diagnostics + fix plan
 supacloud app fix --from-doctor doctor.json --fix-index 0  # preview one fix from the report
 ```
@@ -54,6 +55,7 @@ supacloud app init --template client  # explicit @supabase/supabase-js client on
 supacloud app dev         # run the project's existing local dev script
 supacloud app watch       # compiler-only watch
 supacloud app verify-plan --target health  # focused tests, never a full-suite fallback
+supacloud app verify --changed --format json  # changed-scope verification
 supacloud app generate ...        # generators
 supacloud app check               # compiler governance checks
 supacloud app context --format json
@@ -62,8 +64,9 @@ supacloud app fix --from-doctor doctor.json --fix-index 0  # preview a fix from 
 supacloud deploy              # delivery
 ```
 
-The `app` namespace is the only application-authoring surface. There are no
-top-level verb aliases; use `supacloud app <verb>` for every local action.
+The `app` namespace is the canonical application-authoring surface. Existing
+top-level aliases share the same implementation and execution policy, but agents
+should prefer `supacloud app <verb>` so the context remains explicit.
 
 > `app dev` delegates to `bun run dev` (watch, compile, restart).
 > `supacloud dev ...` is the separate remote project
@@ -140,6 +143,15 @@ credentials or live user data. `app check --format json` and `app doctor
 --format json` also return a `next` command list, so an agent can move from a
 failed check or preview-ready repair to the next verification step without
 inventing commands.
+
+With `--target`, the response also includes a versioned `task` pack describing
+`ownedFiles`, `referenceFiles`, `requiredInputs`, allowed commands and the
+focused verification plan. `supacloud app verify --changed --format json` uses
+Git as its only change source, runs compiler/generated-artifact/database-source
+checks, and executes only colocated tests owned by affected modules. It refuses
+an implicit full-suite fallback and skips tests when a blocking check fails. It
+does not repair generated files or prove live database, RLS or delivery evidence;
+follow the returned `next` commands into `doctor` and `context`.
 
 Database changes use the same bounded-context rule:
 

@@ -380,7 +380,7 @@ export class RealtimeEngine {
       const encoded =
         conn.vsn === '2.0.0'
           ? JSON.stringify([msg.join_ref ?? null, msg.ref ?? null, msg.topic, msg.event, msg.payload])
-          : JSON.stringify(msg)
+          : JSON.stringify({ ...msg, join_ref: msg.join_ref ?? null })
       conn.socket.send(encoded)
     } catch {
       // transport already closed
@@ -863,7 +863,7 @@ export class RealtimeEngine {
       })),
     })
 
-    // initial presence snapshot (skipped when the client disabled presence)
+    // initial presence snapshot
     if (channel.presenceEnabled) {
       const state = this.presence.get(msg.topic)
       this.send(conn, {

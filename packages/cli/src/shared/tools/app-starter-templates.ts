@@ -198,7 +198,7 @@ export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDepen
       scripts: {
         compile: "bun --no-env-file node_modules/@supacloud/compiler/dist/cli.js compile",
         "check:generated": "bun --no-env-file node_modules/@supacloud/compiler/dist/cli.js check",
-        typecheck: "tsc --noEmit",
+        typecheck: "bun check --no-script",
         inspect: "bun --no-env-file node_modules/@supacloud/compiler/dist/cli.js graph --json",
         check: "bun run compile && bun run check:generated && bun run typecheck && bun run test",
         test: "bun run compile && bun --no-env-file scripts/environment.ts test bun test",

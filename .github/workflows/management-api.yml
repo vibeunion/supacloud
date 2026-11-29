@@ -110,7 +110,7 @@ jobs:
 
       - name: Type check
         working-directory: packages/management-api
-        run: bun run tsc --noEmit
+        run: bun run typecheck
 
       - name: Audit Management API dependencies
         working-directory: packages/management-api
@@ -1160,6 +1160,29 @@ jobs:
           tags: supacloud-caddy:2.11.9-ratelimit
           cache-from: type=gha,scope=caddy-integration
           cache-to: type=gha,scope=caddy-integration,mode=max,ignore-error=true
+
+      - name: Build Postrust integration image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/self-host/postrust/Dockerfile
+          load: true
+          push: false
+          tags: supacloud-postrust:3.4.0-null-rpc
+          cache-from: type=gha,scope=postrust-integration
+          cache-to: type=gha,scope=postrust-integration,mode=max,ignore-error=true
+
+      - name: Start Postrust fixture
+        run: |
+          docker run --detach --rm \
+            --name supacloud-ci-postrust \
+            --publish 127.0.0.1:3000:3000 \
+            --add-host host.docker.internal:host-gateway \
+            --env PGRST_DB_URI=postgres://supabase_admin:postgres@host.docker.internal:5432/postgres \
+            --env PGRST_DB_SCHEMAS=public,storage,graphql_public \
+            --env PGRST_DB_ANON_ROLE=anon \
+            --env PGRST_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long \
+            supacloud-postrust:3.4.0-null-rpc
 
       - name: Start MinIO fixture
         run: |
