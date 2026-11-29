@@ -6,7 +6,10 @@ const additional = {
   '@supacloud/compiler': ['contracts', 'query'],
   '@supacloud/db': ['commands', 'compiler'],
   '@supacloud/elysia': ['supacloud-js'],
-  '@supacloud/lite': ['supacloud-js'],
+  // Lite's compatibility suite imports the source ZenStack model compiler.
+  // Keep that verification-only adapter out of the runtime dependency graph,
+  // but prepare its build before Lite typechecks.
+  '@supacloud/lite': ['supacloud-js', 'db-zenstack'],
   '@supacloud/js': ['compiler'],
 };
 export function verificationTargets(workspace, project) {
