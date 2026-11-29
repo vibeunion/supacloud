@@ -231,6 +231,20 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
     fi
 )
 
+(
+    mkdir -p "$tmp_dir/postrust-bin"
+    fake_postrust="$tmp_dir/postrust-bin/postrust"
+    printf '#!/bin/sh\nprintf "PostgREST 3.4.0+supacloud.1\\n"\n' > "$fake_postrust"
+    chmod 755 "$fake_postrust"
+    PATH="$tmp_dir/postrust-bin:$PATH"
+    POSTGREST_BIN="$tmp_dir/missing-postrust"
+    ensure_postgrest
+    if [[ "$POSTGREST_BIN" != "$fake_postrust" ]]; then
+        echo "tenant start did not select the pinned Postrust binary from PATH" >&2
+        exit 1
+    fi
+)
+
 fake_gotrue="$tmp_dir/gotrue"
 printf '#!/bin/sh\n[ "$1" = version ] && printf "v2.198.0\\n"\n' > "$fake_gotrue"
 chmod 755 "$fake_gotrue"
