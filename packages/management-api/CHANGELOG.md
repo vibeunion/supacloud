@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.144.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.3...management-api-v0.144.0) (2026-11-29)
+
+
+### Features
+
+* **runtime:** replace legacy PostgREST with pinned Postrust ([#2880](https://github.com/vibeunion/supacloud/issues/2880)) ([d09d882](https://github.com/vibeunion/supacloud/commit/d09d8822de555bfa8ea154a0fad77ec470a66302))
+
+## [0.143.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.2...management-api-v0.143.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **release:** include native image assets in manifest ([#2878](https://github.com/vibeunion/supacloud/issues/2878)) ([a9e82bd](https://github.com/vibeunion/supacloud/commit/a9e82bd929bec61edf6bce5547c9110228b30e04))
+
+## [0.143.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.1...management-api-v0.143.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **release:** avoid extra image checksum assets ([#2876](https://github.com/vibeunion/supacloud/issues/2876)) ([0d937a2](https://github.com/vibeunion/supacloud/commit/0d937a2b20ea5533d20ce51db38f0301a3268880))
+
+## [0.143.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.0...management-api-v0.143.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **image:** build native binaries for target platforms ([#2874](https://github.com/vibeunion/supacloud/issues/2874)) ([96bd310](https://github.com/vibeunion/supacloud/commit/96bd3106c5e256fef8d7032cae8f50202f5c5d1c))
+
+## [0.143.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.142.0...management-api-v0.143.0) (2026-11-28)
+
+
+### Features
+
+* **image:** add PDF, video thumbnails, and optional ONNX ([#2869](https://github.com/vibeunion/supacloud/issues/2869)) ([0e72513](https://github.com/vibeunion/supacloud/commit/0e725130de20544d7039b6c47b727bdc61e347b9))
+
+## [0.142.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.141.2...management-api-v0.142.0) (2026-11-27)
+
+
+### Features
+
+* **image:** add imgproxy-compatible native image service ([#2840](https://github.com/vibeunion/supacloud/issues/2840)) ([d977846](https://github.com/vibeunion/supacloud/commit/d977846f2f88bed9b769ada04e3c184bc7bbdebb))
+
 ## [0.141.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.141.1...management-api-v0.141.2) (2026-11-26)
 
 

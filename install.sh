@@ -2969,17 +2969,23 @@ install_postgrest_launcher() {
     install -D -m 0755 "$launcher_src" "$launcher_target"
 }
 
-install_postrust_compat_symlink() {
-    local binary="$1"
-    local compat="/usr/local/bin/postgrest"
-    [[ "$binary" == "$compat" ]] && return 0
-    if [[ -L "$compat" ]]; then
-        ln -sfn "$binary" "$compat"
-    elif [[ ! -e "$compat" ]]; then
-        ln -s "$binary" "$compat"
-    else
-        log_info "Keeping the existing PostgREST compatibility binary at ${compat}"
-    fi
+install_postgrest_watchdog() {
+    local systemd_src="${SCRIPT_DIR}/infrastructure/systemd"
+    local service_src="${systemd_src}/supacloud-postgrest-watchdog.service"
+    local timer_src="${systemd_src}/supacloud-postgrest-watchdog.timer"
+    local service_target="/etc/systemd/system/supacloud-postgrest-watchdog.service"
+    local timer_target="/etc/systemd/system/supacloud-postgrest-watchdog.timer"
+
+    [[ -f "$service_src" && -f "$timer_src" ]] || {
+        log_error "PostgREST watchdog systemd assets are missing"
+        return 1
+    }
+
+    install -m 0644 "$service_src" "$service_target"
+    install -m 0644 "$timer_src" "$timer_target"
+    systemctl daemon-reload
+    systemctl enable --now supacloud-postgrest-watchdog.timer \
+        || log_warn "PostgREST watchdog timer start failed; check journalctl -u supacloud-postgrest-watchdog.service"
 }
 
 install_realtime_file() {
@@ -4013,30 +4019,21 @@ deploy_jit_gateway_service() {
     fi
 }
 
-    local SYSTEMD_SRC="${SCRIPT_DIR}/infrastructure/systemd"
-    if [[ -f "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.service" ]]; then
-        cp "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.service" /etc/systemd/system/supacloud-postgrest-watchdog.service
-    fi
-    if [[ -f "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.timer" ]]; then
-        cp "${SYSTEMD_SRC}/supacloud-postgrest-watchdog.timer" /etc/systemd/system/supacloud-postgrest-watchdog.timer
-    fi
-    if [[ -f /etc/systemd/system/supacloud-postgrest-watchdog.timer ]]; then
-        systemctl enable supacloud-postgrest-watchdog.timer
-        systemctl start supacloud-postgrest-watchdog.timer || log_warn "PostgREST watchdog timer start failed, please check journalctl -u supacloud-postgrest-watchdog.service"
-    fi
+    install_postgrest_watchdog
 
     deploy_jit_gateway_service
 
-    # 7a. Upgrade the shared PostgREST binary as one global runtime transaction.
-    local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
-    local POSTGREST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
-    log_info "Verifying Postrust ${POSTGREST_VERSION} (PostgREST-compatible REST) with staged upgrade and rollback protection..."
-    supacloud_upgrade_postgrest_binary "$POSTGREST_BIN" || {
-        log_error "Postrust ${POSTGREST_VERSION} upgrade failed"
+    # Install or attest only the pinned Postrust runtime. The installer never
+    # downloads a PostGREST release or restores the legacy binary path.
+    local POSTRUST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
+    local POSTRUST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
+    log_info "Installing Postrust ${POSTRUST_VERSION} (PostGREST-compatible REST runtime)..."
+    POSTGREST_BIN="$POSTRUST_BIN" POSTGREST_VERSION="$POSTRUST_VERSION" \
+        supacloud_upgrade_postgrest_binary "$POSTRUST_BIN" || {
+        log_error "Postrust ${POSTRUST_VERSION} installation failed"
         return 1
     }
-    install_postrust_compat_symlink "$POSTGREST_BIN"
-    log_info "Postrust ${POSTGREST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
+    log_info "Postrust ${POSTRUST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
 
     # Upgrade GoTrue only from this explicit install/upgrade transaction.
     local GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"

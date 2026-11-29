@@ -36,9 +36,3 @@ if [[ ! -x "$DEST_BIN" ]]; then
     exit 1
 fi
 echo "=> Successfully built: ${DEST_BIN}"
-
-if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$OUT_DIR" && sha256sum "supacloud-image" > SHA256SUMS.image-service)
-elif command -v shasum >/dev/null 2>&1; then
-    (cd "$OUT_DIR" && shasum -a 256 "supacloud-image" > SHA256SUMS.image-service)
-fi
