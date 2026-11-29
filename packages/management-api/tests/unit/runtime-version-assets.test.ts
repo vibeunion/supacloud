@@ -146,6 +146,13 @@ describe("runtime companion version assets", () => {
     expect(setup).toContain("same-release SHA256 and GitHub attestation verification");
   });
 
+  test("realtime gateway build writes the checksum for the configured output file", () => {
+    const buildScript = readRepoFile("scripts/build_supacloud_realtime_gateway.sh");
+    expect(buildScript).toContain('OUTFILE="${SUPACLOUD_REALTIME_GATEWAY_OUTFILE:-supacloud-realtime-gateway}"');
+    expect(buildScript).toContain('sha256sum "$OUTFILE"');
+    expect(buildScript).toContain('shasum -a 256 "$OUTFILE"');
+  });
+
   test("setup fails closed on untrusted existing checkouts and release mode never trusts local artifacts", () => {
     const setup = readRepoFile("setup.sh");
     const installer = readRepoFile("install.sh");
