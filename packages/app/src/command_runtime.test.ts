@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type {
+  CommandRuntimeCapabilities,
   CommandRuntimeGovernance,
   CommandRuntimeInvocation,
 } from "./command_runtime";
@@ -25,10 +26,11 @@ describe("command runtime contract", () => {
       boundary: "external",
       transaction: false,
     })).toEqual({ boundary: "external", transaction: false });
-    expect(() => defineCommandCapabilities({
+    const invalidCapabilities: CommandRuntimeCapabilities = {
       boundary: "external",
       transaction: true,
-    } as { boundary: "external"; transaction: boolean })).toThrow(
+    };
+    expect(() => defineCommandCapabilities(invalidCapabilities)).toThrow(
       "cannot claim database transactions",
     );
   });
