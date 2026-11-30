@@ -1,5 +1,63 @@
 # Lite Runtime Compatibility
 
+## Lite ↔ Full SupaCloud contract
+
+SupaCloud Full and SupaCloud Lite share one **project contract**. A project
+developed against Lite should move to Full without changing its application
+code, `supabase/` migrations, REST/RPC calls, Storage calls, Realtime
+subscriptions, or Edge Function entrypoints. The implementation may differ:
+Lite is a single-process PGlite/native-PostgreSQL runtime, while Full is the
+online multi-project platform with separate managed services.
+
+This contract is about the **project data plane**, not the platform control
+plane:
+
+| Surface | Lite | Full | Portability rule |
+| --- | --- | --- | --- |
+| Database, migrations, seed and RLS | Single project | Managed PostgreSQL project | Same SQL and project schema are the source of truth |
+| REST/PostgREST and RPC | In-process compatibility handlers | Production PostgREST/project gateway | Same HTTP, SQL, error and header contract |
+| Storage | Local/S3-compatible Lite driver | Full platform storage binding | Same `supabase.storage` contract; migrate objects/config separately |
+| Realtime | Lite-compatible runtime | Full Realtime service | Same client channel and authorization contract |
+| Edge Functions | In-process Bun runtime | Full Edge Runtime | Same function entrypoint, environment contract and invocation semantics |
+| Queues/workflows | Lite-compatible local runtime | Full queue/worker services | Same application-facing enqueue/receipt contract |
+| GraphQL | Bounded Postrust Hasura read contract | Full GraphQL service | Use only the documented shared read contract |
+| Auth / GoTrue | **Known exception**: local Auth implementation, not full GoTrue | GoTrue / Full Auth services | Auth users, sessions and provider configuration require an explicit migration |
+| Web Console / Supabase Studio | **Not provided** | Full platform control plane | Use Full Web Console after deployment; do not make it an application dependency |
+| Management API, multi-project routing and operator UI | **Not provided** | Full platform capability | Platform operations are deployment-specific, not Lite project code |
+
+The Lite doctor report exposes these intentional control-plane boundaries as
+`control_plane.web_console`, `control_plane.management_api` and
+`control_plane.supabase_studio` with value `unsupported`. This is a truthful
+capability signal, not a failed compatibility check.
+
+### Migration boundary
+
+The supported migration path is:
+
+1. Copy the project source and `supabase/` directory unchanged.
+2. Apply the same reviewed migrations and seed to a new Full project.
+3. Migrate Storage objects and Auth state using the Full platform's supported
+   import procedures.
+4. Change only deployment configuration (API URL, keys, service bindings).
+
+Do not copy Lite's `.supacloud-lite/` directory into Full. It contains
+single-process state, local secrets and a Lite-specific storage layout.
+Do not treat local Auth rows or Lite-issued sessions as GoTrue-compatible
+credentials. The application-level Auth contract is intentionally the one
+exception that requires an explicit migration step.
+
+```gherkin
+Scenario: A Lite project moves to Full without application-code changes
+  Given a project uses only the shared database, REST/RPC, Storage, Realtime,
+    Functions, queues and documented GraphQL contracts
+  And its migrations are valid for the Full PostgreSQL target
+  When the same source tree and supabase directory are deployed to Full
+  Then application requests use the same routes, payloads, status semantics
+    and database authorization rules
+  And only deployment configuration and the documented Auth migration change
+  And the absence of a Lite Web Console does not affect the application
+```
+
 The goal is to run the same application contracts on a single-project backend,
 not to duplicate the Management API. Lite, including its PGlite engine, is a
 separate single-project engine and may drift from PostgreSQL. It is not the

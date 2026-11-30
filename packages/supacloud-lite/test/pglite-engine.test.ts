@@ -104,6 +104,31 @@ test('bootstraps all bundled extensions by default', async () => {
   }
 })
 
+test('coalesces concurrent schema and function introspection', async () => {
+  const database = await Database.create()
+  const originalQuery = database.engine.query.bind(database.engine)
+  let schemaQueries = 0
+  let functionQueries = 0
+  let rlsQueries = 0
+  database.engine.query = async <T = unknown>(sql: string, params?: unknown[]) => {
+    if (sql.includes('information_schema.columns')) schemaQueries++
+    if (sql.includes('p.proname = $2')) functionQueries++
+    if (sql.includes('c.relrowsecurity')) rlsQueries++
+    return originalQuery<T>(sql, params)
+  }
+
+  try {
+    await Promise.all(Array.from({ length: 8 }, () => database.getSchemaInfo('public')))
+    await Promise.all(Array.from({ length: 8 }, () => database.getFunctions('public', 'gen_random_uuid')))
+    await Promise.all(Array.from({ length: 8 }, () => database.getRlsTables('public')))
+    expect(schemaQueries).toBe(1)
+    expect(functionQueries).toBe(1)
+    expect(rlsQueries).toBe(1)
+  } finally {
+    await database.close()
+  }
+})
+
 test('enforces UTC for fresh, reopened, and explicitly configured databases', async () => {
   const projectDir = await mkdtemp(join(tmpdir(), 'supacloud-lite-timezone-'))
   try {

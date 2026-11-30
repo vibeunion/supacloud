@@ -12,6 +12,11 @@ import type { ProductionReadiness } from '../production-readiness.js'
 export type LiteCapabilityStatus = 'supported' | 'static' | 'disabled' | 'unsupported'
 
 export interface LiteDoctorReport {
+  control_plane: {
+    web_console: 'unsupported'
+    management_api: 'unsupported'
+    supabase_studio: 'unsupported'
+  }
   graphql: GraphqlCapability
   runtime_mode: RuntimeMode
   identity: {
@@ -100,6 +105,11 @@ export function liteCapabilities(
     ? 'native-postgresql'
     : 'pglite-bundled'
   const common = {
+    control_plane: {
+      web_console: 'unsupported' as const,
+      management_api: 'unsupported' as const,
+      supabase_studio: 'unsupported' as const,
+    },
     graphql: { status: 'unverified', extension: 'postrust-hasura', dialect: 'postrust-hasura', reason: 'DATABASE_NOT_INSPECTED' } satisfies GraphqlCapability,
     runtime_mode: 'development' as const,
     identity: {

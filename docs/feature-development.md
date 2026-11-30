@@ -144,7 +144,7 @@ bun run db:apply -- --approved_digest <reviewed-digest>
 
 | 改动 | 参考的可执行证据 |
 | --- | --- |
-| 模型、策略、原生驱动、共享事务 | [zenstack-upgrade.test.ts](../packages/db/src/zenstack-upgrade.test.ts) |
+| 模型、策略、原生驱动、共享事务 | [zenstack-upgrade.test.ts](../packages/db-zenstack/src/zenstack-upgrade.test.ts) |
 | TypeBox 命令、receipt 重放与再次授权 | [typebox.test.ts](../packages/commands/src/typebox.test.ts) |
 | 模块重导出、DI 修饰符、生命周期、typed aspect 编译绑定 | [framework-architecture.test.ts](../packages/compiler/src/framework-architecture.test.ts) |
 | 切面顺序、单次 continuation、作用域销毁 | [static-di-aop.test.ts](../packages/compiler/src/static-di-aop.test.ts) |

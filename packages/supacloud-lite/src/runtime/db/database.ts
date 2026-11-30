@@ -114,7 +114,11 @@ export interface CdcEvent {
 export class Database {
   private migrationMutex = new Mutex()
   private schemaCache = new Map<string, SchemaInfo>()
+  private schemaLoading = new Map<string, Promise<SchemaInfo>>()
   private fnCache = new Map<string, FunctionInfo[]>()
+  private fnLoading = new Map<string, Promise<FunctionInfo[]>>()
+  private rlsLoading = new Map<string, Promise<Set<string>>>()
+  private schemaCacheGeneration = 0
   private cdcListeners = new Set<(e: CdcEvent) => void>()
   private cdcStarting: Promise<void> | null = null
   private cdcStopping: Promise<void> | null = null
@@ -320,9 +324,13 @@ export class Database {
 
   /** Drop all cached introspection; call after any DDL changes the schema. */
   invalidateSchemaCache(): void {
+    this.schemaCacheGeneration++
     this.schemaCache.clear()
+    this.schemaLoading.clear()
     this.fnCache.clear()
+    this.fnLoading.clear()
     this.rlsCache.clear()
+    this.rlsLoading.clear()
   }
 
   private rlsCache = new Map<string, Set<string>>()
@@ -331,22 +339,49 @@ export class Database {
   async getRlsTables(schema: string): Promise<Set<string>> {
     const cached = this.rlsCache.get(schema)
     if (cached) return cached
+    const loading = this.rlsLoading.get(schema)
+    if (loading) return loading
+    const generation = this.schemaCacheGeneration
+    const pending = this.loadRlsTables(schema)
+    this.rlsLoading.set(schema, pending)
+    try {
+      const tables = await pending
+      if (this.schemaCacheGeneration === generation) this.rlsCache.set(schema, tables)
+      return tables
+    } finally {
+      if (this.rlsLoading.get(schema) === pending) this.rlsLoading.delete(schema)
+    }
+  }
+
+  private async loadRlsTables(schema: string): Promise<Set<string>> {
     const res = await this.engine.query<{ relname: string }>(
       `select c.relname from pg_class c
        join pg_namespace n on n.oid = c.relnamespace
        where n.nspname = $1 and c.relrowsecurity = true`,
       [schema]
     )
-    const set = new Set(res.rows.map((r) => r.relname))
-    this.rlsCache.set(schema, set)
-    return set
+    return new Set(res.rows.map((r) => r.relname))
   }
 
   /** Introspect a schema's tables, columns, PKs, and FKs. Cached per schema. */
   async getSchemaInfo(schema: string): Promise<SchemaInfo> {
     const cached = this.schemaCache.get(schema)
     if (cached) return cached
+    const loading = this.schemaLoading.get(schema)
+    if (loading) return loading
+    const generation = this.schemaCacheGeneration
+    const pending = this.loadSchemaInfo(schema)
+    this.schemaLoading.set(schema, pending)
+    try {
+      const info = await pending
+      if (this.schemaCacheGeneration === generation) this.schemaCache.set(schema, info)
+      return info
+    } finally {
+      if (this.schemaLoading.get(schema) === pending) this.schemaLoading.delete(schema)
+    }
+  }
 
+  private async loadSchemaInfo(schema: string): Promise<SchemaInfo> {
     const cols = await this.engine.query<{
       table_name: string
       column_name: string
@@ -487,7 +522,6 @@ export class Database {
     }
 
     const info: SchemaInfo = { tables, foreignKeys: [...fkMap.values()] }
-    this.schemaCache.set(schema, info)
     return info
   }
 
@@ -588,6 +622,21 @@ export class Database {
     const key = `${schema}.${name}`
     const cached = this.fnCache.get(key)
     if (cached) return cached
+    const loading = this.fnLoading.get(key)
+    if (loading) return loading
+    const generation = this.schemaCacheGeneration
+    const pending = this.loadFunctions(schema, name)
+    this.fnLoading.set(key, pending)
+    try {
+      const functions = await pending
+      if (this.schemaCacheGeneration === generation) this.fnCache.set(key, functions)
+      return functions
+    } finally {
+      if (this.fnLoading.get(key) === pending) this.fnLoading.delete(key)
+    }
+  }
+
+  private async loadFunctions(schema: string, name: string): Promise<FunctionInfo[]> {
     const res = await this.engine.query<{
       name: string
       returns_set: boolean
@@ -630,7 +679,6 @@ export class Database {
       requiredArgCount: r.required_arg_count,
       args: r.input_args,
     }))
-    this.fnCache.set(key, fns)
     return fns
   }
 
