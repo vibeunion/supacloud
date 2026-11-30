@@ -743,6 +743,11 @@ async function printDoctor(report: ReturnType<typeof liteCapabilities>): Promise
   )
   output.push(`identity: ${report.identity.mode} (${report.identity.verification})`)
   output.push(`local_auth: ${report.identity.local_auth.status} (${report.identity.local_auth.reason}, configuration-only)`)
+  output.push(
+    `control_plane: web_console=${report.control_plane.web_console}, ` +
+      `management_api=${report.control_plane.management_api}, ` +
+      `supabase_studio=${report.control_plane.supabase_studio}`,
+  )
   output.push(`migration_formats: ${report.migrations.formats.join(', ')}`)
   const s3Endpoint = report.s3_endpoint ?? { status: 'disabled' as const, region: 'us-east-1', buckets: [] }
   output.push(

@@ -24,6 +24,11 @@ describe('read-only CLI commands', () => {
     expect(doctor.stderr).toBe('')
     expect(JSON.parse(doctor.stdout)).toMatchObject({
       engine: 'pglite',
+      control_plane: {
+        web_console: 'unsupported',
+        management_api: 'unsupported',
+        supabase_studio: 'unsupported',
+      },
       postgres_extensions: {
         engine: 'pglite',
         source: 'pglite-bundled',
