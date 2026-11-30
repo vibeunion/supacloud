@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import {
   PostgrestPoolMigrationGate,
   PostgrestPoolReconcileError,
+  reconcileManagedPostgrestConfig,
   reconcileManagedPostgrestPool,
   renderManagedPostgrestDbPool,
   type PostgrestPoolGeneration,
@@ -305,6 +306,59 @@ describe("managed PostgREST pool reconciliation", () => {
     await expect(reconcileManagedPostgrestPool(request(malformed.operations)))
       .rejects.toThrow("exactly one db-pool setting");
     expect(malformed.restartAndAttest).not.toHaveBeenCalled();
+  });
+});
+
+describe("managed PostgREST configuration reconciliation", () => {
+  test("activates a complete desired generation when a healthy runtime is stale", async () => {
+    const harness = generationHarness(MANAGED_CONFIG);
+    const desiredContent = [
+      MANAGED_CONFIG.replace("db-pool = 10", "db-pool = 3"),
+      'db-prepared-statements = false',
+      "",
+    ].join("\n");
+
+    expect(await reconcileManagedPostgrestConfig({
+      projectRef: PROJECT_REF,
+      desiredContent,
+      projectStatus: "active",
+      desiredState: "running",
+      operations: harness.operations,
+    })).toEqual({ state: "updated" });
+    expect(harness.current().content).toBe(canonicalPostgrestConfig(desiredContent));
+    expect(harness.restartAndAttest).toHaveBeenCalledWith(
+      postgrestConfigRevision(PROJECT_REF, desiredContent),
+    );
+
+    expect(await reconcileManagedPostgrestConfig({
+      projectRef: PROJECT_REF,
+      desiredContent,
+      projectStatus: "active",
+      desiredState: "running",
+      operations: harness.operations,
+    })).toEqual({ state: "unchanged" });
+    expect(harness.restartAndAttest).toHaveBeenCalledTimes(1);
+  });
+
+  test("uses a distinct rollback result for a failed full configuration update", async () => {
+    const harness = generationHarness(MANAGED_CONFIG);
+    const desiredContent = MANAGED_CONFIG.replace("db-pool = 10", "db-pool = 3");
+    const updateError = new Error("candidate unhealthy");
+    harness.restartAndAttest.mockRejectedValueOnce(updateError);
+
+    expect(await reconcileManagedPostgrestConfig({
+      projectRef: PROJECT_REF,
+      desiredContent,
+      projectStatus: "active",
+      desiredState: "running",
+      operations: harness.operations,
+    })).toEqual({
+      state: "rolled_back",
+      error: "POSTGREST_CONFIG_UPDATE_ROLLED_BACK",
+      cause: updateError,
+    });
+    expect(harness.current().content).toBe(canonicalPostgrestConfig(MANAGED_CONFIG));
+    expect(harness.restartAndAttest).toHaveBeenCalledTimes(2);
   });
 });
 
