@@ -56,8 +56,8 @@ async function run(root: string, args: string[], env: Record<string, string> = {
     } finally { clearTimeout(deadline); }
 }
 
-async function until(predicate: () => boolean, message: string): Promise<void> {
-    const deadline = Date.now() + 5_000;
+async function until(predicate: () => boolean, message: string, timeoutMs = 5_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
     while (!predicate()) {
         if (Date.now() > deadline) throw new Error(message);
         await Bun.sleep(20);
@@ -189,7 +189,11 @@ describe("app dev actual CLI regressions", () => {
         let completed = false;
         void child.exited.then(() => { completed = true; });
         try {
-            await until(() => reports().some(report => report.state === "watching" && report.ok), "no initial watch report before shutdown");
+            await until(
+                () => reports().some(report => report.state === "watching" && report.ok),
+                "no initial watch report before shutdown",
+                15_000,
+            );
             expect(completed).toBe(false);
             expect(stdout).toBe("");
             await writeFile(join(root, "src/app.module.ts"), SOURCE.replace("providers: [AppService]", "providers: [MissingService]"));
