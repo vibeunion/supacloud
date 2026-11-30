@@ -1,3 +1,5 @@
+import { canonicalPostgrestConfig } from "./runtime-revision";
+
 const MANAGED_CONFIG_PREFIX = "# Managed by SupaCloud Management API.";
 const DB_POOL_LINE_PATTERN = /^(\s*db-pool\s*=\s*)(\d+)(\s*(?:#.*)?)$/gm;
 const CONFIG_ASSIGNMENT_PATTERN = /^([a-z][a-z0-9-]*)\s*=\s*(.+)$/;
@@ -47,12 +49,19 @@ const LEGACY_STATIC_CONFIG_VALUES = new Map([
 ]);
 export const POSTGREST_POOL_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 
-interface PostgrestPoolReconcileRequest {
+interface PostgrestReconcileRequestBase {
   projectRef: string;
-  desiredPool: number;
   projectStatus: string;
   desiredState: "running" | "stopped";
   operations: PostgrestPoolReconcileOperations;
+}
+
+interface PostgrestPoolReconcileRequest extends PostgrestReconcileRequestBase {
+  desiredPool: number;
+}
+
+export interface PostgrestConfigReconcileRequest extends PostgrestReconcileRequestBase {
+  desiredContent: string;
 }
 
 export interface PostgrestPoolGeneration {
@@ -74,11 +83,15 @@ export interface PostgrestPoolReconcileOperations {
   restartAndAttest: (expectedRevision: string) => Promise<void>;
 }
 
+export type PostgrestReconcileRollbackError =
+  | "POSTGREST_POOL_UPDATE_ROLLED_BACK"
+  | "POSTGREST_CONFIG_UPDATE_ROLLED_BACK";
+
 export type PostgrestPoolReconcileResult =
   | { state: "skipped" | "unchanged" | "updated" }
   | {
       state: "rolled_back";
-      error: "POSTGREST_POOL_UPDATE_ROLLED_BACK";
+      error: PostgrestReconcileRollbackError;
       cause: unknown;
     };
 
@@ -256,7 +269,7 @@ export function renderManagedPostgrestDbPool(
   return renderDbPoolMatch(content, match, desiredPool);
 }
 
-function isEligible(request: PostgrestPoolReconcileRequest): boolean {
+function isEligible(request: PostgrestReconcileRequestBase): boolean {
   return request.projectStatus === "active" && request.desiredState === "running";
 }
 
@@ -268,10 +281,11 @@ function sameGeneration(
 }
 
 async function rollBackPoolUpdate(
-  request: PostgrestPoolReconcileRequest,
+  request: PostgrestReconcileRequestBase,
   original: PostgrestPoolGeneration,
   candidate: PostgrestPoolGeneration,
   updateError: unknown,
+  error: PostgrestReconcileRollbackError,
 ): Promise<PostgrestPoolReconcileResult> {
   await request.operations.validateGeneration(original);
   const currentPointerTarget = await request.operations.currentPointerTarget();
@@ -285,38 +299,65 @@ async function rollBackPoolUpdate(
   await request.operations.restartAndAttest(original.revision);
   return {
     state: "rolled_back",
-    error: "POSTGREST_POOL_UPDATE_ROLLED_BACK",
+    error,
     cause: updateError,
   };
 }
 
-export async function reconcileManagedPostgrestPool(
-  request: PostgrestPoolReconcileRequest,
+async function reconcileManagedPostgrestContent(
+  request: PostgrestReconcileRequestBase,
+  candidateContent: string | null | ((original: PostgrestPoolGeneration) => string | null),
+  rollbackError: PostgrestReconcileRollbackError,
 ): Promise<PostgrestPoolReconcileResult> {
   if (!isEligible(request)) return { state: "skipped" };
   const original = await request.operations.readCurrentGeneration();
-  const candidateContent = renderManagedPostgrestDbPool(
-    original.content,
-    request.desiredPool,
-    request.projectRef,
-  );
-  if (candidateContent === null) return { state: "unchanged" };
-  const candidate = request.operations.candidateGeneration(candidateContent);
+  const resolvedCandidateContent = typeof candidateContent === "function"
+    ? candidateContent(original)
+    : candidateContent;
+  if (resolvedCandidateContent === null
+    || canonicalPostgrestConfig(resolvedCandidateContent) === original.content) {
+    return { state: "unchanged" };
+  }
+  const candidate = request.operations.candidateGeneration(resolvedCandidateContent);
   try {
     const activated = await request.operations.activateCandidate(
-      candidateContent,
+      candidate.content,
       original.pointerTarget,
     );
     if (!sameGeneration(activated, candidate)) {
-      throw new Error("Activated PostgREST pool generation does not match its candidate");
+      throw new Error("Activated PostgREST generation does not match its candidate");
     }
     await request.operations.restartAndAttest(candidate.revision);
     return { state: "updated" };
   } catch (updateError: unknown) {
     try {
-      return await rollBackPoolUpdate(request, original, candidate, updateError);
-    } catch (rollbackError: unknown) {
-      throw new PostgrestPoolReconcileError(updateError, rollbackError);
+      return await rollBackPoolUpdate(request, original, candidate, updateError, rollbackError);
+    } catch (rollbackErrorCause: unknown) {
+      throw new PostgrestPoolReconcileError(updateError, rollbackErrorCause);
     }
   }
+}
+
+export async function reconcileManagedPostgrestConfig(
+  request: PostgrestConfigReconcileRequest,
+): Promise<PostgrestPoolReconcileResult> {
+  return reconcileManagedPostgrestContent(
+    request,
+    request.desiredContent,
+    "POSTGREST_CONFIG_UPDATE_ROLLED_BACK",
+  );
+}
+
+export async function reconcileManagedPostgrestPool(
+  request: PostgrestPoolReconcileRequest,
+): Promise<PostgrestPoolReconcileResult> {
+  return reconcileManagedPostgrestContent(
+    request,
+    (original) => renderManagedPostgrestDbPool(
+      original.content,
+      request.desiredPool,
+      request.projectRef,
+    ),
+    "POSTGREST_POOL_UPDATE_ROLLED_BACK",
+  );
 }
