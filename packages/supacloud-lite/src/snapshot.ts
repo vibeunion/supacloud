@@ -4,6 +4,7 @@ import { create as createTar, extract as extractTar } from 'tar'
 import type { ConfiguredStorageBackend, DatabaseEngine, ProjectPaths } from './project-runtime.js'
 import { recoverStaleDataDirLock } from './runtime/db/data-dir-lock.js'
 import { nativePostgresMajor } from './runtime/node/native/engine.js'
+import { PGLITE_POSTGRES_MAJOR } from './runtime/db/pglite-migration.js'
 
 const SNAPSHOT_FORMAT = 'supacloud-lite-snapshot'
 const SNAPSHOT_VERSION = 1
@@ -68,7 +69,9 @@ export async function createSnapshot(options: CreateSnapshotOptions): Promise<Sn
           architecture: process.arch,
           postgresMajor: await readPostgresMajor(paths.dataDir),
         }
-      : {}),
+      : paths.databaseEngine === 'pglite'
+        ? { postgresMajor: await readPostgresMajor(paths.dataDir) }
+        : {}),
   }
 
   const output = resolve(options.output)
@@ -141,6 +144,16 @@ export async function restoreSnapshot(options: RestoreSnapshotOptions): Promise<
       )
     }
     assertDatabaseSnapshotCompatible(manifest, paths, options.postgresDir)
+    if ((manifest.databaseEngine ?? 'pglite') === 'pglite' && manifest.includesDatabase) {
+      const payloadMajor = await readPostgresMajor(join(payloadRoot, 'database'))
+      if (payloadMajor !== undefined && payloadMajor !== String(PGLITE_POSTGRES_MAJOR)) {
+        throw new Error(
+          `PGlite snapshot uses PostgreSQL ${payloadMajor}, but this build uses ` +
+          `PostgreSQL ${PGLITE_POSTGRES_MAJOR}. Restore it with the Lite version that created it, ` +
+          'then run "supacloud-lite upgrade" to migrate it logically.'
+        )
+      }
+    }
     if (manifest.databaseEngine === 'native' && await readPostgresMajor(join(payloadRoot, 'database')) !== manifest.postgresMajor) {
       throw new Error('native PostgreSQL snapshot payload does not match its declared major version')
     }
@@ -313,7 +326,15 @@ function assertDatabaseSnapshotCompatible(manifest: SnapshotManifest, paths: Pro
   if (sourceEngine !== paths.databaseEngine) {
     throw new Error(`snapshot database engine is ${sourceEngine}, but the target uses ${paths.databaseEngine}`)
   }
-  if (sourceEngine !== 'native') return
+  if (sourceEngine === 'pglite') {
+    if (manifest.postgresMajor !== undefined && manifest.postgresMajor !== String(PGLITE_POSTGRES_MAJOR)) {
+      throw new Error(
+        `PGlite snapshot uses PostgreSQL ${manifest.postgresMajor}, but this build uses ` +
+        `PostgreSQL ${PGLITE_POSTGRES_MAJOR}; restore it with the Lite version that created it first`
+      )
+    }
+    return
+  }
   if (manifest.platform !== process.platform || manifest.architecture !== process.arch) {
     throw new Error(
       `native PostgreSQL snapshots require the same platform and architecture; ` +

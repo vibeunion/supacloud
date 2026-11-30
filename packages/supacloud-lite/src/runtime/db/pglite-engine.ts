@@ -7,6 +7,7 @@ import {
   type StandalonePgliteAssets,
 } from '../../standalone-assets-protocol.js'
 import { INITIALIZE_TIMEZONE_SQL } from './initialize-timezone.js'
+import { assertPgliteDataDirCompatible } from './pglite-migration.js'
 
 /**
  * Build a {@link DbEngine} backed by PGlite (WASM Postgres) at `dataDir`, or an
@@ -16,6 +17,12 @@ import { INITIALIZE_TIMEZONE_SQL } from './initialize-timezone.js'
  */
 export async function createPgliteEngine(dataDir?: string, options: { inspectOnly?: boolean } = {}): Promise<DbEngine> {
   const releaseLock = await acquireDataDirLock(dataDir, 'PGlite')
+  try {
+    await assertPgliteDataDirCompatible(dataDir)
+  } catch (error) {
+    await releaseLock()
+    throw error
+  }
   let PGlite, extensions
   const standaloneAssets = getStandaloneAssets()
   let cleanupStandaloneBundles = async () => {}
