@@ -1,7 +1,7 @@
 {
   "name": "@supacloud/edge-runtime",
   "license": "Apache-2.0",
-  "version": "0.39.2",
+  "version": "0.40.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -19,12 +19,12 @@
     "build:macos": "bun run build:macos-amd64 && bun run build:macos-arm64",
     "build:aot:ab": "bun run ../../scripts/elysia-aot-ab.ts edge-runtime",
     "release:manifest": "bun run ../../scripts/generate_release_manifest.ts --component edge-runtime --package-json package.json",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script"
   },
   "dependencies": {
     "@supacloud/delivery": "file:../delivery",
     "@supabase/supabase-js": "^2.119.2",
-    "elysia": "2.0.0-rc.5",
+    "elysia": "2.0.0-rc.4",
     "es-module-lexer": "3.0.5",
     "exact-mirror": "1.2.8",
     "jose": "^6.2.18",

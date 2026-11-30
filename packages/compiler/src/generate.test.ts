@@ -15,7 +15,6 @@ import { scanGeneratedArtifacts } from "./type-safety";
 import type { ApplicationGraph, CommandNode, CompileResult, CompiledExecutionManifest } from "./types";
 import * as ts from "./typescript";
 
-
 let rootDir: string;
 let outDir: string;
 let result: CompileResult;
@@ -262,6 +261,8 @@ for (const module of createUnscopedModules()) {
     expect(applicationCode).toContain("messageFromError?: boolean;");
     expect(applicationCode).toContain("statusFromError?: boolean;");
     expect(applicationCode).toContain("export interface CompiledCommand {");
+    expect(applicationCode).toContain("registerRoutes(register)");
+    expect(applicationCode).toContain('register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/cases/:caseId/accept")');
     expect(applicationCode).not.toContain("@supacloud/app");
     expect(applicationCode).not.toContain("@supacloud/elysia");
   });

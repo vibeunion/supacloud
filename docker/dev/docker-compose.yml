@@ -84,12 +84,16 @@ services:
     restart: always
     environment:
       PGRST_DB_URI: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres
-      PGRST_DB_SCHEMAS: public,storage,graphql_public
+      PGRST_DB_SCHEMAS: public,storage
       PGRST_DB_ANON_ROLE: anon
       PGRST_JWT_SECRET: ${JWT_SECRET}
       PGRST_COMPAT_MODE: "true"
       PGRST_DB_CHANNEL: pgrst
       PGRST_DB_CHANNEL_ENABLED: "true"
+      PGRST_ADMIN_SERVER_PORT: ${PGRST_ADMIN_SERVER_PORT:-3001}
+      PGRST_DB_POOL_ACQUISITION_TIMEOUT: ${PGRST_DB_POOL_ACQUISITION_TIMEOUT:-10}
+      PGRST_DB_PREPARED_STATEMENTS: ${PGRST_DB_PREPARED_STATEMENTS:-true}
+      PGRST_LOG_FORMAT: json
     networks:
       - supacloud-dev
 

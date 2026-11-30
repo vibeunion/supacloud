@@ -335,9 +335,9 @@ describe("supabase bootstrap schema", () => {
     expect(source).toContain("throw new Error(`psql exited with code");
   });
 
-  test("one_time_tokens/graphql runtime migration stops on psql errors", () => {
+  test("one_time_tokens runtime migration stops on psql errors", () => {
     const source = readRepoFile("src/services/tenant-runtime.service.ts");
-    const start = source.indexOf("private async ensureOneTimeTokensAndGraphQL");
+    const start = source.indexOf("private async ensureOneTimeTokens");
     const end = source.indexOf("private async ensurePostgrestPrerequest", start);
 
     expect(start).toBeGreaterThanOrEqual(0);
@@ -365,7 +365,7 @@ describe("supabase bootstrap schema", () => {
     expect(prerequestBody).toContain("-v ON_ERROR_STOP=1");
     expect(prerequestBody).toContain("throw new Error(`psql exited with code");
     expect(prepareBody).toContain("await this.ensureTenantSchemaMigrations(ref);");
-    expect(prepareBody).toContain("await this.ensureOneTimeTokensAndGraphQL(ref);");
+    expect(prepareBody).toContain("await this.ensureOneTimeTokens(ref);");
     expect(prepareBody).toContain("await this.ensurePostgrestPrerequest(");
     expect(prepareBody).toContain("jwtPolicy.thirdPartyJwtPolicy");
     expect(prepareBody).toContain("jwtPolicy.localJwtIssuer");
@@ -380,21 +380,15 @@ describe("supabase bootstrap schema", () => {
     expect(source).toContain("return this.checkContainerService(containerName);");
   });
 
-  test("graphql fallback does not replace an existing pg_graphql RPC", () => {
+  test("hosted GraphQL does not bootstrap a pg_graphql fallback", () => {
     for (const filePath of [
       "src/db/schemas/supabase.sql",
       "src/services/tenant-runtime.service.ts",
       "src/scripts/migrate-tenant-schema.ts",
     ]) {
       const source = readRepoFile(filePath);
-
-      expect(source).not.toContain(
-        "CREATE OR REPLACE FUNCTION graphql_public.graphql",
-      );
-      expect(source).toContain(
-        "to_regprocedure('graphql_public.graphql(text,text,jsonb,jsonb)')",
-      );
-      expect(source).toContain("extensions jsonb DEFAULT NULL");
+      expect(source).not.toContain("graphql_public");
+      expect(source).not.toContain("graphql.resolve");
     }
   });
 
@@ -471,7 +465,7 @@ describe("supabase bootstrap schema", () => {
     expect(schema).toContain("Tenants must grant anon/authenticated/service_role privileges explicitly in migrations.");
   });
 
-  test("pg_graphql is opt-in and introspection is not enabled by bootstrap", () => {
+  test("Postrust GraphQL is built in and pg_graphql is not bootstrapped", () => {
     const databaseService = readRepoFile("src/services/database.service.ts");
     const bootstrap = readRepoFile("../../docker/self-host/postgres/initdb/01-bootstrap-extensions.sql");
     const schema = readRepoFile("src/db/schemas/supabase.sql");
@@ -479,6 +473,7 @@ describe("supabase bootstrap schema", () => {
     expect(databaseService).not.toMatch(/coreExts\s*=\s*\[[^\]]*pg_graphql/s);
     expect(bootstrap).not.toMatch(/FOREACH extension_name[\s\S]*?'pg_graphql'/);
     expect(schema).not.toContain('@graphql({"introspection": true})');
+    expect(schema).not.toContain("graphql_public");
   });
 
   test("PostgREST tenant config keeps pgmq_public out of safe defaults", () => {
@@ -489,8 +484,9 @@ describe("supabase bootstrap schema", () => {
       "../../docker/self-host/init-env.py",
     ]) {
       const source = readRepoFile(filePath);
-      expect(source).toContain("public,storage,graphql_public");
-      expect(source).not.toContain("public,storage,graphql_public,pgmq_public");
+      expect(source).toContain("public,storage");
+      expect(source).not.toContain("public,storage,graphql_public");
+      expect(source).not.toContain("public,storage,pgmq_public");
     }
   });
 

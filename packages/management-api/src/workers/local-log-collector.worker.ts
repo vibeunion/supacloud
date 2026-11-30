@@ -30,6 +30,7 @@ type CollectorState = {
 
 type JournalRecord = Record<string, unknown>;
 type JournalEvent = { cursor: string; event: VictoriaLogWrite };
+type SafeLogMetadata = Record<string, string | number | boolean>;
 
 const SENSITIVE_PATTERNS = [
   /(authorization|proxy-authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+/gi,
@@ -62,6 +63,34 @@ function severityFor(priority: unknown, message: string): VictoriaLogWrite["seve
   if (/\b(error|fatal|panic)\b/i.test(message)) return "error";
   if (/\bwarn(?:ing)?\b/i.test(message)) return "warning";
   return "info";
+}
+
+function parseStructuredJournalMessage(rawMessage: string): {
+  message: string;
+  metadata?: SafeLogMetadata;
+} {
+  try {
+    const parsed = JSON.parse(rawMessage) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { message: rawMessage };
+    }
+    const record = parsed as Record<string, unknown>;
+    const message = typeof record.msg === "string"
+      ? record.msg
+      : typeof record.message === "string"
+        ? record.message
+        : rawMessage;
+    const metadata: SafeLogMetadata = {};
+    for (const key of ["trace_id", "request_id", "span_id", "traceparent", "x-supacloud-trace-id", "x-request-id"]) {
+      const value = record[key];
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+        metadata[key] = value;
+      }
+    }
+    return Object.keys(metadata).length > 0 ? { message, metadata } : { message };
+  } catch {
+    return { message: rawMessage };
+  }
 }
 
 export function projectLogFields(unit: string): {
@@ -106,21 +135,23 @@ export function journalctlArgs(cursor?: string): string[] {
 export function parseJournalEvent(value: JournalRecord): JournalEvent | null {
   const cursor = typeof value.__CURSOR === "string" ? value.__CURSOR : "";
   const unit = typeof value._SYSTEMD_UNIT === "string" ? value._SYSTEMD_UNIT : "";
-  const message = typeof value.MESSAGE === "string" ? value.MESSAGE : "";
-  if (!cursor || !unit || !message) return null;
+  const rawMessage = typeof value.MESSAGE === "string" ? value.MESSAGE : "";
+  if (!cursor || !unit || !rawMessage) return null;
+  const structured = parseStructuredJournalMessage(rawMessage);
   const fields = projectLogFields(unit);
   return {
     cursor,
     event: {
       timestamp: normalizeTimestamp(value.__REALTIME_TIMESTAMP ? Number(value.__REALTIME_TIMESTAMP) / 1000 : undefined),
-      message: redactLogMessage(message),
+      message: redactLogMessage(structured.message),
       service: fields.service,
       projectRef: fields.projectRef,
       ...(fields.applicationId ? { applicationId: fields.applicationId } : {}),
       ...(fields.releaseId ? { releaseId: fields.releaseId } : {}),
       ...(fields.activationId ? { activationId: fields.activationId } : {}),
-      severity: severityFor(value.PRIORITY, message),
+      severity: severityFor(value.PRIORITY, structured.message),
       unit,
+      ...(structured.metadata ? { metadata: structured.metadata } : {}),
     },
   };
 }

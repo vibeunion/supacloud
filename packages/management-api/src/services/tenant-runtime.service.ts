@@ -367,7 +367,10 @@ interface DesiredPostgrestConfigRequest {
     jwtVerifierSecret: string;
     jwtAudience: string;
     port: number;
+    adminPort: number;
     databasePool: number;
+    databasePoolAcquisitionTimeout: number;
+    preparedStatements: boolean;
     apiUrl: string;
 }
 
@@ -397,11 +400,14 @@ db-anon-role = "anon"
 jwt-secret = ${quoteTomlBasicString(request.jwtVerifierSecret)}
 ${jwtAudience}
 server-port = ${request.port}
-# Loopback only. Caddy on this host dials 127.0.0.1. Postrust still serves
-# /admin and its GraphQL routes, and v3.4.0 cannot turn them off.
+# Loopback only. Caddy on this host dials 127.0.0.1.
 server-host = "127.0.0.1"
+admin-server-port = ${request.adminPort}
 db-pool = ${request.databasePool}
-db-pool-acquisition-timeout = 10
+db-pool-acquisition-timeout = ${request.databasePoolAcquisitionTimeout}
+db-prepared-statements = ${request.preparedStatements ? "true" : "false"}
+db-channel-enabled = true
+log-format = "json"
 log-level = "warn"
 
 # P0-10: OpenAPI spec generation (required by Studio Table Editor & API Docs)
@@ -420,6 +426,13 @@ server-cors-allowed-origins = ${quoteTomlBasicString(request.apiUrl)}
 # P2-4: Tenant-specific listen channel for schema cache invalidation
 db-channel = ${quoteTomlBasicString(resolvePgrstChannel(request.projectRef))}
 `.trim();
+}
+
+export function postgrestAdminPort(port: number): number {
+    if (!Number.isInteger(port) || port < 1 || port > 55535) {
+        throw new Error("Postrust REST port cannot derive a private admin port");
+    }
+    return port + 10_000;
 }
 
 const POSTGREST_HEALTH_PATHS = ["/"] as const;
@@ -1251,16 +1264,15 @@ class TenantRuntimeService {
 
     /**
      * Ensure binaries exist at their configured paths.
-     * PostgREST and GoTrue must be pre-installed; no container fallback.
+     * Postrust and GoTrue must be pre-installed; no container fallback.
      */
     private async ensurePostgrestBinary() {
-        const pgrstCheck = await $`which postgrest`.nothrow().quiet();
         const hasPgrstBin = await Bun.file(this.POSTGREST_BIN).exists();
 
-        if (pgrstCheck.exitCode !== 0 && !hasPgrstBin) {
+        if (!hasPgrstBin) {
             const runtimeInstaller = path.join(config.scriptsPath, "lib", "tenant_runtime.sh");
             throw new Error(
-                `PostgREST binary not found at ${this.POSTGREST_BIN} or in PATH. ` +
+                `Postrust binary not found at ${this.POSTGREST_BIN}. ` +
                 `Use the trusted SHA-pinned ensure_postgrest function in ${runtimeInstaller}; ` +
                 "do not download an unverified latest release manually."
             );
@@ -1508,7 +1520,10 @@ class TenantRuntimeService {
                 ? ""
                 : (credentials.thirdPartyJwtPolicy?.audience[0] || ""),
             port: pgrstPort,
+            adminPort: postgrestAdminPort(pgrstPort),
             databasePool: this.POSTGREST_DB_POOL,
+            databasePoolAcquisitionTimeout: config.postgrestDbPoolAcquisitionTimeout,
+            preparedStatements: config.postgrestDbPreparedStatements,
             apiUrl: credentials.apiUrl,
         });
     }
@@ -2142,55 +2157,6 @@ CREATE INDEX IF NOT EXISTS one_time_tokens_token_hash_hash_idx ON auth.one_time_
 CREATE INDEX IF NOT EXISTS one_time_tokens_relates_to_hash_idx ON auth.one_time_tokens USING hash (relates_to);
 CREATE UNIQUE INDEX IF NOT EXISTS one_time_tokens_user_id_token_type_key ON auth.one_time_tokens (user_id, token_type);
 
-CREATE SCHEMA IF NOT EXISTS graphql_public;
-GRANT USAGE ON SCHEMA graphql_public TO anon, authenticated, service_role;
-
-DO $graphql_fallback$
-BEGIN
-  IF to_regprocedure('graphql_public.graphql(text,text,jsonb,jsonb)') IS NULL
-     AND to_regprocedure('graphql_public.graphql(text,text,jsonb)') IS NULL THEN
-    EXECUTE $fn$
-      CREATE FUNCTION graphql_public.graphql(
-        "operationName" text DEFAULT NULL,
-        query text DEFAULT NULL,
-        variables jsonb DEFAULT NULL,
-        extensions jsonb DEFAULT NULL
-      )
-      RETURNS jsonb
-      LANGUAGE plpgsql
-      STABLE
-      AS $body$
-      BEGIN
-        IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_graphql') THEN
-          RETURN jsonb_build_object(
-            'errors', jsonb_build_array(
-              jsonb_build_object(
-                'message', 'pg_graphql is installed but the graphql function was not properly created. Re-run: CREATE EXTENSION pg_graphql CASCADE;'
-              )
-            )
-          );
-        END IF;
-
-        RETURN jsonb_build_object(
-          'errors', jsonb_build_array(
-            jsonb_build_object(
-              'message', 'GraphQL is not available on this project. The pg_graphql PostgreSQL extension is not installed on the host cluster.'
-            )
-          )
-        );
-      END;
-      $body$;
-    $fn$;
-  END IF;
-
-  IF to_regprocedure('graphql_public.graphql(text,text,jsonb,jsonb)') IS NOT NULL THEN
-    EXECUTE 'GRANT EXECUTE ON FUNCTION graphql_public.graphql(text,text,jsonb,jsonb) TO anon, authenticated, service_role';
-  ELSIF to_regprocedure('graphql_public.graphql(text,text,jsonb)') IS NOT NULL THEN
-    EXECUTE 'GRANT EXECUTE ON FUNCTION graphql_public.graphql(text,text,jsonb) TO anon, authenticated, service_role';
-  END IF;
-END;
-$graphql_fallback$;
-
 ${SQL_MODULES["auth-jwt-helpers"]}
 
 GRANT ALL ON ALL TABLES IN SCHEMA auth TO supabase_auth_admin;
@@ -2226,7 +2192,7 @@ ON CONFLICT DO NOTHING;
         }
     }
 
-    private async ensureOneTimeTokensAndGraphQL(ref: string): Promise<void> {
+    private async ensureOneTimeTokens(ref: string): Promise<void> {
         // Error contract: `-v ON_ERROR_STOP=1` is passed as a structured arg and
         // runTenantPsqlOrThrow performs `throw new Error(`psql exited with code ...`)`.
         const dbName = await resolveDbName(ref);
@@ -2290,68 +2256,19 @@ CREATE INDEX IF NOT EXISTS one_time_tokens_token_hash_hash_idx ON auth.one_time_
 CREATE INDEX IF NOT EXISTS one_time_tokens_relates_to_hash_idx ON auth.one_time_tokens USING hash (relates_to);
 CREATE UNIQUE INDEX IF NOT EXISTS one_time_tokens_user_id_token_type_key ON auth.one_time_tokens (user_id, token_type);
 
-CREATE SCHEMA IF NOT EXISTS graphql_public;
-GRANT USAGE ON SCHEMA graphql_public TO anon, authenticated, service_role;
-
-DO $graphql_fallback$
-BEGIN
-  IF to_regprocedure('graphql_public.graphql(text,text,jsonb,jsonb)') IS NULL
-     AND to_regprocedure('graphql_public.graphql(text,text,jsonb)') IS NULL THEN
-    EXECUTE $fn$
-      CREATE FUNCTION graphql_public.graphql(
-        "operationName" text DEFAULT NULL,
-        query text DEFAULT NULL,
-        variables jsonb DEFAULT NULL,
-        extensions jsonb DEFAULT NULL
-      )
-      RETURNS jsonb
-      LANGUAGE plpgsql
-      STABLE
-      AS $body$
-      BEGIN
-        IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_graphql') THEN
-          RETURN jsonb_build_object(
-            'errors', jsonb_build_array(
-              jsonb_build_object(
-                'message', 'pg_graphql is installed but the graphql function was not properly created. Re-run: CREATE EXTENSION pg_graphql CASCADE;'
-              )
-            )
-          );
-        END IF;
-
-        RETURN jsonb_build_object(
-          'errors', jsonb_build_array(
-            jsonb_build_object(
-              'message', 'GraphQL is not available on this project. The pg_graphql PostgreSQL extension is not installed on the host cluster.'
-            )
-          )
-        );
-      END;
-      $body$;
-    $fn$;
-  END IF;
-
-  IF to_regprocedure('graphql_public.graphql(text,text,jsonb,jsonb)') IS NOT NULL THEN
-    EXECUTE 'GRANT EXECUTE ON FUNCTION graphql_public.graphql(text,text,jsonb,jsonb) TO anon, authenticated, service_role';
-  ELSIF to_regprocedure('graphql_public.graphql(text,text,jsonb)') IS NOT NULL THEN
-    EXECUTE 'GRANT EXECUTE ON FUNCTION graphql_public.graphql(text,text,jsonb) TO anon, authenticated, service_role';
-  END IF;
-END;
-$graphql_fallback$;
-
 ${SQL_MODULES["pgmq-public"]}
 `.trim();
-        const temporary = await this.writeTemporaryTenantSql(ref, "ott-graphql-migration", migrationSql);
+        const temporary = await this.writeTemporaryTenantSql(ref, "ott-migration", migrationSql);
         try {
             await this.runTenantPsqlOrThrow(
                 connection,
                 ["-v", "ON_ERROR_STOP=1", "-f", temporary.file],
-                "ensure one_time_tokens and graphql_public",
+                "ensure one_time_tokens",
             );
-            logger.info(`[tenant-runtime] Ensured one_time_tokens + graphql_public.graphql() for ${ref}`);
+            logger.info(`[tenant-runtime] Ensured one_time_tokens for ${ref}`);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
-            logger.error(`[tenant-runtime] one_time_tokens/graphql migration error for ${ref}: ${msg}`);
+            logger.error(`[tenant-runtime] one_time_tokens migration error for ${ref}: ${msg}`);
             throw error;
         } finally {
             await fs.rm(temporary.directory, { recursive: true, force: true }).catch(() => {});
@@ -2472,7 +2389,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
     public async startRuntime(ref: string): Promise<RuntimeStatus> {
         await this.ensureBinaries();
         await this.ensureAuthSchema(ref);
-        await this.ensureOneTimeTokensAndGraphQL(ref);
+        await this.ensureOneTimeTokens(ref);
         await this.ensureTenantSchemaMigrations(ref);
         const jwtPolicy = await this.getTenantCredentials(ref);
         await this.ensurePostgrestPrerequest(
@@ -2669,7 +2586,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
     private async preparePostgrestRuntime(ref: string): Promise<void> {
         await this.ensurePostgrestBinary();
         await this.installSystemdTemplate("checked");
-        await this.ensureOneTimeTokensAndGraphQL(ref);
+        await this.ensureOneTimeTokens(ref);
         await this.ensureTenantSchemaMigrations(ref);
         const jwtPolicy = await this.getTenantCredentials(ref);
         await this.ensurePostgrestPrerequest(

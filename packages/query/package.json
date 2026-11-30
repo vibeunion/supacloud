@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/query",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "TanStack Query adapter for SupaCloud procedure client with explicit invalidation tags",
   "type": "module",
   "main": "./dist/index.js",
@@ -22,7 +22,7 @@
     "build": "bun run build:js && bun run build:types",
     "build:js": "bun build src/index.ts --outdir dist --target browser --external @tanstack/query-core",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "bun check --no-script -p tsconfig.json",
     "test": "bun test",
     "prepublishOnly": "bun run build"
   },

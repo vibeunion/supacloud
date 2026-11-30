@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/commands",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Storage-independent durable command execution and recovery",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,8 +25,8 @@
     "build": "bun run build:js && bun run build:types",
     "build:js": "bun build src/index.ts src/typebox.ts --outdir dist --target node --external @supacloud/contracts --external typebox",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -p tsconfig.test.json",
     "test": "bun test",
     "prepublishOnly": "bun run build"
   },

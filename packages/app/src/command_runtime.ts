@@ -69,6 +69,41 @@ export interface CommandRuntimeCapabilities {
   readonly boundary?: "database" | "external";
 }
 
+export type CommandRuntimeCapabilitiesFor<Boundary extends "database" | "external"> =
+  Omit<CommandRuntimeCapabilities, "boundary" | "transaction"> & {
+    readonly boundary: Boundary;
+  } & (Boundary extends "external" ? {
+    /** External effects cannot claim a database transaction. */
+    readonly transaction?: false;
+  } : {
+    readonly transaction?: boolean;
+  });
+
+/**
+ * Keeps capability declarations precise at the TypeScript boundary while
+ * retaining a small runtime guard for configuration loaded dynamically.
+ *
+ * `external` adapters intentionally cannot advertise `transaction: true`.
+ * Database adapters may advertise the transaction capability explicitly.
+ */
+export function defineCommandCapabilities(
+  capabilities: CommandRuntimeCapabilitiesFor<"database">,
+): CommandRuntimeCapabilitiesFor<"database">;
+export function defineCommandCapabilities(
+  capabilities: CommandRuntimeCapabilitiesFor<"external">,
+): CommandRuntimeCapabilitiesFor<"external">;
+export function defineCommandCapabilities(
+  capabilities: CommandRuntimeCapabilities,
+): CommandRuntimeCapabilities;
+export function defineCommandCapabilities(
+  capabilities: CommandRuntimeCapabilities,
+): CommandRuntimeCapabilities {
+  if (capabilities.boundary === "external" && capabilities.transaction === true) {
+    throw new TypeError("External command adapters cannot claim database transactions");
+  }
+  return capabilities;
+}
+
 export interface CommandRuntimeAdapter<
   TInvocation extends CommandRuntimeInvocation = CommandRuntimeInvocation,
 > {

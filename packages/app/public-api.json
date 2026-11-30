@@ -164,6 +164,11 @@
       "signature": "export interface CommandRuntimeCapabilities {\n    readonly audit?: boolean;\n    readonly transaction?: boolean;\n    readonly idempotency?: boolean;\n    readonly boundary?: \"database\" | \"external\";\n}"
     },
     {
+      "name": "CommandRuntimeCapabilitiesFor",
+      "kind": "type",
+      "signature": "export type CommandRuntimeCapabilitiesFor<Boundary extends \"database\" | \"external\"> = Omit<CommandRuntimeCapabilities, \"boundary\" | \"transaction\"> & {\n    readonly boundary: Boundary;\n} & (Boundary extends \"external\" ? {\n    readonly transaction?: false;\n} : {\n    readonly transaction?: boolean;\n});"
+    },
+    {
       "name": "CommandRuntimeDescriptor",
       "kind": "type",
       "signature": "export interface CommandRuntimeDescriptor {\n    readonly name: string;\n    readonly permission?: string;\n    readonly rpc?: string;\n    readonly branches?: readonly CommandRuntimeBranch[];\n    readonly branchesFallback?: \"reject\" | \"command\";\n    readonly transaction?: CommandRuntimeMode | string;\n    readonly audit?: string;\n    readonly idempotency?: CommandRuntimeMode | string;\n    readonly tenantScope?: CommandRuntimeMode | string;\n}"
@@ -317,6 +322,11 @@
       "name": "DefaultUrlSerializer",
       "kind": "both",
       "signature": "export declare class DefaultUrlSerializer implements UrlSerializer {\n    parse(url: string): UrlTree;\n    serialize(tree: UrlTree): string;\n}"
+    },
+    {
+      "name": "defineCommandCapabilities",
+      "kind": "value",
+      "signature": "export declare function defineCommandCapabilities(capabilities: CommandRuntimeCapabilities): CommandRuntimeCapabilities;\nexport declare function defineCommandCapabilities(capabilities: CommandRuntimeCapabilitiesFor<\"database\">): CommandRuntimeCapabilitiesFor<\"database\">;\nexport declare function defineCommandCapabilities(capabilities: CommandRuntimeCapabilitiesFor<\"external\">): CommandRuntimeCapabilitiesFor<\"external\">;"
     },
     {
       "name": "defineFeatureSlice",

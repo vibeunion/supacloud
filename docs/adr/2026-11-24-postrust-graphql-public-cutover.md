@@ -1,55 +1,41 @@
-# ADR: Public GraphQL moves to Postrust Hasura
+# ADR: Public GraphQL Uses Postrust Hasura
 
 ## Status
 
-Accepted for this repository's hosted `/graphql/v1` route. Not a production
-deploy. Merging this record does not upgrade a host.
+Accepted for the hosted `/graphql/v1` route. This record does not deploy or
+upgrade a production host.
 
 ## Decision
 
-Hosted project GraphQL is the Hasura dialect served by pinned Postrust
-v3.4.0. `GET`/`POST /graphql/v1` rewrites to loopback `/v1/graphql`. The
-gateway does not set `Accept-Profile` or `Content-Profile: graphql_public`.
+Hosted project GraphQL is the Hasura dialect served by the pinned Postrust
+runtime. `GET` and `POST /graphql/v1` are rewritten to loopback
+`/v1/graphql`; the gateway does not set `Accept-Profile` or
+`Content-Profile: graphql_public`.
 
-`/rest/v1/rpc/graphql` is 404 on the project host. The `graphql_public.graphql`
-function may still exist in the database. It is not a hosted HTTP API.
+`/rest/v1/rpc/graphql` and raw Postrust admin/internal GraphQL paths are closed
+at the gateway. `pg_graphql` is retired: new projects do not install or
+bootstrap the extension, and the Management API rejects attempts to enable it.
+Existing extension objects are not removed implicitly.
 
-`SUPACLOUD_POSTRUST_GRAPHQL` stays a default-off management-listener probe.
-It is not the public route.
+Lite implements the same read-only Hasura shape in the caller's database
+transaction. It does not call `graphql.resolve` or embed the Postrust binary.
+Mutations, aggregates, subscriptions, relationship filters, and Relay
+connection documents remain outside the Lite contract.
 
-Lite `/graphql/v1` executes the same read shape as SQL under the caller's
-role: `query_root`, `where`, `order_by`, `limit`, and the foreign-key names
-observed on the pinned binary. Mutations, aggregates, subscriptions,
-relationship filters, and Relay documents are rejected there.
+## Client impact
 
-## What changes for clients
+Clients author Hasura-shaped documents against a role-scoped schema exported
+from `/graphql/v1`. Relay fields such as `*Collection`, `edges`, and `node`
+belong to the retired `pg_graphql` contract and are rejected by hosted
+Postrust.
 
-Documents that use `pg_graphql` Relay fields (`*Collection`, `edges`, `node`,
-`*ByPk` in the Relay sense) do not run on hosted `/graphql/v1`. The hosted
-fixture records a `validation-failed` error and no `data` object.
-
-Callers export a role-scoped schema from `/graphql/v1` and author Hasura
-documents against that snapshot. This repository does not ship a supabase-js
-GraphQL adapter. The compiler client posts the document to `/graphql/v1`.
-
-There is no per-project flag and no deprecation window inside the gateway.
-The previous public implementation is retired on the HTTP surface in the same
-change. Projects that called `/rest/v1/rpc/graphql` receive 404 and use
-`/graphql/v1`.
-
-## What stays
-
-- One database per project.
-- `anon`, `authenticated`, and `service_role` stay `NOLOGIN` on the hosted
-  cluster. The connection user stays `authenticator_*`.
-- Raw `/admin`, `/_`, `/api/graphql`, `/v1/graphql`, and `/v1alpha1/graphql`
-  stay unpublished.
-- GraphQL does not run `PGRST_DB_PRE_REQUEST`.
-- Subscriptions stay off the project host.
+The public route remains one database-backed contract: PostgreSQL grants and
+RLS authorize both REST and GraphQL. Postrust's admin listener is internal and
+is exposed only through Management API admin authentication.
 
 ## Evidence
 
-`postrust-graphql-rls` fetches the pinned binary through
-`supacloud_install_pinned_postrust_layer` and runs the hosted RLS fixture.
-The same job runs `graphql-postrust-compare.local.test.ts`, which executes one
-read document set on Lite and on that binary and compares the rows.
+The focused unit suites cover the rewrite, blocked paths, runtime configuration,
+schema-cache notifications, tracing, and admin proxy. The opt-in Postrust
+conformance suite runs real PostgreSQL plus the pinned Postrust binary and
+compares the shared read contract with Lite.

@@ -11,7 +11,7 @@ COPY packages/db/package.json ./packages/db/
 COPY packages/contracts/package.json ./packages/contracts/
 
 # Install dependencies
-RUN bun install
+RUN bun pm fetch && bun install --offline --frozen-lockfile
 
 RUN mkdir -p /etc/supabase/pgredis-tenants \
     && chown bun:bun /etc/supabase/pgredis-tenants

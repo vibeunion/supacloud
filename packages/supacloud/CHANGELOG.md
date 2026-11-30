@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.20.2](https://github.com/vibeunion/supacloud/compare/supacloud-v0.20.1...supacloud-v0.20.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **supacloud:** sync published CLI dependencies ([#2891](https://github.com/vibeunion/supacloud/issues/2891)) ([468cc31](https://github.com/vibeunion/supacloud/commit/468cc31308c39631dfee82c5e8b977af9d2bc655))
+
+## [0.20.1](https://github.com/vibeunion/supacloud/compare/supacloud-v0.20.0...supacloud-v0.20.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **supacloud:** sync published CLI dependencies ([#2888](https://github.com/vibeunion/supacloud/issues/2888)) ([3c45dd7](https://github.com/vibeunion/supacloud/commit/3c45dd7ae53c7a2c2fb6ea2e6212d60345f90518))
+
+## [0.20.0](https://github.com/vibeunion/supacloud/compare/supacloud-v0.19.31...supacloud-v0.20.0) (2026-11-29)
+
+
+### Features
+
+* **vibecoding:** integrate runtime, image, and developer workflow improvements ([#2882](https://github.com/vibeunion/supacloud/issues/2882)) ([427ee9a](https://github.com/vibeunion/supacloud/commit/427ee9a44be13e23213b6ed51703d0c441146647))
+
+## [0.19.31](https://github.com/vibeunion/supacloud/compare/supacloud-v0.19.30...supacloud-v0.19.31) (2026-11-28)
+
+
+### Bug Fixes
+
+* **supacloud:** sync published CLI dependencies ([#2872](https://github.com/vibeunion/supacloud/issues/2872)) ([ff86294](https://github.com/vibeunion/supacloud/commit/ff86294ccbcba7b9a94f0fef930b02906db97757))
+
+## [0.19.30](https://github.com/vibeunion/supacloud/compare/supacloud-v0.19.29...supacloud-v0.19.30) (2026-11-28)
+
+
+### Bug Fixes
+
+* **supacloud:** sync published CLI dependencies ([#2866](https://github.com/vibeunion/supacloud/issues/2866)) ([2d72b5a](https://github.com/vibeunion/supacloud/commit/2d72b5ac98209fdc67bba07286e946bdb6a908bd))
+
 ## [0.19.29](https://github.com/vibeunion/supacloud/compare/supacloud-v0.19.28...supacloud-v0.19.29) (2026-11-26)
 
 

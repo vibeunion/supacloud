@@ -116,7 +116,7 @@
         Database GraphQL
       </div>
       <h1 class="text-2xl font-bold tracking-tight">GraphQL Explorer</h1>
-      <p class="mt-1 max-w-2xl text-sm text-muted-foreground">Run role-scoped queries against the project's Supabase-compatible pg_graphql endpoint.</p>
+      <p class="mt-1 max-w-2xl text-sm text-muted-foreground">Run role-scoped Hasura queries against the project's Postrust GraphQL endpoint.</p>
     </div>
     <div class="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
       <div class="font-medium text-foreground">/graphql/v1</div>

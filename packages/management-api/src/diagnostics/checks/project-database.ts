@@ -576,7 +576,7 @@ registerCheck({
                pg_get_functiondef(p.oid) AS definition
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE n.nspname IN ('public', 'auth', 'storage', 'realtime', 'supabase_functions', 'graphql_public')
+        WHERE n.nspname IN ('public', 'auth', 'storage', 'realtime', 'supabase_functions')
         ORDER BY n.nspname, p.proname, arguments
       `;
       const hash = hashPayload(functions);

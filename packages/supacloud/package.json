@@ -1,6 +1,6 @@
 {
   "name": "supacloud",
-  "version": "0.19.29",
+  "version": "0.20.2",
   "description": "Unified entrypoint: `supacloudctl cli` and `supacloudctl admin` in one command",
   "type": "module",
   "main": "./dist/index.js",
@@ -17,7 +17,7 @@
     "dev": "bun run --watch src/index.ts",
     "build": "bun build src/index.ts --outdir dist --target node",
     "prepublishOnly": "bun run build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script"
   },
   "keywords": [
     "supacloud",
@@ -33,8 +33,8 @@
     "directory": "packages/supacloud"
   },
   "dependencies": {
-    "@supacloud/cli": "^0.128.5",
-    "@supacloud/admin": "^0.34.1"
+    "@supacloud/cli": "^0.129.1",
+    "@supacloud/admin": "^0.35.0"
   },
   "overrides": {
     "deepmerge-ts": "8.0.2",

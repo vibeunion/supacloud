@@ -59,5 +59,5 @@ await run(root, ["run", "check:boundaries"]);
 const node = Bun.which("node");
 if (!node) throw new Error("Node.js is required for release script tests");
 await run(root, ["--test", ".github/scripts/prepare-command-package.test.mjs", ".github/scripts/ai-review-merge.test.mjs"], node);
-await run(root, ["-p", "scripts/tsconfig.commands.json"], resolve(root, "packages/compiler/node_modules/.bin/tsc"));
+await run(root, ["check", "--no-script", "-p", "scripts/tsconfig.commands.json"]);
 console.log("\nCommand migration package/native gates passed. Run the Svelte browser acceptance separately.");

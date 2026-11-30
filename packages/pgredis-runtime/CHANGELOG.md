@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/vibeunion/supacloud/compare/pgredis-runtime-v0.15.3...pgredis-runtime-v0.16.0) (2026-11-29)
+
+
+### Features
+
+* **vibecoding:** integrate runtime, image, and developer workflow improvements ([#2882](https://github.com/vibeunion/supacloud/issues/2882)) ([427ee9a](https://github.com/vibeunion/supacloud/commit/427ee9a44be13e23213b6ed51703d0c441146647))
+
 ## [0.15.3](https://github.com/vibeunion/supacloud/compare/pgredis-runtime-v0.15.2...pgredis-runtime-v0.15.3) (2026-11-20)
 
 

@@ -1,5 +1,75 @@
 # Changelog
 
+## [0.145.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.2...management-api-v0.145.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **release:** install the pinned-toolchain Rust targets for Management binaries ([#2894](https://github.com/vibeunion/supacloud/issues/2894)) ([8da6621](https://github.com/vibeunion/supacloud/commit/8da662193f9172808a41c454d2e91bf52c8e266f))
+
+## [0.145.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.1...management-api-v0.145.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **release:** checksum the configured realtime gateway output ([#2892](https://github.com/vibeunion/supacloud/issues/2892)) ([5e140df](https://github.com/vibeunion/supacloud/commit/5e140df40b379d33c2c1ccce807d6b7d70dd33cc))
+
+## [0.145.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.0...management-api-v0.145.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **image:** restore cross-target image service builds ([#2887](https://github.com/vibeunion/supacloud/issues/2887)) ([e62fdd5](https://github.com/vibeunion/supacloud/commit/e62fdd58a0d3dfa288d2578209f1bbde04396bf6))
+
+## [0.145.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.144.0...management-api-v0.145.0) (2026-11-29)
+
+
+### Features
+
+* complete Postrust GraphQL cutover ([#2886](https://github.com/vibeunion/supacloud/issues/2886)) ([6e57421](https://github.com/vibeunion/supacloud/commit/6e5742141c432d43b776c34f2d75747801fe5dec))
+* **management-api:** publish native runtime artifacts ([#2883](https://github.com/vibeunion/supacloud/issues/2883)) ([9061053](https://github.com/vibeunion/supacloud/commit/906105364f35e8e94436992dc297cb97dc58008f))
+* **vibecoding:** integrate runtime, image, and developer workflow improvements ([#2882](https://github.com/vibeunion/supacloud/issues/2882)) ([427ee9a](https://github.com/vibeunion/supacloud/commit/427ee9a44be13e23213b6ed51703d0c441146647))
+
+
+### Bug Fixes
+
+* **runtime:** verify Postrust watchdog activation ([#2885](https://github.com/vibeunion/supacloud/issues/2885)) ([fd8c888](https://github.com/vibeunion/supacloud/commit/fd8c88897ac919a3d1bdfb02a9d82afcd5271541))
+
+## [0.144.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.3...management-api-v0.144.0) (2026-11-29)
+
+
+### Features
+
+* **runtime:** replace legacy PostgREST with pinned Postrust ([#2880](https://github.com/vibeunion/supacloud/issues/2880)) ([d09d882](https://github.com/vibeunion/supacloud/commit/d09d8822de555bfa8ea154a0fad77ec470a66302))
+
+## [0.143.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.2...management-api-v0.143.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **release:** include native image assets in manifest ([#2878](https://github.com/vibeunion/supacloud/issues/2878)) ([a9e82bd](https://github.com/vibeunion/supacloud/commit/a9e82bd929bec61edf6bce5547c9110228b30e04))
+
+## [0.143.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.1...management-api-v0.143.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **release:** avoid extra image checksum assets ([#2876](https://github.com/vibeunion/supacloud/issues/2876)) ([0d937a2](https://github.com/vibeunion/supacloud/commit/0d937a2b20ea5533d20ce51db38f0301a3268880))
+
+## [0.143.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.0...management-api-v0.143.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **image:** build native binaries for target platforms ([#2874](https://github.com/vibeunion/supacloud/issues/2874)) ([96bd310](https://github.com/vibeunion/supacloud/commit/96bd3106c5e256fef8d7032cae8f50202f5c5d1c))
+
+## [0.143.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.142.0...management-api-v0.143.0) (2026-11-28)
+
+
+### Features
+
+* **image:** add PDF, video thumbnails, and optional ONNX ([#2869](https://github.com/vibeunion/supacloud/issues/2869)) ([0e72513](https://github.com/vibeunion/supacloud/commit/0e725130de20544d7039b6c47b727bdc61e347b9))
+
 ## [0.142.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.141.2...management-api-v0.142.0) (2026-11-27)
 
 

@@ -3,7 +3,6 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { getProjectDb, resolveDbName } from "../db";
 import { notifyPostgrestSchemaReload } from "./database-schema-notify";
-import { reconcileGraphqlEntrypoint } from "./graphql-extension";
 import { assertExtensionMutation, extensionIdentifier, ExtensionOperationError } from "./extension-policy";
 import { readPgflowState, setPgflowEnabled } from "./pgflow.service";
 import { extensionCapability } from "./extension-capabilities";
@@ -164,9 +163,6 @@ export class ExtensionService {
             if (version) sql += ` VERSION '${version.replace(/'/g, "''")}'`;
             sql += ` CASCADE`;
             await transaction.unsafe(sql);
-            if (safeExt === "pg_graphql") {
-                await reconcileGraphqlEntrypoint(transaction);
-            }
             const rows: unknown = await transaction`
                 SELECT name, default_version, installed_version, coalesce(comment, '') AS comment,
                     installed_version IS NOT NULL AS is_installed

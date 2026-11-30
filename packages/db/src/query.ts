@@ -27,7 +27,7 @@ export class QueryBoundaryError extends Error {
   }
 }
 
-/** Explicit composition shared by SQL, pg_graphql and PostgREST. No DI, caching or SQL rewriting. */
+/** Explicit composition shared by SQL, Postrust GraphQL and PostgREST. No DI, caching or SQL rewriting. */
 export function defineReadQuery<Input, Result, Identity>(definition: ReadQueryDefinition<Input, Result, Identity>) {
   const contract = { ...definition };
   if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(contract.name)

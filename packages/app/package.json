@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/app",
-  "version": "0.39.5",
+  "version": "0.40.0",
   "description": "Angular-style application metadata for SupaCloud: modules, DI tokens, providers, scopes, controllers and commands",
   "type": "module",
   "main": "./dist/index.js",
@@ -85,8 +85,8 @@
     "check:package": "node ../../.github/scripts/esm-package-policy.mjs --pack .",
     "prepublishOnly": "bun run build && bun run check:package",
     "test": "bun test",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -p tsconfig.test.json"
   },
   "keywords": [
     "supacloud",

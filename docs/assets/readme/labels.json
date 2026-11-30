@@ -1,16 +1,16 @@
 {
   "en": {
     "overview": {
-      "title": "Self-hosted multi-project platform",
+      "title": "Operate projects. Build with contracts.",
       "description": "The full platform is the primary product for operating isolated projects on your infrastructure. Application engineering is optional; Lite is a bounded single-project runtime. These are not interchangeable editions.",
-      "subtitle": "Operate projects first. Add application tooling when useful.",
-      "lane": "PRODUCT LAYERS / DIFFERENT OPERATIONAL BOUNDARIES",
+      "subtitle": "One platform boundary, one application path, one bounded Lite runtime.",
+      "lane": "PRODUCT PATHS / DIFFERENT OPERATIONAL BOUNDARIES",
       "cards": [
         ["SupaCloud platform", "Pigsty / multiple isolated projects", "Management API, Web Console, Admin CLI", "Gateway, delivery, observability and recovery", "Primary self-hosted product"],
         ["Application engineering", "@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia", "Business modules, static wiring, schemas and generated clients", "Optional development layer", "Not required for platform use"],
         ["SupaCloud Lite", "Bun + PGlite / one project per process", "REST, Auth, Storage, Realtime, Functions", "Local development and small deployments", "No multi-project control plane or Studio"]
       ],
-      "note": "The application layer is optional; Lite is single-project; neither implies full-platform production acceptance."
+      "note": "The platform is the control plane; application engineering is optional; Lite stays single-project."
     },
     "build-runtime": {
       "title": "From application declarations to execution",
@@ -44,16 +44,16 @@
   },
   "zh-CN": {
     "overview": {
-      "title": "自托管多项目应用平台",
+      "title": "运行项目，用契约构建。",
       "description": "完整平台是在自有基础设施上运行隔离项目的主产品。应用工程可选，Lite 是有边界的单项目运行时。它们不是可以互换的版本。",
-      "subtitle": "先可靠地运行项目，再按需增加开发工具。",
-      "lane": "产品层级 / 各自具有不同的运维边界",
+      "subtitle": "一个平台边界、一条应用路径、一个有边界的 Lite 运行时。",
+      "lane": "产品路径 / 各自具有不同的运维边界",
       "cards": [
         ["SupaCloud 完整平台", "Pigsty / 多个隔离项目", "Management API、Web Console、Admin CLI", "网关、交付、可观测性和恢复", "自托管主产品"],
         ["应用工程层", "@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia", "业务模块、静态装配、Schema 与生成的客户端", "可选开发层", "平台使用不要求采用"],
         ["SupaCloud Lite", "Bun + PGlite / 每个进程一个项目", "REST、Auth、Storage、Realtime、Functions", "本地开发与小型部署", "不提供多项目控制面或 Studio"]
       ],
-      "note": "应用工程层可选；Lite 只支持单项目；二者都不等于完整平台生产验收。"
+      "note": "完整平台是控制平面；应用工程可选；Lite 始终是单项目运行时。"
     },
     "build-runtime": {
       "title": "从应用声明到业务执行",
@@ -87,16 +87,16 @@
   },
   "es-ES": {
     "overview": {
-      "title": "Ingeniería de aplicaciones. Operaciones autoalojadas.",
+      "title": "Opera proyectos. Construye con contratos.",
       "description": "La capa de desarrollo define y compila módulos de negocio. Lite es un runtime Bun y PGlite de un solo proyecto; la plataforma completa administra varios proyectos en Pigsty. No son tres ediciones intercambiables.",
-      "subtitle": "Desarrolla con contratos explícitos. Elige el alojamiento según la carga.",
-      "lane": "OPCIONES DE ALOJAMIENTO / LÍMITES OPERATIVOS DIFERENTES",
+      "subtitle": "Un límite de plataforma, un camino de aplicación y un runtime Lite acotado.",
+      "lane": "CAMINOS DEL PRODUCTO / LÍMITES OPERATIVOS DIFERENTES",
       "cards": [
-        ["Ingeniería de aplicaciones", "@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia", "Módulos de negocio, cableado estático, esquemas y clientes generados", "Las políticas de negocio y la autorización a nivel de objeto siguen siendo responsabilidad de la aplicación"],
-        ["SupaCloud Lite", "Bun + PGlite / un proyecto por proceso", "REST, Auth, Storage, Realtime, Functions", "Desarrollo local y despliegues pequeños", "Sin plano de control multi-proyecto ni Studio"],
-        ["Plataforma SupaCloud", "Pigsty / varios proyectos aislados", "Management API, Web Console, Admin CLI", "Gateway, entrega y observabilidad", "Infraestructura compartida, responsabilidad del operador"]
+        ["Plataforma SupaCloud", "Pigsty / varios proyectos aislados", "Management API, Web Console, Admin CLI", "Gateway, entrega y observabilidad", "Producto principal autoalojado"],
+        ["Ingeniería de aplicaciones", "@supacloud/app  +  @supacloud/compiler  +  @supacloud/elysia", "Módulos de negocio, cableado estático, esquemas y clientes generados", "Capa de desarrollo opcional", "No es necesaria para operar la plataforma"],
+        ["SupaCloud Lite", "Bun + PGlite / un proyecto por proceso", "REST, Auth, Storage, Realtime, Functions", "Desarrollo local y despliegues pequeños", "Sin plano de control multi-proyecto ni Studio"]
       ],
-      "note": "La capa de desarrollo no es una edición de alojamiento; este resumen no implica paridad de despliegue."
+      "note": "La plataforma es el plano de control; la ingeniería es opcional; Lite sigue siendo de un solo proyecto."
     },
     "build-runtime": {
       "title": "De las declaraciones de la aplicación a la ejecución",

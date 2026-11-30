@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/testing",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Testing utilities for SupaCloud applications: provider-override test modules, HTTP test helpers and SQL/RLS test runners",
   "type": "module",
   "main": "./dist/index.js",
@@ -26,8 +26,8 @@
     "clean": "rm -rf dist",
     "prepublishOnly": "bun run build",
     "test": "bun test",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "typecheck:test": "tsc -p tsconfig.test.json --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json",
+    "typecheck:test": "bun check --no-script -p tsconfig.test.json"
   },
   "keywords": [
     "supacloud",

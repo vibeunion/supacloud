@@ -8,11 +8,11 @@ const appPath = fileURLToPath(new URL("./app.css", import.meta.url));
 const appSource = readFileSync(appPath, "utf8");
 const appCss = postcss.parse(appSource);
 const uiThemeSource = readFileSync(
-  fileURLToPath(import.meta.resolve("@svadmin/ui/app.theme.css")),
+  fileURLToPath(import.meta.resolve("@svadmin/ui/app.css")),
   "utf8",
 );
 const aiThemeSource = readFileSync(
-  fileURLToPath(import.meta.resolve("@svadmin/ai-elements/ai.theme.css")),
+  fileURLToPath(import.meta.resolve("@svadmin/ai-elements/ai.css")),
   "utf8",
 );
 
@@ -26,7 +26,7 @@ describe("SVAdmin stylesheet migration", () => {
     }
   });
 
-  test("imports the Tailwind host entries and bridges SVAdmin semantic tokens", () => {
+  test("imports the precompiled SVAdmin entries without source scanning", () => {
     const imports: string[] = [];
     const sources: string[] = [];
     appCss.walkAtRules("import", (rule) => { imports.push(rule.params); });
@@ -34,14 +34,11 @@ describe("SVAdmin stylesheet migration", () => {
 
     expect(imports).toEqual([
       '"tailwindcss"',
-      '"@svadmin/ui/app.theme.css"',
-      '"@svadmin/ai-elements/ai.theme.css"',
+      '"@svadmin/ui/app.css"',
+      '"@svadmin/ai-elements/ai.css"',
     ]);
-    expect(sources.some((source) => source.includes("@svadmin/ui"))).toBe(false);
-    expect(sources.some((source) => source.includes("@svadmin/ai-elements"))).toBe(true);
-    // AI Elements 0.9 ships a precompiled plain stylesheet instead of a raw
-    // `@theme` block, so the host must bridge semantic tokens itself.
-    expect(aiThemeSource).toContain("ai.css");
+    expect(sources).toEqual([]);
+    expect(aiThemeSource).toContain(".svadmin-ai");
     expect(appSource).toContain("@theme inline");
     expect(appSource).toContain("--color-border: var(--border)");
   });

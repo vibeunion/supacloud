@@ -175,8 +175,11 @@ postrust_env_name_for_key() {
         jwt-aud) printf 'PGRST_JWT_AUD' ;;
         server-port) printf 'PGRST_SERVER_PORT' ;;
         server-host) printf 'PGRST_SERVER_HOST' ;;
+        admin-server-port) printf 'PGRST_ADMIN_SERVER_PORT' ;;
         db-pool) printf 'PGRST_DB_POOL' ;;
         db-pool-acquisition-timeout) printf 'PGRST_DB_POOL_TIMEOUT' ;;
+        db-prepared-statements) printf 'PGRST_DB_PREPARED_STATEMENTS' ;;
+        log-format) printf 'PGRST_LOG_FORMAT' ;;
         log-level) printf 'PGRST_LOG_LEVEL' ;;
         openapi-mode) printf 'PGRST_OPENAPI_MODE' ;;
         openapi-server-proxy-uri) printf 'PGRST_OPENAPI_SERVER_PROXY_URI' ;;

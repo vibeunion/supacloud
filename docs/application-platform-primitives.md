@@ -17,7 +17,9 @@ Content-Type: application/json
 }
 ```
 
-The platform always keeps `public`, `storage`, and `graphql_public`. It adds `pgmq_public` only when the wrapper exists. Custom schemas:
+The platform always keeps `public` and `storage`. It adds `pgmq_public` only
+when the wrapper exists. Hosted GraphQL is served by Postrust and does not
+require a `graphql_public` profile. Custom schemas:
 
 - must already exist in the project database;
 - are normalized to unique, sorted lowercase identifiers;

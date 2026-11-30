@@ -380,7 +380,18 @@ export class RealtimeEngine {
       const encoded =
         conn.vsn === '2.0.0'
           ? JSON.stringify([msg.join_ref ?? null, msg.ref ?? null, msg.topic, msg.event, msg.payload])
-          : JSON.stringify(msg)
+          : JSON.stringify(
+              (msg.ref === null || msg.ref === undefined) &&
+              (msg.join_ref === null || msg.join_ref === undefined)
+                ? { ref: null, topic: msg.topic, event: msg.event, payload: msg.payload }
+                : {
+                    join_ref: msg.join_ref ?? null,
+                    ref: msg.ref ?? null,
+                    topic: msg.topic,
+                    event: msg.event,
+                    payload: msg.payload,
+                  },
+            )
       conn.socket.send(encoded)
     } catch {
       // transport already closed
@@ -863,7 +874,7 @@ export class RealtimeEngine {
       })),
     })
 
-    // initial presence snapshot (skipped when the client disabled presence)
+    // initial presence snapshot
     if (channel.presenceEnabled) {
       const state = this.presence.get(msg.topic)
       this.send(conn, {

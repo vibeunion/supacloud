@@ -1,7 +1,7 @@
 {
   "name": "@supacloud/management-api",
   "license": "Apache-2.0",
-  "version": "0.142.0",
+  "version": "0.145.3",
   "description": "SupaCloud Multi-tenant Management API",
   "type": "module",
   "scripts": {
@@ -29,7 +29,7 @@
     "pgflow:roles:sync": "bun run scripts/bundle-pgflow-roles.ts",
     "test:sql-modules": "bun --config=bunfig.sql-modules.toml test tests/unit/sql-module-sync.test.ts",
     "test:integration": "bun test tests/integration/api.test.ts tests/integration/diagnostics.api.test.ts",
-    "test:graphql-local": "SUPACLOUD_TEST_GRAPHQL_LOCAL=1 bun test tests/integration/extension-graphql.local.test.ts",
+    "test:graphql-local": "SUPACLOUD_TEST_POSTRUST_GRAPHQL=1 bun test tests/integration/postrust-graphql-rls.local.test.ts",
     "test:e2e": "bun test tests/e2e",
     "test:sdk": "bun test tests/integration/sdk.automation.test.ts",
     "test:compat": "bun test tests/integration/sdk-parity.test.ts && bun run tests/scripts/run-official-sdk-compliance.ts && bun run tests/scripts/run-official-cli-compliance.ts && bun run tests/scripts/run-openapi-compliance.ts",
