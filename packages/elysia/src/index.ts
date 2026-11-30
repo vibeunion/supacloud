@@ -1475,13 +1475,6 @@ export function createModulePlugin<
         } } : {}),
       };
       const policies = compileHttpPolicies(route, path, options.httpPolicies);
-      const routeNeedsRequestState = sharedRequestState
-        || route.executionMode !== "direct"
-        || route.command !== undefined
-        || route.aspectPipeline !== undefined
-        || (route.aspects?.length ?? 0) > 0
-        || policies.length > 0;
-      const routeRegistrar = (routeNeedsRequestState ? getStatefulPlugin() : directPlugin) as unknown as Elysia;
       if (policies.length > 0) {
         Object.assign(schema, {
           beforeHandle: async (context: ApplicationHttpContext<Http>) => {
@@ -1725,8 +1718,6 @@ export function createModulePlugin<
     });
   }
 
-  if (directPlugin !== plugin) plugin.use(directPlugin);
-  if (statefulPlugin) plugin.use(statefulPlugin);
   return plugin;
 }
 
