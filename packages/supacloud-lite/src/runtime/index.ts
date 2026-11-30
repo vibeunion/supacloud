@@ -36,6 +36,11 @@ import { validateExternalIdentityClaims } from './identity.js'
 export * from './types.js'
 export { Database } from './db/database.js'
 export { createPgliteEngine } from './db/pglite-engine.js'
+export {
+  migratePgliteDataDir,
+  PgliteDataDirVersionError,
+  PGLITE_POSTGRES_MAJOR,
+} from './db/pglite-migration.js'
 export { MemoryStorageDriver } from './storage/driver.js'
 export { InboxMailer, type InboxEntry } from './auth/inbox.js'
 export { SmsInbox, type SmsInboxEntry } from './auth/sms-inbox.js'

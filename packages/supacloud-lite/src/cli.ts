@@ -31,6 +31,7 @@ import {
   type ProjectRuntimeOptions,
 } from './project-runtime.js'
 import { createSnapshot, restoreSnapshot } from './snapshot.js'
+import { migratePgliteDataDir } from './runtime/db/pglite-migration.js'
 import { waitForShutdown } from './shutdown.js'
 import { createLocalAuthUser } from './auth-cli.js'
 import { buildVersionMatrix } from './compat-matrix.js'
@@ -678,6 +679,15 @@ async function runUpgradeCommand(options: CliOptions): Promise<void> {
   await writeStandardOutput(`Pre-upgrade snapshot: ${output}\n`)
 
   try {
+    if (paths.databaseEngine === 'pglite' && paths.dataDir) {
+      const migration = await migratePgliteDataDir({ dataDir: paths.dataDir, stateDir: paths.stateDir })
+      if (migration) {
+        await writeStandardOutput(
+          `Migrated PGlite from PostgreSQL ${migration.fromMajor} to ${migration.toMajor}; ` +
+          `previous data directory retained at ${migration.backupDir}\n`
+        )
+      }
+    }
     const project = await createProjectBackend({
       ...options,
       applyMigrations: true,
