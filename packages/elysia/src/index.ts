@@ -1717,7 +1717,6 @@ export function createModulePlugin<
       code: "COMPILED_ROUTE_REGISTRATION_INVALID",
     });
   }
-
   return plugin;
 }
 
