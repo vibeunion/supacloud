@@ -2007,7 +2007,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 && externalAuth?.auth_upstream_tls_insecure_skip_verify;
             let graphqlAllowlistEnforced = false;
             try {
-                graphqlAllowlistEnforced = parseGraphqlAllowlistConfig(projectConfig.graphql_allowlist)?.mode === "enforce";
+                graphqlAllowlistEnforced = parseGraphqlAllowlistConfig(projectConfig["graphql_allowlist"])?.mode === "enforce";
             } catch {
                 // Invalid allowlist configuration is a closed failure. Route
                 // through the Management API so it can reject the request.
