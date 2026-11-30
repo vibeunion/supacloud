@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.43.0...elysia-v0.43.1) (2026-11-30)
+
+
+### Miscellaneous Chores
+
+* merge local main compatibility fixes ([#2902](https://github.com/vibeunion/supacloud/issues/2902)) ([650d044](https://github.com/vibeunion/supacloud/commit/650d044555667639a63cae06fae4154608f1232f))
+
 ## [0.43.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.42.6...elysia-v0.43.0) (2026-11-29)
 
 
