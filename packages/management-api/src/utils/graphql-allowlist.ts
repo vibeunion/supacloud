@@ -28,45 +28,45 @@ export function parseGraphqlAllowlistConfig(value: unknown): GraphqlAllowlistCon
     throw new Error("graphql_allowlist must be an object");
   }
   const record = value as Record<string, unknown>;
-  if (record.mode !== "off" && record.mode !== "enforce") {
+  if (record["mode"] !== "off" && record["mode"] !== "enforce") {
     throw new Error("graphql_allowlist.mode must be 'off' or 'enforce'");
   }
-  if (!Array.isArray(record.operations)) {
+  if (!Array.isArray(record["operations"])) {
     throw new Error("graphql_allowlist.operations must be an array");
   }
-  if (record.operations.length > MAX_OPERATIONS) {
+  if (record["operations"].length > MAX_OPERATIONS) {
     throw new Error(`graphql_allowlist supports at most ${MAX_OPERATIONS} operations`);
   }
   const byHash = new Map<string, GraphqlAllowedOperation>();
-  for (const candidate of record.operations) {
+  for (const candidate of record["operations"]) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
       throw new Error("graphql_allowlist operation entries must be objects");
     }
     const entry = candidate as Record<string, unknown>;
-    if (typeof entry.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(entry.name)) {
+    if (typeof entry["name"] !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(entry["name"])) {
       throw new Error("graphql_allowlist operation name is invalid");
     }
-    if (typeof entry.sha256 !== "string" || !/^[a-fA-F0-9]{64}$/.test(entry.sha256)) {
+    if (typeof entry["sha256"] !== "string" || !/^[a-fA-F0-9]{64}$/.test(entry["sha256"])) {
       throw new Error("graphql_allowlist operation sha256 is invalid");
     }
-    if (entry.query !== undefined && (typeof entry.query !== "string" || !entry.query.trim())) {
+    if (entry["query"] !== undefined && (typeof entry["query"] !== "string" || !entry["query"].trim())) {
       throw new Error("graphql_allowlist operation query must be a non-empty string");
     }
-    if (typeof entry.query === "string" && Buffer.byteLength(entry.query) > MAX_QUERY_BYTES) {
+    if (typeof entry["query"] === "string" && Buffer.byteLength(entry["query"]) > MAX_QUERY_BYTES) {
       throw new Error(`graphql_allowlist operation query exceeds ${MAX_QUERY_BYTES} bytes`);
     }
-    const sha256 = entry.sha256.toLowerCase();
+    const sha256 = entry["sha256"].toLowerCase();
     const previous = byHash.get(sha256);
-    if (previous && previous.name !== entry.name) {
+    if (previous && previous.name !== entry["name"]) {
       throw new Error("graphql_allowlist cannot map one hash to multiple operation names");
     }
     byHash.set(sha256, {
-      name: entry.name,
+      name: entry["name"],
       sha256,
-      ...(typeof entry.query === "string" ? { query: entry.query } : {}),
+      ...(typeof entry["query"] === "string" ? { query: entry["query"] } : {}),
     });
   }
-  return { mode: record.mode, operations: [...byHash.values()] };
+  return { mode: record["mode"], operations: [...byHash.values()] };
 }
 
 export interface GraphqlAllowlistRequest {
