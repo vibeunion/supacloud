@@ -59,7 +59,7 @@ import { hasCanonicalStartLimitDirectives, installManagedSystemdUnit } from "./s
 import { renderPostgrestSystemdTemplate } from "./postgrest-systemd-template";
 import {
     PostgrestPoolMigrationGate,
-    reconcileManagedPostgrestPool,
+    reconcileManagedPostgrestConfig,
     type PostgrestPoolGeneration,
     type PostgrestPoolReconcileOperations,
     type PostgrestPoolReconcileResult,
@@ -3011,25 +3011,29 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         await this.recordPostgrestObservation(ref, status);
     }
 
-    private async reconcilePostgrestPool(
+    private async reconcilePostgrestConfig(
         ref: string,
         projectStatus: string,
         desired: RuntimeDesiredState,
     ): Promise<PostgrestPoolReconcileResult> {
         return this.withTenantConfigLock(ref, async () => {
             const runtimeUser = await this.ensureTenantRuntimeUser(ref);
+            const runtimeUserUid = await this.tenantRuntimeUserId(runtimeUser);
             const context: PostgrestPoolContext = {
                 ref,
                 runtimeUser,
-                runtimeUserUid: await this.tenantRuntimeUserId(runtimeUser),
+                runtimeUserUid,
                 ownership: {
                     controlOwnerUid: 0,
                     runtimeGroupGid: await this.tenantRuntimeGroupId(runtimeUser),
                 },
             };
-            return reconcileManagedPostgrestPool({
+            const pgrstPort = await this.getTenantPort(ref, "pgrst");
+            const credentials = await this.getTenantCredentials(ref);
+            const desiredContent = await this.desiredPostgrestConfig(ref, pgrstPort, credentials);
+            return reconcileManagedPostgrestConfig({
                 projectRef: ref,
-                desiredPool: this.POSTGREST_DB_POOL,
+                desiredContent,
                 projectStatus,
                 desiredState: desired,
                 operations: this.postgrestPoolOperations(context),
@@ -3232,7 +3236,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 ) {
                     let poolReconcile: PostgrestPoolReconcileResult;
                     try {
-                        poolReconcile = await this.reconcilePostgrestPool(ref, status, desired);
+                        poolReconcile = await this.reconcilePostgrestConfig(ref, status, desired);
                     } catch (error: unknown) {
                         this.postgrestPoolMigrationGate.recordFailure(this.POSTGREST_DB_POOL);
                         throw error;
