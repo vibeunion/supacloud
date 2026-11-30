@@ -203,7 +203,7 @@ jobs:
               node ../../scripts/workspace/prepare.mjs supacloud-js
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile)
-              bun check --no-script -p tsconfig.commands.json
+              bun x --no-install tsc -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
               bun run build
