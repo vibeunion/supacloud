@@ -113,7 +113,6 @@ let adminUserDeletionDispatcher = dispatchAdminUserDeletionThroughManagement;
 
 export function setSdkProxySqlForTests(sqlImpl?: SdkProxySql): void {
     sdkProxySql = sqlImpl || defaultSdkProxySql;
-    clearGraphqlAllowlistCache();
 }
 
 export function setSdkProxyFetchForTests(fetchImpl?: typeof fetch): void {
