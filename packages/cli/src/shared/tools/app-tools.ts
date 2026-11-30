@@ -2384,7 +2384,6 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             database_url: optional(Type.String(), "[dev] Explicit loopback integration URL; watch/once only inspect its shape"),
             target: optional(Type.String(), "[explain/context/lens/verify-plan] Provider class name / token name / command name / job name / module name"),
             detail: optional(Type.Boolean(), "[lens] Include the per-node value payload (larger output)"),
-            "database-url": optional(Type.String(), "[dev] CLI alias of database_url"),
             changed: optional(Type.Boolean(), "[verify] Read changed files from Git and run only affected focused tests"),
             events: optional(Type.String(), "[context] Project-relative execution metadata JSON or generated JSON-lines file"),
             request_id: optional(Type.String(), "[context] Opaque request ID or Workflow run ID selected from --events"),
