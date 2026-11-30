@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.46.0...supacloud-lite-v0.46.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **lite:** migrate PGlite data directories from PostgreSQL 18 to 19 ([#2897](https://github.com/vibeunion/supacloud/issues/2897)) ([27ba601](https://github.com/vibeunion/supacloud/commit/27ba6019d5e226b8c4e98611a9b3aac963b47466))
+
 ## [0.46.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.45.1...supacloud-lite-v0.46.0) (2026-11-29)
 
 
