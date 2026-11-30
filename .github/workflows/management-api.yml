@@ -1320,6 +1320,18 @@ jobs:
           S3_SECRET_KEY: minioadmin
           S3_FORCE_PATH_STYLE: true
 
+      - name: Verify Postrust REST fixture
+        run: |
+          echo "===== POSTRUST DIRECT REST PREFLIGHT ====="
+          curl -sS -D - \
+            -H "apikey: ${SUPABASE_DEMO_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_DEMO_ANON_KEY}" \
+            "http://127.0.0.1:3000/todos?select=*" \
+            || true
+          echo
+          echo "===== POSTRUST CONTAINER LOG ====="
+          docker logs --tail 200 supacloud-ci-postrust || true
+
       - name: Restart flaky services
         run: |
           echo "Restarting Auth..."
