@@ -6,7 +6,7 @@
       "name": "supacloud",
       "dependencies": {
         "@supacloud/admin": "^0.35.0",
-        "@supacloud/cli": "^0.129.1",
+        "@supacloud/cli": "^0.129.2",
       },
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -65,9 +65,9 @@
 
     "@supacloud/admin": ["@supacloud/admin@0.35.0", "", { "dependencies": { "@supacloud/cli": "0.129.0", "@supacloud/delivery": "0.30.0", "ssh2": "^1.17.0", "typebox": "1.4.3" }, "bin": { "supacloud-admin": "dist/index.js" } }, "sha512-oerADlx4tcYaaqivtvIuDZRbAfGWgR5NPPwN7Vv16rnhB1xV8/LT9MKjgKMU5+9lQqKUlq0simx1bb79YF0Xzg=="],
 
-    "@supacloud/cli": ["@supacloud/cli@0.129.1", "", { "dependencies": { "@supacloud/compiler": "^0.67.0", "@supacloud/db": "0.27.0", "@supacloud/delivery": "0.30.0", "typebox": "1.4.3" }, "bin": { "supacloud": "dist/index.js" } }, "sha512-6i8+C2E4uUrOiQoanUZ37HsF+ahG0/qYN3vhdsLzR1G3atNU1lCk/x3ENjhzyC1Ou4lfNKXSp9ae2TZzNfSvuw=="],
+    "@supacloud/cli": ["@supacloud/cli@0.129.2", "", { "dependencies": { "@supacloud/compiler": "^0.67.1", "@supacloud/db": "0.27.0", "@supacloud/delivery": "0.30.0", "typebox": "1.4.3" }, "bin": { "supacloud": "dist/index.js" } }, "sha512-hJ/1ed2atS8ibACyIczoyVRn0PiwQQy9FJeBKeO3wWfwryqh0orKlFDw1ICqrNJ9Tp1M6pyCXFknO4gWNrmSjA=="],
 
-    "@supacloud/compiler": ["@supacloud/compiler@0.67.0", "", { "dependencies": { "@graphql-codegen/core": "^6.2.2", "@graphql-codegen/typed-document-node": "^7.2.0", "@graphql-codegen/typescript-operations": "^6.1.10", "@graphql-typed-document-node/core": "^3.2.0", "@supacloud/db": "0.27.0", "@supacloud/delivery": "0.30.0", "graphql": "^16", "typebox": "1.4.3", "typescript": "7.1.0-beta" }, "bin": { "supacloud-compiler": "dist/cli.js" } }, "sha512-vU0/s4ctl1q5U2iUsMc7RhV+foZsnJn8+mWj9GTWj7JQABSHWYRmZLlnD/RsivhbKSKRshGqd4iMFGXPjYSh6Q=="],
+    "@supacloud/compiler": ["@supacloud/compiler@0.67.1", "", { "dependencies": { "@graphql-codegen/core": "^6.2.2", "@graphql-codegen/typed-document-node": "^7.2.0", "@graphql-codegen/typescript-operations": "^6.1.10", "@graphql-typed-document-node/core": "^3.2.0", "@supacloud/db": "0.27.0", "@supacloud/delivery": "0.30.0", "graphql": "^16", "typebox": "1.4.3", "typescript": "7.1.0-beta" }, "bin": { "supacloud-compiler": "dist/cli.js" } }, "sha512-FW25Uh0ADV+0ce00fTJ6NBsAqiVefr3QCNaNF2UN5Vc5ZGhI52hNkmpkK8QrFL3SnH/is4I2WZqFLf09BQ2KbQ=="],
 
     "@supacloud/contracts": ["@supacloud/contracts@0.17.0", "", {}, "sha512-UlsMEDQbpfW+uXmquPHwdQVd/uTdE4ptVtp/+YtKnTmtTTO1RO5oYq6+UjPA5My7hv68jcsojiPk4TSRkf2Qlw=="],
 
@@ -336,5 +336,7 @@
     "@supacloud/db-zenstack/@supacloud/db": ["@supacloud/db@0.25.1", "", { "dependencies": { "@supacloud/contracts": "0.16.2", "libpg-query": "18.1.5", "typescript": "7.1.0-beta" }, "peerDependencies": { "@supacloud/db-zenstack": "^0.1.0 || ^0.2.0 || ^0.3.0" }, "bin": { "supacloud-db": "dist/source-contracts-cli.js", "supacloud-sql-impact": "dist/sql-impact-cli.js" } }, "sha512-8tP+VLVSIivyejm5Q8mEpNPbToL5gpMZGTkHcYWzaP5HkpC31GCxQkoGzMO46dYIBv3+kSecyfT2Xgqw9ksc0g=="],
 
     "@zenstackhq/sdk/typescript": ["typescript@6.0.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@supacloud/admin/@supacloud/cli/@supacloud/compiler": ["@supacloud/compiler@0.67.0", "", { "dependencies": { "@graphql-codegen/core": "^6.2.2", "@graphql-codegen/typed-document-node": "^7.2.0", "@graphql-codegen/typescript-operations": "^6.1.10", "@graphql-typed-document-node/core": "^3.2.0", "@supacloud/db": "0.27.0", "@supacloud/delivery": "0.30.0", "graphql": "^16", "typebox": "1.4.3", "typescript": "7.1.0-beta" }, "bin": { "supacloud-compiler": "dist/cli.js" } }, "sha512-vU0/s4ctl1q5U2iUsMc7RhV+foZsnJn8+mWj9GTWj7JQABSHWYRmZLlnD/RsivhbKSKRshGqd4iMFGXPjYSh6Q=="],
   }
 }
