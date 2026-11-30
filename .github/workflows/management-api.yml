@@ -1088,7 +1088,7 @@ jobs:
           setsid --fork "${RUNNER_TEMP}/postrust-dist/postrust" \
             > "${RUNNER_TEMP}/postrust.log" 2>&1 < /dev/null
           for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:3000/ >/dev/null; then
+            if curl -sf http://127.0.0.1:3001/ >/dev/null; then
               echo "Patched Postrust is ready"
               exit 0
             fi
@@ -1106,7 +1106,7 @@ jobs:
           PGRST_DB_CHANNEL: pgrst
           PGRST_DB_CHANNEL_ENABLED: "true"
           PGRST_SERVER_HOST: 127.0.0.1
-          PGRST_SERVER_PORT: "3000"
+          PGRST_SERVER_PORT: "3001"
 
       # The default Realtime server. The Elixir container remains a production
       # rollback hatch and is not a service this job waits on.
