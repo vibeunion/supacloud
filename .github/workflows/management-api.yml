@@ -203,7 +203,7 @@ jobs:
               node ../../scripts/workspace/prepare.mjs supacloud-js
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile)
-              bun x --no-install tsc -p tsconfig.commands.json
+              bun check --no-script -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
               bun run build
@@ -347,7 +347,7 @@ jobs:
               # scripts/lib/starter-source-fixture.ts and import its built entry,
               # so install and build its runtime output.
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
-              bun x --no-install tsc -p tsconfig.commands.json
+              bun check --no-script -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
               bun test

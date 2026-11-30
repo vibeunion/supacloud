@@ -162,8 +162,11 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust-targets }}
+      - name: Ensure the requested Rust targets are installed
+        shell: bash
+        run: |
+          IFS=',' read -ra targets <<< "${{ matrix.rust-targets }}"
+          for target in "${targets[@]}"; do rustup target add "$target"; done
       - name: Install the Linux arm64 cross linker
         if: runner.os == 'Linux'
         run: |
