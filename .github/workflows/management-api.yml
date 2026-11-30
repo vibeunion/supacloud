@@ -1182,6 +1182,8 @@ jobs:
             --env PGRST_DB_SCHEMAS=public,storage,graphql_public \
             --env PGRST_DB_ANON_ROLE=anon \
             --env PGRST_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long \
+            --env PGRST_DB_CHANNEL=pgrst \
+            --env PGRST_DB_CHANNEL_ENABLED=true \
             supacloud-postrust:3.4.0-null-rpc
 
       - name: Start MinIO fixture
