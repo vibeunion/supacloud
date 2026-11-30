@@ -75,7 +75,7 @@ services:
     networks:
       - supacloud-dev
 
-  postgrest:
+  postrust:
     build:
       context: ../..
       dockerfile: docker/self-host/postrust/Dockerfile
