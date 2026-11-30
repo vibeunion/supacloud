@@ -86,6 +86,14 @@ for (const requestedTarget of requestedTargets) {
       entrypoints: [join(packageDir, 'src', 'standalone.ts')],
       target: 'bun',
       packages: 'bundle',
+      external: [
+        '@electric-sql/pglite-v18',
+        '@electric-sql/pglite-tools-v18',
+        '@electric-sql/pglite-pgvector-v18',
+        '@electric-sql/pglite-postgis-v18',
+        '@electric-sql/pglite-pg_textsearch-v18',
+        '@electric-sql/pglite-pgmq-v18',
+      ],
       naming: { asset: '[name].[ext]' },
       loader: {
         '.wasm': 'file',
