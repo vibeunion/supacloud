@@ -305,7 +305,7 @@ may be archived as historical evidence; do not rewrite the applied SQL.
 
 ## Local validation and release boundary
 
-The focused `packages/db/src/zenstack-upgrade.test.ts` regression covers real
+The focused `packages/db-zenstack/src/zenstack-upgrade.test.ts` regression covers real
 model generation and consumer typing, stale-generation rejection, source imports,
 SQL candidate generation, native driver lifecycle, and a disposable local
 PostgreSQL instance with actual Bun SQL. It checks policy isolation, denied writes,
