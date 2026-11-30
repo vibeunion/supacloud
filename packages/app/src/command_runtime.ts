@@ -94,6 +94,9 @@ export function defineCommandCapabilities(
 ): CommandRuntimeCapabilitiesFor<"external">;
 export function defineCommandCapabilities(
   capabilities: CommandRuntimeCapabilities,
+): CommandRuntimeCapabilities;
+export function defineCommandCapabilities(
+  capabilities: CommandRuntimeCapabilities,
 ): CommandRuntimeCapabilities {
   if (capabilities.boundary === "external" && capabilities.transaction === true) {
     throw new TypeError("External command adapters cannot claim database transactions");

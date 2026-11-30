@@ -15,7 +15,6 @@ import { scanGeneratedArtifacts } from "./type-safety";
 import type { ApplicationGraph, CommandNode, CompileResult, CompiledExecutionManifest } from "./types";
 import * as ts from "./typescript";
 
-
 let rootDir: string;
 let outDir: string;
 let result: CompileResult;

@@ -41,6 +41,8 @@ const RELEASE_ASSETS: Record<ReleaseComponent, readonly string[]> = {
     "supacloud-linux-arm64",
     "supacloud-macos-amd64",
     "supacloud-macos-arm64",
+    "supacloud-realtime-gateway-linux-amd64",
+    "supacloud-realtime-gateway-linux-arm64",
     "web-console-build.tar.gz",
   ],
   "edge-runtime": [

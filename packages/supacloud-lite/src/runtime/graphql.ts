@@ -44,6 +44,10 @@ export interface GraphqlAllowedOperation {
 export interface GraphqlOptions {
   /** true requires the extension at startup; false disables the endpoint; omitted auto-detects. */
   enabled?: boolean
+  /** Restrict requests to the compiler-emitted operation manifest. */
+  allowlist?: 'off' | 'enforce'
+  /** Operations accepted when {@link allowlist} is `enforce`. */
+  allowedOperations?: readonly GraphqlAllowedOperation[]
   maxRequestBodyBytes?: number
   statementTimeoutMs?: number
   slowQueryThresholdMs?: number
@@ -65,9 +69,13 @@ export class GraphqlHandler {
   readonly maxBytes: number
   readonly timeoutMs: number
   readonly slowQueryThresholdMs: number
+  private readonly allowlist: 'off' | 'enforce'
+  private readonly allowedOperations: readonly GraphqlAllowedOperation[]
   private readonly onRequest: GraphqlOptions['onRequest']
 
   constructor(private db: Database, private capability: GraphqlCapability, options: GraphqlOptions = {}, private schemas = ['public']) {
+    this.allowlist = options.allowlist ?? 'off'
+    this.allowedOperations = normalizeAllowedOperations(options.allowedOperations ?? [])
     this.maxBytes = positive(options.maxRequestBodyBytes ?? 1024 * 1024)
     this.timeoutMs = positive(options.statementTimeoutMs ?? 30_000)
     this.slowQueryThresholdMs = positive(options.slowQueryThresholdMs ?? 1_000)
@@ -99,15 +107,37 @@ export class GraphqlHandler {
         throw new ApiError(415, { message: 'GraphQL requests require application/json' })
       }
       const body: unknown = JSON.parse(await boundedBody(request, this.maxBytes))
-      if (!isObject(body) || typeof body["query"] !== 'string' || !body["query"].trim() ||
+      if (!isObject(body) ||
+        (body["query"] !== undefined && (typeof body["query"] !== 'string' || !body["query"].trim())) ||
         (body["variables"] != null && !isObject(body["variables"])) ||
         (body["extensions"] != null && !isObject(body["extensions"])) ||
         (body["operationName"] != null && typeof body["operationName"] !== 'string')) {
         throw new ApiError(400, { message: 'Invalid GraphQL request' })
       }
-      const documentSource = body["query"]
-      if (typeof documentSource !== 'string') throw new ApiError(400, { message: 'Invalid GraphQL request' })
       operationName = typeof body["operationName"] === 'string' ? body["operationName"] : undefined
+      const query = typeof body["query"] === 'string' ? body["query"] : undefined
+      const extensions = isRecord(body["extensions"]) ? body["extensions"] : undefined
+      const allowlistRequest: GraphqlAllowlistRequest = {
+        ...(query === undefined ? {} : { query }),
+        ...(operationName === undefined ? {} : { operationName }),
+        ...(extensions === undefined ? {} : { extensions }),
+      }
+      const resolved = this.allowlist === 'enforce'
+        ? await resolveAllowedGraphqlOperation(allowlistRequest, this.allowedOperations)
+        : query === undefined ? null : { query, ...(operationName === undefined ? {} : { operationName }) }
+      if (resolved === null) {
+        if (this.allowlist === 'enforce') {
+          return finish(response(403, {
+            errors: [{
+              message: 'GraphQL operation is not allowlisted',
+              extensions: { code: 'GRAPHQL_OPERATION_NOT_ALLOWED' },
+            }],
+          }))
+        }
+        throw new ApiError(400, { message: 'Invalid GraphQL request' })
+      }
+      const documentSource = resolved.query
+      operationName = resolved.operationName
       const envelope = await this.db.withContext(context, async (query) => {
         await query<unknown>(`select set_config('statement_timeout', $1, true)`, [String(this.timeoutMs)])
         return executeHasuraRead({

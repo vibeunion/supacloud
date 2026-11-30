@@ -133,6 +133,7 @@ const INTERFACES = `export interface CompiledRoute {
   query?: unknown;
   headers?: unknown;
   cookie?: unknown;
+  inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
   responses?: Record<string | number, unknown>;
   effect?: {

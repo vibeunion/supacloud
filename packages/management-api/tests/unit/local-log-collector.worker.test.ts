@@ -62,6 +62,32 @@ describe("LocalLogCollector", () => {
     });
   });
 
+  test("retains safe Postrust trace fields from JSON journal messages", () => {
+    const parsed = parseJournalEvent({
+      __CURSOR: "s=cursor-trace",
+      __REALTIME_TIMESTAMP: "1785200523000000",
+      _SYSTEMD_UNIT: "supacloud-postrust@proj_1.service",
+      MESSAGE: JSON.stringify({
+        level: "info",
+        msg: "GET /v1/graphql",
+        trace_id: "trace-1",
+        request_id: "request-1",
+        span_id: "span-1",
+        authorization: "must-not-persist",
+      }),
+    });
+
+    expect(parsed?.event).toEqual(expect.objectContaining({
+      message: "GET /v1/graphql",
+      metadata: {
+        trace_id: "trace-1",
+        request_id: "request-1",
+        span_id: "span-1",
+      },
+    }));
+    expect(parsed?.event.metadata).not.toHaveProperty("authorization");
+  });
+
   test("redacts credentials before they can reach persistent storage", () => {
     const message = redactLogMessage(
       "Authorization: Bearer secret Cookie=session=secret postgres://user:password@db/app access_token=secret",

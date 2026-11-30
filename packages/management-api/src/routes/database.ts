@@ -3,6 +3,7 @@ import type { SQL, TransactionSQL } from "bun";
 import { projectService } from "../services";
 import {
   db, getProjectDb, getProjectRoleDb, removeProjectDbCache, resolveAuthenticatorName, resolveDbName,
+  streamPostgresCopy, writePostgresCopy,
   sql as metaSql, type SqlExecutionMode,
 } from "../db";
 import { isDangerousSQL, normalizeSqlForPolicy, sqlContainsTransactionControl, WRITE_SQL_PATTERN } from "../db/sql-policy";
@@ -53,6 +54,7 @@ import {
   runDatabaseModuleCheck,
 } from "../services/database-module-check.service";
 import { runDatabaseRoleCheck } from "../services/database-role-check.service";
+import { readDatabaseRoleMatrix } from "../services/database-role-matrix.service";
 import { readRpcCatalog } from "../services/database-rpc-catalog.service";
 import { explainRlsAccess, explainRlsDatabaseError } from "../services/rls-explanation";
 

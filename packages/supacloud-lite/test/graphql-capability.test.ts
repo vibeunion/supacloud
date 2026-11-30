@@ -114,7 +114,7 @@ test('GraphQL adapter emits sanitized duration metrics for slow requests', async
   try {
     const handler = new GraphqlHandler(
       backend.db,
-      { status: 'supported', extension: 'pg_graphql' },
+      { status: 'supported', extension: 'postrust-hasura', dialect: 'postrust-hasura' },
       { slowQueryThresholdMs: 1, onRequest: (metric) => metrics.push({ ...metric }) },
     )
     await backend.db.exec(`

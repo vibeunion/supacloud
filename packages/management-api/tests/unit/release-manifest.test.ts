@@ -156,6 +156,8 @@ describe("signed release manifest", () => {
     const edgePackage = readFileSync(join(repoRoot, "packages/edge-runtime/package.json"), "utf8");
     expect(workflow).toContain("Generate strict Management release manifest");
     expect(workflow).toContain("Generate strict Edge Runtime release manifest");
+    expect(workflow).toContain("SUPACLOUD_REALTIME_GATEWAY_TARGET=x86_64-unknown-linux-gnu");
+    expect(workflow).toContain("SUPACLOUD_REALTIME_GATEWAY_TARGET=aarch64-unknown-linux-gnu");
     expect(workflow.match(/install -m 0600 "\$ATTESTATION_BUNDLE" /g)).toHaveLength(2);
     expect(workflow.match(/id: attest-(?:management|edge-runtime)-release/g)).toHaveLength(2);
     expect(managementPackage).toContain('"release:manifest"');
@@ -165,6 +167,8 @@ describe("signed release manifest", () => {
       "supacloud-image-linux-arm64",
       "supacloud-image-macos-amd64",
       "supacloud-image-macos-arm64",
+      "supacloud-realtime-gateway-linux-amd64",
+      "supacloud-realtime-gateway-linux-arm64",
     ]));
   });
 

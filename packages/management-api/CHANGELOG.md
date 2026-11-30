@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.145.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.2...management-api-v0.145.3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **release:** install the pinned-toolchain Rust targets for Management binaries ([#2894](https://github.com/vibeunion/supacloud/issues/2894)) ([8da6621](https://github.com/vibeunion/supacloud/commit/8da662193f9172808a41c454d2e91bf52c8e266f))
+
+## [0.145.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.1...management-api-v0.145.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **release:** checksum the configured realtime gateway output ([#2892](https://github.com/vibeunion/supacloud/issues/2892)) ([5e140df](https://github.com/vibeunion/supacloud/commit/5e140df40b379d33c2c1ccce807d6b7d70dd33cc))
+
+## [0.145.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.0...management-api-v0.145.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **image:** restore cross-target image service builds ([#2887](https://github.com/vibeunion/supacloud/issues/2887)) ([e62fdd5](https://github.com/vibeunion/supacloud/commit/e62fdd58a0d3dfa288d2578209f1bbde04396bf6))
+
+## [0.145.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.144.0...management-api-v0.145.0) (2026-11-29)
+
+
+### Features
+
+* complete Postrust GraphQL cutover ([#2886](https://github.com/vibeunion/supacloud/issues/2886)) ([6e57421](https://github.com/vibeunion/supacloud/commit/6e5742141c432d43b776c34f2d75747801fe5dec))
+* **management-api:** publish native runtime artifacts ([#2883](https://github.com/vibeunion/supacloud/issues/2883)) ([9061053](https://github.com/vibeunion/supacloud/commit/906105364f35e8e94436992dc297cb97dc58008f))
+* **vibecoding:** integrate runtime, image, and developer workflow improvements ([#2882](https://github.com/vibeunion/supacloud/issues/2882)) ([427ee9a](https://github.com/vibeunion/supacloud/commit/427ee9a44be13e23213b6ed51703d0c441146647))
+
+
+### Bug Fixes
+
+* **runtime:** verify Postrust watchdog activation ([#2885](https://github.com/vibeunion/supacloud/issues/2885)) ([fd8c888](https://github.com/vibeunion/supacloud/commit/fd8c88897ac919a3d1bdfb02a9d82afcd5271541))
+
 ## [0.144.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.143.3...management-api-v0.144.0) (2026-11-29)
 
 

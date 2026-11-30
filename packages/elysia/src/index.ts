@@ -125,6 +125,8 @@ export interface CompiledRoute {
   query?: unknown;
   headers?: unknown;
   cookie?: unknown;
+  /** Compiler-selected request fields passed to positional route invokers. */
+  inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   /** @deprecated Use `responses` with an explicit HTTP status map. */
   response?: unknown;
   responses?: Record<string | number, unknown>;
@@ -1270,7 +1272,7 @@ export function createModulePlugin<
   const supportedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
   const supportedFields = new Set([
     "method", "path", "handler", "body", "params", "query", "headers", "cookie",
-    "response", "responses", "contract", "schemaKinds", "nativeResponse", "invoker",
+    "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode",
     "effect",
     "directInvoker", "directInvokerFast", "executionMode",

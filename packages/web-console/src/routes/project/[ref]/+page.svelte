@@ -5,6 +5,8 @@
   import { RefreshCw, Loader2, Users } from "lucide-svelte";
   import DataState from "@svadmin/ui/components/content/DataState.svelte";
   import MetricBlock from "@svadmin/ui/components/content/MetricBlock.svelte";
+import DashboardPage from "@svadmin/ui/components/content/DashboardPage.svelte";
+import PageSection from "@svadmin/ui/components/content/PageSection.svelte";
   import {
     loadProjectOverview,
     validOverviewProject,

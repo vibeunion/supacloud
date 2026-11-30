@@ -4,6 +4,7 @@
   import {
     Box,
     Braces,
+    CalendarClock,
     ChartNoAxesCombined,
     ChevronDown,
     Code2,

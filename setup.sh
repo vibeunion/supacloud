@@ -213,6 +213,8 @@ download_binaries() {
     local EDGE_RT_BIN_NAME=""
     local PGREDIS_RT_BIN_NAME=""
     local CADDY_BIN_NAME=""
+    local IMAGE_BIN_NAME=""
+    local REALTIME_GATEWAY_BIN_NAME=""
     local artifact_mode="${SUPACLOUD_SETUP_ARTIFACT_MODE:-release}"
     
     if [[ "$ARCH" == "x86_64" ]]; then
@@ -220,11 +222,15 @@ download_binaries() {
         EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-amd64"
         PGREDIS_RT_BIN_NAME="supacloud-pgredis-runtime-linux-amd64"
         CADDY_BIN_NAME="supacloud-caddy-linux-amd64"
+        IMAGE_BIN_NAME="supacloud-image-linux-amd64"
+        REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-amd64"
     elif [[ "$ARCH" == "aarch64" ]]; then
         BIN_NAME="supacloud-linux-arm64"
         EDGE_RT_BIN_NAME="supacloud-edge-runtime-linux-arm64"
         PGREDIS_RT_BIN_NAME="supacloud-pgredis-runtime-linux-arm64"
         CADDY_BIN_NAME="supacloud-caddy-linux-arm64"
+        IMAGE_BIN_NAME="supacloud-image-linux-arm64"
+        REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-arm64"
     else
         log_error "Unsupported CPU architecture: $ARCH"
         exit 1
@@ -241,13 +247,16 @@ download_binaries() {
             local management_release
             management_release=$(supacloud_fetch_component_release management-api \
                 "${SUPACLOUD_MANAGEMENT_VERSION:-latest}" \
-                "$BIN_NAME" web-console-build.tar.gz "$CADDY_BIN_NAME") || {
+                "$BIN_NAME" web-console-build.tar.gz "$CADDY_BIN_NAME" \
+                "$IMAGE_BIN_NAME" "$REALTIME_GATEWAY_BIN_NAME") || {
                 log_error "No verified Management API release contains all required artifacts"
                 return 1
             }
             supacloud_download_release_asset "$management_release" "$BIN_NAME" "dist/${BIN_NAME}" binary || return 1
             supacloud_download_release_asset "$management_release" web-console-build.tar.gz "dist/web-console-build.tar.gz" tar || return 1
             supacloud_download_release_asset "$management_release" "$CADDY_BIN_NAME" "dist/${CADDY_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME" "dist/${IMAGE_BIN_NAME}" binary || return 1
+            supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME" "dist/${REALTIME_GATEWAY_BIN_NAME}" binary || return 1
 
             log_info "Resolving the verified Edge Runtime component release..."
             local edge_release

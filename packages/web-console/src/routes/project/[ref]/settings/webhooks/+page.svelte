@@ -2,7 +2,18 @@
   import { apiClient } from "$lib/api";
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
-  import { Webhook, Plus, Trash2, Loader2 } from "lucide-svelte";
+  import {
+    Webhook,
+    Plus,
+    Trash2,
+    Loader2,
+    RefreshCw,
+    TestTube2,
+    RotateCcw,
+    History,
+    Play,
+  } from "lucide-svelte";
+  import { toast } from "svelte-sonner";
   import { createQuery, createMutation, useQueryClient } from "@tanstack/svelte-query";
   import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
   import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
@@ -34,7 +45,7 @@
   let selectedId = $state<string | null>(null);
   let newUrl = $state("");
   let newEvents = $state("*");
-  let query = $state("");
+  let webhookQuery = $state("");
 
   const queryClient = useQueryClient();
 
@@ -48,44 +59,41 @@
     },
   }));
 
-  const endpoints = $derived(webhooksQuery.data?.endpoints || []);
-  const tables = $derived(webhooksQuery.data?.tables || []);
-  const isLoading = $derived(webhooksQuery.isPending);
-  let webhookQuery = $state("");
   const normalizedWebhookQuery = $derived(webhookQuery.trim().toLocaleLowerCase());
+  const endpoints = $derived(webhooksQuery.data?.items ?? []);
   const filteredEndpoints = $derived(
     normalizedWebhookQuery
       ? endpoints.filter((endpoint) =>
-          [endpoint.id, endpoint.table, ...endpoint.events]
+          [endpoint.id, endpoint.url, ...endpoint.events]
             .join(" ")
             .toLocaleLowerCase()
             .includes(normalizedWebhookQuery),
         )
       : endpoints,
   );
+  const isLoading = $derived(webhooksQuery.isPending);
   const pageState = $derived.by(() => {
     if (showAdd) return "ready" as const;
     if (isLoading) return "loading" as const;
+    if (webhooksQuery.isError) return "error" as const;
     if (endpoints.length === 0) return "empty" as const;
     return "ready" as const;
   });
 
-  const endpoints = $derived(webhooksQuery.data?.items ?? []);
-  const visibleEndpoints = $derived.by(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return endpoints;
-    return endpoints.filter((endpoint) =>
-      endpoint.url.toLowerCase().includes(needle)
-      || endpoint.events.some((event) => event.toLowerCase().includes(needle)));
-  });
+  const deliveriesQuery = createQuery(() => ({
+    queryKey: ["webhook-deliveries", projectRef, selectedId],
+    enabled: Boolean(selectedId),
+    queryFn: async () => {
+      if (!selectedId) return { items: [] as Delivery[], total: 0 };
+      const response = await apiClient(
+        `/v1/projects/${projectRef}/webhooks/${selectedId}/deliveries?limit=20`,
+      );
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.message || $t("Hooks.deliveries_failed"));
+      return data as { items: Delivery[]; total: number };
+    },
+  }));
   const deliveries = $derived(deliveriesQuery.data?.items ?? []);
-  const pageState = $derived(
-    webhooksQuery.isPending ? "loading"
-      : webhooksQuery.isError ? "error"
-        : endpoints.length === 0 && !showAdd ? "empty"
-          : visibleEndpoints.length === 0 && !showAdd ? "filtered-empty"
-            : "ready",
-  );
 
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: ["durable-webhooks", projectRef] });
@@ -279,7 +287,8 @@
             <div class="flex items-center gap-3">
               <Webhook size={16} class="text-brand" />
               <div>
-                <span class="font-mono text-xs font-semibold">{endpoint.id} <span class="text-muted-foreground font-normal ml-2">{$t("Hooks.on_table", { values: { table: endpoint.table } })}</span></span>
+                <span class="font-mono text-xs font-semibold">{endpoint.id}</span>
+                <span class="block max-w-[28rem] truncate text-muted-foreground text-[10px]">{endpoint.url}</span>
                 <div class="flex gap-1 mt-1">
                   {#each endpoint.events as ev}
                     <span class="px-1.5 py-0.5 rounded text-[8px] bg-brand/10 text-brand">{ev}</span>

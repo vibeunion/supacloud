@@ -12,7 +12,7 @@ describe("PostgREST schema configuration", () => {
     expect(projectCustomPostgrestSchemas({ postgrest: { exposed_schemas: ["workflow", "api"] } }))
       .toEqual(["api", "workflow"]);
     expect(effectivePostgrestSchemas(["api"], true)).toEqual([
-      "public", "storage", "graphql_public", "pgmq_public", "api",
+      "public", "storage", "pgmq_public", "api",
     ]);
   });
 

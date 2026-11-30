@@ -11,8 +11,12 @@ const LEGACY_REQUIRED_CONFIG_KEYS = new Set([
   "jwt-secret",
   "server-port",
   "server-host",
+  "admin-server-port",
   "db-pool",
   "db-pool-acquisition-timeout",
+  "db-prepared-statements",
+  "db-channel-enabled",
+  "log-format",
   "log-level",
   "openapi-mode",
   "openapi-server-proxy-uri",
@@ -29,11 +33,13 @@ const LEGACY_DYNAMIC_STRING_KEYS = [
   "server-cors-allowed-origins",
   LEGACY_OPTIONAL_CONFIG_KEY,
 ] as const;
+const LEGACY_DYNAMIC_BOOLEAN_KEYS = ["db-prepared-statements"] as const;
 const LEGACY_STATIC_CONFIG_VALUES = new Map([
   ["db-extra-search-path", '"public, extensions, auth"'],
   ["db-anon-role", '"anon"'],
   ["server-host", '"127.0.0.1"'],
-  ["db-pool-acquisition-timeout", "10"],
+  ["db-channel-enabled", "true"],
+  ["log-format", '"json"'],
   ["log-level", '"warn"'],
   ["openapi-mode", '"follow-privileges"'],
   ["db-pre-request", '"public.set_request_context"'],
@@ -193,10 +199,16 @@ function hasCanonicalDynamicValues(assignments: Map<string, string>): boolean {
   });
   if (!stringsValid) return false;
   const serverPort = assignments.get("server-port") || "";
+  const adminServerPort = assignments.get("admin-server-port") || "";
   const databasePool = assignments.get("db-pool") || "";
+  const poolAcquisitionTimeout = assignments.get("db-pool-acquisition-timeout") || "";
   return isCanonicalPositiveSafeInteger(serverPort)
     && Number(serverPort) <= 65535
-    && isCanonicalPositiveSafeInteger(databasePool);
+    && isCanonicalPositiveSafeInteger(adminServerPort)
+    && Number(adminServerPort) <= 65535
+    && isCanonicalPositiveSafeInteger(databasePool)
+    && isCanonicalPositiveSafeInteger(poolAcquisitionTimeout)
+    && LEGACY_DYNAMIC_BOOLEAN_KEYS.every((key) => assignments.get(key) === "true" || assignments.get(key) === "false");
 }
 
 function hasCanonicalStaticValues(

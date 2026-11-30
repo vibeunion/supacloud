@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.0](https://github.com/vibeunion/supacloud/compare/admin-v0.34.1...admin-v0.35.0) (2026-11-29)
+
+
+### Features
+
+* **vibecoding:** integrate runtime, image, and developer workflow improvements ([#2882](https://github.com/vibeunion/supacloud/issues/2882)) ([427ee9a](https://github.com/vibeunion/supacloud/commit/427ee9a44be13e23213b6ed51703d0c441146647))
+
 ## [0.34.1](https://github.com/vibeunion/supacloud/compare/admin-v0.34.0...admin-v0.34.1) (2026-11-26)
 
 

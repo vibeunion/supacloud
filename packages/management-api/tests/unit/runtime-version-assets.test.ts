@@ -137,9 +137,20 @@ describe("runtime companion version assets", () => {
     expect(setup).toContain('CONFIG_FILE="${SUPACLOUD_INSTALL_CONFIG_FILE:-/etc/supabase/install.env}"');
     expect(setup).not.toContain('CONFIG_FILE="config.env"');
     expect(setup).toContain('CADDY_BIN_NAME="supacloud-caddy-linux-amd64"');
+    expect(setup).toContain('IMAGE_BIN_NAME="supacloud-image-linux-amd64"');
+    expect(setup).toContain('REALTIME_GATEWAY_BIN_NAME="supacloud-realtime-gateway-linux-amd64"');
     expect(setup).toContain('web-console-build.tar.gz "$CADDY_BIN_NAME"');
     expect(setup).toContain('supacloud_download_release_asset "$management_release" "$CADDY_BIN_NAME"');
+    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$IMAGE_BIN_NAME"');
+    expect(setup).toContain('supacloud_download_release_asset "$management_release" "$REALTIME_GATEWAY_BIN_NAME"');
     expect(setup).toContain("same-release SHA256 and GitHub attestation verification");
+  });
+
+  test("realtime gateway build writes the checksum for the configured output file", () => {
+    const buildScript = readRepoFile("scripts/build_supacloud_realtime_gateway.sh");
+    expect(buildScript).toContain('OUTFILE="${SUPACLOUD_REALTIME_GATEWAY_OUTFILE:-supacloud-realtime-gateway}"');
+    expect(buildScript).toContain('sha256sum "$OUTFILE"');
+    expect(buildScript).toContain('shasum -a 256 "$OUTFILE"');
   });
 
   test("setup fails closed on untrusted existing checkouts and release mode never trusts local artifacts", () => {
@@ -521,6 +532,8 @@ describe("runtime companion version assets", () => {
         "supacloud-linux-amd64",
         "web-console-build.tar.gz",
         "supacloud-caddy-linux-amd64",
+        "supacloud-image-linux-amd64",
+        "supacloud-realtime-gateway-linux-amd64",
         "supacloud-edge-runtime-linux-amd64",
         "supacloud-pgredis-runtime-linux-amd64",
       ]) {
@@ -849,6 +862,22 @@ describe("runtime companion version assets", () => {
     expect(workflow).toContain("subject-path: packages/edge-runtime/dist/*");
     expect(readRepoFile("scripts/lib/release_assets.sh")).toContain("--signer-workflow");
     expect(readRepoFile("scripts/lib/release_assets.sh")).toContain("--deny-self-hosted-runners");
+  });
+
+  test("release workflow installs the pinned-toolchain Rust targets before cross-compiling", () => {
+    const workflow = Bun.YAML.parse(readRepoFile(".github/workflows/release-please.yml")) as {
+      jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+    };
+    const publishSteps = workflow.jobs["publish-management-api-binaries"]?.steps ?? [];
+    const targetStepIndex = publishSteps.findIndex(
+      (step) => step.name === "Ensure the requested Rust targets are installed",
+    );
+    const buildStepIndex = publishSteps.findIndex((step) => step.name === "Build release binaries");
+
+    expect(targetStepIndex).toBeGreaterThan(-1);
+    expect(targetStepIndex).toBeLessThan(buildStepIndex);
+    expect(publishSteps[targetStepIndex]?.run).toContain("rustup target add");
+    expect(publishSteps[targetStepIndex]?.run).toContain("aarch64-unknown-linux-gnu");
   });
 
   test("artifact verification fails closed by default and only allows an explicit break-glass", () => {
@@ -1312,6 +1341,11 @@ describe("runtime companion version assets", () => {
     expect(runtime).toContain("POSTGREST_VERSION must be a v-prefixed release");
     expect(installer).toContain('source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"');
     expect(installer).toContain('supacloud_upgrade_postgrest_binary "$POSTRUST_BIN"');
+    expect(installer).toContain("install_postgrest_watchdog");
+    expect(installer).toContain("systemctl enable --now supacloud-postgrest-watchdog.timer");
+    expect(installer).toContain("systemctl is-active --quiet supacloud-postgrest-watchdog.timer");
+    expect(installer).toContain("continuing without watchdog");
+    expect(installer).toContain("Ignoring legacy POSTGREST_BIN path");
     expect(installer).not.toContain("install_postrust_compat_symlink");
     expect(installer).not.toContain('local POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postgrest}"');
     expect(postgrestUpgrade).toContain('SUPACLOUD_POSTGREST_RELEASE_ARCH="linux-amd64"');
