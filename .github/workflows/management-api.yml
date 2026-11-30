@@ -203,7 +203,7 @@ jobs:
               node ../../scripts/workspace/prepare.mjs supacloud-js
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile)
-              bun check --no-script -p tsconfig.commands.json
+              bun x --no-install tsc -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
               bun run build
@@ -347,7 +347,7 @@ jobs:
               # scripts/lib/starter-source-fixture.ts and import its built entry,
               # so install and build its runtime output.
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
-              bun check --no-script -p tsconfig.commands.json
+              bun x --no-install tsc -p tsconfig.commands.json
               bun run typecheck
               bun run typecheck:test
               bun test
@@ -1088,7 +1088,7 @@ jobs:
           setsid --fork "${RUNNER_TEMP}/postrust-dist/postrust" \
             > "${RUNNER_TEMP}/postrust.log" 2>&1 < /dev/null
           for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:3000/ >/dev/null; then
+            if curl -sf http://127.0.0.1:3001/ >/dev/null; then
               echo "Patched Postrust is ready"
               exit 0
             fi
@@ -1106,7 +1106,7 @@ jobs:
           PGRST_DB_CHANNEL: pgrst
           PGRST_DB_CHANNEL_ENABLED: "true"
           PGRST_SERVER_HOST: 127.0.0.1
-          PGRST_SERVER_PORT: "3000"
+          PGRST_SERVER_PORT: "3001"
 
       # The default Realtime server. The Elixir container remains a production
       # rollback hatch and is not a service this job waits on.
@@ -1172,6 +1172,21 @@ jobs:
           cache-from: type=gha,scope=postrust-integration
           cache-to: type=gha,scope=postrust-integration,mode=max,ignore-error=true
 
+      - name: Start Postrust fixture
+        run: |
+          docker run --detach --rm \
+            --name supacloud-ci-postrust \
+            --publish 127.0.0.1:3000:3000 \
+            --add-host host.docker.internal:host-gateway \
+            --env PGRST_DB_URI=postgres://supabase_admin:postgres@host.docker.internal:5432/postgres \
+            --env PGRST_DB_SCHEMAS=public,storage,graphql_public \
+            --env PGRST_DB_ANON_ROLE=anon \
+            --env PGRST_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long \
+            --env PGRST_COMPAT_MODE=true \
+            --env PGRST_DB_CHANNEL=pgrst \
+            --env PGRST_DB_CHANNEL_ENABLED=true \
+            supacloud-postrust:3.4.0-null-rpc
+
       - name: Start MinIO fixture
         run: |
           docker run --detach --rm \
@@ -1232,6 +1247,22 @@ jobs:
 
       - name: Wait for CI services
         run: |
+          echo "Waiting for Postrust container to be ready..."
+          postrust_ready=false
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:3000/ >/dev/null 2>&1; then
+              echo "✅ Postrust container is ready"
+              postrust_ready=true
+              break
+            fi
+            echo "  Attempt $i/60: Postrust not ready, waiting 2s..."
+            sleep 2
+          done
+          if [ "${postrust_ready}" != "true" ]; then
+            echo "::error title=Postrust service not ready::Postrust did not become reachable on :3000"
+            docker logs --tail 200 supacloud-ci-postrust || true
+            exit 1
+          fi
           echo "Waiting for the Rust Realtime gateway..."
           realtime_ready=false
           for i in $(seq 1 60); do
@@ -1290,6 +1321,18 @@ jobs:
           S3_SECRET_KEY: minioadmin
           S3_FORCE_PATH_STYLE: true
 
+      - name: Verify Postrust REST fixture
+        run: |
+          echo "===== POSTRUST DIRECT REST PREFLIGHT ====="
+          curl -sS -D - \
+            -H "apikey: ${SUPABASE_DEMO_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_DEMO_ANON_KEY}" \
+            "http://127.0.0.1:3000/todos?select=*" \
+            || true
+          echo
+          echo "===== POSTRUST CONTAINER LOG ====="
+          docker logs --tail 200 supacloud-ci-postrust || true
+
       - name: Restart flaky services
         run: |
           echo "Restarting Auth..."
@@ -1323,7 +1366,26 @@ jobs:
           bun test tests/e2e || (echo "::error title=E2E Failed! Server Logs::$(tail -n 50 api-server.log | awk '{printf "%s%%0A", $0}')" && cat api-server.log && exit 1)
 
           echo "===== RUNNING SDK PARITY TESTS (hard gate) ====="
-          bun test tests/integration/sdk-parity.test.ts || (echo "::error title=SDK Parity Failed::SDK parity tests failed. Check sdk-parity.test.ts output above." && exit 1)
+          bun test tests/integration/sdk-parity.test.ts || (
+            echo "::error title=SDK Parity Failed::SDK parity tests failed. Check sdk-parity.test.ts output above."
+            echo "===== RAW POSTRUST RESPONSE ====="
+            curl -i -sS \
+              -H "apikey: $TEST_SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $TEST_SUPABASE_ANON_KEY" \
+              "http://127.0.0.1:3000/todos?select=*"
+            echo
+            echo "===== RAW SDK PROXY RESPONSE ====="
+            curl -i -sS \
+              -H "apikey: $TEST_SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $TEST_SUPABASE_ANON_KEY" \
+              "http://127.0.0.1:9090/rest/v1/todos?select=*"
+            echo
+            echo "===== POSTRUST CONTAINER LOG ====="
+            docker logs --tail 200 supacloud-ci-postrust || true
+            echo "===== MANAGEMENT API LOG ====="
+            cat api-server.log
+            exit 1
+          )
 
           echo "===== RUNNING OFFICIAL SDK PARITY PIPELINE ====="
           bun run tests/scripts/run-official-sdk-compliance.ts || (echo "::error title=Official SDK Parity Failed::Server Logs below:"; cat api-server.log; exit 1)

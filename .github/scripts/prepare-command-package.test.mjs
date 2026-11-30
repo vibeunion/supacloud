@@ -350,7 +350,7 @@ test('clean CI builds local dependencies before checking command consumers', () 
     assert.ok(block);
     if (name === 'supacloud-js') {
       assert.match(block, /bun install --ignore-scripts --frozen-lockfile --cwd \.\.\/\.\.\n\s+node \.\.\/\.\.\/scripts\/workspace\/prepare\.mjs supacloud-js\n\s+bun install --frozen-lockfile/);
-      assert.match(block, /bun check --no-script -p tsconfig\.commands\.json[\s\S]*bun run typecheck\n[\s\S]*bun run typecheck:test[\s\S]*bun run build[\s\S]*bun run typecheck:consumer[\s\S]*bun test[\s\S]*audit_dependencies\.ts/);
+      assert.match(block, /bun x --no-install tsc -p tsconfig\.commands\.json[\s\S]*bun run typecheck\n[\s\S]*bun run typecheck:test[\s\S]*bun run build[\s\S]*bun run typecheck:consumer[\s\S]*bun test[\s\S]*audit_dependencies\.ts/);
     } else {
       assert.match(block, new RegExp(`build-command-dependencies\\.ts ${name}[\\s\\S]*bun install --frozen-lockfile`));
     }

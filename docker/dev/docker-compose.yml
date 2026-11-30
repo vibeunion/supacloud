@@ -15,7 +15,7 @@ services:
     depends_on:
       - postgres
       - gotrue
-      - postgrest
+      - postrust
       - management-api
       - edge-runtime
     networks:
@@ -75,7 +75,7 @@ services:
     networks:
       - supacloud-dev
 
-  postgrest:
+  postrust:
     build:
       context: ../..
       dockerfile: docker/self-host/postrust/Dockerfile
