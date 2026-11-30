@@ -59,7 +59,7 @@ test("pinned candidate generator never applies or rewrites migration history", a
   const root = await temporary(); await starter(root);
   const migration = await readFile(join(root, "migrations/001-review.sql"), "utf8");
   const candidate = join(root, "candidate.sql");
-  const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../node_modules/prisma/build/index.js"), "migrate", "diff", "--from-empty", "--to-schema-datamodel", join(root, "zenstack/generated/schema.prisma"), "--script", "--output", candidate], { cwd: root, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn([process.execPath, resolve(import.meta.dir, "../../db-zenstack/node_modules/prisma/build/index.js"), "migrate", "diff", "--from-empty", "--to-schema-datamodel", join(root, "zenstack/generated/schema.prisma"), "--script", "--output", candidate], { cwd: root, stdout: "pipe", stderr: "pipe" });
   const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   expect(code, out + err).toBe(0); expect(await readFile(candidate, "utf8")).toContain("starter_reviews");
   expect(await readFile(join(root, "migrations/001-review.sql"), "utf8")).toBe(migration);
