@@ -85,7 +85,7 @@ test("compiler dependencies and demo adapters stay outside the production entry"
     expect(files[".gitignore"]).not.toContain("generated");
 });
 
-test("command starter defaults to PostgREST and does not silently enable GraphQL", () => {
+test("command starter defaults to Postrust and does not silently enable GraphQL", () => {
     const files = appStarterFiles("example");
     expect(files["supacloud.config.ts"]).not.toContain("graphql:");
     expect(files["graphql/schema.graphql"]).toBeUndefined();

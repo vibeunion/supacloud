@@ -13,10 +13,10 @@ afterEach(async () => {
 describe("Postrust runtime naming migration", () => {
   test("parses the systemctl ACTIVE column instead of the sub-state", () => {
     expect(parseLegacyServiceList([
-      "supacloud-pgrst@running.service loaded active running SupaCloud PostgREST for tenant running",
-      "supacloud-pgrst@stopped.service loaded inactive dead SupaCloud PostgREST for tenant stopped",
-      "supacloud-pgrst@starting.service loaded activating start SupaCloud PostgREST for tenant starting",
-      "supacloud-pgrst@removed.service not-found failed failed SupaCloud PostgREST for tenant removed",
+      "supacloud-pgrst@running.service loaded active running SupaCloud Postrust for tenant running",
+      "supacloud-pgrst@stopped.service loaded inactive dead SupaCloud Postrust for tenant stopped",
+      "supacloud-pgrst@starting.service loaded activating start SupaCloud Postrust for tenant starting",
+      "supacloud-pgrst@removed.service not-found failed failed SupaCloud Postrust for tenant removed",
     ].join("\n"))).toEqual([
       { ref: "running", active: true },
       { ref: "stopped", active: false },

@@ -136,13 +136,13 @@ export interface Config {
   jitDatabaseGatewayControlUrl: string;
   jitDatabaseGatewayControlToken: string;
   minDiskGb: number;
-  postgrestBin: string;
-  postgrestRts: string;
-  postgrestMemoryMax: string;
-  postgrestCpuWeight: number;
-  postgrestDbPool: number;
-  postgrestDbPoolAcquisitionTimeout: number;
-  postgrestDbPreparedStatements: boolean;
+  postrustBin: string;
+  postrustRts: string;
+  postrustMemoryMax: string;
+  postrustCpuWeight: number;
+  postrustDbPool: number;
+  postrustDbPoolAcquisitionTimeout: number;
+  postrustDbPreparedStatements: boolean;
   gotrueDbPool: number;
   managementDbPool: number;
   managementProjectDbPool: number;
@@ -208,6 +208,11 @@ export interface Config {
 
 function getEnv(key: string, defaultValue = ""): string {
   return process.env[key] ?? defaultValue;
+}
+
+function getPostrustEnv(key: string, defaultValue = ""): string {
+  const legacyKey = key.replace(/^POSTRUST_/, "POSTGREST_");
+  return getEnv(key, getEnv(legacyKey, defaultValue));
 }
 
 const DEFAULT_JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
@@ -382,13 +387,13 @@ export const config: Config = {
   jitDatabaseGatewayControlUrl: getEnv("JIT_DATABASE_GATEWAY_CONTROL_URL", "http://127.0.0.1:9012"),
   jitDatabaseGatewayControlToken: getEnv("JIT_DATABASE_GATEWAY_CONTROL_TOKEN", ""),
   minDiskGb: Number(getEnv("MIN_DISK_GB", "10")),
-  postgrestBin: getEnv("POSTGREST_BIN", "/usr/local/bin/postrust"),
-  postgrestRts: getEnv("POSTGREST_RTS", "-N1 -M256m -I0.5 -A4m"),
-  postgrestMemoryMax: getEnv("POSTGREST_MEMORY_MAX", "384M"),
-  postgrestCpuWeight: Number(getEnv("POSTGREST_CPU_WEIGHT", "40")),
-  postgrestDbPool: Number(getEnv("POSTGREST_DB_POOL", "3")),
-  postgrestDbPoolAcquisitionTimeout: Number(getEnv("POSTGREST_DB_POOL_ACQUISITION_TIMEOUT", "10")),
-  postgrestDbPreparedStatements: getEnv("POSTGREST_DB_PREPARED_STATEMENTS", "true") === "true",
+  postrustBin: getPostrustEnv("POSTRUST_BIN", "/usr/local/bin/postrust"),
+  postrustRts: getPostrustEnv("POSTRUST_RTS", "-N1 -M256m -I0.5 -A4m"),
+  postrustMemoryMax: getPostrustEnv("POSTRUST_MEMORY_MAX", "384M"),
+  postrustCpuWeight: Number(getPostrustEnv("POSTRUST_CPU_WEIGHT", "40")),
+  postrustDbPool: Number(getPostrustEnv("POSTRUST_DB_POOL", "3")),
+  postrustDbPoolAcquisitionTimeout: Number(getPostrustEnv("POSTRUST_DB_POOL_ACQUISITION_TIMEOUT", "10")),
+  postrustDbPreparedStatements: getPostrustEnv("POSTRUST_DB_PREPARED_STATEMENTS", "true") === "true",
   gotrueDbPool: Number(getEnv("GOTRUE_DB_MAX_POOL_SIZE", "2")),
   managementDbPool: Number(getEnv("MANAGEMENT_DB_POOL", "5")),
   managementProjectDbPool: Number(getEnv("MANAGEMENT_PROJECT_DB_POOL", "2")),
@@ -489,11 +494,11 @@ function validateConfig() {
   if (!Number.isInteger(config.storageDataPlanePort) || config.storageDataPlanePort <= 0 || config.storageDataPlanePort > 65535) {
     throw new Error("Invalid STORAGE_DATA_PLANE_PORT configuration. Must be a TCP port.");
   }
-  if (!Number.isInteger(config.postgrestDbPool) || config.postgrestDbPool <= 0) {
-    throw new Error("Invalid POSTGREST_DB_POOL configuration. Must be a positive integer.");
+  if (!Number.isInteger(config.postrustDbPool) || config.postrustDbPool <= 0) {
+    throw new Error("Invalid POSTRUST_DB_POOL configuration. Must be a positive integer.");
   }
-  if (!Number.isInteger(config.postgrestDbPoolAcquisitionTimeout) || config.postgrestDbPoolAcquisitionTimeout <= 0) {
-    throw new Error("Invalid POSTGREST_DB_POOL_ACQUISITION_TIMEOUT configuration. Must be a positive integer.");
+  if (!Number.isInteger(config.postrustDbPoolAcquisitionTimeout) || config.postrustDbPoolAcquisitionTimeout <= 0) {
+    throw new Error("Invalid POSTRUST_DB_POOL_ACQUISITION_TIMEOUT configuration. Must be a positive integer.");
   }
   if (!Number.isInteger(config.gotrueDbPool) || config.gotrueDbPool <= 0) {
     throw new Error("Invalid GOTRUE_DB_MAX_POOL_SIZE configuration. Must be a positive integer.");

@@ -42,8 +42,8 @@ import {
   branchReplacementJournal,
 } from "../services/branch-replacement-journal";
 import {
-  notifyPostgrestSchemaReload,
-  tryNotifyPostgrestSchemaReload,
+  notifyPostrustSchemaReload,
+  tryNotifyPostrustSchemaReload,
 } from "../services/database-schema-notify";
 import { logger } from "../utils/logger";
 import { normalizeDatabaseSchema, normalizeRpcSchemas } from "../services/database-governance-input";
@@ -163,7 +163,7 @@ export function sqlRouteResponse(
   };
 }
 
-const POSTGREST_SCHEMA_COMMANDS = new Set([
+const POSTRUST_SCHEMA_COMMANDS = new Set([
   "ALTER",
   "CALL",
   "COMMENT",
@@ -190,13 +190,13 @@ export function sqlExecutionMayChangeSchema(
     executionResult.command,
     ...(executionResult.statements || []).map((statement) => statement.command),
   ];
-  if (resultCommands.some((command) => POSTGREST_SCHEMA_COMMANDS.has(command.toUpperCase()))) {
+  if (resultCommands.some((command) => POSTRUST_SCHEMA_COMMANDS.has(command.toUpperCase()))) {
     return true;
   }
   if (!sqlQuery) return false;
   return splitSqlStatements(sqlQuery).some((statement) => {
     const command = normalizeSqlForPolicy(statement).match(/^([A-Z]+)/i)?.[1]?.toUpperCase();
-    return command ? POSTGREST_SCHEMA_COMMANDS.has(command) : false;
+    return command ? POSTRUST_SCHEMA_COMMANDS.has(command) : false;
   });
 }
 
@@ -1065,7 +1065,7 @@ async function executeProjectSqlRoute({
       let ddlCommitted: true | undefined;
       if (mode === "migration" || adminMayChangeSchema) {
         const adminDb = getProjectDb(credentials.db_name);
-        schemaReloadStatus = await tryNotifyPostgrestSchemaReload(adminDb, projectRef)
+        schemaReloadStatus = await tryNotifyPostrustSchemaReload(adminDb, projectRef)
           ? "notified"
           : "notification_failed";
         if (mode === "migration" || adminSqlCanConfirmDdlCommitted(sqlQuery)) {
@@ -1399,7 +1399,7 @@ export const databaseRoutes = new Elysia({ prefix: "/v1/projects/:ref/database" 
                 const sql = buildCreateMaterializedViewSql(body);
                 await projectDb.begin(async (transaction) => {
                     await transaction.unsafe(sql);
-                    await notifyPostgrestSchemaReload(transaction, params.ref);
+                    await notifyPostrustSchemaReload(transaction, params.ref);
                 });
                 set.status = 201;
                 return {
@@ -1499,7 +1499,7 @@ export const databaseRoutes = new Elysia({ prefix: "/v1/projects/:ref/database" 
                         name: params.name,
                         ifExists: query.if_exists === "true" || query.if_exists === "1",
                     }));
-                    await notifyPostgrestSchemaReload(transaction, params.ref);
+                    await notifyPostrustSchemaReload(transaction, params.ref);
                 });
                 return { schema: params.schema, name: params.name, deleted: true };
             } catch (error: unknown) {

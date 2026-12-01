@@ -146,7 +146,7 @@ describe("runtimeEnvService", () => {
     }).SUPACLOUD_SERVICE_JWT_VERIFIER).toBeUndefined();
   });
 
-  test("uses tenant-local PostgREST port for internal REST URL", async () => {
+  test("uses tenant-local Postrust port for internal REST URL", async () => {
     const previousRestUrl = process.env.SUPACLOUD_INTERNAL_REST_URL;
     const previousInternalRestUrl = process.env.INTERNAL_REST_URL;
     delete process.env.SUPACLOUD_INTERNAL_REST_URL;
@@ -170,7 +170,7 @@ describe("runtimeEnvService", () => {
       organization_id: "org_1",
       config: {
         api_url: "https://api.example.com",
-        postgrest_port: 3272,
+        postrust_port: 3272,
         gotrue_port: 4272,
       },
       created_at: new Date(),
@@ -186,7 +186,7 @@ describe("runtimeEnvService", () => {
       expect(env?.SUPACLOUD_SERVICE_JWT_VERIFIER).toBe("");
 
       expect(env?.SUPACLOUD_INTERNAL_REST_URL).toBe("http://127.0.0.1:3272");
-      expect(env?.SUPACLOUD_INTERNAL_POSTGREST_PORT).toBe("3272");
+      expect(env?.SUPACLOUD_INTERNAL_POSTRUST_PORT).toBe("3272");
       expect(env?.SUPACLOUD_INTERNAL_GOTRUE_PORT).toBe("4272");
     } finally {
       if (previousRestUrl === undefined) delete process.env.SUPACLOUD_INTERNAL_REST_URL;
@@ -271,7 +271,7 @@ describe("runtimeEnvService", () => {
       status: "active",
       organization_id: "org_1",
       config: {
-        postgrest_port: 3272,
+        postrust_port: 3272,
         gotrue_port: 4272,
         auth: {
           third_party_auth: {
@@ -299,7 +299,7 @@ describe("runtimeEnvService", () => {
       name: "Auth Owner",
       jwt_secret: "owner-secret-with-at-least-32-characters",
       config: {
-        postgrest_port: 3372,
+        postrust_port: 3372,
         gotrue_port: 9372,
         auth: {
           oauth_server: {
@@ -323,7 +323,7 @@ describe("runtimeEnvService", () => {
       expect(env?.SUPACLOUD_AUTH_RUNTIME_MODE).toBe("shared");
       expect(env?.SUPACLOUD_AUTH_AUTHORITY_REF).toBe("auth-owner");
       expect(env?.SUPACLOUD_AUTH_ISSUER).toContain("/auth/v1");
-      expect(env?.SUPACLOUD_INTERNAL_POSTGREST_PORT).toBe("3272");
+      expect(env?.SUPACLOUD_INTERNAL_POSTRUST_PORT).toBe("3272");
       expect(env?.SUPACLOUD_INTERNAL_GOTRUE_PORT).toBe("9372");
       expect(env?.JWT_JWKS).toContain("owner-public");
       expect(env?.JWT_JWKS).toContain("legacy-hs256");

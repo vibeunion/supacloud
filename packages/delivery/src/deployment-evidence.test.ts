@@ -34,7 +34,7 @@ function evidence(overrides: Partial<DeploymentEvidence> = {}): DeploymentEviden
     },
     components: ([
       "management-api", "web-console", "edge-runtime", "worker", "postgres",
-      "postgrest", "gotrue", "storage", "realtime",
+      "postrust", "gotrue", "storage", "realtime",
     ] as const).map(name => ({ name, version: "1.0.0", status: "confirmed" as const, health_check: "/health", checked_at: confirmed })),
     activation: { release_id: release, configuration_id: activation, activation_id: activation },
     health: { status: "confirmed", checked_at: confirmed, authenticated_smoke: "confirmed" },

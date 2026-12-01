@@ -15,7 +15,7 @@ function setup(policy: unknown, fail = false) {
   let forwarded = 0;
   setSdkProxySqlForTests(async () => {
     if (fail) throw new Error("postgres://private:secret@host/db");
-    return [{ config: { gotrue_port: 7360, postgrest_port: 7361, graphql_governance: policy } }];
+    return [{ config: { gotrue_port: 7360, postrust_port: 7361, graphql_governance: policy } }];
   });
   setSdkProxyFetchForTests((async () => {
     forwarded += 1;

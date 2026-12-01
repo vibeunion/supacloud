@@ -15,15 +15,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  EMBEDDED_POSTGREST_LAUNCHER_SHA256,
-  EMBEDDED_POSTGREST_LAUNCHER_SOURCE,
-  activatePreparedPostgrestLauncher,
-  cleanupPostgrestLauncherBackup,
-  preparePostgrestLauncherActivation,
-  readPostgrestLauncherPreflight,
-  restorePostgrestLauncher,
-  stageEmbeddedPostgrestLauncher,
-  verifyInstalledPostgrestLauncher,
+  EMBEDDED_POSTRUST_LAUNCHER_SHA256,
+  EMBEDDED_POSTRUST_LAUNCHER_SOURCE,
+  activatePreparedPostrustLauncher,
+  cleanupPostrustLauncherBackup,
+  preparePostrustLauncherActivation,
+  readPostrustLauncherPreflight,
+  restorePostrustLauncher,
+  stageEmbeddedPostrustLauncher,
+  verifyInstalledPostrustLauncher,
 } from "../../src/embedded-postrust-launcher";
 import { upgradeRecoveryPaths } from "../../src/upgrade";
 
@@ -42,12 +42,12 @@ function launcherFixture(previous?: string) {
   return { directory, target };
 }
 
-describe("embedded PostgREST launcher", () => {
+describe("embedded Postrust launcher", () => {
   test("embeds the exact canonical launcher bytes and digest", () => {
-    const sourcePath = join(import.meta.dir, "../../../../scripts/lib/postgrest_launcher.sh");
+    const sourcePath = join(import.meta.dir, "../../../../scripts/lib/postrust_launcher.sh");
     const source = readFileSync(sourcePath, "utf8");
-    expect(EMBEDDED_POSTGREST_LAUNCHER_SOURCE).toBe(source);
-    expect(EMBEDDED_POSTGREST_LAUNCHER_SHA256).toBe(
+    expect(EMBEDDED_POSTRUST_LAUNCHER_SOURCE).toBe(source);
+    expect(EMBEDDED_POSTRUST_LAUNCHER_SHA256).toBe(
       createHash("sha256").update(Buffer.from(source, "utf8")).digest("hex"),
     );
   });
@@ -55,10 +55,10 @@ describe("embedded PostgREST launcher", () => {
   test("installs into a previously absent target and removes only that target on rollback", () => {
     const { directory, target } = launcherFixture();
     try {
-      const preflight = readPostgrestLauncherPreflight(target, owner);
+      const preflight = readPostrustLauncherPreflight(target, owner);
       expect(preflight).toBeNull();
-      const staged = stageEmbeddedPostgrestLauncher(target, "absent", owner);
-      const activation = activatePreparedPostgrestLauncher(preparePostgrestLauncherActivation({
+      const staged = stageEmbeddedPostrustLauncher(target, "absent", owner);
+      const activation = activatePreparedPostrustLauncher(preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "absent",
@@ -68,11 +68,11 @@ describe("embedded PostgREST launcher", () => {
 
       expect(activation.previous).toBeNull();
       expect(activation.backupReady).toBe(false);
-      expect(verifyInstalledPostgrestLauncher(target, owner).sha256)
-        .toBe(EMBEDDED_POSTGREST_LAUNCHER_SHA256);
+      expect(verifyInstalledPostrustLauncher(target, owner).sha256)
+        .toBe(EMBEDDED_POSTRUST_LAUNCHER_SHA256);
 
-      restorePostgrestLauncher(activation, owner);
-      expect(readPostgrestLauncherPreflight(target, owner)).toBeNull();
+      restorePostrustLauncher(activation, owner);
+      expect(readPostrustLauncherPreflight(target, owner)).toBeNull();
       expect(activation.activated).toBe(false);
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -83,10 +83,10 @@ describe("embedded PostgREST launcher", () => {
     const previousContent = "#!/bin/sh\nprintf old-launcher\\n\n";
     const { directory, target } = launcherFixture(previousContent);
     try {
-      const preflight = readPostgrestLauncherPreflight(target, owner);
+      const preflight = readPostrustLauncherPreflight(target, owner);
       expect(preflight).not.toBeNull();
-      const staged = stageEmbeddedPostgrestLauncher(target, "replacement", owner);
-      const activation = activatePreparedPostgrestLauncher(preparePostgrestLauncherActivation({
+      const staged = stageEmbeddedPostrustLauncher(target, "replacement", owner);
+      const activation = activatePreparedPostrustLauncher(preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "replacement",
@@ -94,13 +94,13 @@ describe("embedded PostgREST launcher", () => {
         expectedPrevious: preflight,
       }));
 
-      expect(readFileSync(target, "utf8")).toBe(EMBEDDED_POSTGREST_LAUNCHER_SOURCE);
+      expect(readFileSync(target, "utf8")).toBe(EMBEDDED_POSTRUST_LAUNCHER_SOURCE);
       expect(lstatSync(activation.backupPath).nlink).toBe(1);
-      restorePostgrestLauncher(activation, owner);
+      restorePostrustLauncher(activation, owner);
       expect(readFileSync(target, "utf8")).toBe(previousContent);
       expect(lstatSync(target).mode & 0o7777).toBe(0o755);
 
-      cleanupPostgrestLauncherBackup(activation, owner);
+      cleanupPostrustLauncherBackup(activation, owner);
       expect(activation.backupReady).toBe(false);
       expect(() => lstatSync(activation.backupPath)).toThrow();
     } finally {
@@ -113,22 +113,22 @@ describe("embedded PostgREST launcher", () => {
     try {
       const symbolic = join(directory, "symbolic");
       symlinkSync(target, symbolic);
-      expect(() => readPostgrestLauncherPreflight(symbolic, owner)).toThrow("direct regular file");
+      expect(() => readPostrustLauncherPreflight(symbolic, owner)).toThrow("direct regular file");
 
       const hard = join(directory, "hard");
       linkSync(target, hard);
-      expect(() => readPostgrestLauncherPreflight(target, owner)).toThrow("one link");
+      expect(() => readPostrustLauncherPreflight(target, owner)).toThrow("one link");
       rmSync(hard);
 
       chmodSync(target, 0o700);
-      expect(() => readPostgrestLauncherPreflight(target, owner)).toThrow("mode must be exactly 0755");
+      expect(() => readPostrustLauncherPreflight(target, owner)).toThrow("mode must be exactly 0755");
       chmodSync(target, 0o755);
 
-      const preflight = readPostgrestLauncherPreflight(target, owner);
-      const staged = stageEmbeddedPostgrestLauncher(target, "drift", owner);
+      const preflight = readPostrustLauncherPreflight(target, owner);
+      const staged = stageEmbeddedPostrustLauncher(target, "drift", owner);
       writeFileSync(target, "#!/bin/sh\nprintf concurrent-change\\n\n", { mode: 0o755 });
       chmodSync(target, 0o755);
-      expect(() => preparePostgrestLauncherActivation({
+      expect(() => preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "drift",
@@ -146,13 +146,13 @@ describe("embedded PostgREST launcher", () => {
     const backupCollision = `${target}.bak-backup-collision`;
     try {
       writeFileSync(stagedCollision, "foreign staged evidence", { mode: 0o600 });
-      expect(() => stageEmbeddedPostgrestLauncher(target, "collision", owner)).toThrow();
+      expect(() => stageEmbeddedPostrustLauncher(target, "collision", owner)).toThrow();
       expect(readFileSync(stagedCollision, "utf8")).toBe("foreign staged evidence");
 
-      const preflight = readPostgrestLauncherPreflight(target, owner);
-      const staged = stageEmbeddedPostgrestLauncher(target, "backup-stage", owner);
+      const preflight = readPostrustLauncherPreflight(target, owner);
+      const staged = stageEmbeddedPostrustLauncher(target, "backup-stage", owner);
       writeFileSync(backupCollision, "foreign backup evidence", { mode: 0o600 });
-      expect(() => preparePostgrestLauncherActivation({
+      expect(() => preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "backup-collision",
@@ -168,8 +168,8 @@ describe("embedded PostgREST launcher", () => {
   test("restores an absent target after a post-rename failure", () => {
     const { directory, target } = launcherFixture();
     try {
-      const staged = stageEmbeddedPostgrestLauncher(target, "post-rename", owner);
-      const prepared = preparePostgrestLauncherActivation({
+      const staged = stageEmbeddedPostrustLauncher(target, "post-rename", owner);
+      const prepared = preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "post-rename",
@@ -177,12 +177,12 @@ describe("embedded PostgREST launcher", () => {
         expectedPrevious: null,
       });
 
-      expect(() => activatePreparedPostgrestLauncher(prepared, {
+      expect(() => activatePreparedPostrustLauncher(prepared, {
         syncDirectory: () => { throw new Error("directory fsync failed"); },
         verifyInstalled: () => { throw new Error("must not verify after fsync failure"); },
-        restore: restorePostgrestLauncher,
+        restore: restorePostrustLauncher,
       })).toThrow("directory fsync failed");
-      expect(readPostgrestLauncherPreflight(target, owner)).toBeNull();
+      expect(readPostrustLauncherPreflight(target, owner)).toBeNull();
       expect(prepared.state.activated).toBe(false);
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -193,9 +193,9 @@ describe("embedded PostgREST launcher", () => {
     const previousContent = "#!/bin/sh\nprintf previous\\n\n";
     const { directory, target } = launcherFixture(previousContent);
     try {
-      const preflight = readPostgrestLauncherPreflight(target, owner);
-      const staged = stageEmbeddedPostgrestLauncher(target, "aggregate", owner);
-      const prepared = preparePostgrestLauncherActivation({
+      const preflight = readPostrustLauncherPreflight(target, owner);
+      const staged = stageEmbeddedPostrustLauncher(target, "aggregate", owner);
+      const prepared = preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "aggregate",
@@ -205,7 +205,7 @@ describe("embedded PostgREST launcher", () => {
 
       let failure: unknown;
       try {
-        activatePreparedPostgrestLauncher(prepared, {
+        activatePreparedPostrustLauncher(prepared, {
           syncDirectory: () => { throw new Error("post-rename failure"); },
           verifyInstalled: () => { throw new Error("must not verify after fsync failure"); },
           restore: () => { throw new Error("rollback failure"); },
@@ -224,8 +224,8 @@ describe("embedded PostgREST launcher", () => {
   test("refuses rollback after activated-target identity drift", () => {
     const { directory, target } = launcherFixture();
     try {
-      const staged = stageEmbeddedPostgrestLauncher(target, "rollback-drift", owner);
-      const activation = activatePreparedPostgrestLauncher(preparePostgrestLauncherActivation({
+      const staged = stageEmbeddedPostrustLauncher(target, "rollback-drift", owner);
+      const activation = activatePreparedPostrustLauncher(preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "rollback-drift",
@@ -233,13 +233,13 @@ describe("embedded PostgREST launcher", () => {
         expectedPrevious: null,
       }));
       const replacement = join(directory, "replacement");
-      writeFileSync(replacement, EMBEDDED_POSTGREST_LAUNCHER_SOURCE, { mode: 0o755 });
+      writeFileSync(replacement, EMBEDDED_POSTRUST_LAUNCHER_SOURCE, { mode: 0o755 });
       chmodSync(replacement, 0o755);
       renameSync(replacement, target);
 
-      expect(() => restorePostgrestLauncher(activation, owner)).toThrow("changed before rollback");
+      expect(() => restorePostrustLauncher(activation, owner)).toThrow("changed before rollback");
       expect(activation.activated).toBe(true);
-      expect(upgradeRecoveryPaths({ activation: { postgrestLauncher: activation } })).toContain(target);
+      expect(upgradeRecoveryPaths({ activation: { postrustLauncher: activation } })).toContain(target);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -248,8 +248,8 @@ describe("embedded PostgREST launcher", () => {
   test("retains the canonical recovery path when absent-target removal is not durable", () => {
     const { directory, target } = launcherFixture();
     try {
-      const staged = stageEmbeddedPostgrestLauncher(target, "rollback-fsync", owner);
-      const activation = activatePreparedPostgrestLauncher(preparePostgrestLauncherActivation({
+      const staged = stageEmbeddedPostrustLauncher(target, "rollback-fsync", owner);
+      const activation = activatePreparedPostrustLauncher(preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "rollback-fsync",
@@ -259,8 +259,8 @@ describe("embedded PostgREST launcher", () => {
 
       rmSync(target);
       expect(activation.activated).toBe(true);
-      expect(readPostgrestLauncherPreflight(target, owner)).toBeNull();
-      expect(upgradeRecoveryPaths({ activation: { postgrestLauncher: activation } })).toContain(target);
+      expect(readPostrustLauncherPreflight(target, owner)).toBeNull();
+      expect(upgradeRecoveryPaths({ activation: { postrustLauncher: activation } })).toContain(target);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -269,8 +269,8 @@ describe("embedded PostgREST launcher", () => {
   test("retains a dangling canonical recovery target after identity drift", () => {
     const { directory, target } = launcherFixture();
     try {
-      const staged = stageEmbeddedPostgrestLauncher(target, "dangling-drift", owner);
-      const activation = activatePreparedPostgrestLauncher(preparePostgrestLauncherActivation({
+      const staged = stageEmbeddedPostrustLauncher(target, "dangling-drift", owner);
+      const activation = activatePreparedPostrustLauncher(preparePostrustLauncherActivation({
         staged,
         targetPath: target,
         runId: "dangling-drift",
@@ -280,8 +280,8 @@ describe("embedded PostgREST launcher", () => {
 
       rmSync(target);
       symlinkSync(join(directory, "missing-launcher"), target);
-      expect(() => restorePostgrestLauncher(activation, owner)).toThrow("direct regular file");
-      expect(upgradeRecoveryPaths({ activation: { postgrestLauncher: activation } })).toContain(target);
+      expect(() => restorePostrustLauncher(activation, owner)).toThrow("direct regular file");
+      expect(upgradeRecoveryPaths({ activation: { postrustLauncher: activation } })).toContain(target);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

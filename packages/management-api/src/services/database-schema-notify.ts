@@ -4,7 +4,7 @@ import { logger } from "../utils/logger";
 type ProjectSql = ReturnType<typeof getProjectDb>;
 type ReservedProjectSql = Awaited<ReturnType<ProjectSql["reserve"]>>;
 
-export async function notifyPostgrestSchemaReload(
+export async function notifyPostrustSchemaReload(
   dbInstance: ProjectSql | ReservedProjectSql,
   projectRef: string,
 ): Promise<void> {
@@ -14,12 +14,12 @@ export async function notifyPostgrestSchemaReload(
   `;
 }
 
-export async function tryNotifyPostgrestSchemaReload(
+export async function tryNotifyPostrustSchemaReload(
   dbInstance: ProjectSql | ReservedProjectSql,
   projectRef: string,
 ): Promise<boolean> {
   try {
-    await notifyPostgrestSchemaReload(dbInstance, projectRef);
+    await notifyPostrustSchemaReload(dbInstance, projectRef);
     return true;
   } catch (error: unknown) {
     logger.warn(`[database] failed to send schema reload notification for ${projectRef}`, {

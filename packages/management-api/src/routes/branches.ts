@@ -2,7 +2,7 @@
  * Project Branching routes.
  *
  * A branch is a lightweight preview project cloned from a parent project's
- * database. Each branch gets its own ref, its own PostgREST/GoTrue runtime,
+ * database. Each branch gets its own ref, its own Postrust/GoTrue runtime,
  * and shares the parent's JWT/anon key so the same client SDK works against it.
  *
  * Branch metadata is stored under `projects.config.branches` on the parent and

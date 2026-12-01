@@ -7,7 +7,7 @@
 
 ```
 ┌──────────────┐     ┌──────────────────┐     ┌───────────────┐
-│  Caddy       │ ──► │ PostgREST(:310x) ──► │ supa_tenant_1 │
+│  Caddy       │ ──► │ Postrust(:310x) ──► │ supa_tenant_1 │
 │  Gateway     │     │ GoTrue(:410x)    │     └───────────────┘
 │  :80/:443    │     │ (per-tenant)     │     ┌───────────────┐
 │              │     └──────────────────┘ ──► │ supa_tenant_N │
@@ -45,12 +45,12 @@ Postrust provides the PostgREST-compatible REST API as a per-tenant process. Aut
 - **SupAuth shared mode:** `SUPACLOUD_AUTH_RUNTIME_OWNER_REF=<owner-ref>` designates one project as the authentication authority. Other projects do not start local GoTrue; their public `/auth/v1` traffic is routed to the owner's GoTrue runtime.
 
 In local mode, we spin up unique `postrust` and `gotrue` processes dynamically using `systemd` templates (`supacloud-postrust@.service` and `supacloud-gotrue@.service`):
-- They bind to unique deterministically generated ports (e.g., PostgREST starts from 3100, GoTrue starts from 4100).
+- They bind to unique deterministically generated ports (e.g., Postrust starts from 3100, GoTrue starts from 4100).
 - They connect securely to the tenant's isolated Postgres database (`supa_<ref>`) using unique credentials.
 - They possess isolated `JWT_SECRET`s to ensure cryptographic boundary security (users from Tenant A cannot authenticate into Tenant B).
-- PostgREST now has a component-level lifecycle controller in Management API: `pausePostgrest`, `resumePostgrest`, `statusPostgrest`, and `restartPostgrest`.
-- Desired state is stored per project in dedicated `projects.postgrest_*` metadata columns and is reconciled to actual systemd state in the runtime worker.
-- PostgREST-only lifecycle actions do not restart GoTrue, so REST-only repairs do not disturb authentication traffic.
+- Postrust now has a component-level lifecycle controller in Management API: `pausePostrust`, `resumePostrust`, `statusPostrust`, and `restartPostrust`.
+- Desired state is stored per project in dedicated `projects.postrust_*` metadata columns and is reconciled to actual systemd state in the runtime worker.
+- Postrust-only lifecycle actions do not restart GoTrue, so REST-only repairs do not disturb authentication traffic.
 
 In SupAuth shared mode:
 
@@ -60,7 +60,7 @@ In SupAuth shared mode:
 - local project databases remain the authority for business data, project membership, profiles, and RLS; application tables should reference the verified JWT `sub` as an external identity rather than treating local `auth.users` as the user authority
 - disabling shared mode restores per-project GoTrue only after the operator has planned user/config migration; SupaCloud does not silently copy global users into tenant databases
 - the owner must use ES256 or RS256 signing so dependents can verify public JWKS without receiving the owner's private key; enabling shared mode with HS256-only owner signing is rejected
-- shared dependents use only the SupAuth owner plus their legacy API-key verification material; a dependent `third_party_auth` issuer is not admitted while shared mode is enabled because PostgREST cannot bind payload claims to key provenance
+- shared dependents use only the SupAuth owner plus their legacy API-key verification material; a dependent `third_party_auth` issuer is not admitted while shared mode is enabled because Postrust cannot bind payload claims to key provenance
 - official Realtime tenant auth currently accepts a single HS256 secret rather than JWKS, so authenticated Realtime subscriptions are explicitly unsupported for shared dependents until the upstream runtime supports asymmetric JWKS
 
 This prevents duplicate authentication authorities and avoids exposing the shared global user directory through every tenant's Studio panel.
@@ -106,7 +106,7 @@ Storage object listing is paginated and sorted in SQL rather than loading full o
 ### 6. Realtime API & Admin Console
 - **Realtime (Rust gateway)**: The hosted default. It consumes each tenant's logical replication slot. `SUPACLOUD_REALTIME_ENGINE=container` is the explicit Elixir rollback and is not started otherwise. Recommended to remain a shared premium feature or require dedicated high-tier clusters.
 - **Web Console (SVAdmin Hybrid Mount)**: The central dashboard (`web-console`) is fully multi-tenant aware via URL routing parameter `[ref]`. It acts as the Host/SuperAdmin dashboard, but internally relies on the `@svadmin/core` `DataProvider`. When standard CRUD is requested (e.g. Auth Users or DB Tables), the root `+layout.svelte` dynamically bridges SvelteKit routing into SVAdmin's resources array. 
-  - This allows the UI to render `svadmin` `<AutoTable>` and `useList` hooks seamlessly while hitting RESTful routes securely proxied to the tenant specific GoTrue / PostgREST instances via the Caddy gateway.
+  - This allows the UI to render `svadmin` `<AutoTable>` and `useList` hooks seamlessly while hitting RESTful routes securely proxied to the tenant specific GoTrue / Postrust instances via the Caddy gateway.
 
 ### 7. Edge Function Preheating ⭐ Implemented
 When a function is deployed via the Management API:
@@ -129,12 +129,12 @@ When a function is deployed via the Management API:
 
 ### authenticator Role CONNECT Privilege
 
-`DatabaseService` creates the project `authenticator_<ref>` role and grants `CONNECT` on that project's database. PostgREST needs this. The same provision revokes `CONNECT` from `PUBLIC` and from `supabase_realtime_admin`.
+`DatabaseService` creates the project `authenticator_<ref>` role and grants `CONNECT` on that project's database. Postrust needs this. The same provision revokes `CONNECT` from `PUBLIC` and from `supabase_realtime_admin`.
 
 ### What is actually isolated
 
-- Each project has its own database (`supa_<ref>`), login role (`role_<ref>`), and PostgREST authenticator (`authenticator_<ref>`).
-- `anon`, `authenticated`, and `service_role` are cluster-global `NOLOGIN` roles. PostgREST switches into them with `SET ROLE` after connecting as that project's authenticator. Renaming them per project would be a breaking migration for official PostgREST, GoTrue, and RLS policies, and this release does not do it.
+- Each project has its own database (`supa_<ref>`), login role (`role_<ref>`), and Postrust authenticator (`authenticator_<ref>`).
+- `anon`, `authenticated`, and `service_role` are cluster-global `NOLOGIN` roles. Postrust switches into them with `SET ROLE` after connecting as that project's authenticator. Renaming them per project would be a breaking migration for the PostgREST-compatible runtime, GoTrue, and RLS policies, and this release does not do it.
 - Pigsty HBA admits loopback `authenticator_<ref>` and `role_<ref>` only when that login is a member of the NOLOGIN role named exactly as the database (`samerole`), then rejects other loopback logins of those name patterns. PostgreSQL still matches the user and database fields separately, so an older `/^supa_/` regex does not pair them. Pigsty owns `pg_hba.conf` and can regenerate an unpaired pattern; re-apply with `ensure_pigsty_tenant_hba_rule` after the membership grant. The `CONNECT` grant remains a second, weaker control. See the [operator checklist](self-hosted-stable-baseline.md).
 - `supabase_auth_admin` and `supabase_admin` are still cluster-global `LOGIN` roles that use the cluster database password and are granted `CONNECT` on every tenant database. GoTrue connects as `supabase_auth_admin`. Realtime CDC connects as `supabase_admin`. A leaked cluster password can therefore open every tenant database as those roles. Per-project passwords for those role names are impossible: a PostgreSQL role has one password for the whole cluster. `GET /v1/system/cluster-login-audit` and `log_connections` record which of these roles connected where. That audit is not isolation.
 - The share of production websocket traffic on the Realtime listener (port 4000, Rust gateway by default) is uncounted. Record it in the [stable baseline measurement table](self-hosted-stable-baseline.md). Do not state a percentage until that row is filled. Merging the installer default is not a production cutover.

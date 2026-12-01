@@ -45,16 +45,16 @@ describe("TenantRuntimeService secret handling", () => {
     expect(source).not.toContain("releases/latest");
     expect(source).not.toContain("Install it manually: curl");
     expect(source).toContain("tenant_runtime.sh");
-    expect(source).toContain("ensure_postgrest");
+    expect(source).toContain("ensure_postrust");
     expect(source).toContain("ensure_gotrue");
   });
 
   test("requires the configured Postrust path instead of accepting any PATH binary", () => {
-    expect(source).toContain("const hasPgrstBin = await Bun.file(this.POSTGREST_BIN).exists();");
+    expect(source).toContain("const hasPgrstBin = await Bun.file(this.POSTRUST_BIN).exists();");
     expect(source).not.toContain("which postrust");
   });
 
-  test("injects third-party issuer keys into the tenant PostgREST verifier", () => {
+  test("injects third-party issuer keys into the tenant Postrust verifier", () => {
     expect(source).toContain("resolveProjectJwtVerificationMaterial(projectConfig, project.jwt_secret)");
     expect(source).toContain("jwt-aud =");
     expect(source).toContain("client_id_claim");

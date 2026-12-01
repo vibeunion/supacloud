@@ -19,8 +19,8 @@ type ReleaseOperation =
     | "release.logical_backup.status"
     | "release.logical_backup.create"
     | "release.logical_backup.restore"
-    | "release.postgrest.status"
-    | "release.postgrest.restart"
+    | "release.postrust.status"
+    | "release.postrust.restart"
     | "release.release_canary.fixture_stage_replay"
     | "release.release_canary.fixture_disable_replay"
     | "release.scope_inspect"
@@ -52,7 +52,7 @@ type VerifiedLogicalBackup = {
     sha256: string;
 };
 
-type ReleasePostgrestStatus = {
+type ReleasePostrustStatus = {
     desired: "running" | "stopped";
     actual: "running" | "stopped" | "starting" | "error";
     health: "healthy" | "unhealthy" | "unknown";
@@ -246,33 +246,33 @@ function readInventoryFailure(
     return null;
 }
 
-function postgrestStatus(value: unknown): ReleasePostgrestStatus | null {
+function postrustStatus(value: unknown): ReleasePostrustStatus | null {
     if (!isRecord(value)
-        || value.component !== "postgrest"
+        || value.component !== "postrust"
         || !["running", "stopped"].includes(String(value.desired))
         || !["running", "stopped", "starting", "error"].includes(String(value.actual))
         || !["healthy", "unhealthy", "unknown"].includes(String(value.health))) return null;
     return {
-        desired: value.desired as ReleasePostgrestStatus["desired"],
-        actual: value.actual as ReleasePostgrestStatus["actual"],
-        health: value.health as ReleasePostgrestStatus["health"],
+        desired: value.desired as ReleasePostrustStatus["desired"],
+        actual: value.actual as ReleasePostrustStatus["actual"],
+        health: value.health as ReleasePostrustStatus["health"],
     };
 }
 
-async function readPostgrestStatus(
+async function readPostrustStatus(
     http: HttpTransport,
     projectRef: string,
-): Promise<{ response: HttpResult<unknown>; status: ReleasePostgrestStatus | null }> {
-    const response = await http.get(`${endpoint(projectRef)}/services/postgrest/status`, {
+): Promise<{ response: HttpResult<unknown>; status: ReleasePostrustStatus | null }> {
+    const response = await http.get(`${endpoint(projectRef)}/services/postrust/status`, {
         maxJsonBytes: MUTATION_MAX_BYTES,
         responseTimeoutMs: RELEASE_READ_RESPONSE_TIMEOUT_MS,
     });
-    return { response, status: response.ok && response.status === 200 ? postgrestStatus(response.data) : null };
+    return { response, status: response.ok && response.status === 200 ? postrustStatus(response.data) : null };
 }
 
-function readPostgrestFailure(
+function readPostrustFailure(
     operation: ReleaseOperation,
-    read: { response: HttpResult<unknown>; status: ReleasePostgrestStatus | null },
+    read: { response: HttpResult<unknown>; status: ReleasePostrustStatus | null },
 ): ReleaseControlToolResponse | null {
     if (!read.response.ok) return httpFailure(operation, read.response);
     return read.response.status === 200 && read.status
@@ -282,7 +282,7 @@ function readPostgrestFailure(
 
 function isRestartReceipt(value: unknown): boolean {
     return isRecord(value)
-        && value.service === "postgrest"
+        && value.service === "postrust"
         && value.action === "restart"
         && value.success === true;
 }
@@ -857,7 +857,7 @@ export function registerReleaseTools(
     const localActions = ["scope_inspect", "scope_rebind", "scope_create", "contract_plan"] as const;
     const remoteActions = [
         "logical_backup_list", "logical_backup_status", "logical_backup_create", "logical_backup_restore",
-        "postgrest_status", "postgrest_restart",
+        "postrust_status", "postrust_restart",
         "release_canary_fixture_stage_replay", "release_canary_fixture_disable_replay",
     ] as const;
     const allActions = [...remoteActions, ...localActions] as const;
@@ -1017,12 +1017,12 @@ export function registerReleaseTools(
                     backup: publicBackup(selectedBackup),
                 });
             }
-            if (action === "postgrest_status") {
-                const read = await readPostgrestStatus(http, projectRef);
-                const failure = readPostgrestFailure("release.postgrest.status", read);
-                return failure ?? releaseControlSuccess("release.postgrest.status", {
+            if (action === "postrust_status") {
+                const read = await readPostrustStatus(http, projectRef);
+                const failure = readPostrustFailure("release.postrust.status", read);
+                return failure ?? releaseControlSuccess("release.postrust.status", {
                     project_ref: projectRef,
-                    postgrest: read.status!,
+                    postrust: read.status!,
                 });
             }
             if (action === "release_canary_fixture_stage_replay") {
@@ -1091,22 +1091,22 @@ export function registerReleaseTools(
                     pending: false,
                 });
             }
-            if (action !== "postgrest_restart") throw new Error("Unknown release control action");
-            const mutation = await http.postReleaseMutation(`${endpoint(projectRef)}/services/postgrest/restart`);
-            const read = await readPostgrestStatus(http, projectRef);
+            if (action !== "postrust_restart") throw new Error("Unknown release control action");
+            const mutation = await http.postReleaseMutation(`${endpoint(projectRef)}/services/postrust/restart`);
+            const read = await readPostrustStatus(http, projectRef);
             if (!mutation.ok || mutation.status !== 200) {
-                return mutationFailure("release.postgrest.restart", mutation);
+                return mutationFailure("release.postrust.restart", mutation);
             }
-            const readFailure = readPostgrestFailure("release.postgrest.restart", read);
+            const readFailure = readPostrustFailure("release.postrust.restart", read);
             if (!isRestartReceipt(mutation.data) || readFailure
                 || read.status!.desired !== "running"
                 || read.status!.actual !== "running"
                 || read.status!.health !== "healthy") {
-                return releaseControlFailure("release.postgrest.restart", "OUTCOME_UNKNOWN", mutation.status);
+                return releaseControlFailure("release.postrust.restart", "OUTCOME_UNKNOWN", mutation.status);
             }
-            return releaseControlSuccess("release.postgrest.restart", {
+            return releaseControlSuccess("release.postrust.restart", {
                 project_ref: projectRef,
-                postgrest: read.status,
+                postrust: read.status,
             });
         },
     );

@@ -130,23 +130,23 @@ test("ownership assistance reports warnings and preserves structured evidence", 
   const selectWarning = warnings.find(item => item.message.includes("public.items.select"));
   const insertWarning = warnings.find(item => item.message.includes("public.items.insert"));
   expect(selectWarning).toMatchObject({
-    message: expect.stringContaining("suggested owner postgrest-data-api"),
+    message: expect.stringContaining("suggested owner postrust-data-api"),
     evidence: expect.arrayContaining([
       expect.objectContaining({ kind: "grant", role: "authenticated", privilege: "SELECT" }),
-      expect.objectContaining({ kind: "suggestion", owner: "postgrest-data-api" }),
+      expect.objectContaining({ kind: "suggestion", owner: "postrust-data-api" }),
     ]),
   });
   expect(insertWarning).toMatchObject({
     message: expect.stringContaining("ambiguous"),
     suggestion: expect.stringContaining("supacloud db operation-ownership suggest"),
     evidence: expect.arrayContaining([expect.objectContaining({
-      kind: "suggestion", candidates: ["durable-command", "postgrest-data-api"],
+      kind: "suggestion", candidates: ["durable-command", "postrust-data-api"],
     })]),
   });
 
   const ownership = ["select", "insert", "update", "delete"].map(operation => ({
     table: "public.items", operation,
-    owner: operation === "select" ? "postgrest-data-api" : "durable-command",
+    owner: operation === "select" ? "postrust-data-api" : "durable-command",
   }));
   await writeModules([declared("items", ownership, [])]);
   expect((await checkDatabaseGovernance(root, assist))
@@ -193,7 +193,7 @@ test("compiler rejects conflicting table operation ownership before catalog reco
   const writeModules = async (values: unknown[]) => {
     await writeFile(join(root, "db/modules.mjs"), fakeTransport + `export default ${JSON.stringify(values)};`);
   };
-  await writeModules([owned("reader", "postgrest-data-api"), owned("writer", "durable-command")]);
+  await writeModules([owned("reader", "postrust-data-api"), owned("writer", "durable-command")]);
   expect(await checkDatabaseGovernance(root, options.databaseGovernance)).toEqual([
     expect.objectContaining({
       severity: "error",
@@ -201,7 +201,7 @@ test("compiler rejects conflicting table operation ownership before catalog reco
       message: expect.stringContaining("public.items.select"),
     }),
   ]);
-  await writeModules([owned("reader", "postgrest-data-api"), owned("reader-two", "postgrest-data-api")]);
+  await writeModules([owned("reader", "postrust-data-api"), owned("reader-two", "postrust-data-api")]);
   expect(await checkDatabaseGovernance(root, options.databaseGovernance)).toEqual([]);
 });
 

@@ -220,14 +220,14 @@ export class TaskWorker {
                     if (process.env.TEST_FIXED_JWT_SECRET) {
                         logger.info(`[TaskWorker] Running in CI mode, skipping actual runtime provision for ${project_ref}`);
                         await projectRepository.updateConfig(project_ref, mergeProjectConfig(project.config, {
-                            postgrest_port: 3000,
+                            postrust_port: 3000,
                             gotrue_port: 9999,
                             realtime_port: 4000
                         }));
                         return true;
                     }
 
-                    // Start tenant-specific PostgREST process
+                    // Start tenant-specific Postrust process
                     const startRes = await databaseService.startRuntime(project_ref);
                     if (!startRes.success) {
                         logger.error(`[TaskWorker] provision_runtime failed for ${project_ref}`, {
@@ -242,7 +242,7 @@ export class TaskWorker {
                     const port = portMatch ? portMatch[1] : "";
                     const gotruePort = gotruePortMatch ? gotruePortMatch[1] : "";
                     if (!port || !gotruePort) {
-                        logger.error(`[TaskWorker] Cannot determine PostgREST/GoTrue port for ${project_ref}`);
+                        logger.error(`[TaskWorker] Cannot determine Postrust/GoTrue port for ${project_ref}`);
                         return false;
                     }
 
@@ -255,7 +255,7 @@ export class TaskWorker {
 
                     // Save ports to project config
                     await projectRepository.updateConfig(project_ref, mergeProjectConfig(project.config, {
-                        postgrest_port: parseInt(port),
+                        postrust_port: parseInt(port),
                         gotrue_port: parseInt(gotruePort),
                     }));
 
@@ -369,7 +369,7 @@ export class TaskWorker {
 
                 case "cleanup_runtime": {
                     if (process.env.TEST_FIXED_JWT_SECRET) return true;
-                    // Stop tenant PostgREST + GoTrue processes and clean config files
+                    // Stop tenant Postrust + GoTrue processes and clean config files
                     await tenantRuntimeService.stopRuntime(project_ref);
                     // Remove gateway routes.
                     try {

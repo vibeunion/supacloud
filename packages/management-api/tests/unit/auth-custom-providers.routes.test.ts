@@ -29,7 +29,7 @@ function project() {
     s3_secret_key: null,
     region: "local",
     status: "active",
-    config: { postgrest_port: 3321, gotrue_port: 4321 },
+    config: { postrust_port: 3321, gotrue_port: 4321 },
     created_at: new Date(),
     updated_at: new Date(),
     deleted_at: null,

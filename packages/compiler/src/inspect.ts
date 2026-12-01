@@ -30,14 +30,14 @@ export interface ContextPack {
     eventComposition: "rxjs";
     angularHost: "@supacloud/app/angular";
     cancellation: "explicit-owner-signal";
-    readTransport: "postgrest-supabase-js";
+    readTransport: "postrust-supabase-js";
     /**
      * Write paths on the one PostgreSQL database.
-     * ordinaryCrud is PostgREST and @supabase/supabase-js for low-risk CRUD.
+     * ordinaryCrud is Postrust and @supabase/supabase-js for low-risk CRUD.
      * compilerLane is the compiler-application Command boundary.
      */
     writeTransport: {
-      ordinaryCrud: "postgrest-supabase-js";
+      ordinaryCrud: "postrust-supabase-js";
       compilerLane: "model-command";
       governedSql: "governed-sql";
       legacyRpc: "legacy-rpc";
@@ -211,9 +211,9 @@ export function createContextPack(graph: ApplicationGraph, subject: string, snap
       eventComposition: "rxjs",
       angularHost: "@supacloud/app/angular",
       cancellation: "explicit-owner-signal",
-      readTransport: "postgrest-supabase-js",
+      readTransport: "postrust-supabase-js",
       writeTransport: {
-        ordinaryCrud: "postgrest-supabase-js",
+        ordinaryCrud: "postrust-supabase-js",
         compilerLane: "model-command",
         governedSql: "governed-sql",
         legacyRpc: "legacy-rpc",

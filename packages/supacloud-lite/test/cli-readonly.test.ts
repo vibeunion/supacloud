@@ -39,7 +39,7 @@ describe('read-only CLI commands', () => {
       durable_workflows: 'supported',
       commands: 'supported',
       artifacts: 'supported',
-      postgrest_schema_config: 'static',
+      postrust_schema_config: 'static',
       logical_replication: 'unsupported',
       powersync_source: 'unsupported',
     })

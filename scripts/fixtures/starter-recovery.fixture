@@ -113,7 +113,7 @@ test("real database receipts and compiled GET route enforce current identity wit
       getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); },
       removeItem: key => { values.delete(key); },
     }, { projectId: "starter-test", tenantId: "starter-test", applicationId: "reviews", subject: "owner" });
-    // This test scopes list refresh to its database assertion; PostgREST has a separate fixture.
+    // This test scopes list refresh to its database assertion; Postrust has a separate fixture.
     const clientTransport = { ...transport, list: async () => [] };
     const firstClient = createReviewClient(clientTransport, pending);
     await firstClient.approve({ id: lostId, state: "draft", version: 1 });

@@ -6,8 +6,8 @@ import { Errors, Value } from "typebox/value";
 /**
  * Compiler-owned binding of REST and GraphQL to one ZenStack schema.
  *
- * The ZModel is the schema owner. PostgREST, Postrust, and the Lite Data API
- * are PostgREST-compatible REST execution surfaces. They do not own the schema.
+ * The ZModel is the schema owner. Postrust and the Lite Data API are
+ * PostgREST-compatible REST execution surfaces. They do not own the schema.
  * Public GraphQL is the Postrust Hasura dialect at `/graphql/v1`, rewritten to
  * `/v1/graphql` on the tenant REST port. This module records that binding and
  * the projection status of row policies. It does not emit REST types, GraphQL
@@ -30,7 +30,7 @@ export const DATA_PLANE_ROLES: ["anon", "authenticated", "service_role"] = ["ano
 
 export const CLUSTER_LOGIN_ROLES: ["supabase_auth_admin", "supabase_admin"] = ["supabase_auth_admin", "supabase_admin"];
 
-export const REST_EXECUTION_SURFACES = ["postgrest", "postrust", "lite"] as const;
+export const REST_EXECUTION_SURFACES = ["postrust", "lite"] as const;
 
 export type RestExecutionSurface = (typeof REST_EXECUTION_SURFACES)[number];
 
@@ -120,7 +120,7 @@ const incompletePolicy = Type.Object({
   hash: Type.Null(),
   reason: Type.String({ minLength: 1, maxLength: 200 }),
 }, closed);
-function restSurface<Execution extends "postgrest" | "postrust" | "lite", Serves extends boolean>(
+function restSurface<Execution extends "postrust" | "lite", Serves extends boolean>(
   execution: Execution,
   servesPublicRest: Serves,
 ) {
@@ -164,8 +164,7 @@ export const dataCatalogDocumentSchema = Type.Object({
     emittedRowPolicy: Type.Boolean(),
   }, closed),
   rest: Type.Union([
-    restSurface("postgrest", true),
-    restSurface("postrust", false),
+    restSurface("postrust", true),
     restSurface("lite", false),
   ]),
   graphql: Type.Object({
@@ -678,7 +677,7 @@ function assertSchemaPath(schemaPath: string): void {
 
 function assertRestExecution(value: string): asserts value is RestExecutionSurface {
   if (!(REST_EXECUTION_SURFACES as readonly string[]).includes(value)) {
-    fail("catalog.restExecution must be postgrest, postrust, or lite. Postrust executes PostgREST-compatible REST and does not own GraphQL.");
+    fail("catalog.restExecution must be postrust or lite. Postrust executes PostgREST-compatible REST and does not own GraphQL.");
   }
 }
 
@@ -774,7 +773,7 @@ export async function compileDataCatalog(input: CompileDataCatalogInput): Promis
       executionIsSchemaOwner: false,
       contract: "postgrest-compatible",
       execution: input.restExecution,
-      servesPublicRest: input.restExecution === "postgrest",
+      servesPublicRest: input.restExecution === "postrust",
       generatedFromCatalog: false,
       openApi: "not-emitted",
     },
@@ -826,7 +825,7 @@ export function parseDataCatalogConfig(value: unknown, directory: string): DataC
   if (typeof schema !== "string") fail("catalog.schema must be a relative .zmodel path");
   relativeZModel(schema);
   if (typeof restExecution !== "string") {
-    fail("catalog.restExecution must be postgrest, postrust, or lite. Postrust executes PostgREST-compatible REST and does not own GraphQL.");
+    fail("catalog.restExecution must be postrust or lite. Postrust executes PostgREST-compatible REST and does not own GraphQL.");
   }
   assertRestExecution(restExecution);
   const absolute = resolve(directory, schema);

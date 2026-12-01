@@ -1,15 +1,15 @@
 // @supacloud-test-isolate
 import { expect, mock, test } from "bun:test";
 import {
-  InvalidPostgrestObservationError, InvalidPostgrestStatusRecordError,
-  parsePostgrestObservation, parsePostgrestStatusRecord, PostgrestObservationConflictError,
-  InvalidPostgrestObservationReceiptError, parsePostgrestObservationReceipt,
-  InvalidPostgrestRuntimeTargetError, parsePostgrestRuntimeTarget,
+  InvalidPostrustObservationError, InvalidPostrustStatusRecordError,
+  parsePostrustObservation, parsePostrustStatusRecord, PostrustObservationConflictError,
+  InvalidPostrustObservationReceiptError, parsePostrustObservationReceipt,
+  InvalidPostrustRuntimeTargetError, parsePostrustRuntimeTarget,
 } from "../../src/services/tenant-runtime-status-record";
 import { withNativePostgres } from "../helpers/native-postgres";
 
 const instant = "2026-09-10T00:00:00.000Z";
-const base = { ref: "fixture", status: "active", postgrest_desired: "running", updated_at: instant, postgrest_row_revision: "1" };
+const base = { ref: "fixture", status: "active", postrust_desired: "running", updated_at: instant, postrust_row_revision: "1" };
 const invalidObservations: unknown[] = [
   null, {}, [], { actual: "running", health: "healthy" },
   { actual: "unknown", health: "unknown", last_error: null },
@@ -29,39 +29,39 @@ const invalidTargets: Array<{ port: unknown; unit: unknown }> = [
 
 test("runtime targets require numeric ports and the current project's canonical unit", () => {
   for (const port of [1, 54321, 65535]) {
-    expect(parsePostgrestRuntimeTarget(port, validUnit, "fixture")).toEqual({ port, unit: validUnit });
+    expect(parsePostrustRuntimeTarget(port, validUnit, "fixture")).toEqual({ port, unit: validUnit });
   }
   for (const { port, unit } of invalidTargets) {
-    expect(() => parsePostgrestRuntimeTarget(port, unit, "fixture")).toThrow(InvalidPostgrestRuntimeTargetError);
+    expect(() => parsePostrustRuntimeTarget(port, unit, "fixture")).toThrow(InvalidPostrustRuntimeTargetError);
   }
   for (const ref of ["", "../fixture", "fixture\n", "x".repeat(129)]) {
-    expect(() => parsePostgrestRuntimeTarget(54321, `supacloud-postrust@${ref}`, ref))
-      .toThrow(InvalidPostgrestRuntimeTargetError);
+    expect(() => parsePostrustRuntimeTarget(54321, `supacloud-postrust@${ref}`, ref))
+      .toThrow(InvalidPostrustRuntimeTargetError);
   }
   let coercions = 0;
   const object = { toString() { coercions++; return validUnit; } };
-  expect(() => parsePostgrestRuntimeTarget(54321, object, "fixture")).toThrow(InvalidPostgrestRuntimeTargetError);
+  expect(() => parsePostrustRuntimeTarget(54321, object, "fixture")).toThrow(InvalidPostrustRuntimeTargetError);
   expect(coercions).toBe(0);
 });
 
 test("observation receipts bind persisted fields and require confirmed database timestamps", () => {
   const expected = { desired: "running", actual: "running", health: "healthy", port: 54321, last_error: null } as const;
   const receipt = {
-    ...base, deleted_at: null, postgrest_actual: "running", postgrest_health: "healthy",
-    postgrest_port: 54321, postgrest_last_error: null, postgrest_updated_at: instant,
+    ...base, deleted_at: null, postrust_actual: "running", postrust_health: "healthy",
+    postrust_port: 54321, postrust_last_error: null, postrust_updated_at: instant,
     observation_time_matches: true,
   };
-  expect(parsePostgrestObservationReceipt(receipt, "fixture", expected))
+  expect(parsePostrustObservationReceipt(receipt, "fixture", expected))
     .toEqual({ updatedAt: instant, lastReconciledAt: null });
   for (const change of [
-    { ref: "other" }, { deleted_at: instant }, { postgrest_desired: "stopped" },
-    { postgrest_actual: "starting" }, { postgrest_health: "unknown" },
-    { postgrest_port: "54321" }, { postgrest_port: 54322 }, { postgrest_port: 0 },
-    { postgrest_last_error: "wrong error" }, { postgrest_updated_at: null },
+    { ref: "other" }, { deleted_at: instant }, { postrust_desired: "stopped" },
+    { postrust_actual: "starting" }, { postrust_health: "unknown" },
+    { postrust_port: "54321" }, { postrust_port: 54322 }, { postrust_port: 0 },
+    { postrust_last_error: "wrong error" }, { postrust_updated_at: null },
     { observation_time_matches: false }, { observation_time_matches: null },
   ]) {
-    expect(() => parsePostgrestObservationReceipt({ ...receipt, ...change }, "fixture", expected))
-      .toThrow(InvalidPostgrestObservationReceiptError);
+    expect(() => parsePostrustObservationReceipt({ ...receipt, ...change }, "fixture", expected))
+      .toThrow(InvalidPostrustObservationReceiptError);
   }
 });
 
@@ -72,56 +72,56 @@ test("observations require valid state combinations and detached own data", () =
     { actual: "starting", health: "unknown", last_error: null },
     { actual: "error", health: "unhealthy", last_error: "probe failed" },
   ]) {
-    expect(parsePostgrestObservation(observation)).toEqual(observation);
+    expect(parsePostrustObservation(observation)).toEqual(observation);
   }
   for (const observation of invalidObservations) {
-    expect(() => parsePostgrestObservation(observation)).toThrow(InvalidPostgrestObservationError);
+    expect(() => parsePostrustObservation(observation)).toThrow(InvalidPostrustObservationError);
   }
   let getters = 0;
   const accessor = Object.defineProperty({}, "actual", { get() { getters++; return "running"; } });
-  expect(() => parsePostgrestObservation(accessor)).toThrow(InvalidPostgrestObservationError);
+  expect(() => parsePostrustObservation(accessor)).toThrow(InvalidPostrustObservationError);
   expect(getters).toBe(0);
   const original = { actual: "running", health: "healthy", last_error: null };
-  const snapshot = parsePostgrestObservation(original);
+  const snapshot = parsePostrustObservation(original);
   original.health = "unhealthy";
   expect(snapshot.health).toBe("healthy");
 });
 
 test("status metadata preserves canonical dates and only falls back for missing timestamps", () => {
   const date = new Date(instant);
-  const captured = parsePostgrestStatusRecord({
-    ...base, postgrest_updated_at: date, postgrest_last_reconciled_at: instant, postgrest_last_error: "previous error",
+  const captured = parsePostrustStatusRecord({
+    ...base, postrust_updated_at: date, postrust_last_reconciled_at: instant, postrust_last_error: "previous error",
   }, "fixture");
   date.setTime(0);
   expect(captured).toEqual({
     desired: "running", revision: "1", updatedAt: instant, lastReconciledAt: instant, lastError: "previous error",
   });
-  expect(parsePostgrestStatusRecord({ ...base, postgrest_updated_at: null }, "fixture")).toEqual({
+  expect(parsePostrustStatusRecord({ ...base, postrust_updated_at: null }, "fixture")).toEqual({
     desired: "running", revision: "1", updatedAt: instant, lastReconciledAt: null, lastError: null,
   });
-  expect(parsePostgrestStatusRecord({
-    ref: "fixture", postgrest_desired: "stopped", postgrest_row_revision: "1",
+  expect(parsePostrustStatusRecord({
+    ref: "fixture", postrust_desired: "stopped", postrust_row_revision: "1",
   }, "fixture")).toEqual({ desired: "stopped", revision: "1", updatedAt: null, lastReconciledAt: null, lastError: null });
 });
 
 test("status metadata rejects foreign, malformed and accessor-backed records", () => {
   const invalid: unknown[] = [
     undefined, null, [], { ...base, ref: "other" }, { ...base, ref: undefined },
-    { ...base, postgrest_desired: "unknown" }, { ...base, postgrest_last_error: 1 },
-    ...[undefined, null, 1, "", "01", "-1", "4294967296"].map(postgrest_row_revision => ({ ...base, postgrest_row_revision })),
-    ...["postgrest_updated_at", "updated_at", "postgrest_last_reconciled_at"].flatMap(field =>
+    { ...base, postrust_desired: "unknown" }, { ...base, postrust_last_error: 1 },
+    ...[undefined, null, 1, "", "01", "-1", "4294967296"].map(postrust_row_revision => ({ ...base, postrust_row_revision })),
+    ...["postrust_updated_at", "updated_at", "postrust_last_reconciled_at"].flatMap(field =>
       [false, 0, "", "not-a-date", "2026-02-30T00:00:00.000Z", "2026-09-10", new Date(NaN), {}]
         .map(value => ({ ...base, [field]: value }))),
   ];
   let getters = 0;
-  for (const key of ["ref", "postgrest_updated_at", "postgrest_last_error"]) {
+  for (const key of ["ref", "postrust_updated_at", "postrust_last_error"]) {
     invalid.push(Object.defineProperty({ ...base }, key, {
       get() { getters++; throw new Error("Private fixture details"); },
     }));
   }
   for (const row of invalid) {
-    expect(() => parsePostgrestStatusRecord(row, "fixture"))
-      .toThrow("Invalid persisted PostgREST status record");
+    expect(() => parsePostrustStatusRecord(row, "fixture"))
+      .toThrow("Invalid persisted Postrust status record");
   }
   expect(getters).toBe(0);
 });
@@ -140,7 +140,7 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
     let unitResult: (ref: string) => unknown = ref => `supacloud-postrust@${ref}`;
     const replacements: Record<string, unknown> = {
       getTenantPort: port,
-      postgrestController: { observe, unit: (ref: string) => unitResult(ref) },
+      postrustController: { observe, unit: (ref: string) => unitResult(ref) },
     };
     const originals = new Map<string, PropertyDescriptor | undefined>();
     for (const [key, value] of Object.entries(replacements)) {
@@ -151,25 +151,25 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
       await database.unsafe(`
         CREATE TABLE projects (
           ref text PRIMARY KEY, status text, deleted_at timestamptz,
-          postgrest_desired text, postgrest_actual text, postgrest_health text,
-          postgrest_port integer, postgrest_last_error text,
-          postgrest_updated_at timestamptz, postgrest_last_reconciled_at timestamptz,
+          postrust_desired text, postrust_actual text, postrust_health text,
+          postrust_port integer, postrust_last_error text,
+          postrust_updated_at timestamptz, postrust_last_reconciled_at timestamptz,
           dataplane_desired text, dataplane_actual text, dataplane_health text,
           dataplane_port integer, dataplane_last_error text, dataplane_updated_at timestamptz,
           updated_at timestamptz
         );
-        INSERT INTO projects(ref, status, postgrest_desired, updated_at, postgrest_last_error) VALUES
+        INSERT INTO projects(ref, status, postrust_desired, updated_at, postrust_last_error) VALUES
           ('fixture', 'active', 'running', '2026-09-10T00:00:00Z', 'stale runtime error'),
           ('invalid', 'active', 'unknown', '2026-09-10T00:00:00Z', NULL),
           ('bad-legacy', 'UNKNOWN', NULL, '2026-09-10T00:00:00Z', NULL);
-        INSERT INTO projects(ref, status, postgrest_desired, deleted_at) VALUES
+        INSERT INTO projects(ref, status, postrust_desired, deleted_at) VALUES
           ('deleted', 'active', 'running', NOW());
       `);
       const before = Array.from(await database`
         SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
       `);
       for (const ref of ["missing", "invalid", "bad-legacy", "deleted"]) {
-        await expect(tenantRuntimeService.statusPostgrest(ref)).rejects.toBeInstanceOf(InvalidPostgrestStatusRecordError);
+        await expect(tenantRuntimeService.statusPostrust(ref)).rejects.toBeInstanceOf(InvalidPostrustStatusRecordError);
       }
       expect(port).not.toHaveBeenCalled();
       expect(observe).not.toHaveBeenCalled();
@@ -181,8 +181,8 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
         for (const target of invalidTargets) {
           resolvedPort = target.port;
           unitResult = () => target.unit;
-          await expect(tenantRuntimeService.statusPostgrest("fixture"))
-            .rejects.toBeInstanceOf(InvalidPostgrestRuntimeTargetError);
+          await expect(tenantRuntimeService.statusPostrust("fixture"))
+            .rejects.toBeInstanceOf(InvalidPostrustRuntimeTargetError);
           expect(observe).not.toHaveBeenCalled();
           expect(Array.from(await database`
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
@@ -194,8 +194,8 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
       }
       for (const invalid of invalidObservations) {
         observation = invalid;
-        await expect(tenantRuntimeService.statusPostgrest("fixture"))
-          .rejects.toBeInstanceOf(InvalidPostgrestObservationError);
+        await expect(tenantRuntimeService.statusPostrust("fixture"))
+          .rejects.toBeInstanceOf(InvalidPostrustObservationError);
         expect(Array.from(await database`
           SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
         `)).toEqual(before);
@@ -204,7 +204,7 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
       port.mockClear();
       observe.mockClear();
       observation = { actual: "running", health: "healthy", last_error: null };
-      const status = await tenantRuntimeService.statusPostgrest("fixture");
+      const status = await tenantRuntimeService.statusPostrust("fixture");
       expect(status).toMatchObject({
         desired: "running", actual: "running", health: "healthy",
         port: 54321, unit: validUnit, last_error: null,
@@ -212,41 +212,41 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
       expect(port).toHaveBeenCalledTimes(1);
       expect(observe).toHaveBeenCalledWith("fixture", 54321);
       expect(Array.from(await database`
-        SELECT postgrest_actual, postgrest_health, postgrest_port, postgrest_last_error,
-          postgrest_updated_at IS NOT NULL AS observed FROM projects WHERE ref = 'fixture'
+        SELECT postrust_actual, postrust_health, postrust_port, postrust_last_error,
+          postrust_updated_at IS NOT NULL AS observed FROM projects WHERE ref = 'fixture'
       `)).toEqual([{
-        postgrest_actual: "running", postgrest_health: "healthy", postgrest_port: 54321,
-        postgrest_last_error: null, observed: true,
+        postrust_actual: "running", postrust_health: "healthy", postrust_port: 54321,
+        postrust_last_error: null, observed: true,
       }]);
       const storedTimeRows = Array.from(await database`
-        SELECT postgrest_updated_at FROM projects WHERE ref = 'fixture'
+        SELECT postrust_updated_at FROM projects WHERE ref = 'fixture'
       `);
-      const storedTime: unknown = storedTimeRows[0]?.postgrest_updated_at;
+      const storedTime: unknown = storedTimeRows[0]?.postrust_updated_at;
       expect(storedTime).toBeInstanceOf(Date);
       if (!(storedTime instanceof Date)) throw new Error("Expected native timestamp");
       expect(status.updated_at).toBe(storedTime.toISOString());
       observation = { actual: "error", health: "unhealthy", last_error: "current probe failed" };
-      expect(await tenantRuntimeService.statusPostgrest("fixture")).toMatchObject({
+      expect(await tenantRuntimeService.statusPostrust("fixture")).toMatchObject({
         actual: "error", health: "unhealthy", last_error: "current probe failed",
       });
       observation = { actual: "stopped", health: "unknown", last_error: null };
-      expect(await tenantRuntimeService.statusPostgrest("fixture")).toMatchObject({
+      expect(await tenantRuntimeService.statusPostrust("fixture")).toMatchObject({
         actual: "stopped", health: "unknown", last_error: null,
       });
       expect(Array.from(await database`
-        SELECT postgrest_actual, postgrest_last_error FROM projects WHERE ref = 'fixture'
-      `)).toEqual([{ postgrest_actual: "stopped", postgrest_last_error: null }]);
+        SELECT postrust_actual, postrust_last_error FROM projects WHERE ref = 'fixture'
+      `)).toEqual([{ postrust_actual: "stopped", postrust_last_error: null }]);
       for (const race of ["pause", "delete", "replace", "newer-observation"]) {
         const ref = `race-${race}`;
         await database`
-          INSERT INTO projects(ref, status, postgrest_desired, updated_at)
+          INSERT INTO projects(ref, status, postrust_desired, updated_at)
           VALUES (${ref}, 'active', 'running', NOW())
         `;
         let afterConcurrentChange: unknown;
         onObserve = async () => {
           if (race === "pause") {
             await database`
-              UPDATE projects SET status = 'paused', postgrest_desired = 'stopped' WHERE ref = ${ref}
+              UPDATE projects SET status = 'paused', postrust_desired = 'stopped' WHERE ref = ${ref}
             `;
           } else if (race === "delete") {
             await database`UPDATE projects SET deleted_at = NOW() WHERE ref = ${ref}`;
@@ -254,14 +254,14 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
             await database.begin(async transaction => {
               await transaction`DELETE FROM projects WHERE ref = ${ref}`;
               await transaction`
-                INSERT INTO projects(ref, status, postgrest_desired, updated_at)
+                INSERT INTO projects(ref, status, postrust_desired, updated_at)
                 VALUES (${ref}, 'paused', 'stopped', NOW())
               `;
             });
           } else {
             await database`
-              UPDATE projects SET postgrest_actual = 'error', postgrest_health = 'unhealthy',
-                postgrest_last_error = 'newer probe failure' WHERE ref = ${ref}
+              UPDATE projects SET postrust_actual = 'error', postrust_health = 'unhealthy',
+                postrust_last_error = 'newer probe failure' WHERE ref = ${ref}
             `;
           }
           afterConcurrentChange = Array.from(await database`
@@ -271,7 +271,7 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
         observation = { actual: "running", health: "healthy", last_error: null };
         observe.mockClear();
         try {
-          await expect(tenantRuntimeService.statusPostgrest(ref)).rejects.toBeInstanceOf(PostgrestObservationConflictError);
+          await expect(tenantRuntimeService.statusPostrust(ref)).rejects.toBeInstanceOf(PostrustObservationConflictError);
           expect(observe).toHaveBeenCalledTimes(1);
           expect(Array.from(await database`
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
@@ -281,7 +281,7 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
         }
       }
       await database`
-        INSERT INTO projects(ref, status, postgrest_desired, updated_at)
+        INSERT INTO projects(ref, status, postrust_desired, updated_at)
         VALUES ('concurrent-observers', 'active', 'running', NOW())
       `;
       let entrants = 0;
@@ -296,18 +296,18 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
       observe.mockClear();
       try {
         const outcomes = await Promise.allSettled([
-          tenantRuntimeService.statusPostgrest("concurrent-observers"),
-          tenantRuntimeService.statusPostgrest("concurrent-observers"),
+          tenantRuntimeService.statusPostrust("concurrent-observers"),
+          tenantRuntimeService.statusPostrust("concurrent-observers"),
         ]);
         expect(outcomes.filter(result => result.status === "fulfilled")).toHaveLength(1);
         const failures = outcomes.filter(result => result.status === "rejected");
         expect(failures).toHaveLength(1);
-        expect(failures[0]?.reason).toBeInstanceOf(PostgrestObservationConflictError);
+        expect(failures[0]?.reason).toBeInstanceOf(PostrustObservationConflictError);
         expect(observe).toHaveBeenCalledTimes(2);
         expect(Array.from(await database`
-          SELECT postgrest_actual, postgrest_health, postgrest_port FROM projects
+          SELECT postrust_actual, postrust_health, postrust_port FROM projects
           WHERE ref = 'concurrent-observers'
-        `)).toEqual([{ postgrest_actual: "running", postgrest_health: "healthy", postgrest_port: 54321 }]);
+        `)).toEqual([{ postrust_actual: "running", postrust_health: "healthy", postrust_port: 54321 }]);
       } finally {
         clearTimeout(releaseDeadline);
         releaseObservers();
@@ -322,20 +322,20 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
           CASE substring(OLD.ref from '^receipt-fault-(.*)$')
             WHEN 'ref' THEN NEW.ref := 'moved-' || OLD.ref;
             WHEN 'deleted' THEN NEW.deleted_at := NOW();
-            WHEN 'desired' THEN NEW.postgrest_desired := 'stopped';
-            WHEN 'actual' THEN NEW.postgrest_actual := 'error';
-            WHEN 'health' THEN NEW.postgrest_health := 'unknown';
-            WHEN 'port' THEN NEW.postgrest_port := 54322;
-            WHEN 'error' THEN NEW.postgrest_last_error := 'wrong error';
-            WHEN 'timestamp-null' THEN NEW.postgrest_updated_at := NULL;
+            WHEN 'desired' THEN NEW.postrust_desired := 'stopped';
+            WHEN 'actual' THEN NEW.postrust_actual := 'error';
+            WHEN 'health' THEN NEW.postrust_health := 'unknown';
+            WHEN 'port' THEN NEW.postrust_port := 54322;
+            WHEN 'error' THEN NEW.postrust_last_error := 'wrong error';
+            WHEN 'timestamp-null' THEN NEW.postrust_updated_at := NULL;
             WHEN 'timestamp-old' THEN
-              NEW.postgrest_updated_at := '2000-01-01T00:00:00Z';
-              NEW.updated_at := NEW.postgrest_updated_at;
+              NEW.postrust_updated_at := '2000-01-01T00:00:00Z';
+              NEW.updated_at := NEW.postrust_updated_at;
             ELSE RAISE EXCEPTION 'Unknown observation fixture fault';
           END CASE;
           RETURN NEW;
         END $$;
-        CREATE TRIGGER observation_receipt_fault BEFORE UPDATE OF postgrest_actual ON projects
+        CREATE TRIGGER observation_receipt_fault BEFORE UPDATE OF postrust_actual ON projects
           FOR EACH ROW EXECUTE FUNCTION corrupt_observation_receipt();
       `);
       let attempts = 0;
@@ -343,14 +343,14 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
         for (const fault of ["ref", "deleted", "desired", "actual", "health", "port", "error", "timestamp-null", "timestamp-old"]) {
           const ref = `receipt-fault-${fault}`;
           await database`
-            INSERT INTO projects(ref, status, postgrest_desired, updated_at)
+            INSERT INTO projects(ref, status, postrust_desired, updated_at)
             VALUES (${ref}, 'active', 'running', NOW())
           `;
           const beforeFault = Array.from(await database`
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
           `);
           observe.mockClear();
-          await expect(tenantRuntimeService.statusPostgrest(ref)).rejects.toBeInstanceOf(InvalidPostgrestObservationReceiptError);
+          await expect(tenantRuntimeService.statusPostrust(ref)).rejects.toBeInstanceOf(InvalidPostrustObservationReceiptError);
           expect(observe).toHaveBeenCalledTimes(1);
           expect(Array.from(await database`
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
@@ -373,15 +373,15 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
           PERFORM nextval('observation_write_attempts');
           CASE NEW.ref
             WHEN 'after-fault-port' THEN
-              UPDATE projects SET postgrest_port = 54322 WHERE ref = NEW.ref;
+              UPDATE projects SET postrust_port = 54322 WHERE ref = NEW.ref;
             WHEN 'after-fault-ref' THEN
               UPDATE projects SET ref = 'moved-' || NEW.ref WHERE ref = NEW.ref;
             WHEN 'after-fault-delete' THEN
               DELETE FROM projects WHERE ref = NEW.ref;
             WHEN 'after-fault-timestamp' THEN
-              UPDATE projects SET postgrest_updated_at = '2000-01-01T00:00:00Z' WHERE ref = NEW.ref;
+              UPDATE projects SET postrust_updated_at = '2000-01-01T00:00:00Z' WHERE ref = NEW.ref;
             WHEN 'after-fault-reconciled' THEN
-              UPDATE projects SET postgrest_last_reconciled_at = NOW() WHERE ref = NEW.ref;
+              UPDATE projects SET postrust_last_reconciled_at = NOW() WHERE ref = NEW.ref;
             ELSE RAISE EXCEPTION 'Unknown after-write fixture fault';
           END CASE;
           RETURN NEW;
@@ -393,14 +393,14 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
         for (const fault of ["port", "ref", "delete", "timestamp", "reconciled"]) {
           const ref = `after-fault-${fault}`;
           await database`
-            INSERT INTO projects(ref, status, postgrest_desired, updated_at)
+            INSERT INTO projects(ref, status, postrust_desired, updated_at)
             VALUES (${ref}, 'active', 'running', NOW())
           `;
           const beforeFault = Array.from(await database`
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
           `);
           observe.mockClear();
-          await expect(tenantRuntimeService.statusPostgrest(ref)).rejects.toBeInstanceOf(InvalidPostgrestObservationReceiptError);
+          await expect(tenantRuntimeService.statusPostrust(ref)).rejects.toBeInstanceOf(InvalidPostrustObservationReceiptError);
           expect(observe).toHaveBeenCalledTimes(1);
           expect(Array.from(await database`
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
@@ -415,21 +415,21 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
       await database.unsafe(`
         CREATE CONSTRAINT TRIGGER observation_deferred_fault AFTER UPDATE ON projects
           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-          WHEN (OLD.postgrest_actual IS DISTINCT FROM NEW.postgrest_actual)
+          WHEN (OLD.postrust_actual IS DISTINCT FROM NEW.postrust_actual)
           EXECUTE FUNCTION corrupt_observation_after_write();
       `);
       try {
         await database`
-          INSERT INTO projects(ref, status, postgrest_desired, updated_at)
+          INSERT INTO projects(ref, status, postrust_desired, updated_at)
           VALUES ('deferred-valid', 'active', 'running', NOW())
         `;
-        const validDeferred = await tenantRuntimeService.statusPostgrest("deferred-valid");
+        const validDeferred = await tenantRuntimeService.statusPostrust("deferred-valid");
         expect(validDeferred.actual).toBe("running");
         expect(validDeferred.health).toBe("healthy");
         expect(Array.from(await database`
-          SELECT postgrest_actual, postgrest_health, postgrest_port
+          SELECT postrust_actual, postrust_health, postrust_port
           FROM projects WHERE ref = 'deferred-valid'
-        `)).toEqual([{ postgrest_actual: "running", postgrest_health: "healthy", postgrest_port: 54321 }]);
+        `)).toEqual([{ postrust_actual: "running", postrust_health: "healthy", postrust_port: 54321 }]);
         expect(Array.from(await database`
           SELECT last_value::integer AS count FROM observation_write_attempts
         `)).toEqual([{ count: ++attempts }]);
@@ -439,7 +439,7 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p
           `);
           observe.mockClear();
-          await expect(tenantRuntimeService.statusPostgrest(ref)).rejects.toBeInstanceOf(InvalidPostgrestObservationReceiptError);
+          await expect(tenantRuntimeService.statusPostrust(ref)).rejects.toBeInstanceOf(InvalidPostrustObservationReceiptError);
           expect(observe).toHaveBeenCalledTimes(1);
           expect(Array.from(await database`
             SELECT md5(string_agg(row_to_json(p)::text, '|' ORDER BY ref)) AS hash FROM projects p

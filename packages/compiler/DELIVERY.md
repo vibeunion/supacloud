@@ -170,7 +170,7 @@ profile only in a trusted runtime. The shared Edge Worker is not
 hard tenant isolation. Do not retain the database or use it for response-body
 streams or post-response work. `httpProfile: "function-data-plane"` checks for
 Function-only HTTP targets without declared direct DB bindings for projects
-using PostgREST/governed RPC. Existing plans without either profile and without
+using Postrust/governed RPC. Existing plans without either profile and without
 a Function binding keep their behavior. These checks validate declared topology;
 they do not infer arbitrary outbound dependencies or verify live trust or grants.
 

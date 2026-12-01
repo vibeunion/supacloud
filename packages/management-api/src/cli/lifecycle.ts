@@ -65,7 +65,7 @@ export async function handleStop() {
   s.stop("Service stop command complete.");
 
   for (const line of results) p.log.info(line);
-  p.log.warn("Tenant PostgREST/GoTrue units are not stopped by this command; use project pause/delete for tenant lifecycle.");
+  p.log.warn("Tenant Postrust/GoTrue units are not stopped by this command; use project pause/delete for tenant lifecycle.");
   p.outro("SupaCloud control plane stop complete.");
 }
 

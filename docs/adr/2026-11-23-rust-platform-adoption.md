@@ -43,7 +43,7 @@
 
 ## 4. PostgREST 决议
 
-> 本节已由 [ADR-2026-11-24-DATA-PLANE](2026-11-24-postgrest-dataplane-unification.md) 部分取代。
+> 本节已由 [ADR-2026-11-24-DATA-PLANE](2026-11-24-postrust-dataplane-unification.md) 部分取代。
 > 取代的是“当前不替换”这一结论方向：平台改为把已有的 Lite Data API 提升为唯一
 > REST 实现，并退役每项目 PostgREST 进程。下文第 5 条证据门槛被收窄并移入新决议
 > 第 7 节，仍然有效：没有实测白名单、SDK 对账、影子比对和回滚演练，就不切换。

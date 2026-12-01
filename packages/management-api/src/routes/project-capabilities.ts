@@ -24,7 +24,7 @@ type Capability = {
 
 const API_SURFACES = {
   compatibility: {
-    owner: "postgrest",
+    owner: "postrust",
     protocol: "supabase-project",
     client: "@supabase/supabase-js",
     purpose: "project-data-access",

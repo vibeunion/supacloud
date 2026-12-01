@@ -33,7 +33,7 @@ const receipt: ApplicationDeployResult = {
     project_ref: "demo", application_id: "api", environment_id: "test",
     mutation_id: mutationId, release_id: input.request.release_id, manifest_sha256: "c".repeat(64),
     plan_sha256: "b".repeat(64), backup_id: null, before_ledger_digest: "d".repeat(64),
-    after_ledger_digest: "d".repeat(64), applied_versions: [], schema_reloaded: false, postgrest_healthy: true,
+    after_ledger_digest: "d".repeat(64), applied_versions: [], schema_reloaded: false, postrust_healthy: true,
   },
 };
 

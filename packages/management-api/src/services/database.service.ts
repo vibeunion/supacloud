@@ -913,12 +913,12 @@ export class DatabaseService {
     }
   }
 
-  async pausePostgrest(
+  async pausePostrust(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
     const { tenantRuntimeService } = await import("./tenant-runtime.service");
     try {
-      const status = await tenantRuntimeService.pausePostgrest(projectRef);
+      const status = await tenantRuntimeService.pausePostrust(projectRef);
       return { success: status.actual !== "error", output: JSON.stringify(status) };
     } catch (error: unknown) {
       return {
@@ -929,12 +929,12 @@ export class DatabaseService {
     }
   }
 
-  async resumePostgrest(
+  async resumePostrust(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
     const { tenantRuntimeService } = await import("./tenant-runtime.service");
     try {
-      const status = await tenantRuntimeService.resumePostgrest(projectRef);
+      const status = await tenantRuntimeService.resumePostrust(projectRef);
       return { success: status.actual !== "error", output: JSON.stringify(status) };
     } catch (error: unknown) {
       return {
@@ -945,12 +945,12 @@ export class DatabaseService {
     }
   }
 
-  async restartPostgrest(
+  async restartPostrust(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
     const { tenantRuntimeService } = await import("./tenant-runtime.service");
     try {
-      const status = await tenantRuntimeService.restartPostgrest(projectRef);
+      const status = await tenantRuntimeService.restartPostrust(projectRef);
       return { success: status.actual !== "error", output: JSON.stringify(status) };
     } catch (error: unknown) {
       return {
@@ -961,12 +961,12 @@ export class DatabaseService {
     }
   }
 
-  async getPostgrestStatus(
+  async getPostrustStatus(
     projectRef: string,
   ): Promise<{ success: boolean; output: string; error?: string }> {
     const { tenantRuntimeService } = await import("./tenant-runtime.service");
     try {
-      const status = await tenantRuntimeService.statusPostgrest(projectRef);
+      const status = await tenantRuntimeService.statusPostrust(projectRef);
       return { success: true, output: JSON.stringify(status) };
     } catch (error: unknown) {
       return {

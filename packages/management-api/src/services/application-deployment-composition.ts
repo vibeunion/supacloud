@@ -76,10 +76,10 @@ export async function verifyApplicationPlatformAvailability(
     throwCompatibility("APPLICATION_TENANT_RUNTIME_NOT_READY");
   }
 
-  const postgrest = await (await import("./tenant-runtime.service"))
-    .tenantRuntimeService.statusPostgrest(projectRef);
-  if (postgrest.health !== "healthy" || postgrest.actual !== "running") {
-    throwCompatibility("APPLICATION_POSTGREST_NOT_READY");
+  const postrust = await (await import("./tenant-runtime.service"))
+    .tenantRuntimeService.statusPostrust(projectRef);
+  if (postrust.health !== "healthy" || postrust.actual !== "running") {
+    throwCompatibility("APPLICATION_POSTRUST_NOT_READY");
   }
 
   const auth = getAuthRuntimeDescriptor(projectRef);
@@ -181,7 +181,7 @@ export function createDefaultApplicationRouteComposition(
     migrations,
     deployment,
     frontends: frontendReleaseService,
-    postgrestStatus: ref => tenantRuntimeService.statusPostgrest(ref),
+    postrustStatus: ref => tenantRuntimeService.statusPostrust(ref),
   });
   const previews = new ApplicationPreviewService({
     releases: storage,

@@ -268,10 +268,10 @@ try {
     ] as const) {
       const visible = await actor.schema("storage").from("objects")
         .select("name").eq("bucket_id", bucket).order("name");
-      check(visible.error, "PostgREST storage metadata");
+      check(visible.error, "Postrust storage metadata");
       assert.deepEqual(visible.data?.map((row) => row.name), names);
     }
-    evidence.postgrestOwnerRls = true;
+    evidence.postrustOwnerRls = true;
     const refreshed = await client.auth.refreshSession();
     check(refreshed.error, "owner refresh");
     assert.equal(refreshed.data.user?.id, userId);

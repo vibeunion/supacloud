@@ -47,7 +47,7 @@ describe("LocalLogCollector", () => {
         timestamp: "2026-07-28T01:02:03.000Z",
         message: "request failed",
         projectRef: "proj_1",
-        service: "postgrest",
+        service: "postrust",
         severity: "error",
         unit: "supacloud-postrust@proj_1.service",
       }),

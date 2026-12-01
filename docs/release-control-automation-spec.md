@@ -17,7 +17,7 @@ Historically, client deployment runners had to orchestrate complex compensations
 1. **Interactive Canary Friction**: To verify OAuth 2.1 S256 PKCE authorization and Edge Function JWKS verification without leaking static credentials, release controllers had to bind local loopback listeners (`127.0.0.1:$PORT/callback`) and wait for manual browser authorization or external browser automation.
 2. **Sequential Function Deployment & Incomplete Rollback**: Deploying multi-function applications required sequential single-function CLI calls. On partial failure, client scripts had to execute manual reverse rollbacks, while the lack of CAS delete prevented safe cleanup of newly added functions.
 3. **Secrets Management Without CAS Receipts**: Runtime secrets mutations lacked structured CAS receipts (`supacloud.cli.release-control.v1`), forcing fail-closed stops on network jitter or `OUTCOME_UNKNOWN`.
-4. **Post-Migration Coordination Overhead**: Clients had to manually restart PostgREST, poll status endpoints, and execute application table probes to ensure schema cache reload completed.
+4. **Post-Migration Coordination Overhead**: Clients had to manually restart Postrust, poll status endpoints, and execute application table probes to ensure schema cache reload completed.
 
 This specification outlines the platform primitives and CLI interfaces to resolve these friction points natively.
 
@@ -166,14 +166,14 @@ supacloud secrets upsert \
 
 ## 4. Post-Migration Schema Cache Refresh & Synchronization
 
-Eliminates manual PostgREST restarts and ad-hoc table probing by coordinating database migrations with the API gateway schema cache.
+Eliminates manual Postrust restarts and ad-hoc table probing by coordinating database migrations with the API gateway schema cache.
 
 ### Automatic Coordination Flow
 
 1. `supacloud database push_migrations` executes migrations inside a transaction.
-2. Upon commit, the migration worker issues `NOTIFY pgrst, 'reload schema'` to the project's dedicated PostgREST instance.
-3. The platform control plane probes PostgREST internal readiness (`/`) until the schema cache generation matches the post-migration state.
-4. The migration receipt reports `schema_reloaded=true` and `postgrest_healthy=true`.
+2. Upon commit, the migration worker issues `NOTIFY pgrst, 'reload schema'` to the project's dedicated Postrust instance.
+3. The platform control plane probes Postrust internal readiness (`/`) until the schema cache generation matches the post-migration state.
+4. The migration receipt reports `schema_reloaded=true` and `postrust_healthy=true`.
 
 ---
 
@@ -210,5 +210,5 @@ supacloud frontend activate_release \
 | **Multi-Function Deploy** | Sequential CAS calls + authoritative readback + client reverse rollback | Implemented `edge_functions deploy_manifest --atomic` |
 | **Function Cleanup** | Manual dashboard deletion (no CLI CAS delete) | `edge_functions delete --expected-activation-id ...` |
 | **Secrets Update** | Blind upsert without mutation receipt | CAS-checked `secrets upsert` with revision receipt |
-| **Schema Reload** | Manual `postgrest_restart` + client table polling | Native reload notification & status confirmation |
+| **Schema Reload** | Manual `postrust_restart` + client table polling | Native reload notification & status confirmation |
 | **Frontend Rollback** | Client re-compilation and re-upload of old zip | Instant immutable release activation by SHA-256 with CAS |

@@ -313,7 +313,7 @@ Project commands owned by this CLI:
 - `project restart`
 - `project update_settings`
 - `project services` — read-only project service inventory
-- `project runtime_snapshot` — strict read-only runtime revision and PostgREST attestation snapshot
+- `project runtime_snapshot` — strict read-only runtime revision and Postrust attestation snapshot
 - `project service_control` — constrained project service lifecycle control
 
 `project create` never prints project credentials. Pass an absolute
@@ -362,7 +362,7 @@ operator securely removes it or completes credential recovery/rotation. Repair
 the local path only after reading back the existing project and following that
 recovery flow; never blindly retry project creation.
 
-Service control accepts canonical service names only. `postgrest` supports
+Service control accepts canonical service names only. `postrust` supports
 `start`, `stop`, `restart`, `pause`, `resume`, and `status`; `gotrue`, `storage`,
 `postgresql`, `realtime`, and `gateway` support `start`, `stop`, and `restart`.
 The command calls only the Management API's existing

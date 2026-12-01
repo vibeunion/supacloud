@@ -24,7 +24,7 @@ test("deploy route forwards one durable backend and Web binding request", async 
           release_id: releaseId, manifest_sha256: "e".repeat(64), mutation_id: activationId,
           plan_sha256: "d".repeat(64), backup_id: null,
           before_ledger_digest: "f".repeat(64), after_ledger_digest: "f".repeat(64),
-          applied_versions: [], schema_reloaded: false, postgrest_healthy: true,
+          applied_versions: [], schema_reloaded: false, postrust_healthy: true,
         },
         web: {
           deployment_id: "web", release_id: "a".repeat(64),

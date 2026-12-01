@@ -46,7 +46,7 @@
     "dev": "bun run src/cli.ts start",
     "start": "bun run src/cli.ts start",
     "test": "bun run scripts/run-tests.ts",
-    "test:fast": "bun run scripts/run-tests.ts test/project-runtime.test.ts test/rest-postgrest-edge.test.ts test/auth-sessions.test.ts test/storage-atomicity.test.ts test/commands-artifacts.test.ts test/maker-checker-workflow.test.ts test/qauth-workflow-matrix.test.ts",
+    "test:fast": "bun run scripts/run-tests.ts test/project-runtime.test.ts test/rest-postrust-edge.test.ts test/auth-sessions.test.ts test/storage-atomicity.test.ts test/commands-artifacts.test.ts test/maker-checker-workflow.test.ts test/qauth-workflow-matrix.test.ts",
     "test:native": "SUPACLOUD_LITE_TEST_NATIVE=1 bun test test/native-engine.test.ts test/qauth-workflow-matrix.test.ts test/maker-checker-workflow.test.ts test/commands-artifacts.test.ts test/realtime-core-lifecycle.test.ts --timeout 180000",
     "test:realtime-core:native": "SUPACLOUD_LITE_TEST_NATIVE=1 bun test test/realtime-core-lifecycle.test.ts --timeout 180000",
     "parity:realtime-core": "bun test test/realtime-core-parity.test.ts",

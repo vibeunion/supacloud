@@ -117,7 +117,7 @@ describe('data plane configuration', () => {
     DATA_PLANE_JWT_SECRET: 'secret',
   }
 
-  test('accepts the PostgREST environment spellings as fallbacks', () => {
+  test('accepts the Postrust environment spellings as fallbacks', () => {
     expect(readDataPlaneConfig({
       PGRST_DB_URI: 'postgres://user:pass@localhost:5432/supa_project',
       PGRST_JWT_SECRET: 'secret',
@@ -135,7 +135,7 @@ describe('data plane configuration', () => {
     })
   })
 
-  test('prefers the data plane names over the PostgREST ones', () => {
+  test('prefers the data plane names over the Postrust ones', () => {
     const config = readDataPlaneConfig({
       ...base,
       DATA_PLANE_PORT: '3200',

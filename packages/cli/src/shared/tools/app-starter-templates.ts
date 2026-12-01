@@ -456,7 +456,7 @@ It fails closed until the application supplies its data adapter.
 ## Frontend and database
 
 @supacloud/js wraps your existing @supabase/supabase-js client. Reuse its session,
-Storage and RLS-protected PostgREST reads. Generated business clients can use
+Storage and RLS-protected Postrust reads. Generated business clients can use
 createAuthenticatedFetch from @supacloud/js/contracts with that same session.
 Use fixed trusted HTTPS endpoints and never retry an uncertain write.
 

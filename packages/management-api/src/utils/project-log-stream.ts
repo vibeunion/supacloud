@@ -4,7 +4,7 @@ export const MAX_PROJECT_LOG_LINE_BYTES = 1_048_576;
 
 export function normalizePersistedLogService(service?: string): string | undefined {
   switch (service) {
-    case "api": return "postgrest";
+    case "api": return "postrust";
     case "gotrue": return "auth";
     case "db": return "database";
     case "postgres": return "database";
@@ -16,7 +16,7 @@ export function getProjectLogUnits(ref: string, service?: string): string[] {
   if (typeof ref !== "string" || !LOG_PROJECT_REF_PATTERN.test(ref)) throw new Error("Invalid project ref");
   const units = new Map([
     ["auth", `supacloud-gotrue@${ref}`],
-    ["postgrest", `supacloud-postrust@${ref}`],
+    ["postrust", `supacloud-postrust@${ref}`],
     ["database", `supacloud-postgres@${ref}`],
     ["storage", `supacloud-storage@${ref}`],
   ]);

@@ -108,7 +108,7 @@ try {
   restCreated = true;
   const mapping = await command(["docker", "port", rest, "3000/tcp"]);
   const restUrl = `http://${mapping}`;
-  await waitFor("PostgREST", async () => (await fetch(restUrl)).ok);
+  await waitFor("Postrust", async () => (await fetch(restUrl)).ok);
   const tokenA = token("tenant-a");
   const tokenB = token("tenant-b");
   server = Bun.serve({

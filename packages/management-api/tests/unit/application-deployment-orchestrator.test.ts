@@ -201,7 +201,7 @@ function fixture(options: {
         };
       },
     },
-    postgrestStatus: async () => ({ actual: "running", health: "healthy" }),
+    postrustStatus: async () => ({ actual: "running", health: "healthy" }),
     mutations: {
       async begin() {
         calls.push("begin");
@@ -275,7 +275,7 @@ test("runs migration once, persists ordered checkpoints, and binds Web after the
       schema: "supacloud.application-backend-receipt.v1",
       backup_id: "logical-full_demo_" + "a".repeat(32),
       applied_versions: ["1"],
-      postgrest_healthy: true,
+      postrust_healthy: true,
     },
     web: { deployment_id: "web", release_id: webReleaseId },
   });
@@ -311,7 +311,7 @@ test("marks an uncertain backend outcome and blocks a blind retry", async () => 
 
 test.each([false, true])("missing health probe rejects before effects (code-only=%s)", async codeOnly => {
   const value = fixture({ migrationAlreadyApplied: codeOnly });
-  delete value.dependencies.postgrestStatus;
+  delete value.dependencies.postrustStatus;
   let configurationWrites = 0;
   value.dependencies.configurations.put = async () => {
     configurationWrites++;
@@ -320,7 +320,7 @@ test.each([false, true])("missing health probe rejects before effects (code-only
   await expect(value.orchestrator.execute({
     projectRef: "demo", applicationId: "reviews", environmentId: "test", principal,
     request: value.request,
-  })).rejects.toMatchObject({ code: "APPLICATION_POSTGREST_STATUS_UNAVAILABLE", statusCode: 503 });
+  })).rejects.toMatchObject({ code: "APPLICATION_POSTRUST_STATUS_UNAVAILABLE", statusCode: 503 });
   expect(configurationWrites).toBe(0);
   expect(value.calls).toEqual([]);
 });
@@ -363,12 +363,12 @@ test.each([false, true])("mismatched backend manifest blocks success (code-only=
   expect(value.calls).not.toContain("success");
 });
 
-test.each([false, true])("unhealthy PostgREST blocks success (code-only=%s)", async codeOnly => {
+test.each([false, true])("unhealthy Postrust blocks success (code-only=%s)", async codeOnly => {
   const value = fixture({ migrationAlreadyApplied: codeOnly });
-  value.dependencies.postgrestStatus = async () => ({ actual: "running", health: "unhealthy" });
+  value.dependencies.postrustStatus = async () => ({ actual: "running", health: "unhealthy" });
   await expect(value.orchestrator.execute({
     projectRef: "demo", applicationId: "reviews", environmentId: "test", principal, request: value.request,
-  })).rejects.toMatchObject({ code: "APPLICATION_POSTGREST_NOT_READY", statusCode: 503 });
+  })).rejects.toMatchObject({ code: "APPLICATION_POSTRUST_NOT_READY", statusCode: 503 });
   expect(value.state().status).toBe(codeOnly ? "failed_terminal" : "outcome_unknown");
   expect(value.calls).not.toContain("activation");
   expect(value.calls).not.toContain("web-activation");
@@ -377,7 +377,7 @@ test.each([false, true])("unhealthy PostgREST blocks success (code-only=%s)", as
 
 test("a failing health probe cannot become a successful backend receipt", async () => {
   const value = fixture();
-  value.dependencies.postgrestStatus = async () => { throw new Error("private provider error"); };
+  value.dependencies.postrustStatus = async () => { throw new Error("private provider error"); };
   await expect(value.orchestrator.execute({
     projectRef: "demo", applicationId: "reviews", environmentId: "test", principal, request: value.request,
   })).rejects.toMatchObject({ code: "APPLICATION_DEPLOY_OUTCOME_UNKNOWN", statusCode: 503 });

@@ -1,5 +1,5 @@
 import { expect, expectTypeOf, test } from "bun:test";
-import { decodePostgrestQuery, defineReadQuery, type QueryEvent } from "./query";
+import { decodePostrustQuery, defineReadQuery, type QueryEvent } from "./query";
 import { analyzeSql, assertReadSql, planSqlImpact } from "./sql-analysis";
 
 const text = (value: unknown) => { if (typeof value !== "string") throw new Error("invalid"); return value; };
@@ -31,23 +31,23 @@ test("invalid results fail closed and telemetry cannot change an outcome", async
   await expect(query.execute({}, "id")).rejects.toMatchObject({ code: "QUERY_RESULT_INVALID" });
 });
 
-test("PostgREST selected result type is preserved and HTTP errors are never decoded", async () => {
+test("Postrust selected result type is preserved and HTTP errors are never decoded", async () => {
   const query = Promise.resolve({ data: { id: "1" }, error: null });
   const decode = (value: unknown) => {
     if (!value || typeof value !== "object" || !("id" in value)) throw new Error("missing id");
     return { id: text(value.id) };
   };
-  const result = await decodePostgrestQuery(query, decode);
+  const result = await decodePostrustQuery(query, decode);
   expectTypeOf(result).toEqualTypeOf<{ id: string }>();
   expect(result).toEqual({ id: "1" });
   let decoded = false;
-  await expect(decodePostgrestQuery(Promise.resolve({ data: null, error: { message: "secret" } }), () => {
+  await expect(decodePostrustQuery(Promise.resolve({ data: null, error: { message: "secret" } }), () => {
     decoded = true; return null;
   })).rejects.toMatchObject({ code: "QUERY_TRANSPORT_FAILED" });
   expect(decoded).toBe(false);
   const negative = () => {
-    // @ts-expect-error Decoder must match the selected PostgREST result.
-    decodePostgrestQuery(query, () => ({ id: 1 }));
+    // @ts-expect-error Decoder must match the selected Postrust result.
+    decodePostrustQuery(query, () => ({ id: 1 }));
   };
   void negative;
 });

@@ -1,7 +1,7 @@
 /**
  * The Data API: a PostgREST-compatible REST layer over /rest/v1/*. Routes
  * table CRUD and RPC calls, parses the query string, delegates SQL generation
- * to {@link QueryBuilder}, and renders PostgREST-shaped responses (Content-Range
+ * to {@link QueryBuilder}, and renders Postrust-shaped responses (Content-Range
  * counts, singular-object media type, Prefer handling).
  */
 import { quoteIdent, quoteLiteral, type Database, type FunctionInfo, type Querier } from '../db/database.js'
@@ -107,16 +107,16 @@ function rowsToCsv(rows: unknown[]): string {
 
 /** Dispatches /rest/v1/* requests to table or RPC handling and builds responses. */
 export class RestHandler {
-  /** Schemas reachable through the Data API for non-privileged roles (PostgREST db-schemas). */
+  /** Schemas reachable through the Data API for non-privileged roles (Postrust db-schemas). */
   private exposedSchemas: string[]
-  /** Max rows a read returns (PostgREST db-max-rows). Undefined = unlimited. */
+  /** Max rows a read returns (Postrust db-max-rows). Undefined = unlimited. */
   private maxRows?: number
   /**
    * Root documents keyed by `schema|role`.
    *
    * Introspection is three catalog queries plus a privilege join; serving that
    * on every introspection request would put avoidable load on a tenant
-   * database. There is no TTL, matching PostgREST: an explicit schema reload is
+   * database. There is no TTL, matching Postrust: an explicit schema reload is
    * what invalidates it, so ACL changes need the same signal as DDL changes.
    */
   private openApiCache = new Map<string, Record<string, unknown>>()
@@ -158,7 +158,7 @@ export class RestHandler {
         })
       }
 
-      // The root document is per-schema in PostgREST: it describes the schema
+      // The root document is per-schema in Postrust: it describes the schema
       // the request negotiated, not every exposed schema at once.
       if (rest === '') {
         const cacheKey = `${schema}|${ctx.role}`
@@ -201,7 +201,7 @@ export class RestHandler {
     const q = parseQuery(url.searchParams)
     if (method === 'GET' || method === 'HEAD') applyRequestRange(q, req)
     // db-max-rows: cap the base read limit so a client can't pull more than the
-    // configured maximum (PostgREST's api.max_rows). count still reflects the total.
+    // configured maximum (Postrust's api.max_rows). count still reflects the total.
     if (this.maxRows !== undefined && (method === 'GET' || method === 'HEAD')) {
       const requested = q.limits.get('')
       q.limits.set('', requested === undefined ? this.maxRows : Math.min(requested, this.maxRows))

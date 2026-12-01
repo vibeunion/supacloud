@@ -278,10 +278,10 @@ describe("CLI execution policy", () => {
 
     test("classifies verified release controls and protects their mutations", () => {
         expect(executionMode("release", "logical_backup_list", {})).toBe("read");
-        expect(executionMode("release", "postgrest_status", {})).toBe("read");
+        expect(executionMode("release", "postrust_status", {})).toBe("read");
         expect(executionMode("release", "logical_backup_create", {})).toBe("write");
         expect(executionMode("release", "logical_backup_restore", {})).toBe("write");
-        expect(executionMode("release", "postgrest_restart", {})).toBe("write");
+        expect(executionMode("release", "postrust_restart", {})).toBe("write");
         expect(executionMode("release", "release_canary_fixture_stage_replay", {})).toBe("write");
         expect(executionMode("release", "release_canary_fixture_disable_replay", {})).toBe("write");
         expect(executionMode("release", "scope_inspect", {})).toBe("local");
@@ -294,7 +294,7 @@ describe("CLI execution policy", () => {
         expect(() => authorizeExecution("release", { action: "logical_backup_create" }, {
             context: context(),
         })).toThrow("--confirm-production prod-ref");
-        expect(() => authorizeExecution("release", { action: "postgrest_restart" }, {
+        expect(() => authorizeExecution("release", { action: "postrust_restart" }, {
             context: context({ production: false, environment: "test", readOnly: true }),
         })).toThrow("SUPACLOUD_READ_ONLY=true");
         expect(() => authorizeExecution("release", { action: "release_canary_fixture_stage_replay", ref: "prod-ref" }, {

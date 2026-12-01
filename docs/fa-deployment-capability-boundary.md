@@ -91,7 +91,7 @@ release scripts:
 - manually supplied scope hashes or controller commits;
 - separate `--preflight` and `--apply` release-controller invocations;
 - manually chained migration, Function, Web and receipt commands;
-- customer-selected backup IDs or PostgREST restart commands;
+- customer-selected backup IDs or Postrust restart commands;
 - customer-side `OUTCOME_UNKNOWN` interpretation;
 - browser PKCE, anonymous table probes and S3 lifecycle smoke on every deploy;
 - long-lived FA-side copies of old Web archives when the platform retains an

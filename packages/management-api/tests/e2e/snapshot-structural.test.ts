@@ -101,7 +101,7 @@ describe("API Structural Snapshot Compliance", () => {
                       db_password_encrypted = ${encryptSecretIfNeeded("postgres")},
                       status = 'active',
                       config = COALESCE(config, '{}'::jsonb) || jsonb_build_object(
-                        'postgrest_port', 3000,
+                        'postrust_port', 3000,
                         'gotrue_port', 9999,
                         'realtime_port', 4000
                       )

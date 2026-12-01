@@ -575,7 +575,7 @@ function rootScriptThroughBootstrap(rootScript: string, continuationPath: string
 function remoteManagementCapabilityProbe(rootScript: string): string {
     const scriptLines = rootScript.split("\n");
     const versionProbeIndex = scriptLines.findIndex(line => line.startsWith("STAGED_VERSION="));
-    const launcherGateIndex = scriptLines.findIndex(line => line.startsWith('[[ "$POSTGREST_LAUNCHER_OUTPUT"'));
+    const launcherGateIndex = scriptLines.findIndex(line => line.startsWith('[[ "$POSTRUST_LAUNCHER_OUTPUT"'));
     if (versionProbeIndex < 0 || launcherGateIndex < versionProbeIndex) {
         throw new Error("Root upgrade script lacks Management capability boundaries");
     }
@@ -837,10 +837,10 @@ describe("ssh admin tool", () => {
             expect(executeProbe("exit 2").exitCode).not.toBe(0);
             const malformed = executeProbe("printf 'unexpected launcher identity\\n'");
             expect(malformed.exitCode).not.toBe(0);
-            expect(malformed.stderr.toString()).toContain("lacks target-bound PostgREST launcher delivery");
+            expect(malformed.stderr.toString()).toContain("lacks target-bound Postrust launcher delivery");
             expect(executeProbe("exec sleep 30").exitCode).toBe(124);
             expect(executeProbe(
-                `printf 'SupaCloud PostgREST launcher SHA-256: ${"b".repeat(64)}\\n'`,
+                `printf 'SupaCloud Postrust launcher SHA-256: ${"b".repeat(64)}\\n'`,
             ).exitCode).toBe(0);
         } finally {
             rmSync(fixtureDirectory, { recursive: true, force: true });

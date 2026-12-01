@@ -1,29 +1,29 @@
 const RUNTIME_SNAPSHOT_SCHEMA = "supacloud.runtime-snapshot.v1";
 const ATTESTED_REVISION_PATTERN = /^hmac-sha256:[a-f0-9]{64}$/;
 const SAFE_PROJECT_REF = /^[a-z0-9-]{1,20}$/;
-const SNAPSHOT_KEYS = ["schema", "project_ref", "captured_at", "secrets", "postgrest"] as const;
+const SNAPSHOT_KEYS = ["schema", "project_ref", "captured_at", "secrets", "postrust"] as const;
 const SECRETS_KEYS = [
     "desired_revision", "loaded_revision", "load_state", "load_source", "matches_desired", "loaded_at",
 ] as const;
-const POSTGREST_KEYS = [
+const POSTRUST_KEYS = [
     "desired_revision", "loaded_revision", "attestation_state", "matches_desired", "desired", "actual",
     "health", "port", "unit", "loaded_at",
 ] as const;
 const SECRET_LOAD_STATES = ["current", "stale", "not_loaded", "unverified", "unreachable"] as const;
 const SECRET_LOAD_SOURCES = ["management_api", "stale_cache", "file_fallback"] as const;
-const POSTGREST_ATTESTATION_STATES = [
+const POSTRUST_ATTESTATION_STATES = [
     "loaded", "stale", "drifted", "unverified_legacy", "stopped", "unreachable",
 ] as const;
-const POSTGREST_DESIRED_STATES = ["running", "stopped"] as const;
-const POSTGREST_ACTUAL_STATES = ["running", "stopped", "starting", "error"] as const;
-const POSTGREST_HEALTH_STATES = ["healthy", "unhealthy", "unknown"] as const;
+const POSTRUST_DESIRED_STATES = ["running", "stopped"] as const;
+const POSTRUST_ACTUAL_STATES = ["running", "stopped", "starting", "error"] as const;
+const POSTRUST_HEALTH_STATES = ["healthy", "unhealthy", "unknown"] as const;
 
 type SecretLoadState = typeof SECRET_LOAD_STATES[number];
 type SecretLoadSource = typeof SECRET_LOAD_SOURCES[number];
-type PostgrestAttestationState = typeof POSTGREST_ATTESTATION_STATES[number];
-type PostgrestDesiredState = typeof POSTGREST_DESIRED_STATES[number];
-type PostgrestActualState = typeof POSTGREST_ACTUAL_STATES[number];
-type PostgrestHealthState = typeof POSTGREST_HEALTH_STATES[number];
+type PostrustAttestationState = typeof POSTRUST_ATTESTATION_STATES[number];
+type PostrustDesiredState = typeof POSTRUST_DESIRED_STATES[number];
+type PostrustActualState = typeof POSTRUST_ACTUAL_STATES[number];
+type PostrustHealthState = typeof POSTRUST_HEALTH_STATES[number];
 
 interface RuntimeSecretsSnapshot {
     desired_revision: string;
@@ -34,14 +34,14 @@ interface RuntimeSecretsSnapshot {
     loaded_at: string | null;
 }
 
-interface PostgrestRuntimeSnapshot {
+interface PostrustRuntimeSnapshot {
     desired_revision: string;
     loaded_revision: string | null;
-    attestation_state: PostgrestAttestationState;
+    attestation_state: PostrustAttestationState;
     matches_desired: boolean | null;
-    desired: PostgrestDesiredState;
-    actual: PostgrestActualState;
-    health: PostgrestHealthState;
+    desired: PostrustDesiredState;
+    actual: PostrustActualState;
+    health: PostrustHealthState;
     port: number;
     unit: string;
     loaded_at: string | null;
@@ -52,7 +52,7 @@ export interface ProjectRuntimeSnapshot {
     project_ref: string;
     captured_at: string;
     secrets: RuntimeSecretsSnapshot;
-    postgrest: PostgrestRuntimeSnapshot;
+    postrust: PostrustRuntimeSnapshot;
 }
 
 function isRecord(candidate: unknown): candidate is Record<string, unknown> {
@@ -136,17 +136,17 @@ function isRuntimeSecretsSnapshot(payload: unknown): payload is RuntimeSecretsSn
     return hasValidSecretsState(payload as unknown as RuntimeSecretsSnapshot);
 }
 
-function hasConsistentRevisionMatch(candidate: PostgrestRuntimeSnapshot): boolean {
+function hasConsistentRevisionMatch(candidate: PostrustRuntimeSnapshot): boolean {
     if (candidate.loaded_revision === null) return candidate.matches_desired === null;
     return candidate.matches_desired === (candidate.loaded_revision === candidate.desired_revision);
 }
 
-function hasActivePostgrestProjection(candidate: PostgrestRuntimeSnapshot): boolean {
+function hasActivePostrustProjection(candidate: PostrustRuntimeSnapshot): boolean {
     return (candidate.actual === "running" && candidate.health === "healthy")
         || (candidate.actual === "error" && candidate.health === "unhealthy");
 }
 
-function hasValidPostgrestState(candidate: PostgrestRuntimeSnapshot): boolean {
+function hasValidPostrustState(candidate: PostrustRuntimeSnapshot): boolean {
     if (!hasConsistentRevisionMatch(candidate)) return false;
     if (candidate.attestation_state === "loaded") {
         return candidate.matches_desired === true
@@ -158,7 +158,7 @@ function hasValidPostgrestState(candidate: PostgrestRuntimeSnapshot): boolean {
         return candidate.loaded_revision !== null
             && candidate.matches_desired === false
             && candidate.loaded_at !== null
-            && hasActivePostgrestProjection(candidate);
+            && hasActivePostrustProjection(candidate);
     }
     if (candidate.attestation_state === "unverified_legacy") return candidate.loaded_revision === null;
     if (candidate.attestation_state === "stopped") {
@@ -171,20 +171,20 @@ function hasValidPostgrestState(candidate: PostgrestRuntimeSnapshot): boolean {
     return candidate.attestation_state === "drifted";
 }
 
-function isPostgrestRuntimeSnapshot(payload: unknown, projectRef: string): payload is PostgrestRuntimeSnapshot {
-    if (!isRecord(payload) || !hasExactKeys(payload, POSTGREST_KEYS)) return false;
+function isPostrustRuntimeSnapshot(payload: unknown, projectRef: string): payload is PostrustRuntimeSnapshot {
+    if (!isRecord(payload) || !hasExactKeys(payload, POSTRUST_KEYS)) return false;
     if (typeof payload.desired_revision !== "string"
         || !ATTESTED_REVISION_PATTERN.test(payload.desired_revision)
         || !isRevisionOrNull(payload.loaded_revision)
-        || !isEnumMember(payload.attestation_state, POSTGREST_ATTESTATION_STATES)
+        || !isEnumMember(payload.attestation_state, POSTRUST_ATTESTATION_STATES)
         || !isBooleanOrNull(payload.matches_desired)
-        || !isEnumMember(payload.desired, POSTGREST_DESIRED_STATES)
-        || !isEnumMember(payload.actual, POSTGREST_ACTUAL_STATES)
-        || !isEnumMember(payload.health, POSTGREST_HEALTH_STATES)
+        || !isEnumMember(payload.desired, POSTRUST_DESIRED_STATES)
+        || !isEnumMember(payload.actual, POSTRUST_ACTUAL_STATES)
+        || !isEnumMember(payload.health, POSTRUST_HEALTH_STATES)
         || !Number.isSafeInteger(payload.port) || Number(payload.port) < 1 || Number(payload.port) > 65_535
         || payload.unit !== `supacloud-postrust@${projectRef}`
         || !isIsoTimestampOrNull(payload.loaded_at)) return false;
-    return hasValidPostgrestState(payload as unknown as PostgrestRuntimeSnapshot);
+    return hasValidPostrustState(payload as unknown as PostrustRuntimeSnapshot);
 }
 
 function sanitizedSnapshot(snapshot: ProjectRuntimeSnapshot): ProjectRuntimeSnapshot {
@@ -193,13 +193,13 @@ function sanitizedSnapshot(snapshot: ProjectRuntimeSnapshot): ProjectRuntimeSnap
         project_ref: snapshot.project_ref,
         captured_at: snapshot.captured_at,
         secrets: { ...snapshot.secrets },
-        postgrest: { ...snapshot.postgrest },
+        postrust: { ...snapshot.postrust },
     };
 }
 
 function hasCausalLoadTimestamps(snapshot: ProjectRuntimeSnapshot): boolean {
     const capturedAt = Date.parse(snapshot.captured_at);
-    return [snapshot.secrets.loaded_at, snapshot.postgrest.loaded_at]
+    return [snapshot.secrets.loaded_at, snapshot.postrust.loaded_at]
         .every((loadedAt) => loadedAt === null || Date.parse(loadedAt) <= capturedAt);
 }
 
@@ -214,7 +214,7 @@ export function parseProjectRuntimeSnapshot(
         || payload.project_ref !== requestedProjectRef
         || !isIsoTimestampOrNull(payload.captured_at) || payload.captured_at === null
         || !isRuntimeSecretsSnapshot(payload.secrets)
-        || !isPostgrestRuntimeSnapshot(payload.postgrest, requestedProjectRef)) return null;
+        || !isPostrustRuntimeSnapshot(payload.postrust, requestedProjectRef)) return null;
     const snapshot = payload as unknown as ProjectRuntimeSnapshot;
     return hasCausalLoadTimestamps(snapshot) ? sanitizedSnapshot(snapshot) : null;
 }

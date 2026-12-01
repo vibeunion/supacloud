@@ -16,7 +16,7 @@ import {
   renderGoTrueProviderLinkingEnv,
   renderGoTrueSamlEnv,
   renderGoTrueSessionPolicyEnv,
-  renderPostgrestDbSchemas,
+  renderPostrustDbSchemas,
   renderTenantInternalRuntimeEnv,
 } from "../../src/services/tenant-runtime-config";
 import {
@@ -28,8 +28,8 @@ import {
   normalizeAuthSessionPolicyPatch,
   readAuthSessionPolicy,
 } from "../../src/services/auth-session-policy";
-import { authConfigChangesPostgrestVerifier } from "../../src/services/auth-runtime-impact";
-import { activatePostgrestGeneration } from "../../src/services/postgrest-generation";
+import { authConfigChangesPostrustVerifier } from "../../src/services/auth-runtime-impact";
+import { activatePostrustGeneration } from "../../src/services/postrust-generation";
 import { isGoTruePasskeyVersionSupported, resolveTenantAuthUrlSettings, tenantRuntimeService } from "../../src/services/tenant-runtime.service";
 
 describe("TenantRuntimeService safe config serialization", () => {
@@ -111,27 +111,27 @@ describe("TenantRuntimeService systemd env quoting", () => {
   );
 });
 
-describe("TenantRuntimeService PostgREST schema rendering", () => {
+describe("TenantRuntimeService Postrust schema rendering", () => {
   test("does not expose pgmq_public by default", () => {
-    expect(renderPostgrestDbSchemas()).toBe("public, storage");
+    expect(renderPostrustDbSchemas()).toBe("public, storage");
   });
 
   test("exposes pgmq_public only when the wrapper schema exists", () => {
-    expect(renderPostgrestDbSchemas(true)).toBe("public, storage, pgmq_public");
+    expect(renderPostrustDbSchemas(true)).toBe("public, storage, pgmq_public");
   });
 
   test("appends validated project-owned schemas after platform schemas", () => {
-    expect(renderPostgrestDbSchemas(false, ["api", "rpc"])).toBe(
+    expect(renderPostrustDbSchemas(false, ["api", "rpc"])).toBe(
       "public, storage, api, rpc",
     );
-    expect(renderPostgrestDbSchemas(true, ["api"])).toBe(
+    expect(renderPostrustDbSchemas(true, ["api"])).toBe(
       "public, storage, pgmq_public, api",
     );
   });
 
   test("renders tenant-local internal runtime env for Edge Functions", () => {
     expect(renderTenantInternalRuntimeEnv(3272, 4272)).toBe([
-      "SUPACLOUD_INTERNAL_POSTGREST_PORT=3272",
+      "SUPACLOUD_INTERNAL_POSTRUST_PORT=3272",
       "SUPACLOUD_INTERNAL_GOTRUE_PORT=4272",
       "SUPACLOUD_INTERNAL_REST_URL=http://127.0.0.1:3272",
     ].join("\n"));
@@ -459,13 +459,13 @@ describe("TenantRuntimeService GoTrue auth env rendering", () => {
   });
 });
 
-describe("Auth config PostgREST verifier impact", () => {
+describe("Auth config Postrust verifier impact", () => {
   test("keeps session and GoTrue-only OAuth settings on the GoTrue apply path", () => {
-    expect(authConfigChangesPostgrestVerifier(
+    expect(authConfigChangesPostrustVerifier(
       { jwt_expiry: 3600, oauth_server: { authorization_path: "/old" } },
       { jwt_expiry: 7200, oauth_server: { authorization_path: "/new" } },
     )).toBe(false);
-    expect(authConfigChangesPostgrestVerifier(
+    expect(authConfigChangesPostrustVerifier(
       { third_party_auth: { auth_endpoint_mode: "external", auth_upstream: "https://old.example.com" } },
       { third_party_auth: { auth_endpoint_mode: "local", auth_upstream: "http://127.0.0.1:9999" } },
     )).toBe(false);
@@ -478,21 +478,21 @@ describe("Auth config PostgREST verifier impact", () => {
     ["signing keys", { jwt_keys: [{ kid: "old" }] }, { jwt_keys: [{ kid: "new" }] }],
     ["verification JWKS", { jwt_jwks: { keys: [{ kid: "old" }] } }, { jwt_jwks: { keys: [{ kid: "new" }] } }],
   ])("detects OAuth server %s changes", (_label, previousOauth, nextOauth) => {
-    expect(authConfigChangesPostgrestVerifier(
+    expect(authConfigChangesPostrustVerifier(
       { oauth_server: previousOauth },
       { oauth_server: nextOauth },
     )).toBe(true);
   });
 
   test("detects third-party verifier policy changes after compatibility normalization", () => {
-    expect(authConfigChangesPostgrestVerifier(
+    expect(authConfigChangesPostrustVerifier(
       { third_party_auth: { enabled: true, issuer: "https://issuer.example.com", audience: "old", client_id: "client", jwtJwks: { keys: [{ kid: "one" }] } } },
       { third_party_auth: { enabled: true, issuer: "https://issuer.example.com", audience: ["new"], client_id: "client", jwt_jwks: { keys: [{ kid: "one" }] } } },
     )).toBe(true);
   });
 
   test("ignores object key ordering in equivalent verifier material", () => {
-    expect(authConfigChangesPostgrestVerifier(
+    expect(authConfigChangesPostrustVerifier(
       { oauth_server: { jwt_jwks: { keys: [{ kty: "EC", kid: "same", alg: "ES256" }] } } },
       { oauth_server: { jwt_jwks: { keys: [{ alg: "ES256", kid: "same", kty: "EC" }] } } },
     )).toBe(false);
@@ -500,11 +500,11 @@ describe("Auth config PostgREST verifier impact", () => {
 });
 
 describe("TenantRuntimeService auth-only apply boundary", () => {
-  test("regenerates GoTrue env without replacing the active PostgREST generation", async () => {
+  test("regenerates GoTrue env without replacing the active Postrust generation", async () => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), "supacloud-auth-env-")));
     const ref = config.authRuntimeOwnerRef.trim() || "test-project";
     const gotruePort = 4272;
-    const activate = (content: string) => activatePostgrestGeneration({
+    const activate = (content: string) => activatePostrustGeneration({
       tenantDirectory: directory,
       projectRef: ref,
       content,
@@ -528,13 +528,13 @@ describe("TenantRuntimeService auth-only apply boundary", () => {
         serviceRoleKey: "synthetic-service-role-key",
         publishableKey: "",
         secretKey: "",
-        postgrestPort: 3272,
+        postrustPort: 3272,
         projectStatus: "active",
-        postgrestDesired: "running",
+        postrustDesired: "running",
         siteUrl: "https://app.example.com",
         uriAllowList: "",
         authConfig: { password_min_length: 12 },
-        customPostgrestSchemas: [],
+        customPostrustSchemas: [],
       };
       const runtime = Object.create(tenantRuntimeService) as typeof tenantRuntimeService;
       Object.assign(runtime, {
@@ -547,8 +547,8 @@ describe("TenantRuntimeService auth-only apply boundary", () => {
         tenantRuntimeGroupId: async () => process.getgid?.() ?? 0,
         chownTenantPath: async () => {},
         persistTenantPortConfig: async () => {},
-        desiredPostgrestConfig: async () => "server-port = 3272\ndb-pool = 5\n",
-        activateRenderedPostgrestGeneration: async ({ content }: { content: string }) => activate(content),
+        desiredPostrustConfig: async () => "server-port = 3272\ndb-pool = 5\n",
+        activateRenderedPostrustGeneration: async ({ content }: { content: string }) => activate(content),
       });
 
       await runtime["writeTenantRuntimeEnvironment"](ref, 3272, gotruePort);
@@ -561,7 +561,7 @@ describe("TenantRuntimeService auth-only apply boundary", () => {
     }
   });
 
-  test("rewrites PostgREST and GoTrue templates with misplaced start limits", () => {
+  test("rewrites Postrust and GoTrue templates with misplaced start limits", () => {
     const source = readFileSync(
       join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
       "utf8",
@@ -571,7 +571,7 @@ describe("TenantRuntimeService auth-only apply boundary", () => {
     expect(source).toContain("!hasCanonicalStartLimitDirectives(currentGotrueUnit)");
   });
 
-  test("uses checked GoTrue calls and attested PostgREST refreshes in the auth apply path", () => {
+  test("uses checked GoTrue calls and attested Postrust refreshes in the auth apply path", () => {
     const source = readFileSync(
       join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
       "utf8",
@@ -589,23 +589,23 @@ describe("TenantRuntimeService auth-only apply boundary", () => {
     expect(authApplySection).toContain('runSystemctlOrThrow("restart", unit)');
     expect(authApplySection).toContain('runSystemctlOrThrow("start", unit)');
     expect(authApplySection).toContain(
-      'activatePostgrestGeneration(ref, "refresh-if-running")',
+      'activatePostrustGeneration(ref, "refresh-if-running")',
     );
     expect(authApplySection).toContain('installSystemdTemplate("checked")');
   });
 
-  test("uses attested activation and serializes PostgREST pool config changes", () => {
+  test("uses attested activation and serializes Postrust pool config changes", () => {
     const source = readFileSync(
       join(import.meta.dir, "../../src/services/tenant-runtime.service.ts"),
       "utf8",
     );
     const poolUpdateSection = source.slice(
-      source.indexOf("private postgrestPoolOperations"),
-      source.indexOf("private async refreshProjectPostgrestVerifier"),
+      source.indexOf("private postrustPoolOperations"),
+      source.indexOf("private async refreshProjectPostrustVerifier"),
     );
 
     expect(poolUpdateSection).toContain("restartAndAttest");
-    expect(poolUpdateSection).toContain("startOrRestartPostgrestGeneration");
+    expect(poolUpdateSection).toContain("startOrRestartPostrustGeneration");
     expect(poolUpdateSection).toContain("withTenantConfigLock");
     expect(source).toContain("writeTenantRuntimeEnvironmentUnlocked");
   });

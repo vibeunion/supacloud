@@ -97,7 +97,7 @@ the activation service's post-start gate. No uploaded code executes as root.
 This is a bounded preactivation check, not a proof of arbitrary SQL semantics,
 perpetual queue exclusivity, Storage write authorization, external IdP lifecycle,
 business workflow completion, rollback or recovery. Those remain real-platform
-acceptance requirements. Local TLS test adapters are not GoTrue or PostgREST;
+acceptance requirements. Local TLS test adapters are not GoTrue or Postrust;
 the native test uses Lite's SQL PGMQ implementation, not the native extension.
 
 ## Local Test

@@ -1,7 +1,7 @@
 import { chown, lstat, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { config } from "../config";
-import { renderPostgrestSystemdTemplate } from "./postgrest-systemd-template";
+import { renderPostrustSystemdTemplate } from "./postrust-systemd-template";
 import { installManagedSystemdUnit, removeManagedSystemdUnit } from "./systemd-unit-broker";
 import { logger } from "../utils/logger";
 
@@ -117,12 +117,12 @@ async function reloadSystemd(): Promise<void> {
 async function installCanonicalTemplate(): Promise<boolean> {
   const path = join(SYSTEMD_UNIT_DIRECTORY, CANONICAL_UNIT_TEMPLATE);
   if (await pathExists(path)) return false;
-  const unit = renderPostgrestSystemdTemplate({
-    postgrestRts: config.postgrestRts,
-    postgrestBinary: config.postgrestBin,
+  const unit = renderPostrustSystemdTemplate({
+    postrustRts: config.postrustRts,
+    postrustBinary: config.postrustBin,
     tenantConfigDir: config.tenantConfigDir,
-    memoryMax: config.postgrestMemoryMax,
-    cpuWeight: config.postgrestCpuWeight,
+    memoryMax: config.postrustMemoryMax,
+    cpuWeight: config.postrustCpuWeight,
   });
   await installManagedSystemdUnit(CANONICAL_UNIT_TEMPLATE, unit);
   return true;

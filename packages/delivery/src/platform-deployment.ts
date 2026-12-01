@@ -11,7 +11,7 @@ export const PLATFORM_DEPLOYMENT_STATE_SCHEMA = "supacloud.platform-deployment-s
 
 /** The edge runtime may be external; the host profile requires these components. */
 export const SINGLE_NODE_REQUIRED_COMPONENTS = [
-  "management-api", "web-console", "caddy", "postgres", "postgrest", "gotrue", "realtime", "storage", "victoria-logs",
+  "management-api", "web-console", "caddy", "postgres", "postrust", "gotrue", "realtime", "storage", "victoria-logs",
 ] as const;
 
 const componentName = Type.Union([
@@ -19,7 +19,7 @@ const componentName = Type.Union([
   Type.Literal("web-console"),
   Type.Literal("caddy"),
   Type.Literal("postgres"),
-  Type.Literal("postgrest"),
+  Type.Literal("postrust"),
   Type.Literal("gotrue"),
   Type.Literal("realtime"),
   Type.Literal("storage"),

@@ -15,7 +15,7 @@ grep -Fq 'e9e721400159b4e2cce78a860b2989cb67b3eb3628a232a57a0bd8a0072be79e' "${S
 grep -Fq '2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'b6fc50a592ede5071484e5e83a5ad1b59134724dcd2d91f71bf60b5b8bc983a6' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'postrust-v3.4.0-null-rpc-args' "${SCRIPT_DIR}/postrust_pin.sh"
-if grep -Fq 'POSTGREST_X86_64_SHA256="f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b206ee715e3864f5f169b7a"' "$RUNTIME_SCRIPT"; then
+if grep -Fq 'POSTRUST_X86_64_SHA256="f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b206ee715e3864f5f169b7a"' "$RUNTIME_SCRIPT"; then
     echo "tenant runtime still pins the unpatched official Postrust binary" >&2
     exit 1
 fi
@@ -58,8 +58,8 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 # shellcheck source=tenant_runtime.sh
 source "$RUNTIME_SCRIPT"
-[[ "$POSTGREST_DEFAULT_VERSION" == "v3.4.0+supacloud.1" ]]
-[[ "$POSTGREST_DEFAULT_VERSION" == "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" ]]
+[[ "$POSTRUST_DEFAULT_VERSION" == "v3.4.0+supacloud.1" ]]
+[[ "$POSTRUST_DEFAULT_VERSION" == "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" ]]
 [[ "$SUPACLOUD_POSTRUST_RUSTC_VERSION" == "1.98.1" ]]
 [[ "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" == "v3.4.0" ]]
 export SECRETS_ENCRYPTION_KEY='tenant-runtime-test-encryption-key-0123456789abcdef'
@@ -89,42 +89,42 @@ if systemd_unit_has_canonical_start_limits "$misplaced_unit"; then
     exit 1
 fi
 
-unset POSTGREST_DB_POOL
-[[ "$(resolve_postgrest_db_pool)" == "3" ]]
-POSTGREST_DB_POOL=7
-[[ "$(resolve_postgrest_db_pool)" == "7" ]]
-POSTGREST_DB_POOL=0
-if resolve_postgrest_db_pool >/dev/null 2>&1; then
-    echo "POSTGREST_DB_POOL accepted a non-positive value" >&2
+unset POSTRUST_DB_POOL
+[[ "$(resolve_postrust_db_pool)" == "3" ]]
+POSTRUST_DB_POOL=7
+[[ "$(resolve_postrust_db_pool)" == "7" ]]
+POSTRUST_DB_POOL=0
+if resolve_postrust_db_pool >/dev/null 2>&1; then
+    echo "POSTRUST_DB_POOL accepted a non-positive value" >&2
     exit 1
 fi
-unset POSTGREST_DB_POOL
+unset POSTRUST_DB_POOL
 
-unset POSTGREST_DB_POOL_ACQUISITION_TIMEOUT
-[[ "$(resolve_postgrest_db_pool_acquisition_timeout)" == "10" ]]
-POSTGREST_DB_POOL_ACQUISITION_TIMEOUT=7
-[[ "$(resolve_postgrest_db_pool_acquisition_timeout)" == "7" ]]
-POSTGREST_DB_POOL_ACQUISITION_TIMEOUT=0
-if resolve_postgrest_db_pool_acquisition_timeout >/dev/null 2>&1; then
-    echo "POSTGREST_DB_POOL_ACQUISITION_TIMEOUT accepted a non-positive value" >&2
+unset POSTRUST_DB_POOL_ACQUISITION_TIMEOUT
+[[ "$(resolve_postrust_db_pool_acquisition_timeout)" == "10" ]]
+POSTRUST_DB_POOL_ACQUISITION_TIMEOUT=7
+[[ "$(resolve_postrust_db_pool_acquisition_timeout)" == "7" ]]
+POSTRUST_DB_POOL_ACQUISITION_TIMEOUT=0
+if resolve_postrust_db_pool_acquisition_timeout >/dev/null 2>&1; then
+    echo "POSTRUST_DB_POOL_ACQUISITION_TIMEOUT accepted a non-positive value" >&2
     exit 1
 fi
-unset POSTGREST_DB_POOL_ACQUISITION_TIMEOUT
+unset POSTRUST_DB_POOL_ACQUISITION_TIMEOUT
 
-unset POSTGREST_DB_PREPARED_STATEMENTS
-[[ "$(resolve_postgrest_prepared_statements)" == "true" ]]
-POSTGREST_DB_PREPARED_STATEMENTS=false
-[[ "$(resolve_postgrest_prepared_statements)" == "false" ]]
-POSTGREST_DB_PREPARED_STATEMENTS=invalid
-if resolve_postgrest_prepared_statements >/dev/null 2>&1; then
-    echo "POSTGREST_DB_PREPARED_STATEMENTS accepted an invalid value" >&2
+unset POSTRUST_DB_PREPARED_STATEMENTS
+[[ "$(resolve_postrust_prepared_statements)" == "true" ]]
+POSTRUST_DB_PREPARED_STATEMENTS=false
+[[ "$(resolve_postrust_prepared_statements)" == "false" ]]
+POSTRUST_DB_PREPARED_STATEMENTS=invalid
+if resolve_postrust_prepared_statements >/dev/null 2>&1; then
+    echo "POSTRUST_DB_PREPARED_STATEMENTS accepted an invalid value" >&2
     exit 1
 fi
-unset POSTGREST_DB_PREPARED_STATEMENTS
+unset POSTRUST_DB_PREPARED_STATEMENTS
 
-[[ "$(resolve_postgrest_admin_port 3101)" == "13101" ]]
-if resolve_postgrest_admin_port 55536 >/dev/null 2>&1; then
-    echo "resolve_postgrest_admin_port accepted an unsafe REST port" >&2
+[[ "$(resolve_postrust_admin_port 3101)" == "13101" ]]
+if resolve_postrust_admin_port 55536 >/dev/null 2>&1; then
+    echo "resolve_postrust_admin_port accepted an unsafe REST port" >&2
     exit 1
 fi
 
@@ -214,46 +214,46 @@ fi
 unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
 
 (
-    mkdir -p "$tmp_dir/postgrest-bin"
-    fake_postgrest="$tmp_dir/postgrest-bin/postgrest"
-    printf '#!/bin/sh\nprintf "PostgREST 3.4.0+supacloud.1\\n"\n' > "$fake_postgrest"
-    chmod 755 "$fake_postgrest"
-    PATH="$tmp_dir/postgrest-bin:$PATH"
-    POSTGREST_BIN="$fake_postgrest"
-    ensure_postgrest
+    mkdir -p "$tmp_dir/postrust-bin"
+    fake_postrust="$tmp_dir/postrust-bin/postrust"
+    printf '#!/bin/sh\nprintf "Postrust 3.4.0+supacloud.1\\n"\n' > "$fake_postrust"
+    chmod 755 "$fake_postrust"
+    PATH="$tmp_dir/postrust-bin:$PATH"
+    POSTRUST_BIN="$fake_postrust"
+    ensure_postrust
 
-    printf '#!/bin/sh\nprintf "PostgREST 14.16\\n"\n' > "$fake_postgrest"
-    if ensure_postgrest >/dev/null 2>&1; then
-        echo "tenant start accepted an outdated PostgREST binary" >&2
+    printf '#!/bin/sh\nprintf "Postrust 14.16\\n"\n' > "$fake_postrust"
+    if ensure_postrust >/dev/null 2>&1; then
+        echo "tenant start accepted an outdated Postrust binary" >&2
         exit 1
     fi
-    POSTGREST_VERSION=16.6
-    if ensure_postgrest >/dev/null 2>&1; then
-        echo "tenant start accepted a PostgREST version without the v prefix" >&2
+    POSTRUST_VERSION=16.6
+    if ensure_postrust >/dev/null 2>&1; then
+        echo "tenant start accepted a Postrust version without the v prefix" >&2
         exit 1
     fi
 
     # Explicit v3.4.0 accepts a shell double. An ELF still needs the null-RPC stamp.
-    POSTGREST_VERSION=v3.4.0
-    printf '#!/bin/sh\nprintf "PostgREST 3.4.0\\n"\n' > "$fake_postgrest"
-    POSTGREST_BIN="$fake_postgrest"
-    ensure_postgrest
+    POSTRUST_VERSION=v3.4.0
+    printf '#!/bin/sh\nprintf "Postrust 3.4.0\\n"\n' > "$fake_postrust"
+    POSTRUST_BIN="$fake_postrust"
+    ensure_postrust
     mkdir -p "$tmp_dir/elf-bin"
-    elf_postgrest="$tmp_dir/elf-bin/postgrest"
-    printf 'not-the-patched-build' > "$elf_postgrest"
-    chmod 755 "$elf_postgrest"
-    elf_sha=$(sha256sum "$elf_postgrest" | awk '{print $1}')
-    printf 'v3.4.0\n%s\n' "$elf_sha" > "${elf_postgrest}.postrust-version"
+    elf_postrust="$tmp_dir/elf-bin/postrust"
+    printf 'not-the-patched-build' > "$elf_postrust"
+    chmod 755 "$elf_postrust"
+    elf_sha=$(sha256sum "$elf_postrust" | awk '{print $1}')
+    printf 'v3.4.0\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
     PATH="$tmp_dir/elf-bin:$PATH"
-    POSTGREST_BIN="$elf_postgrest"
-    if ensure_postgrest >/dev/null 2>&1; then
+    POSTRUST_BIN="$elf_postrust"
+    if ensure_postrust >/dev/null 2>&1; then
         echo "tenant start accepted an unstamped v3.4.0 ELF" >&2
         exit 1
     fi
 
-    unset POSTGREST_VERSION
-    printf 'v3.4.0+supacloud.1\n%s\n' "$elf_sha" > "${elf_postgrest}.postrust-version"
-    if ensure_postgrest >/dev/null 2>&1; then
+    unset POSTRUST_VERSION
+    printf 'v3.4.0+supacloud.1\n%s\n' "$elf_sha" > "${elf_postrust}.postrust-version"
+    if ensure_postrust >/dev/null 2>&1; then
         echo "tenant start accepted a temporary version with the wrong binary digest" >&2
         exit 1
     fi
@@ -262,12 +262,12 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
 (
     mkdir -p "$tmp_dir/postrust-bin"
     fake_postrust="$tmp_dir/postrust-bin/postrust"
-    printf '#!/bin/sh\nprintf "PostgREST 3.4.0+supacloud.1\\n"\n' > "$fake_postrust"
+    printf '#!/bin/sh\nprintf "Postrust 3.4.0+supacloud.1\\n"\n' > "$fake_postrust"
     chmod 755 "$fake_postrust"
     PATH="$tmp_dir/postrust-bin:$PATH"
-    POSTGREST_BIN="$tmp_dir/missing-postrust"
-    ensure_postgrest
-    if [[ "$POSTGREST_BIN" != "$fake_postrust" ]]; then
+    POSTRUST_BIN="$tmp_dir/missing-postrust"
+    ensure_postrust
+    if [[ "$POSTRUST_BIN" != "$fake_postrust" ]]; then
         echo "tenant start did not select the pinned Postrust binary from PATH" >&2
         exit 1
     fi
@@ -330,19 +330,19 @@ fi
 unset -f curl
 unset SUPACLOUD_GITHUB_PROXY
 
-if resolve_release_sha256 "PostgREST" "v99.0.0" "v16.4" "default-digest" "" >/dev/null 2>&1; then
-    echo "non-default PostgREST version reused the default digest" >&2
+if resolve_release_sha256 "Postrust" "v99.0.0" "v16.4" "default-digest" "" >/dev/null 2>&1; then
+    echo "non-default Postrust version reused the default digest" >&2
     exit 1
 fi
 explicit_digest=$(printf 'e%.0s' {1..64})
-[[ "$(resolve_release_sha256 "PostgREST" "v99.0.0" "v16.4" "$(printf 'd%.0s' {1..64})" "$explicit_digest")" == "$explicit_digest" ]]
+[[ "$(resolve_release_sha256 "Postrust" "v99.0.0" "v16.4" "$(printf 'd%.0s' {1..64})" "$explicit_digest")" == "$explicit_digest" ]]
 
 # Archive validation rejects digest mismatches and link/special-file payloads.
 mkdir -p "$tmp_dir/archive/valid" "$tmp_dir/archive/link"
-printf 'fake-elf' > "$tmp_dir/archive/valid/postgrest"
-ln -s /bin/sh "$tmp_dir/archive/link/postgrest"
-tar -cf "$tmp_dir/valid.tar.xz" -C "$tmp_dir/archive/valid" postgrest
-tar -cf "$tmp_dir/link.tar.xz" -C "$tmp_dir/archive/link" postgrest
+printf 'fake-elf' > "$tmp_dir/archive/valid/postrust"
+ln -s /bin/sh "$tmp_dir/archive/link/postrust"
+tar -cf "$tmp_dir/valid.tar.xz" -C "$tmp_dir/archive/valid" postrust
+tar -cf "$tmp_dir/link.tar.xz" -C "$tmp_dir/archive/link" postrust
 valid_sha=$(sha256_file "$tmp_dir/valid.tar.xz")
 link_sha=$(sha256_file "$tmp_dir/link.tar.xz")
 validate_elf_binary_definition=$(declare -f validate_elf_binary)
@@ -350,14 +350,14 @@ smoke_check_binary_definition=$(declare -f smoke_check_binary)
 validate_elf_binary() { :; }
 smoke_check_binary() { :; }
 mkdir -p "$tmp_dir/bin"
-install_verified_tar_binary "$tmp_dir/valid.tar.xz" "$valid_sha" "$tmp_dir/bin/postgrest" "x86_64" postgrest
-[[ $(cat "$tmp_dir/bin/postgrest") == "fake-elf" ]]
-if install_verified_tar_binary "$tmp_dir/valid.tar.xz" "$(printf '0%.0s' {1..64})" "$tmp_dir/bin/wrong-digest" "x86_64" postgrest >/dev/null 2>&1; then
+install_verified_tar_binary "$tmp_dir/valid.tar.xz" "$valid_sha" "$tmp_dir/bin/postrust" "x86_64" postrust
+[[ $(cat "$tmp_dir/bin/postrust") == "fake-elf" ]]
+if install_verified_tar_binary "$tmp_dir/valid.tar.xz" "$(printf '0%.0s' {1..64})" "$tmp_dir/bin/wrong-digest" "x86_64" postrust >/dev/null 2>&1; then
     echo "digest mismatch was accepted" >&2
     exit 1
 fi
 [[ ! -e "$tmp_dir/bin/wrong-digest" ]]
-if install_verified_tar_binary "$tmp_dir/link.tar.xz" "$link_sha" "$tmp_dir/bin/link-payload" "x86_64" postgrest >/dev/null 2>&1; then
+if install_verified_tar_binary "$tmp_dir/link.tar.xz" "$link_sha" "$tmp_dir/bin/link-payload" "x86_64" postrust >/dev/null 2>&1; then
     echo "link payload was accepted" >&2
     exit 1
 fi
@@ -366,8 +366,8 @@ unset -f validate_elf_binary smoke_check_binary
 eval "$validate_elf_binary_definition"
 eval "$smoke_check_binary_definition"
 file() { printf 'ELF 64-bit LSB executable, x86-64, version 1 (SYSV)\n'; }
-validate_elf_binary "$tmp_dir/bin/postgrest" "x86_64"
-if validate_elf_binary "$tmp_dir/bin/postgrest" "aarch64" >/dev/null 2>&1; then
+validate_elf_binary "$tmp_dir/bin/postrust" "x86_64"
+if validate_elf_binary "$tmp_dir/bin/postrust" "aarch64" >/dev/null 2>&1; then
     echo "wrong ELF architecture was accepted" >&2
     exit 1
 fi
@@ -479,13 +479,13 @@ for owned_path in \
     grep -Fq "tenant-test:tenant-test $owned_path" "$tmp_dir/chown.log"
 done
 
-# Shared-auth tenants start only PostgREST and never download or start a local GoTrue.
+# Shared-auth tenants start only Postrust and never download or start a local GoTrue.
 shared_runtime_log="$tmp_dir/shared-runtime.log"
 shared_runtime_output=$(
     export TENANT_CONFIG_DIR="$tmp_dir/shared-tenants"
     mkdir -p "$TENANT_CONFIG_DIR"
     touch "$(shared_auth_marker_path shared123)"
-    ensure_postgrest() { printf 'ensure-postgrest\n' >> "$shared_runtime_log"; }
+    ensure_postrust() { printf 'ensure-postrust\n' >> "$shared_runtime_log"; }
     ensure_gotrue() { printf 'ensure-gotrue\n' >> "$shared_runtime_log"; return 1; }
     install_systemd_template() { printf 'install-template\n' >> "$shared_runtime_log"; }
     generate_tenant_config() { printf 'generate-config\n' >> "$shared_runtime_log"; }
@@ -497,7 +497,7 @@ shared_runtime_output=$(
     curl() { return 0; }
     start_runtime shared123
 )
-grep -Fq 'Waiting for PostgREST(3101) with shared authentication boundary...' <<< "$shared_runtime_output"
+grep -Fq 'Waiting for Postrust(3101) with shared authentication boundary...' <<< "$shared_runtime_output"
 grep -Fq 'GOTRUE_MODE=shared' <<< "$shared_runtime_output"
 grep -Fq 'stop supacloud-gotrue@shared123' "$shared_runtime_log"
 grep -Fq 'disable supacloud-gotrue@shared123' "$shared_runtime_log"
@@ -508,7 +508,7 @@ if grep -Fq 'ensure-gotrue' "$shared_runtime_log" \
     exit 1
 fi
 
-# Management API markers protect all PostgREST and GoTrue files from legacy regeneration.
+# Management API markers protect all Postrust and GoTrue files from legacy regeneration.
 managed_dir="$tmp_dir/managed-tenants"
 mkdir -p "$managed_dir/managed123_gotrue.d"
 printf '# Managed by SupaCloud Management API.\nMANAGED_SENTINEL=pgrst-env\n' > "$managed_dir/managed123.env"
@@ -530,7 +530,7 @@ managed_runtime_before=$(sha256_file "$managed_dir/managed123_gotrue.d/runtime.e
 [[ "$(sha256_file "$managed_dir/managed123_gotrue.env")" == "$managed_outer_before" ]]
 [[ "$(sha256_file "$managed_dir/managed123_gotrue.d/runtime.env")" == "$managed_runtime_before" ]]
 
-# A shared marker preserves owner/JWKS PostgREST config and makes stop/disable failures fatal.
+# A shared marker preserves owner/JWKS Postrust config and makes stop/disable failures fatal.
 shared_managed_dir="$tmp_dir/shared-managed-tenants"
 shared_managed_log="$tmp_dir/shared-managed-systemctl.log"
 mkdir -p "$shared_managed_dir"
@@ -677,7 +677,7 @@ printf 'LEGACY=true\n' > "$legacy_stop_dir/legacystop_gotrue.d/runtime.env"
 grep -Fq 'userdel supacloud-legacystop' "$legacy_stop_log"
 
 bash "${SCRIPT_DIR}/gotrue_upgrade.test.sh"
-bash "${SCRIPT_DIR}/postgrest_upgrade.test.sh"
+bash "${SCRIPT_DIR}/postrust_upgrade.test.sh"
 bash "${SCRIPT_DIR}/postrust_build.test.sh"
 
 echo "tenant runtime security checks passed"

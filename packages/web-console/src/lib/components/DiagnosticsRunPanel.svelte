@@ -166,7 +166,7 @@
     "project-auth-schema": "Diagnostics.check_project_auth_schema",
     "project-storage-schema": "Diagnostics.check_project_storage_schema",
     "project-fk-indexes": "Diagnostics.check_project_fk_indexes",
-    "project-postgrest-health": "Diagnostics.check_project_postgrest_health",
+    "project-postrust-health": "Diagnostics.check_project_postrust_health",
     "project-schema-hash": "Diagnostics.check_project_schema_hash",
     "project-functiondef-hash": "Diagnostics.check_project_functiondef_hash",
     "project-trigger-hash": "Diagnostics.check_project_trigger_hash",

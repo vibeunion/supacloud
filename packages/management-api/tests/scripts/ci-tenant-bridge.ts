@@ -2,7 +2,7 @@
  * CI Tenant Bridge
  *
  * Creates a persistent test tenant wired to the shared CI service containers
- * (PostgREST:3000, GoTrue:9999). The official Supabase demo JWT keys are signed
+ * (Postrust:3000, GoTrue:9999). The official Supabase demo JWT keys are signed
  * with the same secret used by the CI containers, so they work out of the box.
  *
  * This is idempotent — safe to run multiple times.
@@ -17,7 +17,7 @@ import { config } from "../../src/config";
 import { sealProjectSecrets } from "../../src/repositories/project-secret-at-rest";
 
 // These are the official Supabase demo keys, signed with CI_JWT_SECRET.
-// The CI containers (PostgREST + GoTrue) are configured with the same secret.
+// The CI containers (Postrust + GoTrue) are configured with the same secret.
 export const CI_JWT_SECRET =
   "super-secret-jwt-token-with-at-least-32-characters-long";
 export const CI_ANON_KEY =
@@ -114,7 +114,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
       db_password_encrypted = ${sealed.db_password_encrypted},
       status = 'active',
       config = COALESCE(config, '{}'::jsonb) || jsonb_build_object(
-        'postgrest_port', ${CI_PGRST_PORT},
+        'postrust_port', ${CI_PGRST_PORT},
         'gotrue_port', ${CI_GOTRUE_PORT},
         'realtime_port', ${CI_REALTIME_PORT}
       )
@@ -122,7 +122,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
   `;
 
   console.log(
-    `[CIBridge] projects.config wired: PostgREST=${CI_PGRST_PORT}, GoTrue=${CI_GOTRUE_PORT}`,
+    `[CIBridge] projects.config wired: Postrust=${CI_PGRST_PORT}, GoTrue=${CI_GOTRUE_PORT}`,
   );
 
   // 4. Create test tables in the shared 'postgres' DB
@@ -152,7 +152,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
       CREATE POLICY "Allow anonymous read access" ON public.todos
         FOR SELECT TO anon USING (true)
     `;
-    // Allow anonymous users to insert todos (backward compat with PostgREST tests)
+    // Allow anonymous users to insert todos (backward compat with Postrust tests)
     await testSql`
       CREATE POLICY "Allow anonymous insert access" ON public.todos
         FOR INSERT TO anon WITH CHECK (true)
@@ -162,7 +162,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
       CREATE POLICY "Allow anonymous update access" ON public.todos
         FOR UPDATE TO anon USING (true) WITH CHECK (true)
     `;
-    // Allow anonymous users to delete todos (backward compat with PostgREST tests)
+    // Allow anonymous users to delete todos (backward compat with Postrust tests)
     await testSql`
       CREATE POLICY "Allow anonymous delete access" ON public.todos
         FOR DELETE TO anon USING (true)
@@ -200,7 +200,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
     `;
     await testSql`ALTER TABLE public.profiles DISABLE ROW LEVEL SECURITY`;
 
-    // Grant schema access to PostgREST roles
+    // Grant schema access to Postrust roles
     await testSql`
       GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role
     `;
@@ -268,7 +268,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
       ON CONFLICT DO NOTHING
     `;
 
-    // 5. Notify PostgREST to refresh its schema cache so it sees the new tables
+    // 5. Notify Postrust to refresh its schema cache so it sees the new tables
     await testSql`NOTIFY pgrst, 'reload schema'`;
 
     // 6. Register Realtime tenant so WebSocket subscriptions work
@@ -299,7 +299,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
     }
 
     console.log(
-      "[CIBridge] Test tables created with RLS policies and PostgREST schema cache refreshed.",
+      "[CIBridge] Test tables created with RLS policies and Postrust schema cache refreshed.",
     );
   } finally {
     await testSql.close();
@@ -308,7 +308,7 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
   console.log(`[CIBridge] ✅ Bridge ready.
   ref:         ${CI_TENANT_REF}
   anon key:    ${CI_ANON_KEY.slice(0, 40)}...
-  PostgREST:   :${CI_PGRST_PORT}
+  Postrust:   :${CI_PGRST_PORT}
   GoTrue:      :${CI_GOTRUE_PORT}`);
 
   return {

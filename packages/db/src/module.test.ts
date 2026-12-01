@@ -53,12 +53,12 @@ describe('operation ownership', () => {
       name: 'cases',
       tables: ['public.cases'],
       operationOwnership: [
-        { table: 'public.cases', operation: 'select', owner: 'postgrest-data-api' },
+        { table: 'public.cases', operation: 'select', owner: 'postrust-data-api' },
         { table: 'public.cases', operation: 'insert', owner: 'durable-command' },
       ],
     });
     expect(module.operationOwnership).toEqual([
-      { table: 'public.cases', operation: 'select', owner: 'postgrest-data-api' },
+      { table: 'public.cases', operation: 'select', owner: 'postrust-data-api' },
       { table: 'public.cases', operation: 'insert', owner: 'durable-command' },
     ]);
   });
@@ -81,25 +81,25 @@ describe('operation ownership', () => {
   });
 
   test('rejects duplicate and conflicting ownership for the same table operation', () => {
-    for (const owner of ['postgrest-data-api', 'legacy-rpc'] as const) {
+    for (const owner of ['postrust-data-api', 'legacy-rpc'] as const) {
       expect(() => defineDatabaseModule({
         name: 'cases', tables: ['public.cases'],
         operationOwnership: [
-          { table: 'public.cases', operation: 'select', owner: 'postgrest-data-api' },
+          { table: 'public.cases', operation: 'select', owner: 'postrust-data-api' },
           { table: 'public.cases', operation: 'select', owner },
         ],
-      })).toThrow(owner === 'postgrest-data-api' ? /Duplicate/ : /Conflicting/);
+      })).toThrow(owner === 'postrust-data-api' ? /Duplicate/ : /Conflicting/);
     }
   });
 
   test('finds cross-module conflicts only when owners disagree', () => {
     const first = defineDatabaseModule({
       name: 'first', tables: ['public.cases'],
-      operationOwnership: [{ table: 'public.cases', operation: 'select', owner: 'postgrest-data-api' }],
+      operationOwnership: [{ table: 'public.cases', operation: 'select', owner: 'postrust-data-api' }],
     });
     const same = defineDatabaseModule({
       name: 'same', tables: ['public.cases'],
-      operationOwnership: [{ table: 'public.cases', operation: 'select', owner: 'postgrest-data-api' }],
+      operationOwnership: [{ table: 'public.cases', operation: 'select', owner: 'postrust-data-api' }],
     });
     const conflicting = defineDatabaseModule({
       name: 'second', tables: ['public.cases'],
@@ -112,7 +112,7 @@ describe('operation ownership', () => {
     expect(findOperationOwnershipConflicts([first, same, conflicting])).toEqual([{
       table: 'public.cases',
       operation: 'select',
-      owners: ['durable-command', 'postgrest-data-api'],
+      owners: ['durable-command', 'postrust-data-api'],
       modules: ['first', 'same', 'second'],
     }]);
   });

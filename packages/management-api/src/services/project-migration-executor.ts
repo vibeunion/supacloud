@@ -6,7 +6,7 @@ import { prepareProjectMigrationRole } from "./project-migration-role";
 import { issueMigrationLedgerLease, releaseMigrationLedgerLease } from "./migration-ledger-lease";
 import { withProjectMigrationLocks } from "./migration-lock";
 import { branchReplacementJournal } from "./branch-replacement-journal";
-import { notifyPostgrestSchemaReload } from "./database-schema-notify";
+import { notifyPostrustSchemaReload } from "./database-schema-notify";
 import { logger } from "../utils/logger";
 
 type ProjectSql = ReturnType<typeof getProjectDb>;
@@ -160,7 +160,7 @@ async function executeMigrationTransaction(
             `Migration ${input.name} conflicts with an existing version, name, or checksum`,
           );
         }
-        await notifyPostgrestSchemaReload(tx, input.projectRef);
+        await notifyPostrustSchemaReload(tx, input.projectRef);
         return true;
       }
       const unsupported = detectUnsupportedMigrationOperations(execution.statements);
@@ -179,7 +179,7 @@ async function executeMigrationTransaction(
           ${input.version}, ${statementArray}, ${input.name}, ${execution.checksum}, ${issuedLease.token}
         )
       `;
-      await notifyPostgrestSchemaReload(tx, input.projectRef);
+      await notifyPostrustSchemaReload(tx, input.projectRef);
       return false;
     });
   } finally {

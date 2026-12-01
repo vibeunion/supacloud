@@ -368,10 +368,10 @@
               <span class="text-xs text-muted-foreground">{$t("ProjectSettings.api_url")}</span>
               <p class="font-mono text-xs bg-muted/50 rounded px-3 py-2 mt-1 select-all">{projectApiUrl || $t("ProjectSettings.not_available")}</p>
             </div>
-            {#if routingConfig?.postgrest_port}
+            {#if routingConfig?.postrust_port}
               <div>
-                <span class="text-xs text-muted-foreground">{$t("ProjectSettings.postgrest_port")}</span>
-                <p class="font-mono text-xs">{String(routingConfig.postgrest_port)}</p>
+                <span class="text-xs text-muted-foreground">{$t("ProjectSettings.postrust_port")}</span>
+                <p class="font-mono text-xs">{String(routingConfig.postrust_port)}</p>
               </div>
             {/if}
             {#if routingConfig?.gotrue_port}

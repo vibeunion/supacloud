@@ -30,7 +30,7 @@ def render(config_dir: Path) -> None:
             key: value for key, value in values.items()
             if key.startswith("GOTRUE_") or key == "API_EXTERNAL_URL"
         },
-        "postgrest": {key: value for key, value in values.items() if key.startswith("PGRST_")},
+        "postrust": {key: value for key, value in values.items() if key.startswith("PGRST_")},
         "pgredis-runtime": {
             key: value for key, value in values.items() if key.startswith("PGREDIS_RUNTIME_")
         },

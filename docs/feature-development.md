@@ -35,7 +35,7 @@ PostgREST/RPC 继续由数据库角色与 RLS 保护，
 不能因为新增了 ZenStack policy 就移除这些保护。替换模型/策略适配器仍使用同一套 PostgreSQL
 Database Contract 和唯一迁移账本，不新增第二套写入数据库、查询语言或身份存储。
 
-每个数据入口还必须标记为 `model-command`、`postgrest-read`、`governed-sql` 或
+每个数据入口还必须标记为 `model-command`、`postrust-read`、`governed-sql` 或
 `legacy-rpc`。编译器应用车道上的新功能默认使用前两类；生成 RPC 应归入 `governed-sql`，并可追溯到
 维护源、registry 或 catalog，具体退出条件见 [Database Contract](architecture/database-contract.md)。
 

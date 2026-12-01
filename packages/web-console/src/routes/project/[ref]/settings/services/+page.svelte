@@ -24,7 +24,7 @@
 
   const META: Record<ServiceId, { name: string; icon: typeof Server }> = {
     postgresql: { name: "PostgreSQL", icon: Database },
-    postgrest: { name: "PostgREST", icon: Server },
+    postrust: { name: "Postrust", icon: Server },
     gotrue: { name: "GoTrue", icon: Shield },
     realtime: { name: "Realtime", icon: Radio },
     storage: { name: "Storage", icon: HardDrive },

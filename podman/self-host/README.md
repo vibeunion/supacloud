@@ -25,7 +25,7 @@ sudo ./podman/self-host/install.sh \
 - 创建 `/var/lib/supacloud` 下的数据库、函数、Storage、Caddy 和日志目录；
 - 构建本地 Management API、Edge Runtime、pgredis、Caddy 和 PostgreSQL 镜像；
 - 安装 Quadlet unit 与 `supacloud.target`；
-- 启动 PostgreSQL、GoTrue、PostgREST、Realtime、Management API、Edge Runtime、
+- 启动 PostgreSQL、GoTrue、Postrust、Realtime、Management API、Edge Runtime、
   pgredis、VictoriaLogs 和 Caddy。
 
 `PartOf=supacloud.target` 使整套服务随 target 停止/重启。数据库、网关和 Bun 服务

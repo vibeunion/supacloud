@@ -2,7 +2,7 @@
  * @supacloud-test-isolate
  *
  * Local control-plane outage drill. Caddy v2 serves the gateway routes that
- * setupUpstream publishes. PostgREST and GoTrue are JWT-verifying stand-ins on
+ * setupUpstream publishes. Postrust and GoTrue are JWT-verifying stand-ins on
  * the published dials. Edge Runtime and the storage data plane are the real
  * processes. Backup RPO and RTO are not measured here.
  */
@@ -225,7 +225,7 @@ test("authenticated data-plane routes survive a closed Management API listener",
         "",
     ].join("\n"));
 
-    const postgrest = Bun.serve({ hostname: "127.0.0.1", port: PGRST_PORT, fetch: jwtUpstream("rest") });
+    const postrust = Bun.serve({ hostname: "127.0.0.1", port: PGRST_PORT, fetch: jwtUpstream("rest") });
     const gotrue = Bun.serve({ hostname: "127.0.0.1", port: GOTRUE_PORT, fetch: jwtUpstream("auth") });
     gateway = Bun.serve({
         hostname: "127.0.0.1",
@@ -390,7 +390,7 @@ test("authenticated data-plane routes survive a closed Management API listener",
         backup_rpo: "unmeasured",
         backup_rto: "unmeasured",
         postgres_backed_storage: "unmeasured",
-        postgrest_binary: "unmeasured",
+        postrust_binary: "unmeasured",
         gotrue_binary: "unmeasured",
         planes: {
             rest: summary(restSamples),
@@ -425,6 +425,6 @@ test("authenticated data-plane routes survive a closed Management API listener",
     expect(storageViaGateway.body.length).toBeGreaterThan(0);
     expect(realtimeViaGateway.status).toBeGreaterThanOrEqual(500);
     expect(opaqueViaGateway.status).toBeGreaterThanOrEqual(500);
-    postgrest.stop(true);
+    postrust.stop(true);
     gotrue.stop(true);
 });

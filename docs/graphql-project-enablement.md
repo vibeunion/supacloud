@@ -43,7 +43,7 @@ code. Existing authentication, project matching and capability checks still appl
 No project is automatically enabled merely by upgrading the platform.
 
 One transaction installs the extension, reconciles the four-argument forwarding
-function, validates the installed state and sends project/global PostgREST schema
+function, validates the installed state and sends project/global Postrust schema
 reload notifications. Repeating the operation repairs an already-installed
 project with a missing entrypoint.
 
@@ -74,7 +74,7 @@ Application table grants and RLS remain the authorization boundary.
 Scenario: First project enablement
   Given a project has the standard fallback and the host package is available
   When the Management extension service enables pg_graphql
-  Then an already-running PostgREST instance resolves the real GraphQL RPC
+  Then an already-running Postrust instance resolves the real GraphQL RPC
   And another project remains unchanged
 
 Scenario: Caller authorization

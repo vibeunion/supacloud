@@ -107,7 +107,7 @@ delivery is optional in that case.
 The `model-command` delivery profile rejects more than one synchronous target
 or a target without its own database binding. Durable jobs may remain
 independent. `function-data-plane` is the optional Function-only profile for
-PostgREST and governed RPC; those paths do not need a direct database login or
+Postrust and governed RPC; those paths do not need a direct database login or
 a model migration. Ordinary Auth, Storage, and external system calls are
 unaffected. The planner checks declared targets and bindings, not the intent
 of arbitrary network calls or configurations outside the compiler plan.

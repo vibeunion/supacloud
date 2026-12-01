@@ -21,7 +21,7 @@ Edge Function .logs
 - 不得把日志写入任何业务、租户或管理 PostgreSQL 数据库。
 - Grafana 只能作为可选查询和告警界面；日志采集、存储和检索不得依赖 Grafana 存在。
 - VictoriaLogs 仅监听 `127.0.0.1:9428`。远程访问必须经受控代理、VPN 或独立的鉴权层，不能直接暴露端口。
-- 内置采集器从 journald 中先筛选 SupaCloud、Patroni/PostgreSQL unit，并读取 Edge Function 的 `.logs/*.log`；租户级 GoTrue、PostgREST、Storage unit 和函数日志路径会被解析为 `project_ref` 与 `service`，供项目日志页面隔离查询。
+- 内置采集器从 journald 中先筛选 SupaCloud、Patroni/PostgreSQL unit，并读取 Edge Function 的 `.logs/*.log`；租户级 GoTrue、Postrust、Storage unit 和函数日志路径会被解析为 `project_ref` 与 `service`，供项目日志页面隔离查询。
 - 内置采集器在持久化前只保留日志正文、时间与 systemd unit，并脱敏 Authorization、Cookie、JWT、token 和数据库 DSN；不得绕过该采集器直接写入日志库。
 - 采集游标和函数文件偏移保存于 `/var/lib/supacloud/log-collector/state.json`。写入成功后才前移游标；管理进程重启会从该位置续传。首次启用只回填最近 15 分钟 journald 和每个函数日志文件末尾最多 1 MiB，避免意外全量回灌。
 

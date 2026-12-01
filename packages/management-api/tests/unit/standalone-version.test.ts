@@ -4,18 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pkg from "../../package.json";
 import {
-  isPostgrestLauncherDigestCommand,
-  isPostgrestProcessIdentityProbeCommand,
-  isPostgrestProcessIdentityTerminationCommand,
+  isPostrustLauncherDigestCommand,
+  isPostrustProcessIdentityProbeCommand,
+  isPostrustProcessIdentityTerminationCommand,
   isStandaloneVersionCommand,
   isStorageDataPlaneCommand,
   isSystemdUnitBrokerDigestCommand,
 } from "../../src/standalone";
 import {
-  POSTGREST_PROCESS_IDENTITY_PROBE_FLAG,
-  POSTGREST_PROCESS_IDENTITY_TERMINATE_FLAG,
-} from "../../src/services/postgrest-process-identity";
-import { EMBEDDED_POSTGREST_LAUNCHER_SHA256 } from "../../src/embedded-postrust-launcher";
+  POSTRUST_PROCESS_IDENTITY_PROBE_FLAG,
+  POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG,
+} from "../../src/services/postrust-process-identity";
+import { EMBEDDED_POSTRUST_LAUNCHER_SHA256 } from "../../src/embedded-postrust-launcher";
 import { EMBEDDED_SYSTEMD_UNIT_BROKER_SHA256 } from "../../src/embedded-systemd-unit-broker";
 
 const packageRoot = join(import.meta.dir, "../..");
@@ -55,25 +55,25 @@ describe("standalone version command", () => {
     expect(isStorageDataPlaneCommand(["--storage-data-plane", "--version"])).toBe(false);
     expect(isSystemdUnitBrokerDigestCommand(["--systemd-unit-helper-sha256"])).toBe(true);
     expect(isSystemdUnitBrokerDigestCommand(["upgrade", "--systemd-unit-helper-sha256"])).toBe(false);
-    expect(isPostgrestLauncherDigestCommand(["--postrust-launcher-sha256"])).toBe(true);
-    expect(isPostgrestLauncherDigestCommand(["upgrade", "--postrust-launcher-sha256"])).toBe(false);
-    expect(isPostgrestProcessIdentityProbeCommand([
-      POSTGREST_PROCESS_IDENTITY_PROBE_FLAG,
+    expect(isPostrustLauncherDigestCommand(["--postrust-launcher-sha256"])).toBe(true);
+    expect(isPostrustLauncherDigestCommand(["upgrade", "--postrust-launcher-sha256"])).toBe(false);
+    expect(isPostrustProcessIdentityProbeCommand([
+      POSTRUST_PROCESS_IDENTITY_PROBE_FLAG,
       "4172",
       "981",
       "981",
     ])).toBe(true);
-    expect(isPostgrestProcessIdentityProbeCommand([POSTGREST_PROCESS_IDENTITY_PROBE_FLAG])).toBe(false);
-    expect(isPostgrestProcessIdentityProbeCommand(["upgrade", POSTGREST_PROCESS_IDENTITY_PROBE_FLAG])).toBe(false);
-    expect(isPostgrestProcessIdentityTerminationCommand([
-      POSTGREST_PROCESS_IDENTITY_TERMINATE_FLAG,
+    expect(isPostrustProcessIdentityProbeCommand([POSTRUST_PROCESS_IDENTITY_PROBE_FLAG])).toBe(false);
+    expect(isPostrustProcessIdentityProbeCommand(["upgrade", POSTRUST_PROCESS_IDENTITY_PROBE_FLAG])).toBe(false);
+    expect(isPostrustProcessIdentityTerminationCommand([
+      POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG,
       "4172",
       "981",
       "981",
       "987654321",
     ])).toBe(true);
-    expect(isPostgrestProcessIdentityTerminationCommand([
-      POSTGREST_PROCESS_IDENTITY_TERMINATE_FLAG,
+    expect(isPostrustProcessIdentityTerminationCommand([
+      POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG,
       "4172",
     ])).toBe(false);
   });
@@ -107,13 +107,13 @@ describe("standalone version command", () => {
     expect(launcherDigest.timedOut).toBe(false);
     expect(launcherDigest.exitCode).toBe(0);
     expect(launcherDigest.stdout).toBe(
-      `SupaCloud PostgREST launcher SHA-256: ${EMBEDDED_POSTGREST_LAUNCHER_SHA256}\n`,
+      `SupaCloud Postrust launcher SHA-256: ${EMBEDDED_POSTRUST_LAUNCHER_SHA256}\n`,
     );
     expect(launcherDigest.stderr).toBe("");
 
     const invalidIdentityProbe = await captureProcess([
       binaryPath,
-      POSTGREST_PROCESS_IDENTITY_PROBE_FLAG,
+      POSTRUST_PROCESS_IDENTITY_PROBE_FLAG,
       "invalid",
       "981",
       "981",
@@ -121,11 +121,11 @@ describe("standalone version command", () => {
     expect(invalidIdentityProbe.timedOut).toBe(false);
     expect(invalidIdentityProbe.exitCode).not.toBe(0);
     expect(invalidIdentityProbe.stdout).toBe("");
-    expect(invalidIdentityProbe.stderr).toBe("PostgREST process identity probe failed\n");
+    expect(invalidIdentityProbe.stderr).toBe("Postrust process identity probe failed\n");
 
     const invalidIdentityTermination = await captureProcess([
       binaryPath,
-      POSTGREST_PROCESS_IDENTITY_TERMINATE_FLAG,
+      POSTRUST_PROCESS_IDENTITY_TERMINATE_FLAG,
       "invalid",
       "981",
       "981",
@@ -134,6 +134,6 @@ describe("standalone version command", () => {
     expect(invalidIdentityTermination.timedOut).toBe(false);
     expect(invalidIdentityTermination.exitCode).not.toBe(0);
     expect(invalidIdentityTermination.stdout).toBe("");
-    expect(invalidIdentityTermination.stderr).toBe("PostgREST process identity termination failed\n");
+    expect(invalidIdentityTermination.stderr).toBe("Postrust process identity termination failed\n");
   }, 40_000);
 });

@@ -91,7 +91,7 @@ async function bootstrap() {
                 db_password_encrypted = ${sealed.db_password_encrypted},
                 status = 'active',
                 config = COALESCE(config, '{}'::jsonb) || jsonb_build_object(
-                  'postgrest_port', 3000,
+                  'postrust_port', 3000,
                   'gotrue_port', 9999,
                   'realtime_port', 4000
                 )
@@ -125,7 +125,7 @@ async function bootstrap() {
       console.warn("⚠️ Realtime tenant registration error:", e.message?.substring(0, 80));
     }
     console.log(
-      `✅ CI Bridge active: tenant ${project.ref} → PostgREST:3000, GoTrue:9999, Realtime:4000`,
+      `✅ CI Bridge active: tenant ${project.ref} → Postrust:3000, GoTrue:9999, Realtime:4000`,
     );
   } catch (err: any) {
     console.warn(

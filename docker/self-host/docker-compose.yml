@@ -68,7 +68,7 @@ services:
       GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: ${WEBAUTHN_RP_DISPLAY_NAME:-SupaCloud}
       GOTRUE_WEBAUTHN_RP_ORIGINS: ${WEBAUTHN_RP_ORIGINS:-${STUDIO_URL}}
 
-  postgrest:
+  postrust:
     build:
       context: ../..
       dockerfile: docker/self-host/postrust/Dockerfile

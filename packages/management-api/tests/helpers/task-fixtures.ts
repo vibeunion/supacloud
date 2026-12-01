@@ -28,8 +28,8 @@ export function taskProjectFixture(overrides: Partial<Project> = {}): Project {
     db_name: "fixture", db_user: "fixture", db_password: "synthetic", jwt_secret: "synthetic",
     anon_key: "synthetic", service_role_key: "synthetic", s3_bucket: "fixture",
     s3_access_key: null, s3_secret_key: null, region: "local", status: "active",
-    postgrest_desired: null, postgrest_actual: null, postgrest_health: null, postgrest_port: null,
-    postgrest_last_error: null, postgrest_updated_at: null, postgrest_last_reconciled_at: null,
+    postrust_desired: null, postrust_actual: null, postrust_health: null, postrust_port: null,
+    postrust_last_error: null, postrust_updated_at: null, postrust_last_reconciled_at: null,
     config: {}, created_at: new Date(0), updated_at: new Date(0), deleted_at: null, ...overrides,
   };
 }

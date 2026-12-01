@@ -139,7 +139,7 @@ export async function buildProjectRuntimeEnv(projectRef: string): Promise<Record
     SUPACLOUD_INTERNAL_AUTH_URL: internalAuthUrl,
     SUPACLOUD_INTERNAL_REST_URL: internalRestUrl,
     ...(tenantPorts ? {
-      SUPACLOUD_INTERNAL_POSTGREST_PORT: String(tenantPorts.pgrstPort),
+      SUPACLOUD_INTERNAL_POSTRUST_PORT: String(tenantPorts.pgrstPort),
       SUPACLOUD_INTERNAL_GOTRUE_PORT: String(authPorts?.gotruePort || tenantPorts.gotruePort),
     } : {}),
     SUPACLOUD_PROJECT_REF: projectRef,

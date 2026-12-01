@@ -140,7 +140,7 @@ test("wildcards, quoted identifiers and optional echoes are delegated without SQ
   }
 });
 
-test("installed SDK filter strings retain PostgREST quoting rather than JSON escape semantics", () => {
+test("installed SDK filter strings retain Postrust quoting rather than JSON escape semantics", () => {
   const values = ["a,b", 'a"b', "\\n", "line\nbreak,", "\ttext\t", "a(b)", " x "];
   for (const value of values) {
     const scalar = postgresChangesFilter().eq("name", value).build();

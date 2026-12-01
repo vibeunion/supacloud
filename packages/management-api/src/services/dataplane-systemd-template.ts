@@ -1,13 +1,13 @@
 /**
  * systemd template for the per-project data plane unit.
  *
- * The unit granularity matches PostgREST's (`supacloud-dataplane@<ref>`): one
+ * The unit granularity matches Postrust's (`supacloud-dataplane@<ref>`): one
  * process per project, so a failing data plane cannot take every project down
  * with it. Only the program behind the unit changes.
  *
  * Rendering does not enable the unit or switch any traffic. Provisioning and
  * the Caddy handover belong to the control-plane switch phase of
- * `docs/adr/2026-11-24-postgrest-dataplane-unification.md`.
+ * `docs/adr/2026-11-24-postrust-dataplane-unification.md`.
  */
 
 export type DataPlaneSystemdTemplateOptions = {

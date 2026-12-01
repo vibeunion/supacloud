@@ -24,8 +24,8 @@ The goal is to reduce architectural entropy, not to remove advanced capabilities
 | HTTP byte stream | Native `Response` / `ReadableStream<Uint8Array>` | Convert only at an explicit ecosystem boundary |
 | Database structure | ZModel schema + append-only migration | No second ORM or hand-maintained structure source |
 | Database governance | `defineDatabaseModule`, SQL lint and Catalog reconciliation | Disabling governance is a recorded migration exception |
-| Ordinary reads | PostgREST / `supabase-js` | GraphQL for an explicit Query Contract |
-| Compiler-lane cross-table writes | Command / RPC with permission, transaction, idempotency and audit | PostgREST and `@supabase/supabase-js` stay first-class for ordinary reads and low-risk CRUD |
+| Ordinary reads | Postrust / `supabase-js` | GraphQL for an explicit Query Contract |
+| Compiler-lane cross-table writes | Command / RPC with permission, transaction, idempotency and audit | Postrust and `@supabase/supabase-js` stay first-class for ordinary reads and low-risk CRUD |
 | Durable execution | Workflow/Command | pgflow or pg_durable after a proven scenario |
 | New application template | `minimal` (compiler/Effect; `app` alias) | Explicit `client` (supabase-js only), `command`, or `model-command` |
 | Local development | `fast`, the in-memory demo; not Lite/PGlite and not Command semantics | `integration` on real loopback PostgreSQL |

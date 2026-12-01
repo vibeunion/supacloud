@@ -8,35 +8,35 @@ const legacyDesired = new Map<string, DesiredState>(Object.entries({
   deleted: "stopped",
 } satisfies Record<ProjectStatus, DesiredState>));
 
-export class InvalidPostgrestDesiredStateError extends Error {
+export class InvalidPostrustDesiredStateError extends Error {
   constructor() {
-    super("Invalid persisted PostgREST desired state");
-    this.name = "InvalidPostgrestDesiredStateError";
+    super("Invalid persisted Postrust desired state");
+    this.name = "InvalidPostrustDesiredStateError";
   }
 }
 
 function ownValue(project: object, key: string): unknown {
   const property = Object.getOwnPropertyDescriptor(project, key);
   if (!property) return undefined;
-  if (!("value" in property)) throw new InvalidPostgrestDesiredStateError();
+  if (!("value" in property)) throw new InvalidPostrustDesiredStateError();
   return property.value;
 }
 
-export function parsePostgrestDesiredState(project: unknown): DesiredState {
+export function parsePostrustDesiredState(project: unknown): DesiredState {
   try {
     if (!project || typeof project !== "object" || Array.isArray(project)) {
-      throw new InvalidPostgrestDesiredStateError();
+      throw new InvalidPostrustDesiredStateError();
     }
     const prototype: unknown = Object.getPrototypeOf(project);
-    if (prototype !== null && prototype !== Object.prototype) throw new InvalidPostgrestDesiredStateError();
-    const desired = ownValue(project, "postgrest_desired");
+    if (prototype !== null && prototype !== Object.prototype) throw new InvalidPostrustDesiredStateError();
+    const desired = ownValue(project, "postrust_desired");
     if (desired === "running" || desired === "stopped") return desired;
-    if (desired !== undefined && desired !== null) throw new InvalidPostgrestDesiredStateError();
+    if (desired !== undefined && desired !== null) throw new InvalidPostrustDesiredStateError();
     const status = ownValue(project, "status");
     const fallback = typeof status === "string" ? legacyDesired.get(status) : undefined;
-    if (fallback === undefined) throw new InvalidPostgrestDesiredStateError();
+    if (fallback === undefined) throw new InvalidPostrustDesiredStateError();
     return fallback;
   } catch {
-    throw new InvalidPostgrestDesiredStateError();
+    throw new InvalidPostrustDesiredStateError();
   }
 }

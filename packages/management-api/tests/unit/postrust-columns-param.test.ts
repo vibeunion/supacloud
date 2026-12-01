@@ -10,14 +10,14 @@ import {
     BLOCKED_POSTRUST_REST_PATH_REGEXP,
     applyPublicColumnsQueryRewrite,
     isBlockedPostrustUpstreamPath,
-    normalizePostgrestColumnsParam,
+    normalizePostrustColumnsParam,
 } from "../../src/services/postrust-rest-guard";
 
 describe("Postrust columns parameter", () => {
     test("strips the quotes supabase-js adds around bulk-insert column names", () => {
-        expect(normalizePostgrestColumnsParam("\"task\",\"is_complete\"")).toBe("task,is_complete");
-        expect(normalizePostgrestColumnsParam("task,is_complete")).toBe("task,is_complete");
-        expect(normalizePostgrestColumnsParam("\"a\"\"b\"")).toBe("a\"b");
+        expect(normalizePostrustColumnsParam("\"task\",\"is_complete\"")).toBe("task,is_complete");
+        expect(normalizePostrustColumnsParam("task,is_complete")).toBe("task,is_complete");
+        expect(normalizePostrustColumnsParam("\"a\"\"b\"")).toBe("a\"b");
     });
 
     test("the public Caddy columns rewrite matches the proxy helper", () => {
@@ -28,7 +28,7 @@ describe("Postrust columns parameter", () => {
             "\"a\"\"b\",\"c\"",
             " \"task\" , \"is_complete\" ",
         ]) {
-            expect(applyPublicColumnsQueryRewrite(value)).toBe(normalizePostgrestColumnsParam(value));
+            expect(applyPublicColumnsQueryRewrite(value)).toBe(normalizePostrustColumnsParam(value));
         }
     });
 });
@@ -109,7 +109,7 @@ describe("public REST proxy", () => {
         setSdkProxySqlForTests(async (query) => {
             const text = String(query?.[0] ?? "");
             if (text.includes("SELECT config")) {
-                return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+                return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
             }
             return [];
         });

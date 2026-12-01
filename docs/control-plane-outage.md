@@ -53,7 +53,7 @@ That command passed on 2026-11-01: 91 tests, 1 pre-existing gateway skip, 0
 failures. Caddy v2.11.7 served the routes `setupUpstream` publishes. The
 Management API listener was closed until `connect` was refused (184 ms in the
 2026-11-01T01:11:18.830Z run). Ten authenticated requests then ran for each
-in-scope path. PostgREST and GoTrue were JWT-verifying stand-ins on the
+in-scope path. Postrust and GoTrue were JWT-verifying stand-ins on the
 published dials. Their binaries were not executed. Edge Runtime and the storage
 data-plane entrypoint were the real processes. `psql` is not installed here, so
 the gateway storage request cannot resolve a project row.

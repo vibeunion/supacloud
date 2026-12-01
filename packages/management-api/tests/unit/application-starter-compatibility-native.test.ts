@@ -92,7 +92,7 @@ test.skipIf(!bin)("concrete command probes native schema/roles and TLS identity/
     const keys = await generateKeyPair("ES256"), jwk = await exportJWK(keys.publicKey);
     let wrongSdkBinding = false, rejectServiceKey = false, rejectIdentity = false, wrongJwks = false;
     let calls = 0, rpcCalls = 0;
-    // Local TLS HTTP adapter executes real read-only SQL; not a claim of live GoTrue/PostgREST acceptance.
+    // Local TLS HTTP adapter executes real read-only SQL; not a claim of live GoTrue/Postrust acceptance.
     server = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       tls: { cert: ca, key: await readFile(join(directory, "key.pem"), "utf8") },

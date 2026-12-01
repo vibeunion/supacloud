@@ -278,7 +278,7 @@ if (typeof bindCompiledCommand !== "function" || typeof createDiagnosticRepairPl
     assert.deepEqual(ownedContext, context, `Owned target ${target} must preserve module context`);
   }
 
-  console.log("Starter: default PostgREST reads and AI query context passed");
+  console.log("Starter: default Postrust reads and AI query context passed");
 
   // Exercise the actual JSON diagnosis -> reviewed fix -> compile loop with a
   // configured src root, not only the programmatic repair API.

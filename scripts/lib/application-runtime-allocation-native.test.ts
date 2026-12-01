@@ -108,9 +108,9 @@ test.skipIf(!postgresBin)("occupied sockets and persisted tenant overrides are u
   } finally { await server.stop(true); }
   expect((await service.allocate(input)).runtime.ports["api"]).toBe(port);
   await database`INSERT INTO projects(ref, config) VALUES ('overrides', ${{
-    postgrest_port: 20300, gotrue_port: "20301",
+    postrust_port: 20300, gotrue_port: "20301",
   }}::jsonb)`;
-  await database`INSERT INTO projects(ref, config) VALUES ('legacy', to_jsonb(${JSON.stringify({ postgrest_port: 20302 })}::text))`;
+  await database`INSERT INTO projects(ref, config) VALUES ('legacy', to_jsonb(${JSON.stringify({ postrust_port: 20302 })}::text))`;
   const reserved = request(), probe = allocator(20300, 20303);
   expect((await probe.allocate(reserved)).runtime.ports["api"]).toBe(20303);
   await expect(probe.allocate(request())).rejects.toThrow("EXHAUSTED");

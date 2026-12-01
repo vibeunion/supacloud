@@ -344,8 +344,8 @@ function componentBootstrapCommands(request: UpgradeRequest): string[] {
         `supacloud_version_at_least "$STAGED_VERSION" ${quoteEnvValue(MINIMUM_COMPONENT_UPGRADE_VERSION)} || { echo 'Target Management release lacks component transaction capability' >&2; exit 1; }`,
         `SYSTEMD_HELPER_OUTPUT=$(timeout 5s "$STAGED_MANAGEMENT" --systemd-unit-helper-sha256 2>&1)`,
         `[[ "$SYSTEMD_HELPER_OUTPUT" =~ ^SupaCloud[[:space:]]systemd-unit[[:space:]]helper[[:space:]]SHA-256:[[:space:]][0-9a-f]{64}$ ]] || { echo 'Target Management release lacks target-bound systemd-unit helper delivery' >&2; exit 1; }`,
-        `POSTGREST_LAUNCHER_OUTPUT=$(timeout 5s "$STAGED_MANAGEMENT" --postrust-launcher-sha256 2>&1)`,
-        `[[ "$POSTGREST_LAUNCHER_OUTPUT" =~ ^SupaCloud[[:space:]]PostgREST[[:space:]]launcher[[:space:]]SHA-256:[[:space:]][0-9a-f]{64}$ ]] || { echo 'Target Management release lacks target-bound PostgREST launcher delivery' >&2; exit 1; }`,
+        `POSTRUST_LAUNCHER_OUTPUT=$(timeout 5s "$STAGED_MANAGEMENT" --postrust-launcher-sha256 2>&1)`,
+        `[[ "$POSTRUST_LAUNCHER_OUTPUT" =~ ^SupaCloud[[:space:]]Postrust[[:space:]]launcher[[:space:]]SHA-256:[[:space:]][0-9a-f]{64}$ ]] || { echo 'Target Management release lacks target-bound Postrust launcher delivery' >&2; exit 1; }`,
         `UPGRADE_RUNNER="$STAGED_MANAGEMENT"`,
     ];
 }
@@ -1549,7 +1549,7 @@ Actions: ping, setup, install, upgrade, upgrade_status, versions, diagnose, exec
                 case "tenant_diagnose": {
                     const checks = [
                         "echo '══════ Multi-tenant Diagnostic ══════'",
-                        "ps -eo pid=,user=,comm= | grep -E 'postgrest|gotrue' | grep -v grep || echo 'No processes'",
+                        "ps -eo pid=,user=,comm= | grep -E 'postrust|gotrue' | grep -v grep || echo 'No processes'",
                         "systemctl list-units 'supacloud-postrust@*' 'supacloud-gotrue@*' --no-pager 2>/dev/null || echo 'N/A'",
                         "ls -l /etc/supabase/tenants/*.env 2>/dev/null || echo 'No config'",
                     ];

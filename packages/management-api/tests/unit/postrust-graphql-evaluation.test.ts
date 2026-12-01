@@ -229,7 +229,7 @@ test("the management listener opens the evaluation path only for a project servi
             : null
     )));
     spies.push(spyOn(sdkProxyInternals, "resolveProjectServiceRoleKey").mockResolvedValue("legacy-service-jwt"));
-    setSdkProxySqlForTests(async () => [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }]);
+    setSdkProxySqlForTests(async () => [{ config: { postrust_port: 7361, gotrue_port: 8361 } }]);
     setSdkProxyFetchForTests((async (input: string | URL | Request, init?: RequestInit) => {
         forwarded.push({
             url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,

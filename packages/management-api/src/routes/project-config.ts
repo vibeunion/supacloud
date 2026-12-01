@@ -83,15 +83,15 @@ import {
 } from "../services/replication-readiness";
 import {
   tenantRuntimeService,
-  type PostgrestRuntimeStatus,
+  type PostrustRuntimeStatus,
 } from "../services/tenant-runtime.service";
 import {
-  effectivePostgrestSchemas,
-  normalizeCustomPostgrestSchemas,
-  postgrestSchemasRevision,
-  PostgrestSchemaConfigError,
-  projectCustomPostgrestSchemas,
-} from "../utils/postgrest-schema-config";
+  effectivePostrustSchemas,
+  normalizeCustomPostrustSchemas,
+  postrustSchemasRevision,
+  PostrustSchemaConfigError,
+  projectCustomPostrustSchemas,
+} from "../utils/postrust-schema-config";
 
 type ProjectSettings = Record<string, unknown>;
 
@@ -106,12 +106,12 @@ async function auditKeyRotation(request: Request, ref: string, kind: KeyRotation
   markRequestAuditCommitted(request);
 }
 
-interface PostgrestSchemaPatchRequest {
+interface PostrustSchemaPatchRequest {
   exposed_schemas: string[];
   expected_revision?: string;
 }
 
-class PostgrestSchemaUpdateError extends Error {
+class PostrustSchemaUpdateError extends Error {
   constructor(
     readonly httpStatus: 400 | 409 | 503,
     readonly code: string,
@@ -170,7 +170,7 @@ function pgTypeToTs(udtName: string, dataType: string): string {
 
 /**
  * Factory: generates GET + PATCH routes for a project settings config section.
- * Eliminates repeated boilerplate for database/postgrest/storage/realtime configs.
+ * Eliminates repeated boilerplate for database/postrust/storage/realtime configs.
  */
 function addConfigRoutes(section: string) {
   // Mounted under projectConfigRoutes, which already has the /v1/projects prefix.
@@ -269,11 +269,11 @@ async function projectDatabaseConnection(projectRef: string) {
   return { databaseName, database: getProjectDb(databaseName) };
 }
 
-async function readPostgrestSchemaState(
+async function readPostrustSchemaState(
   projectRef: string,
   settings: ProjectSettings,
 ) {
-  const customSchemas = projectCustomPostgrestSchemas(settings);
+  const customSchemas = projectCustomPostrustSchemas(settings);
   const { database } = await projectDatabaseConnection(projectRef);
   const rows = await database.unsafe(
     "SELECT nspname FROM pg_namespace ORDER BY nspname",
@@ -284,123 +284,123 @@ async function readPostgrestSchemaState(
   );
   return {
     exposed_schemas: customSchemas,
-    effective_schemas: effectivePostgrestSchemas(
+    effective_schemas: effectivePostrustSchemas(
       customSchemas,
       availableSchemas.has("pgmq_public"),
     ),
-    revision: postgrestSchemasRevision(customSchemas),
+    revision: postrustSchemasRevision(customSchemas),
     missing_schemas: missingSchemas,
   };
 }
 
-type PostgrestSchemaState = Awaited<
-  ReturnType<typeof readPostgrestSchemaState>
+type PostrustSchemaState = Awaited<
+  ReturnType<typeof readPostrustSchemaState>
 >;
 
-function currentPostgrestSettings(settings: ProjectSettings) {
-  return (settings.postgrest as ProjectSettings | undefined) || {};
+function currentPostrustSettings(settings: ProjectSettings) {
+  return (settings.postrust as ProjectSettings | undefined) || {};
 }
 
-function settingsWithPostgrestSchemas(
+function settingsWithPostrustSchemas(
   settings: ProjectSettings,
   exposedSchemas: string[],
 ) {
   return {
     ...settings,
-    postgrest: {
-      ...currentPostgrestSettings(settings),
+    postrust: {
+      ...currentPostrustSettings(settings),
       exposed_schemas: exposedSchemas,
     },
   };
 }
 
-function assertPostgrestRevision(
+function assertPostrustRevision(
   settings: ProjectSettings,
   expectedRevision?: string,
 ) {
-  const currentRevision = postgrestSchemasRevision(
-    projectCustomPostgrestSchemas(settings),
+  const currentRevision = postrustSchemasRevision(
+    projectCustomPostrustSchemas(settings),
   );
   if (!expectedRevision || expectedRevision === currentRevision) {
     return currentRevision;
   }
-  throw new PostgrestSchemaUpdateError(
+  throw new PostrustSchemaUpdateError(
     409,
-    "POSTGREST_SCHEMA_REVISION_CONFLICT",
-    "PostgREST schema configuration changed since it was read",
+    "POSTRUST_SCHEMA_REVISION_CONFLICT",
+    "Postrust schema configuration changed since it was read",
     { revision: currentRevision },
   );
 }
 
-async function validatePostgrestSchemas(
+async function validatePostrustSchemas(
   projectRef: string,
   settings: ProjectSettings,
   exposedSchemas: string[],
-): Promise<PostgrestSchemaState> {
-  let schemaState: PostgrestSchemaState;
+): Promise<PostrustSchemaState> {
+  let schemaState: PostrustSchemaState;
   try {
-    schemaState = await readPostgrestSchemaState(
+    schemaState = await readPostrustSchemaState(
       projectRef,
-      settingsWithPostgrestSchemas(settings, exposedSchemas),
+      settingsWithPostrustSchemas(settings, exposedSchemas),
     );
   } catch (error: unknown) {
-    logger.warn("[project-config] Failed to validate PostgREST schemas", {
+    logger.warn("[project-config] Failed to validate Postrust schemas", {
       projectRef,
       error: error instanceof Error ? error.message : String(error),
     });
-    throw new PostgrestSchemaUpdateError(
+    throw new PostrustSchemaUpdateError(
       503,
-      "POSTGREST_SCHEMA_VALIDATION_FAILED",
+      "POSTRUST_SCHEMA_VALIDATION_FAILED",
       "Failed to validate schemas against the project database",
     );
   }
   if (schemaState.missing_schemas.length === 0) return schemaState;
-  throw new PostgrestSchemaUpdateError(
+  throw new PostrustSchemaUpdateError(
     400,
-    "POSTGREST_SCHEMA_NOT_FOUND",
+    "POSTRUST_SCHEMA_NOT_FOUND",
     "Every exposed schema must exist before it can be configured",
     { missing_schemas: schemaState.missing_schemas },
   );
 }
 
-async function readPostgrestRuntimeState(projectRef: string) {
+async function readPostrustRuntimeState(projectRef: string) {
   try {
-    return await tenantRuntimeService.statusPostgrest(projectRef);
+    return await tenantRuntimeService.statusPostrust(projectRef);
   } catch (error: unknown) {
-    logger.warn("[project-config] Failed to read PostgREST runtime state", {
+    logger.warn("[project-config] Failed to read Postrust runtime state", {
       projectRef,
       error: error instanceof Error ? error.message : String(error),
     });
-    throw new PostgrestSchemaUpdateError(
+    throw new PostrustSchemaUpdateError(
       503,
-      "POSTGREST_RUNTIME_READ_FAILED",
-      "Failed to read PostgREST runtime state; persisted configuration was not changed",
+      "POSTRUST_RUNTIME_READ_FAILED",
+      "Failed to read Postrust runtime state; persisted configuration was not changed",
     );
   }
 }
 
-interface PostgrestSchemaApplyContext {
+interface PostrustSchemaApplyContext {
   projectRef: string;
   settings: ProjectSettings;
   exposedSchemas: string[];
-  schemaState: PostgrestSchemaState;
-  runtimeBefore: PostgrestRuntimeStatus;
+  schemaState: PostrustSchemaState;
+  runtimeBefore: PostrustRuntimeStatus;
 }
 
-async function restorePostgrestSchemaConfig(
-  context: PostgrestSchemaApplyContext,
+async function restorePostrustSchemaConfig(
+  context: PostrustSchemaApplyContext,
 ) {
   try {
     await projectService.updateProjectSettings(context.projectRef, {
       ...context.settings,
-      postgrest: currentPostgrestSettings(context.settings),
+      postrust: currentPostrustSettings(context.settings),
     });
     if (context.runtimeBefore.desired === "running") {
-      await tenantRuntimeService.restartPostgrest(context.projectRef);
+      await tenantRuntimeService.restartPostrust(context.projectRef);
     }
     return true;
   } catch (error: unknown) {
-    logger.error("[project-config] Failed to roll back PostgREST schema config", {
+    logger.error("[project-config] Failed to roll back Postrust schema config", {
       projectRef: context.projectRef,
       error: error instanceof Error ? error.message : String(error),
     });
@@ -408,18 +408,18 @@ async function restorePostgrestSchemaConfig(
   }
 }
 
-async function applyPostgrestSchemaConfig(
-  context: PostgrestSchemaApplyContext,
+async function applyPostrustSchemaConfig(
+  context: PostrustSchemaApplyContext,
 ) {
   try {
     const persisted = await projectService.updateProjectSettings(
       context.projectRef,
-      settingsWithPostgrestSchemas(context.settings, context.exposedSchemas),
+      settingsWithPostrustSchemas(context.settings, context.exposedSchemas),
     );
     if (!persisted) throw new Error("Project settings update returned no result");
     const runtimeApplied = context.runtimeBefore.desired === "running";
     const runtime = runtimeApplied
-      ? await tenantRuntimeService.restartPostgrest(context.projectRef)
+      ? await tenantRuntimeService.restartPostrust(context.projectRef)
       : context.runtimeBefore;
     return {
       ...context.schemaState,
@@ -429,31 +429,31 @@ async function applyPostgrestSchemaConfig(
       runtime,
     };
   } catch (error: unknown) {
-    logger.warn("[project-config] Failed to apply PostgREST schema config", {
+    logger.warn("[project-config] Failed to apply Postrust schema config", {
       projectRef: context.projectRef,
       error: error instanceof Error ? error.message : String(error),
     });
-    const rollbackSucceeded = await restorePostgrestSchemaConfig(context);
-    throw new PostgrestSchemaUpdateError(
+    const rollbackSucceeded = await restorePostrustSchemaConfig(context);
+    throw new PostrustSchemaUpdateError(
       503,
-      "POSTGREST_SCHEMA_APPLY_FAILED",
-      "Failed to apply PostgREST schema configuration",
+      "POSTRUST_SCHEMA_APPLY_FAILED",
+      "Failed to apply Postrust schema configuration",
       { rollback: { attempted: true, succeeded: rollbackSucceeded } },
     );
   }
 }
 
-async function updatePostgrestSchemaConfig(
+async function updatePostrustSchemaConfig(
   projectRef: string,
   settings: ProjectSettings,
-  request: PostgrestSchemaPatchRequest,
+  request: PostrustSchemaPatchRequest,
 ) {
-  const exposedSchemas = normalizeCustomPostgrestSchemas(request.exposed_schemas);
-  const currentRevision = assertPostgrestRevision(
+  const exposedSchemas = normalizeCustomPostrustSchemas(request.exposed_schemas);
+  const currentRevision = assertPostrustRevision(
     settings,
     request.expected_revision,
   );
-  const schemaState = await validatePostgrestSchemas(
+  const schemaState = await validatePostrustSchemas(
     projectRef,
     settings,
     exposedSchemas,
@@ -461,8 +461,8 @@ async function updatePostgrestSchemaConfig(
   if (schemaState.revision === currentRevision) {
     return { ...schemaState, idempotent: true, runtime_applied: false };
   }
-  const runtimeBefore = await readPostgrestRuntimeState(projectRef);
-  return applyPostgrestSchemaConfig({
+  const runtimeBefore = await readPostrustRuntimeState(projectRef);
+  return applyPostrustSchemaConfig({
     projectRef,
     settings,
     exposedSchemas,
@@ -1551,7 +1551,7 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
 
-  // --- Config CRUD (database, postgrest, storage, realtime) via factory ---
+  // --- Config CRUD (database, postrust, storage, realtime) via factory ---
   .get(
     "/:ref/config/database",
     {
@@ -1888,48 +1888,48 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
   .get(
-    "/:ref/config/postgrest",
+    "/:ref/config/postrust",
     {
       params: t.Object({ ref: t.String() }),
-      detail: { tags: ["projects"], summary: "Get PostgREST exposed schemas" },
+      detail: { tags: ["projects"], summary: "Get Postrust exposed schemas" },
     },
     async ({ params }) => {
       const settings = await projectService.getProjectSettings(params.ref);
       if (!settings) return status(404, { message: "Project not found", code: "404" });
       try {
-        return await readPostgrestSchemaState(params.ref, settings);
+        return await readPostrustSchemaState(params.ref, settings);
       } catch (error: unknown) {
-        logger.warn("[project-config] Failed to read PostgREST schema state", {
+        logger.warn("[project-config] Failed to read Postrust schema state", {
           projectRef: params.ref,
           error: error instanceof Error ? error.message : String(error),
         });
         return status(503, {
-          code: "POSTGREST_SCHEMA_READ_FAILED",
-          message: "Failed to read the project PostgREST schema state",
+          code: "POSTRUST_SCHEMA_READ_FAILED",
+          message: "Failed to read the project Postrust schema state",
         });
       }
     },
   )
   .patch(
-    "/:ref/config/postgrest",
+    "/:ref/config/postrust",
     {
       params: t.Object({ ref: t.String() }),
       body: t.Object({
         exposed_schemas: t.Array(t.String(), { maxItems: 16 }),
         expected_revision: t.Optional(t.String({ pattern: "^[0-9a-f]{64}$" })),
       }),
-      detail: { tags: ["projects"], summary: "Update PostgREST exposed schemas" },
+      detail: { tags: ["projects"], summary: "Update Postrust exposed schemas" },
     },
     async ({ params, body }) => {
       const settings = await projectService.getProjectSettings(params.ref);
       if (!settings) return status(404, { message: "Project not found", code: "404" });
       try {
-        return await updatePostgrestSchemaConfig(params.ref, settings, body);
+        return await updatePostrustSchemaConfig(params.ref, settings, body);
       } catch (error: unknown) {
-        if (error instanceof PostgrestSchemaConfigError) {
+        if (error instanceof PostrustSchemaConfigError) {
           return status(400, { code: error.code, message: error.message });
         }
-        if (error instanceof PostgrestSchemaUpdateError) {
+        if (error instanceof PostrustSchemaUpdateError) {
           return status(error.httpStatus, {
             code: error.code,
             message: error.message,
