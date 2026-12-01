@@ -3,7 +3,7 @@
 # Pinned inputs for Postrust v3.4.0.
 # The upstream release stays v3.4.0. The official image is not installed.
 # The host installer and tenant runtime default to the temporary layer below.
-# POSTGREST_VERSION=v3.4.0 still builds the source archive with the null-RPC
+# POSTRUST_VERSION=v3.4.0 still builds the source archive with the null-RPC
 # patch and rustc 1.98.1. The temporary-layer rebuild uses Rust 1.94.1.
 # Docs: docs/postrust-v3.4.0-adoption.md
 

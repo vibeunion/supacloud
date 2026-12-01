@@ -25,7 +25,7 @@ export const SQL_MODULE_TARGETS = [
     moduleIds: [
       "auth-jwt-helpers",
       "storage-path-helpers",
-      "postgrest-request-context",
+      "postrust-request-context",
       "pgmq-public",
       "workflows-public",
       "commands-public",
@@ -43,7 +43,7 @@ export const SQL_MODULE_TARGETS = [
   {
     relativePath: "scripts/upgrade_pigsty_4_4_compat.sh",
     moduleIds: [
-      "postgrest-request-context",
+      "postrust-request-context",
       "auth-jwt-helpers",
       "background-task-mirror-up",
     ],

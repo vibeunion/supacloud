@@ -14,7 +14,7 @@ import {
     normalizeProjectConfig,
     resolveProjectExternalAuthEndpointConfig,
 } from "../utils/project-config";
-import { projectCustomPostgrestSchemas } from "../utils/postgrest-schema-config";
+import { projectCustomPostrustSchemas } from "../utils/postrust-schema-config";
 import {
     buildSharedProjectJwtVerificationMaterial,
     normalizeProjectJwtKeys,
@@ -34,7 +34,7 @@ import {
     renderGoTruePasskeyEnv,
     renderGoTrueSamlEnv,
     renderGoTrueSessionPolicyEnv,
-    renderPostgrestDbSchemas,
+    renderPostrustDbSchemas,
     renderSystemdEnvLine,
     renderTenantInternalRuntimeEnv,
     stringifyJsonConfig,
@@ -52,37 +52,37 @@ import {
     isSharedAuthRuntime,
     type AuthRuntimeMode,
 } from "./auth-runtime.service";
-import { authConfigChangesPostgrestVerifier } from "./auth-runtime-impact";
+import { authConfigChangesPostrustVerifier } from "./auth-runtime-impact";
 import { runtimeCacheService } from "./runtime-cache.service";
 import { projectControlSecretsService } from "./project-control-secrets.service";
 import { hasCanonicalStartLimitDirectives, installManagedSystemdUnit } from "./systemd-unit-broker";
-import { renderPostgrestSystemdTemplate } from "./postgrest-systemd-template";
+import { renderPostrustSystemdTemplate } from "./postrust-systemd-template";
 import {
-    PostgrestPoolMigrationGate,
-    reconcileManagedPostgrestConfig,
-    type PostgrestPoolGeneration,
-    type PostgrestPoolReconcileOperations,
-    type PostgrestPoolReconcileResult,
-} from "./postgrest-pool-reconcile";
+    PostrustPoolMigrationGate,
+    reconcileManagedPostrustConfig,
+    type PostrustPoolGeneration,
+    type PostrustPoolReconcileOperations,
+    type PostrustPoolReconcileResult,
+} from "./postrust-pool-reconcile";
 import {
-    activatePostgrestGeneration,
-    postgrestGenerationLayout,
-    readCurrentPostgrestGeneration,
-    readPostgrestPointerTarget,
-    removePostgrestPointerIfCurrent,
-    replacePostgrestPointer,
-    validatePostgrestGenerationTarget,
-    type ActivatedPostgrestGeneration,
-    type PostgrestControlOwnership,
-} from "./postgrest-generation";
-import { completePostgrestActivation } from "./postgrest-activation";
+    activatePostrustGeneration,
+    postrustGenerationLayout,
+    readCurrentPostrustGeneration,
+    readPostrustPointerTarget,
+    removePostrustPointerIfCurrent,
+    replacePostrustPointer,
+    validatePostrustGenerationTarget,
+    type ActivatedPostrustGeneration,
+    type PostrustControlOwnership,
+} from "./postrust-generation";
+import { completePostrustActivation } from "./postrust-activation";
 import {
-    attestPostgrestRuntime,
-    type PostgrestAttestation,
-} from "./postgrest-runtime-attestation";
+    attestPostrustRuntime,
+    type PostrustAttestation,
+} from "./postrust-runtime-attestation";
 import {
-    canonicalPostgrestConfig,
-    postgrestConfigRevision,
+    canonicalPostrustConfig,
+    postrustConfigRevision,
 } from "./runtime-revision";
 
 export {
@@ -90,7 +90,7 @@ export {
     renderGoTruePasskeyEnv,
     renderGoTrueSamlEnv,
     renderGoTrueSessionPolicyEnv,
-    renderPostgrestDbSchemas,
+    renderPostrustDbSchemas,
     renderTenantInternalRuntimeEnv,
 } from "./tenant-runtime-config";
 
@@ -121,21 +121,21 @@ export class SupAuthDependentRefreshError extends Error {
 
 type SystemctlAction = "daemon-reload" | "disable" | "enable" | "reset-failed" | "restart" | "start" | "stop";
 type SystemctlExecutionMode = "best-effort" | "checked";
-type PostgrestActivationMode = "ensure-running" | "restart-running" | "refresh-if-running";
-type PostgrestPoolContext = {
+type PostrustActivationMode = "ensure-running" | "restart-running" | "refresh-if-running";
+type PostrustPoolContext = {
     ref: string;
     runtimeUser: string;
     runtimeUserUid: number;
-    ownership: PostgrestControlOwnership;
+    ownership: PostrustControlOwnership;
 };
-type RenderedPostgrestGenerationRequest = {
+type RenderedPostrustGenerationRequest = {
     ref: string;
     content: string;
     runtimeUser: string;
     runtimeGroupGid: number;
     expectedPreviousPointerTarget?: string;
 };
-type AuthoritativePostgrestDesired = {
+type AuthoritativePostrustDesired = {
     revision: string;
     desired: RuntimeDesiredState;
     port: number;
@@ -295,8 +295,8 @@ export interface RuntimeStatus {
 
 export type RuntimeDesiredState = "running" | "stopped";
 
-export interface PostgrestRuntimeStatus {
-    component: "postgrest";
+export interface PostrustRuntimeStatus {
+    component: "postrust";
     desired: RuntimeDesiredState;
     actual: RuntimeStatus["status"];
     port: number;
@@ -307,7 +307,7 @@ export interface PostgrestRuntimeStatus {
     last_reconciled_at: string | null;
 }
 
-export interface PostgrestRuntimeSnapshot extends Omit<PostgrestAttestation, "desiredRevision"> {
+export interface PostrustRuntimeSnapshot extends Omit<PostrustAttestation, "desiredRevision"> {
     desiredRevision: string;
     desired: RuntimeDesiredState;
     port: number;
@@ -320,10 +320,10 @@ export interface ProjectServiceStatus {
     status: string;
     healthy: boolean;
     service_host_ids: string[];
-    component?: "postgrest";
+    component?: "postrust";
     desired_state?: RuntimeDesiredState;
     actual_state?: RuntimeStatus["status"];
-    health?: PostgrestRuntimeStatus["health"];
+    health?: PostrustRuntimeStatus["health"];
     port?: number;
     unit?: string;
     last_error?: string | null;
@@ -360,7 +360,7 @@ export function projectAuthServiceEntry(
     };
 }
 
-interface DesiredPostgrestConfigRequest {
+interface DesiredPostrustConfigRequest {
     projectRef: string;
     databaseUri: string;
     databaseSchemas: string;
@@ -374,25 +374,25 @@ interface DesiredPostgrestConfigRequest {
     apiUrl: string;
 }
 
-interface PostgrestCredentialMaterial {
+interface PostrustCredentialMaterial {
     dbPassword: string;
     jwtSecret: string;
     jwtJwks: string | null;
     thirdPartyJwtPolicy: ThirdPartyJwtPolicy | null;
     dbName: string;
     apiUrl: string;
-    customPostgrestSchemas: string[];
+    customPostrustSchemas: string[];
 }
 
-export function renderDesiredPostgrestConfig(
-    request: DesiredPostgrestConfigRequest,
+export function renderDesiredPostrustConfig(
+    request: DesiredPostrustConfigRequest,
 ): string {
     const jwtAudience = request.jwtAudience
         ? `jwt-aud = ${quoteTomlBasicString(request.jwtAudience)}`
         : "";
     return `
 # Managed by SupaCloud Management API. Legacy shell tooling must not overwrite this file.
-# PostgREST config for tenant: ${request.projectRef}
+# Postrust config for tenant: ${request.projectRef}
 db-uri = ${quoteTomlBasicString(request.databaseUri)}
 db-schemas = ${quoteTomlBasicString(request.databaseSchemas)}
 db-extra-search-path = "public, extensions, auth"
@@ -428,22 +428,22 @@ db-channel = ${quoteTomlBasicString(resolvePgrstChannel(request.projectRef))}
 `.trim();
 }
 
-export function postgrestAdminPort(port: number): number {
+export function postrustAdminPort(port: number): number {
     if (!Number.isInteger(port) || port < 1 || port > 55535) {
         throw new Error("Postrust REST port cannot derive a private admin port");
     }
     return port + 10_000;
 }
 
-const POSTGREST_HEALTH_PATHS = ["/"] as const;
+const POSTRUST_HEALTH_PATHS = ["/"] as const;
 
-export async function probePostgrestHealth(
+export async function probePostrustHealth(
     port: number,
     fetcher: typeof fetch = fetch,
 ): Promise<{ healthy: boolean; last_error: string | null }> {
     const failures: string[] = [];
 
-    for (const path of POSTGREST_HEALTH_PATHS) {
+    for (const path of POSTRUST_HEALTH_PATHS) {
         try {
             const res = await fetcher(`http://127.0.0.1:${port}${path}`);
             if (res.status < 500) {
@@ -457,21 +457,21 @@ export async function probePostgrestHealth(
 
     return {
         healthy: false,
-        last_error: `PostgREST health checks failed: ${failures.join("; ")}`,
+        last_error: `Postrust health checks failed: ${failures.join("; ")}`,
     };
 }
 
-export function parsePostgrestActivity(output: string, exitCode: number): boolean {
+export function parsePostrustActivity(output: string, exitCode: number): boolean {
     const activity = output.trim();
     if (exitCode === 0 && activity === "active") return true;
     // systemctl reports `unknown` with exit code 3 before the per-tenant unit
     // has been installed. That is a valid stopped state during first
     // provisioning and compensation cleanup.
     if (exitCode === 3 && (activity === "inactive" || activity === "failed" || activity === "unknown")) return false;
-    throw new Error("Unable to determine PostgREST systemd activity");
+    throw new Error("Unable to determine Postrust systemd activity");
 }
 
-class PostgrestRuntimeController {
+class PostrustRuntimeController {
     unit(ref: string): string {
         return `supacloud-postrust@${ref}`;
     }
@@ -486,7 +486,7 @@ class PostgrestRuntimeController {
             new Response(child.stdout).text(),
             child.exited,
         ]);
-        return parsePostgrestActivity(stdout, exitCode);
+        return parsePostrustActivity(stdout, exitCode);
     }
 
     async enable(ref: string): Promise<void> {
@@ -509,12 +509,12 @@ class PostgrestRuntimeController {
         await runSystemctlOrThrow("disable", this.unit(ref));
     }
 
-    async observe(ref: string, port: number): Promise<Pick<PostgrestRuntimeStatus, "actual" | "health" | "last_error">> {
+    async observe(ref: string, port: number): Promise<Pick<PostrustRuntimeStatus, "actual" | "health" | "last_error">> {
         if (!(await this.isActive(ref))) {
             return { actual: "stopped", health: "unknown", last_error: null };
         }
 
-        const probe = await probePostgrestHealth(port);
+        const probe = await probePostrustHealth(port);
         if (probe.healthy) {
             return { actual: "running", health: "healthy", last_error: null };
         }
@@ -531,14 +531,14 @@ class PostgrestRuntimeController {
         port: number,
         attempts = 10,
         delayMs = 500,
-    ): Promise<PostgrestRuntimeStatus> {
+    ): Promise<PostrustRuntimeStatus> {
         let status = await this.observe(ref, port);
         for (let tryIdx = 0; tryIdx < attempts && status.health !== "healthy"; tryIdx++) {
             await Bun.sleep(delayMs);
             status = await this.observe(ref, port);
         }
         return {
-            component: "postgrest",
+            component: "postrust",
             desired: "running",
             actual: status.actual,
             port,
@@ -695,21 +695,21 @@ class TenantRuntimeService {
     private readonly TENANT_CONFIG_DIR = config.tenantConfigDir;
     private readonly PGREDIS_CONFIG_DIR = config.pgredisTenantConfigDir;
     private readonly PGREDIS_CONFIG_OWNER = config.pgredisTenantConfigOwner;
-    private readonly POSTGREST_BIN = config.postgrestBin;
-    private readonly POSTGREST_RTS = config.postgrestRts;
-    private readonly POSTGREST_MEMORY_MAX = config.postgrestMemoryMax;
-    private readonly POSTGREST_CPU_WEIGHT = config.postgrestCpuWeight;
-    private readonly POSTGREST_DB_POOL = config.postgrestDbPool;
+    private readonly POSTRUST_BIN = config.postrustBin;
+    private readonly POSTRUST_RTS = config.postrustRts;
+    private readonly POSTRUST_MEMORY_MAX = config.postrustMemoryMax;
+    private readonly POSTRUST_CPU_WEIGHT = config.postrustCpuWeight;
+    private readonly POSTRUST_DB_POOL = config.postrustDbPool;
     private readonly GOTRUE_BIN = config.gotrueBin;
     private readonly PG_HOST = config.pgHost;
     private readonly PG_PORT = String(config.pgPort);
 
     private readonly PGRST_PORT_BASE = config.pgrstPortBase;
     private readonly GOTRUE_PORT_BASE = config.gotruePortBase;
-    private readonly postgrestController = new PostgrestRuntimeController();
+    private readonly postrustController = new PostrustRuntimeController();
     private readonly gotrueController = new GotrueRuntimeController();
     private readonly tenantConfigLocks = new Map<string, Promise<void>>();
-    private readonly postgrestPoolMigrationGate = new PostgrestPoolMigrationGate();
+    private readonly postrustPoolMigrationGate = new PostrustPoolMigrationGate();
 
     private async withTenantConfigLock<T>(ref: string, operation: () => Promise<T>): Promise<T> {
         const predecessor = this.tenantConfigLocks.get(ref) || Promise.resolve();
@@ -726,116 +726,116 @@ class TenantRuntimeService {
         }
     }
 
-    private async livePostgrestAttestation(
+    private async livePostrustAttestation(
         ref: string,
         port: number,
         desiredRevision: string,
-    ): Promise<PostgrestAttestation> {
-        return attestPostgrestRuntime({
+    ): Promise<PostrustAttestation> {
+        return attestPostrustRuntime({
             projectRef: ref,
             desiredRevision,
             port,
-            unit: this.postgrestController.unit(ref),
+            unit: this.postrustController.unit(ref),
             tenantDirectory: this.TENANT_CONFIG_DIR,
-            postgrestBinary: this.POSTGREST_BIN,
+            postrustBinary: this.POSTRUST_BIN,
         });
     }
 
-    private async healthyPostgrestGeneration(
+    private async healthyPostrustGeneration(
         ref: string,
         port: number,
         expectedRevision: string,
-    ): Promise<PostgrestRuntimeStatus> {
-        const status = await this.postgrestController.waitForHealthy(ref, port, 20, 500);
+    ): Promise<PostrustRuntimeStatus> {
+        const status = await this.postrustController.waitForHealthy(ref, port, 20, 500);
         if (status.health !== "healthy") {
-            throw new Error(`PostgREST did not become healthy for ${ref}`);
+            throw new Error(`Postrust did not become healthy for ${ref}`);
         }
-        const attestation = await this.livePostgrestAttestation(ref, port, expectedRevision);
-        this.assertLoadedPostgrestGeneration(ref, expectedRevision, attestation);
+        const attestation = await this.livePostrustAttestation(ref, port, expectedRevision);
+        this.assertLoadedPostrustGeneration(ref, expectedRevision, attestation);
         return status;
     }
 
-    private async startOrRestartPostgrestGeneration(
+    private async startOrRestartPostrustGeneration(
         ref: string,
         port: number,
         expectedRevision: string,
-    ): Promise<PostgrestRuntimeStatus> {
-        const active = await this.postgrestController.isActive(ref);
-        await this.postgrestController.enable(ref);
-        if (active) await this.postgrestController.restart(ref);
-        else await this.postgrestController.start(ref);
-        return this.healthyPostgrestGeneration(ref, port, expectedRevision);
+    ): Promise<PostrustRuntimeStatus> {
+        const active = await this.postrustController.isActive(ref);
+        await this.postrustController.enable(ref);
+        if (active) await this.postrustController.restart(ref);
+        else await this.postrustController.start(ref);
+        return this.healthyPostrustGeneration(ref, port, expectedRevision);
     }
 
-    private async restorePostgrestGeneration(
+    private async restorePostrustGeneration(
         ref: string,
         port: number,
-        activated: ActivatedPostgrestGeneration,
+        activated: ActivatedPostrustGeneration,
         previousPointerTarget: string | null,
     ): Promise<void> {
         if (!previousPointerTarget) {
-            await this.cleanFailedFirstPostgrestGeneration(ref, activated);
+            await this.cleanFailedFirstPostrustGeneration(ref, activated);
             return;
         }
-        const previous = await validatePostgrestGenerationTarget(
+        const previous = await validatePostrustGenerationTarget(
             this.TENANT_CONFIG_DIR,
             ref,
             previousPointerTarget,
             activated.ownership,
         );
-        const currentPointerTarget = await readPostgrestPointerTarget(
+        const currentPointerTarget = await readPostrustPointerTarget(
             activated.layout.pointerPath,
             ref,
             activated.ownership,
         );
         if (currentPointerTarget !== activated.layout.pointerTarget) {
-            throw new Error(`PostgREST generation pointer changed concurrently for ${ref}`);
+            throw new Error(`Postrust generation pointer changed concurrently for ${ref}`);
         }
         const runtimeUser = await this.ensureTenantRuntimeUser(ref);
-        await replacePostgrestPointer(
+        await replacePostrustPointer(
             activated.layout,
             previousPointerTarget,
             activated.ownership,
             (targetPath) => this.chownPath(targetPath, `root:${runtimeUser}`),
         );
-        await this.startOrRestartPostgrestGeneration(ref, port, previous.revision);
+        await this.startOrRestartPostrustGeneration(ref, port, previous.revision);
     }
 
-    private async cleanFailedFirstPostgrestGeneration(
+    private async cleanFailedFirstPostrustGeneration(
         ref: string,
-        activated: ActivatedPostgrestGeneration,
+        activated: ActivatedPostrustGeneration,
     ): Promise<void> {
         const shutdownErrors: unknown[] = [];
         try {
-            await this.postgrestController.stop(ref);
+            await this.postrustController.stop(ref);
         } catch (error: unknown) {
             shutdownErrors.push(error);
         }
         try {
-            await this.postgrestController.disable(ref);
+            await this.postrustController.disable(ref);
         } catch (error: unknown) {
             shutdownErrors.push(error);
         }
         if (shutdownErrors.length > 0) {
-            throw new AggregateError(shutdownErrors, `Failed to stop first PostgREST generation for ${ref}`);
+            throw new AggregateError(shutdownErrors, `Failed to stop first Postrust generation for ${ref}`);
         }
-        await removePostgrestPointerIfCurrent({
+        await removePostrustPointerIfCurrent({
             layout: activated.layout,
             projectRef: ref,
             expectedPointerTarget: activated.layout.pointerTarget,
             ownership: activated.ownership,
         });
-        if (await this.postgrestController.isActive(ref)) {
-            throw new Error(`PostgREST remained active after first-generation cleanup for ${ref}`);
+        if (await this.postrustController.isActive(ref)) {
+            throw new Error(`Postrust remained active after first-generation cleanup for ${ref}`);
         }
     }
 
-    private postgrestPoolGeneration(ref: string, content: string): PostgrestPoolGeneration {
-        const canonicalContent = canonicalPostgrestConfig(content);
-        const revision = postgrestConfigRevision(ref, canonicalContent);
+    private postrustPoolGeneration(ref: string, content: string): PostrustPoolGeneration {
+        const canonicalContent = canonicalPostrustConfig(content);
+        const revision = postrustConfigRevision(ref, canonicalContent);
         return {
             content: canonicalContent,
-            pointerTarget: postgrestGenerationLayout(
+            pointerTarget: postrustGenerationLayout(
                 this.TENANT_CONFIG_DIR,
                 ref,
                 revision,
@@ -844,10 +844,10 @@ class TenantRuntimeService {
         };
     }
 
-    private async readPostgrestPoolGeneration(
-        context: PostgrestPoolContext,
-    ): Promise<PostgrestPoolGeneration> {
-        const generation = await readCurrentPostgrestGeneration({
+    private async readPostrustPoolGeneration(
+        context: PostrustPoolContext,
+    ): Promise<PostrustPoolGeneration> {
+        const generation = await readCurrentPostrustGeneration({
             tenantDirectory: this.TENANT_CONFIG_DIR,
             projectRef: context.ref,
             controlOwnerUid: context.ownership.controlOwnerUid,
@@ -862,11 +862,11 @@ class TenantRuntimeService {
         };
     }
 
-    private async validatePostgrestPoolGeneration(
-        context: PostgrestPoolContext,
-        generation: PostgrestPoolGeneration,
+    private async validatePostrustPoolGeneration(
+        context: PostrustPoolContext,
+        generation: PostrustPoolGeneration,
     ): Promise<void> {
-        const validated = await validatePostgrestGenerationTarget(
+        const validated = await validatePostrustGenerationTarget(
             this.TENANT_CONFIG_DIR,
             context.ref,
             generation.pointerTarget,
@@ -874,16 +874,16 @@ class TenantRuntimeService {
         );
         const content = await fs.readFile(validated.path, "utf8");
         if (validated.revision !== generation.revision || content !== generation.content) {
-            throw new Error(`PostgREST generation changed during pool reconciliation for ${context.ref}`);
+            throw new Error(`Postrust generation changed during pool reconciliation for ${context.ref}`);
         }
     }
 
-    private async activatePostgrestPoolGeneration(
-        context: PostgrestPoolContext,
+    private async activatePostrustPoolGeneration(
+        context: PostrustPoolContext,
         content: string,
         expectedPreviousPointerTarget: string,
-    ): Promise<PostgrestPoolGeneration> {
-        const activated = await this.activateRenderedPostgrestGeneration({
+    ): Promise<PostrustPoolGeneration> {
+        const activated = await this.activateRenderedPostrustGeneration({
             ref: context.ref,
             content,
             runtimeUser: context.runtimeUser,
@@ -891,21 +891,21 @@ class TenantRuntimeService {
             expectedPreviousPointerTarget,
         });
         if (activated.previousPointerTarget !== expectedPreviousPointerTarget) {
-            throw new Error(`PostgREST generation changed before pool activation for ${context.ref}`);
+            throw new Error(`Postrust generation changed before pool activation for ${context.ref}`);
         }
-        return this.postgrestPoolGeneration(context.ref, content);
+        return this.postrustPoolGeneration(context.ref, content);
     }
 
-    private async restorePostgrestPoolPointer(
-        context: PostgrestPoolContext,
-        generation: PostgrestPoolGeneration,
+    private async restorePostrustPoolPointer(
+        context: PostrustPoolContext,
+        generation: PostrustPoolGeneration,
     ): Promise<void> {
-        const layout = postgrestGenerationLayout(
+        const layout = postrustGenerationLayout(
             this.TENANT_CONFIG_DIR,
             context.ref,
             generation.revision,
         );
-        await replacePostgrestPointer(
+        await replacePostrustPointer(
             layout,
             generation.pointerTarget,
             context.ownership,
@@ -913,25 +913,25 @@ class TenantRuntimeService {
         );
     }
 
-    private postgrestPoolOperations(
-        context: PostgrestPoolContext,
-    ): PostgrestPoolReconcileOperations {
+    private postrustPoolOperations(
+        context: PostrustPoolContext,
+    ): PostrustPoolReconcileOperations {
         return {
-            readCurrentGeneration: () => this.readPostgrestPoolGeneration(context),
-            candidateGeneration: (content) => this.postgrestPoolGeneration(context.ref, content),
+            readCurrentGeneration: () => this.readPostrustPoolGeneration(context),
+            candidateGeneration: (content) => this.postrustPoolGeneration(context.ref, content),
             activateCandidate: (content, previous) =>
-                this.activatePostgrestPoolGeneration(context, content, previous),
-            currentPointerTarget: () => readPostgrestPointerTarget(
+                this.activatePostrustPoolGeneration(context, content, previous),
+            currentPointerTarget: () => readPostrustPointerTarget(
                 path.join(this.TENANT_CONFIG_DIR, `${context.ref}_postrust.current`),
                 context.ref,
                 context.ownership,
             ),
             validateGeneration: (generation) =>
-                this.validatePostgrestPoolGeneration(context, generation),
-            restorePointer: (generation) => this.restorePostgrestPoolPointer(context, generation),
+                this.validatePostrustPoolGeneration(context, generation),
+            restorePointer: (generation) => this.restorePostrustPoolPointer(context, generation),
             restartAndAttest: async (expectedRevision) => {
                 const port = await this.getTenantPort(context.ref, "pgrst");
-                await this.startOrRestartPostgrestGeneration(
+                await this.startOrRestartPostrustGeneration(
                     context.ref,
                     port,
                     expectedRevision,
@@ -940,24 +940,24 @@ class TenantRuntimeService {
         };
     }
 
-    private assertLoadedPostgrestGeneration(
+    private assertLoadedPostrustGeneration(
         ref: string,
         expectedRevision: string,
-        attestation: PostgrestAttestation,
+        attestation: PostrustAttestation,
     ): void {
         if (attestation.attestationState !== "loaded"
             || attestation.loadedRevision !== expectedRevision
             || attestation.matchesDesired !== true
             || attestation.health !== "healthy") {
-            throw new Error(`PostgREST runtime attestation failed for ${ref}`);
+            throw new Error(`Postrust runtime attestation failed for ${ref}`);
         }
     }
 
-    private async activatePostgrestGenerationUnlocked(
+    private async activatePostrustGenerationUnlocked(
         ref: string,
-        mode: PostgrestActivationMode,
-    ): Promise<PostgrestRuntimeStatus | null> {
-        await this.ensurePostgrestBinary();
+        mode: PostrustActivationMode,
+    ): Promise<PostrustRuntimeStatus | null> {
+        await this.ensurePostrustBinary();
         await this.installSystemdTemplate("checked");
         const pgrstPort = await this.getTenantPort(ref, "pgrst");
         const gotruePort = await this.getTenantPort(ref, "gotrue");
@@ -967,20 +967,20 @@ class TenantRuntimeService {
             gotruePort,
             "checked",
         );
-        const generation = await this.activateRenderedPostgrestGeneration({
+        const generation = await this.activateRenderedPostrustGeneration({
             ref,
-            content: await this.desiredPostgrestConfig(ref, pgrstPort, creds),
+            content: await this.desiredPostrustConfig(ref, pgrstPort, creds),
             runtimeUser,
             runtimeGroupGid: await this.tenantRuntimeGroupId(runtimeUser),
         });
-        return completePostgrestActivation({
+        return completePostrustActivation({
             projectRef: ref,
             previousPointerTarget: generation.previousPointerTarget,
             activate: async () => {
-                const active = await this.postgrestController.isActive(ref);
+                const active = await this.postrustController.isActive(ref);
                 if (!active && mode === "refresh-if-running") return null;
                 if (active && mode === "ensure-running") {
-                    const current = await this.livePostgrestAttestation(
+                    const current = await this.livePostrustAttestation(
                         ref,
                         pgrstPort,
                         generation.revision,
@@ -988,16 +988,16 @@ class TenantRuntimeService {
                     if (current.attestationState === "loaded"
                         && current.loadedRevision === generation.revision
                         && current.health === "healthy") {
-                        return this.postgrestController.waitForHealthy(ref, pgrstPort, 1, 0);
+                        return this.postrustController.waitForHealthy(ref, pgrstPort, 1, 0);
                     }
                 }
-                return this.startOrRestartPostgrestGeneration(
+                return this.startOrRestartPostrustGeneration(
                     ref,
                     pgrstPort,
                     generation.revision,
                 );
             },
-            rollback: (previousPointerTarget) => this.restorePostgrestGeneration(
+            rollback: (previousPointerTarget) => this.restorePostrustGeneration(
                 ref,
                 pgrstPort,
                 generation,
@@ -1006,12 +1006,12 @@ class TenantRuntimeService {
         });
     }
 
-    private async activatePostgrestGeneration(
+    private async activatePostrustGeneration(
         ref: string,
-        mode: PostgrestActivationMode,
-    ): Promise<PostgrestRuntimeStatus | null> {
+        mode: PostrustActivationMode,
+    ): Promise<PostrustRuntimeStatus | null> {
         return this.withTenantConfigLock(ref, () =>
-            this.activatePostgrestGenerationUnlocked(ref, mode));
+            this.activatePostrustGenerationUnlocked(ref, mode));
     }
 
     private async effectiveGoTruePort(ref: string, localPort: number): Promise<number> {
@@ -1075,7 +1075,7 @@ class TenantRuntimeService {
           WHERE ref=${ref} AND deleted_at IS NULL
         `;
         const projectConfig = normalizeProjectConfig(project?.config);
-        const key = type === "pgrst" ? "postgrest_port" : "gotrue_port";
+        const key = type === "pgrst" ? "postrust_port" : "gotrue_port";
         return pickPositivePort(projectConfig[key]);
     }
 
@@ -1122,11 +1122,11 @@ class TenantRuntimeService {
         if (!project) return;
 
         const current = normalizeProjectConfig(project.config);
-        if (current["postgrest_port"] === pgrstPort && current["gotrue_port"] === gotruePort) return;
+        if (current["postrust_port"] === pgrstPort && current["gotrue_port"] === gotruePort) return;
 
         const next = {
             ...current,
-            postgrest_port: pgrstPort,
+            postrust_port: pgrstPort,
             gotrue_port: gotruePort,
         };
         await metaSql`
@@ -1173,7 +1173,7 @@ class TenantRuntimeService {
         const [stored] = await metaSql`
           SELECT db_password, db_password_encrypted, jwt_secret, jwt_secret_encrypted, config, db_name,
                  anon_key, anon_key_encrypted, service_role_key, service_role_key_encrypted,
-                 publishable_key, secret_key_encrypted, status, postgrest_desired
+                 publishable_key, secret_key_encrypted, status, postrust_desired
           FROM projects
           WHERE ref=${ref}
         `;
@@ -1252,13 +1252,13 @@ class TenantRuntimeService {
             secretKey: project.secret_key_encrypted
                 ? decryptSecretIfNeeded(String(project.secret_key_encrypted))
                 : "",
-            postgrestPort: pickPositivePort(projectConfig["postgrest_port"]),
+            postrustPort: pickPositivePort(projectConfig["postrust_port"]),
             projectStatus: String(project.status || ""),
-            postgrestDesired: project.postgrest_desired,
+            postrustDesired: project.postrust_desired,
             siteUrl,
             uriAllowList,
             authConfig,
-            customPostgrestSchemas: projectCustomPostgrestSchemas(projectConfig),
+            customPostrustSchemas: projectCustomPostrustSchemas(projectConfig),
         };
     }
 
@@ -1266,14 +1266,14 @@ class TenantRuntimeService {
      * Ensure binaries exist at their configured paths.
      * Postrust and GoTrue must be pre-installed; no container fallback.
      */
-    private async ensurePostgrestBinary() {
-        const hasPgrstBin = await Bun.file(this.POSTGREST_BIN).exists();
+    private async ensurePostrustBinary() {
+        const hasPgrstBin = await Bun.file(this.POSTRUST_BIN).exists();
 
         if (!hasPgrstBin) {
             const runtimeInstaller = path.join(config.scriptsPath, "lib", "tenant_runtime.sh");
             throw new Error(
-                `Postrust binary not found at ${this.POSTGREST_BIN}. ` +
-                `Use the trusted SHA-pinned ensure_postgrest function in ${runtimeInstaller}; ` +
+                `Postrust binary not found at ${this.POSTRUST_BIN}. ` +
+                `Use the trusted SHA-pinned ensure_postrust function in ${runtimeInstaller}; ` +
                 "do not download an unverified latest release manually."
             );
         }
@@ -1306,7 +1306,7 @@ class TenantRuntimeService {
     }
 
     private async ensureBinaries() {
-        await this.ensurePostgrestBinary();
+        await this.ensurePostrustBinary();
         await this.ensureGotrueBinary();
     }
 
@@ -1369,10 +1369,10 @@ class TenantRuntimeService {
         return Number(rawUserId);
     }
 
-    private async activateRenderedPostgrestGeneration(
-        request: RenderedPostgrestGenerationRequest,
-    ): Promise<ActivatedPostgrestGeneration> {
-        return activatePostgrestGeneration({
+    private async activateRenderedPostrustGeneration(
+        request: RenderedPostrustGenerationRequest,
+    ): Promise<ActivatedPostrustGeneration> {
+        return activatePostrustGeneration({
             tenantDirectory: this.TENANT_CONFIG_DIR,
             projectRef: request.ref,
             content: request.content,
@@ -1481,7 +1481,7 @@ class TenantRuntimeService {
             database: dbName,
         }, ["-Atqc", query]);
         if (result.exitCode !== 0) {
-            throw new Error(`Unable to read authoritative PostgREST schemas for ${ref}`);
+            throw new Error(`Unable to read authoritative Postrust schemas for ${ref}`);
         }
         return result.stdout.trim() === "1";
     }
@@ -1490,17 +1490,17 @@ class TenantRuntimeService {
         try {
             return await this.queryPgmqPublicSchema(ref, dbName, dbPassword);
         } catch (error: unknown) {
-            logger.warn(`[tenant-runtime] Failed to detect pgmq_public schema for ${ref}; falling back to base PostgREST schemas`, {
+            logger.warn(`[tenant-runtime] Failed to detect pgmq_public schema for ${ref}; falling back to base Postrust schemas`, {
                 error: error instanceof Error ? error.message : String(error),
             });
             return false;
         }
     }
 
-    private renderPostgrestCredentialConfig(
+    private renderPostrustCredentialConfig(
         ref: string,
         pgrstPort: number,
-        credentials: PostgrestCredentialMaterial,
+        credentials: PostrustCredentialMaterial,
         databaseSchemas: string,
     ): string {
         const databaseUri = buildPostgresUri({
@@ -1511,7 +1511,7 @@ class TenantRuntimeService {
             port: this.PG_PORT,
             database: credentials.dbName,
         });
-        return renderDesiredPostgrestConfig({
+        return renderDesiredPostrustConfig({
             projectRef: ref,
             databaseUri,
             databaseSchemas,
@@ -1520,24 +1520,24 @@ class TenantRuntimeService {
                 ? ""
                 : (credentials.thirdPartyJwtPolicy?.audience[0] || ""),
             port: pgrstPort,
-            adminPort: postgrestAdminPort(pgrstPort),
-            databasePool: this.POSTGREST_DB_POOL,
-            databasePoolAcquisitionTimeout: config.postgrestDbPoolAcquisitionTimeout,
-            preparedStatements: config.postgrestDbPreparedStatements,
+            adminPort: postrustAdminPort(pgrstPort),
+            databasePool: this.POSTRUST_DB_POOL,
+            databasePoolAcquisitionTimeout: config.postrustDbPoolAcquisitionTimeout,
+            preparedStatements: config.postrustDbPreparedStatements,
             apiUrl: credentials.apiUrl,
         });
     }
 
-    private async desiredPostgrestConfig(
+    private async desiredPostrustConfig(
         ref: string,
         pgrstPort: number,
-        credentials: PostgrestCredentialMaterial,
+        credentials: PostrustCredentialMaterial,
     ): Promise<string> {
-        const databaseSchemas = renderPostgrestDbSchemas(
+        const databaseSchemas = renderPostrustDbSchemas(
             await this.hasPgmqPublicSchema(ref, credentials.dbName, credentials.dbPassword),
-            credentials.customPostgrestSchemas,
+            credentials.customPostrustSchemas,
         );
-        return this.renderPostgrestCredentialConfig(
+        return this.renderPostrustCredentialConfig(
             ref,
             pgrstPort,
             credentials,
@@ -1545,67 +1545,67 @@ class TenantRuntimeService {
         );
     }
 
-    private async readAuthoritativePostgrestDesired(
+    private async readAuthoritativePostrustDesired(
         ref: string,
-    ): Promise<AuthoritativePostgrestDesired> {
+    ): Promise<AuthoritativePostrustDesired> {
         const credentials = await this.getTenantCredentials(ref);
-        if (!credentials.postgrestPort) {
-            throw new Error(`Project ${ref} has no authoritative PostgREST port`);
+        if (!credentials.postrustPort) {
+            throw new Error(`Project ${ref} has no authoritative Postrust port`);
         }
-        const databaseSchemas = renderPostgrestDbSchemas(
+        const databaseSchemas = renderPostrustDbSchemas(
             await this.queryPgmqPublicSchema(ref, credentials.dbName, credentials.dbPassword),
-            credentials.customPostgrestSchemas,
+            credentials.customPostrustSchemas,
         );
-        const content = this.renderPostgrestCredentialConfig(
+        const content = this.renderPostrustCredentialConfig(
             ref,
-            credentials.postgrestPort,
+            credentials.postrustPort,
             credentials,
             databaseSchemas,
         );
         return {
-            revision: postgrestConfigRevision(ref, content),
-            desired: this.getPostgrestDesiredState({
+            revision: postrustConfigRevision(ref, content),
+            desired: this.getPostrustDesiredState({
                 status: credentials.projectStatus,
-                postgrest_desired: credentials.postgrestDesired,
+                postrust_desired: credentials.postrustDesired,
             }),
-            port: credentials.postgrestPort,
+            port: credentials.postrustPort,
         };
     }
 
-    private async stableAuthoritativePostgrestDesired(
+    private async stableAuthoritativePostrustDesired(
         ref: string,
-    ): Promise<AuthoritativePostgrestDesired> {
+    ): Promise<AuthoritativePostrustDesired> {
         for (let attempt = 0; attempt < 3; attempt += 1) {
-            const before = await this.readAuthoritativePostgrestDesired(ref);
-            const after = await this.readAuthoritativePostgrestDesired(ref);
+            const before = await this.readAuthoritativePostrustDesired(ref);
+            const after = await this.readAuthoritativePostrustDesired(ref);
             if (before.revision === after.revision
                 && before.desired === after.desired
                 && before.port === after.port) {
                 return after;
             }
         }
-        throw new Error(`Authoritative PostgREST configuration is unstable for ${ref}`);
+        throw new Error(`Authoritative Postrust configuration is unstable for ${ref}`);
     }
 
-    public async runtimeSnapshotPostgrest(ref: string): Promise<PostgrestRuntimeSnapshot> {
-        const desired = await this.stableAuthoritativePostgrestDesired(ref);
-        const attestation = await attestPostgrestRuntime({
+    public async runtimeSnapshotPostrust(ref: string): Promise<PostrustRuntimeSnapshot> {
+        const desired = await this.stableAuthoritativePostrustDesired(ref);
+        const attestation = await attestPostrustRuntime({
             projectRef: ref,
             desiredRevision: desired.revision,
             port: desired.port,
-            unit: this.postgrestController.unit(ref),
+            unit: this.postrustController.unit(ref),
             tenantDirectory: this.TENANT_CONFIG_DIR,
-            postgrestBinary: this.POSTGREST_BIN,
+            postrustBinary: this.POSTRUST_BIN,
         });
         if (attestation.desiredRevision !== desired.revision) {
-            throw new Error(`PostgREST attestation lost authoritative revision for ${ref}`);
+            throw new Error(`Postrust attestation lost authoritative revision for ${ref}`);
         }
         return {
             ...attestation,
             desiredRevision: desired.revision,
             desired: desired.desired,
             port: desired.port,
-            unit: this.postgrestController.unit(ref),
+            unit: this.postrustController.unit(ref),
         };
     }
 
@@ -1663,14 +1663,14 @@ class TenantRuntimeService {
         const thirdPartyJwtPolicyEnv = creds.thirdPartyJwtPolicy
             ? renderSystemdEnvLine("SUPACLOUD_THIRD_PARTY_JWT_POLICY", JSON.stringify(creds.thirdPartyJwtPolicy))
             : "";
-        // Generate PostgREST .env configuration
+        // Generate Postrust .env configuration
         // Edge runtime and other services consume these env vars
         const pgrstEnv = [
             `
 # Managed by SupaCloud Management API. Legacy shell tooling must not overwrite this file.
-# SupaCloud Tenant PostgREST Runtime: ${ref}
+# SupaCloud Tenant Postrust Runtime: ${ref}
 # PGRST_* variables have been removed to avoid duplicate configuration (P2-2)
-# PostgREST configuration is now single-sourced from the .conf file.
+# Postrust configuration is now single-sourced from the .conf file.
 
 # SupaCloud Edge Runtime Injection
 `.trim(),
@@ -1862,25 +1862,26 @@ GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE=/auth/v1/verify
         const pgrstUnitPath = "/etc/systemd/system/supacloud-postrust@.service";
         const gotrueUnitPath = "/etc/systemd/system/supacloud-gotrue@.service";
 
-        // Avoid redundant disk IO unless upgrading the old 30 MB PostgREST unit.
+        // Avoid redundant disk IO unless upgrading the old 30 MB Postrust unit.
         const pgrstExists = await Bun.file(pgrstUnitPath).exists();
         const currentPgrstUnit = pgrstExists
             ? await Bun.file(pgrstUnitPath).text().catch(() => "")
             : "";
         const shouldWritePgrstUnit = !pgrstExists
-            || await unitHasLegacyPostgrestMemoryLimit(pgrstUnitPath)
+            || await unitHasLegacyPostrustMemoryLimit(pgrstUnitPath)
             || !currentPgrstUnit.includes("User=supacloud-%i")
             || !currentPgrstUnit.includes("Group=supacloud-%i")
             || !currentPgrstUnit.includes("/usr/local/libexec/supacloud/postrust-launcher %i")
+            || currentPgrstUnit.includes("SUPACLOUD_POSTGREST_")
             || currentPgrstUnit.includes(`EnvironmentFile=${this.TENANT_CONFIG_DIR}/%i.env`)
             || !hasCanonicalStartLimitDirectives(currentPgrstUnit);
         if (shouldWritePgrstUnit) {
-            const pgrstUnit = renderPostgrestSystemdTemplate({
-                postgrestRts: this.POSTGREST_RTS,
-                postgrestBinary: this.POSTGREST_BIN,
+            const pgrstUnit = renderPostrustSystemdTemplate({
+                postrustRts: this.POSTRUST_RTS,
+                postrustBinary: this.POSTRUST_BIN,
                 tenantConfigDir: this.TENANT_CONFIG_DIR,
-                memoryMax: this.POSTGREST_MEMORY_MAX,
-                cpuWeight: this.POSTGREST_CPU_WEIGHT,
+                memoryMax: this.POSTRUST_MEMORY_MAX,
+                cpuWeight: this.POSTRUST_CPU_WEIGHT,
             });
             await installManagedSystemdUnit("supacloud-postrust@.service", pgrstUnit);
         }
@@ -2275,7 +2276,7 @@ ${SQL_MODULES["pgmq-public"]}
         }
     }
 
-    private async ensurePostgrestPrerequest(
+    private async ensurePostrustPrerequest(
         ref: string,
         thirdPartyPolicy: ThirdPartyJwtPolicy | null,
         localJwtIssuer: string | null,
@@ -2378,7 +2379,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
             await this.runTenantPsqlOrThrow(
                 connection,
                 ["-v", "ON_ERROR_STOP=1", "-f", temporary.file],
-                "ensure PostgREST pre-request function",
+                "ensure Postrust pre-request function",
             );
             logger.info(`[tenant-runtime] Ensured public.set_request_context() for ${ref}`);
         } finally {
@@ -2392,7 +2393,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         await this.ensureOneTimeTokens(ref);
         await this.ensureTenantSchemaMigrations(ref);
         const jwtPolicy = await this.getTenantCredentials(ref);
-        await this.ensurePostgrestPrerequest(
+        await this.ensurePostrustPrerequest(
             ref,
             jwtPolicy.thirdPartyJwtPolicy,
             jwtPolicy.localJwtIssuer,
@@ -2400,8 +2401,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 
         const pgrstPort = await this.getTenantPort(ref, "pgrst");
         const gotruePort = await this.getTenantPort(ref, "gotrue");
-        const pgrstStatus = await this.activatePostgrestGeneration(ref, "ensure-running");
-        if (!pgrstStatus) throw new Error(`PostgREST activation did not run for ${ref}`);
+        const pgrstStatus = await this.activatePostrustGeneration(ref, "ensure-running");
+        if (!pgrstStatus) throw new Error(`Postrust activation did not run for ${ref}`);
 
         if (!isSharedAuthRuntime(ref)) {
             await this.gotrueController.enable(ref);
@@ -2409,13 +2410,13 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         }
 
         // Wait for service health checks
-        logger.info(`Waiting for PostgREST(${pgrstPort}) and GoTrue(${gotruePort}) health checks...`);
+        logger.info(`Waiting for Postrust(${pgrstPort}) and GoTrue(${gotruePort}) health checks...`);
         let pgrstOk = pgrstStatus.health === "healthy";
         let gotrueOk = false;
 
         for (let tryIdx = 0; tryIdx < 20; tryIdx++) {
             if (!pgrstOk) {
-                const status = await this.postgrestController.observe(ref, pgrstPort);
+                const status = await this.postrustController.observe(ref, pgrstPort);
                 pgrstOk = status.health === "healthy";
             }
 
@@ -2427,8 +2428,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
             }
 
             if (pgrstOk && (gotrueOk || isSharedAuthRuntime(ref))) {
-                await this.setPostgrestDesiredState(ref, "running");
-                await this.recordPostgrestObservation(ref, {
+                await this.setPostrustDesiredState(ref, "running");
+                await this.recordPostrustObservation(ref, {
                     actual: "running",
                     health: "healthy",
                     port: pgrstPort,
@@ -2440,18 +2441,18 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         }
 
         logger.warn("WARNING: Health check timeout, some services may still be starting");
-        await this.setPostgrestDesiredState(ref, "running");
-        await this.recordPostgrestObservation(ref, {
+        await this.setPostrustDesiredState(ref, "running");
+        await this.recordPostrustObservation(ref, {
             actual: pgrstOk ? "running" : "starting",
             health: pgrstOk ? "healthy" : "unhealthy",
             port: pgrstPort,
-            last_error: pgrstOk ? null : "PostgREST health check timeout during runtime start",
+            last_error: pgrstOk ? null : "Postrust health check timeout during runtime start",
         });
         return { status: "starting", port: pgrstPort, gotruePort, health: "degraded" };
     }
 
     private async stopRuntimeUnits(ref: string): Promise<void> {
-        await this.postgrestController.stopAndDisable(ref);
+        await this.postrustController.stopAndDisable(ref);
 
         await this.gotrueController.stopAndDisable(ref);
 
@@ -2475,46 +2476,46 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         await fs.rm(gotrueConfigDir, { recursive: true, force: true });
     }
 
-    private getPostgrestDesiredState(project: { status?: unknown; postgrest_desired?: unknown }): RuntimeDesiredState {
-        const desired = (project as Record<string, unknown>)["postgrest_desired"];
+    private getPostrustDesiredState(project: { status?: unknown; postrust_desired?: unknown }): RuntimeDesiredState {
+        const desired = (project as Record<string, unknown>)["postrust_desired"];
         if (desired === "running" || desired === "stopped") {
             return desired;
         }
         return String(project.status || "").toLowerCase() === "active" ? "running" : "stopped";
     }
 
-    private async setPostgrestDesiredState(ref: string, desired: RuntimeDesiredState): Promise<void> {
+    private async setPostrustDesiredState(ref: string, desired: RuntimeDesiredState): Promise<void> {
         await metaSql`
           UPDATE projects
-          SET postgrest_desired = ${desired},
-              postgrest_updated_at = NOW(),
+          SET postrust_desired = ${desired},
+              postrust_updated_at = NOW(),
               updated_at = NOW()
           WHERE ref = ${ref} AND deleted_at IS NULL
         `;
     }
 
-    private async recordPostgrestObservation(
+    private async recordPostrustObservation(
         ref: string,
-        status: Pick<PostgrestRuntimeStatus, "actual" | "health" | "port" | "last_error">,
+        status: Pick<PostrustRuntimeStatus, "actual" | "health" | "port" | "last_error">,
         opts: { reconciled?: boolean } = {},
     ): Promise<void> {
         await metaSql`
           UPDATE projects
-          SET postgrest_actual = ${status.actual},
-              postgrest_health = ${status.health},
-              postgrest_port = ${status.port},
-              postgrest_last_error = ${status.last_error},
-              postgrest_updated_at = NOW(),
-              postgrest_last_reconciled_at = CASE
+          SET postrust_actual = ${status.actual},
+              postrust_health = ${status.health},
+              postrust_port = ${status.port},
+              postrust_last_error = ${status.last_error},
+              postrust_updated_at = NOW(),
+              postrust_last_reconciled_at = CASE
                 WHEN ${opts.reconciled === true} THEN NOW()
-                ELSE postgrest_last_reconciled_at
+                ELSE postrust_last_reconciled_at
               END,
               updated_at = NOW()
           WHERE ref = ${ref} AND deleted_at IS NULL
         `;
     }
 
-    private async recordPostgrestFailure(
+    private async recordPostrustFailure(
         ref: string,
         error: unknown,
         opts: { reconciled?: boolean } = {},
@@ -2522,86 +2523,86 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         const message = error instanceof Error ? error.message : String(error);
         await metaSql`
           UPDATE projects
-          SET postgrest_actual = 'error',
-              postgrest_health = 'unhealthy',
-              postgrest_last_error = ${message},
-              postgrest_updated_at = NOW(),
-              postgrest_last_reconciled_at = CASE
+          SET postrust_actual = 'error',
+              postrust_health = 'unhealthy',
+              postrust_last_error = ${message},
+              postrust_updated_at = NOW(),
+              postrust_last_reconciled_at = CASE
                 WHEN ${opts.reconciled === true} THEN NOW()
-                ELSE postgrest_last_reconciled_at
+                ELSE postrust_last_reconciled_at
               END,
               updated_at = NOW()
           WHERE ref = ${ref} AND deleted_at IS NULL
         `;
     }
 
-    private async readPostgrestRuntimeStatus(ref: string, opts: { persistObservation?: boolean } = {}): Promise<PostgrestRuntimeStatus> {
+    private async readPostrustRuntimeStatus(ref: string, opts: { persistObservation?: boolean } = {}): Promise<PostrustRuntimeStatus> {
         const [project] = await metaSql`
           SELECT status,
-                 postgrest_desired,
-                 postgrest_actual,
-                 postgrest_health,
-                 postgrest_port,
-                 postgrest_last_error,
-                 postgrest_updated_at,
-                 postgrest_last_reconciled_at,
+                 postrust_desired,
+                 postrust_actual,
+                 postrust_health,
+                 postrust_port,
+                 postrust_last_error,
+                 postrust_updated_at,
+                 postrust_last_reconciled_at,
                  updated_at
           FROM projects
           WHERE ref = ${ref} AND deleted_at IS NULL
           LIMIT 1
         `;
 
-        const desired = this.getPostgrestDesiredState({
+        const desired = this.getPostrustDesiredState({
             status: project?.status,
-            postgrest_desired: project?.postgrest_desired,
+            postrust_desired: project?.postrust_desired,
         });
         const port = await this.getTenantPort(ref, "pgrst");
-        const observation = await this.postgrestController.observe(ref, port);
+        const observation = await this.postrustController.observe(ref, port);
         const observedError = observation.last_error ??
-            (typeof project?.postgrest_last_error === "string" ? project.postgrest_last_error : null);
+            (typeof project?.postrust_last_error === "string" ? project.postrust_last_error : null);
 
-        const status: PostgrestRuntimeStatus = {
-            component: "postgrest",
+        const status: PostrustRuntimeStatus = {
+            component: "postrust",
             desired,
             actual: observation.actual,
             port,
-            unit: this.postgrestController.unit(ref),
+            unit: this.postrustController.unit(ref),
             health: observation.health,
             last_error: observedError,
-            updated_at: project?.postgrest_updated_at
-                ? new Date(project.postgrest_updated_at).toISOString()
+            updated_at: project?.postrust_updated_at
+                ? new Date(project.postrust_updated_at).toISOString()
                 : (project?.updated_at ? new Date(project.updated_at).toISOString() : null),
-            last_reconciled_at: project?.postgrest_last_reconciled_at
-                ? new Date(project.postgrest_last_reconciled_at).toISOString()
+            last_reconciled_at: project?.postrust_last_reconciled_at
+                ? new Date(project.postrust_last_reconciled_at).toISOString()
                 : null,
         };
 
         if (opts.persistObservation) {
-            await this.recordPostgrestObservation(ref, status);
+            await this.recordPostrustObservation(ref, status);
         }
 
         return status;
     }
 
-    private async preparePostgrestRuntime(ref: string): Promise<void> {
-        await this.ensurePostgrestBinary();
+    private async preparePostrustRuntime(ref: string): Promise<void> {
+        await this.ensurePostrustBinary();
         await this.installSystemdTemplate("checked");
         await this.ensureOneTimeTokens(ref);
         await this.ensureTenantSchemaMigrations(ref);
         const jwtPolicy = await this.getTenantCredentials(ref);
-        await this.ensurePostgrestPrerequest(
+        await this.ensurePostrustPrerequest(
             ref,
             jwtPolicy.thirdPartyJwtPolicy,
             jwtPolicy.localJwtIssuer,
         );
     }
 
-    private async persistPostgrestObservation(
+    private async persistPostrustObservation(
         ref: string,
-        status: PostgrestRuntimeStatus,
+        status: PostrustRuntimeStatus,
         fallbackError: string | null,
     ): Promise<void> {
-        await this.recordPostgrestObservation(ref, {
+        await this.recordPostrustObservation(ref, {
             actual: status.actual,
             health: status.health,
             port: status.port,
@@ -2611,20 +2612,20 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         });
     }
 
-    private async persistPostgrestFailure(ref: string, error: unknown): Promise<void> {
-        await this.recordPostgrestFailure(ref, error);
+    private async persistPostrustFailure(ref: string, error: unknown): Promise<void> {
+        await this.recordPostrustFailure(ref, error);
     }
 
-    private async startPreparedPostgrest(ref: string, mode: "restart" | "repair"): Promise<PostgrestRuntimeStatus> {
-        const status = await this.activatePostgrestGeneration(
+    private async startPreparedPostrust(ref: string, mode: "restart" | "repair"): Promise<PostrustRuntimeStatus> {
+        const status = await this.activatePostrustGeneration(
             ref,
             mode === "restart" ? "restart-running" : "ensure-running",
         );
-        if (!status) throw new Error(`PostgREST activation did not run for ${ref}`);
+        if (!status) throw new Error(`Postrust activation did not run for ${ref}`);
         return status;
     }
 
-    private async transitionPostgrest(
+    private async transitionPostrust(
         ref: string,
         opts: {
             desired: RuntimeDesiredState;
@@ -2632,33 +2633,33 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
             logVerb: "paused" | "resumed" | "restarted";
             fallbackError: string;
         },
-    ): Promise<PostgrestRuntimeStatus> {
-        await this.setPostgrestDesiredState(ref, opts.desired);
+    ): Promise<PostrustRuntimeStatus> {
+        await this.setPostrustDesiredState(ref, opts.desired);
 
         try {
             const status = opts.desired === "stopped"
                 ? await (async () => {
-                    await this.postgrestController.stopAndDisable(ref);
-                    return this.readPostgrestRuntimeStatus(ref);
+                    await this.postrustController.stopAndDisable(ref);
+                    return this.readPostrustRuntimeStatus(ref);
                 })()
                 : await (async () => {
-                    await this.preparePostgrestRuntime(ref);
-                    return this.startPreparedPostgrest(ref, opts.mode || "repair");
+                    await this.preparePostrustRuntime(ref);
+                    return this.startPreparedPostrust(ref, opts.mode || "repair");
                 })();
 
-            await this.persistPostgrestObservation(ref, status, opts.fallbackError);
-            logger.info(`PostgREST ${opts.logVerb} for ${ref}`);
-            return this.readPostgrestRuntimeStatus(ref);
+            await this.persistPostrustObservation(ref, status, opts.fallbackError);
+            logger.info(`Postrust ${opts.logVerb} for ${ref}`);
+            return this.readPostrustRuntimeStatus(ref);
         } catch (error: unknown) {
-            await this.persistPostgrestFailure(ref, error);
+            await this.persistPostrustFailure(ref, error);
             throw error;
         }
     }
 
     public async pauseProjectRuntime(ref: string): Promise<void> {
         await this.stopRuntimeUnits(ref);
-        await this.setPostgrestDesiredState(ref, "stopped");
-        await this.recordPostgrestObservation(ref, {
+        await this.setPostrustDesiredState(ref, "stopped");
+        await this.recordPostrustObservation(ref, {
             actual: "stopped",
             health: "unknown",
             port: await this.getTenantPort(ref, "pgrst"),
@@ -2699,8 +2700,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
     public async stopRuntime(ref: string): Promise<void> {
         await this.stopRuntimeUnits(ref);
         await this.removeRuntimeConfig(ref);
-        await this.setPostgrestDesiredState(ref, "stopped");
-        await this.recordPostgrestObservation(ref, {
+        await this.setPostrustDesiredState(ref, "stopped");
+        await this.recordPostrustObservation(ref, {
             actual: "stopped",
             health: "unknown",
             port: await this.getTenantPort(ref, "pgrst"),
@@ -2710,39 +2711,39 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         logger.info(`Runtime stopped for ${ref}`);
     }
 
-    public async pausePostgrest(ref: string): Promise<PostgrestRuntimeStatus> {
-        return this.transitionPostgrest(ref, {
+    public async pausePostrust(ref: string): Promise<PostrustRuntimeStatus> {
+        return this.transitionPostrust(ref, {
             desired: "stopped",
             logVerb: "paused",
-            fallbackError: "PostgREST did not stop after pause request",
+            fallbackError: "Postrust did not stop after pause request",
         });
     }
 
-    public async resumePostgrest(ref: string): Promise<PostgrestRuntimeStatus> {
-        return this.transitionPostgrest(ref, {
+    public async resumePostrust(ref: string): Promise<PostrustRuntimeStatus> {
+        return this.transitionPostrust(ref, {
             desired: "running",
             mode: "repair",
             logVerb: "resumed",
-            fallbackError: "PostgREST health check did not become healthy",
+            fallbackError: "Postrust health check did not become healthy",
         });
     }
 
-    public async restartPostgrest(ref: string): Promise<PostgrestRuntimeStatus> {
-        return this.transitionPostgrest(ref, {
+    public async restartPostrust(ref: string): Promise<PostrustRuntimeStatus> {
+        return this.transitionPostrust(ref, {
             desired: "running",
             mode: "restart",
             logVerb: "restarted",
-            fallbackError: "PostgREST health check did not become healthy",
+            fallbackError: "Postrust health check did not become healthy",
         });
     }
 
-    public async statusPostgrest(ref: string): Promise<PostgrestRuntimeStatus> {
-        return this.readPostgrestRuntimeStatus(ref, { persistObservation: true });
+    public async statusPostrust(ref: string): Promise<PostrustRuntimeStatus> {
+        return this.readPostrustRuntimeStatus(ref, { persistObservation: true });
     }
 
-    private mapPostgrestServiceStatus(
+    private mapPostrustServiceStatus(
         ref: string,
-        runtime: PostgrestRuntimeStatus,
+        runtime: PostrustRuntimeStatus,
         opts: { id: string; name: string },
     ): ProjectServiceStatus {
         const serviceStatus =
@@ -2758,7 +2759,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
             status: serviceStatus,
             healthy: serviceStatus === "ACTIVE_HEALTHY",
             service_host_ids: [`${ref}-${opts.id}`],
-            component: "postgrest",
+            component: "postrust",
             desired_state: runtime.desired,
             actual_state: runtime.actual,
             health: runtime.health,
@@ -2876,8 +2877,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 },
             ];
 
-        const [postgrest, dbHealth, storageHealth, ...otherSystemResults] = await Promise.allSettled([
-            this.readPostgrestRuntimeStatus(ref),
+        const [postrust, dbHealth, storageHealth, ...otherSystemResults] = await Promise.allSettled([
+            this.readPostrustRuntimeStatus(ref),
             this.checkDbHealth(ref),
             this.checkStorageHealth(),
             ...serviceDefs.filter(s => s.id !== "db" && s.id !== "storage" && s.id !== "postgresql")
@@ -2895,13 +2896,13 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 }),
         ]);
 
-        const restId = mode === "studio" ? "rest" : "postgrest";
-        const restName = mode === "studio" ? "rest" : "PostgREST";
-        const postgrestEntry = postgrest.status === "fulfilled"
-            ? this.mapPostgrestServiceStatus(ref, postgrest.value, { id: restId, name: restName })
+        const restId = mode === "studio" ? "rest" : "postrust";
+        const restName = mode === "studio" ? "rest" : "Postrust";
+        const postrustEntry = postrust.status === "fulfilled"
+            ? this.mapPostrustServiceStatus(ref, postrust.value, { id: restId, name: restName })
             : {
                 ...this.unhealthyService(ref, restId, restName),
-                component: "postgrest" as const,
+                component: "postrust" as const,
             };
 
         const dbStatus = dbHealth.status === "fulfilled" ? dbHealth.value : "INACTIVE";
@@ -2924,7 +2925,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
             const storage = this.systemServiceEntry(ref, "storage", "storage", storageStatus);
             const [realtime] = remainingEntries;
             if (realtime === undefined) throw new Error("Realtime service status is missing");
-            return [db, postgrestEntry, authEntry, realtime, storage];
+            return [db, postrustEntry, authEntry, realtime, storage];
         }
 
         const postgresql = this.systemServiceEntry(ref, "postgresql", "PostgreSQL", dbStatus);
@@ -2933,27 +2934,27 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         if (realtime === undefined || gateway === undefined) {
             throw new Error("Runtime service status is missing");
         }
-        return [postgresql, postgrestEntry, authEntry, realtime, storage, gateway];
+        return [postgresql, postrustEntry, authEntry, realtime, storage, gateway];
     }
 
     public async restartRuntime(ref: string): Promise<RuntimeStatus> {
-        const pgrstActive = await this.postgrestController.isActive(ref);
+        const pgrstActive = await this.postrustController.isActive(ref);
         const gotrueActive = await this.gotrueController.isActive(ref);
         const sharedAuthRuntime = isSharedAuthRuntime(ref);
 
         if (pgrstActive || gotrueActive) {
             await this.ensureBinaries();
-            const postgrestStatus = await this.activatePostgrestGeneration(ref, "restart-running");
-            if (!postgrestStatus) throw new Error(`PostgREST activation did not run for ${ref}`);
+            const postrustStatus = await this.activatePostrustGeneration(ref, "restart-running");
+            if (!postrustStatus) throw new Error(`Postrust activation did not run for ${ref}`);
             if (sharedAuthRuntime) await this.gotrueController.stopAndDisable(ref);
             else await this.gotrueController.restart(ref);
 
-            await this.setPostgrestDesiredState(ref, "running");
-            await this.recordPostgrestObservation(ref, {
-                actual: postgrestStatus.actual,
-                health: postgrestStatus.health,
-                port: postgrestStatus.port,
-                last_error: postgrestStatus.health === "healthy" ? null : "PostgREST health check did not become healthy after runtime restart",
+            await this.setPostrustDesiredState(ref, "running");
+            await this.recordPostrustObservation(ref, {
+                actual: postrustStatus.actual,
+                health: postrustStatus.health,
+                port: postrustStatus.port,
+                last_error: postrustStatus.health === "healthy" ? null : "Postrust health check did not become healthy after runtime restart",
             });
             const status = await this.checkStatus(ref);
             if (!sharedAuthRuntime && getAuthRuntimeDescriptor(ref).mode === "owner") {
@@ -3005,21 +3006,21 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         return { authRuntime, status };
     }
 
-    private async restartActivePostgrestOrThrow(ref: string): Promise<void> {
-        const status = await this.activatePostgrestGeneration(ref, "refresh-if-running");
+    private async restartActivePostrustOrThrow(ref: string): Promise<void> {
+        const status = await this.activatePostrustGeneration(ref, "refresh-if-running");
         if (!status) return;
-        await this.recordPostgrestObservation(ref, status);
+        await this.recordPostrustObservation(ref, status);
     }
 
-    private async reconcilePostgrestConfig(
+    private async reconcilePostrustConfig(
         ref: string,
         projectStatus: string,
         desired: RuntimeDesiredState,
-    ): Promise<PostgrestPoolReconcileResult> {
+    ): Promise<PostrustPoolReconcileResult> {
         return this.withTenantConfigLock(ref, async () => {
             const runtimeUser = await this.ensureTenantRuntimeUser(ref);
             const runtimeUserUid = await this.tenantRuntimeUserId(runtimeUser);
-            const context: PostgrestPoolContext = {
+            const context: PostrustPoolContext = {
                 ref,
                 runtimeUser,
                 runtimeUserUid,
@@ -3030,26 +3031,26 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
             };
             const pgrstPort = await this.getTenantPort(ref, "pgrst");
             const credentials = await this.getTenantCredentials(ref);
-            const desiredContent = await this.desiredPostgrestConfig(ref, pgrstPort, credentials);
-            return reconcileManagedPostgrestConfig({
+            const desiredContent = await this.desiredPostrustConfig(ref, pgrstPort, credentials);
+            return reconcileManagedPostrustConfig({
                 projectRef: ref,
                 desiredContent,
                 projectStatus,
                 desiredState: desired,
-                operations: this.postgrestPoolOperations(context),
+                operations: this.postrustPoolOperations(context),
             });
         });
     }
 
-    private async refreshProjectPostgrestVerifier(ref: string): Promise<void> {
+    private async refreshProjectPostrustVerifier(ref: string): Promise<void> {
         const jwtPolicy = await this.getTenantCredentials(ref);
-        await this.ensurePostgrestPrerequest(
+        await this.ensurePostrustPrerequest(
             ref,
             jwtPolicy.thirdPartyJwtPolicy,
             jwtPolicy.localJwtIssuer,
         );
         await runtimeCacheService.invalidateProjectRuntimeEnv(ref);
-        await this.restartActivePostgrestOrThrow(ref);
+        await this.restartActivePostrustOrThrow(ref);
     }
 
     private async refreshProjectRealtimeVerifier(ref: string): Promise<void> {
@@ -3076,9 +3077,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         const applied = await this.applyGotrueAuthConfig(ref);
         // Signing configuration may already be persisted after a partial apply.
         // Explicit migration retries must reconcile consumers even without a diff.
-        if (!options.refreshVerifiers && !authConfigChangesPostgrestVerifier(previousAuth, nextAuth)) return applied.status;
+        if (!options.refreshVerifiers && !authConfigChangesPostrustVerifier(previousAuth, nextAuth)) return applied.status;
 
-        await this.refreshProjectPostgrestVerifier(ref);
+        await this.refreshProjectPostrustVerifier(ref);
         await this.refreshProjectRealtimeVerifier(ref);
         if (applied.authRuntime.mode === "owner") {
             await this.refreshSharedAuthDependents(ref);
@@ -3109,7 +3110,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         const failures: string[] = [];
         for (const ref of await this.listSharedAuthDependentRefs(ownerRef)) {
             try {
-                await this.refreshProjectPostgrestVerifier(ref);
+                await this.refreshProjectPostrustVerifier(ref);
                 await this.refreshProjectRealtimeVerifier(ref);
             } catch (error: unknown) {
                 failures.push(ref);
@@ -3125,7 +3126,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
     }
 
     public async checkStatus(ref: string): Promise<RuntimeStatus> {
-        const pgrstActive = await this.postgrestController.isActive(ref);
+        const pgrstActive = await this.postrustController.isActive(ref);
         const gotrueActive = await this.gotrueController.isActive(ref);
 
         const port = await this.getTenantPort(ref, "pgrst");
@@ -3136,8 +3137,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
             let pgrstOk = false;
             let gotrueOk = false;
 
-            const postgrestStatus = await this.postgrestController.observe(ref, port);
-            pgrstOk = postgrestStatus.health === "healthy";
+            const postrustStatus = await this.postrustController.observe(ref, port);
+            pgrstOk = postrustStatus.health === "healthy";
 
             try {
                 gotrueOk = (await fetch(`http://127.0.0.1:${gotruePort}/health`)).ok;
@@ -3155,7 +3156,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 
     public async reconcileInactiveRuntimes(): Promise<{ checked: number; stopped: number; started: number; updated: number; errors: number }> {
         const projects = await metaSql`
-          SELECT ref, status, postgrest_desired
+          SELECT ref, status, postrust_desired
           FROM projects
           WHERE deleted_at IS NULL
         `;
@@ -3192,7 +3193,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         let started = 0;
         let updated = 0;
         let errors = 0;
-        this.postgrestPoolMigrationGate.beginSweep(this.POSTGREST_DB_POOL);
+        this.postrustPoolMigrationGate.beginSweep(this.POSTRUST_DB_POOL);
         for (const ref of refs) {
             const status = projectStatus.get(ref);
             const project = projectByRef.get(ref);
@@ -3212,19 +3213,19 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                     continue;
                 }
 
-                const desired = this.getPostgrestDesiredState(project);
-                let actual = await this.statusPostgrest(ref);
-                let postgrestPoolError: string | null = null;
+                const desired = this.getPostrustDesiredState(project);
+                let actual = await this.statusPostrust(ref);
+                let postrustPoolError: string | null = null;
 
-                // --- PostgREST reconcile ---
+                // --- Postrust reconcile ---
                 if (desired === "stopped" && actual.actual !== "stopped") {
-                    await this.pausePostgrest(ref);
+                    await this.pausePostrust(ref);
                     stopped++;
                     continue;
                 }
 
                 if (desired === "running" && status === "active" && actual.health !== "healthy") {
-                    actual = await this.resumePostgrest(ref);
+                    actual = await this.resumePostrust(ref);
                     started++;
                 }
 
@@ -3232,22 +3233,22 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                     desired === "running"
                     && status === "active"
                     && actual.health === "healthy"
-                    && this.postgrestPoolMigrationGate.canAttempt()
+                    && this.postrustPoolMigrationGate.canAttempt()
                 ) {
-                    let poolReconcile: PostgrestPoolReconcileResult;
+                    let poolReconcile: PostrustPoolReconcileResult;
                     try {
-                        poolReconcile = await this.reconcilePostgrestConfig(ref, status, desired);
+                        poolReconcile = await this.reconcilePostrustConfig(ref, status, desired);
                     } catch (error: unknown) {
-                        this.postgrestPoolMigrationGate.recordFailure(this.POSTGREST_DB_POOL);
+                        this.postrustPoolMigrationGate.recordFailure(this.POSTRUST_DB_POOL);
                         throw error;
                     }
                     if (poolReconcile.state === "updated" || poolReconcile.state === "rolled_back") {
-                        actual = await this.statusPostgrest(ref);
+                        actual = await this.statusPostrust(ref);
                     }
                     if (poolReconcile.state === "rolled_back") {
-                        this.postgrestPoolMigrationGate.recordFailure(this.POSTGREST_DB_POOL);
-                        postgrestPoolError = poolReconcile.error;
-                        logger.error(`[TenantRuntime] PostgREST pool update rolled back for ${ref}`, {
+                        this.postrustPoolMigrationGate.recordFailure(this.POSTRUST_DB_POOL);
+                        postrustPoolError = poolReconcile.error;
+                        logger.error(`[TenantRuntime] Postrust pool update rolled back for ${ref}`, {
                             error: poolReconcile.error,
                         });
                     }
@@ -3262,12 +3263,12 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 if (desired === "running" && status === "active") {
                     if (sharedAuthRuntime) {
                         if (gotrueActive) await this.gotrueController.stopAndDisable(ref);
-                        await this.setPostgrestDesiredState(ref, desired);
-                        await this.recordPostgrestObservation(ref, {
+                        await this.setPostrustDesiredState(ref, desired);
+                        await this.recordPostrustObservation(ref, {
                             actual: actual.actual,
                             health: actual.health,
                             port: actual.port,
-                            last_error: postgrestPoolError
+                            last_error: postrustPoolError
                                 || (actual.health === "healthy" ? null : actual.last_error),
                         }, { reconciled: true });
                         updated++;
@@ -3295,19 +3296,19 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                     }
                 }
 
-                await this.setPostgrestDesiredState(ref, desired);
-                await this.recordPostgrestObservation(ref, {
+                await this.setPostrustDesiredState(ref, desired);
+                await this.recordPostrustObservation(ref, {
                     actual: actual.actual,
                     health: actual.health,
                     port: actual.port,
-                    last_error: postgrestPoolError
+                    last_error: postrustPoolError
                         || (actual.health === "healthy" ? null : actual.last_error),
                 }, { reconciled: true });
                 updated++;
             } catch (error: unknown) {
                 errors++;
                 if (status) {
-                    await this.recordPostgrestFailure(ref, error, { reconciled: true }).catch(() => {});
+                    await this.recordPostrustFailure(ref, error, { reconciled: true }).catch(() => {});
                 }
                 const message = error instanceof Error ? error.message : String(error);
                 logger.warn(`[TenantRuntime] Failed to reconcile runtime ${ref}`, {
@@ -3349,7 +3350,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 
 export const tenantRuntimeService = new TenantRuntimeService();
 
-async function unitHasLegacyPostgrestMemoryLimit(unitPath: string): Promise<boolean> {
+async function unitHasLegacyPostrustMemoryLimit(unitPath: string): Promise<boolean> {
     const content = await Bun.file(unitPath).text();
     return content.includes("-M30m") || content.includes("MemoryMax=45M");
 }

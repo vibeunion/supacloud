@@ -1,7 +1,7 @@
 #!/bin/bash
 # SupaCloud - System-level Global Memory Squeeze (KSM Deep Deduplication)
 # This script is used to enable Kernel Samepage Merging at the host level.
-# When you run 100 identical gotrue and postgrest processes on the machine,
+# When you run 100 identical gotrue and postrust processes on the machine,
 # The Linux KSM crawler will merge identical memory blocks in the background
 # (e.g., program binary code segments, read-only shared libraries)
 # physically into a single read-only copy. Conservative estimate: saves 500MB~1GB memory for 100 tenants!

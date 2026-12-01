@@ -188,7 +188,7 @@ export function createDeliveryPlan(
     if (httpTargets.length === 0 || incompatible.length > 0 || httpApplications.length > 0) {
       fail("delivery-function-data-plane-target-required",
         `The function-data-plane HTTP profile requires Function targets without direct database bindings or a separate HTTP application${incompatible.length ? `; check ${incompatible.map(({ name }) => `"${name}"`).join(", ")}` : ""}.`,
-        "Use PostgREST or governed RPC, or select model-command for a Function with a transactional database binding.");
+        "Use Postrust or governed RPC, or select model-command for a Function with a transactional database binding.");
     }
   }
 

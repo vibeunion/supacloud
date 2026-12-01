@@ -91,19 +91,19 @@ attempts. The default policy requires `requireRouteEffects`,
 ## Unified Database Contracts
 
 Database contracts are protocol-aware: configure only the database sources the
-application uses (`postgrestTypes`, `modelSchema`, `graphql`, `rpcRegistry` or
+application uses (`postrustTypes`, `modelSchema`, `graphql`, `rpcRegistry` or
 `rpcCatalog`). The generated
 `database.manifest.json` is a TypeBox-validated, fingerprinted build boundary;
 consumers must reject it when its schema or migration fingerprint is stale.
 
 `supacloud-compiler database-contracts database-contracts.json` generates a shared
-type entry point while preserving PostgREST, ZModel and GraphQL native types:
+type entry point while preserving Postrust, ZModel and GraphQL native types:
 
 ```json
 {
   "rootDir": ".",
   "outDir": "generated",
-  "postgrestTypes": "database.types.ts",
+  "postrustTypes": "database.types.ts",
   "modelSchema": "zenstack/generated/schema.ts",
   "rpcRegistry": "db/rpc-registry.json",
   "rpcCatalog": "db/contracts/rpc-catalog.json",
@@ -117,7 +117,7 @@ type entry point while preserving PostgREST, ZModel and GraphQL native types:
 ```
 
 Configuration paths are relative to the configuration directory; GraphQL document
-patterns are resolved under `rootDir`. Supply the official PostgREST `Database`
+patterns are resolved under `rootDir`. Supply the official PostgREST-compatible `Database`
 snapshot and a role-scoped GraphQL schema snapshot exported from hosted
 `/graphql/v1` (Postrust Hasura). The generated barrel
 exports `Database`, `QueryData`, ZModel schema types and GraphQL contracts.
@@ -129,10 +129,9 @@ contain those statements. Ordinary reads stay on the PostgREST-compatible REST
 surface. This does not apply SQL or replace a command host policy.
 
 Optional `catalog` names that same ZenStack ZModel as the schema owner for REST
-and GraphQL. `restExecution` is `postgrest`, `postrust`, or `lite`: the process
-that would serve PostgREST-compatible REST. It is not the schema owner. Only
-`postgrest` sets `servesPublicRest`. `postrust` and `lite` stay false in this
-catalog version. That flag is not the hosted REST deployment record. Recording
+and GraphQL. `restExecution` is `postrust` or `lite`: the process that would
+serve PostgREST-compatible REST. It is not the schema owner. Only `postrust`
+sets `servesPublicRest`; `lite` stays false in this catalog version. That flag is not the hosted REST deployment record. Recording
 `postrust` is not SDK parity evidence,
 and the catalog does not select another GraphQL dialect. The generated
 `data-catalog.json` records one model inventory, GoTrue JWT roles `anon`,

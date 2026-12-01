@@ -1,4 +1,4 @@
--- GoTrue/PostgREST/Storage expect the Supabase roles and auth namespace to exist
+-- GoTrue/Postrust/Storage expect the Supabase roles and auth namespace to exist
 -- before their first migrations. Tenant-specific setup may extend this bootstrap.
 DO $$
 BEGIN

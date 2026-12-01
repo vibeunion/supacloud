@@ -2,7 +2,7 @@ export const STARTER_REVIEW_QUERY = `import type { SupabaseClient } from "@supab
 import type { ReviewRow } from "../../db/schema";
 
 // This read projection uses SQL column names shared with the model source.
-// Do not expose camelCase model property names as PostgREST column names.
+// Do not expose camelCase model property names as Postrust column names.
 export type ReviewSummary = Pick<ReviewRow, "id" | "state" | "version">;
 export type ReviewReadDatabase = {
   public: {

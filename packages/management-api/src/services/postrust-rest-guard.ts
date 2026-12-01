@@ -30,7 +30,7 @@ export const POSTRUST_COLUMNS_QUERY_REPLACE = [
 ] as const;
 
 /** supabase-js quotes bulk-insert column names. Postrust keeps those quotes in the name. */
-export function normalizePostgrestColumnsParam(value: string): string {
+export function normalizePostrustColumnsParam(value: string): string {
     return value.split(",").map((part) => {
         const trimmed = part.trim();
         if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {

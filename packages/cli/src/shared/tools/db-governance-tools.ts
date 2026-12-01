@@ -1075,7 +1075,7 @@ export function registerDbGovernanceTools(server: ToolServer, options: DbGoverna
             module_file: optional(Type.String(), "[*] File exporting defineDatabaseModule(...) (default: <root>/db/modules.ts)"),
             target: optional(Type.String(), "[context/explain/operation-ownership] Policy / function / table name; adopt uses a table"),
             operation: optional(stringEnum(["select", "insert", "update", "delete"]), "[operation-ownership adopt] Table operation for explicit adoption"),
-            owner: optional(stringEnum(["postgrest-data-api", "durable-command", "governed-sql-rpc", "legacy-rpc"]), "[operation-ownership adopt] Explicit owner; required for ambiguous/unknown operations"),
+            owner: optional(stringEnum(["postrust-data-api", "durable-command", "governed-sql-rpc", "legacy-rpc"]), "[operation-ownership adopt] Explicit owner; required for ambiguous/unknown operations"),
             write: optional(Type.Boolean(), "[operation-ownership adopt] Write the previewed ownership declarations (default: preview only)"),
             database_url: optional(Type.String(), "[module_check] Postgres connection URL (default: DATABASE_URL)"),
             schema: optional(Type.String(), "[module_check] Comma-separated schemas to inspect (default: public)"),

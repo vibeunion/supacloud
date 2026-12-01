@@ -28,13 +28,13 @@ const authApplyInternals = tenantRuntimeService as unknown as {
     authRuntime: { mode: "local" | "owner" };
     status: unknown;
   }>;
-  refreshProjectPostgrestVerifier: (ref: string) => Promise<void>;
+  refreshProjectPostrustVerifier: (ref: string) => Promise<void>;
   refreshProjectRealtimeVerifier: (ref: string) => Promise<void>;
   listSharedAuthDependentRefs: (ownerRef: string) => Promise<string[]>;
   refreshSharedAuthDependents: (ownerRef: string) => Promise<void>;
 };
 const originalApplyGotrueAuthConfig = authApplyInternals.applyGotrueAuthConfig;
-const originalRefreshProjectPostgrestVerifier = authApplyInternals.refreshProjectPostgrestVerifier;
+const originalRefreshProjectPostrustVerifier = authApplyInternals.refreshProjectPostrustVerifier;
 const originalRefreshProjectRealtimeVerifier = authApplyInternals.refreshProjectRealtimeVerifier;
 const originalListSharedAuthDependentRefs = authApplyInternals.listSharedAuthDependentRefs;
 const originalRefreshSharedAuthDependents = authApplyInternals.refreshSharedAuthDependents;
@@ -63,7 +63,7 @@ afterEach(() => {
   projectControlSecretsService.upsert = originalUpsertControlSecret;
   projectControlSecretsService.readValue = originalReadControlSecret;
   authApplyInternals.applyGotrueAuthConfig = originalApplyGotrueAuthConfig;
-  authApplyInternals.refreshProjectPostgrestVerifier = originalRefreshProjectPostgrestVerifier;
+  authApplyInternals.refreshProjectPostrustVerifier = originalRefreshProjectPostrustVerifier;
   authApplyInternals.refreshProjectRealtimeVerifier = originalRefreshProjectRealtimeVerifier;
   authApplyInternals.listSharedAuthDependentRefs = originalListSharedAuthDependentRefs;
   authApplyInternals.refreshSharedAuthDependents = originalRefreshSharedAuthDependents;
@@ -314,7 +314,7 @@ describe("SupAuth auth config boundary", () => {
         hooks: {
           custom_access_token_hook: {
             enabled: true,
-            uri: "pg-functions://postgrest/auth_hook",
+            uri: "pg-functions://postrust/auth_hook",
             secrets: "must-mask",
           },
         },
@@ -1231,7 +1231,7 @@ describe("TenantRuntimeService auth config runtime impact", () => {
       events.push("gotrue");
       return { authRuntime: { mode: "owner" }, status: {} };
     };
-    authApplyInternals.refreshProjectPostgrestVerifier = async () => { events.push("postgrest"); };
+    authApplyInternals.refreshProjectPostrustVerifier = async () => { events.push("postrust"); };
     authApplyInternals.refreshProjectRealtimeVerifier = async () => {
       events.push("realtime");
       if (unavailable) throw new Error("realtime unavailable");
@@ -1243,21 +1243,21 @@ describe("TenantRuntimeService auth config runtime impact", () => {
 
     await expect(reconcile()).rejects.toThrow("realtime unavailable");
     await expect(reconcile()).rejects.toThrow("realtime unavailable");
-    expect(events).toEqual(["gotrue", "postgrest", "realtime", "gotrue", "postgrest", "realtime"]);
+    expect(events).toEqual(["gotrue", "postrust", "realtime", "gotrue", "postrust", "realtime"]);
     unavailable = false;
     events.length = 0;
     await reconcile();
-    expect(events).toEqual(["gotrue", "postgrest", "realtime", "dependents"]);
+    expect(events).toEqual(["gotrue", "postrust", "realtime", "dependents"]);
   });
 
-  test("session-only owner changes apply GoTrue without PostgREST refresh or dependent fan-out", async () => {
+  test("session-only owner changes apply GoTrue without Postrust refresh or dependent fan-out", async () => {
     const events: string[] = [];
     authApplyInternals.applyGotrueAuthConfig = async () => {
       events.push("gotrue");
       return { authRuntime: { mode: "owner" }, status: {} };
     };
-    authApplyInternals.refreshProjectPostgrestVerifier = async () => {
-      events.push("postgrest");
+    authApplyInternals.refreshProjectPostrustVerifier = async () => {
+      events.push("postrust");
     };
     authApplyInternals.refreshProjectRealtimeVerifier = async () => {
       events.push("realtime");
@@ -1283,8 +1283,8 @@ describe("TenantRuntimeService auth config runtime impact", () => {
     authApplyInternals.applyGotrueAuthConfig = async () => ({
       authRuntime: { mode: "owner" }, status: {},
     });
-    authApplyInternals.refreshProjectPostgrestVerifier = async (ref) => {
-      events.push(`postgrest:${ref}`);
+    authApplyInternals.refreshProjectPostrustVerifier = async (ref) => {
+      events.push(`postrust:${ref}`);
     };
     authApplyInternals.refreshProjectRealtimeVerifier = async (ref) => {
       events.push(`realtime:${ref}`);
@@ -1300,8 +1300,8 @@ describe("TenantRuntimeService auth config runtime impact", () => {
         code: "SUPAUTH_DEPENDENT_REFRESH_FAILED", failedRefs: ["tenant-a"],
       });
       expect(events).toEqual([
-        "postgrest:auth-owner", "realtime:auth-owner",
-        "postgrest:tenant-a", "realtime:tenant-a", "postgrest:tenant-b", "realtime:tenant-b",
+        "postrust:auth-owner", "realtime:auth-owner",
+        "postrust:tenant-a", "realtime:tenant-a", "postrust:tenant-b", "realtime:tenant-b",
       ]);
     }
     unavailable = false;
@@ -1310,14 +1310,14 @@ describe("TenantRuntimeService auth config runtime impact", () => {
     expect(events).toHaveLength(6);
   });
 
-  test("owner signing changes refresh local PostgREST and fan out dependents exactly once", async () => {
+  test("owner signing changes refresh local Postrust and fan out dependents exactly once", async () => {
     const events: string[] = [];
     authApplyInternals.applyGotrueAuthConfig = async () => {
       events.push("gotrue");
       return { authRuntime: { mode: "owner" }, status: {} };
     };
-    authApplyInternals.refreshProjectPostgrestVerifier = async (ref) => {
-      events.push(`postgrest:${ref}`);
+    authApplyInternals.refreshProjectPostrustVerifier = async (ref) => {
+      events.push(`postrust:${ref}`);
     };
     authApplyInternals.refreshProjectRealtimeVerifier = async (ref) => {
       events.push(`realtime:${ref}`);
@@ -1335,17 +1335,17 @@ describe("TenantRuntimeService auth config runtime impact", () => {
 
     expect(events).toEqual([
       "gotrue",
-      "postgrest:auth-owner",
+      "postrust:auth-owner",
       "realtime:auth-owner",
       "dependents:auth-owner",
     ]);
   });
 
-  test("owner signing changes refresh PostgREST and Realtime for every dependent", async () => {
+  test("owner signing changes refresh Postrust and Realtime for every dependent", async () => {
     const events: string[] = [];
     authApplyInternals.listSharedAuthDependentRefs = async () => ["tenant-a", "tenant-b"];
-    authApplyInternals.refreshProjectPostgrestVerifier = async (ref) => {
-      events.push(`postgrest:${ref}`);
+    authApplyInternals.refreshProjectPostrustVerifier = async (ref) => {
+      events.push(`postrust:${ref}`);
     };
     authApplyInternals.refreshProjectRealtimeVerifier = async (ref) => {
       events.push(`realtime:${ref}`);
@@ -1354,9 +1354,9 @@ describe("TenantRuntimeService auth config runtime impact", () => {
     await originalRefreshSharedAuthDependents.call(tenantRuntimeService, "auth-owner");
 
     expect(events).toEqual([
-      "postgrest:tenant-a",
+      "postrust:tenant-a",
       "realtime:tenant-a",
-      "postgrest:tenant-b",
+      "postrust:tenant-b",
       "realtime:tenant-b",
     ]);
   });

@@ -12,8 +12,8 @@ github.com/supabase-community/auth-go v1.5.0 h1:UB20FCsAaUqh9hE04BGE1BMHZNGK/8wu
 github.com/supabase-community/auth-go v1.5.0/go.mod h1:OEpaFGdeQeZyQSfUB5E/p6870Z8XVm99c0hdbvfVzCw=
 github.com/supabase-community/functions-go v0.1.0 h1:6K26R1CL4qMjH6CxvmEtV/PP3lX2vTxo63mYJ30jhy0=
 github.com/supabase-community/functions-go v0.1.0/go.mod h1:nnIju6x3+OZSojtGQCQzu0h3kv4HdIZk+UWCnNxtSak=
-github.com/supabase-community/postgrest-go v0.0.12 h1:4xJmimJra904t6Rj+umPyu1qm6ih7rhd7fvgqAblajc=
-github.com/supabase-community/postgrest-go v0.0.12/go.mod h1:cw6LfzMyK42AOSBA1bQ/HZ381trIJyuui2GWhraW7Cc=
+github.com/supabase-community/postrust-go v0.0.12 h1:4xJmimJra904t6Rj+umPyu1qm6ih7rhd7fvgqAblajc=
+github.com/supabase-community/postrust-go v0.0.12/go.mod h1:cw6LfzMyK42AOSBA1bQ/HZ381trIJyuui2GWhraW7Cc=
 github.com/supabase-community/storage-go v0.7.0 h1:cJ8HLbbnL54H5rHPtHfiwtpRwcbDfA3in9HL/ucHnqA=
 github.com/supabase-community/storage-go v0.7.0/go.mod h1:oBKcJf5rcUXy3Uj9eS5wR6mvpwbmvkjOtAA+4tGcdvQ=
 github.com/supabase-community/supabase-go v0.0.0-20261001144544-9a3a39fba90e h1:U8CoSipSbnbWkxe9uaQRiBPXU0Tr2eAWujdmXJQom6Q=

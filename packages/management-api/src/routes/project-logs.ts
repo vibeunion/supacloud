@@ -10,7 +10,7 @@ const MAX_STREAMS_PER_PROJECT = 5;
 
 export function normalizePersistedLogService(service?: string): string | undefined {
     const aliases: Record<string, string> = {
-        api: "postgrest",
+        api: "postrust",
         gotrue: "auth",
         db: "database",
     };
@@ -29,7 +29,7 @@ export function getProjectLogUnits(ref: string, service?: string): string[] {
         auth: `supacloud-gotrue@${ref}`,
         gotrue: `supacloud-gotrue@${ref}`,
         api: `supacloud-postrust@${ref}`,
-        postgrest: `supacloud-postrust@${ref}`,
+        postrust: `supacloud-postrust@${ref}`,
         database: `supacloud-postgres@${ref}`,
         db: `supacloud-postgres@${ref}`,
         storage: `supacloud-storage@${ref}`,

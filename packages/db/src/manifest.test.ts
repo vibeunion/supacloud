@@ -37,7 +37,7 @@ const casesModule = defineDatabaseModule({
     },
   ],
   operationOwnership: [
-    { table: 'public.cases', operation: 'select', owner: 'postgrest-data-api' },
+    { table: 'public.cases', operation: 'select', owner: 'postrust-data-api' },
     { table: 'public.cases', operation: 'insert', owner: 'durable-command' },
     { table: 'public.cases', operation: 'update', owner: 'governed-sql-rpc' },
     { table: 'public.cases', operation: 'delete', owner: 'legacy-rpc' },
@@ -100,9 +100,9 @@ describe('explainObject', () => {
     expect(ownership).toContain('操作所有权');
     expect(ownership).toContain('public.cases');
     expect(ownership).toContain('select');
-    expect(ownership).toContain('postgrest-data-api');
+    expect(ownership).toContain('postrust-data-api');
     const table = explainObject(manifest, 'public.cases');
-    expect(table).toContain('操作所有权: delete=legacy-rpc, insert=durable-command, select=postgrest-data-api, update=governed-sql-rpc');
+    expect(table).toContain('操作所有权: delete=legacy-rpc, insert=durable-command, select=postrust-data-api, update=governed-sql-rpc');
     expect(explainObject(manifest, 'public.cases.select')).not.toContain('未找到');
   });
 

@@ -24,7 +24,7 @@ test("public integration fixtures initialize without unavailable fork PR secrets
     expect(service.credentials).toBeUndefined();
     expect(service.env).toBeDefined();
   }
-  expect(services.postgrest).toBeUndefined();
+  expect(services.postrust).toBeUndefined();
   const needs = integration.needs;
   const needList = Array.isArray(needs) ? needs : [needs];
   expect(needList).toContain("postrust-patched-binary");

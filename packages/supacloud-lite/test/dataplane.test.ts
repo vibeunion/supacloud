@@ -93,7 +93,7 @@ describe('data plane keeps PostgreSQL RLS in the path', () => {
   })
 })
 
-describe('data plane speaks the PostgREST read contract', () => {
+describe('data plane speaks the Postrust read contract', () => {
   test('honours Range and reports Content-Range', async () => {
     const response = await request('/rest/v1/dp_item?select=id&order=id.asc', {
       key: serviceRoleKey,
@@ -123,7 +123,7 @@ describe('data plane speaks the PostgREST read contract', () => {
   })
 })
 
-describe('data plane speaks the PostgREST write contract', () => {
+describe('data plane speaks the Postrust write contract', () => {
   test('returns the mutated row for Prefer: return=representation', async () => {
     const response = await request('/rest/v1/dp_item?name=eq.first', {
       key: serviceRoleKey,

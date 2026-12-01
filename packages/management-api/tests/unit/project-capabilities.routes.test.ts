@@ -86,7 +86,7 @@ describe("project capability negotiation", () => {
     expect(body.environment).toBeTruthy();
     expect(body.api_surfaces).toEqual({
       compatibility: {
-        owner: "postgrest",
+        owner: "postrust",
         protocol: "supabase-project",
         client: "@supabase/supabase-js",
         purpose: "project-data-access",

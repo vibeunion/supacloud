@@ -524,7 +524,7 @@ describe("ProjectService - Comprehensive", () => {
     projectRepositoryMock.findByRef.mockResolvedValueOnce({
       ...mockProject,
       config: {
-        postgrest_port: 3234,
+        postrust_port: 3234,
         gotrue_port: 4234,
         custom_domain: "xg.aizhuliren.cn",
         api_domain: "api.xg.aizhuliren.cn",
@@ -540,7 +540,7 @@ describe("ProjectService - Comprehensive", () => {
       3234,
       4234,
       {
-        postgrest_port: 3234,
+        postrust_port: 3234,
         gotrue_port: 4234,
         custom_domain: "xg.aizhuliren.cn",
         api_domain: "api.xg.aizhuliren.cn",
@@ -588,7 +588,7 @@ describe("ProjectService - Comprehensive", () => {
     projectRepositoryMock.findByRef.mockResolvedValueOnce({
       ...mockProject,
       config: {
-        postgrest_port: 3234,
+        postrust_port: 3234,
         gotrue_port: 4234,
         custom_domain: "old.example.com",
       },
@@ -596,7 +596,7 @@ describe("ProjectService - Comprehensive", () => {
     projectRepositoryMock.updateConfig.mockResolvedValueOnce({
       ...mockProject,
       config: {
-        postgrest_port: 3234,
+        postrust_port: 3234,
         gotrue_port: 4234,
         custom_domain: "xg.aizhuliren.cn",
         api_domain: "api.xg.aizhuliren.cn",
@@ -611,7 +611,7 @@ describe("ProjectService - Comprehensive", () => {
     });
 
     expect(result).toEqual({
-      postgrest_port: 3234,
+      postrust_port: 3234,
       gotrue_port: 4234,
       custom_domain: "xg.aizhuliren.cn",
       api_domain: "api.xg.aizhuliren.cn",
@@ -622,7 +622,7 @@ describe("ProjectService - Comprehensive", () => {
       3234,
       4234,
       {
-        postgrest_port: 3234,
+        postrust_port: 3234,
         gotrue_port: 4234,
         custom_domain: "xg.aizhuliren.cn",
         api_domain: "api.xg.aizhuliren.cn",
@@ -635,7 +635,7 @@ describe("ProjectService - Comprehensive", () => {
     projectRepositoryMock.findByRef.mockResolvedValueOnce({
       ...mockProject,
       config: {
-        postgrest_port: 3260,
+        postrust_port: 3260,
         gotrue_port: 3360,
         api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
       },
@@ -643,7 +643,7 @@ describe("ProjectService - Comprehensive", () => {
     projectRepositoryMock.updateConfig.mockResolvedValueOnce({
       ...mockProject,
       config: {
-        postgrest_port: 3260,
+        postrust_port: 3260,
         gotrue_port: 3360,
         api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
         additional_api_domains: [
@@ -661,7 +661,7 @@ describe("ProjectService - Comprehensive", () => {
     });
 
     expect(result).toEqual({
-      postgrest_port: 3260,
+      postrust_port: 3260,
       gotrue_port: 3360,
       api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
       additional_api_domains: [
@@ -675,7 +675,7 @@ describe("ProjectService - Comprehensive", () => {
       3260,
       3360,
       {
-        postgrest_port: 3260,
+        postrust_port: 3260,
         gotrue_port: 3360,
         api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
         additional_api_domains: [

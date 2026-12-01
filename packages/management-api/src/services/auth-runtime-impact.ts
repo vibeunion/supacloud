@@ -4,7 +4,7 @@ import {
   normalizeThirdPartyAuthConfig,
 } from "../utils/project-config";
 
-function postgrestVerifierProjection(authConfig: Record<string, unknown>) {
+function postrustVerifierProjection(authConfig: Record<string, unknown>) {
   const oauthServer = normalizeOAuthServerConfig(authConfig["oauth_server"]);
   const thirdPartyAuth = normalizeThirdPartyAuthConfig(authConfig["third_party_auth"]);
 
@@ -26,12 +26,12 @@ function postgrestVerifierProjection(authConfig: Record<string, unknown>) {
   };
 }
 
-export function authConfigChangesPostgrestVerifier(
+export function authConfigChangesPostrustVerifier(
   previousAuth: Record<string, unknown>,
   nextAuth: Record<string, unknown>,
 ): boolean {
   return !isDeepStrictEqual(
-    postgrestVerifierProjection(previousAuth),
-    postgrestVerifierProjection(nextAuth),
+    postrustVerifierProjection(previousAuth),
+    postrustVerifierProjection(nextAuth),
   );
 }

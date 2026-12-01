@@ -66,9 +66,9 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     scheduled_functions: { read: ["list", "get"], write: ["create", "update", "delete"] },
     mutations: { read: ["status"] },
     release: {
-        read: ["logical_backup_list", "logical_backup_status", "postgrest_status"],
+        read: ["logical_backup_list", "logical_backup_status", "postrust_status"],
         local: ["scope_inspect", "scope_rebind", "scope_create", "contract_plan"],
-        write: ["logical_backup_create", "logical_backup_restore", "postgrest_restart", "release_canary_fixture_stage_replay", "release_canary_fixture_disable_replay"],
+        write: ["logical_backup_create", "logical_backup_restore", "postrust_restart", "release_canary_fixture_stage_replay", "release_canary_fixture_disable_replay"],
     },
     secrets: { read: ["list"], write: ["upsert", "delete"] },
     frontend: {

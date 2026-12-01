@@ -3,7 +3,7 @@ import {
   assertManagedSystemdUnitContent,
   hasCanonicalStartLimitDirectives,
 } from "../../src/services/systemd-unit-broker";
-import { renderPostgrestSystemdTemplate } from "../../src/services/postgrest-systemd-template";
+import { renderPostrustSystemdTemplate } from "../../src/services/postrust-systemd-template";
 
 function frontendUnit(user = "supacloud-demo", extra = ""): string {
   return `[Unit]
@@ -20,7 +20,7 @@ WantedBy=multi-user.target
 `;
 }
 
-function postgrestUnit(extra = ""): string {
+function postrustUnit(extra = ""): string {
   return `[Unit]
 Description=test
 [Service]
@@ -34,10 +34,10 @@ WantedBy=multi-user.target
 `;
 }
 
-function canonicalPostgrestUnit(): string {
-  return renderPostgrestSystemdTemplate({
-    postgrestRts: "-N2 -A8m",
-    postgrestBinary: "/opt/supacloud/postgrest-v16.5/bin/postgrest",
+function canonicalPostrustUnit(): string {
+  return renderPostrustSystemdTemplate({
+    postrustRts: "-N2 -A8m",
+    postrustBinary: "/opt/supacloud/postrust-v16.5/bin/postrust",
     tenantConfigDir: "/etc/supabase/tenants",
     memoryMax: "64M",
     cpuWeight: 20,
@@ -45,15 +45,15 @@ function canonicalPostgrestUnit(): string {
 }
 
 describe("systemd unit broker policy", () => {
-  test("accepts the launcher-based PostgREST unit without an environment file", () => {
+  test("accepts the launcher-based Postrust unit without an environment file", () => {
     expect(() => assertManagedSystemdUnitContent(
       "supacloud-postrust@.service",
-      canonicalPostgrestUnit(),
+      canonicalPostrustUnit(),
     )).not.toThrow();
   });
 
   test("requires start limits under Unit instead of Service", () => {
-    const canonical = canonicalPostgrestUnit();
+    const canonical = canonicalPostrustUnit();
     expect(hasCanonicalStartLimitDirectives(canonical)).toBe(true);
 
     const misplaced = canonical
@@ -66,18 +66,18 @@ describe("systemd unit broker policy", () => {
     )).toThrow(/unsupported directive/);
   });
 
-  test("allows only an approved optional PostgREST environment file", () => {
+  test("allows only an approved optional Postrust environment file", () => {
     expect(() => assertManagedSystemdUnitContent(
       "supacloud-postrust@.service",
-      postgrestUnit("EnvironmentFile=/etc/supabase/tenants/%i.env\n"),
+      postrustUnit("EnvironmentFile=/etc/supabase/tenants/%i.env\n"),
     )).not.toThrow();
     expect(() => assertManagedSystemdUnitContent(
       "supacloud-postrust@.service",
-      postgrestUnit("EnvironmentFile=-/etc/supabase/management-api.env\n"),
+      postrustUnit("EnvironmentFile=-/etc/supabase/management-api.env\n"),
     )).toThrow(/invalid EnvironmentFile/);
     expect(() => assertManagedSystemdUnitContent(
       "supacloud-postrust@.service",
-      postgrestUnit(
+      postrustUnit(
         "EnvironmentFile=/etc/supabase/tenants/%i.env\nEnvironmentFile=/etc/supabase/tenants/%i.env\n",
       ),
     )).toThrow(/invalid EnvironmentFile/);
@@ -136,7 +136,7 @@ describe("systemd unit broker policy", () => {
   test("continues to require an environment file for GoTrue units", () => {
     expect(() => assertManagedSystemdUnitContent(
       "supacloud-gotrue@.service",
-      postgrestUnit().replace(
+      postrustUnit().replace(
         "ExecStart=/usr/local/libexec/supacloud/postrust-launcher %i",
         "ExecStart=/usr/local/bin/gotrue",
       ),

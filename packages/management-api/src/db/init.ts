@@ -128,13 +128,13 @@ export async function initDatabase() {
       service_role_key_hash TEXT,
       region VARCHAR(50) DEFAULT 'local',
       status VARCHAR(20) DEFAULT 'creating',
-      postgrest_desired VARCHAR(20),
-      postgrest_actual VARCHAR(20),
-      postgrest_health VARCHAR(20),
-      postgrest_port INTEGER,
-      postgrest_last_error TEXT,
-      postgrest_updated_at TIMESTAMPTZ,
-      postgrest_last_reconciled_at TIMESTAMPTZ,
+      postrust_desired VARCHAR(20),
+      postrust_actual VARCHAR(20),
+      postrust_health VARCHAR(20),
+      postrust_port INTEGER,
+      postrust_last_error TEXT,
+      postrust_updated_at TIMESTAMPTZ,
+      postrust_last_reconciled_at TIMESTAMPTZ,
       dataplane_desired VARCHAR(20),
       dataplane_actual VARCHAR(20),
       dataplane_health VARCHAR(20),
@@ -428,6 +428,47 @@ export async function initDatabase() {
 
     // Always apply migrations to ensure schema is up-to-date
     const migrationStatements: Array<{ statement: string; description: string; swallowError?: boolean }> = [
+      {
+        statement: `
+          DO $$
+          DECLARE
+            pair RECORD;
+          BEGIN
+            FOR pair IN
+              SELECT * FROM (VALUES
+                ('postgrest_desired', 'postrust_desired'),
+                ('postgrest_actual', 'postrust_actual'),
+                ('postgrest_health', 'postrust_health'),
+                ('postgrest_port', 'postrust_port'),
+                ('postgrest_last_error', 'postrust_last_error'),
+                ('postgrest_updated_at', 'postrust_updated_at'),
+                ('postgrest_last_reconciled_at', 'postrust_last_reconciled_at')
+              ) AS columns(legacy_name, canonical_name)
+            LOOP
+              IF EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'projects' AND column_name = pair.legacy_name
+              ) AND NOT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'projects' AND column_name = pair.canonical_name
+              ) THEN
+                EXECUTE format('ALTER TABLE projects RENAME COLUMN %I TO %I', pair.legacy_name, pair.canonical_name);
+              END IF;
+            END LOOP;
+          END
+          $$;
+        `,
+        description: "projects.postrust_runtime_columns",
+      },
+      {
+        statement: `
+          UPDATE projects
+          SET config = jsonb_set(COALESCE(config, '{}'::jsonb) - 'postgrest', '{postrust}', config->'postgrest', true)
+          WHERE config ? 'postgrest' AND NOT config ? 'postrust'
+        `,
+        description: "projects.config.postrust_settings",
+        swallowError: true,
+      },
       { statement: "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS plan VARCHAR(50) NOT NULL DEFAULT 'free'", description: "organizations.plan" },
       { statement: "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS owner_id TEXT", description: "organizations.owner_id" },
       {
@@ -486,13 +527,13 @@ export async function initDatabase() {
       { statement: 'ALTER TABLE projects ALTER COLUMN service_role_key DROP NOT NULL', description: "projects.service_role_key nullable" },
       { statement: 'CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_anon_key_hash ON projects(anon_key_hash) WHERE anon_key_hash IS NOT NULL', description: "idx_projects_anon_key_hash" },
       { statement: 'CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_service_role_key_hash ON projects(service_role_key_hash) WHERE service_role_key_hash IS NOT NULL', description: "idx_projects_service_role_key_hash" },
-      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postgrest_desired VARCHAR(20)', description: "projects.postgrest_desired" },
-      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postgrest_actual VARCHAR(20)', description: "projects.postgrest_actual" },
-      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postgrest_health VARCHAR(20)', description: "projects.postgrest_health" },
-      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postgrest_port INTEGER', description: "projects.postgrest_port" },
-      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postgrest_last_error TEXT', description: "projects.postgrest_last_error" },
-      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postgrest_updated_at TIMESTAMPTZ', description: "projects.postgrest_updated_at" },
-      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postgrest_last_reconciled_at TIMESTAMPTZ', description: "projects.postgrest_last_reconciled_at" },
+      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postrust_desired VARCHAR(20)', description: "projects.postrust_desired" },
+      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postrust_actual VARCHAR(20)', description: "projects.postrust_actual" },
+      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postrust_health VARCHAR(20)', description: "projects.postrust_health" },
+      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postrust_port INTEGER', description: "projects.postrust_port" },
+      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postrust_last_error TEXT', description: "projects.postrust_last_error" },
+      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postrust_updated_at TIMESTAMPTZ', description: "projects.postrust_updated_at" },
+      { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS postrust_last_reconciled_at TIMESTAMPTZ', description: "projects.postrust_last_reconciled_at" },
       { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS dataplane_desired VARCHAR(20)', description: "projects.dataplane_desired" },
       { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS dataplane_actual VARCHAR(20)', description: "projects.dataplane_actual" },
       { statement: 'ALTER TABLE projects ADD COLUMN IF NOT EXISTS dataplane_health VARCHAR(20)', description: "projects.dataplane_health" },
@@ -819,7 +860,7 @@ export async function initDatabase() {
       );
 
       // Full-platform self-host and CI runs share the control-plane database with
-      // PostgREST/GoTrue, so they need the minimal native Storage relations too.
+      // Postrust/GoTrue, so they need the minimal native Storage relations too.
       let storageTableCount = 0;
       const shouldInitializeStorage =
         process.env.SUPACLOUD_FULL_PLATFORM_BOOTSTRAP === "true"

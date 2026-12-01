@@ -17,7 +17,7 @@ import {
 /** Roles whose grants expose a table operation to the public Data API. */
 export const CLIENT_DATA_API_ROLES = ['anon', 'authenticated'] as const;
 /** Owners that a direct client write grant cannot distinguish between. */
-export const WRITE_GRANT_CANDIDATES = ['durable-command', 'postgrest-data-api'] as const;
+export const WRITE_GRANT_CANDIDATES = ['durable-command', 'postrust-data-api'] as const;
 
 export type OwnershipStatus = 'declared' | 'suggested' | 'ambiguous' | 'unknown';
 export type OwnershipConfidence = 'explicit' | 'high' | 'ambiguous' | 'unknown';
@@ -160,7 +160,7 @@ function suggestOne(
     };
   }
   return {
-    table, operation, status: 'suggested', owner: 'postgrest-data-api', candidates: [],
+    table, operation, status: 'suggested', owner: 'postrust-data-api', candidates: [],
     confidence: 'high', reason: 'client-select-grant', evidence: grants,
   };
 }

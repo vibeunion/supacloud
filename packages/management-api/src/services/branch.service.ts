@@ -55,7 +55,7 @@ import {
   issueMigrationLedgerLease,
   releaseMigrationLedgerLease,
 } from "./migration-ledger-lease";
-import { notifyPostgrestSchemaReload } from "./database-schema-notify";
+import { notifyPostrustSchemaReload } from "./database-schema-notify";
 
 type ProjectSql = ReturnType<typeof getProjectDb>;
 type ReservedProjectSql = Awaited<ReturnType<ProjectSql["reserve"]>>;
@@ -346,7 +346,7 @@ class BranchService {
       await this.prepareMigrationDatabaseRole(branchDbName, branchDbUser);
     });
 
-    // 3. Start tenant runtime (PostgREST + GoTrue) for the branch.
+    // 3. Start tenant runtime (Postrust + GoTrue) for the branch.
     await tenantRuntimeService.restartRuntime(branchRef);
 
     logger.info(`[branch] created ${branchRef} from ${parentRef}`);
@@ -734,7 +734,7 @@ class BranchService {
             ${issuedLease.token}
           )
         `;
-        await notifyPostgrestSchemaReload(tx, parentRef);
+        await notifyPostrustSchemaReload(tx, parentRef);
       });
     } finally {
       const lease = leaseHolder.current;

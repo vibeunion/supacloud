@@ -97,7 +97,7 @@
 ### Bug Fixes
 
 * **ci:** run Integration & Compliance Tests on the Rust Realtime gateway ([#2831](https://github.com/vibeunion/supacloud/issues/2831)) ([9ac97e3](https://github.com/vibeunion/supacloud/commit/9ac97e3320a92c6270df2358089865aaf03bc8c0))
-* **postgrest:** attest the env-only Postrust launcher ([#2827](https://github.com/vibeunion/supacloud/issues/2827)) ([67bd06c](https://github.com/vibeunion/supacloud/commit/67bd06c30be54c4235c9a83cebac0c8831e1847f))
+* **postrust:** attest the env-only Postrust launcher ([#2827](https://github.com/vibeunion/supacloud/issues/2827)) ([67bd06c](https://github.com/vibeunion/supacloud/commit/67bd06c30be54c4235c9a83cebac0c8831e1847f))
 * **realtime:** reconcile sealed project credentials ([#2828](https://github.com/vibeunion/supacloud/issues/2828)) ([3b4f503](https://github.com/vibeunion/supacloud/commit/3b4f503b422699f8f03caa0d55ecc4a160926ac7))
 
 
@@ -137,7 +137,7 @@
 
 ### Features
 
-* **dataplane:** unify the REST data plane and retire per-project PostgREST ([#2766](https://github.com/vibeunion/supacloud/issues/2766)) ([e4217b6](https://github.com/vibeunion/supacloud/commit/e4217b6907b44d6edaee58f6fa1ec8daf3f4c5c0))
+* **dataplane:** unify the REST data plane and retire per-project Postrust ([#2766](https://github.com/vibeunion/supacloud/issues/2766)) ([e4217b6](https://github.com/vibeunion/supacloud/commit/e4217b6907b44d6edaee58f6fa1ec8daf3f4c5c0))
 * **db:** add compile-time operation ownership governance ([#2763](https://github.com/vibeunion/supacloud/issues/2763)) ([d5f5b3e](https://github.com/vibeunion/supacloud/commit/d5f5b3eb7fc1ae5484a9f78f3ae08d3dd9ede04f))
 
 ## [0.138.5](https://github.com/vibeunion/supacloud/compare/management-api-v0.138.4...management-api-v0.138.5) (2026-11-21)
@@ -159,7 +159,7 @@
 
 ### Bug Fixes
 
-* **management-api:** preserve PostgREST generation on auth env writes ([#2746](https://github.com/vibeunion/supacloud/issues/2746)) ([4fc3eea](https://github.com/vibeunion/supacloud/commit/4fc3eeac4c07c24329cdb439629fe5c5d864f092))
+* **management-api:** preserve Postrust generation on auth env writes ([#2746](https://github.com/vibeunion/supacloud/issues/2746)) ([4fc3eea](https://github.com/vibeunion/supacloud/commit/4fc3eeac4c07c24329cdb439629fe5c5d864f092))
 
 ## [0.138.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.138.1...management-api-v0.138.2) (2026-11-20)
 
@@ -190,7 +190,7 @@
 
 ### Bug Fixes
 
-* **deps:** bump postgrest/postgrest from v16.5 to v16.6 in /docker/dev ([#2703](https://github.com/vibeunion/supacloud/issues/2703)) ([7e5efa9](https://github.com/vibeunion/supacloud/commit/7e5efa96f043bacc934540fda8aa9c0cbd0c20cf))
+* **deps:** bump postrust/postrust from v16.5 to v16.6 in /docker/dev ([#2703](https://github.com/vibeunion/supacloud/issues/2703)) ([7e5efa9](https://github.com/vibeunion/supacloud/commit/7e5efa96f043bacc934540fda8aa9c0cbd0c20cf))
 * **deps:** bump supabase/gotrue from v2.197.0 to v2.198.0 in /docker/dev ([#2706](https://github.com/vibeunion/supacloud/issues/2706)) ([271c120](https://github.com/vibeunion/supacloud/commit/271c1204479f5f020b65f05d5ad2aa762a0799cd))
 
 
@@ -1755,14 +1755,14 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 
 ### Bug Fixes
 
-* **management-api:** harden PostgREST process attestation ([#923](https://github.com/zuohuadong/supacloud/issues/923)) ([033e8d9](https://github.com/zuohuadong/supacloud/commit/033e8d91b5cb3099a4279c0c89603b6fe200b8ff))
+* **management-api:** harden Postrust process attestation ([#923](https://github.com/zuohuadong/supacloud/issues/923)) ([033e8d9](https://github.com/zuohuadong/supacloud/commit/033e8d91b5cb3099a4279c0c89603b6fe200b8ff))
 
 ## [0.60.2](https://github.com/zuohuadong/supacloud/compare/management-api-v0.60.1...management-api-v0.60.2) (2026-08-15)
 
 
 ### Bug Fixes
 
-* **upgrade:** deliver PostgREST launcher transactionally ([#919](https://github.com/zuohuadong/supacloud/issues/919)) ([d800655](https://github.com/zuohuadong/supacloud/commit/d800655d04fcb48f6bc19ddf827a13dc1d29adce))
+* **upgrade:** deliver Postrust launcher transactionally ([#919](https://github.com/zuohuadong/supacloud/issues/919)) ([d800655](https://github.com/zuohuadong/supacloud/commit/d800655d04fcb48f6bc19ddf827a13dc1d29adce))
 
 ## [0.60.1](https://github.com/zuohuadong/supacloud/compare/management-api-v0.60.0...management-api-v0.60.1) (2026-08-15)
 
@@ -1945,7 +1945,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **runtime:** bound gotrue database pool ([c651bc5](https://github.com/zuohuadong/supacloud/commit/c651bc5661976fa947906237e237e874cfe87005))
 * **runtime:** bound gotrue database pool ([1413dcd](https://github.com/zuohuadong/supacloud/commit/1413dcd313dfcc8373bf44cc55d47b7d1d809c00))
 * **runtime:** make pool reconciliation fail safe ([6489579](https://github.com/zuohuadong/supacloud/commit/6489579c2ad928cc269cb3de5df2589fda526b43))
-* **runtime:** migrate canonical legacy postgrest pools ([#646](https://github.com/zuohuadong/supacloud/issues/646)) ([52704f1](https://github.com/zuohuadong/supacloud/commit/52704f1801e827879b73e43f169de75c20863498))
+* **runtime:** migrate canonical legacy postrust pools ([#646](https://github.com/zuohuadong/supacloud/issues/646)) ([52704f1](https://github.com/zuohuadong/supacloud/commit/52704f1801e827879b73e43f169de75c20863498))
 * **runtime:** use capacity-safe database pools ([4cb533d](https://github.com/zuohuadong/supacloud/commit/4cb533d2b46754978fdb1abf1e9263b100b124be))
 * **runtime:** use capacity-safe database pools ([deddf9f](https://github.com/zuohuadong/supacloud/commit/deddf9ff3fbf85678c422336f7ba85638125b016))
 * **security:** harden tenant unit provisioning ([57e3c41](https://github.com/zuohuadong/supacloud/commit/57e3c417939837a3721caefd7161aec96bbc63ea))
@@ -2233,7 +2233,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **runtime:** bound gotrue database pool ([c651bc5](https://github.com/zuohuadong/supacloud/commit/c651bc5661976fa947906237e237e874cfe87005))
 * **runtime:** bound gotrue database pool ([1413dcd](https://github.com/zuohuadong/supacloud/commit/1413dcd313dfcc8373bf44cc55d47b7d1d809c00))
 * **runtime:** make pool reconciliation fail safe ([6489579](https://github.com/zuohuadong/supacloud/commit/6489579c2ad928cc269cb3de5df2589fda526b43))
-* **runtime:** migrate canonical legacy postgrest pools ([#646](https://github.com/zuohuadong/supacloud/issues/646)) ([52704f1](https://github.com/zuohuadong/supacloud/commit/52704f1801e827879b73e43f169de75c20863498))
+* **runtime:** migrate canonical legacy postrust pools ([#646](https://github.com/zuohuadong/supacloud/issues/646)) ([52704f1](https://github.com/zuohuadong/supacloud/commit/52704f1801e827879b73e43f169de75c20863498))
 * **runtime:** use capacity-safe database pools ([4cb533d](https://github.com/zuohuadong/supacloud/commit/4cb533d2b46754978fdb1abf1e9263b100b124be))
 * **runtime:** use capacity-safe database pools ([deddf9f](https://github.com/zuohuadong/supacloud/commit/deddf9ff3fbf85678c422336f7ba85638125b016))
 * **security:** harden tenant unit provisioning ([57e3c41](https://github.com/zuohuadong/supacloud/commit/57e3c417939837a3721caefd7161aec96bbc63ea))
@@ -2624,7 +2624,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 
 ### Bug Fixes
 
-* **runtime:** migrate canonical legacy postgrest pools ([#646](https://github.com/zuohuadong/supacloud/issues/646)) ([52704f1](https://github.com/zuohuadong/supacloud/commit/52704f1801e827879b73e43f169de75c20863498))
+* **runtime:** migrate canonical legacy postrust pools ([#646](https://github.com/zuohuadong/supacloud/issues/646)) ([52704f1](https://github.com/zuohuadong/supacloud/commit/52704f1801e827879b73e43f169de75c20863498))
 
 ## [0.50.6](https://github.com/zuohuadong/supacloud/compare/management-api-v0.50.5...management-api-v0.50.6) (2026-07-29)
 
@@ -2969,7 +2969,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **ci:** pin Bun runtime to 1.3.14 ([03304e8](https://github.com/zuohuadong/supacloud/commit/03304e821eeab32849004c623af34b3c96bee0ce))
 * **cli:** avoid gateway init for one-shot commands ([#281](https://github.com/zuohuadong/supacloud/issues/281)) ([69be7a8](https://github.com/zuohuadong/supacloud/commit/69be7a8d3bbcb046a7394a6110b0a10fe1775ef6))
 * **config:** raise background task concurrency default to 20 ([1c3cf09](https://github.com/zuohuadong/supacloud/commit/1c3cf099e20b07f96684409451bdcadbfebacfc9))
-* **edge-runtime:** inject tenant-local PostgREST REST URL ([#397](https://github.com/zuohuadong/supacloud/issues/397)) ([e1ad57e](https://github.com/zuohuadong/supacloud/commit/e1ad57e78038a028c268f0a79d9784daac574b08))
+* **edge-runtime:** inject tenant-local Postrust REST URL ([#397](https://github.com/zuohuadong/supacloud/issues/397)) ([e1ad57e](https://github.com/zuohuadong/supacloud/commit/e1ad57e78038a028c268f0a79d9784daac574b08))
 * **edge-runtime:** tolerate missing functions directory ([ec3cbad](https://github.com/zuohuadong/supacloud/commit/ec3cbadf7080903d26c4e843f6d4f2da90ff3cd2))
 * **gateway,storage:** inject Host/X-Forwarded-Proto headers and bootstrap storage RLS policies ([#275](https://github.com/zuohuadong/supacloud/issues/275)) ([b2c56a7](https://github.com/zuohuadong/supacloud/commit/b2c56a7160289845d654973dedc26ea625f96e96))
 * **gateway:** allow forwarded CORS headers ([e86239b](https://github.com/zuohuadong/supacloud/commit/e86239b35e4721848504ec416ecf6683ae5daa69))
@@ -3441,7 +3441,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 
 ### Bug Fixes
 
-* **edge-runtime:** inject tenant-local PostgREST REST URL ([#397](https://github.com/zuohuadong/supacloud/issues/397)) ([e1ad57e](https://github.com/zuohuadong/supacloud/commit/e1ad57e78038a028c268f0a79d9784daac574b08))
+* **edge-runtime:** inject tenant-local Postrust REST URL ([#397](https://github.com/zuohuadong/supacloud/issues/397)) ([e1ad57e](https://github.com/zuohuadong/supacloud/commit/e1ad57e78038a028c268f0a79d9784daac574b08))
 
 ## [0.37.10](https://github.com/zuohuadong/supacloud/compare/management-api-v0.37.9...management-api-v0.37.10) (2026-06-29)
 
@@ -4229,8 +4229,8 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **proxy:** align management API and realtime service with official Supabase parity ([a13797d](https://github.com/zuohuadong/supacloud/commit/a13797de104f0aeb89517611282bd018eb66468c))
 * **realtime:** enrich LISTEN/NOTIFY triggers with full OLD/NEW records and auto-attach DDL event trigger ([142d946](https://github.com/zuohuadong/supacloud/commit/142d94624fc6367d6f51c2ce95fb9aa27f37bb9c))
 * **realtime:** replace docker realtime dependency with native SupaCloud Elysia implementation ([9a16130](https://github.com/zuohuadong/supacloud/commit/9a16130ca7a2ea0923a2bc2eae4c3b16abf78903))
-* **runtime:** manage PostgREST lifecycle state ([69e3e5a](https://github.com/zuohuadong/supacloud/commit/69e3e5a60cce78a2c122af23ae06dba9f0dd54a1))
-* **schema:** add PostgREST pre-request context + supabase_migrations schema for CLI compatibility ([7d578c6](https://github.com/zuohuadong/supacloud/commit/7d578c633f8406ad366723520823df778f3e9633))
+* **runtime:** manage Postrust lifecycle state ([69e3e5a](https://github.com/zuohuadong/supacloud/commit/69e3e5a60cce78a2c122af23ae06dba9f0dd54a1))
+* **schema:** add Postrust pre-request context + supabase_migrations schema for CLI compatibility ([7d578c6](https://github.com/zuohuadong/supacloud/commit/7d578c633f8406ad366723520823df778f3e9633))
 * **sdk/e2e:** finalize sdk proxy passthrough and structural snapshot tests ([1fe15b4](https://github.com/zuohuadong/supacloud/commit/1fe15b4e726602f7255ba2b64dbd0be8fc7252ee))
 * **self-host:** add PG18 compose stack and refresh tenant env ([d248bbf](https://github.com/zuohuadong/supacloud/commit/d248bbf3f6353429cd9567b4cfb70badb4df5a73))
 * **studio:** real TypeScript type generation and pg_stat usage metrics ([2d32b9c](https://github.com/zuohuadong/supacloud/commit/2d32b9c175232d9db559ac045172916a5c916c96))
@@ -4291,7 +4291,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **db:** remove index creation from ddlQuery to avoid execution failure on partial schema ([8c048c3](https://github.com/zuohuadong/supacloud/commit/8c048c3ce1f4f9439fda73bb207557b51c1c6052))
 * **db:** use sql.unsafe for sequential DDL execution to prevent prepared statement errors ([92844c0](https://github.com/zuohuadong/supacloud/commit/92844c09fe51d40ea1ae6a075492fb0b1f954e3b))
 * **deps:** remove dredd, upgrade MCP SDK, override hono/path-to-regexp to eliminate 26 audit vulnerabilities ([123b12a](https://github.com/zuohuadong/supacloud/commit/123b12a6c09c354e318eb8e3544752d7c4646e5a))
-* **e2e:** fix storage routing, postgrest schema reload, and CI gotrue boot crashes ([335c701](https://github.com/zuohuadong/supacloud/commit/335c701fc208ea0a8e08911c6656a82105141ea8))
+* **e2e:** fix storage routing, postrust schema reload, and CI gotrue boot crashes ([335c701](https://github.com/zuohuadong/supacloud/commit/335c701fc208ea0a8e08911c6656a82105141ea8))
 * **e2e:** force storage to use postgres global database in proxy mode and debug gotrue boot ([d96d4f1](https://github.com/zuohuadong/supacloud/commit/d96d4f12aa498e3468a3687a7e08e1d3c41c3615))
 * **e2e:** mock task workers and dynamically provision minio bucket in CI via AWS SDK ([1694cb5](https://github.com/zuohuadong/supacloud/commit/1694cb5ba8cacdf4e585b872b0b456306a9d1bf6))
 * **e2e:** resolve 6 CI test failures ([4f14000](https://github.com/zuohuadong/supacloud/commit/4f140006faf8dde9ffca1e18ffba5dabff439cf3))
@@ -4331,7 +4331,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **management-api:** enforce Swagger route coverage ([3319984](https://github.com/zuohuadong/supacloud/commit/33199848235a3391b9cc832de0271ab5defee74d))
 * **management-api:** expose unmasked runtime env internally ([aa30ef7](https://github.com/zuohuadong/supacloud/commit/aa30ef77cb2f12301c0026b79ad96ef706c1b229))
 * **management-api:** grant auth roles tenant database access ([cff8ad2](https://github.com/zuohuadong/supacloud/commit/cff8ad23823e81d14925fb49cd046a10ef950924))
-* **management-api:** grant postgrest authenticator database access ([0bce5ef](https://github.com/zuohuadong/supacloud/commit/0bce5ef3d3916d067956c4e9f24a3509903cc8d0))
+* **management-api:** grant postrust authenticator database access ([0bce5ef](https://github.com/zuohuadong/supacloud/commit/0bce5ef3d3916d067956c4e9f24a3509903cc8d0))
 * **management-api:** harden project queue reliability ([4444b8b](https://github.com/zuohuadong/supacloud/commit/4444b8b688c28f31ec9785437de4c028d4598643))
 * **management-api:** harden sdk proxy unit test isolation ([b276b3c](https://github.com/zuohuadong/supacloud/commit/b276b3c544d8be06448a236bccd04b2ab1959404))
 * **management-api:** harden storage and background contracts ([0970bf9](https://github.com/zuohuadong/supacloud/commit/0970bf9aa9dfc62b4904a58c72c71ffa56cd5e49))
@@ -4360,7 +4360,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **openapi:** satisfy strict schema enums and ref length requirements ([50086ea](https://github.com/zuohuadong/supacloud/commit/50086ea98b9494d8f9234b1c79a4ed91d2bfc5c5))
 * **openapi:** use predefined enums for missing auth config providers instead of empty strings ([ccc1849](https://github.com/zuohuadong/supacloud/commit/ccc1849f833b885e8b2303bf44dc77e00d63944f))
 * **pigsty:** align 4.3 upgrade with supacloud storage defaults ([fa95736](https://github.com/zuohuadong/supacloud/commit/fa95736040119d1bbecc8f081a0df364b211ae9c))
-* **postgrest:** enable OpenAPI mode, db-pre-request, and single-source config ([84e96a7](https://github.com/zuohuadong/supacloud/commit/84e96a74f2051b1be526a8bd4bcc2a2f487d4ca6))
+* **postrust:** enable OpenAPI mode, db-pre-request, and single-source config ([84e96a7](https://github.com/zuohuadong/supacloud/commit/84e96a74f2051b1be526a8bd4bcc2a2f487d4ca6))
 * provision_runtime fails on Ubuntu due to Group=nobody and missing auth schema ([#110](https://github.com/zuohuadong/supacloud/issues/110)) ([c36f6fb](https://github.com/zuohuadong/supacloud/commit/c36f6fb69447ec066a8d52ccc157ff8b406e392f))
 * **proxy:** forward function POST bodies with duplex ([781ed51](https://github.com/zuohuadong/supacloud/commit/781ed51ae2fa70bfec7da1f7db956934fb6c05c3))
 * **proxy:** resolve Elysia routing precedence and e2e testing bugs ([81c9d65](https://github.com/zuohuadong/supacloud/commit/81c9d6515aa7bb971f7123baa51853e1d06df2f6))
@@ -4428,7 +4428,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **queue:** remove legacy pg-listen implementation ([3316eef](https://github.com/zuohuadong/supacloud/commit/3316eef196f2710ed934eb4c20753562d24e4c6b))
 * **realtime:** revert native realtime and restore official docker integration ([0ba5dba](https://github.com/zuohuadong/supacloud/commit/0ba5dbaa457fc726789f441f7f6562eaf650c2cb))
 * remove legacy sql result alias ([3b14b89](https://github.com/zuohuadong/supacloud/commit/3b14b894dfb6cdd03304fbec0a5060439e52d3db))
-* **runtime:** centralize PostgREST lifecycle control ([6bec0da](https://github.com/zuohuadong/supacloud/commit/6bec0da7ad968b272f4fee83cdbd797bfe7ccc85))
+* **runtime:** centralize Postrust lifecycle control ([6bec0da](https://github.com/zuohuadong/supacloud/commit/6bec0da7ad968b272f4fee83cdbd797bfe7ccc85))
 
 
 ### Performance Improvements
@@ -4583,7 +4583,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **proxy:** align management API and realtime service with official Supabase parity ([17a2138](https://github.com/zuohuadong/supacloud/commit/17a213891aae4f8126fedbdff78549dbcbf473b0))
 * **realtime:** enrich LISTEN/NOTIFY triggers with full OLD/NEW records and auto-attach DDL event trigger ([5286266](https://github.com/zuohuadong/supacloud/commit/52862667d20b77b4c2377c16e43a0247b373bc8f))
 * **realtime:** replace docker realtime dependency with native SupaCloud Elysia implementation ([2e172e3](https://github.com/zuohuadong/supacloud/commit/2e172e33b77228f3a04da9d8d121fd66a37dc5ad))
-* **schema:** add PostgREST pre-request context + supabase_migrations schema for CLI compatibility ([87db63f](https://github.com/zuohuadong/supacloud/commit/87db63f346702cf50c1bf852fce897d6ac618c14))
+* **schema:** add Postrust pre-request context + supabase_migrations schema for CLI compatibility ([87db63f](https://github.com/zuohuadong/supacloud/commit/87db63f346702cf50c1bf852fce897d6ac618c14))
 * **sdk/e2e:** finalize sdk proxy passthrough and structural snapshot tests ([f7d0e13](https://github.com/zuohuadong/supacloud/commit/f7d0e13f4b5b8e6938cccc988c828dd06c316a91))
 * **self-host:** add PG18 compose stack and refresh tenant env ([bfe84bd](https://github.com/zuohuadong/supacloud/commit/bfe84bd12f689150f3978001c7cc8aafd24b51b1))
 * **static:** add multi-core cluster mode via SO_REUSEPORT ([581e443](https://github.com/zuohuadong/supacloud/commit/581e443b30b9be69296b93fdd9cd78b45c328d56))
@@ -4644,7 +4644,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **db:** remove index creation from ddlQuery to avoid execution failure on partial schema ([600b671](https://github.com/zuohuadong/supacloud/commit/600b6718fe4446f708748c1a5f99dff4a9d9694e))
 * **db:** use sql.unsafe for sequential DDL execution to prevent prepared statement errors ([05d9304](https://github.com/zuohuadong/supacloud/commit/05d93045b032711f810b8d647ab12daf1d9919db))
 * **deps:** remove dredd, upgrade MCP SDK, override hono/path-to-regexp to eliminate 26 audit vulnerabilities ([4ca828b](https://github.com/zuohuadong/supacloud/commit/4ca828b1450ae8d5326c90a1839d73c0b8a4e072))
-* **e2e:** fix storage routing, postgrest schema reload, and CI gotrue boot crashes ([a2f64b3](https://github.com/zuohuadong/supacloud/commit/a2f64b36ddcd5ce4d99dc4d92d8883f0fbee6b9b))
+* **e2e:** fix storage routing, postrust schema reload, and CI gotrue boot crashes ([a2f64b3](https://github.com/zuohuadong/supacloud/commit/a2f64b36ddcd5ce4d99dc4d92d8883f0fbee6b9b))
 * **e2e:** force storage to use postgres global database in proxy mode and debug gotrue boot ([35996c6](https://github.com/zuohuadong/supacloud/commit/35996c603c01949fe7bb2890025931adc8b3523c))
 * **e2e:** mock task workers and dynamically provision minio bucket in CI via AWS SDK ([97564de](https://github.com/zuohuadong/supacloud/commit/97564def72a65c9b900f43cae7bbff63d289099a))
 * **e2e:** resolve 6 CI test failures ([3f42413](https://github.com/zuohuadong/supacloud/commit/3f424134dc3ad0255716501a0886b658c57f5b1e))
@@ -4684,7 +4684,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **management-api:** enforce Swagger route coverage ([44e7d4b](https://github.com/zuohuadong/supacloud/commit/44e7d4b369c78b82d65fdccc7e5e34c0deaa14a2))
 * **management-api:** expose unmasked runtime env internally ([11f58e6](https://github.com/zuohuadong/supacloud/commit/11f58e6727b093d40bc36a000472fe3fb83439c0))
 * **management-api:** grant auth roles tenant database access ([f748812](https://github.com/zuohuadong/supacloud/commit/f7488120403e2e33b48048cb00dd2c6b25453ce5))
-* **management-api:** grant postgrest authenticator database access ([23beb27](https://github.com/zuohuadong/supacloud/commit/23beb278832b298cae3872298f40d6f1a44b2d0d))
+* **management-api:** grant postrust authenticator database access ([23beb27](https://github.com/zuohuadong/supacloud/commit/23beb278832b298cae3872298f40d6f1a44b2d0d))
 * **management-api:** harden project queue reliability ([d0816c9](https://github.com/zuohuadong/supacloud/commit/d0816c9ea5f9f5be6fa1db0154808548b802a3d9))
 * **management-api:** harden sdk proxy unit test isolation ([688fb20](https://github.com/zuohuadong/supacloud/commit/688fb201767e2f1b540f99ad3855a525b9d77d16))
 * **management-api:** harden storage and background contracts ([fe246b6](https://github.com/zuohuadong/supacloud/commit/fe246b6a1897166ac756275c164cf59f7474f5f5))
@@ -4713,7 +4713,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **openapi:** satisfy strict schema enums and ref length requirements ([ddd6a54](https://github.com/zuohuadong/supacloud/commit/ddd6a54e1b53d33c9d9895b5e008d673639c706d))
 * **openapi:** use predefined enums for missing auth config providers instead of empty strings ([eca51ff](https://github.com/zuohuadong/supacloud/commit/eca51ffd0a7dcb705d3a644fb37f24b624cfe688))
 * **pigsty:** align 4.3 upgrade with supacloud storage defaults ([7f2a857](https://github.com/zuohuadong/supacloud/commit/7f2a85711292859c5bb1b1d709effbeaea1d781d))
-* **postgrest:** enable OpenAPI mode, db-pre-request, and single-source config ([9c172b5](https://github.com/zuohuadong/supacloud/commit/9c172b5efdcb6adc288bf7ab4095f1a06d16e482))
+* **postrust:** enable OpenAPI mode, db-pre-request, and single-source config ([9c172b5](https://github.com/zuohuadong/supacloud/commit/9c172b5efdcb6adc288bf7ab4095f1a06d16e482))
 * provision_runtime fails on Ubuntu due to Group=nobody and missing auth schema ([#110](https://github.com/zuohuadong/supacloud/issues/110)) ([29faf4f](https://github.com/zuohuadong/supacloud/commit/29faf4fb42c1562ed30897ac9a935fccdb9844cd))
 * **proxy:** forward function POST bodies with duplex ([d39d801](https://github.com/zuohuadong/supacloud/commit/d39d8018b6fc4024481d6facc28fdb55866c1166))
 * **proxy:** resolve Elysia routing precedence and e2e testing bugs ([f39fdee](https://github.com/zuohuadong/supacloud/commit/f39fdee9cababa10ecc0a4e5375588d5aeed34ca))
@@ -4936,7 +4936,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **proxy:** align management API and realtime service with official Supabase parity ([17a2138](https://github.com/zuohuadong/supacloud/commit/17a213891aae4f8126fedbdff78549dbcbf473b0))
 * **realtime:** enrich LISTEN/NOTIFY triggers with full OLD/NEW records and auto-attach DDL event trigger ([5286266](https://github.com/zuohuadong/supacloud/commit/52862667d20b77b4c2377c16e43a0247b373bc8f))
 * **realtime:** replace docker realtime dependency with native SupaCloud Elysia implementation ([2e172e3](https://github.com/zuohuadong/supacloud/commit/2e172e33b77228f3a04da9d8d121fd66a37dc5ad))
-* **schema:** add PostgREST pre-request context + supabase_migrations schema for CLI compatibility ([87db63f](https://github.com/zuohuadong/supacloud/commit/87db63f346702cf50c1bf852fce897d6ac618c14))
+* **schema:** add Postrust pre-request context + supabase_migrations schema for CLI compatibility ([87db63f](https://github.com/zuohuadong/supacloud/commit/87db63f346702cf50c1bf852fce897d6ac618c14))
 * **sdk/e2e:** finalize sdk proxy passthrough and structural snapshot tests ([f7d0e13](https://github.com/zuohuadong/supacloud/commit/f7d0e13f4b5b8e6938cccc988c828dd06c316a91))
 * **self-host:** add PG18 compose stack and refresh tenant env ([bfe84bd](https://github.com/zuohuadong/supacloud/commit/bfe84bd12f689150f3978001c7cc8aafd24b51b1))
 * **static:** add multi-core cluster mode via SO_REUSEPORT ([581e443](https://github.com/zuohuadong/supacloud/commit/581e443b30b9be69296b93fdd9cd78b45c328d56))
@@ -4995,7 +4995,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **db:** remove index creation from ddlQuery to avoid execution failure on partial schema ([600b671](https://github.com/zuohuadong/supacloud/commit/600b6718fe4446f708748c1a5f99dff4a9d9694e))
 * **db:** use sql.unsafe for sequential DDL execution to prevent prepared statement errors ([05d9304](https://github.com/zuohuadong/supacloud/commit/05d93045b032711f810b8d647ab12daf1d9919db))
 * **deps:** remove dredd, upgrade MCP SDK, override hono/path-to-regexp to eliminate 26 audit vulnerabilities ([4ca828b](https://github.com/zuohuadong/supacloud/commit/4ca828b1450ae8d5326c90a1839d73c0b8a4e072))
-* **e2e:** fix storage routing, postgrest schema reload, and CI gotrue boot crashes ([a2f64b3](https://github.com/zuohuadong/supacloud/commit/a2f64b36ddcd5ce4d99dc4d92d8883f0fbee6b9b))
+* **e2e:** fix storage routing, postrust schema reload, and CI gotrue boot crashes ([a2f64b3](https://github.com/zuohuadong/supacloud/commit/a2f64b36ddcd5ce4d99dc4d92d8883f0fbee6b9b))
 * **e2e:** force storage to use postgres global database in proxy mode and debug gotrue boot ([35996c6](https://github.com/zuohuadong/supacloud/commit/35996c603c01949fe7bb2890025931adc8b3523c))
 * **e2e:** mock task workers and dynamically provision minio bucket in CI via AWS SDK ([97564de](https://github.com/zuohuadong/supacloud/commit/97564def72a65c9b900f43cae7bbff63d289099a))
 * **e2e:** resolve 6 CI test failures ([3f42413](https://github.com/zuohuadong/supacloud/commit/3f424134dc3ad0255716501a0886b658c57f5b1e))
@@ -5035,7 +5035,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **management-api:** enforce Swagger route coverage ([44e7d4b](https://github.com/zuohuadong/supacloud/commit/44e7d4b369c78b82d65fdccc7e5e34c0deaa14a2))
 * **management-api:** expose unmasked runtime env internally ([11f58e6](https://github.com/zuohuadong/supacloud/commit/11f58e6727b093d40bc36a000472fe3fb83439c0))
 * **management-api:** grant auth roles tenant database access ([f748812](https://github.com/zuohuadong/supacloud/commit/f7488120403e2e33b48048cb00dd2c6b25453ce5))
-* **management-api:** grant postgrest authenticator database access ([23beb27](https://github.com/zuohuadong/supacloud/commit/23beb278832b298cae3872298f40d6f1a44b2d0d))
+* **management-api:** grant postrust authenticator database access ([23beb27](https://github.com/zuohuadong/supacloud/commit/23beb278832b298cae3872298f40d6f1a44b2d0d))
 * **management-api:** harden project queue reliability ([d0816c9](https://github.com/zuohuadong/supacloud/commit/d0816c9ea5f9f5be6fa1db0154808548b802a3d9))
 * **management-api:** harden sdk proxy unit test isolation ([688fb20](https://github.com/zuohuadong/supacloud/commit/688fb201767e2f1b540f99ad3855a525b9d77d16))
 * **management-api:** harden storage and background contracts ([fe246b6](https://github.com/zuohuadong/supacloud/commit/fe246b6a1897166ac756275c164cf59f7474f5f5))
@@ -5064,7 +5064,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **openapi:** satisfy strict schema enums and ref length requirements ([ddd6a54](https://github.com/zuohuadong/supacloud/commit/ddd6a54e1b53d33c9d9895b5e008d673639c706d))
 * **openapi:** use predefined enums for missing auth config providers instead of empty strings ([eca51ff](https://github.com/zuohuadong/supacloud/commit/eca51ffd0a7dcb705d3a644fb37f24b624cfe688))
 * **pigsty:** align 4.3 upgrade with supacloud storage defaults ([7f2a857](https://github.com/zuohuadong/supacloud/commit/7f2a85711292859c5bb1b1d709effbeaea1d781d))
-* **postgrest:** enable OpenAPI mode, db-pre-request, and single-source config ([9c172b5](https://github.com/zuohuadong/supacloud/commit/9c172b5efdcb6adc288bf7ab4095f1a06d16e482))
+* **postrust:** enable OpenAPI mode, db-pre-request, and single-source config ([9c172b5](https://github.com/zuohuadong/supacloud/commit/9c172b5efdcb6adc288bf7ab4095f1a06d16e482))
 * provision_runtime fails on Ubuntu due to Group=nobody and missing auth schema ([#110](https://github.com/zuohuadong/supacloud/issues/110)) ([29faf4f](https://github.com/zuohuadong/supacloud/commit/29faf4fb42c1562ed30897ac9a935fccdb9844cd))
 * **proxy:** forward function POST bodies with duplex ([d39d801](https://github.com/zuohuadong/supacloud/commit/d39d8018b6fc4024481d6facc28fdb55866c1166))
 * **proxy:** resolve Elysia routing precedence and e2e testing bugs ([f39fdee](https://github.com/zuohuadong/supacloud/commit/f39fdee9cababa10ecc0a4e5375588d5aeed34ca))
@@ -5463,7 +5463,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 
 ### Bug Fixes
 
-* **management-api:** grant postgrest authenticator database access ([f64e7d8](https://github.com/zuohuadong/supacloud/commit/f64e7d8988293dd8cec0626147e819532cc9c086))
+* **management-api:** grant postrust authenticator database access ([f64e7d8](https://github.com/zuohuadong/supacloud/commit/f64e7d8988293dd8cec0626147e819532cc9c086))
 
 ## [0.12.4](https://github.com/zuohuadong/supacloud/compare/management-api-v0.12.3...management-api-v0.12.4) (2026-04-28)
 
@@ -5741,7 +5741,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * refactor installation & management arch (Shell + Bun Binary) ([3737800](https://github.com/zuohuadong/supacloud/commit/3737800f70010e0fac377071f129a3e55f404daa))
 * return real API keys in /v1/projects/:ref from database ([75c00d0](https://github.com/zuohuadong/supacloud/commit/75c00d05832406f286000c37f5639758cf1e5ba4))
 * return real database version and size in /v1/projects/:ref ([37bb3ad](https://github.com/zuohuadong/supacloud/commit/37bb3ad07e64912640f83f6950325d8437b9ab9f))
-* **schema:** add PostgREST pre-request context + supabase_migrations schema for CLI compatibility ([0faf348](https://github.com/zuohuadong/supacloud/commit/0faf348072997a42f9d5ddb0506ce02a467e8c4e))
+* **schema:** add Postrust pre-request context + supabase_migrations schema for CLI compatibility ([0faf348](https://github.com/zuohuadong/supacloud/commit/0faf348072997a42f9d5ddb0506ce02a467e8c4e))
 * **sdk/e2e:** finalize sdk proxy passthrough and structural snapshot tests ([b316f93](https://github.com/zuohuadong/supacloud/commit/b316f938906863fa7563e33ebe92d1ee656c006a))
 * **secrets:** auto-inject standard secrets on project creation ([e2c96da](https://github.com/zuohuadong/supacloud/commit/e2c96da4af940cdad4d5e6ab697de44731d83c3e))
 * **secrets:** DB-backed project secrets with dynamic runtime injection ([0b06bc6](https://github.com/zuohuadong/supacloud/commit/0b06bc6775adae14060fae7cffe8f2b7c5b14dea))
@@ -5808,7 +5808,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **core:** harden infrastructure, sys roles, and pipeline cleanups ([940c57f](https://github.com/zuohuadong/supacloud/commit/940c57ff48c151e7c1a449a7c61bcabea6c6ee81))
 * **db:** add migration to enforce ON DELETE CASCADE on project_tasks FK ([96c7036](https://github.com/zuohuadong/supacloud/commit/96c7036b8e845223816a495c18c076854adc4941))
 * **db:** correct missing table generation check for platform_settings in initialization scope ([a02621b](https://github.com/zuohuadong/supacloud/commit/a02621b48f0c99d86f4435c999e01773d7f893da))
-* **e2e:** fix storage routing, postgrest schema reload, and CI gotrue boot crashes ([7f5145b](https://github.com/zuohuadong/supacloud/commit/7f5145b84ce0d626ff01186ef858c7fd8041d6bb))
+* **e2e:** fix storage routing, postrust schema reload, and CI gotrue boot crashes ([7f5145b](https://github.com/zuohuadong/supacloud/commit/7f5145b84ce0d626ff01186ef858c7fd8041d6bb))
 * **e2e:** force storage to use postgres global database in proxy mode and debug gotrue boot ([44ca8e5](https://github.com/zuohuadong/supacloud/commit/44ca8e5cecf5d8c15898c14dd300311a7c5eed5f))
 * **e2e:** mock task workers and dynamically provision minio bucket in CI via AWS SDK ([be5dd1e](https://github.com/zuohuadong/supacloud/commit/be5dd1e03b1e8a014ecc90e013743a2ff2c938a6))
 * **e2e:** resolve 6 CI test failures ([4680754](https://github.com/zuohuadong/supacloud/commit/468075469e5c521fd7781d5de746abd77ef34a93))
@@ -5865,7 +5865,7 @@ AOT remains experimental and opt-in. Database-backed business behavior, real aut
 * **openapi:** align ref generation, service health, config responses with official Supabase OpenAPI spec ([f42fcbd](https://github.com/zuohuadong/supacloud/commit/f42fcbdedd1d05733a40e8ca9e0785a299137f9e))
 * **openapi:** resolve TS error for custom hostname data property ([8007248](https://github.com/zuohuadong/supacloud/commit/8007248dd5274de0d41e8b86bc451f201a64ebb4))
 * pass raw request to MCP transport handleRequest ([e97cd1d](https://github.com/zuohuadong/supacloud/commit/e97cd1da74c03fde3b178629401ef2fc6fa1906d))
-* **postgrest:** enable OpenAPI mode, db-pre-request, and single-source config ([8960ecc](https://github.com/zuohuadong/supacloud/commit/8960ecc2d18ec381740d06a18194e2993d2347a7))
+* **postrust:** enable OpenAPI mode, db-pre-request, and single-source config ([8960ecc](https://github.com/zuohuadong/supacloud/commit/8960ecc2d18ec381740d06a18194e2993d2347a7))
 * **project:** replace hardcoded localhost with config.baseDomain for database host response ([7a4996e](https://github.com/zuohuadong/supacloud/commit/7a4996ebb4b2d9a5559193a8b9637ed3ee0af4bd))
 * **project:** return credentials in project creation API and support custom api/studio domains ([127553e](https://github.com/zuohuadong/supacloud/commit/127553e9a744c7446936d3c5e41aa9280c8b36e6))
 * **proxy:** resolve Elysia routing precedence and e2e testing bugs ([24194b8](https://github.com/zuohuadong/supacloud/commit/24194b8b7510d082d88b8c33fae6f353caa7977c))

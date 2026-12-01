@@ -300,7 +300,7 @@ registerCheck({
 registerCheck({
   id: "platform-project-state-consistency",
   name: "Project State Consistency",
-  description: "Check active projects have running PostgREST and healthy runtime",
+  description: "Check active projects have running Postrust and healthy runtime",
   category: "configuration",
   scope: "platform",
   severity: "warning",
@@ -308,7 +308,7 @@ registerCheck({
   async run(ctx): Promise<DiagnosticCheckResult | null> {
     try {
       const projects = await ctx.metaDb`
-        SELECT ref, status, postgrest_desired, postgrest_actual, postgrest_health, postgrest_last_error
+        SELECT ref, status, postrust_desired, postrust_actual, postrust_health, postrust_last_error
         FROM projects
         WHERE deleted_at IS NULL AND lower(status) = 'active'
         LIMIT 50
@@ -317,10 +317,10 @@ registerCheck({
       const inconsistent: string[] = [];
       for (const p of projects as unknown[]) {
         if (!isRecord(p)) throw new TypeError("Invalid project diagnostic SQL row");
-        const desired = p["postgrest_desired"] ?? "running";
-        if (desired !== "running" || p["postgrest_actual"] !== "running" || p["postgrest_health"] !== "healthy") {
+        const desired = p["postrust_desired"] ?? "running";
+        if (desired !== "running" || p["postrust_actual"] !== "running" || p["postrust_health"] !== "healthy") {
           inconsistent.push(
-            `${p["ref"]}: desired=${p["postgrest_desired"] ?? "?"} actual=${p["postgrest_actual"] ?? "?"} health=${p["postgrest_health"] ?? "?"} err=${p["postgrest_last_error"] ?? "none"}`,
+            `${p["ref"]}: desired=${p["postrust_desired"] ?? "?"} actual=${p["postrust_actual"] ?? "?"} health=${p["postrust_health"] ?? "?"} err=${p["postrust_last_error"] ?? "none"}`,
           );
         }
       }
@@ -331,7 +331,7 @@ registerCheck({
           status: "degraded",
           message: `${inconsistent.length}/${projects.length} active projects have inconsistent runtime state`,
           detail: inconsistent.slice(0, 10).join("\n"),
-          repairPreview: "Restart unhealthy PostgREST instances for affected projects",
+          repairPreview: "Restart unhealthy Postrust instances for affected projects",
           repairCommand: `POST /v1/diagnostics/results/:id/repair`,
           metadata: { count: inconsistent.length, refs: inconsistent.slice(0, 20) },
         };
@@ -356,9 +356,9 @@ registerCheck({
         SELECT ref FROM projects
         WHERE deleted_at IS NULL AND lower(status) = 'active'
           AND (
-            COALESCE(postgrest_desired, 'running') <> 'running'
-            OR COALESCE(postgrest_actual, '') <> 'running'
-            OR COALESCE(postgrest_health, '') <> 'healthy'
+            COALESCE(postrust_desired, 'running') <> 'running'
+            OR COALESCE(postrust_actual, '') <> 'running'
+            OR COALESCE(postrust_health, '') <> 'healthy'
           )
         LIMIT 20
       `;
@@ -368,7 +368,7 @@ registerCheck({
       for (const p of projects as unknown[]) {
         if (!isRecord(p) || typeof p["ref"] !== "string") throw new TypeError("Invalid project diagnostic SQL row");
         try {
-          await tenantRuntimeService.restartPostgrest(p["ref"]);
+          await tenantRuntimeService.restartPostrust(p["ref"]);
           repaired++;
         } catch {
           // best effort
@@ -377,8 +377,8 @@ registerCheck({
 
       return {
         success: true,
-        message: `Restarted PostgREST for ${repaired} unhealthy projects`,
-        appliedCommand: `tenantRuntimeService.restartPostgrest() x${repaired}`,
+        message: `Restarted Postrust for ${repaired} unhealthy projects`,
+        appliedCommand: `tenantRuntimeService.restartPostrust() x${repaired}`,
       };
     } catch (err: unknown) {
       return {
@@ -408,7 +408,7 @@ registerCheck({
           ORDER BY key
         `,
         ctx.metaDb`
-          SELECT ref, status, region, postgrest_desired, config
+          SELECT ref, status, region, postrust_desired, config
           FROM projects
           WHERE deleted_at IS NULL
           ORDER BY ref

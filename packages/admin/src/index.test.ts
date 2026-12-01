@@ -198,7 +198,7 @@ function processRuntimeSnapshot(projectRef = "project-ref"): Record<string, unkn
             matches_desired: true,
             loaded_at: "2026-08-11T00:00:00.000Z",
         },
-        postgrest: {
+        postrust: {
             desired_revision: revision,
             loaded_revision: revision,
             attestation_state: "loaded",

@@ -21,7 +21,7 @@ Edge Function .logs
 - Do not write application, tenant, or management logs to PostgreSQL databases.
 - Grafana serves only as an optional dashboard and alerting UI; log ingestion, storage, and querying must never depend on Grafana being online.
 - VictoriaLogs listens strictly on `127.0.0.1:9428`. Remote access must pass through a controlled reverse proxy, VPN, or dedicated authentication layer, never an exposed public port.
-- The built-in collector filters SupaCloud and Patroni/PostgreSQL units from journald, and reads Edge Function `.logs/*.log` files. Tenant-scoped GoTrue, PostgREST, Storage units, and function log paths are resolved into `project_ref` and `service` for tenant-isolated queries in the project logs UI.
+- The built-in collector filters SupaCloud and Patroni/PostgreSQL units from journald, and reads Edge Function `.logs/*.log` files. Tenant-scoped GoTrue, Postrust, Storage units, and function log paths are resolved into `project_ref` and `service` for tenant-isolated queries in the project logs UI.
 - The built-in collector redacts Authorization headers, Cookies, JWTs, tokens, and database connection strings before persisting logs, retaining only log bodies, timestamps, and systemd units. No service should bypass this collector to write directly to the log database.
 - Ingestion cursors and function file offsets are stored in `/var/lib/supacloud/log-collector/state.json`. The cursor advances only after writes succeed; restarting the management process resumes from this recorded offset. On initial startup, it backfills at most the last 15 minutes of journald and the last 1 MiB of each function log file to prevent accidental mass replay.
 

@@ -20,7 +20,7 @@ import { beginRequestObservability } from "../utils/observability";
 import { governGraphqlProjectRequest } from "../services/graphql-request-governance";
 import {
     isBlockedPostrustUpstreamPath,
-    normalizePostgrestColumnsParam,
+    normalizePostrustColumnsParam,
 } from "../services/postrust-rest-guard";
 import {
     POSTRUST_GRAPHQL_EVALUATION_PATHS,
@@ -28,7 +28,7 @@ import {
     postrustGraphqlEvaluationEnabled,
 } from "../services/postrust-graphql-evaluation";
 
-export { normalizePostgrestColumnsParam };
+export { normalizePostrustColumnsParam };
 
 const MAX_ASYNC_BODY_BYTES = 256 * 1024;
 const MAX_TASK_LINK_ID_BYTES = 255;
@@ -698,7 +698,7 @@ async function executeProxy(request: Request, targetUrl: string, interceptors: P
     try {
         // OPTIONS preflight is forwarded like any other method: each upstream
         // owns its CORS policy (edge-runtime dispatches preflight to the
-        // function itself; PostgREST/GoTrue/Realtime answer natively).
+        // function itself; Postrust/GoTrue/Realtime answer natively).
         const body = ["GET", "HEAD"].includes(request.method) ? undefined : request.body;
         
         const reqHeaders = new Headers(request.headers);
@@ -882,7 +882,7 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
 
             const columns = url.searchParams.get("columns");
             if (columns !== null) {
-                url.searchParams.set("columns", normalizePostgrestColumnsParam(columns));
+                url.searchParams.set("columns", normalizePostrustColumnsParam(columns));
             }
             const targetUrl = `http://127.0.0.1:${ports.pgrstPort}${targetPath}${url.search}`;
             const linkOrigin = `${url.protocol}//${url.host}/rest/v1`;

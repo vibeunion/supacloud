@@ -50,7 +50,7 @@ export interface TableInfo {
    * Column-sets with a uniqueness guarantee (each PRIMARY KEY / UNIQUE
    * constraint, columns in definition order). Used to decide embed cardinality:
    * a foreign key whose columns are a unique key on the referencing side is a
-   * one-to-one relationship (PostgREST serializes it as an object, not array).
+   * one-to-one relationship (Postrust serializes it as an object, not array).
    */
   uniqueKeys: string[][]
 }
@@ -528,7 +528,7 @@ export class Database {
   /**
    * Relations in `schema` the given role may `SELECT`.
    *
-   * Used by the OpenAPI root document: PostgREST advertises what the caller's
+   * Used by the OpenAPI root document: Postrust advertises what the caller's
    * role can reach, not what merely exists, so an `anon` key must not learn the
    * shape of tables it cannot read. The role arrives validated and is bound,
    * never interpolated.

@@ -23,8 +23,8 @@
 | HTTP 字节流 | 原生 `Response` / `ReadableStream<Uint8Array>` | 需要生态适配时在边界转换 |
 | 数据库结构 | ZModel schema + append-only migration | 不建立第二套 ORM 或手工结构来源 |
 | 数据库治理 | `defineDatabaseModule`、SQL lint、Catalog reconcile | 关闭治理只能是有记录的迁移例外 |
-| 普通读取 | PostgREST / `supabase-js` | GraphQL 仅用于明确的 Query Contract |
-| 编译器应用车道的跨表写入 | Command / RPC + 权限、事务、幂等、审计 | PostgREST 与 `@supabase/supabase-js` 仍是普通读取和低风险 CRUD 的一等数据面 |
+| 普通读取 | Postrust / `supabase-js` | GraphQL 仅用于明确的 Query Contract |
+| 编译器应用车道的跨表写入 | Command / RPC + 权限、事务、幂等、审计 | Postrust 与 `@supabase/supabase-js` 仍是普通读取和低风险 CRUD 的一等数据面 |
 | durable 执行 | Workflow/Command | pgflow、pg_durable 需要场景证明 |
 | 新应用模板 | `minimal`（编译器/Effect；`app` 别名） | 显式 `client`（仅 supabase-js）、`command` 或 `model-command` |
 | 本地开发 | `fast` 是内存演示；不是 Lite/PGlite，也不承载 Command 语义 | `integration` 使用真实 loopback PostgreSQL |

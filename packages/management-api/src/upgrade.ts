@@ -70,17 +70,17 @@ import {
     type StagedPrivilegedHelper,
 } from "./embedded-systemd-unit-broker";
 import {
-    EMBEDDED_POSTGREST_LAUNCHER_SHA256,
-    POSTGREST_LAUNCHER_TARGET,
-    activatePreparedPostgrestLauncher,
-    cleanupPostgrestLauncherBackup,
-    preparePostgrestLauncherActivation,
-    readPostgrestLauncherPreflight,
-    restorePostgrestLauncher,
-    stageEmbeddedPostgrestLauncher,
-    verifyInstalledPostgrestLauncher,
-    type PostgrestLauncherActivationState,
-    type PostgrestLauncherPreflight,
+    EMBEDDED_POSTRUST_LAUNCHER_SHA256,
+    POSTRUST_LAUNCHER_TARGET,
+    activatePreparedPostrustLauncher,
+    cleanupPostrustLauncherBackup,
+    preparePostrustLauncherActivation,
+    readPostrustLauncherPreflight,
+    restorePostrustLauncher,
+    stageEmbeddedPostrustLauncher,
+    verifyInstalledPostrustLauncher,
+    type PostrustLauncherActivationState,
+    type PostrustLauncherPreflight,
 } from "./embedded-postrust-launcher";
 import {
     applyGrafanaSubpathConfig,
@@ -1275,19 +1275,19 @@ export function parseSystemdUnitBrokerDigestOutput(stdout: string): string {
     return match[1] as string;
 }
 
-export function parsePostgrestLauncherDigestOutput(stdout: string): string {
+export function parsePostrustLauncherDigestOutput(stdout: string): string {
     const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
-    if (lines.length !== 1) throw new Error("Management PostgREST launcher digest output must contain exactly one line");
+    if (lines.length !== 1) throw new Error("Management Postrust launcher digest output must contain exactly one line");
     let message = lines[0] as string;
     if (message.startsWith("{")) {
         const payload = JSON.parse(message) as { message?: unknown };
         if (typeof payload.message !== "string") {
-            throw new Error("Management PostgREST launcher digest JSON is invalid");
+            throw new Error("Management Postrust launcher digest JSON is invalid");
         }
         message = payload.message;
     }
-    const match = message.match(/^SupaCloud PostgREST launcher SHA-256: ([0-9a-f]{64})$/);
-    if (!match) throw new Error("Management PostgREST launcher digest output is invalid");
+    const match = message.match(/^SupaCloud Postrust launcher SHA-256: ([0-9a-f]{64})$/);
+    if (!match) throw new Error("Management Postrust launcher digest output is invalid");
     return match[1] as string;
 }
 
@@ -1331,9 +1331,9 @@ async function validateManagementEmbeddedUpgradeArtifacts(filePath: string, bina
     });
     await validateManagementEmbeddedArtifact(filePath, binaryName, {
         argument: "--postrust-launcher-sha256",
-        expectedSha256: EMBEDDED_POSTGREST_LAUNCHER_SHA256,
-        label: "PostgREST launcher",
-        parseDigest: parsePostgrestLauncherDigestOutput,
+        expectedSha256: EMBEDDED_POSTRUST_LAUNCHER_SHA256,
+        label: "Postrust launcher",
+        parseDigest: parsePostrustLauncherDigestOutput,
     });
 }
 
@@ -2707,7 +2707,7 @@ export async function waitForUpgradeHealth() {
 export type UpgradeActivationState = {
     binary: BinaryBackupState;
     edgeBinary: BinaryBackupState | null;
-    postgrestLauncher: PostgrestLauncherActivationState | null;
+    postrustLauncher: PostrustLauncherActivationState | null;
     systemdUnitBroker: PrivilegedHelperActivationState | null;
     webConsoleLink: WebConsoleLinkActivationState | null;
     webConsoleLayoutMigration?: WebConsoleLayoutMigrationState | null;
@@ -2758,12 +2758,12 @@ type UpgradeExecutionState = {
     controlPlaneSafety: ControlPlaneUpgradeSafetyEvidence | null;
     downloadEndpointLabel: string;
     edgeRuntimeEndpointLabel: string | null;
-    preflightPostgrestLauncher: PostgrestLauncherPreflight | undefined;
+    preflightPostrustLauncher: PostrustLauncherPreflight | undefined;
     preflightSystemdUnitBroker: PrivilegedHelperIdentity | null;
     rollbackSucceeded: boolean;
     stagedEdgeRuntime: StagedBinary | null;
     stagedManagement: StagedBinary | null;
-    stagedPostgrestLauncher: StagedPrivilegedHelper | null;
+    stagedPostrustLauncher: StagedPrivilegedHelper | null;
     stagedSystemdUnitBroker: StagedPrivilegedHelper | null;
     stagedWebConsole: StagedWebConsole | null;
     webConsoleEndpointLabel: string | null;
@@ -2794,7 +2794,7 @@ export type UpgradeRecoveryPathState = {
     activation?: Partial<UpgradeActivationState> | null;
     stagedEdgeRuntime?: { path: string } | null;
     stagedManagement?: { path: string } | null;
-    stagedPostgrestLauncher?: { path: string } | null;
+    stagedPostrustLauncher?: { path: string } | null;
     stagedSystemdUnitBroker?: { path: string } | null;
     stagedWebConsole?: { releaseDir: string } | null;
     webConsoleLayoutMigration?: {
@@ -2807,8 +2807,8 @@ export type UpgradeRecoveryPathState = {
 type ActivateArtifactsRequest = {
     stagedBinary: StagedBinary;
     stagedEdgeBinary: StagedBinary | null;
-    stagedPostgrestLauncher: StagedPrivilegedHelper;
-    preflightPostgrestLauncher: PostgrestLauncherPreflight;
+    stagedPostrustLauncher: StagedPrivilegedHelper;
+    preflightPostrustLauncher: PostrustLauncherPreflight;
     stagedSystemdUnitBroker: StagedPrivilegedHelper;
     preflightSystemdUnitBroker: PrivilegedHelperIdentity;
     stagedWeb: StagedWebConsole | null;
@@ -2819,7 +2819,7 @@ async function activateArtifacts(request: ActivateArtifactsRequest) {
     const {
         stagedBinary,
         stagedEdgeBinary,
-        stagedPostgrestLauncher,
+        stagedPostrustLauncher,
         stagedSystemdUnitBroker,
         stagedWeb,
         state,
@@ -2844,14 +2844,14 @@ async function activateArtifacts(request: ActivateArtifactsRequest) {
         expectedPrevious: request.preflightSystemdUnitBroker,
     });
     state.systemdUnitBroker = preparedSystemdUnitBroker.state;
-    const preparedPostgrestLauncher = preparePostgrestLauncherActivation({
-        staged: stagedPostgrestLauncher,
-        targetPath: POSTGREST_LAUNCHER_TARGET,
-        expectedPrevious: request.preflightPostgrestLauncher,
+    const preparedPostrustLauncher = preparePostrustLauncherActivation({
+        staged: stagedPostrustLauncher,
+        targetPath: POSTRUST_LAUNCHER_TARGET,
+        expectedPrevious: request.preflightPostrustLauncher,
     });
-    state.postgrestLauncher = preparedPostgrestLauncher.state;
+    state.postrustLauncher = preparedPostrustLauncher.state;
     activatePreparedSystemdUnitBroker(preparedSystemdUnitBroker);
-    activatePreparedPostgrestLauncher(preparedPostgrestLauncher);
+    activatePreparedPostrustLauncher(preparedPostrustLauncher);
     activateStagedBinary(stagedBinary.path, state.binary);
 
     if (stagedEdgeBinary && state.edgeBinary) {
@@ -2932,12 +2932,12 @@ function artifactRecoveryActions(state: UpgradeActivationState): UpgradeRecovery
             gid: systemdUnitBroker.previous.gid,
         }),
     });
-    const postgrestLauncher = state.postgrestLauncher;
-    if (postgrestLauncher) actions.push({
-        description: "restore PostgREST launcher",
-        run: () => restorePostgrestLauncher(postgrestLauncher, {
-            uid: postgrestLauncher.previous?.uid ?? postgrestLauncher.activatedIdentity.uid,
-            gid: postgrestLauncher.previous?.gid ?? postgrestLauncher.activatedIdentity.gid,
+    const postrustLauncher = state.postrustLauncher;
+    if (postrustLauncher) actions.push({
+        description: "restore Postrust launcher",
+        run: () => restorePostrustLauncher(postrustLauncher, {
+            uid: postrustLauncher.previous?.uid ?? postrustLauncher.activatedIdentity.uid,
+            gid: postrustLauncher.previous?.gid ?? postrustLauncher.activatedIdentity.gid,
         }),
     });
     return actions;
@@ -2977,7 +2977,7 @@ function createActivationState(
     return {
         binary: createBinaryBackupState(BIN_TARGET),
         edgeBinary: edgeRuntimeTarget ? createBinaryBackupState(edgeRuntimeTarget) : null,
-        postgrestLauncher: null,
+        postrustLauncher: null,
         systemdUnitBroker: null,
         webConsoleLink: null,
         webConsoleLayoutMigration,
@@ -3114,12 +3114,12 @@ function createUpgradeExecutionState(plan: UpgradeReleasePlan): UpgradeExecution
         controlPlaneSafety: null,
         downloadEndpointLabel: plan.endpoint.label,
         edgeRuntimeEndpointLabel: null,
-        preflightPostgrestLauncher: undefined,
+        preflightPostrustLauncher: undefined,
         preflightSystemdUnitBroker: null,
         rollbackSucceeded: false,
         stagedEdgeRuntime: null,
         stagedManagement: null,
-        stagedPostgrestLauncher: null,
+        stagedPostrustLauncher: null,
         stagedSystemdUnitBroker: null,
         stagedWebConsole: null,
         webConsoleEndpointLabel: null,
@@ -3155,7 +3155,7 @@ async function verifyUpgradePreflight(context: UpgradeExecutionContext): Promise
     verifyBackupPrivilegeDropPreflight();
     await verifyManagementUpgradePreflight();
     context.state.preflightSystemdUnitBroker = readPrivilegedHelperIdentity(SYSTEMD_UNIT_BROKER_TARGET);
-    context.state.preflightPostgrestLauncher = readPostgrestLauncherPreflight(POSTGREST_LAUNCHER_TARGET);
+    context.state.preflightPostrustLauncher = readPostrustLauncherPreflight(POSTRUST_LAUNCHER_TARGET);
     const edgeRuntime = context.plan.edgeRuntime;
     if (!edgeRuntime) return;
     const current = await inspectActiveSystemdBinary(EDGE_RUNTIME_SERVICE_UNIT);
@@ -3249,8 +3249,8 @@ async function stageUpgradeArtifacts(context: UpgradeExecutionContext): Promise<
     await stageWebConsoleUpgrade(context);
     context.spinner.start(`Staging the Management release systemd-unit helper for ${SYSTEMD_UNIT_BROKER_TARGET}`);
     context.state.stagedSystemdUnitBroker = stageEmbeddedSystemdUnitBroker();
-    context.spinner.start(`Staging the Management release PostgREST launcher for ${POSTGREST_LAUNCHER_TARGET}`);
-    context.state.stagedPostgrestLauncher = stageEmbeddedPostgrestLauncher();
+    context.spinner.start(`Staging the Management release Postrust launcher for ${POSTRUST_LAUNCHER_TARGET}`);
+    context.state.stagedPostrustLauncher = stageEmbeddedPostrustLauncher();
 }
 
 async function migrateUpgradeMetadata(context: UpgradeExecutionContext): Promise<void> {
@@ -3283,9 +3283,9 @@ async function activateUpgradeArtifacts(context: UpgradeExecutionContext): Promi
     if (!state.stagedManagement) throw new Error("Upgrade binary was not staged");
     if (!state.stagedSystemdUnitBroker) throw new Error("Upgrade systemd-unit helper was not staged");
     if (!state.preflightSystemdUnitBroker) throw new Error("Upgrade systemd-unit helper preflight is unavailable");
-    if (!state.stagedPostgrestLauncher) throw new Error("Upgrade PostgREST launcher was not staged");
-    if (state.preflightPostgrestLauncher === undefined) {
-        throw new Error("Upgrade PostgREST launcher preflight is unavailable");
+    if (!state.stagedPostrustLauncher) throw new Error("Upgrade Postrust launcher was not staged");
+    if (state.preflightPostrustLauncher === undefined) {
+        throw new Error("Upgrade Postrust launcher preflight is unavailable");
     }
     context.spinner.start("Atomically activating staged SupaCloud artifacts");
     state.activation = createActivationState(
@@ -3295,8 +3295,8 @@ async function activateUpgradeArtifacts(context: UpgradeExecutionContext): Promi
     await activateArtifacts({
         stagedBinary: state.stagedManagement,
         stagedEdgeBinary: state.stagedEdgeRuntime,
-        stagedPostgrestLauncher: state.stagedPostgrestLauncher,
-        preflightPostgrestLauncher: state.preflightPostgrestLauncher,
+        stagedPostrustLauncher: state.stagedPostrustLauncher,
+        preflightPostrustLauncher: state.preflightPostrustLauncher,
         stagedSystemdUnitBroker: state.stagedSystemdUnitBroker,
         preflightSystemdUnitBroker: state.preflightSystemdUnitBroker,
         stagedWeb: state.stagedWebConsole,
@@ -3351,7 +3351,7 @@ async function verifyUpgradeActivation(context: UpgradeExecutionContext): Promis
     await waitForUpgradeHealth();
     await verifyActivatedManagementBinary(stagedManagement.sha256);
     verifyInstalledSystemdUnitBroker();
-    verifyInstalledPostgrestLauncher();
+    verifyInstalledPostrustLauncher();
     if (context.state.stagedWebConsole) verifyActivatedWebConsole(context.state.stagedWebConsole);
     await verifyEdgeRuntimeUpgrade(context);
     context.state.committed = true;
@@ -3390,10 +3390,10 @@ function stagedArtifactCleanupActions(state: UpgradeExecutionState): UpgradeClea
         description: `remove staged systemd-unit helper ${systemdUnitBroker.path}`,
         run: () => rmSync(systemdUnitBroker.path, { force: true }),
     });
-    const postgrestLauncher = state.stagedPostgrestLauncher;
-    if (postgrestLauncher) actions.push({
-        description: `remove staged PostgREST launcher ${postgrestLauncher.path}`,
-        run: () => rmSync(postgrestLauncher.path, { force: true }),
+    const postrustLauncher = state.stagedPostrustLauncher;
+    if (postrustLauncher) actions.push({
+        description: `remove staged Postrust launcher ${postrustLauncher.path}`,
+        run: () => rmSync(postrustLauncher.path, { force: true }),
     });
     const webConsole = state.stagedWebConsole;
     if (!state.committed && webConsole) actions.push({
@@ -3426,10 +3426,10 @@ function activatedBackupCleanupActions(state: UpgradeExecutionState): UpgradeCle
         description: `remove systemd-unit helper backup ${systemdUnitBrokerBackup.backupPath}`,
         run: () => cleanupSystemdUnitBrokerBackup(systemdUnitBrokerBackup),
     });
-    const postgrestLauncherBackup = activation.postgrestLauncher;
-    if (postgrestLauncherBackup?.backupReady) actions.push({
-        description: `remove PostgREST launcher backup ${postgrestLauncherBackup.backupPath}`,
-        run: () => cleanupPostgrestLauncherBackup(postgrestLauncherBackup),
+    const postrustLauncherBackup = activation.postrustLauncher;
+    if (postrustLauncherBackup?.backupReady) actions.push({
+        description: `remove Postrust launcher backup ${postrustLauncherBackup.backupPath}`,
+        run: () => cleanupPostrustLauncherBackup(postrustLauncherBackup),
     });
     return actions;
 }
@@ -3508,9 +3508,9 @@ export function upgradeRecoveryPaths(state: UpgradeRecoveryPathState | null): st
     if (!state) return [];
     const webConsoleLayoutMigration = state.webConsoleLayoutMigration
         ?? state.activation?.webConsoleLayoutMigration;
-    const absentLauncherTarget = state.activation?.postgrestLauncher?.activated
-        && state.activation.postgrestLauncher.previous === null
-        ? state.activation.postgrestLauncher.targetPath
+    const absentLauncherTarget = state.activation?.postrustLauncher?.activated
+        && state.activation.postrustLauncher.previous === null
+        ? state.activation.postrustLauncher.targetPath
         : null;
     const candidates = [
         state.activation?.binary?.backupReady ? state.activation.binary.backupPath : null,
@@ -3518,8 +3518,8 @@ export function upgradeRecoveryPaths(state: UpgradeRecoveryPathState | null): st
         state.activation?.systemdUnitBroker?.backupReady
             ? state.activation.systemdUnitBroker.backupPath
             : null,
-        state.activation?.postgrestLauncher?.backupReady
-            ? state.activation.postgrestLauncher.backupPath
+        state.activation?.postrustLauncher?.backupReady
+            ? state.activation.postrustLauncher.backupPath
             : null,
         state.activation?.webConsoleLink?.nextLink,
         webConsoleLayoutMigration?.migrated
@@ -3528,7 +3528,7 @@ export function upgradeRecoveryPaths(state: UpgradeRecoveryPathState | null): st
         webConsoleLayoutMigration?.rollbackLink,
         state.stagedManagement?.path,
         state.stagedEdgeRuntime?.path,
-        state.stagedPostgrestLauncher?.path,
+        state.stagedPostrustLauncher?.path,
         state.stagedSystemdUnitBroker?.path,
         state.stagedWebConsole?.releaseDir,
     ];

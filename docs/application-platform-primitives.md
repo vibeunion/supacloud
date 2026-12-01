@@ -2,12 +2,12 @@
 
 SupaCloud provides three project-scoped primitives for applications with private domain schemas, durable commands, and immutable generated artifacts. They are infrastructure mechanisms, not application business models.
 
-## Custom PostgREST schemas
+## Custom Postrust schemas
 
 Projects can expose validated project-owned schemas in addition to the platform baseline:
 
 ```http
-PATCH /v1/projects/:ref/config/postgrest
+PATCH /v1/projects/:ref/config/postrust
 Authorization: Bearer <project-or-management-token>
 Content-Type: application/json
 
@@ -114,4 +114,4 @@ The registry does not upload files, calculate hashes, infer OCR fields, or decid
 - Command and workflow payloads are durable project data and must not contain credentials.
 - Artifact metadata is immutable; create a new Storage object and artifact ID for a new version.
 - Roll back application adoption by stopping new command submissions/workers and new artifact registrations. Keep the private ledgers for recovery and audit evidence.
-- Removing custom PostgREST schemas is reversible and does not alter application schemas or data.
+- Removing custom Postrust schemas is reversible and does not alter application schemas or data.

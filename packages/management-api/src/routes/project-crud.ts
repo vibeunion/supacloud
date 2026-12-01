@@ -1080,26 +1080,26 @@ export const projectCrudRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
 
-  // PostgREST config — alias without /config/ prefix (Studio compatibility)
+  // Postrust config — alias without /config/ prefix (Studio compatibility)
   .get(
-    "/:ref/postgrest",
+    "/:ref/postrust",
     {
       params: t.Object({ ref: t.String() }),
-      detail: { tags: ["projects"], summary: "Get PostgREST config" },
+      detail: { tags: ["projects"], summary: "Get Postrust config" },
     },
     async ({ params }) => {
       const settings = await projectService.getProjectSettings(params.ref);
       if (!settings)
         return status(404, { message: "Project not found", code: "404" });
-      return (settings as Record<string, unknown>).postgrest || {};
+      return (settings as Record<string, unknown>).postrust || {};
     },
   )
   .patch(
-    "/:ref/postgrest",
+    "/:ref/postrust",
     {
       params: t.Object({ ref: t.String() }),
       body: t.Record(t.String(), t.Unknown()),
-      detail: { tags: ["projects"], summary: "Update PostgREST config" },
+      detail: { tags: ["projects"], summary: "Update Postrust config" },
     },
     async ({ params, body, request }) => {
       const authError = await requireProjectOrAdminAuth(request, params.ref);
@@ -1110,15 +1110,15 @@ export const projectCrudRoutes = new Elysia({ prefix: "/v1/projects" })
         return status(404, { message: "Project not found", code: "404" });
       const updated = await projectService.updateProjectSettings(params.ref, {
         ...settings,
-        postgrest: {
-          ...(((settings as Record<string, unknown>).postgrest as Record<
+        postrust: {
+          ...(((settings as Record<string, unknown>).postrust as Record<
             string,
             unknown
           >) || {}),
           ...body,
         },
       });
-      return (updated as Record<string, unknown>)?.postgrest || {};
+      return (updated as Record<string, unknown>)?.postrust || {};
     },
   )
 

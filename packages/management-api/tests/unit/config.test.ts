@@ -81,11 +81,11 @@ describe("Config", () => {
     expect(config.port).toBeGreaterThan(0);
   });
 
-  test("PostgREST runtime budget should handle large REST payloads", () => {
-    expect(config.postgrestRts).toContain("-M256m");
-    expect(config.postgrestMemoryMax).toBe("384M");
-    expect(config.postgrestCpuWeight).toBeGreaterThanOrEqual(40);
-    expect(config.postgrestDbPool).toBe(3);
+  test("Postrust runtime budget should handle large REST payloads", () => {
+    expect(config.postrustRts).toContain("-M256m");
+    expect(config.postrustMemoryMax).toBe("384M");
+    expect(config.postrustCpuWeight).toBeGreaterThanOrEqual(40);
+    expect(config.postrustDbPool).toBe(3);
     expect(config.gotrueDbPool).toBe(2);
     expect(config.managementDbPool).toBe(5);
     expect(managementSql.options.max).toBe(config.managementDbPool);

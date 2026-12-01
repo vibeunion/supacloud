@@ -234,9 +234,9 @@ export class FeatureModule {}`);
       eventComposition: "rxjs",
       angularHost: "@supacloud/app/angular",
       cancellation: "explicit-owner-signal",
-      readTransport: "postgrest-supabase-js",
+      readTransport: "postrust-supabase-js",
       writeTransport: {
-        ordinaryCrud: "postgrest-supabase-js",
+        ordinaryCrud: "postrust-supabase-js",
         compilerLane: "model-command",
         governedSql: "governed-sql",
         legacyRpc: "legacy-rpc",
@@ -247,7 +247,7 @@ export class FeatureModule {}`);
     });
     expect(pack.conventions.writeTransport).not.toBe("command-rpc");
     expect(Object.values(pack.conventions.writeTransport)).toEqual([
-      "postgrest-supabase-js",
+      "postrust-supabase-js",
       "model-command",
       "governed-sql",
       "legacy-rpc",

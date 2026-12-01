@@ -99,7 +99,7 @@ restart_failed_tenants() {
     failed_pgrst=$(systemctl list-units 'supacloud-postrust@*.service' --state=failed --no-legend 2>/dev/null || true)
     
     if [[ -n "$failed_pgrst" ]]; then
-        log_warn "Found failed PostgREST services, attempting restart..."
+        log_warn "Found failed Postrust services, attempting restart..."
         echo "$failed_pgrst" | while read -r line; do
             local unit
             unit=$(echo "$line" | awk '{print $1}')

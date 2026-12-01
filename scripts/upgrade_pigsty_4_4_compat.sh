@@ -599,10 +599,10 @@ check_pg_stat_compat() {
     END"
 }
 
-apply_postgrest_prerequest_compat() {
+apply_postrust_prerequest_compat() {
   local database="$1"
   run_psql "$database" <<'SQL'
--- supacloud:sql-module:postgrest-request-context:start
+-- supacloud:sql-module:postrust-request-context:start
 CREATE OR REPLACE FUNCTION public.set_request_context() RETURNS void AS $$
 DECLARE
   claims jsonb;
@@ -632,12 +632,12 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 
 GRANT EXECUTE ON FUNCTION public.set_request_context() TO anon, authenticated, service_role;
--- supacloud:sql-module:postgrest-request-context:end
-COMMENT ON FUNCTION public.set_request_context() IS 'supacloud:pigsty-4.4-postgrest-prerequest:v1';
+-- supacloud:sql-module:postrust-request-context:end
+COMMENT ON FUNCTION public.set_request_context() IS 'supacloud:pigsty-4.4-postrust-prerequest:v1';
 SQL
 }
 
-check_postgrest_prerequest_compat() {
+check_postrust_prerequest_compat() {
   local database="$1"
   query_scalar "$database" "
     SELECT CASE
@@ -645,7 +645,7 @@ check_postgrest_prerequest_compat() {
       WHEN p.provolatile = 'v'
        AND p.prosecdef
        AND coalesce(p.proconfig, ARRAY[]::text[]) @> ARRAY['search_path=pg_catalog']
-       AND obj_description(p.oid, 'pg_proc') = 'supacloud:pigsty-4.4-postgrest-prerequest:v1'
+       AND obj_description(p.oid, 'pg_proc') = 'supacloud:pigsty-4.4-postrust-prerequest:v1'
        AND position('perform set_config(''request.jwt.claim.sub'', coalesce(claims ->> ''sub'', ''''), true);' IN
          regexp_replace(lower(p.prosrc), '[[:space:]]+', ' ', 'g')) > 0
        AND position('perform set_config(''request.jwt.claim.email'', coalesce(claims ->> ''email'', ''''), true);' IN
@@ -1266,11 +1266,11 @@ check_all() {
       fi
       if [[ "$database" != "postgres" ]]; then
         local prerequest_result
-        prerequest_result="$(check_postgrest_prerequest_compat "$database")"
+        prerequest_result="$(check_postrust_prerequest_compat "$database")"
         if [[ "$prerequest_result" == "compatible" ]]; then
-          printf '[PASS] PostgREST pre-request compatibility: %s\n' "$database"
+          printf '[PASS] Postrust pre-request compatibility: %s\n' "$database"
         else
-          printf '[FAIL] PostgREST pre-request compatibility: %s (%s)\n' "$database" "$prerequest_result"
+          printf '[FAIL] Postrust pre-request compatibility: %s (%s)\n' "$database" "$prerequest_result"
           failed=1
         fi
         local auth_jwt_helpers_result
@@ -1422,7 +1422,7 @@ if [[ "$MODE" == "dry-run" ]]; then
   fi
   printf 'Would ensure Studio compatibility in databases:\n'
   printf '%s\n' "$target_databases" | sed 's/^/  - /'
-  printf 'Would repair PostgREST pre-request compatibility in active tenant databases.\n'
+  printf 'Would repair Postrust pre-request compatibility in active tenant databases.\n'
   printf 'Would repair auth.uid/auth.jwt/auth.role for claims-only modern Session JWTs.\n'
   printf 'Would require the matching management binary, run --init-db, and verify the control-plane deletion fence.\n'
   printf 'Would only then remove the legacy auth.users delete fence and reconcile the background task mirror.\n'
@@ -1498,7 +1498,7 @@ if [[ "$MODE" == "apply" ]]; then
     [[ -n "$database" ]] || continue
     apply_pg_stat_compat "$database"
     if [[ "$database" != "postgres" ]]; then
-      apply_postgrest_prerequest_compat "$database"
+      apply_postrust_prerequest_compat "$database"
       apply_auth_jwt_helpers_compat "$database"
       apply_background_task_mirror_compat "$database"
     fi

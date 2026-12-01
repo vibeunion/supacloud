@@ -124,7 +124,7 @@ Projects can be migrated to the Supabase-compatible OAuth 2.1 / OIDC Provider mo
 POST /v1/projects/:ref/auth/oauth-server/migrate
 ```
 
-Migration is project-scoped and writes ES256 `JWT_KEYS` / `JWT_JWKS` material into the project's Auth config. GoTrue signs new OIDC tokens with `GOTRUE_JWT_KEYS`, and SupaCloud admin proxy calls use short-lived ES256 `service_role` tokens instead of requiring HS256 in `JWT_KEYS`; PostgREST, Storage, Realtime, SDK proxy, and Management API validators verify through the project JWKS.
+Migration is project-scoped and writes ES256 `JWT_KEYS` / `JWT_JWKS` material into the project's Auth config. GoTrue signs new OIDC tokens with `GOTRUE_JWT_KEYS`, and SupaCloud admin proxy calls use short-lived ES256 `service_role` tokens instead of requiring HS256 in `JWT_KEYS`; Postrust, Storage, Realtime, SDK proxy, and Management API validators verify through the project JWKS.
 
 Existing `anon` and `service_role` API keys remain project-scoped and verifiable during migration. They are not shared across projects or accounts.
 
@@ -158,11 +158,11 @@ Caddy dynamically routes requests for different projects based on `Host` header 
 | GET | `/v1/projects/:ref/dashboard/summary` | Cached dashboard aggregate for web console hot path |
 | GET | `/v1/projects/:ref/status` | Get project running status |
 | POST | `/v1/projects/:ref/restart` | Restart project services |
-| GET | `/v1/projects/:ref/services` | List service status, including PostgREST desired/actual state and last error |
-| GET | `/v1/projects/:ref/services/postgrest/status` | Get PostgREST-only runtime status |
-| POST | `/v1/projects/:ref/services/postgrest/start` | Set PostgREST desired state to running and start/repair the unit |
-| POST | `/v1/projects/:ref/services/postgrest/stop` | Set PostgREST desired state to stopped and stop/disable the unit |
-| POST | `/v1/projects/:ref/services/postgrest/restart` | Restart only the PostgREST unit |
+| GET | `/v1/projects/:ref/services` | List service status, including Postrust desired/actual state and last error |
+| GET | `/v1/projects/:ref/services/postrust/status` | Get Postrust-only runtime status |
+| POST | `/v1/projects/:ref/services/postrust/start` | Set Postrust desired state to running and start/repair the unit |
+| POST | `/v1/projects/:ref/services/postrust/stop` | Set Postrust desired state to stopped and stop/disable the unit |
+| POST | `/v1/projects/:ref/services/postrust/restart` | Restart only the Postrust unit |
 | GET | `/v1/projects/:ref/types/typescript`| Get database TS types (for CLI) |
 | PATCH| `/v1/projects/:ref/config/auth` | Set Auth/OAuth/SMTP providers |
 | GET | `/v1/projects/:ref/secrets` | Control sensitive variables like edge functions |
@@ -179,7 +179,7 @@ Caddy dynamically routes requests for different projects based on `Host` header 
 - Storage signed upload URLs are one-time tokens. The Management API atomically consumes each token with delete-and-return semantics before accepting the upload body.
 - Storage object size metadata is cast defensively; non-numeric `metadata->>'size'` values are treated as zero for dashboard and list calculations.
 - Storage metadata writes can register a physical compensation action, allowing the service to remove newly copied/uploaded objects if the metadata transaction fails after the physical write.
-- PostgREST desired state is stored in dedicated project runtime columns and reconciled against systemd actual state. The first version is explicit lifecycle management only; it does not idle-pause active projects, so REST request-path performance is unchanged.
+- Postrust desired state is stored in dedicated project runtime columns and reconciled against systemd actual state. The first version is explicit lifecycle management only; it does not idle-pause active projects, so REST request-path performance is unchanged.
 
 ### 4.3 Request/Response Examples
 
@@ -281,7 +281,7 @@ DATABASE_URL=postgresql://postgres:password@localhost:5432/supacloud_meta
 MASTER_TOKEN=your-secure-master-token
 SCRIPTS_PATH=/opt/supacloud/scripts/lib
 # Capacity-safe defaults; omit both unless an operator has measured headroom.
-POSTGREST_DB_POOL=3
+POSTRUST_DB_POOL=3
 GOTRUE_DB_MAX_POOL_SIZE=2
 MANAGEMENT_DB_POOL=5
 MANAGEMENT_PROJECT_DB_POOL=2
@@ -289,10 +289,10 @@ MANAGEMENT_PROJECT_ROLE_DB_POOL=1
 MANAGEMENT_PROJECT_POOL_CACHE_SIZE=5
 ```
 
-`POSTGREST_DB_POOL` is also honored by the legacy tenant runtime generator,
+`POSTRUST_DB_POOL` is also honored by the legacy tenant runtime generator,
 which uses the same default of `3`. The Management API runtime reconciler
 rolls this setting through active, running, Management-API-managed tenant
-`.conf` files one tenant at a time after an upgrade. It restarts PostgREST and
+`.conf` files one tenant at a time after an upgrade. It restarts Postrust and
 waits for health; if the candidate is unhealthy, it restores the exact prior
 file ownership, mode, and content before restarting the prior configuration.
 The first failed migration stops further pool changes in that sweep and backs

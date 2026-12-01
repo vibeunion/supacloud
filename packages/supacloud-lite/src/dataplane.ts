@@ -2,7 +2,7 @@
  * The Data API process surface: `/rest/v1/*` served over an existing project
  * database.
  *
- * This is the PostgREST replacement surface. It deliberately serves the REST
+ * This is the Postrust replacement surface. It deliberately serves the REST
  * contract only — auth, storage, functions and realtime keep their own
  * processes — so a tenant can move between data planes without bringing a
  * second full runtime, and without changing the client protocol that
@@ -144,7 +144,7 @@ export async function createDataPlane(options: DataPlaneOptions): Promise<DataPl
   for (const channel of channels) {
     try {
       subscriptions.push(await engine.listen(channel, () => {
-        // PostgREST's `reload schema` is all-schemas; the payload names a schema
+        // Postrust's `reload schema` is all-schemas; the payload names a schema
         // only for logging. Clearing every cache matches that behaviour and can
         // never leave one schema stale.
         database.invalidateSchemaCache()
@@ -189,7 +189,7 @@ export async function createDataPlane(options: DataPlaneOptions): Promise<DataPl
       })
     }
 
-    // PostgREST answers its OpenAPI document on the root path, and clients rely
+    // Postrust answers its OpenAPI document on the root path, and clients rely
     // on that; `/` is aliased to `/rest/v1/` instead of serving health, which
     // would silently change what a PostgREST client receives.
     const isRootAlias = path === '/'

@@ -1,7 +1,7 @@
 import { renderGoTrueEmailTemplateEnv } from "../utils/auth-email-templates";
 import { serializedProviderLinkingDomains } from "../utils/provider-linking";
 import { renderSystemdEnvLine } from "../utils/systemd-env";
-import { effectivePostgrestSchemas } from "../utils/postgrest-schema-config";
+import { effectivePostrustSchemas } from "../utils/postrust-schema-config";
 
 export { renderGoTrueSessionPolicyEnv } from "./auth-session-policy";
 export { renderSystemdEnvLine } from "../utils/systemd-env";
@@ -92,16 +92,16 @@ export function pickPositivePort(value: unknown): number | null {
     return Math.trunc(port);
 }
 
-export function renderPostgrestDbSchemas(
+export function renderPostrustDbSchemas(
     includePgmqPublic = false,
     customSchemas: readonly string[] = [],
 ): string {
-    return effectivePostgrestSchemas(customSchemas, includePgmqPublic).join(", ");
+    return effectivePostrustSchemas(customSchemas, includePgmqPublic).join(", ");
 }
 
 export function renderTenantInternalRuntimeEnv(pgrstPort: number, gotruePort: number): string {
     return [
-        `SUPACLOUD_INTERNAL_POSTGREST_PORT=${pgrstPort}`,
+        `SUPACLOUD_INTERNAL_POSTRUST_PORT=${pgrstPort}`,
         `SUPACLOUD_INTERNAL_GOTRUE_PORT=${gotruePort}`,
         `SUPACLOUD_INTERNAL_REST_URL=http://127.0.0.1:${pgrstPort}`,
     ].join("\n");

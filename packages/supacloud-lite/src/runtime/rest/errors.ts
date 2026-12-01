@@ -1,13 +1,13 @@
 /**
- * Turns thrown errors into PostgREST-shaped JSON error responses
+ * Turns thrown errors into Postrust-shaped JSON error responses
  * ({ code, message, details, hint }) and maps Postgres SQLSTATEs to HTTP
- * statuses the way PostgREST does.
+ * statuses the way Postrust does.
  */
 import { ApiError } from '../types.js'
 import { isRecord } from '../validation.js'
 import { ParseError } from './parse.js'
 
-/** HTTP status for a Postgres SQLSTATE, following PostgREST's mapping. */
+/** HTTP status for a Postgres SQLSTATE, following Postrust's mapping. */
 export function statusForSqlState(code: string, authenticated = true): number {
   if (code.startsWith('PT')) {
     // Fetch Response accepts only final status codes from 200 through 599.
@@ -31,7 +31,7 @@ export function statusForSqlState(code: string, authenticated = true): number {
       return 408
     case '57P01': // admin_shutdown
       return 503
-    case '53400': // configuration_limit_exceeded: PostgREST's 500 exception in class 53
+    case '53400': // configuration_limit_exceeded: Postrust's 500 exception in class 53
       return 500
     case 'P0001': // default RAISE EXCEPTION remains a client error
       return 400

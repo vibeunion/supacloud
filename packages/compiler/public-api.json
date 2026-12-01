@@ -221,7 +221,7 @@
     {
       "name": "ContextPack",
       "kind": "type",
-      "signature": "export interface ContextPack {\n    version: 1;\n    subject: string;\n    modules: ModuleNode[];\n    files: string[];\n    externalTokens: string[];\n    executionPlans: ExecutionPlan[];\n    routeContracts: ReturnType<typeof inspectRouteContracts>;\n    diagnostics: Diagnostic[];\n    conventions: {\n        singleResult: \"async-await\";\n        eventComposition: \"rxjs\";\n        angularHost: \"@supacloud/app/angular\";\n        cancellation: \"explicit-owner-signal\";\n        readTransport: \"postgrest-supabase-js\";\n        writeTransport: {\n            ordinaryCrud: \"postgrest-supabase-js\";\n            compilerLane: \"model-command\";\n            governedSql: \"governed-sql\";\n            legacyRpc: \"legacy-rpc\";\n        };\n        writeRetry: \"disabled\";\n        externalOutcome: \"receipt-reconcile\";\n        databaseSource: \"zmodel-append-only\";\n    };\n    relatedModules: {\n        importedBy: string[];\n        imports: string[];\n    };\n    semantic: {\n        version: 1;\n        hash: string;\n        nodes: Array<{\n            id: string;\n            kind: string;\n            hash: string;\n        }>;\n    };\n    graphql?: ApplicationGraph[\"graphql\"];\n}"
+      "signature": "export interface ContextPack {\n    version: 1;\n    subject: string;\n    modules: ModuleNode[];\n    files: string[];\n    externalTokens: string[];\n    executionPlans: ExecutionPlan[];\n    routeContracts: ReturnType<typeof inspectRouteContracts>;\n    diagnostics: Diagnostic[];\n    conventions: {\n        singleResult: \"async-await\";\n        eventComposition: \"rxjs\";\n        angularHost: \"@supacloud/app/angular\";\n        cancellation: \"explicit-owner-signal\";\n        readTransport: \"postrust-supabase-js\";\n        writeTransport: {\n            ordinaryCrud: \"postrust-supabase-js\";\n            compilerLane: \"model-command\";\n            governedSql: \"governed-sql\";\n            legacyRpc: \"legacy-rpc\";\n        };\n        writeRetry: \"disabled\";\n        externalOutcome: \"receipt-reconcile\";\n        databaseSource: \"zmodel-append-only\";\n    };\n    relatedModules: {\n        importedBy: string[];\n        imports: string[];\n    };\n    semantic: {\n        version: 1;\n        hash: string;\n        nodes: Array<{\n            id: string;\n            kind: string;\n            hash: string;\n        }>;\n    };\n    graphql?: ApplicationGraph[\"graphql\"];\n}"
     },
     {
       "name": "ContractManifest",
@@ -331,7 +331,7 @@
     {
       "name": "DatabaseContractsOptions",
       "kind": "type",
-      "signature": "export interface DatabaseContractsOptions {\n    rootDir: string;\n    outDir: string;\n    postgrestTypes?: string;\n    modelSchema?: string;\n    modelPolicy?: string;\n    role: string;\n    graphql?: GraphqlOptions;\n    catalog?: DataCatalogConfig;\n    rpcRegistry?: string;\n    rpcCatalog?: string;\n    migrations: readonly string[];\n}"
+      "signature": "export interface DatabaseContractsOptions {\n    rootDir: string;\n    outDir: string;\n    postrustTypes?: string;\n    modelSchema?: string;\n    modelPolicy?: string;\n    role: string;\n    graphql?: GraphqlOptions;\n    catalog?: DataCatalogConfig;\n    rpcRegistry?: string;\n    rpcCatalog?: string;\n    migrations: readonly string[];\n}"
     },
     {
       "name": "DatabaseGovernanceOptions",
@@ -1246,7 +1246,7 @@
     {
       "name": "REST_EXECUTION_SURFACES",
       "kind": "value",
-      "signature": "export declare const REST_EXECUTION_SURFACES: readonly [\"postgrest\", \"postrust\", \"lite\"];"
+      "signature": "export declare const REST_EXECUTION_SURFACES: readonly [\"postrust\", \"lite\"];"
     },
     {
       "name": "RestExecutionSurface",

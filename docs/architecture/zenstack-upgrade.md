@@ -205,7 +205,7 @@ command starter explicitly adds its delivery host and worker entrypoints.
 The source gate rejects raw database/ORM value imports and direct host imports
 from ordinary `src` consumers; type-only model contracts remain allowed. This
 is a compiler/source convention plus a restricted runtime API, not a JavaScript
-sandbox. Keep least-privilege roles and RLS for paths such as PostgREST and RPC.
+sandbox. Keep least-privilege roles and RLS for paths such as Postrust and RPC.
 
 For generic read-heavy admin surfaces, `@supacloud/elysia` provides
 `createZenStackReadPlugin`. It mounts only explicit GET/HEAD resources, binds a

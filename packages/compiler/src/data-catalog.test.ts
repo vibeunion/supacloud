@@ -86,7 +86,7 @@ test("binds REST execution and public GraphQL to one ZenStack schema", async () 
     schemaOwner: "zenstack",
     execution: "postrust",
     executionIsSchemaOwner: false,
-    servesPublicRest: false,
+    servesPublicRest: true,
     contract: "postgrest-compatible",
     generatedFromCatalog: false,
     openApi: "not-emitted",
@@ -118,7 +118,7 @@ test("binds REST execution and public GraphQL to one ZenStack schema", async () 
 
 test("records a model with no row policy and does not emit GRANT", async () => {
   const source = "model Note {\n  id String @id\n  title String\n}\n";
-  const catalog = await compileDataCatalog({ source, schemaPath: "schema.zmodel", restExecution: "postgrest" });
+  const catalog = await compileDataCatalog({ source, schemaPath: "schema.zmodel", restExecution: "postrust" });
   expect(catalog.policyRls.status).toBe("no-row-policy");
   expect(catalog.policyRls.reading).toBe("no-row-policy-declared");
   expect(catalog.policyRls.statementCount).toBe(0);
@@ -126,7 +126,7 @@ test("records a model with no row policy and does not emit GRANT", async () => {
   expect(catalog.policyRls.reason).toBeNull();
   expect(catalog.authorization.emittedRowPolicy).toBe(false);
   expect(catalog.authorization.emittedGrant).toBe(false);
-  expect(catalog.rest.execution).toBe("postgrest");
+  expect(catalog.rest.execution).toBe("postrust");
   expect(catalog.rest.servesPublicRest).toBe(true);
   expect(catalog.graphql.publicPath).toBe("/graphql/v1");
 });
@@ -160,10 +160,10 @@ model Attachment {
   emptyWithoutHash.policyRls.hash = null;
   emptyWithoutHash.policyRls.reason = null;
   expect(() => parseDataCatalogDocument(emptyWithoutHash)).toThrow(/Invalid ZenStack data catalog/);
-  const postrustServing = JSON.parse(JSON.stringify(catalog)) as { rest: { execution: string; servesPublicRest: boolean } };
-  postrustServing.rest.execution = "postrust";
-  postrustServing.rest.servesPublicRest = true;
-  expect(() => parseDataCatalogDocument(postrustServing)).toThrow(/Invalid ZenStack data catalog/);
+  const invalidLite = JSON.parse(JSON.stringify(catalog)) as { rest: { execution: string; servesPublicRest: boolean } };
+  invalidLite.rest.execution = "lite";
+  invalidLite.rest.servesPublicRest = true;
+  expect(() => parseDataCatalogDocument(invalidLite)).toThrow(/Invalid ZenStack data catalog/);
   expect(catalog.authorization.emittedRowPolicy).toBe(false);
   expect(catalog.authorization.emittedGrant).toBe(false);
   expect(catalog.models.map((model) => model.name).sort()).toEqual(["Attachment", "Review"]);
@@ -192,15 +192,15 @@ test("rejects Postrust GraphQL, renamed roles, and a non-PostgreSQL schema as th
     schema: "schema.zmodel",
     restExecution: "postrust-graphql",
   }, "/tmp/app")).toThrow(/does not own GraphQL/);
-  expect(() => parseDataCatalogConfig({ schema: "https://example.test/schema.zmodel", restExecution: "postgrest" }, "/tmp/app")).toThrow(DataCatalogError);
+  expect(() => parseDataCatalogConfig({ schema: "https://example.test/schema.zmodel", restExecution: "postrust" }, "/tmp/app")).toThrow(DataCatalogError);
   const sqlite = `datasource db { provider = "sqlite" url = "file:dev.db" }
 model Note { id String @id }
 `;
-  await expect(compileDataCatalog({ source: sqlite, schemaPath: "schema.zmodel", restExecution: "postgrest" })).rejects.toThrow(/not postgresql/);
+  await expect(compileDataCatalog({ source: sqlite, schemaPath: "schema.zmodel", restExecution: "postrust" })).rejects.toThrow(/not postgresql/);
   const duplicate = `model A { id String @id @@map("same") }
 model B { id String @id @@map("same") }
 `;
-  await expect(compileDataCatalog({ source: duplicate, schemaPath: "schema.zmodel", restExecution: "postgrest" })).rejects.toThrow(/mapped by more than one model/);
+  await expect(compileDataCatalog({ source: duplicate, schemaPath: "schema.zmodel", restExecution: "postrust" })).rejects.toThrow(/mapped by more than one model/);
 });
 
 test("keeps the compiler GraphQL client and schema export on /graphql/v1", async () => {
@@ -244,7 +244,7 @@ test("database-contracts writes the catalog beside the existing contract and che
     expect(written.written).toContain("rls.sql");
     const document = JSON.parse(await readFile(join(root, "generated/data-catalog.json"), "utf8"));
     expect(document.rest.execution).toBe("postrust");
-    expect(document.rest.servesPublicRest).toBe(false);
+    expect(document.rest.servesPublicRest).toBe(true);
     expect(document.policyRls.reading).toBe("row-policies-emitted");
     expect(document.graphql.publicPath).toBe("/graphql/v1");
     expect(document.graphql.dialect).toBe("postrust-hasura");
@@ -264,7 +264,7 @@ test("database-contracts writes the catalog beside the existing contract and che
       rootDir: ".",
       outDir: "generated",
       role: "authenticated",
-      catalog: { schema: "schema.zmodel", restExecution: "postgrest" },
+      catalog: { schema: "schema.zmodel", restExecution: "postrust" },
       modelPolicy: "other.zmodel",
       migrations: [],
     }, root))).rejects.toThrow(/same file/);

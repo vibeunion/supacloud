@@ -104,8 +104,8 @@ export function projectLogFields(unit: string): {
   if (match) {
     const serviceByUnit: Record<string, string> = {
       gotrue: "auth",
-      pgrst: "postgrest",
-      postrust: "postgrest",
+      pgrst: "postrust",
+      postrust: "postrust",
       storage: "storage",
       postgres: "database",
     };

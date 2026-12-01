@@ -119,7 +119,7 @@ general workflow engine merely to unify names.
 The data plane carries project traffic through the gateway to project database,
 REST, Auth, Storage, Realtime, Functions, and worker resources.
 
-Authenticated REST and Auth are published directly to PostgREST and GoTrue.
+Authenticated REST and Auth are published directly to Postrust and GoTrue.
 Functions and Storage prefer the Management API and fail over to Edge Runtime
 and the storage data-plane process when that listener refuses the connection.
 Realtime still enters the Management API. The local contract, its limits, and
@@ -264,7 +264,7 @@ describe them as production-passed before that record exists.
 `docker/self-host` runs one GoTrue and one PostgREST next to one PostgreSQL
 container. That boot is not evidence of multi-project Pigsty behavior.
 Multi-project isolation is the systemd and Pigsty profile: one database per
-project, with per-project PostgREST and GoTrue.
+project, with per-project Postrust and GoTrue.
 
 The `app init`, ZenStack, and Angular rows are the intended post-merge gates
 for that reshape. Accept them on a revision that contains it. This checklist

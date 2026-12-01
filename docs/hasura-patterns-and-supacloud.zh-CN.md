@@ -17,7 +17,7 @@
 | Hasura 能力 | 本质价值 | 借鉴结论 | SupaCloud 当前对应物 |
 | --- | --- | --- | --- |
 | 行/列级权限、session variables、inherited roles | 把授权规则变成可读、可测、可预览的产品能力 | **借鉴交互与可解释性，不引入第二套权限引擎** | PostgreSQL RLS/grants、`@supacloud/db` 治理、Command 权限、SupAuth 适配、RLS Tester、角色化 GraphQL 快照 |
-| 聚合查询（count/sum/avg/min/max/group by） | 常用分析读模型，减少为每个指标写一次性接口 | **借鉴“聚合是一等契约”** | 自定义 PostgREST schema、SQL view/RPC、Postrust 快照、Compiler 类型生成 |
+| 聚合查询（count/sum/avg/min/max/group by） | 常用分析读模型，减少为每个指标写一次性接口 | **借鉴“聚合是一等契约”** | 自定义 Postrust schema、SQL view/RPC、Postrust 快照、Compiler 类型生成 |
 | Actions（外部 REST webhook 映射为 GraphQL 字段） | 把外部服务纳入统一 API 契约，并复用认证/授权/观测 | **借鉴契约与治理，不用 GraphQL 代理实现** | Edge Functions、Elysia Controller/Command、`@supacloud/commands` 外部适配器、OpenAPI/生成客户端 |
 | Event Triggers（行变更触发 HTTP，带重试/死信/日志） | 把数据库变更可靠地送达外部系统 | **借鉴投递语义，不用“触发器直接发 HTTP”** | `webhook_outbox`/`webhook_deliveries`、PGMQ、Durable Workflows、Lite CDC webhooks |
 | Scheduled/Cron Triggers | 定时任务是一等资源，有运行历史、重试、手工触发 | **重点借鉴，补上持久化运行账本** | `scheduled_functions` 配置、`scheduled-function.worker`、Lite `CronService` |
@@ -113,7 +113,7 @@ Caddy Gateway
 
 - Postrust 会反射数据库对象；Compiler 的 `graphqlFeatureMatrix` 只检测快照里是否出现 Hasura/aggregate 形状，不生成聚合实现。
 - PostgREST 支持 `Prefer: count=exact` 这类计数，但没有业务语义的 `sum/avg/group by` DSL。
-- 现有推荐做法是自定义 PostgREST schema + view/RPC，但还缺少统一的声明、权限测试和成本约束。
+- 现有推荐做法是自定义 Postrust schema + view/RPC，但还缺少统一的声明、权限测试和成本约束。
 
 #### 建议
 

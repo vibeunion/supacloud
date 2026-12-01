@@ -39,7 +39,7 @@ export async function scanSourceSemantics(
       report(
         "source-alternative-library",
         statement.moduleSpecifier,
-        `Production source imports alternative library "${moduleName}". Use the governed Supabase client/PostgREST transport and RxJS event composition by default, or allow this package explicitly in typeSafety.allowAlternativeLibraries for a documented boundary.`,
+        `Production source imports alternative library "${moduleName}". Use the governed Supabase client/Postrust transport and RxJS event composition by default, or allow this package explicitly in typeSafety.allowAlternativeLibraries for a documented boundary.`,
       );
     }
   }

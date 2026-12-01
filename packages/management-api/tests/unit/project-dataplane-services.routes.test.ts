@@ -35,7 +35,7 @@ const realStart = dataPlaneModule.dataPlaneRuntimeService.start;
 const start = mock(async (): Promise<never> => {
   throw new dataPlaneModule.DataPlaneUnavailableError(
     "DATA_PLANE_DISABLED",
-    "Data plane is disabled (DATA_PLANE_ENABLED=false); PostgREST remains the project REST data plane",
+    "Data plane is disabled (DATA_PLANE_ENABLED=false); Postrust remains the project REST data plane",
   );
 });
 
@@ -114,7 +114,7 @@ describe("project data plane service routes", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({
       code: "DATA_PLANE_DISABLED",
-      message: expect.stringContaining("PostgREST remains"),
+      message: expect.stringContaining("Postrust remains"),
     });
     expect(stop).not.toHaveBeenCalled();
   });

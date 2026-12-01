@@ -668,9 +668,9 @@ interface ProjectContextPack {
     commands: Record<string, string>;
     inference: ReturnType<typeof createInferencePlan>;
     defaults: {
-        readTransport: "postgrest-supabase-js";
+        readTransport: "postrust-supabase-js";
         writeTransport: {
-            ordinaryCrud: "postgrest-supabase-js";
+            ordinaryCrud: "postrust-supabase-js";
             compilerLane: "model-command";
             governedSql: "governed-sql";
             legacyRpc: "legacy-rpc";
@@ -885,9 +885,9 @@ async function runContext(args: AppToolArguments): Promise<ToolResult> {
             explain: "supacloud app explain --target <name>",
         },
         defaults: {
-            readTransport: "postgrest-supabase-js",
+            readTransport: "postrust-supabase-js",
             writeTransport: {
-                ordinaryCrud: "postgrest-supabase-js",
+                ordinaryCrud: "postrust-supabase-js",
                 compilerLane: "model-command",
                 governedSql: "governed-sql",
                 legacyRpc: "legacy-rpc",

@@ -39,10 +39,10 @@ describe("project routing", () => {
   });
 
   test("parses JSON string routing config before legacy string-as-domain fallback", () => {
-    const configJson = '{"postgrest_port":3234,"gotrue_port":4234,"custom_domain":"example.com"}';
+    const configJson = '{"postrust_port":3234,"gotrue_port":4234,"custom_domain":"example.com"}';
 
     expect(normalizeProjectRoutingConfig(configJson)).toEqual({
-      postgrest_port: 3234,
+      postrust_port: 3234,
       gotrue_port: 4234,
       custom_domain: "example.com",
     });

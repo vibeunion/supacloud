@@ -1,0 +1,13 @@
+[Unit]
+Description=Run SupaCloud Postrust tenant watchdog every minute
+Documentation=https://github.com/vibeunion/supacloud
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=15s
+Persistent=true
+Unit=supacloud-postrust-watchdog.service
+
+[Install]
+WantedBy=timers.target

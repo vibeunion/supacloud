@@ -46,7 +46,7 @@ export interface PublicRuntimeSnapshot {
   project_ref: string;
   captured_at: string;
   secrets: RuntimeSecretsSnapshot;
-  postgrest: {
+  postrust: {
     desired_revision: string;
     loaded_revision: string | null;
     attestation_state: "loaded" | "stale" | "drifted" | "unverified_legacy" | "stopped" | "unreachable";
@@ -238,9 +238,9 @@ function secretsSnapshot(
 }
 
 export async function buildPublicRuntimeSnapshot(projectRef: string): Promise<PublicRuntimeSnapshot> {
-  const [desiredEnv, postgrest] = await Promise.all([
+  const [desiredEnv, postrust] = await Promise.all([
     stableDesiredRuntimeEnv(projectRef),
-    tenantRuntimeService.runtimeSnapshotPostgrest(projectRef),
+    tenantRuntimeService.runtimeSnapshotPostrust(projectRef),
   ]);
   const observation = await fetchRuntimeEnvObservation(projectRef);
   return {
@@ -248,17 +248,17 @@ export async function buildPublicRuntimeSnapshot(projectRef: string): Promise<Pu
     project_ref: projectRef,
     captured_at: new Date().toISOString(),
     secrets: secretsSnapshot(desiredEnv, observation),
-    postgrest: {
-      desired_revision: postgrest.desiredRevision,
-      loaded_revision: postgrest.loadedRevision,
-      attestation_state: postgrest.attestationState,
-      matches_desired: postgrest.matchesDesired,
-      desired: postgrest.desired,
-      actual: postgrest.actual,
-      health: postgrest.health,
-      port: postgrest.port,
-      unit: postgrest.unit,
-      loaded_at: postgrest.loadedAt,
+    postrust: {
+      desired_revision: postrust.desiredRevision,
+      loaded_revision: postrust.loadedRevision,
+      attestation_state: postrust.attestationState,
+      matches_desired: postrust.matchesDesired,
+      desired: postrust.desired,
+      actual: postrust.actual,
+      health: postrust.health,
+      port: postrust.port,
+      unit: postrust.unit,
+      loaded_at: postrust.loadedAt,
     },
   };
 }

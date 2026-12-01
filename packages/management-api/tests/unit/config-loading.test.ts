@@ -31,6 +31,7 @@ function cleanEnv(overrides: Record<string, string>) {
     "DOCKER_HOST_IP",
     "INTERNAL_IP",
     "SUPACLOUD_CADDY_TLS_ISSUER",
+    "POSTRUST_DB_POOL",
     "POSTGREST_DB_POOL",
     "GOTRUE_DB_MAX_POOL_SIZE",
     "MANAGEMENT_DB_POOL",
@@ -94,7 +95,7 @@ function loadDatabaseUrl(env: Record<string, string>) {
 function loadDatabasePools(env: Record<string, string>) {
   const result = spawnSync("bun", ["-e", [
     'import { config } from "./src/config.ts";',
-    'console.log(`RESULT=${config.postgrestDbPool}:${config.gotrueDbPool}:${config.managementDbPool}:${config.managementProjectDbPool}:${config.managementProjectRoleDbPool}:${config.managementProjectPoolCacheSize}`);',
+    'console.log(`RESULT=${config.postrustDbPool}:${config.gotrueDbPool}:${config.managementDbPool}:${config.managementProjectDbPool}:${config.managementProjectRoleDbPool}:${config.managementProjectPoolCacheSize}`);',
   ].join(" ")], { cwd: packageRoot, env, encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.match(/RESULT=([^\n]+)/)?.[1];
@@ -203,7 +204,7 @@ describe("production config loading boundaries", () => {
     expect(loadDatabasePools(cleanEnv({ NODE_ENV: "production" }))).toBe("3:2:5:2:1:5");
     expect(loadDatabasePools(cleanEnv({
       NODE_ENV: "production",
-      POSTGREST_DB_POOL: "7",
+      POSTRUST_DB_POOL: "7",
       GOTRUE_DB_MAX_POOL_SIZE: "8",
       MANAGEMENT_DB_POOL: "9",
       MANAGEMENT_PROJECT_DB_POOL: "2",
@@ -212,9 +213,16 @@ describe("production config loading boundaries", () => {
     }))).toBe("7:8:9:2:3:4");
   });
 
+  test("honors legacy POSTGREST_* capacity overrides", () => {
+    expect(loadDatabasePools(cleanEnv({
+      NODE_ENV: "production",
+      POSTGREST_DB_POOL: "6",
+    }))).toBe("6:2:5:2:1:5");
+  });
+
   test.each([
-    { POSTGREST_DB_POOL: "0" },
-    { POSTGREST_DB_POOL: "1.5" },
+    { POSTRUST_DB_POOL: "0" },
+    { POSTRUST_DB_POOL: "1.5" },
     { GOTRUE_DB_MAX_POOL_SIZE: "0" },
     { MANAGEMENT_DB_POOL: "not-a-number" },
     { MANAGEMENT_PROJECT_DB_POOL: "0" },

@@ -9,9 +9,9 @@ import {
 describe("project-config utils", () => {
   test("parses serialized JSON config objects", () => {
     expect(
-      normalizeProjectConfig('{"postgrest_port":3234,"custom_domain":"example.com"}'),
+      normalizeProjectConfig('{"postrust_port":3234,"custom_domain":"example.com"}'),
     ).toEqual({
-      postgrest_port: 3234,
+      postrust_port: 3234,
       custom_domain: "example.com",
     });
   });
@@ -24,11 +24,11 @@ describe("project-config utils", () => {
 
   test("merges patch data onto normalized config", () => {
     expect(
-      mergeProjectConfig('{"postgrest_port":3234}', {
+      mergeProjectConfig('{"postrust_port":3234}', {
         gotrue_port: 3334,
       }),
     ).toEqual({
-      postgrest_port: 3234,
+      postrust_port: 3234,
       gotrue_port: 3334,
     });
   });

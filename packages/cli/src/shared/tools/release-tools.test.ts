@@ -37,9 +37,9 @@ function verifiedBackup(overrides: Record<string, unknown> = {}) {
     };
 }
 
-function healthyPostgrest(overrides: Record<string, unknown> = {}) {
+function healthyPostrust(overrides: Record<string, unknown> = {}) {
     return {
-        component: "postgrest",
+        component: "postrust",
         desired: "running",
         actual: "running",
         health: "healthy",
@@ -508,23 +508,23 @@ test("logical backup restore reports an unknown outcome when post-restore invent
     });
 });
 
-test("PostgREST status exposes only the desired, actual, and health fields", async () => {
+test("Postrust status exposes only the desired, actual, and health fields", async () => {
     const callback = captureReleaseTool({
-        get: async () => ({ ok: true, status: 200, data: healthyPostgrest() }),
+        get: async () => ({ ok: true, status: 200, data: healthyPostrust() }),
     });
 
-    const response = await callback({ action: "postgrest_status" });
+    const response = await callback({ action: "postrust_status" });
 
     expect(payload(response)).toMatchObject({
         ok: true,
-        operation: "release.postgrest.status",
-        postgrest: { desired: "running", actual: "running", health: "healthy" },
+        operation: "release.postrust.status",
+        postrust: { desired: "running", actual: "running", health: "healthy" },
     });
     expect(response.content[0].text).not.toContain("private-unit-name");
     expect(response.content[0].text).not.toContain("3000");
 });
 
-test("PostgREST restart requires a matching receipt and healthy status readback", async () => {
+test("Postrust restart requires a matching receipt and healthy status readback", async () => {
     const requests: Array<{ method: "get" | "post"; path: string }> = [];
     const callback = captureReleaseTool({
         postReleaseMutation: async (path: string) => {
@@ -532,45 +532,45 @@ test("PostgREST restart requires a matching receipt and healthy status readback"
             return {
                 ok: true,
                 status: 200,
-                data: { service: "postgrest", action: "restart", success: true, private_receipt: "hidden" },
+                data: { service: "postrust", action: "restart", success: true, private_receipt: "hidden" },
             };
         },
         get: async (path: string) => {
             requests.push({ method: "get", path });
-            return { ok: true, status: 200, data: healthyPostgrest() };
+            return { ok: true, status: 200, data: healthyPostrust() };
         },
     });
 
-    const response = await callback({ action: "postgrest_restart" });
+    const response = await callback({ action: "postrust_restart" });
 
     expect(requests).toEqual([
-        { method: "post", path: "/v1/projects/proj/services/postgrest/restart" },
-        { method: "get", path: "/v1/projects/proj/services/postgrest/status" },
+        { method: "post", path: "/v1/projects/proj/services/postrust/restart" },
+        { method: "get", path: "/v1/projects/proj/services/postrust/status" },
     ]);
     expect(payload(response)).toMatchObject({
         ok: true,
-        operation: "release.postgrest.restart",
-        postgrest: { desired: "running", actual: "running", health: "healthy" },
+        operation: "release.postrust.restart",
+        postrust: { desired: "running", actual: "running", health: "healthy" },
     });
     expect(response.content[0].text).not.toContain("hidden");
 });
 
-test("PostgREST restart fails closed when the healthy readback is absent", async () => {
+test("Postrust restart fails closed when the healthy readback is absent", async () => {
     const callback = captureReleaseTool({
         postReleaseMutation: async () => ({
             ok: true,
             status: 200,
-            data: { service: "postgrest", action: "restart", success: true },
+            data: { service: "postrust", action: "restart", success: true },
         }),
-        get: async () => ({ ok: true, status: 200, data: healthyPostgrest({ health: "unhealthy" }) }),
+        get: async () => ({ ok: true, status: 200, data: healthyPostrust({ health: "unhealthy" }) }),
     });
 
-    const response = await callback({ action: "postgrest_restart" });
+    const response = await callback({ action: "postrust_restart" });
 
     expect(response.isError).toBe(true);
     expect(payload(response)).toMatchObject({
         ok: false,
-        operation: "release.postgrest.restart",
+        operation: "release.postrust.restart",
         error: { code: "OUTCOME_UNKNOWN", http_status: 200 },
     });
 });

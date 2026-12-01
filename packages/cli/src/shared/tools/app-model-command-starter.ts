@@ -360,7 +360,7 @@ END $role$;
 REVOKE ALL ON public.model_orders FROM PUBLIC;
 ALTER TABLE public.model_orders ENABLE ROW LEVEL SECURITY;
 -- The host role is a trusted command connection. It does not set request.jwt.claims,
--- so this bypass is not the model row projection. Do not grant it to PostgREST.
+-- so this bypass is not the model row projection. Do not grant it to Postrust.
 CREATE POLICY model_orders_host ON public.model_orders TO model_orders_app USING (true) WITH CHECK (true);
 -- Authenticated RLS is projected from zenstack/schema.zmodel @@allow rules.
 -- Grants stay reviewed; these policies do not by themselves grant table access.
@@ -534,7 +534,7 @@ process.once("SIGINT", () => { void stop(); });
 process.once("SIGTERM", () => { void stop(); });
 console.log("Model orders: " + server.url);
 `,
-    "AGENTS.md": "# Model command development\n\nMaintain ZModel and TypeBox contracts. Regenerate and commit model/source/compiled artifacts together. Business writes use transaction.db inside the durable command. HTTP and worker use the same facade and original operation key. Bind trusted identity at src/host; resolve current access on every call. The dedicated database role is private to this host, never a browser/PostgREST role. Keep the compiled approval aspect inside the command transaction. Do not fake capabilities, replace results, retry writes in aspects, or add another receipt/audit store. Keep delivery.httpProfile set to model-command and ship the API, identity adapter and synchronous commands in one target. The generated runtime owns the SQL pool; application hosts receive it through createDeliveryDatabase and do not parse DATABASE_URL. Existing standard Functions can keep PostgREST and governed database RPC instead of adding a command service. Daily changes run one related test file and git diff --check.\n",
+    "AGENTS.md": "# Model command development\n\nMaintain ZModel and TypeBox contracts. Regenerate and commit model/source/compiled artifacts together. Business writes use transaction.db inside the durable command. HTTP and worker use the same facade and original operation key. Bind trusted identity at src/host; resolve current access on every call. The dedicated database role is private to this host, never a browser/Postrust role. Keep the compiled approval aspect inside the command transaction. Do not fake capabilities, replace results, retry writes in aspects, or add another receipt/audit store. Keep delivery.httpProfile set to model-command and ship the API, identity adapter and synchronous commands in one target. The generated runtime owns the SQL pool; application hosts receive it through createDeliveryDatabase and do not parse DATABASE_URL. Existing standard Functions can keep Postrust and governed database RPC instead of adding a command service. Daily changes run one related test file and git diff --check.\n",
     "README.md": `# ${name}
 
 Model-backed order creation and approval use ZenStack + Bun SQL. HTTP and the worker handler share the same durable Command, compiled approval aspect, identity policy, receipt and transaction.
@@ -547,7 +547,7 @@ Model-backed order creation and approval use ZenStack + Bun SQL. HTTP and the wo
 6. For an Edge Function, run bun run build:function for output/function/delivery/delivery.manifest.json. Deploy the model-orders object's prebundled bundle/index.js through the existing Function release flow. Add the APP_ORDERS_DATABASE_URL project secret and allow-list it for this Function. Use the scoped model_orders_app login, not a general platform credential. The build owns one connection per invocation, closes it before returning and starts no listener. Use a shared runtime only for projects in the same trust domain. Disable Function background work for this HTTP API; durable workers have their own entry.
 7. Alternatively, bun run build emits an HTTP executable in generated/delivery. Run its bundle/index.js under your own supervisor with DATABASE_URL, HOST and PORT, or use managed Application delivery. Both build profiles package the API, identity and commands together. Do not deploy a separate command service.
 
-Existing Function paths that use PostgREST or governed RPC can stay on that data plane; model-command is not a mandatory migration.
+Existing Function paths that use Postrust or governed RPC can stay on that data plane; model-command is not a mandatory migration.
 
 POST /orders accepts { id, title }. POST /orders/:id/approve accepts { expectedVersion }. Both require Idempotency-Key and return a durable receipt; result.outcome is applied or conflict. A stale version is a persisted conflict decision; use a new operation key only for a genuinely new, reviewed attempt. GET /orders/:id returns a policy-filtered order or null. Tenant and owner are never accepted from request bodies.
 
@@ -555,7 +555,7 @@ Connect the existing queue consumer to host.worker(claim, signal). Acknowledge o
 
 The receipt migration uses the same supacloud_commands ledger as the platform. It supports local transactional commands; external commands and durable recovery still require the existing Commands/Workflow runtime. Never apply a second migration history.
 
-The model_orders_app role is a trusted-server capability and does not set request.jwt.claims. Its SQL policy is a host bypass, not the model row projection; do not grant that role to PostgREST. Authenticated SELECT, INSERT and UPDATE policies are emitted from the ZModel @@allow rules and must stay in the migration. They do not grant privileges; add a reviewed GRANT before exposing the table through PostgREST.
+The model_orders_app role is a trusted-server capability and does not set request.jwt.claims. Its SQL policy is a host bypass, not the model row projection; do not grant that role to Postrust. Authenticated SELECT, INSERT and UPDATE policies are emitted from the ZModel @@allow rules and must stay in the migration. They do not grant privileges; add a reviewed GRANT before exposing the table through Postrust.
 
 To change the schema: bun run db:generate, bun run db:check, then bun run db:plan. Review the Management API's remote plan and run bun run db:apply -- --approved_digest <digest> after approval. The CLI does not receive a database URL. Stop intake and drain HTTP/worker work before host.dispose(), then close the caller-owned pool.
 `,

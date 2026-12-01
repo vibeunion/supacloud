@@ -39,7 +39,7 @@ describe('suggestOperationOwnership', () => {
       table: 'public.cases',
       operation: 'select',
       status: 'suggested',
-      owner: 'postgrest-data-api',
+      owner: 'postrust-data-api',
       candidates: [],
       confidence: 'high',
       reason: 'client-select-grant',
@@ -66,12 +66,12 @@ describe('suggestOperationOwnership', () => {
         owner: null,
         confidence: 'ambiguous',
         reason: 'write-grant-ambiguous',
-        candidates: ['durable-command', 'postgrest-data-api'],
+        candidates: ['durable-command', 'postrust-data-api'],
       });
     }
     expect(suggestions.find((item) => item.operation === 'select')).toMatchObject({
       status: 'suggested',
-      owner: 'postgrest-data-api',
+      owner: 'postrust-data-api',
       confidence: 'high',
     });
   });
@@ -93,7 +93,7 @@ describe('suggestOperationOwnership', () => {
       expect.objectContaining({ kind: 'missing-grant', detail: expect.stringContaining('public.cases SELECT') }),
     ]);
     expect(suggestions.filter((item) => item.table === 'public.cases_audit' && item.operation === 'select'))
-      .toMatchObject([{ status: 'suggested', owner: 'postgrest-data-api' }]);
+      .toMatchObject([{ status: 'suggested', owner: 'postrust-data-api' }]);
   });
 
   test('conflicting declarations are ambiguous, never silently resolved', () => {
@@ -101,7 +101,7 @@ describe('suggestOperationOwnership', () => {
       defineDatabaseModule({
         name: 'reader',
         tables: ['public.cases'],
-        operationOwnership: [{ table: 'public.cases', operation: 'select', owner: 'postgrest-data-api' }],
+        operationOwnership: [{ table: 'public.cases', operation: 'select', owner: 'postrust-data-api' }],
       }),
       defineDatabaseModule({
         name: 'writer',
@@ -112,7 +112,7 @@ describe('suggestOperationOwnership', () => {
     expect(suggestOperationOwnership(modules).find((item) => item.operation === 'select')).toMatchObject({
       status: 'ambiguous',
       owner: null,
-      candidates: ['durable-command', 'postgrest-data-api'],
+      candidates: ['durable-command', 'postrust-data-api'],
       reason: 'conflicting-declarations',
     });
   });

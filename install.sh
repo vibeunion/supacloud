@@ -80,8 +80,8 @@ EDGE_RUNTIME_EXTERNAL_SOURCE_IDENTITY_FILE="${EDGE_RUNTIME_SOURCE_DIR}/${SUPACLO
 source "${SCRIPT_DIR}/scripts/lib/release_assets.sh"
 # shellcheck source=scripts/lib/gotrue_upgrade.sh
 source "${SCRIPT_DIR}/scripts/lib/gotrue_upgrade.sh"
-# shellcheck source=scripts/lib/postgrest_upgrade.sh
-source "${SCRIPT_DIR}/scripts/lib/postgrest_upgrade.sh"
+# shellcheck source=scripts/lib/postrust_upgrade.sh
+source "${SCRIPT_DIR}/scripts/lib/postrust_upgrade.sh"
 # Installation values are layered deterministically:
 # explicit environment/CLI > persisted root-only input > legacy root state >
 # tracked template. Indexed arrays keep this compatible with Bash 3.2.
@@ -2957,36 +2957,41 @@ install_systemd_unit_broker() {
     install -m 0644 "$unit_src" "$unit_target"
 }
 
-install_postgrest_launcher() {
-    local launcher_src="${SCRIPT_DIR}/scripts/lib/postgrest_launcher.sh"
+install_postrust_launcher() {
+    local launcher_src="${SCRIPT_DIR}/scripts/lib/postrust_launcher.sh"
     local launcher_target="/usr/local/libexec/supacloud/postrust-launcher"
 
     if [[ ! -f "$launcher_src" ]]; then
-        log_error "PostgREST launcher asset is missing"
+        log_error "Postrust launcher asset is missing"
         return 1
     fi
 
     install -D -m 0755 "$launcher_src" "$launcher_target"
 }
 
-install_postgrest_watchdog() {
+install_postrust_watchdog() {
     local systemd_src="${SCRIPT_DIR}/infrastructure/systemd"
-    local service_src="${systemd_src}/supacloud-postgrest-watchdog.service"
-    local timer_src="${systemd_src}/supacloud-postgrest-watchdog.timer"
-    local service_target="/etc/systemd/system/supacloud-postgrest-watchdog.service"
-    local timer_target="/etc/systemd/system/supacloud-postgrest-watchdog.timer"
+    local service_src="${systemd_src}/supacloud-postrust-watchdog.service"
+    local timer_src="${systemd_src}/supacloud-postrust-watchdog.timer"
+    local service_target="/etc/systemd/system/supacloud-postrust-watchdog.service"
+    local timer_target="/etc/systemd/system/supacloud-postrust-watchdog.timer"
 
     [[ -f "$service_src" && -f "$timer_src" ]] || {
-        log_error "PostgREST watchdog systemd assets are missing"
+        log_error "Postrust watchdog systemd assets are missing"
         return 1
     }
+
+    # Retire the legacy watchdog names after installing the canonical timer.
+    systemctl disable --now supacloud-postgrest-watchdog.timer >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/supacloud-postgrest-watchdog.service \
+        /etc/systemd/system/supacloud-postgrest-watchdog.timer
 
     install -m 0644 "$service_src" "$service_target" || return 1
     install -m 0644 "$timer_src" "$timer_target" || return 1
     systemctl daemon-reload || return 1
-    systemctl enable --now supacloud-postgrest-watchdog.timer || return 1
-    systemctl is-active --quiet supacloud-postgrest-watchdog.timer || {
-        log_error "PostgREST watchdog timer did not become active"
+    systemctl enable --now supacloud-postrust-watchdog.timer || return 1
+    systemctl is-active --quiet supacloud-postrust-watchdog.timer || {
+        log_error "Postrust watchdog timer did not become active"
         return 1
     }
 }
@@ -3884,7 +3889,7 @@ install_management_api() {
         install_systemd_unit_broker || activation_status=$?
     fi
     if (( activation_status == 0 )); then
-        install_postgrest_launcher || activation_status=$?
+        install_postrust_launcher || activation_status=$?
     fi
     if (( activation_status == 0 )) && systemctl is-active --quiet supacloud-edge-runtime; then
         systemctl stop supacloud-edge-runtime || activation_status=$?
@@ -4022,26 +4027,26 @@ deploy_jit_gateway_service() {
     fi
 }
 
-    install_postgrest_watchdog \
-        || log_warn "PostgREST watchdog activation failed; continuing without watchdog"
+    install_postrust_watchdog \
+        || log_warn "Postrust watchdog activation failed; continuing without watchdog"
 
     deploy_jit_gateway_service
 
     # Install or attest only the pinned Postrust runtime. The installer never
-    # downloads a PostGREST release or restores the legacy binary path.
-    local POSTRUST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
+    # downloads a PostgREST release or restores the legacy binary path.
+    local POSTRUST_BIN="${POSTRUST_BIN:-${POSTGREST_BIN:-/usr/local/bin/postrust}}"
     if [[ "$POSTRUST_BIN" == "/usr/local/bin/postgrest" ]]; then
-        log_warn "Ignoring legacy POSTGREST_BIN path; installing Postrust to /usr/local/bin/postrust"
+        log_warn "Ignoring legacy PostgREST binary path; installing Postrust to /usr/local/bin/postrust"
         POSTRUST_BIN="/usr/local/bin/postrust"
     fi
-    local POSTRUST_VERSION="${POSTGREST_VERSION:-$SUPACLOUD_POSTGREST_DEFAULT_VERSION}"
-    log_info "Installing Postrust ${POSTRUST_VERSION} (PostGREST-compatible REST runtime)..."
-    POSTGREST_BIN="$POSTRUST_BIN" POSTGREST_VERSION="$POSTRUST_VERSION" \
-        supacloud_upgrade_postgrest_binary "$POSTRUST_BIN" || {
+    local POSTRUST_VERSION="${POSTRUST_VERSION:-${POSTGREST_VERSION:-$SUPACLOUD_POSTRUST_DEFAULT_VERSION}}"
+    log_info "Installing Postrust ${POSTRUST_VERSION} (PostgREST-compatible REST runtime)..."
+    POSTRUST_BIN="$POSTRUST_BIN" POSTRUST_VERSION="$POSTRUST_VERSION" \
+        supacloud_upgrade_postrust_binary "$POSTRUST_BIN" || {
         log_error "Postrust ${POSTRUST_VERSION} installation failed"
         return 1
     }
-    log_info "Postrust ${POSTRUST_VERSION} is installed; backup: ${SUPACLOUD_POSTGREST_LAST_BACKUP_DIR:-not-required}"
+    log_info "Postrust ${POSTRUST_VERSION} is installed; backup: ${SUPACLOUD_POSTRUST_LAST_BACKUP_DIR:-not-required}"
 
     # Upgrade GoTrue only from this explicit install/upgrade transaction.
     local GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"

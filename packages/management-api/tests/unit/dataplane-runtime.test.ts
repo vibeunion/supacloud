@@ -118,8 +118,8 @@ describe("data plane systemd template", () => {
     expect(rendered).toContain("EnvironmentFile=-/etc/supacloud/dataplane/%i.env");
   });
 
-  test("does not depend on PostgREST", () => {
-    expect(rendered.toLowerCase()).not.toContain("postgrest");
+  test("does not depend on Postrust", () => {
+    expect(rendered.toLowerCase()).not.toContain("postrust");
   });
 });
 describe("data plane start gate", () => {

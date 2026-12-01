@@ -48,7 +48,7 @@ function projectRecord(projectConfig: Record<string, unknown> = {}): ProjectAuth
   return {
     ref: "proj_1", organization_id: "org_1", jwt_secret: "synthetic-project-jwt-secret",
     config: {
-      api_domain: "api.example.com", postgrest_port: 3100, gotrue_port: 3200,
+      api_domain: "api.example.com", postrust_port: 3100, gotrue_port: 3200,
       auth: {}, ...projectConfig,
     },
   };

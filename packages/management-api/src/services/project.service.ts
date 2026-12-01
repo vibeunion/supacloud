@@ -577,7 +577,7 @@ export class ProjectService {
           name: "PostgreSQL",
           status: dbStatus.success ? "ACTIVE_HEALTHY" : "INACTIVE",
         },
-        { name: "PostgREST", status: pgrstStatus },
+        { name: "Postrust", status: pgrstStatus },
         { name: "GoTrue", status: gotrueStatus },
         { name: "Realtime", status: realtimeStatus },
         { name: "Storage", status: storageStatus },
@@ -1187,7 +1187,7 @@ export class ProjectService {
         throw new Error(`Project ${ref} Realtime JWT update failed`);
       }
 
-      // 5. Restart PostgREST and GoTrue to pick up new keys
+      // 5. Restart Postrust and GoTrue to pick up new keys
       const { tenantRuntimeService } = await import("./tenant-runtime.service");
       await tenantRuntimeService.restartRuntime(ref);
     } catch (error: unknown) {

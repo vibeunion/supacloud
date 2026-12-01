@@ -100,7 +100,7 @@ exec bash podman/self-host/install.sh --dry-run --root-dir "$PODMAN_FIXTURE_ROOT
         expected = {
             "supacloud-postgres.container",
             "supacloud-gotrue.container",
-            "supacloud-postgrest.container",
+            "supacloud-postrust.container",
             "supacloud-realtime.container",
             "supacloud-victorialogs.container",
             "supacloud-pgredis-runtime.container",
