@@ -578,7 +578,7 @@ type AppliedGotrueAuthConfig = {
     status: GotrueRuntimeStatus;
 };
 
-class GotrueRuntimeController {
+export class GotrueRuntimeController {
     unit(ref: string): string {
         return `supacloud-gotrue@${ref}`;
     }
@@ -592,15 +592,15 @@ class GotrueRuntimeController {
     }
 
     async enable(ref: string): Promise<void> {
-        await $`systemctl enable ${this.unit(ref)}`.nothrow().quiet();
+        await runSystemctlOrThrow("enable", this.unit(ref));
     }
 
     async start(ref: string): Promise<void> {
-        await $`systemctl start ${this.unit(ref)}`.nothrow().quiet();
+        await runSystemctlOrThrow("start", this.unit(ref));
     }
 
     async restart(ref: string): Promise<void> {
-        await $`systemctl restart ${this.unit(ref)}`.nothrow().quiet();
+        await runSystemctlOrThrow("restart", this.unit(ref));
     }
 
     async stop(ref: string): Promise<void> {
@@ -645,6 +645,8 @@ class GotrueRuntimeController {
         ref: string,
         port: number,
         mode: "restart" | "repair",
+        attempts = 10,
+        delayMs = 500,
     ): Promise<GotrueRuntimeStatus> {
         const active = await this.isActive(ref);
         const shouldRestart = active && (
@@ -663,7 +665,14 @@ class GotrueRuntimeController {
             await this.start(ref);
         }
 
-        return this.waitForHealthy(ref, port);
+        const status = await this.waitForHealthy(ref, port, attempts, delayMs);
+        if (status.health !== "healthy") {
+            throw new Error(
+                `GoTrue ${this.unit(ref)} is ${status.actual} after start`
+                + (status.last_error ? `: ${status.last_error}` : ""),
+            );
+        }
+        return status;
     }
 
     async waitForHealthy(
