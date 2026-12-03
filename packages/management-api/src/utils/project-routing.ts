@@ -14,6 +14,8 @@ export interface ProjectRoutingConfig {
   auth_url_scheme?: unknown;
   studio_url_scheme?: unknown;
   postrust_port?: unknown;
+  /** Legacy key written before the Postrust rename; kept for upgraded projects. */
+  postgrest_port?: unknown;
   gotrue_port?: unknown;
 }
 
@@ -54,6 +56,18 @@ function pickPort(value: unknown): number | undefined {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
   return Math.trunc(parsed);
+}
+
+function resolvePostrustPortFromConfig(
+  normalizedConfig: ProjectRoutingConfig | undefined,
+): number | undefined {
+  return pickPort(normalizedConfig?.postrust_port) ?? pickPort(normalizedConfig?.postgrest_port);
+}
+
+export function resolvePostrustPort(
+  projectConfig: ProjectRoutingConfig | string | null | undefined,
+): number | undefined {
+  return resolvePostrustPortFromConfig(normalizeProjectRoutingConfig(projectConfig));
 }
 
 function pickUrlScheme(value: unknown): "http" | "https" | undefined {
@@ -256,7 +270,7 @@ export function resolveTenantPorts(
   projectConfig: ProjectRoutingConfig | string | null | undefined,
 ): TenantPorts | null {
   const normalizedConfig = normalizeProjectRoutingConfig(projectConfig);
-  const pgrstPort = pickPort(normalizedConfig?.postrust_port);
+  const pgrstPort = resolvePostrustPortFromConfig(normalizedConfig);
   const gotruePort = pickPort(normalizedConfig?.gotrue_port);
   if (!pgrstPort || !gotruePort) return null;
   return { pgrstPort, gotruePort };

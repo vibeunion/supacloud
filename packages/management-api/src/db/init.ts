@@ -469,6 +469,15 @@ export async function initDatabase() {
         description: "projects.config.postrust_settings",
         swallowError: true,
       },
+      {
+        statement: `
+          UPDATE projects
+          SET config = config || jsonb_build_object('postrust_port', config->'postgrest_port')
+          WHERE config ? 'postgrest_port' AND NOT config ? 'postrust_port'
+        `,
+        description: "projects.config.postrust_port",
+        swallowError: true,
+      },
       { statement: "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS plan VARCHAR(50) NOT NULL DEFAULT 'free'", description: "organizations.plan" },
       { statement: "ALTER TABLE organizations ADD COLUMN IF NOT EXISTS owner_id TEXT", description: "organizations.owner_id" },
       {

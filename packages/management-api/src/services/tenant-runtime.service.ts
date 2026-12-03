@@ -8,7 +8,12 @@ import * as path from "node:path";
 import type { OAuthProvider, OAuthProviderConfig } from "../types/oauth";
 import { OAUTH_ENV_MAPPINGS } from "../types/oauth";
 import { tenantOAuthService } from "./tenant-oauth.service";
-import { resolveProjectApiUrl, resolveProjectAuthUrl, resolveProjectStudioUrl } from "../utils/project-routing";
+import {
+    resolvePostrustPort,
+    resolveProjectApiUrl,
+    resolveProjectAuthUrl,
+    resolveProjectStudioUrl,
+} from "../utils/project-routing";
 import {
     normalizeOAuthServerConfig,
     normalizeProjectConfig,
@@ -1075,8 +1080,8 @@ class TenantRuntimeService {
           WHERE ref=${ref} AND deleted_at IS NULL
         `;
         const projectConfig = normalizeProjectConfig(project?.config);
-        const key = type === "pgrst" ? "postrust_port" : "gotrue_port";
-        return pickPositivePort(projectConfig[key]);
+        if (type === "pgrst") return resolvePostrustPort(projectConfig) ?? null;
+        return pickPositivePort(projectConfig["gotrue_port"]);
     }
 
     private async findTenantPortConflict(ref: string, type: "pgrst" | "gotrue", port: number): Promise<string | null> {
@@ -1252,7 +1257,7 @@ class TenantRuntimeService {
             secretKey: project.secret_key_encrypted
                 ? decryptSecretIfNeeded(String(project.secret_key_encrypted))
                 : "",
-            postrustPort: pickPositivePort(projectConfig["postrust_port"]),
+            postrustPort: resolvePostrustPort(projectConfig),
             projectStatus: String(project.status || ""),
             postrustDesired: project.postrust_desired,
             siteUrl,
