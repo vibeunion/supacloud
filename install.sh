@@ -4041,7 +4041,7 @@ deploy_jit_gateway_service() {
     fi
     local POSTRUST_VERSION="${POSTRUST_VERSION:-${POSTGREST_VERSION:-$SUPACLOUD_POSTRUST_DEFAULT_VERSION}}"
     log_info "Installing Postrust ${POSTRUST_VERSION} (PostgREST-compatible REST runtime)..."
-    POSTRUST_BIN="$POSTRUST_BIN" POSTRUST_VERSION="$POSTRUST_VERSION" \
+    POSTRUST_VERSION="$POSTRUST_VERSION" \
         supacloud_upgrade_postrust_binary "$POSTRUST_BIN" || {
         log_error "Postrust ${POSTRUST_VERSION} installation failed"
         return 1
