@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.3.3...db-zenstack-v0.4.0) (2026-12-03)
+
+
+### Features
+
+* **storage:** add authenticated PDF media transforms ([#2912](https://github.com/vibeunion/supacloud/issues/2912)) ([6dfbc4e](https://github.com/vibeunion/supacloud/commit/6dfbc4e603894109b49963e9e6ea591f56349e26))
+
 ## [0.3.3](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.3.2...db-zenstack-v0.3.3) (2026-11-20)
 
 

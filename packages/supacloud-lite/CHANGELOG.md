@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.46.2](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.46.1...supacloud-lite-v0.46.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **lite:** upgrade tar to 8.1.0 ([#2915](https://github.com/vibeunion/supacloud/issues/2915)) ([6f3c067](https://github.com/vibeunion/supacloud/commit/6f3c067aa7a9c9eec6a3777ba5a14ca8e174f24f))
+
+
+### Elegance & Refactoring
+
+* **postrust:** replace PostgREST component naming ([#2914](https://github.com/vibeunion/supacloud/issues/2914)) ([d8b3bd0](https://github.com/vibeunion/supacloud/commit/d8b3bd004cee5ec447a06739ac87555ae7bae687))
+
 ## [0.46.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.46.0...supacloud-lite-v0.46.1) (2026-11-30)
 
 

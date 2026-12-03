@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.30.0...delivery-v0.30.1) (2026-12-03)
+
+
+### Elegance & Refactoring
+
+* **postrust:** replace PostgREST component naming ([#2914](https://github.com/vibeunion/supacloud/issues/2914)) ([d8b3bd0](https://github.com/vibeunion/supacloud/commit/d8b3bd004cee5ec447a06739ac87555ae7bae687))
+
 ## [0.30.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.29.0...delivery-v0.30.0) (2026-11-20)
 
 
