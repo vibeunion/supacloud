@@ -62,6 +62,7 @@
   "overrides": {
     "@supacloud/contracts": "file:../contracts",
     "@supacloud/db": "file:../db",
+    "cross-spawn": "7.1.2",
     "deepmerge-ts": "8.0.2",
     "effect": "3.22.1",
     "prisma": "6.19.3"

@@ -40,15 +40,37 @@ export async function renderPdfPage(
     input: Uint8Array,
     page: number,
     config: ImgproxyConfig,
+    dpi = 150,
 ): Promise<Uint8Array> {
     const safePage = Number.isInteger(page) && page > 0 ? page : 1;
+    const safeDpi = Number.isInteger(dpi) && dpi >= 36 && dpi <= 600 ? dpi : 150;
     return runMediaCommand(
         config.pdfRendererPath,
-        ["-png", "-singlefile", "-f", String(safePage), "-l", String(safePage), "-r", "150", "-", "-"],
+        ["-png", "-singlefile", "-f", String(safePage), "-l", String(safePage), "-r", String(safeDpi), "-", "-"],
         input,
         config.mediaProcessTimeoutMs,
         "PDF rendering requires pdftocairo",
     );
+}
+
+export async function inspectPdf(
+    input: Uint8Array,
+    config: ImgproxyConfig,
+): Promise<{ pages: number }> {
+    const output = await runMediaCommand(
+        config.pdfInfoPath,
+        ["-"],
+        input,
+        config.mediaProcessTimeoutMs,
+        "PDF metadata requires pdfinfo",
+    );
+    const text = new TextDecoder().decode(output);
+    const match = text.match(/^\s*Pages:\s*(\d+)\s*$/im);
+    const pages = match ? Number(match[1]) : NaN;
+    if (!Number.isSafeInteger(pages) || pages < 1) {
+        throw new MediaDependencyError("PDF metadata did not include a valid page count");
+    }
+    return { pages };
 }
 
 export async function renderVideoFrame(

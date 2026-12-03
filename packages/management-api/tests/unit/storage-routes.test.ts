@@ -1,6 +1,7 @@
 // @supacloud-test-isolate
 import { describe, expect, spyOn, test } from "bun:test";
 import { Elysia } from "elysia";
+import * as media from "../../src/image-service/media";
 import { projectStorageRoutes, storageRoutes } from "../../src/routes/storage";
 import { StorageService } from "../../src/services/storage.service";
 import { mockBuckets, StorageRLS } from "../../src/services/storage-rls";
@@ -714,6 +715,51 @@ describe("storage management routes", () => {
       body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     });
     expect(response.status).toBe(415);
+  });
+
+  test("native PDF metadata and page routes use project auth and the media adapter", async () => {
+    const inspectSpy = spyOn(media, "inspectPdf").mockResolvedValue({ pages: 2 });
+    const renderSpy = spyOn(media, "renderPdfPage").mockResolvedValue(new Uint8Array([137, 80, 78, 71]));
+    try {
+      const headers = { Authorization: "Bearer dev-master-token", "Content-Type": "application/pdf" };
+      const metadata = await request("/v1/storage/proj_1/transform/pdf/meta", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      });
+      expect(metadata.status).toBe(200);
+      expect(await metadata.json()).toEqual({ pages: 2 });
+      expect(inspectSpy).toHaveBeenCalled();
+
+      const page = await request("/v1/storage/proj_1/transform/pdf/page/2?dpi=120", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      });
+      expect(page.status).toBe(200);
+      expect(page.headers.get("content-type")).toBe("image/png");
+      expect(new Uint8Array(await page.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]));
+      expect(renderSpy).toHaveBeenCalled();
+    } finally {
+      inspectSpy.mockRestore();
+      renderSpy.mockRestore();
+    }
+  });
+
+  test("native PDF routes reject anonymous and invalid page requests", async () => {
+    const anonymous = await request("/v1/storage/proj_1/transform/pdf/meta", {
+      method: "POST",
+      headers: { "Content-Type": "application/pdf" },
+      body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    });
+    expect(anonymous.status).toBe(401);
+
+    const invalidPage = await request("/v1/storage/proj_1/transform/pdf/page/0", {
+      method: "POST",
+      headers: { Authorization: "Bearer dev-master-token", "Content-Type": "application/pdf" },
+      body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    });
+    expect(invalidPage.status).toBe(400);
   });
 
   test("image transforms report a missing source object as 404 and oversized sources as 413", async () => {

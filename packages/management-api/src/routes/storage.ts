@@ -32,6 +32,8 @@ import {
     runImageTransform,
     runImageTransformWithRequest,
 } from "../services/image-transform.service";
+import { inspectPdf, MediaDependencyError, renderPdfPage } from "../image-service/media";
+import { getImgproxyConfig } from "../image-service/imgproxy/config";
 
 const ErrorResponse = t.Object({ message: t.String() });
 const SuccessResponse = t.Object({ success: t.Boolean(), message: t.String() });
@@ -242,6 +244,35 @@ async function transformRawImageBytes(
         logger.error("Image transform proxy failed");
         return status(502, { message: "Image processing service unavailable", code: "502" });
     }
+}
+
+async function readPdfTransformBody(request: Request, ref: string): Promise<unknown> {
+    const authError = await requireProjectOrAdminAuth(request, ref);
+    if (authError) return status(authError.status as 401 | 403, { message: authError.body.error, code: String(authError.status) });
+
+    const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "";
+    if (sourceContentType !== "application/pdf") {
+        return status(415, { message: "PDF content type is required", code: "415" });
+    }
+
+    const declaredLength = Number(request.headers.get("content-length") || "");
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: "PDF source too large", code: "413" });
+    }
+
+    let bytes: ArrayBuffer;
+    try {
+        bytes = await request.arrayBuffer();
+    } catch {
+        return status(400, { message: "Invalid PDF request body", code: "400" });
+    }
+    if (bytes.byteLength === 0) {
+        return status(400, { message: "PDF request body is empty", code: "400" });
+    }
+    if (bytes.byteLength > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: "PDF source too large", code: "413" });
+    }
+    return new Uint8Array(bytes);
 }
 
 function logStorageMetadataFailure(message: string, ref: string, bucketName: string, error: unknown): void {
@@ -559,6 +590,50 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
             }
             logger.error('Image transform proxy failed');
             return status(502, { message: 'Image processing service unavailable', code: '502' });
+        }
+    })
+
+    // POST /v1/storage/:ref/transform/pdf/meta
+    // Native SupaCloud media processing for authenticated PDF bytes.
+    .post('/:ref/transform/pdf/meta', { detail: { tags: ["storage"], summary: "Read authenticated PDF metadata" } }, async ({ params, request, set }) => {
+        const body = await readPdfTransformBody(request, params.ref);
+        if (!(body instanceof Uint8Array)) return body;
+        try {
+            const metadata = await inspectPdf(body, getImgproxyConfig());
+            set.headers["Cache-Control"] = "private, no-store";
+            set.headers["X-Image-Engine"] = "supacloud-image/napi-rs";
+            return Response.json(metadata, { headers: set.headers as unknown as HeadersInit });
+        } catch (error: unknown) {
+            if (error instanceof MediaDependencyError) {
+                return status(error.status, { message: error.message, code: "422" });
+            }
+            logger.error("PDF metadata inspection failed");
+            return status(502, { message: "PDF processing service unavailable", code: "502" });
+        }
+    })
+
+    // POST /v1/storage/:ref/transform/pdf/page/:page?dpi=120
+    // The page endpoint deliberately returns PNG so callers can feed it into OCR.
+    .post('/:ref/transform/pdf/page/:page', { detail: { tags: ["storage"], summary: "Render an authenticated PDF page" } }, async ({ params, query, request, set }) => {
+        const page = Number(params.page);
+        const dpi = query.dpi === undefined ? 120 : Number(query.dpi);
+        if (!Number.isInteger(page) || page < 1 || !Number.isInteger(dpi) || dpi < 36 || dpi > 600) {
+            return status(400, { message: "PDF page and dpi must be valid positive integers", code: "400" });
+        }
+        const body = await readPdfTransformBody(request, params.ref);
+        if (!(body instanceof Uint8Array)) return body;
+        try {
+            const png = await renderPdfPage(body, page, getImgproxyConfig(), dpi);
+            set.headers["Content-Type"] = "image/png";
+            set.headers["Cache-Control"] = "private, max-age=3600";
+            set.headers["X-Image-Engine"] = "supacloud-image/napi-rs";
+            return new Response(png as unknown as BodyInit, { headers: set.headers as unknown as HeadersInit });
+        } catch (error: unknown) {
+            if (error instanceof MediaDependencyError) {
+                return status(error.status, { message: error.message, code: "422" });
+            }
+            logger.error("PDF page rendering failed");
+            return status(502, { message: "PDF processing service unavailable", code: "502" });
         }
     })
 
