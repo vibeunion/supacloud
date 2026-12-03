@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.2](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.1...web-console-v0.60.2) (2026-12-03)
+
+
+### Elegance & Refactoring
+
+* **postrust:** replace PostgREST component naming ([#2914](https://github.com/vibeunion/supacloud/issues/2914)) ([d8b3bd0](https://github.com/vibeunion/supacloud/commit/d8b3bd004cee5ec447a06739ac87555ae7bae687))
+
 ## [0.60.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.0...web-console-v0.60.1) (2026-11-30)
 
 

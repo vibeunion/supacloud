@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.1](https://github.com/vibeunion/supacloud/compare/admin-v0.35.0...admin-v0.35.1) (2026-12-03)
+
+
+### Elegance & Refactoring
+
+* **postrust:** replace PostgREST component naming ([#2914](https://github.com/vibeunion/supacloud/issues/2914)) ([d8b3bd0](https://github.com/vibeunion/supacloud/commit/d8b3bd004cee5ec447a06739ac87555ae7bae687))
+
 ## [0.35.0](https://github.com/vibeunion/supacloud/compare/admin-v0.34.1...admin-v0.35.0) (2026-11-29)
 
 

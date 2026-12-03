@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.146.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.4...management-api-v0.146.0) (2026-12-03)
+
+
+### Features
+
+* **storage:** add authenticated PDF media transforms ([#2912](https://github.com/vibeunion/supacloud/issues/2912)) ([6dfbc4e](https://github.com/vibeunion/supacloud/commit/6dfbc4e603894109b49963e9e6ea591f56349e26))
+
+
+### Elegance & Refactoring
+
+* **postrust:** replace PostgREST component naming ([#2914](https://github.com/vibeunion/supacloud/issues/2914)) ([d8b3bd0](https://github.com/vibeunion/supacloud/commit/d8b3bd004cee5ec447a06739ac87555ae7bae687))
+
 ## [0.145.4](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.3...management-api-v0.145.4) (2026-11-30)
 
 
