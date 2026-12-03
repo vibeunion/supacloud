@@ -604,8 +604,8 @@ supacloud release logical_backup_restore --ref abc123 \
   --backup_id logical-full_abc123_<backup-id-suffix> \
   --expected_sha256 <64-lowercase-hex> \
   --restore_confirmation RESTORE_PROJECT:abc123:logical-full_abc123_<backup-id-suffix>:<64-lowercase-hex>
-supacloud release postgrest_status --ref abc123
-supacloud release postgrest_restart --ref abc123
+supacloud release postrust_status --ref abc123
+supacloud release postrust_restart --ref abc123
 supacloud release release_canary_fixture_stage_replay --ref abc123 \
   --subject <central-subject-uuid> --request_id <stage-request-uuid>
 supacloud release release_canary_fixture_disable_replay --ref abc123 \
@@ -639,13 +639,13 @@ read. It never retries a restore. A transport, server, or unreadable-response
 failure is reported as `OUTCOME_UNKNOWN`; read the inventory and investigate
 before any new restore decision.
 
-PostgREST restart reports success only after it receives a matching restart
+Postrust restart reports success only after it receives a matching restart
 receipt and reads back `desired=running`, `actual=running`, and
 `health=healthy`. Both mutating controls follow the normal production
 confirmation and read-only protections.
 
 `release_canary_fixture_stage_replay` performs one non-retried, response-bounded
-call to the fixed `fa_release_canary_fixture_stage` PostgREST RPC with both
+call to the fixed `fa_release_canary_fixture_stage` Postrust RPC with both
 bearer and `apikey` service-role headers. It accepts only canonical subject and
 request UUIDs, requires a strict `staged` and `idempotent=true` four-field
 receipt, and emits only that safe projection. Before and after the call, the CLI
@@ -654,7 +654,7 @@ configured application origin to match its API origin or alias. Production
 confirmation is mandatory.
 
 `release_canary_fixture_disable_replay` performs one non-retried call to the
-fixed `fa_release_canary_fixture_disable` PostgREST RPC using the selected
+fixed `fa_release_canary_fixture_disable` Postrust RPC using the selected
 project's application service-role origin. Its receipt must contain exactly
 `fixtureId`, `state="disabled"`, and a boolean `idempotent`; both the first
 disable (`idempotent=false`) and same-request replay (`idempotent=true`) are
@@ -864,9 +864,9 @@ migrations. Review the baseline for omitted data backfills, reference data,
 extensions, grants, RLS, functions and triggers, replay it in a clean database,
 and archive the original directory until clean replay and remote read-back pass.
 
-Migration applications and DDL executions send PostgREST schema reload
+Migration applications and DDL executions send Postrust schema reload
 notifications (`NOTIFY pgrst_<ref>, 'reload schema'`) so schema changes become
-visible without a manual PostgREST restart. Responses distinguish `notified`
+visible without a manual Postrust restart. Responses distinguish `notified`
 from `notification_failed` and include `ddl_committed=true` when the platform
 can prove the DDL committed. Admin SQL with explicit transaction control or
 indirect `CALL`/`DO` execution omits `ddl_committed`; for

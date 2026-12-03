@@ -42,8 +42,8 @@ describe("Pigsty 4.4 compatibility upgrade", () => {
     expect(script).toContain('migration_required" == "true" || "$env_was_target" != "true"');
     expect(script).toContain("recover_stopped_prepared_analytics");
     expect(script).toContain('run_psql "$ANALYTICS_DB" -1');
-    expect(script).toContain("apply_postgrest_prerequest_compat");
-    expect(script).toContain("check_postgrest_prerequest_compat");
+    expect(script).toContain("apply_postrust_prerequest_compat");
+    expect(script).toContain("check_postrust_prerequest_compat");
     expect(script).toContain("apply_auth_jwt_helpers_compat");
     expect(script).toContain("check_auth_jwt_helpers_compat");
     expect(script).toContain("supacloud:pigsty-4.4-auth-jwt-helpers:v1");
@@ -95,8 +95,8 @@ describe("Pigsty 4.4 compatibility upgrade", () => {
     expect(script).toContain("rolconnlimit = 30");
     expect(script).toContain("PERFORM set_config('request.jwt.claim.role', role_claim, true)");
     expect(script).not.toContain("SET LOCAL ROLE service_role");
-    expect(script).toContain("PostgREST pre-request compatibility");
-    expect(script).toContain("supacloud:pigsty-4.4-postgrest-prerequest:v1");
+    expect(script).toContain("Postrust pre-request compatibility");
+    expect(script).toContain("supacloud:pigsty-4.4-postrust-prerequest:v1");
     expect(script).toContain("p.prosecdef");
     expect(script).toContain("request.jwt.claim.sub");
     expect(script).toContain("request.jwt.claim.email");

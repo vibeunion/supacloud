@@ -38,7 +38,7 @@ describe("canonical SQL module synchronization", () => {
     expect(SQL_MODULES["storage-path-helpers"]).toContain(
       "CREATE OR REPLACE FUNCTION storage.extension(name text)",
     );
-    expect(SQL_MODULES["postgrest-request-context"]).toContain(
+    expect(SQL_MODULES["postrust-request-context"]).toContain(
       "LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog",
     );
     expect(SQL_MODULES["pgmq-public"]).toContain(

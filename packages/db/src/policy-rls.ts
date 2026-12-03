@@ -1,5 +1,5 @@
 /**
- * Project ZModel row policies into PostgreSQL RLS for the PostgREST role.
+ * Project ZModel row policies into PostgreSQL RLS for the Postrust role.
  *
  * The command host role is not this projection. ZenStack still filters that
  * connection, which does not set `request.jwt.claims`. Field-level `@deny`,
@@ -562,7 +562,7 @@ function commandOf(operation: Operation): string {
   return "ALL";
 }
 
-/** Emit RLS for one ZModel. The role defaults to the PostgREST `authenticated` role. */
+/** Emit RLS for one ZModel. The role defaults to the Postrust `authenticated` role. */
 export function emitPolicyRls(source: string, options?: { role?: string }): EmittedPolicyRls {
   const role = options?.role ?? "authenticated";
   if (!ROLE.test(role)) fail("RLS role must be a lowercase identifier");

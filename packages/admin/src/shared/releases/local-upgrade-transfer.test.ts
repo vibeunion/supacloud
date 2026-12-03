@@ -579,10 +579,10 @@ describe("local upgrade remote runner", () => {
         try {
             expect(runCapability("exit 2").exitCode).not.toBe(0);
             const malformed = runCapability("printf 'unexpected launcher identity\\n'");
-            expect(malformed.stderr.toString()).toContain("lacks PostgREST launcher delivery");
+            expect(malformed.stderr.toString()).toContain("lacks Postrust launcher delivery");
             expect(malformed.exitCode).not.toBe(0);
             const success = runCapability(
-                `printf 'SupaCloud PostgREST launcher SHA-256: ${"b".repeat(64)}\\n'`,
+                `printf 'SupaCloud Postrust launcher SHA-256: ${"b".repeat(64)}\\n'`,
             );
             expect(success.stderr.toString()).toBe("");
             expect(success.exitCode).toBe(0);

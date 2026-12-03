@@ -15,7 +15,7 @@ plane:
 | Surface | Lite | Full | Portability rule |
 | --- | --- | --- | --- |
 | Database, migrations, seed and RLS | Single project | Managed PostgreSQL project | Same SQL and project schema are the source of truth |
-| REST/PostgREST and RPC | In-process compatibility handlers | Production PostgREST/project gateway | Same HTTP, SQL, error and header contract |
+| REST/PostgREST and RPC | In-process compatibility handlers | Production Postrust/project gateway | Same HTTP, SQL, error and header contract |
 | Storage | Local/S3-compatible Lite driver | Full platform storage binding | Same `supabase.storage` contract; migrate objects/config separately |
 | Realtime | Lite-compatible runtime | Full Realtime service | Same client channel and authorization contract |
 | Edge Functions | In-process Bun runtime | Full Edge Runtime | Same function entrypoint, environment contract and invocation semantics |

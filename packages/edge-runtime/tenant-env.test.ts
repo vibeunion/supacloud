@@ -268,7 +268,7 @@ describe("tenant env masking guard", () => {
     expect(env.JWT_JWKS).toContain("local-key");
   });
 
-  test("does not expose the shared PostgREST legacy JWK through file fallback", () => {
+  test("does not expose the shared Postrust legacy JWK through file fallback", () => {
     const env = buildFallbackTenantEnv("proj_1", {
       SUPACLOUD_AUTH_RUNTIME_MODE: "shared",
       SUPACLOUD_AUTH_ISSUER: "https://auth-owner.example.com/auth/v1",
@@ -279,13 +279,13 @@ describe("tenant env masking guard", () => {
     expect(env.SUPACLOUD_AUTH_RUNTIME_MODE).toBe("shared");
   });
 
-  test("prefers tenant-local PostgREST port for internal REST fallback", () => {
+  test("prefers tenant-local Postrust port for internal REST fallback", () => {
     expect(normalizeTenantEnv("proj_1", {
       SUPABASE_URL: "https://api.example.com",
-      SUPACLOUD_INTERNAL_POSTGREST_PORT: "3272",
+      SUPACLOUD_INTERNAL_POSTRUST_PORT: "3272",
     })).toEqual(expect.objectContaining({
       SUPACLOUD_INTERNAL_REST_URL: "http://127.0.0.1:3272",
-      SUPACLOUD_INTERNAL_POSTGREST_PORT: "3272",
+      SUPACLOUD_INTERNAL_POSTRUST_PORT: "3272",
     }));
   });
 

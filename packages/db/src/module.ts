@@ -11,7 +11,7 @@ export type TableOperation = (typeof TABLE_OPERATIONS)[number];
 
 /** Explicit database entrypoint for one table operation. */
 export const OPERATION_OWNERS = [
-  'postgrest-data-api',
+  'postrust-data-api',
   'durable-command',
   'governed-sql-rpc',
   'legacy-rpc',

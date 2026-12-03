@@ -242,7 +242,7 @@ const supabase = createClient(
           <div class="p-5 space-y-5">
             <div>
               <h2 class="text-lg font-bold flex items-center gap-2"><Database size={16} /> {selectedEndpoint.table_name}</h2>
-              <p class="text-xs text-muted-foreground mt-1">通过 PostgREST 自动生成的 RESTful API 端点</p>
+              <p class="text-xs text-muted-foreground mt-1">通过 Postrust 自动生成的 RESTful API 端点</p>
             </div>
 
             <!-- HTTP Methods -->

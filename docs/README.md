@@ -59,7 +59,7 @@
 - [Pigsty Backup Operations](./pigsty-backup-operations.md) - pgBackRest inventory verification, PITR planning, and recovery drills ([中文](./pigsty-backup-operations.zh-CN.md))
 - [Observability](./observability.en.md) - VictoriaLogs + in-process collector baseline, Prometheus metrics, and SLO definitions ([中文](./observability.md))
 - [Project Endpoint Projection](./project-endpoint-projection.md) - Fixed endpoint schema, commands, and readiness limitations
-- [PostgREST Runtime Lifecycle](./postgrest-runtime-lifecycle.md) - Component-level PostgREST desired state, pause/resume/status, and reconciliation
+- [Postrust Runtime Lifecycle](./postrust-runtime-lifecycle.md) - Component-level Postrust desired state, pause/resume/status, and reconciliation
 - [pgredis Runtime](./pgredis-runtime.md) - Private cache data plane, control-plane APIs, Web Console operations, and safety boundaries
 - [Control-plane brief outage](./control-plane-outage.md) - Single-node SLO for authenticated REST, Auth, Storage, and Functions while the Management API listener is down
 - [Platform Component Upgrade Notes](./platform-component-upgrade-notes.md) - Breaking changes, migrations, optional features, and rollback notes for current runtime components
@@ -99,9 +99,9 @@
 - [Release Evidence](./release-evidence.md) - A single read-only summary of one immutable delivery target and its separate rollback paths
 - [Route Contract Migration](./route-contract-migration.md) - Schema-first routes, generated client decoding, OpenAPI, and Management API registry migration
 - [Database Governance](./database-governance.md) - RLS/RPC as first-class resources with catalog reconcile and SQL lint (`@supacloud/db`)
-- [Application Platform Primitives](./application-platform-primitives.md) - Custom PostgREST schemas, transactional command receipts, and immutable artifact lineage
+- [Application Platform Primitives](./application-platform-primitives.md) - Custom Postrust schemas, transactional command receipts, and immutable artifact lineage
 - [Rust Platform Adoption and PostgREST Boundary](./adr/2026-11-23-rust-platform-adoption.md) - Rust service baseline, control-plane coordination, and data-plane replacement gates
-- [Unified Data API and PostgREST Retirement](./adr/2026-11-24-postgrest-dataplane-unification.md) - One REST implementation, layered enforcement, switch gates, and rollback boundary
+- [Unified Data API and PostgREST Retirement](./adr/2026-11-24-postrust-dataplane-unification.md) - One REST implementation, layered enforcement, switch gates, and rollback boundary
 
 ## Product Positioning
 

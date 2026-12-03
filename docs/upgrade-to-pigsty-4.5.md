@@ -86,7 +86,7 @@ systemctl --failed
 sudo -u postgres psql -Atqc 'select version();'
 ```
 
-Also verify the Management API, project PostgREST/GoTrue services, Caddy routes, Grafana, backups, and at least one project SDK request.
+Also verify the Management API, project Postrust/GoTrue services, Caddy routes, Grafana, backups, and at least one project SDK request.
 
 For a production claim, also retain a signed isolated restore receipt from
 [`scripts/test-project-restore-drill.ts`](../scripts/test-project-restore-drill.ts)

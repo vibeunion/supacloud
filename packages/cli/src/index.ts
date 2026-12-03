@@ -345,8 +345,8 @@ EXAMPLES
   ${preferredCommand} release logical_backup_create --ref abc123
   ${preferredCommand} release logical_backup_status --ref abc123 --backup_id <backup_id>
   ${preferredCommand} release logical_backup_restore --ref abc123 --backup_id <backup_id> --expected_sha256 <sha256> --restore_confirmation RESTORE_PROJECT:abc123:<backup_id>:<sha256>
-  ${preferredCommand} release postgrest_status --ref abc123
-  ${preferredCommand} release postgrest_restart --ref abc123
+  ${preferredCommand} release postrust_status --ref abc123
+  ${preferredCommand} release postrust_restart --ref abc123
   ${preferredCommand} release release_canary_fixture_stage_replay --ref abc123 --subject <uuid> --request_id <uuid>
   ${preferredCommand} release release_canary_fixture_disable_replay --ref abc123 --fixture_id <uuid> --disable_request_id <uuid> --issuer <issuer-url> --subject <uuid>
   ${preferredCommand} queue stats --queue emails

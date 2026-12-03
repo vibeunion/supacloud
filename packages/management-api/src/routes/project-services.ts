@@ -22,7 +22,7 @@ import {
   getAuthRuntimeManagedError,
 } from "../services/auth-runtime.service";
 import { normalizeProjectRoutingConfig, resolveTenantPorts } from "../utils/project-routing";
-import { postgrestAdminPort } from "../services/tenant-runtime.service";
+import { postrustAdminPort } from "../services/tenant-runtime.service";
 
 async function controlSystemUnit(action: string, unitName: string) {
   return $`systemctl ${action} ${unitName}`.nothrow().quiet();
@@ -251,12 +251,12 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
 
-  // PostgREST runtime status (desired/actual state and last error)
+  // Postrust runtime status (desired/actual state and last error)
   .get(
-    "/:ref/services/postgrest/status",
+    "/:ref/services/postrust/status",
     {
       params: t.Object({ ref: t.String() }),
-      detail: { tags: ["projects"], summary: "Get PostgREST runtime status" },
+      detail: { tags: ["projects"], summary: "Get Postrust runtime status" },
     },
     async ({ params, request }) => {
       const authError = await requireProjectOrAdminAuth(request, params.ref);
@@ -265,14 +265,14 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       if (!project) {
         return status(404, { message: "Project not found" });
       }
-      return tenantRuntimeService.statusPostgrest(params.ref);
+      return tenantRuntimeService.statusPostrust(params.ref);
     },
   )
 
   // Protected proxy for the tenant-local Postrust admin listener. It is never
   // rendered into a public Caddy route.
   .get(
-    "/:ref/postgrest/admin/:endpoint",
+    "/:ref/postrust/admin/:endpoint",
     {
       params: t.Object({
         ref: t.String(),
@@ -293,7 +293,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       if (!ports) return status(503, { message: "Tenant backend not active" });
       let response: Response;
       try {
-        response = await fetch(`http://127.0.0.1:${postgrestAdminPort(ports.pgrstPort)}/${endpoint}`, {
+        response = await fetch(`http://127.0.0.1:${postrustAdminPort(ports.pgrstPort)}/${endpoint}`, {
           signal: AbortSignal.timeout(3_000),
         });
       } catch (error: unknown) {
@@ -372,7 +372,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       }
 
       const projectUnitMap: Record<string, string> = {
-        postgrest: `supacloud-postrust@${ref}`,
+        postrust: `supacloud-postrust@${ref}`,
         rest: `supacloud-postrust@${ref}`,
         dataplane: dataPlaneRuntimeService.unit(ref),
         gotrue: `supacloud-gotrue@${ref}`,
@@ -396,28 +396,28 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
         if (managedError) return status(409, managedError);
       }
 
-      if (service === "postgrest" || service === "rest") {
+      if (service === "postrust" || service === "rest") {
         try {
           const runtime =
             action === "stop" || action === "pause"
-              ? await tenantRuntimeService.pausePostgrest(ref)
+              ? await tenantRuntimeService.pausePostrust(ref)
               : action === "start" || action === "resume"
-                ? await tenantRuntimeService.resumePostgrest(ref)
+                ? await tenantRuntimeService.resumePostrust(ref)
                 : action === "restart"
-                  ? await tenantRuntimeService.restartPostgrest(ref)
-                  : await tenantRuntimeService.statusPostgrest(ref);
+                  ? await tenantRuntimeService.restartPostrust(ref)
+                  : await tenantRuntimeService.statusPostrust(ref);
 
           return {
-            service: "postgrest",
+            service: "postrust",
             action,
             success: action === "status" || runtime.actual !== "error",
             runtime,
-            message: `PostgREST ${action} ${runtime.actual === "error" ? "failed" : "succeeded"}`,
+            message: `Postrust ${action} ${runtime.actual === "error" ? "failed" : "succeeded"}`,
           };
         } catch (err: unknown) {
           set.status = 500;
           return {
-            message: `Failed to ${action} PostgREST: ${err instanceof Error ? err.message : String(err)}`,
+            message: `Failed to ${action} Postrust: ${err instanceof Error ? err.message : String(err)}`,
             code: "500",
           };
         }
@@ -455,7 +455,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       if (action === "pause" || action === "resume" || action === "status") {
         set.status = 400;
         return {
-          message: `Action ${action} is only supported for PostgREST`,
+          message: `Action ${action} is only supported for Postrust`,
           code: "400",
         };
       }

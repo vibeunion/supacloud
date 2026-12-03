@@ -396,10 +396,10 @@ CREATE TABLE IF NOT EXISTS supabase_functions.migrations (
 
 -- 11. Realtime protocol objects are owned by the upstream Realtime migrator.
 
--- 12. PostgREST db-pre-request function (P0-11)
-${SQL_MODULES["postgrest-request-context"]}
+-- 12. Postrust db-pre-request function (P0-11)
+${SQL_MODULES["postrust-request-context"]}
 
--- Modern PostgREST JWT helper functions
+-- Modern Postrust JWT helper functions
 ${SQL_MODULES["auth-jwt-helpers"]}
 
 -- 13. GoTrue internal tracking tables (P1-4, P2-5)

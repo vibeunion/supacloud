@@ -1,7 +1,7 @@
 /**
  * OpenAPI 3.0 document for the Data API root (`GET /rest/v1/`).
  *
- * PostgREST publishes an OpenAPI document there and downstream tooling reads
+ * Postrust publishes an OpenAPI document there and downstream tooling reads
  * it: type generation, CLI introspection, and client SDK scaffolding. The
  * document describes tables, views, columns and RPC entry points — it is a
  * capability report, not a promise that every operator is implemented.
@@ -14,7 +14,7 @@ export interface OpenApiOptions {
   schema: string
   /**
    * Role the verified JWT selected. The document lists only objects that role
-   * may reach, matching PostgREST: an `anon` caller must not learn the shape of
+   * may reach, matching Postrust: an `anon` caller must not learn the shape of
    * tables it cannot read.
    */
   role: string
@@ -209,7 +209,7 @@ function functionPaths(fn: FunctionInfo): Record<string, JsonSchema> {
 /**
  * Build the OpenAPI document for one schema.
  *
- * The document lists the negotiated schema only, matching PostgREST: a client
+ * The document lists the negotiated schema only, matching Postrust: a client
  * that asks for `Accept-Profile: graphql_public` sees that schema's surface.
  */
 export async function buildRestOpenApiDocument(

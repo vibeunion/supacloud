@@ -11,7 +11,7 @@ either client consumes a GraphQL schema generated from ZenStack. Hosted
 | Piece | Owner | What it is not |
 | --- | --- | --- |
 | Schema the model edits | ZenStack ZModel, through `@supacloud/db-zenstack` | A second policy engine, ledger, or connection router |
-| REST execution | `postgrest`, `postrust`, or `lite` | The schema owner |
+| REST execution | `postrust` or `lite` | The schema owner |
 | Public GraphQL | Postrust Hasura at `/graphql/v1` | A generated SDL file. Lite reads use the same dialect and record `lite-graphql-read-limits`. |
 | Enforcement | PostgreSQL `GRANT` and RLS for `anon`, `authenticated`, and `service_role` | A rename of those roles, or of `supabase_auth_admin` / `supabase_admin` |
 | Identity | Verified GoTrue JWT, then the token role inside the transaction | A second auth store |
@@ -59,7 +59,7 @@ the catalog does not select it.
   "role": "authenticated",
   "catalog": {
     "schema": "zenstack/schema.zmodel",
-    "restExecution": "postgrest"
+    "restExecution": "postrust"
   },
   "migrations": ["migrations/001.sql"]
 }
@@ -68,8 +68,8 @@ the catalog does not select it.
 `schema` is one self-contained `.zmodel` file inside `rootDir`. Imports are
 not expanded. A `datasource` block, when present, must set provider
 `postgresql`. `restExecution` names the PostgREST-compatible REST process.
-`servesPublicRest` is true only for `postgrest`. `lite` and `postrust` stay
-false in this catalog version. That flag is not the hosted REST deployment
+`servesPublicRest` is true only for `postrust`; `lite` stays false in this
+catalog version. That flag is not the hosted REST deployment
 record: public `/rest/v1` already runs pinned Postrust. Recording `postrust`
 does not store the SDK parity run. The command
 writes `data-catalog.json`
@@ -106,7 +106,7 @@ every document so a missing key cannot be read as completed work.
 
 | Gap | Still true |
 | --- | --- |
-| `rest-types-not-generated-from-catalog` | PostgREST `Database` types and OpenAPI still come from their existing snapshots. This catalog does not generate them. |
+| `rest-types-not-generated-from-catalog` | PostgREST-compatible `Database` types and OpenAPI still come from their existing snapshots. This catalog does not generate them. |
 | `graphql-sdl-not-generated-from-catalog` | There is no ZModel-to-GraphQL generator. Role-scoped snapshots remain an export of `/graphql/v1`, not a file this catalog writes. |
 | `grants-not-emitted-from-catalog` | `GRANT` is reviewed SQL. The catalog does not emit it. |
 | `field-level-deny-not-projected` | Field-level `@deny` is not column privilege SQL. |

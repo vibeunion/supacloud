@@ -4,7 +4,7 @@ import { config } from "../config";
 export const ATTESTED_REVISION_PATTERN = /^hmac-sha256:[a-f0-9]{64}$/;
 
 function attestedRevision(
-  domain: "runtime-env" | "postgrest-config",
+  domain: "runtime-env" | "postrust-config",
   projectRef: string,
   canonicalPayload: string,
 ): string {
@@ -46,15 +46,15 @@ export function edgeRuntimeEnvProof(
   return `hmac-sha256:${digest}`;
 }
 
-export function canonicalPostgrestConfig(content: string): string {
+export function canonicalPostrustConfig(content: string): string {
   return `${content.replace(/\n*$/, "")}\n`;
 }
 
-export function postgrestConfigRevision(projectRef: string, content: string): string {
+export function postrustConfigRevision(projectRef: string, content: string): string {
   return attestedRevision(
-    "postgrest-config",
+    "postrust-config",
     projectRef,
-    canonicalPostgrestConfig(content),
+    canonicalPostrustConfig(content),
   );
 }
 

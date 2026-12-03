@@ -22,7 +22,7 @@ usage() {
 Usage: install.sh [options]
 
 Installs the single-node SupaCloud profile using Podman Quadlet and systemd.
-It provisions the bundled PostgreSQL, Caddy, GoTrue, PostgREST, Realtime,
+It provisions the bundled PostgreSQL, Caddy, GoTrue, Postrust, Realtime,
 Management API, Edge Runtime, pgredis runtime and VictoriaLogs components.
 
 Options:

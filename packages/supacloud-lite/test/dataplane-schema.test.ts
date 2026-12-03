@@ -85,7 +85,7 @@ describe('root OpenAPI document', () => {
     expect(first).toBe(second)
   })
 
-  test('mirrors PostgREST by answering the document on the root path too', async () => {
+  test('mirrors Postrust by answering the document on the root path too', async () => {
     const response = await request('/')
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ openapi: '3.0.3' })
@@ -190,7 +190,7 @@ describe('schema reload', () => {
     expect((await request('/rest/v1/dp_order?select=id')).status).toBe(200)
 
     // A new table is invisible until the cache is invalidated; this is the
-    // cross-process case the PostgREST `reload schema` NOTIFY covers.
+    // cross-process case the Postrust `reload schema` NOTIFY covers.
     await db.exec('create table public.dp_note (id integer primary key, body text)')
     const beforeReload = await request('/rest/v1/dp_note')
     expect(beforeReload.status).toBeGreaterThanOrEqual(400)

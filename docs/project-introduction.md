@@ -50,7 +50,7 @@ SupaCloud 是一个**可自托管的多项目应用平台**。它让团队在自
 每个项目默认拥有：
 
 - 独立数据库 `supa_<ref>` 与独立数据库角色；
-- 独立 PostgREST / GoTrue 进程与端口；
+- 独立 Postrust / GoTrue 进程与端口；
 - 独立 JWT Secret，形成认证密码学边界；
 - 独立 Caddy 路由、域名、CORS 与限流；
 - 独立 Storage 命名空间，或独立 S3 绑定；
@@ -196,7 +196,7 @@ SupaCloud 的文档反复区分：
 
 | 自托管常见缺口 | SupaCloud 的回答 |
 | --- | --- |
-| 多项目数据库与运行时如何隔离 | 每个项目独立的 `supa_<ref>` 数据库、PostgREST/GoTrue 进程、JWT 密钥和路由 |
+| 多项目数据库与运行时如何隔离 | 每个项目独立的 `supa_<ref>` 数据库、Postrust/GoTrue 进程、JWT 密钥和路由 |
 | 项目如何创建、暂停、恢复、重启、删除 | Management API 提供项目生命周期与组件级控制 |
 | 项目域名、TLS、CORS、限流如何管理 | Caddy Admin API 驱动的网关，按项目动态发布路由 |
 | 前端和函数如何发布、回滚、验证 | 不可变发布物、激活版本、读回与对账 |
@@ -282,7 +282,7 @@ SupaCloud 的目标是**项目级协议与工作流兼容**，不是复刻 Supab
 └───────┬──────────┬───────────┘   └────────────┬─────────────────────┘
         │          │                            │ 项目作用域能力
 ┌───────▼───┐ ┌────▼──────────┐        ┌────────▼─────────────────────┐
-│ PostgREST │ │ GoTrue        │        │ pgredis-runtime              │
+│ Postrust │ │ GoTrue        │        │ pgredis-runtime              │
 │ 每项目实例 │ │ 每项目/共享   │        │ 租户连接池 + L1 + NOTIFY     │
 └───────┬───┘ └────┬──────────┘        └────────┬─────────────────────┘
         │          │                            │
@@ -314,7 +314,7 @@ SupaCloud 的目标是**项目级协议与工作流兼容**，不是复刻 Supab
 
 **数据面**承载项目流量：
 
-- Caddy → PostgREST / GoTrue / Storage / Functions / Realtime；
+- Caddy → Postrust / GoTrue / Storage / Functions / Realtime；
 - 每项目 PostgreSQL 数据库；
 - Edge Runtime 函数执行；
 - pgredis 私有缓存数据面；
@@ -391,16 +391,16 @@ SupaCloud 刻意区分三个本地命令面，避免“一个 CLI 包办所有�
 
 把网关配置纳入控制面后，项目创建、域名变更、限流调整都可以通过 API 完成，并留下可审计的状态。
 
-### 7.5 PostgREST 与 GoTrue 运行时
+### 7.5 Postrust 与 GoTrue 运行时
 
-每个项目默认拥有自己的 PostgREST 与 GoTrue 进程：
+每个项目默认拥有自己的 Postrust 与 GoTrue 进程：
 
 - 通过 systemd 模板单元动态启动；
-- 使用确定性端口段（PostgREST 从 3100 起，GoTrue 从 4100 起）；
+- 使用确定性端口段（Postrust 从 3100 起，GoTrue 从 4100 起）；
 - 连接项目独立数据库 `supa_<ref>`；
 - 使用项目独立 `JWT_SECRET`，形成密码学隔离；
-- PostgREST 具备独立的暂停、恢复、状态和重启生命周期；
-- PostgREST 的 desired state 存储在项目元数据中，由运行时 worker 对账到实际 systemd 状态。
+- Postrust 具备独立的暂停、恢复、状态和重启生命周期；
+- Postrust 的 desired state 存储在项目元数据中，由运行时 worker 对账到实际 systemd 状态。
 
 Auth 支持两种显式模式：
 
@@ -589,7 +589,7 @@ Lite 适合本地开发、小规模单项目和边缘部署，但不能作为 Fu
 | 控制面框架 | Elysia 2 beta、TypeBox、OpenAPI |
 | Web 控制台 | SvelteKit 3、Svelte 5、Vite 8、Tailwind CSS 4、bits-ui、`@svadmin/*` |
 | 数据库 | PostgreSQL 18（Pigsty 4.5.0 基线）、PGlite（Lite） |
-| 数据库 API | PostgREST、Postrust Hasura GraphQL、pg-meta 风格元数据 API |
+| 数据库 API | Postrust REST、Postrust Hasura GraphQL、pg-meta 风格元数据 API |
 | 认证 | GoTrue、项目级 OAuth 2.1 / OIDC、JWT/JWKS、MFA、SSO、中国区 OAuth |
 | 网关 | Caddy + Admin API、自动 HTTPS、CORS、限流 |
 | 边缘函数 | Bun + Elysia Worker Thread Pool、Deno 兼容层 |
@@ -664,7 +664,7 @@ supacloud/
 3. 创建项目记录与稳定项目 ref；
 4. 创建独立数据库 `supa_<ref>`、角色与凭据；
 5. 生成项目 JWT、API Key、Auth 配置；
-6. 启动/生成 PostgREST 与 GoTrue 运行时；
+6. 启动/生成 Postrust 与 GoTrue 运行时；
 7. 通过 Caddy Admin API 发布项目路由；
 8. 初始化 Storage 元数据与默认 bucket；
 9. 读回数据库、运行时、路由与健康状态；
@@ -751,7 +751,7 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh |
 
 ### 11.2 Docker Compose 自托管
 
-`docker/self-host` 提供官方 Compose 形态，包含 PostgreSQL、GoTrue、PostgREST、Management API、Caddy、VictoriaLogs 等组件。它适合希望以容器方式体验或部署的用户，但与原生 systemd 基线有不同边界：
+`docker/self-host` 提供官方 Compose 形态，包含 PostgreSQL、GoTrue、Postrust、Management API、Caddy、VictoriaLogs 等组件。它适合希望以容器方式体验或部署的用户，但与原生 systemd 基线有不同边界：
 
 - 日志持久化范围不同；
 - 部分主机级能力不可用；
@@ -869,7 +869,7 @@ supacloud-cli database query --sql "select now()"
 - 每项目独立数据库 `supa_<ref>`；
 - 独立数据库角色与凭据；
 - 独立 JWT Secret（Local Auth 模式）；
-- PostgREST/GoTrue 独立进程与端口；
+- Postrust/GoTrue 独立进程与端口；
 - Caddy 按项目路由，拒绝跨项目 Host/Key 混用；
 - Storage 从可信来源解析租户并拒绝不一致；
 - Edge Worker 只获得请求级、项目作用域能力。

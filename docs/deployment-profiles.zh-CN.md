@@ -72,7 +72,7 @@ Patroni、集群故障转移或多节点声明。
 supacloud.target
   ├── caddy
   ├── management-api
-  ├── postgrest
+  ├── postrust
   ├── gotrue
   ├── realtime
   ├── edge-runtime

@@ -2,7 +2,7 @@
  * Data plane runtime observations for a project.
  *
  * This is the phase-2 control surface skeleton described by
- * `docs/adr/2026-11-24-postgrest-dataplane-unification.md`: it reports observed
+ * `docs/adr/2026-11-24-postrust-dataplane-unification.md`: it reports observed
  * state and can stop a stale unit, but it does not provision or start one.
  * Starting requires generated configuration and a persisted port, which do not
  * exist yet; pretending otherwise would create a second, untracked data path.
@@ -194,7 +194,7 @@ export const dataPlaneRuntimeService = {
   /**
    * Stop a data plane unit and record the desired state.
    *
-   * Stopping is safe: it removes a listener and leaves PostgREST untouched, so
+   * Stopping is safe: it removes a listener and leaves Postrust untouched, so
    * it is also the rollback action while both planes coexist.
    */
   async stop(projectRef: string): Promise<DataPlaneRuntimeStatus> {
@@ -220,7 +220,7 @@ export const dataPlaneRuntimeService = {
     if (!config.dataPlaneEnabled) {
       throw new DataPlaneUnavailableError(
         "DATA_PLANE_DISABLED",
-        "Data plane is disabled (DATA_PLANE_ENABLED=false); PostgREST remains the project REST data plane",
+        "Data plane is disabled (DATA_PLANE_ENABLED=false); Postrust remains the project REST data plane",
       );
     }
     // Enabled but unprovisioned is a different operator problem than disabled,

@@ -21,7 +21,7 @@ PostgreSQL 扩展，哪些已经成为可运维的项目能力。
 | 定时任务 / Cron | 已具备 | 全量平台使用 `scheduled_functions`、`scheduled_jobs` 投影和 run ledger；Lite 提供 `pg_cron` 兼容服务。 | 保持“跨项目函数调度”和“数据库本地 SQL cron”两条边界，并完善时区、补跑和多实例验收。 |
 | `pg_net` / Webhooks | 已具备 | Outbox、Webhook delivery worker、网络限制和 Lite `NetService` 已存在。 | 增加按项目的出站域名、并发、超时和费用预算可观测性。 |
 | Realtime | 已具备 | 项目数据面包含 Realtime；有自动附加触发器、通知 payload 和任务进度回退路径。 | 继续以 outbox/任务状态为事实源，Realtime 只作为通知通道。 |
-| `pg_graphql` | 已具备 | `pg_graphql` 可选启用；启用时会修复 `graphql_public` 入口、角色权限和 PostgREST schema reload。见 `docs/graphql-project-enablement.md`。 | 保持可选；补充查询深度/复杂度预算和持久化查询策略，不迁移业务写入真相源。 |
+| `pg_graphql` | 已具备 | `pg_graphql` 可选启用；启用时会修复 `graphql_public` 入口、角色权限和 Postrust schema reload。见 `docs/graphql-project-enablement.md`。 | 保持可选；补充查询深度/复杂度预算和持久化查询策略，不迁移业务写入真相源。 |
 | `pgvector` 基础能力 | 部分具备 | PostgreSQL 镜像安装并初始化 `vector`；CLI 有向量列和 HNSW 示例。 | 提供正式的项目模板、维度/索引限制、RLS 安全的匹配 RPC、迁移检查和基准验收。 |
 | 向量 + 全文混合检索 | 部分具备 | `storage-vector.service.ts` 是 Storage Vectors 兼容的 exact-scan 数据面；`docs/pgvector-hybrid-search.md` 新增了 `pgvector` + `tsvector`/GIN + `pg_trgm` + RRF starter。 | 仍需由具体项目落迁移、接入 Embedding Worker，并完成 RLS、陈旧任务和目标数据量基准验收。 |
 | AI 模型与 Edge Functions | 部分具备 | Edge Functions、后台任务、Supabase JS 兼容入口和 `/v1/chat/completions` 代理已有；代理现在写入管理员可读的 AI 用量/成本账本。 | 流式响应仍只能记录请求级用量，模型提供方适配器、精确流式 token 统计和敏感输入脱敏仍需按业务接入。 |

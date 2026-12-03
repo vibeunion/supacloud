@@ -27,7 +27,7 @@ function receipt(): ApplicationDeployResult {
             mutation_id: mutationId, release_id: request.release_id, manifest_sha256: "e".repeat(64),
             plan_sha256: request.expected_plan_sha256, backup_id: null,
             before_ledger_digest: "f".repeat(64), after_ledger_digest: "f".repeat(64),
-            applied_versions: [], schema_reloaded: false, postgrest_healthy: true,
+            applied_versions: [], schema_reloaded: false, postrust_healthy: true,
         },
         web: { deployment_id: "web", release_id: request.web_release.release_id, activation_id: activationId, replayed: false },
     };
@@ -66,7 +66,7 @@ test("submits one exact request, including reviewed digests, and accepts only a 
     expect(result.isError).not.toBe(true);
     expect(JSON.parse(result.content[0]!.text)).toMatchObject({
         ok: true, deployment_id: mutationId, release_id: request.release_id,
-        backend_receipt: { postgrest_healthy: true },
+        backend_receipt: { postrust_healthy: true },
     });
     expect(fixture.calls).toEqual([{
         method: "POST", path: "/v1/projects/demo/environments/test/deployments",
@@ -89,7 +89,7 @@ const invalidReceipts: Array<[string, (value: ApplicationDeployResult) => unknow
     ["configuration", value => ({ ...value, configuration_id: activationId })],
     ["plan", value => ({ ...value, plan_sha256: "c".repeat(64) })],
     ["backend identity", value => ({ ...value, backend_receipt: { ...value.backend_receipt, project_ref: "other" } })],
-    ["backend health", value => ({ ...value, backend_receipt: { ...value.backend_receipt, postgrest_healthy: false } })],
+    ["backend health", value => ({ ...value, backend_receipt: { ...value.backend_receipt, postrust_healthy: false } })],
     ["migration backup", value => ({ ...value, backend_receipt: { ...value.backend_receipt, applied_versions: ["1"] } })],
     ["missing web", value => { const { web: _web, ...rest } = value; return rest; }],
     ["wrong web", value => ({ ...value, web: { ...value.web, release_id: "c".repeat(64) } })],

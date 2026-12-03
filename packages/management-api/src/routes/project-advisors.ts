@@ -21,7 +21,7 @@ type ErrorRate = {
 type TableRow = { schema: string; table: string; rls_enabled: boolean; rls_forced: boolean };
 
 function serviceMatches(service: ErrorRate["service"], logService: string): boolean {
-  if (service === "data_api") return ["data_api", "api", "postgrest"].includes(logService);
+  if (service === "data_api") return ["data_api", "api", "postrust"].includes(logService);
   if (service === "edge_functions") return ["edge-function", "edge_functions", "functions", "functions-runtime"].includes(logService);
   return logService === service;
 }

@@ -438,7 +438,7 @@
           <div class="rounded-lg border p-3 space-y-1">
             <span class="font-semibold text-foreground text-sm">API 端点</span>
             <p class="font-mono text-[11px]">{projectRef}.api.{baseDomain}</p>
-            <p>所有 PostgREST/GoTrue/Storage/Realtime 请求经由 Caddy 网关路由</p>
+            <p>所有 Postrust/GoTrue/Storage/Realtime 请求经由 Caddy 网关路由</p>
           </div>
           <div class="rounded-lg border p-3 space-y-1">
             <span class="font-semibold text-foreground text-sm">Studio 控制台</span>

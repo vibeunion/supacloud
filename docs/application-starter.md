@@ -166,7 +166,7 @@ The explicit `--template command` reference contains:
   in default check/build;
 - three separated framework packages, TypeScript configuration and strict compiler capabilities;
 - a typed review feature with a state specification, route schemas and static AOP;
-- PostgREST / `@supabase/supabase-js` as the default read path; GraphQL query
+- Postrust / `@supabase/supabase-js` as the default read path; GraphQL query
   contracts remain an explicit opt-in (see [GraphQL Query Contracts](./graphql-query-contracts.md));
 - a loopback-only memory demo and regression tests for permissions, idempotency,
   transaction rollback, state/version conflicts and absent runtime adapters;

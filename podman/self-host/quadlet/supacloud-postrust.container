@@ -1,0 +1,23 @@
+[Unit]
+PartOf=supacloud.target supacloud-postgres.service
+Description=SupaCloud Postrust REST
+Requires=supacloud-postgres.service
+After=supacloud-postgres.service
+
+[Container]
+Image=localhost/supacloud-postrust:local
+ContainerName=supacloud-postrust
+Network=supacloud.network
+NetworkAlias=postrust
+Environment=PGRST_COMPAT_MODE=true
+Environment=PGRST_DB_CHANNEL=pgrst
+Environment=PGRST_DB_CHANNEL_ENABLED=true
+EnvironmentFile=/etc/supacloud/postrust.env
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=300
+
+[Install]
+WantedBy=supacloud.target

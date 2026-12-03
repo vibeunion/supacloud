@@ -33,7 +33,7 @@ describe("TenantRuntimeService port synchronization", () => {
     expect(persistPorts).toBeGreaterThan(gotrueEnvWrite);
   });
 
-  test("checks both GoTrue env and PostgREST conf files for port conflicts", () => {
+  test("checks both GoTrue env and Postrust conf files for port conflicts", () => {
     const source = sourceFile("src/services/tenant-runtime.service.ts");
 
     expect(source).toContain('file.endsWith("_gotrue.env")');

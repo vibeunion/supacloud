@@ -21,7 +21,7 @@ Comparing `conf/supabase.yml` at `v4.5.0` and `v4.6.0`, four changes affect a Su
 | Upstream change | Why it matters |
 | --- | --- |
 | `pg_extensions` catalog and package set move to 625 entries, pgrx **0.19.3**, PostGIS **3.7.0**, pgvector **0.8.7**, TimescaleDB **2.31.0**, DocumentDB **1.0** | Existing tenant databases keep their installed extension versions until an explicit `ALTER EXTENSION ... UPDATE`. Read back `extversion` for `postgis`, `vector`, `pgmq`, `pg_net`, `supautils`, `pgsodium`, `vault`, and `wrappers` after the playbook run. |
-| `supabase_etl_admin` gains `bypassrls: true` | The native installer and upgrade keep this role at `bypassrls: false` in the stock `supabase` inventory. Operators applying the legacy template separately must review the grant; PostgREST/RPC paths must not use this role. |
+| `supabase_etl_admin` gains `bypassrls: true` | The native installer and upgrade keep this role at `bypassrls: false` in the stock `supabase` inventory. Operators applying the legacy template separately must review the grant; Postrust/RPC paths must not use this role. |
 | The `postgres` database gains `app.settings.jwt_exp: 3600` | Additive GUC used by the legacy Supabase stack. SupaCloud does not read it; keep the Management API's own JWT expiry settings authoritative. |
 | Docker-network `pg_hba` rules widen from `172.17.0.0/16` to `172.16.0.0/12` for `postgres` and `_supabase` | The native installer and upgrade keep the two stock rules at `172.17.0.0/16` before Pigsty renders `pg_hba.conf`. Review custom and legacy rules separately. Tenant HBA pairing (`ensure_pigsty_tenant_hba_rule`) still scopes tenant logins independently. |
 
@@ -109,7 +109,7 @@ root-owned leftover aborts the full backup with `[041] Permission denied`. See
 [Pigsty Backup Operations](./pigsty-backup-operations.md#repository-transport-and-pgdata-prerequisites)
 for the repository transport checks that also belong to this step.
 
-Also verify the Management API, project PostgREST/GoTrue services, Caddy routes, Grafana, backups, and at least one project SDK request. Re-check `pg_hba.conf` for leftover `172.16.0.0/12` rules and for the re-applied tenant `samerole` + reject pairing.
+Also verify the Management API, project Postrust/GoTrue services, Caddy routes, Grafana, backups, and at least one project SDK request. Re-check `pg_hba.conf` for leftover `172.16.0.0/12` rules and for the re-applied tenant `samerole` + reject pairing.
 
 For a production claim, also retain a signed isolated restore receipt from
 [`scripts/test-project-restore-drill.ts`](../scripts/test-project-restore-drill.ts)

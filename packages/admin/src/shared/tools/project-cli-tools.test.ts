@@ -143,7 +143,7 @@ function runtimeSnapshot(projectRef = "project-ref"): ProjectRuntimeSnapshot {
             matches_desired: true,
             loaded_at: "2026-08-11T00:00:00.000Z",
         },
-        postgrest: {
+        postrust: {
             desired_revision: RUNTIME_REVISION,
             loaded_revision: RUNTIME_REVISION,
             attestation_state: "loaded",
@@ -1024,7 +1024,7 @@ describe("admin project runtime snapshot", () => {
             { ...valid, project_ref: secretMarker },
             { ...valid, captured_at: secretMarker },
             { ...valid, secrets: { ...valid.secrets, env_proof: secretMarker } },
-            { ...valid, postgrest: { ...valid.postgrest, Authorization: secretMarker } },
+            { ...valid, postrust: { ...valid.postrust, Authorization: secretMarker } },
         ];
 
         for (const payload of invalidPayloads) {
@@ -1046,16 +1046,16 @@ describe("admin project runtime snapshot", () => {
             { ...valid, secrets: { ...valid.secrets, loaded_at: "2026-08-11 00:00:00" } },
             { ...valid, secrets: { ...valid.secrets, load_state: "not_loaded" } },
             { ...valid, secrets: { ...valid.secrets, matches_desired: false } },
-            { ...valid, postgrest: { ...valid.postgrest, port: 0 } },
-            { ...valid, postgrest: { ...valid.postgrest, unit: "supacloud-postrust@other-ref" } },
-            { ...valid, postgrest: { ...valid.postgrest, attestation_state: "stale" } },
-            { ...valid, postgrest: { ...valid.postgrest, loaded_at: "not-an-iso-timestamp" } },
+            { ...valid, postrust: { ...valid.postrust, port: 0 } },
+            { ...valid, postrust: { ...valid.postrust, unit: "supacloud-postrust@other-ref" } },
+            { ...valid, postrust: { ...valid.postrust, attestation_state: "stale" } },
+            { ...valid, postrust: { ...valid.postrust, loaded_at: "not-an-iso-timestamp" } },
         ];
 
         for (const payload of invalidPayloads) await expectInvalidRuntimeSnapshot(payload);
     });
 
-    test("rejects hostile cross-field projections of stale secrets and loaded PostgREST", async () => {
+    test("rejects hostile cross-field projections of stale secrets and loaded Postrust", async () => {
         const canonicalSnapshot = runtimeSnapshot();
         const staleSecrets = {
             ...canonicalSnapshot.secrets,
@@ -1065,33 +1065,33 @@ describe("admin project runtime snapshot", () => {
         const invalidPayloads = [
             { ...canonicalSnapshot, secrets: { ...staleSecrets, matches_desired: true } },
             { ...canonicalSnapshot, secrets: { ...staleSecrets, matches_desired: null } },
-            { ...canonicalSnapshot, postgrest: { ...canonicalSnapshot.postgrest, actual: "stopped" } },
-            { ...canonicalSnapshot, postgrest: { ...canonicalSnapshot.postgrest, actual: "starting" } },
-            { ...canonicalSnapshot, postgrest: { ...canonicalSnapshot.postgrest, actual: "error" } },
-            { ...canonicalSnapshot, postgrest: { ...canonicalSnapshot.postgrest, health: "unhealthy" } },
-            { ...canonicalSnapshot, postgrest: { ...canonicalSnapshot.postgrest, health: "unknown" } },
-            { ...canonicalSnapshot, postgrest: { ...canonicalSnapshot.postgrest, loaded_at: null } },
+            { ...canonicalSnapshot, postrust: { ...canonicalSnapshot.postrust, actual: "stopped" } },
+            { ...canonicalSnapshot, postrust: { ...canonicalSnapshot.postrust, actual: "starting" } },
+            { ...canonicalSnapshot, postrust: { ...canonicalSnapshot.postrust, actual: "error" } },
+            { ...canonicalSnapshot, postrust: { ...canonicalSnapshot.postrust, health: "unhealthy" } },
+            { ...canonicalSnapshot, postrust: { ...canonicalSnapshot.postrust, health: "unknown" } },
+            { ...canonicalSnapshot, postrust: { ...canonicalSnapshot.postrust, loaded_at: null } },
         ];
 
         for (const payload of invalidPayloads) await expectInvalidRuntimeSnapshot(payload);
     });
 
-    test("rejects impossible stale PostgREST runtime projections", async () => {
+    test("rejects impossible stale Postrust runtime projections", async () => {
         const valid = runtimeSnapshot();
-        const stalePostgrest = {
-            ...valid.postgrest,
+        const stalePostrust = {
+            ...valid.postrust,
             loaded_revision: `hmac-sha256:${"b".repeat(64)}`,
             attestation_state: "stale",
             matches_desired: false,
         };
         const invalidPayloads = [
-            { ...valid, postgrest: { ...stalePostgrest, actual: "stopped", health: "unknown" } },
-            { ...valid, postgrest: { ...stalePostgrest, actual: "starting", health: "unknown" } },
-            { ...valid, postgrest: { ...stalePostgrest, health: "unknown" } },
-            { ...valid, postgrest: { ...stalePostgrest, health: "unhealthy" } },
-            { ...valid, postgrest: { ...stalePostgrest, actual: "error", health: "healthy" } },
-            { ...valid, postgrest: { ...stalePostgrest, loaded_revision: null, matches_desired: null } },
-            { ...valid, postgrest: { ...stalePostgrest, loaded_at: null } },
+            { ...valid, postrust: { ...stalePostrust, actual: "stopped", health: "unknown" } },
+            { ...valid, postrust: { ...stalePostrust, actual: "starting", health: "unknown" } },
+            { ...valid, postrust: { ...stalePostrust, health: "unknown" } },
+            { ...valid, postrust: { ...stalePostrust, health: "unhealthy" } },
+            { ...valid, postrust: { ...stalePostrust, actual: "error", health: "healthy" } },
+            { ...valid, postrust: { ...stalePostrust, loaded_revision: null, matches_desired: null } },
+            { ...valid, postrust: { ...stalePostrust, loaded_at: null } },
         ];
 
         for (const payload of invalidPayloads) await expectInvalidRuntimeSnapshot(payload);
@@ -1107,14 +1107,14 @@ describe("admin project runtime snapshot", () => {
         });
         await expectInvalidRuntimeSnapshot({
             ...valid,
-            postgrest: { ...valid.postgrest, loaded_at: futureLoadedAt },
+            postrust: { ...valid.postrust, loaded_at: futureLoadedAt },
         });
     });
 
     test("accepts canonical stale, unavailable, and unverified states", async () => {
         const valid = runtimeSnapshot();
-        const stalePostgrest = {
-            ...valid.postgrest,
+        const stalePostrust = {
+            ...valid.postrust,
             loaded_revision: `hmac-sha256:${"b".repeat(64)}`,
             attestation_state: "stale" as const,
             matches_desired: false,
@@ -1152,8 +1152,8 @@ describe("admin project runtime snapshot", () => {
             },
             {
                 ...valid,
-                postgrest: {
-                    ...valid.postgrest,
+                postrust: {
+                    ...valid.postrust,
                     loaded_revision: null,
                     attestation_state: "unverified_legacy",
                     matches_desired: null,
@@ -1161,8 +1161,8 @@ describe("admin project runtime snapshot", () => {
             },
             {
                 ...valid,
-                postgrest: {
-                    ...valid.postgrest,
+                postrust: {
+                    ...valid.postrust,
                     loaded_revision: null,
                     attestation_state: "stopped",
                     matches_desired: null,
@@ -1172,10 +1172,10 @@ describe("admin project runtime snapshot", () => {
                     loaded_at: null,
                 },
             },
-            { ...valid, postgrest: stalePostgrest },
+            { ...valid, postrust: stalePostrust },
             {
                 ...valid,
-                postgrest: { ...stalePostgrest, actual: "error" as const, health: "unhealthy" as const },
+                postrust: { ...stalePostrust, actual: "error" as const, health: "unhealthy" as const },
             },
         ];
 
@@ -1212,7 +1212,7 @@ describe("admin project services", () => {
         expect(schemaEnumValues(schema.action)).toContain("services");
         expect(schemaEnumValues(schema.action)).toContain("service_control");
         expect(schemaEnumValues(schema.service)).toEqual([
-            "postgrest", "gotrue", "storage", "postgresql", "realtime", "gateway",
+            "postrust", "gotrue", "storage", "postgresql", "realtime", "gateway",
         ]);
         expect(schemaEnumValues(schema.service_action)).toEqual([
             "start", "stop", "restart", "pause", "resume", "status",
@@ -1402,7 +1402,7 @@ describe("admin project service control", () => {
             },
         });
         const supportedActions = {
-            postgrest: ["start", "stop", "restart", "pause", "resume", "status"],
+            postrust: ["start", "stop", "restart", "pause", "resume", "status"],
             gotrue: ["start", "stop", "restart"],
             storage: ["start", "stop", "restart"],
             postgresql: ["start", "stop", "restart"],
@@ -1423,7 +1423,7 @@ describe("admin project service control", () => {
         }
 
         expect(requestedPaths).toHaveLength(21);
-        expect(requestedPaths).toContain("/v1/projects/project-ref/services/postgrest/status");
+        expect(requestedPaths).toContain("/v1/projects/project-ref/services/postrust/status");
         expect(requestedPaths).toContain("/v1/projects/project-ref/services/gateway/restart");
     });
 

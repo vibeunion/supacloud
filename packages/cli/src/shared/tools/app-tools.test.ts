@@ -512,9 +512,9 @@ describe("app tools", () => {
         expect(pack.allowedDependencies.peerDependencies).toEqual(["react"]);
         expect(pack.commands.doctor).toContain("app doctor");
         expect(pack.commands.fix).toBe("supacloud app fix --fix <fix.json>");
-        expect(pack.defaults.readTransport).toBe("postgrest-supabase-js");
+        expect(pack.defaults.readTransport).toBe("postrust-supabase-js");
         expect(pack.defaults.writeTransport).toEqual({
-            ordinaryCrud: "postgrest-supabase-js",
+            ordinaryCrud: "postrust-supabase-js",
             compilerLane: "model-command",
             governedSql: "governed-sql",
             legacyRpc: "legacy-rpc",
@@ -527,7 +527,7 @@ describe("app tools", () => {
         const modulePack = JSON.parse(module.content[0].text);
         expect(modulePack.subject).toBe("case");
         expect(modulePack.conventions.writeTransport).toEqual(pack.defaults.writeTransport);
-        expect(modulePack.conventions.readTransport).toBe("postgrest-supabase-js");
+        expect(modulePack.conventions.readTransport).toBe("postrust-supabase-js");
         expect(modulePack.modules.map((entry: { name: string }) => entry.name))
             .toEqual(expect.arrayContaining(["case", "audit"]));
         expect(modulePack.relatedModules.imports).toEqual(expect.arrayContaining(["audit"]));

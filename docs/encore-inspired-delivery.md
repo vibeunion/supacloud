@@ -2178,7 +2178,7 @@ writes remain unmounted and overall delivery remains PARTIAL.
 ### Platform Follow-Up: Live Queue Transport
 
 On 2026-09-27, `tests/fixtures/platform-queue-smoke.ts` passed against the
-same dedicated VM and tenant using real PGMQ, PostgREST and Management API.
+same dedicated VM and tenant using real PGMQ, Postrust and Management API.
 The fixture creates a random queue through the Management API, sends through
 official `supabase-js` `pgmq_public` RPC over Caddy, adds a batch through
 Management API, then reads all three messages and proves they are hidden
@@ -2217,7 +2217,7 @@ systemd/journald/Caddy runner on the dedicated test VM:
 - Target restart changed both invocation identities. Injected HTTP not-ready
   state was detected while Worker readiness remained healthy.
 - Targets stopped with PID zero; generated units were removed. Existing
-  Management/Caddy services were restored, with GoTrue, PostgREST and Storage
+  Management/Caddy services were restored, with GoTrue, Postrust and Storage
   healthy afterward. Realtime remained unhealthy.
 
 The first relocated-build attempt failed because its TypeScript standard
@@ -2608,7 +2608,7 @@ Verification: 25 API/deployment tests (194 assertions), 32 CLI/schema/policy
 tests (253 assertions), Management API and CLI typechecks, application-release
 test typecheck and worktree diff checks passed. Read-only inspection also found
 the dedicated acceptance VM's Management API, Caddy, tenant GoTrue, tenant
-PostgREST and Realtime units active/running; no business acceptance is inferred.
+Postrust and Realtime units active/running; no business acceptance is inferred.
 Default compatibility composition, full-platform application execution,
 rollback and independent application-data recovery remain open. Status PARTIAL.
 
@@ -2809,7 +2809,7 @@ The database dependency was a Docker PostgreSQL volume exposed on port 55432,
 not a native macOS PostgreSQL process. Its stopped data volume and original
 image were exported and restored into the new Docker storage. The existing
 active business project and paused default-activation project were read back.
-Management API returned HTTP 200 from `/health`; Caddy, GoTrue, PostgREST and
+Management API returned HTTP 200 from `/health`; Caddy, GoTrue, Postrust and
 Realtime were running after the database was restored.
 
 The migrated machine reported about 535 GiB available. Its business receipt,

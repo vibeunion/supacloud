@@ -187,7 +187,7 @@ describe('SupaCloud Lite supabase-js compatibility', () => {
     }
   })
 
-  test('supports PostgREST CRUD and PostgreSQL RLS', async () => {
+  test('supports Postrust CRUD and PostgreSQL RLS', async () => {
     const inserted = await userClient.from('todos').insert({ title: 'ship lite' }).select().single()
     expect(inserted.error).toBeNull()
     expect(inserted.data.title).toBe('ship lite')

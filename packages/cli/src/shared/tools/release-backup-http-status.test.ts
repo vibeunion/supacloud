@@ -22,15 +22,15 @@ function fixture(mutationStatus: number, readStatus = 200) {
     }, {
         get: async (url: string): Promise<HttpResult<unknown>> => {
             requests.push({ method: "GET", path: url });
-            const data = url.endsWith("/postgrest/status")
-                ? { component: "postgrest", desired: "running", actual: "running", health: "healthy" }
+            const data = url.endsWith("/postrust/status")
+                ? { component: "postrust", desired: "running", actual: "running", health: "healthy" }
                 : url === path ? { backups: [backup] } : { backup };
             return { ok: readStatus >= 200 && readStatus < 300, status: readStatus, data };
         },
         postReleaseMutation: async (url: string, body: unknown): Promise<HttpResult<unknown>> => {
             requests.push({ method: "POST", path: url, body });
             return { ok: mutationStatus >= 200 && mutationStatus < 300, status: mutationStatus,
-                data: { backup, restored_backup: backup, service: "postgrest", action: "restart", success: true } };
+                data: { backup, restored_backup: backup, service: "postrust", action: "restart", success: true } };
         },
     } as unknown as HttpTransport, { projectRef: ref });
     if (!handler) throw new Error("Missing release tool");
@@ -94,7 +94,7 @@ test("only HTTP 200 plus matching exact readback confirms backup creation", asyn
     expect(response.content[0]!.text).not.toContain("private-");
 });
 
-for (const action of ["logical_backup_restore", "postgrest_restart"] as const) {
+for (const action of ["logical_backup_restore", "postrust_restart"] as const) {
     test.each(statuses)(`${action} HTTP %i cannot confirm completion or trigger a second write`, async status => {
         const f = fixture(status);
         const response = await f.handler({ action, ...(action === "logical_backup_restore" ? {

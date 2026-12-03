@@ -1,6 +1,6 @@
 /**
- * Parser for the PostgREST query grammar as emitted by supabase-js
- * (postgrest-js): select trees with embedded resources, filter operators,
+ * Parser for the Postrust query grammar as emitted by supabase-js
+ * (__POSTRUST_JS__): select trees with embedded resources, filter operators,
  * and/or logic trees, ordering, and pagination.
  */
 
@@ -89,7 +89,7 @@ export class ParseError extends Error {}
 
 const RESERVED = new Set(['select', 'order', 'limit', 'offset', 'on_conflict', 'columns'])
 
-/** PostgREST filter operator → SQL operator/keyword. */
+/** Postrust filter operator → SQL operator/keyword. */
 export const FILTER_OPS: Record<string, string> = {
   eq: '=', neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=',
   like: 'like', ilike: 'ilike', match: '~', imatch: '~*',

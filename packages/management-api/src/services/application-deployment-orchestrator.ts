@@ -26,7 +26,7 @@ interface Scope {
   environmentId: string;
 }
 
-interface PostgrestStatus {
+interface PostrustStatus {
   actual: string;
   health: string;
 }
@@ -84,7 +84,7 @@ export interface ApplicationDeploymentOrchestratorDependencies {
   migrations: Pick<ApplicationMigrations, "readExecutionPlan" | "apply" | "inspect">;
   deployment: Pick<ApplicationDeploymentService, "activateConfigured">;
   frontends?: Pick<FrontendReleaseService, "release" | "activeReleaseSnapshot" | "activateRelease">;
-  postgrestStatus?: (projectRef: string) => Promise<PostgrestStatus>;
+  postrustStatus?: (projectRef: string) => Promise<PostrustStatus>;
   mutations?: ApplicationActivationMutations;
 }
 
@@ -276,8 +276,8 @@ export class ApplicationDeploymentOrchestrator {
     if (!Value.Check(ApplicationDeployRequestSchema, request)) {
       throw new ApplicationDeploymentOrchestrationError("APPLICATION_DEPLOY_REQUEST_INVALID", 400);
     }
-    if (!this.dependencies.postgrestStatus) {
-      throw new ApplicationDeploymentOrchestrationError("APPLICATION_POSTGREST_STATUS_UNAVAILABLE", 503);
+    if (!this.dependencies.postrustStatus) {
+      throw new ApplicationDeploymentOrchestrationError("APPLICATION_POSTRUST_STATUS_UNAVAILABLE", 503);
     }
     const release = parseApplicationReleaseRecord(await this.dependencies.storage.readRelease(
       input.projectRef, input.applicationId, request.release_id,
@@ -533,22 +533,22 @@ export class ApplicationDeploymentOrchestrator {
     schemaReloaded: boolean,
     manifestSha256: string,
   ): Promise<ApplicationBackendReceipt> {
-    if (!this.dependencies.postgrestStatus) {
-      throw new ApplicationDeploymentOrchestrationError("APPLICATION_POSTGREST_STATUS_UNAVAILABLE", 503);
+    if (!this.dependencies.postrustStatus) {
+      throw new ApplicationDeploymentOrchestrationError("APPLICATION_POSTRUST_STATUS_UNAVAILABLE", 503);
     }
     const afterPromise = migration?.after === undefined
       ? this.dependencies.migrations.inspect(input.projectRef, input.applicationId, input.request.release_id)
       : Promise.resolve(migration.after);
-    const postgrestPromise = this.dependencies.postgrestStatus(input.projectRef);
-    const [after, postgrest] = await Promise.all([afterPromise, postgrestPromise]);
+    const postrustPromise = this.dependencies.postrustStatus(input.projectRef);
+    const [after, postrust] = await Promise.all([afterPromise, postrustPromise]);
     if (after.project_ref !== input.projectRef || after.application_id !== input.applicationId
       || after.release_id !== input.request.release_id || after.manifest_sha256 !== manifestSha256
       || !after.ledger_compatible || !after.project_migrations_applied
       || after.operator_provisioning !== "not-declared") {
       throw new ApplicationDeploymentOrchestrationError("APPLICATION_DEPLOY_RECEIPT_INVALID", 503);
     }
-    if (postgrest.actual !== "running" || postgrest.health !== "healthy") {
-      throw new ApplicationDeploymentOrchestrationError("APPLICATION_POSTGREST_NOT_READY", 503, {
+    if (postrust.actual !== "running" || postrust.health !== "healthy") {
+      throw new ApplicationDeploymentOrchestrationError("APPLICATION_POSTRUST_NOT_READY", 503, {
         project_ref: input.projectRef, mutation_id: input.request.mutation_id,
       });
     }
@@ -568,7 +568,7 @@ export class ApplicationDeploymentOrchestrator {
       applied_versions: [...new Set(appliedVersions)].sort((left, right) =>
         BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0),
       schema_reloaded: schemaReloaded,
-      postgrest_healthy: true,
+      postrust_healthy: true,
     };
   }
 }

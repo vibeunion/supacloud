@@ -35,7 +35,7 @@ export interface LiteDoctorReport {
   durable_workflows: 'supported'
   commands: 'supported'
   artifacts: 'supported'
-  postgrest_schema_config: 'static'
+  postrust_schema_config: 'static'
   postgres_extensions: PostgresExtensionInventory & {
     engine: 'pglite' | 'native'
   }
@@ -140,7 +140,7 @@ export function liteCapabilities(
       durable_workflows: 'supported',
       commands: 'supported',
       artifacts: 'supported',
-      postgrest_schema_config: 'static',
+      postrust_schema_config: 'static',
       logical_replication: 'unsupported',
       powersync_source: 'unsupported',
     }
@@ -152,7 +152,7 @@ export function liteCapabilities(
     durable_workflows: 'supported',
     commands: 'supported',
     artifacts: 'supported',
-    postgrest_schema_config: 'static',
+    postrust_schema_config: 'static',
     logical_replication: replicationProfile ? 'supported' : 'disabled',
     powersync_source: replicationProfile ? 'supported' : 'disabled',
     ...(replicationProfile ? { replication_profile: replicationProfile } : {}),

@@ -348,7 +348,7 @@ export function buildSharedProjectJwtVerificationMaterial(input: {
 
   // SupAuth shared mode has a single authentication authority. A dependent's
   // third-party issuer is intentionally not admitted into the shared verifier:
-  // PostgREST cannot bind a payload issuer to the key that verified it, so
+  // Postrust cannot bind a payload issuer to the key that verified it, so
   // mixing external keys with owner/legacy keys would create an issuer-confusion
   // path. Third-party auth remains available in local/owner mode.
   const thirdParty: ThirdPartyJwtPolicy | null = null;
@@ -385,7 +385,7 @@ export function buildSharedProjectJwtVerifierJwks(input: {
  *
  * A project configured with third_party_auth receives user tokens from an
  * external GoTrue/OIDC issuer, while legacy anon/service-role keys remain
- * signed with the project's HS256 secret. PostgREST, Storage and the Bun
+ * signed with the project's HS256 secret. Postrust, Storage and the Bun
  * runtime must therefore verify against the union of both key sets.
  */
 export function resolveProjectVerificationJwks(

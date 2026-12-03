@@ -17,7 +17,7 @@ should not assemble a second authentication system to call a business endpoint.
 
 Existing Supabase and svadmin providers remain valid. Command is the write
 boundary of the compiler application lane only. There is no requirement to
-replace ordinary reads or low-risk CRUD on PostgREST and `@supabase/supabase-js`
+replace ordinary reads or low-risk CRUD on Postrust and `@supabase/supabase-js`
 with Commands, introduce frontend DI, or migrate existing reads to GraphQL.
 The starter's query choice does not change the SDK's ownership boundary.
 

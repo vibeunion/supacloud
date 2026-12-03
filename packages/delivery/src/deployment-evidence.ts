@@ -54,7 +54,7 @@ const componentName = Type.Union([
   Type.Literal("edge-runtime"),
   Type.Literal("worker"),
   Type.Literal("postgres"),
-  Type.Literal("postgrest"),
+  Type.Literal("postrust"),
   Type.Literal("gotrue"),
   Type.Literal("storage"),
   Type.Literal("realtime"),

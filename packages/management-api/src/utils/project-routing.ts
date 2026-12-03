@@ -13,7 +13,7 @@ export interface ProjectRoutingConfig {
   api_url_scheme?: unknown;
   auth_url_scheme?: unknown;
   studio_url_scheme?: unknown;
-  postgrest_port?: unknown;
+  postrust_port?: unknown;
   gotrue_port?: unknown;
 }
 
@@ -256,7 +256,7 @@ export function resolveTenantPorts(
   projectConfig: ProjectRoutingConfig | string | null | undefined,
 ): TenantPorts | null {
   const normalizedConfig = normalizeProjectRoutingConfig(projectConfig);
-  const pgrstPort = pickPort(normalizedConfig?.postgrest_port);
+  const pgrstPort = pickPort(normalizedConfig?.postrust_port);
   const gotruePort = pickPort(normalizedConfig?.gotrue_port);
   if (!pgrstPort || !gotruePort) return null;
   return { pgrstPort, gotruePort };

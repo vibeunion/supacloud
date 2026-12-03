@@ -591,8 +591,8 @@ GRANT ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA public TO service_role;
 
 -- 6. Supabase SQL Helpers
 
--- PostgREST pre-request function: sets JWT claims for RLS context
--- supacloud:sql-module:postgrest-request-context:start
+-- Postrust pre-request function: sets JWT claims for RLS context
+-- supacloud:sql-module:postrust-request-context:start
 CREATE OR REPLACE FUNCTION public.set_request_context() RETURNS void AS $$
 DECLARE
   claims jsonb;
@@ -622,7 +622,7 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 
 GRANT EXECUTE ON FUNCTION public.set_request_context() TO anon, authenticated, service_role;
--- supacloud:sql-module:postgrest-request-context:end
+-- supacloud:sql-module:postrust-request-context:end
 
 -- 7. Supabase Queues compatibility via the official PGMQ extension.
 -- supacloud:sql-module:pgmq-public:start

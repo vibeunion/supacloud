@@ -105,4 +105,4 @@ The receipt status was `PASS`; its scope remained
 `real-systemd-journald-caddy` and explicitly excluded the application
 activation journal and business database. Management API and Caddy were
 restarted afterward. All four services, including the untouched GoTrue and
-PostgREST units, were confirmed `active`.
+Postrust units, were confirmed `active`.

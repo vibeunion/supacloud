@@ -19,7 +19,7 @@ Management API 的 bootstrap 函数 `supacloud_commands.submit` 写入第一张�
 ## 决策
 
 SupaCloud 对应用公开的稳定边界是 **Database Contract**，不是某个 ORM 或模型编译器。
-Database Contract 包含模型关系、行策略、受治理的 SQL/RLS/grants/views、PostgREST
+Database Contract 包含模型关系、行策略、受治理的 SQL/RLS/grants/views、Postrust
 契约、RPC registry/catalog，以及供 Command 使用的身份绑定读端口和事务模型端口。
 
 当前实现后端仍是 ZModel + ZenStack。它负责模型推导、策略查询约束和生成类型；
@@ -29,7 +29,7 @@ client、ZenStack 通用 CRUD 或 ZenStack 生成的业务 RPC。替换该 adapt
 迁移账本仍然只有一份。这不是新增第二套写入数据库、查询语言、迁移账本或身份存储的许可。
 
 ZenStack policy 只约束经过 model adapter 的访问，不能代替 PostgreSQL 的 RLS、grants
-或 PostgREST/RPC 的数据库权限。模型上的行级 `@@allow` / `@@deny` 会投影成
+或 Postrust/RPC 的数据库权限。模型上的行级 `@@allow` / `@@deny` 会投影成
 `authenticated` 的 PostgreSQL RLS。`supacloud-db check` 和编译器
 `database-contracts --check` 要求迁移账本逐条包含这些语句；缺一条或改一句都失败，
 并且 check 不写文件。这是同一条离线 source contract 检查，不是新的 doctor 目录：
@@ -58,28 +58,28 @@ checker 能跑时层是 `source`，checker 起不来时层仍是 `runtime`。它
 | 入口 | 适用范围 | 约束 |
 | --- | --- | --- |
 | `model-command` | 编译器应用车道的业务写入、状态转换、幂等、审计、跨表事务 | 进入 durable Command，使用 `transaction.db` |
-| `postgrest-read` | 普通查询、低风险 CRUD、`@supabase/supabase-js` 及其他兼容客户端 | 使用最小数据库角色、RLS 和公开 contract |
+| `postrust-read` | 普通查询、低风险 CRUD、`@supabase/supabase-js` 及其他兼容客户端 | 使用最小数据库角色、RLS 和公开 contract |
 | `governed-sql` | 不能安全重写的稳定 SQL 投影、领域函数或生成 RPC | 只能通过受审查的函数/读 contract，禁止裸 SQL；允许由代码或工具生成，但必须进入 registry/catalog |
 | `legacy-rpc` | 存量 RPC 迁移桥 | 保留退出条件；新增 RPC 应进入 governed-sql，并保留来源和契约 |
 
 数据库模块用 `operationOwnership` 为每个 schema-qualified 表操作显式指定上述入口之一
-（`postgrest-data-api` / `durable-command` / `governed-sql-rpc` / `legacy-rpc`）。
+（`postrust-data-api` / `durable-command` / `governed-sql-rpc` / `legacy-rpc`）。
 同一 `table + operation` 出现不同 owner 时，compiler 以
 `database-operation-ownership` 拒绝；声明只复用现有模块与 Manifest，不是第二套治理管线。
 可选的 `databaseGovernance.ownership: "assist"` 会根据已有 `anon` /
 `authenticated` grants 输出确定性 evidence；它只把 `SELECT` grant 视为高置信度
-PostgREST 建议，写 grant 保持 ambiguous，不会猜测 Command。`"enforce"` 要求
+Postrust 建议，写 grant 保持 ambiguous，不会猜测 Command。`"enforce"` 要求
 ambiguous/unknown 操作补齐显式归属。
 详见 [Database Governance](../database-governance.md#操作所有权operation-ownership)。
 
 Command 只是编译器应用车道的写入边界，不是全平台唯一业务写入路径。在该车道内，
 Command 决定“能否执行业务动作”，模型 policy 决定“能访问哪些记录”，RLS 和 grants
-保护数据库入口，约束保证数据不变量。任何一层都不能替代另外一层。PostgREST 与
+保护数据库入口，约束保证数据不变量。任何一层都不能替代另外一层。Postrust 与
 `@supabase/supabase-js` 仍是普通读取和低风险 CRUD 的一等数据面。
 
 ## 迁移规则
 
-1. 编译器应用车道上的新功能默认选择 `model-command` 或 `postgrest-read`。普通读取和低风险 CRUD 继续走 PostgREST 与 `@supabase/supabase-js`。
+1. 编译器应用车道上的新功能默认选择 `model-command` 或 `postrust-read`。普通读取和低风险 CRUD 继续走 Postrust 与 `@supabase/supabase-js`。
 2. 需要保留 SQL 事实源或生成 RPC 时，选择 `governed-sql`，并记录函数签名、权限、事务语义、返回契约和生成来源。代码生成器可以产出 SQL、registry 或 catalog；生成方式不改变审查和数据库权限要求。
 3. 存量 `legacy-rpc` 只能通过迁移台账维护，不得因为“架构纯粹”批量删除；新 RPC 不能成为无来源的孤立 capability。
 4. 删除一个 legacy RPC 前，必须证明新入口的行为、权限、幂等、审计、事务回滚和跨租户隔离等价，
@@ -88,7 +88,7 @@ Command 决定“能否执行业务动作”，模型 policy 决定“能访问�
    `@supacloud/db/zenstack`。以后替换它，仍落在同一套 PostgreSQL Database Contract
    和同一份迁移账本上。
 
-`@supacloud/compiler` 的 `database-contracts` 可以同时记录 `modelSchema`、PostgREST
+`@supacloud/compiler` 的 `database-contracts` 可以同时记录 `modelSchema`、Postrust
 snapshot、RPC registry、RPC catalog 和 migration order。`--check` 是离线新鲜度门禁；
 发布门禁再执行模块 Catalog 对账、RLS/grants 检查和实际行为测试。
 
@@ -105,7 +105,7 @@ Feature: Backend-neutral database contract
 
   Scenario: Direct database access remains protected
     Given a model policy allows a tenant-scoped read
-    When the same table is queried through PostgREST or RPC
+    When the same table is queried through Postrust or RPC
     Then database role grants and RLS still enforce the tenant boundary
 
   Scenario: Row policy and Postgres RLS stay one projection
@@ -113,7 +113,7 @@ Feature: Backend-neutral database contract
     When the migration ledger omits or changes that RLS statement
     Then the existing database source contract check fails closed
     And the checker reports it at the source layer
-    And ordinary reads still use PostgREST and @supabase/supabase-js
+    And ordinary reads still use Postrust and @supabase/supabase-js
     And Command remains the compiler-lane write boundary
 
   Scenario: Generated RPC remains traceable
@@ -125,5 +125,5 @@ Feature: Backend-neutral database contract
     Given a compiler-application business write is invoked through HTTP or a worker
     When the same idempotency key is replayed
     Then one transaction produces one business change, one receipt and one audit result
-    And ordinary reads and low-risk CRUD still use PostgREST and @supabase/supabase-js
+    And ordinary reads and low-risk CRUD still use Postrust and @supabase/supabase-js
 ```

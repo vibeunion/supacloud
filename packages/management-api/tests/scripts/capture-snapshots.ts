@@ -76,7 +76,7 @@ async function capture() {
     await recordEndpoint("POST", "/auth/v1/signup", { email: "invalid", password: "1" }, "auth_signup_error");
     await recordEndpoint("POST", "/storage/v1/object/list/unknown_bucket", undefined, "storage_list_error");
 
-    await recordEndpoint("GET", "/rest/v1/", undefined, "postgrest_openapi_root");
+    await recordEndpoint("GET", "/rest/v1/", undefined, "postrust_openapi_root");
     
     await recordEndpoint("POST", "/auth/v1/token?grant_type=password", { email: "nonexistent@test.com", password: "wrong" }, "auth_token_error");
 

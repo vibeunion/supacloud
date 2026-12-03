@@ -25,8 +25,8 @@ import {
 } from "../../src/routes/database";
 import { projectMigrationSqlViolations } from "../../src/db/sql-policy";
 import {
-  notifyPostgrestSchemaReload,
-  tryNotifyPostgrestSchemaReload,
+  notifyPostrustSchemaReload,
+  tryNotifyPostrustSchemaReload,
 } from "../../src/services/database-schema-notify";
 import { calculateMigrationChecksum } from "../../src/services/migration-promotion";
 
@@ -337,7 +337,7 @@ describe("database route helpers", () => {
     });
   });
 
-  test("detects SQL execution results that may change the PostgREST schema", () => {
+  test("detects SQL execution results that may change the Postrust schema", () => {
     const result = {
       rows: [],
       rowCount: 0,
@@ -484,14 +484,14 @@ describe("database route helpers", () => {
       expect(contents).toContain("ALTER PUBLICATION supabase_realtime ADD TABLE public.tasks");
     }
   });
-  test("notifyPostgrestSchemaReload sends NOTIFY to project and pgrst channels", async () => {
+  test("notifyPostrustSchemaReload sends NOTIFY to project and pgrst channels", async () => {
     const executed: Array<{ query: string; values: unknown[] }> = [];
     const projectDb = ((strings: TemplateStringsArray, ...values: unknown[]) => {
       executed.push({ query: strings.join("?"), values });
       return Promise.resolve([]);
     }) as any;
 
-    await notifyPostgrestSchemaReload(projectDb, "test_proj");
+    await notifyPostrustSchemaReload(projectDb, "test_proj");
 
     expect(executed).toHaveLength(1);
     expect(executed[0].query).toContain("SELECT pg_notify(?");
@@ -499,15 +499,15 @@ describe("database route helpers", () => {
     expect(executed[0].query).toContain("pg_notify('pgrst', 'reload schema')");
   });
 
-  test("notifyPostgrestSchemaReload propagates failures for transactional callers", async () => {
+  test("notifyPostrustSchemaReload propagates failures for transactional callers", async () => {
     const projectDb = (() => Promise.reject(new Error("connection lost"))) as any;
 
-    await expect(notifyPostgrestSchemaReload(projectDb, "test_proj")).rejects.toThrow("connection lost");
+    await expect(notifyPostrustSchemaReload(projectDb, "test_proj")).rejects.toThrow("connection lost");
   });
 
-  test("tryNotifyPostgrestSchemaReload keeps post-commit reload attempts non-fatal", async () => {
+  test("tryNotifyPostrustSchemaReload keeps post-commit reload attempts non-fatal", async () => {
     const projectDb = (() => Promise.reject(new Error("connection lost"))) as any;
 
-    await expect(tryNotifyPostgrestSchemaReload(projectDb, "test_proj")).resolves.toBe(false);
+    await expect(tryNotifyPostrustSchemaReload(projectDb, "test_proj")).resolves.toBe(false);
   });
 });

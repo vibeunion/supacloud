@@ -108,7 +108,7 @@ profile、期望发布、组件实际状态和当前操作回执。观察结果�
 数据面通过网关承载项目的数据库、REST、Auth、Storage、Realtime、Functions
 和 Worker 流量。
 
-已认证的 REST 和 Auth 直接发布到 PostgREST 与 GoTrue。Functions 和 Storage
+已认证的 REST 和 Auth 直接发布到 Postrust 与 GoTrue。Functions 和 Storage
 优先进入 Management API，并在该监听拒绝连接时转到 Edge Runtime 和存储数据面。
 Realtime 仍进入 Management API。本地契约、边界和唯一一次实测见
 [control-plane brief outage](control-plane-outage.md)。这不是生产故障证明，
@@ -225,7 +225,7 @@ PostgreSQL 分开升级，但发布说明必须明确写出边界。
 
 合并 pull request 不是生产上线（合码≠上线）。第二至第四道验收门和高可用，只有在真实主机上留下带日期的通过记录之后才能声称。在那之前不要写成已经通过生产验收。
 
-`docker/self-host` 只启动一个 GoTrue 和一个 PostgREST，旁边是一个 PostgreSQL 容器。这次启动不能证明多项目 Pigsty 行为。多项目隔离属于 systemd 加 Pigsty：每个项目一个数据库，以及每个项目自己的 PostgREST 和 GoTrue。
+`docker/self-host` 只启动一个 GoTrue 和一个 Postrust，旁边是一个 PostgreSQL 容器。这次启动不能证明多项目 Pigsty 行为。多项目隔离属于 systemd 加 Pigsty：每个项目一个数据库，以及每个项目自己的 Postrust 和 GoTrue。
 
 下面的 `app init`、ZenStack 和 Angular 行是该重排合并之后的预期验收门。在包含那次重排的版本上验收。本清单不发布包，也不部署主机。
 

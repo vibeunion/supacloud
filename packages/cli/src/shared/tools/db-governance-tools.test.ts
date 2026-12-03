@@ -56,7 +56,7 @@ const MODULES_SOURCE = `export default [
       { object: "public.cases", privilege: "select", role: "authenticated", source: "db/grants/cases.sql" },
     ],
     operationOwnership: [
-      { table: "public.cases", operation: "select", owner: "postgrest-data-api" },
+      { table: "public.cases", operation: "select", owner: "postrust-data-api" },
     ],
   },
   {
@@ -298,7 +298,7 @@ describe("db governance tools", () => {
             summary: { declared: 0, suggested: 1, ambiguous: 0, unknown: 3, adoptable: 1 },
         });
         expect(report.suggestions.find((entry: { operation: string }) => entry.operation === "select"))
-            .toMatchObject({ module: "suggested", status: "suggested", owner: "postgrest-data-api" });
+            .toMatchObject({ module: "suggested", status: "suggested", owner: "postrust-data-api" });
         expect(report.enforcement).toMatchObject({
             ready: false,
             unclassified: 4,
@@ -342,7 +342,7 @@ describe("db governance tools", () => {
   tables: ["public.ready"],
   policies: [], functions: [], triggers: [], grants: [],
   operationOwnership: [
-    { table: "public.ready", operation: "select", owner: "postgrest-data-api" },
+    { table: "public.ready", operation: "select", owner: "postrust-data-api" },
     { table: "public.ready", operation: "insert", owner: "durable-command" },
     { table: "public.ready", operation: "update", owner: "durable-command" },
     { table: "public.ready", operation: "delete", owner: "governed-sql-rpc" },
@@ -389,7 +389,7 @@ export default {
         expect(source.slice(source.indexOf("const metadata"), source.indexOf("export default")))
             .not.toContain("operationOwnership");
         expect(source.slice(source.indexOf("export default")))
-            .toContain('{ table: "public.collision", operation: "select", owner: "postgrest-data-api" }');
+            .toContain('{ table: "public.collision", operation: "select", owner: "postrust-data-api" }');
     });
 
     test("operation-ownership adopt resolves static shorthand module properties", async () => {
@@ -412,7 +412,7 @@ export default {
         });
         expect(result.isError).toBe(false);
         expect(readFileSync(moduleFile, "utf8"))
-            .toContain('{ table: "public.shorthand", operation: "select", owner: "postgrest-data-api" }');
+            .toContain('{ table: "public.shorthand", operation: "select", owner: "postrust-data-api" }');
     });
 
     test("operation-ownership adopt previews by default and writes only high-confidence entries", async () => {
@@ -442,7 +442,7 @@ export default {
             entries: [expect.objectContaining({
                 table: "public.adopt",
                 operation: "select",
-                owner: "postgrest-data-api",
+                owner: "postrust-data-api",
                 source: "suggested",
             })],
         });
@@ -450,7 +450,7 @@ export default {
             expect.objectContaining({
                 table: "public.adopt",
                 operation: "select",
-                owner: "postgrest-data-api",
+                owner: "postrust-data-api",
                 source: "suggested",
             }),
         ]);
@@ -474,7 +474,7 @@ export default {
         expect(writtenReport.sourceHash).toMatch(/^[a-f0-9]{64}$/);
         const source = readFileSync(moduleFile, "utf8");
         expect(source).toContain('operationOwnership: [');
-        expect(source).toContain('owner: "postgrest-data-api"');
+        expect(source).toContain('owner: "postrust-data-api"');
         expect(source).not.toContain('operation: "insert"');
     });
 
@@ -640,7 +640,7 @@ export default {
             { name: "public.case_create", security: "definer" },
         ]);
         expect(modules[0]?.["operationOwnership"]).toEqual([
-            { table: "public.cases", operation: "select", owner: "postgrest-data-api" },
+            { table: "public.cases", operation: "select", owner: "postrust-data-api" },
         ]);
     });
 

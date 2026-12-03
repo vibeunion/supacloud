@@ -1,6 +1,6 @@
 #!/bin/bash
 # SupaCloud - Tenant Runtime Management Script
-# Dynamically starts independent PostgREST processes for each tenant, binding to unique ports, connecting to dedicated tenant databases
+# Dynamically starts independent Postrust processes for each tenant, binding to unique ports, connecting to dedicated tenant databases
 # Usage: tenant_runtime.sh <start|stop|restart|status|port> <project_ref>
 
 set -euo pipefail
@@ -11,7 +11,7 @@ PROJECT_REF="${2:-}"
 
 # Configuration
 TENANT_CONFIG_DIR="${TENANT_CONFIG_DIR:-/etc/supabase/tenants}"
-POSTGREST_BIN="${POSTGREST_BIN:-/usr/local/bin/postrust}"
+POSTRUST_BIN="${POSTRUST_BIN:-${POSTGREST_BIN:-/usr/local/bin/postrust}}"
 GOTRUE_BIN="${GOTRUE_BIN:-/usr/local/bin/gotrue}"
 PG_HOST="${PG_HOST:-${POSTGRES_HOST:-localhost}}"
 PG_PORT="${PG_PORT:-${POSTGRES_PORT:-6432}}"
@@ -19,18 +19,18 @@ PGRST_PORT_BASE="${PGRST_PORT_BASE:-3100}"
 GOTRUE_PORT_BASE="${GOTRUE_PORT_BASE:-4100}"
 PORT_RANGE="${PORT_RANGE:-10000}"
 SUPACLOUD_META_DB="${SUPACLOUD_META_DB:-supacloud_meta}"
-POSTGREST_RTS="${POSTGREST_RTS:--N1 -M256m -I0.5 -A4m}"
-POSTGREST_MEMORY_MAX="${POSTGREST_MEMORY_MAX:-384M}"
-POSTGREST_CPU_WEIGHT="${POSTGREST_CPU_WEIGHT:-40}"
-POSTGREST_DEFAULT_VERSION="v3.4.0+supacloud.1"
-# Host default is the published temporary layer. Explicit POSTGREST_VERSION=v3.4.0
+POSTRUST_RTS="${POSTRUST_RTS:-${POSTGREST_RTS:--N1 -M256m -I0.5 -A4m}}"
+POSTRUST_MEMORY_MAX="${POSTRUST_MEMORY_MAX:-${POSTGREST_MEMORY_MAX:-384M}}"
+POSTRUST_CPU_WEIGHT="${POSTRUST_CPU_WEIGHT:-${POSTGREST_CPU_WEIGHT:-40}}"
+POSTRUST_DEFAULT_VERSION="v3.4.0+supacloud.1"
+# Host default is the published temporary layer. Explicit POSTRUST_VERSION=v3.4.0
 # is the null-RPC source build. The official unpatched binary is not accepted.
 # shellcheck source=postrust_pin.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postrust_pin.sh"
 # Postrust v3.4.0 publishes no official linux/arm64 image or release binary.
 GOTRUE_DEFAULT_VERSION="v2.198.0"
 
-postgrest_binary_version() {
+postrust_binary_version() {
     local binary_path="$1"
     local stamp="${binary_path}.postrust-version" version checksum actual magic
     [ -x "$binary_path" ] && [ -f "$binary_path" ] && [ ! -L "$binary_path" ] || return 1
@@ -52,7 +52,7 @@ postgrest_binary_version() {
     magic=$(od -An -t x1 -N 2 -- "$binary_path" | tr -d ' \n') || return 1
     [ "$magic" = "2321" ] || return 1
     version=$("$binary_path" --version 2>/dev/null | head -1) || return 1
-    version="${version#PostgREST }"
+    version="${version#Postrust }"
     version="${version#postrust }"
     version="${version#v}"
     [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?([+-][A-Za-z0-9._-]+)?$ ]] || return 1
@@ -127,7 +127,7 @@ is_management_api_managed_file() {
     [ -f "$1" ] && grep -Fq '# Managed by SupaCloud Management API.' "$1"
 }
 
-management_postgrest_generation() {
+management_postrust_generation() {
     local ref="$1"
     local pointer="${TENANT_CONFIG_DIR}/${ref}_postrust.current"
     local pointer_target pointer_bytes generation
@@ -141,16 +141,16 @@ management_postgrest_generation() {
         && is_management_api_managed_file "$generation"
 }
 
-has_management_postgrest_config() {
+has_management_postrust_config() {
     local ref="$1"
-    management_postgrest_generation "$ref" \
+    management_postrust_generation "$ref" \
         || is_management_api_managed_file "${TENANT_CONFIG_DIR}/${ref}.conf"
 }
 
 should_preserve_runtime_config_on_stop() {
     local ref="$1"
     [ -f "$(shared_auth_marker_path "$ref")" ] && return 0
-    has_management_postgrest_config "$ref" && return 0
+    has_management_postrust_config "$ref" && return 0
 
     local config_path
     for config_path in \
@@ -184,14 +184,14 @@ preserve_management_api_config_if_present() {
 
     if { [ -e "${TENANT_CONFIG_DIR}/${ref}_postrust.current" ] \
         || [ -L "${TENANT_CONFIG_DIR}/${ref}_postrust.current" ]; } \
-        && ! management_postgrest_generation "$ref"; then
-        echo "ERROR: Managed PostgREST generation for ${ref} is invalid; re-apply it through SupaCloud Management API" >&2
+        && ! management_postrust_generation "$ref"; then
+        echo "ERROR: Managed Postrust generation for ${ref} is invalid; re-apply it through SupaCloud Management API" >&2
         return 1
     fi
 
     if [ -f "$shared_marker" ]; then
         if ! is_management_api_managed_file "$pgrst_env" \
-            || ! has_management_postgrest_config "$ref"; then
+            || ! has_management_postrust_config "$ref"; then
             echo "ERROR: Shared auth config for ${ref} is incomplete; re-apply it through SupaCloud Management API" >&2
             return 1
         fi
@@ -209,10 +209,10 @@ preserve_management_api_config_if_present() {
     for managed_file in "$pgrst_env" "$pgrst_conf" "$gotrue_env" "$gotrue_runtime_env"; do
         if is_management_api_managed_file "$managed_file"; then managed_file_present=true; fi
     done
-    if management_postgrest_generation "$ref"; then managed_file_present=true; fi
+    if management_postrust_generation "$ref"; then managed_file_present=true; fi
     if [ "$managed_file_present" = true ]; then
         if ! is_management_api_managed_file "$pgrst_env" \
-            || ! has_management_postgrest_config "$ref" \
+            || ! has_management_postrust_config "$ref" \
             || ! is_management_api_managed_file "$gotrue_env" \
             || ! is_management_api_managed_file "$gotrue_runtime_env"; then
             echo "ERROR: Management API config for ${ref} is incomplete; refusing legacy regeneration" >&2
@@ -310,36 +310,36 @@ get_tenant_port() {
 
 # ========== Query tenant credentials from supacloud_meta ==========
 
-resolve_postgrest_db_pool() {
-    local pool="${POSTGREST_DB_POOL:-3}"
+resolve_postrust_db_pool() {
+    local pool="${POSTRUST_DB_POOL:-${POSTGREST_DB_POOL:-3}}"
     if ! [[ "$pool" =~ ^[1-9][0-9]*$ ]]; then
-        echo "ERROR: POSTGREST_DB_POOL must be a positive integer" >&2
+        echo "ERROR: POSTRUST_DB_POOL must be a positive integer" >&2
         return 1
     fi
     printf '%s' "$pool"
 }
 
-resolve_postgrest_db_pool_acquisition_timeout() {
-    local timeout="${POSTGREST_DB_POOL_ACQUISITION_TIMEOUT:-10}"
+resolve_postrust_db_pool_acquisition_timeout() {
+    local timeout="${POSTRUST_DB_POOL_ACQUISITION_TIMEOUT:-${POSTGREST_DB_POOL_ACQUISITION_TIMEOUT:-10}}"
     if ! [[ "$timeout" =~ ^[1-9][0-9]*$ ]]; then
-        echo "ERROR: POSTGREST_DB_POOL_ACQUISITION_TIMEOUT must be a positive integer" >&2
+        echo "ERROR: POSTRUST_DB_POOL_ACQUISITION_TIMEOUT must be a positive integer" >&2
         return 1
     fi
     printf '%s' "$timeout"
 }
 
-resolve_postgrest_prepared_statements() {
-    local prepared="${POSTGREST_DB_PREPARED_STATEMENTS:-true}"
+resolve_postrust_prepared_statements() {
+    local prepared="${POSTRUST_DB_PREPARED_STATEMENTS:-${POSTGREST_DB_PREPARED_STATEMENTS:-true}}"
     case "$prepared" in
         true|false) printf '%s' "$prepared" ;;
         *)
-            echo "ERROR: POSTGREST_DB_PREPARED_STATEMENTS must be true or false" >&2
+            echo "ERROR: POSTRUST_DB_PREPARED_STATEMENTS must be true or false" >&2
             return 1
             ;;
     esac
 }
 
-resolve_postgrest_admin_port() {
+resolve_postrust_admin_port() {
     local pgrst_port="$1"
     if ! [[ "$pgrst_port" =~ ^[0-9]+$ ]] || [ "$pgrst_port" -lt 1 ] || [ "$pgrst_port" -gt 55535 ]; then
         echo "ERROR: Postrust REST port cannot derive a private admin port" >&2
@@ -758,38 +758,38 @@ install_verified_tar_binary() (
     install_tmp=""
 )
 
-# ========== Ensure PostgREST binary is available ==========
-ensure_postgrest() {
-    local version="${POSTGREST_VERSION:-$POSTGREST_DEFAULT_VERSION}"
-    assert_safe_config_value "POSTGREST_VERSION" "$version" || exit 1
+# ========== Ensure Postrust binary is available ==========
+ensure_postrust() {
+    local version="${POSTRUST_VERSION:-${POSTGREST_VERSION:-$POSTRUST_DEFAULT_VERSION}}"
+    assert_safe_config_value "POSTRUST_VERSION" "$version" || exit 1
     [[ "$version" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?([+-][A-Za-z0-9._-]+)?$ ]] || {
-        echo "ERROR: POSTGREST_VERSION must be a v-prefixed release" >&2
+        echo "ERROR: POSTRUST_VERSION must be a v-prefixed release" >&2
         return 1
     }
 
     if command -v postrust &>/dev/null; then
-        POSTGREST_BIN=$(command -v postrust)
+        POSTRUST_BIN=$(command -v postrust)
     fi
     local installed_version
-    installed_version=$(postgrest_binary_version "$POSTGREST_BIN") || {
-        echo "ERROR: Postrust is missing or has no readable version at $POSTGREST_BIN; run the explicit SupaCloud installer/upgrade" >&2
+    installed_version=$(postrust_binary_version "$POSTRUST_BIN") || {
+        echo "ERROR: Postrust is missing or has no readable version at $POSTRUST_BIN; run the explicit SupaCloud installer/upgrade" >&2
         return 1
     }
     if [ "$installed_version" = "$version" ]; then
         local magic actual_sha
-        magic=$(od -An -t x1 -N 2 -- "$POSTGREST_BIN" | tr -d ' \n') || return 1
+        magic=$(od -An -t x1 -N 2 -- "$POSTRUST_BIN" | tr -d ' \n') || return 1
         # Shell doubles used by tests print a version. An ELF is checked
         # against the artifact that version selects.
         if [ "$magic" != "2321" ]; then
             if [ "$version" = "$SUPACLOUD_POSTRUST_TEMPORARY_VERSION" ]; then
-                actual_sha=$(sha256sum "$POSTGREST_BIN" | awk '{print $1}' | tr '[:upper:]' '[:lower:]') || return 1
+                actual_sha=$(sha256sum "$POSTRUST_BIN" | awk '{print $1}' | tr '[:upper:]' '[:lower:]') || return 1
                 if [ "$actual_sha" != "$SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256" ]; then
-                    echo "ERROR: Postrust ${version} at $POSTGREST_BIN does not match the pinned temporary binary; run the explicit SupaCloud installer/upgrade" >&2
+                    echo "ERROR: Postrust ${version} at $POSTRUST_BIN does not match the pinned temporary binary; run the explicit SupaCloud installer/upgrade" >&2
                     return 1
                 fi
             elif [ "$version" = "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" ]; then
-                supacloud_postrust_patch_stamp_matches "$POSTGREST_BIN" || {
-                    echo "ERROR: Postrust ${version} at $POSTGREST_BIN is not the patched null-RPC build; run the explicit SupaCloud installer/upgrade" >&2
+                supacloud_postrust_patch_stamp_matches "$POSTRUST_BIN" || {
+                    echo "ERROR: Postrust ${version} at $POSTRUST_BIN is not the patched null-RPC build; run the explicit SupaCloud installer/upgrade" >&2
                     return 1
                 }
             fi
@@ -851,7 +851,7 @@ generate_tenant_config() {
         if [ "$managed_config_status" -ne 2 ]; then return "$managed_config_status"; fi
     fi
     if is_shared_auth_runtime "$ref"; then
-        echo "ERROR: Shared auth runtime ${ref} requires Management API generated PostgREST config" >&2
+        echo "ERROR: Shared auth runtime ${ref} requires Management API generated Postrust config" >&2
         return 1
     fi
 
@@ -914,14 +914,14 @@ generate_tenant_config() {
     local tenant_db_uri="postgres://${encoded_authenticator_user}:${encoded_db_password}@${PG_HOST}:${PG_PORT}/${encoded_db_name}"
     local auth_db_uri="postgres://${encoded_admin_user}:${encoded_admin_password}@${PG_HOST}:${PG_PORT}/${encoded_db_name}"
 
-    # 1. Generate PostgREST .env and .conf
-    local postgrest_db_pool postgrest_db_pool_acquisition_timeout postgrest_prepared_statements postgrest_admin_port pgrst_env
-    postgrest_db_pool=$(resolve_postgrest_db_pool) || return 1
-    postgrest_db_pool_acquisition_timeout=$(resolve_postgrest_db_pool_acquisition_timeout) || return 1
-    postgrest_prepared_statements=$(resolve_postgrest_prepared_statements) || return 1
-    postgrest_admin_port=$(resolve_postgrest_admin_port "$pgrst_port") || return 1
+    # 1. Generate Postrust .env and .conf
+    local postrust_db_pool postrust_db_pool_acquisition_timeout postrust_prepared_statements postrust_admin_port pgrst_env
+    postrust_db_pool=$(resolve_postrust_db_pool) || return 1
+    postrust_db_pool_acquisition_timeout=$(resolve_postrust_db_pool_acquisition_timeout) || return 1
+    postrust_prepared_statements=$(resolve_postrust_prepared_statements) || return 1
+    postrust_admin_port=$(resolve_postrust_admin_port "$pgrst_port") || return 1
     pgrst_env=$(cat <<EOF
-# SupaCloud Tenant PostgREST Runtime: ${ref}
+# SupaCloud Tenant Postrust Runtime: ${ref}
 PGRST_DB_URI=$(systemd_env_quote "$tenant_db_uri")
 PGRST_DB_SCHEMAS=$(systemd_env_quote "$pgrst_db_schemas")
 PGRST_DB_EXTRA_SEARCH_PATH="public"
@@ -929,10 +929,10 @@ PGRST_DB_ANON_ROLE="anon"
 PGRST_JWT_SECRET=$(systemd_env_quote "$jwt_secret")
 PGRST_SERVER_PORT=${pgrst_port}
 PGRST_SERVER_HOST="127.0.0.1"
-PGRST_ADMIN_SERVER_PORT=${postgrest_admin_port}
-PGRST_DB_POOL=${postgrest_db_pool}
-PGRST_DB_POOL_ACQUISITION_TIMEOUT=${postgrest_db_pool_acquisition_timeout}
-PGRST_DB_PREPARED_STATEMENTS=${postgrest_prepared_statements}
+PGRST_ADMIN_SERVER_PORT=${postrust_admin_port}
+PGRST_DB_POOL=${postrust_db_pool}
+PGRST_DB_POOL_ACQUISITION_TIMEOUT=${postrust_db_pool_acquisition_timeout}
+PGRST_DB_PREPARED_STATEMENTS=${postrust_prepared_statements}
 PGRST_DB_CHANNEL_ENABLED=true
 PGRST_LOG_FORMAT="json"
 PGRST_LOG_LEVEL="warn"
@@ -943,7 +943,7 @@ EOF
 
     local pgrst_conf
     pgrst_conf=$(cat <<EOF
-# PostgREST config for tenant: ${ref}
+# Postrust config for tenant: ${ref}
 db-uri = $(toml_basic_string "$tenant_db_uri")
 db-schemas = $(toml_basic_string "$pgrst_db_schemas_conf")
 # Bug Fix: Multi-tenant isolation - extra search path should include tenant-specific schema
@@ -952,10 +952,10 @@ db-anon-role = "anon"
 jwt-secret = $(toml_basic_string "$jwt_secret")
 server-port = ${pgrst_port}
 server-host = "127.0.0.1"
-admin-server-port = ${postgrest_admin_port}
-db-pool = ${postgrest_db_pool}
-db-pool-acquisition-timeout = ${postgrest_db_pool_acquisition_timeout}
-db-prepared-statements = ${postgrest_prepared_statements}
+admin-server-port = ${postrust_admin_port}
+db-pool = ${postrust_db_pool}
+db-pool-acquisition-timeout = ${postrust_db_pool_acquisition_timeout}
+db-prepared-statements = ${postrust_prepared_statements}
 db-channel-enabled = true
 log-format = "json"
 log-level = "warn"
@@ -1091,11 +1091,11 @@ Type=simple
 User=supacloud-%i
 Group=supacloud-%i
 # Postrust has no Haskell RTS. MemoryMax is the tenant limit.
-Environment="SUPACLOUD_POSTGREST_BIN=${POSTGREST_BIN}"
-Environment="SUPACLOUD_POSTGREST_CONFIG_DIR=${TENANT_CONFIG_DIR}"
-Environment="SUPACLOUD_POSTGREST_CONFIG_TRUST_ROOT=$(dirname "$TENANT_CONFIG_DIR")"
-Environment="SUPACLOUD_POSTGREST_BINARY_TRUST_ROOT=$(dirname "$(dirname "$POSTGREST_BIN")")"
-Environment="SUPACLOUD_POSTGREST_CONTROL_UID=0"
+Environment="SUPACLOUD_POSTRUST_BIN=${POSTRUST_BIN}"
+Environment="SUPACLOUD_POSTRUST_CONFIG_DIR=${TENANT_CONFIG_DIR}"
+Environment="SUPACLOUD_POSTRUST_CONFIG_TRUST_ROOT=$(dirname "$TENANT_CONFIG_DIR")"
+Environment="SUPACLOUD_POSTRUST_BINARY_TRUST_ROOT=$(dirname "$(dirname "$POSTRUST_BIN")")"
+Environment="SUPACLOUD_POSTRUST_CONTROL_UID=0"
 ExecStart=/usr/local/libexec/supacloud/postrust-launcher %i
 Restart=on-failure
 RestartSec=5
@@ -1105,8 +1105,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadOnlyPaths=/etc/supabase/tenants
-MemoryMax=${POSTGREST_MEMORY_MAX}
-CPUWeight=${POSTGREST_CPU_WEIGHT}
+MemoryMax=${POSTRUST_MEMORY_MAX}
+CPUWeight=${POSTRUST_CPU_WEIGHT}
 
 [Install]
 WantedBy=multi-user.target
@@ -1163,7 +1163,7 @@ start_runtime() {
     local shared_auth=false
     if is_shared_auth_runtime "$ref"; then shared_auth=true; fi
 
-    ensure_postgrest
+    ensure_postrust
     if [ "$shared_auth" = false ]; then ensure_gotrue; fi
     install_systemd_template
 
@@ -1188,9 +1188,9 @@ start_runtime() {
 
     # Wait for health check (check both ports)
     if [ "$shared_auth" = true ]; then
-        echo "Waiting for PostgREST(${pgrst_port}) with shared authentication boundary..."
+        echo "Waiting for Postrust(${pgrst_port}) with shared authentication boundary..."
     else
-        echo "Waiting for PostgREST(${pgrst_port}) and GoTrue(${gotrue_port})..."
+        echo "Waiting for Postrust(${pgrst_port}) and GoTrue(${gotrue_port})..."
     fi
     local retries=20
     local pgrst_ok=0
@@ -1263,7 +1263,7 @@ restart_runtime() {
 
     if systemctl is-active "supacloud-postrust@${ref}" >/dev/null 2>&1 || systemctl is-active "supacloud-gotrue@${ref}" >/dev/null 2>&1; then
         # Bug Fix: Before restart, also need to ensure binary and systemd template exist, prevent crash if .service not allocated
-        ensure_postgrest
+        ensure_postrust
         if [ "$shared_auth" = false ]; then ensure_gotrue; fi
         install_systemd_template
 

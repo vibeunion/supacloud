@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import postgrestLauncherSource from "../../../scripts/lib/postgrest_launcher.sh" with { type: "text" };
+import postrustLauncherSource from "../../../scripts/lib/postrust_launcher.sh" with { type: "text" };
 import {
   activatePreparedEmbeddedPrivilegedHelper,
   cleanupEmbeddedPrivilegedHelperBackup,
@@ -16,49 +16,49 @@ import {
   type StagedPrivilegedHelper,
 } from "./embedded-privileged-helper";
 
-export const POSTGREST_LAUNCHER_TARGET = "/usr/local/libexec/supacloud/postrust-launcher";
-export const EMBEDDED_POSTGREST_LAUNCHER_SOURCE = postgrestLauncherSource;
-export const EMBEDDED_POSTGREST_LAUNCHER_SHA256 = createHash("sha256")
-  .update(Buffer.from(postgrestLauncherSource, "utf8"))
+export const POSTRUST_LAUNCHER_TARGET = "/usr/local/libexec/supacloud/postrust-launcher";
+export const EMBEDDED_POSTRUST_LAUNCHER_SOURCE = postrustLauncherSource;
+export const EMBEDDED_POSTRUST_LAUNCHER_SHA256 = createHash("sha256")
+  .update(Buffer.from(postrustLauncherSource, "utf8"))
   .digest("hex");
 
-const POSTGREST_LAUNCHER = {
-  label: "PostgREST launcher",
-  source: EMBEDDED_POSTGREST_LAUNCHER_SOURCE,
-  sha256: EMBEDDED_POSTGREST_LAUNCHER_SHA256,
-  stagedLabel: "Staged PostgREST launcher",
-  targetPath: POSTGREST_LAUNCHER_TARGET,
+const POSTRUST_LAUNCHER = {
+  label: "Postrust launcher",
+  source: EMBEDDED_POSTRUST_LAUNCHER_SOURCE,
+  sha256: EMBEDDED_POSTRUST_LAUNCHER_SHA256,
+  stagedLabel: "Staged Postrust launcher",
+  targetPath: POSTRUST_LAUNCHER_TARGET,
 } as const;
 
-export type PostgrestLauncherActivationState = EmbeddedPrivilegedHelperActivationState;
-export type PostgrestLauncherPreflight = PrivilegedHelperIdentity | null;
-export type PreparedPostgrestLauncherActivation = PreparedEmbeddedPrivilegedHelperActivation;
-export type PostgrestLauncherActivationOperations = EmbeddedPrivilegedHelperActivationOperations;
+export type PostrustLauncherActivationState = EmbeddedPrivilegedHelperActivationState;
+export type PostrustLauncherPreflight = PrivilegedHelperIdentity | null;
+export type PreparedPostrustLauncherActivation = PreparedEmbeddedPrivilegedHelperActivation;
+export type PostrustLauncherActivationOperations = EmbeddedPrivilegedHelperActivationOperations;
 
-export function readPostgrestLauncherPreflight(
-  targetPath = POSTGREST_LAUNCHER_TARGET,
+export function readPostrustLauncherPreflight(
+  targetPath = POSTRUST_LAUNCHER_TARGET,
   owner: PrivilegedHelperOwner = { uid: 0, gid: 0 },
-): PostgrestLauncherPreflight {
-  return readOptionalPrivilegedHelperIdentity(targetPath, owner, 0o755, POSTGREST_LAUNCHER.label);
+): PostrustLauncherPreflight {
+  return readOptionalPrivilegedHelperIdentity(targetPath, owner, 0o755, POSTRUST_LAUNCHER.label);
 }
 
-export function stageEmbeddedPostgrestLauncher(
-  targetPath = POSTGREST_LAUNCHER_TARGET,
+export function stageEmbeddedPostrustLauncher(
+  targetPath = POSTRUST_LAUNCHER_TARGET,
   runId?: string,
   owner?: PrivilegedHelperOwner,
 ): StagedPrivilegedHelper {
-  return stageEmbeddedPrivilegedHelper(POSTGREST_LAUNCHER, targetPath, runId, owner);
+  return stageEmbeddedPrivilegedHelper(POSTRUST_LAUNCHER, targetPath, runId, owner);
 }
 
-export function preparePostgrestLauncherActivation(request: {
+export function preparePostrustLauncherActivation(request: {
   staged: StagedPrivilegedHelper;
   targetPath?: string;
   runId?: string;
   owner?: PrivilegedHelperOwner;
-  expectedPrevious: PostgrestLauncherPreflight;
-}): PreparedPostgrestLauncherActivation {
+  expectedPrevious: PostrustLauncherPreflight;
+}): PreparedPostrustLauncherActivation {
   return prepareEmbeddedPrivilegedHelperActivation({
-    helper: POSTGREST_LAUNCHER,
+    helper: POSTRUST_LAUNCHER,
     staged: request.staged,
     targetPath: request.targetPath,
     runId: request.runId,
@@ -67,33 +67,33 @@ export function preparePostgrestLauncherActivation(request: {
   });
 }
 
-export function activatePreparedPostgrestLauncher(
-  prepared: PreparedPostgrestLauncherActivation,
-  operations?: PostgrestLauncherActivationOperations,
-): PostgrestLauncherActivationState {
+export function activatePreparedPostrustLauncher(
+  prepared: PreparedPostrustLauncherActivation,
+  operations?: PostrustLauncherActivationOperations,
+): PostrustLauncherActivationState {
   return activatePreparedEmbeddedPrivilegedHelper(prepared, operations);
 }
 
-export function verifyInstalledPostgrestLauncher(
-  targetPath = POSTGREST_LAUNCHER_TARGET,
+export function verifyInstalledPostrustLauncher(
+  targetPath = POSTRUST_LAUNCHER_TARGET,
   owner: PrivilegedHelperOwner = { uid: 0, gid: 0 },
 ): PrivilegedHelperIdentity {
-  return verifyInstalledEmbeddedPrivilegedHelper(targetPath, owner, POSTGREST_LAUNCHER);
+  return verifyInstalledEmbeddedPrivilegedHelper(targetPath, owner, POSTRUST_LAUNCHER);
 }
 
-export function restorePostgrestLauncher(
-  state: PostgrestLauncherActivationState,
+export function restorePostrustLauncher(
+  state: PostrustLauncherActivationState,
   owner: PrivilegedHelperOwner = { uid: 0, gid: 0 },
 ): void {
-  restoreEmbeddedPrivilegedHelper(state, owner, POSTGREST_LAUNCHER);
+  restoreEmbeddedPrivilegedHelper(state, owner, POSTRUST_LAUNCHER);
 }
 
-export function cleanupPostgrestLauncherBackup(
-  state: PostgrestLauncherActivationState,
+export function cleanupPostrustLauncherBackup(
+  state: PostrustLauncherActivationState,
   owner: PrivilegedHelperOwner = {
     uid: state.previous?.uid ?? state.activatedIdentity.uid,
     gid: state.previous?.gid ?? state.activatedIdentity.gid,
   },
 ): void {
-  cleanupEmbeddedPrivilegedHelperBackup(state, owner, POSTGREST_LAUNCHER);
+  cleanupEmbeddedPrivilegedHelperBackup(state, owner, POSTRUST_LAUNCHER);
 }

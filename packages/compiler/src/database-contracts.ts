@@ -12,8 +12,8 @@ import type { GraphqlOptions } from "./types";
 export interface DatabaseContractsOptions {
   rootDir: string;
   outDir: string;
-  /** Official PostgREST snapshot. Omit when the project does not use PostgREST. */
-  postgrestTypes?: string;
+  /** Official Postrust snapshot. Omit when the project does not use Postrust. */
+  postrustTypes?: string;
   /** ZenStack query-builder module. Omit when the project does not use ZenStack. */
   modelSchema?: string;
   /** ZModel whose row policies are emitted as RLS. Omit when the project does not project policies. */
@@ -45,7 +45,7 @@ function importPath(out: string, path: string): string {
 
 export function parseDatabaseContractsOptions(value: unknown, directory: string): DatabaseContractsOptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("Expected database contracts configuration");
-  const allowed = ["rootDir", "outDir", "postgrestTypes", "modelSchema", "modelPolicy", "role", "graphql", "catalog", "rpcRegistry", "rpcCatalog", "migrations"];
+  const allowed = ["rootDir", "outDir", "postrustTypes", "modelSchema", "modelPolicy", "role", "graphql", "catalog", "rpcRegistry", "rpcCatalog", "migrations"];
   if (Object.keys(value).some((name) => !allowed.includes(name))) throw new TypeError("Unknown database contracts option");
   const field = (name: string) => {
     const result: unknown = Reflect.get(value, name);
@@ -56,15 +56,15 @@ export function parseDatabaseContractsOptions(value: unknown, directory: string)
     if (!Object.hasOwn(value, name)) return undefined;
     return field(name);
   };
-  const postgrestTypes = optionalPath("postgrestTypes");
+  const postrustTypes = optionalPath("postrustTypes");
   const modelSchema = optionalPath("modelSchema");
   const modelPolicy = optionalPath("modelPolicy");
   const rpcRegistry = optionalPath("rpcRegistry");
   const rpcCatalog = optionalPath("rpcCatalog");
   const graphqlPresent = Object.hasOwn(value, "graphql");
   const catalog = Object.hasOwn(value, "catalog") ? parseDataCatalogConfig(Reflect.get(value, "catalog"), directory) : undefined;
-  if (!postgrestTypes && !modelSchema && !modelPolicy && !graphqlPresent && !catalog) {
-    throw new TypeError("Database contracts require postgrestTypes, modelSchema, modelPolicy, graphql, or catalog");
+  if (!postrustTypes && !modelSchema && !modelPolicy && !graphqlPresent && !catalog) {
+    throw new TypeError("Database contracts require postrustTypes, modelSchema, modelPolicy, graphql, or catalog");
   }
   let graphql: GraphqlOptions | undefined;
   if (graphqlPresent) {
@@ -78,7 +78,7 @@ export function parseDatabaseContractsOptions(value: unknown, directory: string)
   }
   return {
     rootDir: resolve(directory, field("rootDir")), outDir: resolve(directory, field("outDir")),
-    ...(postgrestTypes ? { postgrestTypes: resolve(directory, postgrestTypes) } : {}),
+    ...(postrustTypes ? { postrustTypes: resolve(directory, postrustTypes) } : {}),
     ...(modelSchema ? { modelSchema: resolve(directory, modelSchema) } : {}),
     ...(modelPolicy ? { modelPolicy: resolve(directory, modelPolicy) } : {}),
     role: field("role"),
@@ -90,33 +90,33 @@ export function parseDatabaseContractsOptions(value: unknown, directory: string)
   };
 }
 
-async function assertPostgrestSnapshot(path: string): Promise<void> {
+async function assertPostrustSnapshot(path: string): Promise<void> {
   const snapshot = await readFile(path, "utf8");
   const syntax = (await ts.createSourceFile(path, snapshot, ts.ScriptTarget.Latest, true));
   const database = syntax.statements.find((node) =>
     (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) && node.name.text === "Database"
     && node.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
-  if (!database) throw new Error("PostgREST snapshot must export Database from the official type generator");
+  if (!database) throw new Error("Postrust snapshot must export Database from the official type generator");
   await using program = (await ts.createProgram([path], {
     strict: true, noEmit: true, skipLibCheck: true, types: [], target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
   }));
-  if ((await ts.getPreEmitDiagnostics(program)).length) throw new Error("PostgREST snapshot has TypeScript errors");
+  if ((await ts.getPreEmitDiagnostics(program)).length) throw new Error("Postrust snapshot has TypeScript errors");
 }
 
 /** One offline entrypoint; preserves each protocol's native type semantics and generated validators. */
 export async function generateDatabaseContracts(options: DatabaseContractsOptions, check = false) {
   const rootDir = resolve(options.rootDir), outDir = resolve(options.outDir);
-  const postgrestTypes = options.postgrestTypes ? resolve(rootDir, options.postgrestTypes) : undefined;
+  const postrustTypes = options.postrustTypes ? resolve(rootDir, options.postrustTypes) : undefined;
   const modelSchema = options.modelSchema ? resolve(rootDir, options.modelSchema) : undefined;
   const modelPolicy = options.modelPolicy ? resolve(rootDir, options.modelPolicy) : undefined;
-  if (!postgrestTypes && !modelSchema && !modelPolicy && !options.graphql && !options.catalog) {
-    throw new TypeError("Database contracts require postgrestTypes, modelSchema, modelPolicy, graphql, or catalog");
+  if (!postrustTypes && !modelSchema && !modelPolicy && !options.graphql && !options.catalog) {
+    throw new TypeError("Database contracts require postrustTypes, modelSchema, modelPolicy, graphql, or catalog");
   }
   if (options.catalog && modelPolicy && resolve(rootDir, modelPolicy) !== resolve(rootDir, options.catalog.schema)) {
     throw new Error("catalog.schema is the ZenStack schema owner; modelPolicy must be that same file");
   }
-  if (postgrestTypes) await assertPostgrestSnapshot(postgrestTypes);
+  if (postrustTypes) await assertPostrustSnapshot(postrustTypes);
   const artifacts = options.graphql ? await renderGraphql({ rootDir, outDir, graphql: options.graphql }) : { diagnostics: [], files: {} };
   if (artifacts.diagnostics.some((item) => item.severity === "error")) {
     throw new Error(artifacts.diagnostics.map((item) => item.message).join("\n"));
@@ -126,7 +126,7 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
     const absolute = resolve(rootDir, path);
     inputs[relative(rootDir, absolute).replaceAll("\\", "/")] = hash(await readFile(absolute, "utf8"));
   };
-  if (postgrestTypes) await addInput(postgrestTypes);
+  if (postrustTypes) await addInput(postrustTypes);
   if (modelSchema) {
     await addInput(modelSchema);
     // Track local type imports too: a split ZenStack schema must invalidate the contract.
@@ -175,8 +175,8 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
   }
   for (const path of options.migrations) await addInput(path);
   const barrel = ["// GENERATED BY @supacloud/compiler database-contracts. Do not edit."];
-  if (postgrestTypes) {
-    barrel.push(`export type { Database } from ${JSON.stringify(importPath(outDir, postgrestTypes))};`);
+  if (postrustTypes) {
+    barrel.push(`export type { Database } from ${JSON.stringify(importPath(outDir, postrustTypes))};`);
     barrel.push('export type { QueryData, QueryResult, QueryError } from "@supabase/supabase-js";');
   }
   if (modelSchema) barrel.push(`export type ModelSchema = typeof import(${JSON.stringify(importPath(outDir, modelSchema))});`);

@@ -420,7 +420,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         if (text.includes("FROM projects")) {
           return [{
             config: {
-              postgrest_port: 7361,
+              postrust_port: 7361,
               gotrue_port: 8361,
             },
           }];
@@ -452,7 +452,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("FROM projects")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -491,7 +491,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -532,7 +532,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         upstreamKey: "legacy-service-role-key",
       }));
       setSdkProxySqlForTests(async (...args: unknown[]) => String(args[0] ?? "").includes("SELECT config")
-        ? [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }]
+        ? [{ config: { postrust_port: 7361, gotrue_port: 8361 } }]
         : []);
       setAdminUserDeletionDispatcherForTests(async (input) => {
         deletionUserIds.push(input.userId);
@@ -572,7 +572,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         setSdkProxySqlForTests(async (...args: unknown[]) => {
           const text = String(args[0] ?? "");
           if (text.includes("SELECT config")) {
-            return [{ config: { postgrest_port: 7361, gotrue_port: 9361 } }];
+            return [{ config: { postrust_port: 7361, gotrue_port: 9361 } }];
           }
           return [];
         });
@@ -625,7 +625,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         );
         setSdkProxySqlForTests(async (...args: unknown[]) => {
           const text = String(args[0] ?? "");
-          if (text.includes("SELECT config")) return [{ config: { gotrue_port: 9361, postgrest_port: 7361 } }];
+          if (text.includes("SELECT config")) return [{ config: { gotrue_port: 9361, postrust_port: 7361 } }];
           return [];
         });
 
@@ -674,7 +674,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         );
         setSdkProxySqlForTests(async (...args: unknown[]) => {
           const text = String(args[0] ?? "");
-          if (text.includes("SELECT config")) return [{ config: { gotrue_port: 9361, postgrest_port: 7361 } }];
+          if (text.includes("SELECT config")) return [{ config: { gotrue_port: 9361, postrust_port: 7361 } }];
           return [];
         });
 
@@ -734,7 +734,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         );
         setSdkProxySqlForTests(async (...args: unknown[]) => {
           const text = String(args[0] ?? "");
-          if (text.includes("SELECT config")) return [{ config: { gotrue_port: 9361, postgrest_port: 7361 } }];
+          if (text.includes("SELECT config")) return [{ config: { gotrue_port: 9361, postrust_port: 7361 } }];
           return [];
         });
 
@@ -768,7 +768,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -800,7 +800,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -834,7 +834,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -865,7 +865,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -988,7 +988,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         spyOn(sdkProxyInternals, "resolveProjectServiceRoleKey").mockResolvedValue("must-not-be-used"),
       );
       setSdkProxySqlForTests(async (...args: unknown[]) => String(args[0] ?? "").includes("SELECT config")
-        ? [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }]
+        ? [{ config: { postrust_port: 7361, gotrue_port: 8361 } }]
         : []);
 
       const response = await request("/rest/v1/widgets", {
@@ -1031,7 +1031,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         spyOn(sdkProxyInternals, "resolveProjectServiceRoleKey").mockResolvedValue("short-lived-es256-jwt"),
       );
       setSdkProxySqlForTests(async (...args: unknown[]) => String(args[0] ?? "").includes("SELECT config")
-        ? [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }]
+        ? [{ config: { postrust_port: 7361, gotrue_port: 8361 } }]
         : []);
 
       const response = await request("/rest/v1/widgets", {
@@ -1076,7 +1076,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         spyOn(sdkProxyInternals, "resolveProjectServiceRoleKey").mockResolvedValue(null),
       );
       setSdkProxySqlForTests(async (...args: unknown[]) => String(args[0] ?? "").includes("SELECT config")
-        ? [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }]
+        ? [{ config: { postrust_port: 7361, gotrue_port: 8361 } }]
         : []);
 
       const response = await request("/rest/v1/widgets", {
@@ -1106,7 +1106,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         spyOn(sdkProxyInternals, "resolveProjectServiceRoleKey").mockResolvedValue("must-not-be-used"),
       );
       setSdkProxySqlForTests(async (...args: unknown[]) => String(args[0] ?? "").includes("SELECT config")
-        ? [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }]
+        ? [{ config: { postrust_port: 7361, gotrue_port: 8361 } }]
         : []);
 
       const response = await request("/rest/v1/widgets", {
@@ -1133,7 +1133,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         spyOn(sdkProxyInternals, "resolveProjectServiceRoleKey").mockResolvedValue(null),
       );
       setSdkProxySqlForTests(async (...args: unknown[]) => String(args[0] ?? "").includes("SELECT config")
-        ? [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }]
+        ? [{ config: { postrust_port: 7361, gotrue_port: 8361 } }]
         : []);
 
       const response = await request("/rest/v1/widgets", {
@@ -1162,7 +1162,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -1197,7 +1197,7 @@ describe("sdkProxyRoutes functions proxy", () => {
       setSdkProxySqlForTests(async (...args: unknown[]) => {
         const text = String(args[0] ?? "");
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -1232,7 +1232,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         if (text.includes("SELECT config")) {
           return [{
             config: {
-              postgrest_port: 7361,
+              postrust_port: 7361,
               gotrue_port: 8361,
             },
           }];
@@ -1271,13 +1271,13 @@ describe("sdkProxyRoutes functions proxy", () => {
             ref: "proj_1",
             config: {
               api_domain: `sapi.${config.baseDomain}`,
-              postgrest_port: 7361,
+              postrust_port: 7361,
               gotrue_port: 8361,
             },
           }];
         }
         if (text.includes("SELECT config")) {
-          return [{ config: { postgrest_port: 7361, gotrue_port: 8361 } }];
+          return [{ config: { postrust_port: 7361, gotrue_port: 8361 } }];
         }
         return [];
       });
@@ -1334,7 +1334,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         if (text.includes("SELECT config")) {
           return [{
             config: {
-              postgrest_port: 7361,
+              postrust_port: 7361,
               gotrue_port: 8361,
             },
           }];
@@ -1367,7 +1367,7 @@ describe("sdkProxyRoutes functions proxy", () => {
           return [{ ref: "proj_from_header", config: {} }];
         }
         if (text.includes("SELECT config")) {
-          return [{ config: { gotrue_port: 8361, postgrest_port: 7361 } }];
+          return [{ config: { gotrue_port: 8361, postrust_port: 7361 } }];
         }
         return [];
       });
@@ -1404,7 +1404,7 @@ describe("sdkProxyRoutes functions proxy", () => {
           return [{ ref: "proj_from_header", config: {} }];
         }
         if (text.includes("SELECT config")) {
-          return [{ config: { gotrue_port: 8361, postgrest_port: 7361 } }];
+          return [{ config: { gotrue_port: 8361, postrust_port: 7361 } }];
         }
         return [];
       });
@@ -1486,7 +1486,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         if (text.includes("SELECT config")) {
           return [{
             config: {
-              postgrest_port: 7361,
+              postrust_port: 7361,
               gotrue_port: 8361,
             },
           }];
@@ -1527,7 +1527,7 @@ describe("sdkProxyRoutes functions proxy", () => {
         if (text.includes("SELECT config")) {
           return [{
             config: {
-              postgrest_port: 7361,
+              postrust_port: 7361,
               gotrue_port: 8361,
             },
           }];

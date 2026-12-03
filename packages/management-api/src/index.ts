@@ -1286,7 +1286,7 @@ async function bootstrap() {
     const { migratePostrustNaming } = await import("./services/postrust-naming-migration");
     const namingMigration = await migratePostrustNaming();
     if (namingMigration.changed) {
-      logger.warn("[Bootstrap] Migrated PostgREST runtime names to Postrust", namingMigration);
+      logger.warn("[Bootstrap] Migrated Postrust runtime names to Postrust", namingMigration);
     }
 
     const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");

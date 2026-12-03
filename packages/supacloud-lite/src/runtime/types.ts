@@ -44,7 +44,7 @@ export interface BackendConfig {
   jwtSecret?: string
   /**
    * Schemas exposed through the Data API (/rest/v1) for anon/authenticated -
-   * PostgREST's db-schemas. Requests profiling into any other schema get a 406
+   * Postrust's db-schemas. Requests profiling into any other schema get a 406
    * unless made with the service_role key. Default: ['public'].
    */
   dbSchemas?: string[]
@@ -128,7 +128,7 @@ export interface BackendConfig {
   logMailBody?: boolean
   /** Data-retention windows for the background cleanup sweep. */
   retention?: import('./retention/service.js').RetentionConfig
-  /** Max rows a single REST read returns (PostgREST db-max-rows; config.toml api.max_rows). Unlimited if unset. */
+  /** Max rows a single REST read returns (Postrust db-max-rows; config.toml api.max_rows). Unlimited if unset. */
   maxRows?: number
   /** Default per-bucket file size limit in bytes (config.toml storage.file_size_limit). */
   storageFileSizeLimit?: number

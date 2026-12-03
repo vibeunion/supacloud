@@ -21,14 +21,14 @@ cat > "$TMP_DIR/bin/systemctl" <<'SH'
 SH
 chmod 755 "$TMP_DIR/bin/"*
 
-render_canonical_postgrest_unit() {
+render_canonical_postrust_unit() {
   (
     cd "$ROOT_DIR/packages/management-api"
     bun -e '
-      import { renderPostgrestSystemdTemplate } from "./src/services/postgrest-systemd-template";
-      process.stdout.write(renderPostgrestSystemdTemplate({
-        postgrestRts: "-N2 -A8m",
-        postgrestBinary: "/opt/supacloud/postgrest-v16.5/bin/postgrest",
+      import { renderPostrustSystemdTemplate } from "./src/services/postrust-systemd-template";
+      process.stdout.write(renderPostrustSystemdTemplate({
+        postrustRts: "-N2 -A8m",
+        postrustBinary: "/opt/supacloud/postrust-v16.5/bin/postrust",
         tenantConfigDir: "/etc/supabase/tenants",
         memoryMax: "64M",
         cpuWeight: 20,
@@ -39,7 +39,7 @@ render_canonical_postgrest_unit() {
 
 token=01234567-89ab-cdef-0123-456789abcdef
 printf 'operation=install\nunit_name=supacloud-postrust@.service\n' > "$TMP_DIR/requests/$token.request"
-render_canonical_postgrest_unit > "$TMP_DIR/requests/$token.unit"
+render_canonical_postrust_unit > "$TMP_DIR/requests/$token.unit"
 
 sed \
   -e "s#request_dir=\"/run/supacloud-unit-requests\"#request_dir=\"$TMP_DIR/requests\"#" \
@@ -111,7 +111,7 @@ fi
 printf 'operation=install\nunit_name=supacloud-postrust@.service\n' > "$TMP_DIR/requests/$token.request"
 printf '[Unit]\nDescription=test\n[Service]\nType=oneshot\nUser=supacloud-%%i\nGroup=supacloud-%%i\nNoNewPrivileges=true\nEnvironmentFile=/etc/supabase/tenants/%%i.env\nEnvironmentFile=/etc/supabase/tenants/%%i.env\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n' > "$TMP_DIR/requests/$token.unit"
 if PATH="$TMP_DIR/bin:$PATH" bash "$TMP_DIR/broker.sh" "$token" >/dev/null 2>&1; then
-  echo "broker accepted duplicate PostgREST environment files" >&2
+  echo "broker accepted duplicate Postrust environment files" >&2
   exit 1
 fi
 

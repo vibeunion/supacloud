@@ -2,7 +2,7 @@
  * Project Log Query Service
  *
  * Extracted from project.service.ts — handles journalctl-based log queries
- * for per-tenant services (GoTrue, PostgREST, Patroni).
+ * for per-tenant services (GoTrue, Postrust, Patroni).
  */
 import { projectRepository } from "../repositories/project.repository";
 import { shellService } from "./shell.service";
@@ -19,7 +19,7 @@ export class ProjectLogService {
     try {
       let mappedType = "all";
       if (type === "auth" || type === "gotrue") mappedType = "auth";
-      else if (type === "api" || type === "postgrest") mappedType = "api";
+      else if (type === "api" || type === "postrust") mappedType = "api";
       else if (type === "database" || type === "postgres") mappedType = "database";
 
       const limit = 50;

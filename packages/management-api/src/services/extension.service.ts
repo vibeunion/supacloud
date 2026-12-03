@@ -2,7 +2,7 @@ import { $ } from "bun";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { getProjectDb, resolveDbName } from "../db";
-import { notifyPostgrestSchemaReload } from "./database-schema-notify";
+import { notifyPostrustSchemaReload } from "./database-schema-notify";
 import { assertExtensionMutation, extensionIdentifier, ExtensionOperationError } from "./extension-policy";
 import { readPgflowState, setPgflowEnabled } from "./pgflow.service";
 import { extensionCapability } from "./extension-capabilities";
@@ -121,7 +121,7 @@ export class ExtensionService {
     async configurePgflow(ref: string, enabled: boolean): Promise<ExtensionInfo> {
         const db = getProjectDb(await resolveDbName(ref));
         const state = await setPgflowEnabled(db, ref, enabled);
-        await notifyPostgrestSchemaReload(db, ref);
+        await notifyPostrustSchemaReload(db, ref);
         return { name: "pgflow", default_version: "0.16.0", installed_version: state.version,
             is_installed: state.installed, is_enabled: state.enabled, schema: "pgflow",
             comment: "Canonical SupaCloud pgflow installation" };
@@ -175,7 +175,7 @@ export class ExtensionService {
             if (!result || !result.is_installed || result.installed_version === null || result.name !== extension) {
                 throw new Error(`Missing installed extension state: ${extension}`);
             }
-            await notifyPostgrestSchemaReload(transaction, projectRef);
+            await notifyPostrustSchemaReload(transaction, projectRef);
             return result;
         });
     }
@@ -188,7 +188,7 @@ export class ExtensionService {
         const db = getProjectDb(dbName);
         await db.begin(async (transaction) => {
             await transaction.unsafe(`DROP EXTENSION IF EXISTS "${safeExt}" RESTRICT`);
-            await notifyPostgrestSchemaReload(transaction, projectRef);
+            await notifyPostrustSchemaReload(transaction, projectRef);
         });
 
         const rows = await db`

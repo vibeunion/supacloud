@@ -47,7 +47,7 @@ describe("supabase bootstrap schema", () => {
 
   test("does not switch SQL role inside set_request_context", () => {
     const functionSources = [
-      SQL_MODULES["postgrest-request-context"],
+      SQL_MODULES["postrust-request-context"],
       ALTER_TENANT_SQL,
       readRepoFile("src/db/schemas/supabase.sql"),
       readRepoFile("src/services/tenant-runtime.service.ts"),
@@ -81,7 +81,7 @@ describe("supabase bootstrap schema", () => {
       "src/services/tenant-runtime-migration.ts",
       "src/scripts/migrate-tenant-schema.ts",
     ]) {
-      expect(readRepoFile(filePath)).toContain(sqlModuleInterpolation("postgrest-request-context"));
+      expect(readRepoFile(filePath)).toContain(sqlModuleInterpolation("postrust-request-context"));
     }
   });
 
@@ -135,7 +135,7 @@ describe("supabase bootstrap schema", () => {
     expect(ALTER_TENANT_SQL).not.toContain("realtime.notify_change_payload");
   });
 
-  test("auth helpers preserve claims-only user identity for modern PostgREST", () => {
+  test("auth helpers preserve claims-only user identity for modern Postrust", () => {
     for (const schema of [
       SQL_MODULES["auth-jwt-helpers"],
       ALTER_TENANT_SQL,
@@ -338,7 +338,7 @@ describe("supabase bootstrap schema", () => {
   test("one_time_tokens runtime migration stops on psql errors", () => {
     const source = readRepoFile("src/services/tenant-runtime.service.ts");
     const start = source.indexOf("private async ensureOneTimeTokens");
-    const end = source.indexOf("private async ensurePostgrestPrerequest", start);
+    const end = source.indexOf("private async ensurePostrustPrerequest", start);
 
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
@@ -348,12 +348,12 @@ describe("supabase bootstrap schema", () => {
     expect(migrationBody).toContain("throw new Error(`psql exited with code");
   });
 
-  test("PostgREST repair path reapplies pre-request function", () => {
+  test("Postrust repair path reapplies pre-request function", () => {
     const source = readRepoFile("src/services/tenant-runtime.service.ts");
-    const prerequestStart = source.indexOf("private async ensurePostgrestPrerequest");
+    const prerequestStart = source.indexOf("private async ensurePostrustPrerequest");
     const prerequestEnd = source.indexOf("public async startRuntime", prerequestStart);
-    const prepareStart = source.indexOf("private async preparePostgrestRuntime");
-    const prepareEnd = source.indexOf("private async persistPostgrestObservation", prepareStart);
+    const prepareStart = source.indexOf("private async preparePostrustRuntime");
+    const prepareEnd = source.indexOf("private async persistPostrustObservation", prepareStart);
 
     expect(prerequestStart).toBeGreaterThanOrEqual(0);
     expect(prerequestEnd).toBeGreaterThan(prerequestStart);
@@ -366,7 +366,7 @@ describe("supabase bootstrap schema", () => {
     expect(prerequestBody).toContain("throw new Error(`psql exited with code");
     expect(prepareBody).toContain("await this.ensureTenantSchemaMigrations(ref);");
     expect(prepareBody).toContain("await this.ensureOneTimeTokens(ref);");
-    expect(prepareBody).toContain("await this.ensurePostgrestPrerequest(");
+    expect(prepareBody).toContain("await this.ensurePostrustPrerequest(");
     expect(prepareBody).toContain("jwtPolicy.thirdPartyJwtPolicy");
     expect(prepareBody).toContain("jwtPolicy.localJwtIssuer");
   });
@@ -476,7 +476,7 @@ describe("supabase bootstrap schema", () => {
     expect(schema).not.toContain("graphql_public");
   });
 
-  test("PostgREST tenant config keeps pgmq_public out of safe defaults", () => {
+  test("Postrust tenant config keeps pgmq_public out of safe defaults", () => {
     for (const filePath of [
       "../../docker/dev/docker-compose.yml",
       "../../docker/self-host/docker-compose.yml",

@@ -40,7 +40,7 @@ export const ApplicationBackendReceiptSchema = Type.Object({
   after_ledger_digest: sha256,
   applied_versions: Type.Array(Type.String({ pattern: "^\\d{1,20}$" }), { uniqueItems: true }),
   schema_reloaded: Type.Boolean(),
-  postgrest_healthy: Type.Boolean(),
+  postrust_healthy: Type.Boolean(),
 }, closed);
 
 export const ApplicationDeployResultSchema = Type.Object({
@@ -84,7 +84,7 @@ export function parseApplicationDeployResult(value: unknown, expected?: {
   const bindingKeys = [
     "project_ref", "application_id", "environment_id", "release_id", "mutation_id", "plan_sha256",
   ] as const;
-  if (bindingKeys.some(key => backend[key] !== value[key]) || !backend.postgrest_healthy
+  if (bindingKeys.some(key => backend[key] !== value[key]) || !backend.postrust_healthy
     || (backend.applied_versions.length > 0 && (!backend.schema_reloaded || !backend.backup_id))) {
     throw new Error("Invalid application deploy receipt binding");
   }

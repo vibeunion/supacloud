@@ -15,7 +15,7 @@ import {
 import {
   projectAuthServiceEntry,
   tenantRuntimeService,
-  type PostgrestRuntimeStatus,
+  type PostrustRuntimeStatus,
   type ProjectServiceStatus,
 } from "../../src/services/tenant-runtime.service";
 
@@ -43,9 +43,9 @@ function project(ref = "proj_1") {
   };
 }
 
-function postgrestStatus(overrides: Partial<PostgrestRuntimeStatus> = {}): PostgrestRuntimeStatus {
+function postrustStatus(overrides: Partial<PostrustRuntimeStatus> = {}): PostrustRuntimeStatus {
   return {
-    component: "postgrest",
+    component: "postrust",
     desired: "running",
     actual: "running",
     port: 3101,
@@ -72,7 +72,7 @@ function runtimeSnapshot(): PublicRuntimeSnapshot {
       matches_desired: null,
       loaded_at: null,
     },
-    postgrest: {
+    postrust: {
       desired_revision: revision,
       loaded_revision: revision,
       attestation_state: "loaded",
@@ -157,31 +157,44 @@ describe("project external Auth service status", () => {
   });
 });
 
-describe("project service PostgREST runtime controls", () => {
-  test("returns PostgREST desired and actual runtime status", async () => {
+describe("project service Postrust runtime controls", () => {
+  test("does not expose the removed postgrest service routes", async () => {
+    const status = await request("/v1/projects/proj_1/services/postgrest/status");
+    expect(status.status).toBe(404);
+
+    const stop = await request("/v1/projects/proj_1/services/postgrest/stop", {
+      method: "POST",
+    });
+    const body = await stop.json();
+    expect(stop.status).toBe(400);
+    expect(body.message).toContain("Unknown service: postgrest");
+    expect(body.message).toContain("postrust");
+  });
+
+  test("returns Postrust desired and actual runtime status", async () => {
     const originalGetProject = projectService.getProject;
-    const originalStatusPostgrest = tenantRuntimeService.statusPostgrest;
+    const originalStatusPostrust = tenantRuntimeService.statusPostrust;
     projectService.getProject = async () => project() as never;
-    tenantRuntimeService.statusPostgrest = async () =>
-      postgrestStatus({ desired: "stopped", actual: "stopped", health: "unknown" });
+    tenantRuntimeService.statusPostrust = async () =>
+      postrustStatus({ desired: "stopped", actual: "stopped", health: "unknown" });
 
     try {
-      const response = await request("/v1/projects/proj_1/services/postgrest/status");
+      const response = await request("/v1/projects/proj_1/services/postrust/status");
       const raw = await response.text();
       const body = JSON.parse(raw);
 
       expect(response.status).toBe(200);
-      expect(body.component).toBe("postgrest");
+      expect(body.component).toBe("postrust");
       expect(body.desired).toBe("stopped");
       expect(body.actual).toBe("stopped");
       expect(body.unit).toBe("supacloud-postrust@proj_1");
     } finally {
       projectService.getProject = originalGetProject;
-      tenantRuntimeService.statusPostgrest = originalStatusPostgrest;
+      tenantRuntimeService.statusPostrust = originalStatusPostrust;
     }
   });
 
-  test("lists PostgREST observability fields in project services", async () => {
+  test("lists Postrust observability fields in project services", async () => {
     const originalGetProject = projectService.getProject;
     const originalGetProjectServiceStatuses = tenantRuntimeService.getProjectServiceStatuses;
     projectService.getProject = async () => project() as never;
@@ -199,7 +212,7 @@ describe("project service PostgREST runtime controls", () => {
         status: "UNHEALTHY",
         healthy: false,
         service_host_ids: ["proj_1-rest"],
-        component: "postgrest",
+        component: "postrust",
         desired_state: "running",
         actual_state: "error",
         health: "unhealthy",
@@ -238,7 +251,7 @@ describe("project service PostgREST runtime controls", () => {
       const rest = body.find((service: Record<string, unknown>) => service.id === "rest");
 
       expect(response.status).toBe(200);
-      expect(rest.component).toBe("postgrest");
+      expect(rest.component).toBe("postrust");
       expect(rest.status).toBe("UNHEALTHY");
       expect(rest.desired_state).toBe("running");
       expect(rest.actual_state).toBe("error");
@@ -249,29 +262,29 @@ describe("project service PostgREST runtime controls", () => {
     }
   });
 
-  test("routes PostgREST stop action through pausePostgrest only", async () => {
+  test("routes Postrust stop action through pausePostrust only", async () => {
     const originalGetProject = projectService.getProject;
-    const originalPausePostgrest = tenantRuntimeService.pausePostgrest;
-    const originalResumePostgrest = tenantRuntimeService.resumePostgrest;
+    const originalPausePostrust = tenantRuntimeService.pausePostrust;
+    const originalResumePostrust = tenantRuntimeService.resumePostrust;
     projectService.getProject = async () => project() as never;
-    tenantRuntimeService.pausePostgrest = async () =>
-      postgrestStatus({ desired: "stopped", actual: "stopped", health: "unknown" });
-    tenantRuntimeService.resumePostgrest = async () => postgrestStatus();
+    tenantRuntimeService.pausePostrust = async () =>
+      postrustStatus({ desired: "stopped", actual: "stopped", health: "unknown" });
+    tenantRuntimeService.resumePostrust = async () => postrustStatus();
 
     try {
-      const response = await request("/v1/projects/proj_1/services/postgrest/stop", {
+      const response = await request("/v1/projects/proj_1/services/postrust/stop", {
         method: "POST",
       });
       const body = await response.json();
 
       expect(response.status).toBe(200);
-      expect(body.service).toBe("postgrest");
+      expect(body.service).toBe("postrust");
       expect(body.runtime.desired).toBe("stopped");
       expect(body.runtime.actual).toBe("stopped");
     } finally {
       projectService.getProject = originalGetProject;
-      tenantRuntimeService.pausePostgrest = originalPausePostgrest;
-      tenantRuntimeService.resumePostgrest = originalResumePostgrest;
+      tenantRuntimeService.pausePostrust = originalPausePostrust;
+      tenantRuntimeService.resumePostrust = originalResumePostrust;
     }
   });
 });

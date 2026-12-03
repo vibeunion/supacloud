@@ -43,11 +43,11 @@ export async function killVerifiedProcessWithPidfd(
 ): Promise<void> {
   const pidfdOperations = operations ?? await linuxPidfdOperations();
   const pidfd = pidfdOperations.open(pid);
-  if (pidfd < 0) throw new Error("Failed to open PostgREST identity probe pidfd");
+  if (pidfd < 0) throw new Error("Failed to open Postrust identity probe pidfd");
   try {
     await verifyTarget();
     if (pidfdOperations.sendSignal(pidfd, 9) !== 0) {
-      throw new Error("Failed to signal PostgREST identity probe pidfd");
+      throw new Error("Failed to signal Postrust identity probe pidfd");
     }
   } finally {
     pidfdOperations.close(pidfd);

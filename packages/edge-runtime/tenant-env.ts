@@ -170,10 +170,10 @@ function defaultInternalSupabaseUrl(): string {
   );
 }
 
-function tenantLocalPostgrestUrl(env: Record<string, string>): string | undefined {
+function tenantLocalPostrustUrl(env: Record<string, string>): string | undefined {
   const port = pickPort(
-    env.SUPACLOUD_INTERNAL_POSTGREST_PORT ||
-      env.POSTGREST_PORT ||
+    env.SUPACLOUD_INTERNAL_POSTRUST_PORT ||
+      env.POSTRUST_PORT ||
       env.PGRST_PORT,
   );
   return port ? `http://127.0.0.1:${port}` : undefined;
@@ -193,7 +193,7 @@ export function normalizeTenantEnv(ref: string, env: Record<string, string>): Re
   normalized.X_PROJECT_REF ||= ref;
   normalized.SUPACLOUD_INTERNAL_SUPABASE_URL = internalSupabaseUrl;
   normalized.SUPACLOUD_INTERNAL_AUTH_URL ||= `${internalSupabaseUrl}/auth/v1`;
-  normalized.SUPACLOUD_INTERNAL_REST_URL ||= tenantLocalPostgrestUrl(normalized) || `${internalSupabaseUrl}/rest/v1`;
+  normalized.SUPACLOUD_INTERNAL_REST_URL ||= tenantLocalPostrustUrl(normalized) || `${internalSupabaseUrl}/rest/v1`;
   if (apiHost) normalized.SUPACLOUD_PROJECT_API_HOST = apiHost;
 
   const authRuntimeMode = normalized.SUPACLOUD_AUTH_RUNTIME_MODE;

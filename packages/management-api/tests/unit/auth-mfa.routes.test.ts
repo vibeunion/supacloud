@@ -8,7 +8,7 @@ const FACTOR_ID = "00000000-0000-4000-8000-000000000002";
 const requireProjectOrAdminAuth = mock(() => Promise.resolve(null));
 const getProject = mock(() => Promise.resolve({
   ref: "proj_1",
-  config: { postgrest_port: 54321, gotrue_port: 9999 },
+  config: { postrust_port: 54321, gotrue_port: 9999 },
 }));
 const resolveProjectServiceRoleKey = mock(() => Promise.resolve("service-role-key"));
 
@@ -101,7 +101,7 @@ describe("authMfaRoutes", () => {
     getProject.mockReset();
     getProject.mockResolvedValue({
       ref: "proj_1",
-      config: { postgrest_port: 54321, gotrue_port: 9999 },
+      config: { postrust_port: 54321, gotrue_port: 9999 },
     } as never);
     resolveProjectServiceRoleKey.mockReset();
     resolveProjectServiceRoleKey.mockResolvedValue("service-role-key" as never);

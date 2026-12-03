@@ -158,7 +158,7 @@ const CAPABILITY_FAMILY_RULES: readonly CapabilityFamilyRule[] = [
   { prefixes: ["/capabilities", "/auth/runtime"], read: "tenant.capabilities.read", manage: "tenant.capabilities.manage" },
   { prefixes: ["/domains", "/custom-hostname", "/vanity-subdomain"], read: "tenant.domains.read", manage: "tenant.domains.manage" },
   {
-    prefixes: ["/settings", "/api-keys", "/config", "/gateway", "/secrets", "/auth/template", "/postgrest", "/pgbouncer"],
+    prefixes: ["/settings", "/api-keys", "/config", "/gateway", "/secrets", "/auth/template", "/postrust", "/pgbouncer"],
     read: "tenant.config.read",
     manage: "tenant.config.manage",
   },

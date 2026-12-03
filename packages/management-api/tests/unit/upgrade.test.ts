@@ -52,7 +52,7 @@ import {
     normalizeExactManagementVersion,
     normalizeManagementReleaseTag,
     parseManagementVersionOutput,
-    parsePostgrestLauncherDigestOutput,
+    parsePostrustLauncherDigestOutput,
     parseSystemdUnitBrokerDigestOutput,
     parseSystemdExecStartPath,
     parseSystemdEnabledState,
@@ -252,7 +252,7 @@ function emptyUpgradeActivationState(binaryPath: string): UpgradeActivationState
   return {
     binary: createBinaryBackupState(binaryPath),
     edgeBinary: null,
-    postgrestLauncher: null,
+    postrustLauncher: null,
     systemdUnitBroker: null,
     webConsoleLink: null,
     managementEnvState: null,
@@ -760,14 +760,14 @@ describe("upgrade release selection", () => {
       `SupaCloud systemd-unit helper SHA-256: ${digest}\nextra\n`,
     )).toThrow("exactly one line");
 
-    expect(parsePostgrestLauncherDigestOutput(
-      `SupaCloud PostgREST launcher SHA-256: ${digest}\n`,
+    expect(parsePostrustLauncherDigestOutput(
+      `SupaCloud Postrust launcher SHA-256: ${digest}\n`,
     )).toBe(digest);
-    expect(parsePostgrestLauncherDigestOutput(JSON.stringify({
-      message: `SupaCloud PostgREST launcher SHA-256: ${digest}`,
+    expect(parsePostrustLauncherDigestOutput(JSON.stringify({
+      message: `SupaCloud Postrust launcher SHA-256: ${digest}`,
     }))).toBe(digest);
-    expect(() => parsePostgrestLauncherDigestOutput(
-      `SupaCloud PostgREST launcher SHA-256: ${digest}\nextra\n`,
+    expect(() => parsePostrustLauncherDigestOutput(
+      `SupaCloud Postrust launcher SHA-256: ${digest}\nextra\n`,
     )).toThrow("exactly one line");
   });
 
@@ -1679,7 +1679,7 @@ describe("upgrade release selection", () => {
           activated: true,
         },
         edgeBinary: null,
-        postgrestLauncher: null,
+        postrustLauncher: null,
         systemdUnitBroker: prepared.state,
         webConsoleLink: null,
         managementEnvState: null,

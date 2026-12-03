@@ -40,7 +40,7 @@ import {
 } from "./project-bootstrap";
 
 const PROJECT_SERVICE_NAMES = [
-    "postgrest", "gotrue", "storage", "postgresql", "realtime", "gateway",
+    "postrust", "gotrue", "storage", "postgresql", "realtime", "gateway",
 ] as const;
 const PROJECT_SERVICE_CONTROL_ACTIONS = [
     "start", "stop", "restart", "pause", "resume", "status",
@@ -78,7 +78,7 @@ const SUPPORTED_PROJECT_SERVICE_ACTIONS: Record<
     ProjectServiceName,
     readonly ProjectServiceControlAction[]
 > = {
-    postgrest: ["start", "stop", "restart", "pause", "resume", "status"],
+    postrust: ["start", "stop", "restart", "pause", "resume", "status"],
     gotrue: ["start", "stop", "restart"],
     storage: ["start", "stop", "restart"],
     postgresql: ["start", "stop", "restart"],

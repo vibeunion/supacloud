@@ -48,7 +48,7 @@ if err == null {
   if tenant_match.kind == "gotrue" {
     service = "auth"
   } else if tenant_match.kind == "pgrst" || tenant_match.kind == "postrust" {
-    service = "postgrest"
+    service = "postrust"
   } else if tenant_match.kind == "storage" {
     service = "storage"
   } else if tenant_match.kind == "postgres" {

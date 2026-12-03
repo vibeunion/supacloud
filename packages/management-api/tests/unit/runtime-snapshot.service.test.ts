@@ -8,7 +8,7 @@ import {
 import { tenantRuntimeService } from "../../src/services/tenant-runtime.service";
 import {
   edgeRuntimeEnvProof,
-  postgrestConfigRevision,
+  postrustConfigRevision,
   runtimeEnvRevision,
 } from "../../src/services/runtime-revision";
 import { parseProjectRuntimeSnapshot } from "../../../admin/src/shared/tools/project-runtime-snapshot";
@@ -40,7 +40,7 @@ function observation(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function postgrestSnapshot(desiredRevision: string) {
+function postrustSnapshot(desiredRevision: string) {
   return {
     desiredRevision,
     loadedRevision: desiredRevision,
@@ -195,10 +195,10 @@ describe("public runtime snapshot", () => {
     const runtimeEnv = { FEATURE_SETTING: "enabled" };
     const desiredEnvRevision = runtimeEnvRevision(PROJECT_REF, runtimeEnv);
     const desiredEnvProof = edgeRuntimeEnvProof(PROJECT_REF, runtimeEnv);
-    const desiredPostgrestRevision = postgrestConfigRevision(PROJECT_REF, "db-pool = 10\n");
+    const desiredPostrustRevision = postrustConfigRevision(PROJECT_REF, "db-pool = 10\n");
     spyOn(runtimeEnvService, "buildProjectRuntimeEnv").mockResolvedValue(runtimeEnv);
-    spyOn(tenantRuntimeService, "runtimeSnapshotPostgrest")
-      .mockResolvedValue(postgrestSnapshot(desiredPostgrestRevision));
+    spyOn(tenantRuntimeService, "runtimeSnapshotPostrust")
+      .mockResolvedValue(postrustSnapshot(desiredPostrustRevision));
     globalThis.fetch = mock(async () => Response.json(observation({
       loaded_revision: desiredEnvRevision,
       env_proof: desiredEnvProof,
@@ -208,7 +208,7 @@ describe("public runtime snapshot", () => {
 
     expect(Object.keys(snapshot).sort()).toEqual([
       "captured_at",
-      "postgrest",
+      "postrust",
       "project_ref",
       "schema",
       "secrets",
@@ -221,7 +221,7 @@ describe("public runtime snapshot", () => {
       "loaded_revision",
       "matches_desired",
     ]);
-    expect(Object.keys(snapshot.postgrest).sort()).toEqual([
+    expect(Object.keys(snapshot.postrust).sort()).toEqual([
       "actual",
       "attestation_state",
       "desired",
@@ -243,9 +243,9 @@ describe("public runtime snapshot", () => {
         load_source: "management_api",
         matches_desired: true,
       },
-      postgrest: {
-        desired_revision: desiredPostgrestRevision,
-        loaded_revision: desiredPostgrestRevision,
+      postrust: {
+        desired_revision: desiredPostrustRevision,
+        loaded_revision: desiredPostrustRevision,
         attestation_state: "loaded",
         matches_desired: true,
       },
@@ -256,10 +256,10 @@ describe("public runtime snapshot", () => {
   test("returns a snapshot when only the Edge observation is unavailable", async () => {
     config.edgeRuntimeMasterKey = "runtime-snapshot-test-key";
     const runtimeEnv = { FEATURE_SETTING: "enabled" };
-    const desiredPostgrestRevision = postgrestConfigRevision(PROJECT_REF, "db-pool = 10\n");
+    const desiredPostrustRevision = postrustConfigRevision(PROJECT_REF, "db-pool = 10\n");
     spyOn(runtimeEnvService, "buildProjectRuntimeEnv").mockResolvedValue(runtimeEnv);
-    spyOn(tenantRuntimeService, "runtimeSnapshotPostgrest")
-      .mockResolvedValue(postgrestSnapshot(desiredPostgrestRevision));
+    spyOn(tenantRuntimeService, "runtimeSnapshotPostrust")
+      .mockResolvedValue(postrustSnapshot(desiredPostrustRevision));
     globalThis.fetch = mock(async () => {
       throw new Error("edge unavailable");
     }) as typeof fetch;
@@ -272,17 +272,17 @@ describe("public runtime snapshot", () => {
       load_state: "unreachable",
       matches_desired: null,
     });
-    expect(snapshot.postgrest.desired_revision).toBe(desiredPostgrestRevision);
+    expect(snapshot.postrust.desired_revision).toBe(desiredPostrustRevision);
   });
 
   test("projects a different loaded revision as stale and round-trips through the Admin parser", async () => {
     config.edgeRuntimeMasterKey = "runtime-snapshot-test-key";
     const runtimeEnv = { FEATURE_SETTING: "enabled" };
     const desiredEnvProof = edgeRuntimeEnvProof(PROJECT_REF, runtimeEnv);
-    const desiredPostgrestRevision = postgrestConfigRevision(PROJECT_REF, "db-pool = 10\n");
+    const desiredPostrustRevision = postrustConfigRevision(PROJECT_REF, "db-pool = 10\n");
     spyOn(runtimeEnvService, "buildProjectRuntimeEnv").mockResolvedValue(runtimeEnv);
-    spyOn(tenantRuntimeService, "runtimeSnapshotPostgrest")
-      .mockResolvedValue(postgrestSnapshot(desiredPostgrestRevision));
+    spyOn(tenantRuntimeService, "runtimeSnapshotPostrust")
+      .mockResolvedValue(postrustSnapshot(desiredPostrustRevision));
     globalThis.fetch = mock(async () => Response.json(observation({
       loaded_revision: REVISION,
       env_proof: desiredEnvProof,
@@ -300,10 +300,10 @@ describe("public runtime snapshot", () => {
   });
 
   test("fails when authoritative runtime environment input is unavailable", async () => {
-    const desiredPostgrestRevision = postgrestConfigRevision(PROJECT_REF, "db-pool = 10\n");
+    const desiredPostrustRevision = postrustConfigRevision(PROJECT_REF, "db-pool = 10\n");
     spyOn(runtimeEnvService, "buildProjectRuntimeEnv").mockResolvedValue(null);
-    spyOn(tenantRuntimeService, "runtimeSnapshotPostgrest")
-      .mockResolvedValue(postgrestSnapshot(desiredPostgrestRevision));
+    spyOn(tenantRuntimeService, "runtimeSnapshotPostrust")
+      .mockResolvedValue(postrustSnapshot(desiredPostrustRevision));
 
     await expect(buildPublicRuntimeSnapshot(PROJECT_REF))
       .rejects.toThrow("Authoritative runtime environment is unavailable");

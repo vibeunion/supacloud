@@ -27,7 +27,7 @@ export class QueryBoundaryError extends Error {
   }
 }
 
-/** Explicit composition shared by SQL, Postrust GraphQL and PostgREST. No DI, caching or SQL rewriting. */
+/** Explicit composition shared by SQL, Postrust GraphQL and Postrust. No DI, caching or SQL rewriting. */
 export function defineReadQuery<Input, Result, Identity>(definition: ReadQueryDefinition<Input, Result, Identity>) {
   const contract = { ...definition };
   if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(contract.name)
@@ -75,7 +75,7 @@ export function defineReadQuery<Input, Result, Identity>(definition: ReadQueryDe
 }
 
 /** Preserve the official client's selected/embedded result type; validate before returning it. */
-export async function decodePostgrestQuery<Query extends PromiseLike<{ data: unknown; error: unknown }>>(
+export async function decodePostrustQuery<Query extends PromiseLike<{ data: unknown; error: unknown }>>(
   query: Query,
   decode: (value: unknown) => NoInfer<Awaited<Query>["data"]>,
 ): Promise<Awaited<Query>["data"]> {

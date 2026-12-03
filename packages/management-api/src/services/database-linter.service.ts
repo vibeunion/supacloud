@@ -91,7 +91,7 @@ async function readMissingRlsIssues(projectDb: SQL, targetSchema: string): Promi
       schema_name: schema,
       object_name: table,
       detail: `Row Level Security (RLS) is not enabled on table ${schema}.${table}.`,
-      recommendation: "Enable Row Level Security to prevent unauthorized access via PostgREST / Supabase Client.",
+      recommendation: "Enable Row Level Security to prevent unauthorized access via Postrust / Supabase Client.",
       fix_sql: `ALTER TABLE ${qualifiedName(schema, table)} ENABLE ROW LEVEL SECURITY;`,
     };
   });

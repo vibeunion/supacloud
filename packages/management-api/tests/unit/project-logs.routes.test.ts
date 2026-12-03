@@ -23,7 +23,7 @@ describe("project persisted log routes", () => {
         timestamp: "2026-07-28T01:02:03.000Z",
         event_message: "request failed",
         severity: "error",
-        service: "postgrest",
+        service: "postrust",
         metadata: { project_ref: "proj_1" },
       },
     ]);
@@ -42,13 +42,13 @@ describe("project persisted log routes", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       backend: "victorialogs",
-      result: [{ event_message: "request failed", severity: "error", service: "postgrest" }],
+      result: [{ event_message: "request failed", severity: "error", service: "postrust" }],
       pagination: { offset: 5, limit: 25, total: 1 },
     });
     expect(logsSpy).toHaveBeenCalledWith("proj_1", {
       limit: 25,
       offset: 5,
-      service: "postgrest",
+      service: "postrust",
       search: "failed",
       start: "2026-07-28T00:00:00Z",
       end: undefined,

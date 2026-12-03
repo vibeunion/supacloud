@@ -50,7 +50,7 @@
 - [Pigsty 备份与恢复运维](./pigsty-backup-operations.zh-CN.md) - pgBackRest 清单校验、PITR 计划与恢复演练 ([English](./pigsty-backup-operations.md))
 - [可观测性与日志基线](./observability.md) - VictoriaLogs + 内置采集器基线、Prometheus 指标与 SLO 定义 ([English](./observability.en.md))
 - [项目端点投射](./project-endpoint-projection.md) - 固定端点 Schema、命令与就绪限制
-- [PostgREST 运行时生命周期](./postgrest-runtime-lifecycle.md) - 组件级期望状态配置、暂停/恢复/状态对齐
+- [Postrust 运行时生命周期](./postrust-runtime-lifecycle.md) - 组件级期望状态配置、暂停/恢复/状态对齐
 - [pgredis 运行时](./pgredis-runtime.md) - 私有缓存数据面、控制面 API、Web Console 运维与安全边界
 - [平台组件升级说明](./platform-component-upgrade-notes.md) - 破坏性变更、迁移步骤、可选特性与回滚说明
 - [原生 Realtime 发布](./realtime-native-release.md) - CI-only OTP release、签名 tar.zst 与 Solo/Full Platform 资产边界
@@ -80,9 +80,9 @@
 - [框架性能对比测试](./framework-performance-benchmark.zh-CN.md) - 发布后触发的 SupaCloud 与原生主流框架性能对比及 CI 方法
 - [路由契约升级迁移](./route-contract-migration.md) - schema-first 路由、客户端 decoder、OpenAPI 与 Management API 注册表迁移
 - [数据库治理](./database-governance.md) - RLS/RPC 作为一等资源管理、Catalog 对齐与 SQL Lint (`@supacloud/db`)
-- [应用平台原语](./application-platform-primitives.md) - 自定义 PostgREST Schema、事务性 Command 回执与不可变物料追溯
+- [应用平台原语](./application-platform-primitives.md) - 自定义 Postrust Schema、事务性 Command 回执与不可变物料追溯
 - [Rust 平台能力引入与 PostgREST 边界](./adr/2026-11-23-rust-platform-adoption.md) - Rust 服务基线、控制面协调与数据面替换门槛
-- [统一 Data API 与 PostgREST 退役](./adr/2026-11-24-postgrest-dataplane-unification.md) - 单一 REST 实现、双层权限执行、切换门槛与回滚边界
+- [统一 Data API 与 PostgREST 退役](./adr/2026-11-24-postrust-dataplane-unification.md) - 单一 REST 实现、双层权限执行、切换门槛与回滚边界
 
 ## 产品定位
 

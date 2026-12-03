@@ -4,7 +4,7 @@
 
 This is also SupaCloud's single database contract chain:
 
-PostgREST and compiler-generated business clients consume this chain. Do not add
+Postrust and compiler-generated business clients consume this chain. Do not add
 another ORM or a second production schema source. ZModel is the current maintained
 model source for model-backed applications; improve CRUD ergonomics by generating
 derived APIs within the existing Compiler and RPC governance boundaries.
@@ -131,7 +131,7 @@ export const caseDb = defineDatabaseModule({
   name: "case",
   tables: ["public.cases"],
   operationOwnership: [
-    { table: "public.cases", operation: "select", owner: "postgrest-data-api" },
+    { table: "public.cases", operation: "select", owner: "postrust-data-api" },
     { table: "public.cases", operation: "insert", owner: "durable-command" },
     { table: "public.cases", operation: "update", owner: "governed-sql-rpc" },
     { table: "public.cases", operation: "delete", owner: "legacy-rpc" },
@@ -141,7 +141,7 @@ export const caseDb = defineDatabaseModule({
 
 | owner | 含义 | 现有入口名 |
 |---|---|---|
-| `postgrest-data-api` | PostgREST / Data API，普通读取与低风险 CRUD | `postgrest-read` |
+| `postrust-data-api` | Postrust / Data API，普通读取与低风险 CRUD | `postrust-read` |
 | `durable-command` | 编译器应用车道的 durable Command | `model-command` |
 | `governed-sql-rpc` | 受治理的 SQL 投影、函数或生成 RPC | `governed-sql` |
 | `legacy-rpc` | 已登记的存量 RPC 迁移桥 | `legacy-rpc` |
@@ -169,8 +169,8 @@ supacloud db operation-ownership adopt --module cases --write
 ```
 
 `adopt` 默认只预览；它只会自动写入带明确证据的 `suggested` 条目（当前是
-匿名/登录用户的 `SELECT` grant -> `postgrest-data-api`）。写操作的 grant 不能
-区分 PostgREST 与 durable Command，因此必须显式决定：
+匿名/登录用户的 `SELECT` grant -> `postrust-data-api`）。写操作的 grant 不能
+区分 Postrust 与 durable Command，因此必须显式决定：
 
 ```bash
 supacloud db operation-ownership adopt \

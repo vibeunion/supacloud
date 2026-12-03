@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# POSTGREST_VERSION=v3.4.0 applies the null-RPC patch to the pinned v3.4.0
+# POSTRUST_VERSION=v3.4.0 applies the null-RPC patch to the pinned v3.4.0
 # archive and does not select the official image. The host installer default
 # is the temporary layer; this file checks the source-build path.
 set -euo pipefail
@@ -10,7 +10,7 @@ source "${SCRIPT_DIR}/postrust_pin.sh"
 
 patch_file="${SCRIPT_DIR}/../../docs/patches/${SUPACLOUD_POSTRUST_PATCH_ID}.patch"
 build_script="${SCRIPT_DIR}/../build_supacloud_postrust.sh"
-upgrade_script="${SCRIPT_DIR}/postgrest_upgrade.sh"
+upgrade_script="${SCRIPT_DIR}/postrust_upgrade.sh"
 dockerfile="${SCRIPT_DIR}/../../docker/self-host/postrust/Dockerfile"
 
 [[ -f "$patch_file" && -f "$build_script" && -f "$upgrade_script" && -f "$dockerfile" ]]

@@ -441,11 +441,11 @@ registerCheck({
   },
 });
 
-// --- PostgREST health ---
+// --- Postrust health ---
 registerCheck({
-  id: "project-postgrest-health",
-  name: "PostgREST Health",
-  description: "Probe PostgREST health endpoint for this project",
+  id: "project-postrust-health",
+  name: "Postrust Health",
+  description: "Probe Postrust health endpoint for this project",
   category: "api_probe",
   scope: "project",
   severity: "critical",
@@ -454,30 +454,30 @@ registerCheck({
     if (!ctx.projectRef) return null;
     try {
       const { tenantRuntimeService } = await import("../../services/tenant-runtime.service");
-      const status = await tenantRuntimeService.statusPostgrest(ctx.projectRef);
+      const status = await tenantRuntimeService.statusPostrust(ctx.projectRef);
 
       if (status.health === "healthy") {
         return {
-          checkId: "project-postgrest-health",
+          checkId: "project-postrust-health",
           status: "pass",
-          message: `PostgREST healthy (port ${status.port || "?"})`,
+          message: `Postrust healthy (port ${status.port || "?"})`,
         };
       }
 
       return {
-        checkId: "project-postgrest-health",
+        checkId: "project-postrust-health",
         status: "degraded",
-        message: `PostgREST unhealthy: ${status.health}`,
+        message: `Postrust unhealthy: ${status.health}`,
         detail: status.last_error || undefined,
-        repairPreview: "Restart PostgREST for this project",
-        repairCommand: `tenantRuntimeService.restartPostgrest(${ctx.projectRef})`,
+        repairPreview: "Restart Postrust for this project",
+        repairCommand: `tenantRuntimeService.restartPostrust(${ctx.projectRef})`,
         metadata: { health: status.health, actual: status.actual, lastError: status.last_error },
       };
     } catch (err: unknown) {
       return {
-        checkId: "project-postgrest-health",
+        checkId: "project-postrust-health",
         status: "error",
-        message: `Cannot check PostgREST: ${err instanceof Error ? err.message : String(err)}`,
+        message: `Cannot check Postrust: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
   },
@@ -485,11 +485,11 @@ registerCheck({
     if (!ctx.projectRef) return { success: false, message: "No project ref" };
     try {
       const { tenantRuntimeService } = await import("../../services/tenant-runtime.service");
-      await tenantRuntimeService.restartPostgrest(ctx.projectRef);
+      await tenantRuntimeService.restartPostrust(ctx.projectRef);
       return {
         success: true,
-        message: "PostgREST restarted",
-        appliedCommand: `tenantRuntimeService.restartPostgrest(${ctx.projectRef})`,
+        message: "Postrust restarted",
+        appliedCommand: `tenantRuntimeService.restartPostrust(${ctx.projectRef})`,
       };
     } catch (err: unknown) {
       return { success: false, message: `Repair failed: ${err instanceof Error ? err.message : String(err)}` };
@@ -651,7 +651,7 @@ registerCheck({
     if (!ctx.projectRef) return null;
     try {
       const [project] = await ctx.metaDb`
-        SELECT ref, status, postgrest_desired, region, config
+        SELECT ref, status, postrust_desired, region, config
         FROM projects
         WHERE ref = ${ctx.projectRef} AND deleted_at IS NULL
         LIMIT 1

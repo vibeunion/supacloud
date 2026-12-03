@@ -21,7 +21,7 @@ test("single entry generates native read types, decoders and source/migration dr
     });
     const options = parseDatabaseContractsOptions({
       rootDir: ".", outDir: "generated", role: "authenticated",
-      postgrestTypes: "database.types.ts", modelSchema: "db/schema.ts",
+      postrustTypes: "database.types.ts", modelSchema: "db/schema.ts",
       graphql: { schema: "graphql/schema.graphql", documents: ["src/*.graphql"] },
       rpcRegistry: "db/rpc-registry.json", rpcCatalog: "db/rpc-catalog.json",
       migrations: ["migrations/001.sql"],
@@ -88,7 +88,7 @@ model Note {
   }
 });
 
-test("generated barrel retains real PostgREST projections, ZenStack row types and GraphQL result types", async () => {
+test("generated barrel retains real Postrust projections, ZenStack row types and GraphQL result types", async () => {
   const root = await mkdtemp(join(tmpdir(), "database-contract-consumer-"));
   try {
     await symlink(join(import.meta.dir, "../node_modules"), join(root, "node_modules"), "dir");
@@ -122,7 +122,7 @@ const invalidResult: OrdersQuery = { orders: [{ id: 1, title: null }] };
 void [rows, extra, wrong, row, invalidRow, result, invalidResult];`,
     });
     await generateDatabaseContracts({
-      rootDir: root, outDir: join(root, "generated"), postgrestTypes: "database.types.ts",
+      rootDir: root, outDir: join(root, "generated"), postrustTypes: "database.types.ts",
       modelSchema: "schema.ts", role: "authenticated", migrations: [],
       graphql: { schema: "schema.graphql", documents: ["orders.graphql"] },
     });
@@ -145,19 +145,19 @@ test("uses only the protocols named in the configuration", async () => {
     });
     expect(() => parseDatabaseContractsOptions({
       rootDir: ".", outDir: "generated", role: "authenticated", migrations: [],
-    }, root)).toThrow("postgrestTypes, modelSchema, modelPolicy, graphql, or catalog");
+    }, root)).toThrow("postrustTypes, modelSchema, modelPolicy, graphql, or catalog");
 
-    const postgrest = parseDatabaseContractsOptions({
+    const postrust = parseDatabaseContractsOptions({
       rootDir: ".", outDir: "generated", role: "authenticated", migrations: [],
-      postgrestTypes: "database.types.ts",
+      postrustTypes: "database.types.ts",
     }, root);
-    expect(postgrest.modelSchema).toBeUndefined();
-    expect(postgrest.graphql).toBeUndefined();
-    await generateDatabaseContracts(postgrest);
-    const postgrestBarrel = await readFile(join(root, "generated/database.ts"), "utf8");
-    expect(postgrestBarrel).toContain("export type { Database }");
-    expect(postgrestBarrel).not.toContain("ModelSchema");
-    expect(postgrestBarrel).not.toContain("./graphql");
+    expect(postrust.modelSchema).toBeUndefined();
+    expect(postrust.graphql).toBeUndefined();
+    await generateDatabaseContracts(postrust);
+    const postrustBarrel = await readFile(join(root, "generated/database.ts"), "utf8");
+    expect(postrustBarrel).toContain("export type { Database }");
+    expect(postrustBarrel).not.toContain("ModelSchema");
+    expect(postrustBarrel).not.toContain("./graphql");
 
     const graphql = parseDatabaseContractsOptions({
       rootDir: ".", outDir: "generated", role: "authenticated", migrations: [],
