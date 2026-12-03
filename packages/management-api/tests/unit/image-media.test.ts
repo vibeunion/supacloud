@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
     detectMediaKind,
+    inspectPdf,
     renderPdfPage,
     renderVideoFrame,
 } from "../../src/image-service/media";
@@ -72,4 +73,23 @@ test("renders a PDF page when pdftocairo is installed", async () => {
     expect(output.slice(0, 8)).toEqual(new Uint8Array([
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     ]));
+});
+
+test("inspects PDF page count when pdfinfo is installed", async () => {
+    if (!Bun.which("pdfinfo") || !Bun.which("gs")) return;
+    resetImgproxyConfigCache();
+    const config = getImgproxyConfig();
+    const child = Bun.spawn([
+        "gs",
+        "-q",
+        "-sDEVICE=pdfwrite",
+        "-o",
+        "-",
+        "-",
+    ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    child.stdin.write("%!PS-Adobe-3.0\nshowpage\n");
+    child.stdin.end();
+    const input = new Uint8Array(await new Response(child.stdout).arrayBuffer());
+    expect(await child.exited).toBe(0);
+    await expect(inspectPdf(input, config)).resolves.toEqual({ pages: 1 });
 });

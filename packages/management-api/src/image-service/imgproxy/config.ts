@@ -57,6 +57,7 @@ export type ImgproxyConfig = {
     swiftToken: string;
     ffmpegPath: string;
     pdfRendererPath: string;
+    pdfInfoPath: string;
     mediaProcessTimeoutMs: number;
     onnxEnabled: boolean;
     onnxNativeModule: string;
@@ -222,6 +223,7 @@ export function getImgproxyConfig(): ImgproxyConfig {
         swiftToken: env("IMGPROXY_SWIFT_TOKEN", ""),
         ffmpegPath: env("IMGPROXY_FFMPEG_PATH", "ffmpeg"),
         pdfRendererPath: env("IMGPROXY_PDF_RENDERER_PATH", "pdftocairo"),
+        pdfInfoPath: env("IMGPROXY_PDF_INFO_PATH", "pdfinfo"),
         mediaProcessTimeoutMs: Math.max(1, intEnv("IMGPROXY_MEDIA_PROCESS_TIMEOUT", 30)) * 1000,
         onnxEnabled: boolEnv("IMGPROXY_ONNX_ENABLED", false),
         onnxNativeModule: env("IMGPROXY_ONNX_NATIVE_MODULE", "supacloud-image-core"),

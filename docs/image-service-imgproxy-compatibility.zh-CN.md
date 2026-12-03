@@ -248,6 +248,9 @@ const signature = createHmac("sha256", key)
 | `IMGPROXY_LOCAL_FILESYSTEM_ROOT` | 空 | 本地源根目录，为空则禁用 |
 | `IMGPROXY_SOURCE_URL_ENCRYPTION_KEY` | 空 | `enc` 源的 AES key，16/24/32 字节 |
 | `IMGPROXY_BASE_URL` | 空 | 相对源 URL 的前缀 |
+| `IMGPROXY_FFMPEG_PATH` | `ffmpeg` | 视频媒体处理程序路径 |
+| `IMGPROXY_PDF_RENDERER_PATH` | `pdftocairo` | PDF 页面栅格化程序路径 |
+| `IMGPROXY_PDF_INFO_PATH` | `pdfinfo` | PDF 页数检测程序路径 |
 | `IMGPROXY_PRESETS` | 空 | 内联预设，`name=options`，逗号分隔 |
 | `IMGPROXY_PRESETS_SEPARATOR` | `,` | 内联预设分隔符 |
 | `IMGPROXY_PRESETS_PATH` | 空 | 预设文件路径，每行 `name=options` |
