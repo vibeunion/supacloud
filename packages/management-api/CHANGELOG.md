@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.146.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.0...management-api-v0.146.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **management-api:** accept legacy postgrest port config ([#2918](https://github.com/vibeunion/supacloud/issues/2918)) ([dc7e257](https://github.com/vibeunion/supacloud/commit/dc7e25754e90fc7475b59cc78d29c01933c2fee2))
+
 ## [0.146.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.4...management-api-v0.146.0) (2026-12-03)
 
 
