@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.146.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.1...management-api-v0.146.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **management-api:** preserve legacy Postrust generation revisions ([#2920](https://github.com/vibeunion/supacloud/issues/2920)) ([ff0736b](https://github.com/vibeunion/supacloud/commit/ff0736b77bec40e03f6237245d8eee8cb3fd9255))
+
 ## [0.146.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.0...management-api-v0.146.1) (2026-12-03)
 
 
