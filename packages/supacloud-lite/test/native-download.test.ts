@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
+import * as fs from 'node:fs/promises'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,7 +57,7 @@ describe('native PostgreSQL download mirror', () => {
       await writeFile(join(archivePayload, 'bin', 'postgres'), 'fixture')
       await writeFile(join(archivePayload, 'share', 'postgres.bki'), 'fixture')
       const archive = join(testRoot, 'postgres.tar.gz')
-      await createTar({ cwd: join(testRoot, 'payload'), file: archive, gzip: true }, ['postgresql'])
+      await createTar({ cwd: join(testRoot, 'payload'), file: archive, fs, gzip: true }, ['postgresql'])
       const archiveBytes = await readFile(archive)
       const digest = createHash('sha256').update(archiveBytes).digest('hex')
       let archiveAttempts = 0

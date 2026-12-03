@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises'
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, parse, relative, resolve, sep } from 'node:path'
 import { create as createTar, extract as extractTar } from 'tar'
@@ -86,7 +87,7 @@ export async function createSnapshot(options: CreateSnapshotOptions): Promise<Sn
     const entries = ['manifest.json', 'secrets.json']
     if (paths.dataDir) entries.push('database')
     if (options.storageBackend === 'fs') entries.push('storage')
-    await createTar({ cwd: stagingRoot, file: output, gzip: true, portable: true }, entries)
+    await createTar({ cwd: stagingRoot, file: output, fs, gzip: true, portable: true }, entries)
     if (process.platform !== 'win32') await chmod(output, 0o600)
     return manifest
   } catch (error) {
@@ -116,6 +117,7 @@ export async function restoreSnapshot(options: RestoreSnapshotOptions): Promise<
     await extractTar({
       cwd: payloadRoot,
       file: resolve(options.input),
+      fs,
       preserveOwner: false,
       preservePaths: false,
       strict: true,

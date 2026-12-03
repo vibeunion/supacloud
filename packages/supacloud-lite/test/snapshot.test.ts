@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import * as fs from 'node:fs/promises'
 import { access, link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -151,7 +152,7 @@ describe('Lite snapshots', () => {
     const archivePath = join(sourceProject, 'hard-links.tar.gz')
     await createSnapshot({ paths: sourcePaths, packageVersion: 'test-version', storageBackend: 'fs', output: archivePath })
     const archiveEntryTypes: string[] = []
-    await listTar({ file: archivePath, onReadEntry: (entry) => archiveEntryTypes.push(entry.type) })
+    await listTar({ file: archivePath, fs, onReadEntry: (entry) => archiveEntryTypes.push(entry.type) })
     expect(archiveEntryTypes).not.toContain('Link')
 
     const targetProject = await temporaryProject('supacloud-lite-snapshot-hard-links-target-')
@@ -283,7 +284,7 @@ async function writeSnapshotArchive(
   await writeFile(join(payload, 'manifest.json'), JSON.stringify(manifest))
   await writeFile(join(payload, 'secrets.json'), '{}')
   await writeFile(join(payload, 'database', 'PG_VERSION'), '17\n')
-  await createTar({ cwd: payload, file: archivePath, gzip: true }, ['manifest.json', 'secrets.json', 'database'])
+  await createTar({ cwd: payload, file: archivePath, fs, gzip: true }, ['manifest.json', 'secrets.json', 'database'])
   await rm(payload, { force: true, recursive: true })
 }
 
