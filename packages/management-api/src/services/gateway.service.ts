@@ -5,6 +5,7 @@ import { sql } from "../db";
 import {
     type ProjectRoutingConfig,
     normalizeProjectRoutingConfig,
+    resolvePostrustPort,
     resolveProjectApiHosts,
     resolveProjectAuthHost,
     resolveProjectStudioHost,
@@ -2352,7 +2353,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
             for (const project of projects) {
                 const ref = project.ref as string;
                 const cfg = normalizeProjectConfig(project.config);
-                const pgrstPort = cfg["postrust_port"] as number | undefined;
+                const pgrstPort = resolvePostrustPort(cfg);
                 const gotruePort = cfg["gotrue_port"] as number | undefined;
                 if (!pgrstPort || !gotruePort) {
                     errors.push(`${ref}: missing port config`);

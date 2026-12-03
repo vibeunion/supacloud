@@ -244,7 +244,7 @@ async function persistedTenantPorts(database: SQL): Promise<number[]> {
   const ports: number[] = [];
   for (const row of rows) {
     const project = normalizeProjectConfig(row.config);
-    for (const name of ["postrust_port", "gotrue_port"]) {
+    for (const name of ["postrust_port", "postgrest_port", "gotrue_port"]) {
       const port = Number(project[name]);
       if (Number.isInteger(port) && port > 0 && port <= 65535) ports.push(port);
     }
