@@ -8,6 +8,7 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import * as fs from 'node:fs/promises'
 import { writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -193,7 +194,7 @@ export async function ensurePostgres(
     // Integrity-check the tarball before executing anything it contains.
     await verifyTarball(tarball, `postgresql-${version}-${t}`, upstreamUrl, downloadMirror)
     mkdirSync(tmpDir, { recursive: true })
-    await extractTar({ cwd: tmpDir, file: tarball, gzip: true, preserveOwner: false, strict: true, strip: 1 })
+    await extractTar({ cwd: tmpDir, file: tarball, fs, preserveOwner: false, strict: true, strip: 1 })
     if (!isCompleteInstall(tmpDir)) throw new Error('postgres archive extracted incompletely')
 
     // publish atomically; if another worker already did (or a stale dir exists), reconcile
