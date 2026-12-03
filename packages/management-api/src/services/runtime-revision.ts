@@ -3,8 +3,14 @@ import { config } from "../config";
 
 export const ATTESTED_REVISION_PATTERN = /^hmac-sha256:[a-f0-9]{64}$/;
 
+const POSTRUST_CONFIG_REVISION_DOMAIN = "postgrest-config";
+const INTERIM_POSTRUST_CONFIG_REVISION_DOMAIN = "postrust-config";
+
 function attestedRevision(
-  domain: "runtime-env" | "postrust-config",
+  domain:
+    | "runtime-env"
+    | typeof POSTRUST_CONFIG_REVISION_DOMAIN
+    | typeof INTERIM_POSTRUST_CONFIG_REVISION_DOMAIN,
   projectRef: string,
   canonicalPayload: string,
 ): string {
@@ -51,8 +57,18 @@ export function canonicalPostrustConfig(content: string): string {
 }
 
 export function postrustConfigRevision(projectRef: string, content: string): string {
+  // The digest is embedded in persisted generation filenames, so its domain
+  // stays on the original value even though the component was renamed.
   return attestedRevision(
-    "postrust-config",
+    POSTRUST_CONFIG_REVISION_DOMAIN,
+    projectRef,
+    canonicalPostrustConfig(content),
+  );
+}
+
+export function interimPostrustConfigRevision(projectRef: string, content: string): string {
+  return attestedRevision(
+    INTERIM_POSTRUST_CONFIG_REVISION_DOMAIN,
     projectRef,
     canonicalPostrustConfig(content),
   );

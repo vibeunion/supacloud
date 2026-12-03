@@ -3,6 +3,7 @@ import { chmod, link, lstat, mkdir, open, readFile, realpath, rename, rm, writeF
 import { basename, dirname, join, resolve } from "node:path";
 import {
   canonicalPostrustConfig,
+  interimPostrustConfigRevision,
   postrustConfigRevision,
   revisionHex,
 } from "./runtime-revision";
@@ -186,6 +187,19 @@ function validRawPointerTarget(projectRef: string, pointerTarget: string): boole
   return validatedPostrustPointerTarget(projectRef, `${pointerTarget}\n`) === pointerTarget;
 }
 
+function generationRevision(
+  projectRef: string,
+  content: string,
+  digest: string,
+): string {
+  const revision = postrustConfigRevision(projectRef, content);
+  if (revision === `hmac-sha256:${digest}`) return revision;
+  // Builds from the rename window wrote this domain before it was frozen.
+  const interimRevision = interimPostrustConfigRevision(projectRef, content);
+  if (interimRevision === `hmac-sha256:${digest}`) return interimRevision;
+  throw new Error("Postrust generation content does not match its filename");
+}
+
 export async function validatePostrustGenerationTarget(
   tenantDirectory: string,
   projectRef: string,
@@ -212,10 +226,11 @@ export async function validatePostrustGenerationTarget(
   }
   const digest = basename(resolvedPath).match(/^([a-f0-9]{64})\.conf$/)?.[1];
   if (!digest) throw new Error("Postrust generation filename is invalid");
-  const revision = postrustConfigRevision(projectRef, await readFile(resolvedPath, "utf8"));
-  if (revision !== `hmac-sha256:${digest}`) {
-    throw new Error("Postrust generation content does not match its filename");
-  }
+  const revision = generationRevision(
+    projectRef,
+    await readFile(resolvedPath, "utf8"),
+    digest,
+  );
   return { path: resolvedPath, revision, modifiedAtMs: generationMetadata.mtimeMs };
 }
 
@@ -299,30 +314,68 @@ export async function removePostrustPointerIfCurrent(
   throw new Error("Postrust generation pointer reappeared during cleanup");
 }
 
+async function migrateInterimGeneration(
+  request: ReadCurrentPostrustGenerationRequest,
+  pointerTarget: string,
+  content: string,
+  ownership: PostrustControlOwnership,
+): Promise<{ content: string; pointerTarget: string; revision: string }> {
+  await activatePostrustGeneration({
+    tenantDirectory: request.tenantDirectory,
+    projectRef: request.projectRef,
+    content,
+    expectedPreviousPointerTarget: pointerTarget,
+    controlOwnerUid: request.controlOwnerUid,
+    runtimeGroupGid: request.runtimeGroupGid,
+    setControlOwnership: request.setControlOwnership,
+  });
+  const migratedPointerTarget = await readPostrustPointerTarget(
+    join(request.tenantDirectory, `${request.projectRef}_postrust.current`),
+    request.projectRef,
+    ownership,
+  );
+  if (!migratedPointerTarget) {
+    throw new Error(`Postrust generation is unavailable for ${request.projectRef}`);
+  }
+  const validated = await validatePostrustGenerationTarget(
+    request.tenantDirectory,
+    request.projectRef,
+    migratedPointerTarget,
+    ownership,
+  );
+  return {
+    content: await readFile(validated.path, "utf8"),
+    pointerTarget: migratedPointerTarget,
+    revision: validated.revision,
+  };
+}
+
 export async function readCurrentPostrustGeneration(
   request: ReadCurrentPostrustGenerationRequest,
 ): Promise<{ content: string; pointerTarget: string; revision: string }> {
   const pointerPath = join(request.tenantDirectory, `${request.projectRef}_postrust.current`);
+  const ownership = {
+    controlOwnerUid: request.controlOwnerUid,
+    runtimeGroupGid: request.runtimeGroupGid,
+  };
   const pointerTarget = await readPostrustPointerTarget(
     pointerPath,
     request.projectRef,
-    {
-      controlOwnerUid: request.controlOwnerUid,
-      runtimeGroupGid: request.runtimeGroupGid,
-    },
+    ownership,
   );
   if (pointerTarget) {
     const validated = await validatePostrustGenerationTarget(
       request.tenantDirectory,
       request.projectRef,
       pointerTarget,
-      {
-        controlOwnerUid: request.controlOwnerUid,
-        runtimeGroupGid: request.runtimeGroupGid,
-      },
+      ownership,
     );
+    const content = await readFile(validated.path, "utf8");
+    if (validated.revision !== postrustConfigRevision(request.projectRef, content)) {
+      return migrateInterimGeneration(request, pointerTarget, content, ownership);
+    }
     return {
-      content: await readFile(validated.path, "utf8"),
+      content,
       pointerTarget,
       revision: validated.revision,
     };
