@@ -19,7 +19,7 @@ RUN set -eux; mkdir -p /out; \
       make -C /src install PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config DESTDIR=/out; \
     fi
 
-FROM postgres:18-bookworm
+FROM postgres:19-bookworm
 ARG TARGETARCH
 ARG PGDG_APT_REPOSITORY=https://apt.postgresql.org/pub/repos/apt
 
