@@ -559,7 +559,7 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - name: Download Realtime cores for every standalone target
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: supacloud-lite-realtime-core-*
           path: packages/supacloud-lite/dist/native
@@ -756,7 +756,7 @@ jobs:
 
       - name: Download Realtime cores for the npm package
         if: ${{ needs.stage-supacloud-lite-realtime-cores.result == 'success' }}
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: supacloud-lite-realtime-core-*
           path: packages/supacloud-lite/native-staging
