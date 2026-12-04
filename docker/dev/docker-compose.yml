@@ -158,7 +158,7 @@ services:
       - edge-pgredis
 
   victorialogs:
-    image: victoriametrics/victoria-logs:v1.54.0
+    image: victoriametrics/victoria-logs:v1.55.0
     restart: always
     command:
       - -storageDataPath=/victoria-logs-data
