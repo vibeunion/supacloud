@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.146.4](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.3...management-api-v0.146.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **management-api:** repair misplaced systemd start limits on upgrade ([#2927](https://github.com/vibeunion/supacloud/issues/2927)) ([7858799](https://github.com/vibeunion/supacloud/commit/785879993702e1a2eca448b8a395f0ac88209034))
+
 ## [0.146.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.2...management-api-v0.146.3) (2026-12-04)
 
 
