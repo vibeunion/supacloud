@@ -35,7 +35,7 @@ services:
       - pgredis-database
 
   gotrue:
-    image: supabase/gotrue:v2.198.0
+    image: supabase/gotrue:v2.199.0
     restart: unless-stopped
     depends_on:
       postgres:
