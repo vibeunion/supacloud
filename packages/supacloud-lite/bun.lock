@@ -5,7 +5,7 @@
     "": {
       "name": "@supacloud/lite",
       "dependencies": {
-        "@electric-sql/pglite": "0.6.0",
+        "@electric-sql/pglite": "0.6.1",
         "@electric-sql/pglite-pg_textsearch": "0.1.0",
         "@electric-sql/pglite-pg_textsearch-v18": "npm:@electric-sql/pglite-pg_textsearch@0.0.18",
         "@electric-sql/pglite-pgmq": "0.1.0",
@@ -68,7 +68,7 @@
 
     "@chevrotain/utils": ["@chevrotain/utils@12.0.0", "https://registry.npmmirror.com/@chevrotain/utils/-/utils-12.0.0.tgz", {}, "sha512-lB59uJoaGIfOOL9knQqQRfhl9g7x8/wqFkp13zTdkRu1huG9kg6IJs1O8hqj9rs6h7orGxHJUKb+mX3rPbWGhA=="],
 
-    "@electric-sql/pglite": ["@electric-sql/pglite@0.6.0", "https://registry.npmmirror.com/@electric-sql/pglite/-/pglite-0.6.0.tgz", {}, "sha512-g3tAPFjRLEdN1g5FvawTl4ETo9LtmVwBRUJYnH6Erl6mhlKFRGB2mYhPABffIuXMYxki64mX0Al8U4UFUhuYDQ=="],
+    "@electric-sql/pglite": ["@electric-sql/pglite@0.6.1", "", {}, "sha512-vdKk6mgzw8uqouCyPa20eNhPafF1OI5LXTvdWBj2plJhDHT2j5ohDdVdZUClJrWwU5MZZB018z68qZec/JmjRw=="],
 
     "@electric-sql/pglite-pg_textsearch": ["@electric-sql/pglite-pg_textsearch@0.1.0", "https://registry.npmmirror.com/@electric-sql/pglite-pg_textsearch/-/pglite-pg_textsearch-0.1.0.tgz", { "peerDependencies": { "@electric-sql/pglite": "0.6.0" } }, "sha512-8W68wLODJV4tmx9V4PN8uw0SKKaYApIi4rl8GiR3jLeQyBynWyTEGhRHPfA4R5aDgwjJXzc8jG93RoudqjORrg=="],
 
