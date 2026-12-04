@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.3](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.2...web-console-v0.60.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** bump dompurify override to 3.5.1 ([#2925](https://github.com/vibeunion/supacloud/issues/2925)) ([308642f](https://github.com/vibeunion/supacloud/commit/308642ff908b6f5930ce5151efa52c7aa7dfc0e7))
+
 ## [0.60.2](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.1...web-console-v0.60.2) (2026-12-03)
 
 
