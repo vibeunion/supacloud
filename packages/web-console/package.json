@@ -60,7 +60,7 @@
   },
   "overrides": {
     "@svadmin/devtools": "0.6.15",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "esbuild": "0.28.2",
     "joi": "18.3.1",
     "undici": "8.12.3",
