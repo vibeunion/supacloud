@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.146.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.2...management-api-v0.146.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **management-api:** surface GoTrue reconcile start failures ([#2923](https://github.com/vibeunion/supacloud/issues/2923)) ([b5ec0a7](https://github.com/vibeunion/supacloud/commit/b5ec0a7d7cfce3079135d5bdcc41c1aacb0f3ef4))
+
 ## [0.146.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.1...management-api-v0.146.2) (2026-12-03)
 
 
