@@ -97,6 +97,8 @@ Usage:
   supacloud-compiler graphql diff --base <schema> --current <schema>
   supacloud-compiler graphql roles --role <name= schema>...
   supacloud-compiler database-contracts <config.json> [--check]
+  supacloud-compiler client-sdk --lang <python|go|dart> [--catalog <data-catalog.json>] [--openapi <openapi.json>] [--out <dir>] [--package <name>]
+  supacloud-compiler lsp [--root <dir>]
 
 Commands:
   compile             Compile application modules and generate artifacts
@@ -251,6 +253,67 @@ async function run(): Promise<void> {
     const result = await runDatabaseContractsFile(path, args.includes("--check"));
     console.log(JSON.stringify(result, null, 2));
     if (args.includes("--check") && !result.upToDate) process.exitCode = 1;
+    return;
+  }
+  if (command === "lsp") {
+    let lspRoot = process.cwd();
+    const rootFlagIdx = args.indexOf("--root");
+    if (rootFlagIdx !== -1 && args[rootFlagIdx + 1]) {
+      lspRoot = resolve(args[rootFlagIdx + 1]!);
+    }
+    const { startStdioLanguageServer } = await import("./lsp");
+    startStdioLanguageServer({ rootDir: lspRoot });
+    await new Promise<never>(() => {});
+  }
+  if (command === "client-sdk") {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { parseDataCatalogDocument } = await import("./data-catalog");
+    const { readOpenApiJson } = await import("./openapi-tools");
+    const { generateMultiLangClient } = await import("./multi-lang-client");
+    let language: "python" | "go" | "dart" | undefined;
+    let catalogPath: string | undefined;
+    let openapiPath: string | undefined;
+    let sdkOutDir: string | undefined;
+    let packageName: string | undefined;
+    for (let idx = 1; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      const val = args[idx + 1];
+      if ((flag === "--lang" || flag === "-l") && (val === "python" || val === "go" || val === "dart")) {
+        language = val;
+        idx += 1;
+      } else if (flag === "--catalog" && val) {
+        catalogPath = val;
+        idx += 1;
+      } else if (flag === "--openapi" && val) {
+        openapiPath = val;
+        idx += 1;
+      } else if ((flag === "--out" || flag === "-o") && val) {
+        sdkOutDir = val;
+        idx += 1;
+      } else if (flag === "--package" && val) {
+        packageName = val;
+        idx += 1;
+      } else {
+        throw new Error(`Unsupported client-sdk option: ${flag ?? ""}`);
+      }
+    }
+    if (!language) {
+      throw new Error("client-sdk requires --lang python|go|dart");
+    }
+    const catalog = catalogPath
+      ? parseDataCatalogDocument(JSON.parse(await readFile(resolve(catalogPath), "utf8")))
+      : undefined;
+    const openapi = openapiPath ? await readOpenApiJson(resolve(openapiPath)) : undefined;
+    const generated = generateMultiLangClient({ language, catalog, openapi, packageName });
+    if (sdkOutDir) {
+      const targetDir = resolve(sdkOutDir);
+      await mkdir(targetDir, { recursive: true });
+      const targetPath = resolve(targetDir, generated.filename);
+      await writeFile(targetPath, generated.content, "utf8");
+      console.log(JSON.stringify({ ok: true, language, file: targetPath, summary: generated.summary }, null, 2));
+    } else {
+      console.log(generated.content);
+    }
     return;
   }
   if (!command || !["compile", "check", "diagnostics", "dev", "graph", "explain", "context", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {

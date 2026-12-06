@@ -278,3 +278,34 @@ export type {
 } from "./data-catalog-generators";
 export { parseDatabaseContractManifest } from "./database-contract-manifest";
 export type { DatabaseContractManifest } from "./database-contract-manifest";
+export { lintRlsIndexes, extractPredicateColumnsFromRlsExpr } from "./rls-index-lint";
+export type {
+  LintRlsIndexesInput,
+  RlsIndexLintCatalogModelLike,
+  RlsIndexLintIndexInput,
+  RlsIndexLintPolicyInput,
+} from "./rls-index-lint";
+export { renderAsyncApi, diffAsyncApiDocuments, formatAsyncApiDiff } from "./asyncapi";
+export type {
+  AsyncApiChannel,
+  AsyncApiDiffChange,
+  AsyncApiDiffResult,
+  AsyncApiDocument,
+  AsyncApiMessage,
+  AsyncApiOperation,
+  AsyncApiOptions,
+} from "./asyncapi";
+export { generateMultiLangClient } from "./multi-lang-client";
+export type {
+  GeneratedMultiLangClient,
+  GenerateMultiLangClientOptions,
+  MultiLangTarget,
+} from "./multi-lang-client";
+export { SupaCloudLanguageServer, encodeLspFrame, startStdioLanguageServer } from "./lsp";
+export type {
+  JsonRpcNotification,
+  JsonRpcRequest,
+  JsonRpcResponse,
+  LspAnalysisResult,
+  SupaCloudLanguageServerOptions,
+} from "./lsp";
