@@ -198,7 +198,7 @@ class InitEnvTests(unittest.TestCase):
         self.assertEqual(self_host_compose.count("SUPAOAUTH_BFF_SIGNING_SECRET:"), 1)
         self.assertIn("SUPAOAUTH_BFF_SIGNING_SECRET: ${SUPAOAUTH_BFF_SIGNING_SECRET}", self_host_compose)
         self.assertIn(
-            "SUPAOAUTH_BFF_SIGNING_SECRET=${SUPAOAUTH_BFF_SIGNING_SECRET:-dev-supaoauth-bff-signing-secret-change-me}",
+            "SUPAOAUTH_BFF_SIGNING_SECRET: ${SUPAOAUTH_BFF_SIGNING_SECRET:-dev-supaoauth-bff-signing-secret-change-me}",
             dev_compose,
         )
         self.assertIn("\nSUPAOAUTH_BFF_SIGNING_SECRET=\n", env_example)

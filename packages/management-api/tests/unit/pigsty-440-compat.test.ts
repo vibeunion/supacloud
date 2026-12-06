@@ -134,7 +134,7 @@ describe("Pigsty 4.4 compatibility upgrade", () => {
       ),
     ).toBe(false);
 
-    expect(devCompose).toContain("context: ../self-host/postgres");
+    expect(readRepoFile("docker/dev/Dockerfile")).toContain("COPY docker/self-host/postgres/initdb /docker-entrypoint-initdb.d");
     expect(devCompose).toContain("pgdata18:/var/lib/postgresql");
     expect(devCompose).not.toContain("pgdata:/var/lib/postgresql");
     expect(devCompose).not.toContain("supabase/postgres:17.11.0.011");

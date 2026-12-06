@@ -1,58 +1,36 @@
+# One container for local development. docker/self-host remains multi-service.
 services:
-  caddy:
+  dev:
     build:
-      context: ../self-host/caddy
-    image: supacloud-caddy:2.11.9-ratelimit
+      context: ../..
+      dockerfile: docker/dev/Dockerfile
+      args:
+        GOTRUE_IMAGE: supabase/gotrue:v2.198.0
+        VLOGS_IMAGE: victoriametrics/victoria-logs:v1.54.0
+        BUN_VERSION: "1.4.5"
+    image: supacloud-dev:local
+    container_name: supacloud-dev
+    init: true
     restart: always
-    entrypoint: ["/usr/local/bin/supacloud-caddy-entrypoint"]
-    ports:
-      - "${CADDY_HTTP_PORT:-8000}:80"
-      - "${CADDY_HTTPS_PORT:-8443}:443"
-    volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    depends_on:
-      - postgres
-      - gotrue
-      - postrust
-      - management-api
-      - edge-runtime
-    networks:
-      - supacloud-dev
-
-  postgres:
-    build:
-      context: ../self-host/postgres
-    restart: always
+    extra_hosts:
+      - "postgres:127.0.0.1"
+      - "gotrue:127.0.0.1"
+      - "postrust:127.0.0.1"
+      - "management-api:127.0.0.1"
+      - "edge-runtime:127.0.0.1"
+      - "pgredis-runtime:127.0.0.1"
+      - "victorialogs:127.0.0.1"
+      - "caddy:127.0.0.1"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: postgres
-    ports:
-      - "${POSTGRES_PORT:-5432}:5432"
-    volumes:
-      # PG18 uses a new volume name so an existing PG17 dev volume is preserved for explicit dump/restore.
-      - pgdata18:/var/lib/postgresql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    networks:
-      - supacloud-dev
-      - pgredis-database
-
-  gotrue:
-    image: supabase/gotrue:v2.198.0
-    restart: always
-    environment:
       GOTRUE_SITE_URL: http://localhost:${CADDY_HTTP_PORT:-8000}
       GOTRUE_JWT_SECRET: ${JWT_SECRET}
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_ISSUER: http://localhost:${CADDY_HTTP_PORT:-8000}/auth/v1
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
-      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_EXP: "3600"
       API_EXTERNAL_URL: http://localhost:${CADDY_HTTP_PORT:-8000}/auth/v1
       GOTRUE_OPERATOR_TOKEN: ${MASTER_TOKEN:-${JWT_SECRET}}
       GOTRUE_DB_DRIVER: postgres
@@ -72,17 +50,8 @@ services:
       GOTRUE_WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       GOTRUE_WEBAUTHN_RP_DISPLAY_NAME: ${WEBAUTHN_RP_DISPLAY_NAME:-SupaCloud Local}
       GOTRUE_WEBAUTHN_RP_ORIGINS: ${WEBAUTHN_RP_ORIGINS:-http://localhost:${CADDY_HTTP_PORT:-8000}}
-    networks:
-      - supacloud-dev
-
-  postrust:
-    build:
-      context: ../..
-      dockerfile: docker/self-host/postrust/Dockerfile
-    image: supacloud-postrust:3.4.0-null-rpc
-    pull_policy: build
-    restart: always
-    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
       PGRST_DB_URI: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres
       PGRST_DB_SCHEMAS: public,storage
       PGRST_DB_ANON_ROLE: anon
@@ -94,139 +63,85 @@ services:
       PGRST_DB_POOL_ACQUISITION_TIMEOUT: ${PGRST_DB_POOL_ACQUISITION_TIMEOUT:-10}
       PGRST_DB_PREPARED_STATEMENTS: ${PGRST_DB_PREPARED_STATEMENTS:-true}
       PGRST_LOG_FORMAT: json
-    networks:
-      - supacloud-dev
-
-  management-api:
-    build:
-      context: ../../
-      dockerfile: packages/management-api/Dockerfile
-    restart: always
-    depends_on:
-      postgres:
-        condition: service_healthy
-      victorialogs:
-        condition: service_started
-    command: ["sh", "-lc", "bun run src/index.ts --init-db && exec bun run src/index.ts"]
-    environment:
-      - PORT=9090
-      - NODE_ENV=development
-      - DATABASE_URL=postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres
-      - SUPACLOUD_POSTGRES_URL=postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres
-      - PG_HOST=postgres
-      - PG_PORT=5432
-      - PG_USER=postgres
-      - PG_DATABASE=postgres
-      - JIT_DATABASE_GATEWAY_BIND_HOST=${JIT_DATABASE_GATEWAY_BIND_HOST:-::}
-      - JIT_DATABASE_GATEWAY_PUBLIC_HOST=${JIT_DATABASE_GATEWAY_PUBLIC_HOST:-localhost}
-      - JIT_DATABASE_GATEWAY_PORT_RANGE=${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}
-      - SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EXECUTOR=/opt/supacloud/scripts/lib/postgres_major_upgrade_executor.sh
-      - SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR=${SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR:-/opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh}
-      - PGPASSWORD=${POSTGRES_PASSWORD:-postgres}
-      - JWT_SECRET=${JWT_SECRET}
-      - MASTER_TOKEN=${MASTER_TOKEN}
-      - SECRETS_ENCRYPTION_KEY=${SECRETS_ENCRYPTION_KEY:-${JWT_SECRET}}
-      - LEGACY_SECRETS_ENCRYPTION_KEY=${LEGACY_SECRETS_ENCRYPTION_KEY:-}
-      - SUPAOAUTH_BFF_SIGNING_SECRET=${SUPAOAUTH_BFF_SIGNING_SECRET:-dev-supaoauth-bff-signing-secret-change-me}
-      - CADDY_ADMIN_URL=http://caddy:2019
-      - CADDY_CONFIG_PATH=/tmp/supacloud-caddy/config.json
-      - CADDY_STATE_DIR=/data
-      # The development management-api image does not bundle supacloud-caddy.
-      # Caddy validates and applies config through the Admin API in the caddy container.
-      - CADDY_BINARY_PATH=/bin/true
-      - TENANT_CONFIG_DIR=/etc/supabase/tenants
-      - PGREDIS_TENANT_CONFIG_DIR=/etc/supabase/pgredis-tenants
-      - PGREDIS_TENANT_CONFIG_OWNER=bun:bun
-      - PGREDIS_RUNTIME_INTERNAL_URL=http://pgredis-runtime:9010
-      - PGREDIS_RUNTIME_INTERNAL_TOKEN=${PGREDIS_RUNTIME_INTERNAL_TOKEN}
-      - PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS=${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}
-      - SUPACLOUD_LOGS_ENABLED=true
-      - SUPACLOUD_LOG_COLLECTOR_JOURNAL_ENABLED=false
-      - EDGE_FUNCTIONS_DIR=/opt/supacloud/functions
-      - VICTORIALOGS_URL=http://victorialogs:9428
-      - SUPACLOUD_PIPELINE_RUNTIME_MODE=unavailable
+      PGRST_SERVER_HOST: 0.0.0.0
+      PGRST_SERVER_PORT: "3000"
+      API_PORT: "9090"
+      NODE_ENV: development
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres
+      SUPACLOUD_POSTGRES_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: postgres
+      PG_DATABASE: postgres
+      JIT_DATABASE_GATEWAY_BIND_HOST: "${JIT_DATABASE_GATEWAY_BIND_HOST:-::}"
+      JIT_DATABASE_GATEWAY_PUBLIC_HOST: ${JIT_DATABASE_GATEWAY_PUBLIC_HOST:-localhost}
+      JIT_DATABASE_GATEWAY_PORT_RANGE: ${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}
+      SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EXECUTOR: /opt/supacloud/scripts/lib/postgres_major_upgrade_executor.sh
+      SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR: ${SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR:-/opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      JWT_SECRET: ${JWT_SECRET}
+      MASTER_TOKEN: ${MASTER_TOKEN}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-${JWT_SECRET}}
+      LEGACY_SECRETS_ENCRYPTION_KEY: ${LEGACY_SECRETS_ENCRYPTION_KEY:-}
+      SUPAOAUTH_BFF_SIGNING_SECRET: ${SUPAOAUTH_BFF_SIGNING_SECRET:-dev-supaoauth-bff-signing-secret-change-me}
+      CADDY_ADMIN_URL: http://caddy:2019
+      CADDY_CONFIG_PATH: /tmp/supacloud-caddy/config.json
+      CADDY_STATE_DIR: /data
+      CADDY_BINARY_PATH: /bin/true
+      TENANT_CONFIG_DIR: /etc/supabase/tenants
+      PGREDIS_TENANT_CONFIG_DIR: /etc/supabase/pgredis-tenants
+      PGREDIS_TENANT_CONFIG_OWNER: bun:bun
+      PGREDIS_RUNTIME_INTERNAL_URL: http://pgredis-runtime:9010
+      PGREDIS_RUNTIME_INTERNAL_TOKEN: ${PGREDIS_RUNTIME_INTERNAL_TOKEN}
+      PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS: ${PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS:-5000}
+      SUPACLOUD_LOGS_ENABLED: "true"
+      SUPACLOUD_LOG_COLLECTOR_JOURNAL_ENABLED: "false"
+      EDGE_FUNCTIONS_DIR: /opt/supacloud/functions
+      VICTORIALOGS_URL: http://victorialogs:9428
+      VICTORIALOGS_RETENTION: ${VICTORIALOGS_RETENTION:-7d}
+      SUPACLOUD_PIPELINE_RUNTIME_MODE: unavailable
+      EDGE_RUNTIME_PORT: "9005"
+      WORKER_POOL_SIZE: ${WORKER_POOL_SIZE:-2}
+      EDGE_MAX_FUNCTION_CONCURRENCY: ${EDGE_MAX_FUNCTION_CONCURRENCY:-}
+      MANAGEMENT_API_URL: http://management-api:9090
+      PGREDIS_RUNTIME_CAPABILITY_TTL_MS: ${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}
+      PGREDIS_RUNTIME_HOST: 127.0.0.1
+      PGREDIS_RUNTIME_PORT: "9010"
+      PGREDIS_RUNTIME_CAPABILITY_MAX_TTL_MS: ${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}
+      PGREDIS_RUNTIME_TENANTS_DIR: /etc/supabase/pgredis-tenants
+      PGREDIS_RUNTIME_CONNECTIONS_PER_TENANT: ${PGREDIS_RUNTIME_CONNECTIONS_PER_TENANT:-2}
+      PGREDIS_RUNTIME_L1_MAX_ENTRIES: ${PGREDIS_RUNTIME_L1_MAX_ENTRIES:-1000}
+      PGREDIS_RUNTIME_L1_TTL_MS: ${PGREDIS_RUNTIME_L1_TTL_MS:-30000}
+      PGREDIS_RUNTIME_L1_NEGATIVE_TTL_MS: ${PGREDIS_RUNTIME_L1_NEGATIVE_TTL_MS:-0}
+      PGREDIS_RUNTIME_L1_MAX_BYTES: ${PGREDIS_RUNTIME_L1_MAX_BYTES:-0}
+      PGREDIS_RUNTIME_L1_MAX_ENTRY_BYTES: ${PGREDIS_RUNTIME_L1_MAX_ENTRY_BYTES:-0}
+      PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS: ${PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS:-60000}
+      PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE: ${PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE:-500}
     ports:
+      - "${CADDY_HTTP_PORT:-8000}:80"
+      - "${CADDY_HTTPS_PORT:-8443}:443"
+      - "${POSTGRES_PORT:-5432}:5432"
       - "${API_PORT:-9090}:9090"
       - "${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}:${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}"
+      - "${EDGE_RUNTIME_PORT:-9005}:9005"
     volumes:
+      # PG18 uses a new volume name so an existing PG17 dev volume is preserved for explicit dump/restore.
+      - pgdata18:/var/lib/postgresql
       - tenant-config:/etc/supabase/tenants
       - pgredis-tenant-config:/etc/supabase/pgredis-tenants
       - ../../supabase/functions:/opt/supacloud/functions:ro
-      - log-collector-state:/var/lib/supacloud/log-collector
-    networks:
-      - supacloud-dev
-      - edge-pgredis
-
-  victorialogs:
-    image: victoriametrics/victoria-logs:v1.54.0
-    restart: always
-    command:
-      - -storageDataPath=/victoria-logs-data
-      - -retentionPeriod=${VICTORIALOGS_RETENTION:-7d}
-      - -httpListenAddr=:9428
-    volumes:
+      - ../../supabase/functions:/app/supabase/functions:ro
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
       - victorialogs-data:/victoria-logs-data
-    networks:
-      - supacloud-dev
-
-  edge-runtime:
-    build:
-      context: ../../
-      dockerfile: packages/edge-runtime/Dockerfile
-    restart: always
-    depends_on:
-      pgredis-runtime:
-        condition: service_healthy
-    environment:
-      - PORT=9005
-      - WORKER_POOL_SIZE=${WORKER_POOL_SIZE:-2}
-      - EDGE_MAX_FUNCTION_CONCURRENCY=${EDGE_MAX_FUNCTION_CONCURRENCY:-}
-      - MANAGEMENT_API_URL=http://management-api:9090
-      - MASTER_TOKEN=${MASTER_TOKEN}
-      - PGREDIS_RUNTIME_INTERNAL_URL=http://pgredis-runtime:9010
-      - PGREDIS_RUNTIME_INTERNAL_TOKEN=${PGREDIS_RUNTIME_INTERNAL_TOKEN}
-      - PGREDIS_RUNTIME_CAPABILITY_TTL_MS=${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}
-    ports:
-      - "${EDGE_RUNTIME_PORT:-9005}:9005"
-    volumes:
-      # Automatically map user's local functions to the runtime!
-      - ../../supabase/functions:/app/supabase/functions
-    networks:
-      - supacloud-dev
-      - edge-pgredis
-
-  pgredis-runtime:
-    build:
-      context: ../../
-      dockerfile: packages/pgredis-runtime/Dockerfile
-    restart: always
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      - PGREDIS_RUNTIME_HOST=0.0.0.0
-      - PGREDIS_RUNTIME_PORT=9010
-      - PGREDIS_RUNTIME_INTERNAL_TOKEN=${PGREDIS_RUNTIME_INTERNAL_TOKEN}
-      - PGREDIS_RUNTIME_CAPABILITY_MAX_TTL_MS=${PGREDIS_RUNTIME_CAPABILITY_TTL_MS:-600000}
-      - PGREDIS_RUNTIME_TENANTS_DIR=/etc/supabase/pgredis-tenants
-      - PGREDIS_RUNTIME_CONNECTIONS_PER_TENANT=${PGREDIS_RUNTIME_CONNECTIONS_PER_TENANT:-2}
-      - PGREDIS_RUNTIME_L1_MAX_ENTRIES=${PGREDIS_RUNTIME_L1_MAX_ENTRIES:-1000}
-      - PGREDIS_RUNTIME_L1_TTL_MS=${PGREDIS_RUNTIME_L1_TTL_MS:-30000}
-      - PGREDIS_RUNTIME_L1_NEGATIVE_TTL_MS=${PGREDIS_RUNTIME_L1_NEGATIVE_TTL_MS:-0}
-      - PGREDIS_RUNTIME_L1_MAX_BYTES=${PGREDIS_RUNTIME_L1_MAX_BYTES:-0}
-      - PGREDIS_RUNTIME_L1_MAX_ENTRY_BYTES=${PGREDIS_RUNTIME_L1_MAX_ENTRY_BYTES:-0}
-      - PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS=${PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS:-60000}
-      - PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE=${PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE:-500}
-    volumes:
-      - pgredis-tenant-config:/etc/supabase/pgredis-tenants:ro
+      - log-collector-state:/var/lib/supacloud/log-collector
     healthcheck:
-      test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:9010/health'); if(!r.ok) process.exit(1)"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -h postgres -U postgres -d postgres && curl -fsS http://127.0.0.1:9090/health >/dev/null && curl -fsS http://127.0.0.1:9010/health >/dev/null"]
+      interval: 15s
       timeout: 5s
       retries: 10
-    networks:
-      - pgredis-database
-      - edge-pgredis
+      start_period: 90s
 
 volumes:
   pgdata18:
@@ -236,11 +151,3 @@ volumes:
   caddy-config:
   victorialogs-data:
   log-collector-state:
-
-networks:
-  supacloud-dev:
-    driver: bridge
-  pgredis-database:
-    internal: true
-  edge-pgredis:
-    internal: true

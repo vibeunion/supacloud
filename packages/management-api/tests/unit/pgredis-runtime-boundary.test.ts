@@ -56,20 +56,31 @@ describe("pgredis-runtime platform boundary", () => {
       .toBeLessThan(installer.indexOf("supacloud_upgrade_gotrue_binary"));
   });
 
-  test("keeps pgredis private to Edge and PostgreSQL networks", () => {
-    for (const composePath of ["docker/dev/docker-compose.yml", "docker/self-host/docker-compose.yml"]) {
-      const compose = readRepoFile(composePath);
-      const pgredis = composeService(compose, "pgredis-runtime");
-      const caddy = composeService(compose, "caddy");
+  test("keeps self-host pgredis private to Edge and PostgreSQL networks", () => {
+    const compose = readRepoFile("docker/self-host/docker-compose.yml");
+    const pgredis = composeService(compose, "pgredis-runtime");
+    const caddy = composeService(compose, "caddy");
 
-      expect(pgredis).not.toContain("ports:");
-      expect(pgredis).toContain("pgredis-database");
-      expect(pgredis).toContain("edge-pgredis");
-      expect(pgredis).toContain("pgredis-tenant-config");
-      expect(pgredis).not.toContain("tenant-config:/etc/supabase/tenants");
-      expect(caddy).not.toContain("pgredis-runtime");
-      expect(caddy).not.toContain("edge-pgredis");
-    }
+    expect(pgredis).not.toContain("ports:");
+    expect(pgredis).toContain("pgredis-database");
+    expect(pgredis).toContain("edge-pgredis");
+    expect(pgredis).toContain("pgredis-tenant-config");
+    expect(pgredis).not.toContain("tenant-config:/etc/supabase/tenants");
+    expect(caddy).not.toContain("pgredis-runtime");
+    expect(caddy).not.toContain("edge-pgredis");
+  });
+
+  test("keeps the single development container from publishing pgredis", () => {
+    const compose = readRepoFile("docker/dev/docker-compose.yml");
+    const parsed = Bun.YAML.parse(compose) as {
+      services: Record<string, { ports?: string[] }>;
+    };
+
+    expect(Object.keys(parsed.services)).toEqual(["dev"]);
+    expect(parsed.services.dev?.ports?.join("\n") ?? "").not.toContain("9010");
+    expect(compose).toContain("PGREDIS_RUNTIME_HOST: 127.0.0.1");
+    expect(compose).toContain("pgredis-tenant-config:/etc/supabase/pgredis-tenants");
+    expect(compose).not.toContain("pgredis-database");
   });
 
   test("does not add a second queue or gateway rate limiter", () => {

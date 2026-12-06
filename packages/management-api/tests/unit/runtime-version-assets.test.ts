@@ -408,6 +408,7 @@ describe("runtime companion version assets", () => {
     const edgeRuntimeServer = readRepoFile("packages/edge-runtime/server.ts");
     const sdkProxy = readRepoFile("packages/management-api/src/routes/sdk-proxy.ts");
     const devCompose = readRepoFile("docker/dev/docker-compose.yml");
+    const devEntrypoint = readRepoFile("docker/dev/entrypoint.sh");
     const devEnv = readRepoFile("docker/dev/.env.example");
     const selfHostCompose = readRepoFile("docker/self-host/docker-compose.yml");
     const selfHostEnv = readRepoFile("docker/self-host/.env.example");
@@ -442,7 +443,7 @@ describe("runtime companion version assets", () => {
     expect(edgeRuntimeManager).toContain('"127.0.0.1:9005"');
     expect(edgeRuntimeServer).toContain("|| 9005");
     expect(sdkProxy).toContain('"127.0.0.1:9005"');
-    expect(devCompose).toContain("- PORT=9005");
+    expect(devEntrypoint).toContain('PORT="${EDGE_RUNTIME_PORT:-9005}"');
     expect(devCompose).toContain('"${EDGE_RUNTIME_PORT:-9005}:9005"');
     expect(devEnv).toContain("EDGE_RUNTIME_PORT=9005");
     expect(selfHostCompose).toContain("EDGE_RUNTIME_INTERNAL: edge-runtime:9005");
