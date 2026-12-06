@@ -57,6 +57,7 @@ import {
 } from "./migration-ledger-lease";
 import { notifyPostrustSchemaReload } from "./database-schema-notify";
 import {
+  attemptPg18FileCopyClone,
   cleanupCowStorageClone,
   executeCowStorageClone,
   probeBranchCloneCapabilities,
@@ -488,22 +489,34 @@ class BranchService {
     // schema snapshot and copying its ledger. This prevents a migration from
     // committing between pg_dump and the ledger read.
     let cowArtifact: CowCloneArtifact | undefined;
+    let effectiveStrategyUsed = effectiveStrategy;
+    let fileCopyFallbackReason: string | undefined;
     await this.withBranchProvisionLock({ parentRef, branchRef }, async () => {
-      await this.createEmptyTenantDatabase(branchDbName, branchRef, dbPassword);
-      if (effectiveStrategy === "zfs_clone" || effectiveStrategy === "juicefs_clone") {
-        cowArtifact = await executeCowStorageClone(effectiveStrategy, parentRef, branchRef);
+      if (effectiveStrategy === "pg18_file_copy") {
+        const result = await this.cloneDatabaseViaFileCopy(parentDbName, branchDbName, branchRef, dbPassword);
+        if (!result.usedFileCopy) {
+          effectiveStrategyUsed = "pg_dump";
+          fileCopyFallbackReason = result.fallbackReason;
+        }
+      } else {
+        await this.createEmptyTenantDatabase(branchDbName, branchRef, dbPassword);
+        if (effectiveStrategy === "zfs_clone" || effectiveStrategy === "juicefs_clone") {
+          cowArtifact = await executeCowStorageClone(effectiveStrategy, parentRef, branchRef);
+        }
+        await this.cloneDatabase(parentDbName, branchDbName, dataMode);
       }
-      await this.cloneDatabase(parentDbName, branchDbName, dataMode);
       if (dataMode === "schema_only") {
         await this.copyMigrationLedgerHistory(parentDbName, branchDbName);
       }
       await this.applyRuntimeGrants(branchDbName, branchRef, dbPassword);
       await this.prepareMigrationDatabaseRole(branchDbName, branchDbUser);
     });
-    if (cowArtifact) {
+    if (cowArtifact || fileCopyFallbackReason) {
       await projectRepository.updateConfig(branchRef, {
         ...baseConfig,
-        cow_clone: cowArtifact,
+        effective_clone_strategy: effectiveStrategyUsed,
+        ...(cowArtifact ? { cow_clone: cowArtifact } : {}),
+        ...(fileCopyFallbackReason ? { file_copy_fallback_reason: fileCopyFallbackReason } : {}),
       });
     }
 
@@ -532,19 +545,12 @@ class BranchService {
     );
   }
 
-  private async createEmptyTenantDatabase(
-    dbName: string,
-    projectRef: string,
+  private async ensureTenantRoles(
+    dbUser: string,
+    authenticatorRole: string,
     password: string,
   ): Promise<void> {
-    const dbUser = resolveRoleName(projectRef);
-    const authenticatorRole = resolveAuthenticatorName(projectRef);
-
-    if (await this.databaseExists(dbName)) {
-      throw new Error(`Database ${dbName} already exists; refusing to restore into a non-empty target`);
-    }
     const passwordVerifier = createPostgresScramVerifier(password);
-
     await this.executeUnsafeSql(`
       DO $$
       BEGIN
@@ -570,8 +576,13 @@ class BranchService {
       END
       $$;
     `);
+  }
 
-    await this.executeUnsafeSql(`CREATE DATABASE ${this.identQuote(dbName)} OWNER ${this.identQuote(dbUser)}`);
+  private async applyDatabaseSecurityGrants(
+    dbName: string,
+    dbUser: string,
+    authenticatorRole: string,
+  ): Promise<void> {
     await this.executeUnsafeSql(`
       REVOKE CONNECT ON DATABASE ${this.identQuote(dbName)} FROM PUBLIC;
       GRANT CONNECT, TEMPORARY ON DATABASE ${this.identQuote(dbName)} TO ${this.identQuote(dbUser)};
@@ -586,6 +597,61 @@ class BranchService {
       $$;
     `);
     await this.executeUnsafeSql(renderTenantHbaPairingSql(dbName, dbUser, authenticatorRole));
+  }
+
+  private async createEmptyTenantDatabase(
+    dbName: string,
+    projectRef: string,
+    password: string,
+  ): Promise<void> {
+    const dbUser = resolveRoleName(projectRef);
+    const authenticatorRole = resolveAuthenticatorName(projectRef);
+
+    if (await this.databaseExists(dbName)) {
+      throw new Error(`Database ${dbName} already exists; refusing to restore into a non-empty target`);
+    }
+    await this.ensureTenantRoles(dbUser, authenticatorRole, password);
+    await this.executeUnsafeSql(`CREATE DATABASE ${this.identQuote(dbName)} OWNER ${this.identQuote(dbUser)}`);
+    await this.applyDatabaseSecurityGrants(dbName, dbUser, authenticatorRole);
+  }
+
+  private async cloneDatabaseViaFileCopy(
+    sourceDb: string,
+    targetDb: string,
+    projectRef: string,
+    password: string,
+  ): Promise<{ usedFileCopy: boolean; fallbackReason?: string }> {
+    const dbUser = resolveRoleName(projectRef);
+    const authenticatorRole = resolveAuthenticatorName(projectRef);
+    if (await this.databaseExists(targetDb)) {
+      throw new Error(`Database ${targetDb} already exists; refusing to clone into existing target`);
+    }
+    await this.ensureTenantRoles(dbUser, authenticatorRole, password);
+
+    const outcome = await attemptPg18FileCopyClone({
+      sourceDb,
+      targetDb,
+      ownerRole: dbUser,
+      countActiveSessions: async () => {
+        const rows = await sql`
+          SELECT COUNT(*)::int AS active_sessions
+          FROM pg_stat_activity
+          WHERE datname = ${sourceDb}
+            AND pid <> pg_backend_pid()
+        ` as Array<{ active_sessions?: number }>;
+        return Number(rows[0]?.active_sessions ?? 0);
+      },
+      executeCreateFromTemplate: async (statement) => {
+        await this.executeUnsafeSql(statement);
+      },
+      fallbackClone: async () => {
+        await this.executeUnsafeSql(`CREATE DATABASE ${this.identQuote(targetDb)} OWNER ${this.identQuote(dbUser)}`);
+        await this.cloneDatabase(sourceDb, targetDb, "full_clone");
+      },
+    });
+
+    await this.applyDatabaseSecurityGrants(targetDb, dbUser, authenticatorRole);
+    return outcome;
   }
 
   private async databaseExists(dbName: string): Promise<boolean> {

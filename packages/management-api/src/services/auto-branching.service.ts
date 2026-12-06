@@ -74,7 +74,7 @@ const DEFAULT_CONFIG: AutoBranchingConfig = {
 };
 
 function parseCloneStrategy(value: unknown): BranchCloneStrategy {
-  if (value === "pg_dump" || value === "zfs_clone" || value === "juicefs_clone") return value;
+  if (value === "pg_dump" || value === "zfs_clone" || value === "juicefs_clone" || value === "pg18_file_copy") return value;
   return "auto";
 }
 

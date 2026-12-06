@@ -49,7 +49,7 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
       pr_previews_enabled: t.Optional(t.Boolean()),
       cleanup_on_pr_close: t.Optional(t.Boolean()),
       preview_data_mode: t.Optional(t.Union([t.Literal("schema_only"), t.Literal("full_clone")])),
-      clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone")])),
+      clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone"), t.Literal("pg18_file_copy")])),
       post_pr_comments: t.Optional(t.Boolean()),
       webhook_secret: t.Optional(t.String()),
       git_token: t.Optional(t.String()),

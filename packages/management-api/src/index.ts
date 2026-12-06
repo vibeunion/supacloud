@@ -1581,6 +1581,9 @@ async function bootstrap() {
     const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
     postgresMajorUpgradeService.startWorker();
 
+    const { startConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+    startConfiguredPgWakeProxy();
+
     await ensureEdgeFunctionLogsForExistingProjects();
 
     if (config.edgeRuntimeMode === "embedded") {
@@ -1675,6 +1678,8 @@ export function startManagementApi(): void {
       postgresMajorUpgradeService.stopWorker();
       const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
       jitDatabaseAccessService.stopGateway();
+      const { stopConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+      stopConfiguredPgWakeProxy();
     } catch (e: unknown) {
       logger.debug("[index] suppressed error", {
         error: e instanceof Error ? e.message : String(e),

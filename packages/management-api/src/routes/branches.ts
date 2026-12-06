@@ -78,7 +78,7 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
     body: t.Object({
       name: t.String(),
       data_mode: t.Optional(t.Union([t.Literal("schema_only"), t.Literal("full_clone")])),
-      clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone")])),
+      clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone"), t.Literal("pg18_file_copy")])),
     }),
     detail: { tags: ["branches"], summary: "Create a preview branch" },
   }, async ({ params, body }) => {

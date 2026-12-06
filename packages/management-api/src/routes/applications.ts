@@ -37,6 +37,11 @@ import { hasSupaOAuthDelegationHeaders } from "../utils/bff-proof-headers";
 import { ApplicationRollbackError, ApplicationRollbackSnapshots } from "../services/application-rollback";
 import { ApplicationActivationHistoryReader, ApplicationHistoryError } from "../services/application-history";
 import {
+  readApplicationCommandLedger,
+  type CommandLedgerFilter,
+  type CommandLedgerListResult,
+} from "../services/application-command-ledger.service";
+import {
   ApplicationPromotions, ApplicationPromotionError, createDefaultApplicationPromotions,
 } from "../services/application-promotion";
 import type { ApplicationPromotionExecutor } from "../services/application-promotion-executor";
@@ -93,6 +98,7 @@ interface ApplicationRouteDependencies {
   };
   rollback?: Pick<ApplicationRollbackSnapshots, "read">;
   history?: Pick<ApplicationActivationHistoryReader, "read">;
+  commandLedger?: (projectRef: string, filter: CommandLedgerFilter) => Promise<CommandLedgerListResult>;
 }
 
 async function projectExists(ref: string): Promise<boolean> {
@@ -151,6 +157,7 @@ export function createApplicationRoutes(dependencies: ApplicationRouteDependenci
   });
   const rollback = dependencies.rollback ?? new ApplicationRollbackSnapshots({ active, releases: storage });
   const history = dependencies.history ?? new ApplicationActivationHistoryReader({ active });
+  const commandLedger = dependencies.commandLedger ?? readApplicationCommandLedger;
   const promotionExecutor = dependencies.promotionExecutor;
   const promotionReconciler = dependencies.promotionReconciler;
   const deployment = dependencies.deployment;
@@ -223,6 +230,31 @@ export function createApplicationRoutes(dependencies: ApplicationRouteDependenci
       const denied = await authorize(request, values.ref);
       if (denied) return status(denied.status, denied.body);
       if (!await exists(values.ref)) return status(404, { code: "PROJECT_NOT_FOUND", error: "Project not found" });
+    })
+    .get("/command-ledger", {
+      params: t.Object({ ref: t.String({ pattern: "^[A-Za-z0-9_-]{1,20}$" }) }),
+      query: t.Object({
+        command: t.Optional(t.String()),
+        status: t.Optional(t.Union([t.Literal("pending"), t.Literal("unknown"), t.Literal("confirmed"), t.Literal("rejected")])),
+        actor_id: t.Optional(t.String()),
+        tenant_id: t.Optional(t.String()),
+        operation_key: t.Optional(t.String()),
+        limit: t.Optional(t.String()),
+        offset: t.Optional(t.String()),
+      }),
+      detail: { tags: ["applications"], summary: "Inspect application durable command execution_receipts and execution_audit" },
+    }, async ({ params: values, query }) => {
+      const limit = query.limit !== undefined && Number.isFinite(Number(query.limit)) ? Number(query.limit) : undefined;
+      const offset = query.offset !== undefined && Number.isFinite(Number(query.offset)) ? Number(query.offset) : undefined;
+      return await commandLedger(values.ref, {
+        command: query.command,
+        status: query.status,
+        actor_id: query.actor_id,
+        tenant_id: query.tenant_id,
+        operation_key: query.operation_key,
+        limit,
+        offset,
+      });
     })
     .get("/:id/environments/:environmentId/configuration", {
       params: environmentParams,
