@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.146.6](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.5...management-api-v0.146.6) (2026-12-06)
+
+
+### Miscellaneous Chores
+
+* **deps:** pin GoTrue v2.199.0 across runtime surfaces ([#2957](https://github.com/vibeunion/supacloud/issues/2957)) ([9ba9b07](https://github.com/vibeunion/supacloud/commit/9ba9b07d1086a2c00d5cff9a4c9473e403e111b0))
+
 ## [0.146.5](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.4...management-api-v0.146.5) (2026-12-05)
 
 
