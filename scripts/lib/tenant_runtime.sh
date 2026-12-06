@@ -28,7 +28,7 @@ POSTRUST_DEFAULT_VERSION="v3.4.0+supacloud.1"
 # shellcheck source=postrust_pin.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postrust_pin.sh"
 # Postrust v3.4.0 publishes no official linux/arm64 image or release binary.
-GOTRUE_DEFAULT_VERSION="v2.198.0"
+GOTRUE_DEFAULT_VERSION="v2.199.0"
 
 postrust_binary_version() {
     local binary_path="$1"
