@@ -19,3 +19,29 @@ export type {
   CommandStore, CommandStoreSession, StoredCommand, OperationReference,
   CommandRetentionStore, RecoveryScope,
 } from "./store";
+export {
+  createPgmqConsumerTraceContext,
+  enqueuePgmqInTransaction,
+  extractTraceparentFromPgmqHeaders,
+  type PgmqEnqueueOptions, type PgmqEnqueueReceipt, type PgmqTransactionLike,
+} from "./pgmq";
+export {
+  createTraceContext,
+  formatTraceparent,
+  parseTraceparent,
+  setPgTransactionTraceContext,
+  type TraceContext,
+} from "./trace";
+export {
+  createOtlpSpanExporter,
+  encodeOtlpTracePayload,
+  parseOtlpHeaders,
+  resolveOtlpTracesEndpoint,
+  type OtlpAttributeValue,
+  type OtlpExporterOptions,
+  type OtlpExporterStats,
+  type OtlpSpanExporter,
+  type OtlpSpanKind,
+  type OtlpSpanRecord,
+  type OtlpSpanStatusCode,
+} from "./otlp";

@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 
 import { readCatalog, type DatabaseCatalog, type QueryExecutor } from './catalog.js';
 import { defineDatabaseModule } from './module.js';
-import { reconcileModule } from './reconcile.js';
+import { emitPolicyRls } from './policy-rls.js';
+import { normalizePgPolicyExpr, reconcileModule, reconcilePolicyRls } from './reconcile.js';
 
 const baseModule = defineDatabaseModule({
   name: 'cases',
@@ -351,5 +352,59 @@ describe('reconcileModule', () => {
     const report = reconcileModule(baseModule, catalog);
     expect(codes(report)).not.toContain('undeclared-trigger');
     expect(codes(report)).toContain('disabled-trigger');
+  });
+
+  test('reconcilePolicyRls proves pg_get_expr output against projected ZModel RLS', () => {
+    const schema = `type Principal { id String @@auth() }
+model Review {
+  id String @id
+  ownerId String @map("owner_id")
+  @@map("reviews")
+  @@allow("read", auth() != null && ownerId == auth().id)
+  @@deny("update", ownerId != auth().id)
+}
+`;
+    const emitted = emitPolicyRls(schema, { forceRls: true });
+    const matchingCatalog: DatabaseCatalog = {
+      tables: [{ schema: 'public', name: 'reviews', rlsEnabled: true, rlsForced: true }],
+      policies: [
+        {
+          schema: 'public',
+          table: 'reviews',
+          name: 'reviews_select',
+          command: 'select',
+          roles: ['authenticated'],
+          permissive: true,
+          usingExpr: "((auth.jwt() IS NOT NULL) AND ((owner_id)::text = (auth.jwt() ->> 'id'::text)))",
+        },
+        {
+          schema: 'public',
+          table: 'reviews',
+          name: 'reviews_update_deny',
+          command: 'update',
+          roles: ['authenticated'],
+          permissive: false,
+          usingExpr: "(NOT (owner_id <> (auth.jwt() ->> 'id'::text)))",
+          checkExpr: "(NOT (owner_id <> (auth.jwt() ->> 'id'::text)))",
+        },
+      ],
+      functions: [],
+      triggers: [],
+      grants: [],
+    };
+    expect(normalizePgPolicyExpr('"owner_id" = (auth.jwt() ->> \'id\'::text)')).toBe("owner_id = (auth.jwt()->>'id')");
+    expect(reconcilePolicyRls(emitted, matchingCatalog).ok).toBe(true);
+
+    const driftedCatalog = structuredClone(matchingCatalog);
+    driftedCatalog.tables[0]!.rlsForced = false;
+    driftedCatalog.policies[0]!.usingExpr = '(auth.jwt() IS NOT NULL)';
+    driftedCatalog.policies[1]!.permissive = true;
+    const report = reconcilePolicyRls(emitted, driftedCatalog);
+    expect(report.ok).toBe(false);
+    expect(report.issues.map((i) => i.code)).toEqual(expect.arrayContaining([
+      'rls-not-forced',
+      'policy-using-drift',
+      'policy-permissive-mismatch',
+    ]));
   });
 });

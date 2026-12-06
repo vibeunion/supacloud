@@ -192,10 +192,18 @@ export class Database {
    */
   async withContext<T>(ctx: RequestContext, fn: (q: Querier) => Promise<T>): Promise<T> {
     return this.engine.transaction(async (tx: EngineTx) => {
+      const sub = typeof ctx.claims?.['sub'] === 'string' ? ctx.claims['sub'] : ''
+      const email = typeof ctx.claims?.['email'] === 'string' ? ctx.claims['email'] : ''
+      const roleClaim = typeof ctx.claims?.['role'] === 'string' && ctx.claims['role']
+        ? ctx.claims['role']
+        : ctx.role
       await tx.query(
         `select set_config('role', $1, true),
-                set_config('request.jwt.claims', $2, true)`,
-        [ctx.role, ctx.claims ? JSON.stringify(ctx.claims) : '']
+                set_config('request.jwt.claims', $2, true),
+                set_config('request.jwt.claim.role', $3, true),
+                set_config('request.jwt.claim.sub', $4, true),
+                set_config('request.jwt.claim.email', $5, true)`,
+        [ctx.role, ctx.claims ? JSON.stringify(ctx.claims) : '', roleClaim, sub, email]
       )
       return fn((sql, params) => tx.query(sql, params))
     })

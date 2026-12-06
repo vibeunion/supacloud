@@ -42,7 +42,9 @@ export {
 } from './catalog.js';
 
 export {
+  normalizePgPolicyExpr,
   reconcileModule,
+  reconcilePolicyRls,
   splitQualifiedName,
   type ReconcileIssue,
   type ReconcileReport,
@@ -148,6 +150,16 @@ export { defineReadQuery, decodePostrustQuery, QueryBoundaryError, type QueryEve
 export {
   createPostgresCommandStore, type CommandDatabase, type CommandTransaction, type CommandSubmissionBinding,
 } from "./command-adapter";
+export {
+  bindTransactionJwtClaims,
+  createBunCommandDatabase,
+  createBunReadDatabase,
+  createBunSqlHost,
+  serializeJwtClaims,
+  type BunCommandDatabaseOptions,
+  type BunSqlHost,
+  type BunSqlHostOptions,
+} from "./command-bun";
 
 export {
   planMigrationRebase,

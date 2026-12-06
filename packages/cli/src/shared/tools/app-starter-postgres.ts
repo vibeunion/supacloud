@@ -17,6 +17,13 @@ CREATE TABLE public.starter_members (
 ALTER TABLE public.starter_application ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.starter_reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.starter_members ENABLE ROW LEVEL SECURITY;
+DO $supacloud_policy_rls$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE "authenticated" NOLOGIN; END IF; END $supacloud_policy_rls$;
+DROP POLICY IF EXISTS "starter_application_select" ON "public"."starter_application";
+CREATE POLICY "starter_application_select" ON "public"."starter_application" FOR SELECT TO "authenticated" USING ((auth.jwt() IS NOT NULL));
+DROP POLICY IF EXISTS "starter_reviews_select" ON "public"."starter_reviews";
+CREATE POLICY "starter_reviews_select" ON "public"."starter_reviews" FOR SELECT TO "authenticated" USING (((auth.jwt() IS NOT NULL) AND (("owner_id" = (auth.jwt() ->> 'id')) OR ((auth.jwt() ->> 'canApprove') = 'true'))));
+DROP POLICY IF EXISTS "starter_members_select" ON "public"."starter_members";
+CREATE POLICY "starter_members_select" ON "public"."starter_members" FOR SELECT TO "authenticated" USING (((auth.jwt() IS NOT NULL) AND ("subject" = (auth.jwt() ->> 'id'))));
 `;
 
 export const STARTER_REVIEW_POSTGRES = `import { createTransactionalCommand, plaintextCommandInput } from "@supacloud/commands";

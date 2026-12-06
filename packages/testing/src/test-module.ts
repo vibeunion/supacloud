@@ -142,19 +142,16 @@ function collectProviders(meta: ModuleMetaLike, records: ProviderRecord[]): void
   }
 }
 
-/**
- * Instantiate a module with a lightweight container: deps are resolved
- * recursively in provider declaration order and every override whose token
- * matches (===) replaces the original provider. Circular dependencies throw
- * with the dependency ring path.
- *
- * Only application-level instantiation is supported; request/job scoped
- * providers should be re-created by the caller with a context object.
- */
-export function createTestModule(
+export interface TestModuleHarness {
+  readonly instances: Record<string, unknown>;
+  has(token: unknown): boolean;
+  get<T = unknown>(token: unknown): T;
+}
+
+function buildTestModuleInstances(
   meta: ModuleMetaLike,
   overrides: ProviderOverride[] = [],
-): Record<string, unknown> {
+): { result: Record<string, unknown>; instances: Map<unknown, unknown> } {
   const records: ProviderRecord[] = [];
   collectProviders(meta, records);
 
@@ -206,7 +203,46 @@ export function createTestModule(
   for (const [token, instance] of instances) {
     result[tokenKey(token)] = instance;
   }
-  return result;
+  return { result, instances };
+}
+
+/**
+ * Instantiate a module with a lightweight container: deps are resolved
+ * recursively in provider declaration order and every override whose token
+ * matches (===) replaces the original provider. Circular dependencies throw
+ * with the dependency ring path.
+ *
+ * Only application-level instantiation is supported; request/job scoped
+ * providers should be re-created by the caller with a context object.
+ */
+export function createTestModule(
+  meta: ModuleMetaLike,
+  overrides: ProviderOverride[] = [],
+): Record<string, unknown> {
+  return buildTestModuleInstances(meta, overrides).result;
+}
+
+/**
+ * Ergonomic test-module harness supporting exact token lookup via `.get(token)`
+ * in addition to camelCased `.instances`.
+ */
+export function createTestModuleHarness(
+  meta: ModuleMetaLike,
+  overrides: ProviderOverride[] = [],
+): TestModuleHarness {
+  const { result, instances } = buildTestModuleInstances(meta, overrides);
+  return {
+    instances: result,
+    has(token: unknown): boolean {
+      return instances.has(token);
+    },
+    get<T = unknown>(token: unknown): T {
+      if (!instances.has(token)) {
+        throw new Error(`createTestModuleHarness: missing token "${describeToken(token)}"`);
+      }
+      return instances.get(token) as T;
+    },
+  };
 }
 
 function instantiate(

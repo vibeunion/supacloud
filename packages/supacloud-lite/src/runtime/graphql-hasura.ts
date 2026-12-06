@@ -19,7 +19,8 @@ import {
 /**
  * Read executor for the hosted Postrust Hasura document shape.
  * SQL runs inside the caller's transaction, so PostgreSQL GRANT and RLS apply.
- * Mutations, aggregates, subscriptions, and relationship filters are rejected.
+ * Supports root tables, `_by_pk`, `_aggregate`, `_connection` Relay pagination,
+ * and relationship `where` filters (`EXISTS`). Mutations and subscriptions are rejected.
  */
 
 const MAX_DEPTH = 8
@@ -200,6 +201,19 @@ function buildSchema(tables: Table[], keys: ForeignKey[]): GraphQLSchema {
   const boolTypes = new Map<string, GraphQLInputObjectType>()
   const orderTypes = new Map<string, GraphQLInputObjectType>()
   const objectTypes = new Map<string, GraphQLObjectType>()
+  const aggregateTypes = new Map<string, GraphQLObjectType>()
+  const connectionTypes = new Map<string, GraphQLObjectType>()
+
+  const pageInfoType = new GraphQLObjectType({
+    name: 'PageInfo',
+    fields: {
+      hasNextPage: { type: new GraphQLNonNull(GraphQLBoolean) },
+      hasPreviousPage: { type: new GraphQLNonNull(GraphQLBoolean) },
+      startCursor: { type: GraphQLString },
+      endCursor: { type: GraphQLString },
+    },
+  })
+
   for (const table of tables) {
     boolTypes.set(table.field, new GraphQLInputObjectType({
       name: `${table.field}_bool_exp`,
@@ -213,6 +227,12 @@ function buildSchema(tables: Table[], keys: ForeignKey[]): GraphQLSchema {
           const comparison = comparisons.get(scalarName(column.type))
           if (comparison) fields[column.name] = { type: comparison }
         }
+        for (const link of linksFor(table, keys, byKey)) {
+          const targetBool = boolTypes.get(link.table.field)
+          if (targetBool && !fields[link.field]) {
+            fields[link.field] = { type: targetBool }
+          }
+        }
         return fields
       },
     }))
@@ -222,7 +242,7 @@ function buildSchema(tables: Table[], keys: ForeignKey[]): GraphQLSchema {
     }))
   }
   for (const table of tables) {
-    objectTypes.set(table.field, new GraphQLObjectType({
+    const objectType = new GraphQLObjectType({
       name: table.field,
       fields: () => {
         const fields: Record<string, GraphQLFieldConfig<Record<string, unknown>, Exec>> = {}
@@ -240,10 +260,86 @@ function buildSchema(tables: Table[], keys: ForeignKey[]): GraphQLSchema {
               limit: { type: GraphQLInt },
               offset: { type: GraphQLInt },
             },
-            resolve: (parent, args, exec) => loadRelated(exec, link, parent, args, numberDepth(parent) + 1),
+            resolve: (parent, args, exec) => loadRelated(exec, link, parent, args, keys, byKey, numberDepth(parent) + 1),
           }
         }
         return fields
+      },
+    })
+    objectTypes.set(table.field, objectType)
+
+    const numericColumns = [...table.columns.values()].filter((c) => ['Int', 'Float'].includes(scalarName(c.type)))
+    const scalarColumns = [...table.columns.values()]
+    const aggSubFields: Record<string, GraphQLFieldConfig<Record<string, unknown>, Exec>> = {
+      count: {
+        type: new GraphQLNonNull(GraphQLInt),
+        args: {
+          columns: { type: new GraphQLList(new GraphQLNonNull(GraphQLString)) },
+          distinct: { type: GraphQLBoolean },
+        },
+        resolve: (parent, aggArgs) => resolveAggregateCount(parent, aggArgs),
+      },
+    }
+    if (numericColumns.length > 0) {
+      aggSubFields['sum'] = {
+        type: new GraphQLObjectType({
+          name: `${table.field}_sum_fields`,
+          fields: Object.fromEntries(numericColumns.map((c) => [c.name, { type: COMPARISONS[scalarName(c.type)]!.scalar }])),
+        }),
+      }
+      aggSubFields['avg'] = {
+        type: new GraphQLObjectType({
+          name: `${table.field}_avg_fields`,
+          fields: Object.fromEntries(numericColumns.map((c) => [c.name, { type: GraphQLFloat }])),
+        }),
+      }
+    }
+    if (scalarColumns.length > 0) {
+      aggSubFields['min'] = {
+        type: new GraphQLObjectType({
+          name: `${table.field}_min_fields`,
+          fields: Object.fromEntries(scalarColumns.map((c) => [c.name, { type: COMPARISONS[scalarName(c.type)]?.scalar ?? GraphQLString }])),
+        }),
+      }
+      aggSubFields['max'] = {
+        type: new GraphQLObjectType({
+          name: `${table.field}_max_fields`,
+          fields: Object.fromEntries(scalarColumns.map((c) => [c.name, { type: COMPARISONS[scalarName(c.type)]?.scalar ?? GraphQLString }])),
+        }),
+      }
+    }
+
+    const aggregateFieldsType = new GraphQLObjectType({
+      name: `${table.field}_aggregate_fields`,
+      fields: aggSubFields,
+    })
+
+    aggregateTypes.set(table.field, new GraphQLObjectType({
+      name: `${table.field}_aggregate`,
+      fields: {
+        aggregate: {
+          type: aggregateFieldsType,
+          resolve: (parent) => selectAggregate(parent['__exec'] as Exec, table, (parent['__args'] as Record<string, unknown>) ?? {}, keys, byKey),
+        },
+        nodes: {
+          type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(objectType))),
+          resolve: (parent) => selectRows(parent['__exec'] as Exec, table, (parent['__args'] as Record<string, unknown>) ?? {}, [], keys, byKey, 1),
+        },
+      },
+    }))
+
+    const edgeType = new GraphQLObjectType({
+      name: `${table.field}_edge`,
+      fields: {
+        cursor: { type: new GraphQLNonNull(GraphQLString) },
+        node: { type: new GraphQLNonNull(objectType) },
+      },
+    })
+    connectionTypes.set(table.field, new GraphQLObjectType({
+      name: `${table.field}_connection`,
+      fields: {
+        edges: { type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(edgeType))) },
+        pageInfo: { type: new GraphQLNonNull(pageInfoType) },
       },
     }))
   }
@@ -256,7 +352,11 @@ function buildSchema(tables: Table[], keys: ForeignKey[]): GraphQLSchema {
       limit: { type: GraphQLInt },
       offset: { type: GraphQLInt },
     }
-    rootFields[table.field] = { type: new GraphQLList(new GraphQLNonNull(object)), args, resolve: (_parent, fieldArgs, exec) => selectRows(exec, table, fieldArgs, [], 1) }
+    rootFields[table.field] = {
+      type: new GraphQLList(new GraphQLNonNull(object)),
+      args,
+      resolve: (_parent, fieldArgs, exec) => selectRows(exec, table, fieldArgs, [], keys, byKey, 1),
+    }
     if (table.primary.length === 1) {
       const pk = table.primary[0]!
       const pkType = COMPARISONS[scalarName(table.columns.get(pk)?.type ?? 'text')]?.scalar ?? GraphQLString
@@ -264,10 +364,27 @@ function buildSchema(tables: Table[], keys: ForeignKey[]): GraphQLSchema {
         type: object,
         args: { [pk]: { type: new GraphQLNonNull(pkType) } },
         resolve: async (_parent, fieldArgs, exec) => {
-          const rows = await selectRows(exec, table, { where: { [pk]: { _eq: fieldArgs[pk] } }, limit: 1 }, [], 1)
+          const rows = await selectRows(exec, table, { where: { [pk]: { _eq: fieldArgs[pk] } }, limit: 1 }, [], keys, byKey, 1)
           return rows[0] ?? null
         },
       }
+    }
+    rootFields[`${table.field}_aggregate`] = {
+      type: new GraphQLNonNull(aggregateTypes.get(table.field)!),
+      args,
+      resolve: (_parent, fieldArgs, exec) => ({ __exec: exec, __args: fieldArgs }),
+    }
+    rootFields[`${table.field}_connection`] = {
+      type: new GraphQLNonNull(connectionTypes.get(table.field)!),
+      args: {
+        where: { type: boolTypes.get(table.field)! },
+        order_by: { type: new GraphQLList(new GraphQLNonNull(orderTypes.get(table.field)!)) },
+        first: { type: GraphQLInt },
+        after: { type: GraphQLString },
+        last: { type: GraphQLInt },
+        before: { type: GraphQLString },
+      },
+      resolve: (_parent, fieldArgs, exec) => selectConnection(exec, table, fieldArgs, keys, byKey),
     }
   }
   if (Object.keys(rootFields).length === 0) {
@@ -298,22 +415,67 @@ function linksFor(table: Table, keys: ForeignKey[], byKey: Map<string, Table>): 
   return links
 }
 
-async function loadRelated(exec: Exec, link: Link, parent: Record<string, unknown>, args: Record<string, unknown>, depth: number): Promise<unknown> {
+async function loadRelated(
+  exec: Exec,
+  link: Link,
+  parent: Record<string, unknown>,
+  args: Record<string, unknown>,
+  keys: ForeignKey[],
+  byKey: Map<string, Table>,
+  depth: number,
+): Promise<unknown> {
   const extra = link.from.map((column, index) => ({ column: link.to[index]!, value: parent[column] }))
-  const rows = await selectRows(exec, link.table, args, extra, depth)
+  const rows = await selectRows(exec, link.table, args, extra, keys, byKey, depth)
   return link.kind === 'array' ? rows : rows[0] ?? null
 }
 
-async function selectRows(exec: Exec, table: Table, args: Record<string, unknown>, parent: Array<{ column: string; value: unknown }>, depth = exec.depth): Promise<Record<string, unknown>[]> {
+type BoolContext = {
+  keys: ForeignKey[]
+  byKey: Map<string, Table>
+  alias: string
+  depth: number
+  nextAlias: () => string
+}
+
+function buildWhereClause(
+  table: Table,
+  args: Record<string, unknown>,
+  parent: Array<{ column: string; value: unknown }>,
+  params: unknown[],
+  keys: ForeignKey[],
+  byKey: Map<string, Table>,
+): string {
+  const filters = parent.map((item) => {
+    params.push(item.value)
+    return `${quoteIdent('t')}.${quoteIdent(item.column)} = $${params.length}`
+  })
+  let aliasSeq = 0
+  const ctx: BoolContext = {
+    keys,
+    byKey,
+    alias: 't',
+    depth: 1,
+    nextAlias: () => `r${++aliasSeq}`,
+  }
+  if (args['where'] !== undefined && args['where'] !== null) {
+    filters.push(compileBool(table, args['where'], params, ctx))
+  }
+  return filters.length ? ` where ${filters.join(' and ')}` : ''
+}
+
+async function selectRows(
+  exec: Exec,
+  table: Table,
+  args: Record<string, unknown>,
+  parent: Array<{ column: string; value: unknown }>,
+  keys: ForeignKey[],
+  byKey: Map<string, Table>,
+  depth = exec.depth,
+): Promise<Record<string, unknown>[]> {
   if (depth > MAX_DEPTH) throw new GraphQLError('GraphQL query is too deep.')
   try {
     const params: unknown[] = []
-    const filters = parent.map((item) => {
-      params.push(item.value)
-      return `${quoteIdent('t')}.${quoteIdent(item.column)} = $${params.length}`
-    })
-    if (args['where'] !== undefined && args['where'] !== null) filters.push(compileBool(table, args['where'], params))
-    const where = filters.length ? ` where ${filters.join(' and ')}` : ''
+    const where = buildWhereClause(table, args, parent, params, keys, byKey)
     const order = compileOrder(table, args['order_by'])
     let limit = ''
     if (args['limit'] !== undefined && args['limit'] !== null) {
@@ -337,20 +499,232 @@ async function selectRows(exec: Exec, table: Table, args: Record<string, unknown
   }
 }
 
-function compileBool(table: Table, value: unknown, params: unknown[]): string {
+async function selectAggregate(
+  exec: Exec,
+  table: Table,
+  args: Record<string, unknown>,
+  keys: ForeignKey[],
+  byKey: Map<string, Table>,
+): Promise<Record<string, unknown>> {
+  try {
+    const params: unknown[] = []
+    const where = buildWhereClause(table, args, [], params, keys, byKey)
+    const order = compileOrder(table, args['order_by'])
+    let limit = ''
+    if (args['limit'] !== undefined && args['limit'] !== null) {
+      params.push(args['limit'])
+      limit = ` limit $${params.length}`
+    }
+    let offset = ''
+    if (args['offset'] !== undefined && args['offset'] !== null) {
+      params.push(args['offset'])
+      offset = ` offset $${params.length}`
+    }
+    const numericColumns = [...table.columns.values()].filter((c) => ['Int', 'Float'].includes(scalarName(c.type)))
+    const scalarColumns = [...table.columns.values()]
+    const selectParts = ['count(*)::int as "__count"']
+    for (const col of numericColumns) {
+      const q = quoteIdent(col.name)
+      const numCast = scalarName(col.type) === 'Int' ? '::bigint' : '::double precision'
+      selectParts.push(`sum(${q})${numCast} as "__sum_${col.name}"`)
+      selectParts.push(`avg(${q})::double precision as "__avg_${col.name}"`)
+    }
+    for (const col of scalarColumns) {
+      const q = quoteIdent(col.name)
+      selectParts.push(`min(${q}) as "__min_${col.name}"`)
+      selectParts.push(`max(${q}) as "__max_${col.name}"`)
+    }
+    const baseCols = [...table.columns.keys()].map((name) => `${quoteIdent('t')}.${quoteIdent(name)}`).join(', ')
+    const result = await exec.query(
+      `with filtered as (select ${baseCols} from ${quoteIdent(table.schema)}.${quoteIdent(table.name)} as ${quoteIdent('t')}${where}${order}${limit}${offset}) select ${selectParts.join(', ')} from filtered`,
+      params,
+    )
+    const row = isRow(result.rows[0]) ? result.rows[0] : {}
+    const sum: Record<string, unknown> = {}
+    const avg: Record<string, unknown> = {}
+    const min: Record<string, unknown> = {}
+    const max: Record<string, unknown> = {}
+    for (const col of numericColumns) {
+      const rawSum = row[`__sum_${col.name}`]
+      sum[col.name] = rawSum === null || rawSum === undefined ? null : Number(rawSum)
+      const rawAvg = row[`__avg_${col.name}`]
+      avg[col.name] = rawAvg === null || rawAvg === undefined ? null : Number(rawAvg)
+    }
+    for (const col of scalarColumns) {
+      min[col.name] = row[`__min_${col.name}`] ?? null
+      max[col.name] = row[`__max_${col.name}`] ?? null
+    }
+    return {
+      __count: Number(row['__count'] ?? 0),
+      __exec: exec,
+      __table: table,
+      __args: args,
+      __keys: keys,
+      __byKey: byKey,
+      sum,
+      avg,
+      min,
+      max,
+    }
+  } catch (error) {
+    if (error instanceof GraphQLError) throw error
+    throw new GraphQLError('GraphQL aggregate execution failed.', { extensions: { code: 'GRAPHQL_EXECUTION_FAILED' } })
+  }
+}
+
+async function resolveAggregateCount(parent: Record<string, unknown>, aggArgs: Record<string, unknown>): Promise<number> {
+  const columnsArg = Array.isArray(aggArgs['columns']) ? aggArgs['columns'].filter((c): c is string => typeof c === 'string') : []
+  const distinct = aggArgs['distinct'] === true
+  if (columnsArg.length === 0 && !distinct) {
+    return typeof parent['__count'] === 'number' ? parent['__count'] : 0
+  }
+  const table = parent['__table'] as Table
+  const exec = parent['__exec'] as Exec
+  const args = (parent['__args'] as Record<string, unknown>) ?? {}
+  const keys = parent['__keys'] as ForeignKey[]
+  const byKey = parent['__byKey'] as Map<string, Table>
+  for (const col of columnsArg) {
+    if (!table.columns.has(col)) throw new GraphQLError(`Unknown column '${col}' in aggregate count.`)
+  }
+  const params: unknown[] = []
+  const where = buildWhereClause(table, args, [], params, keys, byKey)
+  const colExpr = columnsArg.length === 0 ? '*' : columnsArg.map((c) => quoteIdent(c)).join(', ')
+  const countSql = distinct && columnsArg.length > 0 ? `count(distinct (${colExpr}))::int` : `count(${colExpr})::int`
+  const result = await exec.query(
+    `select ${countSql} as c from ${quoteIdent(table.schema)}.${quoteIdent(table.name)} as ${quoteIdent('t')}${where}`,
+    params,
+  )
+  const first = result.rows[0]
+  return isRow(first) ? Number(first['c'] ?? 0) : 0
+}
+
+function encodeCursor(offset: number): string {
+  return Buffer.from(`offset:${offset}`, 'utf8').toString('base64url')
+}
+
+function decodeCursor(cursor: unknown): number {
+  if (typeof cursor !== 'string' || !cursor.trim()) {
+    throw new GraphQLError('Invalid Relay cursor.')
+  }
+  let decoded: string
+  try {
+    decoded = Buffer.from(cursor, 'base64url').toString('utf8')
+  } catch {
+    throw new GraphQLError('Invalid Relay cursor.')
+  }
+  const matched = /^offset:(\d+)$/.exec(decoded)
+  if (!matched) throw new GraphQLError('Invalid Relay cursor.')
+  const parsed = Number(matched[1])
+  if (!Number.isSafeInteger(parsed) || parsed < 0) throw new GraphQLError('Invalid Relay cursor.')
+  return parsed
+}
+
+async function selectConnection(
+  exec: Exec,
+  table: Table,
+  args: Record<string, unknown>,
+  keys: ForeignKey[],
+  byKey: Map<string, Table>,
+): Promise<Record<string, unknown>> {
+  const first = args['first']
+  const last = args['last']
+  if (first !== undefined && first !== null && (typeof first !== 'number' || !Number.isSafeInteger(first) || first < 0)) {
+    throw new GraphQLError("Connection 'first' must be a non-negative integer.")
+  }
+  if (last !== undefined && last !== null && (typeof last !== 'number' || !Number.isSafeInteger(last) || last < 0)) {
+    throw new GraphQLError("Connection 'last' must be a non-negative integer.")
+  }
+  if (first !== undefined && first !== null && last !== undefined && last !== null) {
+    throw new GraphQLError("Cannot combine 'first' and 'last' in Relay connection arguments.")
+  }
+
+  const params: unknown[] = []
+  const where = buildWhereClause(table, args, [], params, keys, byKey)
+  const explicitOrder = compileOrder(table, args['order_by'])
+  const fallbackOrder = table.primary.length > 0
+    ? ` order by ${table.primary.map((pk) => `${quoteIdent('t')}.${quoteIdent(pk)} asc`).join(', ')}`
+    : ''
+  const order = explicitOrder || fallbackOrder
+
+  const afterOffset = args['after'] !== undefined && args['after'] !== null ? decodeCursor(args['after']) + 1 : 0
+  const beforeOffset = args['before'] !== undefined && args['before'] !== null ? decodeCursor(args['before']) : null
+
+  let startOffset = afterOffset
+  let pageLimit = typeof first === 'number' ? Math.min(first, 1000) : 100
+  if (beforeOffset !== null && typeof last === 'number') {
+    startOffset = Math.max(afterOffset, beforeOffset - last)
+    pageLimit = Math.max(0, Math.min(last, beforeOffset - startOffset))
+  } else if (typeof last === 'number') {
+    const countParams = [...params]
+    const countRes = await exec.query(
+      `select count(*)::int as c from ${quoteIdent(table.schema)}.${quoteIdent(table.name)} as ${quoteIdent('t')}${where}`,
+      countParams,
+    )
+    const total = isRow(countRes.rows[0]) ? Number(countRes.rows[0]['c'] ?? 0) : 0
+    startOffset = Math.max(afterOffset, total - last)
+    pageLimit = Math.max(0, total - startOffset)
+  } else if (beforeOffset !== null) {
+    pageLimit = Math.max(0, Math.min(pageLimit, beforeOffset - startOffset))
+  }
+
+  params.push(pageLimit + 1)
+  const limitSql = ` limit $${params.length}`
+  params.push(startOffset)
+  const offsetSql = ` offset $${params.length}`
+  const columns = [...table.columns.keys()].map((name) => `${quoteIdent('t')}.${quoteIdent(name)}`).join(', ')
+  const result = await exec.query(
+    `select ${columns} from ${quoteIdent(table.schema)}.${quoteIdent(table.name)} as ${quoteIdent('t')}${where}${order}${limitSql}${offsetSql}`,
+    params,
+  )
+  const allRows = result.rows.filter(isRecord).map((row) => ({ ...row, __depth: 1 }))
+  const hasMoreAfter = allRows.length > pageLimit
+  const slice = allRows.slice(0, pageLimit)
+  const edges = slice.map((node, index) => ({
+    cursor: encodeCursor(startOffset + index),
+    node,
+  }))
+  return {
+    edges,
+    pageInfo: {
+      hasNextPage: typeof first === 'number' ? hasMoreAfter : beforeOffset !== null,
+      hasPreviousPage: startOffset > 0,
+      startCursor: edges[0]?.cursor ?? null,
+      endCursor: edges.at(-1)?.cursor ?? null,
+    },
+  }
+}
+
+function compileBool(table: Table, value: unknown, params: unknown[], ctx: BoolContext): string {
   if (!isRecord(value)) throw new GraphQLError('GraphQL where clause is invalid.')
   const parts: string[] = []
   for (const [key, item] of Object.entries(value)) {
     if (key === '_and' || key === '_or') {
       if (!Array.isArray(item)) throw new GraphQLError('GraphQL where clause is invalid.')
       const joiner = key === '_and' ? ' and ' : ' or '
-      parts.push(`(${item.map((entry) => compileBool(table, entry, params)).join(joiner) || (key === '_and' ? 'true' : 'false')})`)
+      parts.push(`(${item.map((entry) => compileBool(table, entry, params, ctx)).join(joiner) || (key === '_and' ? 'true' : 'false')})`)
     } else if (key === '_not') {
-      parts.push(`(not ${compileBool(table, item, params)})`)
+      parts.push(`(not ${compileBool(table, item, params, ctx)})`)
     } else if (table.columns.has(key)) {
-      parts.push(compileComparison(`${quoteIdent('t')}.${quoteIdent(key)}`, item, params))
+      parts.push(compileComparison(`${quoteIdent(ctx.alias)}.${quoteIdent(key)}`, item, params))
     } else {
-      throw new GraphQLError(`GraphQL where clause cannot filter '${key}'. Relationship filters are not implemented.`)
+      const link = linksFor(table, ctx.keys, ctx.byKey).find((candidate) => candidate.field === key)
+      if (!link) {
+        throw new GraphQLError(`GraphQL where clause cannot filter '${key}'.`)
+      }
+      if (ctx.depth + 1 > MAX_DEPTH) {
+        throw new GraphQLError('GraphQL query is too deep.')
+      }
+      const subAlias = ctx.nextAlias()
+      const joinPredicates = link.from.map((fromCol, index) =>
+        `${quoteIdent(subAlias)}.${quoteIdent(link.to[index]!)} = ${quoteIdent(ctx.alias)}.${quoteIdent(fromCol)}`,
+      )
+      const nested = compileBool(link.table, item, params, {
+        ...ctx,
+        alias: subAlias,
+        depth: ctx.depth + 1,
+      })
+      const targetTable = `${quoteIdent(link.table.schema)}.${quoteIdent(link.table.name)}`
+      parts.push(`exists (select 1 from ${targetTable} as ${quoteIdent(subAlias)} where ${[...joinPredicates, `(${nested})`].join(' and ')})`)
     }
   }
   return parts.join(' and ') || 'true'

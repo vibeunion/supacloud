@@ -1,9 +1,9 @@
-export { createTestModule, tokenKey } from "./test-module";
-export type { ModuleMetaLike, ProviderOverride } from "./test-module";
+export { createTestModule, createTestModuleHarness, tokenKey } from "./test-module";
+export type { ModuleMetaLike, ProviderOverride, TestModuleHarness } from "./test-module";
 export { testJson, testJsonError, testRequest } from "./http";
 export type { HandleLike, JsonErrorBody } from "./http";
-export { assertPolicyAllows, assertPolicyDenies, runSqlTests } from "./db";
-export type { SqlExecutor, SqlTestResult } from "./db";
+export { assertPolicyAllows, assertPolicyDenies, runSqlTests, withRollbackTransaction } from "./db";
+export type { RollbackTransactionOptions, SqlExecutor, SqlTestResult } from "./db";
 export {
   createMockCommand,
   createMockController,

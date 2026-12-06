@@ -135,3 +135,49 @@ test("model-command migration contains the emitted authenticated projection", ()
   expect(files["db/modules.ts"]).toContain("model_orders_select");
   expect(files["database.sources.json"]).not.toContain("policyRls");
 });
+
+test("projects explicit @relation predicates, unconditional field @deny, forceRls, and column-scoped grants", () => {
+  const schema = `type Principal {
+  id String
+  tenantId String
+  @@auth()
+}
+model Order {
+  id String @id
+  tenantId String @map("tenant_id") @deny("update", true)
+  ownerId String @map("owner_id")
+  internalNotes String @map("internal_notes") @deny("read", true)
+  @@map("orders")
+  @@allow("read", auth() != null && tenantId == auth().tenantId)
+  @@allow("update", auth() != null && ownerId == auth().id)
+}
+model Item {
+  id String @id
+  orderId String @map("order_id")
+  order Order @relation(fields: [orderId], references: [id])
+  @@map("order_items")
+  @@allow("read", auth() != null && order.ownerId == auth().id)
+}
+`;
+  const emitted = emitPolicyRls(schema, { forceRls: true, grants: true });
+  expect(emitted.forceRls).toBe(true);
+  expect(emitted.statements).toContain('ALTER TABLE "public"."orders" FORCE ROW LEVEL SECURITY;');
+  expect(emitted.statements).toContain('REVOKE UPDATE ("tenant_id") ON "public"."orders" FROM "authenticated";');
+  expect(emitted.statements).toContain('REVOKE SELECT ("internal_notes") ON "public"."orders" FROM "authenticated";');
+  expect(emitted.statements).toContain('GRANT SELECT ("id", "tenant_id", "owner_id") ON "public"."orders" TO "authenticated";');
+  expect(emitted.statements).toContain('GRANT UPDATE ("id", "owner_id", "internal_notes") ON "public"."orders" TO "authenticated";');
+  expect(emitted.columnDenies).toHaveLength(2);
+  expect(emitted.policies.some(policy =>
+    policy.name === "order_items_select"
+    && policy.usingExpr?.includes('EXISTS (SELECT 1 FROM "public"."orders" AS "_rel_0" WHERE ("_rel_0"."id" = "public"."order_items"."order_id") AND ("_rel_0"."owner_id" = (auth.jwt() ->> \'id\')))'),
+  )).toBe(true);
+
+  const conditionalFieldDeny = `type Principal { id String @@auth() }
+model Secret {
+  id String @id
+  token String @deny("read", id != auth().id)
+  @@allow("read", auth() != null)
+}
+`;
+  expect(() => emitPolicyRls(conditionalFieldDeny)).toThrow(PolicyRlsError);
+});

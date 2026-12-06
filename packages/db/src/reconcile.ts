@@ -4,6 +4,7 @@
 
 import type { DatabaseCatalog } from './catalog.js';
 import type { DatabaseModule } from './module.js';
+import type { EmittedPolicyRls } from './policy-rls.js';
 
 export interface ReconcileIssue {
   severity: 'error' | 'warn';
@@ -278,4 +279,266 @@ function functionSignature(
 ): string | undefined {
   if (functionEntry.identityArguments === undefined) return undefined;
   return `${functionEntry.schema}.${functionEntry.name}(${functionEntry.identityArguments})`;
+}
+
+function findMatchingParen(text: string, openIndex: number): number {
+  let depth = 0;
+  let quote: "'" | '"' | undefined;
+  for (let index = openIndex; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (quote) {
+      if (char === quote && text[index + 1] === quote) {
+        index += 1;
+        continue;
+      }
+      if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      continue;
+    }
+    if (char === '(') depth += 1;
+    else if (char === ')') {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function unwrapDoubleParens(text: string): string {
+  let current = text;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    let out = '';
+    for (let index = 0; index < current.length; index += 1) {
+      if (current[index] === '(' && current[index + 1] === '(') {
+        const outerClose = findMatchingParen(current, index);
+        const innerClose = findMatchingParen(current, index + 1);
+        if (outerClose !== -1 && innerClose === outerClose - 1) {
+          const prev = index > 0 ? current[index - 1]! : '';
+          if (!/[A-Za-z0-9_]/.test(prev)) {
+            out += current.slice(index + 1, outerClose);
+            index = outerClose;
+            changed = true;
+            continue;
+          }
+        }
+      }
+      out += current[index];
+    }
+    current = out;
+  }
+  return current;
+}
+
+function stripOuterParens(text: string): string {
+  let current = text.trim();
+  while (current.startsWith('(') && current.endsWith(')')) {
+    if (findMatchingParen(current, 0) !== current.length - 1) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+/**
+ * Canonicalizes emitted SQL policy predicates and PostgreSQL `pg_get_expr` output
+ * while preserving string literals cleanly so online policy proof can match
+ * functionally identical expressions regardless of Postgres pretty-printing.
+ */
+export function normalizePgPolicyExpr(expr: string): string {
+  const parts: string[] = [];
+  let index = 0;
+  let pendingWhitespace = false;
+  while (index < expr.length) {
+    const char = expr[index]!;
+    if (char === "'" || char === '"') {
+      if (pendingWhitespace && parts.length > 0) parts.push(' ');
+      pendingWhitespace = false;
+      const start = index;
+      const quote = char;
+      index += 1;
+      while (index < expr.length) {
+        if (expr[index] === quote) {
+          if (expr[index + 1] === quote) {
+            index += 2;
+            continue;
+          }
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      const token = expr.slice(start, index);
+      if (quote === '"' && /^"[a-z_][a-z0-9_]*"$/.test(token)) {
+        parts.push(token.slice(1, -1));
+      } else {
+        parts.push(token);
+      }
+      continue;
+    }
+    if (/\s/.test(char)) {
+      pendingWhitespace = true;
+      index += 1;
+      continue;
+    }
+    if (pendingWhitespace && parts.length > 0) {
+      parts.push(' ');
+    }
+    pendingWhitespace = false;
+    parts.push(char);
+    index += 1;
+  }
+
+  let normalized = parts
+    .join('')
+    .replace(/\s*::\s*(?:text|character varying|varchar|bpchar)\b/gi, '')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s*\.\s*/g, '.')
+    .replace(/\s*->>\s*/g, '->>')
+    .replace(/!=/g, '<>');
+
+  // Lowercase SQL keywords only outside single-quoted string literals.
+  let out = '';
+  let pos = 0;
+  while (pos < normalized.length) {
+    if (normalized[pos] === "'") {
+      const start = pos;
+      pos += 1;
+      while (pos < normalized.length) {
+        if (normalized[pos] === "'") {
+          if (normalized[pos + 1] === "'") {
+            pos += 2;
+            continue;
+          }
+          pos += 1;
+          break;
+        }
+        pos += 1;
+      }
+      out += normalized.slice(start, pos);
+    } else {
+      const start = pos;
+      while (pos < normalized.length && normalized[pos] !== "'") pos += 1;
+      out += normalized
+        .slice(start, pos)
+        .replace(
+          /\b(AND|OR|NOT|IS|NULL|EXISTS|SELECT|FROM|WHERE|AS|TRUE|FALSE)\b/gi,
+          (kw) => kw.toLowerCase(),
+        );
+    }
+  }
+
+  let prev = '';
+  let simplified = unwrapDoubleParens(out.replace(/\s+/g, ' ').trim());
+  while (simplified !== prev) {
+    prev = simplified;
+    simplified = unwrapDoubleParens(
+      simplified.replace(/(^|[\s(])\(\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*|'[^']*'|[0-9]+)\s*\)/g, '$1$2'),
+    );
+  }
+  return stripOuterParens(simplified);
+}
+
+/**
+ * Online proof comparing projected ZModel RLS specs (`EmittedPolicyRls`) against
+ * live PostgreSQL `pg_policy` catalog entries read via `pg_get_expr`.
+ */
+export function reconcilePolicyRls(
+  emitted: EmittedPolicyRls,
+  catalog: DatabaseCatalog,
+  options?: { requireForceRls?: boolean },
+): ReconcileReport {
+  const issues: ReconcileIssue[] = [];
+  const push = (
+    severity: ReconcileIssue['severity'],
+    code: string,
+    object: string,
+    message: string,
+  ) => issues.push({ severity, code, object, message });
+
+  const requireForced = options?.requireForceRls ?? emitted.forceRls;
+  const seenTables = new Set<string>();
+  for (const spec of emitted.policies) {
+    const qualified = `${spec.schema}.${spec.table}`;
+    if (!seenTables.has(qualified)) {
+      seenTables.add(qualified);
+      const table = catalog.tables.find((t) => t.schema === spec.schema && t.name === spec.table);
+      if (!table) {
+        push('error', 'missing-table', qualified, `投射策略引用的表 ${qualified} 在 catalog 中不存在`);
+      } else {
+        if (!table.rlsEnabled) {
+          push('error', 'rls-disabled', qualified, `投射表 ${qualified} 未开启行级安全（relrowsecurity = false）`);
+        }
+        if (requireForced && !table.rlsForced) {
+          push('error', 'rls-not-forced', qualified, `投射表 ${qualified} 未开启 FORCE ROW LEVEL SECURITY`);
+        }
+      }
+    }
+
+    const found = catalog.policies.find(
+      (cp) => cp.schema === spec.schema && cp.table === spec.table && cp.name === spec.name,
+    );
+    const policyObject = `${qualified}.${spec.name}`;
+    if (!found) {
+      push('error', 'missing-projected-policy', policyObject, `模型投射策略 ${spec.name} 在 catalog pg_policy 中不存在`);
+      continue;
+    }
+    if (found.command !== spec.command) {
+      push(
+        'error',
+        'policy-command-mismatch',
+        policyObject,
+        `投射策略 ${spec.name} 声明为 ${spec.command}，catalog 实际为 ${found.command}`,
+      );
+    }
+    if (!found.roles.includes(spec.role)) {
+      push(
+        'error',
+        'policy-roles-mismatch',
+        policyObject,
+        `投射策略 ${spec.name} 未绑定目标角色 ${spec.role}`,
+      );
+    }
+    const actualPermissive = found.permissive ?? true;
+    if (actualPermissive !== spec.permissive) {
+      push(
+        'error',
+        'policy-permissive-mismatch',
+        policyObject,
+        `投射策略 ${spec.name} 预期 permissive=${String(spec.permissive)}，catalog 实际为 ${String(actualPermissive)}`,
+      );
+    }
+    if (spec.usingExpr !== undefined) {
+      const actualUsing = found.usingExpr;
+      if (actualUsing === undefined || normalizePgPolicyExpr(actualUsing) !== normalizePgPolicyExpr(spec.usingExpr)) {
+        push(
+          'error',
+          'policy-using-drift',
+          policyObject,
+          `投射策略 ${spec.name} 的 USING pg_get_expr 与模型投射谓词不一致`,
+        );
+      }
+    }
+    if (spec.checkExpr !== undefined) {
+      const actualCheck = found.checkExpr;
+      if (actualCheck === undefined || normalizePgPolicyExpr(actualCheck) !== normalizePgPolicyExpr(spec.checkExpr)) {
+        push(
+          'error',
+          'policy-check-drift',
+          policyObject,
+          `投射策略 ${spec.name} 的 WITH CHECK pg_get_expr 与模型投射谓词不一致`,
+        );
+      }
+    }
+  }
+
+  return {
+    module: `policy-rls:${emitted.role}`,
+    issues,
+    ok: !issues.some((issue) => issue.severity === 'error'),
+  };
 }

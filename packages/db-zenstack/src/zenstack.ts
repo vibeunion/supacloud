@@ -99,16 +99,26 @@ export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: Bun
   let disposed = false;
   const assertOpen = () => { if (disposed) throw new Error("Database is disposed"); };
   return Object.freeze({
-    forIdentity(identity: AuthType<S>, submission?: CommandSubmissionBinding) {
+    /**
+     * Scopes model reads and transactional commands to a verified identity.
+     * Pass `{ bindJwtClaims: true }` when a trusted host also wants each command
+     * transaction to set transaction-local `request.jwt.claims` for SQL/RLS.
+     */
+    forIdentity(identity: AuthType<S>, submission?: CommandSubmissionBinding, identityOptions?: { readonly bindJwtClaims?: boolean }) {
       assertOpen();
       if (identity === null || identity === undefined) throw new Error("Verified database identity is required");
-      const scoped = client.$setAuth(structuredClone(identity));
+      const clonedIdentity = structuredClone(identity);
+      const serializedClaims = identityOptions?.bindJwtClaims ? JSON.stringify(clonedIdentity) : undefined;
+      const scoped = client.$setAuth(clonedIdentity);
       type InternalTransaction = CommandTransaction & ModelCommandTransaction<S>;
       const database: CommandDatabase<InternalTransaction> = {
         transaction: (work) => {
           assertOpen();
           return scoped.$transaction(async (tx) => {
             let active = true;
+            if (serializedClaims !== undefined) {
+              await tx.$queryRawUnsafe<unknown>("SELECT set_config('request.jwt.claims', $1, true)", serializedClaims);
+            }
             const assertActive = () => { assertOpen(); if (!active) throw new Error("Command transaction is closed"); };
             const inspectFunction = async (name: string, argCount: number) => {
               if (typeof name !== "string" || !functionName.test(name)) throw new CommandError("COMMAND_INPUT_INVALID");

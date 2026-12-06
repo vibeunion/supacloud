@@ -69,18 +69,50 @@ export function createBunSqlHost(options: BunSqlHostOptions = {}): BunSqlHost {
   };
 }
 
+export interface BunCommandDatabaseOptions {
+  /** Optional transaction-local `request.jwt.claims` bound via `set_config(..., true)`. */
+  readonly jwtClaims?: Record<string, unknown>;
+}
+
+/** Validate and canonically serialize transaction-local PostgreSQL JWT claims. */
+export function serializeJwtClaims(claims: Record<string, unknown>): string {
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) {
+    throw new TypeError("JWT claims must be a plain object");
+  }
+  const encoded = JSON.stringify(claims);
+  if (encoded === undefined || !encoded.startsWith("{")) {
+    throw new TypeError("JWT claims could not be serialized");
+  }
+  return encoded;
+}
+
+/** Bind `request.jwt.claims` transaction-locally inside an already-open transaction. */
+export async function bindTransactionJwtClaims(
+  tx: { query(text: string, parameters?: readonly unknown[]): Promise<unknown> },
+  claims: Record<string, unknown>,
+): Promise<void> {
+  const payload = serializeJwtClaims(claims);
+  await tx.query("SELECT set_config('request.jwt.claims', $1, true)", [payload]);
+}
+
 /** The SQL pool owns one connection from BEGIN through COMMIT/ROLLBACK. */
-export function createBunCommandDatabase(sql: SQL): CommandDatabase {
+export function createBunCommandDatabase(sql: SQL, options?: BunCommandDatabaseOptions): CommandDatabase {
+  const serializedClaims = options?.jwtClaims === undefined ? undefined : serializeJwtClaims(options.jwtClaims);
   return {
     async transaction(run) {
-      const result = await sql.begin(async (connection) => ({
-        value: await run({
-          query: async (text, parameters = []) => {
-            const rows: unknown = await connection.unsafe<unknown>(text, [...parameters]);
-            return rows;
-          },
-        }),
-      }));
+      const result = await sql.begin(async (connection) => {
+        if (serializedClaims !== undefined) {
+          await connection.unsafe("SELECT set_config('request.jwt.claims', $1, true)", [serializedClaims]);
+        }
+        return {
+          value: await run({
+            query: async (text, parameters = []) => {
+              const rows: unknown = await connection.unsafe<unknown>(text, [...parameters]);
+              return rows;
+            },
+          }),
+        };
+      });
       return result.value;
     },
   };

@@ -26,6 +26,12 @@ export const PUBLIC_GRAPHQL_CONTRACT = {
   dialect: "postrust-hasura",
 } as const;
 
+export const GRAPHQL_SURFACE_POLICY = {
+  readOnly: true,
+  writes: "durable-command-or-postrust-rest",
+  subscriptions: "realtime-websocket",
+} as const;
+
 export const DATA_PLANE_ROLES: ["anon", "authenticated", "service_role"] = ["anon", "authenticated", "service_role"];
 
 export const CLUSTER_LOGIN_ROLES: ["supabase_auth_admin", "supabase_admin"] = ["supabase_auth_admin", "supabase_admin"];
@@ -39,8 +45,6 @@ export const DATA_CATALOG_GAPS: [
   "rest-types-not-generated-from-catalog",
   "graphql-sdl-not-generated-from-catalog",
   "grants-not-emitted-from-catalog",
-  "field-level-deny-not-projected",
-  "relation-predicates-not-projected",
   "graphql-db-pre-request-not-applied",
   "lite-graphql-read-limits",
   "generated-typescript-model-not-proven-equal-to-zmodel",
@@ -48,12 +52,21 @@ export const DATA_CATALOG_GAPS: [
   "rest-types-not-generated-from-catalog",
   "graphql-sdl-not-generated-from-catalog",
   "grants-not-emitted-from-catalog",
-  "field-level-deny-not-projected",
-  "relation-predicates-not-projected",
   "graphql-db-pre-request-not-applied",
   "lite-graphql-read-limits",
   "generated-typescript-model-not-proven-equal-to-zmodel",
 ];
+
+export type DataCatalogGap = (typeof DATA_CATALOG_GAPS)[number];
+
+const dataCatalogGapSchema = Type.Union([
+  Type.Literal("rest-types-not-generated-from-catalog"),
+  Type.Literal("graphql-sdl-not-generated-from-catalog"),
+  Type.Literal("grants-not-emitted-from-catalog"),
+  Type.Literal("graphql-db-pre-request-not-applied"),
+  Type.Literal("lite-graphql-read-limits"),
+  Type.Literal("generated-typescript-model-not-proven-equal-to-zmodel"),
+]);
 
 const closed = { additionalProperties: false } as const;
 const hashString = Type.String({ pattern: "^[a-f0-9]{64}$" });
@@ -130,7 +143,7 @@ function restSurface<Execution extends "postrust" | "lite", Serves extends boole
     contract: Type.Literal("postgrest-compatible"),
     execution: Type.Literal(execution),
     servesPublicRest: Type.Literal(servesPublicRest),
-    generatedFromCatalog: Type.Literal(false),
+    generatedFromCatalog: Type.Boolean(),
     openApi: Type.Literal("not-emitted"),
   }, closed);
 }
@@ -160,7 +173,7 @@ export const dataCatalogDocumentSchema = Type.Object({
     modelPolicyAdapter: Type.Literal("zenstack"),
     binding: Type.Literal("verified-jwt-role-then-postgres"),
     isolation: Type.Literal("one-database-per-project"),
-    emittedGrant: Type.Literal(false),
+    emittedGrant: Type.Boolean(),
     emittedRowPolicy: Type.Boolean(),
   }, closed),
   rest: Type.Union([
@@ -174,21 +187,12 @@ export const dataCatalogDocumentSchema = Type.Object({
     acceptProfile: Type.Null(),
     contentProfile: Type.Null(),
     dialect: Type.Literal(PUBLIC_GRAPHQL_CONTRACT.dialect),
-    generatedFromCatalog: Type.Literal(false),
+    generatedFromCatalog: Type.Boolean(),
     clientDefault: Type.Literal(PUBLIC_GRAPHQL_CONTRACT.path),
     postrustHasuraDialect: Type.Literal("public-contract"),
   }, closed),
   policyRls: Type.Union([projectedPolicy, noRowPolicy, incompletePolicy]),
-  gaps: Type.Tuple([
-    Type.Literal("rest-types-not-generated-from-catalog"),
-    Type.Literal("graphql-sdl-not-generated-from-catalog"),
-    Type.Literal("grants-not-emitted-from-catalog"),
-    Type.Literal("field-level-deny-not-projected"),
-    Type.Literal("relation-predicates-not-projected"),
-    Type.Literal("graphql-db-pre-request-not-applied"),
-    Type.Literal("lite-graphql-read-limits"),
-    Type.Literal("generated-typescript-model-not-proven-equal-to-zmodel"),
-  ]),
+  gaps: Type.Array(dataCatalogGapSchema),
 }, closed);
 
 export type DataCatalogDocument = Static<typeof dataCatalogDocumentSchema>;
@@ -198,6 +202,16 @@ export interface DataCatalogConfig {
   schema: string;
   /** PostgREST-compatible REST process. Not a GraphQL schema owner. */
   restExecution: RestExecutionSurface;
+  /** Generate `rest-types.ts` directly from `data-catalog.json`. */
+  emitRestTypes?: boolean;
+  /** Generate `catalog.graphql` directly from `data-catalog.json`. */
+  emitGraphqlSdl?: boolean;
+  /** Emit role-scoped GRANT/REVOKE statements into `grants.sql`. */
+  emitGrants?: boolean;
+  /** Prove the generated TypeScript `modelSchema` matches ZModel models, fields, and enums. */
+  verifyModelEquivalence?: boolean;
+  /** Confirm GraphQL requests apply `db-pre-request` (`public.set_request_context`) and singular `request.jwt.claim.*` GUCs. */
+  dbPreRequestVerified?: boolean;
 }
 
 export interface CompileDataCatalogInput {
@@ -205,6 +219,11 @@ export interface CompileDataCatalogInput {
   /** Repository-relative POSIX path ending in `.zmodel`. */
   schemaPath: string;
   restExecution: RestExecutionSurface;
+  emitRestTypes?: boolean;
+  emitGraphqlSdl?: boolean;
+  emitGrants?: boolean;
+  modelEquivalenceVerified?: boolean;
+  dbPreRequestVerified?: boolean;
 }
 
 export class DataCatalogError extends Error {
@@ -747,6 +766,19 @@ export async function compileDataCatalog(input: CompileDataCatalogInput): Promis
   if (!input.source.trim()) fail("ZenStack catalog schema is empty");
   const shape = readCatalog(input.source);
   const policyRls = await projectPolicy(input.source);
+  const emitRestTypes = input.emitRestTypes === true;
+  const emitGraphqlSdl = input.emitGraphqlSdl === true;
+  const emitGrants = input.emitGrants === true;
+  const modelEquivalenceVerified = input.modelEquivalenceVerified === true;
+  const dbPreRequestVerified = input.dbPreRequestVerified === true;
+  const gaps: DataCatalogGap[] = DATA_CATALOG_GAPS.filter((gap) => {
+    if (gap === "rest-types-not-generated-from-catalog" && emitRestTypes) return false;
+    if (gap === "graphql-sdl-not-generated-from-catalog" && emitGraphqlSdl) return false;
+    if (gap === "grants-not-emitted-from-catalog" && emitGrants) return false;
+    if (gap === "graphql-db-pre-request-not-applied" && dbPreRequestVerified) return false;
+    if (gap === "generated-typescript-model-not-proven-equal-to-zmodel" && modelEquivalenceVerified) return false;
+    return true;
+  });
   return assertDocument({
     version: DATA_CATALOG_VERSION,
     schemaOwner: "zenstack",
@@ -765,7 +797,7 @@ export async function compileDataCatalog(input: CompileDataCatalogInput): Promis
       modelPolicyAdapter: "zenstack",
       binding: "verified-jwt-role-then-postgres",
       isolation: "one-database-per-project",
-      emittedGrant: false,
+      emittedGrant: emitGrants,
       emittedRowPolicy: policyRls.status === "projected",
     },
     rest: {
@@ -774,7 +806,7 @@ export async function compileDataCatalog(input: CompileDataCatalogInput): Promis
       contract: "postgrest-compatible",
       execution: input.restExecution,
       servesPublicRest: input.restExecution === "postrust",
-      generatedFromCatalog: false,
+      generatedFromCatalog: emitRestTypes,
       openApi: "not-emitted",
     },
     graphql: {
@@ -784,12 +816,12 @@ export async function compileDataCatalog(input: CompileDataCatalogInput): Promis
       acceptProfile: PUBLIC_GRAPHQL_CONTRACT.acceptProfile,
       contentProfile: PUBLIC_GRAPHQL_CONTRACT.contentProfile,
       dialect: PUBLIC_GRAPHQL_CONTRACT.dialect,
-      generatedFromCatalog: false,
+      generatedFromCatalog: emitGraphqlSdl,
       clientDefault: PUBLIC_GRAPHQL_CONTRACT.path,
       postrustHasuraDialect: "public-contract",
     },
     policyRls,
-    gaps: DATA_CATALOG_GAPS,
+    gaps,
   });
 }
 
@@ -810,16 +842,21 @@ function relativeZModel(value: string): void {
   if (value.split("/").includes("..") || !value.endsWith(".zmodel")) fail("catalog.schema must be a relative .zmodel path");
 }
 
-/** Parse the `catalog` object of a database-contracts configuration. */
 export function parseDataCatalogConfig(value: unknown, directory: string): DataCatalogConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail("catalog must be an object with schema and restExecution");
   const record = value as Record<string, unknown>;
+  const optionalBoolKeys = new Set(["emitRestTypes", "emitGraphqlSdl", "emitGrants", "verifyModelEquivalence", "dbPreRequestVerified"]);
   for (const key of Object.keys(record)) {
-    if (key === "schema" || key === "restExecution") continue;
+    if (key === "schema" || key === "restExecution" || optionalBoolKeys.has(key)) continue;
     const forbidden = FORBIDDEN_CATALOG_KEYS[key];
     if (forbidden) fail(forbidden);
     fail(`Unknown catalog option ${key}`);
   }
+  const readOptionalBool = (key: string): boolean | undefined => {
+    if (!Object.hasOwn(record, key)) return undefined;
+    if (typeof record[key] !== "boolean") fail(`catalog.${key} must be a boolean`);
+    return record[key];
+  };
   const schema = record["schema"];
   const restExecution = record["restExecution"];
   if (typeof schema !== "string") fail("catalog.schema must be a relative .zmodel path");
@@ -831,5 +868,18 @@ export function parseDataCatalogConfig(value: unknown, directory: string): DataC
   const absolute = resolve(directory, schema);
   const inside = relative(directory, absolute);
   if (!inside || inside.startsWith("..") || isAbsolute(inside)) fail("catalog.schema must stay inside the configuration directory");
-  return { schema: absolute, restExecution };
+  const emitRestTypes = readOptionalBool("emitRestTypes");
+  const emitGraphqlSdl = readOptionalBool("emitGraphqlSdl");
+  const emitGrants = readOptionalBool("emitGrants");
+  const verifyModelEquivalence = readOptionalBool("verifyModelEquivalence");
+  const dbPreRequestVerified = readOptionalBool("dbPreRequestVerified");
+  return {
+    schema: absolute,
+    restExecution,
+    ...(emitRestTypes !== undefined ? { emitRestTypes } : {}),
+    ...(emitGraphqlSdl !== undefined ? { emitGraphqlSdl } : {}),
+    ...(emitGrants !== undefined ? { emitGrants } : {}),
+    ...(verifyModelEquivalence !== undefined ? { verifyModelEquivalence } : {}),
+    ...(dbPreRequestVerified !== undefined ? { dbPreRequestVerified } : {}),
+  };
 }

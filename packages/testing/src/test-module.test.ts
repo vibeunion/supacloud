@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createTestModule, tokenKey } from "./test-module";
+import { createTestModule, createTestModuleHarness, tokenKey } from "./test-module";
 import type { ModuleMetaLike } from "./test-module";
 
 type Class = new (...args: any[]) => unknown;
@@ -116,6 +116,15 @@ describe("createTestModule", () => {
     expect(() => createTestModule(meta)).toThrow(
       /circular dependency detected: alphaService -> betaService -> alphaService/,
     );
+  });
+
+  test("createTestModuleHarness resolves providers by exact token", () => {
+    const harness = createTestModuleHarness(appMeta());
+    expect(harness.has(CASE_REPOSITORY)).toBe(true);
+    expect(harness.has(CreateCaseCommand)).toBe(true);
+    expect(harness.get<PgCaseRepository>(CASE_REPOSITORY).findAll()).toEqual(["real"]);
+    expect(harness.get<CreateCaseCommand>(CreateCaseCommand)).toBeInstanceOf(CreateCaseCommand);
+    expect(() => harness.get({ name: "missing.token" })).toThrow(/missing token/);
   });
 
   test("resolves providers from imported modules", () => {

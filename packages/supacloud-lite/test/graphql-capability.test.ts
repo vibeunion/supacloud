@@ -14,11 +14,8 @@ test('Lite GraphQL uses the hosted Hasura read contract and records the gaps', (
     interchangeableWithHosted: true,
     limits: [
       'mutations-not-implemented',
-      'aggregates-not-implemented',
       'subscriptions-not-implemented',
-      'relationship-filters-not-implemented',
-      'db-pre-request-not-applied',
-      'relay-documents-rejected',
+      'pg-graphql-collection-documents-rejected',
     ],
   })
   expect(LITE_GRAPHQL_CONTRACT.dialect).toBe(LITE_GRAPHQL_CONTRACT.hostedDialect)
@@ -58,6 +55,83 @@ test('PGlite serves Hasura reads under GRANT and RLS without pg_graphql', async 
     expect(alice['data']).toEqual({ notes: [{ id: 1, owner: 'alice', author: { name: 'Alice' } }] })
     const anon = record(await readJson(await send('{ notes { id } }', 'anon')))
     expect(anon['data']).toEqual({ notes: [] })
+
+    // Relationship filter in `where` (correlated EXISTS under RLS)
+    const relFiltered = record(await readJson(await send(
+      '{ notes(where: { author: { name: { _eq: "Alice" } } }) { id owner author { name } } }',
+      'authenticated',
+      'alice',
+    )))
+    expect(relFiltered['errors']).toBeUndefined()
+    expect(relFiltered['data']).toEqual({ notes: [{ id: 1, owner: 'alice', author: { name: 'Alice' } }] })
+
+    // Aggregate read under RLS
+    const agg = record(await readJson(await send(
+      '{ notes_aggregate { aggregate { count sum { id } min { id } max { id } } nodes { id } } }',
+      'authenticated',
+      'alice',
+    )))
+    expect(agg['errors']).toBeUndefined()
+    expect(agg['data']).toEqual({
+      notes_aggregate: {
+        aggregate: { count: 1, sum: { id: 1 }, min: { id: 1 }, max: { id: 1 } },
+        nodes: [{ id: 1 }],
+      },
+    })
+
+    // Hasura Relay connection pagination (`_connection`) while keeping pg_graphql `*Collection` rejected
+    await backend.db.exec(`insert into public.notes values (3, 1, 'alice');`)
+    const page1 = record(await readJson(await send(
+      '{ notes_connection(first: 1, order_by: [{ id: asc }]) { edges { cursor node { id } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }',
+      'authenticated',
+      'alice',
+    )))
+    expect(page1['errors']).toBeUndefined()
+    const conn1 = record(page1['data'])
+    const page1Conn = record(conn1['notes_connection'])
+    const page1Edges = page1Conn['edges'] as Array<Record<string, unknown>>
+    expect(page1Edges).toHaveLength(1)
+    expect(record(page1Edges[0]!['node'])['id']).toBe(1)
+    const page1Info = record(page1Conn['pageInfo'])
+    expect(page1Info['hasNextPage']).toBe(true)
+    expect(page1Info['hasPreviousPage']).toBe(false)
+    const page2 = record(await readJson(await send(
+      `{ notes_connection(first: 1, after: ${JSON.stringify(page1Info['endCursor'])}, order_by: [{ id: asc }]) { edges { cursor node { id } } pageInfo { hasNextPage hasPreviousPage } } }`,
+      'authenticated',
+      'alice',
+    )))
+    expect(page2['errors']).toBeUndefined()
+    const page2Conn = record(record(page2['data'])['notes_connection'])
+    const page2Edges = page2Conn['edges'] as Array<Record<string, unknown>>
+    expect(page2Edges).toHaveLength(1)
+    expect(record(page2Edges[0]!['node'])['id']).toBe(3)
+    expect(record(page2Conn['pageInfo'])['hasNextPage']).toBe(false)
+    expect(record(page2Conn['pageInfo'])['hasPreviousPage']).toBe(true)
+
+    // Singular claim GUCs + db-pre-request invocation inside transaction
+    await backend.db.exec(`
+      create table public.pre_req_items (id int primary key, owner text not null);
+      alter table public.pre_req_items enable row level security;
+      create policy pre_req_read on public.pre_req_items for select to authenticated
+        using (owner = current_setting('app.tenant_sub', true));
+      grant select on public.pre_req_items to authenticated;
+      insert into public.pre_req_items values (1, 'alice'), (2, 'bob');
+      create function public.custom_pre_req() returns void language plpgsql as $$
+      begin
+        perform set_config('app.tenant_sub', coalesce(current_setting('request.jwt.claim.sub', true), ''), true);
+      end;
+      $$;
+      grant execute on function public.custom_pre_req() to authenticated;
+    `)
+    const preReqHandler = new GraphqlHandler(backend.db, backend.graphql, { dbPreRequest: 'public.custom_pre_req' })
+    const preReqRes = record(await readJson(await preReqHandler.handle(new Request('http://local/graphql/v1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '{ pre_req_items { id owner } }' }),
+    }), { role: 'authenticated', claims: { role: 'authenticated', sub: 'alice' } })))
+    expect(preReqRes['errors']).toBeUndefined()
+    expect(preReqRes['data']).toEqual({ pre_req_items: [{ id: 1, owner: 'alice' }] })
+
     const relay = record(await readJson(await send('{ notesCollection(first: 1) { edges { node { id } } } }', 'authenticated', 'alice')))
     expect(relay['data']).toBeNull()
     expect(JSON.stringify(relay['errors'])).toContain('notesCollection')

@@ -73,10 +73,15 @@ test("generated database module loads real ZenStack names and its SQL passes gov
     "public.starter_application", "public.starter_reviews", "public.starter_members",
     "public.starter_attachments", "public.starter_attachment_results", "public.starter_attachment_retries",
   ]);
-  expect(loaded.default.policies).toHaveLength(20);
+  expect(loaded.default.policies).toHaveLength(28);
   expect(await lintModule(loaded.default, path => readFile(join(root, path), "utf8"))).toEqual([]);
   for (const policy of loaded.default.policies) {
-    expect(await readFile(join(root, policy.source), "utf8")).toContain(`CREATE POLICY ${policy.name} ON ${policy.table}`);
+    const sql = await readFile(join(root, policy.source), "utf8");
+    const [schema = "public", table = policy.table] = policy.table.split(".");
+    expect(
+      sql.includes(`CREATE POLICY ${policy.name} ON ${policy.table}`)
+      || sql.includes(`CREATE POLICY "${policy.name}" ON "${schema}"."${table}"`),
+    ).toBe(true);
   }
 });
 test("generated ZenStack declarations and configuration typecheck; inferred row types reject invalid states", async () => {

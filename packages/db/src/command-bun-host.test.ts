@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createBunSqlHost } from "./command-bun";
+import { bindTransactionJwtClaims, createBunSqlHost, serializeJwtClaims } from "./command-bun";
 
 test("Bun SQL host validates and owns the runtime connection settings", async () => {
   const host = createBunSqlHost({
@@ -18,5 +18,22 @@ test("Bun SQL host rejects conflicting or invalid connection settings", () => {
   })).toThrow("Conflicting database connection settings");
   expect(() => createBunSqlHost({ env: { DATABASE_URL: "https://example.test/db" } }))
     .toThrow("Invalid database URL");
+});
+
+test("bindTransactionJwtClaims validates and sets transaction-local request.jwt.claims", async () => {
+  const calls: Array<{ text: string; params: readonly unknown[] }> = [];
+  await bindTransactionJwtClaims(
+    {
+      async query(text, params = []) {
+        calls.push({ text, params });
+        return [];
+      },
+    },
+    { sub: "user-1", role: "authenticated" },
+  );
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.text).toBe("SELECT set_config('request.jwt.claims', $1, true)");
+  expect(calls[0]?.params).toEqual(['{"sub":"user-1","role":"authenticated"}']);
+  expect(() => serializeJwtClaims(["bad"] as unknown as Record<string, unknown>)).toThrow(TypeError);
 });
 

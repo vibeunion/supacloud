@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assertPolicyAllows, assertPolicyDenies, runSqlTests } from "./db";
+import { assertPolicyAllows, assertPolicyDenies, runSqlTests, withRollbackTransaction } from "./db";
 import type { SqlExecutor } from "./db";
 
 interface Call {
@@ -114,5 +114,41 @@ describe("assertPolicyDenies", () => {
     await expect(assertPolicyDenies(executor, "SELECT * FROM cases;")).rejects.toThrow(
       /returned 1 row/,
     );
+  });
+});
+
+describe("withRollbackTransaction", () => {
+  test("binds optional role and JWT claims locally and always rolls back", async () => {
+    const { executor, calls } = createFakeExecutor();
+    const out = await withRollbackTransaction(
+      executor,
+      async (tx) => {
+        await tx.query("SELECT * FROM cases;");
+        return "ok";
+      },
+      { role: "authenticated", jwtClaims: { sub: "u1", tenantId: "t1" } },
+    );
+    expect(out).toBe("ok");
+    expect(calls.map((c) => c.sql)).toEqual([
+      "BEGIN",
+      'SET LOCAL ROLE "authenticated"',
+      "SELECT set_config('request.jwt.claims', $1, true)",
+      "SELECT * FROM cases;",
+      "ROLLBACK",
+    ]);
+    expect(calls[2]?.params).toEqual(['{"sub":"u1","tenantId":"t1"}']);
+  });
+
+  test("still rolls back when callback throws and validates role identifier", async () => {
+    const { executor, calls } = createFakeExecutor();
+    await expect(
+      withRollbackTransaction(executor, async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    expect(calls.map((c) => c.sql)).toEqual(["BEGIN", "ROLLBACK"]);
+    await expect(
+      withRollbackTransaction(executor, async () => "ok", { role: "Bad-Role" }),
+    ).rejects.toThrow(TypeError);
   });
 });

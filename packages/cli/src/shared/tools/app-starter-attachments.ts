@@ -11,6 +11,10 @@ CREATE TABLE public.starter_attachment_results (
 );
 ALTER TABLE public.starter_attachments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.starter_attachment_results ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "starter_attachments_select" ON "public"."starter_attachments";
+CREATE POLICY "starter_attachments_select" ON "public"."starter_attachments" FOR SELECT TO "authenticated" USING (((auth.jwt() IS NOT NULL) AND ("owner_id" = (auth.jwt() ->> 'id'))));
+DROP POLICY IF EXISTS "starter_attachment_results_select" ON "public"."starter_attachment_results";
+CREATE POLICY "starter_attachment_results_select" ON "public"."starter_attachment_results" FOR SELECT TO "authenticated" USING (((auth.jwt() IS NOT NULL) AND EXISTS (SELECT 1 FROM "public"."starter_reviews" AS "_rel_0" WHERE ("_rel_0"."id" = "public"."starter_attachment_results"."review_id") AND ("_rel_0"."owner_id" = (auth.jwt() ->> 'id')))));
 `;
 
 export const STARTER_ATTACHMENT_POSTGRES = `import { SupaCloudArtifactsClient } from "@supacloud/js";
