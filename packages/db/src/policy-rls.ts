@@ -588,7 +588,8 @@ function readFields(body: string, enums: ReadonlySet<string>, label: string): Ma
       relation,
       isArray,
       ...(relation ? { targetModel: typeName } : {}),
-      ...(relationFields ? { relationFields, relationReferences } : {}),
+      ...(relationFields ? { relationFields } : {}),
+      ...(relationReferences ? { relationReferences } : {}),
       fieldDenies,
     });
   }

@@ -21,7 +21,7 @@ export type TraceSpanSink = (span: EmittedTraceSpan) => void;
 
 type TraceScope = { trace: FunctionTrace; active: boolean; emitted: number; functionId?: string };
 const scopes = new AsyncLocalStorage<TraceScope>();
-const hostSampleRate = traceSampleRate(process.env.SUPACLOUD_TRACE_SAMPLE_RATE);
+const hostSampleRate = traceSampleRate(process.env["SUPACLOUD_TRACE_SAMPLE_RATE"]);
 const MAX_CLIENT_SPANS = 64;
 let traceSpanSink: TraceSpanSink | undefined;
 

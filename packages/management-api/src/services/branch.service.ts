@@ -1043,8 +1043,8 @@ class BranchService {
     const deletedProject = await projectRepository.softDelete(branchRef);
     if (!deletedProject) throw new Error("BRANCH_PROJECT_DELETION_UNCONFIRMED");
     const branchConfig = deletedProject.config as Record<string, unknown> | undefined;
-    if (branchConfig?.cow_clone) {
-      await cleanupCowStorageClone(branchConfig.cow_clone, branchRef).catch((err: unknown) => {
+    if (branchConfig?.["cow_clone"]) {
+      await cleanupCowStorageClone(branchConfig["cow_clone"], branchRef).catch((err: unknown) => {
         logger.warn(`[branch] failed to cleanup CoW clone for ${branchRef}`, {
           error: err instanceof Error ? err.message : String(err),
         });

@@ -63,7 +63,7 @@ function postBinary(transport: HttpTransport) {
 
 test("HttpTransport sends an optional application API key only when configured", async () => {
     const observedHeaders: Array<[string | null, string | null]> = [];
-    globalThis.fetch = (async (_input, init) => {
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
         const headers = new Headers(init?.headers);
         observedHeaders.push([headers.get("authorization"), headers.get("apikey")]);
         return Response.json({ ok: true });
@@ -82,7 +82,7 @@ test("HttpTransport sends an optional application API key only when configured",
 
 test("HttpTransport defaults to insecure TLS and allows an explicit strict override", async () => {
     const tlsOptions: unknown[] = [];
-    globalThis.fetch = (async (_input, init) => {
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
         tlsOptions.push((init as RequestInit & { tls?: unknown }).tls);
         return Response.json({ ok: true });
     }) as unknown as typeof fetch;
@@ -99,7 +99,7 @@ test("HttpTransport defaults to insecure TLS and allows an explicit strict overr
 
 test("HttpTransport never adds TLS options to HTTP URLs", async () => {
     const tlsOptions: unknown[] = [];
-    globalThis.fetch = (async (_input, init) => {
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
         tlsOptions.push((init as RequestInit & { tls?: unknown }).tls);
         return Response.json({ ok: true });
     }) as unknown as typeof fetch;

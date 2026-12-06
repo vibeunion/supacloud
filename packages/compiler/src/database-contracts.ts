@@ -192,11 +192,11 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
       source: catalogSource,
       schemaPath: schemaRelative,
       restExecution: options.catalog.restExecution,
-      emitRestTypes: options.catalog.emitRestTypes,
-      emitGraphqlSdl: options.catalog.emitGraphqlSdl,
-      emitGrants: options.catalog.emitGrants,
+      ...(options.catalog.emitRestTypes !== undefined ? { emitRestTypes: options.catalog.emitRestTypes } : {}),
+      ...(options.catalog.emitGraphqlSdl !== undefined ? { emitGraphqlSdl: options.catalog.emitGraphqlSdl } : {}),
+      ...(options.catalog.emitGrants !== undefined ? { emitGrants: options.catalog.emitGrants } : {}),
       modelEquivalenceVerified,
-      dbPreRequestVerified: options.catalog.dbPreRequestVerified,
+      ...(options.catalog.dbPreRequestVerified !== undefined ? { dbPreRequestVerified: options.catalog.dbPreRequestVerified } : {}),
     });
     if (options.catalog.emitRestTypes) {
       generatedRestTypes = generateRestTypesFromCatalog(catalogDocument);

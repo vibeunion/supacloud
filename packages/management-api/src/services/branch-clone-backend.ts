@@ -161,10 +161,10 @@ export async function executeCowStorageClone(
   return {
     backend: strategy,
     parent_ref: parentRef,
-    ...(typeof parsed.dataset === "string" ? { dataset: parsed.dataset } : {}),
-    ...(typeof parsed.snapshot === "string" ? { snapshot: parsed.snapshot } : {}),
-    ...(typeof parsed.mountpoint === "string" ? { mountpoint: parsed.mountpoint } : {}),
-    ...(typeof parsed.path === "string" ? { path: parsed.path } : {}),
+    ...(typeof parsed["dataset"] === "string" ? { dataset: parsed["dataset"] } : {}),
+    ...(typeof parsed["snapshot"] === "string" ? { snapshot: parsed["snapshot"] } : {}),
+    ...(typeof parsed["mountpoint"] === "string" ? { mountpoint: parsed["mountpoint"] } : {}),
+    ...(typeof parsed["path"] === "string" ? { path: parsed["path"] } : {}),
   };
 }
 
@@ -174,12 +174,12 @@ export async function cleanupCowStorageClone(
 ): Promise<void> {
   if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) return;
   const record = artifact as Record<string, unknown>;
-  if (record.backend === "zfs_clone") {
-    const parentRef = typeof record.parent_ref === "string" ? record.parent_ref : "";
+  if (record["backend"] === "zfs_clone") {
+    const parentRef = typeof record["parent_ref"] === "string" ? record["parent_ref"] : "";
     await activeExecutor(parentRef ? ["zfs_destroy", branchRef, parentRef] : ["zfs_destroy", branchRef], 30_000);
     return;
   }
-  if (record.backend === "juicefs_clone") {
+  if (record["backend"] === "juicefs_clone") {
     await activeExecutor(["juicefs_destroy", branchRef], 30_000);
   }
 }

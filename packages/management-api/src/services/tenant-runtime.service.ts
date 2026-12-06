@@ -2494,10 +2494,10 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         const projectRecord = project as Record<string, unknown>;
         const rawConfig = projectRecord["config"];
         if (rawConfig !== undefined) {
-            const scaleToZero = normalizeProjectConfig(rawConfig).scale_to_zero;
+            const scaleToZero = normalizeProjectConfig(rawConfig)["scale_to_zero"];
             if (scaleToZero && typeof scaleToZero === "object" && !Array.isArray(scaleToZero)) {
                 const stz = scaleToZero as Record<string, unknown>;
-                if (stz.enabled === true && stz.state === "sleeping") {
+                if (stz["enabled"] === true && stz["state"] === "sleeping") {
                     return "stopped";
                 }
             }

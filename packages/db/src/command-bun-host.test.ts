@@ -53,7 +53,7 @@ test("createBunCommandDatabase and createBunReadDatabase emit sanitized SQL span
       (strings: TemplateStringsArray, ...values: unknown[]) => {
         const text = strings.join("$");
         executed.push({ text, params: values });
-        const p = Promise.resolve([]) as Promise<unknown[]> & { cancel(): void };
+        const p = Promise.resolve([] as unknown[]) as Promise<unknown[]> & { cancel(): void };
         p.cancel = () => {};
         return p;
       },
