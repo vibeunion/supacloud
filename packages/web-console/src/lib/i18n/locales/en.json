@@ -94,7 +94,10 @@
     "sandbox_bearer_optional": "Optional Bearer Token",
     "sandbox_body": "JSON Request Body",
     "sandbox_send": "Send Request",
-    "sandbox_inspect_trace": "Inspect Trace"
+    "sandbox_inspect_trace": "Inspect Trace",
+    "sandbox_sub": "Mock JWT Subject (sub)",
+    "sandbox_claims": "Custom JWT Claims (JSON)",
+    "sandbox_invalid_claims": "Custom JWT claims must be a valid JSON object"
   },
   "GlobalDashboard": {
     "welcome": "Welcome back, Admin",

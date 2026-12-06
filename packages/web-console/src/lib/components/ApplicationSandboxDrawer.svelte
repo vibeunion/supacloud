@@ -21,7 +21,9 @@
   let requestPath = $state("/");
   let idempotencyKey = $state("");
   let authToken = $state("");
-  let roleHeader = $state("authenticated");
+  let roleHeader = $state<"anon" | "authenticated" | "service_role">("authenticated");
+  let sandboxSub = $state("");
+  let sandboxClaimsText = $state("{}");
   let bodyText = $state("{\n  \n}");
   let running = $state(false);
   let responseStatus = $state<number | null>(null);
@@ -52,11 +54,11 @@
       } else {
         method = "GET";
       }
-      requestPath = `/v1/projects/${encodeURIComponent(projectRef)}/functions${rawPath.startsWith("/") ? rawPath : `/${rawPath}`}`;
+      requestPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
       bodyText = method === "GET" ? "" : '{\n  "sample": true\n}';
     } else if (node.kind === "command") {
       method = "POST";
-      requestPath = `/v1/projects/${encodeURIComponent(projectRef)}/applications/commands/${encodeURIComponent(node.label)}`;
+      requestPath = `/applications/commands/${encodeURIComponent(node.label)}`;
       bodyText = JSON.stringify(
         {
           operation_key: idempotencyKey,
@@ -78,39 +80,56 @@
     const t0 = performance.now();
 
     try {
-      const headers: Record<string, string> = {
-        "x-supacloud-sandbox-role": roleHeader,
-      };
-      if (idempotencyKey.trim()) {
-        headers["idempotency-key"] = idempotencyKey.trim();
-      }
-      if (authToken.trim()) {
-        headers["Authorization"] = authToken.trim().startsWith("Bearer ")
-          ? authToken.trim()
-          : `Bearer ${authToken.trim()}`;
-      }
-      if (method !== "GET" && bodyText.trim()) {
-        JSON.parse(bodyText);
-        headers["Content-Type"] = "application/json";
+      let parsedClaims: Record<string, unknown> | undefined;
+      if (sandboxClaimsText.trim() && sandboxClaimsText.trim() !== "{}") {
+        const rawClaims = JSON.parse(sandboxClaimsText) as unknown;
+        if (!rawClaims || typeof rawClaims !== "object" || Array.isArray(rawClaims)) {
+          throw new Error($t("Applications.sandbox_invalid_claims"));
+        }
+        parsedClaims = rawClaims as Record<string, unknown>;
       }
 
-      const res = await apiClient(requestPath.trim(), {
-        method,
-        headers,
-        ...(method !== "GET" && bodyText.trim() ? { body: bodyText } : {}),
+      let parsedBody: unknown;
+      if (method !== "GET" && bodyText.trim()) {
+        parsedBody = JSON.parse(bodyText) as unknown;
+      }
+
+      const res = await apiClient(`/v1/projects/${encodeURIComponent(projectRef)}/applications/sandbox/invoke`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          method,
+          path: requestPath.trim(),
+          role: roleHeader,
+          ...(sandboxSub.trim() ? { sub: sandboxSub.trim() } : {}),
+          ...(parsedClaims ? { claims: parsedClaims } : {}),
+          ...(idempotencyKey.trim() ? { idempotency_key: idempotencyKey.trim() } : {}),
+          ...(authToken.trim() ? { bearer_token: authToken.trim() } : {}),
+          ...(parsedBody !== undefined ? { body: parsedBody } : {}),
+        }),
       });
 
-      durationMs = Math.round(performance.now() - t0);
-      responseStatus = res.status;
-      const tp = res.headers.get("traceparent");
-      const tpMatch = tp?.match(/00-([0-9a-f]{32})-/i);
-      traceId = res.headers.get("x-supacloud-trace-id") ?? tpMatch?.[1] ?? null;
+      const payload = await res.json().catch(() => ({})) as {
+        status?: number;
+        duration_ms?: number;
+        trace_id?: string | null;
+        body?: unknown;
+        error?: string;
+        message?: string;
+      };
+      durationMs = payload.duration_ms ?? Math.round(performance.now() - t0);
+      responseStatus = payload.status ?? res.status;
+      traceId = payload.trace_id ?? res.headers.get("x-supacloud-trace-id") ?? null;
 
-      const text = await res.text();
-      try {
-        responseBody = text ? JSON.stringify(JSON.parse(text), null, 2) : "(empty)";
-      } catch {
-        responseBody = text || "(empty)";
+      if (!res.ok) {
+        errorText = payload.error || payload.message || `HTTP ${res.status}`;
+      }
+      if (payload.body !== undefined) {
+        responseBody = typeof payload.body === "string"
+          ? payload.body || "(empty)"
+          : JSON.stringify(payload.body, null, 2);
+      } else {
+        responseBody = JSON.stringify(payload, null, 2);
       }
       onExecuted?.();
     } catch (err) {
@@ -197,6 +216,27 @@
             class="w-full rounded-md border bg-background px-3 py-1.5 font-mono text-xs"
           />
         </label>
+
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="space-y-1">
+            <span class="font-medium text-muted-foreground">{$t("Applications.sandbox_sub")}</span>
+            <input
+              type="text"
+              bind:value={sandboxSub}
+              placeholder="user_123 (auto Mock JWT)"
+              class="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs"
+            />
+          </label>
+          <label class="space-y-1">
+            <span class="font-medium text-muted-foreground">{$t("Applications.sandbox_claims")}</span>
+            <input
+              type="text"
+              bind:value={sandboxClaimsText}
+              placeholder={'{"org_id":"org_1"}'}
+              class="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs"
+            />
+          </label>
+        </div>
 
         {#if method !== "GET"}
           <label class="block space-y-1">

@@ -24,6 +24,7 @@ import {
     diffProjectContracts,
     formatInferencePlan,
     doctorProject,
+    extractStaticSqlQueriesFromSource,
     formatContractDiffReport,
     formatDoctorCheck,
     formatMigrationAssessment,
@@ -52,6 +53,9 @@ import {
     type MultiLangTarget,
     type RlsPolicySnapshot,
     type SourceTextFile,
+    type SqlPrepareCacheDocument,
+    type SqlPrepareExecutor,
+    verifySqlQueriesAgainstPostgres,
 } from "@supacloud/compiler";
 import { optional, stringEnum, validateToolArguments, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
@@ -162,7 +166,7 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 
 export interface AppToolArguments {
     action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
-        | "upgrade" | "client-sdk" | "contract-diff"
+        | "upgrade" | "client-sdk" | "contract-diff" | "sql-prepare"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
     lang?: MultiLangTarget;
     catalog?: string;
@@ -177,6 +181,9 @@ export interface AppToolArguments {
     current_graphql?: string;
     baseline_rls?: string;
     current_rls?: string;
+    cache_path?: string;
+    offline?: boolean;
+    schema_hash?: string;
     package_name?: string;
     with_tests?: boolean;
     ref?: string;
@@ -1705,6 +1712,110 @@ async function runContractDiff(args: AppToolArguments): Promise<ToolResult> {
     return textResult(formatContractDiffReport(report), !report.ok);
 }
 
+async function collectTsFilesRecursive(dir: string, rootDir: string, out: Array<{ file: string; content: string }>): Promise<void> {
+    if (!existsSync(dir)) return;
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+        if (entry.name === "node_modules" || entry.name === "generated" || entry.name.startsWith(".")) continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+            await collectTsFilesRecursive(full, rootDir, out);
+        } else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+            out.push({
+                file: relative(rootDir, full).replaceAll("\\", "/"),
+                content: await readFile(full, "utf8"),
+            });
+        }
+    }
+}
+
+async function runSqlPrepare(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const srcFiles: Array<{ file: string; content: string }> = [];
+    await collectTsFilesRecursive(join(root, "src"), root, srcFiles);
+    const queries = extractStaticSqlQueriesFromSource(srcFiles);
+    const cacheFile = args.cache_path
+        ? resolve(root, args.cache_path)
+        : join(root, ".supacloud", "sql-prepare-cache.json");
+
+    const offline = args.offline === true || !args.database_url;
+    if (offline) {
+        const cache = existsSync(cacheFile)
+            ? (JSON.parse(await readFile(cacheFile, "utf8")) as SqlPrepareCacheDocument)
+            : undefined;
+        const report = await verifySqlQueriesAgainstPostgres({
+            queries,
+            cache,
+            offline: true,
+            ...(args.schema_hash ? { schemaHash: args.schema_hash } : {}),
+        });
+        if (args.format === "json") {
+            return textResult(JSON.stringify(report, null, 2), !report.ok);
+        }
+        return textResult(
+            report.ok
+                ? `SQL prepare offline verification passed (${report.verifiedCount} query/queries).`
+                : report.diagnostics.map((d) => `${d.errorCode ?? d.code}: ${d.message}`).join("\n"),
+            !report.ok,
+        );
+    }
+
+    const dbUrl = args.database_url!;
+    const pgClient = new Bun.SQL(dbUrl);
+    let seq = 0;
+    const executor: SqlPrepareExecutor = {
+        async prepare(sqlText: string) {
+            const cleanSql = sqlText.trim().replace(/;+$/, "").trim();
+            if (!cleanSql) return { ok: false, error: "SQL statement must not be empty" };
+            seq += 1;
+            const stmt = `supacloud_cli_prepare_${seq}`;
+            try {
+                await pgClient.unsafe(`PREPARE ${stmt} AS ${cleanSql}`);
+                const meta = await pgClient.unsafe(
+                    "SELECT parameter_types::text[] AS param_types FROM pg_prepared_statements WHERE name = $1",
+                    [stmt],
+                );
+                const firstRow = Array.isArray(meta) ? (meta[0] as { param_types?: unknown } | undefined) : undefined;
+                const paramTypes = Array.isArray(firstRow?.param_types)
+                    ? firstRow.param_types.filter((t): t is string => typeof t === "string")
+                    : [];
+                return { ok: true, paramTypes, columns: [] };
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                const code = err && typeof err === "object" && "code" in err && typeof err.code === "string"
+                    ? err.code
+                    : undefined;
+                return { ok: false, error: msg, ...(code ? { code } : {}) };
+            } finally {
+                await pgClient.unsafe(`DEALLOCATE ${stmt}`).catch(() => {});
+            }
+        },
+    };
+
+    try {
+        const report = await verifySqlQueriesAgainstPostgres({
+            queries,
+            executor,
+            ...(args.schema_hash ? { schemaHash: args.schema_hash } : {}),
+        });
+        if (report.ok && args.write === true) {
+            await mkdir(dirname(cacheFile), { recursive: true });
+            await writeFile(cacheFile, `${JSON.stringify(report.cache, null, 2)}\n`, "utf8");
+        }
+        if (args.format === "json") {
+            return textResult(JSON.stringify(report, null, 2), !report.ok);
+        }
+        return textResult(
+            report.ok
+                ? `SQL prepare live verification passed (${report.verifiedCount} query/queries).`
+                : report.diagnostics.map((d) => `${d.errorCode ?? d.code}: ${d.message}`).join("\n"),
+            !report.ok,
+        );
+    } finally {
+        await pgClient.close();
+    }
+}
+
 function projectRelativePath(root: string, path: string): string | undefined {
     const value = relative(root, path).replaceAll("\\", "/");
     return value === ".." || value.startsWith("../") || value.startsWith("/") ? undefined : value;
@@ -2634,6 +2745,7 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "upgrade": return runUpgrade(request);
         case "client-sdk": return runClientSdk(request);
         case "contract-diff": return runContractDiff(request);
+        case "sql-prepare": return runSqlPrepare(request);
         default:
             return textResult(`Unknown app action: ${String(request.action)}`, true);
     }
@@ -2645,7 +2757,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff", "sql-prepare",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
@@ -2695,6 +2807,9 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             current_graphql: optional(Type.String(), "[contract-diff] Current GraphQL SDL path"),
             baseline_rls: optional(Type.String(), "[contract-diff] Baseline RLS snapshot JSON path"),
             current_rls: optional(Type.String(), "[contract-diff] Current RLS snapshot JSON path"),
+            cache_path: optional(Type.String(), "[sql-prepare] SQL prepare cache path (default: .supacloud/sql-prepare-cache.json)"),
+            offline: optional(Type.Boolean(), "[sql-prepare] Verify SQL against offline cache without connecting to PostgreSQL"),
+            schema_hash: optional(Type.String(), "[sql-prepare] Expected ZModel schema hash for drift check"),
             package_name: optional(Type.String(), "[client-sdk] Package/module name for generated client"),
             with_tests: optional(Type.Boolean(), "[generate feature] Also scaffold a @supacloud/testing test file"),
         },

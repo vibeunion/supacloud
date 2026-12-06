@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
 import { createContextPack, doctorProject, explainGraph, formatDoctorCheck, formatGraph } from "./inspect";
+import { buildHealthCheckGraph } from "./health-graph";
 import { createExecutionContextPack, readExecutionMetadata, ExecutionContextError } from "./execution-context";
 import { createApplicationDevelopmentContext, formatApplicationDevelopmentContext } from "./application-development";
 import {
@@ -76,6 +77,7 @@ Usage:
   supacloud-compiler diagnostics [rootDir] [--json]
   supacloud-compiler dev     [rootDir] [options]
   supacloud-compiler graph   [rootDir] [options]
+  supacloud-compiler health-graph [rootDir] [--json]
   supacloud-compiler explain <name> [rootDir] [options]
   supacloud-compiler context <name> [rootDir] [options]
   supacloud-compiler lens [rootDir] [--target <name>] [--detail] [options]
@@ -134,6 +136,8 @@ Options:
   --no-openapi        Do not generate openapi.ts
   --permissions       Generate typed permissions registry (default)
   --no-permissions    Do not generate permissions.ts
+  --health            Generate static Terminus health manifest in health.ts
+  --no-health         Do not generate health.ts
   --no-graphql        Explicitly disable configured GraphQL contracts for this run
   --url <url>         Project base URL for graphql-schema (HTTPS outside loopback)
   --key-env <name>    Environment variable holding a public project key; never the key itself
@@ -316,7 +320,7 @@ async function run(): Promise<void> {
     }
     return;
   }
-  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "explain", "context", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
+  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
     console.error(`Error: unknown command "${command}"`);
     printUsage();
     process.exit(1);
@@ -328,6 +332,7 @@ async function run(): Promise<void> {
   let generateClient: boolean | undefined;
   let generateOpenApi: boolean | undefined;
   let generatePermissions: boolean | undefined;
+  let generateHealth: boolean | undefined;
   let preset: ModuleBoundaryPresetName | undefined;
   let debounceMs: number = 100;
   let query: string | undefined;
@@ -409,6 +414,10 @@ async function run(): Promise<void> {
       generatePermissions = true;
     } else if (arg === "--no-permissions") {
       generatePermissions = false;
+    } else if (arg === "--health") {
+      generateHealth = true;
+    } else if (arg === "--no-health") {
+      generateHealth = false;
     } else if (arg === "--no-graphql") {
       noGraphql = true;
     } else if (arg === "--check") {
@@ -636,6 +645,7 @@ async function run(): Promise<void> {
   }, process.cwd());
   const compileDefaults = {
     ...configured,
+    ...(generateHealth === undefined ? {} : { generateHealth }),
     ...(preset ? { moduleBoundaryPreset: preset } : {}),
   };
 
@@ -799,6 +809,16 @@ async function run(): Promise<void> {
     const graph = await analyzeProject(resolvedRoot);
     if (json) console.log(JSON.stringify(graph, null, 2));
     else console.log(formatGraph(graph));
+  } else if (command === "health-graph") {
+    const graph = await analyzeProject(resolvedRoot);
+    const health = buildHealthCheckGraph(graph);
+    if (json) console.log(JSON.stringify(health, null, 2));
+    else {
+      console.log(`Health probes (${health.livePath}, ${health.readyPath}):`);
+      for (const item of health.indicators) {
+        console.log(`  - ${item.id} (${item.critical ? "critical" : "non-critical"}, timeout=${item.timeoutMs}ms)`);
+      }
+    }
   } else if (command === "explain") {
     if (!query) {
       console.error("Error: explain requires a module, provider, or external token name");

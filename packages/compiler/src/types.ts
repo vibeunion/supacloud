@@ -4,6 +4,14 @@
  */
 
 import type { IncrementalProgramSession } from "./program";
+import type { PiiFieldRule } from "./pii-codegen";
+
+export interface PiiRedactorSpec {
+  readonly name: string;
+  readonly fields: readonly PiiFieldRule[];
+  readonly knownPaths?: readonly string[];
+  readonly replacement?: string;
+}
 
 export type Scope = "application" | "request" | "job";
 
@@ -691,6 +699,10 @@ export interface CompileOptions {
   openApi?: OpenApiOptions;
   /** Generate typed permissions registry in permissions.ts (default: false). */
   generatePermissions?: boolean;
+  /** Generate Terminus-style static health check manifest in health.ts (default: false). */
+  generateHealth?: boolean;
+  /** Compile zero-reflection PII redactors into pii.ts. */
+  piiRedactors?: readonly PiiRedactorSpec[];
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental dependency graph cache. */

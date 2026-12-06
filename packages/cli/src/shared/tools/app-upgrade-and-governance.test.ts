@@ -427,4 +427,58 @@ export class OrderModule {}
         expect(payload.diagnostics.some((d) => d.errorCode === "SC4201")).toBe(true);
         expect(payload.diagnostics.some((d) => d.errorCode === "SC4210")).toBe(true);
     });
+
+    test("sql-prepare --offline passes on matching cache and blocks on modified SQL (SC6010)", async () => {
+        const { hashSqlQuery } = await import("@supacloud/compiler");
+        const root = createTempDir("supacloud-cli-sql-prepare-");
+        const qSql = "SELECT id, email FROM public.users WHERE id = $1";
+        const qHash = hashSqlQuery(qSql);
+        writeFiles(root, {
+            "src/repo.ts": `export async function loadUser(db: { query: (sql: string, args: unknown[]) => Promise<unknown> }, id: string) {\n  return db.query("${qSql}", [id]);\n}\n`,
+            ".supacloud/sql-prepare-cache.json": JSON.stringify({
+                version: 1,
+                schemaHash: "a".repeat(64),
+                queries: {
+                    [qHash]: {
+                        hash: qHash,
+                        sql: qSql,
+                        paramTypes: ["text"],
+                        columns: [{ name: "id" }, { name: "email" }],
+                        verifiedAt: "2026-12-06T00:00:00.000Z",
+                    },
+                },
+            }),
+        });
+
+        const okRes = await runAppTool({
+            action: "sql-prepare",
+            root,
+            offline: true,
+            schema_hash: "a".repeat(64),
+            format: "json",
+        });
+        expect(okRes.isError).toBe(false);
+        const okJson = JSON.parse(okRes.content[0]!.text) as { ok: boolean; verifiedCount: number };
+        expect(okJson.ok).toBe(true);
+        expect(okJson.verifiedCount).toBe(1);
+
+        // Alter SQL in source without updating cache -> SC6010 miss
+        writeFiles(root, {
+            "src/repo.ts": `export async function loadUser(db: { query: (sql: string, args: unknown[]) => Promise<unknown> }, id: string) {\n  return db.query("SELECT id, phone FROM public.users WHERE id = $1", [id]);\n}\n`,
+        });
+        const missRes = await runAppTool({
+            action: "sql-prepare",
+            root,
+            offline: true,
+            schema_hash: "a".repeat(64),
+            format: "json",
+        });
+        expect(missRes.isError).toBe(true);
+        const missJson = JSON.parse(missRes.content[0]!.text) as {
+            ok: boolean;
+            diagnostics: Array<{ errorCode?: string }>;
+        };
+        expect(missJson.ok).toBe(false);
+        expect(missJson.diagnostics.some((d) => d.errorCode === "SC6010")).toBe(true);
+    });
 });

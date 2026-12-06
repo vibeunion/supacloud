@@ -158,3 +158,11 @@ export {
   type MigrationRebasePlan,
   type RebaseMigrationInput,
 } from "./migration-rebase";
+export {
+  WORKFLOW_CHECKPOINT_SQL,
+  createPostgresJobBatchStore,
+  createPostgresWorkflowCheckpointStore,
+  type PersistedJobBatchSnapshotLike,
+  type PersistedWorkflowStateLike,
+  type PgWorkflowQueryExecutor,
+} from "./workflow-store";

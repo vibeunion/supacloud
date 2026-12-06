@@ -19,6 +19,9 @@ import {
   relativeImportPath,
 } from "./util";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
+import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
+import { renderPiiRedactorsModule } from "./pii-codegen";
+import type { PiiRedactorSpec } from "./types";
 import { createSemanticSnapshot } from "./semantic";
 import { featureTransitionForRoute } from "./feature";
 import { resolveModuleBoundaries } from "./profiles";
@@ -444,6 +447,8 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateOpenApi?: boolean;
   openApi?: OpenApiOptions;
   generatePermissions?: boolean;
+  generateHealth?: boolean;
+  piiRedactors?: readonly PiiRedactorSpec[];
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental emitter state. Unchanged artifacts are not rewritten. */
@@ -458,6 +463,8 @@ export interface RenderedArtifacts {
   clientCode?: string;
   openApiCode?: string;
   permissionsCode?: string;
+  healthCode?: string;
+  piiCode?: string;
 }
 
 /** Render application.ts and app.manifest.json content without file I/O. */
@@ -742,6 +749,10 @@ export function renderApplication(
   const clientCode = options.generateClient ? renderClient(graph, options) : undefined;
   const openApiCode = options.generateOpenApi ? renderOpenApi(graph, options) : undefined;
   const permissionsCode = options.generatePermissions ? renderPermissions(graph) : undefined;
+  const healthCode = options.generateHealth ? renderHealthGraphModule(buildHealthCheckGraph(graph)) : undefined;
+  const piiCode = options.piiRedactors && options.piiRedactors.length > 0
+    ? renderPiiRedactorsModule(options.piiRedactors).code
+    : undefined;
   const contractsManifest: ContractManifest = buildContractManifest(graph, {
     client: clientCode !== undefined,
     openapi: openApiCode !== undefined,
@@ -756,6 +767,8 @@ export function renderApplication(
     ...(clientCode === undefined ? {} : { clientCode }),
     ...(openApiCode === undefined ? {} : { openApiCode }),
     ...(permissionsCode === undefined ? {} : { permissionsCode }),
+    ...(healthCode === undefined ? {} : { healthCode }),
+    ...(piiCode === undefined ? {} : { piiCode }),
   };
 }
 
@@ -792,6 +805,12 @@ export async function writeRenderedApplication(
   }
   if (rendered.permissionsCode) {
     writeCandidates.push({ path: join(options.outDir, "permissions.ts"), content: rendered.permissionsCode });
+  }
+  if (rendered.healthCode) {
+    writeCandidates.push({ path: join(options.outDir, "health.ts"), content: rendered.healthCode });
+  }
+  if (rendered.piiCode) {
+    writeCandidates.push({ path: join(options.outDir, "pii.ts"), content: rendered.piiCode });
   }
   const results = await Promise.all(
     writeCandidates.map(async (candidate) => {

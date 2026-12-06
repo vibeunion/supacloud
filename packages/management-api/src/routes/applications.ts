@@ -23,6 +23,10 @@ import { ApplicationReadiness } from "../services/application-readiness";
 import { ApplicationMigrations } from "../services/application-migrations";
 import { ApplicationConfigurations, ApplicationConfigurationError } from "../services/application-configuration";
 import { stableStringify } from "../utils/stable-json";
+import { config } from "../config";
+import { projectRepository } from "../repositories/project.repository";
+import { jwtService } from "../services/jwt.service";
+import { decryptSecretIfNeeded } from "../utils/secret-crypto";
 import type { ApplicationDeploymentService } from "../services/application-deployment";
 import { ConflictError } from "../utils/errors";
 import { ApplicationDeploymentEvidenceStorage } from "../services/application-deployment-evidence";
@@ -99,6 +103,27 @@ interface ApplicationRouteDependencies {
   rollback?: Pick<ApplicationRollbackSnapshots, "read">;
   history?: Pick<ApplicationActivationHistoryReader, "read">;
   commandLedger?: (projectRef: string, filter: CommandLedgerFilter) => Promise<CommandLedgerListResult>;
+  sandboxFetch?: typeof fetch;
+  sandboxProjectLookup?: (
+    ref: string,
+  ) => Promise<{ readonly jwt_secret?: string | null; readonly anon_key?: string | null } | null>;
+}
+
+const SANDBOX_PATH_RE = /^\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]*$/;
+
+function normalizeSandboxTargetPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!SANDBOX_PATH_RE.test(trimmed)) return null;
+  if (trimmed.startsWith("//") || trimmed.includes("..") || trimmed.includes("://")) return null;
+  return trimmed.startsWith("/functions/v1/") ? trimmed : `/functions/v1${trimmed}`;
+}
+
+function generateSandboxTraceparent(): { readonly traceId: string; readonly traceparent: string } {
+  const traceBytes = crypto.getRandomValues(new Uint8Array(16));
+  const spanBytes = crypto.getRandomValues(new Uint8Array(8));
+  const traceId = Array.from(traceBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const spanId = Array.from(spanBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return { traceId, traceparent: `00-${traceId}-${spanId}-01` };
 }
 
 async function projectExists(ref: string): Promise<boolean> {
@@ -255,6 +280,117 @@ export function createApplicationRoutes(dependencies: ApplicationRouteDependenci
         limit,
         offset,
       });
+    })
+    .post("/sandbox/invoke", {
+      params: t.Object({ ref: t.String({ pattern: "^[A-Za-z0-9_-]{1,20}$" }) }),
+      body: t.Object({
+        method: t.Union([
+          t.Literal("GET"),
+          t.Literal("POST"),
+          t.Literal("PUT"),
+          t.Literal("PATCH"),
+          t.Literal("DELETE"),
+        ]),
+        path: t.String({ minLength: 1, maxLength: 512 }),
+        role: t.Optional(t.Union([t.Literal("anon"), t.Literal("authenticated"), t.Literal("service_role")])),
+        sub: t.Optional(t.String({ maxLength: 128 })),
+        email: t.Optional(t.String({ maxLength: 256 })),
+        claims: t.Optional(t.Record(t.String(), t.Unknown())),
+        idempotency_key: t.Optional(t.String({ maxLength: 256 })),
+        bearer_token: t.Optional(t.String({ maxLength: 4096 })),
+        body: t.Optional(t.Unknown()),
+      }),
+      detail: { tags: ["applications"], summary: "Invoke a project application route or command via Edge Runtime proxy with optional Mock JWT signing" },
+    }, async ({ params: values, body, request }) => {
+      const targetPath = normalizeSandboxTargetPath(body.path);
+      if (!targetPath) {
+        return status(400, { code: "SANDBOX_INVALID_PATH", error: "Invalid sandbox target path" });
+      }
+
+      const fetchImpl = dependencies.sandboxFetch ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+      const projectLookup = dependencies.sandboxProjectLookup ?? ((ref: string) => projectRepository.findByRef(ref));
+      const project = await projectLookup(values.ref);
+      if (!project) {
+        return status(404, { code: "PROJECT_NOT_FOUND", error: "Project not found" });
+      }
+
+      const [edgeHost, edgePortStr] = (config.edgeRuntimeInternal || "127.0.0.1:9005").split(":");
+      const edgePort = Number.parseInt(edgePortStr ?? "9005", 10) || 9005;
+      const upstreamUrl = `http://${edgeHost}:${edgePort}${targetPath}`;
+
+      const inboundTp = request.headers.get("traceparent");
+      const tpMatch = inboundTp?.match(/^00-([0-9a-f]{32})-/i);
+      const generatedTrace = generateSandboxTraceparent();
+      const traceId = tpMatch?.[1] ?? generatedTrace.traceId;
+      const traceparent = tpMatch ? inboundTp! : generatedTrace.traceparent;
+
+      const role = body.role ?? "authenticated";
+      let authHeader = "";
+      let mintedClaims: Record<string, unknown> | null = null;
+      if (body.bearer_token?.trim()) {
+        const rawTok = body.bearer_token.trim();
+        authHeader = rawTok.startsWith("Bearer ") ? rawTok : `Bearer ${rawTok}`;
+      } else if (project.jwt_secret?.trim()) {
+        const rawSecret = project.jwt_secret.trim();
+        const jwtSecret = decryptSecretIfNeeded(rawSecret);
+        const minted = await jwtService.generateSandboxJwt(jwtSecret, {
+          role,
+          ...(body.sub?.trim() ? { sub: body.sub.trim() } : {}),
+          ...(body.email?.trim() ? { email: body.email.trim() } : {}),
+          ...(body.claims ? { claims: body.claims } : {}),
+        });
+        authHeader = `Bearer ${minted.token}`;
+        mintedClaims = minted.payload;
+      }
+
+      const headers: Record<string, string> = {
+        traceparent,
+        "x-supacloud-project-ref": values.ref,
+        "x-supacloud-sandbox-role": role,
+      };
+      if (authHeader) headers["Authorization"] = authHeader;
+      if (project.anon_key?.trim()) headers["apikey"] = project.anon_key.trim();
+      if (body.idempotency_key?.trim()) headers["idempotency-key"] = body.idempotency_key.trim();
+
+      const hasJsonBody = body.method !== "GET" && body.body !== undefined;
+      if (hasJsonBody) {
+        headers["Content-Type"] = "application/json";
+      }
+
+      const t0 = performance.now();
+      try {
+        const upstreamRes = await fetchImpl(upstreamUrl, {
+          method: body.method,
+          headers,
+          signal: AbortSignal.timeout(15_000),
+          ...(hasJsonBody ? { body: JSON.stringify(body.body) } : {}),
+        });
+        const durationMs = Math.round(performance.now() - t0);
+        const rawText = await upstreamRes.text();
+        let parsedBody: unknown = rawText;
+        if (rawText) {
+          try {
+            parsedBody = JSON.parse(rawText) as unknown;
+          } catch {
+            parsedBody = rawText;
+          }
+        } else {
+          parsedBody = null;
+        }
+        return {
+          status: upstreamRes.status,
+          duration_ms: durationMs,
+          trace_id: upstreamRes.headers.get("x-supacloud-trace-id") ?? traceId,
+          sandbox_jwt_claims: mintedClaims,
+          body: parsedBody,
+        };
+      } catch (err) {
+        return status(502, {
+          code: "SANDBOX_UPSTREAM_UNREACHABLE",
+          error: err instanceof Error ? err.message : "Failed to reach project runtime upstream",
+          trace_id: traceId,
+        });
+      }
     })
     .get("/:id/environments/:environmentId/configuration", {
       params: environmentParams,

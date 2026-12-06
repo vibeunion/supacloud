@@ -58,4 +58,23 @@ test("createHealthProbePlugin serves live 200 and distinguishes ok, degraded, an
   expect(readyFailJson.status).toBe("unhealthy");
   expect(readyFailJson.checks.find((c) => c.id === "database:primary")?.status).toBe("timeout");
   expect(readyFailJson.checks.find((c) => c.id === "bucket:media")?.status).toBe("unbound");
+
+  // Graceful drain returns 503 draining on ready while live stays 200
+  let draining = false;
+  const drainApp = createHealthProbePlugin({
+    graph: sampleGraph,
+    probes: {
+      "database:primary": async () => true,
+      "bucket:media": async () => true,
+    },
+    isDraining: () => draining,
+  });
+  expect((await drainApp.handle(new Request("http://localhost/health/ready"))).status).toBe(200);
+  draining = true;
+  expect((await drainApp.handle(new Request("http://localhost/health/live"))).status).toBe(200);
+  const drainingReady = await drainApp.handle(new Request("http://localhost/health/ready"));
+  expect(drainingReady.status).toBe(503);
+  const drainJson = (await drainingReady.json()) as { status: string; checks: unknown[] };
+  expect(drainJson.status).toBe("draining");
+  expect(drainJson.checks).toEqual([]);
 });

@@ -34,6 +34,7 @@ export interface HealthProbePluginOptions {
   readonly livePath?: string;
   readonly readyPath?: string;
   readonly startedAtMs?: number;
+  readonly isDraining?: () => boolean;
 }
 
 async function runSingleProbe(
@@ -124,6 +125,14 @@ export function createHealthProbePlugin(options: HealthProbePluginOptions) {
       uptimeSec: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
     }))
     .get(readyPath, async ({ set }) => {
+      if (options.isDraining?.()) {
+        set.status = 503;
+        return {
+          status: "draining" as const,
+          checks: [] as HealthIndicatorCheckResult[],
+        };
+      }
+
       const checks = await Promise.all(
         options.graph.indicators.map((indicator) => runSingleProbe(indicator, options.probes[indicator.id])),
       );

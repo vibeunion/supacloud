@@ -359,7 +359,9 @@ export type {
 export {
   PII_CODEGEN_DIAGNOSTIC_CODES,
   compilePiiRedactor,
+  renderPiiRedactorsModule,
 } from "./pii-codegen";
+export type { PiiRedactorSpec } from "./types";
 export type {
   CompiledPiiRedactorArtifact,
   PiiFieldRule,

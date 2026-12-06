@@ -11,6 +11,7 @@ import type { GraphqlArtifacts } from "./graphql";
 import { validateClientSchemaBoundaries } from "./client-schema-boundaries";
 import { validateEffectPolicies, validateJobPolicies } from "./effect-governance";
 import { checkDatabaseGovernance } from "./database-governance";
+import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
@@ -79,6 +80,9 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   diagnostics.push(...graphql.diagnostics);
   if (options.requireRouteContracts) diagnostics.push(...validateRouteContracts(graph));
   const rendered = renderApplication(graph, options);
+  if (options.piiRedactors && options.piiRedactors.length > 0) {
+    diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
+  }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({
       ...options,
@@ -91,6 +95,8 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
       "permissions.ts": rendered.permissionsCode,
+      "health.ts": rendered.healthCode,
+      "pii.ts": rendered.piiCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
@@ -169,6 +175,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   diagnostics.push(...graphql.diagnostics);
   if (options.requireRouteContracts) diagnostics.push(...validateRouteContracts(graph));
   const rendered = renderApplication(graph, options);
+  if (options.piiRedactors && options.piiRedactors.length > 0) {
+    diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
+  }
   if (typeSafety.scanProductionSource) {
     diagnostics.push(...(await scanProductionSource({
       ...options,
@@ -181,6 +190,8 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
       "permissions.ts": rendered.permissionsCode,
+      "health.ts": rendered.healthCode,
+      "pii.ts": rendered.piiCode,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false)));
@@ -200,6 +211,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.permissionsCode) {
     expectedFiles["permissions.ts"] = rendered.permissionsCode;
+  }
+  if (rendered.healthCode) {
+    expectedFiles["health.ts"] = rendered.healthCode;
+  }
+  if (rendered.piiCode) {
+    expectedFiles["pii.ts"] = rendered.piiCode;
   }
 
   const mismatchResults = await Promise.all(

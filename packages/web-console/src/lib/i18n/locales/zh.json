@@ -94,7 +94,10 @@
     "sandbox_bearer_optional": "可选 Bearer 令牌",
     "sandbox_body": "JSON 请求体",
     "sandbox_send": "发送请求",
-    "sandbox_inspect_trace": "查看链路追踪"
+    "sandbox_inspect_trace": "查看链路追踪",
+    "sandbox_sub": "模拟 JWT 用户标识 (sub)",
+    "sandbox_claims": "自定义 JWT Claims (JSON)",
+    "sandbox_invalid_claims": "自定义 JWT Claims 必须是合法 JSON 对象"
   },
   "GlobalDashboard": {
     "welcome": "欢迎回来，系统管理员",
