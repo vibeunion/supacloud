@@ -17,6 +17,7 @@
   import { createMutation } from "@tanstack/svelte-query";
   import SqlExplorer from "./SqlExplorer.svelte";
   import SchemaCodegenDrawer from "$lib/components/SchemaCodegenDrawer.svelte";
+  import SqlAiAssistantDrawer from "$lib/components/SqlAiAssistantDrawer.svelte";
   import { parseCreateTableSql, type CodegenTableSpec } from "$lib/schema-codegen";
 
   interface QueryTab {
@@ -77,6 +78,19 @@
   let showCustomInput = $state(false);
   let showCodegenDrawer = $state(false);
   let codegenSpecs = $state<CodegenTableSpec[]>([]);
+  let showAiAssistantDrawer = $state(false);
+
+  function insertSqlFromAi(snippet: string) {
+    if (!activeTab) return;
+    const prefix = activeTab.sql.trimEnd();
+    const nextSql = prefix ? `${prefix}\n\n${snippet}` : snippet;
+    tabs = tabs.map((tb) => (tb.id === activeTab.id ? { ...tb, sql: nextSql } : tb));
+  }
+
+  function replaceSqlFromAi(snippet: string) {
+    if (!activeTab) return;
+    tabs = tabs.map((tb) => (tb.id === activeTab.id ? { ...tb, sql: snippet } : tb));
+  }
 
   function openSqlCodegen() {
     const sql = activeTab?.sql ?? "";
@@ -828,6 +842,14 @@ ORDER BY name;`,
         <Code2 size={12} class="text-brand" />
         <span>{$t("Codegen.generate_button")}</span>
       </button>
+      <button
+        type="button"
+        onclick={() => { showAiAssistantDrawer = true; }}
+        class="inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+      >
+        <Sparkles size={12} class="text-brand" />
+        <span>{$t("SqlAi.button")}</span>
+      </button>
       <a
         href={`/project/${projectRef}/database/visualizer`}
         class="hidden sm:inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
@@ -1048,5 +1070,13 @@ ORDER BY name;`,
     bind:open={showCodegenDrawer}
     specs={codegenSpecs}
     apiUrl={typeof window !== "undefined" ? window.location.origin : "https://api.supacloud.local"}
+  />
+  <SqlAiAssistantDrawer
+    bind:open={showAiAssistantDrawer}
+    {projectRef}
+    currentSql={activeTab?.sql ?? ""}
+    lastError={activeTab?.error ?? null}
+    onInsertSql={insertSqlFromAi}
+    onReplaceSql={replaceSqlFromAi}
   />
 </div>

@@ -4,6 +4,9 @@
   import { Check, Clipboard, Code2, X } from "lucide-svelte";
   import {
     generateDurableCommandSnippet,
+    generateFlutterClientSnippet,
+    generateGoClientSnippet,
+    generatePythonClientSnippet,
     generateTypeBoxContract,
     generateTypedSdkSnippet,
     type CodegenTableSpec,
@@ -20,15 +23,19 @@
   } = $props();
 
   let selectedIndex = $state(0);
-  let activeTab = $state<"typebox" | "command" | "sdk">("typebox");
+  let activeTab = $state<"typebox" | "command" | "sdk" | "python" | "go" | "flutter">("typebox");
   let copied = $state(false);
 
   const activeSpec = $derived(specs[selectedIndex] ?? specs[0] ?? null);
   const generatedCode = $derived.by(() => {
     if (!activeSpec) return "";
+    const resolvedUrl = apiUrl || "https://api.supacloud.local";
     if (activeTab === "typebox") return generateTypeBoxContract(activeSpec);
     if (activeTab === "command") return generateDurableCommandSnippet(activeSpec);
-    return generateTypedSdkSnippet(activeSpec, apiUrl || "https://api.supacloud.local");
+    if (activeTab === "python") return generatePythonClientSnippet(activeSpec, resolvedUrl);
+    if (activeTab === "go") return generateGoClientSnippet(activeSpec, resolvedUrl);
+    if (activeTab === "flutter") return generateFlutterClientSnippet(activeSpec, resolvedUrl);
+    return generateTypedSdkSnippet(activeSpec, resolvedUrl);
   });
 
   async function copyCode() {
@@ -92,6 +99,27 @@
               class="rounded-md px-3 py-1.5 text-xs font-semibold transition-colors {activeTab === 'sdk' ? 'bg-brand text-white' : 'border bg-background hover:bg-muted'}"
             >
               {$t("Codegen.tab_sdk")}
+            </button>
+            <button
+              type="button"
+              onclick={() => { activeTab = "python"; }}
+              class="rounded-md px-3 py-1.5 text-xs font-semibold transition-colors {activeTab === 'python' ? 'bg-brand text-white' : 'border bg-background hover:bg-muted'}"
+            >
+              {$t("Codegen.tab_python")}
+            </button>
+            <button
+              type="button"
+              onclick={() => { activeTab = "go"; }}
+              class="rounded-md px-3 py-1.5 text-xs font-semibold transition-colors {activeTab === 'go' ? 'bg-brand text-white' : 'border bg-background hover:bg-muted'}"
+            >
+              {$t("Codegen.tab_go")}
+            </button>
+            <button
+              type="button"
+              onclick={() => { activeTab = "flutter"; }}
+              class="rounded-md px-3 py-1.5 text-xs font-semibold transition-colors {activeTab === 'flutter' ? 'bg-brand text-white' : 'border bg-background hover:bg-muted'}"
+            >
+              {$t("Codegen.tab_flutter")}
             </button>
           </div>
           {#if specs.length > 1}

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   generateDurableCommandSnippet,
+  generateFlutterClientSnippet,
+  generateGoClientSnippet,
+  generatePythonClientSnippet,
   generateTypeBoxContract,
   generateTypedSdkSnippet,
   parseCreateTableSql,
@@ -40,5 +43,17 @@ describe("schema-codegen", () => {
     expect(sdk).toContain('createClient("https://demo.supacloud.dev"');
     expect(sdk).toContain('table: "orders"');
     expect(sdk).toContain("subscribeOrders");
+
+    const py = generatePythonClientSnippet(orders, "https://demo.supacloud.dev");
+    expect(py).toContain("class Orders:");
+    expect(py).toContain("def list_orders");
+
+    const go = generateGoClientSnippet(orders, "https://demo.supacloud.dev");
+    expect(go).toContain("type Orders struct {");
+    expect(go).toContain("func ListOrders");
+
+    const dart = generateFlutterClientSnippet(orders, "https://demo.supacloud.dev");
+    expect(dart).toContain("class Orders {");
+    expect(dart).toContain("Future<List<Orders>> listOrders");
   });
 });
