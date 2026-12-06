@@ -38,6 +38,7 @@
     pr_number?: number;
     pr_title?: string;
     pr_url?: string;
+    pr_comment_url?: string;
     error?: string;
   }
 
@@ -51,7 +52,20 @@
     cleanup_on_pr_close: boolean;
     preview_data_mode: BranchDataMode;
     clone_strategy: CloneStrategy;
+    post_pr_comments?: boolean;
     has_webhook_secret?: boolean;
+    has_git_token?: boolean;
+  }
+
+  interface PreviewSummary {
+    project_ref: string;
+    branch: Branch;
+    urls: { api: string; studio: string };
+    schema_diff: BranchSchemaDiffReport | null;
+    schema_diff_error?: string | null;
+    promotion_plan: PromotionPlan | null;
+    promotion_plan_error?: string | null;
+    pr_comment_ready: boolean;
   }
 
   interface BranchSchemaDiffReport {
@@ -144,12 +158,21 @@
     cleanup_on_pr_close: true,
     preview_data_mode: "schema_only",
     clone_strategy: "auto",
+    post_pr_comments: true,
     has_webhook_secret: false,
+    has_git_token: false,
   });
   let excludePatternsText = $state("");
   let webhookSecretInput = $state("");
+  let gitTokenInput = $state("");
   let cloneCapabilitiesNote = $state("");
   let autoBranchSaving = $state(false);
+
+  let previewTarget = $state<Branch | null>(null);
+  let previewSummary = $state<PreviewSummary | null>(null);
+  let previewLoading = $state(false);
+  let previewError = $state<string | null>(null);
+  let prCommentPosting = $state(false);
 
   let diffTarget = $state<Branch | null>(null);
   let diffReport = $state<BranchSchemaDiffReport | null>(null);
@@ -192,8 +215,10 @@
         cleanup_on_pr_close: autoConfig.cleanup_on_pr_close,
         preview_data_mode: autoConfig.preview_data_mode,
         clone_strategy: autoConfig.clone_strategy,
+        post_pr_comments: autoConfig.post_pr_comments !== false,
       };
       if (webhookSecretInput.trim()) payload.webhook_secret = webhookSecretInput.trim();
+      if (gitTokenInput.trim()) payload.git_token = gitTokenInput.trim();
       const res = await apiClient(`/v1/projects/${projectRef}/auto-branching`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -203,6 +228,7 @@
       if (!res.ok) throw new Error(data.error || data.message || $t("Branches.auto_save_failed"));
       if (data.config) autoConfig = data.config;
       webhookSecretInput = "";
+      gitTokenInput = "";
       msg = $t("Branches.auto_saved");
       setTimeout(() => { msg = null; }, 4000);
     } catch (cause) {
@@ -226,6 +252,46 @@
       diffError = cause instanceof Error ? cause.message : $t("Branches.diff_failed");
     } finally {
       diffLoading = false;
+    }
+  }
+
+  async function openPreviewWizard(branch: Branch) {
+    previewTarget = branch;
+    previewSummary = null;
+    previewError = null;
+    previewLoading = true;
+    try {
+      const res = await apiClient(`/v1/projects/${projectRef}/branches/${branch.ref}/preview-summary`);
+      const data = await res.json().catch(() => ({})) as PreviewSummary & { error?: string; message?: string };
+      if (!res.ok) throw new Error(data.error || data.message || $t("Branches.preview_load_failed"));
+      previewSummary = data;
+    } catch (cause) {
+      previewError = cause instanceof Error ? cause.message : $t("Branches.preview_load_failed");
+    } finally {
+      previewLoading = false;
+    }
+  }
+
+  async function postPrComment(branch: Branch) {
+    if (!projectRef || prCommentPosting) return;
+    prCommentPosting = true;
+    errMsg = null;
+    try {
+      const res = await apiClient(`/v1/projects/${projectRef}/branches/${branch.ref}/pr-comment`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({})) as { comment_url?: string; error?: string; message?: string };
+      if (!res.ok) throw new Error(data.error || data.message || $t("Branches.pr_comment_failed"));
+      msg = $t("Branches.pr_comment_posted");
+      setTimeout(() => { msg = null; }, 4000);
+      await queryClient.invalidateQueries({ queryKey: ["branches", projectRef] });
+      if (previewTarget?.ref === branch.ref) {
+        await openPreviewWizard(branch);
+      }
+    } catch (cause) {
+      errMsg = cause instanceof Error ? cause.message : $t("Branches.pr_comment_failed");
+    } finally {
+      prCommentPosting = false;
     }
   }
 
@@ -534,6 +600,10 @@
           <span class="block text-muted-foreground">{$t("Branches.webhook_secret")}</span>
           <input type="password" bind:value={webhookSecretInput} placeholder={autoConfig.has_webhook_secret ? "••••••••" : $t("Branches.webhook_secret_placeholder")} class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
         </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.git_token")}</span>
+          <input type="password" bind:value={gitTokenInput} placeholder={autoConfig.has_git_token ? "••••••••" : $t("Branches.git_token_placeholder")} class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
+        </label>
       </div>
       <div class="grid gap-3 sm:grid-cols-2 text-xs">
         <label class="space-y-1">
@@ -548,6 +618,10 @@
           <label class="inline-flex items-center gap-1.5">
             <input type="checkbox" bind:checked={autoConfig.cleanup_on_pr_close} />
             {$t("Branches.cleanup_on_pr_close")}
+          </label>
+          <label class="inline-flex items-center gap-1.5">
+            <input type="checkbox" bind:checked={autoConfig.post_pr_comments} />
+            {$t("Branches.post_pr_comments")}
           </label>
         </div>
       </div>
@@ -691,6 +765,14 @@
             </div>
             <div class="flex items-center gap-2 shrink-0">
               {#if branch.status === "active"}
+                <button
+                  class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs hover:bg-muted transition-colors"
+                  onclick={() => openPreviewWizard(branch)}
+                  title={$t("Branches.preview_pipeline")}
+                >
+                  <GitPullRequest class="w-3.5 h-3.5 text-brand" />
+                  {$t("Branches.preview_pipeline")}
+                </button>
                 <button
                   class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs hover:bg-muted transition-colors"
                   onclick={() => openSchemaDiff(branch)}
@@ -950,6 +1032,97 @@
               {/each}
             </div>
           {/if}
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if previewTarget}
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
+      <div class="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-lg border border-border bg-card p-6 space-y-5">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h3 class="flex items-center gap-2 text-base font-semibold">
+              <GitPullRequest class="h-4 w-4 text-brand" />
+              {$t("Branches.preview_wizard_title", { values: { name: previewTarget.name } })}
+            </h3>
+            <p class="mt-0.5 text-xs text-muted-foreground">{$t("Branches.preview_wizard_subtitle")}</p>
+          </div>
+          <button type="button" onclick={() => { previewTarget = null; previewSummary = null; previewError = null; }} class="rounded border px-2 py-1 text-xs hover:bg-muted">
+            {$t("Common.close")}
+          </button>
+        </div>
+
+        {#if previewLoading}
+          <div class="flex items-center justify-center gap-2 py-10 text-xs text-muted-foreground">
+            <Loader2 class="h-4 w-4 animate-spin" />
+            {$t("Common.loading")}
+          </div>
+        {:else if previewError}
+          <div class="rounded border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-400">{previewError}</div>
+        {:else if previewSummary}
+          <div class="grid gap-3 md:grid-cols-2 text-xs">
+            <div class="rounded-lg border bg-background p-3 space-y-1.5">
+              <div class="font-semibold text-foreground">{$t("Branches.stage_urls")}</div>
+              <div class="font-mono text-[11px] break-all">API: <span class="text-brand">{previewSummary.urls.api}</span></div>
+              <div class="font-mono text-[11px] break-all">Studio: <span class="text-brand">{previewSummary.urls.studio}</span></div>
+              {#if previewSummary.branch.pr_comment_url}
+                <a href={previewSummary.branch.pr_comment_url} target="_blank" rel="noreferrer" class="inline-block text-[11px] text-brand hover:underline">
+                  {$t("Branches.view_pr_comment")} →
+                </a>
+              {/if}
+            </div>
+
+            <div class="rounded-lg border bg-background p-3 space-y-1.5">
+              <div class="font-semibold text-foreground">{$t("Branches.stage_diff")}</div>
+              {#if previewSummary.schema_diff_error}
+                <div class="text-amber-500">{previewSummary.schema_diff_error}</div>
+              {:else if previewSummary.schema_diff}
+                <div>
+                  +{previewSummary.schema_diff.added_tables.length} / -{previewSummary.schema_diff.removed_tables.length} {$t("Branches.diff_tables")},
+                  {previewSummary.schema_diff.column_changes.length} {$t("Branches.diff_columns")},
+                  {previewSummary.schema_diff.policy_changes.length} {$t("Branches.diff_policies")}
+                </div>
+              {/if}
+            </div>
+          </div>
+
+          <div class="rounded-lg border bg-background p-3 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="font-semibold text-foreground">{$t("Branches.stage_promote")}</div>
+              {#if previewSummary.promotion_plan}
+                <span class="rounded bg-muted px-2 py-0.5 font-mono text-[11px]">
+                  {$t("Branches.pending")}: {previewSummary.promotion_plan.pending.length} ·
+                  {$t("Branches.blocked")}: {previewSummary.promotion_plan.blocked.length}
+                </span>
+              {/if}
+            </div>
+            {#if previewSummary.promotion_plan_error}
+              <div class="text-amber-500">{previewSummary.promotion_plan_error}</div>
+            {:else if previewSummary.promotion_plan}
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 px-2.5 py-1.5 text-xs text-emerald-500 hover:bg-emerald-500/10"
+                  onclick={() => { const b = previewTarget; previewTarget = null; if (b) openPromotion(b); }}
+                >
+                  <ArrowUpCircle class="h-3.5 w-3.5" />
+                  {$t("Branches.review_migrations")}
+                </button>
+                {#if previewSummary.branch.pr_number}
+                  <button
+                    type="button"
+                    disabled={prCommentPosting || !previewSummary.pr_comment_ready}
+                    class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs hover:bg-muted disabled:opacity-50"
+                    onclick={() => previewTarget && void postPrComment(previewTarget)}
+                  >
+                    {#if prCommentPosting}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<GitPullRequest class="h-3.5 w-3.5 text-brand" />{/if}
+                    {$t("Branches.post_pr_comment")}
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
         {/if}
       </div>
     </div>

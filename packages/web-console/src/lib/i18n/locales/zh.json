@@ -1491,7 +1491,21 @@
     "diff_tables": "表变更 (+/-)",
     "diff_columns": "字段变更",
     "diff_policies": "RLS 策略变更",
-    "diff_empty": "当前分支与父库在 public 表、字段及 RLS 策略上无差异。"
+    "diff_empty": "当前分支与父库在 public 表、字段及 RLS 策略上无差异。",
+    "git_token": "GitHub/GitLab API Token（用于 PR 评论）",
+    "git_token_placeholder": "ghp_... 或 glpat-...",
+    "post_pr_comments": "创建 PR 分支后自动回写预览摘要评论",
+    "preview_pipeline": "预览全链路",
+    "preview_wizard_title": "PR 预览全链路向导：{name}",
+    "preview_wizard_subtitle": "串联预览环境 URL、结构与 RLS 差异比对、安全迁移提升与 PR 评论回写。",
+    "preview_load_failed": "加载预览全链路摘要失败",
+    "stage_urls": "1. 预览访问入口",
+    "stage_diff": "2. 结构与 RLS 差异",
+    "stage_promote": "3. 迁移提升与 PR 回写",
+    "post_pr_comment": "回写 PR 评论",
+    "pr_comment_posted": "已将预览摘要评论发布到关联 PR/MR",
+    "pr_comment_failed": "发布 PR 预览评论失败",
+    "view_pr_comment": "查看已发布的 PR 评论"
   },
   "QueryPerformance": {
     "title": "慢查询看板",

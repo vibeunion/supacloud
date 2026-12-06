@@ -1491,7 +1491,21 @@
     "diff_tables": "Tables (+/-)",
     "diff_columns": "Column Changes",
     "diff_policies": "RLS Policy Changes",
-    "diff_empty": "No public table, column, or RLS policy differences detected against parent."
+    "diff_empty": "No public table, column, or RLS policy differences detected against parent.",
+    "git_token": "GitHub/GitLab API Token (for PR comments)",
+    "git_token_placeholder": "ghp_... or glpat-...",
+    "post_pr_comments": "Auto-post preview summary comment on PRs",
+    "preview_pipeline": "Preview Pipeline",
+    "preview_wizard_title": "PR Preview Pipeline: {name}",
+    "preview_wizard_subtitle": "End-to-end review from preview endpoints and Schema/RLS diff to guarded migration promotion.",
+    "preview_load_failed": "Failed to load preview pipeline summary",
+    "stage_urls": "1. Preview Endpoints",
+    "stage_diff": "2. Schema & RLS Diff",
+    "stage_promote": "3. Migration Promotion & PR Comment",
+    "post_pr_comment": "Post PR Comment",
+    "pr_comment_posted": "Posted preview summary comment to PR/MR",
+    "pr_comment_failed": "Failed to post PR comment",
+    "view_pr_comment": "View posted PR comment"
   },
   "QueryPerformance": {
     "title": "Query Performance",
