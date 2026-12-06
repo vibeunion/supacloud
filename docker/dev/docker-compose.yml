@@ -5,7 +5,7 @@ services:
       context: ../..
       dockerfile: docker/dev/Dockerfile
       args:
-        GOTRUE_IMAGE: supabase/gotrue:v2.198.0
+        GOTRUE_IMAGE: supabase/gotrue:v2.199.0
         VLOGS_IMAGE: victoriametrics/victoria-logs:v1.55.0
         BUN_VERSION: "1.4.5"
     image: supacloud-dev:local

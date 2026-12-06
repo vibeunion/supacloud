@@ -2,7 +2,9 @@
 
 Reviewed on 2026-11-24 against the official [supabase/auth](https://github.com/supabase/auth) Releases API, git tags, and the `supabase/gotrue` Docker Hub repository.
 
-SupaCloud stays on the stock GoTrue release **v2.198.0**. That tag is the newest stable official release. The only newer published artifact is the pre-release `v2.199.0-rc.5`. It is not a stable release, and this repository does not adopt it.
+This document preserves the 2026-11-24 acceptance baseline for GoTrue v2.198.0. SupaCloud no longer uses v2.198.0 as its current pin. The current pin is v2.199.0; see the [GoTrue v2.199.0 adoption review](./gotrue-v2.199-adoption.md).
+
+On 2026-11-24, v2.198.0 was the newest stable official release. The only newer published artifact was the pre-release `v2.199.0-rc.5`, and this repository did not adopt that candidate.
 
 This review does not upgrade a host, retag an image, publish npm, or change the FA deployment root. The FA deployment root is outside this git tree. Merging this record is not a production deploy.
 
@@ -23,7 +25,7 @@ GoTrue applies embedded migrations when it starts. Starting the release candidat
 
 There is no newer stable release that fixes a vulnerability absent from v2.198.0. v2.198.0 already includes the Go 1.27.4 net/http fix and the OAuth client token restriction described below.
 
-## Pins that stay on v2.198.0
+## Pins that were on v2.198.0
 
 | Surface | Reference |
 | --- | --- |
@@ -73,6 +75,6 @@ Role and isolation boundaries stay as they are:
 - Isolation remains one database per project.
 - Cluster-wide `NOLOGIN` for `anon`, `authenticated`, and `service_role` stays in place.
 
-## When v2.199.0 becomes a stable release
+## Stable v2.199.0
 
-Wait for a non-prerelease git tag `v2.199.0`, a matching `supabase/gotrue:v2.199.0` image, and published `auth-v2.199.0-amd64.tar.xz` / `auth-v2.199.0-arm64.tar.xz` checksums. Then pin those three surfaces together. Before the first start, back up `auth` and read the `client_auth_method` migration. Do not point production at `v2.199.0-rc.5` in the meantime.
+The condition above is now met: non-prerelease git tag `v2.199.0`, image `supabase/gotrue:v2.199.0`, and published `auth-v2.199.0-amd64.tar.xz` / `auth-v2.199.0-arm64.tar.xz` checksums. Those surfaces are pinned together in the [v2.199.0 adoption review](./gotrue-v2.199-adoption.md). Do not point production at `v2.199.0-rc.5` or a later release candidate.

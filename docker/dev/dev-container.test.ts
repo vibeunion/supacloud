@@ -43,6 +43,6 @@ test("development image keeps the self-host Postgres extension package set", () 
 
   expect(packages(devDockerfile)).toBe(packages(postgresDockerfile));
   expect(devDockerfile).toContain("COPY docker/self-host/postgres/initdb /docker-entrypoint-initdb.d");
-  expect(devDockerfile).toContain("supabase/gotrue:v2.198.0");
+  expect(devDockerfile).toContain("supabase/gotrue:v2.199.0");
   expect(devDockerfile).not.toContain("9010");
 });
