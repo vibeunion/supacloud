@@ -328,6 +328,7 @@ export class ScalingService {
         if (!project) throw new Error(`Project ${projectRef} not found`);
         const current = normalizeScaleToZeroPolicy(normalizeProjectConfig(project.config));
         const lifecycle = getScalingRuntimeLifecycle();
+        await lifecycle.setDatabaseConnectionLimit(projectRef, 0);
         await lifecycle.terminateIdleDbSessions(projectRef);
         await lifecycle.pauseTenantRuntime(projectRef);
         const timestamp = nowIso();
@@ -356,7 +357,9 @@ export class ScalingService {
             };
             await this.patchScalingConfig(projectRef, { scale_to_zero: waking });
             try {
-                await getScalingRuntimeLifecycle().resumeTenantRuntime(projectRef);
+                const lifecycle = getScalingRuntimeLifecycle();
+                await lifecycle.setDatabaseConnectionLimit(projectRef, -1);
+                await lifecycle.resumeTenantRuntime(projectRef);
                 const timestamp = nowIso();
                 const active: ScaleToZeroPolicy = {
                     ...waking,

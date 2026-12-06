@@ -50,7 +50,9 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
       cleanup_on_pr_close: t.Optional(t.Boolean()),
       preview_data_mode: t.Optional(t.Union([t.Literal("schema_only"), t.Literal("full_clone")])),
       clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone")])),
+      post_pr_comments: t.Optional(t.Boolean()),
       webhook_secret: t.Optional(t.String()),
+      git_token: t.Optional(t.String()),
     }),
     detail: { tags: ["auto-branching"], summary: "Update auto-branching configuration" },
   }, async ({ params, body }) => {
@@ -62,6 +64,9 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
     const nextSecret = input.webhook_secret === undefined
       ? current.webhook_secret
       : input.webhook_secret.trim() || undefined;
+    const nextGitToken = input.git_token === undefined
+      ? current.git_token
+      : input.git_token.trim() || undefined;
     const updated: AutoBranchingConfig = {
       enabled: input.enabled ?? current.enabled,
       git_url: input.git_url ?? current.git_url,
@@ -72,7 +77,9 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
       cleanup_on_pr_close: input.cleanup_on_pr_close ?? current.cleanup_on_pr_close,
       preview_data_mode: input.preview_data_mode ?? current.preview_data_mode,
       clone_strategy: input.clone_strategy ?? current.clone_strategy,
+      post_pr_comments: input.post_pr_comments ?? current.post_pr_comments,
       ...(nextSecret ? { webhook_secret: nextSecret } : {}),
+      ...(nextGitToken ? { git_token: nextGitToken } : {}),
     };
 
     await saveAutoBranchingConfig(params.ref, updated);

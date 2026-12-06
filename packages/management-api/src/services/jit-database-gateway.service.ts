@@ -19,6 +19,7 @@ export type CompiledAllowedNetworks = CompiledCidr[];
 
 export type JitDatabaseGatewayBinding = {
   credentialId: string;
+  projectRef?: string;
   port: number;
   expiresAt: Date;
   allowedNetworks: NormalizedAllowedNetworks;
@@ -210,6 +211,7 @@ export class JitDatabaseGateway {
     private readonly upstreamPort: number,
     private readonly controlUrl?: string,
     private readonly controlToken = "",
+    private readonly onBeforeConnect?: (projectRef: string) => Promise<boolean>,
   ) {}
 
   hasBinding(credentialId: string): boolean {
@@ -291,7 +293,7 @@ export class JitDatabaseGateway {
             closePair(client);
             return;
           }
-          void Bun.connect<ProxySocketData>({
+          const connectUpstream = () => Bun.connect<ProxySocketData>({
             hostname: this.upstreamHost,
             port: this.upstreamPort,
             data: socketData(),
@@ -314,6 +316,20 @@ export class JitDatabaseGateway {
               binaryType: "buffer",
             },
           }).catch(() => closePair(client));
+
+          if (binding.projectRef && this.onBeforeConnect) {
+            void this.onBeforeConnect(binding.projectRef)
+              .then((allowed) => {
+                if (!allowed || client.data.closed) {
+                  closePair(client);
+                  return;
+                }
+                return connectUpstream();
+              })
+              .catch(() => closePair(client));
+            return;
+          }
+          void connectUpstream();
         },
         data: (client, data) => {
           const chunk = Buffer.from(data);

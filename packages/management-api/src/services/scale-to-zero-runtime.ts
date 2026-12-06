@@ -13,6 +13,7 @@ export interface ScaleToZeroPolicySnapshot {
 export interface ScalingRuntimeLifecycleAdapter {
   terminateIdleDbSessions(projectRef: string): Promise<number>;
   countActiveDbQueries(projectRef: string): Promise<number | null>;
+  setDatabaseConnectionLimit(projectRef: string, limit: number): Promise<void>;
   pauseTenantRuntime(projectRef: string): Promise<void>;
   resumeTenantRuntime(projectRef: string): Promise<void>;
 }
@@ -116,6 +117,24 @@ const defaultLifecycleAdapter: ScalingRuntimeLifecycleAdapter = {
     }
   },
 
+  async setDatabaseConnectionLimit(projectRef: string, limit: number): Promise<void> {
+    if (limit !== -1 && (!Number.isInteger(limit) || limit < 0 || limit > 100_000)) {
+      throw new Error(`Invalid database connection limit: ${limit}`);
+    }
+    try {
+      const { sql, resolveDbName } = await import("../db");
+      const dbName = await resolveDbName(projectRef);
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(dbName)) {
+        throw new Error(`Invalid database identifier: ${dbName}`);
+      }
+      await sql.unsafe(`ALTER DATABASE "${dbName}" CONNECTION LIMIT ${limit}`);
+    } catch (error: unknown) {
+      logger.warn(`[ScaleToZero] Failed to set connection limit ${limit} for ${projectRef}`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  },
+
   async pauseTenantRuntime(projectRef: string): Promise<void> {
     const { tenantRuntimeService } = await import("./tenant-runtime.service");
     await tenantRuntimeService.setPostrustDesiredState(projectRef, "stopped");
@@ -139,4 +158,27 @@ export function setScalingRuntimeLifecycleForTests(
   adapter?: ScalingRuntimeLifecycleAdapter | null,
 ): void {
   activeLifecycleAdapter = adapter ?? defaultLifecycleAdapter;
+}
+
+export async function ensureProjectAwakeForDirectDb(
+  projectRef: string,
+): Promise<{ allowed: boolean; woke: boolean; reason?: string }> {
+  const { projectRepository } = await import("../repositories/project.repository");
+  const { normalizeProjectConfig } = await import("../utils/project-config");
+  const { normalizeScaleToZeroPolicy, ScalingService } = await import("./scaling.service");
+
+  const project = await projectRepository.findByRef(projectRef);
+  if (!project || project.deleted_at) {
+    return { allowed: false, woke: false, reason: "project_not_found" };
+  }
+  const policy = normalizeScaleToZeroPolicy(normalizeProjectConfig(project.config));
+  if (!policy.enabled || policy.state === "active") {
+    recordProjectActivity(projectRef);
+    return { allowed: true, woke: false };
+  }
+  if (!policy.wake_on_request) {
+    return { allowed: false, woke: false, reason: "PROJECT_SLEEPING" };
+  }
+  await ScalingService.wakeProject(projectRef);
+  return { allowed: true, woke: true };
 }

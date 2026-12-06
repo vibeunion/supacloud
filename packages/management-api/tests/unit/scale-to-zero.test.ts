@@ -10,6 +10,7 @@ import {
 import { ScalingService } from "../../src/services/scaling.service";
 import { projectRepository } from "../../src/repositories/project.repository";
 import type { Project } from "../../src/db";
+import { JitDatabaseGateway } from "../../src/services/jit-database-gateway.service";
 import {
   sdkProxyInternals,
   sdkProxyRoutes,
@@ -72,6 +73,9 @@ describe("Scale-to-Zero idle evaluation & cold wakeup", () => {
       async countActiveDbQueries() {
         return 0;
       },
+      async setDatabaseConnectionLimit(ref, limit) {
+        events.push(`conn_limit:${ref}:${limit}`);
+      },
       async pauseTenantRuntime(ref) {
         events.push(`pause:${ref}`);
       },
@@ -93,7 +97,11 @@ describe("Scale-to-Zero idle evaluation & cold wakeup", () => {
 
     const slept = await ScalingService.sleepProject("proj_stz");
     expect(slept.state).toBe("sleeping");
-    expect(events).toEqual(["terminate:proj_stz", "pause:proj_stz"]);
+    expect(events).toEqual([
+      "conn_limit:proj_stz:0",
+      "terminate:proj_stz",
+      "pause:proj_stz",
+    ]);
 
     const [wakeA, wakeB] = await Promise.all([
       ScalingService.wakeProject("proj_stz"),
@@ -101,7 +109,110 @@ describe("Scale-to-Zero idle evaluation & cold wakeup", () => {
     ]);
     expect(wakeA.state).toBe("active");
     expect(wakeB.state).toBe("active");
-    expect(events).toEqual(["terminate:proj_stz", "pause:proj_stz", "resume:proj_stz"]);
+    expect(events).toEqual([
+      "conn_limit:proj_stz:0",
+      "terminate:proj_stz",
+      "pause:proj_stz",
+      "conn_limit:proj_stz:-1",
+      "resume:proj_stz",
+    ]);
+  });
+
+  test("JitDatabaseGateway invokes onBeforeConnect cold-wake hook before forwarding direct TCP traffic", async () => {
+    const upstreamServer = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        data(socket, data) {
+          socket.write(Buffer.concat([Buffer.from("ACK:"), Buffer.from(data)]));
+        },
+      },
+    });
+
+    const beforeConnectCalls: string[] = [];
+    let allowConnect = true;
+    const gateway = new JitDatabaseGateway(
+      "127.0.0.1",
+      "127.0.0.1",
+      upstreamServer.port,
+      undefined,
+      "",
+      async (ref) => {
+        beforeConnectCalls.push(ref);
+        await Bun.sleep(15);
+        return allowConnect;
+      },
+    );
+
+    try {
+      await gateway.bind({
+        credentialId: "cred-wake-1",
+        projectRef: "proj_jit",
+        port: 0,
+        expiresAt: new Date(Date.now() + 60_000),
+        allowedNetworks: { ipv4: ["127.0.0.1/32"], ipv6: [] },
+      });
+      const boundPort = gateway.boundPort("cred-wake-1")!;
+      expect(boundPort).toBeGreaterThan(0);
+
+      const reply = await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("timeout")), 3_000);
+        void Bun.connect({
+          hostname: "127.0.0.1",
+          port: boundPort,
+          socket: {
+            open(sock) {
+              sock.write("HELLO-PG");
+            },
+            data(sock, chunk) {
+              clearTimeout(timer);
+              const text = Buffer.from(chunk).toString("utf8");
+              sock.end();
+              resolve(text);
+            },
+            error(_sock, err) {
+              clearTimeout(timer);
+              reject(err);
+            },
+          },
+        });
+      });
+      expect(reply).toBe("ACK:HELLO-PG");
+      expect(beforeConnectCalls).toEqual(["proj_jit"]);
+
+      allowConnect = false;
+      const rejected = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (closed: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(closed);
+        };
+        setTimeout(() => finish(false), 1_500);
+        void Bun.connect({
+          hostname: "127.0.0.1",
+          port: boundPort,
+          socket: {
+            data() {
+              finish(false);
+            },
+            close() {
+              finish(true);
+            },
+            end() {
+              finish(true);
+            },
+            error() {
+              finish(true);
+            },
+          },
+        });
+      });
+      expect(rejected).toBe(true);
+    } finally {
+      gateway.close();
+      upstreamServer.stop(true);
+    }
   });
 
   test("sdk-proxy wakes sleeping project transparently on REST request and rejects when wake_on_request is disabled", async () => {

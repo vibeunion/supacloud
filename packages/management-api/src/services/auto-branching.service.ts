@@ -16,6 +16,9 @@
 import { projectRepository } from "../repositories/project.repository";
 import { mergeProjectConfig, normalizeProjectConfig } from "../utils/project-config";
 import { branchService, type BranchDataMode } from "./branch.service";
+import { decryptSecretIfNeeded, encryptSecretIfNeeded } from "../utils/secret-crypto";
+import { resolveProjectApiUrl, resolveProjectStudioUrl } from "../utils/project-routing";
+import { postBranchPreviewPrComment } from "./git-pr-comment.service";
 import {
   getCachedBranchCloneCapabilities,
   probeBranchCloneCapabilities,
@@ -35,11 +38,14 @@ export interface AutoBranchingConfig {
   cleanup_on_pr_close: boolean;
   preview_data_mode: BranchDataMode;
   clone_strategy: BranchCloneStrategy;
+  post_pr_comments: boolean;
   webhook_secret?: string;
+  git_token?: string;
 }
 
-export interface SanitizedAutoBranchingConfig extends Omit<AutoBranchingConfig, "webhook_secret"> {
+export interface SanitizedAutoBranchingConfig extends Omit<AutoBranchingConfig, "webhook_secret" | "git_token"> {
   has_webhook_secret: boolean;
+  has_git_token: boolean;
 }
 
 export interface PullRequestWebhookEvent {
@@ -64,6 +70,7 @@ const DEFAULT_CONFIG: AutoBranchingConfig = {
   cleanup_on_pr_close: true,
   preview_data_mode: "schema_only",
   clone_strategy: "auto",
+  post_pr_comments: true,
 };
 
 function parseCloneStrategy(value: unknown): BranchCloneStrategy {
@@ -89,15 +96,25 @@ export function readAutoBranchingConfig(
     cleanup_on_pr_close: raw.cleanup_on_pr_close !== false,
     preview_data_mode: raw.preview_data_mode === "full_clone" ? "full_clone" : "schema_only",
     clone_strategy: parseCloneStrategy(raw.clone_strategy),
+    post_pr_comments: raw.post_pr_comments !== false,
     ...(typeof raw.webhook_secret === "string" && raw.webhook_secret ? { webhook_secret: raw.webhook_secret } : {}),
+    ...(typeof raw.git_token === "string" && raw.git_token ? { git_token: decryptSecretIfNeeded(raw.git_token) } : {}),
   };
 }
 
 export function sanitizeAutoBranchingConfig(config: AutoBranchingConfig): SanitizedAutoBranchingConfig {
-  const { webhook_secret, ...rest } = config;
+  const { webhook_secret, git_token, ...rest } = config;
   return {
     ...rest,
     has_webhook_secret: Boolean(webhook_secret && webhook_secret.length > 0),
+    has_git_token: Boolean(git_token && git_token.length > 0),
+  };
+}
+
+export function persistableAutoBranchingConfig(config: AutoBranchingConfig): AutoBranchingConfig {
+  return {
+    ...config,
+    ...(config.git_token ? { git_token: encryptSecretIfNeeded(config.git_token) } : {}),
   };
 }
 
@@ -115,7 +132,7 @@ async function saveAutoBranchingConfig(
   if (!project) throw new Error("Project not found");
   await projectRepository.updateConfig(
     ref,
-    mergeProjectConfig(project.config, { auto_branching: config }),
+    mergeProjectConfig(project.config, { auto_branching: persistableAutoBranchingConfig(config) }),
   );
 }
 
@@ -325,10 +342,50 @@ export async function processAutoBranchingFromPullRequest(
         cloneStrategy: autoConfig.clone_strategy,
       })
       .then(async () => {
+        let commentUrl: string | undefined;
+        if (autoConfig.post_pr_comments && autoConfig.git_token && event.prNumber) {
+          try {
+            const [schemaDiff, promotionPlan] = await Promise.all([
+              branchService.getBranchSchemaDiff({ parentRef: ref, branchRef }).catch(() => null),
+              branchService.planBranchPromotion({ parentRef: ref, branchRef }).catch(() => null),
+            ]);
+            const posted = await postBranchPreviewPrComment({
+              gitUrl: autoConfig.git_url,
+              token: autoConfig.git_token,
+              prNumber: event.prNumber,
+              comment: {
+                parentRef: ref,
+                branchRef,
+                branchName,
+                prNumber: event.prNumber,
+                gitBranch: event.branch,
+                gitCommit: event.commitSha,
+                dataMode: autoConfig.preview_data_mode,
+                cloneStrategy: autoConfig.clone_strategy,
+                apiUrl: resolveProjectApiUrl(branchRef, undefined),
+                studioUrl: resolveProjectStudioUrl(branchRef, undefined),
+                schemaDiff,
+                promotionPlan,
+              },
+            });
+            commentUrl = posted.comment_url;
+          } catch (err: unknown) {
+            logger.warn(`[auto-branching] PR comment skipped for ${ref}/${branchRef}`, {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
         const current = await projectRepository.findByRef(ref);
         if (!current) return;
         const updated = readStoredBranches(normalizeProjectConfig(current.config)).map((b) =>
-          b.ref === branchRef ? { ...b, status: "active" as const, updated_at: new Date().toISOString() } : b,
+          b.ref === branchRef
+            ? {
+                ...b,
+                status: "active" as const,
+                updated_at: new Date().toISOString(),
+                ...(commentUrl ? { pr_comment_url: commentUrl } : {}),
+              }
+            : b,
         );
         await projectRepository.updateConfig(ref, mergeProjectConfig(current.config, { branches: updated }));
       })
