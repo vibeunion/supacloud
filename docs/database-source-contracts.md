@@ -96,20 +96,15 @@ explicitly not the row projection. The finding stays on the existing
 `database-source-contracts` check: `source` when the checker reports, `runtime`
 when the checker cannot run. This is not a live Catalog proof.
 
-## Recorded follow-ups from #2549
+## Status of follow-ups from #2549
 
-These items were left by the row-policy projection. This section records them
-and does not start the work. Recording them does not emit SQL, does not change
-the command starter, and does not describe the row-policy projection as the
-generated result of every policy. The emitted SQL is still only the
-`authenticated` RLS for row-level `@@allow` / `@@deny` that the compiler can
-project. `policyRls: "deferred"` does not mean the SQL already matches the model.
+The database-contract follow-ups recorded after [#2549](https://github.com/vibeunion/supacloud/pull/2549) are now implemented in `@supacloud/db`, `@supacloud/db-zenstack`, and the command starter:
 
-- Relation predicates such as `review.ownerId`. Do not guess a subquery.
-- Field-level `@deny` as column privileges.
-- Grants, `FORCE ROW LEVEL SECURITY`, and setting JWT claims on the command host.
-- Live catalog proof that `pg_get_expr` text equals the emitted predicate. The existing optional `usingExpr` reconcile is not that proof.
-- Removing `policyRls: "deferred"` from the command starter. `policyRls: "deferred"` does not mean the SQL already matches the model.
+- Relation predicates (such as `review.ownerId`) project deterministically to correlated `EXISTS (SELECT 1 FROM ...)` subqueries when explicit `@relation(fields: [...], references: [...])` bindings are present (implicit or to-many relations still fail closed).
+- Unconditional field-level `@deny("read"|"update", true)` projects to PostgreSQL column-level `REVOKE SELECT/UPDATE (...)` statements.
+- `emitPolicyRls` supports opt-in `forceRls` (`FORCE ROW LEVEL SECURITY`) and `grants` emission, and command hosts (`createBunCommandDatabase` / `forIdentity`) support opt-in transaction-local `request.jwt.claims` binding.
+- `reconcilePolicyRls` and `normalizePgPolicyExpr` prove live `pg_policy` (`pg_get_expr`) predicates match the emitted projection.
+- `policyRls: "deferred"` has been removed from the command starter, with projected policies and restrictive upload fences reconciled in its migrations and module manifest.
 
 The generated catalog contains signatures, types and input hashes, not function
 bodies. Function names are schema-qualified. JSON, records and custom SQL types
