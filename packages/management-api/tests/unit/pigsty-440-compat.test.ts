@@ -135,7 +135,7 @@ describe("Pigsty 4.4 compatibility upgrade", () => {
     ).toBe(false);
 
     expect(readRepoFile("docker/dev/Dockerfile")).toContain("COPY docker/self-host/postgres/initdb /docker-entrypoint-initdb.d");
-    expect(devCompose).toContain("pgdata18:/var/lib/postgresql");
+    expect(devCompose).toContain("pgdata19:/var/lib/postgresql");
     expect(devCompose).not.toContain("pgdata:/var/lib/postgresql");
     expect(devCompose).not.toContain("supabase/postgres:17.11.0.011");
     expect(workflow).toContain("postgres-18-compatibility:");
@@ -167,7 +167,7 @@ elif [[ "$args" == *"ps -q postgres"* ]]; then
 elif [[ "$args" == *"exec -T postgres sh -lc"* ]]; then
   printf 'postgres'
 elif [[ "$args" == *"SHOW server_version_num"* ]]; then
-  printf '%s\\n' "\${FAKE_PG_VERSION_NUM:-180000}"
+  printf '%s\\n' "\${FAKE_PG_VERSION_NUM:-190000}"
 elif [[ "$args" == *"exec -T postgres pg_dumpall"* ]]; then
   if [[ "\${FAKE_DOCKER_MODE:-ok}" == "backup-fail" ]]; then
     exit 9
@@ -194,13 +194,13 @@ fi
     });
 
     try {
-      const mismatch = run(["--apply"], { FAKE_PG_VERSION_NUM: "170000" });
+      const mismatch = run(["--apply"], { FAKE_PG_VERSION_NUM: "180000" });
       expect(mismatch.exitCode).not.toBe(0);
       expect(readFileSync(logFile, "utf8")).not.toContain("pg_dumpall");
 
       writeFileSync(logFile, "");
       const backupFailure = run(["--apply"], {
-        FAKE_PG_VERSION_NUM: "180000",
+        FAKE_PG_VERSION_NUM: "190000",
         FAKE_DOCKER_MODE: "backup-fail",
       });
       expect(backupFailure.exitCode).not.toBe(0);
@@ -209,7 +209,7 @@ fi
       expect(backupFailureLog).not.toContain("--init-db");
 
       writeFileSync(logFile, "");
-      const analyticsWithoutStop = run(["--prepare-analytics"], { FAKE_PG_VERSION_NUM: "180000" });
+      const analyticsWithoutStop = run(["--prepare-analytics"], { FAKE_PG_VERSION_NUM: "190000" });
       expect(analyticsWithoutStop.exitCode).not.toBe(0);
       expect(readFileSync(logFile, "utf8")).not.toContain("pg_dumpall");
     } finally {
