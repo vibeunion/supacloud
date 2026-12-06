@@ -15,11 +15,15 @@ const compiler: BunPlugin = {
     builder.onResolve({ filter: /^(\$app\/(state|navigation)|svelte-i18n)$/ },
       () => ({ path: local("page.test-fixture.svelte.ts") }));
     builder.onResolve({ filter: /^\$lib\// }, ({ path }) =>
-      ({ path: local(`../../../../lib/${path.slice(5)}.ts`) }));
-    builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => ({
-      contents: compileModule(new Bun.Transpiler({ loader: "ts" }).transformSync(await Bun.file(path).text()),
-        { filename: path, generate: "client" }).js.code, loader: "js",
-    }));
+      ({ path: local(`../../../../lib/${path.slice(5)}${path.endsWith(".svelte") ? "" : ".ts"}`) }));
+    builder.onLoad({ filter: /\.svelte\.[jt]s$/ }, async ({ path }) => {
+      const source = await Bun.file(path).text();
+      return {
+        contents: compileModule(path.endsWith(".ts") ? new Bun.Transpiler({ loader: "ts" }).transformSync(source) : source,
+          { filename: path, generate: "client" }).js.code,
+        loader: "js",
+      };
+    });
     builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
       const source = await preprocess(await Bun.file(path).text(), vitePreprocess(), { filename: path });
       return { contents: compile(source.code, { filename: path, generate: "client", css: "injected" }).js.code, loader: "js" };
