@@ -130,7 +130,13 @@ export function createProjectDeploymentRoutes(
 ) {
   const authorize = auth.authorize ?? requireProjectOrAdminAuth;
   const principalFor = auth.principal ?? getVerifiedRequestPrincipal;
-  return new Elysia({ prefix: "/v1/projects/:ref/environments/:environmentId/deployments", name: "project-deployments" })
+  // Elysia 2.0.0-rc.6 strips unknown keys unless normalization is off.
+  // Closed schemas must reject the legacy `web` field instead of accepting it.
+  return new Elysia({
+    prefix: "/v1/projects/:ref/environments/:environmentId/deployments",
+    name: "project-deployments",
+    normalize: false,
+  })
     .onError(({ error }) => {
       if (error instanceof Error && "code" in error && (error.code === "validation" || error.code === "parse")) {
         return status(400, { ok: false, code: "PROJECT_DEPLOYMENT_REQUEST_INVALID", error: "Invalid deployment request" });

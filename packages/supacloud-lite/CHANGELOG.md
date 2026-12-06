@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.46.3](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.46.2...supacloud-lite-v0.46.3) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps:** bump @electric-sql/pglite in /packages/supacloud-lite ([#2949](https://github.com/vibeunion/supacloud/issues/2949)) ([cff58e0](https://github.com/vibeunion/supacloud/commit/cff58e0b17e01ec907ecc1205299b3da6e09180e))
+* **deps:** bump @electric-sql/pglite-pg_textsearch ([#2952](https://github.com/vibeunion/supacloud/issues/2952)) ([c8b2fa0](https://github.com/vibeunion/supacloud/commit/c8b2fa0c81b85fc587d796c1fca89da94989a7c7))
+* **deps:** bump @electric-sql/pglite-pgmq in /packages/supacloud-lite ([#2951](https://github.com/vibeunion/supacloud/issues/2951)) ([707f046](https://github.com/vibeunion/supacloud/commit/707f046fb919906ad02ab9beebe76db1d602c354))
+* **deps:** bump @electric-sql/pglite-pgvector ([#2950](https://github.com/vibeunion/supacloud/issues/2950)) ([0dc3262](https://github.com/vibeunion/supacloud/commit/0dc3262b23bd63ad8bcf6c8f77133dc0c808a430))
+* **deps:** bump @electric-sql/pglite-postgis ([#2953](https://github.com/vibeunion/supacloud/issues/2953)) ([895546f](https://github.com/vibeunion/supacloud/commit/895546f679edf9cf7f4c99746d2b68275a6c2e51))
+* **deps:** bump elysia from 2.0.0-rc.4 to 2.0.0-rc.6 in /packages/edge-runtime ([#2936](https://github.com/vibeunion/supacloud/issues/2936)) ([dce7a32](https://github.com/vibeunion/supacloud/commit/dce7a326cea373bc4dc54778935fb3948649a92f))
+
 ## [0.46.2](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.46.1...supacloud-lite-v0.46.2) (2026-12-03)
 
 

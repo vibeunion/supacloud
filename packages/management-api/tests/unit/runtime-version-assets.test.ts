@@ -1309,7 +1309,7 @@ describe("runtime companion version assets", () => {
     const installer = readRepoFile("install.sh");
     const upgrade = readRepoFile("scripts/lib/gotrue_upgrade.sh");
 
-    expect(readShellConstant(upgrade, "SUPACLOUD_GOTRUE_DEFAULT_VERSION")).toBe("v2.198.0");
+    expect(readShellConstant(upgrade, "SUPACLOUD_GOTRUE_DEFAULT_VERSION")).toBe("v2.199.0");
     expect(installer).toContain('source "${SCRIPT_DIR}/scripts/lib/gotrue_upgrade.sh"');
     expect(installer).toContain(
       'local GOTRUE_VERSION="${GOTRUE_VERSION:-$SUPACLOUD_GOTRUE_DEFAULT_VERSION}"',
@@ -1320,8 +1320,8 @@ describe("runtime companion version assets", () => {
     expect(upgrade).toContain(
       'SUPACLOUD_GOTRUE_RELEASE_ASSET="auth-${target_version}-${SUPACLOUD_GOTRUE_RELEASE_ARCH}.tar.xz"',
     );
-    expect(upgrade).toContain("4abe9134d7615faa9149cab514acada8e7133cd69d2ccd96fdcef0d795c05171");
-    expect(upgrade).toContain("bfc0032688df320be7c6e7bfd00b319ba757eca41763ea012095948929441c34");
+    expect(upgrade).toContain("056ed85d91c2077746fbf639e19ffdd557460c561139dada217f9560606d6852");
+    expect(upgrade).toContain("24fe720cc7eb22c37766fc77beb1b4b109a8270bd5ac831e6c57b01588530f68");
     expect(upgrade).toContain("supacloud_download_url");
     expect(upgrade).toContain("supacloud_install_pinned_tar_xz_binary");
     expect(upgrade).not.toContain(".tar.gz");
@@ -1439,7 +1439,7 @@ describe("runtime companion version assets", () => {
     expect(caddyBuilder).toContain('CADDY_VERSION="${CADDY_VERSION:-v2.11.9}"');
 
     expect(runtime).toContain('POSTRUST_DEFAULT_VERSION="v3.4.0+supacloud.1"');
-    expect(runtime).toContain('GOTRUE_DEFAULT_VERSION="v2.198.0"');
+    expect(runtime).toContain('GOTRUE_DEFAULT_VERSION="v2.199.0"');
     const realtimeDigest =
       "sha256:2843107437cb746edb925155504558683882e65d119c1321fda40fc43d51d847";
     expect(installer).toContain('REALTIME_BASE_IMAGE="public.ecr.aws/supabase/realtime:v2.150.0"');
@@ -1477,7 +1477,7 @@ describe("runtime companion version assets", () => {
       expect(unit).toContain("Image=");
     }
     expect(podmanUnits[0]).toContain("localhost/supacloud-caddy:local");
-    expect(podmanUnits[1]).toContain("supabase/gotrue:v2.198.0");
+    expect(podmanUnits[1]).toContain("supabase/gotrue:v2.199.0");
     expect(podmanUnits[2]).toContain("localhost/supacloud-postrust:local");
     expect(podmanUnits[2]).not.toContain("docker.io/postrust/postrust:");
     expect(workflow).toContain("postrust-v3.4.0-null-rpc");
@@ -1488,7 +1488,7 @@ describe("runtime companion version assets", () => {
     const temporaryWorkflow = readRepoFile(".github/workflows/postrust-temporary-fixes.yml");
     expect(temporaryWorkflow).toContain('RUSTUP_TOOLCHAIN: "1.94.1"');
     expect(temporaryWorkflow).toContain("scripts/build_postrust_temporary_fixes.sh");
-    expect(workflow).toContain("supabase/gotrue:v2.198.0");
+    expect(workflow).toContain("supabase/gotrue:v2.199.0");
     expect(podmanPostgresContainerfile).toContain("FROM postgres:18-bookworm");
     expect(workflow).toContain("SupaCloud deployment remains PostgreSQL 18");
     expect(workflow).toContain("image: supabase/postgres:17.11.0.011");
