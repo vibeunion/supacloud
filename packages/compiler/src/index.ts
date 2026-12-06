@@ -309,3 +309,8 @@ export type {
   LspAnalysisResult,
   SupaCloudLanguageServerOptions,
 } from "./lsp";
+export {
+  lintAspectUsage,
+  lintEffectErrorExhaustiveness,
+  lintSqlAgainstCatalog,
+} from "./deep-diagnostics";

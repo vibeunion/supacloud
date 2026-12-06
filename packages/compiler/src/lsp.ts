@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { analyzeProject } from "./analyze";
 import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
@@ -37,7 +38,7 @@ export interface LspAnalysisResult {
 export interface SupaCloudLanguageServerOptions {
   readonly rootDir?: string;
   readonly onNotification?: (notification: JsonRpcNotification) => void;
-  readonly analyze?: (rootDir: string) => Promise<LspAnalysisResult>;
+  readonly analyze?: (rootDir: string, unsavedBuffers?: ReadonlyMap<string, string>) => Promise<LspAnalysisResult>;
 }
 
 function uriToPath(uri: string): string {
@@ -113,12 +114,68 @@ export class SupaCloudLanguageServer {
     this.options.onNotification?.({ jsonrpc: "2.0", method, params });
   }
 
+  private remapGraphPaths(graph: ApplicationGraph, fromRoot: string, toRoot: string): ApplicationGraph {
+    const remapPath = (file: string): string => {
+      const rel = relative(fromRoot, file);
+      return rel.startsWith("..") ? file : resolve(toRoot, rel);
+    };
+    return {
+      ...graph,
+      modules: graph.modules.map((mod) => ({
+        ...mod,
+        file: remapPath(mod.file),
+        providers: mod.providers.map((p) => ({ ...p, file: remapPath(p.file) })),
+        controllers: mod.controllers.map((c) => ({ ...c, file: remapPath(c.file) })),
+        aspects: mod.aspects?.map((a) => (a.file ? { ...a, file: remapPath(a.file) } : a)),
+      })),
+      resources: graph.resources?.map((r) => ({ ...r, file: remapPath(r.file) })),
+      diagnostics: (graph.diagnostics ?? []).map((d) => ({
+        ...d,
+        ...(d.file ? { file: remapPath(d.file) } : {}),
+        ...(d.fix && "targetFile" in d.fix ? { fix: { ...d.fix, targetFile: remapPath(d.fix.targetFile) } } : {}),
+      })),
+    };
+  }
+
   private async runAnalysis(targetFilePath?: string): Promise<LspAnalysisResult> {
     const analyzeRoot = targetFilePath ? inferProjectRoot(targetFilePath, this.rootDir) : this.rootDir;
+    const buffers = new Map<string, string>();
+    for (const [uri, text] of this.openDocuments.entries()) {
+      buffers.set(uriToPath(uri), text);
+    }
     if (this.options.analyze) {
-      this.cachedAnalysis = await this.options.analyze(analyzeRoot);
+      this.cachedAnalysis = await this.options.analyze(analyzeRoot, buffers);
       return this.cachedAnalysis;
     }
+
+    const overlaidDocs = [...buffers.entries()].filter(([file]) => {
+      const rel = relative(analyzeRoot, file);
+      return rel !== "" && !rel.startsWith("..");
+    });
+
+    if (overlaidDocs.length > 0 && existsSync(analyzeRoot)) {
+      const shadowRoot = await mkdtemp(join(tmpdir(), "supacloud-lsp-shadow-"));
+      try {
+        await cp(analyzeRoot, shadowRoot, {
+          recursive: true,
+          filter: (src) => !src.includes("node_modules") && !src.includes(".git"),
+        });
+        for (const [file, content] of overlaidDocs) {
+          const dest = resolve(shadowRoot, relative(analyzeRoot, file));
+          await mkdir(dirname(dest), { recursive: true });
+          await writeFile(dest, content, "utf8");
+        }
+        const shadowGraph = await analyzeProject(shadowRoot);
+        const remappedGraph = this.remapGraphPaths(shadowGraph, shadowRoot, analyzeRoot);
+        const validationDiagnostics = validateGraph(remappedGraph, { strict: true });
+        const combined = [...(remappedGraph.diagnostics ?? []), ...validationDiagnostics];
+        this.cachedAnalysis = { graph: remappedGraph, diagnostics: combined };
+        return this.cachedAnalysis;
+      } finally {
+        await rm(shadowRoot, { recursive: true, force: true });
+      }
+    }
+
     const graph = await analyzeProject(analyzeRoot);
     const validationDiagnostics = validateGraph(graph, { strict: true });
     const combined = [...(graph.diagnostics ?? []), ...validationDiagnostics];
@@ -178,6 +235,7 @@ export class SupaCloudLanguageServer {
           capabilities: {
             textDocumentSync: 1,
             hoverProvider: true,
+            definitionProvider: true,
             codeLensProvider: { resolveProvider: false },
             codeActionProvider: { codeActionKinds: ["quickfix"] },
             executeCommandProvider: {
@@ -338,6 +396,37 @@ export class SupaCloudLanguageServer {
           }
           return null;
         }
+      }
+
+      case "textDocument/definition": {
+        const td = (p.textDocument ?? {}) as { uri?: string };
+        const pos = (p.position ?? {}) as { line?: number; character?: number };
+        if (!td.uri || typeof pos.line !== "number" || typeof pos.character !== "number") return null;
+        const text = await this.getDocumentText(td.uri);
+        const word = extractWordAt(text, pos.line, pos.character);
+        if (!word) return null;
+
+        const analysis = this.cachedAnalysis ?? (await this.runAnalysis(uriToPath(td.uri)));
+        const makeLoc = (file: string, line = 1) => ({
+          uri: pathToUri(file),
+          range: {
+            start: { line: Math.max(0, line - 1), character: 0 },
+            end: { line: Math.max(0, line - 1), character: 1 },
+          },
+        });
+
+        for (const mod of analysis.graph.modules) {
+          if (mod.name === word || mod.className === word) return makeLoc(mod.file, mod.line);
+          const provider = mod.providers.find((pr) => pr.token === word || pr.useClass === word);
+          if (provider) return makeLoc(provider.file, provider.line);
+          const ctrl = mod.controllers.find((ct) => ct.className === word);
+          if (ctrl) return makeLoc(ctrl.file, 1);
+          const aspect = (mod.aspects ?? []).find((asp) => asp.name === word);
+          if (aspect?.file) return makeLoc(aspect.file, 1);
+        }
+        const resource = (analysis.graph.resources ?? []).find((res) => res.name === word || res.className === word);
+        if (resource) return makeLoc(resource.file, resource.line);
+        return null;
       }
 
       case "textDocument/codeAction": {

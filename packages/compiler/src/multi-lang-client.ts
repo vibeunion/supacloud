@@ -28,6 +28,119 @@ interface EndpointSpec {
   readonly summary: string;
   readonly hasBody: boolean;
   readonly requiresIdempotency: boolean;
+  readonly requestDto?: string;
+  readonly responseDto?: string;
+}
+
+interface DtoFieldSpec {
+  readonly name: string;
+  readonly typeExpr: string;
+  readonly optional: boolean;
+  readonly array: boolean;
+}
+
+interface DtoSchemaSpec {
+  readonly name: string;
+  readonly fields: readonly DtoFieldSpec[];
+}
+
+function refSchemaName(node: unknown): string | undefined {
+  if (!node || typeof node !== "object") return undefined;
+  const ref = (node as Record<string, unknown>)["$ref"];
+  if (typeof ref === "string" && ref.startsWith("#/components/schemas/")) {
+    return toPascalCase(ref.slice("#/components/schemas/".length));
+  }
+  return undefined;
+}
+
+function mapOpenApiPropToCatalogType(prop: unknown): { typeName: string; array: boolean } {
+  if (!prop || typeof prop !== "object") return { typeName: "Json", array: false };
+  const p = prop as Record<string, unknown>;
+  const ref = refSchemaName(p);
+  if (ref) return { typeName: ref, array: false };
+  if (p.type === "array") {
+    const inner = mapOpenApiPropToCatalogType(p.items);
+    return { typeName: inner.typeName, array: true };
+  }
+  switch (p.type) {
+    case "integer":
+      return { typeName: "Int", array: false };
+    case "number":
+      return { typeName: "Float", array: false };
+    case "boolean":
+      return { typeName: "Boolean", array: false };
+    case "string":
+      return { typeName: "String", array: false };
+    default:
+      return { typeName: "Json", array: false };
+  }
+}
+
+function extractOpenApiDtos(openapi?: OpenApiDocument): DtoSchemaSpec[] {
+  const components = openapi?.components as Record<string, unknown> | undefined;
+  const schemas = components?.schemas as Record<string, unknown> | undefined;
+  if (!schemas || typeof schemas !== "object") return [];
+  const dtos: DtoSchemaSpec[] = [];
+  for (const [rawName, schemaVal] of Object.entries(schemas)) {
+    if (!schemaVal || typeof schemaVal !== "object") continue;
+    const obj = schemaVal as Record<string, unknown>;
+    const props = (obj.properties as Record<string, unknown> | undefined) ?? {};
+    const required = new Set(Array.isArray(obj.required) ? obj.required.map(String) : []);
+    const fields: DtoFieldSpec[] = Object.entries(props).map(([propName, propSchema]) => {
+      const mapped = mapOpenApiPropToCatalogType(propSchema);
+      return {
+        name: propName,
+        typeExpr: mapped.typeName,
+        array: mapped.array,
+        optional: !required.has(propName),
+      };
+    });
+    dtos.push({ name: toPascalCase(rawName), fields });
+  }
+  return dtos;
+}
+
+function extractEndpoints(openapi?: OpenApiDocument, dtoNames: ReadonlySet<string> = new Set()): EndpointSpec[] {
+  if (!openapi?.paths || typeof openapi.paths !== "object") return [];
+  const specs: EndpointSpec[] = [];
+  for (const [path, pathItem] of Object.entries(openapi.paths)) {
+    if (!pathItem || typeof pathItem !== "object") continue;
+    for (const method of ["get", "post", "put", "patch", "delete"]) {
+      const op = (pathItem as Record<string, unknown>)[method];
+      if (!op || typeof op !== "object") continue;
+      const opObj = op as Record<string, unknown>;
+      const rawId = typeof opObj.operationId === "string" && opObj.operationId
+        ? opObj.operationId
+        : `${method}_${path.replace(/[^A-Za-z0-9]+/g, "_")}`;
+      const params = Array.isArray(opObj.parameters) ? opObj.parameters : [];
+      const hasIdempotencyHeader = params.some((p) => {
+        if (!p || typeof p !== "object") return false;
+        const name = String((p as Record<string, unknown>).name ?? "").toLowerCase();
+        return name === "idempotency-key" || name === "x-idempotency-key";
+      });
+      const reqJsonSchema = ((opObj.requestBody as Record<string, unknown> | undefined)?.content as Record<string, unknown> | undefined)?.["application/json"] as Record<string, unknown> | undefined;
+      const reqDtoCandidate = refSchemaName(reqJsonSchema?.schema);
+      const requestDto = reqDtoCandidate && dtoNames.has(reqDtoCandidate) ? reqDtoCandidate : undefined;
+
+      const responsesObj = (opObj.responses as Record<string, unknown> | undefined) ?? {};
+      const okResp = (responsesObj["200"] ?? responsesObj["201"]) as Record<string, unknown> | undefined;
+      const resJsonSchema = ((okResp?.content as Record<string, unknown> | undefined)?.["application/json"]) as Record<string, unknown> | undefined;
+      const resDtoCandidate = refSchemaName(resJsonSchema?.schema);
+      const responseDto = resDtoCandidate && dtoNames.has(resDtoCandidate) ? resDtoCandidate : undefined;
+
+      specs.push({
+        operationId: rawId,
+        method: method.toUpperCase(),
+        path,
+        summary: typeof opObj.summary === "string" ? opObj.summary : `${method.toUpperCase()} ${path}`,
+        hasBody: Boolean(opObj.requestBody) || ["POST", "PUT", "PATCH"].includes(method.toUpperCase()),
+        requiresIdempotency: hasIdempotencyHeader || Boolean(opObj["x-supacloud-command"]),
+        requestDto,
+        responseDto,
+      });
+    }
+  }
+  return specs;
 }
 
 function toSnakeCase(input: string): string {
@@ -49,40 +162,9 @@ function toCamelCase(input: string): string {
   return pascal[0]!.toLowerCase() + pascal.slice(1);
 }
 
-function extractEndpoints(openapi?: OpenApiDocument): EndpointSpec[] {
-  if (!openapi?.paths || typeof openapi.paths !== "object") return [];
-  const specs: EndpointSpec[] = [];
-  for (const [path, pathItem] of Object.entries(openapi.paths)) {
-    if (!pathItem || typeof pathItem !== "object") continue;
-    for (const method of ["get", "post", "put", "patch", "delete"]) {
-      const op = (pathItem as Record<string, unknown>)[method];
-      if (!op || typeof op !== "object") continue;
-      const opObj = op as Record<string, unknown>;
-      const rawId = typeof opObj.operationId === "string" && opObj.operationId
-        ? opObj.operationId
-        : `${method}_${path.replace(/[^A-Za-z0-9]+/g, "_")}`;
-      const params = Array.isArray(opObj.parameters) ? opObj.parameters : [];
-      const hasIdempotencyHeader = params.some((p) => {
-        if (!p || typeof p !== "object") return false;
-        const name = String((p as Record<string, unknown>).name ?? "").toLowerCase();
-        return name === "idempotency-key" || name === "x-idempotency-key";
-      });
-      specs.push({
-        operationId: rawId,
-        method: method.toUpperCase(),
-        path,
-        summary: typeof opObj.summary === "string" ? opObj.summary : `${method.toUpperCase()} ${path}`,
-        hasBody: Boolean(opObj.requestBody) || ["POST", "PUT", "PATCH"].includes(method.toUpperCase()),
-        requiresIdempotency: hasIdempotencyHeader || Boolean(opObj["x-supacloud-command"]),
-      });
-    }
-  }
-  return specs;
-}
-
-function pythonType(typeName: string, array: boolean, optional: boolean, enumNames: ReadonlySet<string>): string {
+function pythonType(typeName: string, array: boolean, optional: boolean, knownTypes: ReadonlySet<string>): string {
   let base = "Any";
-  if (enumNames.has(typeName)) base = toPascalCase(typeName);
+  if (knownTypes.has(typeName)) base = toPascalCase(typeName);
   else {
     switch (typeName) {
       case "String":
@@ -110,16 +192,22 @@ function pythonType(typeName: string, array: boolean, optional: boolean, enumNam
   return optional ? `Optional[${wrapped}] = None` : wrapped;
 }
 
-function renderPython(catalog: DataCatalogDocument | undefined, endpoints: readonly EndpointSpec[], pkgName: string): string {
+function renderPython(
+  catalog: DataCatalogDocument | undefined,
+  dtos: readonly DtoSchemaSpec[],
+  endpoints: readonly EndpointSpec[],
+  pkgName: string,
+): string {
   const models = catalog?.models.filter((m) => !m.ignored) ?? [];
   const enums = catalog?.enums ?? [];
-  const enumNames = new Set(enums.map((e) => e.name));
+  const dtoNames = new Set(dtos.map((d) => d.name));
+  const knownTypes = new Set([...enums.map((e) => e.name), ...dtos.map((d) => d.name)]);
 
   const lines: string[] = [
     `# GENERATED BY @supacloud/compiler (${pkgName}). Do not edit manually.`,
     "from __future__ import annotations",
     "",
-    "from dataclasses import dataclass",
+    "from dataclasses import asdict, dataclass, is_dataclass",
     "from enum import Enum",
     "import json",
     "from typing import Any, Optional",
@@ -137,6 +225,7 @@ function renderPython(catalog: DataCatalogDocument | undefined, endpoints: reado
   }
 
   for (const model of models) {
+    if (dtoNames.has(toPascalCase(model.name))) continue;
     lines.push("@dataclass(frozen=True)");
     lines.push(`class ${toPascalCase(model.name)}:`);
     const cols = model.fields.filter((f) => !f.ignored && f.kind !== "relation");
@@ -146,7 +235,22 @@ function renderPython(catalog: DataCatalogDocument | undefined, endpoints: reado
       const requiredCols = cols.filter((f) => !f.optional);
       const optionalCols = cols.filter((f) => f.optional);
       for (const f of [...requiredCols, ...optionalCols]) {
-        lines.push(`    ${toSnakeCase(f.column)}: ${pythonType(f.typeName, f.array, f.optional, enumNames)}`);
+        lines.push(`    ${toSnakeCase(f.column)}: ${pythonType(f.typeName, f.array, f.optional, knownTypes)}`);
+      }
+    }
+    lines.push("");
+  }
+
+  for (const dto of dtos) {
+    lines.push("@dataclass(frozen=True)");
+    lines.push(`class ${dto.name}:`);
+    if (dto.fields.length === 0) {
+      lines.push("    pass");
+    } else {
+      const req = dto.fields.filter((f) => !f.optional);
+      const opt = dto.fields.filter((f) => f.optional);
+      for (const f of [...req, ...opt]) {
+        lines.push(`    ${toSnakeCase(f.name)}: ${pythonType(f.typeExpr, f.array, f.optional, knownTypes)}`);
       }
     }
     lines.push("");
@@ -167,7 +271,8 @@ function renderPython(catalog: DataCatalogDocument | undefined, endpoints: reado
   lines.push("            headers['Authorization'] = f'Bearer {self.access_token}'");
   lines.push("        if idempotency_key:");
   lines.push("            headers['Idempotency-Key'] = idempotency_key");
-  lines.push("        data = json.dumps(body).encode('utf-8') if body is not None else None");
+  lines.push("        payload = asdict(body) if is_dataclass(body) and not isinstance(body, type) else body");
+  lines.push("        data = json.dumps(payload).encode('utf-8') if payload is not None else None");
   lines.push("        req = Request(url, data=data, headers=headers, method=method)");
   lines.push("        with urlopen(req) as resp:");
   lines.push("            raw = resp.read().decode('utf-8')");
@@ -185,14 +290,17 @@ function renderPython(catalog: DataCatalogDocument | undefined, endpoints: reado
 
   for (const ep of endpoints) {
     const fnName = toSnakeCase(ep.operationId);
+    const bodyType = ep.requestDto ?? "dict[str, Any]";
+    const retType = ep.responseDto ?? "Any";
     const args = ["self"];
-    if (ep.hasBody) args.push("body: dict[str, Any]");
+    if (ep.hasBody) args.push(`body: ${bodyType}`);
     if (ep.requiresIdempotency) args.push("*, idempotency_key: str");
-    lines.push(`    def ${fnName}(${args.join(", ")}) -> Any:`);
+    lines.push(`    def ${fnName}(${args.join(", ")}) -> ${retType}:`);
     lines.push(`        \"\"\"${ep.summary}\"\"\"`);
     lines.push(
-      `        return self._request(${JSON.stringify(ep.method)}, ${JSON.stringify(ep.path)}${ep.hasBody ? ", body=body" : ""}${ep.requiresIdempotency ? ", idempotency_key=idempotency_key" : ""})`,
+      `        raw = self._request(${JSON.stringify(ep.method)}, ${JSON.stringify(ep.path)}${ep.hasBody ? ", body=body" : ""}${ep.requiresIdempotency ? ", idempotency_key=idempotency_key" : ""})`,
     );
+    lines.push(ep.responseDto ? `        return ${ep.responseDto}(**raw) if isinstance(raw, dict) else raw` : "        return raw");
     lines.push("");
   }
 
@@ -229,11 +337,17 @@ function goType(typeName: string, array: boolean, optional: boolean, enumNames: 
   return optional && base !== "any" && !base.startsWith("map[") ? `*${base}` : base;
 }
 
-function renderGo(catalog: DataCatalogDocument | undefined, endpoints: readonly EndpointSpec[], pkgName: string): string {
+function renderGo(
+  catalog: DataCatalogDocument | undefined,
+  dtos: readonly DtoSchemaSpec[],
+  endpoints: readonly EndpointSpec[],
+  pkgName: string,
+): string {
   const goPkg = toSnakeCase(pkgName).replace(/_/g, "") || "supacloudclient";
   const models = catalog?.models.filter((m) => !m.ignored) ?? [];
   const enums = catalog?.enums ?? [];
-  const enumNames = new Set(enums.map((e) => e.name));
+  const dtoNames = new Set(dtos.map((d) => d.name));
+  const knownTypes = new Set([...enums.map((e) => e.name), ...dtos.map((d) => d.name)]);
 
   const lines: string[] = [
     `// GENERATED BY @supacloud/compiler. Do not edit manually.`,
@@ -263,10 +377,21 @@ function renderGo(catalog: DataCatalogDocument | undefined, endpoints: readonly 
   }
 
   for (const model of models) {
+    if (dtoNames.has(toPascalCase(model.name))) continue;
     lines.push(`type ${toPascalCase(model.name)} struct {`);
     for (const f of model.fields.filter((x) => !x.ignored && x.kind !== "relation")) {
       const omit = f.optional ? ",omitempty" : "";
-      lines.push(`	${toPascalCase(f.column)} ${goType(f.typeName, f.array, f.optional, enumNames)} \`json:"${f.column}${omit}"\``);
+      lines.push(`	${toPascalCase(f.column)} ${goType(f.typeName, f.array, f.optional, knownTypes)} \`json:"${f.column}${omit}"\``);
+    }
+    lines.push("}");
+    lines.push("");
+  }
+
+  for (const dto of dtos) {
+    lines.push(`type ${dto.name} struct {`);
+    for (const f of dto.fields) {
+      const omit = f.optional ? ",omitempty" : "";
+      lines.push(`	${toPascalCase(f.name)} ${goType(f.typeExpr, f.array, f.optional, knownTypes)} \`json:"${f.name}${omit}"\``);
     }
     lines.push("}");
     lines.push("");
@@ -314,11 +439,13 @@ function renderGo(catalog: DataCatalogDocument | undefined, endpoints: readonly 
 
   for (const ep of endpoints) {
     const fnName = toPascalCase(ep.operationId);
+    const reqTy = ep.requestDto ?? "any";
+    const resTy = ep.responseDto ?? "map[string]any";
     const params = ["ctx context.Context"];
-    if (ep.hasBody) params.push("body any");
+    if (ep.hasBody) params.push(`body ${reqTy}`);
     if (ep.requiresIdempotency) params.push("idempotencyKey string");
-    lines.push(`func (c *Client) ${fnName}(${params.join(", ")}) (map[string]any, error) {`);
-    lines.push("	var out map[string]any");
+    lines.push(`func (c *Client) ${fnName}(${params.join(", ")}) (${resTy}, error) {`);
+    lines.push(`	var out ${resTy}`);
     lines.push(`	err := c.do(ctx, ${JSON.stringify(ep.method)}, ${JSON.stringify(ep.path)}, ${ep.hasBody ? "body" : "nil"}, ${ep.requiresIdempotency ? "idempotencyKey" : '""'}, &out)`);
     lines.push("	return out, err");
     lines.push("}");
@@ -358,10 +485,16 @@ function dartType(typeName: string, array: boolean, optional: boolean, enumNames
   return optional && wrapped !== "dynamic" ? `${wrapped}?` : wrapped;
 }
 
-function renderDart(catalog: DataCatalogDocument | undefined, endpoints: readonly EndpointSpec[], pkgName: string): string {
+function renderDart(
+  catalog: DataCatalogDocument | undefined,
+  dtos: readonly DtoSchemaSpec[],
+  endpoints: readonly EndpointSpec[],
+  pkgName: string,
+): string {
   const models = catalog?.models.filter((m) => !m.ignored) ?? [];
   const enums = catalog?.enums ?? [];
   const enumNames = new Set(enums.map((e) => e.name));
+  const dtoNames = new Set(dtos.map((d) => d.name));
 
   const lines: string[] = [
     `// GENERATED BY @supacloud/compiler (${pkgName}). Do not edit manually.`,
@@ -379,6 +512,7 @@ function renderDart(catalog: DataCatalogDocument | undefined, endpoints: readonl
   }
 
   for (const model of models) {
+    if (dtoNames.has(toPascalCase(model.name))) continue;
     const className = toPascalCase(model.name);
     const cols = model.fields.filter((f) => !f.ignored && f.kind !== "relation");
     lines.push(`class ${className} {`);
@@ -408,6 +542,36 @@ function renderDart(catalog: DataCatalogDocument | undefined, endpoints: readonl
       lines.push("  Map<String, dynamic> toJson() => {");
       for (const f of cols) {
         lines.push(`    ${JSON.stringify(f.column)}: ${toCamelCase(f.column)},`);
+      }
+      lines.push("  };");
+    }
+    lines.push("}");
+    lines.push("");
+  }
+
+  for (const dto of dtos) {
+    lines.push(`class ${dto.name} {`);
+    for (const f of dto.fields) {
+      lines.push(`  final ${dartType(f.typeExpr, f.array, f.optional, enumNames)} ${toCamelCase(f.name)};`);
+    }
+    if (dto.fields.length > 0) {
+      lines.push("");
+      lines.push(`  const ${dto.name}({`);
+      for (const f of dto.fields) {
+        lines.push(`    ${f.optional ? "" : "required "}this.${toCamelCase(f.name)},`);
+      }
+      lines.push("  });");
+      lines.push("");
+      lines.push(`  factory ${dto.name}.fromJson(Map<String, dynamic> json) => ${dto.name}(`);
+      for (const f of dto.fields) {
+        const dt = dartType(f.typeExpr, f.array, f.optional, enumNames);
+        lines.push(`    ${toCamelCase(f.name)}: json[${JSON.stringify(f.name)}] as ${dt},`);
+      }
+      lines.push("  );");
+      lines.push("");
+      lines.push("  Map<String, dynamic> toJson() => {");
+      for (const f of dto.fields) {
+        lines.push(`    ${JSON.stringify(f.name)}: ${toCamelCase(f.name)},`);
       }
       lines.push("  };");
     }
@@ -446,10 +610,20 @@ function renderDart(catalog: DataCatalogDocument | undefined, endpoints: readonl
   for (const ep of endpoints) {
     const fnName = toCamelCase(ep.operationId);
     const params: string[] = [];
-    if (ep.hasBody) params.push("required Map<String, dynamic> body");
+    if (ep.hasBody) {
+      params.push(`required ${ep.requestDto ?? "Map<String, dynamic>"} body`);
+    }
     if (ep.requiresIdempotency) params.push("required String idempotencyKey");
     const sig = params.length > 0 ? `{${params.join(", ")}}` : "";
-    lines.push(`  Future<dynamic> ${fnName}(${sig}) => _request(${JSON.stringify(ep.method)}, ${JSON.stringify(ep.path)}${ep.hasBody ? ", body: body" : ""}${ep.requiresIdempotency ? ", idempotencyKey: idempotencyKey" : ""});`);
+    const bodyArg = ep.hasBody ? (ep.requestDto ? ", body: body.toJson()" : ", body: body") : "";
+    if (ep.responseDto) {
+      lines.push(`  Future<${ep.responseDto}> ${fnName}(${sig}) async {`);
+      lines.push(`    final raw = await _request(${JSON.stringify(ep.method)}, ${JSON.stringify(ep.path)}${bodyArg}${ep.requiresIdempotency ? ", idempotencyKey: idempotencyKey" : ""}) as Map<String, dynamic>;`);
+      lines.push(`    return ${ep.responseDto}.fromJson(raw);`);
+      lines.push("  }");
+    } else {
+      lines.push(`  Future<dynamic> ${fnName}(${sig}) => _request(${JSON.stringify(ep.method)}, ${JSON.stringify(ep.path)}${bodyArg}${ep.requiresIdempotency ? ", idempotencyKey: idempotencyKey" : ""});`);
+    }
   }
 
   lines.push("}");
@@ -458,7 +632,9 @@ function renderDart(catalog: DataCatalogDocument | undefined, endpoints: readonl
 
 export function generateMultiLangClient(options: GenerateMultiLangClientOptions): GeneratedMultiLangClient {
   const packageName = options.packageName ?? "supacloud_client";
-  const endpoints = extractEndpoints(options.openapi);
+  const dtos = extractOpenApiDtos(options.openapi);
+  const dtoNames = new Set(dtos.map((d) => d.name));
+  const endpoints = extractEndpoints(options.openapi, dtoNames);
   const modelsCount = options.catalog?.models.filter((m) => !m.ignored).length ?? 0;
   const enumsCount = options.catalog?.enums.length ?? 0;
 
@@ -467,15 +643,15 @@ export function generateMultiLangClient(options: GenerateMultiLangClientOptions)
   switch (options.language) {
     case "python":
       filename = "supacloud_client.py";
-      content = renderPython(options.catalog, endpoints, packageName);
+      content = renderPython(options.catalog, dtos, endpoints, packageName);
       break;
     case "go":
       filename = "supacloud_client.go";
-      content = renderGo(options.catalog, endpoints, packageName);
+      content = renderGo(options.catalog, dtos, endpoints, packageName);
       break;
     case "dart":
       filename = "supacloud_client.dart";
-      content = renderDart(options.catalog, endpoints, packageName);
+      content = renderDart(options.catalog, dtos, endpoints, packageName);
       break;
   }
 

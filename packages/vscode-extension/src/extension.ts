@@ -3,6 +3,30 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 
+interface VsCodePosition {
+  readonly line: number;
+  readonly character: number;
+}
+
+interface VsCodeRange {
+  readonly start: VsCodePosition;
+  readonly end: VsCodePosition;
+}
+
+interface VsCodeDiagnosticItem {
+  range: VsCodeRange;
+  message: string;
+  severity: number;
+  source?: string;
+  code?: string;
+}
+
+interface VsCodeDiagnosticCollection {
+  set(uri: unknown, diagnostics: readonly VsCodeDiagnosticItem[]): void;
+  clear(): void;
+  dispose(): void;
+}
+
 interface VsCodeOutputChannel {
   appendLine(line: string): void;
   show(preserveFocus?: boolean): void;
@@ -17,15 +41,51 @@ interface VsCodeExtensionContext {
   subscriptions: VsCodeDisposable[];
 }
 
+interface VsCodeTextDocument {
+  readonly uri: { toString(): string };
+  readonly languageId: string;
+  getText(): string;
+}
+
 interface VsCodeWorkspace {
   workspaceFolders?: ReadonlyArray<{ uri: { fsPath: string } }>;
+  textDocuments?: readonly VsCodeTextDocument[];
   getConfiguration(section: string): { get<T>(key: string, defaultValue: T): T };
-  onDidOpenTextDocument(listener: (doc: { uri: { toString(): string }; languageId: string; getText(): string }) => void): VsCodeDisposable;
-  onDidChangeTextDocument(listener: (event: { document: { uri: { toString(): string }; languageId: string; getText(): string } }) => void): VsCodeDisposable;
-  onDidSaveTextDocument(listener: (doc: { uri: { toString(): string }; languageId: string }) => void): VsCodeDisposable;
+  onDidOpenTextDocument(listener: (doc: VsCodeTextDocument) => void): VsCodeDisposable;
+  onDidChangeTextDocument(listener: (event: { document: VsCodeTextDocument }) => void): VsCodeDisposable;
+  onDidSaveTextDocument(listener: (doc: VsCodeTextDocument) => void): VsCodeDisposable;
 }
 
 interface VsCodeApi {
+  Uri: { parse(value: string): unknown };
+  Position: new (line: number, character: number) => VsCodePosition;
+  Range: new (start: VsCodePosition, end: VsCodePosition) => VsCodeRange;
+  Location: new (uri: unknown, range: VsCodeRange) => unknown;
+  Diagnostic: new (range: VsCodeRange, message: string, severity: number) => VsCodeDiagnosticItem;
+  DiagnosticSeverity: { Error: number; Warning: number };
+  MarkdownString: new (value: string) => unknown;
+  CodeLens: new (range: VsCodeRange, command?: { title: string; command: string; arguments?: unknown[] }) => unknown;
+  CodeAction: new (title: string, kind: unknown) => { command?: { title: string; command: string; arguments?: unknown[] } };
+  CodeActionKind: { QuickFix: unknown };
+  languages: {
+    createDiagnosticCollection(name: string): VsCodeDiagnosticCollection;
+    registerCodeLensProvider(
+      selector: { language: string },
+      provider: { provideCodeLenses(doc: VsCodeTextDocument): Promise<unknown[]> },
+    ): VsCodeDisposable;
+    registerHoverProvider(
+      selector: { language: string },
+      provider: { provideHover(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown | null> },
+    ): VsCodeDisposable;
+    registerDefinitionProvider(
+      selector: { language: string },
+      provider: { provideDefinition(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown | null> },
+    ): VsCodeDisposable;
+    registerCodeActionsProvider(
+      selector: { language: string },
+      provider: { provideCodeActions(doc: VsCodeTextDocument): Promise<unknown[]> },
+    ): VsCodeDisposable;
+  };
   window: {
     createOutputChannel(name: string): VsCodeOutputChannel;
     showInformationMessage(message: string): void;
@@ -42,6 +102,13 @@ interface PendingRpc {
   reject(err: Error): void;
 }
 
+interface LspDiagnosticPayload {
+  readonly range: { start: { line: number; character: number }; end: { line: number; character: number } };
+  readonly message: string;
+  readonly severity: number;
+  readonly code?: string;
+}
+
 class StdioLspBridge {
   private child: ChildProcessWithoutNullStreams | null = null;
   private buffer = Buffer.alloc(0);
@@ -52,7 +119,7 @@ class StdioLspBridge {
     private readonly compilerCommand: string,
     private readonly rootDir: string,
     private readonly output: VsCodeOutputChannel,
-    private readonly onDiagnostics: (uri: string, diagnostics: unknown[]) => void,
+    private readonly onDiagnostics: (uri: string, diagnostics: readonly LspDiagnosticPayload[]) => void,
   ) {}
 
   start(): void {
@@ -107,7 +174,7 @@ class StdioLspBridge {
         const msg = JSON.parse(body) as {
           id?: number;
           method?: string;
-          params?: { uri?: string; diagnostics?: unknown[] };
+          params?: { uri?: string; diagnostics?: LspDiagnosticPayload[] };
           result?: unknown;
           error?: { message?: string };
         };
@@ -162,11 +229,11 @@ function resolveCompilerBinary(workspaceRoot: string, configuredPath: string): s
 }
 
 export function activate(context: VsCodeExtensionContext): void {
-  // Dynamically require vscode only when hosted inside VS Code.
   const req = createRequire(import.meta.url);
   const vscode = req("vscode") as VsCodeApi;
   const output = vscode.window.createOutputChannel("SupaCloud Compiler");
-  context.subscriptions.push(output);
+  const diagnosticCollection = vscode.languages.createDiagnosticCollection("supacloud");
+  context.subscriptions.push(output, diagnosticCollection);
 
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
   const cfg = vscode.workspace.getConfiguration("supacloud");
@@ -174,15 +241,38 @@ export function activate(context: VsCodeExtensionContext): void {
   const resolvedRoot = resolve(folder, rootSubdir);
   const compilerBin = resolveCompilerBinary(folder, cfg.get<string>("compilerPath", ""));
 
+  const toVsRange = (r: { start: { line: number; character: number }; end: { line: number; character: number } }) =>
+    new vscode.Range(
+      new vscode.Position(r.start.line, r.start.character),
+      new vscode.Position(r.end.line, r.end.character),
+    );
+
   const bridge = new StdioLspBridge(
     compilerBin,
     existsSync(resolvedRoot) ? resolvedRoot : folder,
     output,
     (uri, diagnostics) => {
-      output.appendLine(`[diagnostics] ${uri}: ${diagnostics.length} item(s)`);
+      const mapped = diagnostics.map((d) => {
+        const severity = d.severity === 1
+          ? vscode.DiagnosticSeverity.Error
+          : vscode.DiagnosticSeverity.Warning;
+        const item = new vscode.Diagnostic(toVsRange(d.range), d.message, severity);
+        item.source = "supacloud";
+        if (d.code) item.code = d.code;
+        return item;
+      });
+      diagnosticCollection.set(vscode.Uri.parse(uri), mapped);
     },
   );
   bridge.start();
+
+  for (const doc of vscode.workspace.textDocuments ?? []) {
+    if (doc.languageId === "typescript") {
+      bridge.notify("textDocument/didOpen", {
+        textDocument: { uri: doc.uri.toString(), languageId: "typescript", version: 1, text: doc.getText() },
+      });
+    }
+  }
 
   context.subscriptions.push(
     { dispose: () => bridge.stop() },
@@ -203,6 +293,58 @@ export function activate(context: VsCodeExtensionContext): void {
       if (doc.languageId !== "typescript") return;
       bridge.notify("textDocument/didSave", { textDocument: { uri: doc.uri.toString() } });
     }),
+    vscode.languages.registerCodeLensProvider(
+      { language: "typescript" },
+      {
+        async provideCodeLenses(doc) {
+          const raw = (await bridge.request("textDocument/codeLens", {
+            textDocument: { uri: doc.uri.toString() },
+          })) as Array<{ range: LspDiagnosticPayload["range"]; command: { title: string; command: string; arguments?: unknown[] } }> | null;
+          return (raw ?? []).map((item) => new vscode.CodeLens(toVsRange(item.range), item.command));
+        },
+      },
+    ),
+    vscode.languages.registerHoverProvider(
+      { language: "typescript" },
+      {
+        async provideHover(doc, pos) {
+          const raw = (await bridge.request("textDocument/hover", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          })) as { contents?: { value?: string } } | null;
+          if (!raw?.contents?.value) return null;
+          return { contents: [new vscode.MarkdownString(raw.contents.value)] };
+        },
+      },
+    ),
+    vscode.languages.registerDefinitionProvider(
+      { language: "typescript" },
+      {
+        async provideDefinition(doc, pos) {
+          const raw = (await bridge.request("textDocument/definition", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          })) as { uri?: string; range?: LspDiagnosticPayload["range"] } | null;
+          if (!raw?.uri || !raw.range) return null;
+          return new vscode.Location(vscode.Uri.parse(raw.uri), toVsRange(raw.range));
+        },
+      },
+    ),
+    vscode.languages.registerCodeActionsProvider(
+      { language: "typescript" },
+      {
+        async provideCodeActions(doc) {
+          const raw = (await bridge.request("textDocument/codeAction", {
+            textDocument: { uri: doc.uri.toString() },
+          })) as Array<{ title: string; command: { title: string; command: string; arguments?: unknown[] } }> | null;
+          return (raw ?? []).map((entry) => {
+            const action = new vscode.CodeAction(entry.title, vscode.CodeActionKind.QuickFix);
+            action.command = entry.command;
+            return action;
+          });
+        },
+      },
+    ),
     vscode.commands.registerCommand("supacloud.explainNode", async (arg: unknown) => {
       try {
         const result = (await bridge.request("workspace/executeCommand", {
@@ -227,6 +369,7 @@ export function activate(context: VsCodeExtensionContext): void {
       }
     }),
     vscode.commands.registerCommand("supacloud.restartLanguageServer", () => {
+      diagnosticCollection.clear();
       bridge.stop();
       bridge.start();
     }),

@@ -69,7 +69,9 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
     });
 
     const init = await server.handleMessage({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(root).toString() } });
-    expect((init?.result as { capabilities: { hoverProvider: boolean } }).capabilities.hoverProvider).toBe(true);
+    const caps = (init?.result as { capabilities: { hoverProvider: boolean; definitionProvider: boolean } }).capabilities;
+    expect(caps.hoverProvider).toBe(true);
+    expect(caps.definitionProvider).toBe(true);
 
     const uri = pathToFileURL(commandFile).toString();
     await server.handleMessage({
@@ -77,7 +79,28 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
       params: { textDocument: { uri, languageId: "typescript", version: 1, text: sourceText } },
     });
 
-    expect(notifications).toHaveLength(1);
+    const defRes = await server.handleMessage({
+      id: 21,
+      method: "textDocument/definition",
+      params: { textDocument: { uri }, position: { line: 2, character: 16 } },
+    });
+    expect(defRes?.result).toBeDefined();
+
+    await server.handleMessage({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri, version: 2 },
+        contentChanges: [{ text: `${sourceText}\n// unsaved comment OrdersModule` }],
+      },
+    });
+    const modDefRes = await server.handleMessage({
+      id: 22,
+      method: "textDocument/definition",
+      params: { textDocument: { uri }, position: { line: 3, character: 20 } },
+    });
+    expect((modDefRes?.result as { uri?: string })?.uri).toBe(uri);
+
+    expect(notifications).toHaveLength(2);
     expect(notifications[0]?.method).toBe("textDocument/publishDiagnostics");
     const diagPayload = notifications[0]?.params as { diagnostics: Array<{ code: string }> };
     expect(diagPayload.diagnostics[0]?.code).toBe("invalid-command-mode");

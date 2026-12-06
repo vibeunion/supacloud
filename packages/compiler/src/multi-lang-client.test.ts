@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { DataCatalogDocument } from "./data-catalog";
 import { generateMultiLangClient } from "./multi-lang-client";
 import type { OpenApiDocument } from "./openapi-tools";
@@ -50,35 +53,82 @@ const sampleCatalog: DataCatalogDocument = {
 const sampleOpenApi: OpenApiDocument = {
   openapi: "3.1.0",
   info: { title: "Shop API", version: "1.0.0" },
+  components: {
+    schemas: {
+      CreateOrderInput: {
+        type: "object",
+        required: ["amount"],
+        properties: {
+          amount: { type: "integer" },
+          note: { type: "string" },
+        },
+      },
+      CreateOrderReceipt: {
+        type: "object",
+        required: ["orderId"],
+        properties: {
+          orderId: { type: "string" },
+        },
+      },
+    },
+  },
   paths: {
     "/orders": {
       post: {
         operationId: "createOrder",
         summary: "Create durable order",
         "x-supacloud-command": "orders.create",
-        requestBody: { required: true },
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/CreateOrderInput" },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Created",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/CreateOrderReceipt" },
+              },
+            },
+          },
+        },
       },
     },
   },
 };
 
-test("generateMultiLangClient emits Python, Go, and Flutter/Dart typed clients", () => {
+test("generateMultiLangClient emits strongly-typed Python, Go, and Flutter/Dart DTO clients and passes py_compile", async () => {
   const py = generateMultiLangClient({ language: "python", catalog: sampleCatalog, openapi: sampleOpenApi });
   expect(py.filename).toBe("supacloud_client.py");
   expect(py.content).toContain("class OrderStatus(str, Enum):");
-  expect(py.content).toContain("class Order:");
-  expect(py.content).toContain("def create_order(self, body: dict[str, Any], *, idempotency_key: str) -> Any:");
+  expect(py.content).toContain("class CreateOrderInput:");
+  expect(py.content).toContain("def create_order(self, body: CreateOrderInput, *, idempotency_key: str) -> CreateOrderReceipt:");
   expect(py.summary).toEqual({ models: 1, enums: 1, endpoints: 1 });
 
   const go = generateMultiLangClient({ language: "go", catalog: sampleCatalog, openapi: sampleOpenApi });
   expect(go.filename).toBe("supacloud_client.go");
-  expect(go.content).toContain("type Order struct {");
-  expect(go.content).toContain('Note *string `json:"note,omitempty"`');
-  expect(go.content).toContain("func (c *Client) CreateOrder(ctx context.Context, body any, idempotencyKey string)");
+  expect(go.content).toContain("type CreateOrderInput struct {");
+  expect(go.content).toContain("func (c *Client) CreateOrder(ctx context.Context, body CreateOrderInput, idempotencyKey string) (CreateOrderReceipt, error)");
 
   const dart = generateMultiLangClient({ language: "dart", catalog: sampleCatalog, openapi: sampleOpenApi });
   expect(dart.filename).toBe("supacloud_client.dart");
-  expect(dart.content).toContain("class Order {");
-  expect(dart.content).toContain("factory Order.fromJson(Map<String, dynamic> json)");
-  expect(dart.content).toContain("Future<dynamic> createOrder({required Map<String, dynamic> body, required String idempotencyKey})");
+  expect(dart.content).toContain("class CreateOrderInput {");
+  expect(dart.content).toContain("Future<CreateOrderReceipt> createOrder({required CreateOrderInput body, required String idempotencyKey})");
+
+  // Compile generated Python with system python3 when available.
+  const dir = await mkdtemp(join(tmpdir(), "supacloud-py-sdk-"));
+  try {
+    const pyPath = join(dir, py.filename);
+    await writeFile(pyPath, py.content, "utf8");
+    const check = Bun.spawnSync(["python3", "-m", "py_compile", pyPath], { stdout: "pipe", stderr: "pipe" });
+    if (check.exitCode !== 127) {
+      expect(check.exitCode).toBe(0);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
