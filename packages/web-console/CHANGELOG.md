@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.62.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.61.0...web-console-v0.62.0) (2026-12-06)
+
+
+### Features
+
+* compiler/IDE governance, Lite Studio/AppHost, PG workflow stores, sandbox proxy, and closing-the-loop Milestone G ([#2969](https://github.com/vibeunion/supacloud/issues/2969)) ([d558f65](https://github.com/vibeunion/supacloud/commit/d558f6571e00ab409ff9852126fa0b333067778d))
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump svelte-check in /packages/web-console ([#2963](https://github.com/vibeunion/supacloud/issues/2963)) ([525126b](https://github.com/vibeunion/supacloud/commit/525126b3c456148d638db8e55697ba10eb602a3f))
+* **deps-dev:** bump vite from 8.4.0 to 8.4.1 in /packages/web-console ([#2962](https://github.com/vibeunion/supacloud/issues/2962)) ([e7bb55e](https://github.com/vibeunion/supacloud/commit/e7bb55e017fad77cc4b0a3af8482dc03713390ba))
+
 ## [0.61.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.4...web-console-v0.61.0) (2026-12-06)
 
 
