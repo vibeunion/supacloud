@@ -27,6 +27,7 @@ export interface CatalogPolicy {
   name: string;
   command: PolicyOperation;
   roles: string[];
+  permissive?: boolean;
   usingExpr?: string;
   checkExpr?: string;
 }
@@ -81,6 +82,7 @@ SELECT n.nspname AS schema,
        c.relname AS table,
        p.polname AS name,
        p.polcmd AS command,
+       p.polpermissive AS permissive,
        ARRAY(
          SELECT CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(r) END
          FROM unnest(p.polroles) AS r
@@ -149,6 +151,7 @@ interface PolicyRow {
   table: string;
   name: string;
   command: string;
+  permissive?: boolean;
   roles: string[] | null;
   using_expr: string | null;
   check_expr: string | null;
@@ -220,6 +223,7 @@ export async function readCatalog(
       name: row.name,
       command: POLCMD_MAP[row.command] ?? 'all',
       roles: row.roles ?? [],
+      ...(row.permissive === undefined ? {} : { permissive: row.permissive }),
       ...(row.using_expr == null ? {} : { usingExpr: row.using_expr }),
       ...(row.check_expr == null ? {} : { checkExpr: row.check_expr }),
     })),

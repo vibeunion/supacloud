@@ -254,6 +254,7 @@ export {
   DATA_CATALOG_VERSION,
   DATA_PLANE_ROLES,
   DataCatalogError,
+  GRAPHQL_SURFACE_POLICY,
   PUBLIC_GRAPHQL_CONTRACT,
   REST_EXECUTION_SURFACES,
   compileDataCatalog,
@@ -261,6 +262,19 @@ export {
   parseDataCatalogDocument,
   renderDataCatalog,
 } from "./data-catalog";
-export type { CompileDataCatalogInput, DataCatalogConfig, DataCatalogDocument, RestExecutionSurface } from "./data-catalog";
+export type { CompileDataCatalogInput, DataCatalogConfig, DataCatalogDocument, DataCatalogGap, RestExecutionSurface } from "./data-catalog";
+export {
+  emitCatalogGrants,
+  generateGraphqlSdlFromCatalog,
+  generateRestTypesFromCatalog,
+  verifyGeneratedModelMatchesZModel,
+} from "./data-catalog-generators";
+export type {
+  EmitCatalogGrantsOptions,
+  GenerateGraphqlSdlOptions,
+  ModelEquivalenceEnumMismatch,
+  ModelEquivalenceFieldMismatch,
+  ModelEquivalenceReport,
+} from "./data-catalog-generators";
 export { parseDatabaseContractManifest } from "./database-contract-manifest";
 export type { DatabaseContractManifest } from "./database-contract-manifest";

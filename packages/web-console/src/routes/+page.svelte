@@ -14,7 +14,10 @@
     ArrowUpRight,
     Boxes,
     CheckCircle2,
+    ChevronDown,
+    ChevronUp,
     Clock3,
+    Code2,
     Cpu,
     Database,
     FolderKanban,
@@ -25,10 +28,13 @@
     PauseCircle,
     Plus,
     RefreshCw,
+    ScrollText,
     Search,
     Server,
     Settings,
     ShieldCheck,
+    Table,
+    Users,
     XCircle,
   } from "lucide-svelte";
   import { onDestroy, onMount } from "svelte";
@@ -47,6 +53,9 @@
   let projects = $state<DashboardProject[]>([]);
   let systemInfo = $state<DashboardSystemInfo | null>(null);
   let searchQuery = $state("");
+  let statusFilter = $state<"all" | "active" | "paused" | "other">("all");
+  let hostDetailsExpanded = $state(false);
+  let searchInput = $state<HTMLInputElement | null>(null);
   let projectsState = $state<"loading" | "ready" | "error">("loading");
   let systemState = $state<"loading" | "ready" | "error">("loading");
   let refreshController: AbortController | null = null;
@@ -64,6 +73,7 @@
   );
   let filteredProjects = $derived(
     projects.filter((project) => {
+      if (statusFilter !== "all" && projectStatusKind(project.status) !== statusFilter) return false;
       const term = searchQuery.trim().toLowerCase();
       return !term || [project.name, project.ref, project.region, project.status].join(" ").toLowerCase().includes(term);
     }),
@@ -95,6 +105,22 @@
     ]);
   }
 
+  function handleGlobalKeydown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+      return;
+    }
+    if (event.key === "Escape" && document.activeElement === searchInput) {
+      if (searchQuery) {
+        searchQuery = "";
+      } else {
+        searchInput?.blur();
+      }
+    }
+  }
+
   function projectStatusKind(status: string): "active" | "paused" | "other" {
     const normalizedStatus = status.toLowerCase();
     if (["active_healthy", "active", "healthy", "running"].includes(normalizedStatus)) return "active";
@@ -124,6 +150,8 @@
     refreshController?.abort();
   });
 </script>
+
+<svelte:window onkeydown={handleGlobalKeydown} />
 
 <svelte:head>
   <title>SupaCloud · {$t("Dashboard.platform_overview")}</title>
@@ -171,13 +199,16 @@
         <label class="search-field">
           <Search size={15} aria-hidden="true" />
           <span class="sr-only">{$t("Dashboard.search_projects")}</span>
-          <input bind:value={searchQuery} placeholder={$t("Dashboard.search_projects")} />
+          <input bind:this={searchInput} bind:value={searchQuery} placeholder={$t("Dashboard.search_projects")} />
           <kbd>⌘ K</kbd>
         </label>
         <button class="refresh-button" type="button" title={$t("Common.refresh")} aria-label={$t("Dashboard.refresh_platform_data")} onclick={() => void loadDashboard()}>
           <span class:spin={projectsState === "loading" || systemState === "loading"}><RefreshCw size={15} /></span>
         </button>
-        <button class="primary-button" type="button" onclick={() => goto(resolve("/projects"))}>
+        <button class="secondary-action-button" type="button" onclick={() => goto(resolve("/projects"))}>
+          {$t("ProjectOverview.root_view_all_projects")}
+        </button>
+        <button class="primary-button" type="button" onclick={() => goto(resolve("/projects/create"))}>
           <Plus size={15} /> {$t("Dashboard.create_project")}
         </button>
       </div>
@@ -190,140 +221,186 @@
           <h1 id="overview-title">{$t("Dashboard.platform_overview")}</h1>
           <p>{$t("Dashboard.platform_overview_description")}</p>
         </div>
-        <div class="runtime-badge">
-          <span>{$t("Dashboard.runtime")}</span>
-          <strong>{systemInfo?.version ?? "—"}</strong>
-        </div>
       </section>
 
       {#if projectsState === "loading" || systemState === "loading"}
         <div class="loading-state" role="status"><Loader2 size={24} class="spin" /><span>{$t("Dashboard.connecting_supacloud")}</span></div>
       {/if}
       {#if projectsState === "error" || systemState === "error"}
-          <div class="error-banner" role="alert">
-            <XCircle size={16} />
-            {projectsState === "error"
-              ? systemState === "error"
-                ? $t("Dashboard.management_api_unavailable")
-                : $t("Dashboard.management_api_partially_available")
-              : $t("Dashboard.system_data_temporarily_unavailable")}
-            <button type="button" onclick={() => void loadDashboard()}>{$t("Common.retry")}</button>
+        <div class="error-banner" role="alert">
+          <XCircle size={16} />
+          {projectsState === "error"
+            ? systemState === "error"
+              ? $t("Dashboard.management_api_unavailable")
+              : $t("Dashboard.management_api_partially_available")
+            : $t("Dashboard.system_data_temporarily_unavailable")}
+          <button type="button" onclick={() => void loadDashboard()}>{$t("Common.retry")}</button>
+        </div>
+      {/if}
+
+      <section class="stats-grid" aria-label={$t("Dashboard.platform_metrics")}>
+        <article class="stat-card">
+          <div class="stat-heading"><span>{$t("Dashboard.project_total")}</span><FolderKanban size={18} /></div>
+          <strong data-metric="projects">{projectsState === "ready" ? projects.length : "—"}</strong>
+          <p>{$t("Dashboard.project_total_description")}</p>
+        </article>
+        <article class="stat-card">
+          <div class="stat-heading green"><span>{$t("Dashboard.running")}</span><CheckCircle2 size={18} /></div>
+          <strong>{activeCount}</strong>
+          <p>{activePercent}% {$t("Dashboard.projects_healthy")}</p>
+        </article>
+        <article class="stat-card">
+          <div class="stat-heading amber"><span>{$t("Dashboard.paused")}</span><PauseCircle size={18} /></div>
+          <strong>{pausedCount}</strong>
+          <p>{otherCount > 0 ? `${otherCount} ${$t("Dashboard.projects_in_other_states")}` : $t("Dashboard.no_abnormal_status")}</p>
+        </article>
+        <article class="stat-card">
+          <div class="stat-heading blue"><span>{$t("Dashboard.cpu_usage")}</span><Cpu size={18} /></div>
+          <strong data-metric="cpu">{systemState === "ready" ? systemInfo?.cpu ?? "—" : "—"}</strong>
+          <p>{$t("Dashboard.cpu_usage_description")}</p>
+        </article>
+      </section>
+
+      <section class="overview-grid">
+        <article class="panel project-health-panel">
+          <div class="panel-heading">
+            <div><p class="panel-kicker">{$t("Dashboard.workspace_health")}</p><h2>{$t("Dashboard.project_runtime_status")}</h2></div>
+            <a href={resolve("/projects")}>{$t("Dashboard.view_all")} <ArrowUpRight size={13} /></a>
           </div>
-        {/if}
 
-        <section class="stats-grid" aria-label={$t("Dashboard.platform_metrics")}>
-          <article class="stat-card">
-            <div class="stat-heading"><span>{$t("Dashboard.project_total")}</span><FolderKanban size={18} /></div>
-            <strong data-metric="projects">{projectsState === "ready" ? projects.length : "—"}</strong>
-            <p>{$t("Dashboard.project_total_description")}</p>
-          </article>
-          <article class="stat-card">
-            <div class="stat-heading green"><span>{$t("Dashboard.running")}</span><CheckCircle2 size={18} /></div>
-            <strong>{activeCount}</strong>
-            <p>{activePercent}% {$t("Dashboard.projects_healthy")}</p>
-          </article>
-          <article class="stat-card">
-            <div class="stat-heading amber"><span>{$t("Dashboard.paused")}</span><PauseCircle size={18} /></div>
-            <strong>{pausedCount}</strong>
-            <p>{otherCount > 0 ? `${otherCount} ${$t("Dashboard.projects_in_other_states")}` : $t("Dashboard.no_abnormal_status")}</p>
-          </article>
-          <article class="stat-card">
-            <div class="stat-heading blue"><span>{$t("Dashboard.cpu_usage")}</span><Cpu size={18} /></div>
-            <strong data-metric="cpu">{systemState === "ready" ? systemInfo?.cpu ?? "—" : "—"}</strong>
-            <p>{$t("Dashboard.cpu_usage_description")}</p>
-          </article>
-        </section>
-
-        <section class="overview-grid">
-          <article class="panel project-health-panel">
-            <div class="panel-heading">
-              <div><p class="panel-kicker">{$t("Dashboard.workspace_health")}</p><h2>{$t("Dashboard.project_runtime_status")}</h2></div>
-              <a href={resolve("/projects")}>{$t("Dashboard.view_all")} <ArrowUpRight size={13} /></a>
+          <div class="health-summary">
+            <div class="health-score">
+              <strong>{projects.length ? `${activePercent}%` : "—"}</strong>
+              <span>{$t("Dashboard.projects_healthy")}</span>
             </div>
-
-            <div class="health-summary">
-              <div class="health-score">
-                <strong>{projects.length ? `${activePercent}%` : "—"}</strong>
-                <span>{$t("Dashboard.projects_healthy")}</span>
-              </div>
-              <div class="health-visual">
-                {#if projects.length > 0}
-                  <div class="health-track" aria-label={`${activePercent}% ${$t("Dashboard.projects_healthy")}`}>
-                    <span class="health-active" style:width={`${activePercent}%`}></span>
-                    <span class="health-paused" style:width={`${Math.round((pausedCount / projects.length) * 100)}%`}></span>
-                  </div>
-                {/if}
-                <div class="health-legend">
-                  <span><i class="dot-active"></i>{$t("Dashboard.running")} <b>{activeCount}</b></span>
-                  <span><i class="dot-paused"></i>{$t("Dashboard.paused")} <b>{pausedCount}</b></span>
-                  <span><i class="dot-other"></i>{$t("Dashboard.other")} <b>{otherCount}</b></span>
+            <div class="health-visual">
+              {#if projects.length > 0}
+                <div class="health-track" aria-label={`${activePercent}% ${$t("Dashboard.projects_healthy")}`}>
+                  <span class="health-active" style:width={`${activePercent}%`}></span>
+                  <span class="health-paused" style:width={`${Math.round((pausedCount / projects.length) * 100)}%`}></span>
                 </div>
+              {/if}
+              <div class="health-legend">
+                <span><i class="dot-active"></i>{$t("Dashboard.running")} <b>{activeCount}</b></span>
+                <span><i class="dot-paused"></i>{$t("Dashboard.paused")} <b>{pausedCount}</b></span>
+                <span><i class="dot-other"></i>{$t("Dashboard.other")} <b>{otherCount}</b></span>
               </div>
             </div>
+          </div>
 
-            <div class="health-footnote">
-              <ShieldCheck size={15} />
-              <span>{$t("Dashboard.management_api_reading")}</span>
-            </div>
-          </article>
+          <div class="health-footnote">
+            <ShieldCheck size={15} />
+            <span>{$t("Dashboard.management_api_reading")}</span>
+          </div>
+        </article>
 
-          <article class="panel system-panel">
-            <div class="panel-heading">
-              <div><p class="panel-kicker">{$t("Dashboard.infrastructure")}</p><h2>{$t("Dashboard.system_runtime")}</h2></div>
-              <Activity size={17} />
-            </div>
+        <article class="panel system-panel">
+          <div class="panel-heading">
+            <div><p class="panel-kicker">{$t("Dashboard.infrastructure")}</p><h2>{$t("Dashboard.system_runtime")}</h2></div>
+            <button
+              type="button"
+              class="host-toggle"
+              aria-expanded={hostDetailsExpanded || systemState === "error"}
+              onclick={() => (hostDetailsExpanded = !hostDetailsExpanded)}
+            >
+              <span>{hostDetailsExpanded ? $t("ProjectOverview.root_host_details_hide") : $t("ProjectOverview.root_host_details_show")}</span>
+              {#if hostDetailsExpanded || systemState === "error"}<ChevronUp size={13} />{:else}<ChevronDown size={13} />{/if}
+            </button>
+          </div>
+
+          <div class="host-compact-row">
+            <span><Server size={13} /> {systemInfo?.version ?? "—"}</span>
+            <span><Clock3 size={13} /> {systemInfo?.uptime ?? "—"}</span>
+          </div>
+
+          {#if hostDetailsExpanded || systemState === "error"}
             <dl>
               <div><dt><Clock3 size={14} />{$t("Dashboard.uptime")}</dt><dd>{systemInfo?.uptime ?? "—"}</dd></div>
               <div><dt><Cpu size={14} />CPU</dt><dd>{systemInfo?.cpu ?? "—"}</dd></div>
               <div><dt><HardDrive size={14} />{$t("Dashboard.memory")}</dt><dd>{systemInfo?.memory ?? "—"}</dd></div>
               <div><dt><Server size={14} />{$t("Dashboard.version")}</dt><dd>{systemInfo?.version ?? "—"}</dd></div>
             </dl>
-            <a class="system-link" href={resolve("/platform/monitoring")}>{$t("Dashboard.open_monitoring")} <ArrowRight size={13} /></a>
-          </article>
-        </section>
+          {/if}
+          <a class="system-link" href={resolve("/platform/monitoring")}>{$t("Dashboard.open_monitoring")} <ArrowRight size={13} /></a>
+        </article>
+      </section>
 
-        <section class="panel projects-panel">
-          <div class="panel-heading projects-heading">
-            <div><p class="panel-kicker">{$t("Dashboard.projects")}</p><h2>{$t("Dashboard.recent_projects")}</h2></div>
-            <span>{filteredProjects.length} {$t("Dashboard.projects")}</span>
-          </div>
-
-          {#if projectsState === "ready" && filteredProjects.length === 0}
-            <div class="empty-state">
-              <FolderKanban size={30} />
-              <strong>{projects.length === 0 ? $t("Dashboard.no_projects") : $t("Dashboard.no_matching_projects")}</strong>
-              <p>{projects.length === 0 ? $t("Dashboard.no_projects_description") : $t("Dashboard.no_matching_projects_description")}</p>
-              {#if projects.length === 0}
-                <button class="primary-button" type="button" onclick={() => goto(resolve("/projects/create"))}><Plus size={14} /> {$t("Dashboard.create_first_project")}</button>
-              {:else}
-                <button class="text-button" type="button" onclick={() => (searchQuery = "")}>{$t("Dashboard.clear_search")}</button>
+      <section class="panel projects-panel">
+        <div class="panel-heading projects-heading">
+          <div><p class="panel-kicker">{$t("Dashboard.nav_projects")}</p><h2>{$t("Dashboard.recent_projects")}</h2></div>
+          <div class="projects-controls">
+            <div class="status-pills" role="group" aria-label={$t("Dashboard.status")}>
+              <button type="button" class:active={statusFilter === "all"} onclick={() => (statusFilter = "all")}>
+                {$t("ProjectOverview.root_all")} ({projects.length})
+              </button>
+              <button type="button" class:active={statusFilter === "active"} onclick={() => (statusFilter = "active")}>
+                {$t("Dashboard.running")} ({activeCount})
+              </button>
+              <button type="button" class:active={statusFilter === "paused"} onclick={() => (statusFilter = "paused")}>
+                {$t("Dashboard.paused")} ({pausedCount})
+              </button>
+              {#if otherCount > 0}
+                <button type="button" class:active={statusFilter === "other"} onclick={() => (statusFilter = "other")}>
+                  {$t("Dashboard.other")} ({otherCount})
+                </button>
               {/if}
             </div>
-          {:else if filteredProjects.length > 0}
-            <div class="table-wrap">
-              <table>
-              <thead><tr><th>{$t("Dashboard.project")}</th><th>{$t("Dashboard.region")}</th><th>{$t("Dashboard.database")}</th><th>{$t("Dashboard.status")}</th><th>{$t("Dashboard.created_at")}</th><th><span class="sr-only">{$t("Dashboard.open_project")}</span></th></tr></thead>
-                <tbody>
-                  {#each filteredProjects.slice(0, 6) as project (project.ref)}
-                    <tr data-project-ref={project.ref}>
-                      <td data-label={$t("Dashboard.project")}>
-                        <a class="project-identity" href={resolve("/project/[ref]", { ref: project.ref })}>
-                          <span class="project-mark">{project.name.charAt(0).toUpperCase()}</span>
-                          <span><strong>{project.name}</strong><small>{project.ref}</small></span>
-                        </a>
-                      </td>
-                      <td data-label={$t("Dashboard.region")}>{project.region || $t("Dashboard.local_region")}</td>
-                      <td data-label={$t("Dashboard.database")}><code>{project.ref}</code></td>
-                      <td data-label={$t("Dashboard.status")}><span class="status-pill {statusClass(project.status)}" title={project.status}>{projectStatusLabel(project.status)}</span></td>
-                      <td data-label={$t("Dashboard.created_at")}>{project.created_at}</td>
-                      <td class="open-cell"><a title={`${$t("Dashboard.open_project")} ${project.name}`} aria-label={`${$t("Dashboard.open_project")} ${project.name}`} href={resolve("/project/[ref]", { ref: project.ref })}><ArrowUpRight size={15} /></a></td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
-        </section>
+            <span class="project-count">{filteredProjects.length} {$t("Dashboard.projects")}</span>
+          </div>
+        </div>
+
+        {#if projectsState === "ready" && filteredProjects.length === 0}
+          <div class="empty-state">
+            <FolderKanban size={30} />
+            <strong>{projects.length === 0 ? $t("Dashboard.no_projects") : $t("Dashboard.no_matching_projects")}</strong>
+            <p>{projects.length === 0 ? $t("Dashboard.no_projects_description") : $t("Dashboard.no_matching_projects_description")}</p>
+            {#if projects.length === 0}
+              <button class="primary-button" type="button" onclick={() => goto(resolve("/projects/create"))}><Plus size={14} /> {$t("Dashboard.create_first_project")}</button>
+            {:else}
+              <button class="text-button" type="button" onclick={() => { searchQuery = ""; statusFilter = "all"; }}>{$t("Dashboard.clear_search")}</button>
+            {/if}
+          </div>
+        {:else if filteredProjects.length > 0}
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>{$t("Dashboard.project")}</th>
+                  <th>{$t("Dashboard.region")}</th>
+                  <th>{$t("ProjectOverview.root_quick_jump")}</th>
+                  <th>{$t("Dashboard.status")}</th>
+                  <th>{$t("Dashboard.created_at")}</th>
+                  <th><span class="sr-only">{$t("Dashboard.open_project")}</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each filteredProjects.slice(0, 6) as project (project.ref)}
+                  <tr data-project-ref={project.ref}>
+                    <td data-label={$t("Dashboard.project")}>
+                      <a class="project-identity" href={resolve("/project/[ref]", { ref: project.ref })}>
+                        <span class="project-mark">{project.name.charAt(0).toUpperCase()}</span>
+                        <span><strong>{project.name}</strong><small>{project.ref}</small></span>
+                      </a>
+                    </td>
+                    <td data-label={$t("Dashboard.region")}>{project.region || $t("Dashboard.local_region")}</td>
+                    <td data-label={$t("ProjectOverview.root_quick_jump")}>
+                      <div class="quick-jump-group">
+                        <a href={resolve("/project/[ref]/sql", { ref: project.ref })}><Code2 size={12} />{$t("ProjectOverview.root_quick_sql")}</a>
+                        <a href={resolve("/project/[ref]/tables", { ref: project.ref })}><Table size={12} />{$t("ProjectOverview.root_quick_tables")}</a>
+                        <a href={resolve("/project/[ref]/auth", { ref: project.ref })}><Users size={12} />{$t("ProjectOverview.root_quick_auth")}</a>
+                        <a href={resolve("/project/[ref]/logs", { ref: project.ref })}><ScrollText size={12} />{$t("ProjectOverview.root_quick_logs")}</a>
+                      </div>
+                    </td>
+                    <td data-label={$t("Dashboard.status")}><span class="status-pill {statusClass(project.status)}" title={project.status}>{projectStatusLabel(project.status)}</span></td>
+                    <td data-label={$t("Dashboard.created_at")} title={project.created_at}><span class="timestamp-cell">{project.created_at}</span></td>
+                    <td class="open-cell"><a title={`${$t("Dashboard.open_project")} ${project.name}`} aria-label={`${$t("Dashboard.open_project")} ${project.name}`} href={resolve("/project/[ref]", { ref: project.ref })}><ArrowUpRight size={15} /></a></td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </section>
     </div>
   </main>
 </div>
@@ -342,13 +419,13 @@
 
   .console-shell {
     --ink: #1c1c1c;
-    --muted: #6f6f6b;
+    --muted: #5e5e5a;
     --border: #dededb;
     --soft-border: #e9e9e6;
     --panel: #ffffff;
     --canvas: #f7f7f6;
     --sidebar: #171717;
-    --sidebar-muted: #a5a5a1;
+    --sidebar-muted: #b4b4af;
     --green: #2e7d5b;
     --green-bright: #3ecf8e;
     display: flex;
@@ -413,34 +490,35 @@
   }
 
   .brand-lockup strong {
-    font-size: 15px;
+    font-size: 16px;
     letter-spacing: -0.02em;
   }
 
   .brand-lockup small {
     margin-top: 2px;
-    color: #858581;
-    font-size: 9px;
+    color: #9b9b96;
+    font-size: 11px;
   }
 
   .sidebar-nav {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
   }
 
   .sidebar-nav a {
+    position: relative;
     display: flex;
     align-items: center;
-    min-height: 36px;
+    min-height: 38px;
     gap: 10px;
-    padding: 0 10px;
+    padding: 0 11px;
     color: var(--sidebar-muted);
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 560;
+    border-radius: 5px;
+    font-size: 13px;
+    font-weight: 500;
     text-decoration: none;
   }
 
@@ -470,25 +548,25 @@
 
   .workspace-strip {
     display: grid;
-    grid-template-columns: 30px 1fr auto;
+    grid-template-columns: 32px 1fr auto;
     align-items: center;
     gap: 9px;
-    padding: 8px;
+    padding: 9px;
     color: #dfdfdc;
     background: #202020;
     border: 1px solid #343433;
-    border-radius: 5px;
+    border-radius: 6px;
   }
 
   .workspace-avatar {
     display: grid;
     place-items: center;
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     color: #bff1d7;
     background: #244437;
-    border-radius: 4px;
-    font-size: 9px;
+    border-radius: 5px;
+    font-size: 11px;
     font-weight: 800;
   }
 
@@ -500,15 +578,15 @@
 
   .workspace-strip strong {
     overflow: hidden;
-    font-size: 9px;
+    font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .workspace-strip small {
     margin-top: 2px;
-    color: #858581;
-    font-size: 8px;
+    color: #9b9b96;
+    font-size: 11px;
   }
 
   .workspace-strip > :global(svg) {
@@ -535,21 +613,21 @@
   }
 
   .context-icon {
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     color: #256c4d;
     background: #ebf6f0;
     border-color: #cde6d9;
   }
 
   .topbar-context strong {
-    font-size: 11px;
+    font-size: 14px;
   }
 
   .topbar-context small {
-    margin-top: 2px;
+    margin-top: 1px;
     color: var(--muted);
-    font-size: 9px;
+    font-size: 11px;
   }
 
   .topbar-actions {
@@ -560,15 +638,15 @@
 
   .search-field {
     display: grid;
-    grid-template-columns: auto minmax(120px, 230px) auto;
+    grid-template-columns: auto minmax(140px, 240px) auto;
     align-items: center;
     gap: 7px;
-    height: 34px;
-    padding: 0 7px 0 10px;
-    color: #787874;
+    height: 36px;
+    padding: 0 8px 0 10px;
+    color: #6b6b67;
     background: #f9f9f8;
     border: 1px solid #d9d9d6;
-    border-radius: 4px;
+    border-radius: 5px;
   }
 
   .search-field:focus-within {
@@ -583,34 +661,35 @@
     background: transparent;
     border: 0;
     outline: none;
-    font-size: 11px;
+    font-size: 13px;
   }
 
   .search-field kbd {
     padding: 2px 5px;
-    color: #858581;
+    color: #70706b;
     background: #ffffff;
     border: 1px solid #d9d9d6;
     border-bottom-width: 2px;
     border-radius: 3px;
-    font-size: 8px;
+    font-size: 10px;
   }
 
   .primary-button,
+  .secondary-action-button,
   .refresh-button,
   .text-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 34px;
+    min-height: 36px;
     gap: 6px;
-    border-radius: 4px;
-    font-size: 10px;
-    font-weight: 650;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
   }
 
   .primary-button {
-    padding: 0 13px;
+    padding: 0 14px;
     color: #ffffff;
     background: #24704f;
     border: 1px solid #1d6144;
@@ -621,9 +700,20 @@
     background: #1f6247;
   }
 
+  .secondary-action-button {
+    padding: 0 12px;
+    color: #343431;
+    background: #ffffff;
+    border: 1px solid #d9d9d6;
+  }
+
+  .secondary-action-button:hover {
+    background: #f4f4f2;
+  }
+
   .refresh-button {
-    width: 34px;
-    color: #646460;
+    width: 36px;
+    color: #575752;
     background: #ffffff;
     border: 1px solid #d9d9d6;
   }
@@ -636,7 +726,7 @@
   .console-canvas {
     width: min(1440px, 100%);
     margin: 0 auto;
-    padding: 36px clamp(20px, 3.2vw, 48px) 52px;
+    padding: 28px clamp(20px, 3vw, 44px) 48px;
   }
 
   .page-intro {
@@ -644,16 +734,16 @@
     align-items: flex-end;
     justify-content: space-between;
     gap: 24px;
-    margin-bottom: 24px;
+    margin-bottom: 20px;
   }
 
   .eyebrow,
   .panel-kicker {
-    margin: 0 0 7px;
-    color: #777772;
-    font-size: 8px;
-    font-weight: 750;
-    letter-spacing: 0.12em;
+    margin: 0 0 6px;
+    color: #6b6b66;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
   }
 
@@ -664,8 +754,8 @@
   }
 
   .eyebrow span {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     background: var(--green-bright);
     border-radius: 50%;
     box-shadow: 0 0 0 3px #dff3e9;
@@ -678,44 +768,26 @@
 
   .page-intro h1 {
     margin: 0;
-    font-size: clamp(30px, 3.4vw, 46px);
-    font-weight: 620;
-    line-height: 1.05;
-    letter-spacing: -0.045em;
+    font-size: clamp(26px, 2.8vw, 34px);
+    font-weight: 650;
+    line-height: 1.15;
+    letter-spacing: -0.03em;
   }
 
   .page-intro > div:first-child > p:last-child {
-    margin: 8px 0 0;
+    margin: 6px 0 0;
     color: var(--muted);
-    font-size: 11px;
-  }
-
-  .runtime-badge {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 9px;
-    color: #656560;
-    background: #ffffff;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    font-size: 9px;
-  }
-
-  .runtime-badge strong {
-    color: #245f46;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 9px;
+    font-size: 13.5px;
   }
 
   .loading-state {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 360px;
+    min-height: 200px;
     gap: 9px;
     color: var(--muted);
-    font-size: 11px;
+    font-size: 13px;
   }
 
   .spin {
@@ -727,12 +799,12 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
-    padding: 10px 12px;
+    padding: 10px 14px;
     color: #8f3e39;
     background: #fff5f3;
     border: 1px solid #edcfca;
-    border-radius: 4px;
-    font-size: 10px;
+    border-radius: 5px;
+    font-size: 12.5px;
   }
 
   .error-banner button {
@@ -746,30 +818,30 @@
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
-    margin-bottom: 10px;
+    gap: 12px;
+    margin-bottom: 12px;
   }
 
   .stat-card,
   .panel {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 5px;
-    box-shadow: 0 1px 1px rgba(20, 30, 25, 0.025);
+    border-radius: 6px;
+    box-shadow: 0 1px 2px rgba(20, 30, 25, 0.03);
   }
 
   .stat-card {
-    min-height: 126px;
-    padding: 16px;
+    min-height: 122px;
+    padding: 16px 18px;
   }
 
   .stat-heading {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    color: #646460;
-    font-size: 9px;
-    font-weight: 650;
+    color: #5a5a55;
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .stat-heading :global(svg) {
@@ -782,29 +854,29 @@
 
   .stat-card > strong {
     display: block;
-    margin-top: 17px;
-    font-size: 27px;
-    font-weight: 610;
-    letter-spacing: -0.04em;
+    margin-top: 12px;
+    font-size: 28px;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
   }
 
   .stat-card p {
-    margin: 7px 0 0;
-    color: #83837e;
-    font-size: 9px;
+    margin: 6px 0 0;
+    color: #70706b;
+    font-size: 12px;
   }
 
   .overview-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.55fr) minmax(310px, 0.75fr);
-    gap: 10px;
-    margin-bottom: 10px;
+    grid-template-columns: minmax(0, 1.5fr) minmax(320px, 0.85fr);
+    gap: 12px;
+    margin-bottom: 12px;
   }
 
   .project-health-panel,
   .system-panel {
-    min-height: 280px;
-    padding: 18px;
+    padding: 18px 20px;
   }
 
   .panel-heading {
@@ -816,27 +888,29 @@
 
   .panel-heading h2 {
     margin: 0;
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 650;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.015em;
   }
 
-  .panel-heading > a {
+  .panel-heading > a,
+  .host-toggle {
     display: inline-flex;
     align-items: center;
-    min-height: 28px;
+    min-height: 30px;
     gap: 5px;
-    padding: 0 8px;
-    color: #575752;
+    padding: 0 10px;
+    color: #4b4b47;
     background: #ffffff;
     border: 1px solid #dededb;
-    border-radius: 4px;
-    font-size: 9px;
-    font-weight: 650;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
     text-decoration: none;
   }
 
-  .panel-heading > a:hover {
+  .panel-heading > a:hover,
+  .host-toggle:hover {
     color: #246b4c;
     background: #f2f8f4;
     border-color: #bedbc9;
@@ -844,38 +918,38 @@
 
   .health-summary {
     display: grid;
-    grid-template-columns: 110px 1fr;
+    grid-template-columns: 118px 1fr;
     align-items: center;
-    gap: 28px;
-    margin-top: 34px;
+    gap: 24px;
+    margin-top: 22px;
   }
 
   .health-score {
     display: flex;
     flex-direction: column;
-    padding-right: 22px;
+    padding-right: 18px;
     border-right: 1px solid var(--soft-border);
   }
 
   .health-score strong {
-    font-size: 35px;
-    font-weight: 620;
+    font-size: 34px;
+    font-weight: 650;
     line-height: 1;
-    letter-spacing: -0.055em;
+    letter-spacing: -0.04em;
   }
 
   .health-score span {
     margin-top: 7px;
     color: var(--muted);
-    font-size: 9px;
+    font-size: 12px;
   }
 
   .health-track {
     display: flex;
-    height: 8px;
+    height: 9px;
     overflow: hidden;
     background: #eeeeeb;
-    border-radius: 2px;
+    border-radius: 3px;
   }
 
   .health-track span {
@@ -889,21 +963,21 @@
   .health-legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px;
-    margin-top: 13px;
-    color: #777772;
-    font-size: 9px;
+    gap: 16px;
+    margin-top: 12px;
+    color: #5f5f5a;
+    font-size: 12px;
   }
 
   .health-legend span {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
   }
 
   .health-legend i {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
   }
 
@@ -912,30 +986,50 @@
   .dot-other { background: #aaa9a4; }
 
   .health-legend b {
-    color: #343431;
+    color: #262624;
   }
 
   .health-footnote {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: 32px;
-    padding: 9px 10px;
-    color: #617069;
+    margin-top: 20px;
+    padding: 9px 11px;
+    color: #4f6158;
     background: #f5f8f5;
-    border-left: 2px solid #47a476;
-    font-size: 9px;
+    border-left: 3px solid #47a476;
+    font-size: 12px;
+  }
+
+  .host-compact-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-top: 16px;
+    padding: 10px 12px;
+    background: #f8f8f6;
+    border: 1px solid var(--soft-border);
+    border-radius: 5px;
+    color: #3d3d3a;
+    font-size: 12.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .host-compact-row span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .system-panel dl {
-    margin: 18px 0 0;
+    margin: 12px 0 0;
   }
 
   .system-panel dl > div {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    min-height: 39px;
+    min-height: 36px;
     gap: 12px;
     border-bottom: 1px solid var(--soft-border);
   }
@@ -944,15 +1038,15 @@
     display: flex;
     align-items: center;
     gap: 7px;
-    color: #6e6e69;
-    font-size: 9px;
+    color: #5e5e5a;
+    font-size: 12px;
   }
 
   .system-panel dd {
     margin: 0;
-    color: #31312e;
-    font-size: 9px;
-    font-weight: 650;
+    color: #282825;
+    font-size: 12.5px;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
 
@@ -960,27 +1054,61 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    margin-top: 13px;
+    margin-top: 14px;
     color: #286c4e;
-    font-size: 9px;
-    font-weight: 700;
+    font-size: 12.5px;
+    font-weight: 650;
     text-decoration: none;
   }
 
   .projects-heading {
     align-items: center;
-    padding: 16px 18px 13px;
+    padding: 16px 20px 14px;
     border-bottom: 1px solid var(--border);
   }
 
-  .projects-heading > span {
-    color: #80807b;
-    font-size: 8px;
+  .projects-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .status-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 3px;
+    background: #f4f4f1;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+
+  .status-pills button {
+    padding: 4px 10px;
+    color: #5e5e5a;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 550;
+  }
+
+  .status-pills button.active {
+    color: #1c1c1c;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+
+  .project-count {
+    color: #6b6b66;
+    font-size: 12px;
+    font-weight: 500;
   }
 
   .table-wrap {
     width: 100%;
-    overflow: hidden;
+    overflow-x: auto;
   }
 
   table {
@@ -990,31 +1118,31 @@
   }
 
   th {
-    height: 36px;
-    padding: 0 13px;
-    color: #7b7b76;
+    height: 38px;
+    padding: 0 14px;
+    color: #64645f;
     background: #f8f8f7;
     border-bottom: 1px solid var(--border);
-    font-size: 8px;
-    font-weight: 750;
-    letter-spacing: 0.08em;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
     text-align: left;
     text-transform: uppercase;
   }
 
-  th:nth-child(1) { width: 27%; }
+  th:nth-child(1) { width: 24%; }
   th:nth-child(2) { width: 13%; }
-  th:nth-child(3) { width: 18%; }
-  th:nth-child(4) { width: 15%; }
-  th:nth-child(5) { width: 18%; }
-  th:nth-child(6) { width: 44px; }
+  th:nth-child(3) { width: 26%; }
+  th:nth-child(4) { width: 12%; }
+  th:nth-child(5) { width: 19%; }
+  th:nth-child(6) { width: 48px; }
 
   td {
     height: 62px;
-    padding: 8px 13px;
-    color: #555550;
+    padding: 8px 14px;
+    color: #464642;
     border-bottom: 1px solid var(--soft-border);
-    font-size: 9px;
+    font-size: 12.5px;
   }
 
   tbody tr:last-child td {
@@ -1029,7 +1157,7 @@
     display: flex;
     align-items: center;
     min-width: 0;
-    gap: 9px;
+    gap: 10px;
     color: inherit;
     text-decoration: none;
   }
@@ -1043,9 +1171,9 @@
     color: #286c4e;
     background: #ebf5ef;
     border: 1px solid #cae3d5;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 750;
+    border-radius: 5px;
+    font-size: 13px;
+    font-weight: 700;
   }
 
   .project-identity > span:last-child {
@@ -1056,42 +1184,65 @@
 
   .project-identity strong {
     overflow: hidden;
-    color: #292926;
-    font-size: 10px;
+    color: #222220;
+    font-size: 13px;
+    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .project-identity small {
-    margin-top: 3px;
+    margin-top: 2px;
     overflow: hidden;
-    color: #888883;
+    color: #70706b;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 9px;
+    font-size: 11px;
     line-height: 1.3;
-    letter-spacing: 0;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  td code {
-    padding: 2px 4px;
-    color: #555550;
-    background: #f4f4f2;
-    border: 1px solid #e3e3df;
-    border-radius: 3px;
-    font-size: 8px;
+  .quick-jump-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .quick-jump-group a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    color: #3a3a36;
+    background: #f5f5f3;
+    border: 1px solid #e2e2de;
+    border-radius: 4px;
+    font-size: 11.5px;
+    font-weight: 550;
+    text-decoration: none;
+  }
+
+  .quick-jump-group a:hover {
+    color: #1f6247;
+    background: #eaf5ef;
+    border-color: #b7dec9;
+  }
+
+  .timestamp-cell {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    color: #6b6b66;
   }
 
   .status-pill {
     display: inline-flex;
     align-items: center;
-    min-height: 22px;
-    padding: 0 7px;
+    min-height: 24px;
+    padding: 0 9px;
     border: 1px solid;
     border-radius: 999px;
-    font-size: 8px;
-    font-weight: 680;
+    font-size: 11.5px;
+    font-weight: 600;
     text-transform: capitalize;
   }
 
@@ -1106,10 +1257,10 @@
   .open-cell a {
     display: inline-grid;
     place-items: center;
-    width: 28px;
-    height: 28px;
-    color: #777772;
-    border-radius: 3px;
+    width: 30px;
+    height: 30px;
+    color: #5e5e5a;
+    border-radius: 4px;
   }
 
   .open-cell a:hover {
@@ -1122,27 +1273,27 @@
     align-items: center;
     flex-direction: column;
     padding: 44px 20px;
-    color: #777772;
+    color: #6b6b66;
     text-align: center;
   }
 
   .empty-state :global(svg) {
     margin-bottom: 10px;
-    color: #a2a29d;
+    color: #9e9e99;
   }
 
   .empty-state strong {
-    color: #343431;
-    font-size: 11px;
+    color: #2e2e2b;
+    font-size: 14px;
   }
 
   .empty-state p {
-    margin: 5px 0 14px;
-    font-size: 9px;
+    margin: 6px 0 14px;
+    font-size: 12.5px;
   }
 
   .text-button {
-    padding: 0 10px;
+    padding: 0 12px;
     color: #246b4c;
     background: #f4f8f5;
     border: 1px solid #c8dfd2;
@@ -1167,7 +1318,6 @@
   @media (max-width: 1080px) {
     .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .overview-grid { grid-template-columns: 1fr; }
-    .system-panel { min-height: auto; }
   }
 
   @media (max-width: 800px) {
@@ -1207,20 +1357,18 @@
       padding: 11px 15px;
     }
 
-    .topbar-actions { width: 100%; }
+    .topbar-actions { width: 100%; flex-wrap: wrap; }
     .search-field { grid-template-columns: auto minmax(0, 1fr); flex: 1; }
     .search-field kbd { display: none; }
-    .console-canvas { padding: 28px 15px 42px; }
+    .console-canvas { padding: 24px 15px 40px; }
   }
 
   @media (max-width: 620px) {
     .stats-grid { grid-template-columns: 1fr; }
 
     .page-intro { align-items: flex-start; flex-direction: column; gap: 12px; }
-    .runtime-badge { align-self: flex-start; }
     .health-summary { grid-template-columns: 1fr; gap: 17px; }
     .health-score { padding: 0 0 15px; border-right: 0; border-bottom: 1px solid var(--soft-border); }
-    .health-footnote { margin-top: 20px; }
 
     table,
     tbody,
@@ -1251,10 +1399,10 @@
     td::before {
       content: attr(data-label);
       margin-right: 14px;
-      color: #80807b;
-      font-size: 8px;
-      font-weight: 750;
-      letter-spacing: 0.07em;
+      color: #6e6e69;
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
     }
 
@@ -1262,12 +1410,6 @@
     td:first-child::before, .open-cell::before { display: none; }
     .project-identity { width: 100%; text-align: left; }
     .open-cell { justify-content: flex-end; }
-  }
-
-  @media (max-width: 420px) {
-    .topbar-context small { display: none; }
-    .primary-button { padding: 0 10px; }
-    .page-intro h1 { font-size: 34px; }
   }
 
   @media (prefers-reduced-motion: reduce) {

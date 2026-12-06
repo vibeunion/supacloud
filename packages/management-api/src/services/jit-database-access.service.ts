@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { config } from "../config";
 import { getProjectDb, resolveDbName, sql } from "../db";
 import { logger } from "../utils/logger";
+import { ensureProjectAwakeForDirectDb } from "./scale-to-zero-runtime";
 import {
   JitDatabaseGateway,
   normalizeAllowedNetworks,
@@ -33,6 +34,14 @@ export const jitDatabaseGateway = new JitDatabaseGateway(
   config.pgPort,
   config.jitDatabaseGatewayEngine === "rust" ? config.jitDatabaseGatewayControlUrl : undefined,
   config.jitDatabaseGatewayControlToken,
+  async (projectRef: string) => {
+    try {
+      const result = await ensureProjectAwakeForDirectDb(projectRef);
+      return result.allowed;
+    } catch {
+      return false;
+    }
+  },
 );
 let schemaReady: Promise<void> | null = null;
 
@@ -514,6 +523,14 @@ export const jitDatabaseAccessService = {
   async issueCredential(ref: string, input: { user_id: string; role: string }) {
     await ensureSchema();
     const role = normalizeJitRole(input.role);
+    const awake = await ensureProjectAwakeForDirectDb(ref);
+    if (!awake.allowed) {
+      throw new JitDatabaseAccessError(
+        "Project is sleeping and wake_on_request is disabled",
+        503,
+        "project_sleeping",
+      );
+    }
     const parentRef = await resolveParentProjectRef(ref);
     return withJitProjectLocks([ref, parentRef], async (tx) => {
       const lockedParentRef = await resolveParentProjectRef(ref, tx);
@@ -566,7 +583,13 @@ export const jitDatabaseAccessService = {
         `;
         if (gatewayPort !== null) {
           try {
-            await jitDatabaseGateway.bind({ credentialId, port: gatewayPort, expiresAt, allowedNetworks });
+            await jitDatabaseGateway.bind({
+              credentialId,
+              projectRef: ref,
+              port: gatewayPort,
+              expiresAt,
+              allowedNetworks,
+            });
           } catch (error) {
             throw new JitDatabaseAccessError(
               `JIT database gateway could not bind port ${gatewayPort}: ${error instanceof Error ? error.message : String(error)}`,
@@ -625,6 +648,7 @@ export const jitDatabaseAccessService = {
       try {
         await jitDatabaseGateway.bind({
           credentialId: String(credential.id),
+          projectRef: String(credential.project_ref),
           port: Number(credential.gateway_port),
           expiresAt: new Date(credential.expires_at as Date),
           allowedNetworks: parseStoredNetworks(credential.allowed_networks),

@@ -49,6 +49,23 @@ describe("embedded Edge Runtime process boundary", () => {
     expect(buildEdgeRuntimeChildEnv({ ...budget, UNRELATED_HOST_SECRET: "not-inherited" }, {})).toEqual(budget);
   });
 
+  test("forwards OTLP telemetry env vars while keeping DB and master credentials excluded", () => {
+    const telemetry = {
+      SUPACLOUD_TRACE_SAMPLE_RATE: "0.25",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318",
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://127.0.0.1:4318/v1/traces",
+      OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer%20otel",
+      OTEL_SERVICE_NAME: "supacloud-edge-runtime",
+      SUPACLOUD_OTLP_BATCH_SIZE: "32",
+    };
+    expect(buildEdgeRuntimeChildEnv({
+      ...telemetry,
+      DATABASE_URL: "postgresql://secret",
+      PGPASSWORD: "secret",
+      MASTER_TOKEN: "secret",
+    }, {})).toEqual(telemetry);
+  });
+
   test("rejects an empty runtime user when Management API runs as root", () => {
     expect(() => buildEdgeRuntimeCommand("/opt/supacloud/edge-runtime/server.ts", {
       bunPath: "/usr/local/bin/bun",

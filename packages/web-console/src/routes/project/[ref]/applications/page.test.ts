@@ -47,6 +47,7 @@ test("compiled application dashboard fences scope races, partial errors, paginat
     Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
     Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent,
     getComputedStyle: window.getComputedStyle.bind(window), MutationObserver: window.MutationObserver,
+    customElements: window.customElements,
     requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
   });
   const output = join(tmpdir(), `application-dashboard-${crypto.randomUUID()}.mjs`);

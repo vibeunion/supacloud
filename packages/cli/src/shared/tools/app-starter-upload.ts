@@ -90,9 +90,18 @@ GRANT SELECT (subject,enabled,can_approve,storage_subject) ON public.starter_mem
 DROP POLICY IF EXISTS starter_member_read ON public.starter_members;
 CREATE POLICY starter_member_read ON public.starter_members FOR SELECT TO authenticated
   USING (subject=COALESCE(NULLIF(auth.jwt()->>'external_sub',''),auth.jwt()->>'sub') AND storage_subject=auth.uid());
+DROP POLICY IF EXISTS starter_member_storage_fence ON public.starter_members;
+CREATE POLICY starter_member_storage_fence ON public.starter_members AS RESTRICTIVE FOR SELECT TO authenticated
+  USING (subject=COALESCE(NULLIF(auth.jwt()->>'external_sub',''),auth.jwt()->>'sub') AND storage_subject=auth.uid());
 GRANT SELECT ON public.starter_reviews TO authenticated;
 DROP POLICY IF EXISTS starter_review_read ON public.starter_reviews;
 CREATE POLICY starter_review_read ON public.starter_reviews FOR SELECT TO authenticated
+  USING (owner_id=COALESCE(NULLIF(auth.jwt()->>'external_sub',''),auth.jwt()->>'sub') AND EXISTS (
+    SELECT 1 FROM public.starter_members m WHERE m.subject=owner_id
+      AND m.enabled AND m.can_approve AND m.storage_subject=auth.uid()
+  ));
+DROP POLICY IF EXISTS starter_review_storage_fence ON public.starter_reviews;
+CREATE POLICY starter_review_storage_fence ON public.starter_reviews AS RESTRICTIVE FOR SELECT TO authenticated
   USING (owner_id=COALESCE(NULLIF(auth.jwt()->>'external_sub',''),auth.jwt()->>'sub') AND EXISTS (
     SELECT 1 FROM public.starter_members m WHERE m.subject=owner_id
       AND m.enabled AND m.can_approve AND m.storage_subject=auth.uid()

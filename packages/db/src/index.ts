@@ -42,7 +42,9 @@ export {
 } from './catalog.js';
 
 export {
+  normalizePgPolicyExpr,
   reconcileModule,
+  reconcilePolicyRls,
   splitQualifiedName,
   type ReconcileIssue,
   type ReconcileReport,

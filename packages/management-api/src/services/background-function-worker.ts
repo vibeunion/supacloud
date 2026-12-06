@@ -21,6 +21,7 @@ import {
 import { getAuthRuntimeDescriptor } from "./auth-runtime.service";
 import { parseTaskTraceparent, taskAttemptTrace } from "../utils/task-trace";
 import { recordBackgroundObservation } from "../utils/background-observability";
+import { recordManagementOtlpSpan } from "../utils/otlp-exporter";
 import { backgroundAttemptStore } from "./background-attempt.service";
 import type { BackgroundAttemptCompletion } from "../repositories/background-attempt-store";
 import { startBackgroundLeaseHeartbeat } from "../utils/background-lease-heartbeat";
@@ -515,11 +516,28 @@ export class BackgroundFunctionWorker {
       if (invocationRequest) recordBackgroundObservation((startedAt - new Date(task.created_at).valueOf()) / 1000, invocationStatus >= 400);
       if (parent?.flags === "01") {
         const origin = parseTaskTraceparent((task.payload?.trace as { traceparent?: string } | undefined)?.traceparent);
+        const durationMs = Math.max(0, Date.now() - startedAt);
         logger.info("[Trace] background attempt", {
           schema: "supacloud.trace-span.v1", projectRef: task.project_ref,
           traceId: parent.traceId, spanId: parent.spanId, parentSpanId: origin?.spanId ?? null,
           operation: "background.attempt", taskId: task.id, attempt: task.attempt || 1,
-          durationMs: Math.max(0, Date.now() - startedAt), status: invocationStatus,
+          durationMs, status: invocationStatus,
+        });
+        recordManagementOtlpSpan({
+          traceId: parent.traceId,
+          spanId: parent.spanId,
+          parentSpanId: origin?.spanId ?? null,
+          name: "background.attempt",
+          kind: "CONSUMER",
+          startTimeMs: startedAt,
+          endTimeMs: startedAt + durationMs,
+          statusCode: invocationStatus >= 400 ? "ERROR" : "OK",
+          attributes: {
+            "supacloud.project_ref": task.project_ref,
+            "supacloud.task_id": task.id,
+            "supacloud.attempt": task.attempt || 1,
+            "http.response.status_code": invocationStatus,
+          },
         });
       }
       // A duplicate start or uncertain commit must not remove a live owner's evidence.

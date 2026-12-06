@@ -9,8 +9,6 @@ export const STARTER_DATABASE_CONFIG = {
   auditConsumers: [],
   trustedHosts: ["src/host", "src/delivery-host.ts", "src/delivery-worker.ts"],
   role: "starter_review_http",
-  // Relation predicates and storage fences are reviewed SQL, not the emitted row projection.
-  policyRls: "deferred",
 };
 
 export const STARTER_DATABASE_MODEL = `datasource db {
@@ -126,12 +124,52 @@ export default defineDatabaseModule({
       tests: ["tests/database-governance.sql"],
     })),
     {
+      name: "starter_application_select", table: "public.starter_application", operation: "select",
+      roles: ["authenticated"], source: "migrations/001-review.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
+      name: "starter_reviews_select", table: "public.starter_reviews", operation: "select",
+      roles: ["authenticated"], source: "migrations/001-review.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
+      name: "starter_members_select", table: "public.starter_members", operation: "select",
+      roles: ["authenticated"], source: "migrations/001-review.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
+      name: "starter_attachments_select", table: "public.starter_attachments", operation: "select",
+      roles: ["authenticated"], source: "migrations/002-review-attachments.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
+      name: "starter_attachment_results_select", table: "public.starter_attachment_results", operation: "select",
+      roles: ["authenticated"], source: "migrations/002-review-attachments.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
+      name: "starter_attachment_retries_select", table: "public.starter_attachment_retries", operation: "select",
+      roles: ["authenticated"], source: "migrations/005-review-task-recovery.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
       name: "starter_member_read", table: "public.starter_members", operation: "select",
       roles: ["authenticated"], source: "migrations/003-review-uploads.sql",
       tests: ["tests/database-governance.sql"],
     },
     {
+      name: "starter_member_storage_fence", table: "public.starter_members", operation: "select",
+      roles: ["authenticated"], source: "migrations/003-review-uploads.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
       name: "starter_review_read", table: "public.starter_reviews", operation: "select",
+      roles: ["authenticated"], source: "migrations/003-review-uploads.sql",
+      tests: ["tests/database-governance.sql"],
+    },
+    {
+      name: "starter_review_storage_fence", table: "public.starter_reviews", operation: "select",
       roles: ["authenticated"], source: "migrations/003-review-uploads.sql",
       tests: ["tests/database-governance.sql"],
     },
@@ -152,7 +190,7 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid
       JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='public' AND c.relname=ANY(owned)) <> 20 THEN
+      WHERE n.nspname='public' AND c.relname=ANY(owned)) <> 28 THEN
     RAISE EXCEPTION 'Starter policy inventory changed; reconcile db/modules.ts';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('starter_review_http','starter_review_worker')
@@ -173,11 +211,13 @@ export const STARTER_DATABASE_GUIDE = `
 Maintain zenstack/schema.zmodel. Run \`bun run db:generate\` to compile model and RPC
 contracts; commit generated types with their sources. Do not introduce any/@ts-ignore
 to bypass model or contract diagnostics. \`bun run db:check\` compares
-fresh generation without writing files or opening a database. This starter sets
-\`policyRls\` to \`deferred\` because relation predicates and storage fences are reviewed
-SQL, not the authenticated row-policy projection. Command writes still use the shared
+fresh generation without writing files or opening a database. This starter projects
+ZModel row policies (including explicit \`@relation(fields, references)\` EXISTS
+predicates) into \`authenticated\` RLS statements and checks them against the
+migration ledger, while storage fences and runtime-role policies remain explicit
+reviewed migrations. Command writes still use the shared
 transaction, receipt and audit boundary, not unrestricted CRUD. SQL constraints, RPCs
-and RLS remain explicit reviewed migrations when the model language cannot express them.
+and additional restrictive fences remain explicit reviewed migrations.
 
 Use \`bun run db:plan\` to send the reviewed migration directory to the
 Management API for a remote, read-only plan. Review the returned digest, then run

@@ -2,7 +2,7 @@
   import { page } from "$app/state";
   import { resolve } from "$app/paths";
   import { t } from "svelte-i18n";
-import { Users, Package, Zap, Braces, Hash, FolderOpen, CalendarClock, Radio, Webhook, GitCommitVertical, Tag, ShieldCheck, HardDrive, Globe, Settings, Layers, FlaskConical, KeyRound, Workflow, ArrowUpCircle } from "lucide-svelte";
+import { Users, Package, Zap, Braces, Hash, FolderOpen, CalendarClock, Radio, Webhook, GitBranch, GitCommitVertical, GitFork, Tag, ShieldCheck, HardDrive, Globe, Settings, Layers, FlaskConical, KeyRound, Workflow, ArrowUpCircle } from "lucide-svelte";
 
   const projectRef = $derived(page.params.ref);
 
@@ -15,6 +15,8 @@ import { Users, Package, Zap, Braces, Hash, FolderOpen, CalendarClock, Radio, We
     { title: $t("Indexes.title"), desc: $t("Indexes.subtitle"), icon: Hash, href: `/project/${projectRef}/database/indexes` },
     { title: $t("DatabaseObjects.materialized_views"), desc: $t("DatabaseObjects.materialized_views_desc"), icon: Layers, href: `/project/${projectRef}/database/materialized-views` },
     { title: $t("Schemas.title"), desc: $t("Schemas.subtitle"), icon: FolderOpen, href: `/project/${projectRef}/database/schemas` },
+    { title: $t("DatabaseObjects.visualizer"), desc: $t("DatabaseObjects.visualizer_desc"), icon: GitFork, href: `/project/${projectRef}/database/visualizer` },
+    { title: $t("DatabaseObjects.branches"), desc: $t("DatabaseObjects.branches_desc"), icon: GitBranch, href: `/project/${projectRef}/settings/branches` },
     { title: $t("EnumTypes.title"), desc: $t("EnumTypes.subtitle"), icon: Tag, href: `/project/${projectRef}/database/types` },
     { title: $t("ColumnPrivileges.title"), desc: $t("ColumnPrivileges.subtitle"), icon: ShieldCheck, href: `/project/${projectRef}/database/column-privileges` },
     { title: $t("DatabaseObjects.rls_tester"), desc: $t("DatabaseObjects.rls_tester_desc"), icon: FlaskConical, href: `/project/${projectRef}/database/rls-tester` },

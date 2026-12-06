@@ -31,7 +31,7 @@ There is no newer stable release that fixes a vulnerability absent from v2.198.0
 | --- | --- |
 | Binary default | `SUPACLOUD_GOTRUE_DEFAULT_VERSION` in `scripts/lib/gotrue_upgrade.sh` |
 | Tenant start check | `GOTRUE_DEFAULT_VERSION` in `scripts/lib/tenant_runtime.sh` |
-| Development Compose | `supabase/gotrue:v2.198.0` in `docker/dev/docker-compose.yml` |
+| Development container | `supabase/gotrue:v2.198.0` as `GOTRUE_IMAGE` in `docker/dev/Dockerfile` and `docker/dev/docker-compose.yml` |
 | Self-host Compose | `supabase/gotrue:v2.198.0` in `docker/self-host/docker-compose.yml` |
 | Podman Quadlet | `docker.io/supabase/gotrue:v2.198.0` in `podman/self-host/quadlet/supacloud-gotrue.container` |
 | Management API CI | `supabase/gotrue:v2.198.0` in `.github/workflows/management-api.yml` |

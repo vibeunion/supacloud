@@ -98,6 +98,7 @@ function installBrowserGlobals(): void {
     MouseEvent: browserWindow.MouseEvent,
     KeyboardEvent: browserWindow.KeyboardEvent,
     MutationObserver: browserWindow.MutationObserver,
+    customElements: browserWindow.customElements,
     getComputedStyle: browserWindow.getComputedStyle.bind(browserWindow),
     requestAnimationFrame: browserWindow.requestAnimationFrame.bind(browserWindow),
     cancelAnimationFrame: browserWindow.cancelAnimationFrame.bind(browserWindow),

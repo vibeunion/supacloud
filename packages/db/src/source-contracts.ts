@@ -6,8 +6,30 @@ import * as ts from "typescript/ast";
 import { API } from "typescript/async";
 import { forEachChild, withSourceFile } from "./typescript-source";
 import { migrationFunctionIdentities, rpcSourceContract, renderRpcSourceTypes, type RpcSourceContract } from "./rpc-source-contracts";
-import { combinePolicyRls, emitPolicyRls, PolicyRlsError, policyRlsDivergence, type EmittedPolicyRls } from "./policy-rls";
-export { combinePolicyRls, emitPolicyRls, PolicyRlsError, policyRlsDivergence, type EmittedPolicyRls } from "./policy-rls";
+import {
+  combinePolicyRls,
+  emitPolicyRls,
+  PolicyRlsError,
+  policyRlsDivergence,
+  type ColumnDenyPrivilege,
+  type EmitPolicyRlsOptions,
+  type EmittedPolicyRls,
+  type PolicySqlCommand,
+  type ProjectedColumnDeny,
+  type ProjectedPolicySpec,
+} from "./policy-rls";
+export {
+  combinePolicyRls,
+  emitPolicyRls,
+  PolicyRlsError,
+  policyRlsDivergence,
+  type ColumnDenyPrivilege,
+  type EmitPolicyRlsOptions,
+  type EmittedPolicyRls,
+  type PolicySqlCommand,
+  type ProjectedColumnDeny,
+  type ProjectedPolicySpec,
+} from "./policy-rls";
 
 export interface DatabaseSourcesConfig {
   version: 1;

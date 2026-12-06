@@ -5,9 +5,10 @@ import { errorProperty, isRecord } from './validation.js'
 
 /**
  * Lite `/graphql/v1` executes Hasura-shaped reads as SQL in the caller's
- * transaction, so PostgreSQL GRANT and RLS apply. It does not call pg_graphql
- * and it does not embed Postrust. Mutations, aggregates, subscriptions, and
- * relationship filters are rejected instead of simulated.
+ * transaction, so PostgreSQL GRANT and RLS apply (including `db-pre-request`
+ * context initialization when present). It does not call pg_graphql and it does
+ * not embed Postrust. Mutations, subscriptions, and `pg_graphql` Collection
+ * documents are rejected instead of simulated.
  */
 export const LITE_GRAPHQL_CONTRACT = {
   path: '/graphql/v1',
@@ -16,11 +17,8 @@ export const LITE_GRAPHQL_CONTRACT = {
   interchangeableWithHosted: true,
   limits: [
     'mutations-not-implemented',
-    'aggregates-not-implemented',
     'subscriptions-not-implemented',
-    'relationship-filters-not-implemented',
-    'db-pre-request-not-applied',
-    'relay-documents-rejected',
+    'pg-graphql-collection-documents-rejected',
   ],
 } as const
 
@@ -48,6 +46,8 @@ export interface GraphqlOptions {
   allowlist?: 'off' | 'enforce'
   /** Operations accepted when {@link allowlist} is `enforce`. */
   allowedOperations?: readonly GraphqlAllowedOperation[]
+  /** Optional schema-qualified PL/pgSQL function to invoke in-transaction before GraphQL execution (e.g. `public.set_request_context`). */
+  dbPreRequest?: string
   maxRequestBodyBytes?: number
   statementTimeoutMs?: number
   slowQueryThresholdMs?: number
@@ -71,11 +71,13 @@ export class GraphqlHandler {
   readonly slowQueryThresholdMs: number
   private readonly allowlist: 'off' | 'enforce'
   private readonly allowedOperations: readonly GraphqlAllowedOperation[]
+  private readonly dbPreRequest: string | undefined
   private readonly onRequest: GraphqlOptions['onRequest']
 
   constructor(private db: Database, private capability: GraphqlCapability, options: GraphqlOptions = {}, private schemas = ['public']) {
     this.allowlist = options.allowlist ?? 'off'
     this.allowedOperations = normalizeAllowedOperations(options.allowedOperations ?? [])
+    this.dbPreRequest = options.dbPreRequest ? normalizePreRequestProc(options.dbPreRequest) : undefined
     this.maxBytes = positive(options.maxRequestBodyBytes ?? 1024 * 1024)
     this.timeoutMs = positive(options.statementTimeoutMs ?? 30_000)
     this.slowQueryThresholdMs = positive(options.slowQueryThresholdMs ?? 1_000)
@@ -140,6 +142,7 @@ export class GraphqlHandler {
       operationName = resolved.operationName
       const envelope = await this.db.withContext(context, async (query) => {
         await query<unknown>(`select set_config('statement_timeout', $1, true)`, [String(this.timeoutMs)])
+        await applyDbPreRequest(query, this.dbPreRequest)
         return executeHasuraRead({
           query,
           schemas: this.schemas,
@@ -271,6 +274,35 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function positive(value: number): number {
   if (!Number.isSafeInteger(value) || value <= 0 || value > 2_147_483_647) throw new Error('GraphQL limits must be positive bounded integers')
   return value
+}
+
+function normalizePreRequestProc(proc: string): string {
+  const trimmed = proc.trim()
+  if (!/^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$/.test(trimmed)) {
+    throw new Error(`Invalid dbPreRequest procedure identifier: ${proc}`)
+  }
+  return trimmed.includes('.') ? trimmed : `public.${trimmed}`
+}
+
+async function applyDbPreRequest(
+  query: <T = unknown>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }>,
+  explicitProc: string | undefined,
+): Promise<void> {
+  const proc = explicitProc ?? 'public.set_request_context'
+  const existsRes = await query<{ exists?: boolean }>(
+    `select to_regprocedure($1) is not null as exists`,
+    [`${proc}()`],
+  )
+  const exists = existsRes.rows[0]?.exists === true
+  if (!exists) {
+    if (explicitProc) {
+      throw new ApiError(500, { message: `Configured db-pre-request procedure '${proc}' not found` })
+    }
+    return
+  }
+  const [schema, name] = proc.split('.')
+  const quote = (id: string) => `"${id.replaceAll('"', '""')}"`
+  await query<unknown>(`select ${quote(schema!)}.${quote(name!)}()`)
 }
 function response(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } })

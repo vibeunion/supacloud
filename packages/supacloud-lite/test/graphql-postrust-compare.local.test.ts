@@ -24,17 +24,41 @@ const schemaSql = `
     owner text NOT NULL,
     body text
   );
+  CREATE TABLE public.private_claims (
+    id int PRIMARY KEY,
+    owner text NOT NULL,
+    note text NOT NULL
+  );
   ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE public.private_claims ENABLE ROW LEVEL SECURITY;
   CREATE POLICY notes_read ON public.notes FOR SELECT TO authenticated
     USING (owner = coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub');
+  -- Hosted Postrust GraphQL does not run db-pre-request and does not set
+  -- singular request.jwt.claim.* GUCs. Shared policies read request.jwt.claims.
+  CREATE POLICY private_claims_read ON public.private_claims FOR SELECT TO authenticated
+    USING (owner = coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub');
+  CREATE OR REPLACE FUNCTION public.set_request_context() RETURNS void AS $$
+  DECLARE
+    claims jsonb;
+  BEGIN
+    claims := coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb);
+    PERFORM set_config('request.jwt.claim.sub', coalesce(claims ->> 'sub', ''), true);
+    PERFORM set_config('request.jwt.claim.role', coalesce(claims ->> 'role', 'anon'), true);
+  END;
+  $$ LANGUAGE plpgsql SECURITY DEFINER;
   INSERT INTO public.authors VALUES (1, 'Alice'), (2, 'Bob');
   INSERT INTO public.notes VALUES (1, 1, 'alice', 'alice note'), (2, 2, 'bob', 'bob note');
-  GRANT SELECT ON public.authors, public.notes TO anon, authenticated;
+  INSERT INTO public.private_claims VALUES (1, 'alice', 'top secret alice'), (2, 'bob', 'top secret bob');
+  GRANT SELECT ON public.authors, public.notes, public.private_claims TO anon, authenticated;
+  GRANT EXECUTE ON FUNCTION public.set_request_context() TO anon, authenticated;
 `;
 
 const reads = [
   "{ authors(order_by: [{ id: asc }]) { id name notes(order_by: [{ id: asc }]) { id owner body } } }",
   "{ notes(order_by: [{ id: asc }]) { id owner author { name } } }",
+  '{ notes(where: { author: { name: { _eq: "Alice" } } }, order_by: [{ id: asc }]) { id owner } }',
+  "{ notes_aggregate { aggregate { count sum { id } } nodes { id } } }",
+  "{ private_claims(order_by: [{ id: asc }]) { id owner note } }",
 ];
 
 const rejected = [
@@ -97,6 +121,7 @@ live("Lite and Postrust return the same rows for the shared Hasura read contract
       PGRST_JWT_SECRET: secret,
       PGRST_DB_ANON_ROLE: "anon",
       PGRST_DB_SCHEMAS: "public",
+      PGRST_DB_PRE_REQUEST: "public.set_request_context",
       PGRST_COMPAT_MODE: "true",
       PGRST_SERVER_HOST: "127.0.0.1",
       PGRST_SERVER_PORT: String(restPort),

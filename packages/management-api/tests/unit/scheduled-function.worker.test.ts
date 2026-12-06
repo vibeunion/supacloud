@@ -391,6 +391,11 @@ describe("scheduled-function invocation boundary", () => {
       expect(receivedHeaders?.get("apikey")).toBe(serviceRole);
       expect(receivedHeaders?.get("authorization")).toBe(`Bearer ${serviceRole}`);
       expect(receivedHeaders?.get("x-schedule-token")).toBe("custom-token");
+      const traceparent = receivedHeaders?.get("traceparent");
+      const traceId = receivedHeaders?.get("x-supacloud-trace-id");
+      expect(traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/);
+      expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(traceparent?.split("-")[1]).toBe(traceId);
     } finally {
       findByRef.mockRestore();
       globalThis.fetch = originalFetch;

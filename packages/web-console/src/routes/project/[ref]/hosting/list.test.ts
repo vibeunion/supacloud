@@ -52,6 +52,7 @@ test("compiled hosting list validates data and isolates reads and writes through
     Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
     Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent,
     getComputedStyle: window.getComputedStyle.bind(window), MutationObserver: window.MutationObserver,
+    customElements: window.customElements,
     requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
   });
   const bundlePath = join(tmpdir(), `supacloud-hosting-list-${crypto.randomUUID()}.mjs`);

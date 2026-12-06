@@ -35,23 +35,17 @@ ZenStack policy 只约束经过 model adapter 的访问，不能代替 PostgreSQ
 并且 check 不写文件。这是同一条离线 source contract 检查，不是新的 doctor 目录：
 checker 能跑时层是 `source`，checker 起不来时层仍是 `runtime`。它不读取在线 Catalog。
 
-投影不覆盖字段级 `@deny`、关系谓词、grants、storage policy，也不覆盖命令宿主角色。
-宿主连接不设置 `request.jwt.claims`，所以宿主上的 `USING (true)` 不是这份行级投影。
-关系谓词或必须保留的手写 SQL 只有显式 `policyRls: "deferred"` 才跳过投影；省略该字段
-就是要求投影与账本一致。deferred 不表示两边已经一致。
+投影覆盖行级 `@@allow` / `@@deny`、显式声明了 `@relation(fields, references)` 的关系谓词（生成确定性 `EXISTS` 子查询，不猜测隐式关系），以及静态无条件字段级 `@deny("read"|"update", true)` 列级收回；storage policy 与条件字段 `@deny` 仍保留在受审查 SQL 中。宿主连接默认不设置 `request.jwt.claims`（可在需要时显式开启事务局部 `bindJwtClaims` / `jwtClaims` 绑定），所以宿主上的 `USING (true)` 仍属于宿主演进边界。只有需要跳过行级投影的模型才可显式设置 `policyRls: "deferred"`；省略该字段即要求投影与账本一致。
 
-## 已记录的后续事项（#2549，此处未开工）
+## `#2549` 后续落地状态（已完成离线与目录契约实现；真实宿主机验收另行上报）
 
-下面几项是 [#2549](https://github.com/vibeunion/supacloud/pull/2549) 留下的后续。这里只记录，不实现。
-记录它们不会发出新的 SQL，不会改 command starter，也不会把行级投影说成全部 policy 的生成结果。
-当前发出的只有能投影的行级 `@@allow` / `@@deny` 所对应的 `authenticated` RLS。
-`policyRls: "deferred"` 不表示 SQL 已经与模型一致。
+[#2549](https://github.com/vibeunion/supacloud/pull/2549) 记录的后续能力已按确定性规则合入代码与契约测试：
 
-- 关系谓词，例如 `review.ownerId`。不要猜测子查询。
-- 字段级 `@deny` 作为列权限。
-- Grants、`FORCE ROW LEVEL SECURITY`，以及在命令宿主上设置 JWT claims。
-- 在线 catalog 证明：`pg_get_expr` 的文本等于发出的谓词。这不是现有可选 `usingExpr` 对账。
-- 从 command starter 去掉 `policyRls: "deferred"`。`policyRls: "deferred"` 不表示 SQL 已经与模型一致。
+- 关系谓词（例如 `review.ownerId`、`attachment.ownerId`）：仅当字段显式声明 `@relation(fields: [...], references: [...])` 且目标模型在同 schema 中存在时，投影为关联表限定别名的 `EXISTS (SELECT 1 FROM ...)` 子查询；隐式关系或多对多仍 fail-closed。
+- 字段级 `@deny` 作为列权限：静态 `@deny("read"|"update", true)` 投影为 `REVOKE SELECT/UPDATE ("col") ... FROM role`（配合显式 `grants` 时自动做列作用域授权）。
+- 可选 `forceRls`（`FORCE ROW LEVEL SECURITY`）、`grants` 投影选项，以及命令宿主（`createBunCommandDatabase(..., { jwtClaims })` / `forIdentity(..., { bindJwtClaims: true })`）事务局部 `set_config('request.jwt.claims', ..., true)`。
+- 在线 catalog 证明：`reconcilePolicyRls` 与 `normalizePgPolicyExpr` 对 `pg_policy`（`pg_get_expr`）与模型投射谓词执行规范化等价证明，并检测缺失策略、`FORCE RLS` 缺失或表达式漂移。
+- 已从 command starter 移除 `policyRls: "deferred"`，并在 `001`–`005` 迁移中落盘投射策略及 `003` 的 `AS RESTRICTIVE` storage/membership 护栏。
 
 ## 四类入口
 

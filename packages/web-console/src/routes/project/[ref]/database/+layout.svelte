@@ -9,6 +9,7 @@
     FlaskConical,
     FolderOpen,
     GitCommitVertical,
+    GitFork,
     Globe,
     HardDrive,
     Hash,
@@ -45,6 +46,7 @@
       labelKey: "DatabaseNav.build",
       items: [
         { id: "schemas", labelKey: "Schemas.title", icon: FolderOpen },
+        { id: "visualizer", labelKey: "DatabaseObjects.visualizer", icon: GitFork },
         { id: "types", labelKey: "EnumTypes.title", icon: Tag },
         { id: "functions", labelKey: "DbFunctions.title", icon: Braces },
         { id: "triggers", labelKey: "Triggers.title", icon: Zap },

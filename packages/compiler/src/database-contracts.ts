@@ -6,7 +6,19 @@ import { renderGraphql } from "./graphql";
 import { writeFileIfChanged } from "./generate";
 import { assertGraphqlOptions } from "./graphql-options";
 import { parseDatabaseContractManifest, type DatabaseContractManifest } from "./database-contract-manifest";
-import { compileDataCatalog, parseDataCatalogConfig, renderDataCatalog, type DataCatalogConfig } from "./data-catalog";
+import {
+  compileDataCatalog,
+  parseDataCatalogConfig,
+  renderDataCatalog,
+  type DataCatalogConfig,
+  type DataCatalogDocument,
+} from "./data-catalog";
+import {
+  emitCatalogGrants,
+  generateGraphqlSdlFromCatalog,
+  generateRestTypesFromCatalog,
+  verifyGeneratedModelMatchesZModel,
+} from "./data-catalog-generators";
 import type { GraphqlOptions } from "./types";
 
 export interface DatabaseContractsOptions {
@@ -127,28 +139,77 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
     inputs[relative(rootDir, absolute).replaceAll("\\", "/")] = hash(await readFile(absolute, "utf8"));
   };
   if (postrustTypes) await addInput(postrustTypes);
+  let parsedModelSourceFile: ts.SourceFile | undefined;
   if (modelSchema) {
     await addInput(modelSchema);
     // Track local type imports too: a split ZenStack schema must invalidate the contract.
     await using modelProgram = (await ts.createProgram([modelSchema], {
-      noEmit: true, moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext,
+      noEmit: true, noLib: true, moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2022, types: [], skipLibCheck: true,
     }));
+    parsedModelSourceFile = modelProgram.getSourceFile(modelSchema);
     for (const source of modelProgram.getSourceFiles()) {
       if (!source.isDeclarationFile && !source.fileName.includes("/node_modules/")) await addInput(source.fileName);
     }
   }
   if (options.graphql) await addInput(resolve(rootDir, options.graphql.schema));
-  let catalogDocument;
+  let catalogDocument: DataCatalogDocument | undefined;
+  let catalogSource: string | undefined;
+  let generatedRestTypes: string | undefined;
+  let generatedGraphqlSdl: string | undefined;
+  let generatedGrantsSql: string | undefined;
   if (options.catalog) {
     const schemaPath = resolve(rootDir, options.catalog.schema);
     const schemaRelative = relative(rootDir, schemaPath).replaceAll("\\", "/");
     if (!schemaRelative || schemaRelative.startsWith("..")) throw new Error("catalog.schema must stay inside rootDir");
+    catalogSource = await readFile(schemaPath, "utf8");
+    let modelEquivalenceVerified = false;
+    if (options.catalog.verifyModelEquivalence) {
+      if (!modelSchema) {
+        throw new Error("model-schema-mismatch: catalog.verifyModelEquivalence requires modelSchema");
+      }
+      const preliminary = await compileDataCatalog({
+        source: catalogSource,
+        schemaPath: schemaRelative,
+        restExecution: options.catalog.restExecution,
+      });
+      const equivalence = await verifyGeneratedModelMatchesZModel(
+        preliminary,
+        await readFile(modelSchema, "utf8"),
+        parsedModelSourceFile,
+      );
+      if (!equivalence.equal) {
+        const firstReason = equivalence.missingModels[0]
+          ? `missing model '${equivalence.missingModels[0]}'`
+          : equivalence.extraModels[0]
+            ? `extra model '${equivalence.extraModels[0]}'`
+            : equivalence.fieldMismatches[0]?.reason ?? equivalence.enumMismatches[0]?.reason ?? "schema mismatch";
+        throw new Error(`model-schema-mismatch: generated TypeScript model does not match ZModel: ${firstReason}`);
+      }
+      modelEquivalenceVerified = true;
+    }
     catalogDocument = await compileDataCatalog({
-      source: await readFile(schemaPath, "utf8"),
+      source: catalogSource,
       schemaPath: schemaRelative,
       restExecution: options.catalog.restExecution,
+      ...(options.catalog.emitRestTypes !== undefined ? { emitRestTypes: options.catalog.emitRestTypes } : {}),
+      ...(options.catalog.emitGraphqlSdl !== undefined ? { emitGraphqlSdl: options.catalog.emitGraphqlSdl } : {}),
+      ...(options.catalog.emitGrants !== undefined ? { emitGrants: options.catalog.emitGrants } : {}),
+      modelEquivalenceVerified,
+      ...(options.catalog.dbPreRequestVerified !== undefined ? { dbPreRequestVerified: options.catalog.dbPreRequestVerified } : {}),
     });
+    if (options.catalog.emitRestTypes) {
+      generatedRestTypes = generateRestTypesFromCatalog(catalogDocument);
+    }
+    if (options.catalog.emitGraphqlSdl) {
+      const gqlRole = options.role === "anon" || options.role === "authenticated" || options.role === "service_role"
+        ? options.role
+        : "authenticated";
+      generatedGraphqlSdl = generateGraphqlSdlFromCatalog(catalogDocument, { role: gqlRole });
+    }
+    if (options.catalog.emitGrants) {
+      generatedGrantsSql = (await emitCatalogGrants(catalogSource, { role: options.role })).sql;
+    }
     await addInput(schemaPath);
   }
   if (options.rpcRegistry) await addInput(options.rpcRegistry);
@@ -178,6 +239,9 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
   if (postrustTypes) {
     barrel.push(`export type { Database } from ${JSON.stringify(importPath(outDir, postrustTypes))};`);
     barrel.push('export type { QueryData, QueryResult, QueryError } from "@supabase/supabase-js";');
+  } else if (generatedRestTypes !== undefined) {
+    barrel.push('export type { Database, Json } from "./rest-types";');
+    barrel.push('export type { QueryData, QueryResult, QueryError } from "@supabase/supabase-js";');
   }
   if (modelSchema) barrel.push(`export type ModelSchema = typeof import(${JSON.stringify(importPath(outDir, modelSchema))});`);
   if (options.graphql) barrel.push('export * from "./graphql";');
@@ -187,6 +251,9 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
   barrel.push("");
   const files: Record<string, string> = { ...artifacts.files, "database.ts": barrel.join("\n") };
   if (catalogDocument) files["data-catalog.json"] = renderDataCatalog(catalogDocument);
+  if (generatedRestTypes !== undefined) files["rest-types.ts"] = generatedRestTypes;
+  if (generatedGraphqlSdl !== undefined) files["catalog.graphql"] = generatedGraphqlSdl;
+  if (generatedGrantsSql !== undefined) files["grants.sql"] = generatedGrantsSql;
   if (policyRls !== undefined) files["rls.sql"] = policyRls;
   const manifest = {
     version: 1, role: options.role,

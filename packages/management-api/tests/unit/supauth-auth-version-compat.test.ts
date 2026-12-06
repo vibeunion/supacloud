@@ -9,6 +9,10 @@ const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
 type AuthServices = {
   gotrue: { image: string; environment?: Record<string, string> };
+  dev?: {
+    build?: { args?: Record<string, string> };
+    environment?: Record<string, string>;
+  };
 };
 
 const compatibilityTargets = [
@@ -19,6 +23,12 @@ const compatibilityTargets = [
 for (const target of compatibilityTargets) {
   test(`SupAuth/Supabase Auth ${target.name} baseline is GoTrue ${GOTRUE_COMPATIBILITY_VERSION}`, () => {
     const compose = Bun.YAML.parse(read(target.path)) as { services: AuthServices };
+    if (target.name === "development") {
+      expect(compose.services.dev?.build?.args?.GOTRUE_IMAGE).toBe(`supabase/gotrue:${GOTRUE_COMPATIBILITY_VERSION}`);
+      expect(compose.services.dev?.environment?.GOTRUE_JWT_ISSUER).toEndWith("/auth/v1");
+      expect(compose.services.dev?.environment?.GOTRUE_JWT_AUD).toBe("authenticated");
+      return;
+    }
     expect(compose.services.gotrue.image).toBe(`supabase/gotrue:${GOTRUE_COMPATIBILITY_VERSION}`);
     expect(compose.services.gotrue.environment?.GOTRUE_JWT_ISSUER).toEndWith("/auth/v1");
     expect(compose.services.gotrue.environment?.GOTRUE_JWT_AUD).toBe("authenticated");

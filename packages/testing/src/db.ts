@@ -126,6 +126,42 @@ export async function assertPolicyAllows(
   }
 }
 
+export interface RollbackTransactionOptions {
+  /** Optional PostgreSQL role applied locally via `SET LOCAL ROLE`. */
+  role?: string;
+  /** Optional JSON claims bound transaction-locally to `request.jwt.claims`. */
+  jwtClaims?: Record<string, unknown>;
+}
+
+const SQL_ROLE_IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
+
+/**
+ * Executes `fn` inside a database transaction that always rolls back on exit,
+ * optionally scoping PostgreSQL role and `request.jwt.claims` locally so RLS and
+ * command integration tests leave zero persisted side effects.
+ */
+export async function withRollbackTransaction<T>(
+  executor: SqlExecutor,
+  fn: (tx: SqlExecutor) => Promise<T>,
+  options: RollbackTransactionOptions = {},
+): Promise<T> {
+  if (options.role !== undefined && !SQL_ROLE_IDENT.test(options.role)) {
+    throw new TypeError("withRollbackTransaction: role must be a lowercase PostgreSQL identifier");
+  }
+  await executor.query("BEGIN");
+  try {
+    if (options.role !== undefined) {
+      await executor.query(`SET LOCAL ROLE "${options.role}"`);
+    }
+    if (options.jwtClaims !== undefined) {
+      await executor.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify(options.jwtClaims)]);
+    }
+    return await fn(executor);
+  } finally {
+    await executor.query("ROLLBACK");
+  }
+}
+
 /**
  * Assert that a policy denies the statement: passes when the executor throws
  * (insufficient_privilege / RLS violation / permission error) or when the

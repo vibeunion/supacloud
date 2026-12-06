@@ -32,6 +32,7 @@
     type FunctionRuntimeLogRecord,
   } from "$lib/function-runtime-logs";
   import { summarizeFunctionTasks } from "$lib/function-task-summary";
+  import { FUNCTION_TEMPLATES } from "$lib/function-templates";
   import {
     isObservedFunctionActivationId,
     parseAbsentFunctionIdentity,
@@ -850,28 +851,49 @@ export async function waitForTask(
 
   <!-- Create/Deploy Panel -->
   {#if showCreate}
-    <div class="rounded-xl border border-brand/20 bg-brand/5 p-4 space-y-3">
+    <div class="rounded-xl border border-brand/20 bg-brand/5 p-4 space-y-4">
       <div class="flex items-center gap-2">
         <Code2 size={16} class="text-brand" />
-        <span class="font-semibold text-sm">创建 Edge Function</span>
+        <span class="font-semibold text-sm">{$t("Functions.create_title")}</span>
+      </div>
+      <div class="space-y-2">
+        <div>
+          <div class="text-xs font-semibold text-foreground">{$t("Functions.templates_title")}</div>
+          <p class="text-xs text-muted-foreground">{$t("Functions.templates_desc")}</p>
+        </div>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {#each FUNCTION_TEMPLATES as tpl (tpl.id)}
+            <button
+              type="button"
+              onclick={() => {
+                newSlug = tpl.slug;
+                newCode = tpl.code;
+              }}
+              class="rounded-lg border bg-background p-2.5 text-left transition-colors hover:border-brand/50 hover:bg-muted/30"
+            >
+              <div class="text-xs font-semibold text-foreground">{$t(tpl.titleKey)}</div>
+              <p class="mt-0.5 text-[11px] text-muted-foreground">{$t(tpl.descKey)}</p>
+            </button>
+          {/each}
+        </div>
       </div>
       <div>
-        <span class="text-[10px] font-semibold text-muted-foreground uppercase">函数名称 (slug)</span>
+        <span class="text-xs font-semibold text-muted-foreground">{$t("Functions.slug_label")}</span>
         <input type="text" bind:value={newSlug} placeholder="hello-world"
           class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand" />
       </div>
       <div>
-        <span class="text-[10px] font-semibold text-muted-foreground uppercase">函数代码 (TypeScript / Bun)</span>
+        <span class="text-xs font-semibold text-muted-foreground">{$t("Functions.code_label")}</span>
         <textarea bind:value={newCode} rows={12}
           class="w-full mt-1 px-3 py-2 text-xs font-mono rounded-lg border bg-background focus:outline-none focus:ring-1 focus:ring-brand resize-y leading-5"
           spellcheck="false"></textarea>
       </div>
       <div class="flex items-center justify-between">
-        <p class="text-[10px] text-muted-foreground">函数将被部署到 <code class="text-[9px] bg-muted px-1 rounded">/functions/v1/{newSlug || "slug"}</code></p>
+        <p class="text-xs text-muted-foreground">{$t("Functions.deploy_target")} <code class="text-xs bg-muted px-1 rounded">/functions/v1/{newSlug || "slug"}</code></p>
         <button onclick={deployFunction} disabled={deployMutation.isPending}
           class="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors disabled:opacity-50">
           {#if deployMutation.isPending}<Loader2 size={14} class="animate-spin" />{:else}<Upload size={14} />{/if}
-          部署
+          {$t("Functions.deploy_action")}
         </button>
       </div>
     </div>
@@ -881,7 +903,7 @@ export async function waitForTask(
     {#if query.isLoading}
       <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
         <Loader2 size={32} class="animate-spin text-brand opacity-50" />
-        <p class="text-xs font-mono uppercase tracking-widest">正在查询 Edge Functions...</p>
+        <p class="text-xs font-mono uppercase tracking-widest">{$t("Functions.loading_list")}</p>
       </div>
     {:else if functions.length === 0}
       <div class="flex flex-col items-center justify-center py-24 text-muted-foreground gap-3">
@@ -892,7 +914,7 @@ export async function waitForTask(
         <p class="text-xs max-w-md text-center">{$t("Functions.description")}</p>
         <button onclick={() => showCreate = true}
           class="mt-3 flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-brand text-white hover:bg-brand/90 transition-colors">
-          <Plus size={14} /> 创建第一个函数
+          <Plus size={14} /> {$t("Functions.create_first")}
         </button>
       </div>
     {:else}

@@ -56,3 +56,15 @@ test("actual GraphQL proxy still forwards allowed requests and upstream CORS unc
   expect(response.headers.get("access-control-allow-origin")).toBe("https://example.test");
   expect(context.forwarded()).toBe(1);
 });
+test("actual GraphQL proxy blocks POST mutations by default unless opted in with allowlist", async () => {
+  const defaultCtx = setup({ enabled: true });
+  const blocked = await defaultCtx.send("mutation UpdateOrder { updateOrders { affectedCount } }");
+  expect(blocked.status).toBe(400);
+  expect(await blocked.json()).toMatchObject({ code: "GRAPHQL_MUTATION_DISABLED" });
+  expect(defaultCtx.forwarded()).toBe(0);
+
+  const optedInCtx = setup({ enabled: true, allowMutations: true, operations: ["UpdateOrder"] });
+  const allowed = await optedInCtx.send("mutation UpdateOrder { updateOrders { affectedCount } }");
+  expect(allowed.status).toBe(200);
+  expect(optedInCtx.forwarded()).toBe(1);
+});

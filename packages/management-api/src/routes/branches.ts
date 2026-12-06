@@ -18,6 +18,10 @@ import {
   branchService,
   type BranchDataMode,
 } from "../services/branch.service";
+import type { BranchCloneStrategy } from "../services/branch-clone-backend";
+import { readAutoBranchingConfig } from "../services/auto-branching.service";
+import { postBranchPreviewPrComment } from "../services/git-pr-comment.service";
+import { resolveProjectApiUrl, resolveProjectStudioUrl } from "../utils/project-routing";
 import { logger } from "../utils/logger";
 
 export interface BranchRecord {
@@ -26,7 +30,15 @@ export interface BranchRecord {
   parent_ref: string;
   status: "creating" | "active" | "deleting" | "error";
   created_at: string;
+  updated_at?: string;
   data_mode?: BranchDataMode;
+  clone_strategy?: string;
+  git_branch?: string;
+  git_commit?: string;
+  pr_number?: number;
+  pr_title?: string;
+  pr_url?: string;
+  pr_comment_url?: string;
   error?: string;
 }
 
@@ -66,15 +78,17 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
     body: t.Object({
       name: t.String(),
       data_mode: t.Optional(t.Union([t.Literal("schema_only"), t.Literal("full_clone")])),
+      clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone")])),
     }),
     detail: { tags: ["branches"], summary: "Create a preview branch" },
   }, async ({ params, body }) => {
-    const input = body as { name: string; data_mode?: BranchDataMode };
+    const input = body as { name: string; data_mode?: BranchDataMode; clone_strategy?: BranchCloneStrategy };
     if (!input.name?.trim()) {
       return status(400, { error: "Branch name is required" });
     }
     const name = input.name.trim().slice(0, 80);
     const dataMode = input.data_mode ?? "schema_only";
+    const cloneStrategy = input.clone_strategy ?? "auto";
     if (!/^[a-zA-Z0-9._-]+$/.test(name)) {
       return status(400, { error: "Branch name may only contain letters, numbers, dots, dashes, underscores" });
     }
@@ -102,13 +116,14 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
       status: "creating",
       created_at: now,
       data_mode: dataMode,
+      clone_strategy: cloneStrategy,
     };
 
     await saveBranches(params.ref, [...existing, record]);
 
     // Provision the branch asynchronously (DB clone + runtime).
     branchService
-      .createBranch({ parentRef: params.ref, branchRef, name, dataMode })
+      .createBranch({ parentRef: params.ref, branchRef, name, dataMode, cloneStrategy })
       .then(async () => {
         const current = await projectRepository.findByRef(params.ref);
         if (!current) return;
@@ -170,6 +185,131 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
       });
 
     return { deleted: true, project_ref: params.ref, branch_ref: params.branchRef };
+  })
+  .get("/:branchRef/schema-diff", {
+    detail: { tags: ["branches"], summary: "Compare public schema and RLS policies between parent and branch" },
+  }, async ({ params }) => {
+    const parent = await projectRepository.findByRef(params.ref);
+    if (!parent) return status(404, { error: "Parent project not found" });
+
+    const branches = readBranches(parent.config);
+    const target = branches.find((b) => b.ref === params.branchRef);
+    if (!target) return status(404, { error: "Branch not found" });
+    if (target.status !== "active") {
+      return status(409, { error: "Branch must be active before computing schema diff", code: "branch_not_active" });
+    }
+
+    try {
+      return await branchService.getBranchSchemaDiff({ parentRef: params.ref, branchRef: params.branchRef });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error(`[branches] failed to diff branch ${params.branchRef}`, { error: message });
+      return status(500, { error: message });
+    }
+  })
+  .get("/:branchRef/preview-summary", {
+    detail: { tags: ["branches"], summary: "Build full PR preview summary with URLs, schema diff, and promotion plan" },
+  }, async ({ params }) => {
+    const parent = await projectRepository.findByRef(params.ref);
+    if (!parent) return status(404, { error: "Parent project not found" });
+
+    const branches = readBranches(parent.config);
+    const target = branches.find((b) => b.ref === params.branchRef);
+    if (!target) return status(404, { error: "Branch not found" });
+
+    const autoCfg = readAutoBranchingConfig(parent.config);
+    const branchRow = target.status === "active"
+      ? await projectRepository.findByRef(params.branchRef).catch(() => null)
+      : null;
+
+    let schema_diff = null;
+    let schema_diff_error: string | null = null;
+    let promotion_plan = null;
+    let promotion_plan_error: string | null = null;
+
+    if (target.status === "active") {
+      try {
+        schema_diff = await branchService.getBranchSchemaDiff({ parentRef: params.ref, branchRef: params.branchRef });
+      } catch (err: unknown) {
+        schema_diff_error = err instanceof Error ? err.message : String(err);
+      }
+      try {
+        promotion_plan = await branchService.planBranchPromotion({ parentRef: params.ref, branchRef: params.branchRef });
+      } catch (err: unknown) {
+        promotion_plan_error = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    return {
+      project_ref: params.ref,
+      branch: target,
+      urls: {
+        api: resolveProjectApiUrl(params.branchRef, branchRow?.config),
+        studio: resolveProjectStudioUrl(params.branchRef, branchRow?.config),
+      },
+      schema_diff,
+      schema_diff_error,
+      promotion_plan,
+      promotion_plan_error,
+      pr_comment_ready: Boolean(autoCfg.git_url && autoCfg.git_token && target.pr_number),
+    };
+  })
+  .post("/:branchRef/pr-comment", {
+    detail: { tags: ["branches"], summary: "Post or refresh preview environment comment on the linked GitHub/GitLab PR" },
+  }, async ({ params }) => {
+    const parent = await projectRepository.findByRef(params.ref);
+    if (!parent) return status(404, { error: "Parent project not found" });
+
+    const branches = readBranches(parent.config);
+    const target = branches.find((b) => b.ref === params.branchRef);
+    if (!target) return status(404, { error: "Branch not found" });
+    if (target.status !== "active") {
+      return status(409, { error: "Branch must be active before posting a PR preview comment" });
+    }
+    if (!target.pr_number) {
+      return status(400, { error: "Branch is not linked to a PR/MR number" });
+    }
+
+    const autoCfg = readAutoBranchingConfig(parent.config);
+    if (!autoCfg.git_url || !autoCfg.git_token) {
+      return status(400, { error: "Auto-branching git_url and git_token must be configured before posting PR comments" });
+    }
+
+    const branchRow = await projectRepository.findByRef(params.branchRef).catch(() => null);
+    const [schemaDiff, promotionPlan] = await Promise.all([
+      branchService.getBranchSchemaDiff({ parentRef: params.ref, branchRef: params.branchRef }).catch(() => null),
+      branchService.planBranchPromotion({ parentRef: params.ref, branchRef: params.branchRef }).catch(() => null),
+    ]);
+
+    try {
+      const posted = await postBranchPreviewPrComment({
+        gitUrl: autoCfg.git_url,
+        token: autoCfg.git_token,
+        prNumber: target.pr_number,
+        comment: {
+          parentRef: params.ref,
+          branchRef: params.branchRef,
+          branchName: target.name,
+          prNumber: target.pr_number,
+          gitBranch: target.git_branch,
+          gitCommit: target.git_commit,
+          dataMode: target.data_mode,
+          cloneStrategy: target.clone_strategy,
+          apiUrl: resolveProjectApiUrl(params.branchRef, branchRow?.config),
+          studioUrl: resolveProjectStudioUrl(params.branchRef, branchRow?.config),
+          schemaDiff,
+          promotionPlan,
+        },
+      });
+      const updated = readBranches((await projectRepository.findByRef(params.ref))?.config ?? parent.config).map((b) =>
+        b.ref === params.branchRef ? { ...b, pr_comment_url: posted.comment_url } : b,
+      );
+      await saveBranches(params.ref, updated);
+      return { posted: true, ...posted };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return status(502, { error: message });
+    }
   })
   .get("/:branchRef/promote/plan", {
     detail: { tags: ["branches"], summary: "Plan safe migration promotion from a preview branch" },

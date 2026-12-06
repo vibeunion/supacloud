@@ -42,6 +42,23 @@ test("feature preview and apply share a complete, non-overwriting plan", async (
     expect(await readdir(root)).toEqual(["src"]);
 });
 
+test("aspect generation creates an explicit defineOperationAspect slice", async () => {
+    const root = await fixture();
+    const res = data(await runAppTool({
+        action: "generate",
+        kind: "aspect",
+        name: "audit-timing",
+        module: "orders",
+        root,
+        format: "json",
+    }));
+    expect(res).toMatchObject({ ok: true, written: true });
+    expect(res.changes[0]?.path).toBe("src/features/orders/aspects/audit-timing.aspect.ts");
+    const generated = await readFile(join(root, res.changes[0]!.path), "utf8");
+    expect(generated).toContain("defineOperationAspect");
+    expect(generated).toContain("capabilities: []");
+});
+
 test("feature generation refuses guessed governance and overwrites", async () => {
     const root = await fixture();
     for (const args of [
@@ -90,6 +107,7 @@ test("the app tool exposes feature and explicit governance", () => {
     const name = "app";
     {
         expect(JSON.stringify(schemas[name]?.kind)).toContain("feature");
+        expect(JSON.stringify(schemas[name]?.kind)).toContain("aspect");
         expect(schemas[name]).toHaveProperty("permission");
         expect(schemas[name]).toHaveProperty("read_permission");
         expect(schemas[name]).toHaveProperty("rpc");

@@ -4,6 +4,7 @@ import { GraphQLInt, Kind, coerceInputLiteral, coerceInputValue, parse, print, t
 export interface GraphqlRequestGovernancePolicy {
   enabled?: boolean;
   persistedOnly?: boolean;
+  allowMutations?: boolean;
   operations?: string[];
   maxDepth?: number;
   maxFields?: number;
@@ -55,7 +56,7 @@ function policyNumber(value: unknown, fallback: number): number {
 export function normalizeGraphqlRequestGovernancePolicy(value: unknown): GraphqlRequestGovernancePolicy {
   if (value === undefined || value === null) return { enabled: false };
   if (!object(value)) throw new Error("GRAPHQL_POLICY_INVALID");
-  for (const key of ["enabled", "persistedOnly"]) {
+  for (const key of ["enabled", "persistedOnly", "allowMutations"]) {
     if (value[key] !== undefined && typeof value[key] !== "boolean") throw new Error("GRAPHQL_POLICY_INVALID");
   }
   let operations: string[] | undefined;
@@ -69,6 +70,7 @@ export function normalizeGraphqlRequestGovernancePolicy(value: unknown): Graphql
   return {
     enabled: value.enabled === true,
     persistedOnly: value.persistedOnly === true,
+    allowMutations: value.allowMutations === true,
     ...(operations ? { operations } : {}),
     maxDepth: policyNumber(value.maxDepth, 12),
     maxFields: policyNumber(value.maxFields, 200),
@@ -262,6 +264,20 @@ export async function governGraphqlRequest(
     }
     if ((request.method === "GET" || request.method === "HEAD") && operation.operation !== "query") {
       return invalid("GraphQL mutations require POST", "GRAPHQL_GET_MUTATION_DENIED");
+    }
+    if (operation.operation === "mutation") {
+      if (policy.allowMutations !== true) {
+        return invalid(
+          "GraphQL mutations are disabled by read-only surface policy; use @supacloud/commands or Postrust /rest/v1 for writes",
+          "GRAPHQL_MUTATION_DISABLED",
+        );
+      }
+      if (!policy.persistedOnly && !(policy.operations?.length)) {
+        return invalid(
+          "Opt-in GraphQL mutations require persistedOnly or an explicit operations allowlist",
+          "GRAPHQL_MUTATION_GOVERNANCE_REQUIRED",
+        );
+      }
     }
     const { selected, ...report } = metrics(document, operation, variables, policy);
     const sha256 = createHash("sha256").update(print(selected)).digest("hex");

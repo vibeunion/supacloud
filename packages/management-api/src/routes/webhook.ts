@@ -4,7 +4,11 @@ import { logger } from "../utils/logger";
 import { frontendService } from "../services/frontend.service";
 import type { FrontendDeployment } from "../types/frontend";
 import { timingSafeEqual } from "node:crypto";
-import { processAutoBranchingFromPush } from "../services/auto-branching.service";
+import {
+  processAutoBranchingFromPullRequest,
+  processAutoBranchingFromPush,
+  verifyProjectAutoBranchingWebhookSecret,
+} from "../services/auto-branching.service";
 
 // Shared TypeBox schema for Git webhook payloads (GitHub/GitLab/Gitee/GitCode)
 const WebhookBodySchema = t.Object({
@@ -123,6 +127,49 @@ export const webhookRoutes = new Elysia({ prefix: "/v1/webhooks" })
     async ({ body, headers }) => {
       const event = headers[WEBHOOK_EVENT_HEADER] || headers["x-github-event"];
       const signature = headers[WEBHOOK_SECRET_HEADER] || headers["x-hub-signature-256"];
+
+      if (event === "pull_request") {
+        const raw = body as Record<string, unknown>;
+        const action = typeof raw.action === "string" ? raw.action : "";
+        if (!["opened", "reopened", "synchronize", "closed"].includes(action)) {
+          return { message: "Pull request action ignored", action };
+        }
+        const pr = raw.pull_request as Record<string, unknown> | undefined;
+        const repo = raw.repository as Record<string, unknown> | undefined;
+        const head = pr?.head as Record<string, unknown> | undefined;
+        const base = pr?.base as Record<string, unknown> | undefined;
+        const gitUrl = String(repo?.clone_url ?? repo?.html_url ?? "");
+        const branch = String(head?.ref ?? "");
+        const commitSha = String(head?.sha ?? "");
+        const prNumber = Number(pr?.number ?? raw.number ?? 0);
+        if (!gitUrl || !branch || !Number.isSafeInteger(prNumber) || prNumber <= 0) {
+          return status(400, { message: "Invalid pull_request webhook payload", code: "400" });
+        }
+        const payloadStr = JSON.stringify(body);
+        const safeSignature = signature || "";
+        const verifiedRefs = await verifyProjectAutoBranchingWebhookSecret(
+          gitUrl,
+          (secret) => verifyGitHubSignature(payloadStr, safeSignature, secret),
+        );
+        if (verifiedRefs.size === 0) {
+          return status(401, { message: "Invalid or missing auto-branching webhook signature", code: "401" });
+        }
+        const prResults = await processAutoBranchingFromPullRequest(
+          {
+            provider: "github",
+            action: action as "opened" | "reopened" | "synchronize" | "closed",
+            gitUrl,
+            branch,
+            ...(typeof base?.ref === "string" ? { baseBranch: base.ref } : {}),
+            commitSha,
+            prNumber,
+            ...(typeof pr?.title === "string" ? { prTitle: pr.title } : {}),
+            ...(typeof pr?.html_url === "string" ? { prUrl: pr.html_url } : {}),
+          },
+          { verifiedProjectRefs: verifiedRefs },
+        );
+        return { message: "Pull request webhook processed", pr_number: prNumber, action, results: prResults };
+      }
 
       if (event !== "push") {
         return { message: "Event ignored", event };
@@ -257,6 +304,53 @@ export const webhookRoutes = new Elysia({ prefix: "/v1/webhooks" })
     { body: WebhookBodySchema, detail: { tags: ["webhook"], summary: "Handle GitLab push webhook" } },
     async ({ body, headers }) => {
       const event = headers["x-gitlab-event"] || "";
+      if (event === "Merge Request Hook") {
+        const raw = body as Record<string, unknown>;
+        const attrs = raw.object_attributes as Record<string, unknown> | undefined;
+        const proj = raw.project as Record<string, unknown> | undefined;
+        const rawAction = String(attrs?.action ?? "");
+        const mappedAction = rawAction === "open"
+          ? "opened"
+          : rawAction === "reopen"
+            ? "reopened"
+            : rawAction === "update"
+              ? "synchronize"
+              : rawAction === "close" || rawAction === "merge"
+                ? "closed"
+                : null;
+        if (!mappedAction) return { message: "Merge Request action ignored", action: rawAction };
+        const gitUrl = String(proj?.git_http_url ?? "");
+        const branch = String(attrs?.source_branch ?? "");
+        const lastCommit = attrs?.last_commit as Record<string, unknown> | undefined;
+        const commitSha = String(lastCommit?.id ?? "");
+        const prNumber = Number(attrs?.iid ?? 0);
+        const token = headers["x-gitlab-token"] || "";
+        if (!gitUrl || !branch || !Number.isSafeInteger(prNumber) || prNumber <= 0) {
+          return status(400, { message: "Invalid Merge Request payload", code: "400" });
+        }
+        const verifiedRefs = await verifyProjectAutoBranchingWebhookSecret(
+          gitUrl,
+          async (secret) => Boolean(token) && token === secret,
+        );
+        if (verifiedRefs.size === 0) {
+          return status(401, { message: "Invalid or missing GitLab webhook token", code: "401" });
+        }
+        const prResults = await processAutoBranchingFromPullRequest(
+          {
+            provider: "gitlab",
+            action: mappedAction,
+            gitUrl,
+            branch,
+            ...(typeof attrs?.target_branch === "string" ? { baseBranch: attrs.target_branch } : {}),
+            commitSha,
+            prNumber,
+            ...(typeof attrs?.title === "string" ? { prTitle: attrs.title } : {}),
+            ...(typeof attrs?.url === "string" ? { prUrl: attrs.url } : {}),
+          },
+          { verifiedProjectRefs: verifiedRefs },
+        );
+        return { message: "Merge request webhook processed", pr_number: prNumber, action: mappedAction, results: prResults };
+      }
       if (event !== "Push Hook") return { message: "Event ignored", event };
       
       const payload = body as WebhookPayload;

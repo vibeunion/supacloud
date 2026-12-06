@@ -13,6 +13,7 @@
 import { sql } from "../db";
 import { config } from "../config";
 import { logger } from "../utils/logger";
+import { recordManagementOtlpSpan } from "../utils/otlp-exporter";
 import { normalizeProjectConfig } from "../utils/project-config";
 import { projectRepository } from "../repositories/project.repository";
 import { nextScheduledFunctionRunAt, scheduledFunctionCronMatches } from "../utils/scheduled-function-cron";
@@ -135,18 +136,47 @@ export interface TriggerResult {
   error?: string;
 }
 
+function resolveScheduledTraceSampleRate(value = process.env["SUPACLOUD_TRACE_SAMPLE_RATE"]): number {
+  if (value === undefined) return 0.1;
+  const parsed = Number(value);
+  return value.trim() && Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
+}
+
+function createScheduledTraceContext() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const toHex = (slice: Uint8Array) => Array.from(slice, (b) => b.toString(16).padStart(2, "0")).join("");
+  const traceId = toHex(bytes.subarray(0, 16));
+  const spanId = toHex(bytes.subarray(16, 24));
+  const rate = resolveScheduledTraceSampleRate();
+  const sampled = Number.parseInt(traceId.slice(0, 8), 16) / 0x1_0000_0000 < rate;
+  const traceparent = `00-${traceId}-${spanId}-${sampled ? "01" : "00"}`;
+  return { traceId, spanId, sampled, traceparent };
+}
+
 function invocationHeaders(
   ref: string,
   serviceRoleKey: string,
   userHeaders: Record<string, string>,
+  trace: { traceId: string; traceparent: string },
 ): Record<string, string> {
   // Platform headers are applied last so tenant schedules cannot redirect or
   // re-authenticate the internal runtime request.
+  const sanitizedUserHeaders: Record<string, string> = {};
+  for (const [key, value] of Object.entries(userHeaders)) {
+    const lower = key.toLowerCase();
+    if (lower === "tracestate" || lower === "baggage" || lower === "traceparent" || lower === "x-supacloud-trace-id") {
+      continue;
+    }
+    sanitizedUserHeaders[key] = value;
+  }
   return {
-    ...userHeaders,
+    ...sanitizedUserHeaders,
     "x-project-ref": ref,
     "apikey": serviceRoleKey,
     "authorization": `Bearer ${serviceRoleKey}`,
+    "traceparent": trace.traceparent,
+    "x-supacloud-trace-id": trace.traceId,
   };
 }
 
@@ -169,17 +199,42 @@ async function invokeEdgeFunction(ref: string, schedule: ScheduledFunctionConfig
   const url = `${config.edgeRuntimeUrl}/functions/v1/${encodeURIComponent(schedule.slug)}`;
   const userHeaders = normalizedScheduledFunctionHeaders(schedule.headers ?? {});
   if (!userHeaders) return { ok: false, error: SCHEDULE_HEADERS_INVALID };
+  const trace = createScheduledTraceContext();
+  const startTimeMs = Date.now();
+  let statusCode = 500;
+  let outcomeOk = false;
   try {
     const project = await projectRepository.findByRef(ref);
     if (!project) return { ok: false, error: SCHEDULE_PROJECT_NOT_FOUND };
-    const headers = invocationHeaders(ref, project.service_role_key, userHeaders);
+    const headers = invocationHeaders(ref, project.service_role_key, userHeaders, trace);
     const response = await fetch(url, invocationRequest(schedule, headers));
+    statusCode = response.status;
+    outcomeOk = response.ok;
     // Only the HTTP status is used; release unread bodies without buffering them.
     // Cleanup failure must not replace the status already received from the function.
     await response.body?.cancel().catch(() => {});
     return { ok: response.ok, status: response.status };
   } catch {
     return { ok: false, error: SCHEDULE_INVOKE_FAILED };
+  } finally {
+    if (trace.sampled) {
+      recordManagementOtlpSpan({
+        traceId: trace.traceId,
+        spanId: trace.spanId,
+        name: "scheduled.function",
+        kind: "CLIENT",
+        startTimeMs,
+        endTimeMs: Math.max(startTimeMs, Date.now()),
+        statusCode: outcomeOk ? "OK" : statusCode >= 500 ? "ERROR" : "UNSET",
+        attributes: {
+          "supacloud.project_ref": ref,
+          "supacloud.function.slug": schedule.slug,
+          "supacloud.schedule.id": schedule.id,
+          "http.method": schedule.method,
+          "http.status_code": statusCode,
+        },
+      });
+    }
   }
 }
 

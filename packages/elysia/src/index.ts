@@ -22,8 +22,8 @@ export { createMemoryHttpRateLimitStore, createMemoryHttpCacheStore } from "./ht
 export type { HttpRateLimitStore, HttpRateLimitResult, HttpCacheStore, HttpCacheEntry } from "./http-policy-stores";
 export { createPostgresHttpPolicyStores, HTTP_POLICY_STORE_SQL } from "./http-policy-postgres";
 export type { HttpPolicyDatabase } from "./http-policy-postgres";
-export { createHttpTelemetry } from "./http-telemetry";
-export type { HttpTelemetryEvent, HttpTelemetryObserver } from "./http-telemetry";
+export { createHttpTelemetry, createOtlpHttpTelemetryObserver, httpTraceContext } from "./http-telemetry";
+export type { HttpTelemetryEvent, HttpTelemetryObserver, HttpTraceContext } from "./http-telemetry";
 import { executionTrace, observeExecution, type ExecutionObserver } from "./execution";
 import {
   createSchemaDecoder,

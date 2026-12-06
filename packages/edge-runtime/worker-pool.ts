@@ -12,6 +12,7 @@ import path from "path";
 import { resolveEdgeFetchTlsPolicy } from "./fetch-tls-policy";
 import type { EdgeFetchTlsPolicy } from "./fetch-tls-policy";
 import type { PgredisRuntimeBindingConfig } from "./internal-bindings";
+import type { EmittedTraceSpan } from "./otlp-exporter";
 import { EMBEDDED_WORKER_HASH, EMBEDDED_WORKER_SOURCE } from "./generated/embedded-worker";
 import { assertCanonicalPositiveFunctionVersion } from "./function-version";
 import {
@@ -246,6 +247,7 @@ type WorkerResponseMessage = WorkerPreheatMessage & {
   moduleCacheSize?: number; timestamp?: string; stream?: "stdout" | "stderr";
   level?: string; message?: string; heapSize?: number; heapCapacity?: number;
   extraMemorySize?: number; importedModuleBytes?: number; importedModuleCount?: number; waitUntilPending?: boolean;
+  span?: EmittedTraceSpan;
 };
 
 type WorkerControlMessage =
@@ -393,6 +395,8 @@ type WorkerPoolConfig = {
   maxConcurrentExecutions?: number;
   /** Per-tenant budget. Absent or a null result leaves the historical scheduler unchanged. */
   tenantCapacity?: (projectRef: string) => TenantCapacityBudget | null | undefined;
+  traceSampleRate?: number;
+  onTraceSpan?: (span: EmittedTraceSpan) => void;
 };
 
 type RetiredWorker = {
@@ -593,6 +597,14 @@ export class WorkerPool {
     // tearing down three listeners on every dispatch shows up as measurable
     // EventEmitter overhead on the hot path.
     w.on("message", (message: WorkerResponseMessage) => {
+      if (message.type === "trace_span" && message.span) {
+        try {
+          this.config.onTraceSpan?.(message.span);
+        } catch {
+          // Trace export sinks must never affect worker request completion.
+        }
+        return;
+      }
       this.workerMetadata.get(w)?.active?.onMessage(message);
     });
     w.on("error", (error: Error) => {
@@ -1187,6 +1199,7 @@ export class WorkerPool {
       if (cookies.length) headers["set-cookie"] = cookies;
       worker.postMessage({
         executionKey: opts.executionKey,
+        traceSampleRate: this.config.traceSampleRate,
         functionId: opts.functionId, functionPath: opts.functionPath,
         projectRoot: opts.projectRoot, projectRef: opts.projectRef,
         framework: opts.framework, capabilities: opts.capabilities, limits: opts.limits,

@@ -11,6 +11,8 @@
     { id: "services", labelKey: "ProjectSettings.tab_services" },
     { id: "webhooks", labelKey: "ProjectSettings.tab_webhooks" },
     { id: "branches", labelKey: "ProjectSettings.tab_branches" },
+    { id: "collaborators", labelKey: "ProjectSettings.tab_collaborators" },
+    { id: "audit", labelKey: "ProjectSettings.tab_audit" },
     { id: "infrastructure", labelKey: "ProjectSettings.tab_infrastructure" },
     { id: "scaling", labelKey: "ProjectSettings.tab_scaling" },
     { id: "custom-domains", labelKey: "ProjectSettings.tab_custom_domains" },

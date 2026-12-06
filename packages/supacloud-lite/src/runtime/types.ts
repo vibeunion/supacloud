@@ -30,6 +30,11 @@ export interface BackendConfig {
    */
   dataDir?: string
   /**
+   * Force the default in-memory database. Ignored when `engine` is set.
+   * `dataDir` is not used while this is true.
+   */
+  memory?: boolean
+  /**
    * Custom database engine (e.g. the native embedded Postgres engine from
    * a native runtime module). Default: PGlite on `dataDir`.
    */

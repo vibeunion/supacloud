@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { createBunSqlHost } from "./command-bun";
+import type { SQL } from "bun";
+import {
+  bindTransactionJwtClaims,
+  createBunCommandDatabase,
+  createBunReadDatabase,
+  createBunSqlHost,
+  extractSqlOperation,
+  serializeJwtClaims,
+  type SqlSpanRecord,
+} from "./command-bun";
 
 test("Bun SQL host validates and owns the runtime connection settings", async () => {
   const host = createBunSqlHost({
@@ -18,5 +27,76 @@ test("Bun SQL host rejects conflicting or invalid connection settings", () => {
   })).toThrow("Conflicting database connection settings");
   expect(() => createBunSqlHost({ env: { DATABASE_URL: "https://example.test/db" } }))
     .toThrow("Invalid database URL");
+});
+
+test("bindTransactionJwtClaims validates and sets transaction-local request.jwt.claims", async () => {
+  const calls: Array<{ text: string; params: readonly unknown[] }> = [];
+  await bindTransactionJwtClaims(
+    {
+      async query(text, params = []) {
+        calls.push({ text, params });
+        return [];
+      },
+    },
+    { sub: "user-1", role: "authenticated" },
+  );
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.text).toBe("SELECT set_config('request.jwt.claims', $1, true)");
+  expect(calls[0]?.params).toEqual(['{"sub":"user-1","role":"authenticated"}']);
+  expect(() => serializeJwtClaims(["bad"] as unknown as Record<string, unknown>)).toThrow(TypeError);
+});
+
+test("createBunCommandDatabase and createBunReadDatabase emit sanitized SQL spans and bind traceparent", async () => {
+  const executed: Array<{ text: string; params: unknown[] }> = [];
+  const makeConnection = () => {
+    const conn = Object.assign(
+      (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const text = strings.join("$");
+        executed.push({ text, params: values });
+        const p = Promise.resolve([] as unknown[]) as Promise<unknown[]> & { cancel(): void };
+        p.cancel = () => {};
+        return p;
+      },
+      {
+        unsafe(text: string, params: unknown[] = []) {
+          executed.push({ text, params });
+          const p = Promise.resolve([{ ok: 1 }]) as Promise<unknown[]> & { cancel(): void };
+          p.cancel = () => {};
+          return p;
+        },
+      },
+    );
+    return conn;
+  };
+  const fakePool = {
+    async begin(fn: (conn: ReturnType<typeof makeConnection>) => Promise<unknown>) {
+      return fn(makeConnection());
+    },
+  } as unknown as SQL;
+
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  const spans: SqlSpanRecord[] = [];
+  const cmdDb = createBunCommandDatabase(fakePool, {
+    jwtClaims: { sub: "user-1", role: "authenticated" },
+    traceparent,
+    onSqlSpan: (span) => spans.push(span),
+  });
+
+  await cmdDb.transaction(async (tx) => {
+    await tx.query("INSERT INTO orders (id, secret_note) VALUES ($1, $2)", ["ord-1", "private-secret"]);
+  });
+
+  const readDb = createBunReadDatabase(fakePool, 3000, {
+    traceparent,
+    onSqlSpan: (span) => spans.push(span),
+  });
+  await readDb.query("SELECT id FROM orders WHERE id = $1", ["ord-1"]);
+
+  expect(executed.some((c) => c.text.includes("supacloud.traceparent") && c.params[0] === traceparent)).toBe(true);
+  expect(spans).toHaveLength(2);
+  expect(spans[0]).toMatchObject({ operation: "INSERT", ok: true, parameterCount: 2, inTransaction: true, traceparent });
+  expect(spans[1]).toMatchObject({ operation: "SELECT", ok: true, parameterCount: 1, inTransaction: true, traceparent });
+  expect(JSON.stringify(spans)).not.toContain("private-secret");
+  expect(extractSqlOperation("  /* note */ -- comment\n  with cte as (select 1) select * from cte")).toBe("WITH");
 });
 

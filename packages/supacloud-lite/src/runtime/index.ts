@@ -32,6 +32,16 @@ import { GraphqlHandler, inspectGraphql, type GraphqlCapability } from './graphq
 import { runtimeMode } from './functions/profile.js'
 import { ApiError } from './types.js'
 import { validateExternalIdentityClaims } from './identity.js'
+import {
+  TraceBuffer,
+  createLiteSpanId,
+  createLiteTraceId,
+  detectLiteLayer,
+  parseLiteTraceparent,
+  renderLiteTraceWaterfallHtml,
+  type LiteTraceLayer,
+  type LiteTraceSpan,
+} from './trace-buffer.js'
 
 export * from './types.js'
 export { Database } from './db/database.js'
@@ -72,6 +82,7 @@ export { RetentionService, type RetentionConfig } from './retention/service.js'
 export { snapshotSchema, diffSchemas, type SchemaSnapshot } from './db/schema-diff.js'
 export { inspectDb, type TableInfo } from './db/inspect.js'
 export type { GraphqlRequestMetric } from './graphql.js'
+export { TraceBuffer, renderLiteTraceWaterfallHtml, type LiteTraceSpan, type LiteTraceLayer } from './trace-buffer.js'
 
 /**
  * A running SupaCloud Lite backend. The one field a consumer always needs is
@@ -105,6 +116,8 @@ export interface SupaCloudLiteBackend {
   jwtSecret: string
   /** Recent server logs (also surfaced in the Studio Logs pane). */
   logs: LogBuffer
+  /** In-memory W3C Trace Waterfall span ring buffer for local dev debugging. */
+  traces: TraceBuffer
   /** Captured dev email inbox mounted only on loopback, or null when disabled or replaced. */
   inbox: InboxMailer | null
   /** Independent captured dev SMS inbox mounted only on loopback, or null when a sender is configured/exposed. */
@@ -146,9 +159,9 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   const siteUrl = config.siteUrl ?? apiUrl
   const jwtExpiry = config.jwtExpiry ?? 3600
 
-  // capture server logs for the Studio "Logs" pane, still forwarding to the
-  // configured logger (or console)
+  // capture server logs and lightweight trace waterfall spans
   const logs = new LogBuffer()
+  const traces = new TraceBuffer(500)
   const baseLog = config.log ?? ((m: string) => console.log(m))
   const log = (m: string) => {
     logs.push(m)
@@ -166,8 +179,8 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   assertSecretsSafe({ host: config.host, jwtSecret, vaultKeyDerived, warn: log })
 
   const engine = config.engine
-
-  const db = await Database.create(engine ?? config.dataDir, { vaultKey, strict: mode === 'strict' })
+  const dataDir = config.memory ? undefined : config.dataDir
+  const db = await Database.create(engine ?? dataDir, { vaultKey, strict: mode === 'strict' })
 
   // Anything created after the engine (a running native Postgres child, the
   // realtime LISTEN, background timers) must be torn down if a later step throws
@@ -377,6 +390,36 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       )
     }
 
+    if (!isNetworkExposed(config.host)) {
+      if (path === '/_supacloud/traces' && req.method === 'GET') {
+        const traceId = url.searchParams.get('trace_id') ?? undefined
+        const limitRaw = url.searchParams.get('limit')
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined
+        const items = traces.list({ traceId, limit })
+        return withCors(
+          new Response(JSON.stringify({ traces: items, total: traces.size }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      }
+      if (path === '/_supacloud/traces' && req.method === 'DELETE') {
+        traces.clear()
+        return withCors(
+          new Response(JSON.stringify({ cleared: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      }
+      if (path === '/_supacloud/traces/ui' && req.method === 'GET') {
+        return new Response(renderLiteTraceWaterfallHtml('/_supacloud/traces'), {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      }
+    }
+
     if (inbox && (path === '/inbox' || path.startsWith('/inbox/'))) {
       return withCors(inbox.serve(req, url))
     }
@@ -529,15 +572,66 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
     }
   }
 
-  // request logging for the Logs pane (skip health checks and the log-polling
-  // endpoint itself to avoid noise / self-reference)
+  // request logging and local Trace Waterfall capture (skip health checks & debug endpoints)
   const loggedFetch = async (req: Request): Promise<Response> => {
-    const res = await safeHandle(req)
+    const startMs = Date.now()
+    const startPerf = performance.now()
+    const inbound = parseLiteTraceparent(req.headers.get('traceparent'))
+    const traceId = inbound?.traceId ?? createLiteTraceId()
+    const rootSpanId = createLiteSpanId()
+    const traceparent = `00-${traceId}-${rootSpanId}-01`
+    const tracedReq = req.headers.get('traceparent')
+      ? req
+      : (() => {
+          const headers = new Headers(req.headers)
+          headers.set('traceparent', traceparent)
+          return new Request(req, { headers })
+        })()
+
+    const res = await safeHandle(tracedReq)
+    try {
+      res.headers.set('traceparent', traceparent)
+      res.headers.set('x-supacloud-trace-id', traceId)
+    } catch {
+      // Immutable response headers (e.g. WebSocket upgrade or proxy response) can be skipped safely.
+    }
+
     try {
       const p = new URL(req.url).pathname
-      if (p !== '/health' && p !== '/' && p !== '/auth/v1/health') {
+      if (p !== '/health' && p !== '/' && p !== '/auth/v1/health' && !p.startsWith('/_supacloud/traces')) {
         const level = res.status >= 500 ? 'error' : res.status >= 400 ? 'warn' : 'info'
         logs.push(`${req.method} ${p} → ${res.status}`, level)
+        const durationMs = Math.max(0.05, performance.now() - startPerf)
+        const endMs = startMs + durationMs
+        traces.push({
+          traceId,
+          spanId: rootSpanId,
+          parentSpanId: inbound?.spanId ?? null,
+          name: `${req.method} ${p}`,
+          layer: 'http',
+          method: req.method,
+          path: p,
+          status: res.status,
+          startTimeMs: startMs,
+          endTimeMs: endMs,
+          durationMs,
+        })
+        const layer = detectLiteLayer(p)
+        if (layer !== 'http') {
+          traces.push({
+            traceId,
+            spanId: createLiteSpanId(),
+            parentSpanId: rootSpanId,
+            name: `${layer}.handle`,
+            layer,
+            method: req.method,
+            path: p,
+            status: res.status,
+            startTimeMs: startMs + Math.min(0.1, durationMs * 0.1),
+            endTimeMs: endMs,
+            durationMs: Math.max(0.05, durationMs * 0.9),
+          })
+        }
       }
     } catch {
       // never let logging break a response
@@ -568,6 +662,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
     serviceRoleKey,
     jwtSecret,
     logs,
+    traces,
     inbox,
     smsInbox,
     migrate: async (migrations, seedSql) => {

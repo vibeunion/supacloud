@@ -56,6 +56,15 @@ import {
   releaseMigrationLedgerLease,
 } from "./migration-ledger-lease";
 import { notifyPostrustSchemaReload } from "./database-schema-notify";
+import {
+  cleanupCowStorageClone,
+  executeCowStorageClone,
+  probeBranchCloneCapabilities,
+  resolveEffectiveBranchCloneStrategy,
+  type BranchCloneStrategy,
+  type CowCloneArtifact,
+  type EffectiveBranchCloneStrategy,
+} from "./branch-clone-backend";
 
 type ProjectSql = ReturnType<typeof getProjectDb>;
 type ReservedProjectSql = Awaited<ReturnType<ProjectSql["reserve"]>>;
@@ -226,6 +235,7 @@ export interface CreateBranchInput {
   branchRef: string;
   name: string;
   dataMode?: BranchDataMode;
+  cloneStrategy?: BranchCloneStrategy;
   previewId?: string;
 }
 
@@ -289,6 +299,138 @@ interface ReplacementRecoveryResult {
   recoveryDatabase: string;
 }
 
+export interface SchemaColumnRow {
+  table_name: string;
+  column_name: string;
+  data_type: string;
+  is_nullable: string;
+}
+
+export interface SchemaPolicyRow {
+  tablename: string;
+  policyname: string;
+  cmd: string;
+  qual: string | null;
+  with_check: string | null;
+}
+
+export interface BranchColumnDiffItem {
+  table: string;
+  column: string;
+  kind: "added" | "removed" | "type_changed";
+  parent_type?: string;
+  branch_type?: string;
+}
+
+export interface BranchPolicyDiffItem {
+  table: string;
+  policy: string;
+  kind: "added" | "removed" | "changed";
+  parent_cmd?: string;
+  branch_cmd?: string;
+}
+
+export interface BranchSchemaDiffReport {
+  parent_ref: string;
+  branch_ref: string;
+  added_tables: string[];
+  removed_tables: string[];
+  column_changes: BranchColumnDiffItem[];
+  policy_changes: BranchPolicyDiffItem[];
+  pending_migrations_count: number;
+  safe_to_apply: boolean;
+}
+
+/** Computes a deterministic table/column/policy diff between a parent and preview branch. */
+export function computeBranchSchemaDiff(
+  parentRef: string,
+  branchRef: string,
+  parentColumns: readonly SchemaColumnRow[],
+  branchColumns: readonly SchemaColumnRow[],
+  parentPolicies: readonly SchemaPolicyRow[],
+  branchPolicies: readonly SchemaPolicyRow[],
+  promotionSummary?: { pending_migrations_count: number; safe_to_apply: boolean },
+): BranchSchemaDiffReport {
+  const groupCols = (rows: readonly SchemaColumnRow[]) => {
+    const map = new Map<string, Map<string, string>>();
+    for (const row of rows) {
+      const tableMap = map.get(row.table_name) ?? new Map<string, string>();
+      tableMap.set(row.column_name, `${row.data_type}${row.is_nullable === "YES" ? "?" : ""}`);
+      map.set(row.table_name, tableMap);
+    }
+    return map;
+  };
+  const pCols = groupCols(parentColumns);
+  const bCols = groupCols(branchColumns);
+
+  const addedTables: string[] = [];
+  const removedTables: string[] = [];
+  const columnChanges: BranchColumnDiffItem[] = [];
+
+  for (const [table, bMap] of bCols.entries()) {
+    const pMap = pCols.get(table);
+    if (!pMap) {
+      addedTables.push(table);
+      continue;
+    }
+    for (const [col, bType] of bMap.entries()) {
+      const pType = pMap.get(col);
+      if (pType === undefined) {
+        columnChanges.push({ table, column: col, kind: "added", branch_type: bType });
+      } else if (pType !== bType) {
+        columnChanges.push({ table, column: col, kind: "type_changed", parent_type: pType, branch_type: bType });
+      }
+    }
+    for (const [col, pType] of pMap.entries()) {
+      if (!bMap.has(col)) {
+        columnChanges.push({ table, column: col, kind: "removed", parent_type: pType });
+      }
+    }
+  }
+  for (const table of pCols.keys()) {
+    if (!bCols.has(table)) removedTables.push(table);
+  }
+
+  const keyPol = (p: SchemaPolicyRow) => `${p.tablename}.${p.policyname}`;
+  const sigPol = (p: SchemaPolicyRow) => `${p.cmd}|${p.qual ?? ""}|${p.with_check ?? ""}`;
+  const pPols = new Map(parentPolicies.map((p) => [keyPol(p), p]));
+  const bPols = new Map(branchPolicies.map((p) => [keyPol(p), p]));
+  const policyChanges: BranchPolicyDiffItem[] = [];
+
+  for (const [k, bp] of bPols.entries()) {
+    const pp = pPols.get(k);
+    if (!pp) {
+      policyChanges.push({ table: bp.tablename, policy: bp.policyname, kind: "added", branch_cmd: bp.cmd });
+    } else if (sigPol(pp) !== sigPol(bp)) {
+      policyChanges.push({
+        table: bp.tablename,
+        policy: bp.policyname,
+        kind: "changed",
+        parent_cmd: pp.cmd,
+        branch_cmd: bp.cmd,
+      });
+    }
+  }
+  for (const [k, pp] of pPols.entries()) {
+    if (!bPols.has(k)) {
+      policyChanges.push({ table: pp.tablename, policy: pp.policyname, kind: "removed", parent_cmd: pp.cmd });
+    }
+  }
+
+  addedTables.sort();
+  removedTables.sort();
+  return {
+    parent_ref: parentRef,
+    branch_ref: branchRef,
+    added_tables: addedTables,
+    removed_tables: removedTables,
+    column_changes: columnChanges,
+    policy_changes: policyChanges,
+    pending_migrations_count: promotionSummary?.pending_migrations_count ?? 0,
+    safe_to_apply: promotionSummary?.safe_to_apply ?? true,
+  };
+}
+
 class BranchService {
   async createBranch(input: CreateBranchInput): Promise<void> {
     const { parentRef, branchRef, name } = input;
@@ -296,6 +438,12 @@ class BranchService {
       throw new Error("APPLICATION_PREVIEW_ID_INVALID");
     }
     const dataMode = input.dataMode ?? "schema_only";
+    const requestedStrategy = input.cloneStrategy ?? "auto";
+    let effectiveStrategy: EffectiveBranchCloneStrategy = "pg_dump";
+    if (dataMode === "full_clone" && requestedStrategy !== "pg_dump") {
+      const capabilities = await probeBranchCloneCapabilities();
+      effectiveStrategy = resolveEffectiveBranchCloneStrategy(requestedStrategy, dataMode, capabilities);
+    }
     const parent = await projectRepository.findByRef(parentRef);
     if (!parent) throw new Error("Parent project not found");
 
@@ -311,6 +459,15 @@ class BranchService {
       serviceRoleKey: parent.service_role_key,
     };
 
+    const baseConfig: Record<string, unknown> = {
+      parent_ref: parentRef,
+      branch_name: name,
+      is_branch: true,
+      branch_data_mode: dataMode,
+      ...(input.cloneStrategy !== undefined ? { clone_strategy: input.cloneStrategy, effective_clone_strategy: effectiveStrategy } : {}),
+      ...(input.previewId === undefined ? {} : { application_preview_id: input.previewId }),
+    };
+
     // 1. Create branch project row sharing parent credentials.
     const branchProject = await projectRepository.create({
       ref: branchRef,
@@ -323,21 +480,19 @@ class BranchService {
       service_role_key: serviceRoleKey,
       s3_bucket: resolveBucketName(branchRef),
       region: parent.region || "local",
-      config: {
-        parent_ref: parentRef,
-        branch_name: name,
-        is_branch: true,
-        branch_data_mode: dataMode,
-        ...(input.previewId === undefined ? {} : { application_preview_id: input.previewId }),
-      },
+      config: baseConfig,
     });
     if (!branchProject) throw new Error("Failed to create branch project record");
 
     // 2. Hold the same control-plane lock used by migrations while taking the
     // schema snapshot and copying its ledger. This prevents a migration from
     // committing between pg_dump and the ledger read.
+    let cowArtifact: CowCloneArtifact | undefined;
     await this.withBranchProvisionLock({ parentRef, branchRef }, async () => {
       await this.createEmptyTenantDatabase(branchDbName, branchRef, dbPassword);
+      if (effectiveStrategy === "zfs_clone" || effectiveStrategy === "juicefs_clone") {
+        cowArtifact = await executeCowStorageClone(effectiveStrategy, parentRef, branchRef);
+      }
       await this.cloneDatabase(parentDbName, branchDbName, dataMode);
       if (dataMode === "schema_only") {
         await this.copyMigrationLedgerHistory(parentDbName, branchDbName);
@@ -345,6 +500,12 @@ class BranchService {
       await this.applyRuntimeGrants(branchDbName, branchRef, dbPassword);
       await this.prepareMigrationDatabaseRole(branchDbName, branchDbUser);
     });
+    if (cowArtifact) {
+      await projectRepository.updateConfig(branchRef, {
+        ...baseConfig,
+        cow_clone: cowArtifact,
+      });
+    }
 
     // 3. Start tenant runtime (Postrust + GoTrue) for the branch.
     await tenantRuntimeService.restartRuntime(branchRef);
@@ -879,7 +1040,16 @@ class BranchService {
       resolveRoleName(branchRef),
       resolveAuthenticatorName(branchRef),
     ));
-    if (!await projectRepository.softDelete(branchRef)) throw new Error("BRANCH_PROJECT_DELETION_UNCONFIRMED");
+    const deletedProject = await projectRepository.softDelete(branchRef);
+    if (!deletedProject) throw new Error("BRANCH_PROJECT_DELETION_UNCONFIRMED");
+    const branchConfig = deletedProject.config as Record<string, unknown> | undefined;
+    if (branchConfig?.["cow_clone"]) {
+      await cleanupCowStorageClone(branchConfig["cow_clone"], branchRef).catch((err: unknown) => {
+        logger.warn(`[branch] failed to cleanup CoW clone for ${branchRef}`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
   }
 
   /** Preview callers hold admission and lifecycle locks and verify ownership first. */
@@ -1239,6 +1409,58 @@ class BranchService {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  async getBranchSchemaDiff(options: {
+    parentRef: string;
+    branchRef: string;
+  }): Promise<BranchSchemaDiffReport> {
+    const { parentRef, branchRef } = options;
+    const parentDb = getProjectDb(generateDbName(parentRef));
+    const branchDb = getProjectDb(generateDbName(branchRef));
+
+    const queryColumns = (db: ProjectSql) =>
+      db`
+        SELECT table_name, column_name, data_type, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+        ORDER BY table_name, ordinal_position
+      ` as Promise<SchemaColumnRow[]>;
+    const queryPolicies = (db: ProjectSql) =>
+      db`
+        SELECT tablename, policyname, cmd, qual, with_check
+        FROM pg_policies
+        WHERE schemaname = 'public'
+        ORDER BY tablename, policyname
+      ` as Promise<SchemaPolicyRow[]>;
+
+    const [parentColumns, branchColumns, parentPolicies, branchPolicies] = await Promise.all([
+      queryColumns(parentDb),
+      queryColumns(branchDb),
+      queryPolicies(parentDb),
+      queryPolicies(branchDb),
+    ]);
+
+    let promotionSummary = { pending_migrations_count: 0, safe_to_apply: true };
+    try {
+      const plan = await this.planBranchPromotion({ parentRef, branchRef });
+      promotionSummary = {
+        pending_migrations_count: plan.pending.length,
+        safe_to_apply: plan.safe_to_apply,
+      };
+    } catch {
+      // Schema diff still returns structural inspection even when migration ledger is uninitialized.
+    }
+
+    return computeBranchSchemaDiff(
+      parentRef,
+      branchRef,
+      parentColumns,
+      branchColumns,
+      parentPolicies,
+      branchPolicies,
+      promotionSummary,
+    );
   }
 
   private async clearReplacementJournalBestEffort(parentRef: string): Promise<void> {

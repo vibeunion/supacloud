@@ -21,7 +21,7 @@ import {
   tenantBuiltinSpecifier,
 } from "./runtime-sandbox";
 import { installEdgeFetchTlsPolicy, resolveEdgeFetchTlsPolicy } from "./fetch-tls-policy";
-import { createFunctionTrace, installFunctionTracingFetch, runFunctionTrace, traceHeaders } from "./tracing";
+import { createFunctionTrace, installFunctionTracingFetch, runFunctionTrace, setTraceSpanSink, traceHeaders } from "./tracing";
 
 installFunctionTracingFetch();
 import type { EdgeFetchTlsPolicy } from "./fetch-tls-policy";
@@ -92,6 +92,7 @@ type PreheatMessage = {
 type ExecuteMessage = Omit<PreheatMessage, "type"> & {
   type?: undefined;
   executionKey?: string;
+  traceSampleRate?: number;
   url: string;
   method: string;
   headers: Record<string, string | string[]>;
@@ -669,6 +670,7 @@ function hasPreheatFields(candidate: Record<string, unknown>): boolean {
 function isExecuteMessage(candidate: Record<string, unknown>): boolean {
   return candidate.type === undefined
     && (candidate.executionKey === undefined || typeof candidate.executionKey === "string")
+    && (candidate.traceSampleRate === undefined || typeof candidate.traceSampleRate === "number")
     && hasPreheatFields(candidate)
     && typeof candidate.url === "string"
     && typeof candidate.method === "string"
@@ -863,7 +865,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
       }
       postToParent({ type: "execution_started", functionId });
       const handler = moduleLoad.handler;
-      const trace = projectRef ? createFunctionTrace(projectRef, new Headers(headers as Record<string, string>)) : undefined;
+      const trace = projectRef ? createFunctionTrace(projectRef, new Headers(headers as Record<string, string>), msg.traceSampleRate) : undefined;
       let traceStatus = 500;
       await runFunctionTrace(trace, async () => {
           const handlerUrl = (msg.framework && msg.framework !== "fetch") || isFrameworkRouterHandler(handler)
@@ -915,7 +917,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
             }, prepared.buffer ? [prepared.buffer] : []);
           }
 
-        }, () => traceStatus);
+        }, () => traceStatus, functionId);
     } catch (err: unknown) {
       const aborted = currentAbortController?.signal.aborted || (err instanceof Error && err.name === "AbortError");
       // Bound before JSON encoding (control characters can expand sixfold).
@@ -946,4 +948,5 @@ async function onParentMessage(msg: unknown): Promise<void> {
   });
 }
 
+setTraceSpanSink((span) => postToParent({ type: "trace_span", span }));
 parentPort.on("message", onParentMessage);

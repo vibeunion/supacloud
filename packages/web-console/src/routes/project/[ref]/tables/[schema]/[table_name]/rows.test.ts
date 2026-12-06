@@ -14,7 +14,7 @@ function compiler(): BunPlugin {
   return {
     name: "table-rows-tests",
     setup(builder) {
-      builder.onResolve({ filter: /^(\$app\/(state|paths)|\$lib\/api)$/ },
+      builder.onResolve({ filter: /^(\$app\/(state|paths)|\$lib\/api|svelte-i18n)$/ },
         () => ({ path: localFile("rows.test-fixture.svelte.ts") }));
       builder.onResolve({ filter: /^\$lib\// }, ({ path }) => ({
         path: localFile(`../../../../../../lib/${path.slice(5)}${path.endsWith(".svelte") ? "" : ".ts"}`),
@@ -57,6 +57,7 @@ test("real table rows isolate project context, metadata errors and stale navigat
     KeyboardEvent: window.KeyboardEvent, FocusEvent: window.FocusEvent, MutationObserver: window.MutationObserver,
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     getComputedStyle: window.getComputedStyle.bind(window),
+    customElements: window.customElements,
     requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
   });
   Object.defineProperty(window, "matchMedia", { configurable: true, value: (media: string) => ({

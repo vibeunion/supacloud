@@ -65,3 +65,34 @@ test("preserves existing wildcard and prefix policies without allowing anonymous
     normalizeGraphqlRequestGovernancePolicy({ enabled: true, operations: ["Orders"] }));
   expect(await (denied as Response).json()).toMatchObject({ code: "GRAPHQL_OPERATION_DENIED" });
 });
+
+test("enforces read-only mutation policy unless explicitly opted in with governance", async () => {
+  const postMutation = (query: string) => new Request("http://localhost/graphql/v1", {
+    method: "POST",
+    body: JSON.stringify({ query }),
+  });
+
+  const disabledRes = await governGraphqlRequest(
+    postMutation("mutation UpdateOrder { updateOrders { affectedCount } }"),
+    normalizeGraphqlRequestGovernancePolicy({ enabled: true }),
+  );
+  expect(disabledRes).toBeInstanceOf(Response);
+  expect(await (disabledRes as Response).json()).toMatchObject({ code: "GRAPHQL_MUTATION_DISABLED" });
+
+  const ungovernedOptIn = await governGraphqlRequest(
+    postMutation("mutation UpdateOrder { updateOrders { affectedCount } }"),
+    normalizeGraphqlRequestGovernancePolicy({ enabled: true, allowMutations: true }),
+  );
+  expect(ungovernedOptIn).toBeInstanceOf(Response);
+  expect(await (ungovernedOptIn as Response).json()).toMatchObject({ code: "GRAPHQL_MUTATION_GOVERNANCE_REQUIRED" });
+
+  const allowedRes = await governGraphqlRequest(
+    postMutation("mutation UpdateOrder { updateOrders { affectedCount } }"),
+    normalizeGraphqlRequestGovernancePolicy({
+      enabled: true,
+      allowMutations: true,
+      operations: ["UpdateOrder"],
+    }),
+  );
+  expect(allowedRes).toMatchObject({ operationName: "UpdateOrder", operationType: "mutation" });
+});

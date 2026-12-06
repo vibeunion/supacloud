@@ -93,6 +93,7 @@ updates:
   - package-ecosystem: "docker"
     directories:
       - "/docker/self-host"
+      - "/docker/dev"
       - "/docker/self-host/postgres"
       - "/packages/edge-runtime"
       - "/packages/management-api"

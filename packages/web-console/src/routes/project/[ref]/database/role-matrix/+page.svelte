@@ -25,11 +25,20 @@
     operation?: Operation;
     message: string;
   }
+  interface PolicyDetail {
+    name: string;
+    command: string;
+    permissive: boolean;
+    roles: string[];
+    usingExpr: string | null;
+    checkExpr: string | null;
+  }
   interface Report {
     schema: string;
     roles: string[];
     rows: Cell[];
     issues: Issue[];
+    tablePolicies?: Record<string, PolicyDetail[]>;
     ok: boolean;
     total: number;
     limit: number;
@@ -43,10 +52,37 @@
   let schema = $state("public");
   let roles = $state("anon,authenticated,service_role");
   let tables = $state("");
+  let tableSearch = $state("");
+  let anomaliesOnly = $state(false);
+  let selectedPolicyTable = $state<string | null>(null);
   let offset = $state(0);
   let report = $state<Report | null>(null);
   let loading = $state(false);
   let error = $state("");
+
+  const selectedPolicies = $derived.by(() => {
+    if (!report?.tablePolicies || !selectedPolicyTable) return [];
+    return report.tablePolicies[selectedPolicyTable] ?? [];
+  });
+
+  const tableSummaries = $derived.by(() => {
+    if (!report) return [];
+    const q = tableSearch.trim().toLowerCase();
+    const issueTables = new Set(report.issues.map((issue) => issue.table));
+    const orderedTables: string[] = [];
+    for (const row of report.rows) {
+      if (!orderedTables.includes(row.table)) orderedTables.push(row.table);
+    }
+    return orderedTables.filter((table) => {
+      if (anomaliesOnly && !issueTables.has(table)) return false;
+      if (!q) return true;
+      return table.toLowerCase().includes(q);
+    });
+  });
+
+  const effectiveCellCount = $derived(
+    report ? report.rows.filter((row) => row.effective).length : 0,
+  );
 
   function visibleTableCount(): number {
     return new Set(report?.rows.map((row) => row.table) ?? []).size;
@@ -142,9 +178,37 @@
   {:else if loading && !report}
     <div class="flex items-center justify-center py-20 text-muted-foreground"><Loader2 class="h-6 w-6 animate-spin" /></div>
   {:else if report}
+    <div class="grid grid-cols-3 gap-3">
+      <div class="rounded-lg border bg-card p-3">
+        <div class="text-xs text-muted-foreground">{$t("RoleMatrix.kpi_tables")}</div>
+        <div class="mt-1 text-lg font-semibold tabular-nums">{visibleTableCount()}</div>
+      </div>
+      <div class="rounded-lg border bg-card p-3">
+        <div class="text-xs text-muted-foreground">{$t("RoleMatrix.kpi_effective")}</div>
+        <div class="mt-1 text-lg font-semibold tabular-nums text-emerald-600">{effectiveCellCount}</div>
+      </div>
+      <div class="rounded-lg border bg-card p-3">
+        <div class="text-xs text-muted-foreground">{$t("RoleMatrix.kpi_issues")}</div>
+        <div class="mt-1 text-lg font-semibold tabular-nums {report.issues.length > 0 ? 'text-amber-600' : 'text-foreground'}">{report.issues.length}</div>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <input
+        type="search"
+        bind:value={tableSearch}
+        placeholder={$t("RoleMatrix.filter_table_placeholder")}
+        class="w-full max-w-xs rounded-md border bg-background px-3 py-1.5 text-xs outline-none focus:border-brand"
+      />
+      <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+        <input type="checkbox" bind:checked={anomaliesOnly} class="rounded border" />
+        {$t("RoleMatrix.anomalies_only")}
+      </label>
+    </div>
+
     <div class="overflow-hidden rounded-lg border bg-card">
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[44rem] text-left text-xs">
+        <table class="w-full min-w-[52rem] text-left text-xs">
           <thead class="border-b bg-muted/30 text-muted-foreground">
             <tr>
               <th class="px-4 py-2.5 font-semibold">{$t("RoleMatrix.table")}</th>
@@ -152,11 +216,12 @@
               {#each operations as operation (operation)}
                 <th class="px-3 py-2.5 text-center font-semibold uppercase">{operation}</th>
               {/each}
+              <th class="px-3 py-2.5 text-right font-semibold">{$t("RoleMatrix.quick_inspect")}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border/40">
             {#each report.roles as role (role)}
-              {#each report.rows.filter((row) => row.role === role) as row (row.table)}
+              {#each report.rows.filter((row) => row.role === role && row.operation === "select" && tableSummaries.includes(row.table)) as row (row.table)}
                 <tr class="hover:bg-muted/20">
                   <td class="px-4 py-2.5 font-mono">{row.table}</td>
                   <td class="px-4 py-2.5 font-mono">{row.role}</td>
@@ -164,6 +229,21 @@
                     {@const current = report.rows.find((candidate) => candidate.table === row.table && candidate.role === role && candidate.operation === operation)}
                     <td class="px-3 py-2.5 text-center {current ? cellClass(current) : ''}">{current ? cell(current) : "—"}</td>
                   {/each}
+                  <td class="px-3 py-2.5 text-right">
+                    <div class="inline-flex items-center gap-2">
+                      <button
+                        type="button"
+                        onclick={() => { selectedPolicyTable = selectedPolicyTable === row.table ? null : row.table; }}
+                        class="rounded border px-2 py-0.5 text-[11px] font-medium transition-colors {selectedPolicyTable === row.table ? 'border-brand bg-brand/10 text-brand' : 'hover:bg-muted'}"
+                      >
+                        {$t("RoleMatrix.inspect_policies", { values: { count: (report.tablePolicies?.[row.table] ?? []).length } })}
+                      </button>
+                      <a href={`/project/${projectRef}/database/rls-tester`} class="text-brand hover:underline">{$t("RoleMatrix.link_rls")}</a>
+                      <a href={`/project/${projectRef}/graphql`} class="text-brand hover:underline">{$t("RoleMatrix.link_graphql")}</a>
+                      <a href={`/project/${projectRef}/database/column-privileges`} class="text-brand hover:underline">{$t("RoleMatrix.link_columns")}</a>
+                      <a href={`/project/${projectRef}/tables/${encodeURIComponent(report.schema)}/${encodeURIComponent(row.table.includes(".") ? row.table.split(".")[1]! : row.table)}`} class="text-brand hover:underline">{$t("RoleMatrix.link_table")}</a>
+                    </div>
+                  </td>
                 </tr>
               {/each}
             {/each}
@@ -190,6 +270,51 @@
         </button>
       </div>
     </div>
+    {#if selectedPolicyTable}
+      <section class="rounded-lg border bg-card">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+          <div class="text-sm font-semibold">
+            {$t("RoleMatrix.policy_drawer_title", { values: { table: selectedPolicyTable } })}
+          </div>
+          <button
+            type="button"
+            onclick={() => { selectedPolicyTable = null; }}
+            class="rounded border px-2 py-1 text-xs hover:bg-muted"
+          >
+            {$t("Common.close")}
+          </button>
+        </div>
+        {#if selectedPolicies.length === 0}
+          <p class="px-4 py-4 text-xs text-muted-foreground">{$t("RoleMatrix.no_table_policies")}</p>
+        {:else}
+          <div class="divide-y">
+            {#each selectedPolicies as policy (policy.name + policy.command)}
+              <div class="space-y-2 px-4 py-3 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono font-semibold text-foreground">{policy.name}</span>
+                  <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase">{policy.command}</span>
+                  <span class="rounded px-1.5 py-0.5 font-mono text-[10px] {policy.permissive ? 'bg-emerald-500/10 text-emerald-700' : 'bg-amber-500/10 text-amber-700'}">
+                    {policy.permissive ? "PERMISSIVE" : "RESTRICTIVE"}
+                  </span>
+                  <span class="font-mono text-[11px] text-muted-foreground">TO {policy.roles.join(", ") || "PUBLIC"}</span>
+                </div>
+                {#if policy.usingExpr}
+                  <div class="rounded bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-100">
+                    <span class="mr-2 text-zinc-400">USING</span>{policy.usingExpr}
+                  </div>
+                {/if}
+                {#if policy.checkExpr}
+                  <div class="rounded bg-zinc-950 px-3 py-2 font-mono text-[11px] text-zinc-100">
+                    <span class="mr-2 text-zinc-400">WITH CHECK</span>{policy.checkExpr}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
+
     {#if report.issues.length > 0}
       <section class="rounded-lg border bg-card">
         <div class="flex items-center gap-2 border-b px-4 py-3 text-sm font-semibold">

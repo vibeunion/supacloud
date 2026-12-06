@@ -11,7 +11,9 @@ import * as authMiddleware from "../middleware/auth";
 import { projectRepository } from "../repositories/project.repository";
 import { mergeProjectConfig } from "../utils/project-config";
 import {
+  probeBranchCloneCapabilities,
   readAutoBranchingConfig,
+  sanitizeAutoBranchingConfig,
   saveAutoBranchingConfig,
   type AutoBranchingConfig,
 } from "../services/auto-branching.service";
@@ -29,7 +31,11 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
     const project = await projectRepository.findByRef(params.ref);
     if (!project) return status(404, { error: "Project not found" });
     const config = readAutoBranchingConfig(project.config);
-    return { project_ref: params.ref, config };
+    return {
+      project_ref: params.ref,
+      config: sanitizeAutoBranchingConfig(config),
+      clone_capabilities: await probeBranchCloneCapabilities(),
+    };
   })
 
   // PUT -> Update auto-branching config
@@ -40,6 +46,13 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
       base_branch: t.Optional(t.String()),
       branch_prefix: t.Optional(t.String()),
       exclude_patterns: t.Optional(t.Array(t.String())),
+      pr_previews_enabled: t.Optional(t.Boolean()),
+      cleanup_on_pr_close: t.Optional(t.Boolean()),
+      preview_data_mode: t.Optional(t.Union([t.Literal("schema_only"), t.Literal("full_clone")])),
+      clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone")])),
+      post_pr_comments: t.Optional(t.Boolean()),
+      webhook_secret: t.Optional(t.String()),
+      git_token: t.Optional(t.String()),
     }),
     detail: { tags: ["auto-branching"], summary: "Update auto-branching configuration" },
   }, async ({ params, body }) => {
@@ -48,16 +61,33 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
     if (!project) return status(404, { error: "Project not found" });
 
     const current = readAutoBranchingConfig(project.config);
+    const nextSecret = input.webhook_secret === undefined
+      ? current.webhook_secret
+      : input.webhook_secret.trim() || undefined;
+    const nextGitToken = input.git_token === undefined
+      ? current.git_token
+      : input.git_token.trim() || undefined;
     const updated: AutoBranchingConfig = {
       enabled: input.enabled ?? current.enabled,
       git_url: input.git_url ?? current.git_url,
       base_branch: input.base_branch ?? current.base_branch,
       branch_prefix: input.branch_prefix ?? current.branch_prefix,
       exclude_patterns: input.exclude_patterns ?? current.exclude_patterns,
+      pr_previews_enabled: input.pr_previews_enabled ?? current.pr_previews_enabled,
+      cleanup_on_pr_close: input.cleanup_on_pr_close ?? current.cleanup_on_pr_close,
+      preview_data_mode: input.preview_data_mode ?? current.preview_data_mode,
+      clone_strategy: input.clone_strategy ?? current.clone_strategy,
+      post_pr_comments: input.post_pr_comments ?? current.post_pr_comments,
+      ...(nextSecret ? { webhook_secret: nextSecret } : {}),
+      ...(nextGitToken ? { git_token: nextGitToken } : {}),
     };
 
     await saveAutoBranchingConfig(params.ref, updated);
-    return { project_ref: params.ref, config: updated };
+    return {
+      project_ref: params.ref,
+      config: sanitizeAutoBranchingConfig(updated),
+      clone_capabilities: await probeBranchCloneCapabilities(),
+    };
   })
 
   // DELETE -> Disable auto-branching

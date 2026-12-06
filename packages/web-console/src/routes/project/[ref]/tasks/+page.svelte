@@ -42,6 +42,9 @@
   let draft = $state<BackgroundDraft>(emptyDraft());
   let savingSettings = $state(false);
 
+  let searchQuery = $state("");
+  let statusFilter = $state<"all" | "active" | "failed" | "succeeded">("all");
+  let bulkRetrying = $state(false);
   let selected = $state<TaskDetail | null>(null);
   let selectedId = $state<string | null>(null);
   let selectedError = $state(false);
@@ -81,6 +84,34 @@
   const canSave = $derived(
     !savingSettings && settings !== null && draftValid() && !equalBackgroundSettings(draft, settings),
   );
+
+  const taskSummary = $derived({
+    total: tasks.length,
+    active: tasks.filter((item) => ["pending", "leased", "running", "retry_scheduled"].includes(item.status)).length,
+    failed: tasks.filter((item) => item.status === "failed" || item.status === "dead_lettered").length,
+    succeeded: tasks.filter((item) => item.status === "succeeded").length,
+  });
+
+  const filteredTasks = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return tasks.filter((item) => {
+      if (statusFilter === "active" && !["pending", "leased", "running", "retry_scheduled"].includes(item.status)) {
+        return false;
+      }
+      if (statusFilter === "failed" && item.status !== "failed" && item.status !== "dead_lettered") {
+        return false;
+      }
+      if (statusFilter === "succeeded" && item.status !== "succeeded") {
+        return false;
+      }
+      if (!q) return true;
+      return item.id.toLowerCase().includes(q)
+        || item.task_type.toLowerCase().includes(q)
+        || (item.function_slug ?? "").toLowerCase().includes(q);
+    });
+  });
+
+  const retryableTasks = $derived(filteredTasks.filter((item) => canRetryTask(item)));
 
   function taskStatusLabel(status: string): string {
     const key = statusKeys[status];
@@ -220,6 +251,9 @@
     selectedError = false;
     selectedLoading = false;
     mutating = false;
+    bulkRetrying = false;
+    searchQuery = "";
+    statusFilter = "all";
     detailStale = false;
     if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
     if (!ref) {
@@ -289,6 +323,44 @@
     }
   }
 
+  async function bulkRetryDlq() {
+    const ref = projectRef;
+    const candidates = retryableTasks;
+    if (!ref || bulkRetrying || mutating || candidates.length === 0) return;
+    const scope = projectScope;
+    bulkRetrying = true;
+    let succeededCount = 0;
+    let failedCount = 0;
+    try {
+      for (let i = 0; i < candidates.length; i += 3) {
+        if (!current(scope)) return;
+        const batch = candidates.slice(i, i + 3);
+        const settled = await Promise.allSettled(
+          batch.map((task) =>
+            requestTaskCenter(
+              `/v1/projects/${ref}/tasks/${task.id}/retry`, apiClient,
+              (value) => parseTaskMutation(value, ref, task.id, "retry"),
+              { method: "POST" },
+            ),
+          ),
+        );
+        for (const outcome of settled) {
+          if (outcome.status === "fulfilled") succeededCount += 1;
+          else failedCount += 1;
+        }
+      }
+      if (!current(scope)) return;
+      if (failedCount === 0) {
+        toast.success($t("TaskCenter.bulk_retry_success", { values: { count: succeededCount } }));
+      } else {
+        toast.error($t("TaskCenter.bulk_retry_partial", { values: { succeeded: succeededCount, failed: failedCount } }));
+      }
+      loadList(ref, scope, activeTab === "dlq");
+    } finally {
+      bulkRetrying = false;
+    }
+  }
+
   async function cancelTask() {
     const ref = projectRef;
     const task = selected;
@@ -313,30 +385,63 @@
 </script>
 
 <div class="flex flex-col gap-4 p-4">
-  <div class="flex items-center justify-between gap-2">
-    <div class="flex items-center gap-1">
+  {#if !listError && activeTab !== "settings"}
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div class="rounded-xl border bg-card p-3">
+        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_total")}</div>
+        <div class="mt-1 text-xl font-semibold tabular-nums">{taskSummary.total}</div>
+      </div>
+      <div class="rounded-xl border bg-card p-3">
+        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_active")}</div>
+        <div class="mt-1 text-xl font-semibold tabular-nums text-brand">{taskSummary.active}</div>
+      </div>
+      <div class="rounded-xl border bg-card p-3">
+        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_failed")}</div>
+        <div class="mt-1 text-xl font-semibold tabular-nums text-destructive">{taskSummary.failed}</div>
+      </div>
+      <div class="rounded-xl border bg-card p-3">
+        <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_succeeded")}</div>
+        <div class="mt-1 text-xl font-semibold tabular-nums text-emerald-600">{taskSummary.succeeded}</div>
+      </div>
+    </div>
+  {/if}
+
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center gap-1">
       <button
         class="rounded-lg px-3 py-1.5 text-sm {activeTab === 'tasks' ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
-        onclick={() => { activeTab = "tasks"; refresh(); }}
+        onclick={() => { activeTab = "tasks"; statusFilter = "all"; refresh(); }}
       >{$t("TaskCenter.all_tasks")}</button>
       <button
         class="rounded-lg px-3 py-1.5 text-sm {activeTab === 'dlq' ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
-        onclick={() => { activeTab = "dlq"; refresh(); }}
+        onclick={() => { activeTab = "dlq"; statusFilter = "all"; refresh(); }}
       >{$t("TaskCenter.dead_letter_queue")}</button>
       <button
         class="rounded-lg px-3 py-1.5 text-sm {activeTab === 'settings' ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
         onclick={() => { activeTab = "settings"; }}
       >{$t("TaskCenter.background_settings")}</button>
     </div>
-    <button
-      aria-label="Refresh"
-      onclick={refresh}
-      disabled={loading}
-      class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-muted/50 disabled:opacity-50"
-    >
-      {#if loading}<Loader2 size={14} class="animate-spin" />{:else}<RefreshCw size={14} />{/if}
-      {$t("Common.refresh")}
-    </button>
+    <div class="flex items-center gap-2">
+      {#if activeTab === "dlq"}
+        <button
+          onclick={bulkRetryDlq}
+          disabled={bulkRetrying || mutating || retryableTasks.length === 0}
+          class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-muted/50 disabled:opacity-50"
+        >
+          {#if bulkRetrying}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
+          {$t("TaskCenter.bulk_retry_dlq")}
+        </button>
+      {/if}
+      <button
+        aria-label="Refresh"
+        onclick={refresh}
+        disabled={loading}
+        class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-muted/50 disabled:opacity-50"
+      >
+        {#if loading}<Loader2 size={14} class="animate-spin" />{:else}<RefreshCw size={14} />{/if}
+        {$t("Common.refresh")}
+      </button>
+    </div>
   </div>
 
   {#if listError}
@@ -386,24 +491,50 @@
     </div>
   {:else}
     {#if !listError}
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <input
+        type="search"
+        bind:value={searchQuery}
+        placeholder={$t("TaskCenter.search_placeholder")}
+        class="w-full max-w-xs rounded-lg border bg-background px-3 py-1.5 text-xs outline-none focus:border-brand"
+      />
+      <div class="flex flex-wrap items-center gap-1 text-xs">
+        <button
+          onclick={() => { statusFilter = "all"; }}
+          class="rounded-md px-2.5 py-1 {statusFilter === 'all' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+        >{$t("TaskCenter.filter_all")}</button>
+        <button
+          onclick={() => { statusFilter = "active"; }}
+          class="rounded-md px-2.5 py-1 {statusFilter === 'active' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+        >{$t("TaskCenter.filter_active")}</button>
+        <button
+          onclick={() => { statusFilter = "failed"; }}
+          class="rounded-md px-2.5 py-1 {statusFilter === 'failed' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+        >{$t("TaskCenter.filter_failed")}</button>
+        <button
+          onclick={() => { statusFilter = "succeeded"; }}
+          class="rounded-md px-2.5 py-1 {statusFilter === 'succeeded' ? 'bg-secondary font-medium text-foreground' : 'border text-muted-foreground hover:bg-muted/50'}"
+        >{$t("TaskCenter.filter_succeeded")}</button>
+      </div>
+    </div>
     <div class="rounded-xl border bg-card overflow-hidden">
       <table class="w-full text-left text-sm">
         <thead class="bg-muted/30 text-xs uppercase text-muted-foreground">
           <tr>
             <th class="px-3 py-2">ID</th>
-            <th class="px-3 py-2">Type</th>
-            <th class="px-3 py-2">Status</th>
-            <th class="px-3 py-2">Attempt</th>
+            <th class="px-3 py-2">{$t("TaskCenter.function")}</th>
+            <th class="px-3 py-2">{$t("TaskCenter.status")}</th>
+            <th class="px-3 py-2">{$t("TaskCenter.attempts")}</th>
           </tr>
         </thead>
         <tbody>
-          {#each tasks as task (task.id)}
+          {#each filteredTasks as task (task.id)}
             <tr
               class="cursor-pointer border-t hover:bg-muted/20 {selected?.id === task.id ? 'bg-muted/30' : ''}"
               onclick={() => selectTask(task.id)}
             >
               <td class="px-3 py-2 font-mono text-xs">{task.id}</td>
-              <td class="px-3 py-2 text-xs">{task.task_type}</td>
+              <td class="px-3 py-2 text-xs">{task.function_slug ?? task.task_type}</td>
               <td class="px-3 py-2">
                 <span title={task.status} class="text-xs font-medium">{taskStatusLabel(task.status)}</span>
               </td>
@@ -412,7 +543,7 @@
           {/each}
         </tbody>
       </table>
-      {#if tasks.length === 0 && !loading}
+      {#if filteredTasks.length === 0 && !loading}
         <div class="p-6 text-center text-sm text-muted-foreground">{$t("TaskCenter.no_tasks")}</div>
       {/if}
     </div>
@@ -420,14 +551,25 @@
 
     {#if selected}
       <div class="rounded-xl border bg-card p-4">
-        <div class="flex items-center justify-between">
-          <span class="font-mono text-xs">{selected.id}</span>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-mono text-xs">{selected.id}</span>
+            <span class="ml-2 text-xs text-muted-foreground">{selected.function_slug ?? selected.task_type}</span>
+          </div>
           <span title={selected.status} class="text-xs font-medium">{taskStatusLabel(selected.status)}</span>
         </div>
+        <div class="mt-2 grid gap-2 rounded-lg border bg-muted/20 p-2.5 text-xs text-muted-foreground sm:grid-cols-3">
+          <span>{$t("TaskCenter.attempts")}: {selected.attempt}/{selected.max_attempts}</span>
+          <span>{$t("TaskCenter.created_at")}: {selected.created_at}</span>
+          <span>{$t("TaskCenter.updated_at")}: {selected.updated_at}</span>
+        </div>
+        {#if selected.error}
+          <p class="mt-2 break-words rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">{selected.error}</p>
+        {/if}
         {#if selectedError}
           <div role="alert" class="mt-2 text-xs text-destructive">{$t("TaskCenter.detail_failed")}</div>
         {/if}
-        <div class="mt-3 flex gap-2">
+        <div class="mt-3 flex flex-wrap items-center gap-2">
           <button
             onclick={retryTask}
             disabled={mutating || !canRetryTask(selected)}
@@ -442,6 +584,12 @@
           >
             <XCircle size={14} />{$t("TaskCenter.cancel_task")}
           </button>
+          <a
+            href={`/project/${projectRef}/logs?search=${encodeURIComponent(selected.id)}`}
+            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-brand hover:bg-muted/50"
+          >
+            {$t("TraceWaterfall.inspect_task_trace")}
+          </a>
         </div>
         <section class="mt-5 space-y-2" aria-label={$t("TaskCenter.execution_timeline")}>
           <h3 class="text-sm font-semibold">{$t("TaskCenter.execution_timeline")}</h3>

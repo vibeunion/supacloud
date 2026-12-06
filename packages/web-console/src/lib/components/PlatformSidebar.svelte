@@ -18,7 +18,13 @@
   import { t, locale } from "svelte-i18n";
   import { mode, toggleMode } from "mode-watcher";
 
-  let { className = "" } = $props();
+  let {
+    className = "",
+    username = null,
+  }: {
+    className?: string;
+    username?: string | null;
+  } = $props();
 
   function isZhLocale(value: string | null | undefined) {
     return (value ?? "").toLowerCase().startsWith("zh");
@@ -115,10 +121,12 @@
     </div>
 
     <div class="flex w-full items-center gap-2 rounded-md border bg-muted/20 px-2.5 py-2">
-      <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-brand to-emerald-400 text-[11px] font-bold text-white">SC</span>
+      <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-brand to-emerald-400 text-[11px] font-bold text-white">
+        {(username ? username.slice(0, 2) : "SC").toUpperCase()}
+      </span>
       <span class="flex min-w-0 flex-col text-left">
-        <span class="truncate text-xs font-semibold text-foreground">{$t("Sidebar.platform_admin")}</span>
-        <span class="truncate text-[10px] leading-tight text-muted-foreground">admin@supacloud.local</span>
+        <span class="truncate text-xs font-semibold text-foreground">{username || $t("Sidebar.platform_admin")}</span>
+        <span class="truncate text-[10px] leading-tight text-muted-foreground">{$t("ProjectOverview.signed_in_fallback")}</span>
       </span>
     </div>
   </div>

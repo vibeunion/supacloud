@@ -1,0 +1,191 @@
+name: Linux PG18 & OTLP Acceptance
+
+on:
+  schedule:
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/supacloud-lite/**'
+      - 'packages/management-api/**'
+      - 'packages/commands/**'
+      - 'packages/edge-runtime/**'
+      - 'scripts/verify_otlp_ingest.ts'
+      - '.github/workflows/linux-pg18-acceptance.yml'
+  pull_request:
+    paths:
+      - 'packages/supacloud-lite/**'
+      - 'packages/management-api/**'
+      - 'packages/commands/**'
+      - 'packages/edge-runtime/**'
+      - 'scripts/verify_otlp_ingest.ts'
+      - '.github/workflows/linux-pg18-acceptance.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-pg18-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: '1.4.5'
+
+jobs:
+  pg18-postrust-graphql-parity:
+    name: PG18 + Postrust /graphql/v1 Parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache patched Postrust build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.supacloud/rust-1.98.1
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/supacloud
+          key: postrust-v3.4.0-null-rpc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v3.4.0-null-rpc-args.patch') }}
+
+      - name: Install PostgreSQL 18 (PGDG)
+        run: |
+          set -euo pipefail
+          install_with_retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              if sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y "$@"; then
+                return 0
+              fi
+              if [[ "$attempt" == 3 ]]; then
+                return 1
+              fi
+              sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update || true
+              sleep 10
+            done
+          }
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update
+          install_with_retry ca-certificates curl
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl --fail --silent --show-error --location \
+            --retry 10 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            --output /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          sudo sh -c 'echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update
+          install_with_retry postgresql-18
+          test -x /usr/lib/postgresql/18/bin/initdb
+          test -x /usr/lib/postgresql/18/bin/postgres
+
+      - name: Build patched Postrust binary
+        run: |
+          set -euo pipefail
+          export SUPACLOUD_POSTRUST_TARGET_DIR="${HOME}/.cache/supacloud/postrust-target"
+          export OUT_DIR=dist
+          bash scripts/build_supacloud_postrust.sh
+          chmod 755 dist/postrust
+
+      - name: Install pinned dependencies
+        run: |
+          set -euo pipefail
+          bash scripts/prepare_management_api_dependencies.sh
+          bun run scripts/build-command-dependencies.ts supacloud-lite
+          (cd packages/supacloud-lite && bun install --frozen-lockfile)
+
+      - name: Verify Hosted Postrust /graphql/v1 RLS on PostgreSQL 18
+        working-directory: packages/management-api
+        env:
+          SUPACLOUD_TEST_POSTRUST_GRAPHQL: "1"
+          POSTRUST_BIN: ${{ github.workspace }}/dist/postrust
+          POSTGRES_BIN: /usr/lib/postgresql/18/bin
+        run: bun test tests/integration/postrust-graphql-rls.local.test.ts
+
+      - name: Compare SupaCloud Lite vs Hosted Postrust on PostgreSQL 18
+        working-directory: packages/supacloud-lite
+        env:
+          SUPACLOUD_TEST_POSTRUST_GRAPHQL: "1"
+          POSTRUST_BIN: ${{ github.workspace }}/dist/postrust
+          POSTGRES_BIN: /usr/lib/postgresql/18/bin
+        run: bun test test/graphql-postrust-compare.local.test.ts
+
+  standalone-and-otlp-collector:
+    name: Standalone Smoke & Live OTLP Collector Ingest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Start OpenTelemetry Collector (HTTP OTLP 4318)
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > /tmp/otel-collector.yaml
+          receivers:
+            otlp:
+              protocols:
+                http:
+                  endpoint: 0.0.0.0:4318
+          exporters:
+            debug:
+              verbosity: basic
+          service:
+            pipelines:
+              traces:
+                receivers: [otlp]
+                exporters: [debug]
+          EOF
+          docker run -d --name supacloud-otel-collector \
+            -p 4318:4318 \
+            -v /tmp/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro \
+            otel/opentelemetry-collector-contrib:latest \
+            --config=/etc/otelcol-contrib/config.yaml
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:4318/v1/traces; then
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Install Lite & Management API dependencies
+        run: |
+          set -euo pipefail
+          bash scripts/prepare_management_api_dependencies.sh
+          bun run scripts/build-command-dependencies.ts supacloud-lite
+          (cd packages/supacloud-lite && bun install --frozen-lockfile)
+
+      - name: Verify live OTLP HTTP/JSON trace batch ingest
+        env:
+          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://127.0.0.1:4318/v1/traces
+        run: |
+          set -euo pipefail
+          bun run scripts/verify_otlp_ingest.ts
+          docker logs --tail 50 supacloud-otel-collector
+
+      - name: Stop OTel Collector
+        if: always()
+        run: docker rm -f supacloud-otel-collector >/dev/null 2>&1 || true
+
+      - name: Build and verify SupaCloud Lite standalone
+        working-directory: packages/supacloud-lite
+        env:
+          SUPACLOUD_LITE_STANDALONE_BINARY: dist/standalone/supacloud-lite-linux-x64
+        run: |
+          set -euo pipefail
+          bun run build:standalone:linux-x64
+          bun run test:standalone
+          bun run test:standalone:native

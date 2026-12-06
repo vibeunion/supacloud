@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
+import type { EmittedTraceSpan } from "./otlp-exporter";
 
 export interface FunctionTrace {
   projectRef: string;
@@ -16,10 +17,17 @@ export interface TraceSpan extends FunctionTrace {
   status: number;
 }
 
-type TraceScope = { trace: FunctionTrace; active: boolean; emitted: number };
+export type TraceSpanSink = (span: EmittedTraceSpan) => void;
+
+type TraceScope = { trace: FunctionTrace; active: boolean; emitted: number; functionId?: string };
 const scopes = new AsyncLocalStorage<TraceScope>();
-const hostSampleRate = traceSampleRate(process.env.SUPACLOUD_TRACE_SAMPLE_RATE);
+const hostSampleRate = traceSampleRate(process.env["SUPACLOUD_TRACE_SAMPLE_RATE"]);
 const MAX_CLIENT_SPANS = 64;
+let traceSpanSink: TraceSpanSink | undefined;
+
+export function setTraceSpanSink(sink?: TraceSpanSink): void {
+  traceSpanSink = sink;
+}
 
 export function traceSampleRate(value?: string): number {
   if (value === undefined) return 0.1;
@@ -60,23 +68,47 @@ export function traceHeaders(trace: FunctionTrace, original?: HeadersInit): Head
   return headers;
 }
 
-function emitSpan(trace: FunctionTrace, operation: TraceSpan["operation"], started: number, status: number) {
+function emitSpan(
+  trace: FunctionTrace,
+  operation: TraceSpan["operation"],
+  startedPerf: number,
+  startedAtMs: number,
+  status: number,
+  functionId?: string,
+) {
   if (!trace.sampled) return;
-  console.info(JSON.stringify({
-    schema: "supacloud.trace-span.v1", ...trace, operation,
-    durationMs: Math.max(0, performance.now() - started), status,
-  } satisfies TraceSpan));
+  const span: TraceSpan = {
+    schema: "supacloud.trace-span.v1",
+    ...trace,
+    operation,
+    durationMs: Math.max(0, performance.now() - startedPerf),
+    status,
+  };
+  console.info(JSON.stringify(span));
+  if (traceSpanSink) {
+    try {
+      traceSpanSink({
+        ...span,
+        startedAtMs,
+        ...(functionId ? { functionId } : {}),
+      });
+    } catch {
+      // Telemetry sinks must never disrupt tenant function execution.
+    }
+  }
 }
 
 export async function runFunctionTrace<T>(
   trace: FunctionTrace | undefined,
   operation: () => Promise<T>,
   responseStatus: (result: T) => number = () => 200,
+  functionId?: string,
 ): Promise<T> {
   if (!trace) return operation();
-  const scope: TraceScope = { trace, active: true, emitted: 0 };
+  const scope: TraceScope = { trace, active: true, emitted: 0, ...(functionId ? { functionId } : {}) };
   return scopes.run(scope, async () => {
-    const started = performance.now();
+    const startedPerf = performance.now();
+    const startedAtMs = Date.now();
     let status = 500;
     try {
       const result = await operation();
@@ -84,7 +116,7 @@ export async function runFunctionTrace<T>(
       return result;
     } finally {
       scope.active = false;
-      emitSpan(trace, "function", started, status);
+      emitSpan(trace, "function", startedPerf, startedAtMs, status, functionId);
     }
   });
 }
@@ -99,14 +131,15 @@ export function createTracedFetch(original: typeof fetch): typeof fetch {
     };
     const originalHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
     const headers = traceHeaders(trace, originalHeaders);
-    const started = performance.now();
+    const startedPerf = performance.now();
+    const startedAtMs = Date.now();
     let status = 500;
     try {
       const response = await original(input, { ...init, headers });
       status = response.status;
       return response;
     } finally {
-      emitSpan(trace, "http.client", started, status);
+      emitSpan(trace, "http.client", startedPerf, startedAtMs, status, scope.functionId);
     }
   }) as typeof fetch;
 }

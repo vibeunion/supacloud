@@ -2,9 +2,13 @@
 
 The compiler and ZenStack own one data catalog. REST and GraphQL are two
 surfaces of that catalog. They share PostgreSQL `GRANT`, row level security,
-and the GoTrue JWT. This document records that binding. It does not claim that
-either client consumes a GraphQL schema generated from ZenStack. Hosted
-`/graphql/v1` is Postrust Hasura; the catalog does not emit that SDL.
+and the GoTrue JWT. Hosted `/graphql/v1` is Postrust Hasura, and `database-contracts`
+can optionally emit PostgREST `rest-types.ts`, role-scoped `catalog.graphql` SDL,
+`grants.sql`, and verify TS `modelSchema` equivalence directly from the catalog.
+By product policy (`GRAPHQL_SURFACE_POLICY`), `/graphql/v1` stays a read-only
+query surface: application writes use `@supacloud/commands` or Postrust REST,
+and live subscriptions stay on `/realtime/v1/websocket`. See
+[GraphQL mutation boundary ADR](architecture/graphql-mutation-boundary.md).
 
 ## Ownership
 
@@ -104,23 +108,25 @@ A null `hash` is valid only together with `reading: "projection-incomplete"` and
 These gaps are standing limits of catalog version 1. They are recorded on
 every document so a missing key cannot be read as completed work.
 
-| Gap | Still true |
-| --- | --- |
-| `rest-types-not-generated-from-catalog` | PostgREST-compatible `Database` types and OpenAPI still come from their existing snapshots. This catalog does not generate them. |
-| `graphql-sdl-not-generated-from-catalog` | There is no ZModel-to-GraphQL generator. Role-scoped snapshots remain an export of `/graphql/v1`, not a file this catalog writes. |
-| `grants-not-emitted-from-catalog` | `GRANT` is reviewed SQL. The catalog does not emit it. |
-| `field-level-deny-not-projected` | Field-level `@deny` is not column privilege SQL. |
-| `relation-predicates-not-projected` | Relation predicates are not guessed into subqueries. The projection fails closed and the catalog records `not-projected`. |
-| `graphql-db-pre-request-not-applied` | GraphQL does not run `db-pre-request`. Singular `request.jwt.claim.*` settings stay unset. `auth.uid()` uses its `request.jwt.claims` fallback. |
-| `lite-graphql-read-limits` | Lite `/graphql/v1` serves Hasura reads. Mutations, aggregates, subscriptions, relationship filters, and Relay documents stay unimplemented. `db-pre-request` does not run. |
-| `generated-typescript-model-not-proven-equal-to-zmodel` | `modelSchema` remains a separate generated TypeScript module. This contract does not prove it matches the ZModel. |
+| Gap | Default (`v1` compat) | Opt-in / Current Implementation Status |
+| --- | --- | --- |
+| `rest-types-not-generated-from-catalog` | Cleared when `catalog.emitRestTypes: true` | `generateRestTypesFromCatalog` emits `rest-types.ts` (`Database` interface) directly from `data-catalog.json` when enabled. |
+| `graphql-sdl-not-generated-from-catalog` | Cleared when `catalog.emitGraphqlSdl: true` | `generateGraphqlSdlFromCatalog` emits role-scoped Postrust Hasura `catalog.graphql` SDL (`_aggregate`, `_connection`, relationship `bool_exp`). |
+| `grants-not-emitted-from-catalog` | Cleared when `catalog.emitGrants: true` | `emitCatalogGrants` emits column-aware `GRANT` / `REVOKE` + RLS statements into `grants.sql` via `emitPolicyRls(..., { grants: true })`. |
+| `graphql-db-pre-request-not-applied` | Cleared when `catalog.dbPreRequestVerified: true` | `supacloud-lite` executes `public.set_request_context()` when that function exists and its SQL session sets singular `request.jwt.claim.*`. Hosted Postrust GraphQL v3.4.0 does not run `db-pre-request` and only publishes `request.jwt.claims` plus `request.jwt.claims.<name>`. Shared policies must read `request.jwt.claims`. |
+| `lite-graphql-read-limits` | Retained explicitly | Lite `/graphql/v1` now serves relationship `where` filters (`EXISTS`), `<table>_aggregate`, Relay `<table>_connection`, and `db-pre-request`. GraphQL mutations/subscriptions remain unimplemented by design (`GRAPHQL_SURFACE_POLICY`), and `pg_graphql` `*Collection` documents remain rejected. |
+| `generated-typescript-model-not-proven-equal-to-zmodel` | Cleared when `catalog.verifyModelEquivalence: true` | `verifyGeneratedModelMatchesZModel` inspects the generated TS `modelSchema` AST and fails closed with `model-schema-mismatch` on model/field/enum drift. |
 
-Also unchanged, and not claimed here:
+Also implemented in `@supacloud/db`:
+- Explicit `@relation(fields, references)` predicate projection into deterministic `EXISTS (SELECT 1 FROM ...)` subqueries (implicit relations without `@relation(fields, references)` still fail closed);
+- Unconditional field-level `@deny("read"|"update", true)` projection into column `REVOKE SELECT/UPDATE (...)` statements;
+- Optional `forceRls` / `grants` emission and command-host transaction-local `request.jwt.claims` binding opt-in;
+- Online `reconcilePolicyRls` proof comparing `pg_get_expr` catalog expressions against emitted predicates.
 
-- field-level policy, `FORCE ROW LEVEL SECURITY`, and command-host JWT claims;
-- online `pg_get_expr` proof against the live catalog;
-- a live check that a REST response and a GraphQL response return the same rows;
-- npm publish, image retag, or deployment.
+Still requires real host runtime verification (not locally proven on macOS without PostgreSQL/Postrust binaries):
+
+- executing `SUPACLOUD_TEST_POSTRUST_GRAPHQL=1 POSTRUST_BIN=... POSTGRES_BIN=... bun test packages/supacloud-lite/test/graphql-postrust-compare.local.test.ts` on a Linux host with PostgreSQL 18 + Postrust to prove live row parity for policies that read `request.jwt.claims`, including relationship filters and aggregates. That job does not prove hosted GraphQL runs `db-pre-request`.
+- npm publish, image retag, or production deployment.
 
 Ordinary reads stay on the PostgREST-compatible REST surface the project
 already uses. Compiler-lane business writes stay on durable Command.

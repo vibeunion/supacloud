@@ -1544,6 +1544,10 @@ async function bootstrap() {
       await import("./workers/runtime-reconcile.worker");
     startRuntimeReconcileWorker();
 
+    const { startScaleToZeroWorker } =
+      await import("./workers/scale-to-zero.worker");
+    startScaleToZeroWorker();
+
     const { startBranchReplacementRecoveryWorker } =
       await import("./workers/branch-replacement-recovery.worker");
     startBranchReplacementRecoveryWorker();
@@ -1638,6 +1642,9 @@ export function startManagementApi(): void {
       const { stopRuntimeReconcileWorker } =
         await import("./workers/runtime-reconcile.worker");
       stopRuntimeReconcileWorker();
+      const { stopScaleToZeroWorker } =
+        await import("./workers/scale-to-zero.worker");
+      stopScaleToZeroWorker();
       const { stopBranchReplacementRecoveryWorker } =
         await import("./workers/branch-replacement-recovery.worker");
       stopBranchReplacementRecoveryWorker();
@@ -1668,6 +1675,15 @@ export function startManagementApi(): void {
       postgresMajorUpgradeService.stopWorker();
       const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
       jitDatabaseAccessService.stopGateway();
+    } catch (e: unknown) {
+      logger.debug("[index] suppressed error", {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+
+    try {
+      const { shutdownManagementOtlpExporter } = await import("./utils/otlp-exporter");
+      await shutdownManagementOtlpExporter();
     } catch (e: unknown) {
       logger.debug("[index] suppressed error", {
         error: e instanceof Error ? e.message : String(e),

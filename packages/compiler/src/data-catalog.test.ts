@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { buildSchema } from "graphql";
+import * as ts from "@supacloud/db/typescript";
 import { emitPolicyRls } from "@supacloud/db/source-contracts";
 import { generateDatabaseContracts, parseDatabaseContractsOptions } from "./database-contracts";
 import {
@@ -10,11 +13,18 @@ import {
   DATA_CATALOG_GAPS,
   DATA_PLANE_ROLES,
   DataCatalogError,
+  GRAPHQL_SURFACE_POLICY,
   PUBLIC_GRAPHQL_CONTRACT,
   compileDataCatalog,
   parseDataCatalogConfig,
   parseDataCatalogDocument,
 } from "./data-catalog";
+import {
+  emitCatalogGrants,
+  generateGraphqlSdlFromCatalog,
+  generateRestTypesFromCatalog,
+  verifyGeneratedModelMatchesZModel,
+} from "./data-catalog-generators";
 import { writeFixtureProject } from "./fixtures/helpers";
 
 const orders = `datasource db {
@@ -170,6 +180,25 @@ model Attachment {
   expect(catalog.graphql.generatedFromCatalog).toBe(false);
   expect(catalog.rest.generatedFromCatalog).toBe(false);
   expect(catalog.rest.execution).toBe("lite");
+
+  const explicitRelation = `type Principal { id String @@auth() }
+model Review {
+  id String @id
+  ownerId String @map("owner_id")
+  @@map("reviews")
+  @@allow("read", auth() != null && ownerId == auth().id)
+}
+model Attachment {
+  id String @id
+  reviewId String @map("review_id")
+  review Review @relation(fields: [reviewId], references: [id])
+  @@map("attachments")
+  @@allow("read", auth() != null && review.ownerId == auth().id)
+}
+`;
+  const relCatalog = await compileDataCatalog({ source: explicitRelation, schemaPath: "schema.zmodel", restExecution: "postrust" });
+  expect(relCatalog.policyRls.status).toBe("projected");
+  expect(relCatalog.authorization.emittedRowPolicy).toBe(true);
 });
 
 test("rejects Postrust GraphQL, renamed roles, and a non-PostgreSQL schema as the catalog owner", async () => {
@@ -221,6 +250,27 @@ test("keeps the compiler GraphQL client and schema export on /graphql/v1", async
     contentProfile: null,
     dialect: "postrust-hasura",
   });
+  expect(GRAPHQL_SURFACE_POLICY).toEqual({
+    readOnly: true,
+    writes: "durable-command-or-postrust-rest",
+    subscriptions: "realtime-websocket",
+    gatewayErrorCode: "GRAPHQL_MUTATION_DISABLED",
+    adr: "docs/architecture/graphql-mutation-boundary.md",
+  });
+});
+
+test("clears db-pre-request gap only when explicitly verified on catalog compilation", async () => {
+  const verified = await compileDataCatalog({
+    source: orders,
+    schemaPath: "zenstack/schema.zmodel",
+    restExecution: "lite",
+    emitRestTypes: true,
+    emitGraphqlSdl: true,
+    emitGrants: true,
+    modelEquivalenceVerified: true,
+    dbPreRequestVerified: true,
+  });
+  expect(verified.gaps).toEqual(["lite-graphql-read-limits"]);
 });
 
 test("database-contracts writes the catalog beside the existing contract and checks drift", async () => {
@@ -272,4 +322,133 @@ test("database-contracts writes the catalog beside the existing contract and che
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 15_000);
+
+test("generates PostgREST Database types, Hasura GraphQL SDL, role-scoped GRANTS, and proves TS model equivalence", async () => {
+  const catalog = await compileDataCatalog({
+    source: orders,
+    schemaPath: "zenstack/schema.zmodel",
+    restExecution: "postrust",
+    emitRestTypes: true,
+    emitGraphqlSdl: true,
+    emitGrants: true,
+    modelEquivalenceVerified: true,
+  });
+  expect(catalog.rest.generatedFromCatalog).toBe(true);
+  expect(catalog.graphql.generatedFromCatalog).toBe(true);
+  expect(catalog.authorization.emittedGrant).toBe(true);
+  expect(catalog.gaps).toEqual([
+    "graphql-db-pre-request-not-applied",
+    "lite-graphql-read-limits",
+  ]);
+
+  const restTypes = generateRestTypesFromCatalog(catalog);
+  expect(restTypes).toContain("export interface Database");
+  expect(restTypes).toContain('"model_orders"');
+  expect(restTypes).toContain('"tenant_id": string;');
+  expect(restTypes).not.toContain('"secret"');
+  expect(restTypes).not.toContain('"hidden_orders"');
+
+  const sdl = generateGraphqlSdlFromCatalog(catalog, { role: "authenticated" });
+  const parsedSchema = buildSchema(sdl);
+  expect(parsedSchema.getQueryType()?.getFields()["app_model_orders"]).toBeDefined();
+  expect(parsedSchema.getQueryType()?.getFields()["app_model_orders_aggregate"]).toBeDefined();
+  expect(parsedSchema.getQueryType()?.getFields()["app_model_orders_connection"]).toBeDefined();
+
+  const grants = await emitCatalogGrants(orders, { role: "authenticated", forceRls: true });
+  expect(grants.sql).toContain('GRANT SELECT ON "app"."model_orders" TO "authenticated";');
+
+  const validModelTs = `export const schema = {
+    models: {
+      Order: { fields: { id: {}, tenantId: {}, title: {}, status: {}, items: {} } },
+      Item: { fields: { id: {}, order: {}, orderId: {} } },
+    },
+    enums: {
+      Status: { open: "open", closed: "CLOSED" },
+    },
+  } as const;`;
+  expect(await verifyGeneratedModelMatchesZModel(catalog, validModelTs)).toEqual({
+    equal: true,
+    missingModels: [],
+    extraModels: [],
+    fieldMismatches: [],
+    enumMismatches: [],
+  });
+
+  const driftedModelTs = `export const schema = {
+    models: {
+      Order: { fields: { id: {}, tenantId: {} } },
+    },
+    enums: {},
+  } as const;`;
+  const mismatch = await verifyGeneratedModelMatchesZModel(catalog, driftedModelTs);
+  expect(mismatch.equal).toBe(false);
+  expect(mismatch.missingModels).toEqual(["Item"]);
+  expect(mismatch.fieldMismatches.length).toBeGreaterThan(0);
+}, 20_000);
+
+test("database-contracts emits catalog rest-types, graphql SDL, grants, and rejects drifted TS model", async () => {
+  const validModelTs = `export const schema = {
+    models: {
+      Order: { fields: { id: {}, tenantId: {}, title: {}, status: {}, items: {} } },
+      Item: { fields: { id: {}, order: {}, orderId: {} } },
+    },
+    enums: {
+      Status: { open: "open", closed: "CLOSED" },
+    },
+  } as const;`;
+  const driftedModelTs = `export const schema = {
+    models: {
+      Order: { fields: { id: {}, tenantId: {} } },
+    },
+    enums: {},
+  } as const;`;
+  const root = await mkdtemp(join(tmpdir(), "zenstack-catalog-full-"));
+  try {
+    await writeFixtureProject(root, {
+      "schema.zmodel": orders,
+      "zenstack/schema.ts": validModelTs,
+      "migrations/001.sql": `${emitPolicyRls(orders).statements.join("\n")}\n`,
+    });
+    const options = parseDatabaseContractsOptions({
+      rootDir: ".",
+      outDir: "generated",
+      role: "authenticated",
+      modelSchema: "zenstack/schema.ts",
+      modelPolicy: "schema.zmodel",
+      catalog: {
+        schema: "schema.zmodel",
+        restExecution: "postrust",
+        emitRestTypes: true,
+        emitGraphqlSdl: true,
+        emitGrants: true,
+        verifyModelEquivalence: true,
+      },
+      migrations: ["migrations/001.sql"],
+    }, root);
+    const written = await generateDatabaseContracts(options);
+    expect(written.written).toContain("rest-types.ts");
+    expect(written.written).toContain("catalog.graphql");
+    expect(written.written).toContain("grants.sql");
+    const generatedRest = await readFile(join(root, "generated/rest-types.ts"), "utf8");
+    expect(generatedRest).toContain("export interface Database");
+    expect(generatedRest).toContain('"model_orders"');
+    const barrel = await readFile(join(root, "generated/database.ts"), "utf8");
+    expect(barrel).toContain('export type { Database, Json } from "./rest-types"');
+    const generatedCatalog = JSON.parse(await readFile(join(root, "generated/data-catalog.json"), "utf8"));
+    expect(generatedCatalog.rest.generatedFromCatalog).toBe(true);
+    expect(generatedCatalog.graphql.generatedFromCatalog).toBe(true);
+    expect(generatedCatalog.authorization.emittedGrant).toBe(true);
+    expect(generatedCatalog.gaps).toEqual([
+      "graphql-db-pre-request-not-applied",
+      "lite-graphql-read-limits",
+    ]);
+
+    await writeFixtureProject(root, {
+      "zenstack/schema.ts": driftedModelTs,
+    });
+    await expect(generateDatabaseContracts(options)).rejects.toThrow(/model-schema-mismatch/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);

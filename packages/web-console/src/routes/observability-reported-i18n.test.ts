@@ -20,7 +20,8 @@ const settingsSources = [
   "platform/extensions/+page.svelte",
 ].map((path) => readFileSync(new URL(path, import.meta.url), "utf8"));
 const servicesSource = readFileSync(new URL("project/[ref]/settings/services/+page.svelte", import.meta.url), "utf8");
-const sources = [...reportedSources, ...settingsSources];
+const logsViewerSource = readFileSync(new URL("project/[ref]/logs/LogsViewer.svelte", import.meta.url), "utf8");
+const sources = [...reportedSources, logsViewerSource, ...settingsSources];
 const hanCharacters = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
 
 function withoutComments(source: string): string {
@@ -55,7 +56,7 @@ describe("reported observability i18n contract", () => {
   });
 
   test("localizes diagnostics statuses and log filters while retaining raw values", () => {
-    const logsSource = reportedSources[2];
+    const logsSource = logsViewerSource;
     const diagnosticsSource = reportedSources[4];
     const realtimeSource = reportedSources[3];
 

@@ -176,7 +176,7 @@
     {
       "name": "CompileDataCatalogInput",
       "kind": "type",
-      "signature": "export interface CompileDataCatalogInput {\n    source: string;\n    schemaPath: string;\n    restExecution: RestExecutionSurface;\n}"
+      "signature": "export interface CompileDataCatalogInput {\n    source: string;\n    schemaPath: string;\n    restExecution: RestExecutionSurface;\n    emitRestTypes?: boolean;\n    emitGraphqlSdl?: boolean;\n    emitGrants?: boolean;\n    modelEquivalenceVerified?: boolean;\n    dbPreRequestVerified?: boolean;\n}"
     },
     {
       "name": "CompiledExecutionManifest",
@@ -311,7 +311,7 @@
     {
       "name": "DATA_CATALOG_GAPS",
       "kind": "value",
-      "signature": "export declare const DATA_CATALOG_GAPS: [\n    \"rest-types-not-generated-from-catalog\",\n    \"graphql-sdl-not-generated-from-catalog\",\n    \"grants-not-emitted-from-catalog\",\n    \"field-level-deny-not-projected\",\n    \"relation-predicates-not-projected\",\n    \"graphql-db-pre-request-not-applied\",\n    \"lite-graphql-read-limits\",\n    \"generated-typescript-model-not-proven-equal-to-zmodel\"\n];"
+      "signature": "export declare const DATA_CATALOG_GAPS: [\n    \"rest-types-not-generated-from-catalog\",\n    \"graphql-sdl-not-generated-from-catalog\",\n    \"grants-not-emitted-from-catalog\",\n    \"graphql-db-pre-request-not-applied\",\n    \"lite-graphql-read-limits\",\n    \"generated-typescript-model-not-proven-equal-to-zmodel\"\n];"
     },
     {
       "name": "DATA_CATALOG_VERSION",
@@ -341,7 +341,7 @@
     {
       "name": "DataCatalogConfig",
       "kind": "type",
-      "signature": "export interface DataCatalogConfig {\n    schema: string;\n    restExecution: RestExecutionSurface;\n}"
+      "signature": "export interface DataCatalogConfig {\n    schema: string;\n    restExecution: RestExecutionSurface;\n    emitRestTypes?: boolean;\n    emitGraphqlSdl?: boolean;\n    emitGrants?: boolean;\n    verifyModelEquivalence?: boolean;\n    dbPreRequestVerified?: boolean;\n}"
     },
     {
       "name": "DataCatalogDocument",
@@ -352,6 +352,11 @@
       "name": "DataCatalogError",
       "kind": "both",
       "signature": "export declare class DataCatalogError extends Error {\n    readonly code: \"data-catalog\";\n    constructor(message: string);\n}"
+    },
+    {
+      "name": "DataCatalogGap",
+      "kind": "type",
+      "signature": "export type DataCatalogGap = (typeof DATA_CATALOG_GAPS)[number];"
     },
     {
       "name": "DEFAULT_SUPACLOUD_CONFIG",
@@ -557,6 +562,16 @@
       "name": "EffectRouteNode",
       "kind": "type",
       "signature": "export interface EffectRouteNode {\n    required: true;\n    errors?: EffectErrorMappingNode[];\n    dependencies?: string[];\n    retry?: EffectRetryPolicy;\n    maxAttempts?: number;\n    timeoutMs?: number;\n}"
+    },
+    {
+      "name": "emitCatalogGrants",
+      "kind": "value",
+      "signature": "export declare function emitCatalogGrants(source: string, options?: EmitCatalogGrantsOptions): Promise<EmittedPolicyRls>;"
+    },
+    {
+      "name": "EmitCatalogGrantsOptions",
+      "kind": "type",
+      "signature": "export interface EmitCatalogGrantsOptions {\n    role?: string;\n    forceRls?: boolean;\n}"
     },
     {
       "name": "ENVIRONMENT_BINDING_REFERENCE_PATTERN",
@@ -789,9 +804,24 @@
       "signature": "export declare function generateFeatureSource(spec: FeatureSpecNode): string;"
     },
     {
+      "name": "generateGraphqlSdlFromCatalog",
+      "kind": "value",
+      "signature": "export declare function generateGraphqlSdlFromCatalog(document: DataCatalogDocument, options?: GenerateGraphqlSdlOptions): string;"
+    },
+    {
+      "name": "GenerateGraphqlSdlOptions",
+      "kind": "type",
+      "signature": "export interface GenerateGraphqlSdlOptions {\n    role?: \"anon\" | \"authenticated\" | \"service_role\";\n}"
+    },
+    {
       "name": "GenerateOptions",
       "kind": "type",
       "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    artifactHashes?: Map<string, string>;\n}"
+    },
+    {
+      "name": "generateRestTypesFromCatalog",
+      "kind": "value",
+      "signature": "export declare function generateRestTypesFromCatalog(document: DataCatalogDocument): string;"
     },
     {
       "name": "getModuleBoundaryPreset",
@@ -802,6 +832,11 @@
       "name": "getModuleBoundaryProfile",
       "kind": "value",
       "signature": "export declare function getModuleBoundaryProfile(name: ModuleBoundaryPresetName): ModuleBoundaryProfile;"
+    },
+    {
+      "name": "GRAPHQL_SURFACE_POLICY",
+      "kind": "value",
+      "signature": "export declare const GRAPHQL_SURFACE_POLICY: {\n    readonly readOnly: true;\n    readonly writes: \"durable-command-or-postrust-rest\";\n    readonly subscriptions: \"realtime-websocket\";\n    readonly gatewayErrorCode: \"GRAPHQL_MUTATION_DISABLED\";\n    readonly adr: \"docs/architecture/graphql-mutation-boundary.md\";\n};"
     },
     {
       "name": "GraphqlCompatibilityReport",
@@ -962,6 +997,21 @@
       "name": "MigrationRenderMode",
       "kind": "type",
       "signature": "export type MigrationRenderMode = \"unspecified\" | \"browser\" | \"ssr\" | \"edge\" | \"trusted-server\";"
+    },
+    {
+      "name": "ModelEquivalenceEnumMismatch",
+      "kind": "type",
+      "signature": "export interface ModelEquivalenceEnumMismatch {\n    name: string;\n    reason: string;\n}"
+    },
+    {
+      "name": "ModelEquivalenceFieldMismatch",
+      "kind": "type",
+      "signature": "export interface ModelEquivalenceFieldMismatch {\n    model: string;\n    field: string;\n    reason: string;\n}"
+    },
+    {
+      "name": "ModelEquivalenceReport",
+      "kind": "type",
+      "signature": "export interface ModelEquivalenceReport {\n    equal: boolean;\n    missingModels: string[];\n    extraModels: string[];\n    fieldMismatches: ModelEquivalenceFieldMismatch[];\n    enumMismatches: ModelEquivalenceEnumMismatch[];\n}"
     },
     {
       "name": "MODULAR_MONOLITH_RULES",
@@ -1482,6 +1532,11 @@
       "name": "validateRouteContracts",
       "kind": "value",
       "signature": "export declare function validateRouteContracts(graph: ApplicationGraph): Diagnostic[];"
+    },
+    {
+      "name": "verifyGeneratedModelMatchesZModel",
+      "kind": "value",
+      "signature": "export declare function verifyGeneratedModelMatchesZModel(document: DataCatalogDocument, modelSchemaSource: string, parsedSourceFile?: ts.SourceFile): Promise<ModelEquivalenceReport>;"
     },
     {
       "name": "WatchEvent",

@@ -4,8 +4,14 @@
 
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
-  import { Loader2, Key, Copy, Check, Database, Code2, BookOpen, ArrowRight, Globe, Tag, Shield } from "lucide-svelte";
+  import { Loader2, Key, Copy, Check, Database, Code2, BookOpen, Globe, Terminal, Table2 } from "lucide-svelte";
   import { createQuery } from "@tanstack/svelte-query";
+  import {
+    generateDurableCommandSnippet,
+    generateTypeBoxContract,
+    generateTypedSdkSnippet,
+    type CodegenTableSpec,
+  } from "$lib/schema-codegen";
 
   interface TableEndpoint {
     table_name: string;
@@ -14,10 +20,33 @@
   }
 
   let copiedField = $state<string | null>(null);
+  let showLiteGuide = $state(false);
   let selectedEndpoint = $state<TableEndpoint | null>(null);
   let activeTab = $state<"introduction" | "endpoints">("introduction");
+  let snippetKind = $state<"curl" | "js" | "typebox" | "command" | "realtime">("js");
+
+  function endpointToCodegenSpec(ep: TableEndpoint): CodegenTableSpec {
+    return {
+      schema: ep.table_schema || "public",
+      table: ep.table_name,
+      columns: ep.columns.map((col) => ({
+        name: col.name,
+        type: col.type,
+        nullable: col.nullable,
+        hasDefault: Boolean(col.default_val),
+        isPrimaryKey: col.name === "id",
+      })),
+    };
+  }
 
   const projectRef = $derived(page.params.ref);
+  const starterTableSql = `CREATE TABLE IF NOT EXISTS public.items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL DEFAULT auth.uid(),
+  title text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;`;
 
   const projectQuery = createQuery(() => ({
     queryKey: ["v1/projects", "getOne", projectRef],
@@ -55,7 +84,7 @@
       return rows.map((r: Record<string, unknown>) => ({
         table_name: r.table_name,
         table_schema: r.table_schema,
-        columns: typeof r.columns === 'string' ? JSON.parse(r.columns) : r.columns || []
+        columns: typeof r.columns === "string" ? JSON.parse(r.columns) : r.columns || []
       })) as TableEndpoint[];
     }
   }));
@@ -65,14 +94,15 @@
   const endpoints = $derived(endpointsQuery.data || []);
   const isLoading = $derived(projectQuery.isPending);
   const loadingEndpoints = $derived(endpointsQuery.isPending);
+  const envSnippet = $derived(
+    `PUBLIC_SUPABASE_URL=${apiUrl}\nPUBLIC_SUPABASE_PUBLISHABLE_KEY=${project?.publishable_key || "YOUR_PUBLISHABLE_KEY"}\nSUPABASE_ANON_KEY=${project?.anon_key || "YOUR_ANON_KEY"}`,
+  );
 
   async function copyToClipboard(text: string, field: string) {
     try { await navigator.clipboard.writeText(text); } catch {}
     copiedField = field;
-    setTimeout(() => copiedField = null, 2000);
+    setTimeout(() => { copiedField = null; }, 2000);
   }
-
-
 
   function generateCurlExample(ep: TableEndpoint): string {
     return `curl '${apiUrl}/rest/v1/${ep.table_name}?select=*' \\
@@ -93,13 +123,13 @@ const { data, error } = await supabase
 // INSERT
 const { data: newRow } = await supabase
   .from('${ep.table_name}')
-  .insert({ ${ep.columns.filter(c => !c.default_val?.includes('nextval')).slice(0, 2).map(c => `${c.name}: 'value'`).join(', ')} })
+  .insert({ ${ep.columns.filter(c => !c.default_val?.includes("nextval")).slice(0, 2).map(c => `${c.name}: 'value'`).join(", ")} })
   .select()
 
 // UPDATE
 const { data: updated } = await supabase
   .from('${ep.table_name}')
-  .update({ ${ep.columns.filter(c => !c.default_val?.includes('nextval')).slice(0, 1).map(c => `${c.name}: 'new_value'`).join('')} })
+  .update({ ${ep.columns.filter(c => !c.default_val?.includes("nextval")).slice(0, 1).map(c => `${c.name}: 'new_value'`).join("")} })
   .eq('id', 1)
 
 // DELETE
@@ -114,116 +144,190 @@ const { error: delErr } = await supabase
   <div class="flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-bold">{$t("Navigation.api_docs")}</h1>
-      <p class="text-sm text-muted-foreground mt-1">自动从数据库 Schema 生成的 REST API 文档</p>
+      <p class="text-sm text-muted-foreground mt-1">{$t("ApiDocs.page_subtitle")}</p>
     </div>
   </div>
 
   <!-- Tabs -->
   <div class="flex items-center gap-1 border-b border-border/30 pb-0">
-    <button onclick={() => activeTab = "introduction"}
-      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'introduction' ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}">
-      入门指南
+    <button
+      type="button"
+      onclick={() => { activeTab = "introduction"; }}
+      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'introduction' ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
+    >
+      {$t("ApiDocs.tab_introduction")}
     </button>
-    <button onclick={() => activeTab = "endpoints"}
-      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'endpoints' ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}">
-      API 端点 <span class="ml-1 px-1.5 py-0.5 rounded-full bg-brand/10 text-brand text-[10px]">{endpoints.length}</span>
+    <button
+      type="button"
+      onclick={() => { activeTab = "endpoints"; }}
+      class="px-4 py-2 text-xs font-medium border-b-2 transition-colors {activeTab === 'endpoints' ? 'border-brand text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}"
+    >
+      {$t("ApiDocs.tab_endpoints")} <span class="ml-1 px-1.5 py-0.5 rounded-full bg-brand/10 text-brand text-[10px]">{endpoints.length}</span>
     </button>
   </div>
 
   {#if isLoading}
     <div class="flex items-center justify-center py-24"><Loader2 size={32} class="animate-spin text-brand opacity-50" /></div>
   {:else if activeTab === "introduction"}
-    <div class="space-y-4 max-w-3xl">
+    <div class="space-y-4 max-w-4xl pb-12">
+      <!-- .env.local One-Click Copy + First Table -->
+      <div class="rounded-xl border border-brand/20 bg-brand/5 p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold flex items-center gap-2"><Terminal size={14} class="text-brand" /> {$t("ApiDocs.env_title")}</h2>
+            <p class="text-xs text-muted-foreground mt-0.5">{$t("ApiDocs.env_desc")}</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <a
+              href={`/project/${projectRef}/sql?sql=${encodeURIComponent(starterTableSql)}&name=${encodeURIComponent("starter_items")}`}
+              class="inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+            >
+              <Table2 size={13} class="text-brand" />
+              {$t("ApiDocs.create_first_table")}
+            </a>
+            <button
+              type="button"
+              onclick={() => copyToClipboard(envSnippet, "env")}
+              class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand/90"
+            >
+              {#if copiedField === "env"}<Check size={13} />{:else}<Copy size={13} />{/if}
+              {$t("ApiDocs.env_copy")}
+            </button>
+          </div>
+        </div>
+        <pre class="p-3 rounded-lg bg-background border text-xs font-mono overflow-x-auto leading-relaxed"><code>{envSnippet}</code></pre>
+      </div>
+
       <!-- API URL -->
       <div class="rounded-xl border bg-card p-5 space-y-3">
-        <h2 class="text-sm font-semibold flex items-center gap-2"><Globe size={14} /> 项目 API URL</h2>
+        <h2 class="text-sm font-semibold flex items-center gap-2"><Globe size={14} /> {$t("ApiDocs.api_url_title")}</h2>
         <div class="flex items-center gap-2">
           <code class="flex-1 p-2.5 rounded-lg bg-muted text-xs font-mono text-brand break-all">{apiUrl}</code>
-          <button onclick={() => copyToClipboard(apiUrl, 'url')} class="px-3 py-2 rounded-lg border hover:bg-muted/50 transition-colors">
-            {#if copiedField === 'url'}<Check size={14} class="text-green-600" />{:else}<Copy size={14} />{/if}
+          <button type="button" onclick={() => copyToClipboard(apiUrl, "url")} class="px-3 py-2 rounded-lg border hover:bg-muted/50 transition-colors">
+            {#if copiedField === "url"}<Check size={14} class="text-green-600" />{:else}<Copy size={14} />{/if}
           </button>
         </div>
       </div>
 
       <!-- Keys -->
       <div class="rounded-xl border bg-card p-5 space-y-3">
-        <h2 class="text-sm font-semibold flex items-center gap-2"><Key size={14} /> API 密钥</h2>
+        <h2 class="text-sm font-semibold flex items-center gap-2"><Key size={14} /> {$t("ApiDocs.api_keys_title")}</h2>
         <div class="space-y-3">
           <div>
             <div class="flex items-center gap-2 mb-1">
-              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-emerald-500/10 text-emerald-600">publishable</span>
-              <span class="text-[10px] text-muted-foreground">推荐用于客户端，映射为 anon 权限</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-600">publishable</span>
+              <span class="text-xs text-muted-foreground">{$t("ApiDocs.publishable_desc")}</span>
             </div>
             <div class="flex items-center gap-2">
-              <code class="flex-1 p-2 rounded-lg bg-muted text-[10px] font-mono break-all max-h-16 overflow-hidden">{project?.publishable_key || "N/A"}</code>
-              <button onclick={() => copyToClipboard(String(project?.publishable_key || ''), 'publishable')} class="px-2 py-1.5 rounded border hover:bg-muted/50">
-                {#if copiedField === 'publishable'}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
+              <code class="flex-1 p-2 rounded-lg bg-muted text-xs font-mono break-all max-h-16 overflow-hidden">{project?.publishable_key || "N/A"}</code>
+              <button type="button" onclick={() => copyToClipboard(String(project?.publishable_key || ""), "publishable")} class="px-2 py-1.5 rounded border hover:bg-muted/50">
+                {#if copiedField === "publishable"}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
               </button>
             </div>
           </div>
           <div>
             <div class="flex items-center gap-2 mb-1">
-              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-red-500/10 text-red-600">secret</span>
-              <span class="text-[10px] text-muted-foreground">服务端专用，仅在创建或轮换时返回明文</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-red-500/10 text-red-600">secret</span>
+              <span class="text-xs text-muted-foreground">{$t("ApiDocs.secret_desc")}</span>
             </div>
-            <code class="block p-2 rounded-lg bg-muted text-[10px] font-mono text-muted-foreground">sb_secret_••••••••••••••••••••••••</code>
+            <code class="block p-2 rounded-lg bg-muted text-xs font-mono text-muted-foreground">sb_secret_••••••••••••••••••••••••</code>
           </div>
           <div>
             <div class="flex items-center gap-2 mb-1">
-              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-green-500/10 text-green-600">anon legacy</span>
-              <span class="text-[10px] text-muted-foreground">可安全用于浏览器端（需配合 RLS）</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-green-500/10 text-green-600">anon legacy</span>
+              <span class="text-xs text-muted-foreground">{$t("ApiDocs.anon_legacy_desc")}</span>
             </div>
             <div class="flex items-center gap-2">
-              <code class="flex-1 p-2 rounded-lg bg-muted text-[10px] font-mono break-all max-h-16 overflow-hidden">{project?.anon_key || "N/A"}</code>
-              <button onclick={() => copyToClipboard(String(project?.anon_key || ''), 'anon')} class="px-2 py-1.5 rounded border hover:bg-muted/50">
-                {#if copiedField === 'anon'}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
+              <code class="flex-1 p-2 rounded-lg bg-muted text-xs font-mono break-all max-h-16 overflow-hidden">{project?.anon_key || "N/A"}</code>
+              <button type="button" onclick={() => copyToClipboard(String(project?.anon_key || ""), "anon")} class="px-2 py-1.5 rounded border hover:bg-muted/50">
+                {#if copiedField === "anon"}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
               </button>
             </div>
           </div>
           <div>
             <div class="flex items-center gap-2 mb-1">
-              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-red-500/10 text-red-600">service_role legacy</span>
-              <span class="text-[10px] text-muted-foreground">服务端专用，绕过 RLS，切勿公开</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-red-500/10 text-red-600">service_role legacy</span>
+              <span class="text-xs text-muted-foreground">{$t("ApiDocs.service_legacy_desc")}</span>
             </div>
             <div class="flex items-center gap-2">
-              <code class="flex-1 p-2 rounded-lg bg-muted text-[10px] font-mono break-all max-h-16 overflow-hidden" style="-webkit-text-security: disc;">{project?.service_role_key || project?.service_key || "N/A"}</code>
-              <button onclick={() => copyToClipboard(String(project?.service_role_key || project?.service_key || ''), 'service')} class="px-2 py-1.5 rounded border hover:bg-muted/50">
-                {#if copiedField === 'service'}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
+              <code class="flex-1 p-2 rounded-lg bg-muted text-xs font-mono break-all max-h-16 overflow-hidden" style="-webkit-text-security: disc;">{project?.service_role_key || project?.service_key || "N/A"}</code>
+              <button type="button" onclick={() => copyToClipboard(String(project?.service_role_key || project?.service_key || ""), "service")} class="px-2 py-1.5 rounded border hover:bg-muted/50">
+                {#if copiedField === "service"}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Quick Start -->
-      <div class="rounded-xl border bg-card p-5 space-y-3">
-        <h2 class="text-sm font-semibold flex items-center gap-2"><Code2 size={14} /> 快速开始</h2>
-        <div class="space-y-2">
-          <p class="text-xs text-muted-foreground">安装 Supabase 客户端库:</p>
-          <pre class="p-3 rounded-lg bg-muted text-[11px] font-mono overflow-x-auto"><code>npm install @supabase/supabase-js</code></pre>
-          <p class="text-xs text-muted-foreground">初始化客户端:</p>
-          <pre class="p-3 rounded-lg bg-muted text-[11px] font-mono overflow-x-auto"><code>{`import { createClient } from '@supabase/supabase-js'
+      <!-- Quick Start + CLI -->
+      <div class="grid gap-4 md:grid-cols-2">
+        <div class="rounded-xl border bg-card p-5 space-y-3">
+          <h2 class="text-sm font-semibold flex items-center gap-2"><Code2 size={14} /> {$t("ApiDocs.quickstart_title")}</h2>
+          <p class="text-xs text-muted-foreground">{$t("ApiDocs.install_client")}</p>
+          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>npm install @supabase/supabase-js</code></pre>
+          <p class="text-xs text-muted-foreground">{$t("ApiDocs.init_client")}</p>
+          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>{`import { createClient } from '@supabase/supabase-js'
 
 const supabase = createClient(
   '${apiUrl}',
   'YOUR_PUBLISHABLE_KEY'
 )`}</code></pre>
         </div>
+
+        <div class="rounded-xl border bg-card p-5 space-y-3">
+          <h2 class="text-sm font-semibold flex items-center gap-2"><Terminal size={14} /> {$t("ApiDocs.cli_title")}</h2>
+          <p class="text-xs text-muted-foreground">{$t("ApiDocs.cli_desc")}</p>
+          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>bunx @supacloud/cli app init my-app --template minimal</code></pre>
+          <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto"><code>bunx @supacloud/cli app init my-cmd-app --template model-command</code></pre>
+        </div>
+      </div>
+
+      <!-- Local SupaCloud Lite & Migration Sync -->
+      <div class="rounded-xl border bg-card p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold flex items-center gap-2"><Terminal size={14} class="text-brand" /> {$t("ApiDocs.lite_title")}</h2>
+            <p class="mt-0.5 text-xs text-muted-foreground">{$t("ApiDocs.lite_desc")}</p>
+          </div>
+          <button
+            type="button"
+            onclick={() => { showLiteGuide = !showLiteGuide; }}
+            class="rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-muted/50"
+          >
+            {showLiteGuide ? $t("ApiDocs.lite_hide") : $t("ApiDocs.lite_toggle")}
+          </button>
+        </div>
+        {#if showLiteGuide}
+          {@const liteScript = `bunx @supacloud/lite start\nbunx @supacloud/lite db diff\nbun run db:check\nbunx @supacloud/cli db plan --project-ref ${projectRef} --dir migrations`}
+          <div class="space-y-2">
+            <pre class="p-3 rounded-lg bg-muted text-xs font-mono overflow-x-auto leading-relaxed"><code>{liteScript}</code></pre>
+            <button
+              type="button"
+              onclick={() => copyToClipboard(liteScript, "lite")}
+              class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-muted/50"
+            >
+              {#if copiedField === "lite"}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
+              {$t("ApiDocs.lite_copy")}
+            </button>
+          </div>
+        {/if}
       </div>
     </div>
   {:else}
     <!-- Endpoints -->
     <div class="flex-1 flex overflow-hidden gap-4 min-h-0">
-      <!-- Endpoint List -->
       <div class="w-56 border rounded-xl bg-card overflow-hidden flex flex-col shrink-0">
-        <div class="px-3 py-2 border-b bg-muted/20 text-[10px] font-semibold text-muted-foreground uppercase">public 表</div>
+        <div class="px-3 py-2 border-b bg-muted/20 text-xs font-semibold text-muted-foreground">{$t("ApiDocs.public_tables")}</div>
         <div class="flex-1 overflow-y-auto p-1.5 space-y-0.5">
           {#if loadingEndpoints}
             <div class="flex items-center justify-center py-8"><Loader2 size={14} class="animate-spin text-brand opacity-50" /></div>
           {:else}
             {#each endpoints as ep (ep.table_name)}
-              <button onclick={() => selectedEndpoint = ep}
-                class="w-full text-left px-3 py-2 rounded-md text-xs transition-colors {selectedEndpoint?.table_name === ep.table_name ? 'bg-brand/10 text-brand font-semibold' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}">
+              <button
+                type="button"
+                onclick={() => { selectedEndpoint = ep; }}
+                class="w-full text-left px-3 py-2 rounded-md text-xs transition-colors {selectedEndpoint?.table_name === ep.table_name ? 'bg-brand/10 text-brand font-semibold' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}"
+              >
                 <Database size={10} class="inline mr-1.5 opacity-60" />{ep.table_name}
               </button>
             {/each}
@@ -231,23 +335,21 @@ const supabase = createClient(
         </div>
       </div>
 
-      <!-- Endpoint Detail -->
       <div class="flex-1 border rounded-xl bg-card overflow-auto">
         {#if !selectedEndpoint}
-          <div class="flex flex-col items-center justify-center h-full text-muted-foreground gap-3 opacity-30">
+          <div class="flex flex-col items-center justify-center h-full text-muted-foreground gap-3 opacity-50">
             <BookOpen size={40} />
-            <p class="text-sm">选择一张表查看 API 文档</p>
+            <p class="text-sm">{$t("ApiDocs.select_table_hint")}</p>
           </div>
         {:else}
           <div class="p-5 space-y-5">
             <div>
               <h2 class="text-lg font-bold flex items-center gap-2"><Database size={16} /> {selectedEndpoint.table_name}</h2>
-              <p class="text-xs text-muted-foreground mt-1">通过 Postrust 自动生成的 RESTful API 端点</p>
+              <p class="text-xs text-muted-foreground mt-1">{$t("ApiDocs.rest_auto_desc")} <code class="font-mono">{selectedEndpoint.table_name}</code></p>
             </div>
 
-            <!-- HTTP Methods -->
             <div class="space-y-2">
-              <h3 class="text-xs font-semibold text-muted-foreground uppercase">可用方法</h3>
+              <h3 class="text-xs font-semibold text-muted-foreground uppercase">{$t("ApiDocs.available_methods")}</h3>
               <div class="flex flex-wrap gap-2">
                 {#each ["GET", "POST", "PATCH", "DELETE"] as method (method)}
                   <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono">
@@ -258,17 +360,16 @@ const supabase = createClient(
               </div>
             </div>
 
-            <!-- Columns -->
             <div class="space-y-2">
-              <h3 class="text-xs font-semibold text-muted-foreground uppercase">列定义 ({selectedEndpoint.columns.length})</h3>
+              <h3 class="text-xs font-semibold text-muted-foreground uppercase">{$t("ApiDocs.columns_title")} ({selectedEndpoint.columns.length})</h3>
               <div class="overflow-x-auto">
                 <table class="w-full text-xs">
                   <thead class="bg-muted/30">
                     <tr>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">列名</th>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">类型</th>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">可空</th>
-                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">默认值</th>
+                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_name")}</th>
+                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_type")}</th>
+                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_nullable")}</th>
+                      <th class="px-3 py-2 text-left font-semibold text-muted-foreground">{$t("ApiDocs.col_default")}</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-border/20 font-mono">
@@ -276,8 +377,8 @@ const supabase = createClient(
                       <tr class="hover:bg-muted/10">
                         <td class="px-3 py-1.5 font-semibold">{col.name}</td>
                         <td class="px-3 py-1.5 text-brand">{col.type}</td>
-                        <td class="px-3 py-1.5">{col.nullable ? '✓' : '✗'}</td>
-                        <td class="px-3 py-1.5 text-muted-foreground text-[10px] max-w-[200px] truncate">{col.default_val || '-'}</td>
+                        <td class="px-3 py-1.5">{col.nullable ? "✓" : "✗"}</td>
+                        <td class="px-3 py-1.5 text-muted-foreground text-xs max-w-[200px] truncate">{col.default_val || "-"}</td>
                       </tr>
                     {/each}
                   </tbody>
@@ -285,16 +386,55 @@ const supabase = createClient(
               </div>
             </div>
 
-            <!-- cURL Example -->
             <div class="space-y-2">
-              <h3 class="text-xs font-semibold text-muted-foreground uppercase">cURL 示例</h3>
-              <pre class="p-3 rounded-lg bg-muted text-[10px] font-mono overflow-x-auto whitespace-pre-wrap"><code>{generateCurlExample(selectedEndpoint)}</code></pre>
-            </div>
-
-            <!-- JS Example -->
-            <div class="space-y-2">
-              <h3 class="text-xs font-semibold text-muted-foreground uppercase">JavaScript 示例</h3>
-              <pre class="p-3 rounded-lg bg-muted text-[10px] font-mono overflow-x-auto whitespace-pre-wrap"><code>{generateJsExample(selectedEndpoint)}</code></pre>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  {#each [
+                    { id: "js", label: $t("ApiDocs.js_example") },
+                    { id: "curl", label: $t("ApiDocs.curl_example") },
+                    { id: "typebox", label: $t("Codegen.tab_typebox") },
+                    { id: "command", label: $t("Codegen.tab_command") },
+                    { id: "realtime", label: $t("Codegen.tab_sdk") },
+                  ] as const as opt (opt.id)}
+                    <button
+                      type="button"
+                      onclick={() => { snippetKind = opt.id; }}
+                      class="rounded-md px-2.5 py-1 text-xs font-medium {snippetKind === opt.id ? 'bg-brand text-white' : 'border bg-background hover:bg-muted'}"
+                    >
+                      {opt.label}
+                    </button>
+                  {/each}
+                </div>
+                <button
+                  type="button"
+                  onclick={() => {
+                    const spec = endpointToCodegenSpec(selectedEndpoint!);
+                    const text = snippetKind === "curl"
+                      ? generateCurlExample(selectedEndpoint!)
+                      : snippetKind === "js"
+                        ? generateJsExample(selectedEndpoint!)
+                        : snippetKind === "typebox"
+                          ? generateTypeBoxContract(spec)
+                          : snippetKind === "command"
+                            ? generateDurableCommandSnippet(spec)
+                            : generateTypedSdkSnippet(spec, apiUrl);
+                    void copyToClipboard(text, `ep-${snippetKind}`);
+                  }}
+                  class="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-muted"
+                >
+                  {#if copiedField === `ep-${snippetKind}`}<Check size={12} class="text-green-600" />{:else}<Copy size={12} />{/if}
+                  {$t("Common.copy")}
+                </button>
+              </div>
+              <pre class="p-3 rounded-lg bg-zinc-950 text-zinc-100 text-xs font-mono overflow-x-auto whitespace-pre-wrap"><code>{snippetKind === "curl"
+                ? generateCurlExample(selectedEndpoint)
+                : snippetKind === "js"
+                  ? generateJsExample(selectedEndpoint)
+                  : snippetKind === "typebox"
+                    ? generateTypeBoxContract(endpointToCodegenSpec(selectedEndpoint))
+                    : snippetKind === "command"
+                      ? generateDurableCommandSnippet(endpointToCodegenSpec(selectedEndpoint))
+                      : generateTypedSdkSnippet(endpointToCodegenSpec(selectedEndpoint), apiUrl)}</code></pre>
             </div>
           </div>
         {/if}

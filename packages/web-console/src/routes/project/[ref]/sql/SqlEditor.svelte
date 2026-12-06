@@ -13,9 +13,11 @@
 
   import { onMount } from "svelte";
   import { t } from "svelte-i18n";
-  import { Loader2, Play, Database, History, Shield, ChevronDown, Microscope, ChevronRight, Plus, X, CheckCircle2, Download, Save, FolderOpen, Trash2, Upload, RefreshCw } from "lucide-svelte";
+  import { Loader2, Play, Database, History, Shield, ChevronDown, Microscope, ChevronRight, Plus, X, CheckCircle2, Download, Save, FolderOpen, Trash2, Upload, RefreshCw, Sparkles, GitFork, Activity, Code2 } from "lucide-svelte";
   import { createMutation } from "@tanstack/svelte-query";
   import SqlExplorer from "./SqlExplorer.svelte";
+  import SchemaCodegenDrawer from "$lib/components/SchemaCodegenDrawer.svelte";
+  import { parseCreateTableSql, type CodegenTableSpec } from "$lib/schema-codegen";
 
   interface QueryTab {
     id: string;
@@ -67,11 +69,89 @@
   // Explain mode state
   let explainMode = $state(false);
 
-  // Role Impersonation state
+  // Role Impersonation & Templates state
   let selectedRole = $state("postgres");
   let showRoleMenu = $state(false);
+  let showTemplateMenu = $state(false);
   let customRoleInput = $state("");
   let showCustomInput = $state(false);
+  let showCodegenDrawer = $state(false);
+  let codegenSpecs = $state<CodegenTableSpec[]>([]);
+
+  function openSqlCodegen() {
+    const sql = activeTab?.sql ?? "";
+    const parsed = parseCreateTableSql(sql);
+    if (parsed.length === 0) {
+      toast.info($t("Codegen.no_create_table_in_sql"));
+    }
+    codegenSpecs = parsed;
+    showCodegenDrawer = true;
+  }
+
+  const SQL_TEMPLATES = [
+    {
+      id: "rls-table",
+      labelKey: "SqlEditor.template_rls_table",
+      sql: `-- Starter table with Row Level Security (RLS)
+CREATE TABLE IF NOT EXISTS public.items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL DEFAULT auth.uid(),
+  title text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "items_select_own" ON public.items
+  FOR SELECT TO authenticated
+  USING (auth.uid() = user_id);
+
+CREATE POLICY "items_insert_own" ON public.items
+  FOR INSERT TO authenticated
+  WITH CHECK (auth.uid() = user_id);`,
+    },
+    {
+      id: "active-queries",
+      labelKey: "SqlEditor.template_active_queries",
+      sql: `SELECT pid, usename, state, wait_event_type, wait_event,
+       now() - query_start AS duration, left(query, 240) AS query
+FROM pg_stat_activity
+WHERE datname = current_database()
+  AND pid <> pg_backend_pid()
+ORDER BY query_start ASC NULLS LAST;`,
+    },
+    {
+      id: "table-sizes",
+      labelKey: "SqlEditor.template_table_sizes",
+      sql: `SELECT schemaname, relname AS table_name,
+       n_live_tup AS estimated_rows,
+       pg_size_pretty(pg_total_relation_size(relid)) AS total_size,
+       pg_size_pretty(pg_indexes_size(relid)) AS index_size
+FROM pg_stat_user_tables
+ORDER BY pg_total_relation_size(relid) DESC
+LIMIT 30;`,
+    },
+    {
+      id: "slow-queries",
+      labelKey: "SqlEditor.template_slow_queries",
+      sql: `SELECT calls,
+       round(total_exec_time::numeric, 2) AS total_ms,
+       round(mean_exec_time::numeric, 2) AS mean_ms,
+       rows,
+       left(query, 200) AS query
+FROM pg_stat_statements
+ORDER BY mean_exec_time DESC
+LIMIT 20;`,
+    },
+    {
+      id: "extensions",
+      labelKey: "SqlEditor.template_extensions",
+      sql: `SELECT name, default_version, installed_version, comment
+FROM pg_available_extensions
+WHERE installed_version IS NOT NULL
+ORDER BY name;`,
+    },
+  ] as const;
 
   const PRESET_ROLES = ["postgres", "anon", "authenticated", "service_role"];
   const ROLE_LABEL_KEYS: Record<string, string> = {
@@ -163,6 +243,21 @@
       tabs = [initial];
       activeTabId = initial.id;
     }
+    try {
+      const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+      const incomingSql = searchParams?.get("sql")?.trim();
+      const incomingName = searchParams?.get("name")?.trim();
+      if (incomingSql) {
+        const existing = tabs.find((tb) => tb.sql.trim() === incomingSql);
+        if (existing) {
+          activeTabId = existing.id;
+        } else {
+          const prefilled = createTab(incomingName || undefined, incomingSql);
+          tabs = [...tabs, prefilled];
+          activeTabId = prefilled.id;
+        }
+      }
+    } catch { /* Ignore malformed query parameters. */ }
     void loadNotebookList(false);
 
     function handleClickOutside(e: MouseEvent) {
@@ -170,6 +265,9 @@
       if (!(target instanceof Element) || !target.closest(".role-menu-container")) {
         showRoleMenu = false;
         showCustomInput = false;
+      }
+      if (!(target instanceof Element) || !target.closest(".template-menu-container")) {
+        showTemplateMenu = false;
       }
     }
     document.addEventListener("click", handleClickOutside);
@@ -678,6 +776,66 @@
         {$t("SqlEditor.database_engine")}
       </div>
 
+      <div class="relative template-menu-container">
+        <button
+          type="button"
+          onclick={() => { showTemplateMenu = !showTemplateMenu; }}
+          class="flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+        >
+          <Sparkles size={12} class="text-brand" />
+          <span>{$t("SqlEditor.templates_label")}</span>
+          <ChevronDown size={12} />
+        </button>
+        {#if showTemplateMenu}
+          <div class="absolute left-0 top-full z-50 mt-1 w-64 rounded-lg border bg-popover py-1 shadow-lg">
+            <div class="border-b px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+              {$t("SqlEditor.templates_hint")}
+            </div>
+            {#each SQL_TEMPLATES as tpl (tpl.id)}
+              <button
+                type="button"
+                onclick={() => {
+                  if (activeTab && !activeTab.sql.trim()) {
+                    tabs = tabs.map((tb) => (tb.id === activeTab.id ? { ...tb, sql: tpl.sql } : tb));
+                  } else {
+                    const tab = createTab($t(tpl.labelKey), tpl.sql);
+                    tabs = [...tabs, tab];
+                    activeTabId = tab.id;
+                  }
+                  showTemplateMenu = false;
+                }}
+                class="block w-full px-3 py-2 text-left text-xs text-foreground transition-colors hover:bg-muted/60"
+              >
+                {$t(tpl.labelKey)}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <a
+        href={`/project/${projectRef}/reports/query-performance`}
+        class="hidden sm:inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
+      >
+        <Activity size={12} class="text-brand" />
+        <span>{$t("SqlEditor.open_query_perf")}</span>
+      </a>
+      <button
+        type="button"
+        onclick={openSqlCodegen}
+        class="inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+      >
+        <Code2 size={12} class="text-brand" />
+        <span>{$t("Codegen.generate_button")}</span>
+      </button>
+      <a
+        href={`/project/${projectRef}/database/visualizer`}
+        class="hidden sm:inline-flex items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-brand/40 hover:text-foreground"
+      >
+        <GitFork size={12} class="text-brand" />
+        <span>{$t("SqlEditor.open_visualizer")}</span>
+      </a>
+
       <div class="flex-1"></div>
 
       <!-- Role Impersonation Selector -->
@@ -886,4 +1044,9 @@
       </div>
     </div>
   </div>
+  <SchemaCodegenDrawer
+    bind:open={showCodegenDrawer}
+    specs={codegenSpecs}
+    apiUrl={typeof window !== "undefined" ? window.location.origin : "https://api.supacloud.local"}
+  />
 </div>

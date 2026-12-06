@@ -127,6 +127,8 @@ CREATE POLICY starter_http_retry_insert ON public.starter_attachment_retries
 DROP POLICY IF EXISTS starter_worker_retry_read ON public.starter_attachment_retries;
 CREATE POLICY starter_worker_retry_read ON public.starter_attachment_retries
   FOR SELECT TO starter_review_worker USING (true);
+DROP POLICY IF EXISTS "starter_attachment_retries_select" ON "public"."starter_attachment_retries";
+CREATE POLICY "starter_attachment_retries_select" ON "public"."starter_attachment_retries" FOR SELECT TO "authenticated" USING (((auth.jwt() IS NOT NULL) AND EXISTS (SELECT 1 FROM "public"."starter_attachments" AS "_rel_0" WHERE ("_rel_0"."review_id" = "public"."starter_attachment_retries"."review_id") AND ("_rel_0"."owner_id" = (auth.jwt() ->> 'id')))));
 -- Trusted HTTP adapters authorize the review before inspecting its bound run.
 GRANT EXECUTE ON FUNCTION supacloud_workflows.snapshot(uuid,boolean) TO starter_review_http;
 `;

@@ -23,11 +23,21 @@ export interface RoleMatrixIssue {
   message: string;
 }
 
+export interface RoleMatrixPolicyDetail {
+  name: string;
+  command: string;
+  permissive: boolean;
+  roles: string[];
+  usingExpr: string | null;
+  checkExpr: string | null;
+}
+
 export interface RoleMatrixReport {
   schema: string;
   roles: string[];
   rows: RoleMatrixCell[];
   issues: RoleMatrixIssue[];
+  tablePolicies: Record<string, RoleMatrixPolicyDetail[]>;
   ok: boolean;
 }
 
@@ -53,7 +63,15 @@ const PRIVILEGE: Record<RoleMatrixOperation, string> = {
 };
 
 export interface TableRow { name: string; rls_enabled: boolean }
-export interface PolicyRow { table: string; name: string; cmd: string; roles: string[] | string }
+export interface PolicyRow {
+  table: string;
+  name: string;
+  cmd: string;
+  roles: string[] | string;
+  permissive?: string;
+  using_expr?: string | null;
+  check_expr?: string | null;
+}
 export interface GrantRow { object_name: string; privilege: string; grantee: string }
 export interface RoleRow { rolname: string; rolbypassrls: boolean }
 
@@ -94,7 +112,8 @@ export async function readDatabaseRoleMatrix(
     tableNames.length === 0
       ? Promise.resolve([] as PolicyRow[])
       : projectDb`
-        SELECT tablename AS table, policyname AS name, cmd, roles
+        SELECT tablename AS table, policyname AS name, cmd, roles,
+               permissive, qual AS using_expr, with_check AS check_expr
         FROM pg_policies
         WHERE schemaname = ${schema}
           AND tablename = ANY(${projectDb.array(tableNames, "TEXT")})
@@ -135,10 +154,19 @@ export function buildDatabaseRoleMatrix(
   const normalizedRoles = [...new Set(roles)];
   const rows: RoleMatrixCell[] = [];
   const issues: RoleMatrixIssue[] = [];
+  const tablePoliciesMap: Record<string, RoleMatrixPolicyDetail[]> = {};
 
   for (const table of tables) {
     const tableName = `${schema}.${table.name}`;
     const tablePolicies = policies.filter((policy) => policy.table === table.name);
+    tablePoliciesMap[tableName] = tablePolicies.map((candidate) => ({
+      name: candidate.name,
+      command: candidate.cmd,
+      permissive: String(candidate.permissive ?? "PERMISSIVE").toUpperCase() !== "RESTRICTIVE",
+      roles: policyRoles(candidate),
+      usingExpr: candidate.using_expr ?? null,
+      checkExpr: candidate.check_expr ?? null,
+    }));
     if (!table.rls_enabled) {
       issues.push({
         severity: "error", code: "rls-disabled", table: tableName,
@@ -202,6 +230,7 @@ export function buildDatabaseRoleMatrix(
     roles: normalizedRoles,
     rows,
     issues,
+    tablePolicies: tablePoliciesMap,
     ok: !issues.some((issue) => issue.severity === "error"),
   };
 }

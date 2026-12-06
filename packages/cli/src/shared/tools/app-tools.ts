@@ -170,7 +170,7 @@ export interface AppToolArguments {
     ttl_seconds?: number;
     wait?: boolean;
     timeout_seconds?: number;
-    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "resource" | "feature";
+    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature";
     template?: "minimal" | "client" | "command" | "model-command" | "app";
     name?: string;
     module?: string;
@@ -383,10 +383,29 @@ export const ${prefix}Response = t.Object({});
 `;
 }
 
+function aspectScaffold(moduleName: string, name: string): string {
+    const prefix = pascalName(name);
+    return `import { defineOperationAspect } from "@supacloud/app/core";
+
+/**
+ * Explicit static operation aspect for ${moduleName}.${camelName(name)}.
+ * Keep capabilities minimal, return the actual continuation result unchanged,
+ * preserve failures, and never start another transaction or automatic write retry.
+ */
+export const ${prefix}Aspect = defineOperationAspect({
+    name: ${JSON.stringify(`${moduleName}.${camelName(name)}.aspect`)},
+    capabilities: [],
+    around(context, next) {
+        return next(context);
+    },
+});
+`;
+}
+
 async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     const kind = args.kind;
-    if (!kind || !["module", "command", "query", "controller", "job", "contract", "resource", "feature"].includes(kind)) {
-        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|resource|feature)");
+    if (!kind || !["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature"].includes(kind)) {
+        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|aspect|resource|feature)");
     }
     for (const flag of ["dry_run", "force"] as const) {
         if (args[flag] !== undefined && typeof args[flag] !== "boolean") {
@@ -502,7 +521,12 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
         const targetModule = requireIdentifier(moduleName, "module");
         const name = kind === "controller" ? targetModule : requireIdentifier(args.name, "name");
-        const subdir = kind === "command" ? "commands" : kind === "query" ? "queries" : kind === "job" ? "jobs" : kind === "contract" ? "contracts" : "";
+        const subdir = kind === "command" ? "commands"
+            : kind === "query" ? "queries"
+            : kind === "job" ? "jobs"
+            : kind === "contract" ? "contracts"
+            : kind === "aspect" ? "aspects"
+            : "";
         const path = join(dir, targetModule, subdir, `${name}.${kind}.ts`).replaceAll("\\", "/");
         if (kind === "controller" && existsSync(scaffoldPath(root, path))) {
             throw new ScaffoldError("SCAFFOLD_EXISTS", `Controller already exists: ${path}（请手工合并路由到现有 controller）`);
@@ -511,6 +535,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
             : kind === "query" ? queryScaffold(targetModule, name)
             : kind === "job" ? jobScaffold(targetModule, name)
             : kind === "contract" ? contractScaffold(targetModule, name)
+            : kind === "aspect" ? aspectScaffold(targetModule, name)
             : controllerScaffold(targetModule);
         writes.push({ path, content, overwrite: args.force === true });
         if (kind === "contract") contractName = name;
@@ -2359,7 +2384,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
-            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "resource", "feature"]), "[generate] Scaffold kind"),
+            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature"]), "[generate] Scaffold kind"),
             template: optional(stringEnum(["minimal", "client", "command", "model-command", "app"]), "[init] minimal (default) is the compiler/Effect stack; client is @supabase/supabase-js only; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
             name: optional(Type.String(), "[init/generate] Project or object name"),
             module: optional(Type.String(), "[generate] Target feature module; inferred when the project has one top-level module"),
@@ -2406,7 +2431,7 @@ const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "e
  */
 export function registerAppAliases(server: ToolServer): void {
     const schema: ToolSchema = {
-        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "resource", "feature"]), "[generate] Scaffold kind"),
+        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature"]), "[generate] Scaffold kind"),
         name: optional(Type.String(), "[generate] Object name"),
         module: optional(Type.String(), "[generate] Target feature module"),
         permission: optional(Type.String(), "[generate feature] Explicit approval permission; not inferred from name"),

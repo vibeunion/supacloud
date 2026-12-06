@@ -31,6 +31,7 @@ import {
   type ProjectRuntimeOptions,
 } from './project-runtime.js'
 import { createSnapshot, restoreSnapshot } from './snapshot.js'
+import { runZModelCatalogSync, startDevWatchLoop } from './dev-watch.js'
 import { migratePgliteDataDir } from './runtime/db/pglite-migration.js'
 import { waitForShutdown } from './shutdown.js'
 import { createLocalAuthUser } from './auth-cli.js'
@@ -162,8 +163,8 @@ async function main(): Promise<void> {
   if (options.sourceDir && options.command !== 'import') throw new Error('--from is only valid with import')
   if (options.reportPath && options.command !== 'import') throw new Error('--report is only valid with import')
   const paths = resolveProjectPaths(options)
-  if (s3EndpointRequested(options) && options.command !== 'start' && options.command !== 'doctor') {
-    throw new Error('--s3-endpoint options only apply to "start" and "doctor"')
+  if (s3EndpointRequested(options) && options.command !== 'start' && options.command !== 'dev' && options.command !== 'doctor') {
+    throw new Error('--s3-endpoint options only apply to "start", "dev" and "doctor"')
   }
   const resolvedS3Endpoint = await resolveCliS3Endpoint(options)
   if (resolvedS3Endpoint.s3Endpoint) options.s3Endpoint = resolvedS3Endpoint.s3Endpoint
@@ -384,14 +385,22 @@ async function main(): Promise<void> {
     return
   }
 
-  if (options.command !== 'start') throw new Error(`unknown command: ${options.command}`)
-  if (options.json && options.serviceRole) throw new Error('start --json cannot print the service_role key')
+  if (options.command !== 'start' && options.command !== 'dev') throw new Error(`unknown command: ${options.command}`)
+  if (options.json && options.serviceRole) throw new Error(`${options.command} --json cannot print the service_role key`)
 
   const log = options.json
     ? (message: string) => { process.stderr.write(`  ${message}\n`) }
     : (message: string) => { console.log(`  ${message}`) }
   const project = await startProjectServer({ ...options, log })
-  const shutdown = waitForShutdown(() => project.close())
+  let watchHandle: { close(): void } | null = null
+  if (options.command === 'dev') {
+    await runZModelCatalogSync({ projectDir: paths.projectDir, log })
+    watchHandle = startDevWatchLoop({ projectDir: paths.projectDir, log })
+  }
+  const shutdown = waitForShutdown(async () => {
+    watchHandle?.close()
+    await project.close()
+  })
   if (options.json) {
     if (resolvedS3Endpoint.generatedSecret) {
       await writeStandardError(
@@ -406,9 +415,10 @@ async function main(): Promise<void> {
       moduleFile: options.moduleFile,
     })))
   } else await writeStandardOutput(`
-  SupaCloud Lite running
+  SupaCloud Lite running${options.command === 'dev' ? ' (dev watch)' : ''}
 
           API URL: ${project.url}
+  Trace Waterfall: ${project.url}/_supacloud/traces/ui
            Engine: ${formatDatabaseEngine(project.databaseEngine, paths.dataDir)}
           Storage: ${formatStorage(project.storageBackend, paths.storageDir)}
        Migrations: ${project.migrationCount} file(s)
@@ -922,6 +932,7 @@ Usage: supacloud-lite [command] [options]
 
 Commands:
   start                 start the single-project server
+  dev                   start local server with ZModel incremental codegen watch & Trace Waterfall UI
   handoff               print the agent JSON handoff and exit
   complete              run the existing RLS reconcile; skipped checks are not done
   migrate               apply pending supabase/migrations/*.sql

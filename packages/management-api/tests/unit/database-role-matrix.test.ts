@@ -7,12 +7,26 @@ const roles = [{ rolname: "authenticated", rolbypassrls: false }, { rolname: "se
 
 test("maps uppercase pg_policies commands and reports effective cells", () => {
   const report = buildDatabaseRoleMatrix("public", ["authenticated", "service_role"], tables, [{
-    table: "orders", name: "orders_select", cmd: "SELECT", roles: ["authenticated"],
+    table: "orders",
+    name: "orders_select",
+    cmd: "SELECT",
+    roles: ["authenticated"],
+    permissive: "PERMISSIVE",
+    using_expr: "(owner_id = auth.uid())",
+    check_expr: null,
   }], grants, roles);
   expect(report.rows.find((row) => row.role === "authenticated" && row.operation === "select"))
     .toMatchObject({ policy: true, granted: true, effective: true });
   expect(report.rows.find((row) => row.role === "authenticated" && row.operation === "insert"))
     .toMatchObject({ policy: false, granted: false, effective: false });
+  expect(report.tablePolicies["public.orders"]).toEqual([{
+    name: "orders_select",
+    command: "SELECT",
+    permissive: true,
+    roles: ["authenticated"],
+    usingExpr: "(owner_id = auth.uid())",
+    checkExpr: null,
+  }]);
 });
 
 test("treats PUBLIC policies and grants as applicable and flags them", () => {

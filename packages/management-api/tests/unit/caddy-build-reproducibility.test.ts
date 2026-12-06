@@ -39,6 +39,10 @@ const devCompose = readFileSync(
   new URL("../../../../docker/dev/docker-compose.yml", import.meta.url),
   "utf8",
 );
+const devDockerfile = readFileSync(
+  new URL("../../../../docker/dev/Dockerfile", import.meta.url),
+  "utf8",
+);
 const selfHostCompose = readFileSync(
   new URL("../../../../docker/self-host/docker-compose.yml", import.meta.url),
   "utf8",
@@ -259,16 +263,21 @@ exit 1
     expect(caddyDockerfile).not.toContain("@latest");
     expect(caddyDockerfile).toContain('ENTRYPOINT ["/usr/local/bin/supacloud-caddy-entrypoint"]');
 
-    const devCaddy = composeService(devCompose, "caddy");
     const selfHostCaddy = composeService(selfHostCompose, "caddy");
-    expect(devCaddy).toContain("context: ../self-host/caddy");
     expect(selfHostCaddy).toContain("context: ./caddy");
-    for (const service of [devCaddy, selfHostCaddy]) {
-      expect(service).toContain("image: supacloud-caddy:2.11.9-ratelimit");
-      expect(service).toContain('entrypoint: ["/usr/local/bin/supacloud-caddy-entrypoint"]');
-      expect(service).not.toContain("image: caddy:2.11.9");
-    }
-    expect(devCaddy).toContain("./caddy/Caddyfile:/etc/caddy/Caddyfile:ro");
+    expect(selfHostCaddy).toContain("image: supacloud-caddy:2.11.9-ratelimit");
+    expect(selfHostCaddy).toContain('entrypoint: ["/usr/local/bin/supacloud-caddy-entrypoint"]');
+    expect(selfHostCaddy).not.toContain("image: caddy:2.11.9");
+    expect(devDockerfile).toContain(
+      "FROM caddy:2.11.9-builder@sha256:f9beaa5ddbe7df6f26ebbcf9cbf44e05a1917b9bba464f0c3229038d7e2e6e13 AS caddy-builder",
+    );
+    expect(devDockerfile).toContain("xcaddy/cmd/xcaddy@v0.4.7");
+    expect(devDockerfile).toContain(
+      "github.com/mholt/caddy-ratelimit@5625512f24f6f59d6f64fb3aafe5eecff0b286db",
+    );
+    expect(devDockerfile).not.toContain("@latest");
+    expect(devCompose).toContain("./caddy/Caddyfile:/etc/caddy/Caddyfile:ro");
+    expect(devCompose).not.toContain("image: caddy:2.11.9");
     expect(selfHostCaddy).not.toContain("entrypoint.sh:");
     expect(caddyEntrypoint).toContain('if [ -f "$managed_config" ]');
     expect(caddyEntrypoint).toContain('exec caddy run --config "$managed_config"');
