@@ -179,8 +179,8 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   assertSecretsSafe({ host: config.host, jwtSecret, vaultKeyDerived, warn: log })
 
   const engine = config.engine
-
-  const db = await Database.create(engine ?? config.dataDir, { vaultKey, strict: mode === 'strict' })
+  const dataDir = config.memory ? undefined : config.dataDir
+  const db = await Database.create(engine ?? dataDir, { vaultKey, strict: mode === 'strict' })
 
   // Anything created after the engine (a running native Postgres child, the
   // realtime LISTEN, background timers) must be torn down if a later step throws

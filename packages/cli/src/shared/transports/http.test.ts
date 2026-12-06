@@ -67,7 +67,7 @@ test("HttpTransport sends an optional application API key only when configured",
         const headers = new Headers(init?.headers);
         observedHeaders.push([headers.get("authorization"), headers.get("apikey")]);
         return Response.json({ ok: true });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     await createTransport().postReleaseMutation("/without-api-key", {});
     await new HttpTransport({
@@ -85,7 +85,7 @@ test("HttpTransport defaults to insecure TLS and allows an explicit strict overr
     globalThis.fetch = (async (_input, init) => {
         tlsOptions.push((init as RequestInit & { tls?: unknown }).tls);
         return Response.json({ ok: true });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     await createTransport().get("/insecure");
     await new HttpTransport({
@@ -102,7 +102,7 @@ test("HttpTransport never adds TLS options to HTTP URLs", async () => {
     globalThis.fetch = (async (_input, init) => {
         tlsOptions.push((init as RequestInit & { tls?: unknown }).tls);
         return Response.json({ ok: true });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     await new HttpTransport({
         baseUrl: "http://127.0.0.1:9090",

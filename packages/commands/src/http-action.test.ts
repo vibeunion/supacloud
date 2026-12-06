@@ -9,7 +9,7 @@ function captureFetch(response: () => Response = () => Response.json({ ok: true 
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(input), init: init ?? {} });
     return response();
-  }) as typeof fetch;
+  }) as unknown as typeof fetch;
   return { calls, fetchImpl };
 }
 
@@ -107,7 +107,7 @@ test("times out and aborts the underlying request", async () => {
       init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
     });
     return new Response();
-  }) as typeof fetch;
+  }) as unknown as typeof fetch;
   const action = createHttpAction<null>({
     url: "https://api.example.com/action",
     timeoutMs: 5,
@@ -177,7 +177,7 @@ test("composes with createExternalCommand without a second retry loop", async ()
     return init?.method === "POST"
       ? Response.json({ orderId: "o-1", refunded: true })
       : Response.json({ orderId: "o-1", refunded: true });
-  }) as typeof fetch;
+  }) as unknown as typeof fetch;
   const action = createHttpAction<{ orderId: string }>({
     url: "https://api.example.com/refunds",
     body: (input) => JSON.stringify(input),

@@ -60,7 +60,7 @@ describe("OTLP/HTTP span exporter", () => {
       fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
         requests.push({ url: String(url), body: String(init?.body ?? "") });
         return new Response("{}", { status: 200 });
-      }) as typeof fetch,
+      }) as unknown as typeof fetch,
     });
 
     const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -74,7 +74,7 @@ describe("OTLP/HTTP span exporter", () => {
 
     const failingExporter = createOtlpSpanExporter({
       endpoint: "http://otlp.local:4318/v1/traces",
-      fetchImpl: (async () => new Response("err", { status: 503 })) as typeof fetch,
+      fetchImpl: (async () => new Response("err", { status: 503 })) as unknown as typeof fetch,
     });
     failingExporter.record({ traceId, spanId: "0000000000000004", name: "s4", startTimeMs: 1000, endTimeMs: 1005 });
     await failingExporter.shutdown();
@@ -94,7 +94,10 @@ describe("OTLP/HTTP span exporter", () => {
           async insert(stored) {
             records.set(`${stored.receipt.command}:${stored.receipt.operationId}`, stored);
           },
+          async confirm() {},
+          async markUnknown() {},
           async audit() {},
+          async completeAudit() {},
         });
       },
     };

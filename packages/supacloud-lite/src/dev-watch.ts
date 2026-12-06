@@ -39,17 +39,8 @@ function defaultZModelCandidates(projectDir: string, explicitPath?: string): str
 }
 
 async function loadCompilerModule(): Promise<CompilerCatalogModule | null> {
-  const workspaceCompilerUrl = new URL('../../compiler/src/index.ts', import.meta.url)
-  if (existsSync(workspaceCompilerUrl)) {
-    try {
-      return (await import(workspaceCompilerUrl.href)) as CompilerCatalogModule
-    } catch {
-      // Fall back to package resolution below.
-    }
-  }
   try {
-    const compilerSpecifier = '@supacloud/compiler'
-    return (await import(compilerSpecifier)) as CompilerCatalogModule
+    return (await import('@supacloud/compiler')) as CompilerCatalogModule
   } catch {
     return null
   }
