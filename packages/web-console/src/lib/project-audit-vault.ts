@@ -52,6 +52,7 @@ export interface ProjectSecretEntry {
 export interface GraphqlGovernanceSettings {
   enabled: boolean;
   persistedOnly: boolean;
+  allowMutations: boolean;
   maxDepth: number;
   maxFields: number;
   maxComplexity: number;
@@ -170,6 +171,7 @@ export function parseGraphqlGovernance(value: unknown): GraphqlGovernanceSetting
   return {
     enabled: row.enabled === true,
     persistedOnly: row.persistedOnly === true,
+    allowMutations: row.allowMutations === true,
     maxDepth: Math.max(1, Math.trunc(num(row.maxDepth, 12))),
     maxFields: Math.max(1, Math.trunc(num(row.maxFields, 200))),
     maxComplexity: Math.max(1, Math.trunc(num(row.maxComplexity, 400))),

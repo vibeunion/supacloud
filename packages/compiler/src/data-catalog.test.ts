@@ -254,6 +254,8 @@ test("keeps the compiler GraphQL client and schema export on /graphql/v1", async
     readOnly: true,
     writes: "durable-command-or-postrust-rest",
     subscriptions: "realtime-websocket",
+    gatewayErrorCode: "GRAPHQL_MUTATION_DISABLED",
+    adr: "docs/architecture/graphql-mutation-boundary.md",
   });
 });
 

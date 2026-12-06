@@ -836,7 +836,7 @@
     {
       "name": "GRAPHQL_SURFACE_POLICY",
       "kind": "value",
-      "signature": "export declare const GRAPHQL_SURFACE_POLICY: {\n    readonly readOnly: true;\n    readonly writes: \"durable-command-or-postrust-rest\";\n    readonly subscriptions: \"realtime-websocket\";\n};"
+      "signature": "export declare const GRAPHQL_SURFACE_POLICY: {\n    readonly readOnly: true;\n    readonly writes: \"durable-command-or-postrust-rest\";\n    readonly subscriptions: \"realtime-websocket\";\n    readonly gatewayErrorCode: \"GRAPHQL_MUTATION_DISABLED\";\n    readonly adr: \"docs/architecture/graphql-mutation-boundary.md\";\n};"
     },
     {
       "name": "GraphqlCompatibilityReport",

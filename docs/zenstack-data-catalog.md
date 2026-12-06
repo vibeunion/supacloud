@@ -7,7 +7,8 @@ can optionally emit PostgREST `rest-types.ts`, role-scoped `catalog.graphql` SDL
 `grants.sql`, and verify TS `modelSchema` equivalence directly from the catalog.
 By product policy (`GRAPHQL_SURFACE_POLICY`), `/graphql/v1` stays a read-only
 query surface: application writes use `@supacloud/commands` or Postrust REST,
-and live subscriptions stay on `/realtime/v1/websocket`.
+and live subscriptions stay on `/realtime/v1/websocket`. See
+[GraphQL mutation boundary ADR](architecture/graphql-mutation-boundary.md).
 
 ## Ownership
 

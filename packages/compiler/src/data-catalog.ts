@@ -30,6 +30,8 @@ export const GRAPHQL_SURFACE_POLICY = {
   readOnly: true,
   writes: "durable-command-or-postrust-rest",
   subscriptions: "realtime-websocket",
+  gatewayErrorCode: "GRAPHQL_MUTATION_DISABLED",
+  adr: "docs/architecture/graphql-mutation-boundary.md",
 } as const;
 
 export const DATA_PLANE_ROLES: ["anon", "authenticated", "service_role"] = ["anon", "authenticated", "service_role"];

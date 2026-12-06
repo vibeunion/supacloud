@@ -240,7 +240,10 @@
         {/if}
       </button>
       <div class="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-        <div class="font-medium text-foreground">/graphql/v1</div>
+        <div class="flex items-center gap-2 font-medium text-foreground">
+          <span>/graphql/v1</span>
+          <span class="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-700">{governance.allowMutations ? $t("GraphqlExplorer.mutations_opt_in_badge") : $t("GraphqlExplorer.readonly_badge")}</span>
+        </div>
         <div>{apiUrl || "Project API URL unavailable"}</div>
       </div>
     </div>
@@ -311,7 +314,7 @@
           <span class="rounded bg-amber-500/10 px-2 py-0.5 text-xs text-amber-700">{$t("GraphqlExplorer.governance_forbidden")}</span>
         {/if}
       </div>
-      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
         <label class="flex items-center gap-2 text-xs font-medium">
           <input type="checkbox" bind:checked={governance.enabled} disabled={governanceReadOnly || savingGovernance} />
           {$t("GraphqlExplorer.enforce_budget")}
@@ -319,6 +322,10 @@
         <label class="flex items-center gap-2 text-xs font-medium">
           <input type="checkbox" bind:checked={governance.persistedOnly} disabled={governanceReadOnly || savingGovernance} />
           {$t("GraphqlExplorer.persisted_only")}
+        </label>
+        <label class="flex items-center gap-2 text-xs font-medium" title={$t("GraphqlExplorer.allow_mutations_hint")}>
+          <input type="checkbox" bind:checked={governance.allowMutations} disabled={governanceReadOnly || savingGovernance} />
+          {$t("GraphqlExplorer.allow_mutations")}
         </label>
         <label class="space-y-1 text-xs">
           <span class="block text-muted-foreground">{$t("GraphqlExplorer.max_depth")}</span>
@@ -337,7 +344,8 @@
           <input type="number" min="1" bind:value={governance.maxPageSize} disabled={governanceReadOnly || savingGovernance} class="w-full rounded border bg-background px-2 py-1 font-mono" />
         </label>
       </div>
-      <div class="flex justify-end">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="text-[11px] text-muted-foreground">{$t("GraphqlExplorer.allow_mutations_hint")}</p>
         <button
           type="submit"
           disabled={governanceReadOnly || savingGovernance}

@@ -127,6 +127,7 @@ describe("settings Vault & Audit Center contracts", () => {
     expect(gov).toEqual({
       enabled: true,
       persistedOnly: false,
+      allowMutations: false,
       maxDepth: 8,
       maxFields: 200,
       maxComplexity: 250,
