@@ -436,6 +436,14 @@ function propertyNameText(name: ts.PropertyName): string | undefined {
   return undefined;
 }
 
+function typeElementName(member: ts.TypeElement): string | undefined {
+  if (member.kind !== ts.SyntaxKind.PropertySignature && member.kind !== ts.SyntaxKind.MethodSignature) {
+    return undefined;
+  }
+  const name = (member as ts.TypeElement & { name?: ts.PropertyName }).name;
+  return name ? propertyNameText(name) : undefined;
+}
+
 function unwrapConstExpression(expr: ts.Expression): ts.Expression {
   let current = expr;
   while (ts.isAsExpression(current) || ts.isSatisfiesExpression(current) || ts.isParenthesizedExpression(current)) {
@@ -484,10 +492,8 @@ function extractTsModelShapeFromAst(syntax: ts.SourceFile): ExtractedTsModelShap
     if (ts.isInterfaceDeclaration(stmt)) {
       const members = new Set<string>();
       for (const member of stmt.members) {
-        if ((ts.isPropertySignature(member) || ts.isMethodSignature(member)) && member.name) {
-          const name = propertyNameText(member.name);
-          if (name) members.add(name);
-        }
+        const name = typeElementName(member);
+        if (name) members.add(name);
       }
       models.set(stmt.name.text, members);
     } else if (ts.isEnumDeclaration(stmt)) {
@@ -500,10 +506,8 @@ function extractTsModelShapeFromAst(syntax: ts.SourceFile): ExtractedTsModelShap
     } else if (ts.isTypeAliasDeclaration(stmt) && ts.isTypeLiteralNode(stmt.type)) {
       const members = new Set<string>();
       for (const member of stmt.type.members) {
-        if (ts.isPropertySignature(member) && member.name) {
-          const name = propertyNameText(member.name);
-          if (name) members.add(name);
-        }
+        const name = typeElementName(member);
+        if (name) members.add(name);
       }
       models.set(stmt.name.text, members);
     } else if (ts.isVariableStatement(stmt)) {
