@@ -7,6 +7,9 @@
  * socket, and replays buffered startup bytes seamlessly so `psql`, `pg`, `postgres.js`,
  * and Prisma/Drizzle clients wake sleeping projects transparently.
  */
+import { readFileSync } from "node:fs";
+import * as net from "node:net";
+import * as tls from "node:tls";
 import { logger } from "../utils/logger";
 import { ensureProjectAwakeForDirectDb } from "./scale-to-zero-runtime";
 
@@ -209,17 +212,27 @@ export async function defaultResolveProjectRefFromDatabase(
   }
 }
 
+export interface PgWakeProxyTlsOptions {
+  readonly cert: string;
+  readonly key: string;
+  readonly ca?: string;
+  readonly requireTls?: boolean;
+}
+
 export interface PgWakeProxyOptions {
   readonly bindHost?: string;
   readonly listenPort: number;
   readonly upstreamHost: string;
   readonly upstreamPort: number;
+  readonly tls?: PgWakeProxyTlsOptions;
   readonly resolveProjectRef?: (database: string | null, user: string | null) => Promise<string | null>;
   readonly onBeforeConnect?: (projectRef: string) => Promise<{ allowed: boolean; reason?: string }>;
 }
 
 export class PgWakeProxy {
   private listener: Bun.TCPSocketListener<ProxySocketData> | null = null;
+  private tlsNetServer: net.Server | null = null;
+  private boundTlsPort: number | null = null;
   private readonly resolveRef: (database: string | null, user: string | null) => Promise<string | null>;
   private readonly wakeProject: (projectRef: string) => Promise<{ allowed: boolean; reason?: string }>;
 
@@ -229,10 +242,44 @@ export class PgWakeProxy {
   }
 
   get port(): number | null {
-    return this.listener?.port ?? null;
+    return this.boundTlsPort ?? this.listener?.port ?? null;
+  }
+
+  async startAsync(): Promise<number> {
+    if (!this.options.tls) {
+      return this.start();
+    }
+    if (this.tlsNetServer && this.boundTlsPort !== null) {
+      return this.boundTlsPort;
+    }
+    const tlsConfig = this.options.tls;
+    const server = net.createServer((rawSocket) => {
+      this.handleNodeTlsConnection(rawSocket, tlsConfig);
+    });
+    this.tlsNetServer = server;
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      server.once("error", rejectPromise);
+      server.listen(this.options.listenPort, this.options.bindHost ?? "127.0.0.1", () => {
+        server.off("error", rejectPromise);
+        resolvePromise();
+      });
+    });
+    const addr = server.address();
+    this.boundTlsPort = addr && typeof addr === "object" ? addr.port : this.options.listenPort;
+    return this.boundTlsPort;
   }
 
   start(): number {
+    if (this.options.tls) {
+      if (!this.tlsNetServer) {
+        void this.startAsync().catch((error) => {
+          logger.error("[PgWakeProxy] Failed to bind TLS listener", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
+      return this.boundTlsPort ?? this.options.listenPort;
+    }
     if (this.listener) return this.listener.port;
     const listener = Bun.listen<ProxySocketData>({
       hostname: this.options.bindHost ?? "127.0.0.1",
@@ -361,10 +408,164 @@ export class PgWakeProxy {
     }
   }
 
+  private handleNodeTlsConnection(rawSocket: net.Socket, tlsConfig: PgWakeProxyTlsOptions): void {
+    let preTlsBuf = Buffer.alloc(0);
+    let upgraded = false;
+
+    const cleanupError = () => {
+      try { rawSocket.destroy(); } catch { /* ignore */ }
+    };
+    rawSocket.on("error", cleanupError);
+
+    const onPreTlsData = (chunk: Buffer) => {
+      if (upgraded) return;
+      preTlsBuf = Buffer.concat([preTlsBuf, chunk]);
+      if (preTlsBuf.byteLength > MAX_STARTUP_PACKET_BYTES) {
+        rawSocket.write(encodePgErrorResponse("08P01", "Startup packet exceeds maximum length"));
+        rawSocket.destroy();
+        return;
+      }
+
+      const parsed = parsePgStartupPacket(preTlsBuf);
+      if (parsed.kind === "incomplete") return;
+
+      rawSocket.off("data", onPreTlsData);
+      if (parsed.kind === "ssl_request") {
+        upgraded = true;
+        const trailingPlain = preTlsBuf.subarray(parsed.packetLength);
+        preTlsBuf = Buffer.alloc(0);
+        rawSocket.write(Buffer.from("S", "ascii"), () => {
+          const tlsSocket = new tls.TLSSocket(rawSocket, {
+            isServer: true,
+            key: tlsConfig.key,
+            cert: tlsConfig.cert,
+            ...(tlsConfig.ca ? { ca: tlsConfig.ca } : {}),
+          });
+          if (trailingPlain.byteLength > 0) {
+            tlsSocket.unshift(trailingPlain);
+          }
+          this.handleNodeStartupStream(tlsSocket);
+        });
+        return;
+      }
+
+      if (tlsConfig.requireTls) {
+        rawSocket.write(encodePgErrorResponse("08P01", "SSL connection is required"));
+        rawSocket.destroy();
+        return;
+      }
+
+      // Allow plain startup when requireTls is false.
+      rawSocket.pause();
+      rawSocket.unshift(preTlsBuf);
+      preTlsBuf = Buffer.alloc(0);
+      this.handleNodeStartupStream(rawSocket);
+      rawSocket.resume();
+    };
+
+    rawSocket.on("data", onPreTlsData);
+  }
+
+  private handleNodeStartupStream(clientStream: net.Socket | tls.TLSSocket): void {
+    let startupBuf = Buffer.alloc(0);
+    let handshaken = false;
+    let connecting = false;
+    let upstream: net.Socket | null = null;
+
+    const destroyBoth = () => {
+      try { clientStream.destroy(); } catch { /* ignore */ }
+      try { upstream?.destroy(); } catch { /* ignore */ }
+    };
+
+    clientStream.on("error", destroyBoth);
+    clientStream.on("close", () => {
+      try { upstream?.destroy(); } catch { /* ignore */ }
+    });
+
+    const onStreamData = async (chunk: Buffer) => {
+      if (handshaken && upstream) {
+        upstream.write(chunk);
+        return;
+      }
+      startupBuf = Buffer.concat([startupBuf, chunk]);
+      if (connecting) return;
+      if (startupBuf.byteLength > MAX_STARTUP_PACKET_BYTES) {
+        clientStream.write(encodePgErrorResponse("08P01", "Startup packet exceeds maximum length"));
+        destroyBoth();
+        return;
+      }
+
+      const parsed = parsePgStartupPacket(startupBuf);
+      if (parsed.kind === "incomplete") return;
+      if (parsed.kind === "invalid" || parsed.kind === "ssl_request") {
+        clientStream.write(encodePgErrorResponse("08P01", "Unexpected packet in PG startup sequence"));
+        destroyBoth();
+        return;
+      }
+
+      connecting = true;
+      try {
+        if (parsed.kind === "startup") {
+          const projectRef = await this.resolveRef(parsed.database, parsed.user);
+          if (projectRef) {
+            const decision = await this.wakeProject(projectRef);
+            if (!decision.allowed) {
+              clientStream.write(
+                encodePgErrorResponse(
+                  "57P03",
+                  `Project '${projectRef}' cannot accept direct database connections (${decision.reason ?? "sleeping"})`,
+                ),
+              );
+              destroyBoth();
+              return;
+            }
+          }
+        }
+
+        const up = net.createConnection({
+          host: this.options.upstreamHost,
+          port: this.options.upstreamPort,
+        });
+        upstream = up;
+        up.on("error", destroyBoth);
+        up.on("close", destroyBoth);
+        up.on("connect", () => {
+          handshaken = true;
+          connecting = false;
+          const buffered = startupBuf;
+          startupBuf = Buffer.alloc(0);
+          if (buffered.byteLength > 0) up.write(buffered);
+        });
+        up.on("data", (data) => {
+          if (!clientStream.destroyed) clientStream.write(data);
+        });
+      } catch (error) {
+        if (!clientStream.destroyed) {
+          clientStream.write(
+            encodePgErrorResponse(
+              "57P03",
+              error instanceof Error ? error.message : "Database wake proxy failed",
+            ),
+          );
+        }
+        destroyBoth();
+      }
+    };
+
+    clientStream.on("data", (chunk: Buffer) => {
+      void onStreamData(chunk);
+    });
+  }
+
   stop(): void {
     if (this.listener) {
       this.listener.stop(true);
       this.listener = null;
+    }
+    if (this.tlsNetServer) {
+      this.tlsNetServer.close();
+      this.tlsNetServer = null;
+      this.boundTlsPort = null;
     }
   }
 }
@@ -391,10 +592,28 @@ export function startConfiguredPgWakeProxy(): PgWakeProxy | null {
       // Keep fallback upstream host/port.
     }
   }
+  const certFile = process.env["PG_WAKE_PROXY_TLS_CERT_FILE"]?.trim();
+  const keyFile = process.env["PG_WAKE_PROXY_TLS_KEY_FILE"]?.trim();
+  const caFile = process.env["PG_WAKE_PROXY_TLS_CA_FILE"]?.trim();
+  let tlsOptions: PgWakeProxyTlsOptions | undefined;
+  if (certFile && keyFile) {
+    try {
+      tlsOptions = {
+        cert: readFileSync(certFile, "utf8"),
+        key: readFileSync(keyFile, "utf8"),
+        ...(caFile ? { ca: readFileSync(caFile, "utf8") } : {}),
+        requireTls: process.env["PG_WAKE_PROXY_REQUIRE_TLS"] === "true",
+      };
+    } catch (error) {
+      logger.warn("[PgWakeProxy] Failed to read TLS cert/key files; falling back to plain TCP", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   const bindHost = process.env["PG_WAKE_PROXY_HOST"] || "127.0.0.1";
-  activePgWakeProxy = new PgWakeProxy({ bindHost, listenPort, upstreamHost, upstreamPort });
+  activePgWakeProxy = new PgWakeProxy({ bindHost, listenPort, upstreamHost, upstreamPort, tls: tlsOptions });
   const bound = activePgWakeProxy.start();
-  logger.info(`[PgWakeProxy] Listening on ${bindHost}:${bound} -> ${upstreamHost}:${upstreamPort}`);
+  logger.info(`[PgWakeProxy] Listening on ${bindHost}:${bound} (${tlsOptions ? "STARTTLS" : "TCP"}) -> ${upstreamHost}:${upstreamPort}`);
   return activePgWakeProxy;
 }
 

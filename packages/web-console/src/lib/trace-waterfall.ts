@@ -222,3 +222,38 @@ export function buildTraceWaterfalls(entries: readonly ProjectLogEntry[]): Trace
 
   return groups.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
 }
+
+export function normalizeNativeTraceGroups(raw: unknown): TraceGroup[] {
+  if (!Array.isArray(raw)) return [];
+  const groups: TraceGroup[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<TraceGroup>;
+    if (typeof obj.traceId !== "string" || !Array.isArray(obj.spans) || obj.spans.length === 0) continue;
+    groups.push({
+      traceId: obj.traceId,
+      startedAt: typeof obj.startedAt === "string" ? obj.startedAt : new Date().toISOString(),
+      totalDurationMs: typeof obj.totalDurationMs === "number" ? obj.totalDurationMs : 1,
+      spanCount: obj.spans.length,
+      hasErrors: Boolean(obj.hasErrors),
+      services: Array.isArray(obj.services) ? obj.services.map(String) : [],
+      spans: obj.spans,
+    });
+  }
+  return groups;
+}
+
+export function mergeTraceGroups(
+  nativeGroups: readonly TraceGroup[],
+  logGroups: readonly TraceGroup[],
+): TraceGroup[] {
+  const byId = new Map<string, TraceGroup>();
+  for (const g of logGroups) {
+    byId.set(g.traceId, g);
+  }
+  for (const g of nativeGroups) {
+    // Prefer richer native OTLP spans when traceId exists in both stores.
+    byId.set(g.traceId, g);
+  }
+  return [...byId.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+}

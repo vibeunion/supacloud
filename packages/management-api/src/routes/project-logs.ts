@@ -4,6 +4,7 @@ import { config } from "../config";
 import { logger } from "../utils/logger";
 import { requireProjectOrAdminAuth } from "../middleware/auth";
 import { victoriaLogsService } from "../services/victorialogs.service";
+import { queryProjectNativeTraces } from "../services/trace-query.service";
 
 const activeStreams = new Map<string, number>();
 const MAX_STREAMS_PER_PROJECT = 5;
@@ -98,6 +99,37 @@ export const projectLogsRoutes = new Elysia({ prefix: "/v1/projects/:ref/logs" }
                     backend: "victorialogs",
                 });
             }
+        }
+    )
+
+    .get(
+        "/traces",
+        {
+            params: t.Object({ ref: t.String({ minLength: 1 }) }),
+            query: t.Object({
+                service: t.Optional(t.String()),
+                search: t.Optional(t.String()),
+                start: t.Optional(t.String()),
+                end: t.Optional(t.String()),
+                limit: t.Optional(t.String()),
+            }),
+            detail: { tags: ["projects"], summary: "Query native OTLP distributed traces (VictoriaTraces / Jaeger / Tempo)" }
+        },
+        async ({ params, query, request }) => {
+            const authError = await requireProjectOrAdminAuth(request, params.ref);
+            if (authError) return status(authError.status, authError.body);
+            const project = await projectService.getProject(params.ref);
+            if (!project) {
+                return status(404, { message: "Project not found", code: "404" });
+            }
+            const limit = query.limit !== undefined && Number.isFinite(Number(query.limit)) ? Number(query.limit) : undefined;
+            return await queryProjectNativeTraces(params.ref, {
+                service: normalizePersistedLogService(query.service),
+                search: query.search,
+                start: query.start,
+                end: query.end,
+                limit,
+            });
         }
     )
 

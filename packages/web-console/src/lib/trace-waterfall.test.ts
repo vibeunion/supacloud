@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildTraceWaterfalls } from "./trace-waterfall";
+import { buildTraceWaterfalls, mergeTraceGroups, normalizeNativeTraceGroups } from "./trace-waterfall";
 import type { ProjectLogEntry } from "./project-logs";
 
 describe("trace-waterfall", () => {
@@ -52,5 +52,38 @@ describe("trace-waterfall", () => {
     expect(trace.spans[1]?.depth).toBe(1);
     expect(trace.spans[1]?.offsetMs).toBe(25);
     expect(trace.spans[2]?.lane).toBe("pgmq");
+
+    const native = normalizeNativeTraceGroups([
+      {
+        traceId,
+        startedAt: "2026-12-06T00:00:00.000Z",
+        totalDurationMs: 140,
+        spanCount: 1,
+        hasErrors: true,
+        services: ["native-gw"],
+        spans: [
+          {
+            id: `${traceId}:s1`,
+            traceId,
+            spanId: "s1",
+            service: "native-gw",
+            lane: "gateway",
+            name: "POST /checkout",
+            timestamp: "2026-12-06T00:00:00.000Z",
+            startMs: 1765000000000,
+            offsetMs: 0,
+            durationMs: 140,
+            leftPercent: 0,
+            widthPercent: 100,
+            depth: 0,
+            severity: "error",
+            rawMessage: "err",
+          },
+        ],
+      },
+    ]);
+    const merged = mergeTraceGroups(native, groups);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.services).toEqual(["native-gw"]);
   });
 });

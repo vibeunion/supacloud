@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import * as net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as tls from "node:tls";
 import {
   encodePgErrorResponse,
   encodePgSslRequestPacket,
@@ -145,5 +150,82 @@ describe("PG wire-protocol transparent cold-wake proxy", () => {
     expect(reply.toString("ascii", 0, 1)).toBe("E");
     expect(reply.toString("utf8")).toContain("57P03");
     expect(reply.toString("utf8")).toContain("PROJECT_SLEEPING");
+  });
+
+  test("upgrades SSLRequest to S + TLS, wakes project, and tunnels decrypted StartupMessage", async () => {
+    const certDir = await mkdtemp(join(tmpdir(), "pg-wake-tls-"));
+    try {
+      const keyPath = join(certDir, "server.key");
+      const certPath = join(certDir, "server.crt");
+      const gen = Bun.spawnSync([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", keyPath, "-out", certPath, "-days", "1",
+        "-subj", "/CN=127.0.0.1",
+      ], { stdout: "ignore", stderr: "pipe" });
+      if (gen.exitCode !== 0) {
+        return; // skip cleanly if openssl is unavailable in minimal environment
+      }
+      const [key, cert] = await Promise.all([readFile(keyPath, "utf8"), readFile(certPath, "utf8")]);
+
+      const upstreamReceived: Buffer[] = [];
+      const upstream = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data(socket, chunk) {
+            upstreamReceived.push(Buffer.from(chunk));
+            const ok = Buffer.from([0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00]);
+            socket.write(ok);
+          },
+          open() {},
+          close() {},
+          error() {},
+        },
+      });
+      serversToClose.push(upstream);
+
+      const wokeRefs: string[] = [];
+      const proxy = new PgWakeProxy({
+        bindHost: "127.0.0.1",
+        listenPort: 0,
+        upstreamHost: "127.0.0.1",
+        upstreamPort: upstream.port,
+        tls: { cert, key, requireTls: true },
+        onBeforeConnect: async (ref) => {
+          wokeRefs.push(ref);
+          return { allowed: true };
+        },
+      });
+      const proxyPort = await proxy.startAsync();
+      serversToClose.push(proxy);
+
+      const authReply = await new Promise<Buffer>((resolvePromise, rejectPromise) => {
+        const raw = net.createConnection({ host: "127.0.0.1", port: proxyPort }, () => {
+          raw.write(encodePgSslRequestPacket());
+        });
+        raw.once("error", rejectPromise);
+        raw.once("data", (first) => {
+          expect(first.toString("ascii")).toBe("S");
+          const secure = tls.connect({ socket: raw, rejectUnauthorized: false }, () => {
+            secure.write(encodePgStartupPacket({ user: "postgres", database: "supa_tls99" }));
+          });
+          secure.once("error", rejectPromise);
+          secure.once("data", (replyChunk) => {
+            secure.end();
+            resolvePromise(Buffer.from(replyChunk));
+          });
+        });
+      });
+
+      expect(wokeRefs).toEqual(["tls99"]);
+      expect(authReply.subarray(0, 1).toString("ascii")).toBe("R");
+      const replayed = parsePgStartupPacket(Buffer.concat(upstreamReceived));
+      expect(replayed.kind).toBe("startup");
+      if (replayed.kind === "startup") {
+        expect(replayed.database).toBe("supa_tls99");
+      }
+    } finally {
+      await rm(certDir, { recursive: true, force: true });
+    }
   });
 });
