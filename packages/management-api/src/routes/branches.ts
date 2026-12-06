@@ -145,6 +145,27 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
 
     return { created: true, project_ref: params.ref, branch: record };
   })
+  .post("/snapshot-template", {
+    detail: {
+      tags: ["branches"],
+      summary: "Build or refresh the quiesced snapshot template database for zero-downtime FILE_COPY branching",
+    },
+  }, async ({ params }) => {
+    const parent = await projectRepository.findByRef(params.ref);
+    if (!parent) return status(404, { error: "Parent project not found" });
+    const parentCfg = normalizeProjectConfig(parent.config);
+    if (typeof parentCfg.parent_ref === "string" && parentCfg.parent_ref) {
+      return status(400, { error: "Snapshot templates can only be created on parent projects, not branches" });
+    }
+    try {
+      const result = await branchService.refreshSnapshotTemplateDatabase(params.ref);
+      return { refreshed: true, ...result };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error(`[branches] failed to refresh snapshot template for ${params.ref}`, { error: message });
+      return status(500, { error: message });
+    }
+  })
   .delete("/:branchRef", {
     detail: { tags: ["branches"], summary: "Delete a preview branch" },
   }, async ({ params }) => {

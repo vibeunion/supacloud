@@ -84,7 +84,8 @@
     "ledger_updated": "Updated",
     "smoke_passed_failed": "{passed} passed / {failed} failed",
     "cleanup_pending": "Cleanup pending",
-    "cleanup_done": "Cleaned up"
+    "cleanup_done": "Cleaned up",
+    "live_receipt_telemetry": "Live Receipt Telemetry"
   },
   "GlobalDashboard": {
     "welcome": "Welcome back, Admin",
@@ -773,7 +774,11 @@
     "template_cron_title": "Scheduled / Async Worker",
     "template_cron_desc": "Idempotent background cleanup handler listening to req.signal.",
     "template_command_title": "Trusted App / Command Guide",
-    "template_command_desc": "Uses request-scoped DB binding via @supacloud/compiler workflow."
+    "template_command_desc": "Uses request-scoped DB binding via @supacloud/compiler workflow.",
+    "template_rag_title": "pgvector RAG Semantic Search",
+    "template_rag_desc": "Embeds user query via AI Gateway and runs caller-scoped match_documents RPC.",
+    "template_pgmq_title": "PGMQ Idempotent Worker",
+    "template_pgmq_desc": "Processes queue payload with operation_key deduplication and W3C traceparent."
   },
   "Database": {
     "backups": "Backups",
@@ -2156,7 +2161,13 @@
     "filter_succeeded": "Succeeded",
     "bulk_retry_dlq": "Retry All Failed",
     "bulk_retry_success": "Requeued {count} task(s)",
-    "bulk_retry_partial": "Requeued {succeeded} task(s); {failed} failed"
+    "bulk_retry_partial": "Requeued {succeeded} task(s); {failed} failed",
+    "horizon_title": "Queue Telemetry (Horizon)",
+    "horizon_success_rate": "Success",
+    "horizon_failure_rate": "Failure/DLQ",
+    "horizon_latency_percentiles": "Latency",
+    "horizon_throughput": "Throughput & Status Window",
+    "horizon_no_latency": "No completed task durations in current window"
   },
   "Common": {
     "save": "Save",
@@ -2913,22 +2924,31 @@
     "empty_hint": "Requests carrying W3C traceparent headers or supacloud.trace-span.v1 JSON logs will appear as timeline waterfalls here.",
     "spans": "spans",
     "filter_trace": "Filter Logs by Trace",
-    "inspect_task_trace": "Inspect Trace Logs"
+    "inspect_task_trace": "Inspect Trace Logs",
+    "diagnose_with_ai": "Diagnose Trace with AI"
   },
   "SqlAi": {
     "button": "AI Assistant",
-    "drawer_title": "AI SQL & RLS Assistant",
-    "drawer_subtitle": "Generate queries, diagnose PG errors, write RLS policies, and suggest missing indexes via platform AI.",
+    "drawer_title": "AI SQL, RLS & Trace Assistant",
+    "drawer_subtitle": "Generate queries, diagnose PG errors or traces, write RLS policies, and suggest missing indexes via platform AI.",
     "preset_generate": "Generate SQL",
     "preset_fix": "Fix Error",
     "preset_rls": "Write / Audit RLS",
     "preset_indexes": "Suggest Indexes",
-    "prompt_label": "What do you want to build or fix?",
+    "preset_diagnose_trace": "Diagnose Trace",
+    "prompt_label": "What do you want to build, diagnose, or fix?",
     "prompt_placeholder": "e.g., Add tenant isolation RLS policy on public.orders with supporting indexes...",
     "error_context": "Attached SQL error",
+    "trace_context_attached": "Distributed trace timeline context attached",
     "schema_loaded": "Public schema metadata attached",
     "schema_empty": "Optional: type table details in prompt if schema is empty",
     "ask_button": "Ask AI",
+    "streaming": "Streaming...",
+    "clear_conversation": "Clear",
+    "copy_response": "Copy",
+    "copied": "Response copied to clipboard",
+    "user_turn": "You",
+    "assistant_turn": "AI Assistant",
     "empty_response": "AI provider returned an empty response.",
     "not_configured_title": "AI provider is not configured",
     "not_configured_desc": "Configure ai_api_base, ai_api_key, and ai_model in Platform Settings to enable the SQL & RLS assistant.",

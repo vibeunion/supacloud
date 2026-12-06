@@ -26,6 +26,7 @@ import {
   renderTenantHbaPairingSql,
 } from "./tenant-hba-pairing";
 import { projectRepository } from "../repositories/project.repository";
+import { mergeProjectConfig, normalizeProjectConfig } from "../utils/project-config";
 import { tenantRuntimeService } from "./tenant-runtime.service";
 import { logger } from "../utils/logger";
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
@@ -62,6 +63,7 @@ import {
   executeCowStorageClone,
   probeBranchCloneCapabilities,
   resolveEffectiveBranchCloneStrategy,
+  snapshotTemplateDbName,
   type BranchCloneStrategy,
   type CowCloneArtifact,
   type EffectiveBranchCloneStrategy,
@@ -615,12 +617,88 @@ class BranchService {
     await this.applyDatabaseSecurityGrants(dbName, dbUser, authenticatorRole);
   }
 
+  async refreshSnapshotTemplateDatabase(parentRef: string): Promise<{
+    parent_ref: string;
+    parent_db: string;
+    template_db: string;
+    refreshed_at: string;
+    is_template: boolean;
+  }> {
+    const parent = await projectRepository.findByRef(parentRef);
+    if (!parent) {
+      throw new Error(`Parent project not found: ${parentRef}`);
+    }
+    const parentCfg = normalizeProjectConfig(parent.config);
+    if (typeof parentCfg.parent_ref === "string" && parentCfg.parent_ref) {
+      throw new Error("Cannot refresh snapshot template on a branch project");
+    }
+
+    const parentDb = parent.db_name;
+    const ownerRole = parent.db_user || resolveRoleName(parentRef);
+    const templateDb = snapshotTemplateDbName(parentDb);
+    const stagingDb = `${templateDb.slice(0, 57)}_stg`;
+    const refreshedAt = new Date().toISOString();
+
+    await withProjectMigrationLocks({ projectRefs: [parentRef] }, async () => {
+      await branchReplacementJournal.assertInactive([parentRef]);
+      await this.dropDatabaseIfExists(stagingDb);
+      await this.executeUnsafeSql(
+        `CREATE DATABASE ${this.identQuote(stagingDb)} OWNER ${this.identQuote(ownerRole)}`,
+      );
+      try {
+        await this.cloneDatabase(parentDb, stagingDb, "full_clone");
+        if (await this.databaseExists(templateDb)) {
+          await this.executeUnsafeSql(
+            `ALTER DATABASE ${this.identQuote(templateDb)} WITH IS_TEMPLATE false`,
+          );
+          await this.dropDatabaseIfExists(templateDb);
+        }
+        await this.renameDatabase(stagingDb, templateDb);
+        await this.executeUnsafeSql(
+          `ALTER DATABASE ${this.identQuote(templateDb)} WITH IS_TEMPLATE true CONNECTION LIMIT 0`,
+        );
+      } catch (err) {
+        await this.dropDatabaseWithWarning(stagingDb, "staging snapshot template database");
+        throw err;
+      }
+
+      await projectRepository.updateConfig(
+        parentRef,
+        mergeProjectConfig(parent.config, {
+          snapshot_template: {
+            db_name: templateDb,
+            refreshed_at: refreshedAt,
+          },
+        }),
+      );
+    });
+
+    logger.info(`[branch] refreshed quiesced snapshot template ${templateDb} for ${parentRef}`);
+    return {
+      parent_ref: parentRef,
+      parent_db: parentDb,
+      template_db: templateDb,
+      refreshed_at: refreshedAt,
+      is_template: true,
+    };
+  }
+
+  private async countDatabaseSessions(dbName: string): Promise<number> {
+    const rows = await sql`
+      SELECT COUNT(*)::int AS active_sessions
+      FROM pg_stat_activity
+      WHERE datname = ${dbName}
+        AND pid <> pg_backend_pid()
+    ` as Array<{ active_sessions?: number }>;
+    return Number(rows[0]?.active_sessions ?? 0);
+  }
+
   private async cloneDatabaseViaFileCopy(
     sourceDb: string,
     targetDb: string,
     projectRef: string,
     password: string,
-  ): Promise<{ usedFileCopy: boolean; fallbackReason?: string }> {
+  ): Promise<{ usedFileCopy: boolean; sourceUsed?: "source_db" | "snapshot_template"; fallbackReason?: string }> {
     const dbUser = resolveRoleName(projectRef);
     const authenticatorRole = resolveAuthenticatorName(projectRef);
     if (await this.databaseExists(targetDb)) {
@@ -628,19 +706,16 @@ class BranchService {
     }
     await this.ensureTenantRoles(dbUser, authenticatorRole, password);
 
+    const candidateTemplate = snapshotTemplateDbName(sourceDb);
+    const hasTemplateDb = await this.databaseExists(candidateTemplate);
+
     const outcome = await attemptPg18FileCopyClone({
       sourceDb,
       targetDb,
       ownerRole: dbUser,
-      countActiveSessions: async () => {
-        const rows = await sql`
-          SELECT COUNT(*)::int AS active_sessions
-          FROM pg_stat_activity
-          WHERE datname = ${sourceDb}
-            AND pid <> pg_backend_pid()
-        ` as Array<{ active_sessions?: number }>;
-        return Number(rows[0]?.active_sessions ?? 0);
-      },
+      snapshotTemplateDb: hasTemplateDb ? candidateTemplate : null,
+      countActiveSessions: () => this.countDatabaseSessions(sourceDb),
+      countTemplateActiveSessions: () => this.countDatabaseSessions(candidateTemplate),
       executeCreateFromTemplate: async (statement) => {
         await this.executeUnsafeSql(statement);
       },

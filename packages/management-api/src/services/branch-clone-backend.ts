@@ -227,38 +227,87 @@ function quotePgIdent(identifier: string): string {
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
+/**
+ * Deterministic PostgreSQL identifier (<= 63 bytes) for a project's quiesced
+ * snapshot template database (`<parentDb>__tpl`), enabling PG18 `FILE_COPY`
+ * branching even while the primary database serves live traffic.
+ */
+export function snapshotTemplateDbName(parentDbName: string): string {
+  const suffix = "__tpl";
+  const prefix = parentDbName.slice(0, 63 - suffix.length);
+  const name = `${prefix}${suffix}`;
+  quotePgIdent(name);
+  return name;
+}
+
 export async function attemptPg18FileCopyClone(input: {
   sourceDb: string;
   targetDb: string;
   ownerRole: string;
+  snapshotTemplateDb?: string | null;
+  countTemplateActiveSessions?: () => Promise<number>;
   countActiveSessions: () => Promise<number>;
   executeCreateFromTemplate: (statement: string) => Promise<void>;
   fallbackClone: () => Promise<void>;
-}): Promise<{ usedFileCopy: boolean; fallbackReason?: string }> {
-  const activeSessions = await input.countActiveSessions();
-  if (activeSessions > 0) {
-    await input.fallbackClone();
-    return {
-      usedFileCopy: false,
-      fallbackReason: `source_db_has_active_sessions:${activeSessions}`,
-    };
-  }
+}): Promise<{ usedFileCopy: boolean; sourceUsed?: "source_db" | "snapshot_template"; fallbackReason?: string }> {
+  const runCreate = async (templateDb: string): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    const sqlStmt = `CREATE DATABASE ${quotePgIdent(input.targetDb)} TEMPLATE ${quotePgIdent(templateDb)} OWNER ${quotePgIdent(input.ownerRole)} STRATEGY = FILE_COPY`;
+    try {
+      await input.executeCreateFromTemplate(sqlStmt);
+      return { ok: true };
+    } catch (error) {
+      const record = error && typeof error === "object" ? (error as { code?: unknown }) : {};
+      const msg = error instanceof Error ? error.message : String(error);
+      const isBusy = record.code === "55006" || /being accessed by other users|object_in_use/i.test(msg);
+      if (!isBusy) {
+        throw error;
+      }
+      return { ok: false, reason: "pg_55006_source_in_use" };
+    }
+  };
 
-  const sqlStmt = `CREATE DATABASE ${quotePgIdent(input.targetDb)} TEMPLATE ${quotePgIdent(input.sourceDb)} OWNER ${quotePgIdent(input.ownerRole)} STRATEGY = FILE_COPY`;
-  try {
-    await input.executeCreateFromTemplate(sqlStmt);
-    return { usedFileCopy: true };
-  } catch (error) {
-    const record = error && typeof error === "object" ? (error as { code?: unknown }) : {};
-    const msg = error instanceof Error ? error.message : String(error);
-    const isBusy = record.code === "55006" || /being accessed by other users|object_in_use/i.test(msg);
-    if (!isBusy) {
-      throw error;
+  const activeSessions = await input.countActiveSessions();
+  if (activeSessions === 0) {
+    const res = await runCreate(input.sourceDb);
+    if (res.ok) {
+      return { usedFileCopy: true };
     }
     await input.fallbackClone();
     return {
       usedFileCopy: false,
-      fallbackReason: "pg_55006_source_in_use",
+      fallbackReason: res.reason,
     };
   }
+
+  if (input.snapshotTemplateDb) {
+    const templateSessions = input.countTemplateActiveSessions
+      ? await input.countTemplateActiveSessions()
+      : 0;
+    if (templateSessions === 0) {
+      try {
+        const res = await runCreate(input.snapshotTemplateDb);
+        if (res.ok) {
+          return { usedFileCopy: true, sourceUsed: "snapshot_template" };
+        }
+        await input.fallbackClone();
+        return {
+          usedFileCopy: false,
+          fallbackReason: `snapshot_template_file_copy_failed:${res.reason}`,
+        };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        await input.fallbackClone();
+        return {
+          usedFileCopy: false,
+          fallbackReason: `snapshot_template_file_copy_failed:${msg}`,
+        };
+      }
+    }
+  }
+
+  await input.fallbackClone();
+  return {
+    usedFileCopy: false,
+    fallbackReason: `source_db_has_active_sessions:${activeSessions}`,
+  };
 }

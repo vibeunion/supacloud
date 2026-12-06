@@ -19,7 +19,7 @@
     loadApplicationDevelopment, type ApplicationDevelopmentResponse,
   } from "$lib/application-development";
   import ApplicationArchitectureGraph from "$lib/components/ApplicationArchitectureGraph.svelte";
-  import CommandLedgerInspector from "$lib/components/CommandLedgerInspector.svelte";
+  import CommandLedgerInspector, { type CommandMetricsMap } from "$lib/components/CommandLedgerInspector.svelte";
 
   type PreviewRecord = {
     preview_id: string; status: string; release_id: string; branch_name: string;
@@ -60,6 +60,7 @@
   let previewMutation = $state(false);
   let selectedTopologyNode = $state<{ kind: "route" | "command" | "job" | "module" | "resource"; key: string } | null>(null);
   let topologyViewMode = $state<"graph" | "list">("graph");
+  let commandMetrics = $state<CommandMetricsMap>({});
   const scope = $derived({
     ref: page.params.ref ?? "",
     application: page.url.searchParams.get("application") ?? "",
@@ -534,7 +535,7 @@
               </div>
             </div>
             {#if topologyViewMode === "graph"}
-              <ApplicationArchitectureGraph context={development.context} bind:selectedNode={selectedTopologyNode} />
+              <ApplicationArchitectureGraph context={development.context} {commandMetrics} bind:selectedNode={selectedTopologyNode} />
             {:else}
               <div class="grid gap-3 md:grid-cols-4">
               <div class="space-y-1.5">
@@ -639,7 +640,7 @@
       </section>
     {/if}
     {#if scope.ref}
-      <CommandLedgerInspector projectRef={scope.ref} />
+      <CommandLedgerInspector projectRef={scope.ref} onMetricsLoaded={(metrics) => { commandMetrics = metrics; }} />
     {/if}
   {/if}
 </PagePattern>

@@ -84,7 +84,8 @@
     "ledger_updated": "更新时间",
     "smoke_passed_failed": "{passed} 通过 / {failed} 失败",
     "cleanup_pending": "待清理",
-    "cleanup_done": "已清理"
+    "cleanup_done": "已清理",
+    "live_receipt_telemetry": "实时回执遥测"
   },
   "GlobalDashboard": {
     "welcome": "欢迎回来，系统管理员",
@@ -773,7 +774,11 @@
     "template_cron_title": "定时 / 异步后台处理",
     "template_cron_desc": "监听 req.signal 实现可取消的幂等清理任务。",
     "template_command_title": "可信函数 / Command 指南",
-    "template_command_desc": "配合 @supacloud/compiler 请求级数据库绑定执行领域命令。"
+    "template_command_desc": "配合 @supacloud/compiler 请求级数据库绑定执行领域命令。",
+    "template_rag_title": "pgvector RAG 语义检索",
+    "template_rag_desc": "调用 AI 向量网关生成 Embedding 并以调用方 JWT 执行 match_documents RPC。",
+    "template_pgmq_title": "PGMQ 幂等消费者",
+    "template_pgmq_desc": "解析队列任务负载，基于 operation_key 幂等去重并透传 W3C traceparent。"
   },
   "Database": {
     "backups": "备份",
@@ -2156,7 +2161,13 @@
     "filter_succeeded": "已成功",
     "bulk_retry_dlq": "批量重试失败任务",
     "bulk_retry_success": "已重新入队 {count} 个任务",
-    "bulk_retry_partial": "已重新入队 {succeeded} 个任务，{failed} 个失败"
+    "bulk_retry_partial": "已重新入队 {succeeded} 个任务，{failed} 个失败",
+    "horizon_title": "队列实时遥测 (Horizon)",
+    "horizon_success_rate": "成功率",
+    "horizon_failure_rate": "失败/死信率",
+    "horizon_latency_percentiles": "耗时分布",
+    "horizon_throughput": "吞吐量与状态分布窗口",
+    "horizon_no_latency": "当前窗口内尚无已完结任务的耗时样本"
   },
   "Common": {
     "save": "保存",
@@ -2913,22 +2924,31 @@
     "empty_hint": "携带 W3C traceparent 请求头或 supacloud.trace-span.v1 JSON Span 的日志将在此聚合成调用链瀑布流。",
     "spans": "个 Span",
     "filter_trace": "按 Trace ID 过滤日志",
-    "inspect_task_trace": "查看任务链路日志"
+    "inspect_task_trace": "查看任务链路日志",
+    "diagnose_with_ai": "AI 诊断链路"
   },
   "SqlAi": {
     "button": "AI 助手",
-    "drawer_title": "AI SQL 与 RLS 助手",
-    "drawer_subtitle": "通过平台 AI 生成 SQL、诊断 PG 报错、编写 RLS 策略并给出缺失索引建议。",
+    "drawer_title": "AI SQL / RLS / 链路诊断助手",
+    "drawer_subtitle": "通过平台 AI 生成 SQL、诊断 PG 报错与分布式 Trace、编写 RLS 策略并给出索引建议。",
     "preset_generate": "生成 SQL",
     "preset_fix": "诊断报错",
     "preset_rls": "编写/审查 RLS",
     "preset_indexes": "索引建议",
-    "prompt_label": "你想生成或修复什么 SQL / 策略？",
+    "preset_diagnose_trace": "诊断 Trace",
+    "prompt_label": "你想生成、诊断或修复什么？",
     "prompt_placeholder": "例如：为 public.orders 表生成按租户隔离的 RLS 策略及配套索引...",
     "error_context": "已附加报错上下文",
+    "trace_context_attached": "已附加当前分布式 Trace 时间线上下文",
     "schema_loaded": "已自动附加 public 表结构上下文",
     "schema_empty": "可选：若表结构为空，可在提示词中补充字段信息",
     "ask_button": "向 AI 提问",
+    "streaming": "流式输出中...",
+    "clear_conversation": "清空对话",
+    "copy_response": "复制",
+    "copied": "已复制 AI 回复",
+    "user_turn": "你",
+    "assistant_turn": "AI 助手",
     "empty_response": "AI 服务返回了空内容。",
     "not_configured_title": "平台尚未配置 AI 服务",
     "not_configured_desc": "请先前往「平台设置」配置 ai_api_base、ai_api_key 与 ai_model 后再使用 SQL/RLS 助手。",

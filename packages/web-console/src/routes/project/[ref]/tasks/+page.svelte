@@ -22,6 +22,7 @@
     type TaskDetail,
     type TaskRecord,
   } from "$lib/task-center";
+  import { computeTaskTelemetry, formatTelemetryDuration } from "$lib/task-telemetry";
 
   const settingKeys = Object.keys(backgroundSettingLimits) as (keyof BackgroundSettings)[];
 
@@ -91,6 +92,8 @@
     failed: tasks.filter((item) => item.status === "failed" || item.status === "dead_lettered").length,
     succeeded: tasks.filter((item) => item.status === "succeeded").length,
   });
+  const telemetry = $derived(computeTaskTelemetry(tasks));
+  const telemetryPeak = $derived(Math.max(1, ...telemetry.buckets.map((b) => b.total)));
 
   const filteredTasks = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -402,6 +405,59 @@
       <div class="rounded-xl border bg-card p-3">
         <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_succeeded")}</div>
         <div class="mt-1 text-xl font-semibold tabular-nums text-emerald-600">{taskSummary.succeeded}</div>
+      </div>
+    </div>
+
+    <div class="rounded-xl border bg-card p-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <span class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{$t("TaskCenter.horizon_title")}</span>
+        <div class="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+          <span>
+            {$t("TaskCenter.horizon_success_rate")}:
+            <strong class="text-emerald-600">{telemetry.successRatePct !== null ? `${telemetry.successRatePct}%` : "—"}</strong>
+          </span>
+          <span>
+            {$t("TaskCenter.horizon_failure_rate")}:
+            <strong class="text-destructive">{telemetry.failureRatePct !== null ? `${telemetry.failureRatePct}%` : "—"}</strong>
+          </span>
+          <span>
+            {$t("TaskCenter.horizon_latency_percentiles")}:
+            <strong class="text-foreground">p50 {formatTelemetryDuration(telemetry.p50Ms)}</strong> ·
+            <strong class="text-foreground">p95 {formatTelemetryDuration(telemetry.p95Ms)}</strong> ·
+            <strong class="text-foreground">p99 {formatTelemetryDuration(telemetry.p99Ms)}</strong>
+          </span>
+        </div>
+      </div>
+      <div class="space-y-1">
+        <div class="flex items-center justify-between text-[11px] text-muted-foreground">
+          <span>{$t("TaskCenter.horizon_throughput")}</span>
+          {#if telemetry.avgMs === null}
+            <span>{$t("TaskCenter.horizon_no_latency")}</span>
+          {/if}
+        </div>
+        <div class="flex h-10 items-end gap-1 rounded-md border bg-muted/20 px-2 py-1.5" role="img" aria-label={$t("TaskCenter.horizon_throughput")}>
+          {#each telemetry.buckets as bucket, idx (`bucket-${idx}`)}
+            {@const totalHeightPct = bucket.total > 0 ? Math.max(12, Math.round((bucket.total / telemetryPeak) * 100)) : 4}
+            <div
+              class="flex flex-1 flex-col justify-end overflow-hidden rounded-xs bg-muted/50 h-full"
+              title={`${bucket.label} UTC · ok:${bucket.succeeded} err:${bucket.failed} active:${bucket.active}`}
+            >
+              {#if bucket.total > 0}
+                <div class="flex w-full flex-col justify-end" style="height: {totalHeightPct}%;">
+                  {#if bucket.failed > 0}
+                    <div class="w-full bg-destructive" style="height: {Math.round((bucket.failed / bucket.total) * 100)}%;"></div>
+                  {/if}
+                  {#if bucket.active > 0}
+                    <div class="w-full bg-amber-500" style="height: {Math.round((bucket.active / bucket.total) * 100)}%;"></div>
+                  {/if}
+                  {#if bucket.succeeded > 0}
+                    <div class="w-full flex-1 bg-emerald-500"></div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
       </div>
     </div>
   {/if}

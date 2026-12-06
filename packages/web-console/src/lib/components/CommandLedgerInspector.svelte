@@ -1,3 +1,14 @@
+<script module lang="ts">
+  export interface CommandMetricSummary {
+    total: number;
+    confirmed: number;
+    rejected: number;
+    pending: number;
+    unknown: number;
+  }
+  export type CommandMetricsMap = Record<string, CommandMetricSummary>;
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
   import { t } from "svelte-i18n";
@@ -40,7 +51,13 @@
     items: CommandLedgerEntry[];
   }
 
-  let { projectRef }: { projectRef: string } = $props();
+  let {
+    projectRef,
+    onMetricsLoaded,
+  }: {
+    projectRef: string;
+    onMetricsLoaded?: (metrics: CommandMetricsMap) => void;
+  } = $props();
 
   let loadState = $state<"idle" | "loading" | "ready" | "error">("idle");
   let data = $state<CommandLedgerResponse | null>(null);
@@ -79,6 +96,19 @@
         if (!controller.signal.aborted) {
           data = payload;
           loadState = "ready";
+          if (onMetricsLoaded) {
+            const grouped: CommandMetricsMap = {};
+            for (const item of payload.items) {
+              const bucket = grouped[item.command] ?? { total: 0, confirmed: 0, rejected: 0, pending: 0, unknown: 0 };
+              bucket.total += 1;
+              if (item.status === "confirmed") bucket.confirmed += 1;
+              else if (item.status === "rejected") bucket.rejected += 1;
+              else if (item.status === "pending") bucket.pending += 1;
+              else bucket.unknown += 1;
+              grouped[item.command] = bucket;
+            }
+            onMetricsLoaded(grouped);
+          }
         }
       })
       .catch(() => {

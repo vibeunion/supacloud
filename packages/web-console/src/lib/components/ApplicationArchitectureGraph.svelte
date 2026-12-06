@@ -11,11 +11,18 @@
 
   let {
     context,
+    commandMetrics = {},
     selectedNode = $bindable<{ kind: ArchGraphNode["kind"]; key: string } | null>(null),
   }: {
     context: DevelopmentContext;
+    commandMetrics?: Record<string, { total: number; confirmed: number; rejected: number; pending: number; unknown: number }>;
     selectedNode?: { kind: ArchGraphNode["kind"]; key: string } | null;
   } = $props();
+
+  function nodeMetrics(node: ArchGraphNode) {
+    if (node.kind !== "command") return null;
+    return commandMetrics[node.key] ?? commandMetrics[node.label] ?? null;
+  }
 
   let zoom = $state(1);
   let copiedMermaid = $state(false);
@@ -151,6 +158,7 @@
         {#each graph.nodes as node (node.id)}
           {@const isSelected = selectedGraphNode?.id === node.id}
           {@const isRelated = selectedGraphNode ? connectedIds.has(node.id) : false}
+          {@const metrics = nodeMetrics(node)}
           <button
             type="button"
             onclick={() => { selectedNode = { kind: node.kind, key: node.key }; }}
@@ -161,7 +169,16 @@
               <span class="truncate font-mono text-[11px] font-semibold text-foreground">{node.label}</span>
               <span class="shrink-0 rounded bg-background/80 px-1 py-0.5 text-[9px] uppercase text-muted-foreground">{node.kind}</span>
             </div>
-            <div class="truncate text-[10px] text-muted-foreground">{node.sublabel}</div>
+            <div class="flex items-center justify-between gap-1">
+              <span class="truncate text-[10px] text-muted-foreground">{node.sublabel}</span>
+              {#if metrics && metrics.total > 0}
+                <span class="inline-flex shrink-0 items-center gap-1 font-mono text-[9px]">
+                  {#if metrics.confirmed > 0}<span class="rounded bg-emerald-500/15 px-1 text-emerald-700 dark:text-emerald-300">✓{metrics.confirmed}</span>{/if}
+                  {#if metrics.rejected > 0}<span class="rounded bg-red-500/15 px-1 text-red-700 dark:text-red-300">✗{metrics.rejected}</span>{/if}
+                  {#if metrics.pending > 0}<span class="rounded bg-amber-500/15 px-1 text-amber-700 dark:text-amber-300">◷{metrics.pending}</span>{/if}
+                </span>
+              {/if}
+            </div>
           </button>
         {/each}
       </div>
@@ -203,6 +220,21 @@
             </ol>
           {/if}
         </div>
+        {#if selectedGraphNode.kind === "command"}
+          {@const selectedMetrics = nodeMetrics(selectedGraphNode)}
+          {#if selectedMetrics}
+            <div class="border-t pt-2">
+              <div class="mb-1 text-[11px] font-semibold uppercase text-muted-foreground">
+                {$t("Applications.live_receipt_telemetry")}
+              </div>
+              <div class="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                <span class="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-700 dark:text-emerald-300">confirmed: {selectedMetrics.confirmed}</span>
+                <span class="rounded bg-red-500/10 px-1.5 py-0.5 text-red-700 dark:text-red-300">rejected: {selectedMetrics.rejected}</span>
+                <span class="rounded bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">pending: {selectedMetrics.pending}</span>
+              </div>
+            </div>
+          {/if}
+        {/if}
       </div>
     {:else}
       <p class="mt-2 text-muted-foreground">{$t("Applications.pipeline_inspector_empty")}</p>

@@ -32,6 +32,8 @@ import { GraphqlHandler, inspectGraphql, type GraphqlCapability } from './graphq
 import { runtimeMode } from './functions/profile.js'
 import { ApiError } from './types.js'
 import { validateExternalIdentityClaims } from './identity.js'
+import { inspectDb, type TableInfo } from './db/inspect.js'
+import { renderLiteStudioHtml } from './studio-ui.js'
 import {
   TraceBuffer,
   createLiteSpanId,
@@ -80,9 +82,10 @@ export { CronService, cronMatches } from './cron/service.js'
 export { NetService, type NetDelivery } from './net/service.js'
 export { RetentionService, type RetentionConfig } from './retention/service.js'
 export { snapshotSchema, diffSchemas, type SchemaSnapshot } from './db/schema-diff.js'
-export { inspectDb, type TableInfo } from './db/inspect.js'
+export { inspectDb, type TableInfo }
 export type { GraphqlRequestMetric } from './graphql.js'
 export { TraceBuffer, renderLiteTraceWaterfallHtml, type LiteTraceSpan, type LiteTraceLayer } from './trace-buffer.js'
+export { renderLiteStudioHtml, type LiteStudioUiOptions } from './studio-ui.js'
 
 /**
  * A running SupaCloud Lite backend. The one field a consumer always needs is
@@ -390,6 +393,151 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       )
     }
 
+    if (path === '/_supacloud/studio' || path.startsWith('/_supacloud/studio/')) {
+      if (isNetworkExposed(config.host)) {
+        return withCors(
+          new Response(
+            JSON.stringify({ error: 'Local Studio is disabled when listening on a network-exposed host' }),
+            { status: 403, headers: { 'content-type': 'application/json' } }
+          )
+        )
+      }
+      if (path === '/_supacloud/studio' && req.method === 'GET') {
+        return new Response(renderLiteStudioHtml(), {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      }
+      if (path === '/_supacloud/studio/api/overview' && req.method === 'GET') {
+        return withCors(
+          new Response(
+            JSON.stringify({
+              status: 'healthy',
+              host: config.host ?? '127.0.0.1',
+              anon_key_preview: `${anonKey.slice(0, 16)}…`,
+              functions: functions.list(),
+              trace_count: traces.size,
+              recent_logs: logs.list(30),
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        )
+      }
+      if (path === '/_supacloud/studio/api/tables' && req.method === 'GET') {
+        const tables = await inspectDb(db)
+        return withCors(
+          new Response(JSON.stringify({ tables }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      }
+      if (path === '/_supacloud/studio/api/sql' && req.method === 'POST') {
+        const body = (await req.json().catch(() => null)) as { sql?: unknown } | null
+        const sqlText = typeof body?.sql === 'string' ? body.sql.trim() : ''
+        if (!sqlText) {
+          return withCors(
+            new Response(JSON.stringify({ error: 'Missing non-empty sql field' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        const t0 = performance.now()
+        try {
+          let rows: unknown[] = []
+          try {
+            const result = await db.query<Record<string, unknown>>(sqlText)
+            rows = result.rows
+          } catch (queryErr) {
+            const msg = queryErr instanceof Error ? queryErr.message : String(queryErr)
+            if (/multiple commands/i.test(msg)) {
+              await db.exec(sqlText)
+            } else {
+              throw queryErr
+            }
+          }
+          if (/\b(create|alter|drop|truncate)\b/i.test(sqlText)) {
+            db.invalidateSchemaCache()
+          }
+          const durationMs = Math.max(0.05, Number((performance.now() - t0).toFixed(2)))
+          return withCors(
+            new Response(JSON.stringify({ rows, rowCount: rows.length, durationMs }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        } catch (err) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+      }
+      if (path === '/_supacloud/studio/api/command-ledger' && req.method === 'GET') {
+        const receiptReg = await db.query<{ reg: string | null }>(
+          `SELECT to_regclass('supacloud_commands.execution_receipts')::text AS reg`
+        )
+        if (!receiptReg.rows[0]?.reg) {
+          return withCors(
+            new Response(
+              JSON.stringify({
+                installed: false,
+                summary: { total: 0, confirmed: 0, rejected: 0, pending: 0, unknown: 0 },
+                items: [],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+        const auditReg = await db.query<{ reg: string | null }>(
+          `SELECT to_regclass('supacloud_commands.execution_audit')::text AS reg`
+        )
+        const hasAudit = Boolean(auditReg.rows[0]?.reg)
+        const counts = await db.query<{ status: string; count: string | number }>(
+          `SELECT status, COUNT(*)::int AS count FROM supacloud_commands.execution_receipts GROUP BY status`
+        )
+        const summary = { total: 0, confirmed: 0, rejected: 0, pending: 0, unknown: 0 }
+        for (const row of counts.rows) {
+          const n = Number(row.count) || 0
+          summary.total += n
+          if (row.status === 'confirmed') summary.confirmed = n
+          else if (row.status === 'rejected') summary.rejected = n
+          else if (row.status === 'pending') summary.pending = n
+          else summary.unknown += n
+        }
+        const itemsRes = hasAudit
+          ? await db.query<Record<string, unknown>>(
+              `SELECT r.tenant_id, r.actor_id, r.command, r.operation_key, r.kind, r.status,
+                      r.created_at, r.updated_at, a.event AS audit_event, a.created_at AS audit_created_at
+               FROM supacloud_commands.execution_receipts r
+               LEFT JOIN LATERAL (
+                 SELECT event, created_at
+                 FROM supacloud_commands.execution_audit a
+                 WHERE a.tenant_id = r.tenant_id AND a.command = r.command AND a.operation_key = r.operation_key
+                 ORDER BY a.created_at DESC
+                 LIMIT 1
+               ) a ON true
+               ORDER BY r.updated_at DESC
+               LIMIT 50`
+            )
+          : await db.query<Record<string, unknown>>(
+              `SELECT tenant_id, actor_id, command, operation_key, kind, status, created_at, updated_at
+               FROM supacloud_commands.execution_receipts
+               ORDER BY updated_at DESC
+               LIMIT 50`
+            )
+        return withCors(
+          new Response(JSON.stringify({ installed: true, summary, items: itemsRes.rows }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      }
+    }
+
     if (!isNetworkExposed(config.host)) {
       if (path === '/_supacloud/traces' && req.method === 'GET') {
         const traceId = url.searchParams.get('trace_id') ?? undefined
@@ -598,7 +746,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
 
     try {
       const p = new URL(req.url).pathname
-      if (p !== '/health' && p !== '/' && p !== '/auth/v1/health' && !p.startsWith('/_supacloud/traces')) {
+      if (p !== '/health' && p !== '/' && p !== '/auth/v1/health' && !p.startsWith('/_supacloud/')) {
         const level = res.status >= 500 ? 'error' : res.status >= 400 ? 'warn' : 'info'
         logs.push(`${req.method} ${p} → ${res.status}`, level)
         const durationMs = Math.max(0.05, performance.now() - startPerf)
