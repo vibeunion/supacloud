@@ -7,6 +7,7 @@ import { gatewayService } from './gateway.service';
 
 export type ComputeScalingStatus = "active" | "scaling" | "failed";
 export type ReadReplicaStatus = "provisioning" | "active" | "deleting" | "deleted" | "failed";
+export type ScaleToZeroState = "active" | "sleeping" | "waking";
 
 export interface ComputeState {
     tier: string;
@@ -17,6 +18,19 @@ export interface ComputeState {
     last_error?: string;
 }
 
+export interface ReadReplicaTelemetry {
+    application_name: string;
+    client_addr: string;
+    state: string;
+    sync_state: string;
+    write_lag_ms: number | null;
+    flush_lag_ms: number | null;
+    replay_lag_ms: number | null;
+    sent_lsn: string | null;
+    replay_lsn: string | null;
+    replay_lag_bytes: number | null;
+}
+
 export interface ReadReplicaRecord {
     id: string;
     ip: string;
@@ -25,6 +39,32 @@ export interface ReadReplicaRecord {
     created_at: string;
     updated_at: string;
     last_error?: string;
+    telemetry?: ReadReplicaTelemetry;
+}
+
+export interface LiveReplicationSnapshot {
+    available: boolean;
+    replicas: ReadReplicaTelemetry[];
+    error?: string;
+}
+
+export interface ReplicaRoutingSummary {
+    strategy: "primary_only" | "read_replica_pool" | "geo_nearest";
+    primary_region: string;
+    healthy_replica_count: number;
+    total_replica_count: number;
+    max_replay_lag_ms: number | null;
+    regions: string[];
+}
+
+export interface ScaleToZeroPolicy {
+    enabled: boolean;
+    idle_timeout_minutes: number;
+    wake_on_request: boolean;
+    state: ScaleToZeroState;
+    last_activity_at: string | null;
+    slept_at: string | null;
+    updated_at: string;
 }
 
 export interface ScalingThresholds {
@@ -54,6 +94,74 @@ function nowIso(): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toNullableNumber(value: unknown): number | null {
+    if (value === null || value === undefined || value === "") return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : null;
+}
+
+export function normalizeScaleToZeroPolicy(config: Record<string, unknown>): ScaleToZeroPolicy {
+    const raw = isRecord(config.scale_to_zero) ? config.scale_to_zero : {};
+    const timeoutRaw = Number(raw.idle_timeout_minutes);
+    const idleTimeoutMinutes = Number.isFinite(timeoutRaw) && timeoutRaw >= 1 && timeoutRaw <= 1440
+        ? Math.floor(timeoutRaw)
+        : 15;
+    const state: ScaleToZeroState = raw.state === "sleeping" || raw.state === "waking" ? raw.state : "active";
+    return {
+        enabled: raw.enabled === true,
+        idle_timeout_minutes: idleTimeoutMinutes,
+        wake_on_request: raw.wake_on_request !== false,
+        state,
+        last_activity_at: typeof raw.last_activity_at === "string" ? raw.last_activity_at : null,
+        slept_at: typeof raw.slept_at === "string" ? raw.slept_at : null,
+        updated_at: typeof raw.updated_at === "string" ? raw.updated_at : nowIso(),
+    };
+}
+
+export function attachReplicaTelemetry(
+    replicas: readonly ReadReplicaRecord[],
+    liveReplicas: readonly ReadReplicaTelemetry[],
+): ReadReplicaRecord[] {
+    return replicas.map((replica) => {
+        const matched = liveReplicas.find(
+            (live) => live.client_addr === replica.ip || live.application_name === replica.ip || live.application_name === replica.id,
+        );
+        return matched ? { ...replica, telemetry: matched } : { ...replica };
+    });
+}
+
+export function buildReplicaRoutingSummary(
+    replicas: readonly ReadReplicaRecord[],
+    liveReplication: LiveReplicationSnapshot,
+    primaryRegion = "local",
+): ReplicaRoutingSummary {
+    const activeReplicas = replicas.filter((replica) => replica.status === "active");
+    const regionSet = new Set<string>([primaryRegion]);
+    for (const replica of activeReplicas) {
+        if (replica.region) regionSet.add(replica.region);
+    }
+    const lags = [
+        ...replicas.map((r) => r.telemetry?.replay_lag_ms),
+        ...liveReplication.replicas.map((r) => r.replay_lag_ms),
+    ].filter((lag): lag is number => typeof lag === "number" && Number.isFinite(lag));
+
+    const maxReplayLagMs = lags.length > 0 ? Math.max(...lags) : null;
+    const strategy: ReplicaRoutingSummary["strategy"] = regionSet.size > 1 && activeReplicas.length > 0
+        ? "geo_nearest"
+        : activeReplicas.length > 0
+            ? "read_replica_pool"
+            : "primary_only";
+
+    return {
+        strategy,
+        primary_region: primaryRegion,
+        healthy_replica_count: activeReplicas.length,
+        total_replica_count: replicas.length,
+        max_replay_lag_ms: maxReplayLagMs,
+        regions: [...regionSet],
+    };
 }
 
 function normalizeComputeState(config: Record<string, unknown>): ComputeState {
@@ -109,14 +217,130 @@ export class ScalingService {
         return Object.entries(COMPUTE_TIERS).map(([tier, spec]) => ({ tier, cpu: spec.cpu, memory: spec.memory }));
     }
 
-    static async getScalingState(projectRef: string): Promise<{ compute: ComputeState; read_replicas: ReadReplicaRecord[] } | null> {
+    static async collectReplicationTelemetry(projectRef: string): Promise<LiveReplicationSnapshot> {
+        try {
+            const { getProjectDb, resolveDbName } = await import("../db");
+            const dbName = await resolveDbName(projectRef);
+            const db = getProjectDb(dbName);
+            const rows = await db`
+                SELECT
+                    COALESCE(application_name, '') AS application_name,
+                    COALESCE(host(client_addr), '') AS client_addr,
+                    COALESCE(state, 'unknown') AS state,
+                    COALESCE(sync_state, 'async') AS sync_state,
+                    ROUND((EXTRACT(EPOCH FROM write_lag) * 1000)::numeric, 2)::double precision AS write_lag_ms,
+                    ROUND((EXTRACT(EPOCH FROM flush_lag) * 1000)::numeric, 2)::double precision AS flush_lag_ms,
+                    ROUND((EXTRACT(EPOCH FROM replay_lag) * 1000)::numeric, 2)::double precision AS replay_lag_ms,
+                    sent_lsn::text AS sent_lsn,
+                    replay_lsn::text AS replay_lsn,
+                    CASE
+                        WHEN sent_lsn IS NOT NULL AND replay_lsn IS NOT NULL
+                        THEN pg_wal_lsn_diff(sent_lsn, replay_lsn)::bigint
+                        ELSE NULL
+                    END AS replay_lag_bytes
+                FROM pg_stat_replication
+                ORDER BY client_addr NULLS LAST, application_name
+            ` as Array<Record<string, unknown>>;
+
+            return {
+                available: true,
+                replicas: rows.map((row): ReadReplicaTelemetry => ({
+                    application_name: String(row.application_name ?? ""),
+                    client_addr: String(row.client_addr ?? ""),
+                    state: String(row.state ?? "unknown"),
+                    sync_state: String(row.sync_state ?? "async"),
+                    write_lag_ms: toNullableNumber(row.write_lag_ms),
+                    flush_lag_ms: toNullableNumber(row.flush_lag_ms),
+                    replay_lag_ms: toNullableNumber(row.replay_lag_ms),
+                    sent_lsn: typeof row.sent_lsn === "string" ? row.sent_lsn : null,
+                    replay_lsn: typeof row.replay_lsn === "string" ? row.replay_lsn : null,
+                    replay_lag_bytes: toNullableNumber(row.replay_lag_bytes),
+                })),
+            };
+        } catch (err: unknown) {
+            return {
+                available: false,
+                replicas: [],
+                error: err instanceof Error ? err.message : String(err),
+            };
+        }
+    }
+
+    static async getScalingState(projectRef: string): Promise<{
+        compute: ComputeState;
+        read_replicas: ReadReplicaRecord[];
+        scale_to_zero: ScaleToZeroPolicy;
+        live_replication: LiveReplicationSnapshot;
+        routing_summary: ReplicaRoutingSummary;
+    } | null> {
         const project = await projectRepository.findByRef(projectRef);
         if (!project) return null;
         const config = normalizeProjectConfig(project.config);
+        const liveReplication = await this.collectReplicationTelemetry(projectRef);
+        const replicas = attachReplicaTelemetry(
+            normalizeReadReplicas(config).filter((replica) => replica.status !== "deleted"),
+            liveReplication.replicas,
+        );
+        const primaryRegion = typeof config.region === "string" && config.region ? config.region : "local";
         return {
             compute: normalizeComputeState(config),
-            read_replicas: normalizeReadReplicas(config).filter((replica) => replica.status !== "deleted"),
+            read_replicas: replicas,
+            scale_to_zero: normalizeScaleToZeroPolicy(config),
+            live_replication: liveReplication,
+            routing_summary: buildReplicaRoutingSummary(replicas, liveReplication, primaryRegion),
         };
+    }
+
+    static async updateScaleToZeroPolicy(
+        projectRef: string,
+        patch: { enabled?: boolean; idle_timeout_minutes?: number; wake_on_request?: boolean },
+    ): Promise<ScaleToZeroPolicy> {
+        const project = await projectRepository.findByRef(projectRef);
+        if (!project) throw new Error(`Project ${projectRef} not found`);
+        const config = normalizeProjectConfig(project.config);
+        const current = normalizeScaleToZeroPolicy(config);
+        const nextTimeout = patch.idle_timeout_minutes !== undefined
+            ? Math.max(1, Math.min(1440, Math.floor(patch.idle_timeout_minutes)))
+            : current.idle_timeout_minutes;
+        const next: ScaleToZeroPolicy = {
+            ...current,
+            enabled: patch.enabled ?? current.enabled,
+            idle_timeout_minutes: nextTimeout,
+            wake_on_request: patch.wake_on_request ?? current.wake_on_request,
+            updated_at: nowIso(),
+        };
+        await this.patchScalingConfig(projectRef, { scale_to_zero: next });
+        return next;
+    }
+
+    static async sleepProject(projectRef: string): Promise<ScaleToZeroPolicy> {
+        const project = await projectRepository.findByRef(projectRef);
+        if (!project) throw new Error(`Project ${projectRef} not found`);
+        const current = normalizeScaleToZeroPolicy(normalizeProjectConfig(project.config));
+        const timestamp = nowIso();
+        const next: ScaleToZeroPolicy = {
+            ...current,
+            state: "sleeping",
+            slept_at: timestamp,
+            updated_at: timestamp,
+        };
+        await this.patchScalingConfig(projectRef, { scale_to_zero: next });
+        return next;
+    }
+
+    static async wakeProject(projectRef: string): Promise<ScaleToZeroPolicy> {
+        const project = await projectRepository.findByRef(projectRef);
+        if (!project) throw new Error(`Project ${projectRef} not found`);
+        const current = normalizeScaleToZeroPolicy(normalizeProjectConfig(project.config));
+        const timestamp = nowIso();
+        const next: ScaleToZeroPolicy = {
+            ...current,
+            state: "active",
+            last_activity_at: timestamp,
+            updated_at: timestamp,
+        };
+        await this.patchScalingConfig(projectRef, { scale_to_zero: next });
+        return next;
     }
 
     private static async patchScalingConfig(projectRef: string, patch: Record<string, unknown>) {

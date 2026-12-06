@@ -1675,6 +1675,15 @@ export function startManagementApi(): void {
     }
 
     try {
+      const { shutdownManagementOtlpExporter } = await import("./utils/otlp-exporter");
+      await shutdownManagementOtlpExporter();
+    } catch (e: unknown) {
+      logger.debug("[index] suppressed error", {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+
+    try {
       await closeDb();
       logger.info("Database connections released.");
     } catch (e: unknown) {

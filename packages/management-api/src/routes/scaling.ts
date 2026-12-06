@@ -105,4 +105,45 @@ export const scalingRoutes = new Elysia({ prefix: "/v1/projects/:ref" })
         } catch (err: unknown) {
             return status(500, { success: false, message: (err instanceof Error ? err.message : String(err)), code: "500" });
         }
+    })
+    .patch("/scaling/scale-to-zero", {
+        body: t.Object({
+            enabled: t.Optional(t.Boolean()),
+            idle_timeout_minutes: t.Optional(t.Number({ minimum: 1, maximum: 1440 })),
+            wake_on_request: t.Optional(t.Boolean()),
+        }),
+        detail: { tags: ["scaling"], summary: "Update idle scale-to-zero policy" },
+    }, async ({ params, body, request }) => {
+        const authError = await requireAdminAuth(request);
+        if (authError) return status(authError.status, authError.body);
+        try {
+            const scale_to_zero = await ScalingService.updateScaleToZeroPolicy(params.ref, body);
+            return { success: true, scale_to_zero };
+        } catch (err: unknown) {
+            return status(500, { success: false, message: (err instanceof Error ? err.message : String(err)), code: "500" });
+        }
+    })
+    .post("/scaling/sleep", {
+        detail: { tags: ["scaling"], summary: "Put idle project into scale-to-zero sleep state" },
+    }, async ({ params, request }) => {
+        const authError = await requireAdminAuth(request);
+        if (authError) return status(authError.status, authError.body);
+        try {
+            const scale_to_zero = await ScalingService.sleepProject(params.ref);
+            return { success: true, scale_to_zero };
+        } catch (err: unknown) {
+            return status(500, { success: false, message: (err instanceof Error ? err.message : String(err)), code: "500" });
+        }
+    })
+    .post("/scaling/wake", {
+        detail: { tags: ["scaling"], summary: "Wake a sleeping project" },
+    }, async ({ params, request }) => {
+        const authError = await requireAdminAuth(request);
+        if (authError) return status(authError.status, authError.body);
+        try {
+            const scale_to_zero = await ScalingService.wakeProject(params.ref);
+            return { success: true, scale_to_zero };
+        } catch (err: unknown) {
+            return status(500, { success: false, message: (err instanceof Error ? err.message : String(err)), code: "500" });
+        }
     });

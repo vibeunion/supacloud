@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { parseTaskTraceparent } from "./task-trace";
 import { renderBackgroundMetrics } from "./background-observability";
+import { getManagementOtlpStats, recordManagementOtlpSpan } from "./otlp-exporter";
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -100,11 +101,37 @@ export function recordRequestObservation(
   const observation = { context, durationMs, slow: durationMs >= SLOW_REQUEST_MS };
   observations.set(request, observation);
   const trace = parseTaskTraceparent(context.traceparent)!;
-  if (trace.flags === "01") console.info(JSON.stringify({
-    schema: "supacloud.trace-span.v1", operation: "management.request",
-    traceId: context.traceId, spanId: trace.spanId, parentSpanId: context.parentSpanId,
-    requestId: context.requestId, durationMs, status,
-  }));
+  if (trace.flags === "01") {
+    console.info(JSON.stringify({
+      schema: "supacloud.trace-span.v1", operation: "management.request",
+      traceId: context.traceId, spanId: trace.spanId, parentSpanId: context.parentSpanId,
+      requestId: context.requestId, durationMs, status,
+    }));
+    const endTimeMs = Date.now();
+    const startTimeMs = Math.max(0, endTimeMs - durationMs);
+    let routePath = "/";
+    try {
+      routePath = new URL(request.url).pathname;
+    } catch {
+      routePath = "/";
+    }
+    recordManagementOtlpSpan({
+      traceId: context.traceId,
+      spanId: trace.spanId,
+      parentSpanId: context.parentSpanId,
+      name: `${request.method} ${routePath}`,
+      kind: "SERVER",
+      startTimeMs,
+      endTimeMs,
+      statusCode: status >= 500 ? "ERROR" : "OK",
+      attributes: {
+        "http.request.method": request.method,
+        "url.path": routePath,
+        "http.response.status_code": status,
+        "supacloud.request_id": context.requestId,
+      },
+    });
+  }
   return observation;
 }
 
@@ -133,6 +160,15 @@ export function renderRequestMetrics(): string {
     `${durationMetric}_bucket{le="+Inf"} ${metricState.requests}`,
     `${durationMetric}_sum ${metricState.durationSum}`,
     `${durationMetric}_count ${metricState.requests}`,
+  );
+  const otlpStats = getManagementOtlpStats();
+  lines.push(
+    "# TYPE supacloud_otlp_spans_exported_total counter",
+    `supacloud_otlp_spans_exported_total ${otlpStats.exported}`,
+    "# TYPE supacloud_otlp_spans_dropped_total counter",
+    `supacloud_otlp_spans_dropped_total ${otlpStats.dropped}`,
+    "# TYPE supacloud_otlp_spans_failed_total counter",
+    `supacloud_otlp_spans_failed_total ${otlpStats.failed}`,
   );
   return `${lines.join("\n")}\n${renderBackgroundMetrics()}`;
 }

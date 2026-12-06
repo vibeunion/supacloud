@@ -26,7 +26,14 @@ export interface BranchRecord {
   parent_ref: string;
   status: "creating" | "active" | "deleting" | "error";
   created_at: string;
+  updated_at?: string;
   data_mode?: BranchDataMode;
+  clone_strategy?: string;
+  git_branch?: string;
+  git_commit?: string;
+  pr_number?: number;
+  pr_title?: string;
+  pr_url?: string;
   error?: string;
 }
 
@@ -170,6 +177,27 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
       });
 
     return { deleted: true, project_ref: params.ref, branch_ref: params.branchRef };
+  })
+  .get("/:branchRef/schema-diff", {
+    detail: { tags: ["branches"], summary: "Compare public schema and RLS policies between parent and branch" },
+  }, async ({ params }) => {
+    const parent = await projectRepository.findByRef(params.ref);
+    if (!parent) return status(404, { error: "Parent project not found" });
+
+    const branches = readBranches(parent.config);
+    const target = branches.find((b) => b.ref === params.branchRef);
+    if (!target) return status(404, { error: "Branch not found" });
+    if (target.status !== "active") {
+      return status(409, { error: "Branch must be active before computing schema diff", code: "branch_not_active" });
+    }
+
+    try {
+      return await branchService.getBranchSchemaDiff({ parentRef: params.ref, branchRef: params.branchRef });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error(`[branches] failed to diff branch ${params.branchRef}`, { error: message });
+      return status(500, { error: message });
+    }
   })
   .get("/:branchRef/promote/plan", {
     detail: { tags: ["branches"], summary: "Plan safe migration promotion from a preview branch" },
