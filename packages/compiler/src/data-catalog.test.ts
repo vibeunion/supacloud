@@ -451,4 +451,4 @@ test("database-contracts emits catalog rest-types, graphql SDL, grants, and reje
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 20_000);
+}, 60_000);

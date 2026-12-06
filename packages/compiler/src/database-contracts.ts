@@ -144,7 +144,7 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
     await addInput(modelSchema);
     // Track local type imports too: a split ZenStack schema must invalidate the contract.
     await using modelProgram = (await ts.createProgram([modelSchema], {
-      noEmit: true, moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext,
+      noEmit: true, noLib: true, moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2022, types: [], skipLibCheck: true,
     }));
     parsedModelSourceFile = modelProgram.getSourceFile(modelSchema);

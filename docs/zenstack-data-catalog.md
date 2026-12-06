@@ -113,7 +113,7 @@ every document so a missing key cannot be read as completed work.
 | `rest-types-not-generated-from-catalog` | Cleared when `catalog.emitRestTypes: true` | `generateRestTypesFromCatalog` emits `rest-types.ts` (`Database` interface) directly from `data-catalog.json` when enabled. |
 | `graphql-sdl-not-generated-from-catalog` | Cleared when `catalog.emitGraphqlSdl: true` | `generateGraphqlSdlFromCatalog` emits role-scoped Postrust Hasura `catalog.graphql` SDL (`_aggregate`, `_connection`, relationship `bool_exp`). |
 | `grants-not-emitted-from-catalog` | Cleared when `catalog.emitGrants: true` | `emitCatalogGrants` emits column-aware `GRANT` / `REVOKE` + RLS statements into `grants.sql` via `emitPolicyRls(..., { grants: true })`. |
-| `graphql-db-pre-request-not-applied` | Cleared when `catalog.dbPreRequestVerified: true` | `supacloud-lite` executes `public.set_request_context()` and sets `request.jwt.claim.*`; hosted Postrust parity requires running `SUPACLOUD_TEST_POSTRUST_GRAPHQL=1` against live PostgreSQL 18 + Postrust (`graphql-postrust-compare.local.test.ts`). |
+| `graphql-db-pre-request-not-applied` | Cleared when `catalog.dbPreRequestVerified: true` | `supacloud-lite` executes `public.set_request_context()` when that function exists and its SQL session sets singular `request.jwt.claim.*`. Hosted Postrust GraphQL v3.4.0 does not run `db-pre-request` and only publishes `request.jwt.claims` plus `request.jwt.claims.<name>`. Shared policies must read `request.jwt.claims`. |
 | `lite-graphql-read-limits` | Retained explicitly | Lite `/graphql/v1` now serves relationship `where` filters (`EXISTS`), `<table>_aggregate`, Relay `<table>_connection`, and `db-pre-request`. GraphQL mutations/subscriptions remain unimplemented by design (`GRAPHQL_SURFACE_POLICY`), and `pg_graphql` `*Collection` documents remain rejected. |
 | `generated-typescript-model-not-proven-equal-to-zmodel` | Cleared when `catalog.verifyModelEquivalence: true` | `verifyGeneratedModelMatchesZModel` inspects the generated TS `modelSchema` AST and fails closed with `model-schema-mismatch` on model/field/enum drift. |
 
@@ -125,7 +125,7 @@ Also implemented in `@supacloud/db`:
 
 Still requires real host runtime verification (not locally proven on macOS without PostgreSQL/Postrust binaries):
 
-- executing `SUPACLOUD_TEST_POSTRUST_GRAPHQL=1 POSTRUST_BIN=... POSTGRES_BIN=... bun test packages/supacloud-lite/test/graphql-postrust-compare.local.test.ts` on a Linux host with PostgreSQL 18 + Postrust to prove live row parity (`db-pre-request`, `request.jwt.claim.*`, relationship filters, aggregates);
+- executing `SUPACLOUD_TEST_POSTRUST_GRAPHQL=1 POSTRUST_BIN=... POSTGRES_BIN=... bun test packages/supacloud-lite/test/graphql-postrust-compare.local.test.ts` on a Linux host with PostgreSQL 18 + Postrust to prove live row parity for policies that read `request.jwt.claims`, including relationship filters and aggregates. That job does not prove hosted GraphQL runs `db-pre-request`.
 - npm publish, image retag, or production deployment.
 
 Ordinary reads stay on the PostgREST-compatible REST surface the project

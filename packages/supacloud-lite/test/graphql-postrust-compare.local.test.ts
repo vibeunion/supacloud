@@ -33,8 +33,10 @@ const schemaSql = `
   ALTER TABLE public.private_claims ENABLE ROW LEVEL SECURITY;
   CREATE POLICY notes_read ON public.notes FOR SELECT TO authenticated
     USING (owner = coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub');
+  -- Hosted Postrust GraphQL does not run db-pre-request and does not set
+  -- singular request.jwt.claim.* GUCs. Shared policies read request.jwt.claims.
   CREATE POLICY private_claims_read ON public.private_claims FOR SELECT TO authenticated
-    USING (owner = current_setting('request.jwt.claim.sub', true));
+    USING (owner = coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ->> 'sub');
   CREATE OR REPLACE FUNCTION public.set_request_context() RETURNS void AS $$
   DECLARE
     claims jsonb;

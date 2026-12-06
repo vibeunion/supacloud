@@ -15,6 +15,13 @@ interface CachePolicyOptions {
   onWriteError(): void;
 }
 
+// Correlation headers are rewritten per request and must not vary the cache key
+// or prevent storing a response. They are not replayed from the cached entry.
+const PER_REQUEST_HEADERS = new Set(["x-request-id", "traceparent", "tracestate"]);
+const STORABLE_RESPONSE_HEADERS = new Set([
+  "content-type", "x-request-id", "traceparent", "tracestate", "ratelimit-limit", "ratelimit-remaining",
+]);
+
 function mayStore({ http, response }: HttpPolicyResponseContext): boolean {
   if (response === null || typeof response !== "object" || response instanceof Response
     || (!Array.isArray(response) && Object.getPrototypeOf(response) !== Object.prototype)) return false;
@@ -23,7 +30,7 @@ function mayStore({ http, response }: HttpPolicyResponseContext): boolean {
   const headers = new Headers(http.set.headers as HeadersInit);
   // Do not replay cookies, per-request headers, Vary, redirects or cache prohibitions.
   for (const name of headers.keys()) {
-    if (!["content-type", "x-request-id", "ratelimit-limit", "ratelimit-remaining"].includes(name)) return false;
+    if (!STORABLE_RESPONSE_HEADERS.has(name)) return false;
   }
   return !headers.has("content-type") || headers.get("content-type")!.split(";")[0]!.trim() === "application/json";
 }
@@ -59,7 +66,7 @@ export function createCachePolicy(options: CachePolicyOptions): HttpPolicy {
     if (http.request.headers.has("range") || http.request.headers.has("if-none-match")
       || http.request.headers.has("if-modified-since")
       || /(?:no-cache|no-store|max-age\s*=\s*0)/i.test(http.request.headers.get("cache-control") ?? "")) return;
-    const headers = [...http.request.headers].filter(([name]) => name !== "x-request-id").sort(([a], [b]) => a.localeCompare(b));
+    const headers = [...http.request.headers].filter(([name]) => !PER_REQUEST_HEADERS.has(name)).sort(([a], [b]) => a.localeCompare(b));
     const key = await policyKey(["cache", options.namespace, options.route, ...principalKey(context),
       [...context.access.permissions].sort(), http.request.url, headers]);
     let entry, generation: string;
@@ -102,8 +109,7 @@ export function createCachePolicy(options: CachePolicyOptions): HttpPolicy {
     snapshots.delete(context.http.request);
     if (!miss || !snapshot || context.response !== snapshot.response || snapshot.response.status !== 200) return;
     const headers = snapshot.response.headers;
-    if ([...headers.keys()].some((name) =>
-      !["content-type", "x-request-id", "ratelimit-limit", "ratelimit-remaining"].includes(name))) return;
+    if ([...headers.keys()].some((name) => !STORABLE_RESPONSE_HEADERS.has(name))) return;
     try {
       const body = await snapshot.body;
       if (body === undefined) return;

@@ -17,9 +17,11 @@ function compiler(): BunPlugin {
       builder.onResolve({ filter: /^\$app\/state$|^\$lib\/api$|^svelte-sonner$/ }, () => ({
         path: localFile("page.test-fixture.svelte.ts"),
       }));
-      builder.onResolve({ filter: /^\$lib\// }, ({ path }) => ({
-        path: localFile(`../../../../lib/${path.slice(5)}.ts`),
-      }));
+      builder.onResolve({ filter: /^\$lib\// }, ({ path }) => {
+        const relative = path.slice("$lib/".length);
+        const filename = /\.svelte(?:\.[jt]s)?$/.test(relative) ? relative : `${relative}.ts`;
+        return { path: localFile(`../../../../lib/${filename}`) };
+      });
       builder.onResolve({ filter: /^svelte-i18n$/ }, () => ({ path: "i18n", namespace: "fixture" }));
       builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
         contents: "export const t = { subscribe(run) { run(key => key); return () => {}; } };", loader: "js",
