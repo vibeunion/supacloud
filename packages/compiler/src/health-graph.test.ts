@@ -31,18 +31,19 @@ test("buildHealthCheckGraph synthesizes deterministic sorted critical and non-cr
         commands: [
           {
             className: "OrderCommands",
-            method: "createOrder",
-            commandName: "orders.create",
+            name: "orders.create",
+            transaction: "required",
+            idempotency: "required",
           },
         ],
         jobs: [
           {
             className: "OrderJobs",
-            method: "sendReceipt",
-            jobName: "orders.receipt",
+            name: "orders.receipt",
+            serviceKey: "orderJobs",
+            scope: "job",
             mode: "task",
             idempotency: "required",
-            schemaKind: "declared",
           },
         ],
         queries: [],

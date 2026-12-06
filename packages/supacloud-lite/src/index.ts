@@ -118,9 +118,9 @@ export type {
   ProjectPaths,
   ProjectRuntimeOptions,
   ProjectSecrets,
-  type ReplicationProfile,
-  type RunningProjectServer,
-  type StorageBackend,
+  ReplicationProfile,
+  RunningProjectServer,
+  StorageBackend,
 } from './project-runtime.js'
 export {
   createPgliteSqlPrepareExecutor,

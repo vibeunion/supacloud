@@ -11,7 +11,7 @@ const sampleGraph: ApplicationGraph = {
       line: 1,
       imports: [],
       exports: [],
-      providers: [{ token: "BillingRepo", scope: "request", file: "src/billing/billing.repo.ts", line: 1 }],
+      providers: [{ token: "BillingRepo", tokenKind: "class", kind: "class", scope: "request", deps: [], exported: false, file: "src/billing/billing.repo.ts", line: 1 }],
       controllers: [
         {
           className: "BillingController",
@@ -19,6 +19,7 @@ const sampleGraph: ApplicationGraph = {
           scope: "request",
           deps: [],
           file: "src/billing/billing.controller.ts",
+          importPath: "./billing/billing.controller",
           routes: [],
         },
       ],

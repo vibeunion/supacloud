@@ -104,6 +104,11 @@
       "signature": "export interface ApplyDiagnosticFixOptions {\n    rootDir?: string;\n    dryRun?: boolean;\n    permission?: string;\n    expectedSourceHash?: string;\n}"
     },
     {
+      "name": "ArchitectureRule",
+      "kind": "type",
+      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
+    },
+    {
       "name": "AspectRefNode",
       "kind": "type",
       "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n}"
@@ -114,6 +119,41 @@
       "signature": "export declare function assessMigration(options: MigrationAssessmentOptions): Promise<MigrationAssessmentResult>;"
     },
     {
+      "name": "AsyncApiChannel",
+      "kind": "type",
+      "signature": "export interface AsyncApiChannel {\n    readonly address: string;\n    readonly description?: string;\n    readonly messages: Record<string, AsyncApiMessage>;\n}"
+    },
+    {
+      "name": "AsyncApiDiffChange",
+      "kind": "type",
+      "signature": "export interface AsyncApiDiffChange {\n    readonly kind: \"breaking\" | \"non-breaking\";\n    readonly code: string;\n    readonly path: string;\n    readonly message: string;\n}"
+    },
+    {
+      "name": "AsyncApiDiffResult",
+      "kind": "type",
+      "signature": "export interface AsyncApiDiffResult {\n    readonly ok: boolean;\n    readonly breaking: AsyncApiDiffChange[];\n    readonly changes: AsyncApiDiffChange[];\n}"
+    },
+    {
+      "name": "AsyncApiDocument",
+      "kind": "type",
+      "signature": "export interface AsyncApiDocument {\n    readonly asyncapi: \"3.0.0\";\n    readonly info: {\n        readonly title: string;\n        readonly version: string;\n    };\n    readonly servers?: Record<string, {\n        readonly host: string;\n        readonly protocol: string;\n        readonly description?: string;\n    }>;\n    readonly channels: Record<string, AsyncApiChannel>;\n    readonly operations: Record<string, AsyncApiOperation>;\n}"
+    },
+    {
+      "name": "AsyncApiMessage",
+      "kind": "type",
+      "signature": "export interface AsyncApiMessage {\n    readonly name: string;\n    readonly title?: string;\n    readonly contentType: string;\n    readonly payload: Record<string, unknown>;\n}"
+    },
+    {
+      "name": "AsyncApiOperation",
+      "kind": "type",
+      "signature": "export interface AsyncApiOperation {\n    readonly action: \"send\" | \"receive\";\n    readonly channel: {\n        readonly $ref: string;\n    };\n    readonly summary?: string;\n    readonly messages: Array<{\n        readonly $ref: string;\n    }>;\n    readonly \"x-supacloud\"?: Record<string, unknown>;\n}"
+    },
+    {
+      "name": "AsyncApiOptions",
+      "kind": "type",
+      "signature": "export interface AsyncApiOptions {\n    readonly title?: string;\n    readonly version?: string;\n    readonly serverUrl?: string;\n    readonly catalog?: DataCatalogDocument;\n}"
+    },
+    {
       "name": "buildContractManifest",
       "kind": "value",
       "signature": "export declare function buildContractManifest(graph: ApplicationGraph, artifacts: Pick<ContractManifest[\"artifacts\"], \"client\" | \"openapi\" | \"permissions\">): ContractManifest;"
@@ -122,6 +162,11 @@
       "name": "buildDeliveryProject",
       "kind": "value",
       "signature": "export declare function buildDeliveryProject(options: CompileOptions, delivery?: unknown): Promise<DeliveryBuildResult>;"
+    },
+    {
+      "name": "buildHealthCheckGraph",
+      "kind": "value",
+      "signature": "export declare function buildHealthCheckGraph(graph: ApplicationGraph, options?: {\n    readonly livePath?: string;\n    readonly readyPath?: string;\n    readonly defaultTimeoutMs?: number;\n}): HealthCheckGraph;"
     },
     {
       "name": "CachedModuleEntry",
@@ -184,14 +229,24 @@
       "signature": "export interface CompiledExecutionManifest {\n    version: 1;\n    compiler: \"@supacloud/compiler\";\n    semantic?: {\n        version: 1;\n        policyVersion: \"semantic-governance-v1\";\n        hash: string;\n        nodeCount: number;\n    };\n    host: {\n        adapter: \"elysia\";\n        api: \"2.x\";\n        reflection: false;\n        proxy: false;\n    };\n    di: {\n        runtime: \"angular-compatible\";\n        generation: \"static\";\n        scopes: Scope[];\n    };\n    boundaries: ModuleBoundaryRule[];\n    modules: ExecutionPlanModule[];\n}"
     },
     {
+      "name": "CompiledPiiRedactorArtifact",
+      "kind": "type",
+      "signature": "export interface CompiledPiiRedactorArtifact {\n    readonly name: string;\n    readonly exportName: string;\n    readonly code: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly diagnostics: Diagnostic[];\n}"
+    },
+    {
       "name": "CompileOptions",
       "kind": "type",
-      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    rootDir: string;\n    include?: string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n}"
+      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    rootDir: string;\n    include?: string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n}"
     },
     {
       "name": "compileOptionsFromConfig",
       "kind": "value",
       "signature": "export declare function compileOptionsFromConfig(config: SupaCloudConfig, cwd?: any): CompileOptions;"
+    },
+    {
+      "name": "compilePiiRedactor",
+      "kind": "value",
+      "signature": "export declare function compilePiiRedactor(options: {\n    readonly name: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly knownPaths?: readonly string[];\n    readonly replacement?: string;\n}): CompiledPiiRedactorArtifact;"
     },
     {
       "name": "compileProject",
@@ -222,6 +277,21 @@
       "name": "ContextPack",
       "kind": "type",
       "signature": "export interface ContextPack {\n    version: 1;\n    subject: string;\n    modules: ModuleNode[];\n    files: string[];\n    externalTokens: string[];\n    executionPlans: ExecutionPlan[];\n    routeContracts: ReturnType<typeof inspectRouteContracts>;\n    diagnostics: Diagnostic[];\n    conventions: {\n        singleResult: \"async-await\";\n        eventComposition: \"rxjs\";\n        angularHost: \"@supacloud/app/angular\";\n        cancellation: \"explicit-owner-signal\";\n        readTransport: \"postrust-supabase-js\";\n        writeTransport: {\n            ordinaryCrud: \"postrust-supabase-js\";\n            compilerLane: \"model-command\";\n            governedSql: \"governed-sql\";\n            legacyRpc: \"legacy-rpc\";\n        };\n        writeRetry: \"disabled\";\n        externalOutcome: \"receipt-reconcile\";\n        databaseSource: \"zmodel-append-only\";\n    };\n    relatedModules: {\n        importedBy: string[];\n        imports: string[];\n    };\n    semantic: {\n        version: 1;\n        hash: string;\n        nodes: Array<{\n            id: string;\n            kind: string;\n            hash: string;\n        }>;\n    };\n    graphql?: ApplicationGraph[\"graphql\"];\n}"
+    },
+    {
+      "name": "ContractDiffChange",
+      "kind": "type",
+      "signature": "export interface ContractDiffChange {\n    readonly surface: ContractDiffSurface;\n    readonly kind: \"breaking\" | \"non-breaking\";\n    readonly code: string;\n    readonly path: string;\n    readonly message: string;\n}"
+    },
+    {
+      "name": "ContractDiffReport",
+      "kind": "type",
+      "signature": "export interface ContractDiffReport {\n    readonly version: 1;\n    readonly ok: boolean;\n    readonly recommendedBump: SemVerBumpKind;\n    readonly breakingCount: number;\n    readonly nonBreakingCount: number;\n    readonly breaking: ContractDiffChange[];\n    readonly changes: ContractDiffChange[];\n    readonly openapi?: OpenApiDiffResult;\n    readonly asyncapi?: AsyncApiDiffResult;\n    readonly graphql?: GraphqlSchemaDiff;\n}"
+    },
+    {
+      "name": "ContractDiffSurface",
+      "kind": "type",
+      "signature": "export type ContractDiffSurface = \"openapi\" | \"asyncapi\" | \"schema\" | \"rls\" | \"graphql\";"
     },
     {
       "name": "ContractManifest",
@@ -361,7 +431,7 @@
     {
       "name": "DEFAULT_SUPACLOUD_CONFIG",
       "kind": "value",
-      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
+      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
     },
     {
       "name": "defineSupacloudConfig",
@@ -509,6 +579,16 @@
       "signature": "export interface DiagnosticRepair {\n    code: string;\n    errorCode?: string;\n    file?: string;\n    line?: number;\n    type: DiagnosticFix[\"type\"];\n    targetFile: string;\n    fix: DiagnosticFix;\n    readiness: \"preview\" | \"input-required\" | \"manual\";\n    reason: string;\n}"
     },
     {
+      "name": "diffAsyncApiDocuments",
+      "kind": "value",
+      "signature": "export declare function diffAsyncApiDocuments(previous: AsyncApiDocument, current: AsyncApiDocument): AsyncApiDiffResult;"
+    },
+    {
+      "name": "diffDataCatalogSchema",
+      "kind": "value",
+      "signature": "export declare function diffDataCatalogSchema(baseline: DataCatalogDocument, current: DataCatalogDocument): ContractDiffChange[];"
+    },
+    {
       "name": "diffGraphqlSchemas",
       "kind": "value",
       "signature": "export declare function diffGraphqlSchemas(previous: GraphQLSchema, current: GraphQLSchema): GraphqlSchemaDiff;"
@@ -517,6 +597,21 @@
       "name": "diffOpenApiDocuments",
       "kind": "value",
       "signature": "export declare function diffOpenApiDocuments(baseValue: unknown, currentValue: unknown): OpenApiDiffResult;"
+    },
+    {
+      "name": "diffProjectContracts",
+      "kind": "value",
+      "signature": "export declare function diffProjectContracts(input: DiffProjectContractsInput): ContractDiffReport;"
+    },
+    {
+      "name": "DiffProjectContractsInput",
+      "kind": "type",
+      "signature": "export interface DiffProjectContractsInput {\n    readonly baselineOpenApi?: unknown;\n    readonly currentOpenApi?: unknown;\n    readonly baselineAsyncApi?: AsyncApiDocument;\n    readonly currentAsyncApi?: AsyncApiDocument;\n    readonly baselineCatalog?: DataCatalogDocument;\n    readonly currentCatalog?: DataCatalogDocument;\n    readonly baselineRls?: readonly RlsPolicySnapshot[];\n    readonly currentRls?: readonly RlsPolicySnapshot[];\n    readonly baselineGraphqlSdl?: string;\n    readonly currentGraphqlSdl?: string;\n}"
+    },
+    {
+      "name": "diffRlsPolicies",
+      "kind": "value",
+      "signature": "export declare function diffRlsPolicies(baseline: readonly RlsPolicySnapshot[], current: readonly RlsPolicySnapshot[]): ContractDiffChange[];"
     },
     {
       "name": "diffSemanticSnapshots",
@@ -572,6 +667,11 @@
       "name": "EmitCatalogGrantsOptions",
       "kind": "type",
       "signature": "export interface EmitCatalogGrantsOptions {\n    role?: string;\n    forceRls?: boolean;\n}"
+    },
+    {
+      "name": "encodeLspFrame",
+      "kind": "value",
+      "signature": "export declare function encodeLspFrame(payload: unknown): Buffer;"
     },
     {
       "name": "ENVIRONMENT_BINDING_REFERENCE_PATTERN",
@@ -632,6 +732,16 @@
       "name": "EnvironmentBindingsResult",
       "kind": "type",
       "signature": "export interface EnvironmentBindingsResult {\n    projection: EnvironmentBindingsProjection;\n    diagnostics: EnvironmentBindingDiagnostic[];\n}"
+    },
+    {
+      "name": "EnvSchemaConfig",
+      "kind": "type",
+      "signature": "export type EnvSchemaConfig = Record<string, EnvVarRule>;"
+    },
+    {
+      "name": "EnvVarRule",
+      "kind": "type",
+      "signature": "export interface EnvVarRule {\n    readonly required?: boolean;\n    readonly secret?: boolean;\n    readonly pattern?: string;\n    readonly enum?: readonly string[];\n    readonly description?: string;\n}"
     },
     {
       "name": "EXECUTION_CONTEXT_LIMITS",
@@ -719,6 +829,16 @@
       "signature": "export declare function exportGraphMermaid(graph: ApplicationGraph): string;"
     },
     {
+      "name": "extractPredicateColumnsFromRlsExpr",
+      "kind": "value",
+      "signature": "export declare function extractPredicateColumnsFromRlsExpr(expr: string, tableName: string, knownColumns?: ReadonlySet<string>): string[];"
+    },
+    {
+      "name": "extractStaticSqlQueriesFromSource",
+      "kind": "value",
+      "signature": "export declare function extractStaticSqlQueriesFromSource(files: readonly SqlSourceFileInput[]): SqlPrepareQuerySpec[];"
+    },
+    {
       "name": "FeatureDatabaseSourceNode",
       "kind": "type",
       "signature": "export interface FeatureDatabaseSourceNode {\n    source: string;\n    table: string;\n    rowType: string;\n}"
@@ -742,6 +862,16 @@
       "name": "formatApplicationDevelopmentContext",
       "kind": "value",
       "signature": "export declare function formatApplicationDevelopmentContext(context: ApplicationDevelopmentContext): string;"
+    },
+    {
+      "name": "formatAsyncApiDiff",
+      "kind": "value",
+      "signature": "export declare function formatAsyncApiDiff(diff: AsyncApiDiffResult): string;"
+    },
+    {
+      "name": "formatContractDiffReport",
+      "kind": "value",
+      "signature": "export declare function formatContractDiffReport(report: ContractDiffReport): string;"
     },
     {
       "name": "formatDeliveryPlan",
@@ -799,6 +929,11 @@
       "signature": "export declare function generateDatabaseContracts(options: DatabaseContractsOptions, check?: boolean): unknown;"
     },
     {
+      "name": "GeneratedMultiLangClient",
+      "kind": "type",
+      "signature": "export interface GeneratedMultiLangClient {\n    readonly language: MultiLangTarget;\n    readonly filename: string;\n    readonly content: string;\n    readonly summary: {\n        readonly models: number;\n        readonly enums: number;\n        readonly endpoints: number;\n    };\n}"
+    },
+    {
       "name": "generateFeatureSource",
       "kind": "value",
       "signature": "export declare function generateFeatureSource(spec: FeatureSpecNode): string;"
@@ -814,9 +949,19 @@
       "signature": "export interface GenerateGraphqlSdlOptions {\n    role?: \"anon\" | \"authenticated\" | \"service_role\";\n}"
     },
     {
+      "name": "generateMultiLangClient",
+      "kind": "value",
+      "signature": "export declare function generateMultiLangClient(options: GenerateMultiLangClientOptions): GeneratedMultiLangClient;"
+    },
+    {
+      "name": "GenerateMultiLangClientOptions",
+      "kind": "type",
+      "signature": "export interface GenerateMultiLangClientOptions {\n    readonly language: MultiLangTarget;\n    readonly catalog?: DataCatalogDocument;\n    readonly openapi?: OpenApiDocument;\n    readonly packageName?: string;\n}"
+    },
+    {
       "name": "GenerateOptions",
       "kind": "type",
-      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    artifactHashes?: Map<string, string>;\n}"
+      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    artifactHashes?: Map<string, string>;\n}"
     },
     {
       "name": "generateRestTypesFromCatalog",
@@ -899,6 +1044,26 @@
       "signature": "export interface GraphqlSchemaDiff {\n    ok: boolean;\n    breaking: GraphqlSchemaChange[];\n    nonBreaking: GraphqlSchemaChange[];\n}"
     },
     {
+      "name": "hashSqlQuery",
+      "kind": "value",
+      "signature": "export declare function hashSqlQuery(sql: string): string;"
+    },
+    {
+      "name": "HealthCheckGraph",
+      "kind": "type",
+      "signature": "export interface HealthCheckGraph {\n    readonly version: 1;\n    readonly livePath: string;\n    readonly readyPath: string;\n    readonly indicators: readonly HealthIndicatorSpec[];\n}"
+    },
+    {
+      "name": "HealthIndicatorKind",
+      "kind": "type",
+      "signature": "export type HealthIndicatorKind = \"database\" | \"queue\" | \"bucket\" | \"config\" | \"secret\" | \"command-ledger\" | \"custom\";"
+    },
+    {
+      "name": "HealthIndicatorSpec",
+      "kind": "type",
+      "signature": "export interface HealthIndicatorSpec {\n    readonly id: string;\n    readonly kind: HealthIndicatorKind;\n    readonly resourceName: string;\n    readonly critical: boolean;\n    readonly timeoutMs: number;\n    readonly operations: readonly string[];\n}"
+    },
+    {
       "name": "IncrementalProgramSession",
       "kind": "type",
       "signature": "export interface IncrementalProgramSession extends AsyncDisposable {\n    getProgram(): ts.Program;\n    getTypeChecker(): ts.TypeChecker;\n    update(rootNames: string[], changedPaths?: string[]): Promise<ProgramUpdate>;\n    getTraits(): readonly TraitRecord[];\n    getDiagnostics(): Promise<readonly ts.Diagnostic[]>;\n    emit(): Promise<ts.EmitOutput>;\n    reset(): Promise<void>;\n}"
@@ -939,6 +1104,56 @@
       "signature": "export interface JobNode {\n    className: string;\n    name: string;\n    serviceKey: string;\n    scope: Scope;\n    input?: string;\n    output?: string;\n    schemaKinds?: Partial<Record<\"input\" | \"output\", JobSchemaKind>>;\n    schemaImports?: Record<string, string>;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    tenantScope?: \"required\" | \"none\";\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n}"
     },
     {
+      "name": "JsonRpcNotification",
+      "kind": "type",
+      "signature": "export interface JsonRpcNotification {\n    readonly jsonrpc: \"2.0\";\n    readonly method: string;\n    readonly params?: unknown;\n}"
+    },
+    {
+      "name": "JsonRpcRequest",
+      "kind": "type",
+      "signature": "export interface JsonRpcRequest {\n    readonly jsonrpc?: \"2.0\";\n    readonly id?: string | number | null;\n    readonly method: string;\n    readonly params?: unknown;\n}"
+    },
+    {
+      "name": "JsonRpcResponse",
+      "kind": "type",
+      "signature": "export interface JsonRpcResponse {\n    readonly jsonrpc: \"2.0\";\n    readonly id: string | number | null;\n    readonly result?: unknown;\n    readonly error?: {\n        readonly code: number;\n        readonly message: string;\n        readonly data?: unknown;\n    };\n}"
+    },
+    {
+      "name": "lintArchitectureRules",
+      "kind": "value",
+      "signature": "export declare function lintArchitectureRules(input: {\n    readonly graph: ApplicationGraph;\n    readonly rules: readonly ArchitectureRule[];\n    readonly sourceFiles?: readonly SourceTextFile[];\n}): Diagnostic[];"
+    },
+    {
+      "name": "lintAspectUsage",
+      "kind": "value",
+      "signature": "export declare function lintAspectUsage(graph: ApplicationGraph): Diagnostic[];"
+    },
+    {
+      "name": "lintEffectErrorExhaustiveness",
+      "kind": "value",
+      "signature": "export declare function lintEffectErrorExhaustiveness(graph: ApplicationGraph): Diagnostic[];"
+    },
+    {
+      "name": "lintEnvContract",
+      "kind": "value",
+      "signature": "export declare function lintEnvContract(input: {\n    readonly envSchema: EnvSchemaConfig;\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly providedEnv?: Readonly<Record<string, string | undefined>>;\n    readonly clientPathPatterns?: readonly RegExp[];\n}): Diagnostic[];"
+    },
+    {
+      "name": "lintRlsIndexes",
+      "kind": "value",
+      "signature": "export declare function lintRlsIndexes(input: LintRlsIndexesInput): Diagnostic[];"
+    },
+    {
+      "name": "LintRlsIndexesInput",
+      "kind": "type",
+      "signature": "export interface LintRlsIndexesInput {\n    readonly file?: string;\n    readonly zmodelText?: string;\n    readonly indexSql?: string;\n    readonly policySql?: string;\n    readonly policies?: readonly RlsIndexLintPolicyInput[];\n    readonly indexes?: readonly RlsIndexLintIndexInput[];\n    readonly models?: readonly RlsIndexLintCatalogModelLike[];\n}"
+    },
+    {
+      "name": "lintSqlAgainstCatalog",
+      "kind": "value",
+      "signature": "export declare function lintSqlAgainstCatalog(input: {\n    readonly sourceText: string;\n    readonly file?: string;\n    readonly catalog: DataCatalogDocument;\n}): Diagnostic[];"
+    },
+    {
       "name": "loadGeneratedOpenApiDocument",
       "kind": "value",
       "signature": "export declare function loadGeneratedOpenApiDocument(modulePath: string): Promise<OpenApiDocument>;"
@@ -947,6 +1162,11 @@
       "name": "loadSupacloudConfig",
       "kind": "value",
       "signature": "export declare function loadSupacloudConfig(cwd?: any): Promise<SupaCloudConfig>;"
+    },
+    {
+      "name": "LspAnalysisResult",
+      "kind": "type",
+      "signature": "export interface LspAnalysisResult {\n    readonly graph: ApplicationGraph;\n    readonly diagnostics: Diagnostic[];\n}"
     },
     {
       "name": "MigrateFileResult",
@@ -1047,6 +1267,16 @@
       "name": "ModuleNode",
       "kind": "type",
       "signature": "export interface ModuleNode {\n    name: string;\n    className: string;\n    tags?: string[];\n    file: string;\n    line: number;\n    imports: string[];\n    providers: ProviderNode[];\n    controllers: ControllerNode[];\n    commands: CommandNode[];\n    jobs?: JobNode[];\n    queries: QueryNode[];\n    resources?: string[];\n    aspects?: AspectRefNode[];\n    exports: string[];\n    featureSpec?: FeatureSpecNode;\n}"
+    },
+    {
+      "name": "MultiLangTarget",
+      "kind": "type",
+      "signature": "export type MultiLangTarget = \"python\" | \"go\" | \"dart\";"
+    },
+    {
+      "name": "normalizeSqlForPrepareHash",
+      "kind": "value",
+      "signature": "export declare function normalizeSqlForPrepareHash(sql: string): string;"
     },
     {
       "name": "OpenApiDiffChange",
@@ -1159,6 +1389,26 @@
       "signature": "export declare function parseSemanticSnapshot(input: unknown): SemanticSnapshot;"
     },
     {
+      "name": "PII_CODEGEN_DIAGNOSTIC_CODES",
+      "kind": "value",
+      "signature": "export declare const PII_CODEGEN_DIAGNOSTIC_CODES: {\n    readonly \"pii-unknown-field\": {\n        readonly errorCode: \"SC6012\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6012\";\n    };\n    readonly \"pii-invalid-path\": {\n        readonly errorCode: \"SC6013\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6013\";\n    };\n};"
+    },
+    {
+      "name": "PiiFieldRule",
+      "kind": "type",
+      "signature": "export interface PiiFieldRule {\n    readonly path: string;\n    readonly strategy: PiiFieldStrategy;\n}"
+    },
+    {
+      "name": "PiiFieldStrategy",
+      "kind": "type",
+      "signature": "export type PiiFieldStrategy = \"redact\" | \"mask_email\" | \"mask_phone\" | \"hash_sha256\" | \"nullify\";"
+    },
+    {
+      "name": "PiiRedactorSpec",
+      "kind": "type",
+      "signature": "export interface PiiRedactorSpec {\n    readonly name: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly knownPaths?: readonly string[];\n    readonly replacement?: string;\n}"
+    },
+    {
       "name": "planDeliveryProject",
       "kind": "value",
       "signature": "export declare function planDeliveryProject(options: CompileOptions, delivery?: unknown): Promise<DeliveryPlanResult>;"
@@ -1249,6 +1499,11 @@
       "signature": "export declare function renderApplication(graph: ApplicationGraph, options: GenerateOptions): RenderedArtifacts;"
     },
     {
+      "name": "renderAsyncApi",
+      "kind": "value",
+      "signature": "export declare function renderAsyncApi(graph: ApplicationGraph, options?: AsyncApiOptions): AsyncApiDocument;"
+    },
+    {
       "name": "renderClient",
       "kind": "value",
       "signature": "export declare function renderClient(graph: ApplicationGraph, options?: GenerateOptions): string;"
@@ -1266,12 +1521,27 @@
     {
       "name": "RenderedArtifacts",
       "kind": "type",
-      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    clientCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n}"
+      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    clientCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n    healthCode?: string;\n    piiCode?: string;\n}"
+    },
+    {
+      "name": "renderExpandedStaticPipeline",
+      "kind": "value",
+      "signature": "export declare function renderExpandedStaticPipeline(graph: ApplicationGraph, subject: string): string;"
+    },
+    {
+      "name": "renderHealthGraphModule",
+      "kind": "value",
+      "signature": "export declare function renderHealthGraphModule(healthGraph: HealthCheckGraph): string;"
     },
     {
       "name": "renderOpenApi",
       "kind": "value",
       "signature": "export declare function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions): string;"
+    },
+    {
+      "name": "renderPiiRedactorsModule",
+      "kind": "value",
+      "signature": "export declare function renderPiiRedactorsModule(specs: readonly {\n    readonly name: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly knownPaths?: readonly string[];\n    readonly replacement?: string;\n}[]): {\n    readonly code: string;\n    readonly diagnostics: Diagnostic[];\n};"
     },
     {
       "name": "resolveEnvironmentBindings",
@@ -1291,7 +1561,7 @@
     {
       "name": "resolveSupacloudConfig",
       "kind": "value",
-      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n};"
+      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n};"
     },
     {
       "name": "REST_EXECUTION_SURFACES",
@@ -1302,6 +1572,26 @@
       "name": "RestExecutionSurface",
       "kind": "type",
       "signature": "export type RestExecutionSurface = (typeof REST_EXECUTION_SURFACES)[number];"
+    },
+    {
+      "name": "RlsIndexLintCatalogModelLike",
+      "kind": "type",
+      "signature": "export interface RlsIndexLintCatalogModelLike {\n    readonly name: string;\n    readonly schema: string;\n    readonly table: string;\n    readonly ignored?: boolean;\n    readonly fields: ReadonlyArray<{\n        readonly name: string;\n        readonly column: string;\n        readonly kind: string;\n        readonly id?: boolean;\n        readonly unique?: boolean;\n    }>;\n}"
+    },
+    {
+      "name": "RlsIndexLintIndexInput",
+      "kind": "type",
+      "signature": "export interface RlsIndexLintIndexInput {\n    readonly schema?: string;\n    readonly table: string;\n    readonly columns: readonly string[];\n    readonly method?: string;\n    readonly name?: string;\n}"
+    },
+    {
+      "name": "RlsIndexLintPolicyInput",
+      "kind": "type",
+      "signature": "export interface RlsIndexLintPolicyInput {\n    readonly schema?: string;\n    readonly table: string;\n    readonly name: string;\n    readonly usingExpr?: string;\n    readonly checkExpr?: string;\n}"
+    },
+    {
+      "name": "RlsPolicySnapshot",
+      "kind": "type",
+      "signature": "export interface RlsPolicySnapshot {\n    readonly table: string;\n    readonly name: string;\n    readonly command?: string;\n    readonly roles: readonly string[];\n    readonly usingExpr?: string | null;\n    readonly withCheckExpr?: string | null;\n    readonly rlsEnabled?: boolean;\n}"
     },
     {
       "name": "RouteNode",
@@ -1419,6 +1709,11 @@
       "signature": "export interface SemanticSnapshotOptions {\n    sourceHashes?: Record<string, string>;\n    delivery?: SemanticDeliveryInput;\n}"
     },
     {
+      "name": "SemVerBumpKind",
+      "kind": "type",
+      "signature": "export type SemVerBumpKind = \"none\" | \"patch\" | \"minor\" | \"major\";"
+    },
+    {
       "name": "serializeOpenApiJson",
       "kind": "value",
       "signature": "export declare function serializeOpenApiJson(document: unknown, space?: number): string;"
@@ -1434,9 +1729,59 @@
       "signature": "export interface SourceMigrationResult {\n    changed: boolean;\n    content: string;\n    replacements: number;\n    issues: SourceMigrationIssue[];\n}"
     },
     {
+      "name": "SourceTextFile",
+      "kind": "type",
+      "signature": "export interface SourceTextFile {\n    readonly file: string;\n    readonly content: string;\n}"
+    },
+    {
+      "name": "SQL_PREPARE_DIAGNOSTIC_CODES",
+      "kind": "value",
+      "signature": "export declare const SQL_PREPARE_DIAGNOSTIC_CODES: {\n    readonly \"sql-prepare-invalid\": {\n        readonly errorCode: \"SC6009\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6009\";\n    };\n    readonly \"sql-prepare-cache-miss\": {\n        readonly errorCode: \"SC6010\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6010\";\n    };\n    readonly \"sql-prepare-schema-drift\": {\n        readonly errorCode: \"SC6011\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6011\";\n    };\n};"
+    },
+    {
       "name": "SQL_SAFETY_DIAGNOSTIC_CODES",
       "kind": "value",
       "signature": "export declare const SQL_SAFETY_DIAGNOSTIC_CODES: {\n    readonly \"sql-result-assertion\": {\n        readonly errorCode: \"SC6007\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6007\";\n    };\n    readonly \"sql-raw-dynamic\": {\n        readonly errorCode: \"SC6008\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC6008\";\n    };\n};"
+    },
+    {
+      "name": "SqlPrepareCacheDocument",
+      "kind": "type",
+      "signature": "export interface SqlPrepareCacheDocument {\n    readonly version: 1;\n    readonly schemaHash?: string;\n    readonly queries: Readonly<Record<string, SqlPrepareCacheEntry>>;\n}"
+    },
+    {
+      "name": "SqlPrepareCacheEntry",
+      "kind": "type",
+      "signature": "export interface SqlPrepareCacheEntry {\n    readonly hash: string;\n    readonly sql: string;\n    readonly paramTypes: readonly string[];\n    readonly columns: readonly SqlPrepareColumnMeta[];\n    readonly verifiedAt: string;\n}"
+    },
+    {
+      "name": "SqlPrepareColumnMeta",
+      "kind": "type",
+      "signature": "export interface SqlPrepareColumnMeta {\n    readonly name: string;\n    readonly typeOid?: number;\n}"
+    },
+    {
+      "name": "SqlPrepareExecutor",
+      "kind": "type",
+      "signature": "export interface SqlPrepareExecutor {\n    prepare(sql: string): Promise<SqlPrepareResult>;\n}"
+    },
+    {
+      "name": "SqlPrepareQuerySpec",
+      "kind": "type",
+      "signature": "export interface SqlPrepareQuerySpec {\n    readonly id: string;\n    readonly file: string;\n    readonly line: number;\n    readonly sql: string;\n}"
+    },
+    {
+      "name": "SqlPrepareResult",
+      "kind": "type",
+      "signature": "export type SqlPrepareResult = {\n    readonly ok: true;\n    readonly paramTypes: readonly string[];\n    readonly columns: readonly SqlPrepareColumnMeta[];\n} | {\n    readonly ok: false;\n    readonly error: string;\n    readonly code?: string;\n};"
+    },
+    {
+      "name": "SqlSourceFileInput",
+      "kind": "type",
+      "signature": "export interface SqlSourceFileInput {\n    readonly file: string;\n    readonly content: string;\n}"
+    },
+    {
+      "name": "startStdioLanguageServer",
+      "kind": "value",
+      "signature": "export declare function startStdioLanguageServer(options?: SupaCloudLanguageServerOptions): void;"
     },
     {
       "name": "SUPACLOUD_MIGRATIONS",
@@ -1446,7 +1791,17 @@
     {
       "name": "SupaCloudConfig",
       "kind": "type",
-      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n}"
+      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n}"
+    },
+    {
+      "name": "SupaCloudLanguageServer",
+      "kind": "both",
+      "signature": "export declare class SupaCloudLanguageServer {\n    private readonly options;\n    private rootDir;\n    private readonly openDocuments;\n    private cachedAnalysis;\n    private shutdownRequested;\n    constructor(options?: SupaCloudLanguageServerOptions);\n    private emit;\n    private remapGraphPaths;\n    private loadOptionalCatalog;\n    private runDeepDiagnostics;\n    private runAnalysis;\n    private publishDiagnosticsForUri;\n    private getDocumentText;\n    handleMessage(message: JsonRpcRequest): Promise<JsonRpcResponse | null>;\n    private dispatch;\n}"
+    },
+    {
+      "name": "SupaCloudLanguageServerOptions",
+      "kind": "type",
+      "signature": "export interface SupaCloudLanguageServerOptions {\n    readonly rootDir?: string;\n    readonly onNotification?: (notification: JsonRpcNotification) => void;\n    readonly analyze?: (rootDir: string, unsavedBuffers?: ReadonlyMap<string, string>) => Promise<LspAnalysisResult>;\n}"
     },
     {
       "name": "SupaCloudMigration",
@@ -1537,6 +1892,11 @@
       "name": "verifyGeneratedModelMatchesZModel",
       "kind": "value",
       "signature": "export declare function verifyGeneratedModelMatchesZModel(document: DataCatalogDocument, modelSchemaSource: string, parsedSourceFile?: ts.SourceFile): Promise<ModelEquivalenceReport>;"
+    },
+    {
+      "name": "verifySqlQueriesAgainstPostgres",
+      "kind": "value",
+      "signature": "export declare function verifySqlQueriesAgainstPostgres(options: {\n    readonly queries: readonly SqlPrepareQuerySpec[];\n    readonly executor?: SqlPrepareExecutor;\n    readonly cache?: SqlPrepareCacheDocument;\n    readonly offline?: boolean;\n    readonly schemaHash?: string;\n}): Promise<{\n    readonly ok: boolean;\n    readonly mode: \"live\" | \"offline\";\n    readonly diagnostics: Diagnostic[];\n    readonly cache: SqlPrepareCacheDocument;\n    readonly verifiedCount: number;\n}>;"
     },
     {
       "name": "WatchEvent",

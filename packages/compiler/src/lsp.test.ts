@@ -65,7 +65,7 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
     const server = new SupaCloudLanguageServer({
       rootDir: root,
       onNotification: (n) => notifications.push(n),
-      analyze: async () => ({ graph, diagnostics: graph.diagnostics }),
+      analyze: async () => ({ graph, diagnostics: graph.diagnostics ?? [] }),
     });
 
     const init = await server.handleMessage({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(root).toString() } });

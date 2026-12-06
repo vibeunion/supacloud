@@ -121,8 +121,8 @@ jobs:
         run: |
           set -euo pipefail
           PG_TMP="$(mktemp -d)"
-          trap 'sudo -u postgres /usr/lib/postgresql/18/bin/pg_ctl -D "$PG_TMP" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$PG_TMP"' EXIT
-          chown postgres:postgres "$PG_TMP"
+          trap 'sudo -u postgres /usr/lib/postgresql/18/bin/pg_ctl -D "$PG_TMP" -m immediate stop >/dev/null 2>&1 || true; sudo rm -rf "$PG_TMP"' EXIT
+          sudo chown postgres:postgres "$PG_TMP"
           sudo -u postgres /usr/lib/postgresql/18/bin/initdb -D "$PG_TMP" -U postgres --auth=trust >/dev/null
           sudo -u postgres /usr/lib/postgresql/18/bin/pg_ctl -D "$PG_TMP" -o "-p 55432 -k $PG_TMP" -l "$PG_TMP/pg.log" start
           SUPACLOUD_TEST_PG_URL="postgres://postgres@127.0.0.1:55432/postgres" bun test packages/testing/src/pg18-integration.local.test.ts
