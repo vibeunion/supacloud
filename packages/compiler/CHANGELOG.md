@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.70.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.69.0...compiler-v0.70.0) (2026-12-06)
+
+
+### Features
+
+* **cli:** simplify edge_functions deploy database secret binding ([#2972](https://github.com/vibeunion/supacloud/issues/2972)) ([2f9b78f](https://github.com/vibeunion/supacloud/commit/2f9b78f24eb423f8d437b31952fcd4ba5f3c682e))
+
 ## [0.69.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.68.0...compiler-v0.69.0) (2026-12-06)
 
 

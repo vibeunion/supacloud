@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.132.0](https://github.com/vibeunion/supacloud/compare/cli-v0.131.0...cli-v0.132.0) (2026-12-06)
+
+
+### Features
+
+* **cli:** simplify edge_functions deploy database secret binding ([#2972](https://github.com/vibeunion/supacloud/issues/2972)) ([2f9b78f](https://github.com/vibeunion/supacloud/commit/2f9b78f24eb423f8d437b31952fcd4ba5f3c682e))
+
 ## [0.131.0](https://github.com/vibeunion/supacloud/compare/cli-v0.130.0...cli-v0.131.0) (2026-12-06)
 
 
