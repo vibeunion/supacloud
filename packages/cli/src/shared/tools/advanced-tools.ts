@@ -342,6 +342,19 @@ function rejectActionSpecificFlags(action: string, args: Record<string, unknown>
     }
 }
 
+function databaseSecretName(action: string, value: unknown, projectApi: boolean | undefined): string | undefined {
+    if (action !== "deploy" && (value !== undefined || projectApi !== undefined)) {
+        const flag = value !== undefined ? "--database-secret" : "--project-api";
+        throw new Error(`'${flag}' is not supported for '${action}'`);
+    }
+    if (value === undefined) {
+        if (projectApi !== undefined) throw new Error("'--project-api' requires '--database-secret'");
+    } else if (typeof value !== "string" || value.length > 64 || !/^APP_[A-Z][A-Z0-9_]*_DATABASE_URL$/u.test(value)) {
+        throw new Error("'--database-secret' expects an APP_*_DATABASE_URL secret name (max 64 characters), not a connection string");
+    }
+    return value;
+}
+
 function resolveEntrypoint(pathArg: string): string {
     const resolved = resolve(pathArg);
     const stat = statSync(resolved);
@@ -796,6 +809,39 @@ async function readFunctionIdentity(
         : releaseControlFailure("edge_functions.get_config", "INVALID_RESPONSE", response.status);
 }
 
+async function databaseDeployCapabilities(
+    http: HttpTransport,
+    target: {
+        projectRef: string;
+        slug: string;
+        expectedActiveVersion: string;
+        expectedActivationId: string;
+    },
+    secret: string,
+    projectApi: boolean | undefined,
+    base: EdgeFunctionConfigInput["capabilities"],
+): Promise<NonNullable<EdgeFunctionConfigInput["capabilities"]>> {
+    if (base === undefined && target.expectedActiveVersion !== "absent") {
+        const response = await http.get(`${edgeFunctionResourcePath(target.projectRef, target.slug)}/config`, { maxJsonBytes: 128 * 1024 });
+        const current = response.ok && projectedFunctionIdentity(response.data, target.projectRef, target.slug);
+        if (!current) throw new Error("Could not read the current Function configuration for '--database-secret'");
+        if (current.active_version !== target.expectedActiveVersion || current.activation_id !== target.expectedActivationId) {
+            throw new Error("Function activation changed. Run 'edge_functions list' before deploying again.");
+        }
+        base = current.capabilities;
+    }
+    const { secrets = [], outbound_hosts, bindings, background } = base ?? {};
+    const selectedBindings = projectApi === true
+        ? [...new Set([...(bindings ?? ["pgredis"]), "project_api"])]
+        : projectApi === false ? bindings?.filter((name) => name !== "project_api") : bindings;
+    return {
+        secrets: [...new Set([...secrets, secret])],
+        ...(outbound_hosts === undefined ? {} : { outbound_hosts }),
+        ...(selectedBindings === undefined ? {} : { bindings: selectedBindings }),
+        ...(background === undefined ? {} : { background }),
+    };
+}
+
 async function updateFunctionConfiguration(
     http: HttpTransport,
     request: {
@@ -1009,6 +1055,8 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                 Type.String({ pattern: SHA256_HEX_PATTERN.source, minLength: 64, maxLength: 64 }),
                 "[deploy] Required lowercase SHA-256 of the exact prebundled-path bytes",
             ),
+            "database-secret": optional(Type.String(), "[deploy] Bind an APP_*_DATABASE_URL project secret by name"),
+            "project-api": optional(Type.Boolean(), "[deploy] With database-secret, explicitly grant or revoke project API access (includes the service-role key)"),
             output: optional(Type.String(), "[source] Write source to this local file instead of stdout; the file must not already exist"),
             files: optional(functionFilesSchema, "[deploy_bundle] File map as a JSON object: { 'index.ts': '...', '_shared/x.ts': '...' }"),
             "bundle-dir": optional(Type.String(), "[deploy_bundle] Local self-contained UTF-8 bundle directory; excludes node_modules, .git, AppleDouble, symlinks, and special files"),
@@ -1052,6 +1100,7 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                 };
             }
             validateFunctionAot(args);
+            const databaseSecret = databaseSecretName(args.action, args["database-secret"], args["project-api"]);
             if (args.action === "activate") return activateFunctionVersion(http, args, options.readOnly);
             if (args.action === "deploy_manifest") return deployFunctionManifest(http, args, options);
             if (args.action === "scaffold") {
@@ -1156,6 +1205,15 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                 case "deploy":
                     need("ref", ref);
                     need("slug", slug);
+                    need("expected-active-version", expectedActiveVersion);
+                    need("expected-activation-id", expectedActivationId);
+                    const target = { projectRef: ref, slug, expectedActiveVersion, expectedActivationId };
+                    const deployConfig = functionConfig();
+                    if (databaseSecret !== undefined) {
+                        deployConfig.capabilities = await databaseDeployCapabilities(
+                            http, target, databaseSecret, args["project-api"], capabilities,
+                        );
+                    }
                     const deployCode = await preparedDeployCode(args);
                     if (!deployCode.prebundled) {
                         const deployCheck = await checkSyntax(deployCode.code);
@@ -1171,15 +1229,12 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                             : { minify }),
                         expected_active_version: expectedActiveVersion,
                         expected_activation_id: expectedActivationId,
-                        ...functionConfig(),
+                        ...deployConfig,
                     }, { timeoutMs: EDGE_FUNCTION_DEPLOY_TIMEOUT_MS });
                     return functionMutationResponse({
                         operation: "edge_functions.deploy",
-                        projectRef: ref,
-                        slug,
-                        expectedActiveVersion: expectedActiveVersion!,
-                        expectedActivationId: expectedActivationId!,
-                        config: functionConfig(),
+                        ...target,
+                        config: deployConfig,
                     }, deploymentResponse);
                 case "deploy_bundle":
                     need("ref", ref);
