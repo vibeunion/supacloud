@@ -61,6 +61,7 @@ test("SQL editor isolates projects, validates responses and survives unavailable
     HTMLTextAreaElement: window.HTMLTextAreaElement, Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
     Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent,
     getComputedStyle: window.getComputedStyle.bind(window), MutationObserver: window.MutationObserver,
+    customElements: window.customElements,
     requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
   });
   const bundlePath = join(tmpdir(), `supacloud-sql-editor-${crypto.randomUUID()}.mjs`);

@@ -3,7 +3,7 @@
 
   import { page } from "$app/state";
   import { t } from "svelte-i18n";
-  import { GitCommitVertical } from "lucide-svelte";
+  import { Check, ChevronDown, ChevronRight, Copy, GitCommitVertical } from "lucide-svelte";
   import { createQuery } from "@tanstack/svelte-query";
   import PagePattern from "@svadmin/ui/components/PagePattern.svelte";
   import FilterToolbar from "@svadmin/ui/components/content/FilterToolbar.svelte";
@@ -50,6 +50,15 @@
   const isLoading = $derived(migrationsQuery.isPending);
   const error = $derived(migrationsQuery.error?.message || null);
   let migrationQuery = $state("");
+  let expandedVersion = $state<string | null>(null);
+  let copiedVersion = $state<string | null>(null);
+
+  async function copyStatements(version: string, statements: string[]) {
+    const sqlText = statements.join(";\n\n");
+    try { await navigator.clipboard.writeText(sqlText); } catch {}
+    copiedVersion = version;
+    setTimeout(() => { copiedVersion = null; }, 2000);
+  }
   const normalizedMigrationQuery = $derived(migrationQuery.trim().toLocaleLowerCase());
   const filteredMigrations = $derived(
     normalizedMigrationQuery
@@ -108,10 +117,12 @@
               <th class="px-3 py-2.5 font-semibold text-muted-foreground text-right">{$t("Migrations.statements")}</th>
               <th class="px-3 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.checksum")}</th>
               <th class="px-4 py-2.5 font-semibold text-muted-foreground">{$t("Migrations.applied_at")}</th>
+              <th class="px-4 py-2.5 text-right font-semibold text-muted-foreground">SQL</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border/20">
             {#each filteredMigrations as mig (mig.version)}
+              {@const isExpanded = expandedVersion === mig.version}
               <tr class="hover:bg-muted/10 transition-colors">
                 <td class="px-4 py-2.5">
                   <div class="flex items-center gap-2">
@@ -127,7 +138,45 @@
                   <span class="font-mono text-[10px]">{mig.checksum.slice(0, 12)}</span>
                 </td>
                 <td class="px-4 py-2.5 text-muted-foreground text-[11px]">{formatTime(mig.applied_at)}</td>
+                <td class="px-4 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onclick={() => { expandedVersion = isExpanded ? null : mig.version; }}
+                    class="inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:border-brand/40 hover:text-foreground"
+                  >
+                    {#if isExpanded}<ChevronDown size={12} />{$t("MigrationsPreview.hide_sql")}{:else}<ChevronRight size={12} />{$t("MigrationsPreview.view_sql")}{/if}
+                  </button>
+                </td>
               </tr>
+              {#if isExpanded}
+                <tr class="bg-muted/20">
+                  <td colspan="6" class="px-4 py-3">
+                    <div class="space-y-2">
+                      <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold text-foreground">{$t("MigrationsPreview.statements_title")}</span>
+                        {#if mig.statements.length > 0}
+                          <button
+                            type="button"
+                            onclick={() => void copyStatements(mig.version, mig.statements)}
+                            class="inline-flex items-center gap-1 rounded border bg-background px-2 py-1 text-[11px] font-medium hover:bg-muted/50"
+                          >
+                            {#if copiedVersion === mig.version}<Check size={12} class="text-green-600" />{$t("Common.copied")}{:else}<Copy size={12} />{$t("Common.copy")}{/if}
+                          </button>
+                        {/if}
+                      </div>
+                      {#if mig.statements.length === 0}
+                        <p class="text-xs text-muted-foreground">{$t("MigrationsPreview.no_statements")}</p>
+                      {:else}
+                        <div class="space-y-2">
+                          {#each mig.statements as stmt, idx (idx)}
+                            <pre class="overflow-x-auto rounded-lg border bg-background p-2.5 font-mono text-[11px] leading-relaxed text-foreground"><code>{stmt}</code></pre>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                  </td>
+                </tr>
+              {/if}
             {/each}
           </tbody>
         </table>

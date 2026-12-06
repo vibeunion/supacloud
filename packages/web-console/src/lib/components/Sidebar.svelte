@@ -27,7 +27,17 @@
 
   import ProjectSwitcher from "./ProjectSwitcher.svelte";
 
-  let { className = "", projects = [], currentProject = null } = $props();
+  let {
+    className = "",
+    projects = [],
+    currentProject = null,
+    username = null,
+  }: {
+    className?: string;
+    projects?: Array<{ ref: string; name?: string }>;
+    currentProject?: { ref: string; name?: string } | null;
+    username?: string | null;
+  } = $props();
 
   function isZhLocale(value: string | null | undefined) {
     return (value ?? "").toLowerCase().startsWith("zh");
@@ -48,7 +58,7 @@
   const dataItems = $derived(projectRef ? [
     { titleKey: "Navigation.table_editor", icon: Table, href: `/project/${projectRef}/tables` },
     { titleKey: "Navigation.sql_editor", icon: Code2, href: `/project/${projectRef}/sql` },
-    { titleKey: "GraphQL Explorer", icon: Braces, href: `/project/${projectRef}/graphql` },
+    { titleKey: "Navigation.graphql", icon: Braces, href: `/project/${projectRef}/graphql` },
     { titleKey: "Navigation.database_objects", icon: Database, href: `/project/${projectRef}/database` },
   ] : []);
 
@@ -169,10 +179,12 @@
     </div>
 
     <div class="flex items-center gap-2 rounded-lg border border-border/30 bg-secondary/30 px-2.5 py-2">
-      <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-brand to-emerald-400 text-[11px] font-bold text-white shadow-inner">SC</div>
+      <div class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-brand to-emerald-400 text-[11px] font-bold text-white shadow-inner">
+        {(username ? username.slice(0, 2) : "SC").toUpperCase()}
+      </div>
       <div class="flex min-w-0 flex-1 flex-col">
-        <span class="truncate text-xs font-semibold text-foreground">Admin User</span>
-        <span class="truncate text-[10px] leading-tight text-muted-foreground opacity-80">admin@supacloud.local</span>
+        <span class="truncate text-xs font-semibold text-foreground">{username || $t("Sidebar.platform_admin")}</span>
+        <span class="truncate text-[10px] leading-tight text-muted-foreground opacity-80">{$t("ProjectOverview.signed_in_fallback")}</span>
       </div>
     </div>
   </div>

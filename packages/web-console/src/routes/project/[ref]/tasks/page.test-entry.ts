@@ -316,9 +316,45 @@ async function invalidationDuringDetailRead() {
   });
 }
 
+async function filteringAndBulkDlqRetry() {
+  const retried: string[] = [];
+  setApiHandler(async (url, options) => {
+    if (options.method === "POST" && url.endsWith("/retry")) {
+      const id = url.split("/")[5]!;
+      retried.push(id);
+      return Response.json({ ...taskFixture("a", id), status: "pending", error: null, completed_at: null, next_run_at: taskTime });
+    }
+    if (url.includes("dlq=true")) {
+      return Response.json([
+        { ...taskFixture("a", taskId), status: "dead_lettered", task_type: "queue:alpha" },
+        { ...taskFixture("a", otherTaskId), status: "dead_lettered", task_type: "queue:beta" },
+      ]);
+    }
+    return defaults(url);
+  });
+  await mounted(async () => {
+    await loaded();
+    assert.ok(document.body.textContent?.includes("TaskCenter.summary_total"));
+    const search = document.querySelector('input[type="search"]');
+    assert.ok(search instanceof HTMLInputElement);
+    search.value = taskId;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await eventually(() => {
+      assert.equal(document.querySelectorAll("tbody tr").length, 1);
+    });
+    search.value = "";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    button("TaskCenter.dead_letter_queue").click();
+    await eventually(() => assert.equal(button("TaskCenter.bulk_retry_dlq").disabled, false));
+    button("TaskCenter.bulk_retry_dlq").click();
+    await eventually(() => assert.deepEqual(retried, [taskId, otherTaskId]));
+  });
+}
+
 await boundariesAndSettings();
 await staleProjectReads();
 await selectionAndMutations();
 await staleMutationsAndNotifications();
 await cancellationAndSettingsNavigation();
 await invalidationDuringDetailRead();
+await filteringAndBulkDlqRetry();

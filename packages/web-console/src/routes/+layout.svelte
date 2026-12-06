@@ -92,6 +92,7 @@
   let projects = $state<ProjectSummary[]>([]);
   let projectsLoading = $state(true);
   let isAuthenticated = $state(false);
+  let sessionUsername = $state<string | null>(null);
   let i18nLoadGuardExpired = $state(false);
   let mobileNavOpen = $state(false);
   let mobileNavTrigger = $state<HTMLButtonElement>();
@@ -277,6 +278,7 @@
           cleanupLocale();
           return;
         }
+        sessionUsername = session.username;
       } catch {
         projectsLoading = false;
         window.location.href = "/login";
@@ -330,9 +332,9 @@
       </div>
     {:else}
       {#if isPlatformRoute}
-        <PlatformSidebar className="hidden lg:flex" />
+        <PlatformSidebar className="hidden lg:flex" username={sessionUsername} />
       {:else}
-        <Sidebar className="hidden lg:flex" {projects} {currentProject} />
+        <Sidebar className="hidden lg:flex" {projects} {currentProject} username={sessionUsername} />
       {/if}
 
       {#if mobileNavOpen}
@@ -364,16 +366,16 @@
               <X class="h-4 w-4" />
             </button>
             {#if isPlatformRoute}
-              <PlatformSidebar />
+              <PlatformSidebar username={sessionUsername} />
             {:else}
-              <Sidebar {projects} {currentProject} />
+              <Sidebar {projects} {currentProject} username={sessionUsername} />
             {/if}
           </div>
         </div>
       {/if}
       
       <main class="flex-1 overflow-y-auto relative bg-muted/30">
-        <Header showBreadcrumbs={false} showSearch={false}>
+        <Header showBreadcrumbs={false} showSearch={false} showNotifications={false} showThemeSettings={false}>
           {#snippet children()}
           <button
             bind:this={mobileNavTrigger}
@@ -387,7 +389,7 @@
             <Menu class="h-5 w-5" />
           </button>
           <div class="flex items-center gap-2 text-sm text-muted-foreground">
-            <span class="hover:text-foreground cursor-pointer transition-colors">{$t("Dashboard.org_default") || "Default Organization"}</span>
+            <a href={resolve("/")} class="hover:text-foreground transition-colors">{$t("Dashboard.org_default") || "Default Organization"}</a>
             <span>/</span>
             <span class="text-foreground font-medium">{isPlatformRoute ? ($t("Sidebar.platform_admin") || "Platform Admin") : (currentProject?.name || ($t("Project.home") || "Home"))}</span>
           </div>

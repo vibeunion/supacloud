@@ -112,6 +112,7 @@ test("compiled URL page isolates drafts, retries and A-B-A late results", async 
     HTMLInputElement: w.HTMLInputElement, HTMLButtonElement: w.HTMLButtonElement,
     Element: w.Element, Node: w.Node, Text: w.Text, Comment: w.Comment, Event: w.Event,
     CustomEvent: w.CustomEvent, MouseEvent: w.MouseEvent, MutationObserver: w.MutationObserver,
+    customElements: w.customElements,
     getComputedStyle: w.getComputedStyle.bind(w),
     requestAnimationFrame: w.requestAnimationFrame.bind(w), cancelAnimationFrame: w.cancelAnimationFrame.bind(w),
   });

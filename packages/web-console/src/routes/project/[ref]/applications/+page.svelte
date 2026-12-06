@@ -56,6 +56,7 @@
   let previews = $state<PreviewRecord[]>([]);
   let previewState = $state("idle");
   let previewMutation = $state(false);
+  let selectedTopologyNode = $state<{ kind: "route" | "command" | "job" | "module" | "resource"; key: string } | null>(null);
   const scope = $derived({
     ref: page.params.ref ?? "",
     application: page.url.searchParams.get("application") ?? "",
@@ -203,7 +204,56 @@
     untrack(() => { cursor = undefined; previousCursors = []; revision += 1; });
   }
   function inspect(releaseId: string, target: string, objectId: string) {
+    selectedTopologyNode = null;
     developmentSelection = { releaseId, target, objectId };
+  }
+
+  function isTopologyHighlighted(kind: "route" | "command" | "job" | "module" | "resource", key: string): boolean {
+    if (!selectedTopologyNode || !development) return false;
+    const sel = selectedTopologyNode;
+    if (sel.kind === kind && sel.key === key) return true;
+    const ctx = development.context;
+    if (sel.kind === "module") {
+      if (kind === "route") return ctx.routes.some((r) => `${r.method}:${r.path}` === key && r.module === sel.key);
+      if (kind === "command") return ctx.commands.some((c) => `${c.module}.${c.name}` === key && c.module === sel.key);
+      if (kind === "job") return ctx.jobs.some((j) => `${j.module}.${j.name}` === key && j.module === sel.key);
+      if (kind === "resource") {
+        return ctx.commands.some((c) => c.module === sel.key && c.resources.some((r) => r.resource === key))
+          || ctx.jobs.some((j) => j.module === sel.key && j.resources.some((r) => r.resource === key));
+      }
+    }
+    if (sel.kind === "route") {
+      const route = ctx.routes.find((r) => `${r.method}:${r.path}` === sel.key);
+      if (!route) return false;
+      if (kind === "module") return route.module === key;
+      if (kind === "command") return Boolean(route.command) && `${route.module}.${route.command}` === key;
+      if (kind === "resource" && route.command) {
+        const cmd = ctx.commands.find((c) => c.module === route.module && c.name === route.command);
+        return Boolean(cmd?.resources.some((r) => r.resource === key));
+      }
+    }
+    if (sel.kind === "command") {
+      const cmd = ctx.commands.find((c) => `${c.module}.${c.name}` === sel.key);
+      if (!cmd) return false;
+      if (kind === "module") return cmd.module === key;
+      if (kind === "route") return ctx.routes.some((r) => `${r.method}:${r.path}` === key && r.module === cmd.module && r.command === cmd.name);
+      if (kind === "resource") return cmd.resources.some((r) => r.resource === key);
+    }
+    if (sel.kind === "job") {
+      const job = ctx.jobs.find((j) => `${j.module}.${j.name}` === sel.key);
+      if (!job) return false;
+      if (kind === "module") return job.module === key;
+      if (kind === "resource") return job.resources.some((r) => r.resource === key);
+    }
+    if (sel.kind === "resource") {
+      if (kind === "command") return ctx.commands.some((c) => `${c.module}.${c.name}` === key && c.resources.some((r) => r.resource === sel.key));
+      if (kind === "job") return ctx.jobs.some((j) => `${j.module}.${j.name}` === key && j.resources.some((r) => r.resource === sel.key));
+      if (kind === "module") {
+        return ctx.commands.some((c) => c.module === key && c.resources.some((r) => r.resource === sel.key))
+          || ctx.jobs.some((j) => j.module === key && j.resources.some((r) => r.resource === sel.key));
+      }
+    }
+    return false;
   }
   async function createPreview() {
     const selected = scope;
@@ -280,11 +330,11 @@
             { label: $t("Applications.activation"), value: runtime.readiness.activation_id },
             ...(runtime.configuration_id ? [{ label: $t("Applications.configuration"), value: runtime.configuration_id }] : []),
           ]} />
-          <div class="min-w-0">
-            <Table.Root class="w-full table-fixed text-left text-sm">
+          <div class="min-w-0 overflow-x-auto">
+            <Table.Root class="w-full min-w-[640px] text-left text-sm">
               <Table.Header><Table.Row class="border-b"><Table.Head class="p-2">{$t("Applications.target")}</Table.Head><Table.Head class="p-2">{$t("Applications.kind")}</Table.Head><Table.Head class="p-2">{$t("Applications.status")}</Table.Head><Table.Head class="p-2">PID</Table.Head></Table.Row></Table.Header>
               <Table.Body>{#each runtime.readiness.targets as target (target.target)}
-                <Table.Row class="border-b"><Table.Cell class="break-all p-2">{target.target}</Table.Cell><Table.Cell class="break-all p-2">{target.kind}</Table.Cell><Table.Cell class="break-all p-2">{target.code}</Table.Cell><Table.Cell class="break-all p-2">{target.pid}</Table.Cell></Table.Row>
+                <Table.Row class="border-b"><Table.Cell class="whitespace-nowrap p-2 font-mono">{target.target}</Table.Cell><Table.Cell class="whitespace-nowrap p-2">{target.kind}</Table.Cell><Table.Cell class="p-2">{target.code}</Table.Cell><Table.Cell class="whitespace-nowrap p-2 font-mono">{target.pid}</Table.Cell></Table.Row>
               {/each}</Table.Body>
             </Table.Root>
           </div>
@@ -373,9 +423,32 @@
             <Table.Body>{#each previews as preview (preview.preview_id)}
               <Table.Row class="border-b">
                 <Table.Cell class="p-2 font-mono text-xs">{preview.preview_id.slice(0, 12)}</Table.Cell>
-                <Table.Cell class="p-2">{preview.status}</Table.Cell>
+                <Table.Cell class="p-2">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span>{preview.status}</span>
+                    {#if preview.cleanup.error}
+                      <span class="rounded bg-red-500/10 px-1.5 py-0.5 text-[10px] text-red-700">{preview.cleanup.error}</span>
+                    {:else if preview.cleanup.required}
+                      <span class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700">
+                        {preview.cleanup.completed ? $t("Applications.cleanup_done") : $t("Applications.cleanup_pending")}
+                      </span>
+                    {/if}
+                  </div>
+                </Table.Cell>
                 <Table.Cell class="p-2 font-mono text-xs">{preview.resources.database_branch.branch_ref}</Table.Cell>
-                <Table.Cell class="p-2">{preview.resources.smoke_test.status}</Table.Cell>
+                <Table.Cell class="p-2">
+                  <div>{preview.resources.smoke_test.status}</div>
+                  {#if preview.resources.smoke_test.passed.length > 0 || preview.resources.smoke_test.failed.length > 0}
+                    <div class="text-[11px] text-muted-foreground">
+                      {$t("Applications.smoke_passed_failed", {
+                        values: {
+                          passed: preview.resources.smoke_test.passed.length,
+                          failed: preview.resources.smoke_test.failed.length,
+                        },
+                      })}
+                    </div>
+                  {/if}
+                </Table.Cell>
                 <Table.Cell class="p-2 text-right">
                   <Button variant="outline" onclick={() => cleanupPreview(preview.preview_id)} disabled={previewMutation || preview.status === "cleaned"} aria-label={$t("Applications.cleanup_preview")} title={$t("Applications.cleanup_preview")}>
                     <Trash2 class="h-4 w-4" />
@@ -394,11 +467,11 @@
       {:else if releases}
         {#if releases.releases.length === 0}<DataState state="empty" title={$t("Applications.no_releases")} description="" />
         {:else}
-          <div class="min-w-0">
-            <Table.Root class="w-full table-fixed text-left text-sm">
-              <Table.Header><Table.Row class="border-b"><Table.Head class="p-2">{$t("Applications.release")}</Table.Head><Table.Head class="p-2">{$t("Applications.stored_at")}</Table.Head><Table.Head class="p-2">{$t("Applications.target")}</Table.Head><Table.Head class="p-2">{$t("Applications.development")}</Table.Head></Table.Row></Table.Header>
+          <div class="min-w-0 overflow-x-auto">
+            <Table.Root class="w-full min-w-[760px] text-left text-sm">
+              <Table.Header><Table.Row class="border-b"><Table.Head class="min-w-[260px] p-2">{$t("Applications.release")}</Table.Head><Table.Head class="whitespace-nowrap p-2">{$t("Applications.stored_at")}</Table.Head><Table.Head class="p-2">{$t("Applications.target")}</Table.Head><Table.Head class="p-2">{$t("Applications.development")}</Table.Head></Table.Row></Table.Header>
               <Table.Body>{#each releases.releases as release (release.release_id)}
-                <Table.Row class="border-b align-top"><Table.Cell class="break-all p-2 font-mono">{release.release_id}</Table.Cell><Table.Cell class="break-all p-2">{release.created_at}</Table.Cell><Table.Cell class="break-all p-2">{release.targets.map(target => `${target.name} (${target.kind})`).join(", ")}</Table.Cell>
+                <Table.Row class="border-b align-top"><Table.Cell class="min-w-[260px] max-w-[360px] whitespace-normal break-all p-2 font-mono text-xs">{release.release_id}</Table.Cell><Table.Cell class="whitespace-nowrap p-2 font-mono text-xs">{release.created_at}</Table.Cell><Table.Cell class="whitespace-normal break-words p-2">{release.targets.map(target => `${target.name} (${target.kind})`).join(", ")}</Table.Cell>
                   <Table.Cell class="p-2"><div class="flex flex-wrap gap-1">{#each release.targets as target (target.name)}
                     <Button variant="outline" disabled={developmentState === "loading"} onclick={() => inspect(release.release_id, target.name, target.object_id)}>{target.name}</Button>
                   {/each}</div></Table.Cell>
@@ -435,6 +508,66 @@
             { label: $t("Applications.jobs"), value: development.context.jobs.length },
             { label: $t("Applications.resources"), value: development.context.resources.length },
           ]} />
+          <div class="space-y-2 rounded-lg border bg-muted/20 p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-semibold">{$t("Applications.topology_title")}</h3>
+                <p class="text-xs text-muted-foreground">{$t("Applications.topology_hint")}</p>
+              </div>
+              {#if selectedTopologyNode}
+                <button type="button" onclick={() => { selectedTopologyNode = null; }} class="rounded border bg-background px-2 py-1 text-xs hover:bg-muted">
+                  {$t("Applications.topology_clear")}
+                </button>
+              {/if}
+            </div>
+            <div class="grid gap-3 md:grid-cols-4">
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.routes")}</div>
+                {#each development.context.routes as route (`topo-route:${route.method}:${route.path}`)}
+                  {@const key = `${route.method}:${route.path}`}
+                  <button type="button" onclick={() => { selectedTopologyNode = { kind: "route", key }; }}
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('route', key) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    {route.method} {route.path}
+                  </button>
+                {/each}
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.commands")} / {$t("Applications.jobs")}</div>
+                {#each development.context.commands as cmd (`topo-cmd:${cmd.module}:${cmd.name}`)}
+                  {@const key = `${cmd.module}.${cmd.name}`}
+                  <button type="button" onclick={() => { selectedTopologyNode = { kind: "command", key }; }}
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('command', key) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    cmd: {cmd.name}
+                  </button>
+                {/each}
+                {#each development.context.jobs as job (`topo-job:${job.module}:${job.name}`)}
+                  {@const key = `${job.module}.${job.name}`}
+                  <button type="button" onclick={() => { selectedTopologyNode = { kind: "job", key }; }}
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('job', key) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    job: {job.name}
+                  </button>
+                {/each}
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.modules")}</div>
+                {#each development.context.modules as mod (`topo-mod:${mod.name}`)}
+                  <button type="button" onclick={() => { selectedTopologyNode = { kind: "module", key: mod.name }; }}
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('module', mod.name) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    {mod.name}
+                  </button>
+                {/each}
+              </div>
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.resources")}</div>
+                {#each development.context.resources as res (`topo-res:${res.name}`)}
+                  <button type="button" onclick={() => { selectedTopologyNode = { kind: "resource", key: res.name }; }}
+                    class="block w-full truncate rounded border px-2 py-1.5 text-left font-mono text-xs transition-colors {isTopologyHighlighted('resource', res.name) ? 'border-brand bg-brand/10 text-brand' : 'bg-background hover:bg-muted'}">
+                    {res.name} ({res.kind})
+                  </button>
+                {/each}
+              </div>
+            </div>
+          </div>
           <div class="space-y-2">
             <h3 class="text-sm font-semibold">{$t("Applications.relationships")}</h3>
             {#if development.context.routes.length === 0 && development.context.jobs.length === 0}

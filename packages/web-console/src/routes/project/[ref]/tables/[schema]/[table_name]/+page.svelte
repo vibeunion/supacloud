@@ -7,9 +7,12 @@
     parseTableColumnsResponse,
     tableColumnsEndpoint,
     tableRowsResourceName,
+    type TableColumnMetadata,
   } from "$lib/admin/resources";
   import { matchingTableTenant, type TableRowsIdentity } from "$lib/admin/table-rows";
   import { requestValidatedJson } from "$lib/validated-json";
+  import SchemaCodegenDrawer from "$lib/components/SchemaCodegenDrawer.svelte";
+  import type { CodegenTableSpec } from "$lib/schema-codegen";
   import {
     captureAdminContext,
     provideAdminContext,
@@ -17,25 +20,54 @@
     type TenantContext,
   } from "@svadmin/core";
   import AutoTable from "@svadmin/ui/components/AutoTable.svelte";
-  import { ChevronRight, Database, Table as TableIcon } from "lucide-svelte";
+  import { t } from "svelte-i18n";
+  import { ArrowUpRight, BookOpen, ChevronRight, Code2, Database, GitFork, ShieldCheck, Table as TableIcon } from "lucide-svelte";
 
   const parentAdminContext = captureAdminContext();
   const projectRef = $derived(page.params.ref ?? "");
   const schema = $derived(page.params.schema ?? "");
   const tableName = $derived(page.params.table_name ?? "");
   const currentResourceName = $derived(tableRowsResourceName(projectRef, schema, tableName));
+  const safeIdentifier = (value: string) => value.replaceAll('"', '""');
+  const sqlHref = $derived(
+    `${resolve("/project/[ref]/sql", { ref: projectRef })}?sql=${encodeURIComponent(`SELECT * FROM "${safeIdentifier(schema)}"."${safeIdentifier(tableName)}" LIMIT 100;`)}&name=${encodeURIComponent(tableName)}`,
+  );
+  const visualizerHref = $derived(
+    `${resolve("/project/[ref]/database/visualizer", { ref: projectRef })}?schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(tableName)}`,
+  );
   let tableResource = $state<ResourceDefinition>();
+  let loadedColumns = $state<TableColumnMetadata[]>([]);
+  let showCodegen = $state(false);
+  let retainedResources = $state<ResourceDefinition[]>([]);
   let loading = $state(true);
   let errorMessage = $state("");
   let retryKey = $state(0);
 
+  const codegenSpecs = $derived<CodegenTableSpec[]>(
+    loadedColumns.length === 0
+      ? []
+      : [
+          {
+            schema,
+            table: tableName,
+            columns: loadedColumns.map((col) => ({
+              name: col.column_name,
+              type: col.data_type || col.udt_name || "text",
+              nullable: col.is_nullable === true || String(col.is_nullable).toUpperCase() === "YES",
+              hasDefault: col.column_default !== null && col.column_default !== undefined && String(col.column_default) !== "",
+              isPrimaryKey: Boolean(col.is_primary_key),
+            })),
+          },
+        ],
+  );
+
   provideAdminContext({
     get providerBundle() { return parentAdminContext.providerBundle; },
     get resources() {
-      if (tableResource?.name !== currentResourceName) return parentAdminContext.resources;
+      const names = new Set(retainedResources.map((resource) => resource.name));
       return [
-        ...parentAdminContext.resources.filter((resource) => resource.name !== tableResource?.name),
-        tableResource,
+        ...parentAdminContext.resources.filter((resource) => !names.has(resource.name)),
+        ...retainedResources,
       ];
     },
     get tenant() { return parentAdminContext.tenant; },
@@ -50,7 +82,13 @@
     return requestValidatedJson(
       tableColumnsEndpoint(identity.projectRef, identity.schema, identity.tableName),
       apiClient,
-      (payload) => buildTableRowsResource({ ...identity, columns: parseTableColumnsResponse(payload) }),
+      (payload) => {
+        const columns = parseTableColumnsResponse(payload);
+        return {
+          columns,
+          resource: buildTableRowsResource({ ...identity, columns }),
+        };
+      },
       { signal },
     );
   }
@@ -66,6 +104,7 @@
     let cancelled = false;
 
     tableResource = undefined;
+    loadedColumns = [];
     errorMessage = "";
     loading = true;
 
@@ -79,8 +118,12 @@
     }
 
     void loadTableResource(identity, tenant, controller.signal)
-      .then((resource) => {
-        if (!cancelled) tableResource = resource;
+      .then(({ resource, columns }) => {
+        if (!cancelled) {
+          tableResource = resource;
+          loadedColumns = columns;
+          retainedResources = [...retainedResources.filter((item) => item.name !== resource.name).slice(-3), resource];
+        }
       })
       .catch(() => {
         if (!cancelled && !controller.signal.aborted) {
@@ -104,7 +147,7 @@
     <a
       href={resolve("/project/[ref]/tables", { ref: projectRef })}
       class="transition-colors hover:text-foreground"
-    >Tables</a>
+    >{$t("TableViewer.tables_breadcrumb")}</a>
     <ChevronRight size={14} class="opacity-50" />
     <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{schema}</span>
     <ChevronRight size={14} class="opacity-50" />
@@ -112,9 +155,54 @@
     <span class="font-mono text-xs font-semibold tracking-wide text-foreground">{tableName}</span>
   </div>
 
-  <div class="mb-2 mt-2 flex items-center gap-3">
-    <h1 class="text-2xl font-bold">Table Data</h1>
-    <span class="rounded-full bg-brand/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-brand">Auto Viewer</span>
+  <div class="mb-2 mt-2 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <h1 class="text-2xl font-bold">{$t("TableViewer.title")}</h1>
+      <span class="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2.5 py-0.5 text-xs font-medium text-brand">
+        <ShieldCheck size={12} />
+        {$t("TableViewer.readonly_badge")}
+      </span>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onclick={() => { showCodegen = true; }}
+        disabled={loadedColumns.length === 0}
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40 disabled:opacity-50"
+      >
+        <Code2 size={13} class="text-brand" />
+        {$t("Codegen.generate_button")}
+      </button>
+      <a
+        href={sqlHref}
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+      >
+        <Code2 size={13} class="text-brand" />
+        {$t("TableViewer.open_sql")}
+      </a>
+      <a
+        href={resolve("/project/[ref]/database/rls-tester", { ref: projectRef })}
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+      >
+        <ShieldCheck size={13} class="text-brand" />
+        {$t("TableViewer.rls_tester")}
+      </a>
+      <a
+        href={visualizerHref}
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+      >
+        <GitFork size={13} class="text-brand" />
+        {$t("TableViewer.schema_visualizer")}
+      </a>
+      <a
+        href={resolve("/project/[ref]/api", { ref: projectRef })}
+        class="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-brand/40"
+      >
+        <BookOpen size={13} class="text-brand" />
+        {$t("TableViewer.api_docs")}
+        <ArrowUpRight size={12} class="opacity-60" />
+      </a>
+    </div>
   </div>
 
   <div class="relative min-h-[600px] flex-1 overflow-hidden rounded-xl border bg-background shadow-sm">
@@ -149,4 +237,10 @@
       {/key}
     {/if}
   </div>
+
+  <SchemaCodegenDrawer
+    bind:open={showCodegen}
+    specs={codegenSpecs}
+    apiUrl={typeof window !== "undefined" ? window.location.origin : "https://api.supacloud.local"}
+  />
 </div>

@@ -36,11 +36,16 @@ describe("SupaCloud root dashboard", () => {
     expect(pageSource).not.toContain('class="quick-links"');
   });
 
-  test("keeps project navigation base-path safe", () => {
+  test("keeps project navigation base-path safe and supports quick jumps & Cmd/Ctrl+K", () => {
     expect(pageSource).toContain('import { resolve } from "$app/paths";');
     expect(pageSource).toContain('goto(resolve("/projects"))');
+    expect(pageSource).toContain('goto(resolve("/projects/create"))');
     expect(pageSource).toContain("{#each filteredProjects.slice(0, 6) as project (project.ref)}");
     expect(pageSource).toContain('href={resolve("/project/[ref]", { ref: project.ref })}');
+    expect(pageSource).toContain('href={resolve("/project/[ref]/sql", { ref: project.ref })}');
+    expect(pageSource).toContain('href={resolve("/project/[ref]/logs", { ref: project.ref })}');
+    expect(pageSource).toContain("handleGlobalKeydown");
+    expect(pageSource).toContain("hostDetailsExpanded");
   });
 
   test("keeps every new-project entrypoint connected to the creation form", () => {

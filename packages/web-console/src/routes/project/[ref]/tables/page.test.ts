@@ -104,6 +104,7 @@ function installBrowserGlobals(): void {
     KeyboardEvent: browserWindow.KeyboardEvent,
     FocusEvent: browserWindow.FocusEvent,
     MutationObserver: browserWindow.MutationObserver,
+    customElements: browserWindow.customElements,
     ResizeObserver: class {
       observe() {}
       unobserve() {}
@@ -219,9 +220,9 @@ describe("database tables column visibility", () => {
     const packageJson: unknown = await Bun.file(new URL("package.json", packageRoot)).json();
     const lockSource = await Bun.file(new URL("bun.lock", packageRoot)).text();
 
-    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.131.2" } });
-    expect(lockSource).toContain('"@svadmin/ui": "0.131.2"');
-    expect(lockSource).toContain('"@svadmin/ui@0.131.2"');
+    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.140.0" } });
+    expect(lockSource).toContain('"@svadmin/ui": "0.140.0"');
+    expect(lockSource).toContain('"@svadmin/ui@0.140.0"');
   });
 
   test("keeps every installed SVAdmin adapter compatible with the shared Core", async () => {

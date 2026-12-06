@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { BunPlugin } from "bun";
 import { JSDOM } from "jsdom";
-import { compile, preprocess } from "svelte/compiler";
+import { compile, compileModule, preprocess } from "svelte/compiler";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -65,15 +65,23 @@ test("project list transport remains bounded and cannot turn failed reads into e
 
 const localFile = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 function compiler(): BunPlugin {
+  const typescript = new Bun.Transpiler({ loader: "ts" });
   return {
     name: "project-list-tests",
     setup(builder) {
-      builder.onResolve({ filter: /^\$app\/paths$/ }, () => ({ path: localFile("page.test-fixture.ts") }));
+      builder.onResolve({ filter: /^(\$app\/paths|svelte-i18n)$/ }, () => ({ path: localFile("page.test-fixture.ts") }));
       builder.onResolve({ filter: /^\$lib\/(api|project-list)$/ },
         ({ path }) => ({ path: localFile(`../../lib/${path.slice("$lib/".length)}.ts`) }));
       builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         const source = await preprocess(await Bun.file(path).text(), vitePreprocess(), { filename: path });
         return { contents: compile(source.code, { filename: path, generate: "client", css: "injected" }).js.code, loader: "js" };
+      });
+      builder.onLoad({ filter: /\.svelte\.[jt]s$/ }, async ({ path }) => {
+        const source = await Bun.file(path).text();
+        return {
+          contents: compileModule(path.endsWith(".ts") ? typescript.transformSync(source) : source, { filename: path, generate: "client" }).js.code,
+          loader: "js",
+        };
       });
     },
   };
@@ -99,8 +107,13 @@ test("compiled projects page distinguishes error from empty and disposes stale r
     Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
     Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent,
     getComputedStyle: window.getComputedStyle.bind(window), MutationObserver: window.MutationObserver,
+    customElements: window.customElements,
     requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
   });
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: (media: string) => ({
+    matches: false, media, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {},
+    removeListener() {}, dispatchEvent: () => false,
+  }) });
   const bundlePath = join(tmpdir(), `supacloud-project-list-${crypto.randomUUID()}.mjs`);
   try {
     const result = await Bun.build({

@@ -7,6 +7,8 @@
     Clock,
     Database,
     GitBranch,
+    GitCompare,
+    GitPullRequest,
     Loader2,
     Plus,
     ShieldCheck,
@@ -15,10 +17,12 @@
     XCircle,
   } from "lucide-svelte";
   import { apiClient } from "$lib/api";
+  import { untrack } from "svelte";
   import { t } from "svelte-i18n";
   import { createQuery, createMutation, useQueryClient } from "@tanstack/svelte-query";
 
   type BranchDataMode = "schema_only" | "full_clone";
+  type CloneStrategy = "auto" | "pg_dump" | "zfs_clone" | "juicefs_clone";
 
   interface Branch {
     ref: string;
@@ -26,8 +30,39 @@
     parent_ref: string;
     status: "creating" | "active" | "deleting" | "error";
     created_at: string;
+    updated_at?: string;
     data_mode?: BranchDataMode;
+    clone_strategy?: string;
+    git_branch?: string;
+    git_commit?: string;
+    pr_number?: number;
+    pr_title?: string;
+    pr_url?: string;
     error?: string;
+  }
+
+  interface AutoBranchingConfig {
+    enabled: boolean;
+    git_url: string;
+    base_branch: string;
+    branch_prefix: string;
+    exclude_patterns: string[];
+    pr_previews_enabled: boolean;
+    cleanup_on_pr_close: boolean;
+    preview_data_mode: BranchDataMode;
+    clone_strategy: CloneStrategy;
+    has_webhook_secret?: boolean;
+  }
+
+  interface BranchSchemaDiffReport {
+    parent_ref: string;
+    branch_ref: string;
+    added_tables: string[];
+    removed_tables: string[];
+    column_changes: Array<{ table: string; column: string; kind: "added" | "removed" | "type_changed"; parent_type?: string; branch_type?: string }>;
+    policy_changes: Array<{ table: string; policy: string; kind: "added" | "removed" | "changed"; parent_cmd?: string; branch_cmd?: string }>;
+    pending_migrations_count: number;
+    safe_to_apply: boolean;
   }
 
   interface PromotionEntry {
@@ -97,6 +132,108 @@
   let replaceError = $state<string | null>(null);
   let replacementRecoveryRequired = $state(false);
   const replaceExpected = $derived(replaceTarget ? `REPLACE ${projectRef} WITH ${replaceTarget.ref}` : "");
+
+  let showAutoBranch = $state(false);
+  let autoConfig = $state<AutoBranchingConfig>({
+    enabled: false,
+    git_url: "",
+    base_branch: "main",
+    branch_prefix: "",
+    exclude_patterns: [],
+    pr_previews_enabled: true,
+    cleanup_on_pr_close: true,
+    preview_data_mode: "schema_only",
+    clone_strategy: "auto",
+    has_webhook_secret: false,
+  });
+  let excludePatternsText = $state("");
+  let webhookSecretInput = $state("");
+  let cloneCapabilitiesNote = $state("");
+  let autoBranchSaving = $state(false);
+
+  let diffTarget = $state<Branch | null>(null);
+  let diffReport = $state<BranchSchemaDiffReport | null>(null);
+  let diffLoading = $state(false);
+  let diffError = $state<string | null>(null);
+
+  async function loadAutoBranchingConfig(ref: string) {
+    try {
+      const res = await apiClient(`/v1/projects/${ref}/auto-branching`);
+      if (!res.ok) return;
+      const data = await res.json() as {
+        config?: AutoBranchingConfig;
+        clone_capabilities?: { note?: string };
+      };
+      if (data.config) {
+        autoConfig = data.config;
+        excludePatternsText = (data.config.exclude_patterns ?? []).join(", ");
+      }
+      if (data.clone_capabilities?.note) {
+        cloneCapabilitiesNote = data.clone_capabilities.note;
+      }
+    } catch {
+      // Non-fatal if auto-branching config endpoint unavailable.
+    }
+  }
+
+  async function saveAutoBranching(event: SubmitEvent) {
+    event.preventDefault();
+    if (!projectRef || autoBranchSaving) return;
+    autoBranchSaving = true;
+    errMsg = null;
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: autoConfig.enabled,
+        git_url: autoConfig.git_url.trim(),
+        base_branch: autoConfig.base_branch.trim() || "main",
+        branch_prefix: autoConfig.branch_prefix.trim(),
+        exclude_patterns: excludePatternsText.split(",").map((s) => s.trim()).filter(Boolean),
+        pr_previews_enabled: autoConfig.pr_previews_enabled,
+        cleanup_on_pr_close: autoConfig.cleanup_on_pr_close,
+        preview_data_mode: autoConfig.preview_data_mode,
+        clone_strategy: autoConfig.clone_strategy,
+      };
+      if (webhookSecretInput.trim()) payload.webhook_secret = webhookSecretInput.trim();
+      const res = await apiClient(`/v1/projects/${projectRef}/auto-branching`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({})) as { config?: AutoBranchingConfig; error?: string; message?: string };
+      if (!res.ok) throw new Error(data.error || data.message || $t("Branches.auto_save_failed"));
+      if (data.config) autoConfig = data.config;
+      webhookSecretInput = "";
+      msg = $t("Branches.auto_saved");
+      setTimeout(() => { msg = null; }, 4000);
+    } catch (cause) {
+      errMsg = cause instanceof Error ? cause.message : $t("Branches.auto_save_failed");
+    } finally {
+      autoBranchSaving = false;
+    }
+  }
+
+  async function openSchemaDiff(branch: Branch) {
+    diffTarget = branch;
+    diffReport = null;
+    diffError = null;
+    diffLoading = true;
+    try {
+      const res = await apiClient(`/v1/projects/${projectRef}/branches/${branch.ref}/schema-diff`);
+      const data = await res.json().catch(() => ({})) as BranchSchemaDiffReport & { error?: string; message?: string };
+      if (!res.ok) throw new Error(data.error || data.message || $t("Branches.diff_failed"));
+      diffReport = data;
+    } catch (cause) {
+      diffError = cause instanceof Error ? cause.message : $t("Branches.diff_failed");
+    } finally {
+      diffLoading = false;
+    }
+  }
+
+  $effect(() => {
+    const ref = projectRef;
+    if (!ref) return;
+    untrack(() => { void loadAutoBranchingConfig(ref); });
+  });
 
   function operationError(data: unknown, fallback: string): ApiOperationError {
     const payload = data && typeof data === "object" ? data as Record<string, unknown> : {};
@@ -328,16 +465,103 @@
         {$t("Branches.subtitle")}
       </p>
     </div>
-    {#if !showCreate}
+    <div class="flex flex-wrap items-center gap-2">
       <button
-        class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-white hover:bg-brand/90 transition-colors"
-        onclick={() => { showCreate = true; errMsg = null; }}
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-md border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted transition-colors"
+        onclick={() => { showAutoBranch = !showAutoBranch; }}
       >
-        <Plus class="w-4 h-4" />
-        {$t("Branches.new_branch")}
+        <GitPullRequest class="w-3.5 h-3.5 text-brand" />
+        {$t("Branches.auto_pr_toggle")}
       </button>
-    {/if}
+      {#if !showCreate}
+        <button
+          class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-sm font-medium text-white hover:bg-brand/90 transition-colors"
+          onclick={() => { showCreate = true; errMsg = null; }}
+        >
+          <Plus class="w-4 h-4" />
+          {$t("Branches.new_branch")}
+        </button>
+      {/if}
+    </div>
   </div>
+
+  {#if showAutoBranch}
+    <form onsubmit={saveAutoBranching} class="rounded-lg border border-border bg-card p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-semibold flex items-center gap-1.5">
+            <GitPullRequest class="h-4 w-4 text-brand" />
+            {$t("Branches.auto_pr_title")}
+          </h3>
+          <p class="text-xs text-muted-foreground">{$t("Branches.auto_pr_desc")}</p>
+        </div>
+        <label class="inline-flex items-center gap-2 text-xs font-semibold">
+          <input type="checkbox" bind:checked={autoConfig.enabled} />
+          {$t("Branches.auto_enabled")}
+        </label>
+      </div>
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.git_url")}</span>
+          <input bind:value={autoConfig.git_url} placeholder="https://github.com/org/repo.git" class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
+        </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.base_branch")}</span>
+          <input bind:value={autoConfig.base_branch} placeholder="main" class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
+        </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.branch_prefix")}</span>
+          <input bind:value={autoConfig.branch_prefix} placeholder="preview-" class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
+        </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.data_mode")}</span>
+          <select bind:value={autoConfig.preview_data_mode} class="w-full rounded border bg-background px-2.5 py-1.5">
+            <option value="schema_only">{$t("Branches.schema_only")}</option>
+            <option value="full_clone">{$t("Branches.schema_and_data")}</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.clone_strategy")}</span>
+          <select bind:value={autoConfig.clone_strategy} class="w-full rounded border bg-background px-2.5 py-1.5 font-mono">
+            <option value="auto">auto</option>
+            <option value="pg_dump">pg_dump</option>
+            <option value="zfs_clone">zfs_clone</option>
+            <option value="juicefs_clone">juicefs_clone</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.webhook_secret")}</span>
+          <input type="password" bind:value={webhookSecretInput} placeholder={autoConfig.has_webhook_secret ? "••••••••" : $t("Branches.webhook_secret_placeholder")} class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
+        </label>
+      </div>
+      <div class="grid gap-3 sm:grid-cols-2 text-xs">
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.exclude_patterns")}</span>
+          <input bind:value={excludePatternsText} placeholder="dependabot/*, docs/*" class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
+        </label>
+        <div class="flex flex-wrap items-end gap-4 pb-1">
+          <label class="inline-flex items-center gap-1.5">
+            <input type="checkbox" bind:checked={autoConfig.pr_previews_enabled} />
+            {$t("Branches.pr_previews_enabled")}
+          </label>
+          <label class="inline-flex items-center gap-1.5">
+            <input type="checkbox" bind:checked={autoConfig.cleanup_on_pr_close} />
+            {$t("Branches.cleanup_on_pr_close")}
+          </label>
+        </div>
+      </div>
+      {#if cloneCapabilitiesNote}
+        <p class="text-[11px] text-muted-foreground">{cloneCapabilitiesNote}</p>
+      {/if}
+      <div class="flex justify-end">
+        <button type="submit" disabled={autoBranchSaving} class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50">
+          {#if autoBranchSaving}<Loader2 class="h-3.5 w-3.5 animate-spin" />{/if}
+          {$t("Common.save")}
+        </button>
+      </div>
+    </form>
+  {/if}
 
   <div class="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-4 text-sm">
     <div class="flex items-start gap-2">
@@ -347,6 +571,14 @@
         <p class="mt-1 text-muted-foreground">
           {$t("Branches.migration_first_description")}
         </p>
+        <div class="mt-2.5 flex flex-wrap items-center gap-3 text-xs">
+          <a href={`/project/${projectRef}/database/migrations`} class="font-medium text-brand hover:underline">
+            {$t("Migrations.title")} →
+          </a>
+          <a href={`/project/${projectRef}/database/visualizer`} class="font-medium text-brand hover:underline">
+            {$t("DatabaseObjects.visualizer")} →
+          </a>
+        </div>
       </div>
     </div>
   </div>
@@ -434,7 +666,22 @@
                 <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                   {branch.data_mode === "schema_only" ? $t("Branches.schema_only") : $t("Branches.schema_and_data")}
                 </span>
+                {#if branch.pr_number}
+                  <span class="inline-flex items-center gap-1 rounded bg-brand/10 px-1.5 py-0.5 font-mono text-[10px] text-brand">
+                    <GitPullRequest class="h-3 w-3" />
+                    PR #{branch.pr_number}
+                  </span>
+                {/if}
+                {#if branch.git_commit}
+                  <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{branch.git_commit.slice(0, 7)}</span>
+                {/if}
+                {#if branch.clone_strategy}
+                  <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{branch.clone_strategy}</span>
+                {/if}
               </div>
+              {#if branch.pr_title}
+                <div class="mt-0.5 text-xs text-foreground/80 truncate">{branch.pr_title}</div>
+              {/if}
               <div class="mt-1 text-xs text-muted-foreground">
                 {$t("Branches.created_at", { values: { timestamp: new Date(branch.created_at).toLocaleString() } })}
               </div>
@@ -444,6 +691,14 @@
             </div>
             <div class="flex items-center gap-2 shrink-0">
               {#if branch.status === "active"}
+                <button
+                  class="inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs hover:bg-muted transition-colors"
+                  onclick={() => openSchemaDiff(branch)}
+                  title={$t("Branches.schema_diff")}
+                >
+                  <GitCompare class="w-3.5 h-3.5 text-brand" />
+                  {$t("Branches.schema_diff")}
+                </button>
                 <button
                   class="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 px-2.5 py-1 text-xs text-emerald-500 hover:bg-emerald-500/10 transition-colors"
                   onclick={() => openPromotion(branch)}
@@ -641,6 +896,61 @@
             {#if replaceDatabaseMut.isPending}<Loader2 class="h-4 w-4 animate-spin" />{:else}{$t("Branches.replace_database")}{/if}
           </button>
         </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if diffTarget}
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
+      <div class="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-border bg-card p-6 space-y-4">
+        <div class="flex items-center justify-between gap-3">
+          <h3 class="flex items-center gap-2 text-base font-semibold">
+            <GitCompare class="h-4 w-4 text-brand" />
+            {$t("Branches.schema_diff_title", { values: { name: diffTarget.name } })}
+          </h3>
+          <button type="button" onclick={() => { diffTarget = null; diffReport = null; diffError = null; }} class="rounded border px-2 py-1 text-xs hover:bg-muted">
+            {$t("Common.close")}
+          </button>
+        </div>
+        {#if diffLoading}
+          <div class="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <Loader2 class="h-4 w-4 animate-spin" />
+            {$t("Common.loading")}
+          </div>
+        {:else if diffError}
+          <div class="rounded border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-400">{diffError}</div>
+        {:else if diffReport}
+          <div class="grid grid-cols-3 gap-2 text-center text-xs">
+            <div class="rounded border p-2.5"><div class="text-base font-semibold text-emerald-500">+{diffReport.added_tables.length} / -{diffReport.removed_tables.length}</div><div class="text-muted-foreground">{$t("Branches.diff_tables")}</div></div>
+            <div class="rounded border p-2.5"><div class="text-base font-semibold">{diffReport.column_changes.length}</div><div class="text-muted-foreground">{$t("Branches.diff_columns")}</div></div>
+            <div class="rounded border p-2.5"><div class="text-base font-semibold">{diffReport.policy_changes.length}</div><div class="text-muted-foreground">{$t("Branches.diff_policies")}</div></div>
+          </div>
+          {#if diffReport.added_tables.length === 0 && diffReport.removed_tables.length === 0 && diffReport.column_changes.length === 0 && diffReport.policy_changes.length === 0}
+            <p class="rounded border border-dashed py-6 text-center text-xs text-muted-foreground">{$t("Branches.diff_empty")}</p>
+          {:else}
+            <div class="space-y-2 text-xs font-mono">
+              {#each diffReport.added_tables as tbl (`add-${tbl}`)}
+                <div class="rounded border border-emerald-500/30 bg-emerald-500/5 px-3 py-1.5 text-emerald-600">+ TABLE public.{tbl}</div>
+              {/each}
+              {#each diffReport.removed_tables as tbl (`rm-${tbl}`)}
+                <div class="rounded border border-red-500/30 bg-red-500/5 px-3 py-1.5 text-red-500">- TABLE public.{tbl}</div>
+              {/each}
+              {#each diffReport.column_changes as ch (`${ch.table}.${ch.column}`)}
+                <div class="rounded border bg-muted/20 px-3 py-1.5">
+                  <span class="uppercase font-semibold">{ch.kind}</span> {ch.table}.{ch.column}
+                  {#if ch.parent_type || ch.branch_type}
+                    <span class="text-muted-foreground">({ch.parent_type ?? "∅"} → {ch.branch_type ?? "∅"})</span>
+                  {/if}
+                </div>
+              {/each}
+              {#each diffReport.policy_changes as pol (`${pol.table}.${pol.policy}`)}
+                <div class="rounded border bg-muted/20 px-3 py-1.5">
+                  <span class="uppercase font-semibold">RLS {pol.kind}</span> {pol.table} · {pol.policy} ({pol.branch_cmd ?? pol.parent_cmd ?? ""})
+                </div>
+              {/each}
+            </div>
+          {/if}
+        {/if}
       </div>
     </div>
   {/if}
