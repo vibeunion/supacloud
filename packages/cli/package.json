@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/cli",
-  "version": "0.129.7",
+  "version": "0.130.0",
   "description": "Project-scoped CLI for SupaCloud users",
   "type": "module",
   "main": "./dist/index.js",

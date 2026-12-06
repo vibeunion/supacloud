@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.41.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.40.2...edge-runtime-v0.41.0) (2026-12-06)
+
+
+### Features
+
+* land generation compatibility, platform runtime, and one-container dev ([#2959](https://github.com/vibeunion/supacloud/issues/2959)) ([337d1af](https://github.com/vibeunion/supacloud/commit/337d1af52770c827ef42df136e7b98adabd2d638))
+
 ## [0.40.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.40.1...edge-runtime-v0.40.2) (2026-12-05)
 
 

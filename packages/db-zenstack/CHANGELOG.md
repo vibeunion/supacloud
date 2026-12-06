@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.4.0...db-zenstack-v0.5.0) (2026-12-06)
+
+
+### Features
+
+* land generation compatibility, platform runtime, and one-container dev ([#2959](https://github.com/vibeunion/supacloud/issues/2959)) ([337d1af](https://github.com/vibeunion/supacloud/commit/337d1af52770c827ef42df136e7b98adabd2d638))
+
 ## [0.4.0](https://github.com/vibeunion/supacloud/compare/db-zenstack-v0.3.3...db-zenstack-v0.4.0) (2026-12-03)
 
 
