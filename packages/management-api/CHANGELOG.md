@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.147.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.6...management-api-v0.147.0) (2026-12-06)
+
+
+### Features
+
+* land generation compatibility, platform runtime, and one-container dev ([#2959](https://github.com/vibeunion/supacloud/issues/2959)) ([337d1af](https://github.com/vibeunion/supacloud/commit/337d1af52770c827ef42df136e7b98adabd2d638))
+
 ## [0.146.6](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.5...management-api-v0.146.6) (2026-12-06)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/vibeunion/supacloud/compare/testing-v0.10.0...testing-v0.11.0) (2026-12-06)
+
+
+### Features
+
+* land generation compatibility, platform runtime, and one-container dev ([#2959](https://github.com/vibeunion/supacloud/issues/2959)) ([337d1af](https://github.com/vibeunion/supacloud/commit/337d1af52770c827ef42df136e7b98adabd2d638))
+
 ## [0.10.0](https://github.com/vibeunion/supacloud/compare/testing-v0.9.1...testing-v0.10.0) (2026-11-29)
 
 

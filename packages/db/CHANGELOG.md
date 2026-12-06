@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.0](https://github.com/vibeunion/supacloud/compare/db-v0.27.1...db-v0.28.0) (2026-12-06)
+
+
+### Features
+
+* land generation compatibility, platform runtime, and one-container dev ([#2959](https://github.com/vibeunion/supacloud/issues/2959)) ([337d1af](https://github.com/vibeunion/supacloud/commit/337d1af52770c827ef42df136e7b98adabd2d638))
+
 ## [0.27.1](https://github.com/vibeunion/supacloud/compare/db-v0.27.0...db-v0.27.1) (2026-12-03)
 
 
