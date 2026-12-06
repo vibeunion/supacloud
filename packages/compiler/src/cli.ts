@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { analyzeProject } from "./analyze";
 import { checkProject, compileProject } from "./compile";
 import { createContextPack, doctorProject, explainGraph, formatDoctorCheck, formatGraph } from "./inspect";
+import { buildHealthCheckGraph } from "./health-graph";
 import { createExecutionContextPack, readExecutionMetadata, ExecutionContextError } from "./execution-context";
 import { createApplicationDevelopmentContext, formatApplicationDevelopmentContext } from "./application-development";
 import {
@@ -76,6 +77,7 @@ Usage:
   supacloud-compiler diagnostics [rootDir] [--json]
   supacloud-compiler dev     [rootDir] [options]
   supacloud-compiler graph   [rootDir] [options]
+  supacloud-compiler health-graph [rootDir] [--json]
   supacloud-compiler explain <name> [rootDir] [options]
   supacloud-compiler context <name> [rootDir] [options]
   supacloud-compiler lens [rootDir] [--target <name>] [--detail] [options]
@@ -97,6 +99,8 @@ Usage:
   supacloud-compiler graphql diff --base <schema> --current <schema>
   supacloud-compiler graphql roles --role <name= schema>...
   supacloud-compiler database-contracts <config.json> [--check]
+  supacloud-compiler client-sdk --lang <python|go|dart> [--catalog <data-catalog.json>] [--openapi <openapi.json>] [--out <dir>] [--package <name>]
+  supacloud-compiler lsp [--root <dir>]
 
 Commands:
   compile             Compile application modules and generate artifacts
@@ -132,6 +136,8 @@ Options:
   --no-openapi        Do not generate openapi.ts
   --permissions       Generate typed permissions registry (default)
   --no-permissions    Do not generate permissions.ts
+  --health            Generate static Terminus health manifest in health.ts
+  --no-health         Do not generate health.ts
   --no-graphql        Explicitly disable configured GraphQL contracts for this run
   --url <url>         Project base URL for graphql-schema (HTTPS outside loopback)
   --key-env <name>    Environment variable holding a public project key; never the key itself
@@ -253,7 +259,68 @@ async function run(): Promise<void> {
     if (args.includes("--check") && !result.upToDate) process.exitCode = 1;
     return;
   }
-  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "explain", "context", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
+  if (command === "lsp") {
+    let lspRoot = process.cwd();
+    const rootFlagIdx = args.indexOf("--root");
+    if (rootFlagIdx !== -1 && args[rootFlagIdx + 1]) {
+      lspRoot = resolve(args[rootFlagIdx + 1]!);
+    }
+    const { startStdioLanguageServer } = await import("./lsp");
+    startStdioLanguageServer({ rootDir: lspRoot });
+    await new Promise<never>(() => {});
+  }
+  if (command === "client-sdk") {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { parseDataCatalogDocument } = await import("./data-catalog");
+    const { readOpenApiJson } = await import("./openapi-tools");
+    const { generateMultiLangClient } = await import("./multi-lang-client");
+    let language: "python" | "go" | "dart" | undefined;
+    let catalogPath: string | undefined;
+    let openapiPath: string | undefined;
+    let sdkOutDir: string | undefined;
+    let packageName: string | undefined;
+    for (let idx = 1; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      const val = args[idx + 1];
+      if ((flag === "--lang" || flag === "-l") && (val === "python" || val === "go" || val === "dart")) {
+        language = val;
+        idx += 1;
+      } else if (flag === "--catalog" && val) {
+        catalogPath = val;
+        idx += 1;
+      } else if (flag === "--openapi" && val) {
+        openapiPath = val;
+        idx += 1;
+      } else if ((flag === "--out" || flag === "-o") && val) {
+        sdkOutDir = val;
+        idx += 1;
+      } else if (flag === "--package" && val) {
+        packageName = val;
+        idx += 1;
+      } else {
+        throw new Error(`Unsupported client-sdk option: ${flag ?? ""}`);
+      }
+    }
+    if (!language) {
+      throw new Error("client-sdk requires --lang python|go|dart");
+    }
+    const catalog = catalogPath
+      ? parseDataCatalogDocument(JSON.parse(await readFile(resolve(catalogPath), "utf8")))
+      : undefined;
+    const openapi = openapiPath ? await readOpenApiJson(resolve(openapiPath)) : undefined;
+    const generated = generateMultiLangClient({ language, catalog, openapi, packageName });
+    if (sdkOutDir) {
+      const targetDir = resolve(sdkOutDir);
+      await mkdir(targetDir, { recursive: true });
+      const targetPath = resolve(targetDir, generated.filename);
+      await writeFile(targetPath, generated.content, "utf8");
+      console.log(JSON.stringify({ ok: true, language, file: targetPath, summary: generated.summary }, null, 2));
+    } else {
+      console.log(generated.content);
+    }
+    return;
+  }
+  if (!command || !["compile", "check", "diagnostics", "dev", "graph", "health-graph", "explain", "context", "lens", "semantic-diff", "dev-context", "environment-bindings", "doctor", "migrate", "migration-assess", "fix", "graphql-schema", "plan", "build-delivery", "openapi-export", "openapi-diff"].includes(command)) {
     console.error(`Error: unknown command "${command}"`);
     printUsage();
     process.exit(1);
@@ -265,6 +332,7 @@ async function run(): Promise<void> {
   let generateClient: boolean | undefined;
   let generateOpenApi: boolean | undefined;
   let generatePermissions: boolean | undefined;
+  let generateHealth: boolean | undefined;
   let preset: ModuleBoundaryPresetName | undefined;
   let debounceMs: number = 100;
   let query: string | undefined;
@@ -346,6 +414,10 @@ async function run(): Promise<void> {
       generatePermissions = true;
     } else if (arg === "--no-permissions") {
       generatePermissions = false;
+    } else if (arg === "--health") {
+      generateHealth = true;
+    } else if (arg === "--no-health") {
+      generateHealth = false;
     } else if (arg === "--no-graphql") {
       noGraphql = true;
     } else if (arg === "--check") {
@@ -573,6 +645,7 @@ async function run(): Promise<void> {
   }, process.cwd());
   const compileDefaults = {
     ...configured,
+    ...(generateHealth === undefined ? {} : { generateHealth }),
     ...(preset ? { moduleBoundaryPreset: preset } : {}),
   };
 
@@ -736,6 +809,16 @@ async function run(): Promise<void> {
     const graph = await analyzeProject(resolvedRoot);
     if (json) console.log(JSON.stringify(graph, null, 2));
     else console.log(formatGraph(graph));
+  } else if (command === "health-graph") {
+    const graph = await analyzeProject(resolvedRoot);
+    const health = buildHealthCheckGraph(graph);
+    if (json) console.log(JSON.stringify(health, null, 2));
+    else {
+      console.log(`Health probes (${health.livePath}, ${health.readyPath}):`);
+      for (const item of health.indicators) {
+        console.log(`  - ${item.id} (${item.critical ? "critical" : "non-critical"}, timeout=${item.timeoutMs}ms)`);
+      }
+    }
   } else if (command === "explain") {
     if (!query) {
       console.error("Error: explain requires a module, provider, or external token name");

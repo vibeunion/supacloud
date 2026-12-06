@@ -79,6 +79,46 @@ export class JwtService {
     return generateJwt(payload, jwtSecret);
   }
 
+  /**
+   * Mints a short-lived sandbox JWT (max 900s) for Console interactive debugging
+   * without trusting caller-supplied reserved identity claims (`iss`, `role`, `exp`).
+   */
+  async generateSandboxJwt(
+    jwtSecret: string,
+    options: {
+      readonly role: "anon" | "authenticated" | "service_role";
+      readonly sub?: string;
+      readonly email?: string;
+      readonly claims?: Readonly<Record<string, unknown>>;
+      readonly ttlSec?: number;
+    },
+  ): Promise<{ readonly token: string; readonly payload: Record<string, unknown> }> {
+    const now = Math.floor(Date.now() / 1000);
+    const ttl = Math.min(900, Math.max(1, Math.floor(options.ttlSec ?? 300)));
+    const safeCustomClaims: Record<string, unknown> = {};
+    const reserved = new Set(["iss", "iat", "exp", "role", "aud", "supacloud_sandbox", "sub", "email"]);
+    if (options.claims) {
+      for (const [key, val] of Object.entries(options.claims)) {
+        if (!reserved.has(key)) {
+          safeCustomClaims[key] = val;
+        }
+      }
+    }
+    const payload: Record<string, unknown> = {
+      ...safeCustomClaims,
+      iss: "supabase",
+      aud: "authenticated",
+      role: options.role,
+      supacloud_sandbox: true,
+      ...(options.sub?.trim() ? { sub: options.sub.trim() } : {}),
+      ...(options.email?.trim() ? { email: options.email.trim() } : {}),
+      iat: now,
+      exp: now + ttl,
+    };
+    const token = await generateJwt(payload, jwtSecret);
+    return { token, payload };
+  }
+
   generateOpaqueKeySet(): {
     publishableKey: string;
     secretKey: string;

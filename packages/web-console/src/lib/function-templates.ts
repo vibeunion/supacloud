@@ -3,7 +3,7 @@ export interface FunctionTemplate {
   slug: string;
   titleKey: string;
   descKey: string;
-  category: "http" | "data" | "webhook" | "cron" | "command";
+  category: "http" | "data" | "webhook" | "cron" | "command" | "ai" | "queue";
   cliHint?: string;
   code: string;
 }
@@ -107,6 +107,82 @@ export default async function handler(req: Request): Promise<Response> {
 export default async function handler(req: Request): Promise<Response> {
   const payload = await req.json().catch(() => ({}));
   return Response.json({ received: true, keys: Object.keys(payload) });
+}
+`,
+  },
+  {
+    id: "ai-rag-pgvector",
+    slug: "rag-search",
+    titleKey: "Functions.template_rag_title",
+    descKey: "Functions.template_rag_desc",
+    category: "ai",
+    code: `import { createClient } from "@supabase/supabase-js";
+
+export default async function handler(req: Request): Promise<Response> {
+  const { query = "", matchCount = 5 } = await req.json().catch(() => ({}));
+  if (!query || typeof query !== "string") {
+    return Response.json({ error: "Missing query string" }, { status: 400 });
+  }
+  const embedBase = Deno.env.get("AI_API_BASE") ?? "https://api.openai.com/v1";
+  const embedKey = Deno.env.get("AI_API_KEY") ?? "";
+  if (!embedKey) {
+    return Response.json({ error: "AI_API_KEY is not configured" }, { status: 503 });
+  }
+  const embedRes = await fetch(\`\${embedBase.replace(/\\/+$/, "")}/embeddings\`, {
+    method: "POST",
+    headers: { Authorization: \`Bearer \${embedKey}\`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: Deno.env.get("AI_EMBED_MODEL") ?? "text-embedding-3-small", input: query }),
+    signal: req.signal,
+  });
+  if (!embedRes.ok) {
+    return Response.json({ error: \`Embedding request failed: \${embedRes.status}\` }, { status: 502 });
+  }
+  const embedJson = (await embedRes.json()) as { data?: Array<{ embedding?: number[] }> };
+  const embedding = embedJson.data?.[0]?.embedding;
+  if (!Array.isArray(embedding)) {
+    return Response.json({ error: "Invalid embedding response" }, { status: 502 });
+  }
+  const supabase = createClient(
+    Deno.env.get("SUPABASE_URL") ?? "",
+    Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+    { global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } } },
+  );
+  const { data, error } = await supabase.rpc("match_documents", {
+    query_embedding: embedding,
+    match_count: matchCount,
+  });
+  if (error) return Response.json({ error: error.message }, { status: 400 });
+  return Response.json({ matches: data ?? [] });
+}
+`,
+  },
+  {
+    id: "pgmq-command-worker",
+    slug: "pgmq-worker",
+    titleKey: "Functions.template_pgmq_title",
+    descKey: "Functions.template_pgmq_desc",
+    category: "queue",
+    code: `export default async function handler(req: Request): Promise<Response> {
+  if (req.signal.aborted) {
+    return Response.json({ cancelled: true }, { status: 499 });
+  }
+  const traceparent = req.headers.get("traceparent") ?? "";
+  const idempotencyKey = req.headers.get("idempotency-key") ?? "";
+  const message = (await req.json().catch(() => ({}))) as {
+    msg_id?: number;
+    operation_key?: string;
+    payload?: Record<string, unknown>;
+  };
+  const opKey = message.operation_key || idempotencyKey || String(message.msg_id ?? crypto.randomUUID());
+  return Response.json(
+    {
+      processed: true,
+      operation_key: opKey,
+      traceparent: traceparent || null,
+      received_keys: Object.keys(message.payload ?? message),
+    },
+    { headers: traceparent ? { traceparent } : undefined },
+  );
 }
 `,
   },

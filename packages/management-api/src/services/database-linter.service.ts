@@ -194,6 +194,88 @@ async function readUnsafeSecurityDefinerIssues(projectDb: SQL, targetSchema: str
   });
 }
 
+export async function readMissingRlsIndexIssues(projectDb: SQL, targetSchema: string): Promise<DatabaseLintIssue[]> {
+  const schema = schemaLiteral(targetSchema);
+  const [policyRows, columnRows] = await Promise.all([
+    projectDb.unsafe(`
+      SELECT
+        tablename,
+        policyname,
+        COALESCE(qual, '') AS qual,
+        COALESCE(with_check, '') AS with_check
+      FROM pg_policies
+      WHERE schemaname = '${schema}'
+      ORDER BY tablename, policyname;
+    `),
+    projectDb.unsafe(`
+      SELECT
+        c.relname AS table_name,
+        a.attname AS column_name,
+        EXISTS (
+          SELECT 1
+          FROM pg_index i
+          WHERE i.indrelid = c.oid
+            AND i.indisvalid
+            AND i.indpred IS NULL
+            AND i.indkey[0] = a.attnum
+        ) AS has_leading_index
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+      WHERE n.nspname = '${schema}'
+        AND c.relkind IN ('r', 'p');
+    `),
+  ]);
+
+  const tableColumns = new Map<string, Map<string, boolean>>();
+  for (const row of columnRows as Array<Record<string, unknown>>) {
+    const table = String(row.table_name);
+    const col = String(row.column_name);
+    const indexed = row.has_leading_index === true;
+    const cols = tableColumns.get(table) ?? new Map<string, boolean>();
+    cols.set(col, indexed);
+    tableColumns.set(table, cols);
+  }
+
+  const issues: DatabaseLintIssue[] = [];
+  const seen = new Set<string>();
+  const skipWords = new Set(["and", "or", "not", "is", "null", "true", "false", "auth", "uid", "jwt", "role", "current_setting"]);
+
+  for (const row of policyRows as Array<Record<string, unknown>>) {
+    const table = String(row.tablename);
+    const policyName = String(row.policyname);
+    const cols = tableColumns.get(table);
+    if (!cols) continue;
+
+    const rawExpr = `${String(row.qual ?? "")} ${String(row.with_check ?? "")}`
+      .replace(/'(?:[^']|'')*'/g, " ")
+      .replace(/\bEXISTS\s*\((?:[^()]+|\([^()]*\))*\)/gi, " ");
+    const tokens = rawExpr.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+    for (const token of tokens) {
+      if (skipWords.has(token.toLowerCase())) continue;
+      if (!cols.has(token)) continue;
+      if (cols.get(token) === true) continue;
+      const dedupeKey = `${table}:${token}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const idxName = `idx_${table}_${token}_rls`;
+      issues.push({
+        type: "rls_missing_index",
+        severity: "warning",
+        category: "performance",
+        schema_name: targetSchema,
+        object_name: table,
+        column_name: token,
+        detail: `RLS policy "${policyName}" on ${targetSchema}.${table} filters on "${token}", which lacks a leading B-tree index.`,
+        recommendation: `Add a B-tree index on ${targetSchema}.${table}(${token}) to avoid sequential scans on RLS-protected queries.`,
+        fix_sql: `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${quoteIdent(idxName)} ON ${qualifiedName(targetSchema, table)} (${quoteIdent(token)});`,
+      });
+    }
+  }
+  return issues;
+}
+
 export async function runDatabaseLinter(projectDb: SQL, targetSchema = "public"): Promise<DatabaseLintIssue[]> {
   const normalizedSchema = normalizeDatabaseSchema(targetSchema);
   const issueGroups = await Promise.all([
@@ -201,6 +283,7 @@ export async function runDatabaseLinter(projectDb: SQL, targetSchema = "public")
     readMissingRlsIssues(projectDb, normalizedSchema),
     readMissingForeignKeyIndexIssues(projectDb, normalizedSchema),
     readUnsafeSecurityDefinerIssues(projectDb, normalizedSchema),
+    readMissingRlsIndexIssues(projectDb, normalizedSchema),
   ]);
   return issueGroups.flat();
 }

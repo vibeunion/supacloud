@@ -21,6 +21,14 @@ export interface QueryClientLike {
     queryKey?: QueryKey;
     predicate?: (query: { queryKey: QueryKey; meta?: Record<string, unknown> }) => boolean;
   }): Promise<void>;
+  cancelQueries?(filters: {
+    queryKey?: QueryKey;
+  }): Promise<void>;
+  getQueryData?(queryKey: QueryKey): unknown;
+  setQueryData?(
+    queryKey: QueryKey,
+    updater: unknown | ((old: unknown) => unknown),
+  ): unknown;
 }
 
 export interface QueryAdapterOptions {

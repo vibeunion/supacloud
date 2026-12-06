@@ -12,6 +12,7 @@ import { formatDeploymentEvidence, parseDeploymentEvidence } from "@supacloud/de
 import { parseApplicationReleaseTransferPlan, parseApplicationReleaseTransferResult, parseApplicationPromotionPlan } from "@supacloud/delivery";
 import {
     applyDiagnosticFix,
+    assessMigration,
     buildDeliveryProject,
     checkProject,
     compileProject,
@@ -20,19 +21,41 @@ import {
     createExecutionContextPack,
     createDiagnosticRepairPlan,
     createInferencePlan,
+    diffProjectContracts,
     formatInferencePlan,
     doctorProject,
+    extractStaticSqlQueriesFromSource,
+    formatContractDiffReport,
     formatDoctorCheck,
+    formatMigrationAssessment,
+    generateMultiLangClient,
+    lintArchitectureRules,
+    lintAspectUsage,
+    lintEffectErrorExhaustiveness,
+    lintEnvContract,
+    lintRlsIndexes,
+    lintSqlAgainstCatalog,
     loadSupacloudConfig,
+    migrateProject,
+    parseDataCatalogDocument,
     formatDeliveryPlan,
     planDeliveryProject,
+    readOpenApiJson,
     resolveSupacloudConfig,
     readExecutionMetadata,
     createProjectSemanticSnapshot,
     createSemanticLens,
     watchProject,
+    type AsyncApiDocument,
+    type DataCatalogDocument,
     type Diagnostic,
     type ModuleNode,
+    type MultiLangTarget,
+    type RlsPolicySnapshot,
+    type SourceTextFile,
+    type SqlPrepareCacheDocument,
+    type SqlPrepareExecutor,
+    verifySqlQueriesAgainstPostgres,
 } from "@supacloud/compiler";
 import { optional, stringEnum, validateToolArguments, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
@@ -48,7 +71,7 @@ import {
     ApplicationPromotionResultSchema, parsePreviewReceipt, parsePreviewList, parsePromotionStatus,
 } from "./application-workflow-schemas";
 import { resourceScaffold } from "./app-resource";
-import { featureScaffold } from "./app-feature";
+import { featureScaffold, featureTestingScaffold } from "./app-feature";
 import { runLocalDevelopment } from "./app-local-dev";
 import { createVerificationPlan } from "./app-verification-plan";
 import { applyScaffoldWrites, planScaffoldWrites, scaffoldPath, ScaffoldError, type ScaffoldWrite } from "./app-scaffold-writes";
@@ -143,7 +166,26 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 
 export interface AppToolArguments {
     action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
+        | "upgrade" | "client-sdk" | "contract-diff" | "sql-prepare"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
+    lang?: MultiLangTarget;
+    catalog?: string;
+    openapi?: string;
+    baseline_openapi?: string;
+    current_openapi?: string;
+    baseline_asyncapi?: string;
+    current_asyncapi?: string;
+    baseline_catalog?: string;
+    current_catalog?: string;
+    baseline_graphql?: string;
+    current_graphql?: string;
+    baseline_rls?: string;
+    current_rls?: string;
+    cache_path?: string;
+    offline?: boolean;
+    schema_hash?: string;
+    package_name?: string;
+    with_tests?: boolean;
     ref?: string;
     id?: string;
     environment_id?: string;
@@ -514,6 +556,13 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
             })
             : resourceScaffold(name, pascalName(name)))) {
             writes.push({ path: join(dir, name, file).replaceAll("\\", "/"), content });
+        }
+        if (kind === "feature" && args.with_tests) {
+            for (const [file, content] of Object.entries(
+                featureTestingScaffold(name, pascalName(name), featureGovernance!.database.table),
+            )) {
+                writes.push({ path: join(dir, name, file).replaceAll("\\", "/"), content });
+            }
         }
     } else {
         if (!moduleName?.trim()) {
@@ -1421,7 +1470,88 @@ async function runCheck(args: AppToolArguments): Promise<ToolResult> {
         strict: args.strict ?? loadedConfig.strict ?? false,
     }, root);
     const result = await checkProject(config);
-    const diagnosticError = result.diagnostics.some((diagnostic) => diagnostic.severity === "error");
+    const aspectDiagnostics = lintAspectUsage(result.graph);
+    const effectDiagnostics = lintEffectErrorExhaustiveness(result.graph);
+
+    const collectSourceFiles = async (dirPath: string): Promise<SourceTextFile[]> => {
+        const out: SourceTextFile[] = [];
+        const skipDirs = new Set(["node_modules", ".git", basename(config.outDir)]);
+        const walk = async (current: string) => {
+            const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+                const full = join(current, entry.name);
+                if (entry.isDirectory()) {
+                    if (!skipDirs.has(entry.name)) await walk(full);
+                    continue;
+                }
+                if (entry.isFile() && /\.(?:ts|mts|svelte)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
+                    const relToSource = relative(config.rootDir, full).replaceAll("\\", "/");
+                    out.push({
+                        file: relToSource,
+                        content: await readFile(full, "utf8"),
+                    });
+                }
+            }
+        };
+        await walk(config.rootDir);
+        return out;
+    };
+    const sourceFiles = await collectSourceFiles(config.rootDir);
+
+    const catalogCandidates = [
+        join(defaults.outDir, "data-catalog.json"),
+        join(root, "data-catalog.json"),
+        join(root, "generated", "data-catalog.json"),
+    ];
+    const catalogPath = catalogCandidates.find((candidate) => existsSync(candidate));
+    const sqlDiagnostics: Diagnostic[] = [];
+    if (catalogPath) {
+        try {
+            const catalogDoc = parseDataCatalogDocument(JSON.parse(await readFile(catalogPath, "utf8")));
+            for (const src of sourceFiles) {
+                sqlDiagnostics.push(...lintSqlAgainstCatalog({ sourceText: src.content, file: src.file, catalog: catalogDoc }));
+            }
+        } catch {
+            // Skip SQL catalog checks if catalog artifact is malformed; database governance validates separately.
+        }
+    }
+
+    const archDiagnostics = loadedConfig.architectureRules?.length
+        ? lintArchitectureRules({
+            graph: result.graph,
+            rules: loadedConfig.architectureRules,
+            sourceFiles,
+        })
+        : [];
+    const envDiagnostics = loadedConfig.envSchema
+        ? lintEnvContract({
+            envSchema: loadedConfig.envSchema,
+            sourceFiles,
+        })
+        : [];
+
+    const zmodelCandidates = [
+        join(root, "zenstack", "schema.zmodel"),
+        join(root, "prisma", "schema.zmodel"),
+        join(root, "schema.zmodel"),
+    ];
+    const zmodelPath = zmodelCandidates.find((candidate) => existsSync(candidate));
+    const rlsDiagnostics: Diagnostic[] = zmodelPath
+        ? lintRlsIndexes({
+            file: projectRelativePath(root, zmodelPath) ?? "schema.zmodel",
+            zmodelText: await readFile(zmodelPath, "utf8"),
+        })
+        : [];
+    const combinedDiagnostics = [
+        ...result.diagnostics,
+        ...aspectDiagnostics,
+        ...effectDiagnostics,
+        ...sqlDiagnostics,
+        ...archDiagnostics,
+        ...envDiagnostics,
+        ...rlsDiagnostics,
+    ];
+    const diagnosticError = combinedDiagnostics.some((diagnostic) => diagnostic.severity === "error");
     const hasError = diagnosticError || result.mismatches.length > 0 || database?.ok === false;
     const next = hasError
         ? diagnosticError || database?.ok === false
@@ -1429,18 +1559,261 @@ async function runCheck(args: AppToolArguments): Promise<ToolResult> {
             : ["supacloud app compile", "supacloud app check --format json"]
         : ["supacloud app verify-plan --target <module>"];
     if (args.format === "json") return textResult(JSON.stringify({
-        version: 1, ok: !hasError, next, source: "declaration", diagnostics: result.diagnostics,
+        version: 1, ok: !hasError, next, source: "declaration", diagnostics: combinedDiagnostics,
         mismatches: result.mismatches, upToDate: result.upToDate, written: [],
         modules: result.graph.modules.map((module) => module.name),
         ...(database ? { database } : {}),
     }, null, 2), hasError);
     const summary = `checked ${result.graph.modules.length} module(s), no files written`;
     return textResult([
-        formatDiagnostics(result.diagnostics),
+        formatDiagnostics(combinedDiagnostics),
         ...result.mismatches.map((path) => `generated artifact mismatch: ${path}`),
         ...(database ? [formatDoctorCheck(database)] : []),
         "", summary,
     ].join("\n"), hasError);
+}
+
+async function runUpgrade(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const loadedConfig = await loadSupacloudConfig(root);
+    const defaults = resolveSupacloudConfig(loadedConfig, root);
+    const configuredRoot = sourceRoot(args, root, loadedConfig.root);
+    const include = parseInclude(args.include) ?? loadedConfig.include;
+    const compile = compileOptionsFromConfig({
+        ...loadedConfig,
+        ...(configuredRoot === undefined ? {} : { root: configuredRoot }),
+        outDir: args.out_dir ? resolve(root, args.out_dir) : defaults.outDir,
+        ...(include === undefined ? {} : { include }),
+        strict: args.strict ?? loadedConfig.strict ?? false,
+    }, root);
+    const assessment = await assessMigration({ projectDir: root, compile });
+    const migrated = await migrateProject({ rootDir: compile.rootDir, include, write: args.write === true });
+    const ok = assessment.ok && migrated.issues.length === 0;
+    const payload = {
+        version: 1,
+        ok,
+        dryRun: args.write !== true,
+        status: assessment.status,
+        findings: assessment.findings,
+        migrations: migrated,
+    };
+    if (args.format === "json") {
+        return textResult(JSON.stringify(payload, null, 2), !ok);
+    }
+    return textResult(
+        [
+            formatMigrationAssessment(assessment),
+            "",
+            `Migration ${args.write === true ? "applied" : "preview"}: ${migrated.files.length} file(s) scanned, ${migrated.changedFiles.length} changed.`,
+        ].join("\n"),
+        !ok,
+    );
+}
+
+async function runClientSdk(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const language = args.lang;
+    if (language !== "python" && language !== "go" && language !== "dart") {
+        return textResult("app client-sdk requires --lang python|go|dart", true);
+    }
+    const catalogFile = args.catalog ? resolve(root, args.catalog) : undefined;
+    const openapiFile = args.openapi ? resolve(root, args.openapi) : undefined;
+    const catalog = catalogFile && existsSync(catalogFile)
+        ? parseDataCatalogDocument(JSON.parse(await readFile(catalogFile, "utf8")))
+        : undefined;
+    const openapi = openapiFile && existsSync(openapiFile)
+        ? await readOpenApiJson(openapiFile)
+        : undefined;
+    const generated = generateMultiLangClient({
+        language,
+        catalog,
+        openapi,
+        packageName: args.package_name,
+    });
+    if (args.out_dir) {
+        const targetDir = resolve(root, args.out_dir);
+        await mkdir(targetDir, { recursive: true });
+        const targetFile = join(targetDir, generated.filename);
+        await writeFile(targetFile, generated.content, "utf8");
+        if (args.format === "json") {
+            return textResult(JSON.stringify({ ok: true, language, file: targetFile, summary: generated.summary }, null, 2));
+        }
+        return textResult(`Generated ${language} SDK -> ${targetFile}`);
+    }
+    if (args.format === "json") {
+        return textResult(JSON.stringify({ ok: true, ...generated }, null, 2));
+    }
+    return textResult(generated.content);
+}
+
+async function runContractDiff(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const loadedConfig = await loadSupacloudConfig(root);
+    const defaults = resolveSupacloudConfig(loadedConfig, root);
+    const outDir = args.out_dir ? resolve(root, args.out_dir) : defaults.outDir;
+
+    const resolveOptionalJson = async <T = unknown>(
+        explicitPath: string | undefined,
+        fallbackPath?: string,
+    ): Promise<T | undefined> => {
+        const candidate = explicitPath ? resolve(root, explicitPath) : fallbackPath;
+        if (!candidate || !existsSync(candidate)) return undefined;
+        return JSON.parse(await readFile(candidate, "utf8")) as T;
+    };
+    const resolveOptionalText = async (
+        explicitPath: string | undefined,
+        fallbackPath?: string,
+    ): Promise<string | undefined> => {
+        const candidate = explicitPath ? resolve(root, explicitPath) : fallbackPath;
+        if (!candidate || !existsSync(candidate)) return undefined;
+        return await readFile(candidate, "utf8");
+    };
+
+    const baselineOpenApi = args.baseline_openapi
+        ? await readOpenApiJson(resolve(root, args.baseline_openapi))
+        : undefined;
+    const currentOpenApi = baselineOpenApi
+        ? await resolveOptionalJson(args.current_openapi, join(outDir, "openapi.json"))
+        : undefined;
+    const baselineAsyncApi = await resolveOptionalJson<AsyncApiDocument>(args.baseline_asyncapi);
+    const currentAsyncApi = baselineAsyncApi
+        ? await resolveOptionalJson<AsyncApiDocument>(args.current_asyncapi, join(outDir, "asyncapi.json"))
+        : undefined;
+    const baselineCatalog = await resolveOptionalJson<DataCatalogDocument>(args.baseline_catalog);
+    const currentCatalog = baselineCatalog
+        ? await resolveOptionalJson<DataCatalogDocument>(args.current_catalog, join(outDir, "data-catalog.json"))
+        : undefined;
+    const baselineRls = await resolveOptionalJson<readonly RlsPolicySnapshot[]>(args.baseline_rls);
+    const currentRls = baselineRls
+        ? await resolveOptionalJson<readonly RlsPolicySnapshot[]>(args.current_rls)
+        : undefined;
+    const baselineGraphqlSdl = await resolveOptionalText(args.baseline_graphql);
+    const currentGraphqlSdl = baselineGraphqlSdl
+        ? await resolveOptionalText(args.current_graphql, join(outDir, "catalog.graphql"))
+        : undefined;
+
+    if (!baselineOpenApi && !baselineAsyncApi && !baselineCatalog && !baselineRls && !baselineGraphqlSdl) {
+        return textResult(
+            "app contract-diff requires at least one baseline contract (--baseline_openapi, --baseline_asyncapi, --baseline_catalog, --baseline_rls, or --baseline_graphql)",
+            true,
+        );
+    }
+
+    const report = diffProjectContracts({
+        ...(baselineOpenApi && currentOpenApi ? { baselineOpenApi, currentOpenApi } : {}),
+        ...(baselineAsyncApi && currentAsyncApi ? { baselineAsyncApi, currentAsyncApi } : {}),
+        ...(baselineCatalog && currentCatalog ? { baselineCatalog, currentCatalog } : {}),
+        ...(baselineRls && currentRls ? { baselineRls, currentRls } : {}),
+        ...(baselineGraphqlSdl && currentGraphqlSdl ? { baselineGraphqlSdl, currentGraphqlSdl } : {}),
+    });
+    if (args.format === "json") {
+        return textResult(JSON.stringify(report, null, 2), !report.ok);
+    }
+    return textResult(formatContractDiffReport(report), !report.ok);
+}
+
+async function collectTsFilesRecursive(dir: string, rootDir: string, out: Array<{ file: string; content: string }>): Promise<void> {
+    if (!existsSync(dir)) return;
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+        if (entry.name === "node_modules" || entry.name === "generated" || entry.name.startsWith(".")) continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+            await collectTsFilesRecursive(full, rootDir, out);
+        } else if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
+            out.push({
+                file: relative(rootDir, full).replaceAll("\\", "/"),
+                content: await readFile(full, "utf8"),
+            });
+        }
+    }
+}
+
+async function runSqlPrepare(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const srcFiles: Array<{ file: string; content: string }> = [];
+    await collectTsFilesRecursive(join(root, "src"), root, srcFiles);
+    const queries = extractStaticSqlQueriesFromSource(srcFiles);
+    const cacheFile = args.cache_path
+        ? resolve(root, args.cache_path)
+        : join(root, ".supacloud", "sql-prepare-cache.json");
+
+    const offline = args.offline === true || !args.database_url;
+    if (offline) {
+        const cache = existsSync(cacheFile)
+            ? (JSON.parse(await readFile(cacheFile, "utf8")) as SqlPrepareCacheDocument)
+            : undefined;
+        const report = await verifySqlQueriesAgainstPostgres({
+            queries,
+            cache,
+            offline: true,
+            ...(args.schema_hash ? { schemaHash: args.schema_hash } : {}),
+        });
+        if (args.format === "json") {
+            return textResult(JSON.stringify(report, null, 2), !report.ok);
+        }
+        return textResult(
+            report.ok
+                ? `SQL prepare offline verification passed (${report.verifiedCount} query/queries).`
+                : report.diagnostics.map((d) => `${d.errorCode ?? d.code}: ${d.message}`).join("\n"),
+            !report.ok,
+        );
+    }
+
+    const dbUrl = args.database_url!;
+    const pgClient = new Bun.SQL(dbUrl);
+    let seq = 0;
+    const executor: SqlPrepareExecutor = {
+        async prepare(sqlText: string) {
+            const cleanSql = sqlText.trim().replace(/;+$/, "").trim();
+            if (!cleanSql) return { ok: false, error: "SQL statement must not be empty" };
+            seq += 1;
+            const stmt = `supacloud_cli_prepare_${seq}`;
+            try {
+                await pgClient.unsafe(`PREPARE ${stmt} AS ${cleanSql}`);
+                const meta = await pgClient.unsafe(
+                    "SELECT parameter_types::text[] AS param_types FROM pg_prepared_statements WHERE name = $1",
+                    [stmt],
+                );
+                const firstRow = Array.isArray(meta) ? (meta[0] as { param_types?: unknown } | undefined) : undefined;
+                const paramTypes = Array.isArray(firstRow?.param_types)
+                    ? firstRow.param_types.filter((t): t is string => typeof t === "string")
+                    : [];
+                return { ok: true, paramTypes, columns: [] };
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                const code = err && typeof err === "object" && "code" in err && typeof err.code === "string"
+                    ? err.code
+                    : undefined;
+                return { ok: false, error: msg, ...(code ? { code } : {}) };
+            } finally {
+                await pgClient.unsafe(`DEALLOCATE ${stmt}`).catch(() => {});
+            }
+        },
+    };
+
+    try {
+        const report = await verifySqlQueriesAgainstPostgres({
+            queries,
+            executor,
+            ...(args.schema_hash ? { schemaHash: args.schema_hash } : {}),
+        });
+        if (report.ok && args.write === true) {
+            await mkdir(dirname(cacheFile), { recursive: true });
+            await writeFile(cacheFile, `${JSON.stringify(report.cache, null, 2)}\n`, "utf8");
+        }
+        if (args.format === "json") {
+            return textResult(JSON.stringify(report, null, 2), !report.ok);
+        }
+        return textResult(
+            report.ok
+                ? `SQL prepare live verification passed (${report.verifiedCount} query/queries).`
+                : report.diagnostics.map((d) => `${d.errorCode ?? d.code}: ${d.message}`).join("\n"),
+            !report.ok,
+        );
+    } finally {
+        await pgClient.close();
+    }
 }
 
 function projectRelativePath(root: string, path: string): string | undefined {
@@ -2369,6 +2742,10 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "lens": return runLens(request);
         case "doctor": return runDoctor(request);
         case "fix": return runFix(request);
+        case "upgrade": return runUpgrade(request);
+        case "client-sdk": return runClientSdk(request);
+        case "contract-diff": return runContractDiff(request);
+        case "sql-prepare": return runSqlPrepare(request);
         default:
             return textResult(`Unknown app action: ${String(request.action)}`, true);
     }
@@ -2380,7 +2757,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff", "sql-prepare",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
@@ -2415,8 +2792,26 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             fix: optional(Type.String(), "[fix] Path to a DiagnosticFix JSON file produced by `doctor --format json`"),
             from_doctor: optional(Type.String(), "[fix] Read one fix from a doctor --format json output"),
             fix_index: optional(Type.Number({ minimum: 0, multipleOf: 1 }), "[fix] Zero-based fixPlan index used with --from-doctor"),
-            write: optional(Type.Boolean(), "[fix] Write the fix to disk (default: preview only)"),
+            write: optional(Type.Boolean(), "[fix/upgrade/client-sdk] Write changes or generated SDK files to disk (default: preview only)"),
             skip_build: optional(Type.Boolean(), "[release] Reuse --manifest_path instead of running the local delivery build"),
+            lang: optional(stringEnum(["python", "go", "dart"]), "[client-sdk] Target client language"),
+            catalog: optional(Type.String(), "[client-sdk] Path to data-catalog.json"),
+            openapi: optional(Type.String(), "[client-sdk] Path to OpenAPI JSON document"),
+            baseline_openapi: optional(Type.String(), "[contract-diff] Baseline OpenAPI JSON path"),
+            current_openapi: optional(Type.String(), "[contract-diff] Current OpenAPI JSON path"),
+            baseline_asyncapi: optional(Type.String(), "[contract-diff] Baseline AsyncAPI JSON path"),
+            current_asyncapi: optional(Type.String(), "[contract-diff] Current AsyncAPI JSON path"),
+            baseline_catalog: optional(Type.String(), "[contract-diff] Baseline DataCatalog JSON path"),
+            current_catalog: optional(Type.String(), "[contract-diff] Current DataCatalog JSON path"),
+            baseline_graphql: optional(Type.String(), "[contract-diff] Baseline GraphQL SDL path"),
+            current_graphql: optional(Type.String(), "[contract-diff] Current GraphQL SDL path"),
+            baseline_rls: optional(Type.String(), "[contract-diff] Baseline RLS snapshot JSON path"),
+            current_rls: optional(Type.String(), "[contract-diff] Current RLS snapshot JSON path"),
+            cache_path: optional(Type.String(), "[sql-prepare] SQL prepare cache path (default: .supacloud/sql-prepare-cache.json)"),
+            offline: optional(Type.Boolean(), "[sql-prepare] Verify SQL against offline cache without connecting to PostgreSQL"),
+            schema_hash: optional(Type.String(), "[sql-prepare] Expected ZModel schema hash for drift check"),
+            package_name: optional(Type.String(), "[client-sdk] Package/module name for generated client"),
+            with_tests: optional(Type.Boolean(), "[generate feature] Also scaffold a @supacloud/testing test file"),
         },
         (request) => runAppTool(request, options),
     );

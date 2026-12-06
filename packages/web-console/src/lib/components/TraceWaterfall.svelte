@@ -1,14 +1,16 @@
 <script lang="ts">
   import { t } from "svelte-i18n";
-  import { Activity, AlertCircle, Search } from "lucide-svelte";
+  import { Activity, AlertCircle, Search, Sparkles } from "lucide-svelte";
   import type { TraceGroup, TraceSpanItem } from "$lib/trace-waterfall";
 
   let {
     groups,
     onSelectTraceFilter,
+    onDiagnoseTrace,
   }: {
     groups: TraceGroup[];
     onSelectTraceFilter?: (traceId: string) => void;
+    onDiagnoseTrace?: (group: TraceGroup) => void;
   } = $props();
 
   let selectedTraceId = $state<string | null>(null);
@@ -78,16 +80,28 @@
                 {new Date(activeGroup.startedAt).toLocaleString()} · {activeGroup.totalDurationMs} ms · {activeGroup.spanCount} {$t("TraceWaterfall.spans")}
               </div>
             </div>
-            {#if onSelectTraceFilter}
-              <button
-                type="button"
-                onclick={() => onSelectTraceFilter(activeGroup.traceId)}
-                class="inline-flex items-center gap-1 rounded border bg-background px-2.5 py-1 text-xs font-medium hover:bg-muted"
-              >
-                <Search class="h-3 w-3" />
-                {$t("TraceWaterfall.filter_trace")}
-              </button>
-            {/if}
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#if onDiagnoseTrace}
+                <button
+                  type="button"
+                  onclick={() => onDiagnoseTrace(activeGroup)}
+                  class="inline-flex items-center gap-1 rounded border border-brand/30 bg-brand/10 px-2.5 py-1 text-xs font-medium text-brand hover:bg-brand/20"
+                >
+                  <Sparkles class="h-3 w-3" />
+                  {$t("TraceWaterfall.diagnose_with_ai")}
+                </button>
+              {/if}
+              {#if onSelectTraceFilter}
+                <button
+                  type="button"
+                  onclick={() => onSelectTraceFilter(activeGroup.traceId)}
+                  class="inline-flex items-center gap-1 rounded border bg-background px-2.5 py-1 text-xs font-medium hover:bg-muted"
+                >
+                  <Search class="h-3 w-3" />
+                  {$t("TraceWaterfall.filter_trace")}
+                </button>
+              {/if}
+            </div>
           </div>
 
           <div class="space-y-2">

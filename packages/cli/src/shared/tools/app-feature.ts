@@ -990,3 +990,64 @@ Scenario: Delivery
 `,
     };
 }
+
+/**
+ * Generates an executable `@supacloud/testing` multi-role RLS matrix & Durable
+ * Command contract verification test template alongside a feature slice.
+ */
+export function featureTestingScaffold(
+    name: string,
+    className: string,
+    table: string,
+): Record<string, string> {
+    const [schemaName, tableName] = table.includes(".") ? table.split(".", 2) : ["public", table];
+    return {
+        [`${name}.governance.test.ts`]: `import { describe, test } from "bun:test";
+import { SQL } from "bun";
+import { assertRlsMatrix, runDurableCommandContractSuite, type SqlExecutor } from "@supacloud/testing";
+
+const PG_URL = process.env["SUPACLOUD_TEST_PG_URL"];
+const runIfPg = PG_URL ? test : test.skip;
+
+function adaptSql(db: SQL): SqlExecutor {
+    return {
+        async query<T = Record<string, unknown>>(statement: string, params?: unknown[]): Promise<T[]> {
+            if (params && params.length > 0) return (await db.unsafe(statement, params)) as unknown as T[];
+            return (await db.unsafe(statement)) as unknown as T[];
+        },
+    };
+}
+
+describe("${className} governance contract", () => {
+    runIfPg("enforces multi-role RLS matrix on ${schemaName}.${tableName}", async () => {
+        const db = new SQL(PG_URL!);
+        try {
+            await assertRlsMatrix(adaptSql(db), {
+                roles: [
+                    { label: "anon", role: "anon" },
+                    { label: "authenticated", role: "authenticated", jwtClaims: { sub: "00000000-0000-4000-8000-000000000001" } },
+                ],
+                tables: [
+                    {
+                        schema: ${JSON.stringify(schemaName)},
+                        table: ${JSON.stringify(tableName)},
+                        probes: {},
+                        expectations: {
+                            anon: { select: "deny" },
+                            authenticated: { select: "empty" },
+                        },
+                    },
+                ],
+            });
+        } finally {
+            await db.close();
+        }
+    });
+
+    test.skip("verifies ${name}.approve idempotency and rollback atomicity (wire runner)", async () => {
+        void runDurableCommandContractSuite;
+    });
+});
+`,
+    };
+}

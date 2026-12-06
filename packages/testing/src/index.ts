@@ -19,3 +19,45 @@ export type {
 } from "./mock-graph";
 export { createHttpTestBackend } from "./http-backend";
 export type { HttpTestBackend, CapturedHttpRequest, HttpRequestMatcher } from "./http-backend";
+export { defineModelFactory, seedModels } from "./factory";
+export type {
+  DataCatalogFieldLike,
+  DataCatalogModelLike,
+  FactoryContext,
+  FactoryDefaults,
+  FactoryFieldValue,
+  ModelFactory,
+  ModelFactoryOptions,
+  SeedStep,
+} from "./factory";
+export {
+  assertRlsMatrix,
+  buildRlsMatrixFromCatalog,
+  formatRlsMatrixFailures,
+  runRlsMatrix,
+} from "./rls-matrix";
+export type {
+  DataCatalogLike,
+  RlsActualOutcome,
+  RlsExpectedOutcome,
+  RlsMatrixCellResult,
+  RlsMatrixReport,
+  RlsMatrixSpec,
+  RlsOperation,
+  RlsProbeStatement,
+  RlsRoleContext,
+  RlsTableProbeSpec,
+} from "./rls-matrix";
+export {
+  runDurableCommandContractSuite,
+  verifyCommandConcurrency,
+  verifyCommandIdempotency,
+  verifyCommandRollbackAtomicity,
+} from "./command-suite";
+export type {
+  CommandConcurrencyResult,
+  CommandIdempotencyResult,
+  CommandRollbackAtomicityResult,
+  DurableCommandInvocation,
+  DurableCommandRunner,
+} from "./command-suite";

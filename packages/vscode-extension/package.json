@@ -1,0 +1,65 @@
+{
+  "name": "supacloud-vscode",
+  "displayName": "SupaCloud Static AOP & DI",
+  "description": "Diagnostics, Quick Fixes, Hover and Execution Pipeline CodeLens powered by @supacloud/compiler LSP.",
+  "version": "0.1.0",
+  "type": "module",
+  "publisher": "vibeunion",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:typescript",
+    "workspaceContains:**/supacloud.config.*"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "supacloud.explainNode",
+        "title": "SupaCloud: Explain DI / Aspect Pipeline"
+      },
+      {
+        "command": "supacloud.previewExpandedPipeline",
+        "title": "SupaCloud: Preview Expanded Static AOP"
+      },
+      {
+        "command": "supacloud.applyDiagnosticFix",
+        "title": "SupaCloud: Apply Verified Compiler Fix"
+      },
+      {
+        "command": "supacloud.restartLanguageServer",
+        "title": "SupaCloud: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "SupaCloud",
+      "properties": {
+        "supacloud.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional explicit path to the supacloud-compiler executable (defaults to workspace node_modules/.bin/supacloud-compiler)."
+        },
+        "supacloud.rootDir": {
+          "type": "string",
+          "default": "src",
+          "description": "Relative application source directory passed to supacloud-compiler lsp --root."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -w -p tsconfig.json",
+    "bundle": "bun build src/extension.ts --outfile dist/extension.js --target node --external vscode --format esm",
+    "package:vsix": "bun run bundle && node scripts/package-vsix.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.1.0-beta"
+  }
+}

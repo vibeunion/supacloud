@@ -303,3 +303,135 @@ export function generateTypedSdkSnippet(spec: CodegenTableSpec, apiUrl: string):
     "// }",
   ].join("\n");
 }
+
+function mapPgTypeToPython(pgType: string): string {
+  const norm = pgType.toLowerCase();
+  if (/^(int|smallint|serial|int2|int4)/.test(norm)) return "int";
+  if (/^(float|double|real|numeric|decimal)/.test(norm)) return "float";
+  if (/^(bool)/.test(norm)) return "bool";
+  if (/^(json)/.test(norm)) return "dict[str, Any]";
+  return "str";
+}
+
+function mapPgTypeToGo(pgType: string): string {
+  const norm = pgType.toLowerCase();
+  if (/^(int|smallint|bigint|serial|bigserial|int2|int4|int8)/.test(norm)) return "int64";
+  if (/^(float|double|real|numeric|decimal)/.test(norm)) return "float64";
+  if (/^(bool)/.test(norm)) return "bool";
+  if (/^(json)/.test(norm)) return "map[string]any";
+  return "string";
+}
+
+function mapPgTypeToDart(pgType: string): string {
+  const norm = pgType.toLowerCase();
+  if (/^(int|smallint|bigint|serial|bigserial|int2|int4|int8)/.test(norm)) return "int";
+  if (/^(float|double|real|numeric|decimal)/.test(norm)) return "double";
+  if (/^(bool)/.test(norm)) return "bool";
+  if (/^(json)/.test(norm)) return "Map<String, dynamic>";
+  return "String";
+}
+
+export function generatePythonClientSnippet(spec: CodegenTableSpec, apiUrl: string): string {
+  const pascal = toPascalCase(spec.table);
+  const reqCols = spec.columns.filter((c) => !c.nullable);
+  const optCols = spec.columns.filter((c) => c.nullable);
+  const fields = [
+    ...reqCols.map((c) => `    ${c.name}: ${mapPgTypeToPython(c.type)}`),
+    ...optCols.map((c) => `    ${c.name}: Optional[${mapPgTypeToPython(c.type)}] = None`),
+  ];
+
+  return [
+    "from dataclasses import dataclass",
+    "import json",
+    "from typing import Any, Optional",
+    "from urllib.request import Request, urlopen",
+    "",
+    "@dataclass(frozen=True)",
+    `class ${pascal}:`,
+    ...(fields.length > 0 ? fields : ["    pass"]),
+    "",
+    `def list_${spec.table}(access_token: str, limit: int = 50) -> list[dict[str, Any]]:`,
+    `    req = Request("${apiUrl}/rest/v1/${spec.table}?select=*&limit=" + str(limit), headers={`,
+    '        "apikey": "<PUBLIC_ANON_KEY>",',
+    '        "Authorization": f"Bearer {access_token}",',
+    "    })",
+    "    with urlopen(req) as resp:",
+    "        return json.loads(resp.read().decode('utf-8'))",
+  ].join("\n");
+}
+
+export function generateGoClientSnippet(spec: CodegenTableSpec, apiUrl: string): string {
+  const pascal = toPascalCase(spec.table);
+  const fields = spec.columns.map((c) => {
+    const goTy = mapPgTypeToGo(c.type);
+    const typeExpr = c.nullable && goTy !== "map[string]any" ? `*${goTy}` : goTy;
+    const omit = c.nullable ? ",omitempty" : "";
+    return `\t${toPascalCase(c.name)} ${typeExpr} \`json:"${c.name}${omit}"\``;
+  });
+
+  return [
+    "package client",
+    "",
+    "import (",
+    '\t"context"',
+    '\t"encoding/json"',
+    '\t"net/http"',
+    ")",
+    "",
+    `type ${pascal} struct {`,
+    ...fields,
+    "}",
+    "",
+    `func List${pascal}(ctx context.Context, accessToken string) ([]${pascal}, error) {`,
+    `\treq, err := http.NewRequestWithContext(ctx, http.MethodGet, "${apiUrl}/rest/v1/${spec.table}?select=*&limit=50", nil)`,
+    "\tif err != nil { return nil, err }",
+    '\treq.Header.Set("apikey", "<PUBLIC_ANON_KEY>")',
+    '\treq.Header.Set("Authorization", "Bearer "+accessToken)',
+    "\tresp, err := http.DefaultClient.Do(req)",
+    "\tif err != nil { return nil, err }",
+    "\tdefer resp.Body.Close()",
+    `\tvar rows []${pascal}`,
+    "\treturn rows, json.NewDecoder(resp.Body).Decode(&rows)",
+    "}",
+  ].join("\n");
+}
+
+export function generateFlutterClientSnippet(spec: CodegenTableSpec, apiUrl: string): string {
+  const pascal = toPascalCase(spec.table);
+  const fields = spec.columns.map(
+    (c) => `  final ${mapPgTypeToDart(c.type)}${c.nullable ? "?" : ""} ${toCamelCase(c.name)};`,
+  );
+  const ctorParams = spec.columns.map(
+    (c) => `    ${c.nullable ? "" : "required "}this.${toCamelCase(c.name)},`,
+  );
+  const fromJson = spec.columns.map((c) => {
+    const dt = mapPgTypeToDart(c.type);
+    return `    ${toCamelCase(c.name)}: json['${c.name}'] as ${dt}${c.nullable ? "?" : ""},`;
+  });
+
+  return [
+    "import 'dart:convert';",
+    "import 'package:http/http.dart' as http;",
+    "",
+    `class ${pascal} {`,
+    ...fields,
+    "",
+    `  const ${pascal}({`,
+    ...ctorParams,
+    "  });",
+    "",
+    `  factory ${pascal}.fromJson(Map<String, dynamic> json) => ${pascal}(`,
+    ...fromJson,
+    "  );",
+    "}",
+    "",
+    `Future<List<${pascal}>> list${pascal}(String accessToken) async {`,
+    `  final res = await http.get(`,
+    `    Uri.parse('${apiUrl}/rest/v1/${spec.table}?select=*&limit=50'),`,
+    "    headers: {'apikey': '<PUBLIC_ANON_KEY>', 'Authorization': 'Bearer $accessToken'},",
+    "  );",
+    `  final list = jsonDecode(res.body) as List<dynamic>;`,
+    `  return list.map((e) => ${pascal}.fromJson(e as Map<String, dynamic>)).toList();`,
+    "}",
+  ].join("\n");
+}

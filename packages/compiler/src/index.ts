@@ -278,3 +278,101 @@ export type {
 } from "./data-catalog-generators";
 export { parseDatabaseContractManifest } from "./database-contract-manifest";
 export type { DatabaseContractManifest } from "./database-contract-manifest";
+export { lintRlsIndexes, extractPredicateColumnsFromRlsExpr } from "./rls-index-lint";
+export type {
+  LintRlsIndexesInput,
+  RlsIndexLintCatalogModelLike,
+  RlsIndexLintIndexInput,
+  RlsIndexLintPolicyInput,
+} from "./rls-index-lint";
+export { renderAsyncApi, diffAsyncApiDocuments, formatAsyncApiDiff } from "./asyncapi";
+export type {
+  AsyncApiChannel,
+  AsyncApiDiffChange,
+  AsyncApiDiffResult,
+  AsyncApiDocument,
+  AsyncApiMessage,
+  AsyncApiOperation,
+  AsyncApiOptions,
+} from "./asyncapi";
+export { generateMultiLangClient } from "./multi-lang-client";
+export type {
+  GeneratedMultiLangClient,
+  GenerateMultiLangClientOptions,
+  MultiLangTarget,
+} from "./multi-lang-client";
+export {
+  SupaCloudLanguageServer,
+  encodeLspFrame,
+  renderExpandedStaticPipeline,
+  startStdioLanguageServer,
+} from "./lsp";
+export type {
+  JsonRpcNotification,
+  JsonRpcRequest,
+  JsonRpcResponse,
+  LspAnalysisResult,
+  SupaCloudLanguageServerOptions,
+} from "./lsp";
+export {
+  lintAspectUsage,
+  lintEffectErrorExhaustiveness,
+  lintSqlAgainstCatalog,
+} from "./deep-diagnostics";
+export {
+  diffDataCatalogSchema,
+  diffProjectContracts,
+  diffRlsPolicies,
+  formatContractDiffReport,
+} from "./contract-diff";
+export type {
+  ContractDiffChange,
+  ContractDiffReport,
+  ContractDiffSurface,
+  DiffProjectContractsInput,
+  RlsPolicySnapshot,
+  SemVerBumpKind,
+} from "./contract-diff";
+export { lintArchitectureRules, lintEnvContract } from "./architecture-governance";
+export type {
+  ArchitectureRule,
+  EnvSchemaConfig,
+  EnvVarRule,
+  SourceTextFile,
+} from "./architecture-governance";
+export {
+  SQL_PREPARE_DIAGNOSTIC_CODES,
+  extractStaticSqlQueriesFromSource,
+  hashSqlQuery,
+  normalizeSqlForPrepareHash,
+  verifySqlQueriesAgainstPostgres,
+} from "./sql-prepare-verify";
+export type {
+  SqlPrepareCacheDocument,
+  SqlPrepareCacheEntry,
+  SqlPrepareColumnMeta,
+  SqlPrepareExecutor,
+  SqlPrepareQuerySpec,
+  SqlPrepareResult,
+  SqlSourceFileInput,
+} from "./sql-prepare-verify";
+export {
+  PII_CODEGEN_DIAGNOSTIC_CODES,
+  compilePiiRedactor,
+  renderPiiRedactorsModule,
+} from "./pii-codegen";
+export type { PiiRedactorSpec } from "./types";
+export type {
+  CompiledPiiRedactorArtifact,
+  PiiFieldRule,
+  PiiFieldStrategy,
+} from "./pii-codegen";
+export {
+  buildHealthCheckGraph,
+  renderHealthGraphModule,
+} from "./health-graph";
+export type {
+  HealthCheckGraph,
+  HealthIndicatorKind,
+  HealthIndicatorSpec,
+} from "./health-graph";

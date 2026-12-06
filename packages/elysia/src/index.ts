@@ -2034,3 +2034,12 @@ export type {
   WorkerState,
   WorkerTransport,
 } from "./worker";
+export { createHealthProbePlugin } from "./health-probe";
+export type {
+  HealthCheckGraphLike,
+  HealthIndicatorCheckResult,
+  HealthIndicatorCheckStatus,
+  HealthIndicatorLike,
+  HealthProbeFn,
+  HealthProbePluginOptions,
+} from "./health-probe";

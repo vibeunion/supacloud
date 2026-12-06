@@ -13,6 +13,7 @@
     ShieldCheck,
     TrendingUp,
   } from "lucide-svelte";
+  import ProjectPulsePanel from "$lib/components/ProjectPulsePanel.svelte";
 
   const projectRef = $derived(page.params.ref);
 
@@ -97,6 +98,10 @@
     <h1 class="text-2xl font-bold">{$t("Reports.title")}</h1>
     <p class="mt-1 text-sm text-muted-foreground">{$t("Reports.subtitle")}</p>
   </div>
+
+  {#if projectRef}
+    <ProjectPulsePanel {projectRef} />
+  {/if}
 
   <section class="space-y-3">
     <div>

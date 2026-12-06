@@ -196,3 +196,57 @@ export function renderLiteTraceWaterfallHtml(tracesApiPath = '/_supacloud/traces
 </body>
 </html>`
 }
+
+/**
+ * Browser-safe parser ingesting OTLP JSON (`POST /v1/traces`) batches into {@link TraceBuffer}.
+ */
+export function ingestOtlpJsonToTraceBuffer(payload: unknown, traceBuffer: TraceBuffer): number {
+  if (!payload || typeof payload !== 'object') return 0
+  const root = payload as { resourceSpans?: unknown[] }
+  if (!Array.isArray(root.resourceSpans)) return 0
+  let accepted = 0
+
+  for (const rs of root.resourceSpans) {
+    if (!rs || typeof rs !== 'object') continue
+    const rsObj = rs as {
+      resource?: { attributes?: Array<{ key?: string; value?: { stringValue?: string } }> }
+      scopeSpans?: unknown[]
+    }
+    const serviceAttr =
+      rsObj.resource?.attributes?.find((a) => a.key === 'service.name')?.value?.stringValue ?? 'apphost'
+    for (const ss of rsObj.scopeSpans ?? []) {
+      if (!ss || typeof ss !== 'object') continue
+      const ssObj = ss as { spans?: unknown[] }
+      for (const sp of ssObj.spans ?? []) {
+        if (!sp || typeof sp !== 'object') continue
+        const s = sp as {
+          traceId?: string
+          spanId?: string
+          parentSpanId?: string
+          name?: string
+          startTimeUnixNano?: string | number
+          endTimeUnixNano?: string | number
+          status?: { code?: number }
+        }
+        if (typeof s.traceId !== 'string' || typeof s.spanId !== 'string') continue
+        const startMs = s.startTimeUnixNano ? Number(BigInt(String(s.startTimeUnixNano)) / 1_000_000n) : Date.now()
+        const endMs = s.endTimeUnixNano ? Number(BigInt(String(s.endTimeUnixNano)) / 1_000_000n) : startMs + 1
+        traceBuffer.push({
+          traceId: s.traceId,
+          spanId: s.spanId,
+          parentSpanId: s.parentSpanId ?? null,
+          name: `[${serviceAttr}] ${s.name ?? 'span'}`,
+          layer: 'http',
+          method: 'OTLP',
+          path: s.name ?? 'span',
+          status: s.status?.code === 2 ? 500 : 200,
+          startTimeMs: startMs,
+          endTimeMs: endMs,
+          durationMs: Math.max(0.05, endMs - startMs),
+        })
+        accepted += 1
+      }
+    }
+  }
+  return accepted
+}

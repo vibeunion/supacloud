@@ -18,6 +18,10 @@
   import {
     loadApplicationDevelopment, type ApplicationDevelopmentResponse,
   } from "$lib/application-development";
+  import ApplicationArchitectureGraph from "$lib/components/ApplicationArchitectureGraph.svelte";
+  import ApplicationSandboxDrawer from "$lib/components/ApplicationSandboxDrawer.svelte";
+  import CommandLedgerInspector, { type CommandMetricsMap } from "$lib/components/CommandLedgerInspector.svelte";
+  import type { ArchGraphNode } from "$lib/application-graph";
 
   type PreviewRecord = {
     preview_id: string; status: string; release_id: string; branch_name: string;
@@ -57,6 +61,11 @@
   let previewState = $state("idle");
   let previewMutation = $state(false);
   let selectedTopologyNode = $state<{ kind: "route" | "command" | "job" | "module" | "resource"; key: string } | null>(null);
+  let topologyViewMode = $state<"graph" | "list">("graph");
+  let commandMetrics = $state<CommandMetricsMap>({});
+  let sandboxOpen = $state(false);
+  let sandboxNode = $state<ArchGraphNode | null>(null);
+  let ledgerRevision = $state(0);
   const scope = $derived({
     ref: page.params.ref ?? "",
     application: page.url.searchParams.get("application") ?? "",
@@ -508,19 +517,40 @@
             { label: $t("Applications.jobs"), value: development.context.jobs.length },
             { label: $t("Applications.resources"), value: development.context.resources.length },
           ]} />
-          <div class="space-y-2 rounded-lg border bg-muted/20 p-3">
+          <div class="space-y-3 rounded-lg border bg-muted/20 p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-semibold">{$t("Applications.topology_title")}</h3>
                 <p class="text-xs text-muted-foreground">{$t("Applications.topology_hint")}</p>
               </div>
-              {#if selectedTopologyNode}
-                <button type="button" onclick={() => { selectedTopologyNode = null; }} class="rounded border bg-background px-2 py-1 text-xs hover:bg-muted">
-                  {$t("Applications.topology_clear")}
-                </button>
-              {/if}
+              <div class="flex items-center gap-2">
+                <div class="inline-flex rounded-md border bg-background p-0.5 text-xs">
+                  <button type="button" onclick={() => { topologyViewMode = "graph"; }} class="rounded px-2 py-1 {topologyViewMode === 'graph' ? 'bg-brand text-white' : 'text-muted-foreground hover:text-foreground'}">
+                    {$t("Applications.topology_view_graph")}
+                  </button>
+                  <button type="button" onclick={() => { topologyViewMode = "list"; }} class="rounded px-2 py-1 {topologyViewMode === 'list' ? 'bg-brand text-white' : 'text-muted-foreground hover:text-foreground'}">
+                    {$t("Applications.topology_view_list")}
+                  </button>
+                </div>
+                {#if selectedTopologyNode}
+                  <button type="button" onclick={() => { selectedTopologyNode = null; }} class="rounded border bg-background px-2 py-1 text-xs hover:bg-muted">
+                    {$t("Applications.topology_clear")}
+                  </button>
+                {/if}
+              </div>
             </div>
-            <div class="grid gap-3 md:grid-cols-4">
+            {#if topologyViewMode === "graph"}
+              <ApplicationArchitectureGraph
+                context={development.context}
+                {commandMetrics}
+                bind:selectedNode={selectedTopologyNode}
+                onTestNode={(node) => {
+                  sandboxNode = node;
+                  sandboxOpen = true;
+                }}
+              />
+            {:else}
+              <div class="grid gap-3 md:grid-cols-4">
               <div class="space-y-1.5">
                 <div class="text-[11px] font-semibold uppercase text-muted-foreground">{$t("Applications.routes")}</div>
                 {#each development.context.routes as route (`topo-route:${route.method}:${route.path}`)}
@@ -567,6 +597,7 @@
                 {/each}
               </div>
             </div>
+            {/if}
           </div>
           <div class="space-y-2">
             <h3 class="text-sm font-semibold">{$t("Applications.relationships")}</h3>
@@ -620,6 +651,19 @@
           {/if}
         {/if}
       </section>
+    {/if}
+    {#if scope.ref}
+      <CommandLedgerInspector
+        projectRef={scope.ref}
+        refreshTrigger={ledgerRevision}
+        onMetricsLoaded={(metrics) => { commandMetrics = metrics; }}
+      />
+      <ApplicationSandboxDrawer
+        bind:open={sandboxOpen}
+        projectRef={scope.ref}
+        node={sandboxNode}
+        onExecuted={() => { ledgerRevision += 1; }}
+      />
     {/if}
   {/if}
 </PagePattern>

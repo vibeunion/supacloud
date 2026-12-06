@@ -151,6 +151,26 @@ export interface BackendConfig {
   authEnabled?: boolean
   /** Start Realtime and background services. Disable for short-lived maintenance commands. Default true. */
   startRuntimeServices?: boolean
+  /** Optional local multi-process AppHost handle surfaced in Studio and stopped on close(). */
+  appHost?: AppHostRuntimeHandle
+}
+
+export interface AppHostServiceSnapshotLike {
+  readonly name: string
+  readonly command: string
+  readonly args: readonly string[]
+  readonly cwd: string
+  readonly status: 'stopped' | 'starting' | 'running' | 'crashed'
+  readonly pid: number | null
+  readonly restarts: number
+  readonly exitCode: number | null
+  readonly recentLogs: readonly string[]
+}
+
+export interface AppHostRuntimeHandle {
+  snapshot(): AppHostServiceSnapshotLike[]
+  restartService(name: string): Promise<boolean>
+  stopAll(): Promise<void>
 }
 
 /** A rendered outbound email (OTP code, magic link, recovery, etc.). */

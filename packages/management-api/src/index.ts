@@ -113,6 +113,12 @@ async function getEmbeddedAssets() {
   return _embeddedAssets;
 }
 
+let isManagementDraining = false;
+
+export function setManagementDrainingForTest(draining: boolean): void {
+  isManagementDraining = draining;
+}
+
 const STUDIO_COMPAT_NOT_FOUND = { message: "Route not found", code: "404" };
 
 function isStudioCompatibilityRequest(request: Request): boolean {
@@ -465,8 +471,13 @@ const app = new Elysia({ strictPath: false })
     }
   })
 
-  // Health check (no auth required)
-  .get("/health", () => ({ status: "ok", timestamp: new Date().toISOString() }))
+  // Health check (no auth required) — flips to 503 draining during graceful shutdown
+  .get("/health", () => {
+    if (isManagementDraining) {
+      return status(503, { status: "draining", timestamp: new Date().toISOString() });
+    }
+    return { status: "ok", timestamp: new Date().toISOString() };
+  })
   .get("/version", () => ({
     version: pkg.version || "unknown",
     environment: process.env.NODE_ENV || "production",
@@ -1581,6 +1592,9 @@ async function bootstrap() {
     const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
     postgresMajorUpgradeService.startWorker();
 
+    const { startConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+    startConfiguredPgWakeProxy();
+
     await ensureEdgeFunctionLogsForExistingProjects();
 
     if (config.edgeRuntimeMode === "embedded") {
@@ -1623,7 +1637,8 @@ export function startManagementApi(): void {
   void runBootstrapOrExit(bootstrap);
 
   const shutdown = async (signal: string) => {
-    logger.info(`\nReceived ${signal}. Gracefully shutting down...`);
+    isManagementDraining = true;
+    logger.info(`\nReceived ${signal}. Gracefully shutting down (draining ready health probes)...`);
     try {
       const { taskWorker } = await import("./services/task.worker");
       taskWorker.stop();
@@ -1675,6 +1690,8 @@ export function startManagementApi(): void {
       postgresMajorUpgradeService.stopWorker();
       const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
       jitDatabaseAccessService.stopGateway();
+      const { stopConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+      stopConfiguredPgWakeProxy();
     } catch (e: unknown) {
       logger.debug("[index] suppressed error", {
         error: e instanceof Error ? e.message : String(e),

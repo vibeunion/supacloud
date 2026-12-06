@@ -55,6 +55,14 @@ function evidence(ref: string, app: string, env: string) {
     },
   };
 }
+function commandLedger(ref: string) {
+  return {
+    installed: true,
+    project_ref: ref,
+    summary: { total: 0, confirmed: 0, rejected: 0, pending: 0, unknown: 0 },
+    items: [],
+  };
+}
 function network(handler: (url: string, init: RequestInit) => Promise<Response>) {
   globalThis.fetch = Object.assign(async (url: RequestInfo | URL, init: RequestInit = {}) =>
     handler(String(url), init), originalFetch);
@@ -89,15 +97,16 @@ try {
   network(async (url, init) => {
     urls.push(url);
     if (url.includes("/demo/")) { signals.push(init.signal!); return late.promise; }
+    if (url.includes("/command-ledger")) return Response.json(commandLedger("other"));
     if (url.endsWith("/runtime")) return Response.json({ error: "private-error" }, { status: 503 });
     if (url.endsWith("/deployment-evidence")) return Response.json(evidence("other", "next-app", "prod"));
     return Response.json(inventory("other", "next-app", url.includes("cursor=") ? b : a,
       url.includes("cursor=") ? null : a));
   });
   component = mount(Dashboard, { target });
-  await eventually(() => strictEqual(signals.length, 6));
+  await eventually(() => strictEqual(signals.length, 7));
   ok(document.querySelector('[data-svadmin-content-page="application-runtime"]'));
-  strictEqual(document.querySelectorAll('[data-svadmin-data-state="loading"]').length, 5);
+  strictEqual(document.querySelectorAll('[data-svadmin-data-state="loading"]').length, 6);
   page.params.ref = "other";
   page.url = new URL("http://localhost/project/other/applications?application=next-app&environment=prod");
   await eventually(() => ok(text().includes(a)));
@@ -117,7 +126,9 @@ try {
   await eventually(() => ok(text().includes(a)));
   strictEqual(button("Previous").disabled, true);
 
-  network(async url => url.endsWith("/runtime")
+  network(async url => url.includes("/command-ledger")
+    ? Response.json(commandLedger("other"))
+    : url.endsWith("/runtime")
     ? Response.json(runtime("other", "next-app", "prod"))
     : url.endsWith("/deployment-evidence") ? Response.json(evidence("other", "next-app", "prod"))
     : new Response("{"));
@@ -129,6 +140,7 @@ try {
 
   network(async url => {
     urls.push(url);
+    if (url.includes("/command-ledger")) return Response.json(commandLedger("other"));
     if (url.endsWith("/runtime")) return Response.json(runtime("other", "next-app", "prod"));
     if (url.includes("/development")) return Response.json(development("other", "next-app"));
     if (url.endsWith("/deployment-evidence")) return Response.json(evidence("other", "next-app", "prod"));
@@ -152,6 +164,7 @@ try {
   const developmentSignals: AbortSignal[] = [];
   network(async (url, init) => {
     if (url.includes("/development")) { developmentSignals.push(init.signal!); return pendingDevelopment.promise; }
+    if (url.includes("/command-ledger")) return Response.json(commandLedger("third"));
     if (url.endsWith("/runtime")) return Response.json(runtime("third", "third-app", "prod"));
     if (url.endsWith("/deployment-evidence")) return Response.json(evidence("third", "third-app", "prod"));
     return Response.json(inventory("third", "third-app", b));
@@ -187,6 +200,7 @@ try {
   let emptyReads = 0;
   network(async url => {
     emptyReads += 1;
+    if (url.includes("/command-ledger")) return Response.json(commandLedger("third"));
     if (url.endsWith("/runtime")) return Response.json(runtime("third", "selected-app", "prod"));
     if (url.endsWith("/deployment-evidence")) return Response.json({
       project_ref: "third", application_id: "selected-app", environment_id: "prod", evidence: null,
@@ -203,7 +217,7 @@ try {
   await eventually(() => ok(text().includes("No stored releases")));
   strictEqual(page.url.searchParams.get("application"), "selected-app");
   strictEqual(page.url.searchParams.get("environment"), "prod");
-  strictEqual(emptyReads, 6);
+  strictEqual(emptyReads, 7);
   ok(section("Stored releases").querySelector('[data-svadmin-data-state="empty"]'));
   ok(section("Application previews").querySelector('[data-svadmin-data-state="empty"]'));
   strictEqual(button("Create preview").disabled, true);
@@ -212,6 +226,7 @@ try {
   const writes: RequestInit[] = [];
   network(async (url, init) => {
     if (init.method === "POST") { writes.push(init); return pendingPreview.promise; }
+    if (url.includes("/command-ledger")) return Response.json(commandLedger("third"));
     if (url.endsWith("/runtime")) return Response.json(runtime("third", "selected-app", "prod"));
     if (url.endsWith("/deployment-evidence")) return Response.json(evidence("third", "selected-app", "prod"));
     if (url.includes("/releases?")) return Response.json(inventory("third", "selected-app"));
