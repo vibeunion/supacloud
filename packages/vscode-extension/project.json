@@ -1,0 +1,6 @@
+{
+  "name": "supacloud-vscode",
+  "tags": ["scope:tooling", "type:extension"],
+  "projectType": "application",
+  "sourceRoot": "packages/vscode-extension/src"
+}
