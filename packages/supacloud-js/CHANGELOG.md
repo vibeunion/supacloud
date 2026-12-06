@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.49.1](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.49.0...supacloud-js-v0.49.1) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @supabase/supabase-js in /packages/supacloud-js ([#2938](https://github.com/vibeunion/supacloud/issues/2938)) ([bc9d78f](https://github.com/vibeunion/supacloud/commit/bc9d78fdc19117ff9ff96141361b518329923e60))
+* **deps-dev:** bump svelte in /packages/supacloud-js ([#2934](https://github.com/vibeunion/supacloud/issues/2934)) ([778ba35](https://github.com/vibeunion/supacloud/commit/778ba354561b1302ea34bf2b0c395720124dbd6e))
+
 ## [0.49.0](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.48.7...supacloud-js-v0.49.0) (2026-11-29)
 
 

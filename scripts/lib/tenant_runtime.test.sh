@@ -20,7 +20,7 @@ if grep -Fq 'POSTRUST_X86_64_SHA256="f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b2
     exit 1
 fi
 grep -Fq 'Postrust v3.4.0 publishes no official linux/arm64 image' "$RUNTIME_SCRIPT"
-grep -Fq 'v2.198.0' "$RUNTIME_SCRIPT"
+grep -Fq 'v2.199.0' "$RUNTIME_SCRIPT"
 grep -Fq 'GOTRUE_EXPERIMENTAL_PROVIDER_LINKING_DOMAINS' "$RUNTIME_SCRIPT"
 grep -Fq 'run the explicit SupaCloud installer/upgrade' "$RUNTIME_SCRIPT"
 
@@ -274,7 +274,7 @@ unset GOTRUE_EXPERIMENTAL_PROVIDERS_WITH_OWN_LINKING_DOMAIN
 )
 
 fake_gotrue="$tmp_dir/gotrue"
-printf '#!/bin/sh\n[ "$1" = version ] && printf "v2.198.0\\n"\n' > "$fake_gotrue"
+printf '#!/bin/sh\n[ "$1" = version ] && printf "v2.199.0\\n"\n' > "$fake_gotrue"
 chmod 755 "$fake_gotrue"
 GOTRUE_BIN="$fake_gotrue"
 ensure_gotrue

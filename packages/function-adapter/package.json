@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/function-adapter",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Fetch-based adapters for SupaCloud Edge Functions",
   "type": "module",
   "main": "./dist/index.js",
@@ -50,11 +50,11 @@
     "source-map-js": "^1.2.2"
   },
   "devDependencies": {
-    "@sveltejs/kit": "3.2.0",
+    "@sveltejs/kit": "3.4.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@types/bun": "^1.4.5",
     "svelte": "^5.57.2",
     "vite": "^8.3.4",
-    "typescript": "7.1.0-beta"
+    "typescript": "6.0.3"
   }
 }

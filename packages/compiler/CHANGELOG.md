@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.67.3](https://github.com/vibeunion/supacloud/compare/compiler-v0.67.2...compiler-v0.67.3) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps:** bump elysia from 2.0.0-rc.4 to 2.0.0-rc.6 in /packages/edge-runtime ([#2936](https://github.com/vibeunion/supacloud/issues/2936)) ([dce7a32](https://github.com/vibeunion/supacloud/commit/dce7a326cea373bc4dc54778935fb3948649a92f))
+
 ## [0.67.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.67.1...compiler-v0.67.2) (2026-12-03)
 
 

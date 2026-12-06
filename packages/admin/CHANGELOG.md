@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.2](https://github.com/vibeunion/supacloud/compare/admin-v0.35.1...admin-v0.35.2) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps:** bump elysia from 2.0.0-rc.4 to 2.0.0-rc.6 in /packages/edge-runtime ([#2936](https://github.com/vibeunion/supacloud/issues/2936)) ([dce7a32](https://github.com/vibeunion/supacloud/commit/dce7a326cea373bc4dc54778935fb3948649a92f))
+
 ## [0.35.1](https://github.com/vibeunion/supacloud/compare/admin-v0.35.0...admin-v0.35.1) (2026-12-03)
 
 
