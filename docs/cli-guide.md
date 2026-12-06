@@ -817,6 +817,22 @@ integer numeric `version`; `edge_functions source` prints exactly
 `{ "code": "..." }`. Release automation uses `source --version <N>` rather than
 the moving active source endpoint.
 
+#### Bind a Function Database
+
+Store the least-privileged PostgreSQL login URL as a project secret, then pass
+its **name** to `edge_functions deploy` with `--database-secret APP_ORDERS_DATABASE_URL`.
+No `--capabilities` JSON is needed to declare the database credential. If the
+Function also needs the project API, add `--project-api true`. This grants the
+service-role key, which bypasses RLS, so use it only for trusted Functions.
+Use Edge Runtime `0.39.2` and Management API `0.138.4` or later; upgrade before
+storing the credential on a legacy instance.
+
+On redeploy, the CLI keeps the capabilities of the observed activation unless
+you supply `--capabilities` explicitly. `--project-api false` revokes that
+binding. When switching from unscoped legacy injection, declare any additional
+custom secrets the Function uses in `--capabilities` as well; they are not
+automatically included.
+
 ### Deliberately excluded
 
 - Server installation

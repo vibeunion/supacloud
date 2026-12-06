@@ -1115,6 +1115,111 @@ describe("edge_functions CLI tool", () => {
         }
     });
 
+    test.each([
+        [undefined, undefined],
+        [true, ["pgredis", "project_api"]],
+    ] as const)("deploys a new Function with a scoped database secret (project_api=%j)", async (projectApi, bindings) => {
+        const code = "export default { fetch: () => new Response('ok') };";
+        const { schema, callback } = captureEdgeFunctionsTool({
+            post: async (_path: string, body: Record<string, unknown>) => {
+                expect(body.capabilities).toEqual({
+                    secrets: ["APP_ORDERS_DATABASE_URL"],
+                    ...(bindings ? { bindings } : {}),
+                });
+                const receipt = confirmedFunctionMutation("orders");
+                return {
+                    ...receipt,
+                    data: {
+                        ...receipt.data,
+                        previous_active_version: "absent",
+                        expected_activation_id: "legacy",
+                        config: { ...receipt.data.config, capabilities: body.capabilities },
+                    },
+                };
+            },
+        });
+        const response = await callback(parseToolArguments(schema, {
+            action: "deploy",
+            ref: "proj",
+            slug: "orders",
+            code,
+            "expected-active-version": "absent",
+            "expected-activation-id": "legacy",
+            "database-secret": "APP_ORDERS_DATABASE_URL",
+            ...(projectApi === undefined ? {} : { "project-api": projectApi }),
+        }));
+        expect(JSON.parse(response.content[0].text)).toMatchObject({ ok: true, active_version: "4" });
+    });
+
+    test("adds a database secret to the observed Function policy without dropping unrelated restrictions", async () => {
+        const receipt = confirmedFunctionMutation("orders");
+        const policy = {
+            secrets: ["ORDERS_ISSUER"],
+            outbound_hosts: ["id.example.com"],
+            bindings: ["project_api"],
+            background: false,
+        };
+        const { callback } = captureEdgeFunctionsTool({
+            get: async (path: string) => {
+                expect(path).toBe("/v1/projects/proj/functions/orders/config");
+                return {
+                    ok: true,
+                    data: {
+                        project_ref: "proj", slug: "orders", active_version: "3", version: "3",
+                        activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true, background_routes: [],
+                        capabilities: policy,
+                    },
+                };
+            },
+            post: async (_path: string, body: Record<string, unknown>) => {
+                expect(body.capabilities).toEqual({
+                    ...policy, secrets: ["ORDERS_ISSUER", "APP_ORDERS_DATABASE_URL"], bindings: [],
+                });
+                expect(body.expected_activation_id).toBe(EXPECTED_ACTIVATION_ID);
+                return { ...receipt, data: { ...receipt.data, config: { ...receipt.data.config, capabilities: body.capabilities } } };
+            },
+        });
+        const response = await callback({
+            action: "deploy",
+            ref: "proj",
+            slug: "orders",
+            code: "export default { fetch: () => new Response('ok') };",
+            "expected-active-version": "3",
+            "expected-activation-id": EXPECTED_ACTIVATION_ID,
+            "database-secret": "APP_ORDERS_DATABASE_URL",
+            "project-api": false,
+        });
+        expect(JSON.parse(response.content[0].text)).toMatchObject({ ok: true, active_version: "4" });
+    });
+
+    test("does not deploy if the Function activation changed before reading database binding defaults", async () => {
+        const { callback } = captureEdgeFunctionsTool({
+            get: async () => ({
+                ok: true,
+                data: {
+                    project_ref: "proj", slug: "orders", active_version: "3", version: "3",
+                    activation_id: COMMITTED_ACTIVATION_ID, verify_jwt: true, background_routes: [],
+                },
+            }),
+        });
+        await expect(callback({
+            action: "deploy", ref: "proj", slug: "orders",
+            "expected-active-version": "3", "expected-activation-id": EXPECTED_ACTIVATION_ID,
+            "database-secret": "APP_ORDERS_DATABASE_URL",
+        })).rejects.toThrow("Function activation changed");
+    });
+
+    test("rejects a URL as a database secret without including its value in the error", async () => {
+        const { callback } = captureEdgeFunctionsTool({});
+        const url = "postgresql://user:password@localhost/app";
+        await expect(callback({ action: "deploy", "database-secret": url }))
+            .rejects.toThrow(/^'--database-secret' expects an APP_\*_DATABASE_URL secret name \(max 64 characters\), not a connection string$/);
+        await expect(callback({ action: "deploy", "project-api": true }))
+            .rejects.toThrow("'--project-api' requires '--database-secret'");
+        await expect(callback({ action: "deploy_manifest", "database-secret": "APP_ORDERS_DATABASE_URL" }))
+            .rejects.toThrow("'--database-secret' is not supported for 'deploy_manifest'");
+    });
+
     test("uploads a self-contained multi-file bundle directory without node_modules", async () => {
         const directory = mkdtempSync(join(tmpdir(), "supacloud-bundle-dir-"));
         mkdirSync(join(directory, "admin-console", "build"), { recursive: true });

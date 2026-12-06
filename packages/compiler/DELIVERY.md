@@ -161,12 +161,13 @@ the app and pool before returning. It does not bind a listener or provision a
 database login. An abort, cleanup failure or lost response does not prove
 rollback; reconcile with the existing operation key.
 
-Use a scoped login and allow-list the named secret in `capabilities.secrets`
-on the Function release. Deploy on an Edge Runtime that restricts application
-database secrets to explicitly bound Functions, including during preheat.
-If the same Function also uses the project data plane, request `project_api`
-in `capabilities.bindings` for the existing project URL and API keys. Use this
-profile only in a trusted runtime. The shared Edge Worker is not
+Use a scoped login. With [`edge_functions deploy`](../../docs/cli-guide.md#bind-a-function-database),
+pass the same name with `--database-secret`. If the Function also needs the
+project URL and API keys, add `--project-api true`. For direct release API
+clients, the equivalent config is the named secret in `capabilities.secrets`
+and, only when needed, `project_api` in `capabilities.bindings`. Deploy on an
+Edge Runtime that scopes application database secrets during preheat and execution.
+Use this profile only in a trusted runtime. The shared Edge Worker is not
 hard tenant isolation. Do not retain the database or use it for response-body
 streams or post-response work. `httpProfile: "function-data-plane"` checks for
 Function-only HTTP targets without declared direct DB bindings for projects
