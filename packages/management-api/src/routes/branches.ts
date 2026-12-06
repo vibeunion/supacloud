@@ -19,6 +19,12 @@ import {
   type BranchDataMode,
 } from "../services/branch.service";
 import type { BranchCloneStrategy } from "../services/branch-clone-backend";
+import {
+  executePitrBranchPlan,
+  PitrBranchUnavailableError,
+  PitrBranchValidationError,
+  planPitrBranchRecovery,
+} from "../services/pitr-branch.service";
 import { readAutoBranchingConfig } from "../services/auto-branching.service";
 import { postBranchPreviewPrComment } from "../services/git-pr-comment.service";
 import { resolveProjectApiUrl, resolveProjectStudioUrl } from "../utils/project-routing";
@@ -163,6 +169,51 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error(`[branches] failed to refresh snapshot template for ${params.ref}`, { error: message });
+      return status(500, { error: message });
+    }
+  })
+  .post("/pitr", {
+    body: t.Object({
+      branch_name: t.String(),
+      target_time: t.Optional(t.String()),
+      target_lsn: t.Optional(t.String()),
+      target_name: t.Optional(t.String()),
+      dry_run: t.Optional(t.Boolean()),
+    }),
+    detail: {
+      tags: ["branches"],
+      summary: "Plan or execute an isolated Point-in-Time Recovery (PITR) preview branch from WAL archives",
+    },
+  }, async ({ params, body }) => {
+    const parent = await projectRepository.findByRef(params.ref);
+    if (!parent) return status(404, { error: "Parent project not found" });
+    const parentCfg = normalizeProjectConfig(parent.config);
+    if (typeof parentCfg.parent_ref === "string" && parentCfg.parent_ref) {
+      return status(400, { error: "PITR branches can only be planned from a parent project" });
+    }
+    try {
+      const plan = planPitrBranchRecovery({
+        parentRef: params.ref,
+        parentDb: parent.db_name,
+        branchName: body.branch_name.trim(),
+        target: {
+          target_time: body.target_time,
+          target_lsn: body.target_lsn,
+          target_name: body.target_name,
+        },
+        dryRun: body.dry_run !== false,
+      });
+      const result = await executePitrBranchPlan(plan);
+      return result;
+    } catch (err: unknown) {
+      if (err instanceof PitrBranchValidationError) {
+        return status(400, { error: err.message });
+      }
+      if (err instanceof PitrBranchUnavailableError) {
+        return status(503, { error: err.message });
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      logger.error(`[branches] failed PITR branch plan for ${params.ref}`, { error: message });
       return status(500, { error: message });
     }
   })

@@ -81,6 +81,7 @@ export function renderLiteStudioHtml(options: LiteStudioUiOptions = {}): string 
       <button class="tab-btn" data-tab="sql" type="button">Tables &amp; SQL Runner</button>
       <button class="tab-btn" data-tab="traces" type="button">Trace Waterfall</button>
       <button class="tab-btn" data-tab="ledger" type="button">Command Receipts Ledger</button>
+      <button class="tab-btn" data-tab="services" type="button">AppHost Services</button>
     </nav>
 
     <section id="tab-overview" class="panel active">
@@ -127,6 +128,13 @@ export function renderLiteStudioHtml(options: LiteStudioUiOptions = {}): string 
       <div class="card">
         <div class="card-title">supacloud_commands.execution_receipts (+ execution_audit)</div>
         <div id="ledger-body" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <section id="tab-services" class="panel">
+      <div class="card">
+        <div class="card-title">Local AppHost Managed Processes</div>
+        <div id="services-root" class="muted">Loading…</div>
       </div>
     </section>
   </div>
@@ -315,11 +323,41 @@ export function renderLiteStudioHtml(options: LiteStudioUiOptions = {}): string 
         renderTable(body, data.items || []);
       }
 
+      async function loadServices() {
+        const res = await fetch(BASE + '/_supacloud/studio/api/services');
+        const data = await res.json();
+        const root = document.getElementById('services-root');
+        clearNode(root);
+        const services = data.services || [];
+        if (!services.length) {
+          root.appendChild(el('div', { className: 'muted', style: 'padding:12px;' }, 'No AppHost child processes configured. Pass --apphost or add supacloud.apphost.json.'));
+          return;
+        }
+        services.forEach((svc) => {
+          const card = el('div', { className: 'trace-group' });
+          const top = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;' });
+          top.appendChild(el('div', { className: 'mono' }, svc.name + ' · [' + svc.status + '] · pid=' + (svc.pid ?? '—') + ' · restarts=' + svc.restarts));
+          const btn = el('button', { className: 'btn', type: 'button' }, 'Restart');
+          btn.addEventListener('click', async () => {
+            await fetch(BASE + '/_supacloud/studio/api/services/' + encodeURIComponent(svc.name) + '/restart', { method: 'POST' });
+            void loadServices();
+          });
+          top.appendChild(btn);
+          card.appendChild(top);
+          if (svc.recentLogs && svc.recentLogs.length) {
+            const pre = el('pre', { className: 'mono muted', style: 'margin:0;max-height:140px;overflow:auto;white-space:pre-wrap;' }, svc.recentLogs.slice(-15).join('\n'));
+            card.appendChild(pre);
+          }
+          root.appendChild(card);
+        });
+      }
+
       function refreshCurrent() {
         if (currentTab === 'overview') void loadOverview();
         else if (currentTab === 'sql') { void loadTables(); }
         else if (currentTab === 'traces') void loadTraces();
         else if (currentTab === 'ledger') void loadLedger();
+        else if (currentTab === 'services') void loadServices();
       }
 
       document.getElementById('btn-refresh').addEventListener('click', refreshCurrent);

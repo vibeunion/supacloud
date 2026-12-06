@@ -85,7 +85,16 @@
     "smoke_passed_failed": "{passed} 通过 / {failed} 失败",
     "cleanup_pending": "待清理",
     "cleanup_done": "已清理",
-    "live_receipt_telemetry": "实时回执遥测"
+    "live_receipt_telemetry": "实时回执遥测",
+    "sandbox_open": "在沙箱中测试",
+    "sandbox_title": "交互式调用沙箱",
+    "sandbox_subtitle": "携带幂等操作键直接调试 Route 或 Command，并跳转链路瀑布流排障。",
+    "sandbox_role": "调用身份角色 Header",
+    "sandbox_regen_key": "重新生成幂等操作键",
+    "sandbox_bearer_optional": "可选 Bearer 令牌",
+    "sandbox_body": "JSON 请求体",
+    "sandbox_send": "发送请求",
+    "sandbox_inspect_trace": "查看链路追踪"
   },
   "GlobalDashboard": {
     "welcome": "欢迎回来，系统管理员",
@@ -1531,7 +1540,21 @@
     "post_pr_comment": "回写 PR 评论",
     "pr_comment_posted": "已将预览摘要评论发布到关联 PR/MR",
     "pr_comment_failed": "发布 PR 预览评论失败",
-    "view_pr_comment": "查看已发布的 PR 评论"
+    "view_pr_comment": "查看已发布的 PR 评论",
+    "snapshot_template_refresh": "刷新 FILE_COPY 快照模板",
+    "snapshot_template_done": "静态快照模板库已就绪：{db}",
+    "snapshot_template_failed": "刷新快照模板库失败",
+    "pitr_toggle": "PITR 时间点分支",
+    "pitr_title": "PITR 时间点恢复分支预演与创建",
+    "pitr_desc": "在不影响主库的前提下，按历史时间点、LSN 或还原点预演并隔离拉起临时恢复分支。",
+    "pitr_branch_name": "PITR 分支名",
+    "pitr_target_type": "恢复锚点类型",
+    "pitr_target_value": "目标时间 / LSN / 还原点名",
+    "pitr_preview_plan": "预演 PITR 恢复计划",
+    "pitr_plan_failed": "构建 PITR 分支计划失败",
+    "preview_seeding_enabled": "PR 预览库创建后自动执行 PII 脱敏与 Seeding 脚本",
+    "preview_seed_sql": "预览库 Seed SQL（克隆完成后执行）",
+    "preview_anonymize_json": "PII 列脱敏规则（JSON 数组）"
   },
   "QueryPerformance": {
     "title": "慢查询看板",
@@ -1864,7 +1887,19 @@
     "signed_up_at": "注册时间",
     "last_sign_in": "最后登录",
     "confirmed": "已验证",
-    "unconfirmed": "未验证"
+    "unconfirmed": "未验证",
+    "pulse_title": "Pulse 性能与异常聚合看板",
+    "pulse_subtitle": "自动聚合慢路由/慢查询、错误高频热点、疑似 N+1 查询循环与队列延迟压力。",
+    "pulse_spans": "采样 Span 总数",
+    "pulse_errors": "错误数与错误率",
+    "pulse_n_plus_one": "疑似 N+1 告警",
+    "pulse_queue_p95": "队列 p95 耗时",
+    "pulse_slow_ops": "Top 慢操作排行",
+    "pulse_empty": "当前窗口内暂无耗时样本。",
+    "pulse_error_hotspots": "高频异常热点",
+    "pulse_no_errors": "当前无运行期或 SQL 异常热点。",
+    "pulse_n_plus_one_title": "疑似 N+1 循环查询",
+    "pulse_no_n_plus_one": "未检测到同链路高频重复数据库查询。"
   },
   "RlsTester": {
     "page_title": "RLS 策略测试器 | SupaCloud",

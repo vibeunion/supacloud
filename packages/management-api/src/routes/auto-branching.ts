@@ -17,6 +17,7 @@ import {
   saveAutoBranchingConfig,
   type AutoBranchingConfig,
 } from "../services/auto-branching.service";
+import { PreviewSeedingValidationError } from "../services/preview-seeding.service";
 
 export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-branching" })
   .onBeforeHandle(async ({ params, request }) => {
@@ -51,6 +52,16 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
       preview_data_mode: t.Optional(t.Union([t.Literal("schema_only"), t.Literal("full_clone")])),
       clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone"), t.Literal("pg18_file_copy")])),
       post_pr_comments: t.Optional(t.Boolean()),
+      preview_seeding: t.Optional(t.Object({
+        enabled: t.Boolean(),
+        seed_sql: t.Optional(t.String()),
+        anonymize_columns: t.Optional(t.Array(t.Object({
+          schema: t.Optional(t.String()),
+          table: t.String(),
+          column: t.String(),
+          strategy: t.Union([t.Literal("email_hash"), t.Literal("phone_mask"), t.Literal("redact"), t.Literal("nullify")]),
+        }))),
+      })),
       webhook_secret: t.Optional(t.String()),
       git_token: t.Optional(t.String()),
     }),
@@ -78,11 +89,23 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
       preview_data_mode: input.preview_data_mode ?? current.preview_data_mode,
       clone_strategy: input.clone_strategy ?? current.clone_strategy,
       post_pr_comments: input.post_pr_comments ?? current.post_pr_comments,
+      ...(input.preview_seeding !== undefined
+        ? { preview_seeding: input.preview_seeding }
+        : current.preview_seeding
+          ? { preview_seeding: current.preview_seeding }
+          : {}),
       ...(nextSecret ? { webhook_secret: nextSecret } : {}),
       ...(nextGitToken ? { git_token: nextGitToken } : {}),
     };
 
-    await saveAutoBranchingConfig(params.ref, updated);
+    try {
+      await saveAutoBranchingConfig(params.ref, updated);
+    } catch (err: unknown) {
+      if (err instanceof PreviewSeedingValidationError) {
+        return status(400, { error: err.message });
+      }
+      throw err;
+    }
     return {
       project_ref: params.ref,
       config: sanitizeAutoBranchingConfig(updated),

@@ -26,7 +26,7 @@ import { WebhooksService, type WebhookDelivery } from './webhooks/service.js'
 import { CronService } from './cron/service.js'
 import { NetService, type NetDelivery } from './net/service.js'
 import { RetentionService } from './retention/service.js'
-import type { BackendConfig, Mailer, MigrationFile, RequestContext, SmsSender } from './types.js'
+import type { AppHostRuntimeHandle, BackendConfig, Mailer, MigrationFile, RequestContext, SmsSender } from './types.js'
 import { assertSecretsSafe, isNetworkExposed } from './security.js'
 import { GraphqlHandler, inspectGraphql, type GraphqlCapability } from './graphql.js'
 import { runtimeMode } from './functions/profile.js'
@@ -39,6 +39,7 @@ import {
   createLiteSpanId,
   createLiteTraceId,
   detectLiteLayer,
+  ingestOtlpJsonToTraceBuffer,
   parseLiteTraceparent,
   renderLiteTraceWaterfallHtml,
   type LiteTraceLayer,
@@ -127,6 +128,8 @@ export interface SupaCloudLiteBackend {
   smsInbox: SmsInbox | null
   /** Apply additional migrations at runtime. */
   migrate: (migrations: MigrationFile[], seedSql?: string) => Promise<string[]>
+  /** Attach a local multi-process AppHost handle after HTTP server startup. */
+  setAppHost: (handle: AppHostRuntimeHandle | null) => void
   /** Tear down every background service and close the database. Idempotent-safe to await once. */
   close: () => Promise<void>
 }
@@ -163,6 +166,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   const jwtExpiry = config.jwtExpiry ?? 3600
 
   // capture server logs and lightweight trace waterfall spans
+  let appHostHandle: AppHostRuntimeHandle | null = config.appHost ?? null
   const logs = new LogBuffer()
   const traces = new TraceBuffer(500)
   const baseLog = config.log ?? ((m: string) => console.log(m))
@@ -393,6 +397,25 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       )
     }
 
+    if (path === '/_supacloud/v1/traces' && req.method === 'POST') {
+      if (isNetworkExposed(config.host)) {
+        return withCors(
+          new Response(
+            JSON.stringify({ error: 'Local OTLP ingest is disabled on network-exposed hosts' }),
+            { status: 403, headers: { 'content-type': 'application/json' } }
+          )
+        )
+      }
+      const payload = await req.json().catch(() => null)
+      const accepted = ingestOtlpJsonToTraceBuffer(payload, traces)
+      return withCors(
+        new Response(JSON.stringify({ accepted }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+    }
+
     if (path === '/_supacloud/studio' || path.startsWith('/_supacloud/studio/')) {
       if (isNetworkExposed(config.host)) {
         return withCors(
@@ -400,6 +423,34 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             JSON.stringify({ error: 'Local Studio is disabled when listening on a network-exposed host' }),
             { status: 403, headers: { 'content-type': 'application/json' } }
           )
+        )
+      }
+      if (path === '/_supacloud/studio/api/services' && req.method === 'GET') {
+        const services = appHostHandle ? appHostHandle.snapshot() : []
+        return withCors(
+          new Response(JSON.stringify({ services }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      }
+      if (path.startsWith('/_supacloud/studio/api/services/') && path.endsWith('/restart') && req.method === 'POST') {
+        const prefixLen = '/_supacloud/studio/api/services/'.length
+        const serviceName = decodeURIComponent(path.slice(prefixLen, -'/restart'.length))
+        if (!appHostHandle) {
+          return withCors(
+            new Response(JSON.stringify({ error: 'AppHost is not configured' }), {
+              status: 404,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        const restarted = await appHostHandle.restartService(serviceName)
+        return withCors(
+          new Response(JSON.stringify({ restarted, name: serviceName }), {
+            status: restarted ? 200 : 404,
+            headers: { 'content-type': 'application/json' },
+          })
         )
       }
       if (path === '/_supacloud/studio' && req.method === 'GET') {
@@ -823,6 +874,9 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       }
       return applied
     },
+    setAppHost: (handle) => {
+      appHostHandle = handle
+    },
     close: () => {
       closePromise ??= (async () => {
         let firstError: unknown
@@ -833,6 +887,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             firstError ??= error
           }
         }
+        await stop(() => appHostHandle?.stopAll())
         await stop(() => auth.stop())
         await stop(() => cron.stop())
         await stop(() => net.stop())

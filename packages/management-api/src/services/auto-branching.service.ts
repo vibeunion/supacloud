@@ -24,6 +24,11 @@ import {
   probeBranchCloneCapabilities,
   type BranchCloneStrategy,
 } from "./branch-clone-backend";
+import {
+  applyPreviewSeeding,
+  validatePreviewSeedSql,
+  type PreviewSeedingConfig,
+} from "./preview-seeding.service";
 import { logger } from "../utils/logger";
 
 export type { BranchCloneStrategy };
@@ -39,6 +44,7 @@ export interface AutoBranchingConfig {
   preview_data_mode: BranchDataMode;
   clone_strategy: BranchCloneStrategy;
   post_pr_comments: boolean;
+  preview_seeding?: PreviewSeedingConfig;
   webhook_secret?: string;
   git_token?: string;
 }
@@ -97,6 +103,9 @@ export function readAutoBranchingConfig(
     preview_data_mode: raw.preview_data_mode === "full_clone" ? "full_clone" : "schema_only",
     clone_strategy: parseCloneStrategy(raw.clone_strategy),
     post_pr_comments: raw.post_pr_comments !== false,
+    ...(raw.preview_seeding && typeof raw.preview_seeding === "object"
+      ? { preview_seeding: raw.preview_seeding as PreviewSeedingConfig }
+      : {}),
     ...(typeof raw.webhook_secret === "string" && raw.webhook_secret ? { webhook_secret: raw.webhook_secret } : {}),
     ...(typeof raw.git_token === "string" && raw.git_token ? { git_token: decryptSecretIfNeeded(raw.git_token) } : {}),
   };
@@ -112,6 +121,9 @@ export function sanitizeAutoBranchingConfig(config: AutoBranchingConfig): Saniti
 }
 
 export function persistableAutoBranchingConfig(config: AutoBranchingConfig): AutoBranchingConfig {
+  if (config.preview_seeding?.seed_sql) {
+    validatePreviewSeedSql(config.preview_seeding.seed_sql);
+  }
   return {
     ...config,
     ...(config.git_token ? { git_token: encryptSecretIfNeeded(config.git_token) } : {}),
@@ -342,6 +354,27 @@ export async function processAutoBranchingFromPullRequest(
         cloneStrategy: autoConfig.clone_strategy,
       })
       .then(async () => {
+        if (autoConfig.preview_seeding?.enabled) {
+          try {
+            const branchRow = await projectRepository.findByRef(branchRef);
+            if (branchRow?.db_name) {
+              const { getProjectDb } = await import("../db");
+              const branchDb = getProjectDb(branchRow.db_name);
+              const seedRes = await applyPreviewSeeding({
+                dbName: branchRow.db_name,
+                config: autoConfig.preview_seeding,
+                executeSql: async (stmt) => {
+                  await branchDb.unsafe(stmt);
+                },
+              });
+              logger.info(`[auto-branching] preview seeding applied to ${branchRef}`, seedRes);
+            }
+          } catch (seedErr: unknown) {
+            logger.warn(`[auto-branching] preview seeding skipped for ${ref}/${branchRef}`, {
+              error: seedErr instanceof Error ? seedErr.message : String(seedErr),
+            });
+          }
+        }
         let commentUrl: string | undefined;
         if (autoConfig.post_pr_comments && autoConfig.git_token && event.prNumber) {
           try {

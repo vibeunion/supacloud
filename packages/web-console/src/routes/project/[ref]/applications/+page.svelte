@@ -19,7 +19,9 @@
     loadApplicationDevelopment, type ApplicationDevelopmentResponse,
   } from "$lib/application-development";
   import ApplicationArchitectureGraph from "$lib/components/ApplicationArchitectureGraph.svelte";
+  import ApplicationSandboxDrawer from "$lib/components/ApplicationSandboxDrawer.svelte";
   import CommandLedgerInspector, { type CommandMetricsMap } from "$lib/components/CommandLedgerInspector.svelte";
+  import type { ArchGraphNode } from "$lib/application-graph";
 
   type PreviewRecord = {
     preview_id: string; status: string; release_id: string; branch_name: string;
@@ -61,6 +63,9 @@
   let selectedTopologyNode = $state<{ kind: "route" | "command" | "job" | "module" | "resource"; key: string } | null>(null);
   let topologyViewMode = $state<"graph" | "list">("graph");
   let commandMetrics = $state<CommandMetricsMap>({});
+  let sandboxOpen = $state(false);
+  let sandboxNode = $state<ArchGraphNode | null>(null);
+  let ledgerRevision = $state(0);
   const scope = $derived({
     ref: page.params.ref ?? "",
     application: page.url.searchParams.get("application") ?? "",
@@ -535,7 +540,15 @@
               </div>
             </div>
             {#if topologyViewMode === "graph"}
-              <ApplicationArchitectureGraph context={development.context} {commandMetrics} bind:selectedNode={selectedTopologyNode} />
+              <ApplicationArchitectureGraph
+                context={development.context}
+                {commandMetrics}
+                bind:selectedNode={selectedTopologyNode}
+                onTestNode={(node) => {
+                  sandboxNode = node;
+                  sandboxOpen = true;
+                }}
+              />
             {:else}
               <div class="grid gap-3 md:grid-cols-4">
               <div class="space-y-1.5">
@@ -640,7 +653,17 @@
       </section>
     {/if}
     {#if scope.ref}
-      <CommandLedgerInspector projectRef={scope.ref} onMetricsLoaded={(metrics) => { commandMetrics = metrics; }} />
+      <CommandLedgerInspector
+        projectRef={scope.ref}
+        refreshTrigger={ledgerRevision}
+        onMetricsLoaded={(metrics) => { commandMetrics = metrics; }}
+      />
+      <ApplicationSandboxDrawer
+        bind:open={sandboxOpen}
+        projectRef={scope.ref}
+        node={sandboxNode}
+        onExecuted={() => { ledgerRevision += 1; }}
+      />
     {/if}
   {/if}
 </PagePattern>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "svelte-i18n";
   import { toast } from "svelte-sonner";
-  import { Check, Clipboard, ZoomIn, ZoomOut, RotateCcw } from "lucide-svelte";
+  import { Check, Clipboard, ZoomIn, ZoomOut, RotateCcw, Play } from "lucide-svelte";
   import type { DevelopmentContext } from "$lib/application-development";
   import {
     buildApplicationArchitectureGraph,
@@ -13,10 +13,12 @@
     context,
     commandMetrics = {},
     selectedNode = $bindable<{ kind: ArchGraphNode["kind"]; key: string } | null>(null),
+    onTestNode,
   }: {
     context: DevelopmentContext;
     commandMetrics?: Record<string, { total: number; confirmed: number; rejected: number; pending: number; unknown: number }>;
     selectedNode?: { kind: ArchGraphNode["kind"]; key: string } | null;
+    onTestNode?: (node: ArchGraphNode) => void;
   } = $props();
 
   function nodeMetrics(node: ArchGraphNode) {
@@ -192,6 +194,16 @@
         <div>
           <div class="font-mono text-sm font-semibold break-all">{selectedGraphNode.label}</div>
           <div class="text-[11px] text-muted-foreground">{selectedGraphNode.kind} · {selectedGraphNode.module || "platform"}</div>
+          {#if onTestNode && (selectedGraphNode.kind === "route" || selectedGraphNode.kind === "command")}
+            <button
+              type="button"
+              onclick={() => onTestNode(selectedGraphNode)}
+              class="mt-2 inline-flex items-center gap-1 rounded border border-brand/30 bg-brand/10 px-2.5 py-1 text-[11px] font-medium text-brand hover:bg-brand/20"
+            >
+              <Play class="h-3 w-3" />
+              {$t("Applications.sandbox_open")}
+            </button>
+          {/if}
         </div>
         <dl class="space-y-1 border-t pt-2">
           {#each Object.entries(selectedGraphNode.metadata) as [k, v] (k)}

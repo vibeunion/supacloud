@@ -45,3 +45,17 @@ export {
   type OtlpSpanRecord,
   type OtlpSpanStatusCode,
 } from "./otlp";
+export {
+  createInMemoryWorkflowCheckpointStore,
+  createWorkflowRunner,
+  defineDurableWorkflow,
+  type DurableWorkflowDefinition,
+  type WorkflowCheckpointStore,
+  type WorkflowExecutionResult,
+  type WorkflowRunState,
+  type WorkflowStatus,
+  type WorkflowStepContext,
+  type WorkflowStepDefinition,
+  type WorkflowStepRecord,
+  type WorkflowRunner,
+} from "./workflow";

@@ -22,7 +22,38 @@
   import { createQuery, createMutation, useQueryClient } from "@tanstack/svelte-query";
 
   type BranchDataMode = "schema_only" | "full_clone";
-  type CloneStrategy = "auto" | "pg_dump" | "zfs_clone" | "juicefs_clone";
+  type CloneStrategy = "auto" | "pg_dump" | "zfs_clone" | "juicefs_clone" | "pg18_file_copy";
+  type PiiAnonymizeStrategy = "email_hash" | "phone_mask" | "redact" | "nullify";
+
+  interface PreviewPiiColumnRule {
+    schema?: string;
+    table: string;
+    column: string;
+    strategy: PiiAnonymizeStrategy;
+  }
+
+  interface PreviewSeedingConfig {
+    enabled: boolean;
+    seed_sql?: string;
+    anonymize_columns?: PreviewPiiColumnRule[];
+  }
+
+  interface PitrBranchPlanResponse {
+    executed: boolean;
+    plan: {
+      parent_ref: string;
+      parent_db: string;
+      branch_name: string;
+      target_type: "time" | "lsn" | "name";
+      target_value: string;
+      pitr_enabled_on_host: boolean;
+      stanza: string;
+      staging_pgdata_dir: string;
+      restore_command: string[];
+      dry_run: boolean;
+      note: string;
+    };
+  }
 
   interface Branch {
     ref: string;
@@ -53,6 +84,7 @@
     preview_data_mode: BranchDataMode;
     clone_strategy: CloneStrategy;
     post_pr_comments?: boolean;
+    preview_seeding?: PreviewSeedingConfig;
     has_webhook_secret?: boolean;
     has_git_token?: boolean;
   }
@@ -167,6 +199,20 @@
   let gitTokenInput = $state("");
   let cloneCapabilitiesNote = $state("");
   let autoBranchSaving = $state(false);
+  let previewSeedingEnabled = $state(false);
+  let previewSeedSql = $state("");
+  let previewAnonymizeJson = $state('[\n  { "table": "profiles", "column": "email", "strategy": "email_hash" }\n]');
+
+  let snapshotTemplateRefreshing = $state(false);
+  let snapshotTemplateInfo = $state<string | null>(null);
+
+  let showPitrPlanner = $state(false);
+  let pitrBranchName = $state("pitr-recovery-preview");
+  let pitrTargetType = $state<"time" | "lsn" | "name">("time");
+  let pitrTargetValue = $state("");
+  let pitrLoading = $state(false);
+  let pitrError = $state<string | null>(null);
+  let pitrPlan = $state<PitrBranchPlanResponse | null>(null);
 
   let previewTarget = $state<Branch | null>(null);
   let previewSummary = $state<PreviewSummary | null>(null);
@@ -190,6 +236,11 @@
       if (data.config) {
         autoConfig = data.config;
         excludePatternsText = (data.config.exclude_patterns ?? []).join(", ");
+        previewSeedingEnabled = Boolean(data.config.preview_seeding?.enabled);
+        previewSeedSql = data.config.preview_seeding?.seed_sql ?? "";
+        if (data.config.preview_seeding?.anonymize_columns) {
+          previewAnonymizeJson = JSON.stringify(data.config.preview_seeding.anonymize_columns, null, 2);
+        }
       }
       if (data.clone_capabilities?.note) {
         cloneCapabilitiesNote = data.clone_capabilities.note;
@@ -199,12 +250,81 @@
     }
   }
 
+  async function refreshSnapshotTemplate() {
+    if (!projectRef || snapshotTemplateRefreshing) return;
+    snapshotTemplateRefreshing = true;
+    errMsg = null;
+    snapshotTemplateInfo = null;
+    try {
+      const res = await apiClient(`/v1/projects/${projectRef}/branches/snapshot-template`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({})) as {
+        template_db?: string;
+        error?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || data.message || $t("Branches.snapshot_template_failed"));
+      }
+      const dbLabel = data.template_db || `supa_${projectRef}__tpl`;
+      snapshotTemplateInfo = $t("Branches.snapshot_template_done", { values: { db: dbLabel } });
+      msg = snapshotTemplateInfo;
+      setTimeout(() => { msg = null; }, 4000);
+    } catch (cause) {
+      errMsg = cause instanceof Error ? cause.message : $t("Branches.snapshot_template_failed");
+    } finally {
+      snapshotTemplateRefreshing = false;
+    }
+  }
+
+  async function submitPitrPreview(event: SubmitEvent) {
+    event.preventDefault();
+    if (!projectRef || pitrLoading) return;
+    pitrLoading = true;
+    pitrError = null;
+    pitrPlan = null;
+    try {
+      const val = pitrTargetValue.trim();
+      const bodyPayload: Record<string, unknown> = {
+        branch_name: pitrBranchName.trim() || "pitr-recovery-preview",
+        dry_run: true,
+      };
+      if (pitrTargetType === "time") bodyPayload.target_time = val;
+      else if (pitrTargetType === "lsn") bodyPayload.target_lsn = val;
+      else bodyPayload.target_name = val;
+
+      const res = await apiClient(`/v1/projects/${projectRef}/branches/pitr`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = await res.json().catch(() => ({})) as Partial<PitrBranchPlanResponse> & { error?: string; message?: string };
+      if (!res.ok || !data.plan) {
+        throw new Error(data.error || data.message || $t("Branches.pitr_plan_failed"));
+      }
+      pitrPlan = data as PitrBranchPlanResponse;
+    } catch (cause) {
+      pitrError = cause instanceof Error ? cause.message : $t("Branches.pitr_plan_failed");
+    } finally {
+      pitrLoading = false;
+    }
+  }
+
   async function saveAutoBranching(event: SubmitEvent) {
     event.preventDefault();
     if (!projectRef || autoBranchSaving) return;
     autoBranchSaving = true;
     errMsg = null;
     try {
+      let parsedAnonymizeRules: PreviewPiiColumnRule[] = [];
+      if (previewAnonymizeJson.trim()) {
+        const raw = JSON.parse(previewAnonymizeJson) as unknown;
+        if (!Array.isArray(raw)) {
+          throw new Error("anonymize_columns must be a JSON array");
+        }
+        parsedAnonymizeRules = raw as PreviewPiiColumnRule[];
+      }
       const payload: Record<string, unknown> = {
         enabled: autoConfig.enabled,
         git_url: autoConfig.git_url.trim(),
@@ -216,6 +336,11 @@
         preview_data_mode: autoConfig.preview_data_mode,
         clone_strategy: autoConfig.clone_strategy,
         post_pr_comments: autoConfig.post_pr_comments !== false,
+        preview_seeding: {
+          enabled: previewSeedingEnabled,
+          seed_sql: previewSeedSql.trim() || undefined,
+          anonymize_columns: parsedAnonymizeRules,
+        },
       };
       if (webhookSecretInput.trim()) payload.webhook_secret = webhookSecretInput.trim();
       if (gitTokenInput.trim()) payload.git_token = gitTokenInput.trim();
@@ -534,6 +659,27 @@
     <div class="flex flex-wrap items-center gap-2">
       <button
         type="button"
+        disabled={snapshotTemplateRefreshing}
+        class="inline-flex items-center gap-1.5 rounded-md border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted transition-colors disabled:opacity-50"
+        onclick={refreshSnapshotTemplate}
+      >
+        {#if snapshotTemplateRefreshing}
+          <Loader2 class="w-3.5 h-3.5 animate-spin text-brand" />
+        {:else}
+          <Database class="w-3.5 h-3.5 text-brand" />
+        {/if}
+        {$t("Branches.snapshot_template_refresh")}
+      </button>
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-md border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted transition-colors"
+        onclick={() => { showPitrPlanner = !showPitrPlanner; }}
+      >
+        <Clock class="w-3.5 h-3.5 text-brand" />
+        {$t("Branches.pitr_toggle")}
+      </button>
+      <button
+        type="button"
         class="inline-flex items-center gap-1.5 rounded-md border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted transition-colors"
         onclick={() => { showAutoBranch = !showAutoBranch; }}
       >
@@ -594,6 +740,7 @@
             <option value="pg_dump">pg_dump</option>
             <option value="zfs_clone">zfs_clone</option>
             <option value="juicefs_clone">juicefs_clone</option>
+            <option value="pg18_file_copy">pg18_file_copy</option>
           </select>
         </label>
         <label class="space-y-1">
@@ -625,6 +772,33 @@
           </label>
         </div>
       </div>
+      <div class="rounded-md border border-border/70 bg-background/60 p-3 space-y-2.5 text-xs">
+        <label class="inline-flex items-center gap-2 font-medium">
+          <input type="checkbox" bind:checked={previewSeedingEnabled} />
+          {$t("Branches.preview_seeding_enabled")}
+        </label>
+        {#if previewSeedingEnabled}
+          <div class="grid gap-3 md:grid-cols-2">
+            <label class="space-y-1">
+              <span class="block text-muted-foreground">{$t("Branches.preview_seed_sql")}</span>
+              <textarea
+                bind:value={previewSeedSql}
+                rows="3"
+                placeholder="INSERT INTO public.demo_items (name) VALUES ('preview-sample');"
+                class="w-full rounded border bg-background px-2.5 py-1.5 font-mono text-[11px]"
+              ></textarea>
+            </label>
+            <label class="space-y-1">
+              <span class="block text-muted-foreground">{$t("Branches.preview_anonymize_json")}</span>
+              <textarea
+                bind:value={previewAnonymizeJson}
+                rows="3"
+                class="w-full rounded border bg-background px-2.5 py-1.5 font-mono text-[11px]"
+              ></textarea>
+            </label>
+          </div>
+        {/if}
+      </div>
       {#if cloneCapabilitiesNote}
         <p class="text-[11px] text-muted-foreground">{cloneCapabilitiesNote}</p>
       {/if}
@@ -632,6 +806,58 @@
         <button type="submit" disabled={autoBranchSaving} class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50">
           {#if autoBranchSaving}<Loader2 class="h-3.5 w-3.5 animate-spin" />{/if}
           {$t("Common.save")}
+        </button>
+      </div>
+    </form>
+  {/if}
+
+  {#if showPitrPlanner}
+    <form onsubmit={submitPitrPreview} class="rounded-lg border border-border bg-card p-4 space-y-3">
+      <div>
+        <h3 class="text-sm font-semibold flex items-center gap-1.5">
+          <Clock class="h-4 w-4 text-brand" />
+          {$t("Branches.pitr_title")}
+        </h3>
+        <p class="text-xs text-muted-foreground">{$t("Branches.pitr_desc")}</p>
+      </div>
+      <div class="grid gap-3 sm:grid-cols-3 text-xs">
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.pitr_branch_name")}</span>
+          <input bind:value={pitrBranchName} placeholder="pitr-recovery-preview" class="w-full rounded border bg-background px-2.5 py-1.5 font-mono" />
+        </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.pitr_target_type")}</span>
+          <select bind:value={pitrTargetType} class="w-full rounded border bg-background px-2.5 py-1.5 font-mono">
+            <option value="time">time (ISO-8601)</option>
+            <option value="lsn">lsn (0/16B4A80)</option>
+            <option value="name">name (restore point)</option>
+          </select>
+        </label>
+        <label class="space-y-1">
+          <span class="block text-muted-foreground">{$t("Branches.pitr_target_value")}</span>
+          <input
+            bind:value={pitrTargetValue}
+            placeholder={pitrTargetType === "time" ? "2026-12-06T02:15:00Z" : pitrTargetType === "lsn" ? "0/16B4A80" : "before_deploy"}
+            class="w-full rounded border bg-background px-2.5 py-1.5 font-mono"
+          />
+        </label>
+      </div>
+      {#if pitrError}
+        <div class="rounded border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+          {pitrError}
+        </div>
+      {/if}
+      {#if pitrPlan}
+        <div class="rounded border border-border bg-background/80 p-3 space-y-1.5 text-xs">
+          <div class="font-medium text-foreground">{pitrPlan.plan.note}</div>
+          <div class="font-mono text-[11px] text-muted-foreground">PGDATA: {pitrPlan.plan.staging_pgdata_dir}</div>
+          <pre class="overflow-x-auto rounded bg-muted/60 p-2 font-mono text-[11px] text-foreground">{pitrPlan.plan.restore_command.join(" ")}</pre>
+        </div>
+      {/if}
+      <div class="flex justify-end">
+        <button type="submit" disabled={pitrLoading || !pitrTargetValue.trim()} class="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50">
+          {#if pitrLoading}<Loader2 class="h-3.5 w-3.5 animate-spin" />{/if}
+          {$t("Branches.pitr_preview_plan")}
         </button>
       </div>
     </form>

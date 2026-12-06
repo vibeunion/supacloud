@@ -33,6 +33,7 @@ import {
 } from './project-runtime.js'
 import { createSnapshot, restoreSnapshot } from './snapshot.js'
 import { runZModelCatalogSync, startDevWatchLoop } from './dev-watch.js'
+import { AppHostOrchestrator, loadAppHostManifest } from './apphost.js'
 import { migratePgliteDataDir } from './runtime/db/pglite-migration.js'
 import { waitForShutdown } from './shutdown.js'
 import { createLocalAuthUser } from './auth-cli.js'
@@ -58,6 +59,8 @@ interface CliOptions extends ProjectRuntimeOptions {
   force: boolean
   json: boolean
   studio?: boolean
+  apphost?: boolean
+  apphostFile?: string
   production: boolean
   externalAuthProxyIssuer?: string
   email?: string
@@ -136,6 +139,11 @@ function parseArgs(argv: string[]): CliOptions {
     else if (argument === '--force') options.force = true
     else if (argument === '--json') options.json = true
     else if (argument === '--studio') options.studio = true
+    else if (argument === '--apphost') {
+      options.apphost = true
+      const nextArg = args[0]
+      if (nextArg && !nextArg.startsWith('-')) options.apphostFile = resolve(args.shift()!)
+    }
     else if (argument === '--production') options.production = true
     else if (argument === '--email') options.email = next()
     else if (argument === '--password-stdin') options.passwordStdin = true
@@ -395,6 +403,21 @@ async function main(): Promise<void> {
     ? (message: string) => { process.stderr.write(`  ${message}\n`) }
     : (message: string) => { console.log(`  ${message}`) }
   const project = await startProjectServer({ ...options, log })
+  let appHost: AppHostOrchestrator | null = null
+  if (options.apphost || options.apphostFile) {
+    const manifest = await loadAppHostManifest(paths.projectDir, options.apphostFile)
+    if (manifest && manifest.services.length > 0) {
+      appHost = new AppHostOrchestrator({
+        manifest,
+        projectDir: paths.projectDir,
+        apiUrl: project.url,
+        anonKey: project.backend.anonKey,
+      })
+      project.backend.setAppHost(appHost)
+      appHost.startAll()
+      log(`[apphost] started ${manifest.services.length} local service(s)`)
+    }
+  }
   let watchHandle: { close(): void } | null = null
   if (options.command === 'dev') {
     await runZModelCatalogSync({ projectDir: paths.projectDir, log })
@@ -988,6 +1011,7 @@ Options:
       --memory            use an in-memory PGlite database
       --json              agent handoff for start/keys; JSON for doctor/migrate/status/auth/complete
       --studio            print Local Studio dashboard URL for dev/start (loopback only)
+      --apphost [file]    start multi-process AppHost services from supacloud.apphost.json
       --from <dir>        import: Supabase project directory to read
       --report <file>     import: also write the JSON report to this path
       --email <email>     auth create-user: account email

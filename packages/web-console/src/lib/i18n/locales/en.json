@@ -85,7 +85,16 @@
     "smoke_passed_failed": "{passed} passed / {failed} failed",
     "cleanup_pending": "Cleanup pending",
     "cleanup_done": "Cleaned up",
-    "live_receipt_telemetry": "Live Receipt Telemetry"
+    "live_receipt_telemetry": "Live Receipt Telemetry",
+    "sandbox_open": "Test in Sandbox",
+    "sandbox_title": "Interactive Sandbox",
+    "sandbox_subtitle": "Execute live requests against routes or commands with Idempotency-Key & trace inspection.",
+    "sandbox_role": "Caller Role Header",
+    "sandbox_regen_key": "Regenerate Idempotency-Key",
+    "sandbox_bearer_optional": "Optional Bearer Token",
+    "sandbox_body": "JSON Request Body",
+    "sandbox_send": "Send Request",
+    "sandbox_inspect_trace": "Inspect Trace"
   },
   "GlobalDashboard": {
     "welcome": "Welcome back, Admin",
@@ -1531,7 +1540,21 @@
     "post_pr_comment": "Post PR Comment",
     "pr_comment_posted": "Posted preview summary comment to PR/MR",
     "pr_comment_failed": "Failed to post PR comment",
-    "view_pr_comment": "View posted PR comment"
+    "view_pr_comment": "View posted PR comment",
+    "snapshot_template_refresh": "Refresh FILE_COPY Template",
+    "snapshot_template_done": "Quiesced snapshot template ready: {db}",
+    "snapshot_template_failed": "Failed to refresh snapshot template",
+    "pitr_toggle": "PITR Branch",
+    "pitr_title": "Point-in-Time Recovery (PITR) Branch Planner",
+    "pitr_desc": "Preview an isolated pgBackRest WAL restore plan for a historical timestamp, LSN, or named restore point without impacting primary.",
+    "pitr_branch_name": "PITR Branch Name",
+    "pitr_target_type": "Target Type",
+    "pitr_target_value": "Target Timestamp / LSN / Name",
+    "pitr_preview_plan": "Preview PITR Restore Plan",
+    "pitr_plan_failed": "Failed to build PITR branch plan",
+    "preview_seeding_enabled": "Enable anonymized auto-seeding for PR previews",
+    "preview_seed_sql": "Preview Seed SQL (executed after clone)",
+    "preview_anonymize_json": "PII Anonymization Rules (JSON array)"
   },
   "QueryPerformance": {
     "title": "Query Performance",
@@ -1864,7 +1887,19 @@
     "signed_up_at": "Signed Up At",
     "last_sign_in": "Last Sign-in",
     "confirmed": "Confirmed",
-    "unconfirmed": "Unconfirmed"
+    "unconfirmed": "Unconfirmed",
+    "pulse_title": "Project Pulse & Anomaly Watch",
+    "pulse_subtitle": "Aggregated slow operations, error hotspots, suspected N+1 DB loops, and queue latency pressure.",
+    "pulse_spans": "Observed Spans",
+    "pulse_errors": "Errors & Rate",
+    "pulse_n_plus_one": "N+1 Query Alerts",
+    "pulse_queue_p95": "Queue p95 Latency",
+    "pulse_slow_ops": "Slowest Operations",
+    "pulse_empty": "No latency samples recorded in the current window.",
+    "pulse_error_hotspots": "Error Hotspots",
+    "pulse_no_errors": "No runtime or query error hotspots detected.",
+    "pulse_n_plus_one_title": "Suspected N+1 Loops",
+    "pulse_no_n_plus_one": "No repeated DB/API N+1 loops detected."
   },
   "RlsTester": {
     "page_title": "RLS Policy Tester | SupaCloud",

@@ -53,9 +53,11 @@
 
   let {
     projectRef,
+    refreshTrigger = 0,
     onMetricsLoaded,
   }: {
     projectRef: string;
+    refreshTrigger?: number;
     onMetricsLoaded?: (metrics: CommandMetricsMap) => void;
   } = $props();
 
@@ -70,6 +72,7 @@
   $effect(() => {
     const ref = projectRef;
     void revision;
+    void refreshTrigger;
     const statusVal = statusFilter;
     const cmdVal = commandFilter;
     const opKeyVal = operationKeyFilter;
