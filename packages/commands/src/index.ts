@@ -1,4 +1,4 @@
-export { createTransactionalCommand } from "./transactional";
+export { createTransactionalCommand, type CommandTelemetryOptions } from "./transactional";
 export { createExecutionPolicy, ExecutionPolicyError, type ExecutionPolicyOptions, type ExecutionPolicyEvent } from "./execution-policy";
 export { createExternalCommand, type ExternalDispatch } from "./external";
 export {

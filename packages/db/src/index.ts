@@ -155,10 +155,13 @@ export {
   createBunCommandDatabase,
   createBunReadDatabase,
   createBunSqlHost,
+  extractSqlOperation,
   serializeJwtClaims,
   type BunCommandDatabaseOptions,
   type BunSqlHost,
   type BunSqlHostOptions,
+  type SqlSpanObserver,
+  type SqlSpanRecord,
 } from "./command-bun";
 
 export {

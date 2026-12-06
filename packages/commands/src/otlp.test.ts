@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { createTransactionalCommand } from "./transactional";
+import { plaintextCommandInput } from "./context";
+import { createTraceContext } from "./trace";
+import type { CommandStore, StoredCommand } from "./store";
 import {
   createOtlpSpanExporter,
   encodeOtlpTracePayload,
   parseOtlpHeaders,
   resolveOtlpTracesEndpoint,
+  type OtlpSpanRecord,
 } from "./otlp";
 
 describe("OTLP/HTTP span exporter", () => {
@@ -74,5 +79,69 @@ describe("OTLP/HTTP span exporter", () => {
     failingExporter.record({ traceId, spanId: "0000000000000004", name: "s4", startTimeMs: 1000, endTimeMs: 1005 });
     await failingExporter.shutdown();
     expect(failingExporter.stats()).toEqual({ queued: 0, exported: 0, dropped: 0, failed: 1 });
+  });
+
+  test("emits child spans for lock/authorize, receipt lookup, handler, and ledger write without affecting outcome", async () => {
+    const records = new Map<string, StoredCommand>();
+    const store: CommandStore<{ txId: string }> = {
+      async transaction(run) {
+        return run({
+          transaction: { txId: "tx-1" },
+          async lock() {},
+          async read(ref) {
+            return records.get(`${ref.command}:${ref.operationId}`) ?? null;
+          },
+          async insert(stored) {
+            records.set(`${stored.receipt.command}:${stored.receipt.operationId}`, stored);
+          },
+          async audit() {},
+        });
+      },
+    };
+
+    const emitted: OtlpSpanRecord[] = [];
+    const cmd = createTransactionalCommand({
+      store,
+      name: "orders.create",
+      inputCodec: plaintextCommandInput,
+      input: (value) => value as { amount: number },
+      result: (value) => value as { accepted: boolean },
+      authorize: () => "allow",
+      audit: { event: "orders.created", details: (_input, res) => res },
+      telemetry: {
+        onSpan(span) {
+          emitted.push(span);
+          throw new Error("sink error must not fail command");
+        },
+      },
+      async execute() {
+        return { accepted: true };
+      },
+    });
+
+    const trace = createTraceContext("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+    const receipt = await cmd.execute(
+      { tenantId: "tenant_a", actorId: "user_1" },
+      "op_1234567890",
+      { amount: 10 },
+      undefined,
+      trace,
+    );
+
+    expect(receipt.status).toBe("confirmed");
+    expect(emitted.map((s) => s.name)).toEqual([
+      "command.lock_and_authorize",
+      "command.receipt_lookup",
+      "command.handler",
+      "command.ledger_write",
+      "command.execute",
+    ]);
+    const rootSpan = emitted.find((s) => s.name === "command.execute")!;
+    expect(rootSpan.traceId).toBe(trace.traceId);
+    expect(rootSpan.parentSpanId).toBe(trace.spanId);
+    for (const child of emitted.slice(0, 4)) {
+      expect(child.parentSpanId).toBe(rootSpan.spanId);
+      expect(child.traceId).toBe(trace.traceId);
+    }
   });
 });
