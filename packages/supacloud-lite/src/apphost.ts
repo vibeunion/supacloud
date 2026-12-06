@@ -2,7 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { ingestOtlpJsonToTraceBuffer } from './runtime/trace-buffer.js'
+import { createBackend, type SupaCloudLiteBackend } from './runtime/index.js'
+import { serveBun } from './runtime/node/bun-server.js'
+import { ingestOtlpJsonToTraceBuffer, type LiteTraceSpan } from './runtime/trace-buffer.js'
 export { ingestOtlpJsonToTraceBuffer }
 import type { AppHostRuntimeHandle, AppHostServiceSnapshotLike } from './runtime/types.js'
 
@@ -215,4 +217,126 @@ export async function loadAppHostManifest(projectDir: string, explicitPath?: str
     })
   }
   return { services }
+}
+
+export interface AppHostTestHarnessOptions {
+  readonly projectDir?: string
+  readonly services?: readonly AppHostServiceSpec[]
+  readonly seedSql?: string
+}
+
+export interface AppHostTestHarness {
+  readonly apiUrl: string
+  readonly anonKey: string
+  readonly serviceRoleKey: string
+  readonly backend: SupaCloudLiteBackend
+  readonly appHost: AppHostOrchestrator
+  fetchApi(path: string, init?: RequestInit): Promise<Response>
+  waitForService(name: string, timeoutMs?: number): Promise<AppHostServiceSnapshotLike>
+  getTraces(): LiteTraceSpan[]
+  clearTraces(): void
+  assertNoNPlusOne(options?: { readonly maxRepeatsPerTrace?: number }): void
+  dispose(): Promise<void>
+  [Symbol.asyncDispose](): Promise<void>
+}
+
+/**
+ * `.NET Aspire`-inspired zero-Docker E2E integration test harness booting an
+ * ephemeral `supacloud-lite` loopback HTTP/PGlite server alongside child AppHost
+ * services, OTLP trace assertions, and N+1 span detection.
+ */
+export async function createAppHostTestHarness(
+  options: AppHostTestHarnessOptions = {},
+): Promise<AppHostTestHarness> {
+  const backend = await createBackend({ host: '127.0.0.1', log: () => {} })
+  const server = await serveBun(backend, { host: '127.0.0.1', port: 0 })
+
+  const projectDir = options.projectDir ?? process.cwd()
+  const appHost = new AppHostOrchestrator({
+    manifest: { services: options.services ?? [] },
+    projectDir,
+    apiUrl: server.url,
+    anonKey: backend.anonKey,
+  })
+
+  try {
+    if (options.seedSql && options.seedSql.trim()) {
+      await backend.db.engine.exec(options.seedSql)
+    }
+    backend.setAppHost(appHost)
+    if (options.services && options.services.length > 0) {
+      appHost.startAll()
+    }
+  } catch (err) {
+    await appHost.stopAll().catch(() => {})
+    await server.close().catch(() => {})
+    await backend.close().catch(() => {})
+    throw err
+  }
+
+  let disposed = false
+  const dispose = async () => {
+    if (disposed) return
+    disposed = true
+    await appHost.stopAll()
+    await server.close()
+    await backend.close()
+  }
+
+  return {
+    apiUrl: server.url,
+    anonKey: backend.anonKey,
+    serviceRoleKey: backend.serviceRoleKey,
+    backend,
+    appHost,
+    fetchApi(path: string, init: RequestInit = {}) {
+      const url = path.startsWith('http://') || path.startsWith('https://')
+        ? path
+        : `${server.url}${path.startsWith('/') ? path : `/${path}`}`
+      const headers = new Headers(init.headers)
+      if (!headers.has('apikey')) headers.set('apikey', backend.anonKey)
+      return fetch(url, { ...init, headers })
+    },
+    async waitForService(name: string, timeoutMs = 5_000): Promise<AppHostServiceSnapshotLike> {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const snap = appHost.snapshot().find((s) => s.name === name)
+        if (!snap) {
+          throw new Error(`Unknown AppHost service "${name}"`)
+        }
+        if (snap.status === 'running') return snap
+        if (snap.status === 'crashed') {
+          throw new Error(`AppHost service "${name}" crashed (exitCode=${String(snap.exitCode)})`)
+        }
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      throw new Error(`Timed out waiting ${timeoutMs}ms for AppHost service "${name}"`)
+    },
+    getTraces() {
+      return backend.traces.list({ limit: 500 })
+    },
+    clearTraces() {
+      backend.traces.clear()
+    },
+    assertNoNPlusOne(opts) {
+      const maxRepeats = opts?.maxRepeatsPerTrace ?? 5
+      const counts = new Map<string, { traceId: string; target: string; count: number }>()
+      for (const span of backend.traces.list({ limit: 1000 })) {
+        const target = `${span.method ?? span.layer} ${(span.path ?? span.name).split('?')[0]}`
+        const key = `${span.traceId}::${target}`
+        const current = counts.get(key) ?? { traceId: span.traceId, target, count: 0 }
+        current.count += 1
+        counts.set(key, current)
+        if (current.count > maxRepeats) {
+          throw new Error(
+            `N+1 trace assertion failed: trace "${current.traceId}" repeated "${current.target}" ${current.count} times (limit ${maxRepeats})`,
+          )
+        }
+      }
+    },
+    dispose,
+    async [Symbol.asyncDispose]() {
+      await dispose()
+    },
+  }
 }

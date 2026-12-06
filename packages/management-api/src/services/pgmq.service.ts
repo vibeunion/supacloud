@@ -2,10 +2,10 @@ import { getProjectDb } from "../db";
 import { projectRepository } from "../repositories/project.repository";
 import { PgmqProjectContextError, pgmqProjectRef, readPgmqProjectDatabase } from "../utils/pgmq-project";
 import { withRetry } from "../utils/retry";
-import { pgmqCreateOptions, pgmqInteger, pgmqListOptions, pgmqSeconds } from "../utils/pgmq-input";
+import { pgmqCreateOptions, PgmqInputError, pgmqInteger, pgmqListOptions, PgmqPayloadTooLargeError, pgmqSeconds } from "../utils/pgmq-input";
 import { capturePgmqBatch } from "../utils/pgmq-batch";
 import { workerShardQueue } from "@supacloud/delivery";
-import { serializePgmqPayload } from "../utils/pgmq-payload";
+import { serializePgmqPayload, type PgmqPayloadBudget, PGMQ_BATCH_BYTES, PGMQ_BATCH_NODES } from "../utils/pgmq-payload";
 import { PgmqMutationError } from "../utils/pgmq-mutation";
 import {
   assertPublicPgmqQueueName, PgmqInventoryError, readPgmqDropReceipt,
@@ -346,6 +346,106 @@ async function metricsAll(projectRef: string): Promise<PgmqQueueMetrics[]> {
   return readPgmqMetricsAll(rows);
 }
 
+export interface PgmqDlqReplayItem {
+  readonly msg_id: string | number;
+  readonly payload?: Record<string, unknown>;
+  readonly delete_from_archive?: boolean;
+}
+
+export interface PgmqDlqReplayReceipt {
+  readonly queue_name: string;
+  readonly replayed: Array<{
+    readonly source_msg_id: string;
+    readonly new_msg_id: string;
+    readonly deleted_from_archive: boolean;
+  }>;
+  readonly missing: string[];
+}
+
+export interface PgmqUnsafeDbLike {
+  unsafe(sql: string, params?: unknown[]): Promise<unknown>;
+}
+
+/**
+ * Replays archived (dead-lettered) PGMQ messages back into the live queue,
+ * optionally overriding JSON payloads after operator inspection and optionally
+ * pruning replayed rows from `pgmq.a_<queue>`.
+ */
+export async function replayArchivedMessagesWithDb(
+  db: PgmqUnsafeDbLike,
+  queueName: string,
+  items: readonly PgmqDlqReplayItem[],
+): Promise<PgmqDlqReplayReceipt> {
+  assertPublicPgmqQueueName(queueName);
+  if (items.length === 0 || items.length > 100) {
+    throw new PgmqInputError();
+  }
+
+  const archiveTable = queueTableName(queueName, true);
+  const batchBudget: PgmqPayloadBudget = {
+    remainingBytes: PGMQ_BATCH_BYTES,
+    remainingNodes: PGMQ_BATCH_NODES,
+  };
+  const replayed: PgmqDlqReplayReceipt["replayed"] = [];
+  const missing: string[] = [];
+
+  for (const item of items) {
+    const id = parsePgmqMessageId(item.msg_id);
+    let payloadToSend: unknown = item.payload;
+    if (payloadToSend === undefined) {
+      const foundRows = await db.unsafe(
+        `SELECT message FROM ${archiveTable} WHERE msg_id = $1::bigint LIMIT 1`,
+        [id],
+      );
+      const list = Array.isArray(foundRows) ? foundRows : [];
+      const first = list[0] as { message?: unknown } | undefined;
+      if (!first || first.message === undefined) {
+        missing.push(id);
+        continue;
+      }
+      payloadToSend = readPgmqJson(first.message);
+    }
+
+    const serialized = serializePgmqPayload(payloadToSend, batchBudget);
+    const sendRows = await db.unsafe(
+      "SELECT pgmq.send($1, $2::jsonb)::text AS msg_id",
+      [queueName, serialized],
+    );
+    const newMsgId = readPgmqIdReceipt(sendRows);
+
+    const deleteArchive = Boolean(item.delete_from_archive);
+    if (deleteArchive) {
+      await db.unsafe(`DELETE FROM ${archiveTable} WHERE msg_id = $1::bigint`, [id]);
+    }
+    replayed.push({
+      source_msg_id: id,
+      new_msg_id: newMsgId,
+      deleted_from_archive: deleteArchive,
+    });
+  }
+
+  return {
+    queue_name: queueName,
+    replayed,
+    missing,
+  };
+}
+
+async function replayArchivedMessages(
+  projectRef: string,
+  queueName: string,
+  items: readonly PgmqDlqReplayItem[],
+): Promise<PgmqDlqReplayReceipt> {
+  assertPublicPgmqQueueName(queueName);
+  const db = await prepareProjectDb(projectRef);
+  try {
+    return await replayArchivedMessagesWithDb(db, queueName, items);
+  } catch (err) {
+    if (err instanceof PgmqInputError) throw err;
+    throw new PgmqMutationError();
+  }
+}
+
 export const pgmqService = {
   createQueue: (projectRef: string, queueName: string, options?: { unlogged?: boolean }) =>
     createQueue(projectRef, queueName, options),
@@ -387,4 +487,9 @@ export const pgmqService = {
     withRetry("PgmqService.metricsAll", () => metricsAll(projectRef), {
       shouldRetry: error => !(error instanceof PgmqInventoryError || error instanceof PgmqProjectContextError),
     }),
+  replayArchivedMessages: (
+    projectRef: string,
+    queueName: string,
+    items: readonly PgmqDlqReplayItem[],
+  ) => replayArchivedMessages(projectRef, queueName, items),
 };

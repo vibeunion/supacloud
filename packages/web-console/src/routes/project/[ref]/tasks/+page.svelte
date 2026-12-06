@@ -36,7 +36,32 @@
   let tasks = $state<TaskRecord[]>([]);
   let listError = $state(false);
   let loading = $state(false);
-  let activeTab = $state<"tasks" | "dlq" | "settings">("tasks");
+  let activeTab = $state<"tasks" | "dlq" | "queues" | "settings">("tasks");
+
+  interface PgmqQueueRow {
+    queue_name: string;
+    is_partitioned: boolean;
+    is_unlogged: boolean;
+  }
+  interface PgmqQueueMsgRow {
+    msg_id: string;
+    read_ct: number;
+    enqueued_at: string;
+    vt: string;
+    message: Record<string, unknown>;
+    status: string;
+  }
+
+  let pgmqQueues = $state<PgmqQueueRow[]>([]);
+  let selectedQueue = $state("");
+  let queueArchived = $state(true);
+  let queueMessages = $state<PgmqQueueMsgRow[]>([]);
+  let queueLoading = $state(false);
+  let queueError = $state<string | null>(null);
+  let selectedQueueMsgId = $state<string | null>(null);
+  let editedPayloadText = $state("{\n  \n}");
+  let deleteAfterReplay = $state(false);
+  let queueReplaying = $state(false);
 
   let settings = $state<BackgroundSettings | null>(null);
   let settingsError = $state(false);
@@ -236,7 +261,145 @@
   function refresh() {
     const ref = projectRef;
     if (!ref) return;
+    if (activeTab === "queues") {
+      void loadPgmqQueues(ref);
+      return;
+    }
     loadList(ref, projectScope, activeTab === "dlq");
+  }
+
+  async function loadPgmqMessages(ref: string, queueName: string, archived: boolean) {
+    if (!queueName) {
+      queueMessages = [];
+      return;
+    }
+    queueLoading = true;
+    queueError = null;
+    try {
+      const res = await apiClient(`/v1/projects/${ref}/tasks/queues/${encodeURIComponent(queueName)}/messages?archived=${archived ? "true" : "false"}&limit=50`);
+      const data = await res.json().catch(() => ([])) as PgmqQueueMsgRow[] | { message?: string; error?: string };
+      if (!res.ok || !Array.isArray(data)) {
+        const msg = !Array.isArray(data) ? (data.message || data.error || $t("TaskCenter.load_failed")) : $t("TaskCenter.load_failed");
+        throw new Error(msg);
+      }
+      queueMessages = data;
+      if (data.length > 0) {
+        const first = data.find((m) => m.msg_id === selectedQueueMsgId) ?? data[0]!;
+        selectedQueueMsgId = first.msg_id;
+        editedPayloadText = JSON.stringify(first.message ?? {}, null, 2);
+      } else {
+        selectedQueueMsgId = null;
+      }
+    } catch (err) {
+      queueMessages = [];
+      queueError = err instanceof Error ? err.message : $t("TaskCenter.load_failed");
+    } finally {
+      queueLoading = false;
+    }
+  }
+
+  async function loadPgmqQueues(ref: string) {
+    queueLoading = true;
+    queueError = null;
+    try {
+      const res = await apiClient(`/v1/projects/${ref}/tasks/queues`);
+      const data = await res.json().catch(() => ([])) as PgmqQueueRow[] | { message?: string; error?: string };
+      if (!res.ok || !Array.isArray(data)) {
+        throw new Error(!Array.isArray(data) ? (data.message || data.error || $t("TaskCenter.load_failed")) : $t("TaskCenter.load_failed"));
+      }
+      pgmqQueues = data;
+      const targetQueue = selectedQueue && data.some((q) => q.queue_name === selectedQueue)
+        ? selectedQueue
+        : (data[0]?.queue_name ?? "");
+      selectedQueue = targetQueue;
+      if (targetQueue) {
+        await loadPgmqMessages(ref, targetQueue, queueArchived);
+      } else {
+        queueMessages = [];
+      }
+    } catch (err) {
+      pgmqQueues = [];
+      queueMessages = [];
+      queueError = err instanceof Error ? err.message : $t("TaskCenter.load_failed");
+    } finally {
+      queueLoading = false;
+    }
+  }
+
+  function pickQueueMessage(row: PgmqQueueMsgRow) {
+    selectedQueueMsgId = row.msg_id;
+    editedPayloadText = JSON.stringify(row.message ?? {}, null, 2);
+  }
+
+  async function replaySelectedQueueMessage() {
+    const ref = projectRef;
+    if (!ref || !selectedQueue || !selectedQueueMsgId || queueReplaying) return;
+    let parsedPayload: Record<string, unknown>;
+    try {
+      const raw = JSON.parse(editedPayloadText) as unknown;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        toast.error($t("TaskCenter.pgmq_invalid_json"));
+        return;
+      }
+      parsedPayload = raw as Record<string, unknown>;
+    } catch {
+      toast.error($t("TaskCenter.pgmq_invalid_json"));
+      return;
+    }
+
+    queueReplaying = true;
+    try {
+      const res = await apiClient(`/v1/projects/${ref}/tasks/queues/${encodeURIComponent(selectedQueue)}/dlq/replay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [
+            {
+              msg_id: selectedQueueMsgId,
+              payload: parsedPayload,
+              delete_from_archive: deleteAfterReplay,
+            },
+          ],
+        }),
+      });
+      const receipt = await res.json().catch(() => ({})) as { replayed?: unknown[]; message?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(receipt.message || receipt.error || $t("TaskCenter.pgmq_replay_failed"));
+      }
+      toast.success($t("TaskCenter.pgmq_replay_done", { values: { count: receipt.replayed?.length ?? 1 } }));
+      await loadPgmqMessages(ref, selectedQueue, queueArchived);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : $t("TaskCenter.pgmq_replay_failed"));
+    } finally {
+      queueReplaying = false;
+    }
+  }
+
+  async function batchReplayAllArchived() {
+    const ref = projectRef;
+    if (!ref || !selectedQueue || queueMessages.length === 0 || queueReplaying) return;
+    queueReplaying = true;
+    try {
+      const batch = queueMessages.slice(0, 100).map((m) => ({
+        msg_id: m.msg_id,
+        delete_from_archive: deleteAfterReplay,
+      }));
+      const res = await apiClient(`/v1/projects/${ref}/tasks/queues/${encodeURIComponent(selectedQueue)}/dlq/replay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: batch }),
+      });
+      const receipt = await res.json().catch(() => ({})) as { replayed?: unknown[]; message?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(receipt.message || receipt.error || $t("TaskCenter.pgmq_replay_failed"));
+      }
+      toast.success($t("TaskCenter.pgmq_replay_done", { values: { count: receipt.replayed?.length ?? batch.length } }));
+      await loadPgmqMessages(ref, selectedQueue, queueArchived);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : $t("TaskCenter.pgmq_replay_failed"));
+    } finally {
+      queueReplaying = false;
+    }
   }
 
   $effect(() => {
@@ -388,7 +551,7 @@
 </script>
 
 <div class="flex flex-col gap-4 p-4">
-  {#if !listError && activeTab !== "settings"}
+  {#if !listError && activeTab !== "settings" && activeTab !== "queues"}
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div class="rounded-xl border bg-card p-3">
         <div class="text-xs text-muted-foreground">{$t("TaskCenter.summary_total")}</div>
@@ -473,6 +636,10 @@
         onclick={() => { activeTab = "dlq"; statusFilter = "all"; refresh(); }}
       >{$t("TaskCenter.dead_letter_queue")}</button>
       <button
+        class="rounded-lg px-3 py-1.5 text-sm {activeTab === 'queues' ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
+        onclick={() => { activeTab = "queues"; if (projectRef) void loadPgmqQueues(projectRef); }}
+      >{$t("TaskCenter.pgmq_queues")}</button>
+      <button
         class="rounded-lg px-3 py-1.5 text-sm {activeTab === 'settings' ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
         onclick={() => { activeTab = "settings"; }}
       >{$t("TaskCenter.background_settings")}</button>
@@ -544,6 +711,115 @@
           {$t("TaskCenter.save_settings")}
         </button>
       </div>
+    </div>
+  {:else if activeTab === "queues"}
+    <div class="rounded-xl border bg-card p-4 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span class="font-medium text-muted-foreground">{$t("TaskCenter.pgmq_select_queue")}:</span>
+          <select
+            bind:value={selectedQueue}
+            onchange={() => { if (projectRef && selectedQueue) void loadPgmqMessages(projectRef, selectedQueue, queueArchived); }}
+            class="rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs"
+          >
+            {#each pgmqQueues as q (q.queue_name)}
+              <option value={q.queue_name}>{q.queue_name}</option>
+            {/each}
+          </select>
+          <button
+            type="button"
+            onclick={() => { queueArchived = true; if (projectRef && selectedQueue) void loadPgmqMessages(projectRef, selectedQueue, true); }}
+            class="rounded-md px-2.5 py-1 text-xs {queueArchived ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
+          >
+            {$t("TaskCenter.pgmq_mode_archived")}
+          </button>
+          <button
+            type="button"
+            onclick={() => { queueArchived = false; if (projectRef && selectedQueue) void loadPgmqMessages(projectRef, selectedQueue, false); }}
+            class="rounded-md px-2.5 py-1 text-xs {!queueArchived ? 'bg-foreground text-background' : 'border hover:bg-muted/50'}"
+          >
+            {$t("TaskCenter.pgmq_mode_active")}
+          </button>
+        </div>
+
+        {#if queueArchived && queueMessages.length > 0}
+          <button
+            type="button"
+            disabled={queueReplaying}
+            onclick={batchReplayAllArchived}
+            class="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-muted/50 disabled:opacity-50"
+          >
+            {#if queueReplaying}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
+            {$t("TaskCenter.pgmq_replay_all_archived")}
+          </button>
+        {/if}
+      </div>
+
+      {#if queueError}
+        <div role="alert" class="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{queueError}</div>
+      {/if}
+
+      {#if pgmqQueues.length === 0 && !queueLoading}
+        <div class="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+          {$t("TaskCenter.pgmq_no_queues")}
+        </div>
+      {:else if queueMessages.length === 0 && !queueLoading}
+        <div class="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+          {$t("TaskCenter.pgmq_no_messages")}
+        </div>
+      {:else}
+        <div class="grid gap-4 lg:grid-cols-2">
+          <div class="rounded-lg border overflow-hidden">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-muted/30 uppercase text-muted-foreground">
+                <tr>
+                  <th class="px-3 py-2">msg_id</th>
+                  <th class="px-3 py-2">read_ct</th>
+                  <th class="px-3 py-2">status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each queueMessages as qmsg (qmsg.msg_id)}
+                  <tr
+                    class="cursor-pointer border-t hover:bg-muted/20 {selectedQueueMsgId === qmsg.msg_id ? 'bg-muted/30' : ''}"
+                    onclick={() => pickQueueMessage(qmsg)}
+                  >
+                    <td class="px-3 py-2 font-mono">{qmsg.msg_id}</td>
+                    <td class="px-3 py-2">{qmsg.read_ct}</td>
+                    <td class="px-3 py-2">{qmsg.status}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="space-y-3 rounded-lg border p-3">
+            <div class="flex items-center justify-between text-xs font-medium">
+              <span>{$t("TaskCenter.pgmq_payload_editor")} {selectedQueueMsgId ? `#${selectedQueueMsgId}` : ""}</span>
+            </div>
+            <textarea
+              bind:value={editedPayloadText}
+              rows="8"
+              class="w-full rounded-md border bg-background p-2.5 font-mono text-xs"
+            ></textarea>
+            <label class="inline-flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" bind:checked={deleteAfterReplay} />
+              {$t("TaskCenter.pgmq_delete_after_replay")}
+            </label>
+            <div class="flex justify-end">
+              <button
+                type="button"
+                disabled={queueReplaying || !selectedQueueMsgId}
+                onclick={replaySelectedQueueMessage}
+                class="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand/90 disabled:opacity-50"
+              >
+                {#if queueReplaying}<Loader2 size={14} class="animate-spin" />{:else}<RotateCcw size={14} />{/if}
+                {$t("TaskCenter.pgmq_replay_selected")}
+              </button>
+            </div>
+          </div>
+        </div>
+      {/if}
     </div>
   {:else}
     {#if !listError}

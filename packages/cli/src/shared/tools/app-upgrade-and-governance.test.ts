@@ -333,9 +333,39 @@ export class OrderModule {}
             format: "json",
         });
         expect(badRes.isError).toBe(true);
-        const badJson = JSON.parse(badRes.content[0]!.text) as { ok: boolean; breakingCount: number };
+        const badJson = JSON.parse(badRes.content[0]!.text) as { ok: boolean; breakingCount: number; recommendedBump: string };
         expect(badJson.ok).toBe(false);
         expect(badJson.breakingCount).toBeGreaterThanOrEqual(1);
+        expect(badJson.recommendedBump).toBe("major");
+
+        writeFiles(root, {
+            "base.graphql": "type Item { id: ID! price: Int! } type Query { items: [Item!]! }",
+            "next.graphql": "type Item { id: ID! } type Query { items: [Item!]! }",
+            "base-rls.json": JSON.stringify([
+                { table: "public.items", name: "owner_only", roles: ["authenticated"], usingExpr: "auth.uid() = owner_id", rlsEnabled: true },
+            ]),
+            "next-rls.json": JSON.stringify([
+                { table: "public.items", name: "owner_only", roles: ["authenticated", "anon"], usingExpr: "true", rlsEnabled: true },
+            ]),
+        });
+        const surface5Res = await runAppTool({
+            action: "contract-diff",
+            root,
+            baseline_graphql: "base.graphql",
+            current_graphql: "next.graphql",
+            baseline_rls: "base-rls.json",
+            current_rls: "next-rls.json",
+            format: "json",
+        });
+        expect(surface5Res.isError).toBe(true);
+        const s5 = JSON.parse(surface5Res.content[0]!.text) as {
+            ok: boolean;
+            recommendedBump: string;
+            breaking: Array<{ surface: string }>;
+        };
+        expect(s5.recommendedBump).toBe("major");
+        expect(s5.breaking.some((b) => b.surface === "graphql")).toBe(true);
+        expect(s5.breaking.some((b) => b.surface === "rls")).toBe(true);
     });
 
     test("check runs architectureRules and envSchema governance diagnostics", async () => {

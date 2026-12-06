@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBackend } from '../src/runtime/index.js'
-import { AppHostOrchestrator, loadAppHostManifest } from '../src/apphost.js'
+import { AppHostOrchestrator, createAppHostTestHarness, loadAppHostManifest } from '../src/apphost.js'
 
 const tempDirs: string[] = []
 
@@ -93,6 +93,77 @@ describe('supacloud-lite AppHost multi-process orchestrator & OTLP trace ingest'
       expect(list[0]?.name).toContain('[sample-worker] worker.tick')
     } finally {
       await backend.close()
+    }
+  })
+
+  test('createAppHostTestHarness boots zero-Docker HTTP+PGlite server, child service OTLP spans, and N+1 assertion', async () => {
+    const harness = await createAppHostTestHarness({
+      seedSql: `
+        CREATE TABLE public.harness_items (id integer PRIMARY KEY, label text NOT NULL);
+        INSERT INTO public.harness_items (id, label) VALUES (1, 'alpha');
+        GRANT SELECT ON public.harness_items TO anon, authenticated, service_role;
+      `,
+      services: [
+        {
+          name: 'otlp-emitter',
+          command: process.execPath,
+          args: [
+            '-e',
+            `
+            const endpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+            fetch(endpoint, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                resourceSpans: [{
+                  resource: { attributes: [{ key: 'service.name', value: { stringValue: 'otlp-emitter' } }] },
+                  scopeSpans: [{
+                    spans: [{
+                      traceId: 'aaaa1111bbbb2222cccc3333dddd4444',
+                      spanId: '1111222233334444',
+                      name: 'db.select.items',
+                      startTimeUnixNano: '1700000001000000000',
+                      endTimeUnixNano: '1700000001012000000',
+                    }],
+                  }],
+                }],
+              }),
+            }).catch(() => {});
+            setInterval(() => {}, 5000);
+            `,
+          ],
+        },
+      ],
+    })
+
+    try {
+      await harness.waitForService('otlp-emitter')
+      const res = await harness.fetchApi('/rest/v1/harness_items?select=id,label', {
+        headers: { traceparent: '00-cccc1111dddd2222eeee3333ffff4444-1111222233334444-01' },
+      })
+      expect(res.status).toBe(200)
+      const rows = (await res.json()) as Array<{ id: number; label: string }>
+      expect(rows).toEqual([{ id: 1, label: 'alpha' }])
+
+      // Wait briefly for child process OTLP POST
+      let spans = harness.getTraces()
+      for (let i = 0; i < 30 && !spans.some((s) => s.traceId === 'aaaa1111bbbb2222cccc3333dddd4444'); i += 1) {
+        await new Promise((r) => setTimeout(r, 40))
+        spans = harness.getTraces()
+      }
+      expect(spans.some((s) => s.traceId === 'aaaa1111bbbb2222cccc3333dddd4444')).toBe(true)
+
+      harness.assertNoNPlusOne({ maxRepeatsPerTrace: 2 })
+
+      // Simulate N+1 storm under one traceId -> assertNoNPlusOne throws
+      for (let i = 0; i < 3; i += 1) {
+        await harness.fetchApi('/rest/v1/harness_items?select=id', {
+          headers: { traceparent: '00-99991111222233334444555566667777-1111222233334444-01' },
+        })
+      }
+      expect(() => harness.assertNoNPlusOne({ maxRepeatsPerTrace: 2 })).toThrow('N+1 trace assertion failed')
+    } finally {
+      await harness.dispose()
     }
   })
 })

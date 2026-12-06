@@ -2202,7 +2202,21 @@
     "horizon_failure_rate": "Failure/DLQ",
     "horizon_latency_percentiles": "Latency",
     "horizon_throughput": "Throughput & Status Window",
-    "horizon_no_latency": "No completed task durations in current window"
+    "horizon_no_latency": "No completed task durations in current window",
+    "pgmq_queues": "PGMQ Queues & DLQ Replay",
+    "pgmq_select_queue": "Queue",
+    "pgmq_no_queues": "No PGMQ queues found for this project.",
+    "pgmq_mode_archived": "Archived (DLQ)",
+    "pgmq_mode_active": "Active / Leased",
+    "pgmq_no_messages": "No messages in this queue view.",
+    "pgmq_payload_editor": "Payload Editor (JSON)",
+    "pgmq_delete_after_replay": "Delete message from archive after replay",
+    "pgmq_replay_selected": "Replay Selected Message",
+    "pgmq_replay_all_archived": "Batch Replay All Archived",
+    "pgmq_replay_done": "Replayed {count} message(s) back to live queue",
+    "pgmq_replay_failed": "Failed to replay queue message(s)",
+    "pgmq_invalid_json": "Payload must be a valid JSON object",
+    "duration": "Duration"
   },
   "Common": {
     "save": "Save",

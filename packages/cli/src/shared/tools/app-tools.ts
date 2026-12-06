@@ -46,9 +46,11 @@ import {
     createSemanticLens,
     watchProject,
     type AsyncApiDocument,
+    type DataCatalogDocument,
     type Diagnostic,
     type ModuleNode,
     type MultiLangTarget,
+    type RlsPolicySnapshot,
     type SourceTextFile,
 } from "@supacloud/compiler";
 import { optional, stringEnum, validateToolArguments, withDescription } from "../schema";
@@ -169,6 +171,12 @@ export interface AppToolArguments {
     current_openapi?: string;
     baseline_asyncapi?: string;
     current_asyncapi?: string;
+    baseline_catalog?: string;
+    current_catalog?: string;
+    baseline_graphql?: string;
+    current_graphql?: string;
+    baseline_rls?: string;
+    current_rls?: string;
     package_name?: string;
     with_tests?: boolean;
     ref?: string;
@@ -1645,6 +1653,14 @@ async function runContractDiff(args: AppToolArguments): Promise<ToolResult> {
         if (!candidate || !existsSync(candidate)) return undefined;
         return JSON.parse(await readFile(candidate, "utf8")) as T;
     };
+    const resolveOptionalText = async (
+        explicitPath: string | undefined,
+        fallbackPath?: string,
+    ): Promise<string | undefined> => {
+        const candidate = explicitPath ? resolve(root, explicitPath) : fallbackPath;
+        if (!candidate || !existsSync(candidate)) return undefined;
+        return await readFile(candidate, "utf8");
+    };
 
     const baselineOpenApi = args.baseline_openapi
         ? await readOpenApiJson(resolve(root, args.baseline_openapi))
@@ -1656,10 +1672,22 @@ async function runContractDiff(args: AppToolArguments): Promise<ToolResult> {
     const currentAsyncApi = baselineAsyncApi
         ? await resolveOptionalJson<AsyncApiDocument>(args.current_asyncapi, join(outDir, "asyncapi.json"))
         : undefined;
+    const baselineCatalog = await resolveOptionalJson<DataCatalogDocument>(args.baseline_catalog);
+    const currentCatalog = baselineCatalog
+        ? await resolveOptionalJson<DataCatalogDocument>(args.current_catalog, join(outDir, "data-catalog.json"))
+        : undefined;
+    const baselineRls = await resolveOptionalJson<readonly RlsPolicySnapshot[]>(args.baseline_rls);
+    const currentRls = baselineRls
+        ? await resolveOptionalJson<readonly RlsPolicySnapshot[]>(args.current_rls)
+        : undefined;
+    const baselineGraphqlSdl = await resolveOptionalText(args.baseline_graphql);
+    const currentGraphqlSdl = baselineGraphqlSdl
+        ? await resolveOptionalText(args.current_graphql, join(outDir, "catalog.graphql"))
+        : undefined;
 
-    if (!baselineOpenApi && !baselineAsyncApi) {
+    if (!baselineOpenApi && !baselineAsyncApi && !baselineCatalog && !baselineRls && !baselineGraphqlSdl) {
         return textResult(
-            "app contract-diff requires at least --baseline_openapi or --baseline_asyncapi",
+            "app contract-diff requires at least one baseline contract (--baseline_openapi, --baseline_asyncapi, --baseline_catalog, --baseline_rls, or --baseline_graphql)",
             true,
         );
     }
@@ -1667,6 +1695,9 @@ async function runContractDiff(args: AppToolArguments): Promise<ToolResult> {
     const report = diffProjectContracts({
         ...(baselineOpenApi && currentOpenApi ? { baselineOpenApi, currentOpenApi } : {}),
         ...(baselineAsyncApi && currentAsyncApi ? { baselineAsyncApi, currentAsyncApi } : {}),
+        ...(baselineCatalog && currentCatalog ? { baselineCatalog, currentCatalog } : {}),
+        ...(baselineRls && currentRls ? { baselineRls, currentRls } : {}),
+        ...(baselineGraphqlSdl && currentGraphqlSdl ? { baselineGraphqlSdl, currentGraphqlSdl } : {}),
     });
     if (args.format === "json") {
         return textResult(JSON.stringify(report, null, 2), !report.ok);
@@ -2658,6 +2689,12 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             current_openapi: optional(Type.String(), "[contract-diff] Current OpenAPI JSON path"),
             baseline_asyncapi: optional(Type.String(), "[contract-diff] Baseline AsyncAPI JSON path"),
             current_asyncapi: optional(Type.String(), "[contract-diff] Current AsyncAPI JSON path"),
+            baseline_catalog: optional(Type.String(), "[contract-diff] Baseline DataCatalog JSON path"),
+            current_catalog: optional(Type.String(), "[contract-diff] Current DataCatalog JSON path"),
+            baseline_graphql: optional(Type.String(), "[contract-diff] Baseline GraphQL SDL path"),
+            current_graphql: optional(Type.String(), "[contract-diff] Current GraphQL SDL path"),
+            baseline_rls: optional(Type.String(), "[contract-diff] Baseline RLS snapshot JSON path"),
+            current_rls: optional(Type.String(), "[contract-diff] Current RLS snapshot JSON path"),
             package_name: optional(Type.String(), "[client-sdk] Package/module name for generated client"),
             with_tests: optional(Type.Boolean(), "[generate feature] Also scaffold a @supacloud/testing test file"),
         },

@@ -318,6 +318,35 @@ export const taskRoutes = new Elysia({ prefix: "/v1/projects/:ref/tasks" })
             return status(500, { message: "Failed to list queue messages", code: "500" });
         }
     })
+    .post("/queues/:queueName/dlq/replay", {
+        body: t.Object({
+            messages: t.Array(t.Object({
+                msg_id: t.Union([t.String(), t.Number()]),
+                payload: t.Optional(t.Record(t.String(), t.Unknown())),
+                delete_from_archive: t.Optional(t.Boolean()),
+            }), { minItems: 1, maxItems: 100 }),
+        }),
+        detail: { tags: ["tasks"], summary: "Replay archived/DLQ PGMQ messages with optional payload overrides" },
+    }, async ({ params, body }) => {
+        try {
+            const queueName = normalizeQueueName(params.queueName);
+            if (!queueName) {
+                return status(400, { message: "Invalid queue name", code: "400" });
+            }
+            return await pgmqService.replayArchivedMessages(params.ref, queueName, body.messages);
+        } catch (err: unknown) {
+            if (err instanceof PgmqPayloadTooLargeError) {
+                return status(413, { message: "Queue payload exceeds limits", code: "PGMQ_PAYLOAD_TOO_LARGE" });
+            }
+            if (err instanceof PgmqMutationError) {
+                return status(503, { message: "Queue DLQ replay could not be confirmed", code: "PGMQ_MUTATION_UNCONFIRMED", mutation_may_have_applied: true });
+            }
+            if (err instanceof PgmqInputError) {
+                return status(400, { message: "Invalid queue input", code: "PGMQ_INPUT_INVALID" });
+            }
+            return status(500, { message: "Failed to replay archived queue messages", code: "500" });
+        }
+    })
     .post("/queues/:queueName/messages/pop", { detail: { tags: ["tasks"], summary: "Pop and delete the next PGMQ message" } }, async ({ params }) => {
         try {
             const queueName = normalizeQueueName(params.queueName);

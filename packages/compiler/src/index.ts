@@ -319,11 +319,19 @@ export {
   lintEffectErrorExhaustiveness,
   lintSqlAgainstCatalog,
 } from "./deep-diagnostics";
-export { diffProjectContracts, formatContractDiffReport } from "./contract-diff";
+export {
+  diffDataCatalogSchema,
+  diffProjectContracts,
+  diffRlsPolicies,
+  formatContractDiffReport,
+} from "./contract-diff";
 export type {
   ContractDiffChange,
   ContractDiffReport,
+  ContractDiffSurface,
   DiffProjectContractsInput,
+  RlsPolicySnapshot,
+  SemVerBumpKind,
 } from "./contract-diff";
 export { lintArchitectureRules, lintEnvContract } from "./architecture-governance";
 export type {
@@ -332,3 +340,37 @@ export type {
   EnvVarRule,
   SourceTextFile,
 } from "./architecture-governance";
+export {
+  SQL_PREPARE_DIAGNOSTIC_CODES,
+  extractStaticSqlQueriesFromSource,
+  hashSqlQuery,
+  normalizeSqlForPrepareHash,
+  verifySqlQueriesAgainstPostgres,
+} from "./sql-prepare-verify";
+export type {
+  SqlPrepareCacheDocument,
+  SqlPrepareCacheEntry,
+  SqlPrepareColumnMeta,
+  SqlPrepareExecutor,
+  SqlPrepareQuerySpec,
+  SqlPrepareResult,
+  SqlSourceFileInput,
+} from "./sql-prepare-verify";
+export {
+  PII_CODEGEN_DIAGNOSTIC_CODES,
+  compilePiiRedactor,
+} from "./pii-codegen";
+export type {
+  CompiledPiiRedactorArtifact,
+  PiiFieldRule,
+  PiiFieldStrategy,
+} from "./pii-codegen";
+export {
+  buildHealthCheckGraph,
+  renderHealthGraphModule,
+} from "./health-graph";
+export type {
+  HealthCheckGraph,
+  HealthIndicatorKind,
+  HealthIndicatorSpec,
+} from "./health-graph";

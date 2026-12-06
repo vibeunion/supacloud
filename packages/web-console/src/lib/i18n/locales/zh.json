@@ -2202,7 +2202,21 @@
     "horizon_failure_rate": "失败/死信率",
     "horizon_latency_percentiles": "耗时分布",
     "horizon_throughput": "吞吐量与状态分布窗口",
-    "horizon_no_latency": "当前窗口内尚无已完结任务的耗时样本"
+    "horizon_no_latency": "当前窗口内尚无已完结任务的耗时样本",
+    "pgmq_queues": "PGMQ 队列与死信重放",
+    "pgmq_select_queue": "选择队列",
+    "pgmq_no_queues": "当前项目暂无 PGMQ 队列。",
+    "pgmq_mode_archived": "归档 / 死信消息",
+    "pgmq_mode_active": "活跃 / 在途消息",
+    "pgmq_no_messages": "当前队列视图下暂无消息。",
+    "pgmq_payload_editor": "Payload JSON 编辑器",
+    "pgmq_delete_after_replay": "重放后从归档表删除原消息",
+    "pgmq_replay_selected": "重放所选消息",
+    "pgmq_replay_all_archived": "批量重放全部归档消息",
+    "pgmq_replay_done": "已成功重放 {count} 条消息回队列",
+    "pgmq_replay_failed": "重放队列消息失败",
+    "pgmq_invalid_json": "Payload 必须是合法 JSON 对象",
+    "duration": "耗时"
   },
   "Common": {
     "save": "保存",

@@ -118,7 +118,24 @@ export type {
   ProjectPaths,
   ProjectRuntimeOptions,
   ProjectSecrets,
-  ReplicationProfile,
-  RunningProjectServer,
-  StorageBackend,
+  type ReplicationProfile,
+  type RunningProjectServer,
+  type StorageBackend,
 } from './project-runtime.js'
+export {
+  createPgliteSqlPrepareExecutor,
+  type LiteSqlPrepareColumnMeta,
+  type LiteSqlPrepareExecutor,
+  type LiteSqlPrepareResult,
+} from './sql-prepare-bridge.js'
+export {
+  AppHostOrchestrator,
+  createAppHostTestHarness,
+  ingestOtlpJsonToTraceBuffer,
+  loadAppHostManifest,
+  type AppHostManifest,
+  type AppHostOrchestratorOptions,
+  type AppHostServiceSpec,
+  type AppHostTestHarness,
+  type AppHostTestHarnessOptions,
+} from './apphost.js'

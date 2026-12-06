@@ -503,6 +503,56 @@ export function createRedactionAspect(options: RedactionAspectOptions): Aspect {
   };
 }
 
+export type CompiledRedactorFn = (value: unknown) => {
+  readonly value: unknown;
+  readonly redactedFields: readonly string[];
+};
+
+export interface CompiledRedactorAspectOptions {
+  readonly redactInput?: CompiledRedactorFn;
+  readonly redactResult?: CompiledRedactorFn;
+  readonly redactResponse?: boolean;
+  readonly onRedactedRecord?: (event: {
+    readonly context: AspectContext;
+    readonly redactedInput: unknown;
+    readonly redactedResult: unknown;
+    readonly redactedFields: readonly string[];
+  }) => void | Promise<void>;
+}
+
+/**
+ * Wraps compile-time zero-reflection PII redactors into the frozen `Aspect`
+ * contract, keeping command return object identity untouched.
+ */
+export function createCompiledRedactorAspect(options: CompiledRedactorAspectOptions): Aspect {
+  const redactResponse = options.redactResponse !== false;
+  return async (context, next) => {
+    const inputRedacted = options.redactInput
+      ? options.redactInput(context.input)
+      : { value: context.input, redactedFields: [] as readonly string[] };
+    const result = await next();
+    const resultRedacted = options.redactResult
+      ? options.redactResult(result)
+      : { value: result, redactedFields: [] as readonly string[] };
+    if (options.onRedactedRecord) {
+      const combinedFields = [
+        ...inputRedacted.redactedFields.map((f) => `input.${f}`),
+        ...resultRedacted.redactedFields.map((f) => `result.${f}`),
+      ];
+      await options.onRedactedRecord({
+        context,
+        redactedInput: inputRedacted.value,
+        redactedResult: resultRedacted.value,
+        redactedFields: combinedFields,
+      });
+    }
+    if (context.kind === "command" || !redactResponse) {
+      return result;
+    }
+    return resultRedacted.value;
+  };
+}
+
 export interface TimeoutAspectOptions {
   readonly timeoutMs: number;
   readonly onTimeout?: (context: AspectContext) => void | Promise<void>;

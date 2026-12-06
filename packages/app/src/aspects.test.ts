@@ -4,6 +4,7 @@ import { invokeAspect } from "./aspect";
 import {
   createBulkheadAspect,
   createCircuitBreakerAspect,
+  createCompiledRedactorAspect,
   createInMemoryReadCacheStore,
   createOtelAspect,
   createPgRedisCacheStore,
@@ -280,4 +281,30 @@ test("createPgRedisRateLimitStore and createTimeoutAspect enforce distributed qu
     ),
   ).rejects.toThrow("ASPECT_TIMEOUT");
   expect(aborted).toBe(true);
+});
+
+test("createCompiledRedactorAspect applies zero-reflection redactor functions while preserving command identity", async () => {
+  const captured: Array<{ redactedInput: unknown; redactedResult: unknown; redactedFields: readonly string[] }> = [];
+  const compiledResultRedactor = (value: unknown) => {
+    const rec = value as Record<string, unknown>;
+    return { value: { ...rec, token: "[REDACTED]" }, redactedFields: ["token"] };
+  };
+  const aspect = createCompiledRedactorAspect({
+    redactResult: compiledResultRedactor,
+    onRedactedRecord: (ev) => {
+      captured.push(ev);
+    },
+  });
+
+  const cmdOut = Object.freeze({ ok: true, token: "secret-abc" });
+  const gotCmd = await invokeAspect({ kind: "command", name: "auth.issue", input: {} }, aspect, async () => cmdOut);
+  expect(gotCmd).toBe(cmdOut);
+  expect(captured[0]?.redactedResult).toEqual({ ok: true, token: "[REDACTED]" });
+  expect(captured[0]?.redactedFields).toEqual(["result.token"]);
+
+  const gotRoute = (await invokeAspect({ kind: "route", name: "GET /token", input: {} }, aspect, async () => ({
+    ok: true,
+    token: "secret-abc",
+  }))) as Record<string, unknown>;
+  expect(gotRoute).toEqual({ ok: true, token: "[REDACTED]" });
 });

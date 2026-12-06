@@ -59,3 +59,20 @@ export {
   type WorkflowStepRecord,
   type WorkflowRunner,
 } from "./workflow";
+export {
+  PgmqOverlapLockError,
+  createInMemoryJobBatchStore,
+  createPgmqJobBatchCoordinator,
+  deriveAdvisoryLockKeyPair,
+  withPgmqWithoutOverlapping,
+} from "./pgmq-batch";
+export type {
+  JobBatchCallbacks,
+  JobBatchCoordinator,
+  JobBatchFailure,
+  JobBatchSnapshot,
+  JobBatchStatus,
+  JobBatchStore,
+  PgmqBatchJobInput,
+  WithoutOverlappingResult,
+} from "./pgmq-batch";
