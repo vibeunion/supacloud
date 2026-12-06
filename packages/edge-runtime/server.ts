@@ -1,5 +1,7 @@
 import { memoryUsage as jscMemoryUsage } from "bun:jsc";
 import { bodyBufferBudget, positiveBytes, responseBufferBudget } from "./body-transfer";
+import { createEdgeOtlpSpanExporter } from "./otlp-exporter";
+import { traceSampleRate } from "./tracing";
 import { projectReleaseFunctionManifest } from "./project-release";
 import { createProjectReleasePreheatRoutes, PROJECT_PREHEAT_SCHEMA } from "./project-release-preheat";
 import { Elysia } from "elysia";
@@ -364,6 +366,9 @@ function requestRuntimeRecycle(): void {
   });
 }
 
+const edgeOtlpExporter = createEdgeOtlpSpanExporter();
+const HOST_TRACE_SAMPLE_RATE = traceSampleRate(process.env.SUPACLOUD_TRACE_SAMPLE_RATE);
+
 const pool = new WorkerPool({
   size: AOT_CAPTURE ? 0 : POOL_SIZE,
   requestTimeout: FUNCTION_REQUEST_TIMEOUT_MS,
@@ -372,6 +377,8 @@ const pool = new WorkerPool({
   ...WORKER_REPLACEMENT_BUDGET_OPTIONS,
   ...PROJECT_WORKER_CACHE_OPTIONS,
   ...(TENANT_CAPACITY ? { tenantCapacity: TENANT_CAPACITY } : {}),
+  traceSampleRate: HOST_TRACE_SAMPLE_RATE,
+  onTraceSpan: (span) => edgeOtlpExporter.record(span),
   onWorkerRecycleRequired: requestRuntimeRecycle,
 });
 
@@ -382,6 +389,8 @@ const backgroundPool = new WorkerPool({
   ...WORKER_REPLACEMENT_BUDGET_OPTIONS,
   ...(TENANT_CAPACITY ? { tenantCapacity: TENANT_CAPACITY } : {}),
   ...PROJECT_WORKER_CACHE_OPTIONS,
+  traceSampleRate: HOST_TRACE_SAMPLE_RATE,
+  onTraceSpan: (span) => edgeOtlpExporter.record(span),
   onWorkerRecycleRequired: requestRuntimeRecycle,
 });
 
@@ -2104,6 +2113,7 @@ const gracefulShutdown = async (signal: string, exitCode = 0) => {
     ]);
 
     await functionBytecodeCache.dispose();
+    await edgeOtlpExporter.shutdown();
     clearTimeout(drainTimeout);
   } catch {
     console.error("[EdgeRuntime] Drain timed out, forcing exit");
