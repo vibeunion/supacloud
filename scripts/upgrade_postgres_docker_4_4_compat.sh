@@ -13,7 +13,7 @@ ENV_FILE="${SUPACLOUD_DOCKER_ENV_FILE:-}"
 BACKUP_DIR="${SUPACLOUD_DOCKER_BACKUP_DIR:-}"
 POSTGRES_SERVICE="${SUPACLOUD_DOCKER_POSTGRES_SERVICE:-postgres}"
 MANAGEMENT_SERVICE="${SUPACLOUD_DOCKER_MANAGEMENT_SERVICE:-management-api}"
-EXPECTED_PG_MAJOR="${SUPACLOUD_DOCKER_EXPECTED_PG_MAJOR:-18}"
+EXPECTED_PG_MAJOR="${SUPACLOUD_DOCKER_EXPECTED_PG_MAJOR:-19}"
 ASSUME_ANALYTICS_STOPPED="${SUPACLOUD_ASSUME_ANALYTICS_STOPPED:-false}"
 SKIP_MANAGEMENT_INIT="${SUPACLOUD_DOCKER_SKIP_MANAGEMENT_INIT:-false}"
 
@@ -34,14 +34,14 @@ Options:
                           Compose project directory (default: compose file directory).
   --env-file <path>       Optional Docker Compose env file (default: <project>/.env when present).
   --backup-dir <path>     Logical backup directory (default: <project>/backups).
-  --expected-pg-major <n> Refuse a different running major version (default: 18).
+  --expected-pg-major <n> Refuse a different running major version (default: 19).
   --assume-analytics-stopped
                           Required for Docker/external legacy Analytics migration after independently stopping writers.
 
 Safety:
   - This script never runs `docker compose down -v` and never deletes a volume.
   - It does not perform an in-place PostgreSQL major upgrade.
-  - PG17 -> PG18 requires dump/restore or pg_upgrade into a separately prepared data directory.
+  - PG18 -> PG19 requires dump/restore or pg_upgrade into a separately prepared data directory.
 EOF
 }
 
@@ -93,7 +93,7 @@ Docker PostgreSQL rollback guidance:
 1. Do not run `docker compose down -v`; preserve the current database volume.
 2. Stop application writers before restoring data.
 3. Prefer starting the previous image against its original same-major volume.
-4. For PG17/PG18 transitions, create a new empty volume and restore the logical backup; never mount a PG17 data directory directly into PG18.
+4. For PG18/PG19 transitions, create a new empty volume and restore the logical backup; never mount a PG18 data directory directly into PG19.
 5. Keep publishable_key/secret_key_* columns during an application rollback; older binaries ignore them.
 6. Keep the isolated _supabase database until its backup and the active Analytics target are verified.
 7. Compatibility views/functions may be removed only after saving their definitions and confirming the previous Studio/Auth runtime requirements.

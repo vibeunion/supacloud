@@ -84,9 +84,9 @@ Go 1.21 或更高版本可自动下载该工具链，离线构建需要提前缓
 Docker 构建默认使用官方 Go 模块代理；网络受限时可通过 `--build-arg GOPROXY=...`
 显式指定可信代理，不关闭 Go 模块校验。
 
-## PostgreSQL 18 边界
+## PostgreSQL 19 边界
 
-SupaCloud 的实际部署、Dockerfile 和 self-host Compose 继续使用 `postgres:18-bookworm`。CI 中的 `supabase/postgres:17.11.0.011` 只是上游 Supabase 兼容 fixture，用于验证 Supabase schema/Realtime 迁移，不表示部署回退到 PostgreSQL 17。跨 PostgreSQL 大版本升级仍然是独立的备份、迁移和回滚任务，本轮没有执行。
+SupaCloud 的 Docker/Podman/Dev/Approval/Restore-drill 镜像使用 `postgres:19-bookworm`，SupaCloud Lite 的 PGlite 与 native 引擎也已同步到 PostgreSQL 19.0（Theseus `19.0.0`）。Pigsty 原生部署（`config.env`）仍保留 `PG_VERSION=18` 与 `PIGSTY_VERSION=v4.6.0`，等待 Pigsty `v4.7.0` 正式发布包含 `pg19-*` 包别名的标签。CI 中的 `supabase/postgres:17.11.0.011` 只是上游 Supabase 兼容 fixture，用于验证 Supabase schema/Realtime 迁移，不表示部署回退到 PostgreSQL 17。跨 PostgreSQL 大版本升级仍然是独立的备份、迁移和回滚任务，本轮没有执行。
 
 ## 升级顺序与回滚
 
@@ -151,3 +151,11 @@ The REST process is [Postrust v3.4.0](https://github.com/postrust/postrust/relea
 The host installer and tenant runtime default to `v3.4.0+supacloud.1` from https://github.com/vibeunion/supacloud/releases/tag/postrust-v3.4.0-supacloud.1. Layer SHA-256 `e9e721400159b4e2cce78a860b2989cb67b3eb3628a232a57a0bd8a0072be79e`. Binary SHA-256 `647e3f3d649f96adca20db8d8b774167d8b4129d186dfa76839e6ed8866c457e`. The layer carries the null-RPC fix and the GraphQL type-name fix. `scripts/build_postrust_temporary_fixes.sh` reproduces it with Rust 1.94.1. Compose, Podman, and CI stay on the null-RPC source-build above.
 
 No host was upgraded, no image was retagged, and npm was not published.
+
+## 2026-12-07 PostgreSQL 19 容器与 Lite 基线
+
+- Docker（`docker/self-host/postgres`、`docker/dev`、`docker/approval`、`infrastructure/restore-drill`）与 Podman（`podman/self-host/postgres`）镜像基础镜像升级至 `postgres:19-bookworm`，安装 PGDG 19（含 `postgresql-19-pgaudit` 19.0 GA）与 Pigsty APT `postgresql-19-*` 扩展包（含 `postgresql-19-pg-durable` 0.2.9 与 `postgresql-19-documentdb` 1.2）；已退役的 `pg_graphql` 同步从 Podman `Containerfile`、`verify-extensions.sh` 及管理端能力目录标为弃用并移除构建安装。
+- `timescaledb` 已确认未在 SupaCloud 使用：从 Pigsty `supabase` 模板 `pg_libs` 自动剥离（`patch_pigsty_tenant_hba.py` 与 `pigsty.ts`），并从控制台推荐扩展列表移除。
+- `docker/dev/docker-compose.yml` 数据卷由 `pgdata18` 切至 `pgdata19`，保留旧 PG18 开发卷用于显式 dump/restore；`postgres-major-upgrade.service.ts`、`postgres_major_upgrade_executor.sh` 与 `postgres_major_upgrade_provider.sh` 已放行目标主版本 `19`。
+- SupaCloud Lite native 引擎默认版本从 Theseus `18.6.1` 升级至 `19.0.0`（四平台 SHA-256 已固定），PGlite 保持 `@electric-sql/pglite@0.6.1`（PostgreSQL 19.0）。
+- Pigsty 原生宿主安装仍维持 `PG_VERSION=18` 与 `PIGSTY_VERSION=v4.6.0`（`v4.6.0` 尚无 `pg19-*` 包别名，待 Pigsty `v4.7.0` 正式发版后再切换）。本轮仅包含仓库配置与本地契约测试验证，未执行线上宿主升级或镜像发布。

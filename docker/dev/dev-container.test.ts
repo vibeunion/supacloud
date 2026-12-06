@@ -36,7 +36,7 @@ test("development image keeps the self-host Postgres extension package set", () 
   const devDockerfile = read("docker/dev/Dockerfile");
   const postgresDockerfile = read("docker/self-host/postgres/Dockerfile");
   const packages = (source: string) => {
-    const match = source.match(/postgresql-18-cron[\s\S]*?postgresql-18-wrappers;/);
+    const match = source.match(/postgresql-19-cron[\s\S]*?postgresql-19-wrappers;/);
     if (!match) throw new Error("missing PostgreSQL extension package list");
     return match[0];
   };

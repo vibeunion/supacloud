@@ -198,9 +198,9 @@ expect_code 0 plan --current-major 17 --target-major 18 --deploy-root "$ROOT"
 assert_unmeasured
 json_eq profile.kind '"declared"'
 json_eq profile.declared_major '18'
-json_eq profile.docker_image_major '18'
+json_eq profile.docker_image_major '19'
 json_eq profile.volumes.docker_self_host '"postgres-data"'
-json_eq profile.volumes.docker_dev '"pgdata18"'
+json_eq profile.volumes.docker_dev '"pgdata19"'
 json_eq profile.target_volumes.docker_self_host '"postgres-data-pg18"'
 json_eq profile.target_volumes.docker_dev '"pgdata18-upgrade"'
 json_eq execution '"dry-run"'
@@ -215,7 +215,9 @@ fi
 reset_context
 expect_code 2 plan --current-major 18 --target-major 18
 [[ -z "$STDOUT" ]] || fail "invalid plan emitted JSON"
-expect_code 2 plan --current-major 18 --target-major 19
+expect_code 0 plan --current-major 18 --target-major 19 --deploy-root "$ROOT"
+json_eq profile.target_volumes.docker_dev '"pgdata19-upgrade"'
+expect_code 2 plan --current-major 19 --target-major 20
 expect_code 2 preflight --current-major 17 --target-major 18 --upgrade-id not-a-uuid --fencing-token "$FENCING_TOKEN"
 expect_code 0 --help
 [[ "$STDERR" == *"unmeasured"* ]] || fail "help does not mention unmeasured"

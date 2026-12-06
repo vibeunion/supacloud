@@ -297,6 +297,18 @@ async function updatePigstyConfig(config: PigstyConfig, ymlPath: string) {
             }
         }
 
+        // Strip unused timescaledb from stock Pigsty supabase pg_libs so PG19 preload stays unblocked
+        yml = yml.replace(
+            /^([ \t]*pg_libs:[ \t]*)(['"]?)([^'"\n#]*)\2([ \t]*(?:#[^\n]*)?)$/gm,
+            (_match, prefix: string, quote: string, body: string, comment: string) => {
+                const libs = body
+                    .split(",")
+                    .map((item) => item.trim())
+                    .filter((item) => item.length > 0 && item !== "timescaledb");
+                return `${prefix}${quote}${libs.join(", ")}${quote}${comment}`;
+            },
+        );
+
         await Bun.write(ymlPath, yml);
     }
 

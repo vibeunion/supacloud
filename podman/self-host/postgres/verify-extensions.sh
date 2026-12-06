@@ -15,17 +15,14 @@ if ! pg_ctl -D "$work/data" -l "$work/postgres.log" -w start \
   exit 1
 fi
 psql -X -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-CREATE EXTENSION pg_durable VERSION '0.2.8';
-CREATE EXTENSION pg_graphql VERSION '1.6.2';
+CREATE EXTENSION pg_durable VERSION '0.2.9';
 DO $$
 BEGIN
-  IF (SELECT extversion FROM pg_extension WHERE extname = 'pg_durable') IS DISTINCT FROM '0.2.8'
-     OR (SELECT extversion FROM pg_extension WHERE extname = 'pg_graphql') IS DISTINCT FROM '1.6.2'
-     OR (SELECT default_version FROM pg_available_extensions WHERE name = 'pg_durable') IS DISTINCT FROM '0.2.8'
-     OR (SELECT default_version FROM pg_available_extensions WHERE name = 'pg_graphql') IS DISTINCT FROM '1.6.2' THEN
+  IF (SELECT extversion FROM pg_extension WHERE extname = 'pg_durable') IS DISTINCT FROM '0.2.9'
+     OR (SELECT default_version FROM pg_available_extensions WHERE name = 'pg_durable') IS DISTINCT FROM '0.2.9' THEN
     RAISE EXCEPTION 'PostgreSQL image extension version contract failed';
   END IF;
 END $$;
 SELECT extname, extversion FROM pg_extension
-WHERE extname IN ('pg_durable', 'pg_graphql') ORDER BY extname;
+WHERE extname IN ('pg_durable') ORDER BY extname;
 SQL

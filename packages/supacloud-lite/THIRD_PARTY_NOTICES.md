@@ -30,7 +30,7 @@ extension archives are embedded in the standalone binary.
 
 ## Native PostgreSQL binaries
 
-Linux/macOS 上的可选 native 引擎会按需下载 Theseus 发布的 PostgreSQL 18.6.1 预编译包（PostgreSQL 18.6 的打包修订，包含传递运行库）；该二进制不会内嵌到 npm 包或 Lite 单文件发布物中。
+Linux/macOS 上的可选 native 引擎会按需下载 Theseus 发布的 PostgreSQL 19.0.0 预编译包（PostgreSQL 19.0 的打包修订，包含传递运行库）；该二进制不会内嵌到 npm 包或 Lite 单文件发布物中。
 
 - PostgreSQL license: PostgreSQL License
 - Binary source: `https://github.com/theseus-rs/postgresql-binaries`

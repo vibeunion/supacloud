@@ -63,7 +63,7 @@ ALTER SYSTEM SET cron.database_name = :'cron_database';
 ALTER SYSTEM SET wal_level = 'logical';
 ALTER SYSTEM SET max_wal_senders = '10';
 ALTER SYSTEM SET max_replication_slots = '10';
--- PostgreSQL 18 output plugins are allowlisted at cluster level.
+-- PostgreSQL 18+ output plugins are allowlisted at cluster level.
 ALTER SYSTEM SET output_plugin_libraries = 'pgoutput', 'test_decoding', 'wal2json';
 ALTER SYSTEM SET track_io_timing = 'on';
 ALTER SYSTEM SET log_min_duration_statement = '1000';
@@ -93,14 +93,14 @@ EOF
 
 if truthy "${ENABLE_PGSODIUM:-false}"; then
   cat >> "$PGDATA/postgresql.conf" <<EOF
-pgsodium.getkey_script = '/usr/share/postgresql/18/extension/pgsodium_getkey'
+pgsodium.getkey_script = '/usr/share/postgresql/19/extension/pgsodium_getkey'
 pgsodium.enable_event_trigger = '$pgsodium_event_trigger'
 EOF
 fi
 
 if truthy "${ENABLE_SUPABASE_VAULT:-false}"; then
   cat >> "$PGDATA/postgresql.conf" <<'EOF'
-vault.getkey_script = '/usr/share/postgresql/18/extension/vault_getkey'
+vault.getkey_script = '/usr/share/postgresql/19/extension/vault_getkey'
 EOF
 fi
 

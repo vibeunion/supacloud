@@ -30,8 +30,8 @@ done
 
 [[ "$ACTION" =~ ^(preflight|execute|rollback)$ ]] || { echo "invalid upgrade action" >&2; exit 2; }
 [[ "$UPGRADE_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "invalid upgrade id" >&2; exit 2; }
-[[ "$CURRENT_MAJOR" =~ ^(14|15|16|17|18)$ ]] || { echo "invalid current major" >&2; exit 2; }
-[[ "$TARGET_MAJOR" =~ ^(14|15|16|17|18)$ ]] || { echo "invalid target major" >&2; exit 2; }
+[[ "$CURRENT_MAJOR" =~ ^(14|15|16|17|18|19)$ ]] || { echo "invalid current major" >&2; exit 2; }
+[[ "$TARGET_MAJOR" =~ ^(14|15|16|17|18|19)$ ]] || { echo "invalid target major" >&2; exit 2; }
 (( TARGET_MAJOR > CURRENT_MAJOR )) || { echo "target major must be newer" >&2; exit 2; }
 [[ "$FENCING_TOKEN" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "invalid fencing token" >&2; exit 2; }
 

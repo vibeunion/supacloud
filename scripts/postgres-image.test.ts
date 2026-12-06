@@ -62,12 +62,11 @@ describe("PostgreSQL image release contract", () => {
     expect(bootstrap).not.toContain("output_plugin_libraries = 'pgoutput, test_decoding, wal2json'");
   });
   test("packages durable independently of runtime activation on both architectures", () => {
+    expect(dockerfile).toContain("FROM postgres:19-bookworm");
     expect(dockerfile).not.toContain("ARG ENABLE_PG_DURABLE");
-    expect(dockerfile).toContain('if [ "$TARGETARCH" = arm64 ]');
-    expect(dockerfile).toContain("5bbbe46216f9cf1a20a4a14fd16eb9a5b8723656");
-    expect(dockerfile).toContain("cargo-pgrx --version 0.16.1");
-    expect(dockerfile).toContain("pg-durable-postgresql-18_0.2.8-1_amd64.deb");
-    expect(dockerfile).toContain("090028f59b003613b150e61ccd5cdbebe70e69e65361913ad29b1f0b6af9e2bb");
+    expect(dockerfile).not.toContain("durable-builder");
+    expect(dockerfile).toContain("postgresql-19-pg-durable");
+    expect(dockerfile).toContain("repo.pigsty.io");
     expect(read("docker/self-host/postgres/initdb/02-durable.sh")).toContain("${ENABLE_PG_DURABLE:-false}");
     expect(read("docker/self-host/docker-compose.yml")).not.toContain("args:\n        ENABLE_PG_DURABLE");
   });
@@ -79,7 +78,7 @@ describe("PostgreSQL image release contract", () => {
 
   test("fails builds unless isolated PostgreSQL can install the exact versions", () => {
     expect(dockerfile).toContain("RUN gosu postgres bash /usr/local/bin/verify-postgres-extensions");
-    expect(verifier).toContain("CREATE EXTENSION pg_durable VERSION '0.2.8'");
+    expect(verifier).toContain("CREATE EXTENSION pg_durable VERSION '0.2.9'");
     expect(verifier).toContain("default_version FROM pg_available_extensions");
     expect(verifier).toContain("ON_ERROR_STOP=1");
     expect(verifier).toContain("trap cleanup EXIT");

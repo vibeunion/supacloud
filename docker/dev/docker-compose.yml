@@ -125,8 +125,8 @@ services:
       - "${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}:${JIT_DATABASE_GATEWAY_PORT_RANGE:-6600-6699}"
       - "${EDGE_RUNTIME_PORT:-9005}:9005"
     volumes:
-      # PG18 uses a new volume name so an existing PG17 dev volume is preserved for explicit dump/restore.
-      - pgdata18:/var/lib/postgresql
+      # PG19 uses a new volume name so an existing PG18 dev volume is preserved for explicit dump/restore.
+      - pgdata19:/var/lib/postgresql
       - tenant-config:/etc/supabase/tenants
       - pgredis-tenant-config:/etc/supabase/pgredis-tenants
       - ../../supabase/functions:/opt/supacloud/functions:ro
@@ -144,7 +144,7 @@ services:
       start_period: 90s
 
 volumes:
-  pgdata18:
+  pgdata19:
   tenant-config:
   pgredis-tenant-config:
   caddy-data:
