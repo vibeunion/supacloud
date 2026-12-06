@@ -8,7 +8,7 @@ ARG BUN_VERSION=1.4.5
 FROM ${GOTRUE_IMAGE} AS gotrue-src
 FROM ${VLOGS_IMAGE} AS vlogs-src
 
-FROM caddy:2.11.9-builder@sha256:f9beaa5ddbe7df6f26ebbcf9cbf44e05a1917b9bba464f0c3229038d7e2e6e13 AS caddy-builder
+FROM caddy:2.11.9-builder@sha256:cda07fe9d82728c7ac44d844306d435e98131423dc7b114f05a8a8ecfff94707 AS caddy-builder
 
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOTOOLCHAIN=go1.27.1
