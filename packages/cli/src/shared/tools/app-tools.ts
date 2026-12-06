@@ -21,13 +21,19 @@ import {
     createExecutionContextPack,
     createDiagnosticRepairPlan,
     createInferencePlan,
+    diffProjectContracts,
     formatInferencePlan,
     doctorProject,
+    formatContractDiffReport,
     formatDoctorCheck,
     formatMigrationAssessment,
     generateMultiLangClient,
+    lintArchitectureRules,
     lintAspectUsage,
+    lintEffectErrorExhaustiveness,
+    lintEnvContract,
     lintRlsIndexes,
+    lintSqlAgainstCatalog,
     loadSupacloudConfig,
     migrateProject,
     parseDataCatalogDocument,
@@ -39,9 +45,11 @@ import {
     createProjectSemanticSnapshot,
     createSemanticLens,
     watchProject,
+    type AsyncApiDocument,
     type Diagnostic,
     type ModuleNode,
     type MultiLangTarget,
+    type SourceTextFile,
 } from "@supacloud/compiler";
 import { optional, stringEnum, validateToolArguments, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
@@ -152,11 +160,15 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 
 export interface AppToolArguments {
     action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
-        | "upgrade" | "client-sdk"
+        | "upgrade" | "client-sdk" | "contract-diff"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
     lang?: MultiLangTarget;
     catalog?: string;
     openapi?: string;
+    baseline_openapi?: string;
+    current_openapi?: string;
+    baseline_asyncapi?: string;
+    current_asyncapi?: string;
     package_name?: string;
     with_tests?: boolean;
     ref?: string;
@@ -1444,6 +1456,65 @@ async function runCheck(args: AppToolArguments): Promise<ToolResult> {
     }, root);
     const result = await checkProject(config);
     const aspectDiagnostics = lintAspectUsage(result.graph);
+    const effectDiagnostics = lintEffectErrorExhaustiveness(result.graph);
+
+    const collectSourceFiles = async (dirPath: string): Promise<SourceTextFile[]> => {
+        const out: SourceTextFile[] = [];
+        const skipDirs = new Set(["node_modules", ".git", basename(config.outDir)]);
+        const walk = async (current: string) => {
+            const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+                const full = join(current, entry.name);
+                if (entry.isDirectory()) {
+                    if (!skipDirs.has(entry.name)) await walk(full);
+                    continue;
+                }
+                if (entry.isFile() && /\.(?:ts|mts|svelte)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
+                    const relToSource = relative(config.rootDir, full).replaceAll("\\", "/");
+                    out.push({
+                        file: relToSource,
+                        content: await readFile(full, "utf8"),
+                    });
+                }
+            }
+        };
+        await walk(config.rootDir);
+        return out;
+    };
+    const sourceFiles = await collectSourceFiles(config.rootDir);
+
+    const catalogCandidates = [
+        join(defaults.outDir, "data-catalog.json"),
+        join(root, "data-catalog.json"),
+        join(root, "generated", "data-catalog.json"),
+    ];
+    const catalogPath = catalogCandidates.find((candidate) => existsSync(candidate));
+    const sqlDiagnostics: Diagnostic[] = [];
+    if (catalogPath) {
+        try {
+            const catalogDoc = parseDataCatalogDocument(JSON.parse(await readFile(catalogPath, "utf8")));
+            for (const src of sourceFiles) {
+                sqlDiagnostics.push(...lintSqlAgainstCatalog({ sourceText: src.content, file: src.file, catalog: catalogDoc }));
+            }
+        } catch {
+            // Skip SQL catalog checks if catalog artifact is malformed; database governance validates separately.
+        }
+    }
+
+    const archDiagnostics = loadedConfig.architectureRules?.length
+        ? lintArchitectureRules({
+            graph: result.graph,
+            rules: loadedConfig.architectureRules,
+            sourceFiles,
+        })
+        : [];
+    const envDiagnostics = loadedConfig.envSchema
+        ? lintEnvContract({
+            envSchema: loadedConfig.envSchema,
+            sourceFiles,
+        })
+        : [];
+
     const zmodelCandidates = [
         join(root, "zenstack", "schema.zmodel"),
         join(root, "prisma", "schema.zmodel"),
@@ -1456,7 +1527,15 @@ async function runCheck(args: AppToolArguments): Promise<ToolResult> {
             zmodelText: await readFile(zmodelPath, "utf8"),
         })
         : [];
-    const combinedDiagnostics = [...result.diagnostics, ...aspectDiagnostics, ...rlsDiagnostics];
+    const combinedDiagnostics = [
+        ...result.diagnostics,
+        ...aspectDiagnostics,
+        ...effectDiagnostics,
+        ...sqlDiagnostics,
+        ...archDiagnostics,
+        ...envDiagnostics,
+        ...rlsDiagnostics,
+    ];
     const diagnosticError = combinedDiagnostics.some((diagnostic) => diagnostic.severity === "error");
     const hasError = diagnosticError || result.mismatches.length > 0 || database?.ok === false;
     const next = hasError
@@ -1550,6 +1629,49 @@ async function runClientSdk(args: AppToolArguments): Promise<ToolResult> {
         return textResult(JSON.stringify({ ok: true, ...generated }, null, 2));
     }
     return textResult(generated.content);
+}
+
+async function runContractDiff(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const loadedConfig = await loadSupacloudConfig(root);
+    const defaults = resolveSupacloudConfig(loadedConfig, root);
+    const outDir = args.out_dir ? resolve(root, args.out_dir) : defaults.outDir;
+
+    const resolveOptionalJson = async <T = unknown>(
+        explicitPath: string | undefined,
+        fallbackPath?: string,
+    ): Promise<T | undefined> => {
+        const candidate = explicitPath ? resolve(root, explicitPath) : fallbackPath;
+        if (!candidate || !existsSync(candidate)) return undefined;
+        return JSON.parse(await readFile(candidate, "utf8")) as T;
+    };
+
+    const baselineOpenApi = args.baseline_openapi
+        ? await readOpenApiJson(resolve(root, args.baseline_openapi))
+        : undefined;
+    const currentOpenApi = baselineOpenApi
+        ? await resolveOptionalJson(args.current_openapi, join(outDir, "openapi.json"))
+        : undefined;
+    const baselineAsyncApi = await resolveOptionalJson<AsyncApiDocument>(args.baseline_asyncapi);
+    const currentAsyncApi = baselineAsyncApi
+        ? await resolveOptionalJson<AsyncApiDocument>(args.current_asyncapi, join(outDir, "asyncapi.json"))
+        : undefined;
+
+    if (!baselineOpenApi && !baselineAsyncApi) {
+        return textResult(
+            "app contract-diff requires at least --baseline_openapi or --baseline_asyncapi",
+            true,
+        );
+    }
+
+    const report = diffProjectContracts({
+        ...(baselineOpenApi && currentOpenApi ? { baselineOpenApi, currentOpenApi } : {}),
+        ...(baselineAsyncApi && currentAsyncApi ? { baselineAsyncApi, currentAsyncApi } : {}),
+    });
+    if (args.format === "json") {
+        return textResult(JSON.stringify(report, null, 2), !report.ok);
+    }
+    return textResult(formatContractDiffReport(report), !report.ok);
 }
 
 function projectRelativePath(root: string, path: string): string | undefined {
@@ -2480,6 +2602,7 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "fix": return runFix(request);
         case "upgrade": return runUpgrade(request);
         case "client-sdk": return runClientSdk(request);
+        case "contract-diff": return runContractDiff(request);
         default:
             return textResult(`Unknown app action: ${String(request.action)}`, true);
     }
@@ -2491,7 +2614,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
@@ -2531,6 +2654,10 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             lang: optional(stringEnum(["python", "go", "dart"]), "[client-sdk] Target client language"),
             catalog: optional(Type.String(), "[client-sdk] Path to data-catalog.json"),
             openapi: optional(Type.String(), "[client-sdk] Path to OpenAPI JSON document"),
+            baseline_openapi: optional(Type.String(), "[contract-diff] Baseline OpenAPI JSON path"),
+            current_openapi: optional(Type.String(), "[contract-diff] Current OpenAPI JSON path"),
+            baseline_asyncapi: optional(Type.String(), "[contract-diff] Baseline AsyncAPI JSON path"),
+            current_asyncapi: optional(Type.String(), "[contract-diff] Current AsyncAPI JSON path"),
             package_name: optional(Type.String(), "[client-sdk] Package/module name for generated client"),
             with_tests: optional(Type.Boolean(), "[generate feature] Also scaffold a @supacloud/testing test file"),
         },

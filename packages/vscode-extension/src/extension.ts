@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 interface VsCodePosition {
   readonly line: number;
@@ -38,6 +39,7 @@ interface VsCodeDisposable {
 }
 
 interface VsCodeExtensionContext {
+  extensionPath?: string;
   subscriptions: VsCodeDisposable[];
 }
 
@@ -54,6 +56,7 @@ interface VsCodeWorkspace {
   onDidOpenTextDocument(listener: (doc: VsCodeTextDocument) => void): VsCodeDisposable;
   onDidChangeTextDocument(listener: (event: { document: VsCodeTextDocument }) => void): VsCodeDisposable;
   onDidSaveTextDocument(listener: (doc: VsCodeTextDocument) => void): VsCodeDisposable;
+  openTextDocument?(options: { content: string; language?: string }): Promise<VsCodeTextDocument>;
 }
 
 interface VsCodeApi {
@@ -67,6 +70,8 @@ interface VsCodeApi {
   CodeLens: new (range: VsCodeRange, command?: { title: string; command: string; arguments?: unknown[] }) => unknown;
   CodeAction: new (title: string, kind: unknown) => { command?: { title: string; command: string; arguments?: unknown[] } };
   CodeActionKind: { QuickFix: unknown };
+  CompletionItem: new (label: string, kind?: number) => { detail?: string; insertText?: string };
+  InlayHint: new (position: VsCodePosition, label: string, kind?: number) => { paddingLeft?: boolean };
   languages: {
     createDiagnosticCollection(name: string): VsCodeDiagnosticCollection;
     registerCodeLensProvider(
@@ -81,6 +86,19 @@ interface VsCodeApi {
       selector: { language: string },
       provider: { provideDefinition(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown | null> },
     ): VsCodeDisposable;
+    registerReferenceProvider(
+      selector: { language: string },
+      provider: { provideReferences(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown[]> },
+    ): VsCodeDisposable;
+    registerCompletionItemProvider(
+      selector: { language: string },
+      provider: { provideCompletionItems(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown[]> },
+      ...triggerCharacters: string[]
+    ): VsCodeDisposable;
+    registerInlayHintsProvider(
+      selector: { language: string },
+      provider: { provideInlayHints(doc: VsCodeTextDocument, range: VsCodeRange): Promise<unknown[]> },
+    ): VsCodeDisposable;
     registerCodeActionsProvider(
       selector: { language: string },
       provider: { provideCodeActions(doc: VsCodeTextDocument): Promise<unknown[]> },
@@ -90,6 +108,7 @@ interface VsCodeApi {
     createOutputChannel(name: string): VsCodeOutputChannel;
     showInformationMessage(message: string): void;
     showErrorMessage(message: string): void;
+    showTextDocument?(doc: VsCodeTextDocument, options?: { preview?: boolean }): Promise<unknown>;
   };
   commands: {
     registerCommand(name: string, handler: (...args: unknown[]) => unknown): VsCodeDisposable;
@@ -124,8 +143,14 @@ class StdioLspBridge {
 
   start(): void {
     if (this.child) return;
-    this.output.appendLine(`[supacloud-lsp] starting: ${this.compilerCommand} lsp --root ${this.rootDir}`);
-    const child = spawn(this.compilerCommand, ["lsp", "--root", this.rootDir], {
+    const isJsEntry = this.compilerCommand.endsWith(".mjs") || this.compilerCommand.endsWith(".js");
+    const spawnCmd = isJsEntry ? (process.env["SUPACLOUD_NODE_BIN"] || "node") : this.compilerCommand;
+    const spawnArgs = isJsEntry
+      ? [this.compilerCommand, "lsp", "--root", this.rootDir]
+      : ["lsp", "--root", this.rootDir];
+
+    this.output.appendLine(`[supacloud-lsp] starting: ${spawnCmd} ${spawnArgs.join(" ")}`);
+    const child = spawn(spawnCmd, spawnArgs, {
       cwd: this.rootDir,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -160,12 +185,12 @@ class StdioLspBridge {
       const headerEnd = this.buffer.indexOf("\r\n\r\n");
       if (headerEnd === -1) break;
       const headerText = this.buffer.subarray(0, headerEnd).toString("ascii");
-      const match = headerText.match(/Content-Length:\s*(\d+)/i);
-      if (!match) {
+      const lengthMatch = headerText.match(/Content-Length:\s*(\d+)/i);
+      if (!lengthMatch) {
         this.buffer = this.buffer.subarray(headerEnd + 4);
         continue;
       }
-      const len = Number(match[1]);
+      const len = Number(lengthMatch[1]);
       const frameEnd = headerEnd + 4 + len;
       if (this.buffer.byteLength < frameEnd) break;
       const body = this.buffer.subarray(headerEnd + 4, frameEnd).toString("utf8");
@@ -174,20 +199,23 @@ class StdioLspBridge {
         const msg = JSON.parse(body) as {
           id?: number;
           method?: string;
-          params?: { uri?: string; diagnostics?: LspDiagnosticPayload[] };
+          params?: unknown;
           result?: unknown;
           error?: { message?: string };
         };
-        if (msg.id !== undefined && this.pending.has(msg.id)) {
-          const waiter = this.pending.get(msg.id)!;
+        if (typeof msg.id === "number" && this.pending.has(msg.id)) {
+          const entry = this.pending.get(msg.id)!;
           this.pending.delete(msg.id);
-          if (msg.error) waiter.reject(new Error(msg.error.message ?? "LSP request failed"));
-          else waiter.resolve(msg.result);
-        } else if (msg.method === "textDocument/publishDiagnostics" && msg.params?.uri) {
-          this.onDiagnostics(msg.params.uri, msg.params.diagnostics ?? []);
+          if (msg.error) entry.reject(new Error(msg.error.message ?? "LSP error"));
+          else entry.resolve(msg.result);
+        } else if (msg.method === "textDocument/publishDiagnostics") {
+          const p = (msg.params ?? {}) as { uri?: string; diagnostics?: LspDiagnosticPayload[] };
+          if (p.uri && Array.isArray(p.diagnostics)) {
+            this.onDiagnostics(p.uri, p.diagnostics);
+          }
         }
       } catch {
-        // Ignore malformed frame from child stderr leakage.
+        // Ignore malformed frame.
       }
     }
   }
@@ -221,10 +249,12 @@ class StdioLspBridge {
   }
 }
 
-function resolveCompilerBinary(workspaceRoot: string, configuredPath: string): string {
+function resolveCompilerBinary(extensionRoot: string, workspaceRoot: string, configuredPath: string): string {
   if (configuredPath.trim()) return resolve(workspaceRoot, configuredPath.trim());
   const localBin = join(workspaceRoot, "node_modules", ".bin", "supacloud-compiler");
   if (existsSync(localBin)) return localBin;
+  const bundledLsp = join(extensionRoot, "dist", "lsp-server.mjs");
+  if (existsSync(bundledLsp)) return bundledLsp;
   return "supacloud-compiler";
 }
 
@@ -235,11 +265,12 @@ export function activate(context: VsCodeExtensionContext): void {
   const diagnosticCollection = vscode.languages.createDiagnosticCollection("supacloud");
   context.subscriptions.push(output, diagnosticCollection);
 
+  const extensionRoot = context.extensionPath ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
   const cfg = vscode.workspace.getConfiguration("supacloud");
   const rootSubdir = cfg.get<string>("rootDir", "src");
   const resolvedRoot = resolve(folder, rootSubdir);
-  const compilerBin = resolveCompilerBinary(folder, cfg.get<string>("compilerPath", ""));
+  const compilerBin = resolveCompilerBinary(extensionRoot, folder, cfg.get<string>("compilerPath", ""));
 
   const toVsRange = (r: { start: { line: number; character: number }; end: { line: number; character: number } }) =>
     new vscode.Range(
@@ -330,6 +361,59 @@ export function activate(context: VsCodeExtensionContext): void {
         },
       },
     ),
+    vscode.languages.registerReferenceProvider(
+      { language: "typescript" },
+      {
+        async provideReferences(doc, pos) {
+          const raw = (await bridge.request("textDocument/references", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          })) as Array<{ uri: string; range: LspDiagnosticPayload["range"] }> | null;
+          return (raw ?? []).map((loc) => new vscode.Location(vscode.Uri.parse(loc.uri), toVsRange(loc.range)));
+        },
+      },
+    ),
+    vscode.languages.registerCompletionItemProvider(
+      { language: "typescript" },
+      {
+        async provideCompletionItems(doc, pos) {
+          const raw = (await bridge.request("textDocument/completion", {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          })) as { items?: Array<{ label: string; kind?: number; detail?: string; insertText?: string }> } | null;
+          return (raw?.items ?? []).map((entry) => {
+            const item = new vscode.CompletionItem(entry.label, entry.kind);
+            if (entry.detail) item.detail = entry.detail;
+            if (entry.insertText) item.insertText = entry.insertText;
+            return item;
+          });
+        },
+      },
+      "\"",
+      "'",
+      "[",
+      ",",
+      "@",
+    ),
+    vscode.languages.registerInlayHintsProvider(
+      { language: "typescript" },
+      {
+        async provideInlayHints(doc) {
+          const raw = (await bridge.request("textDocument/inlayHint", {
+            textDocument: { uri: doc.uri.toString() },
+          })) as Array<{ position: { line: number; character: number }; label: string; kind?: number; paddingLeft?: boolean }> | null;
+          return (raw ?? []).map((hint) => {
+            const item = new vscode.InlayHint(
+              new vscode.Position(hint.position.line, hint.position.character),
+              hint.label,
+              hint.kind ?? 1,
+            );
+            item.paddingLeft = hint.paddingLeft ?? true;
+            return item;
+          });
+        },
+      },
+    ),
     vscode.languages.registerCodeActionsProvider(
       { language: "typescript" },
       {
@@ -353,6 +437,24 @@ export function activate(context: VsCodeExtensionContext): void {
         })) as { explanation?: string };
         output.appendLine(result.explanation ?? "No explanation returned.");
         output.show(true);
+      } catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    }),
+    vscode.commands.registerCommand("supacloud.previewExpandedPipeline", async (arg: unknown) => {
+      try {
+        const result = (await bridge.request("workspace/executeCommand", {
+          command: "supacloud.previewExpandedPipeline",
+          arguments: [arg],
+        })) as { subject?: string; code?: string };
+        const code = result.code ?? "// No expanded pipeline returned.";
+        if (vscode.workspace.openTextDocument && vscode.window.showTextDocument) {
+          const previewDoc = await vscode.workspace.openTextDocument({ content: code, language: "typescript" });
+          await vscode.window.showTextDocument(previewDoc, { preview: true });
+        } else {
+          output.appendLine(code);
+          output.show(true);
+        }
       } catch (err) {
         vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
       }

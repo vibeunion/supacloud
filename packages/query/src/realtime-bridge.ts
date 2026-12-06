@@ -39,15 +39,26 @@ export interface RealtimeClientLike {
   channel(topic: string): RealtimeChannelLike;
 }
 
+export interface RealtimeQueryPatchTarget {
+  readonly queryKey: QueryKey;
+  readonly mode: "collection" | "single";
+  readonly primaryKey?: string;
+  readonly matchesFilter?: (row: Record<string, unknown>) => boolean;
+  readonly sort?: (a: Record<string, unknown>, b: Record<string, unknown>) => number;
+  readonly fallbackToInvalidate?: boolean;
+}
+
 export interface RealtimeTableInvalidationBinding {
   readonly schema?: string;
   readonly table: string;
   readonly event?: RealtimePostgresEvent;
   readonly filter?: string;
   /** Static query tags to invalidate whenever a matching CDC event arrives. */
-  readonly tags: readonly string[];
+  readonly tags?: readonly string[];
   /** Optional record-scoped tag extractor (e.g. `orders:${payload.new.id}`). */
   readonly resolveTags?: (payload: RealtimeChangePayloadLike) => readonly string[];
+  /** Fine-grained in-place row patch targets updated directly in QueryClient cache without refetching. */
+  readonly patchQueries?: readonly RealtimeQueryPatchTarget[];
 }
 
 export interface BindRealtimeInvalidationOptions {
@@ -67,8 +78,96 @@ export interface RealtimeInvalidationBridge {
   stats(): {
     readonly eventsReceived: number;
     readonly invalidationsTriggered: number;
+    readonly patchesApplied: number;
     readonly pendingTags: readonly string[];
   };
+}
+
+function resolvePrimaryKeyValue(row: Record<string, unknown> | undefined, pk: string): unknown {
+  return row && pk in row ? row[pk] : undefined;
+}
+
+/**
+ * Applies a single PostgreSQL Realtime CDC event directly into an existing
+ * TanStack Query cache entry (`collection` array or `single` record) to prevent
+ * full-query refetch storms on high-frequency updates. Returns `true` when applied.
+ */
+export function applyRealtimeRowPatch(
+  queryClient: QueryClientLike,
+  target: RealtimeQueryPatchTarget,
+  payload: RealtimeChangePayloadLike,
+): boolean {
+  if (!queryClient.getQueryData || !queryClient.setQueryData) {
+    return false;
+  }
+  const existing = queryClient.getQueryData(target.queryKey);
+  if (existing === undefined) {
+    return false;
+  }
+
+  const pk = target.primaryKey ?? "id";
+  const event = String(payload.eventType).toUpperCase();
+  const nextRow = payload.new;
+  const oldRow = payload.old;
+  const keyVal = resolvePrimaryKeyValue(nextRow, pk) ?? resolvePrimaryKeyValue(oldRow as Record<string, unknown>, pk);
+
+  if (target.mode === "single") {
+    if (existing !== null && typeof existing === "object" && !Array.isArray(existing)) {
+      const currId = resolvePrimaryKeyValue(existing as Record<string, unknown>, pk);
+      if (keyVal !== undefined && currId !== undefined && currId !== keyVal) {
+        return false;
+      }
+    }
+    if (event === "DELETE") {
+      queryClient.setQueryData(target.queryKey, null);
+      return true;
+    }
+    if (nextRow && typeof nextRow === "object") {
+      queryClient.setQueryData(target.queryKey, {
+        ...(existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {}),
+        ...nextRow,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  if (!Array.isArray(existing)) {
+    return false;
+  }
+
+  const rows = existing as Array<Record<string, unknown>>;
+  if (event === "DELETE") {
+    if (keyVal === undefined) return false;
+    const filtered = rows.filter((r) => resolvePrimaryKeyValue(r, pk) !== keyVal);
+    queryClient.setQueryData(target.queryKey, filtered);
+    return true;
+  }
+
+  if (!nextRow || typeof nextRow !== "object") {
+    return false;
+  }
+  const matches = target.matchesFilter ? target.matchesFilter(nextRow) : true;
+  const idx = keyVal !== undefined ? rows.findIndex((r) => resolvePrimaryKeyValue(r, pk) === keyVal) : -1;
+
+  let nextList: Array<Record<string, unknown>>;
+  if (idx >= 0) {
+    if (!matches) {
+      nextList = rows.filter((_, i) => i !== idx);
+    } else {
+      nextList = rows.map((r, i) => (i === idx ? { ...r, ...nextRow } : r));
+    }
+  } else if (matches) {
+    nextList = [...rows, nextRow];
+  } else {
+    return true;
+  }
+
+  if (target.sort) {
+    nextList = [...nextList].sort(target.sort);
+  }
+  queryClient.setQueryData(target.queryKey, nextList);
+  return true;
 }
 
 /**
@@ -88,6 +187,7 @@ export function bindRealtimeInvalidation(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let eventsReceived = 0;
   let invalidationsTriggered = 0;
+  let patchesApplied = 0;
   let closed = false;
 
   function unrefTimer(handle: ReturnType<typeof setTimeout>): void {
@@ -139,8 +239,24 @@ export function bindRealtimeInvalidation(
       (payload) => {
         if (closed) return;
         eventsReceived += 1;
+        let patchedAllTargets = Boolean(binding.patchQueries && binding.patchQueries.length > 0);
+        if (binding.patchQueries && binding.patchQueries.length > 0) {
+          for (const target of binding.patchQueries) {
+            const patched = applyRealtimeRowPatch(options.queryClient, target, payload);
+            if (patched) {
+              patchesApplied += 1;
+            } else if (target.fallbackToInvalidate !== false) {
+              patchedAllTargets = false;
+            }
+          }
+        }
         const dynamicTags = binding.resolveTags ? binding.resolveTags(payload) : [];
-        enqueueTags([...binding.tags, ...dynamicTags]);
+        const declaredTags = [...(binding.tags ?? []), ...dynamicTags];
+        if (!patchedAllTargets || binding.patchQueries === undefined || binding.patchQueries.length === 0 || (binding.tags && binding.tags.length > 0 && !patchedAllTargets)) {
+          enqueueTags(declaredTags);
+        } else if (dynamicTags.length > 0 && !patchedAllTargets) {
+          enqueueTags(declaredTags);
+        }
       },
     );
   }
@@ -162,6 +278,7 @@ export function bindRealtimeInvalidation(
       return {
         eventsReceived,
         invalidationsTriggered,
+        patchesApplied,
         pendingTags: [...pendingTags],
       };
     },
@@ -234,7 +351,7 @@ export function createOptimisticMutationOptions<P extends ProcedureMutateLike>(
           hadValue: previous !== undefined,
           previous,
         });
-        options.queryClient.setQueryData?.(item.queryKey, (old) => item.updater(old, variables));
+        options.queryClient.setQueryData?.(item.queryKey, (old: unknown) => item.updater(old, variables));
       }
 
       return snapshots;

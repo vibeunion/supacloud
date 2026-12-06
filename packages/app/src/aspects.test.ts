@@ -7,8 +7,11 @@ import {
   createInMemoryReadCacheStore,
   createOtelAspect,
   createPgRedisCacheStore,
+  createPgRedisRateLimitStore,
   createRateLimitAspect,
   createReadCacheAspect,
+  createRedactionAspect,
+  createTimeoutAspect,
   type OtelAspectSpanRecord,
 } from "./aspects";
 
@@ -211,4 +214,70 @@ test("aspects bundle stays free of @angular/core, rxjs, and node:async_hooks", a
   expect(text).not.toContain("@angular/core");
   expect(text).not.toContain("rxjs");
   expect(text).not.toContain("node:async_hooks");
+});
+
+test("createRedactionAspect preserves command result identity while redacting audit/log captures and route responses", async () => {
+  const captured: Array<{ redactedInput: unknown; redactedResult: unknown; redactedFields: readonly string[] }> = [];
+  const piiAspect = createRedactionAspect({
+    fields: ["password", "ssn", "token"],
+    patterns: [/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i],
+    onRedactedRecord: (event) => {
+      captured.push(event);
+    },
+  });
+
+  const commandResult = Object.freeze({ id: "ord-1", token: "tok_secret_123" });
+  const actualCmdResult = await invokeAspect(
+    { kind: "command", name: "users.invite", input: { email: "alice@example.com", password: "123" } },
+    piiAspect,
+    async () => commandResult,
+  );
+  expect(actualCmdResult).toBe(commandResult);
+  expect(captured[0]?.redactedInput).toEqual({ email: "[REDACTED]", password: "[REDACTED]" });
+  expect(captured[0]?.redactedResult).toEqual({ id: "ord-1", token: "[REDACTED]" });
+
+  const routeResult = (await invokeAspect(
+    { kind: "route", name: "GET /users/me", input: {} },
+    piiAspect,
+    async () => ({ id: "u1", ssn: "123-45-6789", email: "bob@corp.com" }),
+  )) as Record<string, unknown>;
+  expect(routeResult).toEqual({ id: "u1", ssn: "[REDACTED]", email: "[REDACTED]" });
+});
+
+test("createPgRedisRateLimitStore and createTimeoutAspect enforce distributed quota and execution timeout", async () => {
+  const counters = new Map<string, number>();
+  const store = createPgRedisRateLimitStore({
+    async incr(key) {
+      const next = (counters.get(key) ?? 0) + 1;
+      counters.set(key, next);
+      return next;
+    },
+    async pexpire() {
+      return 1;
+    },
+    async pttl() {
+      return 500;
+    },
+  });
+
+  const rl = createRateLimitAspect({ limit: 1, windowMs: 1000, store });
+  expect(await invokeAspect({ kind: "route", name: "GET /x", input: {} }, rl, async () => "ok")).toBe("ok");
+  await expect(invokeAspect({ kind: "route", name: "GET /x", input: {} }, rl, async () => "nope")).rejects.toThrow(
+    "ASPECT_RATE_LIMITED",
+  );
+
+  let aborted = false;
+  const timeout = createTimeoutAspect({
+    timeoutMs: 15,
+    onTimeout: () => {
+      aborted = true;
+    },
+  });
+  await expect(
+    timeout(
+      { kind: "route", name: "GET /slow", input: {} },
+      () => new Promise((resolve) => setTimeout(() => resolve("late"), 200)),
+    ),
+  ).rejects.toThrow("ASPECT_TIMEOUT");
+  expect(aborted).toBe(true);
 });

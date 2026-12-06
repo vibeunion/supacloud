@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { assertGraphqlOptions } from "./graphql-options";
 import { assertDatabaseGovernance } from "./database-governance";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
+import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
 import type {
   CommandExecutionCapabilities,
   CompileOptions,
@@ -35,12 +36,14 @@ export interface SupaCloudConfig {
   effect?: NonNullable<CompileOptions["effect"]>;
   commandCapabilities?: CommandExecutionCapabilities;
   treeShakeUnusedProviders?: boolean;
+  architectureRules?: ArchitectureRule[];
+  envSchema?: EnvSchemaConfig;
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   SupaCloudConfig,
   "include" | "moduleBoundaryPreset" | "moduleBoundaries" | "typeSafety" | "delivery"
-  | "allowRouteCommandBindings" | "openApi" | "effect"
+  | "allowRouteCommandBindings" | "openApi" | "effect" | "architectureRules" | "envSchema"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -106,6 +109,8 @@ function validateGovernanceConfig(config: {
   disallowControllerDirectDb?: unknown;
   detectOrphanModules?: unknown;
   effect?: unknown;
+  architectureRules?: unknown;
+  envSchema?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -203,6 +208,29 @@ function validateGovernanceConfig(config: {
       );
     }
   }
+  if (config.architectureRules !== undefined) {
+    if (!Array.isArray(config.architectureRules)) {
+      throw new Error("architectureRules must be an array.");
+    }
+    for (const rule of Array.from(config.architectureRules) as unknown[]) {
+      if (!isRecord(rule) || typeof rule["id"] !== "string" || typeof rule["kind"] !== "string") {
+        throw new Error("Each architectureRules entry requires string id and kind.");
+      }
+      if (!["forbid-import", "require-command-governance", "forbid-controller-write-sql"].includes(rule["kind"])) {
+        throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
+      }
+    }
+  }
+  if (config.envSchema !== undefined) {
+    if (!isRecord(config.envSchema)) {
+      throw new Error("envSchema must be a record of variable rules.");
+    }
+    for (const [key, rule] of Object.entries(config.envSchema)) {
+      if (!/^[A-Z0-9_]+$/.test(key) || !isRecord(rule)) {
+        throw new Error(`Invalid envSchema entry for ${key}.`);
+      }
+    }
+  }
 }
 
 export function resolveSupacloudConfig(
@@ -229,6 +257,8 @@ export function resolveSupacloudConfig(
   effect?: NonNullable<CompileOptions["effect"]>;
   treeShakeUnusedProviders: boolean;
   graphql?: GraphqlOptions;
+  architectureRules?: ArchitectureRule[];
+  envSchema?: EnvSchemaConfig;
 } {
   const resolved = defineSupacloudConfig(config);
   return {
@@ -258,6 +288,8 @@ export function resolveSupacloudConfig(
       ? { ...DEFAULT_SUPACLOUD_CONFIG.effect }
       : { ...DEFAULT_SUPACLOUD_CONFIG.effect, ...resolved.effect },
     treeShakeUnusedProviders: resolved.treeShakeUnusedProviders ?? DEFAULT_SUPACLOUD_CONFIG.treeShakeUnusedProviders,
+    ...(resolved.architectureRules ? { architectureRules: resolved.architectureRules } : {}),
+    ...(resolved.envSchema ? { envSchema: resolved.envSchema } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),

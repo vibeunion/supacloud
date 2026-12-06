@@ -25,6 +25,10 @@
         "title": "SupaCloud: Explain DI / Aspect Pipeline"
       },
       {
+        "command": "supacloud.previewExpandedPipeline",
+        "title": "SupaCloud: Preview Expanded Static AOP"
+      },
+      {
         "command": "supacloud.applyDiagnosticFix",
         "title": "SupaCloud: Apply Verified Compiler Fix"
       },
@@ -51,7 +55,9 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "watch": "tsc -w -p tsconfig.json"
+    "watch": "tsc -w -p tsconfig.json",
+    "bundle": "bun build src/extension.ts --outfile dist/extension.js --target node --external vscode --format esm",
+    "package:vsix": "bun run bundle && node scripts/package-vsix.mjs"
   },
   "devDependencies": {
     "typescript": "7.1.0-beta"

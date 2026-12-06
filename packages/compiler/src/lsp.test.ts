@@ -69,9 +69,20 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
     });
 
     const init = await server.handleMessage({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(root).toString() } });
-    const caps = (init?.result as { capabilities: { hoverProvider: boolean; definitionProvider: boolean } }).capabilities;
+    const caps = (init?.result as {
+      capabilities: {
+        hoverProvider: boolean;
+        definitionProvider: boolean;
+        referencesProvider: boolean;
+        inlayHintProvider: boolean;
+        completionProvider?: { triggerCharacters: string[] };
+      };
+    }).capabilities;
     expect(caps.hoverProvider).toBe(true);
     expect(caps.definitionProvider).toBe(true);
+    expect(caps.referencesProvider).toBe(true);
+    expect(caps.inlayHintProvider).toBe(true);
+    expect(caps.completionProvider?.triggerCharacters.length).toBeGreaterThan(0);
 
     const uri = pathToFileURL(commandFile).toString();
     await server.handleMessage({
@@ -85,6 +96,31 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
       params: { textDocument: { uri }, position: { line: 2, character: 16 } },
     });
     expect(defRes?.result).toBeDefined();
+
+    const compRes = await server.handleMessage({
+      id: 23,
+      method: "textDocument/completion",
+      params: { textDocument: { uri }, position: { line: 1, character: 10 } },
+    });
+    const compItems = (compRes?.result as { items: Array<{ label: string }> }).items;
+    expect(compItems.some((item) => item.label === "orders:create")).toBe(true);
+    expect(compItems.some((item) => item.label === "createOtelAspect")).toBe(true);
+
+    const refsRes = await server.handleMessage({
+      id: 24,
+      method: "textDocument/references",
+      params: { textDocument: { uri }, position: { line: 2, character: 16 } },
+    });
+    expect((refsRes?.result as Array<{ uri: string }>).length).toBeGreaterThanOrEqual(1);
+
+    const hintRes = await server.handleMessage({
+      id: 25,
+      method: "textDocument/inlayHint",
+      params: { textDocument: { uri } },
+    });
+    const hints = hintRes?.result as Array<{ label: string }>;
+    expect(hints.length).toBeGreaterThanOrEqual(1);
+    expect(hints[0]?.label).toContain("⟐");
 
     await server.handleMessage({
       method: "textDocument/didChange",
@@ -110,10 +146,20 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
       method: "textDocument/codeLens",
       params: { textDocument: { uri } },
     });
-    const lenses = lensesRes?.result as Array<{ command: { title: string } }>;
-    expect(lenses).toHaveLength(1);
+    const lenses = lensesRes?.result as Array<{ command: { title: string; command: string; arguments: unknown[] } }>;
+    expect(lenses).toHaveLength(2);
     expect(lenses[0]?.command.title).toContain("Command Pipeline:");
     expect(lenses[0]?.command.title).toContain("commandExecutor");
+    expect(lenses[1]?.command.command).toBe("supacloud.previewExpandedPipeline");
+
+    const previewRes = await server.handleMessage({
+      id: 26,
+      method: "workspace/executeCommand",
+      params: lenses[1]!.command,
+    });
+    const previewPayload = previewRes?.result as { subject: string; code: string };
+    expect(previewPayload.code).toContain("Static AOP & DI Expansion Preview");
+    expect(previewPayload.code).toContain("dispatch_CreateOrderCommand");
 
     const hoverRes = await server.handleMessage({
       id: 3,

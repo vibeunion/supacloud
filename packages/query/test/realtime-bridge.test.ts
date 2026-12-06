@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createQueryAdapter, type QueryClientLike, type QueryKey } from "../src/index.js";
 import {
+  applyRealtimeRowPatch,
   bindRealtimeInvalidation,
   createOptimisticMutationOptions,
   defineOptimisticUpdate,
@@ -166,4 +167,110 @@ test("createOptimisticMutationOptions applies optimistic data and rolls back on 
   const res = await opts.mutationFn(vars);
   await opts.onSuccess(res, vars, snapshot);
   expect(invalidated).toEqual(["orders"]);
+});
+
+test("applyRealtimeRowPatch and bindRealtimeInvalidation patch collection/single caches in-place without refetching", async () => {
+  type Listener = (payload: RealtimeChangePayloadLike) => void;
+  const listeners: Listener[] = [];
+  const channel: RealtimeChannelLike = {
+    on(_type, _filter, cb) {
+      listeners.push(cb);
+      return channel;
+    },
+    subscribe() {
+      return channel;
+    },
+    async unsubscribe() {},
+  };
+
+  const cache = new Map<string, unknown>([
+    [
+      JSON.stringify(["tenant-1", "open-orders"]),
+      [{ id: "ord-1", status: "open", amount: 10 }],
+    ],
+    [
+      JSON.stringify(["tenant-1", "order", "ord-2"]),
+      { id: "ord-2", status: "open", amount: 25 },
+    ],
+  ]);
+
+  let invalidations = 0;
+  const queryClient: QueryClientLike = {
+    async invalidateQueries() {
+      invalidations += 1;
+    },
+    getQueryData<T>(queryKey: QueryKey): T | undefined {
+      return cache.get(JSON.stringify(queryKey)) as T | undefined;
+    },
+    setQueryData<T>(queryKey: QueryKey, updater: T | ((old: T | undefined) => T)): T | undefined {
+      const k = JSON.stringify(queryKey);
+      const next = typeof updater === "function"
+        ? (updater as (old: T | undefined) => T)(cache.get(k) as T | undefined)
+        : updater;
+      cache.set(k, next);
+      return next;
+    },
+  };
+
+  const listKey: QueryKey = ["tenant-1", "open-orders"];
+  const singleKey: QueryKey = ["tenant-1", "order", "ord-2"];
+
+  expect(
+    applyRealtimeRowPatch(
+      queryClient,
+      { queryKey: listKey, mode: "collection" },
+      { schema: "public", table: "orders", eventType: "INSERT", new: { id: "ord-2", status: "open", amount: 25 }, old: {} },
+    ),
+  ).toBe(true);
+  expect(cache.get(JSON.stringify(listKey))).toHaveLength(2);
+
+  const bridge = bindRealtimeInvalidation({
+    realtime: { channel: () => channel },
+    queryClient,
+    bindings: [
+      {
+        schema: "public",
+        table: "orders",
+        event: "*",
+        patchQueries: [
+          {
+            queryKey: listKey,
+            mode: "collection",
+            matchesFilter: (row) => row.status === "open",
+            fallbackToInvalidate: false,
+          },
+          {
+            queryKey: singleKey,
+            mode: "single",
+            fallbackToInvalidate: false,
+          },
+        ],
+      },
+    ],
+  });
+
+  // Update ord-2 to closed -> removed from open-orders collection + updated in single detail cache
+  listeners[0]!({
+    schema: "public",
+    table: "orders",
+    eventType: "UPDATE",
+    new: { id: "ord-2", status: "closed", amount: 25 },
+    old: { id: "ord-2", status: "open" },
+  });
+  // Delete ord-1 -> removed from collection cache
+  listeners[0]!({
+    schema: "public",
+    table: "orders",
+    eventType: "DELETE",
+    new: {},
+    old: { id: "ord-1" },
+  });
+
+  await bridge.flush();
+  expect(invalidations).toBe(0);
+  expect(bridge.stats().invalidationsTriggered).toBe(0);
+  expect(bridge.stats().patchesApplied).toBe(3);
+  expect(cache.get(JSON.stringify(listKey))).toEqual([]);
+  expect(cache.get(JSON.stringify(singleKey))).toEqual({ id: "ord-2", status: "closed", amount: 25 });
+  await bridge.unsubscribe();
 });

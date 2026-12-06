@@ -287,4 +287,114 @@ export class OrderModule {}
         expect(payload.ok).toBe(false);
         expect(payload.diagnostics.some((d) => d.errorCode === "SC4105")).toBe(true);
     });
+
+    test("contract-diff detects breaking OpenAPI/AsyncAPI contract regressions and passes additive updates", async () => {
+        const root = createTempDir("supacloud-cli-contract-diff-");
+        writeFiles(root, {
+            "base-openapi.json": JSON.stringify({
+                openapi: "3.1.0",
+                info: { title: "Shop API", version: "1.0.0" },
+                paths: {
+                    "/orders": { post: { operationId: "createOrder", responses: { "200": { description: "OK" } } } },
+                },
+            }),
+            "ok-openapi.json": JSON.stringify({
+                openapi: "3.1.0",
+                info: { title: "Shop API", version: "1.1.0" },
+                paths: {
+                    "/orders": { post: { operationId: "createOrder", responses: { "200": { description: "OK" } } } },
+                    "/health": { get: { operationId: "health", responses: { "200": { description: "OK" } } } },
+                },
+            }),
+            "broken-openapi.json": JSON.stringify({
+                openapi: "3.1.0",
+                info: { title: "Shop API", version: "2.0.0" },
+                paths: {},
+            }),
+        });
+
+        const okRes = await runAppTool({
+            action: "contract-diff",
+            root,
+            baseline_openapi: "base-openapi.json",
+            current_openapi: "ok-openapi.json",
+            format: "json",
+        });
+        expect(okRes.isError).toBe(false);
+        const okJson = JSON.parse(okRes.content[0]!.text) as { ok: boolean; breakingCount: number };
+        expect(okJson.ok).toBe(true);
+        expect(okJson.breakingCount).toBe(0);
+
+        const badRes = await runAppTool({
+            action: "contract-diff",
+            root,
+            baseline_openapi: "base-openapi.json",
+            current_openapi: "broken-openapi.json",
+            format: "json",
+        });
+        expect(badRes.isError).toBe(true);
+        const badJson = JSON.parse(badRes.content[0]!.text) as { ok: boolean; breakingCount: number };
+        expect(badJson.ok).toBe(false);
+        expect(badJson.breakingCount).toBeGreaterThanOrEqual(1);
+    });
+
+    test("check runs architectureRules and envSchema governance diagnostics", async () => {
+        const root = createTempDir("supacloud-cli-arch-env-");
+        writeFiles(root, {
+            "package.json": JSON.stringify({
+                name: "arch-env-fixture",
+                dependencies: { "@supacloud/app": "0.0.0" },
+            }),
+            "tsconfig.json": JSON.stringify({
+                compilerOptions: {
+                    target: "ES2022",
+                    module: "ESNext",
+                    moduleResolution: "bundler",
+                    paths: { "@supacloud/app": ["./src/runtime.ts"] },
+                    experimentalDecorators: true,
+                    strict: true,
+                },
+            }),
+            "supacloud.config.ts": `export default {
+  root: "src",
+  outDir: "generated",
+  architectureRules: [
+    { id: "no-forbidden-internal", kind: "forbid-import", fromModules: ["order"], forbidPattern: "legacy/raw-db" }
+  ],
+  envSchema: {
+    PUBLIC_API_URL: { required: false }
+  }
+};
+`,
+            "src/runtime.ts": `export function Injectable(): ClassDecorator { return () => {}; }
+export function Module(_o: Record<string, unknown>): ClassDecorator { return () => {}; }
+`,
+            "src/legacy/raw-db.ts": `export const rawDb = {};\n`,
+            "src/features/order/order.service.ts": `import { Injectable } from "../../runtime";
+import { rawDb } from "../../legacy/raw-db";
+@Injectable()
+export class OrderService {
+  readonly db = rawDb;
+  readonly secret = process.env.UNDECLARED_SECRET;
+}
+`,
+            "src/features/order/order.module.ts": `import { Module } from "../../runtime";
+import { OrderService } from "./order.service";
+@Module({ name: "order", providers: [{ provide: "OrderService", useClass: OrderService }] })
+export class OrderModule {}
+`,
+        });
+
+        const res = await runAppTool({
+            action: "check",
+            root,
+            format: "json",
+        });
+        expect(res.isError).toBe(true);
+        const payload = JSON.parse(res.content[0]!.text) as {
+            diagnostics: Array<{ errorCode?: string }>;
+        };
+        expect(payload.diagnostics.some((d) => d.errorCode === "SC4201")).toBe(true);
+        expect(payload.diagnostics.some((d) => d.errorCode === "SC4210")).toBe(true);
+    });
 });

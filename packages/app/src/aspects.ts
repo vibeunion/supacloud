@@ -362,3 +362,185 @@ export function createReadCacheAspect(options: ReadCacheAspectOptions): Aspect {
     return fresh;
   };
 }
+
+export interface PgRedisRateLimitClientLike {
+  incr(key: string): Promise<number>;
+  pexpire(key: string, ttlMs: number): Promise<unknown>;
+  pttl?(key: string): Promise<number>;
+}
+
+/**
+ * Adapts a `pgredis-runtime` (or Redis-compatible) client into a distributed
+ * `RateLimitStore` so fixed-window limits apply across all stateless workers.
+ */
+export function createPgRedisRateLimitStore(
+  client: PgRedisRateLimitClientLike,
+  options: { readonly prefix?: string } = {},
+): RateLimitStore {
+  const prefix = options.prefix ?? "rl:";
+  return {
+    async consume(key, limit, windowMs, nowMs) {
+      const storageKey = `${prefix}${key}`;
+      const count = await client.incr(storageKey);
+      if (count === 1) {
+        await client.pexpire(storageKey, windowMs);
+      }
+      let remainingMs = windowMs;
+      if (typeof client.pttl === "function") {
+        const ttl = await client.pttl(storageKey);
+        if (Number.isFinite(ttl) && ttl > 0) remainingMs = ttl;
+      }
+      return {
+        allowed: count <= limit,
+        remaining: Math.max(0, limit - count),
+        resetAtMs: nowMs + remainingMs,
+      };
+    },
+  };
+}
+
+export interface RedactionOptions {
+  readonly fields: readonly string[];
+  readonly patterns?: readonly RegExp[];
+  readonly replacement?: string;
+  readonly maxDepth?: number;
+}
+
+export interface RedactionResult {
+  readonly value: unknown;
+  readonly redactedFields: string[];
+}
+
+function redactRecursive(
+  value: unknown,
+  fieldSet: ReadonlySet<string>,
+  patterns: readonly RegExp[],
+  replacement: string,
+  maxDepth: number,
+  depth: number,
+  path: string,
+  redactedFields: string[],
+  seen: WeakSet<object>,
+): unknown {
+  if (depth >= maxDepth || value === null || typeof value !== "object") {
+    if (typeof value === "string" && patterns.some((re) => re.test(value))) {
+      redactedFields.push(path || "<value>");
+      return replacement;
+    }
+    return value;
+  }
+  if (seen.has(value)) return replacement;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item, idx) =>
+      redactRecursive(item, fieldSet, patterns, replacement, maxDepth, depth + 1, `${path}[${idx}]`, redactedFields, seen),
+    );
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    const keyPath = path ? `${path}.${k}` : k;
+    if (fieldSet.has(k.toLowerCase())) {
+      redactedFields.push(keyPath);
+      out[k] = replacement;
+    } else {
+      out[k] = redactRecursive(v, fieldSet, patterns, replacement, maxDepth, depth + 1, keyPath, redactedFields, seen);
+    }
+  }
+  return out;
+}
+
+/**
+ * Pure static PII field & regex redactor usable in loggers, audit writers, and route aspects.
+ */
+export function redactSensitiveData(value: unknown, options: RedactionOptions): RedactionResult {
+  const fieldSet = new Set(options.fields.map((f) => f.toLowerCase()));
+  const patterns = options.patterns ?? [];
+  const replacement = options.replacement ?? "[REDACTED]";
+  const maxDepth = options.maxDepth ?? 8;
+  const redactedFields: string[] = [];
+  const redacted = redactRecursive(value, fieldSet, patterns, replacement, maxDepth, 0, "", redactedFields, new WeakSet());
+  return { value: redacted, redactedFields };
+}
+
+export interface RedactionAspectOptions extends RedactionOptions {
+  /** Whether non-command route/job responses should also be returned redacted (default: true). Commands always preserve exact result identity. */
+  readonly redactResponse?: boolean;
+  readonly onRedactedRecord?: (event: {
+    readonly context: AspectContext;
+    readonly redactedInput: unknown;
+    readonly redactedResult: unknown;
+    readonly redactedFields: readonly string[];
+  }) => void | Promise<void>;
+}
+
+/**
+ * Compile-time selectable PII redaction aspect. On `command` operations, preserves
+ * exact result object identity per `invokeAspect` governance while emitting redacted
+ * input/output payloads to `onRedactedRecord`.
+ */
+export function createRedactionAspect(options: RedactionAspectOptions): Aspect {
+  const redactResponse = options.redactResponse !== false;
+  return async (context, next) => {
+    const inputRedacted = redactSensitiveData(context.input, options);
+    const result = await next();
+    const resultRedacted = redactSensitiveData(result, options);
+    const combinedFields = [
+      ...inputRedacted.redactedFields.map((f) => `input.${f}`),
+      ...resultRedacted.redactedFields.map((f) => `result.${f}`),
+    ];
+    if (options.onRedactedRecord) {
+      await options.onRedactedRecord({
+        context,
+        redactedInput: inputRedacted.value,
+        redactedResult: resultRedacted.value,
+        redactedFields: combinedFields,
+      });
+    }
+    if (context.kind === "command" || !redactResponse) {
+      return result;
+    }
+    return resultRedacted.value;
+  };
+}
+
+export interface TimeoutAspectOptions {
+  readonly timeoutMs: number;
+  readonly onTimeout?: (context: AspectContext) => void | Promise<void>;
+}
+
+/**
+ * Tower-style execution timeout budget aspect. Throws `AspectExecutionError("ASPECT_TIMEOUT")`
+ * if `next()` exceeds `timeoutMs` and runs optional cooperative cancellation hooks.
+ */
+export function createTimeoutAspect(options: TimeoutAspectOptions): Aspect {
+  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
+    throw new RangeError("createTimeoutAspect: timeoutMs must be > 0");
+  }
+  return async (context, next) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let settled = false;
+    const execPromise = Promise.resolve().then(() => next()).then(
+      (res) => {
+        settled = true;
+        return res;
+      },
+      (err) => {
+        settled = true;
+        throw err;
+      },
+    );
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        if (!settled) {
+          void options.onTimeout?.(context);
+          reject(new AspectExecutionError("ASPECT_TIMEOUT"));
+        }
+      }, options.timeoutMs);
+    });
+    try {
+      return await Promise.race([execPromise, timeoutPromise]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  };
+}

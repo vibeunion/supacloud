@@ -301,7 +301,12 @@ export type {
   GenerateMultiLangClientOptions,
   MultiLangTarget,
 } from "./multi-lang-client";
-export { SupaCloudLanguageServer, encodeLspFrame, startStdioLanguageServer } from "./lsp";
+export {
+  SupaCloudLanguageServer,
+  encodeLspFrame,
+  renderExpandedStaticPipeline,
+  startStdioLanguageServer,
+} from "./lsp";
 export type {
   JsonRpcNotification,
   JsonRpcRequest,
@@ -314,3 +319,16 @@ export {
   lintEffectErrorExhaustiveness,
   lintSqlAgainstCatalog,
 } from "./deep-diagnostics";
+export { diffProjectContracts, formatContractDiffReport } from "./contract-diff";
+export type {
+  ContractDiffChange,
+  ContractDiffReport,
+  DiffProjectContractsInput,
+} from "./contract-diff";
+export { lintArchitectureRules, lintEnvContract } from "./architecture-governance";
+export type {
+  ArchitectureRule,
+  EnvSchemaConfig,
+  EnvVarRule,
+  SourceTextFile,
+} from "./architecture-governance";

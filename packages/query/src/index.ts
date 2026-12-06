@@ -23,6 +23,7 @@ export type {
   QueryAdapterOptions,
 } from "./types.js";
 export {
+  applyRealtimeRowPatch,
   bindRealtimeInvalidation,
   createOptimisticMutationOptions,
   defineOptimisticUpdate,
@@ -36,5 +37,19 @@ export type {
   RealtimeClientLike,
   RealtimeInvalidationBridge,
   RealtimePostgresEvent,
+  RealtimeQueryPatchTarget,
   RealtimeTableInvalidationBinding,
 } from "./realtime-bridge.js";
+export {
+  createIndexedDbOutboxStorage,
+  createMemoryOutboxStorage,
+  createOfflineCommandOutbox,
+} from "./offline-outbox.js";
+export type {
+  OfflineCommandEntry,
+  OfflineCommandOutbox,
+  OfflineCommandOutboxOptions,
+  OfflineCommandStatus,
+  OfflineOutboxFlushResult,
+  OfflineOutboxStorage,
+} from "./offline-outbox.js";
