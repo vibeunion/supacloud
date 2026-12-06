@@ -32,6 +32,7 @@
     "src/rxjs.ts",
     "src/http.ts",
     "src/runtime.ts",
+    "src/aspects.ts",
     "src/pending-work.ts"
   ],
   "exclude": [

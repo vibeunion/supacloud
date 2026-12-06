@@ -21,7 +21,9 @@ import {
 } from "@supacloud/query";
 export {
   createProcedureClient, createQueryAdapter, createQueryKey, invalidateByTags,
+  bindRealtimeInvalidation, createOptimisticMutationOptions, defineOptimisticUpdate,
   type ProcedureSource, type ProceduresOf, type QueryAdapter, type QueryAdapterOptions,
+  type BindRealtimeInvalidationOptions, type RealtimeInvalidationBridge, type RealtimeTableInvalidationBinding,
 } from "@supacloud/query";
 import {
   SupaCloudQueueError, queueJsonSnapshot, queueMessage,

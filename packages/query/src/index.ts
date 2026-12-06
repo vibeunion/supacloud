@@ -22,3 +22,19 @@ export type {
   QueryClientLike,
   QueryAdapterOptions,
 } from "./types.js";
+export {
+  bindRealtimeInvalidation,
+  createOptimisticMutationOptions,
+  defineOptimisticUpdate,
+} from "./realtime-bridge.js";
+export type {
+  BindRealtimeInvalidationOptions,
+  OptimisticMutationOptionsInput,
+  OptimisticQueryUpdate,
+  RealtimeChangePayloadLike,
+  RealtimeChannelLike,
+  RealtimeClientLike,
+  RealtimeInvalidationBridge,
+  RealtimePostgresEvent,
+  RealtimeTableInvalidationBinding,
+} from "./realtime-bridge.js";
