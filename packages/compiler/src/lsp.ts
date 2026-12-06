@@ -216,9 +216,13 @@ export class SupaCloudLanguageServer {
         file: remapPath(mod.file),
         providers: mod.providers.map((p) => ({ ...p, file: remapPath(p.file) })),
         controllers: mod.controllers.map((c) => ({ ...c, file: remapPath(c.file) })),
-        aspects: mod.aspects?.map((a) => (a.file ? { ...a, file: remapPath(a.file) } : a)),
+        ...(mod.aspects !== undefined
+          ? { aspects: mod.aspects.map((a) => (a.file ? { ...a, file: remapPath(a.file) } : a)) }
+          : {}),
       })),
-      resources: graph.resources?.map((r) => ({ ...r, file: remapPath(r.file) })),
+      ...(graph.resources !== undefined
+        ? { resources: graph.resources.map((r) => ({ ...r, file: remapPath(r.file) })) }
+        : {}),
       diagnostics: (graph.diagnostics ?? []).map((d) => ({
         ...d,
         ...(d.file ? { file: remapPath(d.file) } : {}),
@@ -355,8 +359,8 @@ export class SupaCloudLanguageServer {
 
     switch (method) {
       case "initialize": {
-        const rootUri = typeof p.rootUri === "string" ? p.rootUri : undefined;
-        const rootPath = typeof p.rootPath === "string" ? p.rootPath : undefined;
+        const rootUri = typeof p["rootUri"] === "string" ? p["rootUri"] : undefined;
+        const rootPath = typeof p["rootPath"] === "string" ? p["rootPath"] : undefined;
         if (rootUri) this.rootDir = uriToPath(rootUri);
         else if (rootPath) this.rootDir = resolve(rootPath);
         return {
@@ -395,7 +399,7 @@ export class SupaCloudLanguageServer {
         return { exited: this.shutdownRequested };
 
       case "textDocument/didOpen": {
-        const td = (p.textDocument ?? {}) as { uri?: string; text?: string };
+        const td = (p["textDocument"] ?? {}) as { uri?: string; text?: string };
         if (td.uri && typeof td.text === "string") {
           this.openDocuments.set(td.uri, td.text);
           await this.publishDiagnosticsForUri(td.uri);
@@ -404,8 +408,8 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/didChange": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
-        const changes = Array.isArray(p.contentChanges) ? (p.contentChanges as Array<{ text?: string }>) : [];
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
+        const changes = Array.isArray(p["contentChanges"]) ? (p["contentChanges"] as Array<{ text?: string }>) : [];
         const nextText = changes.at(-1)?.text;
         if (td.uri && typeof nextText === "string") {
           this.openDocuments.set(td.uri, nextText);
@@ -415,7 +419,7 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/didSave": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
         if (td.uri) {
           await this.publishDiagnosticsForUri(td.uri);
         }
@@ -423,13 +427,13 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/didClose": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
         if (td.uri) this.openDocuments.delete(td.uri);
         return null;
       }
 
       case "textDocument/codeLens": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
         if (!td.uri) return [];
         const filePath = uriToPath(td.uri);
         const text = await this.getDocumentText(td.uri);
@@ -505,8 +509,8 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/completion": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
-        const pos = (p.position ?? {}) as { line?: number; character?: number };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
+        const pos = (p["position"] ?? {}) as { line?: number; character?: number };
         if (!td.uri) return { isIncomplete: false, items: [] };
         const filePath = uriToPath(td.uri);
         const text = await this.getDocumentText(td.uri);
@@ -574,8 +578,8 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/references": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
-        const pos = (p.position ?? {}) as { line?: number; character?: number };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
+        const pos = (p["position"] ?? {}) as { line?: number; character?: number };
         if (!td.uri || typeof pos.line !== "number" || typeof pos.character !== "number") return [];
         const filePath = uriToPath(td.uri);
         const text = await this.getDocumentText(td.uri);
@@ -621,7 +625,7 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/inlayHint": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
         if (!td.uri) return [];
         const filePath = uriToPath(td.uri);
         const text = await this.getDocumentText(td.uri);
@@ -676,8 +680,8 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/hover": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
-        const pos = (p.position ?? {}) as { line?: number; character?: number };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
+        const pos = (p["position"] ?? {}) as { line?: number; character?: number };
         if (!td.uri || typeof pos.line !== "number" || typeof pos.character !== "number") return null;
         const text = await this.getDocumentText(td.uri);
         const word = extractWordAt(text, pos.line, pos.character);
@@ -718,8 +722,8 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/definition": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
-        const pos = (p.position ?? {}) as { line?: number; character?: number };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
+        const pos = (p["position"] ?? {}) as { line?: number; character?: number };
         if (!td.uri || typeof pos.line !== "number" || typeof pos.character !== "number") return null;
         const text = await this.getDocumentText(td.uri);
         const word = extractWordAt(text, pos.line, pos.character);
@@ -749,7 +753,7 @@ export class SupaCloudLanguageServer {
       }
 
       case "textDocument/codeAction": {
-        const td = (p.textDocument ?? {}) as { uri?: string };
+        const td = (p["textDocument"] ?? {}) as { uri?: string };
         if (!td.uri) return [];
         const filePath = uriToPath(td.uri);
         const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
@@ -758,15 +762,15 @@ export class SupaCloudLanguageServer {
       }
 
       case "workspace/executeCommand": {
-        const cmd = typeof p.command === "string" ? p.command : "";
-        const args = Array.isArray(p.arguments) ? p.arguments : [];
+        const cmd = typeof p["command"] === "string" ? p["command"] : "";
+        const args = Array.isArray(p["arguments"]) ? p["arguments"] : [];
         if (cmd === "supacloud.applyDiagnosticFix") {
           const arg = (args[0] ?? {}) as { fix?: NonNullable<Diagnostic["fix"]>; expectedSourceHash?: string };
           if (!arg.fix) throw new Error("Missing diagnostic fix payload");
           const applied = await applyDiagnosticFix(arg.fix, {
             rootDir: this.rootDir,
             dryRun: false,
-            expectedSourceHash: arg.expectedSourceHash,
+            ...(arg.expectedSourceHash !== undefined ? { expectedSourceHash: arg.expectedSourceHash } : {}),
           });
           this.emit("supacloud/fixApplied", {
             uri: pathToUri(applied.file),

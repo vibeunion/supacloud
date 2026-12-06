@@ -275,8 +275,8 @@ export function diffAsyncApiDocuments(
         });
         continue;
       }
-      const prevProps = (prevMsg.payload.properties as Record<string, unknown> | undefined) ?? {};
-      const currProps = (currMsg.payload.properties as Record<string, unknown> | undefined) ?? {};
+      const prevProps = (prevMsg.payload["properties"] as Record<string, unknown> | undefined) ?? {};
+      const currProps = (currMsg.payload["properties"] as Record<string, unknown> | undefined) ?? {};
       for (const propName of Object.keys(prevProps)) {
         if (!(propName in currProps)) {
           changes.push({

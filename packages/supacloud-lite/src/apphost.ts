@@ -237,7 +237,6 @@ export interface AppHostTestHarness {
   clearTraces(): void
   assertNoNPlusOne(options?: { readonly maxRepeatsPerTrace?: number }): void
   dispose(): Promise<void>
-  [Symbol.asyncDispose](): Promise<void>
 }
 
 /**
@@ -335,8 +334,5 @@ export async function createAppHostTestHarness(
       }
     },
     dispose,
-    async [Symbol.asyncDispose]() {
-      await dispose()
-    },
   }
 }

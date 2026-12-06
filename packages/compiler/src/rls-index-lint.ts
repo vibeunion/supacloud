@@ -142,7 +142,7 @@ function parseCreateIndexesFromSql(sql: string): RlsIndexLintIndexInput[] {
     const columns = parseColumnList(match[5]!);
     if (columns.length > 0) {
       indexes.push({
-        name: match[1],
+        ...(match[1] !== undefined ? { name: match[1] } : {}),
         schema: match[2] ?? "public",
         table: match[3]!,
         method: (match[4] ?? "btree").toLowerCase(),
@@ -204,7 +204,13 @@ function parsePoliciesFromSql(sql: string): RlsIndexLintPolicyInput[] {
       const paren = extractBalancedParen(stmt, checkMatch.index + checkMatch[0].length - 1);
       if (paren) checkExpr = paren.content.trim();
     }
-    policies.push({ schema, table, name, usingExpr, checkExpr });
+    policies.push({
+      schema,
+      table,
+      name,
+      ...(usingExpr !== undefined ? { usingExpr } : {}),
+      ...(checkExpr !== undefined ? { checkExpr } : {}),
+    });
   }
   return policies;
 }

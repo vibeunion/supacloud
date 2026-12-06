@@ -272,13 +272,13 @@ export function createApplicationRoutes(dependencies: ApplicationRouteDependenci
       const limit = query.limit !== undefined && Number.isFinite(Number(query.limit)) ? Number(query.limit) : undefined;
       const offset = query.offset !== undefined && Number.isFinite(Number(query.offset)) ? Number(query.offset) : undefined;
       return await commandLedger(values.ref, {
-        command: query.command,
-        status: query.status,
-        actor_id: query.actor_id,
-        tenant_id: query.tenant_id,
-        operation_key: query.operation_key,
-        limit,
-        offset,
+        ...(query.command !== undefined ? { command: query.command } : {}),
+        ...(query.status !== undefined ? { status: query.status } : {}),
+        ...(query.actor_id !== undefined ? { actor_id: query.actor_id } : {}),
+        ...(query.tenant_id !== undefined ? { tenant_id: query.tenant_id } : {}),
+        ...(query.operation_key !== undefined ? { operation_key: query.operation_key } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(offset !== undefined ? { offset } : {}),
       });
     })
     .post("/sandbox/invoke", {

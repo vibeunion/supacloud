@@ -629,7 +629,7 @@ class BranchService {
       throw new Error(`Parent project not found: ${parentRef}`);
     }
     const parentCfg = normalizeProjectConfig(parent.config);
-    if (typeof parentCfg.parent_ref === "string" && parentCfg.parent_ref) {
+    if (typeof parentCfg["parent_ref"] === "string" && parentCfg["parent_ref"]) {
       throw new Error("Cannot refresh snapshot template on a branch project");
     }
 

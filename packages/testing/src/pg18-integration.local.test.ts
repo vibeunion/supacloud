@@ -99,18 +99,19 @@ function adaptBunSql(db: SQL): SqlExecutor {
       if (params && params.length > 0) {
         return (await db.unsafe(statement, params)) as unknown as T[];
       }
-      return (await db.unsafe(statement)) as unknown as T[];
+      return (await db.unsafe(statement).simple()) as unknown as T[];
     },
   };
 }
 
 describe("PG18 real integration (@supacloud/testing)", () => {
   runRealPgTest("verifies factory seedModels, multi-role RLS matrix, and execution_receipts rollback atomicity", async () => {
-    const db = new SQL(PG_URL!);
-    const executor = adaptBunSql(db);
+    const singleDb = new SQL({ url: PG_URL!, max: 1 });
+    const poolDb = new SQL(PG_URL!);
+    const executor = adaptBunSql(singleDb);
     try {
-      await db.unsafe(TEST_COMMAND_RECEIPT_SQL);
-      await db.unsafe(`
+      await singleDb.unsafe(TEST_COMMAND_RECEIPT_SQL).simple();
+      await singleDb.unsafe(`
         DO $$
         BEGIN
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
@@ -132,7 +133,7 @@ describe("PG18 real integration (@supacloud/testing)", () => {
         CREATE POLICY "notes_owner_insert" ON test_suite.notes
           FOR INSERT TO authenticated
           WITH CHECK (owner_id = (NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'));
-      `);
+      `).simple();
 
       const noteFactory = defineModelFactory<{ id: string; owner_id: string; title: string }>({
         schema: "test_suite",
@@ -149,7 +150,7 @@ describe("PG18 real integration (@supacloud/testing)", () => {
         expect(created.owner_id).toBe("user-a");
       });
 
-      const leaked = await db.unsafe(`SELECT count(*)::int AS cnt FROM test_suite.notes`);
+      const leaked = await singleDb.unsafe(`SELECT count(*)::int AS cnt FROM test_suite.notes`);
       expect(Number((leaked as unknown as Array<{ cnt: number }>)[0]?.cnt ?? 0)).toBe(0);
 
       const matrix = await assertRlsMatrix(executor, {
@@ -184,15 +185,21 @@ describe("PG18 real integration (@supacloud/testing)", () => {
       let executions = 0;
       const runner: DurableCommandRunner<{ ownerId: string; title: string; fail?: boolean }, { id: string }> = {
         async execute(inv) {
-          return await db.begin(async (tx) => {
+          return await poolDb.begin(async (tx) => {
+            await tx.unsafe(
+              `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+              [`${inv.tenantId}:${inv.actorId}:${inv.command}:${inv.operationKey}`],
+            );
             const existing = (await tx.unsafe(
               `SELECT input_fingerprint, result FROM supacloud_commands.execution_receipts WHERE tenant_id = $1 AND actor_id = $2 AND command = $3 AND operation_key = $4 FOR UPDATE`,
               [inv.tenantId, inv.actorId, inv.command, inv.operationKey],
-            )) as unknown as Array<{ input_fingerprint: string; result: { id: string } }>;
+            )) as unknown as Array<{ input_fingerprint: string; result: { id: string } | string }>;
             const fp = "a".repeat(64).slice(0, 63) + (inv.input.title.length % 9);
             if (existing[0]) {
               if (existing[0].input_fingerprint !== fp) throw new Error("IDEMPOTENCY_CONFLICT");
-              return existing[0].result;
+              return typeof existing[0].result === "string"
+                ? (JSON.parse(existing[0].result) as { id: string })
+                : existing[0].result;
             }
             executions += 1;
             const noteId = `cmd-${inv.operationKey}`;
@@ -233,7 +240,7 @@ describe("PG18 real integration (@supacloud/testing)", () => {
       expect(suite.rollback.leakedAuditCount).toBe(0);
       expect(suite.rollback.leakedBusinessRowCount).toBe(0);
     } finally {
-      await db.close();
+      await Promise.all([singleDb.close(), poolDb.close()]);
     }
   });
 });

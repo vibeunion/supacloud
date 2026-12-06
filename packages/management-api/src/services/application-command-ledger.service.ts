@@ -136,11 +136,11 @@ export async function readApplicationCommandLedger(
   `);
   const s = summaryRows[0] ?? {};
   const summary: CommandLedgerSummary = {
-    total: Number(s.total ?? 0),
-    confirmed: Number(s.confirmed ?? 0),
-    rejected: Number(s.rejected ?? 0),
-    pending: Number(s.pending ?? 0),
-    unknown: Number(s.unknown ?? 0),
+    total: Number(s["total"] ?? 0),
+    confirmed: Number(s["confirmed"] ?? 0),
+    rejected: Number(s["rejected"] ?? 0),
+    pending: Number(s["pending"] ?? 0),
+    unknown: Number(s["unknown"] ?? 0),
   };
 
   const limitParam = pushParam(limit);
@@ -179,26 +179,26 @@ export async function readApplicationCommandLedger(
   );
 
   const items: CommandLedgerEntry[] = rows.map((row) => {
-    const resultPreview = truncateJsonPreview(row.result);
-    const auditPreview = truncateJsonPreview(row.audit_details);
+    const resultPreview = truncateJsonPreview(row["result"]);
+    const auditPreview = truncateJsonPreview(row["audit_details"]);
     return {
-      tenant_id: String(row.tenant_id ?? ""),
-      actor_id: String(row.actor_id ?? ""),
-      command: String(row.command ?? ""),
-      operation_key: String(row.operation_key ?? ""),
-      kind: row.kind === "external" ? "external" : "transactional",
-      input_fingerprint: String(row.input_fingerprint ?? ""),
-      dispatch_key: String(row.dispatch_key ?? ""),
-      status: (row.status as CommandLedgerStatus) ?? "unknown",
-      audit_state: row.audit_state === "complete" ? "complete" : "pending",
+      tenant_id: String(row["tenant_id"] ?? ""),
+      actor_id: String(row["actor_id"] ?? ""),
+      command: String(row["command"] ?? ""),
+      operation_key: String(row["operation_key"] ?? ""),
+      kind: row["kind"] === "external" ? "external" : "transactional",
+      input_fingerprint: String(row["input_fingerprint"] ?? ""),
+      dispatch_key: String(row["dispatch_key"] ?? ""),
+      status: (row["status"] as CommandLedgerStatus) ?? "unknown",
+      audit_state: row["audit_state"] === "complete" ? "complete" : "pending",
       result_preview: resultPreview.preview,
       result_truncated: resultPreview.truncated,
-      audit_event: row.audit_event ? String(row.audit_event) : null,
+      audit_event: row["audit_event"] ? String(row["audit_event"]) : null,
       audit_details_preview: auditPreview.preview,
       audit_truncated: auditPreview.truncated,
-      audit_created_at: row.audit_created_at ? String(row.audit_created_at) : null,
-      created_at: String(row.created_at ?? ""),
-      updated_at: String(row.updated_at ?? ""),
+      audit_created_at: row["audit_created_at"] ? String(row["audit_created_at"]) : null,
+      created_at: String(row["created_at"] ?? ""),
+      updated_at: String(row["updated_at"] ?? ""),
     };
   });
 

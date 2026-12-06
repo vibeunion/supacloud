@@ -58,11 +58,11 @@ function mapOpenApiPropToCatalogType(prop: unknown): { typeName: string; array: 
   const p = prop as Record<string, unknown>;
   const ref = refSchemaName(p);
   if (ref) return { typeName: ref, array: false };
-  if (p.type === "array") {
-    const inner = mapOpenApiPropToCatalogType(p.items);
+  if (p["type"] === "array") {
+    const inner = mapOpenApiPropToCatalogType(p["items"]);
     return { typeName: inner.typeName, array: true };
   }
-  switch (p.type) {
+  switch (p["type"]) {
     case "integer":
       return { typeName: "Int", array: false };
     case "number":
@@ -77,15 +77,15 @@ function mapOpenApiPropToCatalogType(prop: unknown): { typeName: string; array: 
 }
 
 function extractOpenApiDtos(openapi?: OpenApiDocument): DtoSchemaSpec[] {
-  const components = openapi?.components as Record<string, unknown> | undefined;
-  const schemas = components?.schemas as Record<string, unknown> | undefined;
+  const components = openapi?.["components"] as Record<string, unknown> | undefined;
+  const schemas = components?.["schemas"] as Record<string, unknown> | undefined;
   if (!schemas || typeof schemas !== "object") return [];
   const dtos: DtoSchemaSpec[] = [];
   for (const [rawName, schemaVal] of Object.entries(schemas)) {
     if (!schemaVal || typeof schemaVal !== "object") continue;
     const obj = schemaVal as Record<string, unknown>;
-    const props = (obj.properties as Record<string, unknown> | undefined) ?? {};
-    const required = new Set(Array.isArray(obj.required) ? obj.required.map(String) : []);
+    const props = (obj["properties"] as Record<string, unknown> | undefined) ?? {};
+    const required = new Set(Array.isArray(obj["required"]) ? obj["required"].map(String) : []);
     const fields: DtoFieldSpec[] = Object.entries(props).map(([propName, propSchema]) => {
       const mapped = mapOpenApiPropToCatalogType(propSchema);
       return {
@@ -109,34 +109,34 @@ function extractEndpoints(openapi?: OpenApiDocument, dtoNames: ReadonlySet<strin
       const op = (pathItem as Record<string, unknown>)[method];
       if (!op || typeof op !== "object") continue;
       const opObj = op as Record<string, unknown>;
-      const rawId = typeof opObj.operationId === "string" && opObj.operationId
-        ? opObj.operationId
+      const rawId = typeof opObj["operationId"] === "string" && opObj["operationId"]
+        ? opObj["operationId"]
         : `${method}_${path.replace(/[^A-Za-z0-9]+/g, "_")}`;
-      const params = Array.isArray(opObj.parameters) ? opObj.parameters : [];
+      const params = Array.isArray(opObj["parameters"]) ? opObj["parameters"] : [];
       const hasIdempotencyHeader = params.some((p) => {
         if (!p || typeof p !== "object") return false;
-        const name = String((p as Record<string, unknown>).name ?? "").toLowerCase();
+        const name = String((p as Record<string, unknown>)["name"] ?? "").toLowerCase();
         return name === "idempotency-key" || name === "x-idempotency-key";
       });
-      const reqJsonSchema = ((opObj.requestBody as Record<string, unknown> | undefined)?.content as Record<string, unknown> | undefined)?.["application/json"] as Record<string, unknown> | undefined;
-      const reqDtoCandidate = refSchemaName(reqJsonSchema?.schema);
+      const reqJsonSchema = ((opObj["requestBody"] as Record<string, unknown> | undefined)?.["content"] as Record<string, unknown> | undefined)?.["application/json"] as Record<string, unknown> | undefined;
+      const reqDtoCandidate = refSchemaName(reqJsonSchema?.["schema"]);
       const requestDto = reqDtoCandidate && dtoNames.has(reqDtoCandidate) ? reqDtoCandidate : undefined;
 
-      const responsesObj = (opObj.responses as Record<string, unknown> | undefined) ?? {};
+      const responsesObj = (opObj["responses"] as Record<string, unknown> | undefined) ?? {};
       const okResp = (responsesObj["200"] ?? responsesObj["201"]) as Record<string, unknown> | undefined;
-      const resJsonSchema = ((okResp?.content as Record<string, unknown> | undefined)?.["application/json"]) as Record<string, unknown> | undefined;
-      const resDtoCandidate = refSchemaName(resJsonSchema?.schema);
+      const resJsonSchema = ((okResp?.["content"] as Record<string, unknown> | undefined)?.["application/json"]) as Record<string, unknown> | undefined;
+      const resDtoCandidate = refSchemaName(resJsonSchema?.["schema"]);
       const responseDto = resDtoCandidate && dtoNames.has(resDtoCandidate) ? resDtoCandidate : undefined;
 
       specs.push({
         operationId: rawId,
         method: method.toUpperCase(),
         path,
-        summary: typeof opObj.summary === "string" ? opObj.summary : `${method.toUpperCase()} ${path}`,
-        hasBody: Boolean(opObj.requestBody) || ["POST", "PUT", "PATCH"].includes(method.toUpperCase()),
+        summary: typeof opObj["summary"] === "string" ? opObj["summary"] : `${method.toUpperCase()} ${path}`,
+        hasBody: Boolean(opObj["requestBody"]) || ["POST", "PUT", "PATCH"].includes(method.toUpperCase()),
         requiresIdempotency: hasIdempotencyHeader || Boolean(opObj["x-supacloud-command"]),
-        requestDto,
-        responseDto,
+        ...(requestDto !== undefined ? { requestDto } : {}),
+        ...(responseDto !== undefined ? { responseDto } : {}),
       });
     }
   }
