@@ -150,19 +150,6 @@ export { defineReadQuery, decodePostrustQuery, QueryBoundaryError, type QueryEve
 export {
   createPostgresCommandStore, type CommandDatabase, type CommandTransaction, type CommandSubmissionBinding,
 } from "./command-adapter";
-export {
-  bindTransactionJwtClaims,
-  createBunCommandDatabase,
-  createBunReadDatabase,
-  createBunSqlHost,
-  extractSqlOperation,
-  serializeJwtClaims,
-  type BunCommandDatabaseOptions,
-  type BunSqlHost,
-  type BunSqlHostOptions,
-  type SqlSpanObserver,
-  type SqlSpanRecord,
-} from "./command-bun";
 
 export {
   planMigrationRebase,
