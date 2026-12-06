@@ -10,7 +10,7 @@
 #   Pigsty/native  config.env PG_VERSION, and PG_VERSION inside the data directory
 #                  (SUPACLOUD_POSTGRES_DATA_DIR, or /pg/data when that file exists)
 #   Docker image   docker/self-host/postgres/Dockerfile "FROM postgres:<major>"
-#   Docker volumes docker/self-host postgres-data and docker/dev pgdata18,
+#   Docker volumes docker/self-host postgres-data and docker/dev pgdata19,
 #                  both mounted at /var/lib/postgresql
 #
 # Actions:
@@ -97,8 +97,8 @@ Usage: postgres_major_upgrade_provider.sh <plan|preflight|execute|rollback> [opt
 
 Options:
   --upgrade-id <uuid>       Required for preflight, execute, and rollback
-  --current-major <14-18>   Required
-  --target-major <14-18>    Required and greater than --current-major
+  --current-major <14-19>   Required
+  --target-major <14-19>    Required and greater than --current-major
   --fencing-token <uuid>    Required for preflight, execute, and rollback
   --deploy-root <path>      Checkout used to read config.env and Docker files
   --work-dir <path>         Isolated /tmp or /var/tmp directory for a drill
@@ -109,7 +109,7 @@ Environment:
   SUPACLOUD_POSTGRES_UPGRADE_WORK_DIR
   SUPACLOUD_POSTGRES_UPGRADE_PROFILE   pigsty|docker-self-host|docker-dev|declared|arguments
   SUPACLOUD_PG_BIN_ROOT                <root>/<major>/bin
-  SUPACLOUD_PG14_BIN ... SUPACLOUD_PG18_BIN
+  SUPACLOUD_PG14_BIN ... SUPACLOUD_PG19_BIN
 
 Stdout is one JSON object. A real major upgrade is unmeasured.
 EOF
@@ -159,7 +159,7 @@ is_uuid() {
 }
 
 is_supported_major() {
-  [[ "$1" =~ ^(14|15|16|17|18)$ ]]
+  [[ "$1" =~ ^(14|15|16|17|18|19)$ ]]
 }
 
 clean_tool() {
@@ -412,7 +412,9 @@ discover() {
     if volume_mounted "$DEPLOY_ROOT/docker/self-host/docker-compose.yml" postgres-data; then
       VOLUME_SELF_HOST="postgres-data"
     fi
-    if volume_mounted "$DEPLOY_ROOT/docker/dev/docker-compose.yml" pgdata18; then
+    if volume_mounted "$DEPLOY_ROOT/docker/dev/docker-compose.yml" pgdata19; then
+      VOLUME_DEV="pgdata19"
+    elif volume_mounted "$DEPLOY_ROOT/docker/dev/docker-compose.yml" pgdata18; then
       VOLUME_DEV="pgdata18"
     fi
   fi

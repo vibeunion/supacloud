@@ -19,7 +19,7 @@ The Compose volumes enforce the runtime ownership boundaries: Management writes 
 
 ## Packaged PostgreSQL extensions
 
-The PostgreSQL image stays on `postgres:18-bookworm` and installs PGDG, Pigsty/PGEXT, and DocumentDB packages. It bootstraps these common Supabase/SupaCloud extensions when available:
+The PostgreSQL image uses `postgres:19-bookworm` and installs PGDG and Pigsty/PGEXT packages. It bootstraps these common Supabase/SupaCloud extensions when available:
 
 - `uuid-ossp`
 - `pgcrypto`
@@ -46,9 +46,9 @@ It also packages these PostgreSQL libraries and optional extensions:
 - `documentdb`, created only when the FerretDB profile is enabled
 - `pgsodium`, created only when `ENABLE_PGSODIUM=true`
 - `supabase_vault`, created only when `ENABLE_SUPABASE_VAULT=true`
-- `pg_durable` 0.2.8, always packaged: checksum-verified official amd64 binary,
-  pinned upstream source build on arm64. Preloading and initialization remain
-  opt-in through the runtime setting `ENABLE_PG_DURABLE=true`.
+- `pg_durable` 0.2.9, always packaged from Pigsty APT (`postgresql-19-pg-durable`)
+  on both amd64 and arm64. Preloading and initialization remain opt-in through
+  the runtime setting `ENABLE_PG_DURABLE=true`.
 
 Every image build starts an isolated PostgreSQL cluster and creates both
 extensions at the required versions. A missing library, SQL installation error,

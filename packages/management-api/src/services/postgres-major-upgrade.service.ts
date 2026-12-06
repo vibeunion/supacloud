@@ -6,7 +6,7 @@ import { getProjectDb, sql } from "../db";
 import { createBackupWithEvidence, getPgBackRestStanza, listBackups } from "./backup.service";
 import { logger } from "../utils/logger";
 
-const SUPPORTED_POSTGRES_MAJORS = new Set([14, 15, 16, 17, 18]);
+const SUPPORTED_POSTGRES_MAJORS = new Set([14, 15, 16, 17, 18, 19]);
 const EXECUTOR_TIMEOUT_MS = 6 * 60 * 60_000;
 const LEASE_MS = 30_000;
 const WORKER_INTERVAL_MS = 5_000;

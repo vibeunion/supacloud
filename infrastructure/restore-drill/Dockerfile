@@ -1,5 +1,5 @@
 FROM oven/bun:1.4.3 AS bun
-FROM postgres:18-bookworm
+FROM postgres:19-bookworm
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest ca-certificates \
     && rm -rf /var/lib/apt/lists/*

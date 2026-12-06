@@ -24,10 +24,10 @@ import {
 import { PgWireClient } from './wire.js'
 import { buildWireEngine } from './wire-engine.js'
 
-const DEFAULT_PG_VERSION = '18.6.1'
+const DEFAULT_PG_VERSION = '19.0.0'
 const POSTGRES_MIRROR_URL_ERROR =
   'SUPACLOUD_LITE_POSTGRES_MIRROR must be an absolute HTTPS URL or a loopback HTTP URL'
-export const NATIVE_POSTGRES_MAJOR = DEFAULT_PG_VERSION.split('.')[0] ?? '18'
+export const NATIVE_POSTGRES_MAJOR = DEFAULT_PG_VERSION.split('.')[0] ?? '19'
 
 export function nativePostgresMajor(installDir = process.env.SUPACLOUD_LITE_POSTGRES_DIR): string {
   if (!installDir) return NATIVE_POSTGRES_MAJOR
@@ -133,12 +133,12 @@ function isCompleteInstall(dir: string): boolean {
  * truncated downloads and mismatched redirects.
  */
 const PINNED_SHA256: Record<string, string> = {
-  // theseus-rs/postgresql-binaries 18.6.1 (the DEFAULT_PG_VERSION). Refresh
+  // theseus-rs/postgresql-binaries 19.0.0 (the DEFAULT_PG_VERSION). Refresh
   // these from the release *.sha256 files whenever DEFAULT_PG_VERSION changes.
-  'postgresql-18.6.1-x86_64-unknown-linux-gnu': 'e84b02dd8d0ce5879fb697330a789231c8b8f8d958dae3ad4d90fecc710b1315',
-  'postgresql-18.6.1-aarch64-unknown-linux-gnu': '1ab47fa2f06ff70454309ad02e5d89c46488300d43977231481fd6b160b9d556',
-  'postgresql-18.6.1-x86_64-apple-darwin': '4229812543e19c91864ebdf5d8f78883c5816d51d4cc5d065298260c1f64d37e',
-  'postgresql-18.6.1-aarch64-apple-darwin': '89e91cc80650a43d22c018b95ca356a0c9e15838a1182fed2880bfb5d7d9c9a6',
+  'postgresql-19.0.0-x86_64-unknown-linux-gnu': 'ec7044fb9e2f1126383a869e463c8028d403d161c6a4a88501f43ca64112b623',
+  'postgresql-19.0.0-aarch64-unknown-linux-gnu': '256ae47d0e9e0e6e22586643e10ed554b54d5679b6f401ef63d09a0fbc3368d2',
+  'postgresql-19.0.0-x86_64-apple-darwin': 'f255a9c1a3489b4125794c7d2221ff6d82466d5da24876a3a9655c5a596e2efd',
+  'postgresql-19.0.0-aarch64-apple-darwin': '3165a453906bb345f54e189f65db828a76d60e7696191afd26fca6dc73ba51a4',
 }
 
 /** Verify `tarball` against a pinned digest, else the release's published .sha256. */

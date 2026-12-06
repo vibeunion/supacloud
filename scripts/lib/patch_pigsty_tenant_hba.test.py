@@ -30,6 +30,7 @@ all:
 PIGSTY_46 = """\
 all:
   vars:
+    pg_libs: 'timescaledb, pgsodium, plpgsql, plpgsql_check, pg_cron, pg_net, pg_stat_statements, auto_explain, pg_wait_sampling, pg_tle, plan_filter'
     pg_users:
       - { name: supabase_etl_admin ,replication: true ,bypassrls: true ,roles: [ pg_read_all_data, dbrole_readonly ]}
       - { name: supabase_read_only_user ,bypassrls: true ,roles: [ pg_read_all_data, dbrole_readonly ]}
@@ -60,6 +61,12 @@ def check_native_access(previous: str) -> None:
         fail("native access did not preserve NOBYPASSRLS for the ETL role")
     if "supabase_read_only_user ,bypassrls: true" not in native or native.count("172.16.0.0/12") != 1:
         fail("native access unexpectedly changed unrelated role or HBA settings")
+    expected_pg_libs = (
+        "pg_libs: 'pgsodium, plpgsql, plpgsql_check, pg_cron, pg_net, "
+        "pg_stat_statements, auto_explain, pg_wait_sampling, pg_tle, plan_filter'"
+    )
+    if expected_pg_libs not in native or "timescaledb" in native:
+        fail("native access did not strip unused timescaledb from pg_libs")
     for database in ("postgres", "_supabase"):
         if decide_hba(native, "dbuser", database, {}, "172.20.0.1") != "no-match":
             fail(f"native access widened the stock login rule for {database}")

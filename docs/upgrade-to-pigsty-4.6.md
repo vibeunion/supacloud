@@ -29,13 +29,12 @@ The template also refreshes its demo JWT material and adds `API_GW_HTTP_PORT: 80
 
 ## PostgreSQL 19 readiness
 
-PostgreSQL 19.0 exists in PGDG, and `pg_cron`, `pgaudit`, `http`, `pgvector`, `postgis-3`, `hypopg`, `pg_stat_kcache`, `pgtap`, `plpgsql_check`, and `wal2json` already publish `postgresql-19-*` packages. SupaCloud still cannot move to PostgreSQL 19 because these required pieces have no PG19 build:
+As of 2026-12-07, PostgreSQL 19.0 (`19.0-2.pgdg12+1`) is published in PGDG (including `postgresql-19-pgaudit` 19.0 GA, `pg_cron`, `http`, `pgvector`, `postgis-3`, `hypopg`, `pg_stat_kcache`, `pgtap`, `plpgsql_check`, and `wal2json`), and the Pigsty APT repository now publishes `postgresql-19-*` packages for `pgmq`, `pg_net`, `pg_jsonschema`, `pgsodium`, `supautils`, `supabase_vault`, `wrappers`, `index_advisor`, `pg_plan_filter`, `documentdb` (1.2), and `pg_durable` (0.2.9).
 
-- Pigsty package repository: no `postgresql-19-*` packages at all, which blocks `pgmq`, `pg_net`, `pg_jsonschema`, `pgsodium`, `supautils`, `supabase_vault`, `wrappers`, `index_advisor`, `pg_plan_filter`, and `documentdb`.
-- Supabase `pg_graphql`: newest release (v1.6.3) ships `pg14`–`pg18` only.
-- Microsoft `pg_durable`: newest release (v0.2.9) ships `postgresql-17`/`postgresql-18` only. It is a `shared_preload_libraries` extension, so it cannot be dropped to unblock an upgrade.
-
-Treat PostgreSQL 19 as blocked until all three publish a PG19 artifact.
+- `pg_graphql` is retired (Postrust owns `/graphql/v1`).
+- `timescaledb` is unused by SupaCloud and is stripped from `pg_libs` by `patch_pigsty_tenant_hba.py` and `packages/management-api/src/infra/pigsty.ts`.
+- Docker/Podman self-host, dev, approval, and restore-drill images (`postgres:19-bookworm`) as well as SupaCloud Lite native (`19.0.0`) and PGlite (`0.6.1`) have moved to PostgreSQL 19.
+- **Native Pigsty blocker:** Pigsty `v4.6.0` itself still lacks `pg19-*` package aliases in `roles/node_id/vars/*` (those aliases are staged on Pigsty `main` for upcoming `v4.7.0`). Keep `PG_VERSION=18` and `PIGSTY_VERSION=v4.6.0` for native Pigsty hosts until Pigsty `v4.7.0` tags.
 
 ## Before upgrading
 

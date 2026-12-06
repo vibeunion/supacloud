@@ -504,7 +504,7 @@ describe("supabase bootstrap schema", () => {
     const dockerfile = readRepoFile("../../docker/self-host/postgres/Dockerfile");
     const bootstrap = readRepoFile("../../docker/self-host/postgres/initdb/01-bootstrap-extensions.sql");
 
-    expect(dockerfile).toContain("postgresql-18-pgmq");
+    expect(dockerfile).toContain("postgresql-19-pgmq");
     expect(bootstrap).toContain("'pgmq'");
   });
 
@@ -512,8 +512,8 @@ describe("supabase bootstrap schema", () => {
     const dockerfile = readRepoFile("../../docker/self-host/postgres/Dockerfile");
     const bootstrap = readRepoFile("../../docker/self-host/postgres/initdb/01-bootstrap-extensions.sql");
 
-    expect(dockerfile).toContain("postgresql-18-plpgsql-check");
-    expect(dockerfile).toContain("postgresql-18-pgtap");
+    expect(dockerfile).toContain("postgresql-19-plpgsql-check");
+    expect(dockerfile).toContain("postgresql-19-pgtap");
     expect(bootstrap).not.toContain("'plpgsql_check'");
     expect(bootstrap).not.toContain("'pgtap'");
   });

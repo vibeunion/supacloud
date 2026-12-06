@@ -16,7 +16,8 @@ describe("PostgreSQL major upgrade workflow", () => {
   test("allows only a supported forward major upgrade", () => {
     expect(normalizePostgresMajor("15.7", "17")).toEqual({ current: 15, target: 17 });
     expect(() => normalizePostgresMajor("17.4", "16")).toThrow("newer");
-    expect(() => normalizePostgresMajor("18.1", "19")).toThrow("supported");
+    expect(normalizePostgresMajor("18.1", "19")).toEqual({ current: 18, target: 19 });
+    expect(() => normalizePostgresMajor("19.0", "20")).toThrow("supported");
   });
 
   test("uses a cluster-scoped backup-first plan with exact approval", () => {

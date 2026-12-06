@@ -86,7 +86,6 @@
   const POPULAR = [
     { name: "pgvector", desc: () => $t("PlatformExtensions.vector_database_extension_for_aiml") },
     { name: "postgis", desc: () => $t("PlatformExtensions.geospatial_data_types_and_queries") },
-    { name: "timescaledb", desc: () => $t("PlatformExtensions.timeseries_database_extension") },
     { name: "pg_cron", desc: () => $t("PlatformExtensions.builtin_scheduled_jobs_for_postgresql") },
     { name: "pg_stat_statements", desc: () => $t("PlatformExtensions.query_performance_statistics") },
     { name: "pgrouting", desc: () => $t("PlatformExtensions.geospatial_routing_analysis") },

@@ -1435,7 +1435,7 @@ describe("runtime companion version assets", () => {
     expect(installer).not.toContain('COMPOSE_VERSION="v5.5.1"');
     expect(installer).toContain("Podman Quadlet single-node provider");
     expect(podmanInstaller).toContain("podman build");
-    expect(podmanPostgresContainerfile).toContain("FROM postgres:18-bookworm");
+    expect(podmanPostgresContainerfile).toContain("FROM postgres:19-bookworm");
     expect(installer).toContain('CADDY_VERSION:-2.11.9');
     expect(caddyBuilder).toContain('CADDY_VERSION="${CADDY_VERSION:-v2.11.9}"');
 
@@ -1490,14 +1490,14 @@ describe("runtime companion version assets", () => {
     expect(temporaryWorkflow).toContain('RUSTUP_TOOLCHAIN: "1.94.1"');
     expect(temporaryWorkflow).toContain("scripts/build_postrust_temporary_fixes.sh");
     expect(workflow).toContain("supabase/gotrue:v2.199.0");
-    expect(podmanPostgresContainerfile).toContain("FROM postgres:18-bookworm");
+    expect(podmanPostgresContainerfile).toContain("FROM postgres:19-bookworm");
     expect(workflow).toContain("SupaCloud deployment remains PostgreSQL 18");
     expect(workflow).toContain("image: supabase/postgres:17.11.0.011");
 
     const upgradeNotes = readRepoFile("docs/platform-component-upgrade-notes.md");
     expect(upgradeNotes).toContain("v5 删除内部构建器");
     expect(upgradeNotes).toContain("Docker Buildx >= 0.17");
-    expect(upgradeNotes).toContain("postgres:18-bookworm");
+    expect(upgradeNotes).toContain("postgres:19-bookworm");
     expect(upgradeNotes).toContain("custom_oauth_providers.custom_claims_allowlist");
     expect(upgradeNotes).toContain("storage tiers");
   });

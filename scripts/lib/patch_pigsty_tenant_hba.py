@@ -93,6 +93,20 @@ def render_inventory(content: str) -> str | None:
     return updated_content
 
 
+def strip_timescaledb_from_pg_libs(content: str) -> str:
+    def replace_line(match: re.Match[str]) -> str:
+        prefix, quote, body, comment = match.group(1, 2, 3, 4)
+        libs = [item.strip() for item in body.split(",") if item.strip() and item.strip() != "timescaledb"]
+        return f"{prefix}{quote}{', '.join(libs)}{quote}{comment}"
+
+    return re.sub(
+        r"^([ \t]*pg_libs:[ \t]*)(['\"]?)([^'\"\n#]*)\2([ \t]*(?:#[^\n]*)?)$",
+        replace_line,
+        content,
+        flags=re.MULTILINE,
+    )
+
+
 def preserve_native_access(content: str, previous: str = "") -> str | None:
     # Match only the stock supabase template rows, not operator-defined rules.
     docker_rule = (
@@ -110,6 +124,7 @@ def preserve_native_access(content: str, previous: str = "") -> str | None:
         updated_content,
         flags=re.MULTILINE,
     )
+    updated_content = strip_timescaledb_from_pg_libs(updated_content)
     # Reuse pairing already configured on the host, not on fresh inventories
     # where the matching PostgreSQL role memberships may not have been granted.
     if (

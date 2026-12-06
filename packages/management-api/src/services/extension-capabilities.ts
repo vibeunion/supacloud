@@ -48,9 +48,9 @@ const CAPABILITIES: Record<string, ExtensionCapability> = {
   },
   pg_graphql: {
     ...DEFAULT_CAPABILITY,
-    support: "supported",
+    support: "deprecated",
     resources: ["graphql_depth", "graphql_complexity", "graphql_page_size"],
-    notes: "Use the single pg_graphql executor and the project GraphQL policy; do not add a second resolver.",
+    notes: "pg_graphql is retired. Hosted GraphQL is provided by the tenant Postrust runtime at /graphql/v1.",
   },
   pg_jsonschema: {
     ...DEFAULT_CAPABILITY,

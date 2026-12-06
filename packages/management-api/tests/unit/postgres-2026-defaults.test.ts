@@ -10,5 +10,6 @@ test("uses current Supabase PostgreSQL defaults", () => {
   expect(read("infra/postgres/pg_tune.sh")).toContain('alter_system "log_connections"          "off"');
   expect(read("packages/management-api/src/services/database.service.ts")).not.toContain('"pgjwt", "pg_net"');
   expect(read("docker/self-host/postgres/initdb/01-bootstrap-extensions.sql")).not.toContain("'pgjwt'");
-  expect(read("docker/self-host/postgres/Dockerfile")).not.toContain("postgresql-18-pgjwt");
+  expect(read("docker/self-host/postgres/Dockerfile")).toContain("FROM postgres:19-bookworm");
+  expect(read("docker/self-host/postgres/Dockerfile")).not.toContain("postgresql-19-pgjwt");
 });
