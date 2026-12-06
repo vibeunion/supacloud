@@ -2,7 +2,7 @@
   "name": "web-console",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.60.2",
+  "version": "0.60.4",
   "type": "module",
   "scripts": {
     "dev": "bun --bun vite dev",
@@ -14,13 +14,13 @@
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.1",
-    "@sveltejs/kit": "^3.2.0",
+    "@sveltejs/kit": "^3.4.1",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tailwindcss/forms": "^0.5.11",
     "@tailwindcss/postcss": "^4.3.5",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/papaparse": "^5.5.2",
     "@typescript/native": "npm:typescript@7.1.0-beta",
     "autoprefixer": "^10.6.2",
@@ -30,7 +30,7 @@
     "mode-watcher": "^1.1.0",
     "next-themes": "^0.4.6",
     "paneforge": "^1.0.2",
-    "postcss": "^8.5.33",
+    "postcss": "^8.5.34",
     "svelte": "^5.60.2",
     "svelte-check": "4.7.8",
     "svelte-sonner": "^1.2.3",
@@ -41,7 +41,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
     "vaul-svelte": "^0.3.2",
-    "vite": "8.3.8"
+    "vite": "8.4.0"
   },
   "dependencies": {
     "@supacloud/delivery": "file:../delivery",
@@ -60,7 +60,7 @@
   },
   "overrides": {
     "@svadmin/devtools": "0.6.20",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "esbuild": "0.28.2",
     "joi": "18.3.1",
     "undici": "8.12.3",

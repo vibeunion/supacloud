@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.40.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.40.1...edge-runtime-v0.40.2) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @types/node in /packages/edge-runtime ([#2931](https://github.com/vibeunion/supacloud/issues/2931)) ([b660bc1](https://github.com/vibeunion/supacloud/commit/b660bc147bc6756a5996fe17947e41509a842260))
+* **deps:** bump @supabase/supabase-js in /packages/edge-runtime ([#2940](https://github.com/vibeunion/supacloud/issues/2940)) ([f9d0adf](https://github.com/vibeunion/supacloud/commit/f9d0adf4d616dd7152be34fc1f89a645a9ecd0c0))
+* **deps:** bump elysia from 2.0.0-rc.4 to 2.0.0-rc.6 in /packages/edge-runtime ([#2936](https://github.com/vibeunion/supacloud/issues/2936)) ([dce7a32](https://github.com/vibeunion/supacloud/commit/dce7a326cea373bc4dc54778935fb3948649a92f))
+* **deps:** bump jose from 6.2.18 to 6.2.19 in /packages/edge-runtime ([#2937](https://github.com/vibeunion/supacloud/issues/2937)) ([bdead28](https://github.com/vibeunion/supacloud/commit/bdead2875a334053ac622e5f98862f9ae2321234))
+
 ## [0.40.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.40.0...edge-runtime-v0.40.1) (2026-12-03)
 
 

@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.146.5](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.4...management-api-v0.146.5) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps:** bump elysia from 2.0.0-rc.4 to 2.0.0-rc.6 in /packages/edge-runtime ([#2936](https://github.com/vibeunion/supacloud/issues/2936)) ([dce7a32](https://github.com/vibeunion/supacloud/commit/dce7a326cea373bc4dc54778935fb3948649a92f))
+
+## [0.146.4](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.3...management-api-v0.146.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **management-api:** repair misplaced systemd start limits on upgrade ([#2927](https://github.com/vibeunion/supacloud/issues/2927)) ([7858799](https://github.com/vibeunion/supacloud/commit/785879993702e1a2eca448b8a395f0ac88209034))
+
+## [0.146.3](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.2...management-api-v0.146.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **management-api:** surface GoTrue reconcile start failures ([#2923](https://github.com/vibeunion/supacloud/issues/2923)) ([b5ec0a7](https://github.com/vibeunion/supacloud/commit/b5ec0a7d7cfce3079135d5bdcc41c1aacb0f3ef4))
+
+## [0.146.2](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.1...management-api-v0.146.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **management-api:** preserve legacy Postrust generation revisions ([#2920](https://github.com/vibeunion/supacloud/issues/2920)) ([ff0736b](https://github.com/vibeunion/supacloud/commit/ff0736b77bec40e03f6237245d8eee8cb3fd9255))
+
+## [0.146.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.0...management-api-v0.146.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **management-api:** accept legacy postgrest port config ([#2918](https://github.com/vibeunion/supacloud/issues/2918)) ([dc7e257](https://github.com/vibeunion/supacloud/commit/dc7e25754e90fc7475b59cc78d29c01933c2fee2))
+
 ## [0.146.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.145.4...management-api-v0.146.0) (2026-12-03)
 
 

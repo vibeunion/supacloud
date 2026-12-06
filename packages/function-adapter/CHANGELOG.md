@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.1](https://github.com/vibeunion/supacloud/compare/function-adapter-v0.11.0...function-adapter-v0.11.1) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @sveltejs/kit from 3.2.0 to 3.4.1 in /packages/function-adapter ([#2943](https://github.com/vibeunion/supacloud/issues/2943)) ([7175177](https://github.com/vibeunion/supacloud/commit/7175177a3e0ba57547dba4bf2a743fa127cb47fb))
+* **deps-dev:** bump svelte in /packages/function-adapter ([#2945](https://github.com/vibeunion/supacloud/issues/2945)) ([e82bbc9](https://github.com/vibeunion/supacloud/commit/e82bbc91acb796953997495deba2bb320dbaf32a))
+* **deps-dev:** bump vite in /packages/function-adapter ([#2947](https://github.com/vibeunion/supacloud/issues/2947)) ([ce61236](https://github.com/vibeunion/supacloud/commit/ce6123622088caf2f8fdc16be1d3069d7e25239d))
+
 ## [0.11.0](https://github.com/vibeunion/supacloud/compare/function-adapter-v0.10.1...function-adapter-v0.11.0) (2026-11-29)
 
 

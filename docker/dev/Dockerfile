@@ -2,7 +2,7 @@
 # docker/self-host stays one process per service and is not built from this file.
 
 ARG GOTRUE_IMAGE=supabase/gotrue:v2.198.0
-ARG VLOGS_IMAGE=victoriametrics/victoria-logs:v1.54.0
+ARG VLOGS_IMAGE=victoriametrics/victoria-logs:v1.55.0
 ARG BUN_VERSION=1.4.5
 
 FROM ${GOTRUE_IMAGE} AS gotrue-src

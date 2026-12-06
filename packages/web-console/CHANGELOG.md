@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.60.4](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.3...web-console-v0.60.4) (2026-12-05)
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @sveltejs/kit in /packages/web-console ([#2946](https://github.com/vibeunion/supacloud/issues/2946)) ([2f75a30](https://github.com/vibeunion/supacloud/commit/2f75a3063f8749699fa3a32489337a3beeadbef4))
+* **deps-dev:** bump @types/node in /packages/web-console ([#2942](https://github.com/vibeunion/supacloud/issues/2942)) ([3863d1f](https://github.com/vibeunion/supacloud/commit/3863d1f590cd1c2b0c5da43337cf0edfb287edb5))
+* **deps-dev:** bump postcss in /packages/web-console ([#2944](https://github.com/vibeunion/supacloud/issues/2944)) ([b6c8b92](https://github.com/vibeunion/supacloud/commit/b6c8b92a45f8cc6a6546a40ac4732eeb94887370))
+* **deps-dev:** bump vite from 8.3.8 to 8.4.0 in /packages/web-console ([#2941](https://github.com/vibeunion/supacloud/issues/2941)) ([443151b](https://github.com/vibeunion/supacloud/commit/443151b065bb180532ccc109f13f651406537959))
+* **deps:** bump @svadmin/elysia from 0.14.39 to 0.14.42 in /packages/web-console ([#2948](https://github.com/vibeunion/supacloud/issues/2948)) ([3ecd7e0](https://github.com/vibeunion/supacloud/commit/3ecd7e084e1697960c23d6a23e37f7526702f13f))
+
+## [0.60.3](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.2...web-console-v0.60.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** bump dompurify override to 3.5.1 ([#2925](https://github.com/vibeunion/supacloud/issues/2925)) ([308642f](https://github.com/vibeunion/supacloud/commit/308642ff908b6f5930ce5151efa52c7aa7dfc0e7))
+
 ## [0.60.2](https://github.com/vibeunion/supacloud/compare/web-console-v0.60.1...web-console-v0.60.2) (2026-12-03)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@supacloud/cli",
-  "version": "0.129.4",
+  "version": "0.129.6",
   "description": "Project-scoped CLI for SupaCloud users",
   "type": "module",
   "main": "./dist/index.js",
@@ -52,7 +52,7 @@
     "directory": "packages/cli"
   },
   "dependencies": {
-    "@supacloud/compiler": "^0.67.1",
+    "@supacloud/compiler": "^0.67.3",
     "@supacloud/delivery": "file:../delivery",
     "@supacloud/db": "file:../db",
     "typebox": "1.4.3"
@@ -71,7 +71,7 @@
     "@supacloud/elysia": "file:../elysia",
     "@types/bun": "^1.4.5",
     "effect": "4.0.5",
-    "elysia": "2.0.0-rc.4",
+    "elysia": "2.0.0-rc.6",
     "typescript": "7.1.0-beta"
   }
 }

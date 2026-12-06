@@ -118,6 +118,7 @@ const WEB_CONSOLE_CURRENT_LINK = WEB_CONSOLE_CURRENT_DIR;
 // Keep the managed capacity policy after legacy/operator drop-ins so stale
 // worker caps cannot override the memory-bounded upgrade defaults.
 const DEFAULT_EDGE_RUNTIME_CAPACITY_DROPIN = "/etc/systemd/system/supacloud-edge-runtime.service.d/99-supacloud-edge-runtime-capacity.conf";
+const DEFAULT_MANAGEMENT_SERVICE_UNIT_PATH = "/etc/systemd/system/supacloud.service";
 const DEFAULT_MANAGEMENT_PRIVILEGE_DROPIN = "/etc/systemd/system/supacloud.service.d/40-management-privilege.conf";
 const DEFAULT_EMBEDDED_EDGE_PRIVILEGE_DROPIN = "/etc/systemd/system/supacloud.service.d/50-embedded-edge-privilege.conf";
 const DEFAULT_EDGE_WORKER_POOL_SIZE = 20;
@@ -413,6 +414,69 @@ export function parseSystemdExecStartPath(value: string): string {
         throw new Error("ExecStart executable path must be an unambiguous absolute path");
     }
     return executablePath;
+}
+
+const START_LIMIT_DIRECTIVES = ["StartLimitBurst", "StartLimitIntervalSec"] as const;
+
+function systemdSectionName(line: string): string | null {
+    const match = line.trim().match(/^\[([A-Za-z][A-Za-z0-9]*)\]$/);
+    return match?.[1] ?? null;
+}
+
+function startLimitDirective(line: string): typeof START_LIMIT_DIRECTIVES[number] | null {
+    const match = line.trim().match(/^(StartLimitBurst|StartLimitIntervalSec)=/);
+    if (match?.[1] === "StartLimitBurst" || match?.[1] === "StartLimitIntervalSec") return match[1];
+    return null;
+}
+
+// systemd accepts StartLimit* only in [Unit]. Existing hosts kept the old
+// [Service] placement, which systemd ignores, so repair that file in place
+// instead of replacing operator-specific unit settings.
+export function canonicalizeSystemdStartLimits(content: string): string {
+    const newline = content.includes("\r\n") ? "\r\n" : "\n";
+    const trailingNewline = content.endsWith("\n");
+    const lines = content.split(/\r?\n/);
+    if (trailingNewline && lines.at(-1) === "") lines.pop();
+
+    let section = "";
+    let unitHeader = -1;
+    const presentInUnit = new Set<string>();
+    const serviceIndexes: number[] = [];
+    for (let index = 0; index < lines.length; index += 1) {
+        const nextSection = systemdSectionName(lines[index] ?? "");
+        if (nextSection) {
+            section = nextSection;
+            if (nextSection === "Unit") unitHeader = index;
+            continue;
+        }
+        const directive = startLimitDirective(lines[index] ?? "");
+        if (!directive) continue;
+        if (section === "Unit") presentInUnit.add(directive);
+        else if (section === "Service") serviceIndexes.push(index);
+    }
+    if (unitHeader < 0 || serviceIndexes.length === 0) return content;
+
+    const moved: string[] = [];
+    const remove = new Set<number>();
+    for (const index of serviceIndexes) {
+        const directive = startLimitDirective(lines[index] ?? "");
+        if (!directive) continue;
+        remove.add(index);
+        if (presentInUnit.has(directive)) continue;
+        presentInUnit.add(directive);
+        moved.push((lines[index] ?? "").trim());
+    }
+
+    let insertAt = unitHeader + 1;
+    for (let index = insertAt; index < lines.length; index += 1) {
+        if (systemdSectionName(lines[index] ?? "")) break;
+        if ((lines[index] ?? "").trim() !== "") insertAt = index + 1;
+    }
+    const kept = lines.filter((_, index) => !remove.has(index));
+    const removedBeforeInsert = [...remove].filter((index) => index < insertAt).length;
+    kept.splice(insertAt - removedBeforeInsert, 0, ...moved);
+    const body = kept.join(newline);
+    return trailingNewline ? `${body}${newline}` : body;
 }
 
 export function parseSystemdMainPid(value: string): number {
@@ -2515,6 +2579,16 @@ function writeFileAtomically(filePath: string, content: string, mode: number) {
     }
 }
 
+export function repairManagementServiceStartLimits(filePath: string): boolean {
+    if (!existsSync(filePath)) return false;
+    const current = readFileSync(filePath, "utf8");
+    const repaired = canonicalizeSystemdStartLimits(current);
+    if (repaired === current) return false;
+    writeFileAtomically(filePath, repaired, statSync(filePath).mode & 0o777);
+    logger.info("[Upgrade] Moved systemd StartLimit directives into [Unit]", { unit: filePath });
+    return true;
+}
+
 export type EdgeRuntimeMode = "embedded" | "external";
 
 export type RuntimeServiceRestartAction =
@@ -2716,6 +2790,7 @@ export type UpgradeActivationState = {
     edgeRuntimeDropInState: FileState | null;
     managementPrivilegeDropInState: FileState | null;
     embeddedEdgePrivilegeDropInState: FileState | null;
+    managementServiceUnitState: FileState | null;
     grafanaConfigStates: GrafanaConfigSnapshot[];
     grafanaWasActive: boolean | null;
 };
@@ -2918,6 +2993,11 @@ function artifactRecoveryActions(state: UpgradeActivationState): UpgradeRecovery
         description: "restore embedded Edge privilege drop-in",
         run: () => restoreFileState(embeddedEdgePrivilegeDropInState),
     });
+    const managementServiceUnitState = state.managementServiceUnitState;
+    if (managementServiceUnitState) actions.push({
+        description: "restore Management systemd unit",
+        run: () => restoreFileState(managementServiceUnitState),
+    });
     for (const grafanaConfigState of state.grafanaConfigStates) {
         actions.push({
             description: `restore Grafana config ${grafanaConfigState.path}`,
@@ -2986,6 +3066,7 @@ function createActivationState(
         edgeRuntimeDropInState: null,
         managementPrivilegeDropInState: null,
         embeddedEdgePrivilegeDropInState: null,
+        managementServiceUnitState: null,
         grafanaConfigStates: [],
         grafanaWasActive: null,
     };
@@ -3310,6 +3391,7 @@ function captureUpgradeRuntimeFiles(activation: UpgradeActivationState): void {
     activation.edgeRuntimeDropInState = captureFileState(edgeRuntimeCapacityDropIn());
     activation.managementPrivilegeDropInState = captureFileState(DEFAULT_MANAGEMENT_PRIVILEGE_DROPIN);
     activation.embeddedEdgePrivilegeDropInState = captureFileState(embeddedEdgePrivilegeDropIn());
+    activation.managementServiceUnitState = captureFileState(DEFAULT_MANAGEMENT_SERVICE_UNIT_PATH);
 }
 
 async function applyUpgradeRuntimeSettings(context: UpgradeExecutionContext): Promise<void> {
@@ -3317,6 +3399,7 @@ async function applyUpgradeRuntimeSettings(context: UpgradeExecutionContext): Pr
     if (!activation) throw new Error("Upgrade activation state is unavailable");
     context.spinner.start("Applying runtime settings and restarting SupaCloud services");
     captureUpgradeRuntimeFiles(activation);
+    repairManagementServiceStartLimits(DEFAULT_MANAGEMENT_SERVICE_UNIT_PATH);
     await applyGrafanaUpgradeSettings(activation, context.preparedSecrets.runtimeEnv);
     const edgeRuntimeIdentity = await ensurePersistedEdgeRuntimeIdentity(managementEnvFile());
     upsertPersistedEdgeRuntimePort(managementEnvFile(), edgeRuntimeEnvFile());

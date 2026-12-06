@@ -32,6 +32,7 @@ import {
     assertExternalEdgeRuntimeUpgradeMode,
     assertEdgeRuntimeBinaryTarget,
     applyGrafanaUpgradeSettings,
+    canonicalizeSystemdStartLimits,
     captureFileState,
     cleanupBinaryBackup,
     controlPlanePreflightReceiptLine,
@@ -68,6 +69,7 @@ import {
     resolvePersistedEdgeRuntimeMode,
     resolveUpgradeEnvironment,
     reconcileManagementPrivilegeDropIns,
+    repairManagementServiceStartLimits,
     readSystemdEnabledState,
     runStagedDatabaseMigration,
     restoreCurrentBinary,
@@ -260,6 +262,7 @@ function emptyUpgradeActivationState(binaryPath: string): UpgradeActivationState
     edgeRuntimeDropInState: null,
     managementPrivilegeDropInState: null,
     embeddedEdgePrivilegeDropInState: null,
+    managementServiceUnitState: null,
     grafanaConfigStates: [],
     grafanaWasActive: null,
   };
@@ -977,6 +980,94 @@ describe("upgrade release selection", () => {
     }
   });
 
+  test("moves Service-scoped StartLimit directives into Unit without rewriting the unit", () => {
+    const misplaced = [
+      "[Unit]",
+      "Description=SupaCloud Management API Server",
+      "After=network.target",
+      "",
+      "[Service]",
+      "Type=simple",
+      "EnvironmentFile=-/opt/supacloud/config.env",
+      "RestartSec=10",
+      "StartLimitBurst=5",
+      "StartLimitIntervalSec=60",
+      "StandardOutput=journal",
+      "",
+      "[Install]",
+      "WantedBy=multi-user.target",
+      "",
+    ].join("\n");
+    const repaired = canonicalizeSystemdStartLimits(misplaced);
+    expect(repaired).toBe([
+      "[Unit]",
+      "Description=SupaCloud Management API Server",
+      "After=network.target",
+      "StartLimitBurst=5",
+      "StartLimitIntervalSec=60",
+      "",
+      "[Service]",
+      "Type=simple",
+      "EnvironmentFile=-/opt/supacloud/config.env",
+      "RestartSec=10",
+      "StandardOutput=journal",
+      "",
+      "[Install]",
+      "WantedBy=multi-user.target",
+      "",
+    ].join("\n"));
+    expect(canonicalizeSystemdStartLimits(repaired)).toBe(repaired);
+  });
+
+  test("drops duplicate Service StartLimit directives when Unit already declares them", () => {
+    const duplicated = [
+      "[Unit]",
+      "StartLimitBurst=3",
+      "StartLimitIntervalSec=30",
+      "[Service]",
+      "StartLimitBurst=5",
+      "StartLimitIntervalSec=60",
+      "",
+    ].join("\n");
+    expect(canonicalizeSystemdStartLimits(duplicated)).toBe([
+      "[Unit]",
+      "StartLimitBurst=3",
+      "StartLimitIntervalSec=30",
+      "[Service]",
+      "",
+    ].join("\n"));
+  });
+
+  test("leaves units without a Unit section or without StartLimit directives unchanged", () => {
+    const noUnit = "[Service]\nStartLimitBurst=5\nStartLimitIntervalSec=60\n";
+    const noLimits = "[Unit]\nAfter=network.target\n\n[Service]\nRestart=on-failure\n";
+    expect(canonicalizeSystemdStartLimits(noUnit)).toBe(noUnit);
+    expect(canonicalizeSystemdStartLimits(noLimits)).toBe(noLimits);
+  });
+
+  test("repairs a management unit file in place and restores it on rollback", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "supacloud-start-limit-"));
+    const unitPath = join(directory, "supacloud.service");
+    const original = "[Unit]\nAfter=network.target\n\n[Service]\nRestartSec=10\nStartLimitBurst=5\nStartLimitIntervalSec=60\n";
+    try {
+      writeFileSync(unitPath, original, { mode: 0o640 });
+      chmodSync(unitPath, 0o640);
+      const activationState = emptyUpgradeActivationState(join(directory, "missing-binary"));
+      activationState.managementServiceUnitState = captureFileState(unitPath);
+      expect(repairManagementServiceStartLimits(unitPath)).toBe(true);
+      expect(statSync(unitPath).mode & 0o777).toBe(0o640);
+      const repaired = readFileSync(unitPath, "utf8");
+      expect(repaired).toContain("[Unit]\nAfter=network.target\nStartLimitBurst=5\nStartLimitIntervalSec=60\n");
+      expect(repaired).not.toContain("[Service]\nRestartSec=10\nStartLimitBurst");
+      expect(repairManagementServiceStartLimits(unitPath)).toBe(false);
+
+      await rollbackArtifacts(activationState, []);
+      expect(readFileSync(unitPath, "utf8")).toBe(original);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("parses a single canonical systemd ExecStart path", () => {
     expect(parseSystemdExecStartPath(
       "{ path=/usr/local/bin/supacloud ; argv[]=/usr/local/bin/supacloud --serve ; ignore_errors=no ; }\n",
@@ -1687,6 +1778,7 @@ describe("upgrade release selection", () => {
         edgeRuntimeDropInState: null,
         managementPrivilegeDropInState: null,
         embeddedEdgePrivilegeDropInState: null,
+        managementServiceUnitState: null,
         grafanaConfigStates: [],
         grafanaWasActive: null,
       };
