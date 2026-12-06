@@ -16,9 +16,14 @@
 import { projectRepository } from "../repositories/project.repository";
 import { mergeProjectConfig, normalizeProjectConfig } from "../utils/project-config";
 import { branchService, type BranchDataMode } from "./branch.service";
+import {
+  getCachedBranchCloneCapabilities,
+  probeBranchCloneCapabilities,
+  type BranchCloneStrategy,
+} from "./branch-clone-backend";
 import { logger } from "../utils/logger";
 
-export type BranchCloneStrategy = "auto" | "pg_dump" | "zfs_clone" | "juicefs_clone";
+export type { BranchCloneStrategy };
 
 export interface AutoBranchingConfig {
   enabled: boolean;
@@ -97,15 +102,10 @@ export function sanitizeAutoBranchingConfig(config: AutoBranchingConfig): Saniti
 }
 
 export function getBranchCloneCapabilities() {
-  return {
-    pg_dump: true,
-    schema_only: true,
-    full_clone: true,
-    zfs_clone_supported: false,
-    juicefs_clone_supported: false,
-    note: "CoW clones (zfs_clone / juicefs_clone) require Linux host storage backends; portable pg_dump/psql executes by default.",
-  };
+  return getCachedBranchCloneCapabilities();
 }
+
+export { probeBranchCloneCapabilities };
 
 async function saveAutoBranchingConfig(
   ref: string,
@@ -317,7 +317,13 @@ export async function processAutoBranchingFromPullRequest(
       mergeProjectConfig(config, { branches: [...existingBranches, record] }),
     );
     branchService
-      .createBranch({ parentRef: ref, branchRef, name: branchName, dataMode: autoConfig.preview_data_mode })
+      .createBranch({
+        parentRef: ref,
+        branchRef,
+        name: branchName,
+        dataMode: autoConfig.preview_data_mode,
+        cloneStrategy: autoConfig.clone_strategy,
+      })
       .then(async () => {
         const current = await projectRepository.findByRef(ref);
         if (!current) return;
@@ -408,7 +414,13 @@ export async function processAutoBranchingFromPush(
       );
 
       branchService
-        .createBranch({ parentRef: ref, branchRef, name: branchName, dataMode: autoConfig.preview_data_mode })
+        .createBranch({
+          parentRef: ref,
+          branchRef,
+          name: branchName,
+          dataMode: autoConfig.preview_data_mode,
+          cloneStrategy: autoConfig.clone_strategy,
+        })
         .then(async () => {
           const current = await projectRepository.findByRef(ref);
           if (!current) return;

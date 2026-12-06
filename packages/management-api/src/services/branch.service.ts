@@ -56,6 +56,15 @@ import {
   releaseMigrationLedgerLease,
 } from "./migration-ledger-lease";
 import { notifyPostrustSchemaReload } from "./database-schema-notify";
+import {
+  cleanupCowStorageClone,
+  executeCowStorageClone,
+  probeBranchCloneCapabilities,
+  resolveEffectiveBranchCloneStrategy,
+  type BranchCloneStrategy,
+  type CowCloneArtifact,
+  type EffectiveBranchCloneStrategy,
+} from "./branch-clone-backend";
 
 type ProjectSql = ReturnType<typeof getProjectDb>;
 type ReservedProjectSql = Awaited<ReturnType<ProjectSql["reserve"]>>;
@@ -226,6 +235,7 @@ export interface CreateBranchInput {
   branchRef: string;
   name: string;
   dataMode?: BranchDataMode;
+  cloneStrategy?: BranchCloneStrategy;
   previewId?: string;
 }
 
@@ -428,6 +438,12 @@ class BranchService {
       throw new Error("APPLICATION_PREVIEW_ID_INVALID");
     }
     const dataMode = input.dataMode ?? "schema_only";
+    const requestedStrategy = input.cloneStrategy ?? "auto";
+    let effectiveStrategy: EffectiveBranchCloneStrategy = "pg_dump";
+    if (dataMode === "full_clone" && requestedStrategy !== "pg_dump") {
+      const capabilities = await probeBranchCloneCapabilities();
+      effectiveStrategy = resolveEffectiveBranchCloneStrategy(requestedStrategy, dataMode, capabilities);
+    }
     const parent = await projectRepository.findByRef(parentRef);
     if (!parent) throw new Error("Parent project not found");
 
@@ -443,6 +459,15 @@ class BranchService {
       serviceRoleKey: parent.service_role_key,
     };
 
+    const baseConfig: Record<string, unknown> = {
+      parent_ref: parentRef,
+      branch_name: name,
+      is_branch: true,
+      branch_data_mode: dataMode,
+      ...(input.cloneStrategy !== undefined ? { clone_strategy: input.cloneStrategy, effective_clone_strategy: effectiveStrategy } : {}),
+      ...(input.previewId === undefined ? {} : { application_preview_id: input.previewId }),
+    };
+
     // 1. Create branch project row sharing parent credentials.
     const branchProject = await projectRepository.create({
       ref: branchRef,
@@ -455,21 +480,19 @@ class BranchService {
       service_role_key: serviceRoleKey,
       s3_bucket: resolveBucketName(branchRef),
       region: parent.region || "local",
-      config: {
-        parent_ref: parentRef,
-        branch_name: name,
-        is_branch: true,
-        branch_data_mode: dataMode,
-        ...(input.previewId === undefined ? {} : { application_preview_id: input.previewId }),
-      },
+      config: baseConfig,
     });
     if (!branchProject) throw new Error("Failed to create branch project record");
 
     // 2. Hold the same control-plane lock used by migrations while taking the
     // schema snapshot and copying its ledger. This prevents a migration from
     // committing between pg_dump and the ledger read.
+    let cowArtifact: CowCloneArtifact | undefined;
     await this.withBranchProvisionLock({ parentRef, branchRef }, async () => {
       await this.createEmptyTenantDatabase(branchDbName, branchRef, dbPassword);
+      if (effectiveStrategy === "zfs_clone" || effectiveStrategy === "juicefs_clone") {
+        cowArtifact = await executeCowStorageClone(effectiveStrategy, parentRef, branchRef);
+      }
       await this.cloneDatabase(parentDbName, branchDbName, dataMode);
       if (dataMode === "schema_only") {
         await this.copyMigrationLedgerHistory(parentDbName, branchDbName);
@@ -477,6 +500,12 @@ class BranchService {
       await this.applyRuntimeGrants(branchDbName, branchRef, dbPassword);
       await this.prepareMigrationDatabaseRole(branchDbName, branchDbUser);
     });
+    if (cowArtifact) {
+      await projectRepository.updateConfig(branchRef, {
+        ...baseConfig,
+        cow_clone: cowArtifact,
+      });
+    }
 
     // 3. Start tenant runtime (Postrust + GoTrue) for the branch.
     await tenantRuntimeService.restartRuntime(branchRef);
@@ -1011,7 +1040,16 @@ class BranchService {
       resolveRoleName(branchRef),
       resolveAuthenticatorName(branchRef),
     ));
-    if (!await projectRepository.softDelete(branchRef)) throw new Error("BRANCH_PROJECT_DELETION_UNCONFIRMED");
+    const deletedProject = await projectRepository.softDelete(branchRef);
+    if (!deletedProject) throw new Error("BRANCH_PROJECT_DELETION_UNCONFIRMED");
+    const branchConfig = deletedProject.config as Record<string, unknown> | undefined;
+    if (branchConfig?.cow_clone) {
+      await cleanupCowStorageClone(branchConfig.cow_clone, branchRef).catch((err: unknown) => {
+        logger.warn(`[branch] failed to cleanup CoW clone for ${branchRef}`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
   }
 
   /** Preview callers hold admission and lifecycle locks and verify ownership first. */

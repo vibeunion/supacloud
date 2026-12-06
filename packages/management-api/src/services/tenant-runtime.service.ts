@@ -2481,15 +2481,26 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         await fs.rm(gotrueConfigDir, { recursive: true, force: true });
     }
 
-    private getPostrustDesiredState(project: { status?: unknown; postrust_desired?: unknown }): RuntimeDesiredState {
-        const desired = (project as Record<string, unknown>)["postrust_desired"];
+    private getPostrustDesiredState(project: { status?: unknown; postrust_desired?: unknown; config?: unknown }): RuntimeDesiredState {
+        const projectRecord = project as Record<string, unknown>;
+        const rawConfig = projectRecord["config"];
+        if (rawConfig !== undefined) {
+            const scaleToZero = normalizeProjectConfig(rawConfig).scale_to_zero;
+            if (scaleToZero && typeof scaleToZero === "object" && !Array.isArray(scaleToZero)) {
+                const stz = scaleToZero as Record<string, unknown>;
+                if (stz.enabled === true && stz.state === "sleeping") {
+                    return "stopped";
+                }
+            }
+        }
+        const desired = projectRecord["postrust_desired"];
         if (desired === "running" || desired === "stopped") {
             return desired;
         }
         return String(project.status || "").toLowerCase() === "active" ? "running" : "stopped";
     }
 
-    private async setPostrustDesiredState(ref: string, desired: RuntimeDesiredState): Promise<void> {
+    public async setPostrustDesiredState(ref: string, desired: RuntimeDesiredState): Promise<void> {
         await metaSql`
           UPDATE projects
           SET postrust_desired = ${desired},
@@ -3161,7 +3172,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
 
     public async reconcileInactiveRuntimes(): Promise<{ checked: number; stopped: number; started: number; updated: number; errors: number }> {
         const projects = await metaSql`
-          SELECT ref, status, postrust_desired
+          SELECT ref, status, postrust_desired, config
           FROM projects
           WHERE deleted_at IS NULL
         `;

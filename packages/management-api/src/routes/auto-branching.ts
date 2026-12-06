@@ -11,7 +11,7 @@ import * as authMiddleware from "../middleware/auth";
 import { projectRepository } from "../repositories/project.repository";
 import { mergeProjectConfig } from "../utils/project-config";
 import {
-  getBranchCloneCapabilities,
+  probeBranchCloneCapabilities,
   readAutoBranchingConfig,
   sanitizeAutoBranchingConfig,
   saveAutoBranchingConfig,
@@ -34,7 +34,7 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
     return {
       project_ref: params.ref,
       config: sanitizeAutoBranchingConfig(config),
-      clone_capabilities: getBranchCloneCapabilities(),
+      clone_capabilities: await probeBranchCloneCapabilities(),
     };
   })
 
@@ -79,7 +79,7 @@ export const autoBranchingRoutes = new Elysia({ prefix: "/v1/projects/:ref/auto-
     return {
       project_ref: params.ref,
       config: sanitizeAutoBranchingConfig(updated),
-      clone_capabilities: getBranchCloneCapabilities(),
+      clone_capabilities: await probeBranchCloneCapabilities(),
     };
   })
 

@@ -4,6 +4,14 @@ import { shellService } from './shell.service';
 import { projectRepository } from '../repositories/project.repository';
 import { normalizeProjectConfig } from '../utils/project-config';
 import { gatewayService } from './gateway.service';
+import {
+    getScalingRuntimeLifecycle,
+    recordProjectActivity,
+    setScalingRuntimeLifecycleForTests,
+    type ScalingRuntimeLifecycleAdapter,
+} from './scale-to-zero-runtime';
+
+export { setScalingRuntimeLifecycleForTests, type ScalingRuntimeLifecycleAdapter };
 
 export type ComputeScalingStatus = "active" | "scaling" | "failed";
 export type ReadReplicaStatus = "provisioning" | "active" | "deleting" | "deleted" | "failed";
@@ -213,6 +221,8 @@ function assertIpAddress(ip: string): string {
 }
 
 export class ScalingService {
+    private static inFlightWakes = new Map<string, Promise<ScaleToZeroPolicy>>();
+
     static listComputeTiers() {
         return Object.entries(COMPUTE_TIERS).map(([tier, spec]) => ({ tier, cpu: spec.cpu, memory: spec.memory }));
     }
@@ -317,6 +327,9 @@ export class ScalingService {
         const project = await projectRepository.findByRef(projectRef);
         if (!project) throw new Error(`Project ${projectRef} not found`);
         const current = normalizeScaleToZeroPolicy(normalizeProjectConfig(project.config));
+        const lifecycle = getScalingRuntimeLifecycle();
+        await lifecycle.terminateIdleDbSessions(projectRef);
+        await lifecycle.pauseTenantRuntime(projectRef);
         const timestamp = nowIso();
         const next: ScaleToZeroPolicy = {
             ...current,
@@ -329,18 +342,49 @@ export class ScalingService {
     }
 
     static async wakeProject(projectRef: string): Promise<ScaleToZeroPolicy> {
-        const project = await projectRepository.findByRef(projectRef);
-        if (!project) throw new Error(`Project ${projectRef} not found`);
-        const current = normalizeScaleToZeroPolicy(normalizeProjectConfig(project.config));
-        const timestamp = nowIso();
-        const next: ScaleToZeroPolicy = {
-            ...current,
-            state: "active",
-            last_activity_at: timestamp,
-            updated_at: timestamp,
-        };
-        await this.patchScalingConfig(projectRef, { scale_to_zero: next });
-        return next;
+        const existing = this.inFlightWakes.get(projectRef);
+        if (existing) return existing;
+
+        const wakePromise = (async () => {
+            const project = await projectRepository.findByRef(projectRef);
+            if (!project) throw new Error(`Project ${projectRef} not found`);
+            const current = normalizeScaleToZeroPolicy(normalizeProjectConfig(project.config));
+            const waking: ScaleToZeroPolicy = {
+                ...current,
+                state: "waking",
+                updated_at: nowIso(),
+            };
+            await this.patchScalingConfig(projectRef, { scale_to_zero: waking });
+            try {
+                await getScalingRuntimeLifecycle().resumeTenantRuntime(projectRef);
+                const timestamp = nowIso();
+                const active: ScaleToZeroPolicy = {
+                    ...waking,
+                    state: "active",
+                    last_activity_at: timestamp,
+                    updated_at: timestamp,
+                };
+                await this.patchScalingConfig(projectRef, { scale_to_zero: active });
+                recordProjectActivity(projectRef, Date.parse(timestamp));
+                return active;
+            } catch (error: unknown) {
+                await this.patchScalingConfig(projectRef, {
+                    scale_to_zero: {
+                        ...current,
+                        state: "sleeping",
+                        updated_at: nowIso(),
+                    },
+                }).catch(() => {});
+                throw error;
+            }
+        })().finally(() => {
+            if (this.inFlightWakes.get(projectRef) === wakePromise) {
+                this.inFlightWakes.delete(projectRef);
+            }
+        });
+
+        this.inFlightWakes.set(projectRef, wakePromise);
+        return wakePromise;
     }
 
     private static async patchScalingConfig(projectRef: string, patch: Record<string, unknown>) {

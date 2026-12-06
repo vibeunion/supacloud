@@ -3,6 +3,8 @@ import { encryptSecretIfNeeded } from "../utils/secret-crypto";
 import { config } from "../config";
 import { sql as metaSql } from "../db";
 import { logger } from "../utils/logger";
+import { ScalingService } from "../services/scaling.service";
+import { recordProjectActivity } from "../services/scale-to-zero-runtime";
 import { backgroundTaskService } from "../services/background-task.service";
 import { edgeFunctionService } from "../services/edge-function.service";
 import { projectService } from "../services/project.service";
@@ -652,9 +654,14 @@ async function resolveProjectRefFromHeaderAndHost(ref: string, request: Request)
     return '';
 }
 
-async function getTenantPorts(ref: string): Promise<{ gotruePort: number, pgrstPort: number } | null> {
-    if (ref === 'test_mock') return { gotruePort: 9999, pgrstPort: 3000 };
-    
+type TenantTargetResolution =
+    | { gotruePort: number; pgrstPort: number; coldWoken: boolean }
+    | { sleepingResponse: Response }
+    | null;
+
+async function ensureTenantAwakeAndPorts(ref: string): Promise<TenantTargetResolution> {
+    if (ref === 'test_mock') return { gotruePort: 9999, pgrstPort: 3000, coldWoken: false };
+
     try {
         const projectRows = await sdkProxySql`
             SELECT config
@@ -662,7 +669,28 @@ async function getTenantPorts(ref: string): Promise<{ gotruePort: number, pgrstP
             WHERE ref = ${ref} AND deleted_at IS NULL
             LIMIT 1
         `;
-        return resolveTenantPorts(projectRows[0]?.config as Record<string, unknown> | undefined);
+        const rawConfig = projectRows[0]?.config as Record<string, unknown> | undefined;
+        let coldWoken = false;
+        const scaleToZeroRaw = rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig)
+            ? rawConfig["scale_to_zero"]
+            : undefined;
+        if (scaleToZeroRaw && typeof scaleToZeroRaw === "object" && !Array.isArray(scaleToZeroRaw)) {
+            const stz = scaleToZeroRaw as Record<string, unknown>;
+            if (stz.enabled === true && (stz.state === "sleeping" || stz.state === "waking")) {
+                if (stz.wake_on_request === false) {
+                    return {
+                        sleepingResponse: Response.json(
+                            { code: "PROJECT_SLEEPING", message: "Project is sleeping and wake_on_request is disabled" },
+                            { status: 503, headers: { "Retry-After": "5" } },
+                        ),
+                    };
+                }
+                await ScalingService.wakeProject(ref);
+                coldWoken = true;
+            }
+        }
+        const ports = resolveTenantPorts(rawConfig);
+        return ports ? { ...ports, coldWoken } : null;
     } catch (e) {
         logger.error(`Failed to get ports for tenant ${ref}`, { error: e instanceof Error ? e.message : String(e) });
         return null;
@@ -677,6 +705,7 @@ type ProxyInterceptors = {
     extraHeaders?: Record<string, string>;
     authAuthorityRef?: string;
     timeoutMs?: number;
+    coldWoken?: boolean;
 };
 
 function isUpstreamConnectionRefused(error: unknown): boolean {
@@ -699,7 +728,14 @@ async function executeProxy(request: Request, targetUrl: string, interceptors: P
         // OPTIONS preflight is forwarded like any other method: each upstream
         // owns its CORS policy (edge-runtime dispatches preflight to the
         // function itself; Postrust/GoTrue/Realtime answer natively).
-        const body = ["GET", "HEAD"].includes(request.method) ? undefined : request.body;
+        const body = ["GET", "HEAD"].includes(request.method)
+            ? undefined
+            : interceptors.coldWoken && request.body
+                ? await request.arrayBuffer()
+                : request.body;
+        if (interceptors.ref) {
+            recordProjectActivity(interceptors.ref);
+        }
         
         const reqHeaders = new Headers(request.headers);
         const trace = beginRequestObservability(request);
@@ -743,18 +779,31 @@ async function executeProxy(request: Request, targetUrl: string, interceptors: P
         }
 
         const upstreamStart = performance.now();
-        const fetchInit: RequestInit & { duplex?: "half" } = {
-            method: request.method,
-            headers: reqHeaders,
-            body,
-            redirect: 'manual',
-            signal: AbortSignal.timeout(interceptors.timeoutMs ?? config.sdkProxyTimeoutMs),
+        const buildFetchInit = (): RequestInit & { duplex?: "half" } => {
+            const init: RequestInit & { duplex?: "half" } = {
+                method: request.method,
+                headers: reqHeaders,
+                body,
+                redirect: 'manual',
+                signal: AbortSignal.timeout(interceptors.timeoutMs ?? config.sdkProxyTimeoutMs),
+            };
+            if (body && !(body instanceof ArrayBuffer)) {
+                init.duplex = "half";
+            }
+            return init;
         };
-        if (body) {
-            fetchInit.duplex = "half";
-        }
 
-        const response = await sdkProxyFetch(targetUrl, fetchInit);
+        let response: Response;
+        try {
+            response = await sdkProxyFetch(targetUrl, buildFetchInit());
+        } catch (firstErr: unknown) {
+            if (interceptors.coldWoken && isUpstreamConnectionRefused(firstErr)) {
+                await Bun.sleep(250);
+                response = await sdkProxyFetch(targetUrl, buildFetchInit());
+            } else {
+                throw firstErr;
+            }
+        }
         const duration = performance.now() - upstreamStart;
         if (process.env.NODE_ENV !== 'production' && duration > 500) {
             logger.warn(`[SDK Proxy] Slow upstream response (${duration.toFixed(0)}ms): ${targetUrl}`);
@@ -784,6 +833,9 @@ async function executeProxy(request: Request, targetUrl: string, interceptors: P
         });
 
         proxyHeaders.set('x-supabase-api-version', new Date().toISOString().slice(0, 10).replace(/-/g, '').substring(0, 8));
+        if (interceptors.coldWoken) {
+            proxyHeaders.set("x-supacloud-cold-wake", "true");
+        }
 
         return new Response(response.body, {
             status: response.status,
@@ -823,8 +875,9 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
             const ref = await getProjectRef(request);
             if (!ref) return new Response(JSON.stringify({ message: 'Missing tenant reference' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
             const authAuthorityRef = getAuthRuntimeDescriptor(ref).authority_project_ref;
-            const ports = await getTenantPorts(authAuthorityRef);
+            const ports = await ensureTenantAwakeAndPorts(authAuthorityRef);
             if (!ports) return new Response(JSON.stringify({ message: 'Tenant backend not active' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+            if ("sleepingResponse" in ports) return ports.sleepingResponse;
 
             const deletionUserId = adminUserDeletionId(request);
             if (deletionUserId) {
@@ -856,6 +909,7 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
                 upstreamRef: authAuthorityRef,
                 authAuthorityRef,
                 host: resolveProjectApiHost(ref, undefined),
+                coldWoken: ports.coldWoken,
             });
         };
         return app.get("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy Auth request" } }, handler).post("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy Auth request" } }, handler).put("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy Auth request" } }, handler).patch("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy Auth request" } }, handler).delete("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy Auth request" } }, handler).options("/*", handler)
@@ -877,8 +931,9 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
                     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
                 });
             }
-            const ports = await getTenantPorts(ref);
+            const ports = await ensureTenantAwakeAndPorts(ref);
             if (!ports) return new Response(JSON.stringify({ message: 'Tenant backend not active' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+            if ("sleepingResponse" in ports) return ports.sleepingResponse;
 
             const columns = url.searchParams.get("columns");
             if (columns !== null) {
@@ -886,7 +941,13 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
             }
             const targetUrl = `http://127.0.0.1:${ports.pgrstPort}${targetPath}${url.search}`;
             const linkOrigin = `${url.protocol}//${url.host}/rest/v1`;
-            return executeProxy(request, targetUrl, { linkOrigin, ref, host: resolveProjectApiHost(ref, undefined), timeoutMs: config.restProxyTimeoutMs });
+            return executeProxy(request, targetUrl, {
+                linkOrigin,
+                ref,
+                host: resolveProjectApiHost(ref, undefined),
+                timeoutMs: config.restProxyTimeoutMs,
+                coldWoken: ports.coldWoken,
+            });
         };
         return app.get("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).post("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).put("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).patch("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).delete("/*", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).options("/*", handler)
                   .get("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).post("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).put("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).patch("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).delete("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).options("", handler);
@@ -905,8 +966,9 @@ const graphqlHandler = async ({ request }: { request: Request }) => {
         return rows[0]!.config;
     });
     if (governance instanceof Response) return governance;
-    const ports = await getTenantPorts(ref);
+    const ports = await ensureTenantAwakeAndPorts(ref);
     if (!ports) return new Response(JSON.stringify({ message: 'Tenant backend not active' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+    if ("sleepingResponse" in ports) return ports.sleepingResponse;
     
     const url = new URL(request.url);
     const targetUrl = `http://127.0.0.1:${ports.pgrstPort}${POSTRUST_GRAPHQL_UPSTREAM_URI}${url.search}`;
@@ -915,6 +977,7 @@ const graphqlHandler = async ({ request }: { request: Request }) => {
         ref,
         host: resolveProjectApiHost(ref, undefined),
         timeoutMs: config.restProxyTimeoutMs,
+        coldWoken: ports.coldWoken,
     });
 };
 
@@ -959,14 +1022,16 @@ const postrustGraphqlEvaluationHandler = async ({ request }: { request: Request 
     if (!(await hasProjectServiceRoleCredential(request, ref))) {
         return new Response(JSON.stringify({ message: "Project service_role credential required" }), { status: 401, headers: { "Content-Type": "application/json" } });
     }
-    const ports = await getTenantPorts(ref);
+    const ports = await ensureTenantAwakeAndPorts(ref);
     if (!ports) return new Response(JSON.stringify({ message: "Tenant backend not active" }), { status: 502, headers: { "Content-Type": "application/json" } });
+    if ("sleepingResponse" in ports) return ports.sleepingResponse;
     const url = new URL(request.url);
     const targetUrl = `http://127.0.0.1:${ports.pgrstPort}${POSTRUST_GRAPHQL_UPSTREAM_URI}${url.search}`;
     return executeProxy(request, targetUrl, {
         ref,
         host: resolveProjectApiHost(ref, undefined),
         timeoutMs: config.restProxyTimeoutMs,
+        coldWoken: ports.coldWoken,
     });
 };
 

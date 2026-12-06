@@ -18,6 +18,7 @@ import {
   branchService,
   type BranchDataMode,
 } from "../services/branch.service";
+import type { BranchCloneStrategy } from "../services/branch-clone-backend";
 import { logger } from "../utils/logger";
 
 export interface BranchRecord {
@@ -73,15 +74,17 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
     body: t.Object({
       name: t.String(),
       data_mode: t.Optional(t.Union([t.Literal("schema_only"), t.Literal("full_clone")])),
+      clone_strategy: t.Optional(t.Union([t.Literal("auto"), t.Literal("pg_dump"), t.Literal("zfs_clone"), t.Literal("juicefs_clone")])),
     }),
     detail: { tags: ["branches"], summary: "Create a preview branch" },
   }, async ({ params, body }) => {
-    const input = body as { name: string; data_mode?: BranchDataMode };
+    const input = body as { name: string; data_mode?: BranchDataMode; clone_strategy?: BranchCloneStrategy };
     if (!input.name?.trim()) {
       return status(400, { error: "Branch name is required" });
     }
     const name = input.name.trim().slice(0, 80);
     const dataMode = input.data_mode ?? "schema_only";
+    const cloneStrategy = input.clone_strategy ?? "auto";
     if (!/^[a-zA-Z0-9._-]+$/.test(name)) {
       return status(400, { error: "Branch name may only contain letters, numbers, dots, dashes, underscores" });
     }
@@ -109,13 +112,14 @@ export const branchRoutes = new Elysia({ prefix: "/v1/projects/:ref/branches" })
       status: "creating",
       created_at: now,
       data_mode: dataMode,
+      clone_strategy: cloneStrategy,
     };
 
     await saveBranches(params.ref, [...existing, record]);
 
     // Provision the branch asynchronously (DB clone + runtime).
     branchService
-      .createBranch({ parentRef: params.ref, branchRef, name, dataMode })
+      .createBranch({ parentRef: params.ref, branchRef, name, dataMode, cloneStrategy })
       .then(async () => {
         const current = await projectRepository.findByRef(params.ref);
         if (!current) return;
