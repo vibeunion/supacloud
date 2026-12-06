@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.0](https://github.com/vibeunion/supacloud/compare/db-v0.28.0...db-v0.29.0) (2026-12-06)
+
+
+### Features
+
+* compiler/IDE governance, Lite Studio/AppHost, PG workflow stores, sandbox proxy, and closing-the-loop Milestone G ([#2969](https://github.com/vibeunion/supacloud/issues/2969)) ([d558f65](https://github.com/vibeunion/supacloud/commit/d558f6571e00ab409ff9852126fa0b333067778d))
+
 ## [0.28.0](https://github.com/vibeunion/supacloud/compare/db-v0.27.1...db-v0.28.0) (2026-12-06)
 
 

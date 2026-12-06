@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.50.0](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.49.1...supacloud-js-v0.50.0) (2026-12-06)
+
+
+### Features
+
+* compiler/IDE governance, Lite Studio/AppHost, PG workflow stores, sandbox proxy, and closing-the-loop Milestone G ([#2969](https://github.com/vibeunion/supacloud/issues/2969)) ([d558f65](https://github.com/vibeunion/supacloud/commit/d558f6571e00ab409ff9852126fa0b333067778d))
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump svelte in /packages/supacloud-js ([#2964](https://github.com/vibeunion/supacloud/issues/2964)) ([85bf5f4](https://github.com/vibeunion/supacloud/commit/85bf5f4cae6bb85c0057948c231f2eefb5a7bdf2))
+
 ## [0.49.1](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.49.0...supacloud-js-v0.49.1) (2026-12-05)
 
 

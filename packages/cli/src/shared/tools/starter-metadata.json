@@ -3,25 +3,25 @@
   "generatedBy": "supacloud/starter-metadata-v1",
   "packages": {
     "compiler": {
-      "version": "0.68.0"
+      "version": "0.69.0"
     },
     "app": {
-      "version": "0.40.1",
+      "version": "0.41.0",
       "dependencies": {
         "rxjs": "7.8.2"
       }
     },
     "elysia": {
-      "version": "0.44.0"
+      "version": "0.45.0"
     },
     "commands": {
-      "version": "0.14.0"
+      "version": "0.15.0"
     },
     "contracts": {
       "version": "0.17.0"
     },
     "db": {
-      "version": "0.28.0",
+      "version": "0.29.0",
       "dependencies": {},
       "devDependencies": {},
       "peerDependencies": {
@@ -46,7 +46,7 @@
       }
     },
     "sdk": {
-      "version": "0.49.1",
+      "version": "0.50.0",
       "peerDependencies": {
         "@supabase/supabase-js": "^2.118.0"
       }

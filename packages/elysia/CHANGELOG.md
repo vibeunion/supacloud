@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.44.0...elysia-v0.45.0) (2026-12-06)
+
+
+### Features
+
+* compiler/IDE governance, Lite Studio/AppHost, PG workflow stores, sandbox proxy, and closing-the-loop Milestone G ([#2969](https://github.com/vibeunion/supacloud/issues/2969)) ([d558f65](https://github.com/vibeunion/supacloud/commit/d558f6571e00ab409ff9852126fa0b333067778d))
+
 ## [0.44.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.43.2...elysia-v0.44.0) (2026-12-06)
 
 

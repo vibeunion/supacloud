@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.148.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.147.0...management-api-v0.148.0) (2026-12-06)
+
+
+### Features
+
+* compiler/IDE governance, Lite Studio/AppHost, PG workflow stores, sandbox proxy, and closing-the-loop Milestone G ([#2969](https://github.com/vibeunion/supacloud/issues/2969)) ([d558f65](https://github.com/vibeunion/supacloud/commit/d558f6571e00ab409ff9852126fa0b333067778d))
+
+
+### Miscellaneous Chores
+
+* **deps:** bump caddy from `f9beaa5` to `cda07fe` in /docker/dev ([#2967](https://github.com/vibeunion/supacloud/issues/2967)) ([c09cdd2](https://github.com/vibeunion/supacloud/commit/c09cdd2ed6516f9016c9c51f7d762eb1e4339a0b))
+
 ## [0.147.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.146.6...management-api-v0.147.0) (2026-12-06)
 
 
