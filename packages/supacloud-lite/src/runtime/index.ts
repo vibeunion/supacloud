@@ -779,13 +779,15 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
     const traceId = inbound?.traceId ?? createLiteTraceId()
     const rootSpanId = createLiteSpanId()
     const traceparent = `00-${traceId}-${rootSpanId}-01`
-    const tracedReq = req.headers.get('traceparent')
-      ? req
-      : (() => {
-          const headers = new Headers(req.headers)
-          headers.set('traceparent', traceparent)
-          return new Request(req, { headers })
-        })()
+    let tracedReq = req
+    if (!req.headers.get('traceparent')) {
+      const headers = new Headers(req.headers)
+      headers.set('traceparent', traceparent)
+      // Header injection has to transfer a streaming body. Bun's
+      // `new Request(request, { headers })` reads one chunk, which an
+      // unsigned S3 upload must not do before the signature check rejects it.
+      tracedReq = requestWithHeaders(req, headers)
+    }
 
     const res = await safeHandle(tracedReq)
     try {
@@ -900,6 +902,17 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       return closePromise
     },
   }
+}
+
+function requestWithHeaders(request: Request, headers: Headers): Request {
+  if (request.body == null) return new Request(request, { headers })
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body: request.body,
+    signal: request.signal,
+    duplex: 'half',
+  } as RequestInit)
 }
 
 function randomSecret(): string {
