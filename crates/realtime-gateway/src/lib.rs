@@ -1,4 +1,6 @@
 pub mod broadcast;
+#[cfg(test)]
+mod contract;
 pub mod filter;
 pub mod postgres;
 pub mod presence;

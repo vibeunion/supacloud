@@ -1,11 +1,10 @@
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
-use serde_json::json;
 use std::sync::Arc;
 use supacloud_runtime_core::{
     health_payload, init_tracing, resolve_socket_addr, shutdown_signal, BoundaryManifest,
@@ -16,7 +15,10 @@ use tracing::info;
 mod gateway;
 mod policy;
 
-use gateway::{CreateBindingRequest, GatewayManager};
+use gateway::{
+    CreateBindingRequest, CreateBindingResult, DeleteBindingResult, DeleteBindingStatus,
+    GatewayManager, GetBindingResult, ListBindingsResponse,
+};
 
 fn control_authorized(headers: &HeaderMap) -> bool {
     let expected = std::env::var("JIT_GATEWAY_CONTROL_TOKEN").unwrap_or_default();
@@ -42,11 +44,14 @@ async fn require_control_token(
     next.run(request).await
 }
 
-fn unauthorized() -> (StatusCode, Json<serde_json::Value>) {
+fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        Json(json!({ "status": "error", "message": "unauthorized" })),
+        Json(CreateBindingResult::Error {
+            message: "unauthorized".into(),
+        }),
     )
+        .into_response()
 }
 
 #[tokio::main]
@@ -145,7 +150,7 @@ async fn create_binding(
     State(manager): State<Arc<GatewayManager>>,
     headers: HeaderMap,
     Json(payload): Json<CreateBindingRequest>,
-) -> impl IntoResponse {
+) -> Response {
     if !control_authorized(&headers) {
         return unauthorized();
     }
@@ -153,58 +158,53 @@ async fn create_binding(
     match manager.bind(payload).await {
         Ok(actual_port) => (
             StatusCode::OK,
-            Json(json!({
-                "status": "ok",
-                "credential_id": credential_id,
-                "bound_port": actual_port
-            })),
-        ),
+            Json(CreateBindingResult::Ok {
+                credential_id,
+                bound_port: actual_port,
+            }),
+        )
+            .into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
-            Json(json!({
-                "status": "error",
-                "message": err
-            })),
-        ),
+            Json(CreateBindingResult::Error { message: err }),
+        )
+            .into_response(),
     }
 }
 
-async fn list_bindings(
-    State(manager): State<Arc<GatewayManager>>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+async fn list_bindings(State(manager): State<Arc<GatewayManager>>, headers: HeaderMap) -> Response {
     if !control_authorized(&headers) {
         return unauthorized();
     }
     let bindings = manager.list_bindings();
-    (StatusCode::OK, Json(json!({ "bindings": bindings })))
+    (StatusCode::OK, Json(ListBindingsResponse { bindings })).into_response()
 }
 
 async fn get_binding(
     State(manager): State<Arc<GatewayManager>>,
     headers: HeaderMap,
     Path(credential_id): Path<String>,
-) -> impl IntoResponse {
+) -> Response {
     if !control_authorized(&headers) {
         return unauthorized();
     }
     if let Some(port) = manager.bound_port(&credential_id) {
         (
             StatusCode::OK,
-            Json(json!({
-                "status": "ok",
-                "credential_id": credential_id,
-                "bound_port": port
-            })),
+            Json(GetBindingResult::Ok {
+                credential_id,
+                bound_port: port,
+            }),
         )
+            .into_response()
     } else {
         (
             StatusCode::NOT_FOUND,
-            Json(json!({
-                "status": "not_found",
-                "message": "Binding not found"
-            })),
+            Json(GetBindingResult::NotFound {
+                message: "Binding not found".into(),
+            }),
         )
+            .into_response()
     }
 }
 
@@ -212,19 +212,20 @@ async fn delete_binding(
     State(manager): State<Arc<GatewayManager>>,
     headers: HeaderMap,
     Path(credential_id): Path<String>,
-) -> impl IntoResponse {
+) -> Response {
     if !control_authorized(&headers) {
         return unauthorized();
     }
     let released = manager.release(&credential_id);
     (
         StatusCode::OK,
-        Json(json!({
-            "status": "ok",
-            "released": released,
-            "credential_id": credential_id
-        })),
+        Json(DeleteBindingResult {
+            status: DeleteBindingStatus::Ok,
+            released,
+            credential_id,
+        }),
     )
+        .into_response()
 }
 
 #[cfg(test)]

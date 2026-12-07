@@ -1,0 +1,1107 @@
+{
+  "contracts": {
+    "PostgresCdcSettings": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "CDC settings block inside a `postgres_cdc_rls` extension.\n\n`subcriber_pool_size` keeps the spelling the Management API already sends.\nFields the Rust gateway does not copy into `TenantConfig` stay here so the\nElixir rollback payload remains part of the same contract.",
+      "properties": {
+        "db_host": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "db_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "db_password": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "db_pool": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "db_port": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "db_user": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "poll_interval_ms": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "poll_max_changes": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "poll_max_record_bytes": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "publication": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "region": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slot_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ssl_enforced": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subcriber_pool_size": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "subs_pool_size": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "PostgresCdcSettings",
+      "type": "object"
+    },
+    "TenantConfig": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "db_host": {
+          "default": "127.0.0.1",
+          "type": "string"
+        },
+        "db_name": {
+          "default": "",
+          "type": "string"
+        },
+        "db_password": {
+          "default": "",
+          "type": "string"
+        },
+        "db_port": {
+          "default": 5432,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "db_user": {
+          "default": "postgres",
+          "type": "string"
+        },
+        "external_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "jwt_jwks": {
+          "additionalProperties": false,
+          "default": null,
+          "description": "Public verification keys for shared-auth projects. The Management API\nsends this alongside the legacy HS256 secret.",
+          "properties": {
+            "keys": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "keys"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "jwt_secret": {
+          "type": "string"
+        },
+        "poll_interval_ms": {
+          "default": 100,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "poll_max_changes": {
+          "default": 100,
+          "format": "int32",
+          "type": "integer"
+        },
+        "poll_max_record_bytes": {
+          "default": 1048576,
+          "format": "int32",
+          "type": "integer"
+        },
+        "publication": {
+          "default": "supabase_realtime",
+          "type": "string"
+        },
+        "slot_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "jwt_secret"
+      ],
+      "title": "TenantConfig",
+      "type": "object"
+    },
+    "TenantRegistrationBody": {
+      "$defs": {
+        "PostgresCdcSettings": {
+          "additionalProperties": false,
+          "description": "CDC settings block inside a `postgres_cdc_rls` extension.\n\n`subcriber_pool_size` keeps the spelling the Management API already sends.\nFields the Rust gateway does not copy into `TenantConfig` stay here so the\nElixir rollback payload remains part of the same contract.",
+          "properties": {
+            "db_host": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_password": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_pool": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "db_port": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "db_user": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "poll_interval_ms": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "poll_max_changes": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "poll_max_record_bytes": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "publication": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "region": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slot_name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ssl_enforced": {
+              "default": null,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "subcriber_pool_size": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "subs_pool_size": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "TenantRegistrationExtension": {
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "$ref": "#/$defs/PostgresCdcSettings",
+              "default": {
+                "db_host": null,
+                "db_name": null,
+                "db_password": null,
+                "db_pool": null,
+                "db_port": null,
+                "db_user": null,
+                "poll_interval_ms": null,
+                "poll_max_changes": null,
+                "poll_max_record_bytes": null,
+                "publication": null,
+                "region": null,
+                "slot_name": null,
+                "ssl_enforced": null,
+                "subcriber_pool_size": null,
+                "subs_pool_size": null
+              }
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "extensions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TenantRegistrationExtension"
+          },
+          "type": "array"
+        },
+        "external_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jwt_jwks": {
+          "additionalProperties": false,
+          "default": null,
+          "description": "Loose JWKS object. `JwkSet` has no `JsonSchema` impl; this is the wire shape\nthe Management API sends (`{ \"keys\": [ ... ] }`).",
+          "properties": {
+            "keys": {
+              "items": true,
+              "type": "array"
+            }
+          },
+          "required": [
+            "keys"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "jwt_secret": {
+          "type": "string"
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "jwt_secret"
+      ],
+      "title": "TenantRegistrationBody",
+      "type": "object"
+    },
+    "TenantRegistrationEnvelope": {
+      "$defs": {
+        "PostgresCdcSettings": {
+          "additionalProperties": false,
+          "description": "CDC settings block inside a `postgres_cdc_rls` extension.\n\n`subcriber_pool_size` keeps the spelling the Management API already sends.\nFields the Rust gateway does not copy into `TenantConfig` stay here so the\nElixir rollback payload remains part of the same contract.",
+          "properties": {
+            "db_host": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_password": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_pool": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "db_port": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "db_user": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "poll_interval_ms": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "poll_max_changes": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "poll_max_record_bytes": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "publication": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "region": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slot_name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ssl_enforced": {
+              "default": null,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "subcriber_pool_size": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "subs_pool_size": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "TenantRegistrationBody": {
+          "additionalProperties": false,
+          "properties": {
+            "extensions": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/TenantRegistrationExtension"
+              },
+              "type": "array"
+            },
+            "external_id": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "jwt_jwks": {
+              "additionalProperties": false,
+              "default": null,
+              "description": "Loose JWKS object. `JwkSet` has no `JsonSchema` impl; this is the wire shape\nthe Management API sends (`{ \"keys\": [ ... ] }`).",
+              "properties": {
+                "keys": {
+                  "items": true,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "keys"
+              ],
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "jwt_secret": {
+              "type": "string"
+            },
+            "name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "jwt_secret"
+          ],
+          "type": "object"
+        },
+        "TenantRegistrationExtension": {
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "$ref": "#/$defs/PostgresCdcSettings",
+              "default": {
+                "db_host": null,
+                "db_name": null,
+                "db_password": null,
+                "db_pool": null,
+                "db_port": null,
+                "db_user": null,
+                "poll_interval_ms": null,
+                "poll_max_changes": null,
+                "poll_max_record_bytes": null,
+                "publication": null,
+                "region": null,
+                "slot_name": null,
+                "ssl_enforced": null,
+                "subcriber_pool_size": null,
+                "subs_pool_size": null
+              }
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "tenant": {
+          "$ref": "#/$defs/TenantRegistrationBody"
+        }
+      },
+      "required": [
+        "tenant"
+      ],
+      "title": "TenantRegistrationEnvelope",
+      "type": "object"
+    },
+    "TenantRegistrationExtension": {
+      "$defs": {
+        "PostgresCdcSettings": {
+          "additionalProperties": false,
+          "description": "CDC settings block inside a `postgres_cdc_rls` extension.\n\n`subcriber_pool_size` keeps the spelling the Management API already sends.\nFields the Rust gateway does not copy into `TenantConfig` stay here so the\nElixir rollback payload remains part of the same contract.",
+          "properties": {
+            "db_host": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_password": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "db_pool": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "db_port": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "db_user": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "poll_interval_ms": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "poll_max_changes": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "poll_max_record_bytes": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "publication": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "region": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slot_name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ssl_enforced": {
+              "default": null,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "subcriber_pool_size": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "subs_pool_size": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {
+          "$ref": "#/$defs/PostgresCdcSettings",
+          "default": {
+            "db_host": null,
+            "db_name": null,
+            "db_password": null,
+            "db_pool": null,
+            "db_port": null,
+            "db_user": null,
+            "poll_interval_ms": null,
+            "poll_max_changes": null,
+            "poll_max_record_bytes": null,
+            "publication": null,
+            "region": null,
+            "slot_name": null,
+            "ssl_enforced": null,
+            "subcriber_pool_size": null,
+            "subs_pool_size": null
+          }
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "TenantRegistrationExtension",
+      "type": "object"
+    }
+  },
+  "generator": "schemars",
+  "schemaVersion": 1
+}

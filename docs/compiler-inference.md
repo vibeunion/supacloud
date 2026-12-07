@@ -59,3 +59,23 @@ metadata, not an authorization or deployment proof.
 The JIT gateway exposes this metadata at `/manifest`. Rust services must continue
 to call the existing Command, RPC or Management API boundary for governed writes;
 the manifest does not create a second database, queue or policy pipeline.
+
+## Rust/TypeScript wire contracts
+
+Two existing HTTP bodies are owned by Rust serde structs:
+
+- JIT gateway control (`/v1/bindings`) in `crates/jit-gateway`.
+- Realtime tenant registration and `GET /api/tenants/:id` in `crates/realtime-gateway`.
+
+`#[derive(JsonSchema)]` writes `contracts/wire.schema.json`. Schemars applies
+`#[serde(rename_all)]`, `#[serde(tag)]`, `#[serde(rename)]` and `#[serde(default)]`.
+Management API generates TypeBox from that snapshot
+(`packages/management-api/src/contracts/rust/`) and checks the JSON already sent
+on those HTTP routes. `cargo test --lib wire_schema` fails when the snapshot
+drifts from the structs. `packages/management-api/tests/unit/rust-gateway-contracts.test.ts`
+fails when the TypeBox module drifts from the snapshot.
+
+Phoenix frames, the realtime-core FFI parser, `office-converter` argv and the
+image-core N-API boundary are not part of this generation. They are not serde
+struct contracts, or they are the public supabase-js protocol. Web-console SQL
+codegen and the compiler Command TypeBox lane keep their own sources.

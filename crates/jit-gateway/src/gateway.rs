@@ -1,5 +1,6 @@
 use crate::policy::{AllowedNetworksInput, CompiledPolicy};
 use parking_lot::RwLock;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -9,7 +10,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tracing::{error, info, warn};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct CreateBindingRequest {
     pub credential_id: String,
     pub port: u16,
@@ -17,11 +19,66 @@ pub struct CreateBindingRequest {
     pub allowed_networks: AllowedNetworksInput,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct BindingInfo {
     pub credential_id: String,
     pub port: u16,
     pub expires_at_ms: u64,
+}
+
+/// `POST /v1/bindings` body, and the JSON used when the control plane refuses a call.
+///
+/// `rename_all` plus `tag` is the wire shape (`{"status":"ok"|"error", ...}`).
+/// `schemars(deny_unknown_fields)` closes the exported schema only; serde still
+/// ignores unknown request fields, which is what the handler already did.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[schemars(deny_unknown_fields)]
+pub enum CreateBindingResult {
+    Ok {
+        credential_id: String,
+        bound_port: u16,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// `GET /v1/bindings/:credential_id`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[schemars(deny_unknown_fields)]
+pub enum GetBindingResult {
+    Ok {
+        credential_id: String,
+        bound_port: u16,
+    },
+    NotFound {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteBindingStatus {
+    Ok,
+}
+
+/// `DELETE /v1/bindings/:credential_id`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct DeleteBindingResult {
+    pub status: DeleteBindingStatus,
+    pub released: bool,
+    pub credential_id: String,
+}
+
+/// `GET /v1/bindings`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ListBindingsResponse {
+    pub bindings: Vec<BindingInfo>,
 }
 
 struct ActiveBinding {
