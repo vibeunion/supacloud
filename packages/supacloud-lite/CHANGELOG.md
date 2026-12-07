@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.49.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.49.0...supacloud-lite-v0.49.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **lite:** reject unsigned S3 uploads before reading the body ([#2982](https://github.com/vibeunion/supacloud/issues/2982)) ([bd0e8ae](https://github.com/vibeunion/supacloud/commit/bd0e8ae63e3eeb97f099969f483afd25ca958840))
+
 ## [0.49.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.48.0...supacloud-lite-v0.49.0) (2026-12-06)
 
 
