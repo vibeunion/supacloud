@@ -1,0 +1,280 @@
+{
+  "contracts": {
+    "AllowedNetworksInput": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ipv4": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ipv6": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "AllowedNetworksInput",
+      "type": "object"
+    },
+    "BindingInfo": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "credential_id": {
+          "type": "string"
+        },
+        "expires_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "credential_id",
+        "port",
+        "expires_at_ms"
+      ],
+      "title": "BindingInfo",
+      "type": "object"
+    },
+    "CreateBindingRequest": {
+      "$defs": {
+        "AllowedNetworksInput": {
+          "additionalProperties": false,
+          "properties": {
+            "ipv4": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "ipv6": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_networks": {
+          "$ref": "#/$defs/AllowedNetworksInput"
+        },
+        "credential_id": {
+          "type": "string"
+        },
+        "expires_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "credential_id",
+        "port",
+        "expires_at_ms",
+        "allowed_networks"
+      ],
+      "title": "CreateBindingRequest",
+      "type": "object"
+    },
+    "CreateBindingResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "`POST /v1/bindings` body, and the JSON used when the control plane refuses a call.\n\n`rename_all` plus `tag` is the wire shape (`{\"status\":\"ok\"|\"error\", ...}`).\n`schemars(deny_unknown_fields)` closes the exported schema only; serde still\nignores unknown request fields, which is what the handler already did.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bound_port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "credential_id": {
+              "type": "string"
+            },
+            "status": {
+              "const": "ok",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "credential_id",
+            "bound_port"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "message"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "CreateBindingResult"
+    },
+    "DeleteBindingResult": {
+      "$defs": {
+        "DeleteBindingStatus": {
+          "enum": [
+            "ok"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "`DELETE /v1/bindings/:credential_id`.",
+      "properties": {
+        "credential_id": {
+          "type": "string"
+        },
+        "released": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/DeleteBindingStatus"
+        }
+      },
+      "required": [
+        "status",
+        "released",
+        "credential_id"
+      ],
+      "title": "DeleteBindingResult",
+      "type": "object"
+    },
+    "GetBindingResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "`GET /v1/bindings/:credential_id`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bound_port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "credential_id": {
+              "type": "string"
+            },
+            "status": {
+              "const": "ok",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "credential_id",
+            "bound_port"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "status": {
+              "const": "not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "message"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "GetBindingResult"
+    },
+    "ListBindingsResponse": {
+      "$defs": {
+        "BindingInfo": {
+          "additionalProperties": false,
+          "properties": {
+            "credential_id": {
+              "type": "string"
+            },
+            "expires_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "port": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "credential_id",
+            "port",
+            "expires_at_ms"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "`GET /v1/bindings`.",
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/BindingInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bindings"
+      ],
+      "title": "ListBindingsResponse",
+      "type": "object"
+    }
+  },
+  "generator": "schemars",
+  "schemaVersion": 1
+}

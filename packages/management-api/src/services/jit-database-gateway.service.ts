@@ -1,4 +1,9 @@
 import { isIP } from "node:net";
+import { Value } from "typebox/value";
+import {
+  CreateBindingRequest,
+  type CreateBindingRequest as JitCreateBindingRequest,
+} from "../contracts/rust/jit-gateway";
 import { logger } from "../utils/logger";
 
 const MAX_ALLOWED_CIDRS = 64;
@@ -136,6 +141,15 @@ export function compileAllowedNetworks(value: NormalizedAllowedNetworks): Compil
   ];
 }
 
+export function jitGatewayBindingRequest(binding: JitDatabaseGatewayBinding): JitCreateBindingRequest {
+  return {
+    credential_id: binding.credentialId,
+    port: binding.port,
+    expires_at_ms: binding.expiresAt.getTime(),
+    allowed_networks: binding.allowedNetworks,
+  };
+}
+
 export function isAddressAllowed(address: string, policy: CompiledAllowedNetworks): boolean {
   const mapped = address.toLowerCase().match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
   const normalizedAddress = mapped?.[1] ?? address;
@@ -244,15 +258,14 @@ export class JitDatabaseGateway {
       try {
         const headers: Record<string, string> = { "Content-Type": "application/json" };
         if (this.controlToken) headers.Authorization = `Bearer ${this.controlToken}`;
+        const body = jitGatewayBindingRequest(binding);
+        if (!Value.Check(CreateBindingRequest, body)) {
+          throw new Error("JIT gateway binding does not match the Rust control contract");
+        }
         const res = await fetch(`${this.controlUrl}/v1/bindings`, {
           method: "POST",
           headers,
-          body: JSON.stringify({
-            credential_id: binding.credentialId,
-            port: binding.port,
-            expires_at_ms: binding.expiresAt.getTime(),
-            allowed_networks: binding.allowedNetworks,
-          }),
+          body: JSON.stringify(body),
           signal: controller.signal,
         });
         if (!res.ok) throw new Error(`remote gateway rejected binding with status ${res.status}`);

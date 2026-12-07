@@ -1,3 +1,6 @@
+import { Value } from "typebox/value";
+import { TenantRegistrationEnvelope } from "../contracts/rust/realtime-gateway";
+
 interface RealtimeTenantPayloadInput {
     projectRef: string;
     dbHost: string;
@@ -70,9 +73,9 @@ function postgresCdcSettings(input: RealtimeTenantPayloadInput) {
     };
 }
 
-export function buildRealtimeTenantPayload(input: RealtimeTenantPayloadInput) {
+export function buildRealtimeTenantPayload(input: RealtimeTenantPayloadInput): TenantRegistrationEnvelope {
     const jwtJwks = normalizeRealtimeJwtJwks(input.jwtJwks);
-    return {
+    const payload: TenantRegistrationEnvelope = {
         tenant: {
             external_id: input.projectRef,
             name: `Project ${input.projectRef}`,
@@ -84,4 +87,8 @@ export function buildRealtimeTenantPayload(input: RealtimeTenantPayloadInput) {
             }],
         },
     };
+    if (!Value.Check(TenantRegistrationEnvelope, payload)) {
+        throw new Error("Realtime tenant payload does not match the Rust gateway contract");
+    }
+    return payload;
 }

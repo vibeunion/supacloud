@@ -3,6 +3,7 @@ use hmac::{Hmac, Mac};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use parking_lot::RwLock;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
@@ -11,7 +12,18 @@ use std::sync::Arc;
 
 type HmacSha256 = Hmac<Sha256>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Loose JWKS object. `JwkSet` has no `JsonSchema` impl; this is the wire shape
+/// the Management API sends (`{ "keys": [ ... ] }`).
+#[derive(Debug, Clone, JsonSchema)]
+#[schemars(inline, deny_unknown_fields)]
+pub(crate) struct JsonWebKeySetDocument {
+    // Read by the JsonSchema derive. The gateway still stores `JwkSet`.
+    #[allow(dead_code)]
+    pub keys: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct TenantConfig {
     pub id: String,
     #[serde(default)]
@@ -20,6 +32,7 @@ pub struct TenantConfig {
     /// Public verification keys for shared-auth projects. The Management API
     /// sends this alongside the legacy HS256 secret.
     #[serde(default)]
+    #[schemars(with = "Option<JsonWebKeySetDocument>")]
     pub jwt_jwks: Option<JwkSet>,
     #[serde(default = "default_db_host")]
     pub db_host: String,

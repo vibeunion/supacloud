@@ -15,3 +15,4 @@ tower-http = { version = "0.6", features = ["trace"] }
 parking_lot = "0.12"
 thiserror = "2"
 supacloud-runtime-core = { path = "../runtime-core" }
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
