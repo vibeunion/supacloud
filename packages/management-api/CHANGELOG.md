@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.149.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.148.0...management-api-v0.149.0) (2026-12-06)
+
+
+### Features
+
+* **postgres:** upgrade container images and Lite native engine to PostgreSQL 19 ([#2979](https://github.com/vibeunion/supacloud/issues/2979)) ([dbdf4ba](https://github.com/vibeunion/supacloud/commit/dbdf4ba176aae5c10fbd816ad290f2dc4dea70f8))
+
 ## [0.148.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.147.0...management-api-v0.148.0) (2026-12-06)
 
 
