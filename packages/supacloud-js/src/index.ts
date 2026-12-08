@@ -1,5 +1,5 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
-import type { SupabaseClient } from "./supabase-types.js";
+import type { SupabaseClient, SupabaseRpcResult, SupabaseScopedRpcClient } from "./supabase-types.js";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 import { SupaCloudWorkflowsClient } from "./workflows.js";
 import { SupaCloudCommandsClient } from "./commands.js";
@@ -1736,9 +1736,10 @@ class SupaCloudQueueClient<TClient extends SupabaseClient = SupabaseClient> exte
     params: Record<string, unknown>,
     decode: ResponseDecoder<T>,
   ): Promise<T> {
-    const scopedClient = this.options.supabase.schema("pgmq_public");
+    const supabase: SupabaseScopedRpcClient = this.options.supabase;
+    const scopedClient = supabase.schema("pgmq_public");
     try {
-      const rpcResult: { data: unknown; error: unknown } = await scopedClient.rpc(fn, params).retry(false);
+      const rpcResult: SupabaseRpcResult = await scopedClient.rpc(fn, params).retry(false);
       const { data, error } = rpcResult;
       if (error) throw new SupaCloudQueueError(true, "QUEUE_RPC_FAILED");
       return decode(data);

@@ -1,11 +1,12 @@
-import type { SupabaseClient } from "./supabase-types.js";
+import type { SupabaseClient, SupabaseRpcClient, SupabaseRpcResult } from "./supabase-types.js";
 
 export async function invokeServiceRoleRpc<T>(
   supabase: SupabaseClient,
   functionName: string,
   request: object,
 ): Promise<T> {
-  const rpcResult: { data: unknown; error: unknown } = await supabase.rpc(
+  const rpcClient: SupabaseRpcClient = supabase;
+  const rpcResult: SupabaseRpcResult = await rpcClient.rpc(
     functionName,
     { request },
   );
