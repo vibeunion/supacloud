@@ -310,6 +310,11 @@ export async function buildSandboxCommandSpec(
   }
 
   const resolvedWorkspace = validateWorkspaceInsideRoot(config.workspacesRoot, request.workspaceDir);
+  const root = existsSync(config.workspacesRoot) ? realpathSync(config.workspacesRoot) : resolve(config.workspacesRoot);
+  const authorizedWorkspace = resolve(root, request.projectRef);
+  if (relative(root, authorizedWorkspace) !== request.projectRef || resolvedWorkspace !== authorizedWorkspace) {
+    throw new Error("Sandbox workspaceDir must be the authorized project workspace");
+  }
   const cpuLimit = clampNumber(request.cpuLimit, config.defaultCpuLimit, 0.25, 4);
   const memoryMb = Math.trunc(clampNumber(request.memoryMb, config.defaultMemoryMb, 128, 4096));
   const pidsLimit = Math.trunc(clampNumber(request.pidsLimit, config.defaultPidsLimit, 32, 512));

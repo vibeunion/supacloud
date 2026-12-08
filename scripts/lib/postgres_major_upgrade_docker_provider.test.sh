@@ -19,6 +19,9 @@ bash -n "$EVIDENCE_LIB"
 bash -n "$DRILL"
 
 grep -q 'postgres_major_upgrade_evidence.sh' "$PROVIDER" || fail "provider does not source the evidence library"
+grep -q 'ON_ERROR_STOP=1' "$PROVIDER" || fail "globals restore must stop on SQL errors"
+if grep -q 'ON_ERROR_STOP=0' "$PROVIDER"; then fail "globals restore must not ignore SQL errors"; fi
+grep -q 'global objects restore failed' "$PROVIDER" || fail "globals restore failure is not fatal"
 grep -q '"execute_supported": True' "$PROVIDER" || fail "provider must declare live execute support"
 grep -q '"cutover_verified": flag(' "$PROVIDER" || fail "cutover evidence must be runtime-derived"
 grep -q '"rollback_verified": flag(' "$PROVIDER" || fail "rollback evidence must be runtime-derived"

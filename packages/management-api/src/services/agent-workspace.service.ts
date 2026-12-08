@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, mkdir, open, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadSandboxConfig } from "./agent-sandbox.service";
 
@@ -19,6 +20,86 @@ export interface ApplyWorkspaceEditsResult {
   filesWritten: string[];
   gitTreeSha: string;
   gitCommitSha?: string;
+}
+
+
+function isEnoent(error: unknown): boolean {
+  return typeof error === "object"
+    && error !== null
+    && "code" in error
+    && (error as { code?: unknown }).code === "ENOENT";
+}
+
+async function assertWorkspacePath(workspaceDir: string, absPath: string, allowMissingLeaf: boolean): Promise<void> {
+  const relativePath = path.relative(workspaceDir, absPath);
+  if (!relativePath || relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+    throw new Error(`Path escapes workspace root: ${relativePath || absPath}`);
+  }
+  const segments = relativePath.split(path.sep);
+  let current = workspaceDir;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (!segment) continue;
+    current = path.join(current, segment);
+    const isLeaf = index === segments.length - 1;
+    let info: Awaited<ReturnType<typeof lstat>> | undefined;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if (allowMissingLeaf && isLeaf && isEnoent(error)) return;
+      throw error;
+    }
+    if (info.isSymbolicLink()) {
+      throw new Error("Refusing to follow a symlink in the workspace");
+    }
+    if (!isLeaf && !info.isDirectory()) {
+      throw new Error(`Not a directory: ${segment}`);
+    }
+    if (isLeaf && !info.isFile()) {
+      throw new Error(`Not a file: ${segment}`);
+    }
+  }
+}
+
+
+async function ensureWorkspaceParent(workspaceDir: string, absPath: string): Promise<void> {
+  const relativeParent = path.relative(workspaceDir, path.dirname(absPath));
+  if (!relativeParent || relativeParent === ".") return;
+  if (relativeParent.startsWith("..") || path.isAbsolute(relativeParent)) {
+    throw new Error("Path escapes workspace root");
+  }
+  let current = workspaceDir;
+  for (const segment of relativeParent.split(path.sep)) {
+    current = path.join(current, segment);
+    let info: Awaited<ReturnType<typeof lstat>> | undefined;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if (!isEnoent(error)) throw error;
+    }
+    if (!info) {
+      await mkdir(current);
+      continue;
+    }
+    if (info.isSymbolicLink()) {
+      throw new Error("Refusing to follow a symlink in the workspace");
+    }
+    if (!info.isDirectory()) {
+      throw new Error(`Not a directory: ${segment}`);
+    }
+  }
+}
+
+async function writeWorkspaceFile(absPath: string, content: string): Promise<void> {
+  const handle = await open(
+    absPath,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
+  );
+  try {
+    await handle.writeFile(content, "utf8");
+  } finally {
+    await handle.close();
+  }
 }
 
 const MAX_LISTED_FILES = 250;
@@ -200,8 +281,11 @@ export async function listAgentWorkspaceFiles(
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         await walk(rel);
+      } else if (entry.isSymbolicLink()) {
+        continue;
       } else if (entry.isFile()) {
-        const st = await stat(path.join(workspaceDir, rel));
+        const st = await lstat(path.join(workspaceDir, rel));
+        if (st.isSymbolicLink() || !st.isFile()) continue;
         files.push({ path: rel, size: st.size });
       }
     }
@@ -225,15 +309,21 @@ export async function readAgentWorkspaceFile(
   if (absPath !== workspaceDir && !absPath.startsWith(`${workspaceDir}${path.sep}`)) {
     throw new Error(`Path escapes workspace root: ${relPath}`);
   }
-  const st = await stat(absPath);
-  if (!st.isFile()) {
-    throw new Error(`Not a file: ${normalized}`);
+  await assertWorkspacePath(workspaceDir, absPath, false);
+  const handle = await open(absPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`Not a file: ${normalized}`);
+    }
+    if (st.size > MAX_FILE_BYTES) {
+      throw new Error(`File ${normalized} exceeds max readable size (${MAX_FILE_BYTES} bytes)`);
+    }
+    const content = await handle.readFile({ encoding: "utf8" });
+    return { path: normalized, content, size: st.size };
+  } finally {
+    await handle.close();
   }
-  if (st.size > MAX_FILE_BYTES) {
-    throw new Error(`File ${normalized} exceeds max readable size (${MAX_FILE_BYTES} bytes)`);
-  }
-  const content = await readFile(absPath, "utf8");
-  return { path: normalized, content, size: st.size };
 }
 
 export async function applyAgentWorkspaceEdits(
@@ -261,8 +351,9 @@ export async function applyAgentWorkspaceEdits(
     if (absPath !== workspaceDir && !absPath.startsWith(`${workspaceDir}${path.sep}`)) {
       throw new Error(`Path escapes workspace root: ${edit.path}`);
     }
-    await mkdir(path.dirname(absPath), { recursive: true });
-    await writeFile(absPath, edit.content, "utf8");
+    await ensureWorkspaceParent(workspaceDir, absPath);
+    await assertWorkspacePath(workspaceDir, absPath, true);
+    await writeWorkspaceFile(absPath, edit.content);
     filesWritten.push(normalized);
   }
 

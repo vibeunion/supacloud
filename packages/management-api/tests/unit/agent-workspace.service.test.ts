@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -86,3 +86,31 @@ describe("agentWorkspaceService", () => {
     expect(listedAfterRollback.files.map((f) => f.path)).not.toContain("src/ExtraBroken.tsx");
   });
 });
+
+  test("refuses to read or write through a workspace symlink", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "supacloud-agent-ws-link-"));
+    const outside = await mkdtemp(path.join(os.tmpdir(), "supacloud-agent-ws-outside-"));
+    tempDirs.push(root, outside);
+    const secret = path.join(outside, "secret.txt");
+    await writeFile(secret, "host-secret");
+
+    await captureAgentWorkspaceGitTree("proj_link", root);
+    const workspace = path.join(root, "proj_link");
+    await symlink(secret, path.join(workspace, "leak.txt"));
+    await symlink(outside, path.join(workspace, "outside-dir"));
+
+    await expect(readAgentWorkspaceFile("proj_link", "leak.txt", root)).rejects.toThrow(/symlink/i);
+    await expect(applyAgentWorkspaceEdits(
+      "proj_link",
+      [{ path: "leak.txt", content: "overwrite" }],
+      "should not follow",
+      root,
+    )).rejects.toThrow(/symlink/i);
+    await expect(applyAgentWorkspaceEdits(
+      "proj_link",
+      [{ path: "outside-dir/evil.txt", content: "overwrite" }],
+      "should not follow",
+      root,
+    )).rejects.toThrow(/symlink/i);
+    expect(await readFile(secret, "utf8")).toBe("host-secret");
+  });

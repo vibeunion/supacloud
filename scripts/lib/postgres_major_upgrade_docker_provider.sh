@@ -499,8 +499,95 @@ create_backup() {
 }
 
 restore_globals() {
-  docker exec -i "$TARGET_CONTAINER" psql -X -v ON_ERROR_STOP=0 \
-    -U "$POSTGRES_USER" -d "$POSTGRES_DB" < "$BACKUP_FILE" >> "$RESTORE_LOG" 2>&1
+  local existing filtered status
+  existing=$(docker exec "$TARGET_CONTAINER" psql -X -Atq -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    -c "SELECT rolname FROM pg_roles")
+  filtered="$BACKUP_FILE.filtered"
+  python3 - "$BACKUP_FILE" "$filtered" "$existing" <<'PY'
+import sys
+
+source, destination, existing_raw = sys.argv[1:4]
+existing = {line.strip() for line in existing_raw.splitlines() if line.strip()}
+
+def role_name(statement):
+    for raw_line in statement.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("--"):
+            continue
+        upper = line.upper()
+        if not (upper.startswith("CREATE ROLE ") or upper.startswith("CREATE USER ")):
+            return None
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            return None
+        token = parts[2]
+        if token.startswith('"'):
+            chars = []
+            index = 1
+            while index < len(token):
+                if token[index] == '"':
+                    if index + 1 < len(token) and token[index + 1] == '"':
+                        chars.append('"')
+                        index += 2
+                        continue
+                    return "".join(chars)
+                chars.append(token[index])
+                index += 1
+            return None
+        name = []
+        for char in token:
+            if char.isalnum() or char == "_":
+                name.append(char)
+            else:
+                break
+        return "".join(name) or None
+    return None
+
+def statements(sql):
+    current = []
+    quote = None
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        current.append(char)
+        if quote == "'":
+            if char == "'" and index + 1 < len(sql) and sql[index + 1] == "'":
+                current.append(sql[index + 1])
+                index += 2
+                continue
+            if char == "'":
+                quote = None
+        elif quote == '"':
+            if char == '"' and index + 1 < len(sql) and sql[index + 1] == '"':
+                current.append(sql[index + 1])
+                index += 2
+                continue
+            if char == '"':
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == ";":
+            yield "".join(current)
+            current = []
+        index += 1
+    if "".join(current).strip():
+        yield "".join(current)
+
+kept = []
+for statement in statements(open(source, encoding="utf-8").read()):
+    name = role_name(statement)
+    if name is not None and name in existing:
+        continue
+    kept.append(statement)
+with open(destination, "w", encoding="utf-8") as handle:
+    handle.write("".join(kept))
+PY
+  chmod 0600 "$filtered"
+  status=0
+  docker exec -i "$TARGET_CONTAINER" psql -X -v ON_ERROR_STOP=1 \
+    -U "$POSTGRES_USER" -d "$POSTGRES_DB" < "$filtered" >> "$RESTORE_LOG" 2>&1 || status=$?
+  rm -f -- "$filtered"
+  [[ "$status" -eq 0 ]] || fail "global objects restore failed; see $RESTORE_LOG"
 }
 
 start_target() {
