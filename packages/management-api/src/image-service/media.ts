@@ -11,7 +11,7 @@ export class MediaDependencyError extends Error {
     }
 }
 
-export type MediaKind = "pdf" | "video" | undefined;
+export type MediaKind = "pdf" | undefined;
 
 export function detectMediaKind(
     bytes: Uint8Array,
@@ -21,9 +21,6 @@ export function detectMediaKind(
     const normalizedExtension = extension?.toLowerCase();
     if (normalizedExtension === "pdf" || contentType?.split(";")[0]?.trim().toLowerCase() === "application/pdf") {
         return "pdf";
-    }
-    if (contentType?.toLowerCase().startsWith("video/") || VIDEO_EXTENSIONS.has(normalizedExtension ?? "")) {
-        return "video";
     }
     if (bytes.byteLength >= 5
         && bytes[0] === 0x25
@@ -71,36 +68,6 @@ export async function inspectPdf(
         throw new MediaDependencyError("PDF metadata did not include a valid page count");
     }
     return { pages };
-}
-
-export async function renderVideoFrame(
-    input: Uint8Array,
-    second: number,
-    config: ImgproxyConfig,
-): Promise<Uint8Array> {
-    const safeSecond = Number.isFinite(second) && second >= 0 ? second : 0;
-    return runMediaCommand(
-        config.ffmpegPath,
-        [
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            "pipe:0",
-            "-ss",
-            String(safeSecond),
-            "-frames:v",
-            "1",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "png",
-            "pipe:1",
-        ],
-        input,
-        config.mediaProcessTimeoutMs,
-        "Video thumbnails require ffmpeg",
-    );
 }
 
 async function runMediaCommand(
@@ -164,19 +131,3 @@ async function runMediaCommand(
         }
     }
 }
-
-const VIDEO_EXTENSIONS = new Set([
-    "3gp",
-    "avi",
-    "flv",
-    "m4v",
-    "mkv",
-    "mov",
-    "mp4",
-    "mpeg",
-    "mpg",
-    "ogv",
-    "ts",
-    "webm",
-    "wmv",
-]);

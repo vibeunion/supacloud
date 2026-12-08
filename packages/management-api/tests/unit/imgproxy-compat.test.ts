@@ -78,6 +78,17 @@ function base64Source(bytes: Uint8Array, mime: string, extension: string): strin
     return `${Buffer.from(url).toString("base64url")}.${extension}`;
 }
 
+async function makePdf(): Promise<Buffer> {
+    const child = Bun.spawn([
+        "gs", "-q", "-sDEVICE=pdfwrite", "-o", "-", "-",
+    ], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    child.stdin.write("%!PS-Adobe-3.0\n72 72 scale\n1 0 0 setrgbcolor\n0 0 1 1 rectfill\nshowpage\n");
+    child.stdin.end();
+    const bytes = new Uint8Array(await new Response(child.stdout).arrayBuffer());
+    expect(await child.exited).toBe(0);
+    return Buffer.from(bytes);
+}
+
 describe("imgproxy URL compatibility", () => {
     test("matches the documented signature vector", () => {
         const path = "/rs:fill:300:400:0/g:sm/aHR0cDovL2V4YW1w/bGUuY29tL2ltYWdl/cy9jdXJpb3NpdHku/anBn.png";
@@ -322,6 +333,32 @@ describe("imgproxy request handling", () => {
         expect(gifResponse.headers.get("content-type")).toBe("image/gif");
         const bytes = new Uint8Array(await gifResponse.arrayBuffer());
         expect(String.fromCharCode(...bytes.slice(0, 3))).toBe("GIF");
+    });
+
+    test("rasterizes PDF pages and reports their page count", async () => {
+        if (!Bun.which("pdftocairo") || !Bun.which("pdfinfo") || !Bun.which("gs")) return;
+        configure({ IMGPROXY_KEY: TEST_KEY, IMGPROXY_SALT: TEST_SALT });
+        const pdf = await makePdf();
+        const url = `data:application/pdf;base64,${pdf.toString("base64")}`;
+        const source = `${Buffer.from(url).toString("base64url")}.png`;
+
+        const response = await call(signed(`/rs:fit:32:32/${source}`));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toBe("image/png");
+        const metadata = new Transformer(new Uint8Array(await response.arrayBuffer())).metadataSync();
+        expect(metadata.width).toBeGreaterThan(0);
+        expect(metadata.width).toBeLessThanOrEqual(32);
+
+        const info = await call(signed(`/${source}`, true));
+        expect(info.status).toBe(200);
+        expect(await info.json()).toMatchObject({ format: "pdf", mime_type: "application/pdf", pages: 1 });
+    });
+
+    test("rejects page for raster sources", async () => {
+        configure({ IMGPROXY_KEY: TEST_KEY, IMGPROXY_SALT: TEST_SALT });
+        const source = base64Source(makePng(10, 10), "image/png", "png");
+        const response = await call(signed(`/pg:1/${source}`));
+        expect(response.status).toBe(422);
     });
 
     test("rasterizes SVG sources", async () => {
