@@ -224,20 +224,20 @@ async function detectFrontend(projectDir: string): Promise<{ hasFrontend: boolea
             try {
                 const parsed = parseJsonc(raw) as Record<string, unknown> | null;
                 if (parsed && typeof parsed === "object") {
-                    if (parsed.frontend && typeof parsed.frontend === "object") {
-                        const root = typeof (parsed.frontend as { root?: unknown }).root === "string"
-                            ? (parsed.frontend as { root: string }).root
-                            : ".";
+                    const frontend = parsed["frontend"];
+                    if (frontend && typeof frontend === "object") {
+                        const frontendRecord = frontend as Record<string, unknown>;
+                        const root = typeof frontendRecord["root"] === "string" ? frontendRecord["root"] : ".";
                         return { hasFrontend: true, frontendRoot: root };
                     }
-                    if (parsed.targets && typeof parsed.targets === "object") {
-                        for (const target of Object.values(parsed.targets as Record<string, unknown>)) {
-                            if (target && typeof target === "object" && (target as { type?: unknown }).type === "frontend") {
-                                const root = typeof (target as { root?: unknown }).root === "string"
-                                    ? (target as { root: string }).root
-                                    : ".";
-                                return { hasFrontend: true, frontendRoot: root };
-                            }
+                    const targets = parsed["targets"];
+                    if (targets && typeof targets === "object") {
+                        for (const target of Object.values(targets as Record<string, unknown>)) {
+                            if (!target || typeof target !== "object") continue;
+                            const targetRecord = target as Record<string, unknown>;
+                            if (targetRecord["type"] !== "frontend") continue;
+                            const root = typeof targetRecord["root"] === "string" ? targetRecord["root"] : ".";
+                            return { hasFrontend: true, frontendRoot: root };
                         }
                     }
                 }

@@ -29,7 +29,8 @@
       "@supacloud/db/source-contracts": ["./packages/db/src/source-contracts.ts"],
       "@supacloud/db/sql-analysis": ["./packages/db/src/sql-analysis.ts"],
       "@supacloud/db/zenstack": ["./packages/db/src/zenstack.ts"],
-      "@supacloud/db/model": ["./packages/db/src/model.ts"]
+      "@supacloud/db/model": ["./packages/db/src/model.ts"],
+      "@supacloud/compiler": ["./packages/compiler/src/index.ts"]
     },
     "typeRoots": ["./packages/compiler/node_modules/@types"],
     "allowImportingTsExtensions": true,

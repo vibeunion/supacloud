@@ -55,7 +55,7 @@ export async function verifyBenchmarkWorkspace(
 
   const preflight = await runHostedCompatPreflight({
     projectDir: workspaceDir,
-    liteUrl: options.liteUrl,
+    ...(options.liteUrl === undefined ? {} : { liteUrl: options.liteUrl }),
     fetchFn,
   });
 
@@ -157,7 +157,7 @@ if (import.meta.main) {
   const result = await verifyBenchmarkWorkspace({
     workspaceDir: dir,
     scenario: scenario as FullstackScenarioId,
-    liteUrl,
+    ...(liteUrl === undefined ? {} : { liteUrl }),
     runTypecheck,
     runTests,
   });

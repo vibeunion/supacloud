@@ -1066,7 +1066,7 @@
     {
       "name": "omitUndefined",
       "kind": "value",
-      "signature": "export declare function omitUndefined<T extends Record<string, unknown>>(value: T): {\n    [K in keyof T]: Exclude<T[K], undefined>;\n};"
+      "signature": "export declare function omitUndefined<T extends Record<string, unknown>>(value: T): OmitUndefined<T>;"
     },
     {
       "name": "OnDestroy",

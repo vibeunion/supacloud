@@ -73,7 +73,7 @@ export function mapGovernanceError(error: unknown): StandardGovernanceError {
  * Strip properties whose value is `undefined` so object literals remain
  * ergonomic under `exactOptionalPropertyTypes: true`.
  */
-type OmitUndefined<T extends Record<string, unknown>> = {
+export type OmitUndefined<T extends Record<string, unknown>> = {
   [K in keyof T as undefined extends T[K] ? never : K]: T[K];
 } & {
   [K in keyof T as undefined extends T[K] ? (T[K] extends undefined ? never : K) : never]?: Exclude<T[K], undefined>;
