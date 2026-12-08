@@ -23,6 +23,7 @@ import {
 import { databaseSources } from "@supacloud/db/source-contracts";
 import { databaseCheckCompletion } from "./agent-completion";
 import { runDbWorkflow, type DbWorkflowAction } from "./db-workflow";
+import { resolveLocalDatabaseUrl } from "../local-vars";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolServer, type ToolResult } from "../tool-server";
@@ -876,7 +877,9 @@ async function runCheck(
         checks.push({ name: "module-lint", skipped: true, reason: "db/modules.ts not found" });
     }
 
-    const selectedDatabase = args.database_url?.trim() || environment.DATABASE_URL?.trim();
+    const selectedDatabase = args.database_url?.trim()
+        || environment.DATABASE_URL?.trim()
+        || resolveLocalDatabaseUrl(root, ["DATABASE_URL", "SUPACLOUD_DEV_DATABASE_URL"]);
     if (selectedDatabase || args.lite || args.remote) {
         try {
             const catalog = await runModuleCheckAction(args, root, environment, spawn, liteBinary, options);
@@ -1032,9 +1035,11 @@ async function runModuleCheckAction(
     if (args.lite && args.remote) throw new Error("db module_check 只能选择 --lite 或 --remote");
     if (args.remote) return runModuleCheckRemote(args, root, options);
     if (args.lite) return runModuleCheckLite(args, root, spawn, liteBinary);
-    const databaseUrl = args.database_url?.trim() || environment.DATABASE_URL?.trim();
+    const databaseUrl = args.database_url?.trim()
+        || environment.DATABASE_URL?.trim()
+        || resolveLocalDatabaseUrl(root, ["DATABASE_URL", "SUPACLOUD_DEV_DATABASE_URL"]);
     if (!databaseUrl) {
-        throw new Error("db module_check requires --database_url、环境变量 DATABASE_URL、--lite 或 --remote");
+        throw new Error("db module_check requires --database_url、.dev.vars / DATABASE_URL、--lite 或 --remote");
     }
     const modules = await loadDatabaseModules(root, args.module_file);
     const schemas = parseSchemas(args.schema);

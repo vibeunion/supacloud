@@ -248,6 +248,29 @@ export function createMemorySandbox<const Http extends AnyElysia = Elysia>(
   const storage = new DefaultMemoryStorage();
   const policy = createMemoryPolicy();
   const audit: MemorySandbox["audit"] = [];
+  const rpcAdapters: Record<string, NonNullable<CommandGovernance["rpc"]>[string]> = {};
+  const runTransaction: NonNullable<CommandGovernance["transaction"]> = (_invocation, next) => {
+    const count = audit.length;
+    return db.transaction(() => next()).catch((error) => {
+      audit.splice(count);
+      throw error;
+    });
+  };
+  const runIdempotency: NonNullable<CommandGovernance["idempotency"]> = (invocation, next) =>
+    policy.runOnce(
+      policy.subject(invocation.requestContext), invocation.command.name,
+      requireIdempotencyKey(invocation), memoryCommandInput(invocation), next,
+    );
+  for (const mod of options.modules ?? []) {
+    for (const cmd of mod.commands ?? []) {
+      if (typeof cmd.rpc === "string" && cmd.rpc.length > 0 && !Object.hasOwn(rpcAdapters, cmd.rpc)) {
+        rpcAdapters[cmd.rpc] = {
+          capabilities: { boundary: "database", transaction: true, idempotency: true, audit: true },
+          execute: (invocation, next) => runTransaction(invocation, () => runIdempotency(invocation, next)),
+        };
+      }
+    }
+  }
   const governance: CommandGovernance = {
     authorize(invocation) {
       const subject = policy.subject(invocation.requestContext);
@@ -255,23 +278,13 @@ export function createMemorySandbox<const Http extends AnyElysia = Elysia>(
         throw new ApplicationError("Memory permission denied", { status: 403, code: "MEMORY_PERMISSION_DENIED" });
       }
     },
-    idempotency(invocation, next) {
-      return policy.runOnce(
-        policy.subject(invocation.requestContext), invocation.command.name,
-        requireIdempotencyKey(invocation), memoryCommandInput(invocation), next,
-      );
-    },
-    transaction(_invocation, next) {
-      const count = audit.length;
-      return db.transaction(() => next()).catch((error) => {
-        audit.splice(count);
-        throw error;
-      });
-    },
+    idempotency: runIdempotency,
+    transaction: runTransaction,
     audit: {
       succeeded(invocation) { audit.push({ command: invocation.command.name, outcome: "succeeded" }); },
       failed(invocation) { audit.push({ command: invocation.command.name, outcome: "failed" }); },
     },
+    ...(Object.keys(rpcAdapters).length > 0 ? { rpc: rpcAdapters } : {}),
   };
   const identity = options.identity ?? { authenticated: false };
   const requestId = options.requestId ?? "memory-request";

@@ -7,6 +7,7 @@
  */
 import { Cause, Duration, Effect, Exit, ManagedRuntime } from "effect";
 import type * as Layer from "effect/Layer";
+import { STANDARD_GOVERNANCE_ERRORS } from "@supacloud/app/core";
 
 export interface CompiledEffectError {
   readonly tag: string;
@@ -24,6 +25,22 @@ export interface CompiledEffectError {
 
 /** An omitted retry policy means no retry; it never enables explicit retry. */
 export const DEFAULT_EFFECT_RETRY = "none" as const;
+
+export const STANDARD_EFFECT_ERRORS: readonly CompiledEffectError[] = STANDARD_GOVERNANCE_ERRORS;
+
+/**
+ * Merge standard governance error mappings with route-specific domain errors.
+ * Domain mappings take precedence on matching tags.
+ */
+export function mergeStandardEffectErrors(
+  errors?: readonly CompiledEffectError[],
+): CompiledEffectError[] {
+  if (!errors || errors.length === 0) return [...STANDARD_EFFECT_ERRORS];
+  const byTag = new Map<string, CompiledEffectError>();
+  for (const entry of STANDARD_EFFECT_ERRORS) byTag.set(entry.tag, entry);
+  for (const entry of errors) byTag.set(entry.tag, entry);
+  return [...byTag.values()];
+}
 
 export interface CompiledEffectDescriptor {
   readonly required: true;

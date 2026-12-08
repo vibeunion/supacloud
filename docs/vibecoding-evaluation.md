@@ -96,3 +96,27 @@ duplicate paths and mutable Git refs. It never reads the working-tree contents.
 It does not measure functional equivalence, wall time, defects, worker recovery,
 deployment or stateful upgrades. Record those with reviewed acceptance evidence
 alongside the report; absent evidence stays unmeasured, never zero.
+
+## Multi-turn anti-spaghetti benchmark (`version: 3`)
+
+`scripts/vibecoding-eval.ts` also supports `version: 3` reports (`evaluateMultiTurnVibecodingRun`) covering sequential product-evolution turns (`VIBECODING_MULTI_TURN_STAGES`):
+
+- `day0_init_and_first_slice`
+- `add_state_transition_and_field`
+- `add_rls_tenant_isolation`
+- `add_second_feature_and_cross_module_port`
+- `hosted_preflight_and_graduation`
+
+Each recorded stage reports `passed`, `repairRounds`, `handwrittenLoc`, `generatedLoc`, `moduleBoundaryViolations`, `rlsGaps`, `serviceRoleLeaks`, and `unauthorizedEdits`. `antiSpaghettiPassed` succeeds only when all five stages are present, every stage passes, and all four invariant violation counters equal `0`.
+
+Live multi-turn agent trial files (`version: 3`) remain unrecorded / pending real agent runs; only deterministic scaffold measurements and unit tests are verified locally so far.
+
+## Deterministic slice vs. legacy feature scaffold measurement
+
+Run:
+
+```bash
+bun scripts/run-vibecoding-slice-benchmark.ts
+```
+
+This compares the legacy `app generate --kind feature` scaffold (including its test scaffold) against the ZModel-driven `app generate --kind slice` (`3+1` handwritten `src/features/<slug>/` files plus generated `generated/models.schema.ts`, `generated/tx.ts`, and `db/migration-candidates/<slug>.sql`) under strict compiler checks (`strict: true`, `0` error diagnostics). Recorded single-run output: `933` handwritten non-blank lines across `10` legacy files vs. `349` handwritten non-blank lines across `4` slice `src/` files (`62.59%` reduction, with `111` lines offloaded to generated/migration artifacts).

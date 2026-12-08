@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { evaluateVibecodingRuns } from "./vibecoding-eval";
+import {
+  evaluateMultiTurnVibecodingRun,
+  evaluateVibecodingRuns,
+  VIBECODING_MULTI_TURN_STAGES,
+} from "./vibecoding-eval";
 
 const trial = {
   id: "run-1", task: "create-resource", elapsedMs: 1000, contextBytes: 2048,
@@ -44,4 +48,55 @@ test("invalid metrics, duplicate identities and unstructured payloads are reject
     { version: 1, trials: [{ ...trial, prompt: "Do not store this" }] },
     { version: 1, trials: [{ ...trial, changedFiles: ["../outside"] }] },
   ]) expect(() => evaluateVibecodingRuns(input)).toThrow();
+});
+
+test("version 3 multi-turn anti-spaghetti benchmark scores boilerplate offload and rejects security/boundary violations", () => {
+  const cleanStages = VIBECODING_MULTI_TURN_STAGES.map((stage, index) => ({
+    stage,
+    passed: true,
+    repairRounds: index === 0 ? 0 : index % 2,
+    handwrittenLoc: 70,
+    generatedLoc: 210,
+    moduleBoundaryViolations: 0,
+    rlsGaps: 0,
+    serviceRoleLeaks: 0,
+    unauthorizedEdits: 0,
+  }));
+
+  const clean = evaluateMultiTurnVibecodingRun({ version: 3, stages: cleanStages });
+  expect(clean.antiSpaghettiPassed).toBe(true);
+  expect(clean.missingStages).toEqual([]);
+  expect(clean.totalHandwrittenLoc).toBe(350);
+  expect(clean.totalGeneratedLoc).toBe(1050);
+  expect(clean.boilerplateOffloadRatio).toBe(0.75);
+  expect(clean.firstPassRate).toBe(0.6);
+
+  const leakyRls = evaluateMultiTurnVibecodingRun({
+    version: 3,
+    stages: cleanStages.map((s, i) => (i === 2 ? { ...s, rlsGaps: 1 } : s)),
+  });
+  expect(leakyRls.antiSpaghettiPassed).toBe(false);
+  expect(leakyRls.rlsGaps).toBe(1);
+
+  const boundaryBreach = evaluateMultiTurnVibecodingRun({
+    version: 3,
+    stages: cleanStages.map((s, i) => (i === 3 ? { ...s, moduleBoundaryViolations: 1 } : s)),
+  });
+  expect(boundaryBreach.antiSpaghettiPassed).toBe(false);
+
+  const leakedSecret = evaluateMultiTurnVibecodingRun({
+    version: 3,
+    stages: cleanStages.map((s, i) => (i === 4 ? { ...s, serviceRoleLeaks: 1 } : s)),
+  });
+  expect(leakedSecret.antiSpaghettiPassed).toBe(false);
+
+  const partial = evaluateMultiTurnVibecodingRun({
+    version: 3,
+    stages: cleanStages.slice(0, 3),
+  });
+  expect(partial.antiSpaghettiPassed).toBe(false);
+  expect(partial.missingStages).toEqual([
+    "add_second_feature_and_cross_module_port",
+    "hosted_preflight_and_graduation",
+  ]);
 });

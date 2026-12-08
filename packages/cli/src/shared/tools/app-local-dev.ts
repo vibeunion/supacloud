@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { resolveLocalDatabaseUrl } from "../local-vars";
+import { resolveLiteCommand } from "./lite-cli-command";
 
 export interface LocalDevOptions {
   root: string;
-  profile?: "fast" | "integration";
+  profile?: "fast" | "integration" | "lite";
   databaseUrl?: string;
   signal?: AbortSignal;
   onOutput?: (text: string) => void;
@@ -62,7 +64,7 @@ async function probeDatabase(url: string, signal?: AbortSignal): Promise<void> {
 export async function runLocalDevelopment(options: LocalDevOptions) {
   const root = resolve(options.root);
   const profile = options.profile ?? "fast";
-  if (profile !== "fast" && profile !== "integration") throw new Error("Unknown development profile");
+  if (profile !== "fast" && profile !== "integration" && profile !== "lite") throw new Error("Unknown development profile");
   if (["production", "staging"].includes(process.env.APP_ENV ?? "")
     || process.env.SUPACLOUD_ENV === "production") {
     throw new Error("Local development refuses production or staging environment selectors");
@@ -71,6 +73,59 @@ export async function runLocalDevelopment(options: LocalDevOptions) {
   if (remoteKeys.some(key => process.env[key] !== undefined)
     && (process.env.SUPACLOUD_ENV !== "test" || remoteKeys.some(key => !process.env[key]?.trim()))) {
     throw new Error("Inherited remote context must be complete and explicitly tagged with SUPACLOUD_ENV=test");
+  }
+  if (profile === "lite") {
+    if (options.databaseUrl !== undefined) {
+      throw new Error("A database URL requires the integration profile");
+    }
+    if (options.signal?.aborted) return { profile, script: "lite:dev", exitCode: 0, state: "stopped" as const };
+    const liteCmd = resolveLiteCommand(root);
+    const child = spawn(liteCmd[0]!, [...liteCmd.slice(1), "dev", "--project-dir", root, "--studio", "--apphost"], {
+      cwd: root,
+      env: { ...process.env, APP_ENV: "development", SUPACLOUD_ENV: "test", SUPACLOUD_DEV_PROFILE: "lite" },
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let outputError: { error: unknown } | undefined;
+    let stopping = false;
+    const kill = (signal: NodeJS.Signals) => {
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "ESRCH") throw error;
+      }
+    };
+    const stop = () => {
+      if (stopping) return;
+      stopping = true;
+      kill("SIGTERM");
+      timer = setTimeout(() => kill("SIGKILL"), 1500);
+    };
+    const output = (chunk: Buffer) => {
+      try { options.onOutput?.(chunk.toString("utf8")); }
+      catch (error) { outputError = { error }; stop(); }
+    };
+    child.stdout.on("data", output);
+    child.stderr.on("data", output);
+    options.signal?.addEventListener("abort", stop, { once: true });
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    if (options.signal?.aborted) stop();
+    try {
+      const exitCode = await new Promise<number>((resolveExit, reject) => {
+        child.once("error", reject);
+        child.once("close", code => resolveExit(stopping ? 0 : code ?? 1));
+      });
+      if (outputError) throw outputError.error;
+      return { profile, script: "lite:dev", exitCode, state: "stopped" as const };
+    } finally {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", stop);
+      process.removeListener("SIGINT", stop);
+      process.removeListener("SIGTERM", stop);
+    }
   }
   const script = profile === "integration" ? "dev:integration" : "dev";
   const manifest: unknown = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
@@ -82,7 +137,12 @@ export async function runLocalDevelopment(options: LocalDevOptions) {
   }
   let databaseUrl: string | undefined;
   if (profile === "integration") {
-    databaseUrl = localDatabaseUrl(options.databaseUrl ?? process.env.SUPACLOUD_DEV_DATABASE_URL);
+    const candidateUrl = options.databaseUrl !== undefined
+      ? options.databaseUrl
+      : (process.env.SUPACLOUD_DEV_DATABASE_URL !== undefined
+        ? process.env.SUPACLOUD_DEV_DATABASE_URL
+        : resolveLocalDatabaseUrl(root, ["SUPACLOUD_DEV_DATABASE_URL", "DATABASE_URL"]));
+    databaseUrl = localDatabaseUrl(candidateUrl);
   } else if (options.databaseUrl !== undefined) {
     throw new Error("A database URL requires the integration profile");
   }

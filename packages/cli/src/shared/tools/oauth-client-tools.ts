@@ -66,7 +66,9 @@ function clientId(value: unknown): string {
 }
 
 function projectRef(value: unknown): string {
-    if (typeof value !== "string" || !value.trim()) throw new Error("'ref' is required");
+    if (typeof value !== "string" || !value.trim()) {
+        throw new Error("'ref' is required. Run `supacloud link` or pass --ref <project-ref>.");
+    }
     return projectRefPathSegment(value.trim(), "OAuth client");
 }
 
@@ -262,18 +264,23 @@ async function deleteReleaseCanaryClient(
     });
 }
 
-export function registerOAuthClientTools(server: ToolServer, http: HttpTransport): void {
+export function registerOAuthClientTools(
+    server: ToolServer,
+    http: HttpTransport,
+    options: { projectRef?: string } = {},
+): void {
+    const defaultRef = options.projectRef;
     registerTool(server,
         "oauth_clients",
         "Dedicated release-canary public OAuth client lifecycle. It only manages the exact supacloud-release-canary public authorization-code client and never returns client secrets.",
         {
             action: withDescription(stringEnum(["list", "get", "create", "delete"]), "OAuth client action"),
-            ref: withDescription(Type.String(), "Central SupAuth project ref"),
+            ref: optional(Type.String(), "Central SupAuth project ref (defaults to linked project)"),
             client_id: optional(Type.String(), "[get/delete] Exact release-canary public OAuth client ID"),
             redirect_uri: optional(Type.String(), "[create/delete] Exact HTTPS or port-bound RFC 8252 loopback callback"),
         },
         async ({ action, ref, client_id, redirect_uri }) => {
-            const targetRef = projectRef(ref);
+            const targetRef = projectRef(ref ?? defaultRef);
             if (action === "list") return listReleaseCanaryClients(http, targetRef);
             if (action === "get") return getReleaseCanaryClient(http, targetRef, clientId(client_id));
             if (action === "create") {

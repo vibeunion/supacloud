@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveSupaCloudContext } from "./context";
+import { saveAuthProfile } from "./auth-store";
+import { findProjectRoot, resolveSupaCloudContext } from "./context";
 
 const temporaryDirectories: string[] = [];
 
@@ -479,5 +480,189 @@ describe("resolveSupaCloudContext", () => {
             sourcePath: path,
             projectRef: "legacy-ref",
         });
+    });
+
+    test("walks upward to find supacloud.json and stops at .git boundary", () => {
+        const outer = realpathSync(temporaryWorkspace());
+        writeFileSync(join(outer, "supacloud.json"), JSON.stringify({ api_url: "https://outer.example.com" }));
+        const repoRoot = join(outer, "repo");
+        const nested = join(repoRoot, "apps", "web", "src");
+        mkdirSync(join(repoRoot, ".git"), { recursive: true });
+        mkdirSync(nested, { recursive: true });
+
+        expect(findProjectRoot(nested)).toBe(nested);
+
+        writeFileSync(join(repoRoot, "supacloud.json"), JSON.stringify({ api_url: "https://repo.example.com" }));
+        expect(findProjectRoot(nested)).toBe(repoRoot);
+    });
+
+    test("reads context.default_environment, public vars, and stored credentials for matching origin", () => {
+        const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
+        writeFileSync(join(workspace, "supacloud.json"), JSON.stringify({
+            vars: {
+                VITE_APP_NAME: "supa-demo",
+                SECRET_KEY: "must-be-ignored",
+            },
+            context: {
+                default_environment: "staging",
+                environments: {
+                    staging: {
+                        api_url: "https://studio.example.com",
+                        project_ref: "staging-ref",
+                        public: {
+                            VITE_API_URL: "https://staging.api.example.com",
+                            API_TOKEN: "must-be-ignored",
+                        },
+                    },
+                },
+            },
+        }) + "\n");
+
+        const env = { SUPACLOUD_CONFIG_DIR: configDir };
+        saveAuthProfile("default", {
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_stored_token_1234567890",
+            scope: "admin",
+            authKind: "browser",
+            updatedAt: new Date().toISOString(),
+        }, env);
+
+        const context = resolveSupaCloudContext(env, workspace);
+        expect(context).toMatchObject({
+            environment: "staging",
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_stored_token_1234567890",
+            projectRef: "staging-ref",
+            source: "project_config",
+        });
+        expect(context.environmentVariables).toMatchObject({
+            VITE_APP_NAME: "supa-demo",
+            VITE_API_URL: "https://staging.api.example.com",
+        });
+        expect(context.environmentVariables.SECRET_KEY).toBeUndefined();
+        expect(context.environmentVariables.API_TOKEN).toBeUndefined();
+    });
+
+    test("never sends stored credentials across different Management API origins or mismatched project scope", () => {
+        const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
+        writeFileSync(join(workspace, "supacloud.json"), JSON.stringify({
+            context: {
+                default_environment: "test",
+                environments: {
+                    test: {
+                        api_url: "https://other-studio.example.com",
+                        project_ref: "proj-b",
+                    },
+                },
+            },
+        }) + "\n");
+
+        const env = { SUPACLOUD_CONFIG_DIR: configDir };
+        saveAuthProfile("default", {
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_origin_a_token_123456",
+            scope: "project",
+            projectRef: "proj-a",
+            updatedAt: new Date().toISOString(),
+        }, env);
+
+        const differentOrigin = resolveSupaCloudContext(env, workspace);
+        expect(differentOrigin.apiUrl).toBe("https://other-studio.example.com");
+        expect(differentOrigin.apiToken).toBe("");
+
+        writeFileSync(join(workspace, "supacloud.json"), JSON.stringify({
+            context: {
+                default_environment: "test",
+                environments: {
+                    test: {
+                        api_url: "https://studio.example.com",
+                        project_ref: "proj-b",
+                    },
+                },
+            },
+        }) + "\n");
+
+        const differentProject = resolveSupaCloudContext(env, workspace);
+        expect(differentProject.apiUrl).toBe("https://studio.example.com");
+        expect(differentProject.projectRef).toBe("proj-b");
+        expect(differentProject.apiToken).toBe("");
+    });
+
+    test("allows CI single SUPACLOUD_API_TOKEN to combine with supacloud.json defaults", () => {
+        const workspace = temporaryWorkspace();
+        writeFileSync(join(workspace, "supacloud.json"), JSON.stringify({
+            context: {
+                default_environment: "staging",
+                environments: {
+                    staging: {
+                        api_url: "https://studio.example.com",
+                        project_ref: "staging-ref",
+                        public: { VITE_ENV: "staging" },
+                    },
+                },
+            },
+        }) + "\n");
+
+        const context = resolveSupaCloudContext({
+            SUPACLOUD_API_TOKEN: "ci-token",
+        }, workspace);
+
+        expect(context).toMatchObject({
+            environment: "staging",
+            source: "process_env",
+            apiUrl: "https://studio.example.com",
+            apiToken: "ci-token",
+            projectRef: "staging-ref",
+        });
+        expect(context.environmentVariables.VITE_ENV).toBe("staging");
+    });
+
+    test("falls through to legacy dotenv when supacloud.json only declares application id", () => {
+        const workspace = temporaryWorkspace();
+        writeFileSync(join(workspace, "supacloud.json"), JSON.stringify({
+            application: { id: "orders" },
+        }) + "\n");
+        writeEnvironment(workspace, ".env", {
+            SUPACLOUD_API_URL: "https://legacy.example.com",
+            SUPACLOUD_API_TOKEN: "legacy-token",
+            SUPACLOUD_PROJECT_REF: "legacy-ref",
+        });
+
+        const context = resolveSupaCloudContext({}, workspace);
+        expect(context).toMatchObject({
+            source: "legacy_dotenv",
+            apiUrl: "https://legacy.example.com",
+            apiToken: "legacy-token",
+            projectRef: "legacy-ref",
+            applicationId: "orders",
+        });
+    });
+
+    test("discovers supacloud.jsonc upward and parses comments and trailing commas", () => {
+        const workspace = temporaryWorkspace();
+        const nested = join(workspace, "apps", "web", "src");
+        mkdirSync(nested, { recursive: true });
+        writeFileSync(join(workspace, "supacloud.jsonc"), `{
+          // Project configuration comment
+          "$schema": "./node_modules/@supacloud/cli/supacloud.schema.json",
+          "default_environment": "staging",
+          "api_url": "https://studio.jsonc.example.com", /* inline comment */
+          "project_ref": "jsonc-proj",
+          "vars": {
+            "PUBLIC_BASE_URL": "https://api.jsonc.example.com",
+          },
+        }\n`);
+
+        expect(realpathSync(findProjectRoot(nested))).toBe(realpathSync(workspace));
+        const context = resolveSupaCloudContext({ SUPACLOUD_API_TOKEN: "ci-token" }, workspace);
+        expect(context).toMatchObject({
+            environment: "staging",
+            apiUrl: "https://studio.jsonc.example.com",
+            projectRef: "jsonc-proj",
+            source: "process_env",
+        });
+        expect(context.environmentVariables.PUBLIC_BASE_URL).toBe("https://api.jsonc.example.com");
     });
 });

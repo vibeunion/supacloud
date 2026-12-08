@@ -36,44 +36,192 @@ function coerceCliValue(value: string): string | number | boolean {
 
 const DUPLICATE_CLI_FLAG_MESSAGE = "Duplicate CLI flag is not allowed";
 
+const SHORT_FLAG_ALIASES: Record<string, string> = {
+    f: "follow",
+    n: "limit",
+};
+
+const ACTIONLESS_POSITIONAL_FIELD: Record<string, string> = {
+    link: "ref",
+    logs: "type",
+    open: "section",
+};
+
+const ACTION_POSITIONAL_FIELD: Record<string, Record<string, string>> = {
+    secrets: {
+        put: "name",
+        delete: "name",
+        bulk: "file",
+    },
+    env: {
+        use: "environment",
+    },
+    config: {
+        explain: "key",
+    },
+    database: {
+        query: "sql",
+    },
+    project: {
+        task_detail: "task_id",
+        task_cancel: "task_id",
+        task_retry: "task_id",
+    },
+    edge_functions: {
+        get_config: "slug",
+        source: "slug",
+        delete: "slug",
+    },
+};
+
+function editDistance(a: string, b: string): number {
+    const la = a.length;
+    const lb = b.length;
+    if (la === 0) return lb;
+    if (lb === 0) return la;
+    let prev = Array.from({ length: lb + 1 }, (_, i) => i);
+    for (let i = 1; i <= la; i++) {
+        const curr = [i];
+        for (let j = 1; j <= lb; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            curr[j] = Math.min(curr[j - 1]! + 1, prev[j]! + 1, prev[j - 1]! + cost);
+        }
+        prev = curr;
+    }
+    return prev[lb]!;
+}
+
+export function suggestClosest(input: string, candidates: readonly string[]): string | null {
+    const normalized = input.trim().toLowerCase();
+    if (!normalized) return null;
+    const maxDistance = normalized.length <= 3 ? 1 : 2;
+    let best: string | null = null;
+    let bestDistance = maxDistance + 1;
+    let bestPrefix = false;
+    for (const candidate of candidates) {
+        const lower = candidate.toLowerCase();
+        const distance = editDistance(normalized, lower);
+        const isPrefix = lower.startsWith(normalized) || normalized.startsWith(lower);
+        if (distance <= maxDistance || (normalized.length >= 2 && isPrefix && distance <= 3)) {
+            if (distance < bestDistance || (distance === bestDistance && isPrefix && !bestPrefix)) {
+                best = candidate;
+                bestDistance = distance;
+                bestPrefix = isPrefix;
+            }
+        }
+    }
+    return best;
+}
+
 interface CliFlag {
     name: string;
     rawValue?: string;
     nextIndex: number;
 }
 
-function cliFlagAt(args: string[], index: number): CliFlag | null {
+function resolveSchemaFieldName(rawName: string, fields: Record<string, TSchema>): string {
+    const normalizedName = rawName.replaceAll("-", "_");
+    if (Object.hasOwn(fields, rawName)) return rawName;
+    if (Object.hasOwn(fields, normalizedName)) return normalizedName;
+    return rawName;
+}
+
+function isKnownShortFlag(argument: string | undefined, fields: Record<string, TSchema>): boolean {
+    if (!argument || !argument.startsWith("-") || argument.startsWith("--") || argument.length < 2) {
+        return false;
+    }
+    const equalsIndex = argument.indexOf("=");
+    const shortKey = equalsIndex >= 0 ? argument.slice(1, equalsIndex) : argument.slice(1);
+    if (shortKey.length !== 1 || !Object.hasOwn(SHORT_FLAG_ALIASES, shortKey)) {
+        return false;
+    }
+    const targetField = SHORT_FLAG_ALIASES[shortKey]!;
+    return Object.hasOwn(fields, targetField);
+}
+
+function isBooleanOnlyField(field: TSchema | undefined): boolean {
+    if (!field) return false;
+    return Value.Check(field, true) && !Value.Check(field, "__supacloud_non_boolean_probe__");
+}
+
+function cliFlagAt(args: string[], index: number, fields: Record<string, TSchema>): CliFlag | null {
     const argument = args[index];
-    if (!argument.startsWith("--") || argument.length <= 2) return null;
-    const rawFlag = argument.slice(2);
-    const equalsIndex = rawFlag.indexOf("=");
-    if (equalsIndex >= 0) {
-        return { name: rawFlag.slice(0, equalsIndex), rawValue: rawFlag.slice(equalsIndex + 1), nextIndex: index };
+    if (!argument) return null;
+
+    if (argument.startsWith("--") && argument.length > 2) {
+        const rawFlag = argument.slice(2);
+        const equalsIndex = rawFlag.indexOf("=");
+        if (equalsIndex >= 0) {
+            return { name: rawFlag.slice(0, equalsIndex), rawValue: rawFlag.slice(equalsIndex + 1), nextIndex: index };
+        }
+        const schemaName = resolveSchemaFieldName(rawFlag, fields);
+        const nextArgument = args[index + 1];
+        if (isBooleanOnlyField(fields[schemaName])) {
+            if (nextArgument === "true" || nextArgument === "false") {
+                return { name: rawFlag, rawValue: nextArgument, nextIndex: index + 1 };
+            }
+            return { name: rawFlag, nextIndex: index };
+        }
+        if (nextArgument !== undefined && !nextArgument.startsWith("--") && !isKnownShortFlag(nextArgument, fields)) {
+            return { name: rawFlag, rawValue: nextArgument, nextIndex: index + 1 };
+        }
+        return { name: rawFlag, nextIndex: index };
     }
-    const nextArgument = args[index + 1];
-    if (nextArgument !== undefined && !nextArgument.startsWith("--")) {
-        return { name: rawFlag, rawValue: nextArgument, nextIndex: index + 1 };
+
+    if (isKnownShortFlag(argument, fields)) {
+        const equalsIndex = argument.indexOf("=");
+        const shortKey = equalsIndex >= 0 ? argument.slice(1, equalsIndex) : argument.slice(1);
+        const targetField = SHORT_FLAG_ALIASES[shortKey]!;
+        if (equalsIndex >= 0) {
+            return { name: targetField, rawValue: argument.slice(equalsIndex + 1), nextIndex: index };
+        }
+        const nextArgument = args[index + 1];
+        if (isBooleanOnlyField(fields[targetField])) {
+            if (nextArgument === "true" || nextArgument === "false") {
+                return { name: targetField, rawValue: nextArgument, nextIndex: index + 1 };
+            }
+            return { name: targetField, nextIndex: index };
+        }
+        if (nextArgument !== undefined && !nextArgument.startsWith("--") && !isKnownShortFlag(nextArgument, fields)) {
+            return { name: targetField, rawValue: nextArgument, nextIndex: index + 1 };
+        }
+        return { name: targetField, nextIndex: index };
     }
-    return { name: rawFlag, nextIndex: index };
+
+    return null;
 }
 
 function schemaCompatibleCliValue(field: TSchema | undefined, rawValue: string): string | number | boolean {
     return field && Value.Check(field, rawValue) ? rawValue : coerceCliValue(rawValue);
 }
 
-function parseCliFlags(args: string[], startIndex: number, schema: ToolSchema): Record<string, unknown> {
+function parseCliFlags(
+    args: string[],
+    startIndex: number,
+    schema: ToolSchema,
+    positionalField?: string,
+): Record<string, unknown> {
     const parsedFlags: Record<string, unknown> = Object.create(null);
     const fields = schemaProperties(schema);
     for (let index = startIndex; index < args.length; index++) {
-        const flag = cliFlagAt(args, index);
-        if (!flag) continue;
+        const flag = cliFlagAt(args, index, fields);
+        if (!flag) {
+            const token = args[index];
+            if (
+                token !== undefined
+                && !token.startsWith("-")
+                && positionalField
+                && Object.hasOwn(fields, positionalField)
+            ) {
+                if (Object.hasOwn(parsedFlags, positionalField)) throw new Error(DUPLICATE_CLI_FLAG_MESSAGE);
+                parsedFlags[positionalField] = schemaCompatibleCliValue(fields[positionalField], token);
+            }
+            continue;
+        }
         index = flag.nextIndex;
         // The CLI accepts kebab-case flags; tool schemas declare snake_case fields.
         // Resolve one schema field instead of every tool maintaining alias entries.
-        const normalizedName = flag.name.replaceAll("-", "_");
-        const schemaName = Object.hasOwn(fields, flag.name)
-            ? flag.name
-            : Object.hasOwn(fields, normalizedName) ? normalizedName : flag.name;
+        const schemaName = resolveSchemaFieldName(flag.name, fields);
         if (Object.hasOwn(parsedFlags, schemaName)) throw new Error(DUPLICATE_CLI_FLAG_MESSAGE);
         parsedFlags[schemaName] = flag.rawValue === undefined
             ? true
@@ -161,7 +309,12 @@ export async function runCli(
     const tool = cliTools[toolName];
     
     if (!tool) {
+        const availableNames = Object.keys(cliTools).filter((k) => !["setup_help", "deploy_web_console"].includes(k));
+        const suggestion = suggestClosest(toolName, availableNames);
         console.error(`❌ Unknown command: ${toolName}`);
+        if (suggestion) {
+            console.error(`Did you mean: ${commandName} ${suggestion}?`);
+        }
         console.error(`Available commands: \n  ${formatAvailableCommands()}`);
         process.exitCode = 1;
         return;
@@ -173,21 +326,28 @@ export async function runCli(
         return;
     }
 
+    const hasActionField = Object.hasOwn(schemaProperties(tool.schema), "action");
     if (
-        args.length > 2 &&
-        !args[1].startsWith("--") &&
-        (args[2] === "--help" || args[2] === "-h")
+        hasActionField
+        && args.length > 2
+        && !args[1].startsWith("-")
+        && (args[2] === "--help" || args[2] === "-h")
     ) {
         console.error(formatActionHelp(toolName, args[1], tool));
         process.exitCode = 0;
         return;
     }
-    
+    if (!hasActionField && args.slice(1).some((arg) => arg === "--help" || arg === "-h")) {
+        console.error(formatToolHelp(toolName, tool));
+        process.exitCode = 0;
+        return;
+    }
+
     let startIdx: number = 1;
     let nestedAction: string | undefined;
 
-    // Check if there is an action argument (assuming index 1 is action if not starting with '--')
-    if (args.length > 1 && !args[1].startsWith("--")) {
+    // Check if there is an action argument when the tool declares an `action` field.
+    if (hasActionField && args.length > 1 && !args[1].startsWith("-")) {
         startIdx = 2;
         // Database ownership commands intentionally keep a small nested command
         // surface so the ergonomic CLI reads `db operation-ownership suggest`.
@@ -198,8 +358,12 @@ export async function runCli(
         }
     }
 
+    const positionalField = hasActionField
+        ? (startIdx === 2 ? ACTION_POSITIONAL_FIELD[toolName]?.[args[1]] : undefined)
+        : ACTIONLESS_POSITIONAL_FIELD[toolName];
+
     try {
-        const parsedArgs = parseCliFlags(args, startIdx, tool.schema);
+        const parsedArgs = parseCliFlags(args, startIdx, tool.schema, positionalField);
         if (nestedAction !== undefined) {
             parsedArgs.action = args[1];
             parsedArgs.operation_action = nestedAction;
@@ -225,8 +389,19 @@ export async function runCli(
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`❌ Error: ${message}`);
+        if (hasActionField && startIdx === 2 && typeof args[1] === "string") {
+            const actionOptions = getEnumOptions(schemaProperties(tool.schema).action);
+            if (actionOptions.length > 0 && !actionOptions.includes(args[1])) {
+                const suggestion = suggestClosest(args[1], actionOptions);
+                if (suggestion) {
+                    console.error(`Did you mean: ${commandName} ${toolName} ${suggestion}?`);
+                }
+            }
+        }
         if (message.includes("required")) {
-            console.error(`Hint: Pass arguments like --ref YOUR_REF`);
+            console.error(`Hint: Pass --ref <project-ref> or run \`${commandName} link\` to bind this directory.`);
+        } else if (/(?:401|Invalid or expired CLI session|Authentication rejected)/i.test(message)) {
+            console.error(`Hint: Your session may have expired. Run \`${commandName} login\` to re-authenticate.`);
         }
         process.exitCode = 1;
     }

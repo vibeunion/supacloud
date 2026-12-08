@@ -100,7 +100,7 @@
   },
   "dependencies": {
     "tar-stream": "^3.2.2",
-    "typebox": "1.4.3"
+    "typebox": "1.4.7"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

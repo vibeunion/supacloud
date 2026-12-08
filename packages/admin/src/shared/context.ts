@@ -1,18 +1,21 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { findStoredAdminCredential, type StoredAdminProfile } from "./auth-store";
 import { normalizeEnvironmentName } from "./global-options";
 
 export type ContextSourceKind =
     | "process_env"
     | "named_env_file"
     | "explicit_env_file"
+    | "auth_store"
     | "legacy_dotenv"
     | "none";
 
 export interface ContextSelection {
     environmentName?: string;
     envFile?: string;
+    allowMissingEnvironment?: boolean;
 }
 
 export interface ResolvedContext {
@@ -89,6 +92,26 @@ function readEnvFile(path: string, required: boolean): Record<string, string> {
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(`Failed to read SupaCloud environment file ${path}: ${message}`);
+    }
+}
+
+export function canonicalAdminApiOrigin(value: string): string {
+    const candidate = value.trim();
+    if (!candidate) return "";
+    try {
+        const url = new URL(candidate);
+        const loopback = url.hostname === "localhost"
+            || url.hostname === "127.0.0.1"
+            || url.hostname === "[::1]";
+        const allowedProtocol = url.protocol === "https:"
+            || (url.protocol === "http:" && loopback);
+        const exactOrigin = candidate === url.origin || candidate === `${url.origin}/`;
+        return allowedProtocol && !url.username && !url.password
+            && exactOrigin && url.pathname === "/" && !url.search && !url.hash
+            ? url.origin
+            : "";
+    } catch {
+        return "";
     }
 }
 
@@ -212,21 +235,84 @@ function completeAdminContext(environment: Record<string, string>): boolean {
     return hasApiContext || hasSshContext;
 }
 
-function namedEnvironmentSource(cwd: string, selector: string): ContextSource {
+function storedToEnv(profile: StoredAdminProfile): Record<string, string> {
+    return {
+        SUPACLOUD_API_URL: profile.apiUrl,
+        SUPACLOUD_API_TOKEN: profile.apiToken,
+    };
+}
+
+export function findAdminProjectRoot(startDirectory: string, environmentName?: string): string {
+    const initial = resolve(startDirectory);
+    let directory = initial;
+    while (true) {
+        const environmentFile = environmentName ? `.env.supacloud.${environmentName}` : null;
+        if (
+            (environmentFile !== null && existsSync(join(directory, environmentFile)))
+            || existsSync(join(directory, "supacloud.json"))
+            || existsSync(join(directory, "supacloud.jsonc"))
+        ) {
+            return directory;
+        }
+        if (existsSync(join(directory, ".git"))) {
+            return initial;
+        }
+        const parent = dirname(directory);
+        if (parent === directory) return initial;
+        directory = parent;
+    }
+}
+
+function namedEnvironmentSource(
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+    selector: string,
+    allowMissingEnvironment = false,
+): ContextSource {
     const environment = normalizeEnvironmentName(selector);
     const path = resolve(cwd, `.env.supacloud.${selector}`);
-    const selectedEnvironment = readEnvFile(path, true);
-    if (!selectedEnvironment.SUPACLOUD_ENV) {
-        throw new Error(`SUPACLOUD_ENV is required in ${path}`);
+    if (existsSync(path)) {
+        const selectedEnvironment = readEnvFile(path, true);
+        if (!selectedEnvironment.SUPACLOUD_ENV) {
+            throw new Error(`SUPACLOUD_ENV is required in ${path}`);
+        }
+        if (normalizeEnvironmentName(selectedEnvironment.SUPACLOUD_ENV) !== environment) {
+            throw new Error(`SUPACLOUD_ENV in ${path} does not match selector ${selector}`);
+        }
+        assertAdminFileContext(selectedEnvironment, path);
+        return {
+            environment: selectedEnvironment,
+            kind: "named_env_file",
+            path,
+            environmentName: environment,
+        };
     }
-    if (normalizeEnvironmentName(selectedEnvironment.SUPACLOUD_ENV) !== environment) {
-        throw new Error(`SUPACLOUD_ENV in ${path} does not match selector ${selector}`);
+
+    const stored = findStoredAdminCredential(env, { environment, allowDefaultFallback: false });
+    if (stored) {
+        return {
+            environment: storedToEnv(stored.profile),
+            kind: "auth_store",
+            path: stored.path,
+            environmentName: environment,
+        };
     }
-    assertAdminFileContext(selectedEnvironment, path);
+
+    if (allowMissingEnvironment) {
+        return {
+            environment: {},
+            kind: "none",
+            path: null,
+            environmentName: environment,
+        };
+    }
+
+    // Preserve exact error message when no named env file or stored profile exists.
+    readEnvFile(path, true);
     return {
-        environment: selectedEnvironment,
-        kind: "named_env_file",
-        path,
+        environment: {},
+        kind: "none",
+        path: null,
         environmentName: environment,
     };
 }
@@ -244,13 +330,32 @@ function explicitEnvironmentSource(cwd: string, envFile: string): ContextSource 
     };
 }
 
-function legacyEnvironmentSource(cwd: string): ContextSource {
+function legacyEnvironmentSource(env: NodeJS.ProcessEnv, cwd: string): ContextSource {
     const path = resolve(cwd, ".env");
     const environment = readEnvFile(path, false);
     if (Object.keys(environment).length > 0) assertAdminFileContext(environment, path);
     const environmentName = environment.SUPACLOUD_ENV
         ? normalizeEnvironmentName(environment.SUPACLOUD_ENV)
         : "";
+
+    const hasExplicitDotenvManagement = Boolean(
+        normalizeUrl(managementApiUrlCandidate(environment)) && environment.SUPACLOUD_API_TOKEN?.trim(),
+    );
+    if (!hasExplicitDotenvManagement) {
+        const stored = findStoredAdminCredential(env, {
+            environment: environmentName || undefined,
+            allowDefaultFallback: true,
+        });
+        if (stored) {
+            return {
+                environment: { ...environment, ...storedToEnv(stored.profile) },
+                kind: "auth_store",
+                path: stored.path,
+                environmentName,
+            };
+        }
+    }
+
     return {
         environment,
         kind: Object.keys(environment).length ? "legacy_dotenv" : "none",
@@ -259,19 +364,23 @@ function legacyEnvironmentSource(cwd: string): ContextSource {
     };
 }
 
-function ambientContextSource(env: NodeJS.ProcessEnv, cwd: string): ContextSource {
+function ambientContextSource(
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+    allowMissingEnvironment = false,
+): ContextSource {
     const environment = processEnvironment(env);
     if (env.SUPACLOUD_ENV) {
         const environmentName = normalizeEnvironmentName(env.SUPACLOUD_ENV);
         if (completeAdminContext(environment)) {
             return processContextSource(environment, environmentName);
         }
-        return namedEnvironmentSource(cwd, env.SUPACLOUD_ENV);
+        return namedEnvironmentSource(env, cwd, env.SUPACLOUD_ENV, allowMissingEnvironment);
     }
     if (hasProcessContext(env)) {
         return processContextSource(environment, "");
     }
-    return legacyEnvironmentSource(cwd);
+    return legacyEnvironmentSource(env, cwd);
 }
 
 function contextSource(
@@ -282,9 +391,16 @@ function contextSource(
     if (selection.environmentName && selection.envFile) {
         throw new Error("Environment selectors are mutually exclusive");
     }
-    if (selection.environmentName) return namedEnvironmentSource(cwd, selection.environmentName);
+    if (selection.environmentName) {
+        return namedEnvironmentSource(
+            env,
+            cwd,
+            selection.environmentName,
+            selection.allowMissingEnvironment === true,
+        );
+    }
     if (selection.envFile) return explicitEnvironmentSource(cwd, selection.envFile);
-    return ambientContextSource(env, cwd);
+    return ambientContextSource(env, cwd, selection.allowMissingEnvironment === true);
 }
 
 function resolvedSshContext(environment: Record<string, string>) {

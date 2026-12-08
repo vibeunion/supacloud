@@ -579,4 +579,87 @@ describe("current deployment only", () => {
         await symlink(join(directory, "supacloud.json"), join(directory, "dist", "secret"));
         await expect(createFrontendArchive(join(directory, "dist"))).rejects.toThrow("symbolic links");
     });
+
+    test("auto-resolves public Supabase build variables from .env.local and Management API", async () => {
+        const directory = await workspace({
+            frontend: {
+                id: "web",
+                outputDirectory: "dist",
+                buildCommand: "node -e \"if (process.env.VITE_SUPABASE_URL !== 'https://test-ref.api.example.com' || process.env.VITE_SUPABASE_ANON_KEY !== 'anon-key-from-api' || process.env.VITE_LOCAL_FLAG !== 'enabled' || process.env.SUPABASE_SERVICE_ROLE_KEY) process.exit(2)\"",
+                buildEnv: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY", "VITE_LOCAL_FLAG"],
+            },
+        });
+        await writeFile(join(directory, ".env.local"), "VITE_LOCAL_FLAG=enabled\nSUPABASE_SERVICE_ROLE_KEY=should-not-leak\n");
+
+        const archive = await createFrontendArchive(join(directory, "dist"));
+        const releaseSpec = {
+            schema: "supacloud.frontend-release.v2",
+            project_ref: "test-ref",
+            deployment_id: "web",
+            release_id: archive.sha256,
+            sha256: archive.sha256,
+            tree_sha256: archive.treeSha256,
+            size_bytes: archive.archiveBytes,
+            file_count: archive.fileCount,
+            created_at: "2026-10-14T00:00:00.000Z",
+            kind: "prebuilt_static",
+            archive_format: "tar.zst",
+        };
+        await archive.cleanup();
+
+        let activated = false;
+        let activationId: string | null = null;
+        const base = "/v1/projects/test-ref/frontend/deployments/web";
+        const api = server(async (request) => {
+            const path = new URL(request.url).pathname;
+            if (path.endsWith("/protocol")) return Response.json(protocol);
+            if (path === "/v1/projects/test-ref/endpoint/projection") {
+                return Response.json({ endpoints: { api: { origin: "https://test-ref.api.example.com" } } });
+            }
+            if (path === "/v1/projects/test-ref/api-keys") {
+                return Response.json([
+                    { name: "anon", api_key: "anon-key-from-api" },
+                    { name: "service_role", api_key: "********" },
+                ]);
+            }
+            if (request.method === "GET" && path === "/v1/projects/test-ref/frontend/deployments") {
+                return Response.json([{ id: "web", name: "web", framework: "static", output_dir: "dist" }]);
+            }
+            if (request.method === "GET" && path === `${base}/active-release`) {
+                return Response.json({
+                    project_ref: "test-ref",
+                    deployment_id: "web",
+                    active_release_id: activated ? releaseSpec.release_id : null,
+                    active_activation_id: activated ? activationId : null,
+                    releases: activated ? [releaseSpec] : [],
+                    next_cursor: null,
+                });
+            }
+            if (path === `${base}/releases` && request.method === "POST") {
+                return Response.json({ project_ref: "test-ref", deployment_id: "web", release: releaseSpec }, { status: 201 });
+            }
+            if (path === `${base}/releases/${releaseSpec.release_id}` && request.method === "GET") {
+                return Response.json({ project_ref: "test-ref", deployment_id: "web", release: releaseSpec });
+            }
+            if (path === `${base}/releases/${releaseSpec.release_id}/activate` && request.method === "POST") {
+                const body = await request.json() as { mutation_id: string };
+                activated = true;
+                activationId = body.mutation_id;
+                return Response.json({
+                    project_ref: "test-ref",
+                    deployment_id: "web",
+                    active_release_id: releaseSpec.release_id,
+                    activation_id: body.mutation_id,
+                    release: releaseSpec,
+                    mutation: { mutation_id: body.mutation_id, status: "succeeded", replayed: false },
+                });
+            }
+            return Response.json({ code: "UNEXPECTED_REQUEST" }, { status: 404 });
+        });
+
+        const result = await deploy(api.http, directory).run({});
+        expect(result.isError).not.toBe(true);
+        expect(api.requests).toContain("GET /v1/projects/test-ref/endpoint/projection");
+        expect(api.requests).toContain("GET /v1/projects/test-ref/api-keys");
+    });
 });

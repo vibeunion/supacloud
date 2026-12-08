@@ -4,7 +4,7 @@ import {
     isMutationId,
 } from "../mutation-protocol";
 import { projectRefPathSegment } from "../project-ref";
-import { stringEnum, withDescription } from "../schema";
+import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import type { HttpTransport } from "../transports/http";
 import { registerTool, type ToolServer } from "../tool-server";
@@ -44,13 +44,17 @@ async function mutationStatus(
     return releaseControlSuccess("mutations.status", { project_ref: ref, mutation: readback.mutation });
 }
 
-export function registerMutationTools(server: ToolServer, http: HttpTransport): void {
+export function registerMutationTools(
+    server: ToolServer,
+    http: HttpTransport,
+    options: { projectRef?: string } = {},
+): void {
     registerTool(server, "mutations", "Durable mutation status readback", MUTATION_TOOL_SCHEMA,
-        (args) => mutationStatus(http, args));
+        (args) => mutationStatus(http, args.ref === undefined && options.projectRef ? { ...args, ref: options.projectRef } : args));
 }
 
 const MUTATION_TOOL_SCHEMA = {
     action: withDescription(stringEnum(["status"]), "Action"),
-    ref: withDescription(Type.String(), "[status] Project ref"),
+    ref: optional(Type.String(), "[status] Project ref (defaults to linked project)"),
     mutation_id: withDescription(Type.String(), "[status] Client mutation UUID"),
 };

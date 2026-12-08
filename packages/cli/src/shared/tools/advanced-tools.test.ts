@@ -284,7 +284,7 @@ describe("edge_functions CLI tool", () => {
     });
 
     test.each([
-        ["elysia", "elysia", "2.0.0-rc.6"],
+        ["elysia", "elysia", "2.0.0-rc.7"],
         ["hono", "hono", "^4.13.5"],
     ] as const)("scaffolds installable %s functions", async (framework, dependency, version) => {
         const root = mkdtempSync(join(tmpdir(), `supacloud-${framework}-scaffold-`));
@@ -2337,6 +2337,107 @@ describe("secrets CLI tool", () => {
             "from-env": "API_KEY",
         })).rejects.toThrow("'--from-env' cannot be combined with '--secrets'");
         expect(requestCount).toBe(0);
+    });
+
+    test("secrets put reads from stdin without echoing the secret value", async () => {
+        const calls: Array<{ path: string; body: unknown }> = [];
+        const tools = new Map<string, (args: Record<string, unknown>) => Promise<{ content: Array<{ type: "text"; text: string }> }>>();
+        registerAdvancedTools({
+            tool(name, _desc, _schema, cb) {
+                tools.set(name, cb as (args: Record<string, unknown>) => Promise<{ content: Array<{ type: "text"; text: string }> }>);
+            },
+        }, {
+            post: async (path: string, body: unknown) => {
+                calls.push({ path, body });
+                return { ok: true, status: 200, data: {} };
+            },
+        } as never, {}, {
+            projectRef: "proj_put",
+            readStdin: async () => "super-secret-value-123\n",
+        });
+
+        const res = await tools.get("secrets")!({ action: "put", name: "OPENAI_API_KEY" });
+        expect(res.content[0].text).toContain("OPENAI_API_KEY");
+        expect(res.content[0].text).not.toContain("super-secret-value-123");
+        expect(calls).toEqual([{
+            path: "/v1/projects/proj_put/secrets",
+            body: [{ name: "OPENAI_API_KEY", value: "super-secret-value-123" }],
+        }]);
+    });
+
+    test("secrets bulk parses .dev.vars and JSON files without echoing secret values", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "supacloud-secrets-bulk-"));
+        try {
+            const devVarsPath = join(dir, ".dev.vars");
+            writeFileSync(devVarsPath, [
+                "# local dev secrets",
+                "export JWT_SECRET=\"jwt-bulk-secret\"",
+                "WEBHOOK_KEY=webhook-bulk-secret # inline comment",
+                "",
+            ].join("\n"));
+
+            const posted: unknown[] = [];
+            const tools = new Map<string, (args: Record<string, unknown>) => Promise<{ content: Array<{ type: "text"; text: string }> }>>();
+            registerAdvancedTools({
+                tool(name, _desc, _schema, cb) {
+                    tools.set(name, cb as (args: Record<string, unknown>) => Promise<{ content: Array<{ type: "text"; text: string }> }>);
+                },
+            }, {
+                post: async (_path: string, body: unknown) => {
+                    posted.push(body);
+                    return { ok: true, status: 200, data: {} };
+                },
+            } as never, {}, { projectRef: "proj_bulk", cwd: dir });
+
+            const resDotenv = await tools.get("secrets")!({ action: "bulk", file: ".dev.vars" });
+            expect(resDotenv.content[0].text).toContain("JWT_SECRET, WEBHOOK_KEY");
+            expect(resDotenv.content[0].text).not.toContain("jwt-bulk-secret");
+            expect(resDotenv.content[0].text).not.toContain("webhook-bulk-secret");
+            expect(posted[0]).toEqual([
+                { name: "JWT_SECRET", value: "jwt-bulk-secret" },
+                { name: "WEBHOOK_KEY", value: "webhook-bulk-secret" },
+            ]);
+
+            const jsonPath = join(dir, "secrets.json");
+            writeFileSync(jsonPath, JSON.stringify({ API_SECRET: "json-bulk-secret" }));
+            const resJson = await tools.get("secrets")!({ action: "bulk", file: "secrets.json" });
+            expect(resJson.content[0].text).toContain("API_SECRET");
+            expect(resJson.content[0].text).not.toContain("json-bulk-secret");
+            expect(posted[1]).toEqual([{ name: "API_SECRET", value: "json-bulk-secret" }]);
+
+            // Without --file: auto-reads .dev.vars from cwd
+            const resDefault = await tools.get("secrets")!({ action: "bulk" });
+            expect(resDefault.content[0].text).toContain("from .dev.vars");
+            expect(posted[2]).toEqual([
+                { name: "JWT_SECRET", value: "jwt-bulk-secret" },
+                { name: "WEBHOOK_KEY", value: "webhook-bulk-secret" },
+            ]);
+
+            // Piped stdin JSON without --file
+            const stdinPosted: unknown[] = [];
+            const stdinTools = new Map<string, (args: Record<string, unknown>) => Promise<{ content: Array<{ type: "text"; text: string }> }>>();
+            registerAdvancedTools({
+                tool(name, _desc, _schema, cb) {
+                    stdinTools.set(name, cb as (args: Record<string, unknown>) => Promise<{ content: Array<{ type: "text"; text: string }> }>);
+                },
+            }, {
+                post: async (_path: string, body: unknown) => {
+                    stdinPosted.push(body);
+                    return { ok: true, status: 200, data: {} };
+                },
+            } as never, {}, {
+                projectRef: "proj_bulk",
+                cwd: dir,
+                readStdin: async () => "STDIN_SECRET=from-pipe\n",
+            });
+            const resStdin = await stdinTools.get("secrets")!({ action: "bulk" });
+            expect(resStdin.content[0].text).toContain("STDIN_SECRET");
+            expect(resStdin.content[0].text).toContain("from <stdin>");
+            expect(resStdin.content[0].text).not.toContain("from-pipe");
+            expect(stdinPosted[0]).toEqual([{ name: "STDIN_SECRET", value: "from-pipe" }]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
 

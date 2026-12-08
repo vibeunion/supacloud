@@ -35,6 +35,7 @@ export interface ProjectConfig {
     graphql: GraphqlOptions
     identityModule?: string
     migrationBindings?: { manifest: string; environment: string; projectRef: string }
+    devSeedUsers?: string[]
   }
   /** the [auth] slice: settings, redirects, sessions, rate limits, OAuth */
   auth: AuthConfig
@@ -153,6 +154,7 @@ function readLite(root: ConfigTable, mode: RuntimeMode): ProjectConfig['lite'] {
       slowQueryThresholdMs: getInt(graphql, 'slow_query_threshold_ms'),
     },
     identityModule: getString(tableAt(root, 'lite.identity'), 'module'),
+    devSeedUsers: getStringArray(tableAt(root, 'lite.dev'), 'seed_users'),
   }
   for (const key of ['max_request_body_bytes', 'statement_timeout_ms', 'slow_query_threshold_ms']) {
     const value = graphql?.values.get(key)

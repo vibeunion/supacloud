@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { canPromptInteractively } from "./index";
 import { cliToolResultIsError } from "./shared/cli";
 import { createFrontendTarZstd } from "@supacloud/delivery/frontend-archive";
 import packageMetadata from "../package.json" with { type: "json" };
@@ -24,6 +25,7 @@ const CONTEXT_KEYS = new Set([
     "SUPACLOUD_APPLICATION_CONFIGURATION_PATH",
     "SUPACLOUD_APPLICATION_CONFIGURATION_ID",
     "SUPACLOUD_APPLICATION_MANIFEST_PATH",
+    "SUPACLOUD_CONFIG_DIR",
 ]);
 
 const servers: Array<{ stop(closeActiveConnections?: boolean): void }> = [];
@@ -50,7 +52,9 @@ afterEach(() => {
 });
 
 function cleanEnvironment(overrides: Record<string, string> = {}): Record<string, string> {
-    const env: Record<string, string> = {};
+    const env: Record<string, string> = {
+        SUPACLOUD_CONFIG_DIR: join(tmpdir(), "supacloud-cli-test-isolated-config"),
+    };
     for (const [key, value] of Object.entries(process.env)) {
         if (value !== undefined && !CONTEXT_KEYS.has(key)) env[key] = value;
     }
@@ -3787,4 +3791,149 @@ describe("supacloud process contract", () => {
             expect(response.stdout).not.toMatch(/"ok"\s*:\s*true/);
         },
     );
+
+    test("supports link + stored credentials + upward root discovery + zero-flag project commands from subdirectories", async () => {
+        const workspace = mkdtempSync(join(tmpdir(), "supacloud-wrangler-ux-"));
+        const configDir = mkdtempSync(join(tmpdir(), "supacloud-wrangler-cfg-"));
+        const nestedDir = join(workspace, "apps", "web", "src");
+        mkdirSync(nestedDir, { recursive: true });
+        temporaryDirectories.push(workspace, configDir);
+
+        const seenPaths: string[] = [];
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch(request) {
+                const url = new URL(request.url);
+                seenPaths.push(url.pathname);
+                if (url.pathname === "/health") return Response.json({ status: "ok" });
+                if (url.pathname === "/auth/cli/session") {
+                    return Response.json({
+                        authenticated: true,
+                        kind: "cli_session",
+                        username: "admin",
+                        scope: "project",
+                        project_ref: "proj_ux",
+                        label: "dev",
+                        expires_at: "2027-01-01T00:00:00.000Z",
+                    });
+                }
+                if (url.pathname === "/v1/projects/proj_ux/health") {
+                    return Response.json({ status: "healthy" });
+                }
+                if (url.pathname === "/v1/projects/proj_ux/secrets") {
+                    return Response.json([{ name: "API_KEY", value: "********" }]);
+                }
+                if (url.pathname === "/v1/projects/proj_ux/secrets/OLD_KEY" && request.method === "DELETE") {
+                    return Response.json({ deleted: true });
+                }
+                if (url.pathname === "/v1/projects/proj_ux/functions") {
+                    return Response.json([]);
+                }
+                if (url.pathname === "/v1/projects/proj_ux/logs") {
+                    return Response.json([{ id: "log-1", message: "ok" }]);
+                }
+                return Response.json({ error: "not found" }, { status: 404 });
+            },
+        });
+        servers.push(server);
+
+        const apiUrl = `http://127.0.0.1:${server.port}`;
+        const envOverrides = { SUPACLOUD_CONFIG_DIR: configDir };
+
+        // Save token via login --token-stdin subprocess
+        const loginProc = Bun.spawn(
+            [process.execPath, join(PACKAGE_ROOT, "src/index.ts"), "login", "--url", apiUrl, "--token-stdin", "--format", "json"],
+            {
+                cwd: workspace,
+                env: cleanEnvironment(envOverrides),
+                stdin: new TextEncoder().encode("sc_cli_ux_token_0123456789abcdef\n"),
+                stdout: "pipe",
+                stderr: "pipe",
+            },
+        );
+        const [loginCode, loginOut] = await Promise.all([
+            loginProc.exited,
+            new Response(loginProc.stdout).text(),
+        ]);
+        expect(loginCode).toBe(0);
+        expect(JSON.parse(loginOut)).toMatchObject({ ok: true, projectRef: "proj_ux" });
+
+        // Link workspace directory
+        const linkRes = await runProjectCli(["link", "--ref", "proj_ux", "--format", "json"], envOverrides, workspace);
+        expect(linkRes.exitCode).toBe(0);
+
+        // From a nested subdirectory, run whoami, status, secrets list, and edge_functions list with ZERO env vars or --ref!
+        const whoamiRes = await runProjectCli(["whoami", "--format", "json"], envOverrides, nestedDir);
+        expect(whoamiRes.exitCode).toBe(0);
+        expect(JSON.parse(whoamiRes.stdout)).toMatchObject({ authenticated: true, projectRef: "proj_ux" });
+
+        const statusRes = await runProjectCli(["status"], envOverrides, nestedDir);
+        expect(statusRes.exitCode).toBe(0);
+        expect(JSON.parse(statusRes.stdout)).toMatchObject({ projectRef: "proj_ux", environment: "test" });
+
+        const secretsRes = await runProjectCli(["secrets", "list"], envOverrides, nestedDir);
+        expect(secretsRes.exitCode).toBe(0);
+        expect(JSON.parse(secretsRes.stdout)).toEqual([{ name: "API_KEY", value: "********" }]);
+
+        const fnRes = await runProjectCli(["edge_functions", "list"], envOverrides, nestedDir);
+        expect(fnRes.exitCode).toBe(0);
+        const logsRes = await runProjectCli(["logs", "database", "-n", "10"], envOverrides, nestedDir);
+        expect(logsRes.exitCode).toBe(0);
+        const delRes = await runProjectCli(["secrets", "delete", "OLD_KEY"], envOverrides, nestedDir);
+        expect(delRes.exitCode).toBe(0);
+        const openRes = await runProjectCli(["open", "logs", "--print", "--format", "json"], envOverrides, nestedDir);
+        expect(openRes.exitCode).toBe(0);
+        expect(JSON.parse(openRes.stdout)).toMatchObject({
+            ok: true,
+            url: `${apiUrl}/project/proj_ux/logs`,
+            section: "logs",
+            opened: false,
+        });
+        expect(seenPaths).toContain("/v1/projects/proj_ux/secrets");
+        expect(seenPaths).toContain("/v1/projects/proj_ux/secrets/OLD_KEY");
+        expect(seenPaths).toContain("/v1/projects/proj_ux/functions");
+        expect(seenPaths).toContain("/v1/projects/proj_ux/logs");
+
+        const envUseRes = await runProjectCli(["env", "use", "staging", "--root", workspace, "--format", "json"], envOverrides, nestedDir);
+        expect(envUseRes.exitCode).toBe(0);
+        expect(JSON.parse(envUseRes.stdout)).toMatchObject({ ok: true, environment: "staging" });
+        const envUseReset = await runProjectCli(["env", "use", "test", "--root", workspace, "--format", "json"], envOverrides, nestedDir);
+        expect(envUseReset.exitCode).toBe(0);
+
+        const completionRes = await runProjectCli(["completion", "zsh"], envOverrides, nestedDir);
+        expect(completionRes.exitCode).toBe(0);
+        expect(completionRes.stdout).toContain("#compdef supacloud");
+
+        // -e shorthand enforces production confirmation
+        writeFileSync(join(workspace, ".env.supacloud.production"), [
+            "SUPACLOUD_ENV=production",
+            `SUPACLOUD_API_URL=${apiUrl}`,
+            "SUPACLOUD_API_TOKEN=prod-token",
+            "SUPACLOUD_PROJECT_REF=prod-ux",
+        ].join("\n") + "\n");
+        const prodBlocked = await runProjectCli(["-e", "production", "project", "pause"], envOverrides, nestedDir);
+        expect(prodBlocked.exitCode).toBe(1);
+        expect(prodBlocked.stderr).toContain("--confirm-production prod-ux");
+
+        const logoutRes = await runProjectCli(["logout", "--format", "json"], envOverrides, nestedDir);
+        expect(logoutRes.exitCode).toBe(0);
+        expect(JSON.parse(logoutRes.stdout)).toMatchObject({ ok: true, removed: true });
+    }, 25_000);
+
+    test("interactive TTY auto-prompt gates out CI, JSON, --env-file, and local commands", () => {
+        expect(canPromptInteractively({ args: ["project", "get"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["logs"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["env", "pull"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["deploy"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["completion", "zsh"], isTty: true, env: {} })).toBe(false);
+
+        expect(canPromptInteractively({ args: ["project", "get"], isTty: false, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["project", "get"], isTty: true, env: { CI: "true" } })).toBe(false);
+        expect(canPromptInteractively({ args: ["project", "get"], isTty: true, env: {}, envFile: ".env" })).toBe(false);
+        expect(canPromptInteractively({ args: ["project", "get", "--format", "json"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["login"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["env", "list"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["deploy", "init"], isTty: true, env: {} })).toBe(false);
+    });
 });

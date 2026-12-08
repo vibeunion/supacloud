@@ -28,6 +28,13 @@ import type { RuntimeMode } from './runtime/functions/profile.js'
 import type { GraphqlOptions } from './runtime/graphql.js'
 import { createExternalAuthProxy } from './runtime/auth/proxy.js'
 import type { SeedOptions } from './runtime/node/project.js'
+import { isNetworkExposed } from './runtime/security.js'
+import {
+  createControlRpcHandler,
+  mintDevAuthTokensOnBackend,
+  removeControlChannel,
+  writeControlChannel,
+} from './control-rpc.js'
 
 const RESET_INITIALIZATION_ERROR = 'db reset requires initialized state; run "supacloud-lite migrate" first'
 const RESET_INVALID_SECRETS_ERROR = 'db reset requires a valid project secrets marker; restore the state before retrying'
@@ -565,17 +572,72 @@ function createStorageDriver(
   return new FsStorageDriver(storageDir)
 }
 
+export async function reloadProjectFunctions(project: ProjectBackend): Promise<string[]> {
+  const config = loadProjectConfig(project.paths.projectDir, process.env, project.config.lite.runtimeMode)
+  const functions = await loadFunctions(project.paths.projectDir, config.functions, config.lite.runtimeMode)
+  const functionEnv = liteFunctionRuntimeEnv(project.port, await loadFunctionEnv(project.paths.projectDir))
+  const verifyJwt = Object.fromEntries(
+    Object.entries(config.functions).map(([name, functionOptions]) => [name, functionOptions.verifyJwt !== false])
+  )
+  project.backend.reloadFunctions(functions, functionEnv, verifyJwt)
+  project.config = config
+  project.functionNames = [...functions.keys()]
+  return project.functionNames
+}
+
 export async function startProjectServer(options: ProjectRuntimeOptions = {}): Promise<RunningProjectServer> {
   const resolvedOptions = options.port === 0 ? { ...options, port: await findEphemeralPort(options.host) } : options
   const project = await createProjectBackend({ ...resolvedOptions, startRuntimeServices: true })
   try {
-    const beforeRequest = options.externalAuthProxyIssuer
+    const authProxy = options.externalAuthProxyIssuer
       ? createExternalAuthProxy({
           issuer: options.externalAuthProxyIssuer,
           allowedRedirectOrigins: options.externalAuthProxyRedirectOrigins,
         })
       : undefined
+    const controlToken = !isNetworkExposed(project.host) && !resolvedOptions.memory ? randomHex(32) : undefined
+    let controlHandler: ((request: Request) => Promise<Response | null>) | undefined
+    const beforeRequest = (authProxy || controlToken)
+      ? async (request: Request): Promise<Response | null> => {
+          if (controlHandler) {
+            const rpcRes = await controlHandler(request)
+            if (rpcRes) return rpcRes
+          }
+          if (authProxy) {
+            const proxyRes = await authProxy(request)
+            if (proxyRes) return proxyRes
+          }
+          return null
+        }
+      : undefined
     const server = await serveBun(project.backend, { host: project.host, port: project.port, beforeRequest })
+    if (controlToken) {
+      controlHandler = createControlRpcHandler({
+        project,
+        host: project.host,
+        url: server.url,
+        token: controlToken,
+      })
+      await writeControlChannel(project.paths, server.url, controlToken)
+    }
+    const seedUsers = project.config.lite.devSeedUsers
+    if (
+      seedUsers?.length &&
+      project.config.lite.runtimeMode === 'development' &&
+      !isNetworkExposed(project.host) &&
+      project.config.auth.enabled !== false &&
+      !options.externalIdentity &&
+      !options.identityModule &&
+      !project.config.lite.identityModule
+    ) {
+      const seeded = await mintDevAuthTokensOnBackend({
+        project,
+        url: server.url,
+        host: project.host,
+        users: seedUsers,
+      })
+      options.log?.(`[dev] seeded auth users: ${seeded.users.map((u) => u.email).join(', ')}`)
+    }
     let closePromise: Promise<void> | null = null
     return {
       ...project,
@@ -585,10 +647,17 @@ export async function startProjectServer(options: ProjectRuntimeOptions = {}): P
       close: () => {
         closePromise ??= (async () => {
           let firstError: unknown
+          if (controlToken) {
+            try {
+              await removeControlChannel(project.paths, controlToken)
+            } catch (error) {
+              firstError = error
+            }
+          }
           try {
             await server.close()
           } catch (error) {
-            firstError = error
+            firstError ??= error
           }
           try {
             await project.backend.close()

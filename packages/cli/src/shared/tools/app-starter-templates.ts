@@ -1,10 +1,16 @@
 import starterMetadata from "./starter-metadata.json" with { type: "json" };
 import { STARTER_ENVIRONMENT, STARTER_ENVIRONMENT_TEST } from "./app-starter-environment";
 
-const { compiler: compilerMetadata, app: appMetadata, elysia: elysiaMetadata } = starterMetadata.packages;
+const {
+  compiler: compilerMetadata,
+  app: appMetadata,
+  elysia: elysiaMetadata,
+  commands: commandsMetadata,
+  contracts: contractsMetadata,
+} = starterMetadata.packages;
 
 /** Canonical init templates. Unknown values fail closed. */
-export const STARTER_TEMPLATES = ["minimal", "client", "command", "model-command"] as const;
+export const STARTER_TEMPLATES = ["minimal", "client", "command", "model-command", "fullstack"] as const;
 export type StarterTemplate = (typeof STARTER_TEMPLATES)[number];
 
 /** Forced vibecoding default: compiler, Elysia, and @supacloud/app. */
@@ -50,6 +56,35 @@ function assertNeverTemplate(value: never): never {
 }
 
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+
+/** Bridge generated app projects with SupaCloud Lite + AppHost single-command local stack. */
+export function liteBridgeFiles(name: string): Record<string, string> {
+  return {
+    "supabase/config.toml": [
+      `project_id = ${JSON.stringify(name)}`,
+      "",
+      "[api]",
+      'schemas = ["public"]',
+      "",
+      "[auth]",
+      "enabled = true",
+      "",
+      "[db.seed]",
+      "enabled = true",
+      "",
+    ].join("\n"),
+    "supabase/migrations/.gitkeep": "",
+    "supacloud.apphost.json": json({
+      services: [
+        {
+          name: "api",
+          command: "bun",
+          args: ["run", "dev"],
+        },
+      ],
+    }),
+  };
+}
 
 const DEV_SCRIPT = `import { watchProject, compileOptionsFromConfig, loadSupacloudConfig } from "@supacloud/compiler";
 
@@ -192,6 +227,7 @@ export function createCompiledModules(): never {
 
 export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDependencies): Record<string, string> {
   return {
+    ...liteBridgeFiles(name),
     "package.json": json({
       name, version: "0.0.0", private: true, type: "module",
       engines: { bun: ">=1.4.5" },
@@ -203,6 +239,7 @@ export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDepen
         check: "bun run compile && bun run check:generated && bun run typecheck && bun run test",
         test: "bun run compile && bun --no-env-file scripts/environment.ts test bun test",
         dev: "bun --no-env-file scripts/environment.ts development bun scripts/dev.ts",
+        "dev:stack": "supacloud dev",
         build: "bun run compile && bun run typecheck && bun build src/application.ts --target bun --minify --outdir output/supacloud",
         "env:development": "bun --no-env-file scripts/environment.ts development",
         "env:test": "bun --no-env-file scripts/environment.ts test",
@@ -211,9 +248,12 @@ export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDepen
       },
       dependencies: {
         "@supacloud/app": `^${appMetadata.version}`,
+        "@supacloud/commands": `^${commandsMetadata.version}`,
+        "@supacloud/contracts": `^${contractsMetadata.version}`,
         "@supacloud/elysia": `^${elysiaMetadata.version}`,
-        effect: "4.0.5",
-        elysia: "2.0.0-rc.6",
+        effect: "4.2.0",
+        elysia: "2.0.0-rc.7",
+        typebox: "1.4.7",
         ...sdkDependencies,
       },
       devDependencies: {
@@ -235,7 +275,7 @@ export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDepen
       include: ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "generated/**/*.ts", "supacloud.config.ts"],
     }),
     "bunfig.toml": "env = false\n",
-    ".gitignore": ["node_modules/", "dist/", "output/supacloud/", ".env", ".env.*", "!.env.*.example", "!.env.test", ""].join("\n"),
+    ".gitignore": ["node_modules/", "dist/", "output/supacloud/", ".supacloud-lite/", ".env", ".env.*", "!.env.*.example", "!.env.test", ""].join("\n"),
     ".env.development.example": "APP_ENV=development\nPORT=3000\n",
     ".env.test": "APP_ENV=test\n",
     ".env.staging.example": "APP_ENV=staging\n# Inject credentials using the deployment platform.\n",
@@ -402,26 +442,67 @@ export class AppModule {}
     "scripts/sandbox.ts": `import { createMemorySandbox } from "@supacloud/elysia";
 import { createCompiledModules } from "../generated/application";
 
-export function createDemo() {
+export function createDemo(deps?: Record<string, unknown>) {
   if (process.env["APP_ENV"] !== "development" && process.env["APP_ENV"] !== "test") {
     throw new Error("Local adapters are restricted to development and test");
   }
-  return createMemorySandbox({ modules: createCompiledModules() });
+  return createMemorySandbox({
+    modules: createCompiledModules(),
+    identity: { authenticated: true, subject: "local-demo" },
+    memoryGovernance: true,
+    ...(deps ? { deps } : {}),
+  });
+}
+`,
+    "zenstack/schema.zmodel": `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+plugin policy {
+  provider = "@zenstackhq/plugin-policy"
+}
+
+type Principal {
+  id String
+  tenantId String
+  @@auth()
+}
+
+enum ItemState {
+  draft
+  approved
+}
+
+model Item {
+  id String @id
+  tenantId String @map("tenant_id")
+  ownerId String @map("owner_id")
+  title String
+  state ItemState @default(draft)
+  version Int @default(1)
+  @@map("items")
+  @@allow("read", auth() != null && tenantId == auth().tenantId)
+  @@allow("create", auth() != null && tenantId == auth().tenantId)
+  @@allow("update", auth() != null && tenantId == auth().tenantId)
 }
 `,
     "AGENTS.md": `# Application changes
 
 - Business code and its tests belong in src/features/<feature>.
+- Define domain tables and RLS policies once in \`zenstack/schema.zmodel\`, then scaffold 3+1 model-backed slices with \`supacloud app generate --kind slice --model <Model> --permission <perm>\`.
+- Reuse \`STANDARD_GOVERNANCE_ERRORS\` and \`mapGovernanceError\` from \`@supacloud/app/core\`, plus \`ModelCommand\` from \`@supacloud/commands\` and \`generated/models.schema.ts\` / \`generated/tx.ts\`.
 - Use @supacloud/app/core for metadata; keep UI in the selected frontend framework.
 - Reuse @supacloud/js and the existing Supabase session for platform access.
 - Ordinary reads use the RLS-protected Supabase client. GraphQL is opt-in.
 - Cross-table business writes require trusted authorization, transactions,
   idempotency and audit. Never put service-role or Management tokens in a browser.
 - Do not edit generated/. Do not rewrite historical migrations.
-- Start with \`supacloud app context --format json\` and \`supacloud app doctor --format json\`.
+- Start with \`supacloud dev\` (full-stack Lite + Studio + AppHost), \`supacloud app context --format json\` and \`supacloud app doctor --format json\`.
   Do not scan the whole repository first or treat generated/ as source.
-- Apply only reviewed diagnostic fixes with \`supacloud app fix --fix <file>\`, then
-  re-run check and doctor. Never weaken compiler governance to hide a diagnostic.
+- Preview and apply reviewed diagnostic fixes with \`supacloud app doctor --format json > doctor.json\`
+  and \`supacloud app fix --from-doctor doctor.json --fix-index <n>\`, then re-run check and doctor.
+  Never weaken compiler governance to hide a diagnostic.
 - Run the directly related single test file and git diff --check for daily changes.
 - Use \`supacloud app verify-plan --target <module>\` to inspect the focused verification plan.
 - Do not introduce another workflow engine, DI container or session store.
@@ -439,7 +520,8 @@ client remains \`@supabase/supabase-js\` inside this project. Use
 bun install
 bun run compile
 bun test src/features/health/health.test.ts
-bun run dev
+bun run dev        # app server only (127.0.0.1:3000)
+supacloud dev      # unified full-stack local dev (Lite DB/Auth/Storage/Functions + Studio + AppHost)
 \`\`\`
 
 The local server binds to 127.0.0.1:3000 and exposes GET /health.
@@ -450,8 +532,11 @@ Memory adapters are local-only; this is not production identity or persistence.
 
 Keep code, contracts and tests in src/features/<feature>; register modules in
 src/app.module.ts. Use @supacloud/app/core, not a frontend compatibility API.
-Use app generate --kind resource for an authorized read-port skeleton.
-It fails closed until the application supplies its data adapter.
+For ZModel-backed slices, run \`supacloud app generate --kind slice --model <Model> --permission <perm>\`
+so contracts pick directly from \`generated/models.schema.ts\`, commands extend \`ModelCommand\`
+with typed \`generated/tx.ts\`, and routes reuse \`STANDARD_GOVERNANCE_ERRORS\`.
+Use \`app generate --kind resource\` when you need an explicit read-port skeleton without a model.
+Both fail closed until the application supplies its data or command adapter.
 
 ## Frontend and database
 

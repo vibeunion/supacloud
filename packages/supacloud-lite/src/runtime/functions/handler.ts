@@ -184,6 +184,15 @@ export class FunctionsHandler {
     this.functions.set(name, fn)
   }
 
+  /** Replace the full function registry (used by dev hot-reload). */
+  replaceAll(functions: Map<string, FunctionRegistryValue>, env?: FunctionContext['env']): void {
+    if (this.mode === 'strict') {
+      for (const entry of functions.values()) strictFunction(normalizeEntry(entry))
+    }
+    this.functions = new Map(functions)
+    if (env) this.env = env
+  }
+
   /** Names of all registered functions. */
   list(): string[] {
     return [...this.functions.keys()]

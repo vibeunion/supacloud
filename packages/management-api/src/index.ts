@@ -837,6 +837,7 @@ export async function registerAllRoutes(): Promise<AnyElysia> {
     scheduledFunctionRoutes,
     projectMutationRoutes,
     branchRoutes,
+    agentWorkbenchRoutes,
     pgMetaRoutes,
     storageS3Routes,
     autoBranchingRoutes,
@@ -979,6 +980,7 @@ export async function registerAllRoutes(): Promise<AnyElysia> {
       .use(scheduledFunctionRoutes)
       .use(projectMutationRoutes)
       .use(branchRoutes)
+      .use(agentWorkbenchRoutes)
       .use(pgMetaRoutes)
       .use(autoBranchingRoutes)
       .use(projectRbacRoutes)

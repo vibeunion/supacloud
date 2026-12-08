@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
 import { compileProject } from "@supacloud/compiler";
+import { findProjectConfigFile, parseJsonc } from "../jsonc";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolServer } from "../tool-server";
@@ -72,17 +73,17 @@ async function runProcess(executable: string, args: string[], cwd: string): Prom
 }
 
 async function readProjectConfig(root: string): Promise<ProjectConfig> {
-    const file = join(root, "supacloud.json");
-    if (!existsSync(file)) return {};
+    const file = findProjectConfigFile(root);
+    if (!file) return {};
     try {
-        const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+        const parsed: unknown = parseJsonc(await readFile(file, "utf8"));
         if (parsed && typeof parsed === "object" && "dev" in parsed && parsed.dev
             && typeof parsed.dev === "object" && "database" in parsed.dev) {
             throw new Error("dev.database was removed; use db:plan/db:apply through the Management API");
         }
         return parsed && typeof parsed === "object" ? parsed as ProjectConfig : {};
     } catch (error) {
-        throw new Error(`Invalid supacloud.json: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(`Invalid supacloud configuration: ${error instanceof Error ? error.message : String(error)}`);
     }
 }
 
@@ -232,7 +233,7 @@ async function syncOnce(args: Record<string, unknown>, options: RemoteDevToolOpt
 }
 
 export function registerRemoteDevTools(server: ToolServer, options: RemoteDevToolOptions = {}): void {
-    registerTool(server, "dev", "Remote test-server development sync. It never targets production and never syncs secrets.", remoteDevToolSchema, async (args) => {
+    registerTool(server, "remote-dev", "Remote test-server SSH/rsync development sync. It never targets production and never syncs secrets.", remoteDevToolSchema, async (args) => {
         if (["production", "prod"].includes((options.environment || "").toLowerCase())) throw new Error("Remote dev mode is forbidden for production environments");
         if (args.action === "status") {
             const root = resolve(String(args.project_dir || options.cwd || process.cwd()));

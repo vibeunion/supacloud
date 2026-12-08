@@ -86,7 +86,9 @@ function authMutationResult(response: HttpResult<unknown>, successMessage: strin
 }
 
 function requiredRef(candidate: unknown): string {
-    if (typeof candidate !== "string" || !candidate.trim()) throw new Error("'ref' is required");
+    if (typeof candidate !== "string" || !candidate.trim()) {
+        throw new Error("'ref' is required. Run `supacloud link` or pass --ref <project-ref>.");
+    }
     return projectRefPathSegment(candidate.trim(), "Auth");
 }
 
@@ -416,7 +418,12 @@ function formatProviders(data: unknown): string {
     return out;
 }
 
-export function registerAuthTools(server: ToolServer, http: HttpTransport): void {
+export function registerAuthTools(
+    server: ToolServer,
+    http: HttpTransport,
+    options: { projectRef?: string } = {},
+): void {
+    const defaultRef = options.projectRef;
     registerTool(server,
         "auth",
         `Auth & OAuth provider management, controlled user lookup, and login-link generation.
@@ -431,7 +438,7 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                 "get_config", "update_config",
                 "get_oauth_server", "migrate_oauth_server",
             ]), "Action to perform"),
-            ref: optional(Type.String(), "Project ref (required for most actions)"),
+            ref: optional(Type.String(), defaultRef ? "Project ref (defaults to linked project)" : "Project ref (required for most actions)"),
             user_id: optional(Type.String(), "[get_user] Exact auth user UUID"),
             page: optional(Type.Integer({ minimum: 1 }), "[list_users] 1-based page"),
             per_page: optional(Type.Integer({ minimum: 1, maximum: 100 }), "[list_users] Users per page (1-100)"),
@@ -451,9 +458,13 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
             allow_dynamic_registration: optional(Type.Boolean(), "[migrate_oauth_server] Enable dynamic client registration"),
             authorization_path: optional(Type.String(), "[migrate_oauth_server] Hosted OAuth authorization path"),
         },
-        async (args) => {
+        async (rawArgs) => {
+            const resolvedRef = typeof rawArgs.ref === "string" && rawArgs.ref.trim() ? rawArgs.ref : defaultRef;
+            const args = rawArgs.action === "supported_providers" || rawArgs.ref !== undefined || !resolvedRef
+                ? rawArgs
+                : { ...rawArgs, ref: resolvedRef };
             const { action, ref, provider, client_id, client_secret, redirect_uri, url, app_id, app_secret, config } = args;
-            const need = (f: string) => { if (!ref) throw new Error(`'ref' required for '${action}'`); };
+            const need = (f: string) => { if (!ref) throw new Error(`'${f}' required for '${action}'`); };
             const ok = (res: HttpResult<unknown>) => res.ok ? JSON.stringify(res.data, null, 2) : `❌ Failed (${res.status}): ${JSON.stringify(res.data)}`;
 
             let text: string;

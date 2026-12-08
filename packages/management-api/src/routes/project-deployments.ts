@@ -130,7 +130,7 @@ export function createProjectDeploymentRoutes(
 ) {
   const authorize = auth.authorize ?? requireProjectOrAdminAuth;
   const principalFor = auth.principal ?? getVerifiedRequestPrincipal;
-  // Elysia 2.0.0-rc.6 strips unknown keys unless normalization is off.
+  // Elysia 2.0.0-rc.7 strips unknown keys unless normalization is off.
   // Closed schemas must reject the legacy `web` field instead of accepting it.
   return new Elysia({
     prefix: "/v1/projects/:ref/environments/:environmentId/deployments",

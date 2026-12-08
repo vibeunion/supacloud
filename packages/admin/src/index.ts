@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
 import { resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { realpathSync } from "node:fs";
 import { cliToolResultIsError, runCli } from "./shared/cli";
-import { resolveSupaCloudContext, type ResolvedContext } from "./shared/context";
+import { findAdminProjectRoot, resolveSupaCloudContext, type ResolvedContext } from "./shared/context";
 import { parseGlobalAdminOptions } from "./shared/global-options";
+import { registerAdminAuthTools, runAdminLoginAction } from "./shared/tools/admin-auth-tools";
 import { authorizeExecution, validateExecutionPolicyCoverage } from "./shared/execution-policy";
 import { HttpTransport } from "./shared/transports/http";
 import { SshTransport } from "./shared/transports/ssh";
@@ -14,6 +16,7 @@ import { registerAdvancedTools } from "./shared/tools/advanced-tools";
 import { registerAdminProjectCliTools } from "./shared/tools/project-cli-tools";
 import { registerGatewayTools } from "./shared/tools/gateway-tools";
 import { registerFrontendTools } from "./shared/tools/frontend-tools";
+import { registerAdminCompletionTools } from "./shared/tools/completion-tools";
 import { parseToolArguments, type ToolInvocation, type ToolServer, type ToolSchema } from "@supacloud/cli/tool-runtime";
 import packageMetadata from "../package.json" with { type: "json" };
 
@@ -60,15 +63,15 @@ function unavailableAdminSchemas(): Record<"project" | "platform" | "gateway" | 
 function registerUnavailableAdminTools(tools: ToolMap): void {
     const schemas = unavailableAdminSchemas();
     tools.project = unavailableTool(schemas.project,
-        "⚠️ Project lifecycle commands require SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN.");
+        "⚠️ Project lifecycle commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
     tools.platform = unavailableTool(schemas.platform,
-        "⚠️ Platform commands require SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN.");
+        "⚠️ Platform commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
     tools.ssh = unavailableTool(schemas.ssh,
         "⚠️ SSH commands require SUPACLOUD_HOST, SSH credentials, and SUPACLOUD_SSH_HOST_FINGERPRINT.");
     tools.gateway = unavailableTool(schemas.gateway,
-        "⚠️ Gateway / Caddy commands require SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN (admin privileges).");
+        "⚠️ Gateway / Caddy commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
     tools.frontend = unavailableTool(schemas.frontend,
-        "⚠️ Frontend commands require SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN.");
+        "⚠️ Frontend commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
 }
 
 function printHelp(context = resolveSupaCloudContext()) {
@@ -87,12 +90,19 @@ USAGE
 
 GLOBAL FLAGS
 
-  --env <name>                    Load .env.supacloud.<name> from the current directory.
+  -e, --env <name>                Load stored profile or .env.supacloud.<name> from the project root.
   --env-file <path>               Load an exact file that declares SUPACLOUD_ENV.
   --confirm-production <target>   Confirm the exact production project or platform target.
 
-  Global flags may appear before or after the command. --env and --env-file are
+  Global flags may appear before or after the command. -e / --env and --env-file are
   mutually exclusive, and a selected source is never mixed with another source.
+
+AUTHENTICATION
+
+  supacloud-admin login [--url https://studio.example.com] [--device] [--token-stdin]
+  supacloud-admin whoami [--all]
+  supacloud-admin logout [--all]
+  supacloud-admin completion <bash|zsh|fish>
 
 EXPECTED CONTEXT
 
@@ -162,6 +172,8 @@ function authorizedToolMap(
 export function createAdminTools(
     context: ResolvedContext = resolveSupaCloudContext(),
     confirmProduction?: string,
+    selectedEnvironment?: string,
+    authEnv: NodeJS.ProcessEnv = process.env,
 ): ToolMap {
     const tools: ToolMap = {
         status: {
@@ -191,6 +203,13 @@ export function createAdminTools(
             }),
         },
     };
+
+    Object.assign(tools, captureTools((server) => registerAdminAuthTools(server, {
+        env: authEnv,
+        activeContext: context,
+        selectedEnvironment,
+    })));
+    Object.assign(tools, captureTools((server) => registerAdminCompletionTools(server)));
 
     registerUnavailableAdminTools(tools);
 
@@ -251,7 +270,7 @@ export function createAdminTools(
         }
     }
 
-    if (Object.keys(tools).length === 1) {
+    if (!context.host && !(context.apiUrl && context.apiToken)) {
         tools.setup_help = {
             schema: {},
             callback: async () => ({
@@ -262,7 +281,10 @@ export function createAdminTools(
                         text: [
                             "⚠️ No admin context configured.",
                             "",
-                            "Provide one or both of:",
+                            "Quick setup:",
+                            "  supacloud-admin login",
+                            "",
+                            "Or provide environment credentials:",
                             "  SUPACLOUD_HOST + SSH credentials + SUPACLOUD_SSH_HOST_FINGERPRINT",
                             "  SUPACLOUD_API_URL + SUPACLOUD_API_TOKEN",
                             "",
@@ -278,17 +300,57 @@ export function createAdminTools(
     return authorizedToolMap(tools, context, confirmProduction);
 }
 
+const ADMIN_INTERACTIVE_COMMANDS = new Set(["project", "platform", "gateway", "frontend"]);
+
+function requestsJsonOutput(args: string[]): boolean {
+    if (args.some((arg) => arg === "--format=json" || arg === "--json")) return true;
+    const idx = args.indexOf("--format");
+    return idx !== -1 && args[idx + 1] === "json";
+}
+
+export function canPromptAdminInteractively(input: {
+    args: string[];
+    envFile?: string;
+    isTty: boolean;
+    env: NodeJS.ProcessEnv;
+}): boolean {
+    if (!input.isTty) return false;
+    if (input.env.CI?.trim()) return false;
+    if (input.envFile) return false;
+    if (input.args.length === 0) return false;
+    if (input.args.includes("--help") || input.args.includes("-h") || input.args.includes("--version")) {
+        return false;
+    }
+    if (requestsJsonOutput(input.args)) return false;
+    return ADMIN_INTERACTIVE_COMMANDS.has(input.args[0] ?? "");
+}
+
+async function confirmAdminStderrPrompt(question: string): Promise<boolean> {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+        const answer = await new Promise<string>((resolvePrompt) => {
+            rl.question(question, (value) => resolvePrompt(value));
+        });
+        const normalized = answer.trim().toLowerCase();
+        return normalized === "" || normalized === "y" || normalized === "yes";
+    } finally {
+        rl.close();
+    }
+}
+
 async function main() {
     const rawArgs = process.argv.slice(2);
-    if (rawArgs.length === 1 && rawArgs[0] === "--version") {
+    if (rawArgs.length === 1 && (rawArgs[0] === "--version" || rawArgs[0] === "-v")) {
         console.log(packageMetadata.version);
         return;
     }
     const globalOptions = parseGlobalAdminOptions(rawArgs);
     const args = globalOptions.args;
-    const context = resolveSupaCloudContext(process.env, process.cwd(), {
+    const contextDirectory = findAdminProjectRoot(process.cwd(), globalOptions.environmentName);
+    let context = resolveSupaCloudContext(process.env, contextDirectory, {
         environmentName: globalOptions.environmentName,
         envFile: globalOptions.envFile,
+        allowMissingEnvironment: ["login", "logout"].includes(args[0] ?? ""),
     });
     if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
         printHelp(context);
@@ -296,8 +358,35 @@ async function main() {
         return;
     }
 
-    const cliTools = createAdminTools(context, globalOptions.confirmProduction);
-    if (args.length === 1 && cliTools[args[0]]) {
+    if (
+        canPromptAdminInteractively({
+            args,
+            envFile: globalOptions.envFile,
+            isTty: Boolean(process.stdin.isTTY && process.stderr.isTTY),
+            env: process.env,
+        })
+        && (!context.apiUrl || !context.apiToken)
+    ) {
+        if (await confirmAdminStderrPrompt("Not logged in to SupaCloud Admin CLI. Log in now? [Y/n] ")) {
+            const loginResult = await runAdminLoginAction({}, {
+                env: process.env,
+                activeContext: context,
+                selectedEnvironment: globalOptions.environmentName,
+            });
+            if (cliToolResultIsError(loginResult)) {
+                process.exitCode = 1;
+                return;
+            }
+            context = resolveSupaCloudContext(process.env, contextDirectory, {
+                environmentName: globalOptions.environmentName,
+                envFile: globalOptions.envFile,
+                allowMissingEnvironment: true,
+            });
+        }
+    }
+
+    const cliTools = createAdminTools(context, globalOptions.confirmProduction, globalOptions.environmentName, process.env);
+    if (args.length === 1 && args[0] !== "completion" && cliTools[args[0]]) {
         const toolResponse = await cliTools[args[0]].callback({});
         if (toolResponse?.content && Array.isArray(toolResponse.content)) {
             for (const chunk of toolResponse.content) {

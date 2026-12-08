@@ -3,7 +3,8 @@ import { renderApplication, writeFileIfChanged, writeRenderedApplication } from 
 import type { CheckProjectResult, CompileOptions, CompileResult, Diagnostic } from "./types";
 import { validateGraph } from "./validate";
 import { access, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { compileDataCatalog, type DataCatalogDocument } from "./data-catalog";
 import { scanGeneratedArtifacts, scanProductionSource } from "./type-safety";
 import { blocksStaticCompilation } from "./di-resolution";
 import { validateRouteContracts } from "./route-contracts";
@@ -34,6 +35,36 @@ async function renderOptionalGraphql(options: CompileOptions): Promise<GraphqlAr
   return options.graphql
     ? (await import("./graphql")).renderGraphql(options)
     : { diagnostics: [], files: {} };
+}
+
+async function loadCatalogFromZModel(
+  options: CompileOptions,
+): Promise<{ catalog?: DataCatalogDocument; diagnostics: Diagnostic[] }> {
+  if (!options.zmodel) return { diagnostics: [] };
+  const projectRoot = dirname(options.rootDir);
+  const candidate = isAbsolute(options.zmodel)
+    ? options.zmodel
+    : resolve(projectRoot, options.zmodel);
+  try {
+    const source = await readFile(candidate, "utf8");
+    const relPath = relative(projectRoot, candidate).replaceAll("\\", "/") || "schema.zmodel";
+    const catalog = await compileDataCatalog({
+      source,
+      schemaPath: relPath.startsWith("..") ? "schema.zmodel" : relPath,
+      restExecution: "postrust",
+      emitRestTypes: true,
+    });
+    return { catalog, diagnostics: [] };
+  } catch (error) {
+    return {
+      diagnostics: [{
+        severity: "error",
+        code: "zmodel-catalog-error",
+        message: error instanceof Error ? error.message : String(error),
+        file: options.zmodel,
+      }],
+    };
+  }
 }
 
 /**
@@ -79,7 +110,15 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (graphql.contract) graph.graphql = graphql.contract;
   diagnostics.push(...graphql.diagnostics);
   if (options.requireRouteContracts) diagnostics.push(...validateRouteContracts(graph));
-  const rendered = renderApplication(graph, options);
+  const zmodelLoaded = await loadCatalogFromZModel(options);
+  diagnostics.push(...zmodelLoaded.diagnostics);
+  if (zmodelLoaded.diagnostics.length > 0) {
+    return { diagnostics, graph, written: [] };
+  }
+  const rendered = renderApplication(graph, {
+    ...options,
+    ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
+  });
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
@@ -97,6 +136,10 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "permissions.ts": rendered.permissionsCode,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
+      "models.schema.ts": rendered.modelsSchemaCode,
+      "tx.ts": rendered.txCode,
+      "env.ts": rendered.envCode,
+      "feature-manifest.ts": rendered.featureManifestCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
@@ -174,7 +217,15 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (graphql.contract) graph.graphql = graphql.contract;
   diagnostics.push(...graphql.diagnostics);
   if (options.requireRouteContracts) diagnostics.push(...validateRouteContracts(graph));
-  const rendered = renderApplication(graph, options);
+  const zmodelCheckLoaded = await loadCatalogFromZModel(options);
+  diagnostics.push(...zmodelCheckLoaded.diagnostics);
+  if (zmodelCheckLoaded.diagnostics.length > 0) {
+    return { diagnostics, graph, upToDate: false, mismatches: ["ZModel catalog loading failed."] };
+  }
+  const rendered = renderApplication(graph, {
+    ...options,
+    ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
+  });
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
   }
@@ -192,6 +243,10 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "permissions.ts": rendered.permissionsCode,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
+      "models.schema.ts": rendered.modelsSchemaCode,
+      "tx.ts": rendered.txCode,
+      "env.ts": rendered.envCode,
+      "feature-manifest.ts": rendered.featureManifestCode,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false)));
@@ -217,6 +272,18 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.piiCode) {
     expectedFiles["pii.ts"] = rendered.piiCode;
+  }
+  if (rendered.modelsSchemaCode) {
+    expectedFiles["models.schema.ts"] = rendered.modelsSchemaCode;
+  }
+  if (rendered.txCode) {
+    expectedFiles["tx.ts"] = rendered.txCode;
+  }
+  if (rendered.envCode) {
+    expectedFiles["env.ts"] = rendered.envCode;
+  }
+  if (rendered.featureManifestCode) {
+    expectedFiles["feature-manifest.ts"] = rendered.featureManifestCode;
   }
 
   const mismatchResults = await Promise.all(

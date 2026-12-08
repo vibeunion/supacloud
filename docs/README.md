@@ -69,6 +69,7 @@
 - [Historical Pigsty 4.5 upgrade](./upgrade-to-pigsty-4.5.md) - Previous pin, kept for hosts moving from the 4.5 baseline
 - [Historical Pigsty 4.4 compatibility migration](./upgrade-to-pigsty-4.4.md) - Analytics and Supabase compatibility migration background
 - [PostgreSQL 4.4 Upgrade](./upgrade-postgres-docker-4.4.md) - Historical containerized PostgreSQL compatibility and major-version safety guide
+- [PostgreSQL Major Upgrade](./postgres-major-upgrade.md) - Evidence contract, Docker self-host provider, local 18-to-19 drill, and production acceptance boundary
 - [Troubleshooting Podman DNS](./troubleshooting-podman-dns.md) - Podman DNS troubleshooting
 - [AWS PrivateLink](./aws-privatelink.md) - Local single-region attachment plan. The shipped provider does not call AWS.
 

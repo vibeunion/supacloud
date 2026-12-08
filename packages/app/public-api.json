@@ -689,6 +689,11 @@
       "signature": "export declare function getSkipSelfParams(target: object): number[];"
     },
     {
+      "name": "GovernanceErrorMapping",
+      "kind": "type",
+      "signature": "export interface GovernanceErrorMapping extends EffectErrorMapping {\n    readonly retryable?: boolean;\n    readonly outcomeUnknown?: boolean;\n}"
+    },
+    {
       "name": "GuardResult",
       "kind": "type",
       "signature": "export type GuardResult = boolean | import(\"./route_pipeline\").RedirectCommand;"
@@ -1004,9 +1009,24 @@
       "signature": "export declare function makeStateKey<T>(key: string): StateKey<T>;"
     },
     {
+      "name": "mapGovernanceError",
+      "kind": "value",
+      "signature": "export declare function mapGovernanceError(error: unknown): StandardGovernanceError;"
+    },
+    {
       "name": "matchRoute",
       "kind": "value",
       "signature": "export declare function matchRoute(pattern: string, url: string, strategy?: \"full\" | \"prefix\"): RouteMatchResult;"
+    },
+    {
+      "name": "ModelCommandContext",
+      "kind": "type",
+      "signature": "export interface ModelCommandContext<TDb = unknown, TPrincipal extends ModelCommandPrincipal = ModelCommandPrincipal> {\n    readonly db: TDb;\n    readonly principal: TPrincipal;\n    readonly identity: {\n        readonly tenantId: string;\n        readonly actorId: string;\n    };\n    readonly signal: AbortSignal;\n    readonly lock: (keys: readonly string[]) => Promise<void>;\n}"
+    },
+    {
+      "name": "ModelCommandPrincipal",
+      "kind": "type",
+      "signature": "export interface ModelCommandPrincipal {\n    readonly id: string;\n    readonly tenantId: string;\n    readonly permissions?: readonly string[];\n}"
     },
     {
       "name": "Module",
@@ -1042,6 +1062,11 @@
       "name": "numberAttribute",
       "kind": "value",
       "signature": "export declare function numberAttribute(value: unknown, fallbackValue?: any): number;"
+    },
+    {
+      "name": "omitUndefined",
+      "kind": "value",
+      "signature": "export declare function omitUndefined<T extends Record<string, unknown>>(value: T): {\n    [K in keyof T]: Exclude<T[K], undefined>;\n};"
     },
     {
       "name": "OnDestroy",
@@ -1459,6 +1484,21 @@
       "signature": "export declare function SkipSelf(): ParameterDecorator;"
     },
     {
+      "name": "STANDARD_GOVERNANCE_ERRORS",
+      "kind": "value",
+      "signature": "export declare const STANDARD_GOVERNANCE_ERRORS: [{\n    readonly tag: \"AUTHENTICATION_REQUIRED\";\n    readonly status: 401;\n    readonly code: \"AUTHENTICATION_REQUIRED\";\n}, {\n    readonly tag: \"FEATURE_CONTEXT_REQUIRED\";\n    readonly status: 401;\n    readonly code: \"FEATURE_CONTEXT_REQUIRED\";\n}, {\n    readonly tag: \"PERMISSION_DENIED\";\n    readonly status: 403;\n    readonly code: \"PERMISSION_DENIED\";\n}, {\n    readonly tag: \"COMMAND_REJECTED\";\n    readonly status: 403;\n    readonly code: \"COMMAND_REJECTED\";\n}, {\n    readonly tag: \"COMMAND_INPUT_INVALID\";\n    readonly status: 400;\n    readonly code: \"COMMAND_INPUT_INVALID\";\n}, {\n    readonly tag: \"FEATURE_NOT_FOUND\";\n    readonly status: 404;\n    readonly code: \"FEATURE_NOT_FOUND\";\n}, {\n    readonly tag: \"VERSION_CONFLICT\";\n    readonly status: 409;\n    readonly code: \"VERSION_CONFLICT\";\n}, {\n    readonly tag: \"FEATURE_TRANSITION_CONFLICT\";\n    readonly status: 409;\n    readonly code: \"FEATURE_TRANSITION_CONFLICT\";\n}, {\n    readonly tag: \"COMMAND_IDEMPOTENCY_CONFLICT\";\n    readonly status: 409;\n    readonly code: \"COMMAND_IDEMPOTENCY_CONFLICT\";\n}, {\n    readonly tag: \"FEATURE_ENTITY_RESULT_MISMATCH\";\n    readonly status: 409;\n    readonly code: \"FEATURE_ENTITY_RESULT_MISMATCH\";\n}, {\n    readonly tag: \"FEATURE_OPERATION_RESULT_MISMATCH\";\n    readonly status: 409;\n    readonly code: \"FEATURE_OPERATION_RESULT_MISMATCH\";\n}, {\n    readonly tag: \"COMMAND_RECEIPT_INVALID\";\n    readonly status: 409;\n    readonly code: \"COMMAND_RECEIPT_INVALID\";\n}, {\n    readonly tag: \"COMMAND_OUTCOME_UNKNOWN\";\n    readonly status: 503;\n    readonly code: \"COMMAND_OUTCOME_UNKNOWN\";\n    readonly outcomeUnknown: true;\n}, {\n    readonly tag: \"COMMAND_UNAVAILABLE\";\n    readonly status: 503;\n    readonly code: \"COMMAND_UNAVAILABLE\";\n}, {\n    readonly tag: \"FEATURE_ADAPTER_UNAVAILABLE\";\n    readonly status: 503;\n    readonly code: \"FEATURE_ADAPTER_UNAVAILABLE\";\n}];"
+    },
+    {
+      "name": "StandardGovernanceError",
+      "kind": "type",
+      "signature": "export type StandardGovernanceError = {\n    [K in StandardGovernanceErrorTag]: {\n        readonly _tag: K;\n    };\n}[StandardGovernanceErrorTag];"
+    },
+    {
+      "name": "StandardGovernanceErrorTag",
+      "kind": "type",
+      "signature": "export type StandardGovernanceErrorTag = (typeof STANDARD_GOVERNANCE_ERRORS)[number][\"tag\"];"
+    },
+    {
       "name": "StateKey",
       "kind": "type",
       "signature": "export type StateKey<T> = string & {\n    readonly __type_brand?: T;\n};"
@@ -1577,6 +1617,11 @@
       "name": "withRouterConfig",
       "kind": "value",
       "signature": "export declare function withRouterConfig(options: RouterConfigOptions): RouterFeature;"
+    },
+    {
+      "name": "withStandardErrors",
+      "kind": "value",
+      "signature": "export declare function withStandardErrors<const T extends readonly GovernanceErrorMapping[]>(domainErrors?: T): readonly GovernanceErrorMapping[];"
     },
     {
       "name": "withTitleStrategy",

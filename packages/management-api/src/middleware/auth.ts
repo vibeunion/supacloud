@@ -13,6 +13,11 @@ import {
   studioSessionService,
   type StudioSessionService,
 } from "../services/studio-session.service";
+import {
+  cliSessionService,
+  isCliSessionToken,
+  type CliSessionService,
+} from "../services/cli-session.service";
 import type { CollaboratorCapability } from "../services/project-collaborator.service";
 import type { TrustedPrincipal } from "../services/bff-proof.service";
 import { hasSupaOAuthDelegationHeaders } from "../utils/bff-proof-headers";
@@ -249,10 +254,12 @@ export function delegatedProjectCapability(
 
 type AuthResolverDependencies = {
   studioSessions?: Pick<StudioSessionService, "verify">;
+  cliSessions?: Pick<CliSessionService, "verify">;
 };
 
 export function createAuthResolver(dependencies: AuthResolverDependencies = {}) {
   const studioSessions = dependencies.studioSessions ?? studioSessionService;
+  const cliSessions = dependencies.cliSessions ?? cliSessionService;
 
   return async function resolveAuthContext(
     request: Request,
@@ -292,6 +299,31 @@ export function createAuthResolver(dependencies: AuthResolverDependencies = {}) 
     if (tokenBuf.length === masterBuf.length && timingSafeEqual(tokenBuf, masterBuf)) {
       return { role: "master", principalId: "master" };
     }
+  }
+
+  if (isCliSessionToken(token)) {
+    const cliSession = await cliSessions.verify(token);
+    if (!cliSession) {
+      return { status: 401, body: { error: "Invalid token" } };
+    }
+    if (cliSession.scope === "admin") {
+      return { role: "admin", source: "bearer", principalId: `cli:${cliSession.username}` };
+    }
+    if (cliSession.scope === "project" && cliSession.projectRef) {
+      const pathRef = extractProjectRefFromPath(url.pathname);
+      if (pathRef !== cliSession.projectRef) {
+        return {
+          status: 403,
+          body: { error: `Token scoped strictly to project ${cliSession.projectRef}, cannot access ${url.pathname}` },
+        };
+      }
+      return {
+        role: "project",
+        ref: cliSession.projectRef,
+        principalId: `cli:${cliSession.username}:${cliSession.projectRef}`,
+      };
+    }
+    return { status: 401, body: { error: "Invalid token" } };
   }
 
   const mcpPayload = await verifyMcpToken(token);

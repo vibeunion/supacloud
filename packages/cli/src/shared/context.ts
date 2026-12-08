@@ -1,14 +1,24 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { findStoredCredential, type StoredCredentialProfile } from "./auth-store";
 import { normalizeEnvironmentName } from "./global-options";
+import { findProjectConfigFile, parseJsonc } from "./jsonc";
 
-export type ContextSourceKind = "process_env" | "named_env_file" | "explicit_env_file" | "legacy_dotenv" | "none";
+export type ContextSourceKind =
+    | "process_env"
+    | "named_env_file"
+    | "explicit_env_file"
+    | "project_config"
+    | "auth_store"
+    | "legacy_dotenv"
+    | "none";
 export type ContextCredentialScope = "management" | "project_application" | "incomplete";
 
 export interface ContextSelection {
     environmentName?: string;
     envFile?: string;
+    allowMissingEnvironment?: boolean;
 }
 
 export interface ResolvedContext {
@@ -44,6 +54,14 @@ interface ContextSource {
     environment: string;
 }
 
+interface ParsedProjectConfig {
+    path: string;
+    defaultEnvironment: string;
+    topLevel: Record<string, string>;
+    environments: Record<string, Record<string, string>>;
+    declaredEnvironments: string[];
+}
+
 const CORE_CONTEXT_KEYS = [
     "SUPABASE_URL",
     "SUPABASE_SERVICE_ROLE_KEY",
@@ -57,6 +75,14 @@ const CORE_CONTEXT_KEYS = [
     "SUPACLOUD_APPLICATION_CONFIGURATION_ID",
     "SUPACLOUD_APPLICATION_MANIFEST_PATH",
 ] as const;
+
+const PUBLIC_CONFIG_KEY_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
+const SECRET_CONFIG_KEY = /(?:PASSWORD|PASS|SECRET|TOKEN|PRIVATE|CREDENTIAL|AUTHORIZATION|COOKIE|SESSION|DATABASE_URL|CONNECTION_STRING|DSN)/i;
+const PLATFORM_CONFIG_KEY = /^(?:SUPACLOUD|SUPABASE)_(?:API|PROJECT|ENV|HOST|SSH|APPLICATION|SERVICE_ROLE|ACCESS|URL|READ_ONLY|TLS|ANON|PUBLISHABLE)/;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
 
 function unquotedEnvValue(rawValue: string): string {
     const value = rawValue.trim();
@@ -78,34 +104,139 @@ function parseEnvFile(contents: string): Record<string, string> {
     return values;
 }
 
-function projectConfigValues(cwd: string, environment: string): Record<string, string> {
-    const path = resolve(cwd, "supacloud.json");
-    if (!existsSync(path)) return {};
+function safeNormalizeEnvironment(candidate: unknown): string {
+    if (typeof candidate !== "string" || !candidate.trim()) return "";
     try {
-        const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-        const root = parsed as Record<string, unknown>;
-        const context = root.context;
-        if (!context || typeof context !== "object" || Array.isArray(context)) return {};
-        const contextRecord = context as Record<string, unknown>;
-        const environments = contextRecord.environments;
-        if (!environments || typeof environments !== "object" || Array.isArray(environments)) return {};
-        const selected = (environments as Record<string, unknown>)[environment];
-        if (!selected || typeof selected !== "object" || Array.isArray(selected)) return {};
-        const values = selected as Record<string, unknown>;
-        const output: Record<string, string> = {};
-        const mappings: Record<string, string> = {
-            api_url: "SUPACLOUD_API_URL",
-            project_ref: "SUPACLOUD_PROJECT_REF",
-            application_id: "SUPACLOUD_APPLICATION_ID",
-            environment_id: "SUPACLOUD_APPLICATION_ENVIRONMENT_ID",
-        };
-        for (const [source, target] of Object.entries(mappings)) {
-            if (typeof values[source] === "string" && values[source].trim()) output[target] = values[source].trim();
-        }
-        return output;
+        return normalizeEnvironmentName(candidate.trim());
     } catch {
-        return {};
+        return "";
+    }
+}
+
+function collectSafePublicVars(candidate: unknown): Record<string, string> {
+    if (!isRecord(candidate)) return {};
+    const vars: Record<string, string> = {};
+    for (const [key, value] of Object.entries(candidate)) {
+        if (typeof value !== "string") continue;
+        if (!PUBLIC_CONFIG_KEY_PATTERN.test(key)) continue;
+        if (SECRET_CONFIG_KEY.test(key) || PLATFORM_CONFIG_KEY.test(key)) continue;
+        vars[key] = value;
+    }
+    return vars;
+}
+
+function extractMappedFields(
+    source: Record<string, unknown>,
+    mappings: Record<string, string>,
+): Record<string, string> {
+    const output: Record<string, string> = {};
+    for (const [sourceKey, targetKey] of Object.entries(mappings)) {
+        const raw = source[sourceKey];
+        if (typeof raw === "string" && raw.trim()) {
+            output[targetKey] = raw.trim();
+        }
+    }
+    return output;
+}
+
+function readSupaCloudProjectConfig(cwd: string): ParsedProjectConfig | null {
+    const path = findProjectConfigFile(cwd);
+    if (!path) return null;
+    try {
+        const parsed = parseJsonc(readFileSync(path, "utf8"));
+        if (!isRecord(parsed)) return null;
+
+        const context = isRecord(parsed.context) ? parsed.context : {};
+        const application = isRecord(parsed.application) ? parsed.application : {};
+        const defaultEnvironment = safeNormalizeEnvironment(
+            parsed.default_environment ?? context.default_environment,
+        );
+
+        const topLevel: Record<string, string> = {
+            ...collectSafePublicVars(parsed.vars),
+            ...extractMappedFields(parsed, {
+                api_url: "SUPACLOUD_API_URL",
+                project_ref: "SUPACLOUD_PROJECT_REF",
+            }),
+            ...extractMappedFields(context, {
+                api_url: "SUPACLOUD_API_URL",
+                project_ref: "SUPACLOUD_PROJECT_REF",
+            }),
+            ...extractMappedFields(application, {
+                id: "SUPACLOUD_APPLICATION_ID",
+                environmentId: "SUPACLOUD_APPLICATION_ENVIRONMENT_ID",
+                configurationPath: "SUPACLOUD_APPLICATION_CONFIGURATION_PATH",
+                configurationId: "SUPACLOUD_APPLICATION_CONFIGURATION_ID",
+                manifestPath: "SUPACLOUD_APPLICATION_MANIFEST_PATH",
+            }),
+        };
+
+        const environments: Record<string, Record<string, string>> = {};
+        const declaredEnvironments: string[] = [];
+        const rawEnvironments = isRecord(context.environments) ? context.environments : {};
+        for (const [rawEnvName, rawEnvValue] of Object.entries(rawEnvironments)) {
+            const envName = safeNormalizeEnvironment(rawEnvName);
+            if (!envName || !isRecord(rawEnvValue)) continue;
+            declaredEnvironments.push(envName);
+            environments[envName] = {
+                ...collectSafePublicVars(rawEnvValue.public),
+                ...extractMappedFields(rawEnvValue, {
+                    api_url: "SUPACLOUD_API_URL",
+                    project_ref: "SUPACLOUD_PROJECT_REF",
+                    application_id: "SUPACLOUD_APPLICATION_ID",
+                    environment_id: "SUPACLOUD_APPLICATION_ENVIRONMENT_ID",
+                }),
+            };
+        }
+
+        return {
+            path,
+            defaultEnvironment,
+            topLevel,
+            environments,
+            declaredEnvironments,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function projectConfigValuesForEnvironment(
+    config: ParsedProjectConfig | null,
+    environment: string,
+): Record<string, string> {
+    if (!config) return {};
+    const envValues = environment ? (config.environments[environment] ?? {}) : {};
+    return { ...config.topLevel, ...envValues };
+}
+
+function inferDefaultEnvironment(config: ParsedProjectConfig | null): string {
+    if (!config) return "";
+    if (config.defaultEnvironment) return config.defaultEnvironment;
+    if (config.declaredEnvironments.length === 1 && config.declaredEnvironments[0] !== "production") {
+        return config.declaredEnvironments[0];
+    }
+    return "";
+}
+
+export function findProjectRoot(startDirectory: string, environmentName?: string): string {
+    const initial = resolve(startDirectory);
+    let directory = initial;
+    while (true) {
+        const environmentFile = environmentName ? `.env.supacloud.${environmentName}` : null;
+        if (
+            findProjectConfigFile(directory) !== null
+            || existsSync(join(directory, "supacloud.config.ts"))
+            || (environmentFile !== null && existsSync(join(directory, environmentFile)))
+        ) {
+            return directory;
+        }
+        if (existsSync(join(directory, ".git"))) {
+            return initial;
+        }
+        const parent = dirname(directory);
+        if (parent === directory) return initial;
+        directory = parent;
     }
 }
 
@@ -122,7 +253,7 @@ function readEnvFile(path: string, required: boolean): Record<string, string> {
     }
 }
 
-function canonicalApiOrigin(value: string): string {
+export function canonicalApiOrigin(value: string): string {
     const candidate = value.trim();
     if (!candidate) return "";
     try {
@@ -229,6 +360,14 @@ function parseInsecureTls(values: Record<string, string>): boolean {
     throw new Error("SUPACLOUD_TLS_VERIFY must be a boolean (true or false)");
 }
 
+function storedToEnv(profile: StoredCredentialProfile): Record<string, string> {
+    return {
+        SUPACLOUD_API_URL: profile.apiUrl,
+        SUPACLOUD_API_TOKEN: profile.apiToken,
+        ...(profile.projectRef ? { SUPACLOUD_PROJECT_REF: profile.projectRef } : {}),
+    };
+}
+
 function namedEnvironmentSource(cwd: string, selector: string): ContextSource {
     const environment = normalizeEnvironmentName(selector);
     const path = resolve(cwd, `.env.supacloud.${selector}`);
@@ -251,51 +390,223 @@ function explicitEnvironmentSource(cwd: string, envFile: string): ContextSource 
     };
 }
 
-function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSelection): ContextSource {
-    if (selection.environmentName && selection.envFile) throw new Error("Environment selectors are mutually exclusive");
-    if (selection.environmentName) {
-        const source = namedEnvironmentSource(cwd, selection.environmentName);
+function resolveSelectedEnvironment(
+    env: NodeJS.ProcessEnv,
+    cwd: string,
+    projectConfig: ParsedProjectConfig | null,
+    selector: string,
+    allowMissingEnvironment = false,
+): ContextSource {
+    const environment = normalizeEnvironmentName(selector);
+    const filePath = resolve(cwd, `.env.supacloud.${selector}`);
+    const configValues = projectConfigValuesForEnvironment(projectConfig, environment);
+    const hasConfigEnvironment = Boolean(projectConfig && Object.hasOwn(projectConfig.environments, environment));
+
+    if (existsSync(filePath)) {
+        const source = namedEnvironmentSource(cwd, selector);
+        const merged = { ...configValues, ...source.values };
+        if (!merged.SUPACLOUD_API_TOKEN?.trim()) {
+            const stored = findStoredCredential(env, {
+                environment,
+                apiUrl: merged.SUPACLOUD_API_URL,
+                projectRef: merged.SUPACLOUD_PROJECT_REF,
+            });
+            if (stored) {
+                return {
+                    ...source,
+                    values: { ...storedToEnv(stored.profile), ...merged, SUPACLOUD_API_TOKEN: stored.profile.apiToken },
+                };
+            }
+        }
+        return { ...source, values: merged };
+    }
+
+    if (hasConfigEnvironment && projectConfig) {
+        const stored = findStoredCredential(env, {
+            environment,
+            apiUrl: configValues.SUPACLOUD_API_URL,
+            projectRef: configValues.SUPACLOUD_PROJECT_REF,
+        });
+        const values = stored
+            ? { ...storedToEnv(stored.profile), ...configValues, SUPACLOUD_API_TOKEN: stored.profile.apiToken }
+            : configValues;
+        return { values, kind: "project_config", path: projectConfig.path, environment };
+    }
+
+    const stored = findStoredCredential(env, { environment, allowDefaultFallback: false });
+    if (stored) {
         return {
-            ...source,
-            values: { ...projectConfigValues(cwd, source.environment), ...source.values },
+            values: { ...configValues, ...storedToEnv(stored.profile) },
+            kind: "auth_store",
+            path: stored.path,
+            environment,
         };
     }
+
+    if (allowMissingEnvironment) {
+        return {
+            values: configValues,
+            kind: Object.keys(configValues).length ? "project_config" : "none",
+            path: Object.keys(configValues).length && projectConfig ? projectConfig.path : null,
+            environment,
+        };
+    }
+
+    return namedEnvironmentSource(cwd, selector);
+}
+
+function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSelection): ContextSource {
+    if (selection.environmentName && selection.envFile) throw new Error("Environment selectors are mutually exclusive");
+    const projectConfig = readSupaCloudProjectConfig(cwd);
+
+    if (selection.environmentName) {
+        return resolveSelectedEnvironment(
+            env,
+            cwd,
+            projectConfig,
+            selection.environmentName,
+            selection.allowMissingEnvironment === true,
+        );
+    }
+
     if (selection.envFile) {
         const source = explicitEnvironmentSource(cwd, selection.envFile);
         return {
             ...source,
-            values: { ...projectConfigValues(cwd, source.environment), ...source.values },
+            values: { ...projectConfigValuesForEnvironment(projectConfig, source.environment), ...source.values },
         };
     }
 
     if (env.SUPACLOUD_ENV) {
         const environment = normalizeEnvironmentName(env.SUPACLOUD_ENV);
-        const values = { ...projectConfigValues(cwd, environment), ...processValues(env) };
+        const configValues = projectConfigValuesForEnvironment(projectConfig, environment);
+        const values = { ...configValues, ...processValues(env) };
         if (completeProjectContext(values)) {
             return { values, kind: "process_env", path: null, environment };
         }
-        const source = namedEnvironmentSource(cwd, env.SUPACLOUD_ENV);
-        return {
-            ...source,
-            values: { ...projectConfigValues(cwd, source.environment), ...source.values },
-        };
-    }
-    if (hasProcessContext(env)) {
-        return { values: processValues(env), kind: "process_env", path: null, environment: "" };
+        return resolveSelectedEnvironment(
+            env,
+            cwd,
+            projectConfig,
+            env.SUPACLOUD_ENV,
+            selection.allowMissingEnvironment === true,
+        );
     }
 
-    const path = resolve(cwd, ".env");
-    const values = readEnvFile(path, false);
-    const environment = values.SUPACLOUD_ENV ? normalizeEnvironmentName(values.SUPACLOUD_ENV) : "";
-    if (environment) {
+    if (hasProcessContext(env)) {
+        const rawProcess = processValues(env);
+        if (!projectConfig) {
+            return { values: rawProcess, kind: "process_env", path: null, environment: "" };
+        }
+        const defaultEnv = inferDefaultEnvironment(projectConfig);
+        const configValues = projectConfigValuesForEnvironment(projectConfig, defaultEnv);
+        const processOrigin = canonicalApiOrigin(rawProcess.SUPACLOUD_API_URL || "");
+        const configOrigin = canonicalApiOrigin(configValues.SUPACLOUD_API_URL || "");
+        const safeConfigValues = processOrigin && configOrigin && processOrigin !== configOrigin
+            ? {}
+            : configValues;
         return {
-            values: { ...projectConfigValues(cwd, environment), ...values },
-            kind: "legacy_dotenv",
-            path: existsSync(path) ? path : null,
-            environment,
+            values: { ...safeConfigValues, ...rawProcess },
+            kind: "process_env",
+            path: null,
+            environment: defaultEnv,
         };
     }
-    return { values, kind: Object.keys(values).length ? "legacy_dotenv" : "none", path: existsSync(path) ? path : null, environment };
+
+    if (projectConfig) {
+        const defaultEnv = inferDefaultEnvironment(projectConfig);
+        const configValues = projectConfigValuesForEnvironment(projectConfig, defaultEnv);
+        const namedPath = defaultEnv ? resolve(cwd, `.env.supacloud.${defaultEnv}`) : "";
+        const hasNamedFile = Boolean(namedPath && existsSync(namedPath));
+        const fileValues = hasNamedFile ? readEnvFile(namedPath, false) : {};
+        const targetApiUrl = fileValues.SUPACLOUD_API_URL || configValues.SUPACLOUD_API_URL;
+        const targetProjectRef = fileValues.SUPACLOUD_PROJECT_REF || configValues.SUPACLOUD_PROJECT_REF;
+        const stored = !fileValues.SUPACLOUD_API_TOKEN?.trim()
+            ? findStoredCredential(env, {
+                environment: defaultEnv || undefined,
+                apiUrl: targetApiUrl,
+                projectRef: targetProjectRef,
+                allowDefaultFallback: true,
+            })
+            : null;
+        const hasProjectConnection = hasNamedFile
+            || Boolean(stored)
+            || Boolean(configValues.SUPACLOUD_API_URL)
+            || Boolean(configValues.SUPACLOUD_PROJECT_REF);
+        if (hasProjectConnection) {
+            const merged = {
+                ...(stored ? storedToEnv(stored.profile) : {}),
+                ...configValues,
+                ...fileValues,
+                ...(stored && !fileValues.SUPACLOUD_API_TOKEN?.trim()
+                    ? { SUPACLOUD_API_TOKEN: stored.profile.apiToken }
+                    : {}),
+            };
+            const kind: ContextSourceKind = hasNamedFile
+                ? "named_env_file"
+                : (Object.keys(configValues).length === 0 && stored ? "auth_store" : "project_config");
+            const path = hasNamedFile
+                ? namedPath
+                : (kind === "auth_store" && stored ? stored.path : projectConfig.path);
+            return {
+                values: merged,
+                kind,
+                path,
+                environment: defaultEnv,
+            };
+        }
+    }
+
+    const dotenvPath = resolve(cwd, ".env");
+    const dotenvValues = readEnvFile(dotenvPath, false);
+    const dotenvEnv = dotenvValues.SUPACLOUD_ENV ? normalizeEnvironmentName(dotenvValues.SUPACLOUD_ENV) : "";
+    const fallbackProjectEnv = dotenvEnv || inferDefaultEnvironment(projectConfig);
+    const projectDefaults = projectConfigValuesForEnvironment(projectConfig, fallbackProjectEnv);
+    const hasExplicitDotenvManagement = Boolean(
+        dotenvValues.SUPACLOUD_API_URL?.trim() || dotenvValues.SUPACLOUD_API_TOKEN?.trim(),
+    );
+    if (!hasExplicitDotenvManagement) {
+        const dotenvSupabaseUrl = canonicalApiOrigin(dotenvValues.SUPABASE_URL || "");
+        const dotenvRef = (dotenvValues.SUPACLOUD_PROJECT_REF || "").trim()
+            || inferProjectRefFromSupabaseUrl(dotenvSupabaseUrl);
+        const stored = findStoredCredential(env, {
+            environment: dotenvEnv || undefined,
+            projectRef: dotenvRef || undefined,
+            allowDefaultFallback: true,
+        });
+        if (stored) {
+            const merged = {
+                ...projectDefaults,
+                ...dotenvValues,
+                ...storedToEnv(stored.profile),
+                ...(dotenvRef ? { SUPACLOUD_PROJECT_REF: dotenvRef } : {}),
+            };
+            return {
+                values: merged,
+                kind: "auth_store",
+                path: stored.path,
+                environment: dotenvEnv,
+            };
+        }
+    }
+
+    const mergedDotenv = Object.keys(projectDefaults).length > 0 && Object.keys(dotenvValues).length > 0
+        ? { ...projectDefaults, ...dotenvValues }
+        : dotenvValues;
+    if (dotenvEnv) {
+        return {
+            values: mergedDotenv,
+            kind: "legacy_dotenv",
+            path: existsSync(dotenvPath) ? dotenvPath : null,
+            environment: dotenvEnv,
+        };
+    }
+    return {
+        values: mergedDotenv,
+        kind: Object.keys(dotenvValues).length ? "legacy_dotenv" : "none",
+        path: existsSync(dotenvPath) ? dotenvPath : null,
+        environment: dotenvEnv,
+    };
 }
 
 export function resolveSupaCloudContext(

@@ -265,8 +265,12 @@ export {
 export type { CompileDataCatalogInput, DataCatalogConfig, DataCatalogDocument, DataCatalogGap, RestExecutionSurface } from "./data-catalog";
 export {
   emitCatalogGrants,
+  generateEnvModule,
+  generateFeatureManifestFromGraph,
   generateGraphqlSdlFromCatalog,
+  generateModelSchemasFromCatalog,
   generateRestTypesFromCatalog,
+  generateTypedCommandTxFromCatalog,
   verifyGeneratedModelMatchesZModel,
 } from "./data-catalog-generators";
 export type {

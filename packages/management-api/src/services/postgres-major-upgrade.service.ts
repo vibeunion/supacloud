@@ -170,6 +170,14 @@ export function summarizePostgresUpgradePreflight(checks: PostgresUpgradeCheck[]
   };
 }
 
+export function hasCompletePostgresUpgradePreflightEvidence(evidence: Record<string, unknown>) {
+  return evidence.cluster_scope === true
+    && evidence.restore_verified === true
+    && evidence.cutover_capability === true
+    && evidence.rollback_capability === true
+    && evidence.execute_supported === true;
+}
+
 const TRANSITIONS: Record<PostgresUpgradeStatus, ReadonlySet<PostgresUpgradeStatus>> = {
   draft: new Set(["preflight_running", "cancelled"]),
   preflight_running: new Set(["preflight_failed", "awaiting_approval", "cancelled"]),
@@ -454,10 +462,14 @@ async function runPreflight(id: string, requestedRef: string, currentMajor: numb
   try {
     const output = await runExecutor("preflight", id, currentMajor, targetMajor, randomUUID());
     const evidence = parseExecutorEvidence(output);
-    if (evidence.cluster_scope !== true || evidence.restore_verified !== true) {
-      throw new PostgresMajorUpgradeError("Provider preflight must verify cluster scope and a restore drill", 503, "postgres_upgrade_preflight_evidence_missing");
+    if (!hasCompletePostgresUpgradePreflightEvidence(evidence)) {
+      throw new PostgresMajorUpgradeError(
+        "Provider preflight must verify restore, cutover, rollback, and live execute capability",
+        503,
+        "postgres_upgrade_preflight_evidence_missing",
+      );
     }
-    checks.push({ id: "executor", status: "pass", message: "Provider upgrade executor passed its compatibility and restore-drill checks", details: evidence });
+    checks.push({ id: "executor", status: "pass", message: "Provider upgrade executor passed restore, cutover, rollback, and live-execute checks", details: evidence });
   } catch (error) {
     checks.push({ id: "executor", status: "fail", message: error instanceof Error ? error.message : "Provider executor is unavailable" });
   }

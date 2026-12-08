@@ -360,6 +360,65 @@ export async function initDatabase() {
       ON studio_sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_studio_sessions_active
       ON studio_sessions(expires_at) WHERE revoked_at IS NULL;
+
+    CREATE TABLE IF NOT EXISTS cli_sessions (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      username VARCHAR(320) NOT NULL,
+      scope VARCHAR(32) NOT NULL CHECK (scope IN ('admin', 'project')),
+      project_ref VARCHAR(64),
+      label VARCHAR(128) NOT NULL DEFAULT '',
+      token_hash TEXT UNIQUE NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      revoked_at TIMESTAMPTZ,
+      ip_hash TEXT NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CHECK ((scope = 'admin' AND project_ref IS NULL) OR (scope = 'project' AND project_ref IS NOT NULL))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_cli_sessions_expires_at
+      ON cli_sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_cli_sessions_active
+      ON cli_sessions(expires_at) WHERE revoked_at IS NULL;
+
+    CREATE TABLE IF NOT EXISTS cli_login_codes (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      code_hash TEXT UNIQUE NOT NULL,
+      username VARCHAR(320) NOT NULL,
+      scope VARCHAR(32) NOT NULL CHECK (scope IN ('admin', 'project')),
+      project_ref VARCHAR(64),
+      label VARCHAR(128) NOT NULL DEFAULT '',
+      code_challenge TEXT NOT NULL,
+      redirect_uri TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      consumed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CHECK ((scope = 'admin' AND project_ref IS NULL) OR (scope = 'project' AND project_ref IS NOT NULL))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_cli_login_codes_expires_at
+      ON cli_login_codes(expires_at);
+
+    CREATE TABLE IF NOT EXISTS cli_device_codes (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      device_code_hash TEXT UNIQUE NOT NULL,
+      user_code VARCHAR(16) UNIQUE NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+      username VARCHAR(320),
+      scope VARCHAR(32) CHECK (scope IS NULL OR scope IN ('admin', 'project')),
+      project_ref VARCHAR(64),
+      label VARCHAR(128) NOT NULL DEFAULT '',
+      expires_at TIMESTAMPTZ NOT NULL,
+      approved_at TIMESTAMPTZ,
+      consumed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_cli_device_codes_expires_at
+      ON cli_device_codes(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_cli_device_codes_user_code
+      ON cli_device_codes(user_code);
   `;
 
   // Use explicit config instead of URL to ensure correct database name
@@ -400,13 +459,13 @@ export async function initDatabase() {
 
     const result = await sql`
       SELECT COUNT(*) as count FROM information_schema.tables
-      WHERE table_schema = 'public' AND table_name IN ('organizations', 'organization_members', 'projects', 'project_tasks', 'platform_settings', 'project_secrets', 'deployment_history', 'system_tus_uploads', 'system_tus_chunks', 'system_signed_uploads', 'audit_logs', 'studio_sessions')
+      WHERE table_schema = 'public' AND table_name IN ('organizations', 'organization_members', 'projects', 'project_tasks', 'platform_settings', 'project_secrets', 'deployment_history', 'system_tus_uploads', 'system_tus_chunks', 'system_signed_uploads', 'audit_logs', 'studio_sessions', 'cli_sessions', 'cli_login_codes', 'cli_device_codes')
     `;
 
     const tableCount = Number(result[0]?.count || 0);
     logger.info(`Found ${tableCount} tables in database`);
 
-    if (tableCount < 12) {
+    if (tableCount < 15) {
       logger.info("Executing DDL statements...");
       await sql.unsafe(ddlQuery);
       logger.info("DDL executed successfully.");
@@ -608,6 +667,69 @@ export async function initDatabase() {
       },
       { statement: 'CREATE INDEX IF NOT EXISTS idx_studio_sessions_expires_at ON studio_sessions(expires_at)', description: "idx_studio_sessions_expires_at" },
       { statement: 'CREATE INDEX IF NOT EXISTS idx_studio_sessions_active ON studio_sessions(expires_at) WHERE revoked_at IS NULL', description: "idx_studio_sessions_active" },
+      {
+        statement: `
+          CREATE TABLE IF NOT EXISTS cli_sessions (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            username VARCHAR(320) NOT NULL,
+            scope VARCHAR(32) NOT NULL CHECK (scope IN ('admin', 'project')),
+            project_ref VARCHAR(64),
+            label VARCHAR(128) NOT NULL DEFAULT '',
+            token_hash TEXT UNIQUE NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL,
+            revoked_at TIMESTAMPTZ,
+            ip_hash TEXT NOT NULL,
+            user_agent TEXT NOT NULL DEFAULT '',
+            last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CHECK ((scope = 'admin' AND project_ref IS NULL) OR (scope = 'project' AND project_ref IS NOT NULL))
+          )
+        `,
+        description: "cli_sessions table",
+      },
+      { statement: 'CREATE INDEX IF NOT EXISTS idx_cli_sessions_expires_at ON cli_sessions(expires_at)', description: "idx_cli_sessions_expires_at" },
+      { statement: 'CREATE INDEX IF NOT EXISTS idx_cli_sessions_active ON cli_sessions(expires_at) WHERE revoked_at IS NULL', description: "idx_cli_sessions_active" },
+      {
+        statement: `
+          CREATE TABLE IF NOT EXISTS cli_login_codes (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            code_hash TEXT UNIQUE NOT NULL,
+            username VARCHAR(320) NOT NULL,
+            scope VARCHAR(32) NOT NULL CHECK (scope IN ('admin', 'project')),
+            project_ref VARCHAR(64),
+            label VARCHAR(128) NOT NULL DEFAULT '',
+            code_challenge TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL,
+            consumed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CHECK ((scope = 'admin' AND project_ref IS NULL) OR (scope = 'project' AND project_ref IS NOT NULL))
+          )
+        `,
+        description: "cli_login_codes table",
+      },
+      { statement: 'CREATE INDEX IF NOT EXISTS idx_cli_login_codes_expires_at ON cli_login_codes(expires_at)', description: "idx_cli_login_codes_expires_at" },
+      {
+        statement: `
+          CREATE TABLE IF NOT EXISTS cli_device_codes (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            device_code_hash TEXT UNIQUE NOT NULL,
+            user_code VARCHAR(16) UNIQUE NOT NULL,
+            status VARCHAR(16) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+            username VARCHAR(320),
+            scope VARCHAR(32) CHECK (scope IS NULL OR scope IN ('admin', 'project')),
+            project_ref VARCHAR(64),
+            label VARCHAR(128) NOT NULL DEFAULT '',
+            expires_at TIMESTAMPTZ NOT NULL,
+            approved_at TIMESTAMPTZ,
+            consumed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `,
+        description: "cli_device_codes table",
+      },
+      { statement: 'CREATE INDEX IF NOT EXISTS idx_cli_device_codes_expires_at ON cli_device_codes(expires_at)', description: "idx_cli_device_codes_expires_at" },
+      { statement: 'CREATE INDEX IF NOT EXISTS idx_cli_device_codes_user_code ON cli_device_codes(user_code)', description: "idx_cli_device_codes_user_code" },
       { statement: 'ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS function_slug VARCHAR(255)', description: "project_tasks.function_slug" },
       { statement: 'ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS function_version VARCHAR(128)', description: "project_tasks.function_version" },
       { statement: 'ALTER TABLE project_tasks ADD COLUMN IF NOT EXISTS payload JSONB DEFAULT \'{}\'::jsonb', description: "project_tasks.payload" },
@@ -860,12 +982,12 @@ export async function initDatabase() {
 
       const [verify] = await transaction`
         SELECT COUNT(*) as count FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_name IN ('organizations', 'organization_members', 'projects', 'project_tasks', 'platform_settings', 'project_secrets', 'deployment_history', 'system_tus_uploads', 'system_tus_chunks', 'system_signed_uploads', 'audit_logs', 'studio_sessions')
+        WHERE table_schema = 'public' AND table_name IN ('organizations', 'organization_members', 'projects', 'project_tasks', 'platform_settings', 'project_secrets', 'deployment_history', 'system_tus_uploads', 'system_tus_chunks', 'system_signed_uploads', 'audit_logs', 'studio_sessions', 'cli_sessions', 'cli_login_codes', 'cli_device_codes')
       `;
 
       const finalPublicCount = Number(verify?.count || 0);
       logger.info(
-        `Database initialized successfully! Public tables verified: ${finalPublicCount}/12`,
+        `Database initialized successfully! Public tables verified: ${finalPublicCount}/15`,
       );
 
       // Full-platform self-host and CI runs share the control-plane database with

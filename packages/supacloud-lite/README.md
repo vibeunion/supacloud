@@ -192,13 +192,15 @@ supacloud-lite start \
 ### CLI
 
 ```text
-supacloud-lite start [--json]
+supacloud-lite start [--json] [--studio] [--apphost]
+supacloud-lite dev [--json] [--studio] [--apphost] [--types-output <path>]
 supacloud-lite handoff
 supacloud-lite complete [--json] [--module-file supabase/db/modules.ts]
 supacloud-lite migrate
 supacloud-lite status
 supacloud-lite keys [--service-role]
 supacloud-lite auth create-user --email <email> --password-stdin [--email-confirm] [--json]
+supacloud-lite auth dev-tokens [--users userA,userB,admin] [--json]
 supacloud-lite gen types [-o database.types.ts]
 supacloud-lite db reset
 supacloud-lite db diff [-f migration_name]
@@ -216,15 +218,21 @@ supacloud-lite version
 
 `import` 把本地 Supabase 项目的 config、migrations、seed / `import/data.sql`、Auth 用户、Storage 对象和 Functions 导入 Lite，并打印验收清单。无法在本机核对的行保持未勾选并写明原因。这不是部署。详见 `docs/supabase-import-lab.md`。
 
-首次初始化或 state 目录不存在/为空时，先运行 `supacloud-lite migrate`。`db reset` 只接受已经初始化且保留有效 `secrets.json` 标记的 state；它不会为 reset 创建或覆盖项目 secrets。`migrate`、`complete`、`db check`、`db reset`、`auth create-user` 会自行打开项目数据库并持有数据目录锁，因此在 `start` 运行期间会以 `database data directory is already in use` 失败：这是单进程单数据库的既有约束，不是缺陷。需要执行这些命令时先停止 Lite 进程。
+首次初始化或 state 目录不存在/为空时，先运行 `supacloud-lite migrate`。`db reset` 只接受已经初始化且保留有效 `secrets.json` 标记的 state；它不会为 reset 创建或覆盖项目 secrets。当本机已有 `supacloud-lite start` / `dev` 在该数据目录运行时，`migrate`、`complete`、`db check`、`db reset`、`gen types`、`inspect`、`auth create-user`、`auth dev-tokens` 会自动通过 Loopback Control RPC（`.supacloud-lite/control.json`）在运行中实例内执行并刷新 schema cache，无需停服；仍直接打开数据目录的命令（`db diff`、`db pull`、`snapshot`）继续保持排他锁。`dev` 模式还会监听 `supabase/functions/**`、`supabase/migrations/*.sql`、`supabase/config.toml` 与 `*.zmodel` 实现热重载与 `database.types.ts` 自动刷新。
 
-#### 创建本地 Auth 账号
+#### 创建本地 Auth 账号与 dev-tokens
 
-先停止项目服务，再从受保护的文件或密码管理器管道提供密码：
+支持在停服离线或 `start`/`dev` 运行中（自动走 Loopback Control RPC）创建本地用户：
 
 ```sh
 supacloud-lite auth create-user --project-dir ./my-project \
   --email operator@example.com --password-stdin --email-confirm --json < /secure/password.txt
+```
+
+在非 `strict` 本地开发模式下，可通过 `supabase/config.toml` 的 `[lite.dev] seed_users = ["userA", "userB", "admin"]` 声明测试身份，或一键签发仅含 `authenticated` 角色的开发 JWT（绝不返回 `service_role`）用于多用户 RLS 验证：
+
+```sh
+supacloud-lite auth dev-tokens --project-dir ./my-project --json
 ```
 
 不要将密码写进命令行参数或 shell 历史；文件应限制为当前用户可读，并按自己的凭据管理流程清理。命令只接受 stdin 的一行 UTF-8 密码（最多 4096 字节），移除末尾一个 LF/CRLF，保留空格。交互终端输入和 `--password` 参数会被拒绝。
@@ -749,13 +757,15 @@ automatic discovery of unconfigured providers.
 ### CLI
 
 ```text
-supacloud-lite start [--json]
+supacloud-lite start [--json] [--studio] [--apphost]
+supacloud-lite dev [--json] [--studio] [--apphost] [--types-output <path>]
 supacloud-lite handoff
 supacloud-lite complete [--json] [--module-file supabase/db/modules.ts]
 supacloud-lite migrate
 supacloud-lite status
 supacloud-lite keys [--service-role]
 supacloud-lite auth create-user --email <email> --password-stdin [--email-confirm] [--json]
+supacloud-lite auth dev-tokens [--users userA,userB,admin] [--json]
 supacloud-lite gen types [-o database.types.ts]
 supacloud-lite db reset
 supacloud-lite db diff [-f migration_name]
@@ -773,15 +783,21 @@ supacloud-lite version
 
 `import` loads a local Supabase project's config, migrations, seed or `import/data.sql`, Auth users, Storage objects, and Functions into Lite, then prints a verify checklist. Rows that this machine cannot check stay unchecked with a blocker. This is not a deployment. See `docs/supabase-import-lab.md`.
 
-Run `supacloud-lite migrate` first when initializing a project or when the state directory is missing or empty. `db reset` only accepts initialized state with a valid `secrets.json` marker; it never creates or replaces project secrets for a reset. `migrate`, `complete`, `db check`, `db reset` and `auth create-user` open the project database themselves and hold the data-directory lock, so they fail with `database data directory is already in use` while `start` is running. That is the one-process-per-database rule, not a defect: stop the Lite process before running them.
+Run `supacloud-lite migrate` first when initializing a project or when the state directory is missing or empty. `db reset` only accepts initialized state with a valid `secrets.json` marker; it never creates or replaces project secrets for a reset. When a local `supacloud-lite start` or `dev` server is already running on the data directory, `migrate`, `complete`, `db check`, `db reset`, `gen types`, `inspect`, `auth create-user`, and `auth dev-tokens` automatically route over the Loopback Control RPC (`.supacloud-lite/control.json`) and refresh the schema cache in-process without stopping the server; offline inspection/archive commands (`db diff`, `db pull`, `snapshot`) still enforce the exclusive data-directory lock. `dev` mode also watches `supabase/functions/**`, `supabase/migrations/*.sql`, `supabase/config.toml`, and `*.zmodel` for live function reload, migration application, and `database.types.ts` regeneration.
 
-#### Create a Local Auth User
+#### Create a Local Auth User & Dev Tokens
 
-Stop the project server first, then supply the password through a protected file or password-manager pipe:
+Provision a local Auth user offline or live via the Loopback Control RPC while `start`/`dev` is running:
 
 ```sh
 supacloud-lite auth create-user --project-dir ./my-project \
   --email operator@example.com --password-stdin --email-confirm --json < /secure/password.txt
+```
+
+In non-`strict` local development mode, declare `[lite.dev] seed_users = ["userA", "userB", "admin"]` in `supabase/config.toml` or mint dev-only `authenticated` JWTs (never `service_role`) for immediate multi-user RLS checks:
+
+```sh
+supacloud-lite auth dev-tokens --project-dir ./my-project --json
 ```
 
 Keep passwords out of command arguments and shell history. Restrict the file to its owner and remove it according to your credential-handling policy. The command accepts one UTF-8 password line on stdin (at most 4096 bytes), removes one trailing LF/CRLF, and preserves spaces. Interactive terminal input and `--password` arguments are rejected.

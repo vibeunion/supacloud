@@ -23,13 +23,52 @@ Project-scoped by default. Intended for project users and developers.
 
 ### Context model
 
-- Prefers the current workspace `.env`
-- Reads `SUPABASE_URL` or `SUPACLOUD_API_URL`
-- Reads `SUPABASE_SERVICE_ROLE_KEY` or `SUPACLOUD_API_TOKEN`
-- Reads `SUPACLOUD_PROJECT_REF` when the ref cannot be inferred
-- Can still accept explicit `--ref` when needed
+- Supports global interactive authentication via `supacloud login` (browser PKCE loopback, `supacloud login --device` for SSH/headless hosts, or `--token-stdin` / `--token-prompt`), saving revocable credentials to `~/.config/supacloud/credentials.json` (`0600`) with automatic 30-day sliding renewal while active
+- Inspect saved profiles with `supacloud whoami --all` or revoke individual device sessions in Studio under Platform Settings → CLI Sessions (or via `supacloud logout`)
+- In an interactive TTY (non-CI, without `--format json` or `--env-file`), running a remote command before signing in or linking prompts to run `login` / `link` and resumes automatically
+- Automatically walks upward from the current working directory (stopping at `.git`) to locate `supacloud.json` or `supacloud.jsonc` (validated against `@supacloud/cli/supacloud.schema.json`)
+- Reads `default_environment`, `api_url`, `project_ref`, `vars`, and `context.environments.<env>` (including `public` build variables) from `supacloud.json` / `supacloud.jsonc`
+- Reads local non-secret public variables and local dev Postgres URLs (`SUPACLOUD_DEV_DATABASE_URL` / `DATABASE_URL`) from `.dev.vars` and `.env.local` (and `supacloud dev` automatically merges `.env.local` / `.dev.vars` into child environments while filtering control-plane tokens)
+- Accepts `-e <name>` / `--env <name>` for environment selection (or switch default with `supacloud env use staging`), `--env-file <path>` for strict isolated files, `-v` / `--version`, or legacy `.env`
+- In CI/automation, `SUPACLOUD_API_TOKEN` alone works when `supacloud.json` / `supacloud.jsonc` supplies `api_url` and `project_ref` (or pass `SUPACLOUD_API_URL` + `SUPACLOUD_PROJECT_REF` explicitly)
+- Automatically inherits the linked `project_ref` across project-scoped modules (`project`, `database`, `auth`, `storage`, `edge_functions`, `secrets`, `frontend`, `scheduled_functions`, `mutations`, `gateway`, `branch`, `queue`, `release`, `deploy`)
 
 ### First-run project setup
+
+Authenticate once per machine and link any project repository without copying environment variables:
+
+```bash
+supacloud login --url https://studio.example.com
+supacloud login --url https://studio.example.com --device   # headless / SSH
+supacloud whoami --all
+supacloud link abc123                                     # or `supacloud link` for interactive selection
+supacloud deploy init                                     # adds frontend defaults without overwriting linked context
+supacloud open sql                                        # open Studio project dashboard or section
+supacloud env pull                                        # writes .env.local (or --dev_vars for .dev.vars)
+supacloud env use staging                                 # switch default_environment
+supacloud status
+supacloud project get
+supacloud database query "select now()"
+supacloud logs database -f -n 50                          # stream logs live (--follow / -f)
+supacloud edge_functions list
+supacloud secrets put OPENAI_API_KEY
+supacloud secrets bulk                                    # defaults to .dev.vars or piped stdin
+supacloud completion zsh                                  # bash, zsh, or fish shell completions
+```
+
+To migrate legacy `.env.supacloud.<env>` or `.env` files into `supacloud.json` + `~/.config/supacloud/credentials.json`:
+
+```bash
+supacloud env migrate          # preview only
+supacloud env migrate --write  # writes non-secret metadata + imports tokens safely
+```
+
+For headless servers or CI/token login:
+
+```bash
+printf '%s\n' "$SUPACLOUD_API_TOKEN" | supacloud login --url https://studio.example.com --token-stdin
+supacloud logout
+```
 
 For an existing SupaCloud application with a Vue/Vite, Svelte or static frontend,
 initialize the project profiles once:
@@ -38,7 +77,7 @@ initialize the project profiles once:
 supacloud deploy init
 supacloud env list
 supacloud env check
-supacloud --env test deploy
+supacloud -e test deploy
 ```
 
 ## Reduced configuration and automation
@@ -844,6 +883,24 @@ automatically included.
 ## `supacloud-admin`
 
 Platform-scoped by default. Intended for server administrators and operators.
+
+### Operator authentication
+
+`supacloud-admin` supports persistent operator sign-in while staying strictly isolated from project credentials:
+
+- Credentials are stored separately in `~/.config/supacloud/admin-credentials.json` (`0600`), never mixed with `~/.config/supacloud/credentials.json`.
+- Only `admin`-scoped sessions are accepted; `login` and `whoami` reject project-scoped tokens and project `SUPABASE_SERVICE_ROLE_KEY` credentials. Browser and `--device` logins pre-select the admin scope automatically in Studio.
+- In an interactive TTY (non-CI, without `--format json` or `--env-file`), running `project`/`platform`/`gateway`/`frontend` before signing in prompts to run `supacloud-admin login` and resumes automatically.
+- Supports `-e <name>` / `--env <name>` shorthand, upward project root discovery, `login` (browser PKCE or `--device` / `--token-stdin`), `whoami [--all]`, and `logout [--all]`.
+
+```bash
+supacloud-admin login --url https://studio.example.com
+supacloud-admin login --url https://studio.example.com --device
+supacloud-admin whoami --all
+supacloud-admin project list
+supacloud-admin project get abc123                        # positional ref shortcut
+supacloud-admin completion zsh                            # bash, zsh, or fish shell completions
+```
 
 ### Typical commands
 

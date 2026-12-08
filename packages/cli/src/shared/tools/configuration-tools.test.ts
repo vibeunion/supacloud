@@ -106,4 +106,45 @@ describe("configuration automation", () => {
             missing: ["WEBHOOK_SECRET"],
         });
     });
+
+    test("doctor recognizes auth_store, supacloud.jsonc, and .dev.vars with accurate sources", async () => {
+        const root = await workspace();
+        await writeFile(join(root, "supacloud.jsonc"), "{\n  // comment\n  \"context\": {\n    \"default_environment\": \"test\",\n    \"environments\": {\n      \"test\": {\n        \"api_url\": \"https://studio.example.com\",\n        \"project_ref\": \"proj_jsonc\",\n        \"secret_names\": [\"API_KEY\"]\n      }\n    }\n  }\n}\n");
+        await writeFile(join(root, ".dev.vars"), "API_KEY=dev-secret-value\n");
+        const tools = new Map<string, (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>>();
+        registerConfigurationTools({ tool(name, _description, _schema, callback) { tools.set(name, callback as never); } }, {
+            cwd: root,
+            activeContext: {
+                source: "auth_store",
+                environment: "test",
+                apiUrl: "https://studio.example.com",
+                apiToken: "sc_cli_secret_token",
+                projectRef: "proj_jsonc",
+                production: false,
+            } as never,
+        });
+        const doctor = await tools.get("config")!({ action: "doctor", root, format: "json" });
+        expect(doctor.isError).not.toBe(true);
+        const parsed = JSON.parse(doctor.content[0].text) as {
+            ok: boolean;
+            config_file: string;
+            context_source: string;
+            local_vars_files: string[];
+            next: string[];
+            entries: Array<{ name: string; source: string; value: string }>;
+        };
+        expect(parsed.ok).toBe(true);
+        expect(parsed.config_file).toBe(join(root, "supacloud.jsonc"));
+        expect(parsed.context_source).toBe("auth_store");
+        expect(parsed.local_vars_files).toEqual([join(root, ".dev.vars")]);
+        expect(parsed.next).toEqual(["supacloud status", "supacloud whoami"]);
+        expect(doctor.content[0].text).not.toContain("sc_cli_secret_token");
+        expect(parsed.entries.find((e) => e.name === "SUPACLOUD_API_TOKEN")?.source).toBe("auth_store");
+        await expect(readSecretGap(root, "test")).resolves.toEqual({
+            environment: "test",
+            required: ["API_KEY"],
+            present: ["API_KEY"],
+            missing: [],
+        });
+    });
 });

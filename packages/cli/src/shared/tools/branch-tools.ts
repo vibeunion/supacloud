@@ -75,7 +75,7 @@ const PROMOTION_WARNINGS = [
 
 function resolveProjectRef(ref: unknown, projectRef?: string): string {
     const resolved = typeof ref === "string" && ref.trim() ? ref.trim() : projectRef || "";
-    if (!resolved) throw new Error("'ref' is required for this action");
+    if (!resolved) throw new Error("'ref' is required for this action. Run `supacloud link` or pass --ref <project-ref>.");
     return resolved;
 }
 

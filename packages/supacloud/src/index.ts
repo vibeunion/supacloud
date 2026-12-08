@@ -315,9 +315,11 @@ ${subcommandHelp}
 
 示例
 
+  ${COMMAND} cli login
   ${COMMAND} cli status
   ${COMMAND} cli project get
   ${COMMAND} cli gateway routes --ref <ref>
+  ${COMMAND} admin login
   ${COMMAND} admin status
   ${COMMAND} admin project list
   ${COMMAND} admin ssh ping

@@ -86,7 +86,7 @@ Docker 构建默认使用官方 Go 模块代理；网络受限时可通过 `--bu
 
 ## PostgreSQL 19 边界
 
-SupaCloud 的 Docker/Podman/Dev/Approval/Restore-drill 镜像使用 `postgres:19-bookworm`，SupaCloud Lite 的 PGlite 与 native 引擎也已同步到 PostgreSQL 19.0（Theseus `19.0.0`）。Pigsty 原生部署（`config.env`）仍保留 `PG_VERSION=18` 与 `PIGSTY_VERSION=v4.6.0`，等待 Pigsty `v4.7.0` 正式发布包含 `pg19-*` 包别名的标签。CI 中的 `supabase/postgres:17.11.0.011` 只是上游 Supabase 兼容 fixture，用于验证 Supabase schema/Realtime 迁移，不表示部署回退到 PostgreSQL 17。跨 PostgreSQL 大版本升级仍然是独立的备份、迁移和回滚任务，本轮没有执行。
+SupaCloud 的 Docker/Podman/Dev/Approval/Restore-drill 镜像使用 `postgres:19-bookworm`，SupaCloud Lite 的 PGlite 与 native 引擎也已同步到 PostgreSQL 19.0（Theseus `19.0.0`）。Pigsty 原生部署（`config.env`）仍保留 `PG_VERSION=18` 与 `PIGSTY_VERSION=v4.6.0`，等待 Pigsty `v4.7.0` 正式发布包含 `pg19-*` 包别名的标签；2026-12-07 核对上游最新 release 仍为 v4.6.0。CI 中的 `supabase/postgres:17.11.0.011` 只是上游 Supabase 兼容 fixture，用于验证 Supabase schema/Realtime 迁移，不表示部署回退到 PostgreSQL 17。跨 PostgreSQL 大版本升级仍然是独立的备份、迁移和回滚任务：仓库现在提供证据契约、Docker 自托管 provider 和本地 18→19 演练脚本，真实主机 Gate 3/4 验收仍未完成，见 [PostgreSQL major upgrade](./postgres-major-upgrade.md)。
 
 ## 升级顺序与回滚
 
@@ -159,3 +159,4 @@ No host was upgraded, no image was retagged, and npm was not published.
 - `docker/dev/docker-compose.yml` 数据卷由 `pgdata18` 切至 `pgdata19`，保留旧 PG18 开发卷用于显式 dump/restore；`postgres-major-upgrade.service.ts`、`postgres_major_upgrade_executor.sh` 与 `postgres_major_upgrade_provider.sh` 已放行目标主版本 `19`。
 - SupaCloud Lite native 引擎默认版本从 Theseus `18.6.1` 升级至 `19.0.0`（四平台 SHA-256 已固定），PGlite 保持 `@electric-sql/pglite@0.6.1`（PostgreSQL 19.0）。
 - Pigsty 原生宿主安装仍维持 `PG_VERSION=18` 与 `PIGSTY_VERSION=v4.6.0`（`v4.6.0` 尚无 `pg19-*` 包别名，待 Pigsty `v4.7.0` 正式发版后再切换）。本轮仅包含仓库配置与本地契约测试验证，未执行线上宿主升级或镜像发布。
+- 新增 PostgreSQL 大版本升级证据契约（`scripts/lib/postgres_major_upgrade_evidence.sh`）、Docker 自托管 provider（`scripts/lib/postgres_major_upgrade_docker_provider.sh`）、一次性演练脚本（`scripts/postgres-major-upgrade-drill.sh`）与可选的 `docker/self-host/docker-compose.major-upgrade.yml` 接入。Management 预检现在要求 restore、cutover、rollback 与 `execute_supported` 证据齐全才允许备份与审批；in-repo provider 永远报告 `execute_supported=false`。本地 Compose 演练完成 PostgreSQL 18.7→19.0→18.7 并校验两个业务库行数，宿主机与构建后的管理镜像内均通过，属于本地验证，不构成 Gate 3/4 生产验收。

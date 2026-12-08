@@ -213,7 +213,8 @@
     "reports": "Monitoring & Diagnostics",
     "realtime_inspector": "Realtime Inspector",
     "tasks": "Task Center",
-    "scheduled_functions": "Scheduled Functions"
+    "scheduled_functions": "Scheduled Functions",
+    "workbench": "AI Workbench"
   },
   "Project": {
     "home": "Home",
@@ -2362,6 +2363,30 @@
     "env_modify_hint": "Can be modified via DASHBOARD_USERNAME / DASHBOARD_PASSWORD or STUDIO_USERNAME / STUDIO_PASSWORD env variables",
     "redirecting": "Redirecting..."
   },
+  "CliLogin": {
+    "title": "Authorize SupaCloud CLI",
+    "subtitle": "Confirm whether the local CLI may access your SupaCloud workspace",
+    "device_label": "Device",
+    "callback_label": "Local callback",
+    "scope_label": "Authorization scope",
+    "scope_project": "Single project only",
+    "scope_admin": "All projects (Admin console access)",
+    "select_project": "Please select a project to authorize",
+    "no_projects": "No projects available",
+    "session_hint": "This session stays valid for 30 days and can be revoked anytime with `supacloud logout`.",
+    "authorize_btn": "Authorize",
+    "authorizing": "Authorizing...",
+    "cancel_btn": "Cancel",
+    "invalid_request": "Invalid CLI authorization parameters",
+    "auth_failed": "Authorization failed. Please try again.",
+    "device_code_label": "Verification code",
+    "device_code_invalid": "Enter a valid 8-character verification code (e.g. WXYZ-2345)",
+    "device_approved_title": "CLI device authorized",
+    "device_approved_desc": "You may close this tab and return to your terminal.",
+    "device_denied_title": "CLI authorization denied",
+    "device_denied_desc": "No credentials were issued to the terminal. You may safely close this tab.",
+    "admin_scope_notice": "Admin CLI requested platform-wide access; Admin scope is pre-selected."
+  },
   "PlatformExtensions": {
     "loading": "Loading extensions...",
     "vector_database_extension_for_aiml": "Vector database extension for AI/ML embedding search",
@@ -2558,7 +2583,18 @@
     "model_identifier_used_by_the": "Model identifier used by the AI assistant, e.g. gpt-4o-mini, qwen-plus, deepseek-chat",
     "saved": "Saved",
     "save_settings": "Save Settings",
-    "test_connection": "Test Connection"
+    "test_connection": "Test Connection",
+    "cli_sessions_title": "CLI Login Sessions",
+    "cli_sessions_desc": "Inspect and revoke active CLI sessions issued by `supacloud login` or `supacloud-admin login`.",
+    "cli_sessions_refresh": "Refresh",
+    "cli_sessions_loading": "Loading CLI sessions...",
+    "cli_sessions_empty": "No CLI sessions recorded yet.",
+    "cli_session_active": "Active",
+    "cli_session_revoked": "Revoked",
+    "cli_session_user": "User",
+    "cli_session_last_seen": "Last seen",
+    "cli_session_expires": "Expires",
+    "cli_session_revoke": "Revoke"
   },
   "PlatformStorage": {
     "please_fill_in_complete_s3": "Please fill in complete S3 connection info",

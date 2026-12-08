@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createBackend } from '../src/runtime/index.js'
@@ -90,6 +90,23 @@ model Todo {
     expect(existsSync(join(root, '.supacloud-lite', 'generated', 'rest-types.ts'))).toBe(true)
     expect(existsSync(join(root, '.supacloud-lite', 'generated', 'catalog.graphql'))).toBe(true)
     expect(existsSync(join(root, '.supacloud-lite', 'generated', 'grants.sql'))).toBe(true)
+    const modelsSchemaPath = join(root, '.supacloud-lite', 'generated', 'models.schema.ts')
+    const txPath = join(root, '.supacloud-lite', 'generated', 'tx.ts')
+    expect(existsSync(modelsSchemaPath)).toBe(true)
+    expect(existsSync(txPath)).toBe(true)
+    const modelsSchemaText = readFileSync(modelsSchemaPath, 'utf8')
+    const txText = readFileSync(txPath, 'utf8')
+    expect(modelsSchemaText).toContain('export const TodoSchema = Type.Object(')
+    expect(txText).toContain('export interface GeneratedCommandTx')
+    expect(modelsSchemaText).not.toMatch(/\bany\b/)
+    expect(txText).not.toMatch(/\bany\b/)
+
+    // When the app workspace has generated/models.schema.ts, runZModelCatalogSync mirrors updates there too.
+    mkdirSync(join(root, 'generated'), { recursive: true })
+    writeFileSync(join(root, 'generated', 'models.schema.ts'), '// stale\n')
+    await runZModelCatalogSync({ projectDir: root, log: () => {} })
+    expect(readFileSync(join(root, 'generated', 'models.schema.ts'), 'utf8')).toContain('export const TodoSchema')
+    expect(readFileSync(join(root, 'generated', 'tx.ts'), 'utf8')).toContain('export interface GeneratedCommandTx')
 
     const watcher = startDevWatchLoop({ projectDir: root, debounceMs: 50, log: () => {} })
     watcher.close()

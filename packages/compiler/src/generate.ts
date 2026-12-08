@@ -22,6 +22,14 @@ import { buildContractManifest, type ContractManifest } from "./contract-manifes
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import type { PiiRedactorSpec } from "./types";
+import type { EnvSchemaConfig } from "./architecture-governance";
+import type { DataCatalogDocument } from "./data-catalog";
+import {
+  generateEnvModule,
+  generateFeatureManifestFromGraph,
+  generateModelSchemasFromCatalog,
+  generateTypedCommandTxFromCatalog,
+} from "./data-catalog-generators";
 import { createSemanticSnapshot } from "./semantic";
 import { featureTransitionForRoute } from "./feature";
 import { resolveModuleBoundaries } from "./profiles";
@@ -449,6 +457,12 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generatePermissions?: boolean;
   generateHealth?: boolean;
   piiRedactors?: readonly PiiRedactorSpec[];
+  /** Compiled ZModel catalog used to emit models.schema.ts and tx.ts. */
+  catalog?: DataCatalogDocument;
+  /** Environment schema used to emit typed env.ts. */
+  envSchema?: EnvSchemaConfig;
+  /** Emit feature-manifest.ts from compiled metadata. */
+  generateFeatureManifest?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental emitter state. Unchanged artifacts are not rewritten. */
@@ -465,6 +479,10 @@ export interface RenderedArtifacts {
   permissionsCode?: string;
   healthCode?: string;
   piiCode?: string;
+  modelsSchemaCode?: string;
+  txCode?: string;
+  envCode?: string;
+  featureManifestCode?: string;
 }
 
 /** Render application.ts and app.manifest.json content without file I/O. */
@@ -753,6 +771,13 @@ export function renderApplication(
   const piiCode = options.piiRedactors && options.piiRedactors.length > 0
     ? renderPiiRedactorsModule(options.piiRedactors).code
     : undefined;
+  const modelsSchemaCode = options.catalog ? generateModelSchemasFromCatalog(options.catalog) : undefined;
+  const txCode = options.catalog ? generateTypedCommandTxFromCatalog(options.catalog) : undefined;
+  const envCode = options.envSchema ? generateEnvModule(options.envSchema) : undefined;
+  const featureManifestCode = (
+    options.generateFeatureManifest === true
+    || (options.catalog !== undefined && options.generateFeatureManifest !== false)
+  ) ? generateFeatureManifestFromGraph(graph) : undefined;
   const contractsManifest: ContractManifest = buildContractManifest(graph, {
     client: clientCode !== undefined,
     openapi: openApiCode !== undefined,
@@ -769,6 +794,10 @@ export function renderApplication(
     ...(permissionsCode === undefined ? {} : { permissionsCode }),
     ...(healthCode === undefined ? {} : { healthCode }),
     ...(piiCode === undefined ? {} : { piiCode }),
+    ...(modelsSchemaCode === undefined ? {} : { modelsSchemaCode }),
+    ...(txCode === undefined ? {} : { txCode }),
+    ...(envCode === undefined ? {} : { envCode }),
+    ...(featureManifestCode === undefined ? {} : { featureManifestCode }),
   };
 }
 
@@ -811,6 +840,18 @@ export async function writeRenderedApplication(
   }
   if (rendered.piiCode) {
     writeCandidates.push({ path: join(options.outDir, "pii.ts"), content: rendered.piiCode });
+  }
+  if (rendered.modelsSchemaCode) {
+    writeCandidates.push({ path: join(options.outDir, "models.schema.ts"), content: rendered.modelsSchemaCode });
+  }
+  if (rendered.txCode) {
+    writeCandidates.push({ path: join(options.outDir, "tx.ts"), content: rendered.txCode });
+  }
+  if (rendered.envCode) {
+    writeCandidates.push({ path: join(options.outDir, "env.ts"), content: rendered.envCode });
+  }
+  if (rendered.featureManifestCode) {
+    writeCandidates.push({ path: join(options.outDir, "feature-manifest.ts"), content: rendered.featureManifestCode });
   }
   const results = await Promise.all(
     writeCandidates.map(async (candidate) => {

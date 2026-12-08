@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveSupaCloudContext } from "./context";
+import { saveAdminAuthProfile } from "./auth-store";
+import { findAdminProjectRoot, resolveSupaCloudContext } from "./context";
 
 const temporaryDirectories: string[] = [];
 
@@ -263,5 +264,47 @@ describe("resolveSupaCloudContext", () => {
             expect(JSON.stringify(unsafeUrl)).not.toContain("query-secret");
             expect(JSON.stringify(unsafeUrl)).not.toContain("fragment-secret");
         }
+    });
+
+    test("resolves stored admin credentials from auth_store without accepting project credentials", () => {
+        const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+
+        saveAdminAuthProfile("default", {
+            apiUrl: "https://studio.admin.example.com",
+            apiToken: "sc_cli_admin_stored_0123456789abcdef",
+            scope: "admin",
+            authKind: "browser",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+        }, env);
+
+        const resolved = resolveSupaCloudContext(env, workspace);
+        expect(resolved).toMatchObject({
+            source: "auth_store",
+            apiUrl: "https://studio.admin.example.com",
+            apiToken: "sc_cli_admin_stored_0123456789abcdef",
+            host: "studio.admin.example.com",
+        });
+
+        // Project credentials in process env still fail loudly rather than silently using auth_store
+        expect(() => resolveSupaCloudContext({
+            ...env,
+            SUPABASE_URL: "https://api.example.test",
+            SUPABASE_SERVICE_ROLE_KEY: "project-secret",
+        }, workspace)).toThrow("cannot be used as a SupaCloud Admin profile");
+    });
+
+    test("walks upward in findAdminProjectRoot stopping at git boundaries", () => {
+        const workspace = temporaryWorkspace();
+        const nested = join(workspace, "infra", "scripts");
+        mkdirSync(nested, { recursive: true });
+        writeEnvironment(workspace, ".env.supacloud.test", {
+            SUPACLOUD_ENV: "test",
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_API_TOKEN: "test-token",
+        });
+
+        expect(realpathSync(findAdminProjectRoot(nested, "test"))).toBe(realpathSync(workspace));
     });
 });

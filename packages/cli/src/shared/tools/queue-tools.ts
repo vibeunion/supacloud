@@ -63,7 +63,7 @@ function formatMessages(data: unknown, label = "Messages"): string {
 
 function resolveRef(refFromArgs: string | undefined, defaultRef?: string): string {
     const ref = refFromArgs || defaultRef;
-    if (!ref) throw new Error("'ref' is required for this action");
+    if (!ref) throw new Error("'ref' is required for this action. Run `supacloud link` or pass --ref <project-ref>.");
     return ref;
 }
 

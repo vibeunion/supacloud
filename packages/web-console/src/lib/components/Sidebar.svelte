@@ -18,6 +18,7 @@
     Settings,
     Shield,
     SunMoon,
+    Sparkles,
     Table,
     Users,
     Zap,
@@ -63,6 +64,7 @@
   ] : []);
 
   const buildItems = $derived(projectRef ? [
+    { titleKey: "Navigation.workbench", icon: Sparkles, href: `/project/${projectRef}/workbench` },
     { titleKey: "Applications.title", icon: Box, href: `/project/${projectRef}/applications` },
     { titleKey: "Navigation.auth", icon: Users, href: `/project/${projectRef}/auth` },
     { titleKey: "Navigation.storage", icon: Box, href: `/project/${projectRef}/storage` },

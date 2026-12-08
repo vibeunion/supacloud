@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { schemaEnumValues, type ToolSchema } from "../schema";
-import { registerAdminProjectCliTools, registerUserProjectCliTools } from "./project-cli-tools";
+import {
+    registerAdminProjectCliTools,
+    registerLogsShortcutTool,
+    registerUserProjectCliTools,
+    type LogsShortcutOptions,
+} from "./project-cli-tools";
 
 type ProjectToolResult = {
     content: Array<{ text: string }>;
@@ -238,5 +243,87 @@ describe("admin project create compatibility", () => {
         expect(userProjectSchema.api_domain).toBeUndefined();
         expect(userProjectSchema.auth_domain).toBeUndefined();
         expect(userProjectSchema.studio_domain).toBeUndefined();
+    });
+});
+
+describe("logs shortcut tool", () => {
+    function captureLogsTool(http: Record<string, unknown>, options: LogsShortcutOptions = {}) {
+        let callback: ((args: Record<string, unknown>) => Promise<ProjectToolResult>) | undefined;
+        registerLogsShortcutTool({
+            tool(name: string, _description: string, _schema: Record<string, unknown>, toolCallback: typeof callback) {
+                if (name === "logs") callback = toolCallback;
+            },
+        }, http as any, { projectRef: PROJECT_REF, ...options });
+        if (!callback) throw new Error("logs tool was not registered");
+        return callback;
+    }
+
+    test("fetches one-shot logs with default or explicit filters", async () => {
+        const calls: string[] = [];
+        const logs = captureLogsTool({
+            get: async (path: string) => {
+                calls.push(path);
+                return { ok: true, status: 200, data: [{ id: "l1", message: "ready" }] };
+            },
+        });
+
+        const res = await logs({ type: "database", limit: 25 });
+        expect(res.isError).not.toBe(true);
+        expect(calls).toEqual([`/v1/projects/${PROJECT_REF}/logs?limit=25&service=database`]);
+        expect(JSON.parse(res.content[0].text)).toEqual([{ id: "l1", message: "ready" }]);
+    });
+
+    test("polls continuously and deduplicates seen entries when --follow is set", async () => {
+        const lines: string[] = [];
+        let poll = 0;
+        const logs = captureLogsTool({
+            get: async () => {
+                poll += 1;
+                if (poll === 1) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        data: [
+                            { id: "1", timestamp: "2026-12-08T00:00:00Z", service: "api", message: "boot" },
+                            { id: "2", timestamp: "2026-12-08T00:00:01Z", service: "api", message: "listen" },
+                        ],
+                    };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    data: [
+                        { id: "2", timestamp: "2026-12-08T00:00:01Z", service: "api", message: "listen" },
+                        { id: "3", timestamp: "2026-12-08T00:00:02Z", service: "api", message: "GET /health 200" },
+                    ],
+                };
+            },
+        }, {
+            writeLine: (line) => lines.push(line),
+            sleep: async () => {},
+            maxPolls: 2,
+        });
+
+        const res = await logs({ follow: true });
+        expect(res.isError).not.toBe(true);
+        expect(lines).toEqual([
+            "[2026-12-08T00:00:00Z] api boot",
+            "[2026-12-08T00:00:01Z] api listen",
+            "[2026-12-08T00:00:02Z] api GET /health 200",
+        ]);
+    });
+
+    test("stops immediately and surfaces error on HTTP 401 while following", async () => {
+        const logs = captureLogsTool({
+            get: async () => ({ ok: false, status: 401, data: { error: "unauthorized" } }),
+        }, {
+            writeLine: () => {},
+            sleep: async () => {},
+            maxPolls: 3,
+        });
+
+        const res = await logs({ follow: true });
+        expect(res.isError).toBe(true);
+        expect(res.content[0]?.text).toContain("401");
     });
 });

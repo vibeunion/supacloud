@@ -59,6 +59,7 @@
 - [Pigsty 4.5 升级历史](./upgrade-to-pigsty-4.5.md) - 上一版锁定，保留给仍从 4.5 基线迁移的主机
 - [Pigsty 4.4 兼容性迁移历史](./upgrade-to-pigsty-4.4.md) - 分析组件与 Supabase 兼容迁移背景
 - [PostgreSQL 4.4 升级](./upgrade-postgres-docker-4.4.md) - 历史容器化 PostgreSQL 兼容性、备份与大版本安全指南
+- [PostgreSQL 大版本升级](./postgres-major-upgrade.md) - 证据契约、Docker 自托管 provider、本地 18→19 演练与生产验收边界
 - [Podman DNS 故障排查](./troubleshooting-podman-dns.md) - Podman 容器内 DNS 解析问题定位与修复
 - [AWS PrivateLink](./aws-privatelink.md) - 单区域接入计划。当前 provider 不调用 AWS。
 

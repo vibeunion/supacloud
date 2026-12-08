@@ -19,6 +19,7 @@ type ScheduledFunctionAction = "list" | "get" | "create" | "update" | "delete";
 
 interface ScheduledFunctionToolsOptions {
     readOnly?: boolean;
+    projectRef?: string;
 }
 
 interface SafeScheduledFunction {
@@ -539,13 +540,18 @@ export function registerScheduledFunctionTools(
     options: ScheduledFunctionToolsOptions = {},
 ): void {
     registerTool(server, "scheduled_functions", SCHEDULE_TOOL_DESCRIPTION, SCHEDULE_TOOL_SCHEMA,
-        (args) => executeScheduleAction(http, environment, args, options.readOnly));
+        (args) => {
+            const effectiveArgs = args.ref === undefined && options.projectRef
+                ? { ...args, ref: options.projectRef }
+                : args;
+            return executeScheduleAction(http, environment, effectiveArgs, options.readOnly);
+        });
 }
 
 const SCHEDULE_TOOL_DESCRIPTION = "Scheduled Edge Function lifecycle. Actions: list, get, create, update, delete";
 const SCHEDULE_TOOL_SCHEMA = {
     action: withDescription(stringEnum(["list", "get", "create", "update", "delete"]), "Action"),
-    ref: withDescription(Type.String(), "Project ref"),
+    ref: optional(Type.String(), "Project ref (defaults to linked project)"),
     schedule_id: optional(Type.String(), "[get/update/delete] Schedule ID"),
     expected_updated_at: optional(Type.String(), "[update/delete] Canonical updated_at from list"),
     name: optional(Type.String(), "[create/update] Display name"),

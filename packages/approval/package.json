@@ -39,7 +39,7 @@
     "test": "bun test tests/approval.test.ts"
   },
   "dependencies": {
-    "typebox": "1.4.3",
+    "typebox": "1.4.7",
     "xstate": "5.33.2"
   },
   "devDependencies": {

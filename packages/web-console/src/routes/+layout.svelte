@@ -105,7 +105,9 @@
   const isAuthRoute = (path: string) => path === "/login" || path === "/register";
   let isAuthPage = $derived(isAuthRoute(page.url.pathname as string));
   let isStandaloneLayout = $derived(
-    (page.url.pathname as string) === "/" || isAuthRoute(page.url.pathname as string)
+    (page.url.pathname as string) === "/"
+    || (page.url.pathname as string) === "/cli-login"
+    || isAuthRoute(page.url.pathname as string)
   );
   let isRawPage = $derived(isStandaloneLayout);
   let isPlatformRoute = $derived(page.url.pathname.startsWith("/platform"));
@@ -269,11 +271,15 @@
         return;
       }
 
+      const loginTarget = window.location.pathname === "/cli-login"
+        ? `/login?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`
+        : "/login";
+
       try {
         const session = await getStudioSession();
         if (!session.authenticated) {
           projectsLoading = false;
-          window.location.href = "/login";
+          window.location.href = loginTarget;
           clearGuardTimer();
           cleanupLocale();
           return;
@@ -281,7 +287,7 @@
         sessionUsername = session.username;
       } catch {
         projectsLoading = false;
-        window.location.href = "/login";
+        window.location.href = loginTarget;
         clearGuardTimer();
         cleanupLocale();
         return;

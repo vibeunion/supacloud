@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { ApplicationIdSchema } from "@supacloud/delivery";
+import { parseJsonc } from "../jsonc";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolResult, type ToolServer } from "../tool-server";
@@ -736,19 +737,22 @@ async function loadGraph(rootReal: string, config: WorkspaceConfig): Promise<{ n
 }
 
 async function readApplicationConfig(rootReal: string, application: ConfiguredApplication, environment: string): Promise<WorkspacePlanDiagnostic[]> {
-    const relativePath = `${application.root}/supacloud.json`;
-    const kind = await pathKind(rootReal, relativePath);
-    if (kind !== "ok") {
-        return [{
-            code: kind === "symlink" ? "symlink-rejected" : "invalid-path", severity: "error", application_id: application.id,
-            message: `supacloud.json for '${application.root}' is not a regular file inside the workspace`,
-        }];
+    const candidates = [`${application.root}/supacloud.json`, `${application.root}/supacloud.jsonc`];
+    let text: string | null = null;
+    for (const candidate of candidates) {
+        const kind = await pathKind(rootReal, candidate);
+        if (kind !== "ok") {
+            return [{
+                code: kind === "symlink" ? "symlink-rejected" : "invalid-path", severity: "error", application_id: application.id,
+                message: `supacloud.json for '${application.root}' is not a regular file inside the workspace`,
+            }];
+        }
+        text = await readRegularFile(join(rootReal, candidate), WORKSPACE_PLAN_LIMITS.configBytes);
+        if (text !== null) break;
     }
-    const path = join(rootReal, relativePath);
-    const text = await readRegularFile(path, WORKSPACE_PLAN_LIMITS.configBytes);
     if (text === null) return [];
     let parsed: unknown;
-    try { parsed = JSON.parse(text.replace(/^\uFEFF/, "")) as unknown; }
+    try { parsed = parseJsonc(text.replace(/^\uFEFF/, "")); }
     catch { return [{ code: "supacloud-json-invalid", severity: "error", application_id: application.id, message: `supacloud.json at ${application.root} is not valid JSON` }]; }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.hasOwn(parsed, "application")) return [];
     const record = (parsed as { application?: unknown }).application;

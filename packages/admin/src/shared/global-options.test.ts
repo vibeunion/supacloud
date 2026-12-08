@@ -4,6 +4,8 @@ import { normalizeEnvironmentName, parseGlobalAdminOptions } from "./global-opti
 describe("Admin global options", () => {
     test.each([
         [["--env", "test", "project", "list"], "test"],
+        [["-e", "test", "project", "list"], "test"],
+        [["-e=test", "project", "list"], "test"],
         [["project", "list", "--env=test"], "test"],
         [["project", "--env", "test", "list"], "test"],
     ])("extracts environment selectors before command parsing", (args, environmentName) => {
@@ -24,6 +26,9 @@ describe("Admin global options", () => {
 
     test.each([
         [["--env", "test", "--env", "production"], "--env may be provided only once"],
+        [["-e", "test", "--env", "production"], "--env may be provided only once"],
+        [["-e"], "-e requires a value"],
+        [["-e", "test", "--env-file", "file"], "mutually exclusive"],
         [["--env-file", "a", "--env-file=b"], "--env-file may be provided only once"],
         [["--confirm-production", "a", "--confirm-production=a"], "--confirm-production may be provided only once"],
         [["--env"], "--env requires a value"],

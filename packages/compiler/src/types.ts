@@ -3,6 +3,7 @@
  * No runtime reflection or container; all metadata is explicitly represented here and in generated code.
  */
 
+import type { EnvSchemaConfig } from "./architecture-governance";
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
 
@@ -665,6 +666,12 @@ export interface ApplicationGraph {
 export interface CompileOptions {
   /** Optional fail-closed database source and Catalog governance. */
   databaseGovernance?: DatabaseGovernanceOptions;
+  /** Optional ZModel schema path used to emit generated models.schema.ts and tx.ts. */
+  zmodel?: string;
+  /** Emit generated/feature-manifest.ts from compiled module metadata. */
+  generateFeatureManifest?: boolean;
+  /** Environment variable contract used to emit typed generated/env.ts. */
+  envSchema?: EnvSchemaConfig;
   /** Opt-in, offline GraphQL query contracts backed by a role-scoped schema snapshot. */
   graphql?: GraphqlOptions;
   /** Require schemas for bound route inputs and responses. Does not prove runtime validation. */

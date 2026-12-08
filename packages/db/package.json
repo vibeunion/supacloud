@@ -89,7 +89,7 @@
     "directory": "packages/db"
   },
   "devDependencies": {
-    "typebox": "1.4.3",
+    "typebox": "1.4.7",
     "@sinclair/typebox": "0.34.52",
     "@types/bun": "^1.4.5"
   },

@@ -135,7 +135,7 @@ Actions: routes, upsert_route, update_route, delete_route, config, get_certifica
         async (args) => {
             const resolveRef = (override?: string) => {
                 const ref = options.refPriority === "project" ? projectRef || override : override || projectRef;
-                if (!ref) throw new Error("'ref' is required for this action");
+                if (!ref) throw new Error("'ref' is required for this action. Run `supacloud link` or pass --ref <project-ref>.");
                 return ref;
             };
             const need = (field: string, value: unknown) => {

@@ -46,3 +46,16 @@ export type { Scope } from "./scope";
 export type { Aspect, AspectContext, AspectNext } from "./aspect";
 export { defineOperationAspect, AspectExecutionError } from "./aspect";
 export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
+export {
+  STANDARD_GOVERNANCE_ERRORS,
+  withStandardErrors,
+  mapGovernanceError,
+  omitUndefined,
+} from "./governance_errors";
+export type {
+  GovernanceErrorMapping,
+  StandardGovernanceErrorTag,
+  StandardGovernanceError,
+  ModelCommandPrincipal,
+  ModelCommandContext,
+} from "./governance_errors";

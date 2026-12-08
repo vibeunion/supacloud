@@ -7,10 +7,12 @@ import { readFile, stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
+  defineDatabaseModule,
   lintModule,
   readCatalog,
   reconcileModule,
   type DatabaseModule,
+  type DatabaseModuleOptions,
   type LintIssue,
   type QueryExecutor,
   type ReconcileReport,
@@ -53,12 +55,14 @@ export async function loadDatabaseModules(moduleFile: string): Promise<DatabaseM
   if (list.length === 0) {
     throw new Error(`database module manifest ${absolute} must export a default module or module array`)
   }
+  const normalized: DatabaseModule[] = []
   for (const entry of list) {
     if (!entry || typeof entry.name !== 'string') {
       throw new Error(`database module manifest ${absolute} contains an entry without a name`)
     }
+    normalized.push(defineDatabaseModule(entry as DatabaseModuleOptions))
   }
-  return list
+  return normalized
 }
 
 /**
