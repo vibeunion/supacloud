@@ -10,9 +10,13 @@
 //! rows never persist.
 
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 use tokio_postgres::NoTls;
 
-use crate::postgres::connection_config;
+use crate::postgres::{connection_config, ENSURE_MESSAGE_PARTITIONS_SQL};
 use crate::tenant::TenantConfig;
 
 /// Result of the `realtime.messages` RLS probe.
@@ -38,13 +42,46 @@ VALUES ($1, 'broadcast', 'authz', '{}'::jsonb, true)";
 const SET_SUBSCRIBER: &str = "\
 SELECT set_config('role', $1, true),
        set_config('request.jwt.claims', $2, true),
-       set_config('realtime.topic', $3, true)";
+       set_config('request.jwt.claim.role', $1, true),
+       set_config('request.jwt.claim.sub', $3, true),
+       set_config('realtime.topic', $4, true)";
 
 const READ_PROBE: &str = "SELECT count(*)::bigint FROM realtime.messages WHERE topic = $1";
 
 const WRITE_PROBE: &str = "\
 INSERT INTO realtime.messages (topic, extension, event, payload, private)
 VALUES ($1, 'broadcast', 'authz-w', '{}'::jsonb, true)";
+
+const PARTITION_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Tenants created before the partition bootstrap may still have a partitioned
+/// `realtime.messages` without any child tables. Ensure them on first private
+/// join instead of waiting for the CDC listener's six-hour refresh.
+static PARTITION_REFRESH: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+async fn ensure_message_partitions(client: &tokio_postgres::Client, tenant_id: &str) {
+    let refresh = PARTITION_REFRESH.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = refresh.lock().await;
+        if guard
+            .get(tenant_id)
+            .is_some_and(|at| at.elapsed() < PARTITION_REFRESH_INTERVAL)
+        {
+            return;
+        }
+    }
+    match client.batch_execute(ENSURE_MESSAGE_PARTITIONS_SQL).await {
+        Ok(()) => {
+            refresh
+                .lock()
+                .await
+                .insert(tenant_id.to_owned(), Instant::now());
+        }
+        Err(error) => {
+            tracing::debug!(tenant = %tenant_id, %error, "Could not ensure realtime.messages partitions");
+        }
+    }
+}
 
 /// Probe `realtime.messages` as the subscriber's role and claims.
 ///
@@ -63,6 +100,8 @@ pub async fn authorize_private(
     tokio::spawn(async move {
         let _ = connection.await;
     });
+
+    ensure_message_partitions(&client, &tenant.id).await;
 
     let transaction = client
         .transaction()
@@ -83,20 +122,23 @@ async fn probe(
     role: &str,
     claims: &Value,
 ) -> Result<PrivateAuthorization, String> {
-    // Seed a visible row with the gateway's own identity so a SELECT policy can
-    // be evaluated without requiring the subscriber to be able to insert first.
+    // Seed the probe as the connection's own role, before switching to the
+    // subscriber. Upstream does the same: the gateway connection owns or bypasses
+    // RLS, while switching to a service role here would prevent the later
+    // `SET ROLE authenticated` (service_role is not a member of authenticated).
     transaction
-        .execute("SELECT set_config('role', 'service_role', true)", &[])
+        .execute("SELECT set_config('realtime.topic', $1, true)", &[&topic])
         .await
-        .map_err(|error| format!("private channel authorization role setup failed: {error}"))?;
+        .map_err(|error| format!("private channel authorization topic setup failed: {error}"))?;
     transaction
         .execute(SEED_PROBE, &[&topic])
         .await
         .map_err(|error| format!("private channel authorization seed failed: {error:?}"))?;
 
+    let sub = claims.get("sub").and_then(Value::as_str).unwrap_or("");
     let claims = claims.to_string();
     transaction
-        .execute(SET_SUBSCRIBER, &[&role, &claims, &topic])
+        .execute(SET_SUBSCRIBER, &[&role, &claims, &sub, &topic])
         .await
         .map_err(|error| format!("private channel authorization claims setup failed: {error}"))?;
 

@@ -11,15 +11,108 @@ export class MediaDependencyError extends Error {
     }
 }
 
-export type MediaKind = "pdf" | undefined;
+export type MediaKind = "pdf" | "video" | undefined;
+
+const VIDEO_EXTENSIONS = new Set([
+    "3g2", "3gp", "avi", "flv", "m2ts", "m4v", "mkv", "mov", "mp4", "mpeg",
+    "mpg", "mts", "ogv", "qt", "ts", "vob", "webm", "wmv",
+]);
+
+const VIDEO_MIME_TYPES: Record<string, string> = {
+    "3g2": "video/3gpp2",
+    "3gp": "video/3gpp",
+    avi: "video/x-msvideo",
+    flv: "video/x-flv",
+    m2ts: "video/mp2t",
+    m4v: "video/mp4",
+    mkv: "video/x-matroska",
+    mov: "video/quicktime",
+    mp4: "video/mp4",
+    mpeg: "video/mpeg",
+    mpg: "video/mpeg",
+    mts: "video/mp2t",
+    ogv: "video/ogg",
+    qt: "video/quicktime",
+    ts: "video/mp2t",
+    vob: "video/mpeg",
+    webm: "video/webm",
+    wmv: "video/x-ms-wmv",
+};
+
+export function videoMimeType(extension?: string, contentType?: string, bytes?: Uint8Array): string {
+    const normalizedContentType = contentType?.split(";")[0]?.trim().toLowerCase();
+    if (normalizedContentType?.startsWith("video/")) return normalizedContentType;
+    const normalizedExtension = extension?.toLowerCase().replace(/^\./, "");
+    if (normalizedExtension && VIDEO_MIME_TYPES[normalizedExtension]) {
+        return VIDEO_MIME_TYPES[normalizedExtension];
+    }
+    if (bytes) {
+        if (asciiAt(bytes, 4, "ftyp") && !ISO_IMAGE_BRANDS.has(isoBrand(bytes))) {
+            return isoBrand(bytes) === "qt  " ? "video/quicktime" : "video/mp4";
+        }
+        if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+            return "video/x-matroska";
+        }
+        if (asciiAt(bytes, 0, "RIFF") && asciiAt(bytes, 8, "AVI ")) return "video/x-msvideo";
+        if (asciiAt(bytes, 0, "FLV")) return "video/x-flv";
+        if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01
+            && (bytes[3] === 0xba || bytes[3] === 0xb3)) {
+            return "video/mpeg";
+        }
+    }
+    return "application/octet-stream";
+}
+
+function asciiAt(bytes: Uint8Array, offset: number, value: string): boolean {
+    if (bytes.byteLength < offset + value.length) return false;
+    for (let index = 0; index < value.length; index += 1) {
+        if (bytes[offset + index] !== value.charCodeAt(index)) return false;
+    }
+    return true;
+}
+
+const ISO_IMAGE_BRANDS = new Set([
+    "avif", "avis", "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "miaf",
+]);
+
+function isoBrand(bytes: Uint8Array): string {
+    return bytes.byteLength >= 12 ? String.fromCharCode(...bytes.slice(8, 12)) : "";
+}
+
+function looksLikeVideo(bytes: Uint8Array): boolean {
+    // ISO BMFF (MP4/MOV/M4V) and QuickTime. AVIF/HEIC share the `ftyp` box,
+    // so inspect the brand before classifying the source as video.
+    if (asciiAt(bytes, 4, "ftyp")) {
+        return !ISO_IMAGE_BRANDS.has(isoBrand(bytes));
+    }
+    if (asciiAt(bytes, 4, "moov") || asciiAt(bytes, 4, "mdat")) {
+        return true;
+    }
+    // Matroska / WebM.
+    if (bytes.byteLength >= 4
+        && bytes[0] === 0x1a
+        && bytes[1] === 0x45
+        && bytes[2] === 0xdf
+        && bytes[3] === 0xa3) {
+        return true;
+    }
+    if (asciiAt(bytes, 0, "RIFF") && asciiAt(bytes, 8, "AVI ")) return true;
+    if (asciiAt(bytes, 0, "FLV")) return true;
+    if (bytes.byteLength >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01
+        && (bytes[3] === 0xba || bytes[3] === 0xb3)) {
+        return true;
+    }
+    return false;
+}
 
 export function detectMediaKind(
     bytes: Uint8Array,
     extension?: string,
     contentType?: string,
 ): MediaKind {
-    const normalizedExtension = extension?.toLowerCase();
-    if (normalizedExtension === "pdf" || contentType?.split(";")[0]?.trim().toLowerCase() === "application/pdf") {
+    const normalizedExtension = extension?.toLowerCase().replace(/^\./, "");
+    const normalizedContentType = contentType?.split(";")[0]?.trim().toLowerCase();
+    if (normalizedExtension === "pdf" || normalizedContentType === "application/pdf") {
         return "pdf";
     }
     if (bytes.byteLength >= 5
@@ -30,7 +123,77 @@ export function detectMediaKind(
         && bytes[4] === 0x2d) {
         return "pdf";
     }
+    if (normalizedContentType?.startsWith("video/")
+        || (normalizedExtension !== undefined && VIDEO_EXTENSIONS.has(normalizedExtension))
+        || looksLikeVideo(bytes)) {
+        return "video";
+    }
     return undefined;
+}
+
+/**
+ * Extract one video frame as PNG. This is the cover/thumbnail path used by
+ * ordinary HTTP/CDN consumers; it intentionally does not expose ffmpeg flags
+ * or arbitrary transcoding.
+ */
+export async function renderVideoFrame(
+    input: Uint8Array,
+    config: ImgproxyConfig,
+    timestampSeconds = 0,
+): Promise<Uint8Array> {
+    const timestamp = Number.isFinite(timestampSeconds) && timestampSeconds > 0
+        ? Math.min(timestampSeconds, 86_400)
+        : 0;
+    const args = ["-hide_banner", "-loglevel", "error", "-i", "pipe:0"];
+    if (timestamp > 0) {
+        args.push("-ss", timestamp.toFixed(3));
+    }
+    args.push("-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "png", "pipe:1");
+    return runMediaCommand(
+        config.ffmpegPath,
+        args,
+        input,
+        config.mediaProcessTimeoutMs,
+        "Video frame extraction requires ffmpeg",
+    );
+}
+
+export async function inspectVideo(
+    input: Uint8Array,
+    config: ImgproxyConfig,
+): Promise<{ width?: number; height?: number; duration?: number }> {
+    const output = await runMediaCommand(
+        config.ffprobePath,
+        [
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height:format=duration",
+            "-of", "json",
+            "-",
+        ],
+        input,
+        config.mediaProcessTimeoutMs,
+        "Video metadata requires ffprobe",
+    );
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(new TextDecoder().decode(output));
+    } catch {
+        throw new MediaDependencyError("Video metadata was not valid JSON");
+    }
+    const document = parsed as {
+        streams?: Array<{ width?: number; height?: number }>;
+        format?: { duration?: string };
+    };
+    const stream = document.streams?.[0];
+    const width = Number(stream?.width);
+    const height = Number(stream?.height);
+    const duration = Number(document.format?.duration);
+    return {
+        width: Number.isFinite(width) && width > 0 ? width : undefined,
+        height: Number.isFinite(height) && height > 0 ? height : undefined,
+        duration: Number.isFinite(duration) && duration >= 0 ? duration : undefined,
+    };
 }
 
 export async function renderPdfPage(

@@ -53,7 +53,7 @@ WHERE wal IS NOT NULL";
 /// `realtime.messages` is partitioned by day and the pinned schema ships no
 /// partitions. Create a small rolling window before the first insert so
 /// `realtime.send()` and the private-channel probe can write.
-const ENSURE_MESSAGE_PARTITIONS_SQL: &str = "\
+pub(crate) const ENSURE_MESSAGE_PARTITIONS_SQL: &str = "\
 DO $$
 DECLARE
   day date;
@@ -292,6 +292,11 @@ async fn poll_changes(
         },
     };
     let mut broadcast_polling = true;
+    // Existing tenants may predate the pinned partition set. Create today's
+    // partitions before the first join probe rather than waiting six hours.
+    if let Err(error) = client.batch_execute(ENSURE_MESSAGE_PARTITIONS_SQL).await {
+        debug!(tenant = %tenant_id, %error, "Could not create realtime.messages partitions");
+    }
     let mut partitions_refreshed_at = std::time::Instant::now();
 
     let mut publication: Option<PublicationFilter> = None;

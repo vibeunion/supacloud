@@ -952,8 +952,9 @@ install_base_dependencies() {
         ! command -v zstd &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES zstd"
         ! command -v cwebp &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES libwebp-tools"
         ! command -v avifenc &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES libavif-tools"
+        ! command -v ffmpeg &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES ffmpeg"
         if [[ -n "$OPTIONAL_OPTIMIZER_PACKAGES" ]]; then
-            log_info "Installing optional frontend optimizer packages:$OPTIONAL_OPTIMIZER_PACKAGES"
+            log_info "Installing optional media/optimizer packages:$OPTIONAL_OPTIMIZER_PACKAGES"
             dnf install -y $OPTIONAL_OPTIMIZER_PACKAGES || log_warn "Some optional frontend optimizer packages could not be installed; deployments will skip unavailable formats."
         fi
         
@@ -984,8 +985,9 @@ install_base_dependencies() {
         ! command -v zstd &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES zstd"
         ! command -v cwebp &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES webp"
         ! command -v avifenc &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES libavif-bin"
+        ! command -v ffmpeg &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES ffmpeg"
         if [[ -n "$OPTIONAL_OPTIMIZER_PACKAGES" ]]; then
-            log_info "Installing optional frontend optimizer packages:$OPTIONAL_OPTIMIZER_PACKAGES"
+            log_info "Installing optional media/optimizer packages:$OPTIONAL_OPTIMIZER_PACKAGES"
             apt-get update
             apt-get install -y $OPTIONAL_OPTIMIZER_PACKAGES || log_warn "Some optional frontend optimizer packages could not be installed; deployments will skip unavailable formats."
         fi
@@ -5329,7 +5331,13 @@ deploy_image_service() {
         IMGPROXY_ALLOWED_SOURCES "$IMGPROXY_ALLOWED_SOURCES" \
         IMGPROXY_LOCAL_FILESYSTEM_ROOT "$IMGPROXY_LOCAL_FILESYSTEM_ROOT" \
         IMGPROXY_SOURCE_URL_ENCRYPTION_KEY "$IMGPROXY_SOURCE_URL_ENCRYPTION_KEY" \
-        IMGPROXY_SECRET "$IMGPROXY_SECRET" || true
+        IMGPROXY_SECRET "$IMGPROXY_SECRET" \
+        S3_ENDPOINT "${S3_ENDPOINT:-}" \
+        S3_REGION "${S3_REGION:-us-east-1}" \
+        S3_ACCESS_KEY "${S3_ACCESS_KEY:-}" \
+        S3_SECRET_KEY "${S3_SECRET_KEY:-}" \
+        S3_FORCE_PATH_STYLE "${S3_FORCE_PATH_STYLE:-true}" \
+        IMGPROXY_S3_ALLOWED_BUCKETS "${IMGPROXY_S3_ALLOWED_BUCKETS:-*}" || true
 
     install -m 644 "$unit_src" /etc/systemd/system/supacloud-image.service
     systemctl daemon-reload

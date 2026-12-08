@@ -1,5 +1,5 @@
 import { ImageEngineError, processImage } from "../engine";
-import { detectMediaKind, inspectPdf, renderPdfPage } from "../media";
+import { detectMediaKind, inspectPdf, inspectVideo, renderPdfPage, renderVideoFrame, videoMimeType } from "../media";
 import type { ProcessedImage, TargetFormat, TransformOptions } from "../types";
 import { getImgproxyConfig, type ImgproxyConfig } from "./config";
 import { ImgproxyError } from "./errors";
@@ -83,11 +83,13 @@ export async function handleImgproxyRequest(request: Request, url: URL): Promise
         // path as the authenticated storage transform routes. The page option
         // is zero-based, matching the imgproxy URL contract, while pdftocairo
         // takes a one-based page number.
-        const renderedPdfPage = sourceKind === "pdf"
+        const renderedFrame = sourceKind === "pdf"
             ? await renderPdfPage(source.bytes, imgproxyRequest.page + 1, config, imgproxyRequest.pdfDpi)
-            : undefined;
-        const bytes = renderedPdfPage ?? source.bytes;
-        const sourceContentType = renderedPdfPage ? "image/png" : source.contentType;
+            : sourceKind === "video"
+                ? await renderVideoFrame(source.bytes, config, imgproxyRequest.videoThumbnailSecond)
+                : undefined;
+        const bytes = renderedFrame ?? source.bytes;
+        const sourceContentType = renderedFrame ? "image/png" : source.contentType;
 
         if (parsed.info) {
             if (sourceKind === "pdf") {
@@ -97,6 +99,19 @@ export async function handleImgproxyRequest(request: Request, url: URL): Promise
                     format: "pdf",
                     mime_type: "application/pdf",
                     pages: pdf.pages,
+                }, null, 2);
+                const infoHeaders = new Headers(headers);
+                infoHeaders.set("Content-Type", "application/json; charset=utf-8");
+                infoHeaders.set("Cache-Control", config.cacheControl);
+                return new Response(json, { status: 200, headers: infoHeaders });
+            }
+            if (sourceKind === "video") {
+                const video = await inspectVideo(source.bytes, config);
+                const json = JSON.stringify({
+                    size: source.size ?? source.bytes.byteLength,
+                    format: "video",
+                    mime_type: videoMimeType(imgproxyRequest.extension, source.contentType, source.bytes),
+                    ...video,
                 }, null, 2);
                 const infoHeaders = new Headers(headers);
                 infoHeaders.set("Content-Type", "application/json; charset=utf-8");
@@ -117,7 +132,7 @@ export async function handleImgproxyRequest(request: Request, url: URL): Promise
             return new Response(json, { status: 200, headers: infoHeaders });
         }
 
-        if (renderedPdfPage === undefined && shouldSkipProcessing(imgproxyRequest, source)) {
+        if (renderedFrame === undefined && shouldSkipProcessing(imgproxyRequest, source)) {
             return imageResponse(
                 bytes,
                 sourceContentType ?? "application/octet-stream",

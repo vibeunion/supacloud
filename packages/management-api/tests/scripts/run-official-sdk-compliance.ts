@@ -151,6 +151,16 @@ async function bootstrap() {
     await projectDb`CREATE POLICY "Allow authenticated delete own todos" ON public.todos FOR DELETE TO authenticated USING (auth.uid() = user_id)`;
     await projectDb`GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role`;
 
+    // Install the pinned Realtime tenant schema before adding policies. The
+    // shared CI Postgres image does not ship `realtime.messages`.
+    try {
+      const { ensureOfficialRealtimeTenantSchema } = await import("../../src/db/realtime-tenant-schema");
+      await ensureOfficialRealtimeTenantSchema(projectDb, project.ref);
+      console.log("✅ Realtime tenant schema installed.");
+    } catch (e: any) {
+      console.warn("⚠️ Realtime tenant schema skipped:", e.message?.substring(0, 120));
+    }
+
     // Add Realtime RLS policies required by the broadcast test
     try {
       await projectDb`CREATE POLICY "authenticated can read all messages on topic" ON "realtime"."messages" FOR SELECT TO authenticated USING ( realtime.topic() like '%channel%' )`;

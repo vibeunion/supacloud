@@ -5,7 +5,9 @@ import {
 } from "./engine";
 import { parsePath } from "./parser";
 import type { TargetFormat } from "./types";
+import { getImgproxyConfig } from "./imgproxy/config";
 import { handleImgproxyRequest } from "./imgproxy/handler";
+import { detectMediaKind, renderVideoFrame } from "./media";
 
 export const ENGINE_NAME = "supacloud-image/napi-rs";
 export const ENGINE_VERSION = "0.2.0";
@@ -81,7 +83,18 @@ export function createImageServiceHandler(): (request: Request) => Promise<Respo
         }
 
         try {
-            const result = processImage(body, options, watermarkImage);
+            const mediaKind = detectMediaKind(body, undefined, request.headers.get("content-type") ?? undefined);
+            let source: Uint8Array = body;
+            if (mediaKind === "video") {
+                const secondHeader = request.headers.get("x-supacloud-video-second");
+                const second = secondHeader === null ? 0 : Number.parseFloat(secondHeader);
+                source = await renderVideoFrame(
+                    body,
+                    getImgproxyConfig(),
+                    Number.isFinite(second) ? second : 0,
+                );
+            }
+            const result = processImage(source, options, watermarkImage);
             const headers = engineHeaders();
             headers.set("Content-Type", result.contentType);
             headers.set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");

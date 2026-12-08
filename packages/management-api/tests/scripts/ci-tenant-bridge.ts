@@ -210,7 +210,16 @@ export async function setupCiBridge(sql: InstanceType<typeof SQL>): Promise<{
         TO anon, authenticated, service_role
     `;
 
-    // ── Migration 2: Realtime RLS (20250423000000_realtime_rls_setup.sql) ──
+    // ── Migration 2: Realtime tenant schema and RLS ──
+    // The shared CI Postgres image does not ship `realtime.messages`; install
+    // the same pinned tenant schema used in production before adding policies.
+    try {
+      const { ensureOfficialRealtimeTenantSchema } = await import("../../src/db/realtime-tenant-schema");
+      await ensureOfficialRealtimeTenantSchema(testSql, CI_TENANT_REF);
+      console.log("[CIBridge] Realtime tenant schema installed.");
+    } catch (e: any) {
+      console.warn("[CIBridge] Realtime tenant schema skipped:", e.message?.substring(0, 120));
+    }
     // These policies allow the Realtime broadcast tests to subscribe/send
     try {
       await testSql`

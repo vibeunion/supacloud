@@ -42,7 +42,8 @@
     "build:macos-arm64": "bun run scripts/build-standalone.ts --target=bun-macos-arm64 --outfile=supacloud-macos-arm64",
     "build:macos": "bun run build:macos-amd64 && bun run build:macos-arm64",
     "build:all": "bun run prebuild && bun run build:linux && bun run build:macos",
-    "build:aot:ab": "bun run ../../scripts/elysia-aot-ab.ts management-api"
+    "build:aot:ab": "bun run ../../scripts/elysia-aot-ab.ts management-api",
+    "golden:imgproxy": "bun run scripts/generate-imgproxy-goldens.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
