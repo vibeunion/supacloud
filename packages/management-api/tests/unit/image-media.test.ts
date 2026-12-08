@@ -12,6 +12,19 @@ test("detects PDF sources without misclassifying raster images", () => {
     expect(detectMediaKind(new Uint8Array(), "png", "image/png")).toBeUndefined();
 });
 
+test("does not mistake AVIF/HEIC ISO brands for video", () => {
+    const avif = new Uint8Array(32);
+    avif.set([0x66, 0x74, 0x79, 0x70], 4);
+    avif.set([0x61, 0x76, 0x69, 0x66], 8);
+    expect(detectMediaKind(avif, undefined, "image/avif")).toBeUndefined();
+    expect(detectMediaKind(avif)).toBeUndefined();
+
+    const mp4 = new Uint8Array(32);
+    mp4.set([0x66, 0x74, 0x79, 0x70], 4);
+    mp4.set([0x69, 0x73, 0x6f, 0x6d], 8);
+    expect(detectMediaKind(mp4)).toBe("video");
+});
+
 test("renders a PDF page when pdftocairo is installed", async () => {
     if (!Bun.which("pdftocairo") || !Bun.which("gs")) return;
     resetImgproxyConfigCache();

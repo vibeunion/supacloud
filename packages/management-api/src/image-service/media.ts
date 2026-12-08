@@ -47,8 +47,8 @@ export function videoMimeType(extension?: string, contentType?: string, bytes?: 
         return VIDEO_MIME_TYPES[normalizedExtension];
     }
     if (bytes) {
-        if (asciiAt(bytes, 4, "ftyp")) {
-            return asciiAt(bytes, 8, "qt  ") ? "video/quicktime" : "video/mp4";
+        if (asciiAt(bytes, 4, "ftyp") && !ISO_IMAGE_BRANDS.has(isoBrand(bytes))) {
+            return isoBrand(bytes) === "qt  " ? "video/quicktime" : "video/mp4";
         }
         if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
             return "video/x-matroska";
@@ -71,9 +71,21 @@ function asciiAt(bytes: Uint8Array, offset: number, value: string): boolean {
     return true;
 }
 
+const ISO_IMAGE_BRANDS = new Set([
+    "avif", "avis", "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "miaf",
+]);
+
+function isoBrand(bytes: Uint8Array): string {
+    return bytes.byteLength >= 12 ? String.fromCharCode(...bytes.slice(8, 12)) : "";
+}
+
 function looksLikeVideo(bytes: Uint8Array): boolean {
-    // ISO BMFF (MP4/MOV/M4V) and QuickTime.
-    if (asciiAt(bytes, 4, "ftyp") || asciiAt(bytes, 4, "moov") || asciiAt(bytes, 4, "mdat")) {
+    // ISO BMFF (MP4/MOV/M4V) and QuickTime. AVIF/HEIC share the `ftyp` box,
+    // so inspect the brand before classifying the source as video.
+    if (asciiAt(bytes, 4, "ftyp")) {
+        return !ISO_IMAGE_BRANDS.has(isoBrand(bytes));
+    }
+    if (asciiAt(bytes, 4, "moov") || asciiAt(bytes, 4, "mdat")) {
         return true;
     }
     // Matroska / WebM.
