@@ -1407,6 +1407,10 @@ jobs:
           S3_SECRET_KEY: minioadmin
           S3_FORCE_PATH_STYLE: true
 
+      - name: Dump Realtime gateway log
+        if: failure()
+        run: cat "${RUNNER_TEMP}/realtime-gateway.log" || true
+
       - name: Stop patched Postrust
         if: always()
         run: pkill -f "${RUNNER_TEMP}/postrust-dist/postrust" || true

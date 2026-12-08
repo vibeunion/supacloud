@@ -53,7 +53,7 @@ WHERE wal IS NOT NULL";
 /// `realtime.messages` is partitioned by day and the pinned schema ships no
 /// partitions. Create a small rolling window before the first insert so
 /// `realtime.send()` and the private-channel probe can write.
-const ENSURE_MESSAGE_PARTITIONS_SQL: &str = "\
+pub(crate) const ENSURE_MESSAGE_PARTITIONS_SQL: &str = "\
 DO $$
 DECLARE
   day date;

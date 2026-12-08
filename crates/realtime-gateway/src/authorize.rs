@@ -10,9 +10,13 @@
 //! rows never persist.
 
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 use tokio_postgres::NoTls;
 
-use crate::postgres::connection_config;
+use crate::postgres::{connection_config, ENSURE_MESSAGE_PARTITIONS_SQL};
 use crate::tenant::TenantConfig;
 
 /// Result of the `realtime.messages` RLS probe.
@@ -48,6 +52,37 @@ const WRITE_PROBE: &str = "\
 INSERT INTO realtime.messages (topic, extension, event, payload, private)
 VALUES ($1, 'broadcast', 'authz-w', '{}'::jsonb, true)";
 
+const PARTITION_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Tenants created before the partition bootstrap may still have a partitioned
+/// `realtime.messages` without any child tables. Ensure them on first private
+/// join instead of waiting for the CDC listener's six-hour refresh.
+static PARTITION_REFRESH: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+async fn ensure_message_partitions(client: &tokio_postgres::Client, tenant_id: &str) {
+    let refresh = PARTITION_REFRESH.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = refresh.lock().await;
+        if guard
+            .get(tenant_id)
+            .is_some_and(|at| at.elapsed() < PARTITION_REFRESH_INTERVAL)
+        {
+            return;
+        }
+    }
+    match client.batch_execute(ENSURE_MESSAGE_PARTITIONS_SQL).await {
+        Ok(()) => {
+            refresh
+                .lock()
+                .await
+                .insert(tenant_id.to_owned(), Instant::now());
+        }
+        Err(error) => {
+            tracing::debug!(tenant = %tenant_id, %error, "Could not ensure realtime.messages partitions");
+        }
+    }
+}
+
 /// Probe `realtime.messages` as the subscriber's role and claims.
 ///
 /// A missing `realtime` schema or an unreachable database denies access; a
@@ -65,6 +100,8 @@ pub async fn authorize_private(
     tokio::spawn(async move {
         let _ = connection.await;
     });
+
+    ensure_message_partitions(&client, &tenant.id).await;
 
     let transaction = client
         .transaction()
