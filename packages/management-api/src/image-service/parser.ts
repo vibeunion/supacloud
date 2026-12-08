@@ -277,6 +277,159 @@ function parseFilters(content: string, options: TransformOptions): void {
                 };
                 break;
             }
+            case "gravity": {
+                const parts = args.split(",").map((value) => value.trim().toLowerCase());
+                const type = parts[0] || "ce";
+                if (["no", "so", "ea", "we", "noea", "nowe", "soea", "sowe", "ce", "sm"].includes(type)) {
+                    options.gravity = { type: type as NonNullable<TransformOptions["gravity"]>["type"] };
+                }
+                break;
+            }
+            case "crop": {
+                const parts = args.split(",");
+                const width = Number.parseFloat(parts[0]?.trim() ?? "");
+                const height = Number.parseFloat(parts[1]?.trim() ?? "");
+                if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+                    options.crop = { width, height };
+                }
+                break;
+            }
+            case "dpr": {
+                const dpr = Number.parseFloat(args.trim());
+                if (Number.isFinite(dpr) && dpr > 0) options.dpr = dpr;
+                break;
+            }
+            case "zoom": {
+                const zoom = Number.parseFloat(args.trim());
+                if (Number.isFinite(zoom) && zoom > 0) options.zoom = zoom;
+                break;
+            }
+            case "extend": {
+                const flag = args.split(",")[0]?.trim().toLowerCase() ?? "";
+                options.extend = flag === "" || flag === "1" || flag === "true";
+                break;
+            }
+            case "extend_aspect_ratio": {
+                const flag = args.split(",")[0]?.trim().toLowerCase() ?? "";
+                options.extend = flag === "" || flag === "1" || flag === "true";
+                options.extendAspectRatio = options.extend;
+                break;
+            }
+            case "resize_filter":
+            case "resizing_algorithm": {
+                const algorithm = args.trim().toLowerCase();
+                if (["nearest", "linear", "cubic", "lanczos2", "lanczos3"].includes(algorithm)) {
+                    options.resizeFilter = algorithm as TransformOptions["resizeFilter"];
+                }
+                break;
+            }
+            case "resizing_type": {
+                const type = args.trim().toLowerCase();
+                if (["fit", "fill", "fill-down", "force", "auto"].includes(type)) {
+                    options.resizeType = type as TransformOptions["resizeType"];
+                }
+                break;
+            }
+            case "min_width":
+            case "min-width": {
+                const value = Number.parseInt(args.trim(), 10);
+                if (Number.isInteger(value) && value > 0) options.minWidth = value;
+                break;
+            }
+            case "min_height":
+            case "min-height": {
+                const value = Number.parseInt(args.trim(), 10);
+                if (Number.isInteger(value) && value > 0) options.minHeight = value;
+                break;
+            }
+            case "auto_rotate": {
+                const flag = args.trim().toLowerCase();
+                options.autoRotate = flag !== "0" && flag !== "false";
+                break;
+            }
+            case "adjust": {
+                const parts = args.split(",");
+                const brightness = Number.parseInt(parts[0]?.trim() ?? "", 10);
+                const contrast = Number.parseFloat(parts[1]?.trim() ?? "");
+                const saturation = Number.parseFloat(parts[2]?.trim() ?? "");
+                if (Number.isInteger(brightness)) options.brightness = brightness;
+                if (Number.isFinite(contrast)) options.contrast = contrast;
+                if (Number.isFinite(saturation)) options.saturation = saturation;
+                break;
+            }
+            case "gamma": {
+                const gamma = Number.parseFloat(args.trim());
+                if (Number.isFinite(gamma) && gamma > 0) options.gamma = gamma;
+                break;
+            }
+            case "monochrome": {
+                const parts = args.split(",");
+                const intensity = Number.parseFloat(parts[0]?.trim() ?? "");
+                if (Number.isFinite(intensity)) {
+                    options.monochrome = {
+                        intensity: Math.min(1, Math.max(0, intensity)),
+                        color: parts[1]?.trim() || undefined,
+                    };
+                }
+                break;
+            }
+            case "duotone": {
+                const parts = args.split(",");
+                const intensity = Number.parseFloat(parts[0]?.trim() ?? "");
+                if (Number.isFinite(intensity)) {
+                    options.duotone = {
+                        intensity: Math.min(1, Math.max(0, intensity)),
+                        dark: parts[1]?.trim() || "#000000",
+                        light: parts[2]?.trim() || "#ffffff",
+                    };
+                }
+                break;
+            }
+            case "colorize": {
+                const parts = args.split(",");
+                const opacity = Number.parseFloat(parts[0]?.trim() ?? "");
+                if (Number.isFinite(opacity)) {
+                    options.colorize = {
+                        opacity: Math.min(1, Math.max(0, opacity)),
+                        color: parts[1]?.trim() || "#000000",
+                        keepAlpha: parts[2]?.trim() === "1" || parts[2]?.trim() === "true",
+                    };
+                }
+                break;
+            }
+            case "unsharp_masking": {
+                const parts = args.split(",");
+                options.unsharpMasking = {
+                    mode: parts[0]?.trim() || undefined,
+                    weight: Number.parseFloat(parts[1]?.trim() ?? "1") || 1,
+                    divider: Number.parseFloat(parts[2]?.trim() ?? "4") || 4,
+                };
+                break;
+            }
+            case "jpeg_options": {
+                const parts = args.split(",").map((value) => value.trim().toLowerCase());
+                options.jpegOptions = {
+                    ...options.jpegOptions,
+                    progressive: parts[0] === "1" || parts[0] === "true",
+                    noSubsample: parts[1] === "1" || parts[1] === "true",
+                };
+                break;
+            }
+            case "webp_options": {
+                const parts = args.split(",").map((value) => value.trim());
+                options.webpOptions = {
+                    ...options.webpOptions,
+                    compression: Number.isInteger(Number.parseInt(parts[0] ?? "", 10))
+                        ? Number.parseInt(parts[0]!, 10)
+                        : undefined,
+                    smartSubsample: parts[1]?.toLowerCase() === "1" || parts[1]?.toLowerCase() === "true",
+                };
+                break;
+            }
+            case "avif_options": {
+                options.avifOptions = { subsample: args.trim() };
+                break;
+            }
             case "strip_metadata":
             case "strip_icc":
             case "strip_exif": {
