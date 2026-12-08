@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getStudioSession, loginStudio } from "$lib/api";
+  import { safePostLoginRedirect } from "$lib/cli-login";
   import { onMount } from "svelte";
   import { mode, toggleMode } from "mode-watcher";
   import { t, locale } from "svelte-i18n";
@@ -20,7 +21,12 @@
     void getStudioSession()
       .then((session) => {
         if (isMounted && session.authenticated) {
-          window.location.replace(CONSOLE_LANDING_PATH);
+          const nextPath = safePostLoginRedirect(window.location.search);
+          if (nextPath) {
+            window.location.replace(nextPath);
+          } else {
+            window.location.replace(CONSOLE_LANDING_PATH);
+          }
         }
       })
       .catch(() => {
@@ -52,7 +58,12 @@
     try {
       const result = await loginStudio(username.trim(), password);
       if (result.success) {
-        window.location.href = CONSOLE_LANDING_PATH;
+        const nextPath = safePostLoginRedirect(window.location.search);
+        if (nextPath) {
+          window.location.href = nextPath;
+        } else {
+          window.location.href = CONSOLE_LANDING_PATH;
+        }
       } else {
         error = result.error || "登录失败";
         triggerShake();

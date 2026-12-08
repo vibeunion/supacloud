@@ -1,0 +1,31 @@
+# Opt-in wiring for the PostgreSQL major-upgrade Docker provider.
+#
+# Build and start with both files:
+#   docker compose -f docker-compose.yml -f docker-compose.major-upgrade.yml up -d --build
+#
+# The provider runs inside the Management API container and controls the same
+# Compose project through the host Docker socket. Mounting the socket is
+# root-equivalent: use this only on a single-host self-host deployment whose
+# Management API is not publicly exposed. The default stack does not include
+# this override and keeps the socket out of the Management container.
+services:
+  management-api:
+    build:
+      args:
+        INSTALL_DOCKER_PROVIDER: "true"
+    environment:
+      SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR: /opt/supacloud/scripts/lib/postgres_major_upgrade_docker_provider.sh
+      SUPACLOUD_DOCKER_COMPOSE_FILE: /srv/supacloud/self-host/docker-compose.yml
+      SUPACLOUD_DOCKER_PROJECT_DIR: /srv/supacloud/self-host
+      SUPACLOUD_DOCKER_ENV_FILE: /srv/supacloud/self-host/.env
+      SUPACLOUD_DOCKER_POSTGRES_SERVICE: ${SUPACLOUD_DOCKER_POSTGRES_SERVICE:-postgres}
+      SUPACLOUD_DOCKER_POSTGRES_VOLUME: ${SUPACLOUD_DOCKER_POSTGRES_VOLUME:-postgres-data}
+      SUPACLOUD_DOCKER_POSTGRES_TARGET_VOLUME: ${SUPACLOUD_DOCKER_POSTGRES_TARGET_VOLUME:-postgres-data-pg19}
+      SUPACLOUD_DOCKER_POSTGRES_TARGET_IMAGE: ${SUPACLOUD_DOCKER_POSTGRES_TARGET_IMAGE:-postgres:19-bookworm}
+      SUPACLOUD_DOCKER_BACKUP_DIR: /var/lib/supacloud/pg-upgrade-backups
+      SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_FILE: /run/supacloud/postgres-major-upgrade-evidence.json
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - .:/srv/supacloud/self-host
+      - ${SUPACLOUD_PG_UPGRADE_BACKUP_DIR:-./pg-upgrade-backups}:/var/lib/supacloud/pg-upgrade-backups
+      - ${SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_HOST_FILE:?set SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_HOST_FILE to a root-owned 0600 evidence receipt}:/run/supacloud/postgres-major-upgrade-evidence.json:ro

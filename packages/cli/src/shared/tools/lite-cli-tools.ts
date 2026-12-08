@@ -8,7 +8,8 @@ import type { ToolSchema } from "../schema";
 import { registerTool, type ToolServer } from "../tool-server";
 
 export type LiteCliAction =
-    | "version" | "start" | "handoff" | "complete" | "migrate" | "status" | "keys" | "gen_types"
+    | "version" | "start" | "dev" | "handoff" | "complete" | "migrate" | "status" | "keys" | "gen_types"
+    | "auth_create_user" | "auth_dev_tokens"
     | "db_reset" | "db_diff" | "db_pull" | "db_check" | "snapshot_create" | "snapshot_restore"
     | "upgrade" | "inspect" | "doctor";
 
@@ -52,6 +53,14 @@ export interface LiteCliArgs {
     external_auth_proxy_issuer?: string;
     external_auth_proxy_redirect_origin?: string;
     module_file?: string;
+    studio?: boolean;
+    apphost?: boolean;
+    apphost_file?: string;
+    types_output?: string;
+    users?: string;
+    email?: string;
+    password_stdin?: boolean;
+    email_confirm?: boolean;
 }
 
 export interface LiteCliExecutionResult {
@@ -89,10 +98,12 @@ export function buildLiteArgs(request: LiteCliArgs): string[] {
     if (request.action === "version") return ["--version"];
 
     switch (request.action) {
-        case "start": case "handoff": case "complete": case "migrate": case "status": case "keys":
+        case "start": case "dev": case "handoff": case "complete": case "migrate": case "status": case "keys":
         case "upgrade": case "inspect": case "doctor":
             args.push(request.action);
             break;
+        case "auth_create_user": args.push("auth", "create-user"); break;
+        case "auth_dev_tokens": args.push("auth", "dev-tokens"); break;
         case "gen_types": args.push("gen", "types"); break;
         case "db_reset": args.push("db", "reset"); break;
         case "db_diff": args.push("db", "diff"); break;
@@ -143,8 +154,8 @@ export function buildLiteArgs(request: LiteCliArgs): string[] {
     booleanFlag(args, "--baseline", request.baseline);
     if (request.production && request.action !== "doctor") throw new Error("production requires doctor");
     booleanFlag(args, "--production", request.production);
-    if (request.module_file && request.action !== "db_check" && request.action !== "complete" && request.action !== "handoff" && request.action !== "start") {
-        throw new Error("module_file requires db_check, complete, handoff, or start");
+    if (request.module_file && !["db_check", "complete", "handoff", "start", "dev"].includes(request.action)) {
+        throw new Error("module_file requires db_check, complete, handoff, start, or dev");
     }
     optionalFlag(args, "--module-file", request.module_file);
     optionalFlag(args, "--runtime-mode", request.runtime_mode);
@@ -152,6 +163,28 @@ export function buildLiteArgs(request: LiteCliArgs): string[] {
     optionalFlag(args, "--identity-module", request.identity_module);
     optionalFlag(args, "--external-auth-proxy-issuer", request.external_auth_proxy_issuer);
     optionalFlag(args, "--external-auth-proxy-redirect-origin", request.external_auth_proxy_redirect_origin);
+    if ((request.studio || request.apphost || request.apphost_file) && request.action !== "start" && request.action !== "dev") {
+        throw new Error("studio/apphost require start or dev");
+    }
+    booleanFlag(args, "--studio", request.studio);
+    if (request.apphost || request.apphost_file) {
+        args.push("--apphost");
+        if (request.apphost_file) args.push(request.apphost_file);
+    }
+    if (request.types_output && request.action !== "dev") {
+        throw new Error("types_output requires dev");
+    }
+    optionalFlag(args, "--types-output", request.types_output);
+    if (request.users && request.action !== "auth_dev_tokens") {
+        throw new Error("users requires auth_dev_tokens");
+    }
+    optionalFlag(args, "--users", request.users);
+    if ((request.email !== undefined || request.password_stdin || request.email_confirm) && request.action !== "auth_create_user") {
+        throw new Error("email, password_stdin, and email_confirm require auth_create_user");
+    }
+    optionalFlag(args, "--email", request.email);
+    booleanFlag(args, "--password-stdin", request.password_stdin);
+    booleanFlag(args, "--email-confirm", request.email_confirm);
     return args;
 }
 
@@ -164,7 +197,7 @@ async function spawnLiteCommand(
     const child = Bun.spawn(command, {
         cwd: workdir,
         env: { ...environment, NO_COLOR: "1" },
-        stdio: inheritOutput ? ["inherit", "inherit", "inherit"] : ["ignore", "pipe", "pipe"],
+        stdio: inheritOutput ? ["inherit", "inherit", "inherit"] : [process.stdin.isTTY ? "ignore" : "inherit", "pipe", "pipe"],
     });
 
     const forwardSignal = (signal: NodeJS.Signals) => {
@@ -210,7 +243,7 @@ async function executeLiteCli(
     const workdir = requireWorkdir(request.workdir, fallbackWorkdir);
     const command = [...resolveLiteCommand(workdir, environment), ...buildLiteArgs({ ...request, workdir })];
     try {
-        return await spawnLiteCommand(command, workdir, environment, request.action === "start");
+        return await spawnLiteCommand(command, workdir, environment, request.action === "start" || request.action === "dev");
     } catch (error) {
         const failureMessage = error instanceof Error ? error.message : String(error);
         throw new Error([
@@ -237,7 +270,7 @@ function containsPrivilegedProjectKey(text: string): boolean {
 }
 
 function agentJsonResult(action: LiteCliAction, request: LiteCliArgs): boolean {
-    return action === "handoff" || (request.format === "json" && (action === "keys" || action === "complete"));
+    return action === "handoff" || (request.format === "json" && (action === "keys" || action === "complete" || action === "auth_dev_tokens" || action === "auth_create_user"));
 }
 
 function formatExecutionText(action: LiteCliAction, execution: LiteCliExecutionResult): string {
@@ -257,7 +290,9 @@ export function registerLiteCliTools(server: ToolServer, options: LiteCliToolOpt
         "Controlled adapter for the local SupaCloud Lite CLI. One worktree uses one project database. handoff returns only the project URL, the anon key, and the next commands. Schema and seed changes go through forward migrations. complete runs the existing RLS reconcile and is not done when that check is skipped. This adapter never prints the service_role key and never calls the Management API.",
         {
             action: withDescription(stringEnum([
-                "version", "start", "handoff", "complete", "migrate", "status", "keys", "gen_types", "db_reset", "db_diff", "db_pull",
+                "version", "start", "dev", "handoff", "complete", "migrate", "status", "keys", "gen_types",
+                "auth_create_user", "auth_dev_tokens",
+                "db_reset", "db_diff", "db_pull",
                 "snapshot_create", "snapshot_restore", "upgrade", "inspect", "doctor", "db_check",
             ]), "Lite CLI action"),
             workdir: optional(Type.String(), "[*] Process working directory (default: current directory)"),
@@ -296,7 +331,15 @@ export function registerLiteCliTools(server: ToolServer, options: LiteCliToolOpt
             identity_module: optional(Type.String(), "[*] Trusted external identity bridge module"),
             external_auth_proxy_issuer: optional(Type.String(), "[start] Same-origin OAuth proxy issuer"),
             external_auth_proxy_redirect_origin: optional(Type.String(), "[start] Allowed logout redirect origins"),
-            module_file: optional(Type.String(), "[db_check/complete/handoff/start] Database module manifest"),
+            module_file: optional(Type.String(), "[db_check/complete/handoff/start/dev] Database module manifest"),
+            studio: optional(Type.Boolean(), "[start/dev] Print Local Studio dashboard URL (loopback only)"),
+            apphost: optional(Type.Boolean(), "[start/dev] Start multi-process AppHost services from supacloud.apphost.json"),
+            apphost_file: optional(Type.String(), "[start/dev] Explicit AppHost manifest path"),
+            types_output: optional(Type.String(), "[dev] Write regenerated database.types.ts to this path"),
+            users: optional(Type.String(), "[auth_dev_tokens] Comma-separated dev user labels (default: userA,userB,admin)"),
+            email: optional(Type.String(), "[auth_create_user] Account email"),
+            password_stdin: optional(Type.Boolean(), "[auth_create_user] Read password from redirected stdin"),
+            email_confirm: optional(Type.Boolean(), "[auth_create_user] Mark email as confirmed"),
         },
         async (request) => {
             if ((request as { service_role?: boolean }).service_role === true) {

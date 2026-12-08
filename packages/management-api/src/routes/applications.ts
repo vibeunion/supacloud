@@ -204,7 +204,7 @@ export function createApplicationRoutes(dependencies: ApplicationRouteDependenci
   const scope = (values: { ref: string; id: string; environmentId: string }) => ({
     projectRef: values.ref, applicationId: values.id, environmentId: values.environmentId,
   });
-  // Elysia 2.0.0-rc.6 strips unknown keys unless normalization is off.
+  // Elysia 2.0.0-rc.7 strips unknown keys unless normalization is off.
   // Closed transfer bodies must fail validation instead of dropping fields.
   const routes = new Elysia({
     prefix: "/v1/projects/:ref/applications",

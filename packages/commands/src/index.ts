@@ -76,3 +76,14 @@ export type {
   PgmqBatchJobInput,
   WithoutOverlappingResult,
 } from "./pgmq-batch";
+export {
+  ModelCommand,
+  defineModelCommand,
+  type DefineModelCommandOptions,
+  type ModelCommandAspect,
+  type ModelCommandAspectContext,
+  type ModelCommandExecutionContext,
+  type ModelCommandExecutor,
+  type ModelCommandPrincipal,
+  type ModelCommandTransactionLike,
+} from "./model-command";

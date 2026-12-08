@@ -919,7 +919,7 @@ export function registerReleaseTools(
 
             const { ref, backup_id, expected_sha256, restore_confirmation, subject, request_id, fixture_id, disable_request_id, issuer } = args;
             const projectRef = typeof ref === "string" && ref || options.projectRef;
-            if (!projectRef) throw new Error("'ref' is required for release controls");
+            if (!projectRef) throw new Error("'ref' is required for release controls. Run `supacloud link` or pass --ref <project-ref>.");
             if (!validProjectRef(projectRef)) throw new Error("'ref' is invalid for release controls");
 
             if (action === "logical_backup_list") {

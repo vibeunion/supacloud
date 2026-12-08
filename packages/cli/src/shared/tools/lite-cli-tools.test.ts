@@ -139,4 +139,47 @@ describe("SupaCloud Lite CLI adapter", () => {
         expect(Object.keys(JSON.parse(result.content[0]!.text)).sort()).toEqual(["anon_key", "next", "url"]);
         await expect(registered!({ action: "keys", service_role: true })).rejects.toThrow("service_role");
     });
+
+    test("forwards dev, --studio, --apphost, --types-output, auth_dev_tokens, and auth_create_user flags", () => {
+        expect(buildLiteArgs({
+            action: "dev",
+            project_dir: "/workspace/project",
+            studio: true,
+            apphost: true,
+            apphost_file: "supacloud.apphost.json",
+            types_output: "src/database.types.ts",
+        })).toEqual([
+            "dev",
+            "--project-dir", "/workspace/project",
+            "--studio",
+            "--apphost", "supacloud.apphost.json",
+            "--types-output", "src/database.types.ts",
+        ]);
+
+        expect(buildLiteArgs({
+            action: "auth_dev_tokens",
+            project_dir: "/workspace/project",
+            users: "userA,userB,admin",
+            format: "json",
+        })).toEqual([
+            "auth", "dev-tokens",
+            "--project-dir", "/workspace/project",
+            "--json",
+            "--users", "userA,userB,admin",
+        ]);
+
+        expect(buildLiteArgs({
+            action: "auth_create_user",
+            project_dir: "/workspace/project",
+            email: "dev@example.com",
+            password_stdin: true,
+            email_confirm: true,
+        })).toEqual([
+            "auth", "create-user",
+            "--project-dir", "/workspace/project",
+            "--email", "dev@example.com",
+            "--password-stdin",
+            "--email-confirm",
+        ]);
+    });
 });

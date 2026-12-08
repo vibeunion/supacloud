@@ -1,0 +1,545 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+export type VibecodingDiagnosticCategory = "rls" | "migration_drift" | "edge_function" | "contract_drift";
+
+export type VibecodingFix =
+    | {
+        type: "create_rls_migration";
+        targetFile: string;
+        schema: string;
+        table: string;
+        sql: string;
+    }
+    | {
+        type: "add_function_env_placeholder";
+        targetFile: string;
+        missingKeys: string[];
+    }
+    | {
+        type: "add_function_cors_handler";
+        targetFile: string;
+        functionName: string;
+    };
+
+export interface VibecodingDiagnostic {
+    category: VibecodingDiagnosticCategory;
+    severity: "error" | "warning";
+    code: string;
+    message: string;
+    file?: string;
+    suggestion: string;
+    fix?: VibecodingFix;
+}
+
+export interface VibecodingRepairPlanItem {
+    code: string;
+    category: VibecodingDiagnosticCategory;
+    type: VibecodingFix["type"];
+    targetFile: string;
+    fix: VibecodingFix;
+    readiness: "preview";
+    reason: string;
+}
+
+export interface VibecodingAnalysisResult {
+    diagnostics: VibecodingDiagnostic[];
+    repairs: VibecodingRepairPlanItem[];
+}
+
+export interface ApplyVibecodingFixOptions {
+    rootDir?: string;
+    dryRun?: boolean;
+}
+
+export interface AppliedVibecodingFix {
+    file: string;
+    changed: boolean;
+    content: string;
+    sourceHash: string;
+}
+
+const HOST_PROVIDED_FUNCTION_ENV = new Set([
+    "SUPABASE_URL",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPACLOUD_RUNTIME_MODE",
+    "SUPACLOUD_PROJECT_REF",
+    "X_PROJECT_REF",
+    "SUPACLOUD_INTERNAL_SUPABASE_URL",
+    "SUPACLOUD_INTERNAL_AUTH_URL",
+    "SUPACLOUD_INTERNAL_REST_URL",
+    "NODE_ENV",
+]);
+
+function migrationTimestamp(): string {
+    return new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+}
+
+function parseDotEnvKeys(content: string): Set<string> {
+    const keys = new Set<string>();
+    for (const raw of content.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eq = line.indexOf("=");
+        if (eq > 0) {
+            keys.add(line.slice(0, eq).trim());
+        }
+    }
+    return keys;
+}
+
+function extractCreatedTables(sql: string): Array<{ schema: string; table: string }> {
+    const found: Array<{ schema: string; table: string }> = [];
+    const pattern = /create\s+table\s+(?:if\s+not\s+exists\s+)?(?:(?:"?([a-zA-Z_][a-zA-Z0-9_]*)"?\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)"?)/gi;
+    for (const match of sql.matchAll(pattern)) {
+        const schema = (match[1] ?? "public").toLowerCase();
+        const table = (match[2] ?? "").toLowerCase();
+        if (schema === "public" && table) {
+            found.push({ schema, table });
+        }
+    }
+    return found;
+}
+
+function hasRlsEnabled(combinedSql: string, table: string): boolean {
+    const escaped = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`alter\\s+table\\s+(?:only\\s+)?(?:public\\.)?"?${escaped}"?\\s+enable\\s+row\\s+level\\s+security`, "i");
+    return regex.test(combinedSql);
+}
+
+function hasRlsPolicy(combinedSql: string, table: string): boolean {
+    const escaped = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`create\\s+policy\\s+.+?\\s+on\\s+(?:public\\.)?"?${escaped}"?(?:\\s|;)`, "is");
+    return regex.test(combinedSql);
+}
+
+async function inspectMigrationsAndRls(root: string, diagnostics: VibecodingDiagnostic[]): Promise<{
+    hasMigrations: boolean;
+    latestMigrationMtimeMs: number;
+}> {
+    const migrationsDir = join(root, "supabase", "migrations");
+    if (!existsSync(migrationsDir)) {
+        return { hasMigrations: false, latestMigrationMtimeMs: 0 };
+    }
+    const entries = (await readdir(migrationsDir))
+        .filter((name) => name.endsWith(".sql"))
+        .sort();
+    if (entries.length === 0) {
+        return { hasMigrations: false, latestMigrationMtimeMs: 0 };
+    }
+
+    let latestMtimeMs = 0;
+    const seenVersions = new Map<string, string>();
+    const sqlTexts: Array<{ file: string; sql: string }> = [];
+
+    for (const entry of entries) {
+        const fullPath = join(migrationsDir, entry);
+        const info = await stat(fullPath);
+        if (info.mtimeMs > latestMtimeMs) latestMtimeMs = info.mtimeMs;
+
+        const versionMatch = entry.match(/^(\d+)_(.+)\.sql$/);
+        if (!versionMatch) {
+            diagnostics.push({
+                category: "migration_drift",
+                severity: "warning",
+                code: "VIBECODING_MIGRATION_FILENAME",
+                message: `Migration "${entry}" does not follow <timestamp>_<name>.sql naming`,
+                file: `supabase/migrations/${entry}`,
+                suggestion: "Rename or regenerate with `supacloud supabase migration_new --name <change>`.",
+            });
+        } else {
+            const version = versionMatch[1]!;
+            const existing = seenVersions.get(version);
+            if (existing) {
+                diagnostics.push({
+                    category: "migration_drift",
+                    severity: "error",
+                    code: "VIBECODING_MIGRATION_DUPLICATE_VERSION",
+                    message: `Duplicate migration version prefix ${version} (${existing} and ${entry})`,
+                    file: `supabase/migrations/${entry}`,
+                    suggestion: "Use a unique forward timestamp prefix so migrations apply deterministically.",
+                });
+            } else {
+                seenVersions.set(version, entry);
+            }
+        }
+
+        const sql = await readFile(fullPath, "utf8");
+        sqlTexts.push({ file: `supabase/migrations/${entry}`, sql });
+    }
+
+    const combinedSql = sqlTexts.map((item) => item.sql).join("\n");
+    const createdTables = new Map<string, string>();
+    for (const item of sqlTexts) {
+        for (const { table } of extractCreatedTables(item.sql)) {
+            if (!createdTables.has(table)) createdTables.set(table, item.file);
+        }
+    }
+
+    const stamp = migrationTimestamp();
+    let rlsIndex = 0;
+    for (const [table, originFile] of createdTables.entries()) {
+        const rlsOn = hasRlsEnabled(combinedSql, table);
+        const policyOn = hasRlsPolicy(combinedSql, table);
+        if (!rlsOn || !policyOn) {
+            const suffix = rlsIndex === 0 ? "" : `_${rlsIndex}`;
+            rlsIndex += 1;
+            const targetFile = `supabase/migrations/${stamp}${suffix}_enable_rls_${table}.sql`;
+            const sqlLines: string[] = [];
+            if (!rlsOn) {
+                sqlLines.push(`alter table public.${table} enable row level security;`);
+            }
+            if (!policyOn) {
+                sqlLines.push(
+                    `create policy "${table}_authenticated_read" on public.${table}`,
+                    `  for select to authenticated`,
+                    `  using (true);`,
+                );
+            }
+            const sql = `${sqlLines.join("\n")}\n`;
+            diagnostics.push({
+                category: "rls",
+                severity: "error",
+                code: "VIBECODING_RLS_MISSING_OR_EMPTY",
+                message: !rlsOn
+                    ? `Table public.${table} does not have Row Level Security enabled in migrations`
+                    : `Table public.${table} has RLS enabled without any CREATE POLICY (anon/authenticated reads will return empty [])`,
+                file: originFile,
+                suggestion: "Add a forward RLS migration and verify multi-user access with `supacloud lite auth_dev_tokens --format json` or `@supacloud/testing` RLS Matrix.",
+                fix: {
+                    type: "create_rls_migration",
+                    targetFile,
+                    schema: "public",
+                    table,
+                    sql,
+                },
+            });
+        }
+    }
+
+    const modulesFile = join(root, "supabase", "db", "modules.ts");
+    if (existsSync(modulesFile)) {
+        const modulesContent = await readFile(modulesFile, "utf8");
+        const undeclared = [...createdTables.keys()].filter(
+            (table) => !new RegExp(`['"]${table}['"]`).test(modulesContent),
+        );
+        if (undeclared.length > 0) {
+            diagnostics.push({
+                category: "migration_drift",
+                severity: "warning",
+                code: "VIBECODING_MODULE_MANIFEST_DRIFT",
+                message: `Table(s) ${undeclared.join(", ")} created in migrations are not listed in supabase/db/modules.ts`,
+                file: "supabase/db/modules.ts",
+                suggestion: "Register owned tables in supabase/db/modules.ts so `supacloud lite complete` reconciles their RLS status.",
+            });
+        }
+    }
+
+    return { hasMigrations: true, latestMigrationMtimeMs: latestMtimeMs };
+}
+
+async function inspectEdgeFunctions(root: string, diagnostics: VibecodingDiagnostic[]): Promise<void> {
+    const functionsRoot = join(root, "supabase", "functions");
+    if (!existsSync(functionsRoot)) return;
+
+    const envFile = join(functionsRoot, ".env");
+    const definedEnvKeys = existsSync(envFile)
+        ? parseDotEnvKeys(await readFile(envFile, "utf8"))
+        : new Set<string>();
+
+    const entries = await readdir(functionsRoot, { withFileTypes: true });
+    const allMissingEnvKeys = new Set<string>();
+
+    for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith("_") || entry.name.startsWith(".")) continue;
+        const dir = join(functionsRoot, entry.name);
+        const indexName = ["index.ts", "index.tsx", "index.js", "index.mjs"].find((name) => existsSync(join(dir, name)));
+        if (!indexName) {
+            diagnostics.push({
+                category: "edge_function",
+                severity: "error",
+                code: "VIBECODING_EDGE_FUNCTION_ENTRYPOINT",
+                message: `Edge Function "${entry.name}" is missing an index.{ts,tsx,js,mjs} entrypoint`,
+                file: `supabase/functions/${entry.name}`,
+                suggestion: "Add an index.ts exporting a default Request handler.",
+            });
+            continue;
+        }
+        const relFile = `supabase/functions/${entry.name}/${indexName}`;
+        const source = await readFile(join(dir, indexName), "utf8");
+
+        if (!/\bexport\s+default\b/.test(source)) {
+            diagnostics.push({
+                category: "edge_function",
+                severity: "error",
+                code: "VIBECODING_EDGE_FUNCTION_NO_DEFAULT_EXPORT",
+                message: `Edge Function "${entry.name}" must have an \`export default\` handler`,
+                file: relFile,
+                suggestion: "Export a default `(req: Request) => Response | Promise<Response>` or Elysia/Hono router.",
+            });
+        }
+
+        const hasCors = /access-control-allow-origin/i.test(source) || /\bOPTIONS\b/.test(source);
+        if (!hasCors && /\bexport\s+default\s+(?:async\s+)?function\b/.test(source)) {
+            diagnostics.push({
+                category: "edge_function",
+                severity: "warning",
+                code: "VIBECODING_EDGE_FUNCTION_CORS",
+                message: `Edge Function "${entry.name}" does not handle CORS preflight (OPTIONS / Access-Control-Allow-Origin)`,
+                file: relFile,
+                suggestion: "Handle OPTIONS preflight and attach Access-Control-Allow-Origin headers for browser callers.",
+                fix: {
+                    type: "add_function_cors_handler",
+                    targetFile: relFile,
+                    functionName: entry.name,
+                },
+            });
+        }
+
+        const envRefs = [
+            ...source.matchAll(/(?:Deno\.env\.get\(\s*['"]([A-Z0-9_]+)['"]\s*\)|process\.env(?:\[['"]([A-Z0-9_]+)['"]\]|\.([A-Z0-9_]+))|ctx\.env\.([A-Z0-9_]+))/g),
+        ]
+            .map((m) => m[1] || m[2] || m[3] || m[4])
+            .filter((key): key is string => Boolean(key));
+        for (const key of envRefs) {
+            if (!HOST_PROVIDED_FUNCTION_ENV.has(key) && !definedEnvKeys.has(key) && !process.env[key]) {
+                allMissingEnvKeys.add(key);
+            }
+        }
+    }
+
+    if (allMissingEnvKeys.size > 0) {
+        const missingKeys = [...allMissingEnvKeys].sort();
+        diagnostics.push({
+            category: "edge_function",
+            severity: "warning",
+            code: "VIBECODING_EDGE_FUNCTION_ENV_MISSING",
+            message: `Edge Functions reference env var(s) missing from supabase/functions/.env: ${missingKeys.join(", ")}`,
+            file: "supabase/functions/.env",
+            suggestion: "Populate these keys in supabase/functions/.env (or preview-generate supabase/functions/.env.example).",
+            fix: {
+                type: "add_function_env_placeholder",
+                targetFile: "supabase/functions/.env.example",
+                missingKeys,
+            },
+        });
+    }
+}
+
+async function inspectZModelDrift(
+    root: string,
+    diagnostics: VibecodingDiagnostic[],
+): Promise<void> {
+    const zmodelPath = join(root, "zenstack", "schema.zmodel");
+    if (!existsSync(zmodelPath)) return;
+    const zmodelMtimeMs = (await stat(zmodelPath)).mtimeMs;
+    const targets = [
+        "generated/models.schema.ts",
+        "generated/tx.ts",
+        ".supacloud-lite/generated/models.schema.ts",
+    ];
+    for (const rel of targets) {
+        const abs = join(root, rel);
+        if (!existsSync(abs)) continue;
+        const info = await stat(abs);
+        if (info.mtimeMs + 1_000 < zmodelMtimeMs) {
+            diagnostics.push({
+                category: "contract_drift",
+                severity: "warning",
+                code: "VIBECODING_ZMODEL_DRIFT",
+                message: `Generated model artifact (${rel}) is older than zenstack/schema.zmodel`,
+                file: rel,
+                suggestion: "Regenerate ZModel artifacts with `supacloud app compile` or run `supacloud dev`.",
+            });
+        }
+    }
+}
+
+async function inspectMigrationCandidates(
+    root: string,
+    diagnostics: VibecodingDiagnostic[],
+): Promise<void> {
+    const candidatesDir = join(root, "db", "migration-candidates");
+    if (!existsSync(candidatesDir)) return;
+    const candidates = (await readdir(candidatesDir)).filter((name) => name.endsWith(".sql")).sort();
+    if (candidates.length === 0) return;
+
+    const migrationsDir = join(root, "supabase", "migrations");
+    const migrations = existsSync(migrationsDir)
+        ? (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql"))
+        : [];
+
+    for (const entry of candidates) {
+        const promoted = migrations.some((m) => m === entry || m.endsWith(`_${entry}`));
+        if (promoted) continue;
+        const stem = entry.replace(/\.sql$/, "").replace(/[^A-Za-z0-9_]+/g, "_");
+        diagnostics.push({
+            category: "migration_drift",
+            severity: "warning",
+            code: "VIBECODING_MIGRATION_CANDIDATE_PENDING",
+            message: `Migration candidate "db/migration-candidates/${entry}" has not been reviewed into supabase/migrations/`,
+            file: `db/migration-candidates/${entry}`,
+            suggestion: `Review the candidate SQL and promote it into supabase/migrations/ (e.g., via \`supacloud supabase migration_new --name ${stem}\`).`,
+        });
+    }
+}
+
+async function inspectContractDrift(
+    root: string,
+    hasMigrations: boolean,
+    latestMigrationMtimeMs: number,
+    diagnostics: VibecodingDiagnostic[],
+): Promise<void> {
+    await inspectZModelDrift(root, diagnostics);
+    if (!hasMigrations || latestMigrationMtimeMs === 0) return;
+    const candidates = [
+        "src/database.types.ts",
+        "supabase/database.types.ts",
+        ".supacloud-lite/generated/database.types.ts",
+    ];
+    for (const rel of candidates) {
+        const abs = join(root, rel);
+        if (!existsSync(abs)) continue;
+        const info = await stat(abs);
+        if (info.mtimeMs + 1_000 < latestMigrationMtimeMs) {
+            diagnostics.push({
+                category: "contract_drift",
+                severity: "warning",
+                code: "VIBECODING_CONTRACT_DRIFT",
+                message: `Generated database types (${rel}) are older than the latest migration in supabase/migrations/`,
+                file: rel,
+                suggestion: `Regenerate types with \`supacloud lite gen_types --output ${rel}\` or run \`supacloud dev\` to sync automatically.`,
+            });
+        }
+    }
+}
+
+export async function analyzeVibecodingProject(rootDir: string): Promise<VibecodingAnalysisResult> {
+    const root = resolve(rootDir);
+    const diagnostics: VibecodingDiagnostic[] = [];
+    const { hasMigrations, latestMigrationMtimeMs } = await inspectMigrationsAndRls(root, diagnostics);
+    await inspectMigrationCandidates(root, diagnostics);
+    await inspectEdgeFunctions(root, diagnostics);
+    await inspectContractDrift(root, hasMigrations, latestMigrationMtimeMs, diagnostics);
+
+    const repairs: VibecodingRepairPlanItem[] = diagnostics.flatMap((diag): VibecodingRepairPlanItem[] => {
+        if (!diag.fix) return [];
+        return [{
+            code: diag.code,
+            category: diag.category,
+            type: diag.fix.type,
+            targetFile: diag.fix.targetFile,
+            fix: diag.fix,
+            readiness: "preview",
+            reason: diag.suggestion,
+        }];
+    });
+
+    return { diagnostics, repairs };
+}
+
+export function isVibecodingFix(value: unknown): value is VibecodingFix {
+    if (!value || typeof value !== "object") return false;
+    const type = (value as { type?: unknown }).type;
+    return type === "create_rls_migration"
+        || type === "add_function_env_placeholder"
+        || type === "add_function_cors_handler";
+}
+
+async function resolveSafeTargetFile(rootDir: string, targetFile: string): Promise<{ root: string; file: string }> {
+    const root = await realpath(rootDir);
+    if (isAbsolute(targetFile)) {
+        throw new Error("Fix targetFile must be relative to rootDir");
+    }
+    const file = resolve(root, targetFile);
+    const rel = relative(root, file);
+    if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new Error("Fix target must stay inside rootDir");
+    }
+    if (existsSync(file)) {
+        const st = await lstat(file);
+        const resolved = await realpath(file);
+        const resolvedRel = relative(root, resolved);
+        if (st.isSymbolicLink() || !st.isFile() || isAbsolute(resolvedRel) || resolvedRel === ".." || resolvedRel.startsWith(`..${sep}`)) {
+            throw new Error("Fix target must be a regular file inside rootDir");
+        }
+    }
+    return { root, file };
+}
+
+export async function applyVibecodingFix(
+    fix: VibecodingFix,
+    options: ApplyVibecodingFixOptions = {},
+): Promise<AppliedVibecodingFix> {
+    const { file } = await resolveSafeTargetFile(options.rootDir ?? process.cwd(), fix.targetFile);
+    const original = existsSync(file) ? await readFile(file, "utf8") : "";
+    const sourceHash = createHash("sha256").update(original).digest("hex");
+    let content: string;
+
+    switch (fix.type) {
+        case "create_rls_migration": {
+            content = fix.sql;
+            break;
+        }
+        case "add_function_env_placeholder": {
+            const existingKeys = parseDotEnvKeys(original);
+            const missing = fix.missingKeys.filter((key) => !existingKeys.has(key));
+            if (missing.length === 0) {
+                content = original;
+            } else {
+                const suffix = missing.map((key) => `${key}=replace-me`).join("\n") + "\n";
+                content = original ? `${original.replace(/\n*$/, "\n")}${suffix}` : suffix;
+            }
+            break;
+        }
+        case "add_function_cors_handler": {
+            if (!existsSync(file)) {
+                throw new Error(`Function file not found: ${fix.targetFile}`);
+            }
+            if (/access-control-allow-origin/i.test(original)) {
+                content = original;
+            } else {
+                const corsBlock = [
+                    "const CORS_HEADERS = {",
+                    '  "Access-Control-Allow-Origin": "*",',
+                    '  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",',
+                    '  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",',
+                    "};",
+                    "",
+                ].join("\n");
+                const replaced = original.replace(
+                    /(export\s+default\s+(?:async\s+)?function(?:\s+[A-Za-z0-9_$]+)?\s*\(\s*([A-Za-z0-9_$]+)[^)]*\)\s*\{)/,
+                    `$1\n  if ($2.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });`,
+                );
+                if (replaced === original) {
+                    throw new Error(`Could not safely inject CORS preflight into ${fix.targetFile}; edit manually`);
+                }
+                content = `${corsBlock}${replaced}`;
+            }
+            break;
+        }
+    }
+
+    const result: AppliedVibecodingFix = {
+        file,
+        changed: content !== original,
+        content,
+        sourceHash,
+    };
+
+    if (options.dryRun === false && result.changed) {
+        await mkdir(dirname(file), { recursive: true });
+        const temp = `${file}.supacloud-fix-${randomUUID()}`;
+        try {
+            await writeFile(temp, content, { encoding: "utf8", flag: "wx", mode: 0o644 });
+            await rename(temp, file);
+        } finally {
+            await unlink(temp).catch(() => {});
+        }
+    }
+
+    return result;
+}

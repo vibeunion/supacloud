@@ -193,6 +193,19 @@ export {
   requireFeatureTransitionResult,
 } from "./feature_context";
 export {
+  STANDARD_GOVERNANCE_ERRORS,
+  withStandardErrors,
+  mapGovernanceError,
+  omitUndefined,
+} from "./governance_errors";
+export type {
+  GovernanceErrorMapping,
+  StandardGovernanceErrorTag,
+  StandardGovernanceError,
+  ModelCommandPrincipal,
+  ModelCommandContext,
+} from "./governance_errors";
+export {
   APP_INITIALIZER,
   APP_LIFECYCLE,
   DB_CLIENT,

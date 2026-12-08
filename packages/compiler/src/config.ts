@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertGraphqlOptions } from "./graphql-options";
@@ -30,6 +33,8 @@ export interface SupaCloudConfig {
   moduleBoundaries?: NonNullable<CompileOptions["moduleBoundaries"]>;
   typeSafety?: NonNullable<CompileOptions["typeSafety"]>;
   databaseGovernance?: NonNullable<CompileOptions["databaseGovernance"]>;
+  zmodel?: string;
+  generateFeatureManifest?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
   detectOrphanModules?: boolean;
@@ -44,6 +49,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   SupaCloudConfig,
   "include" | "moduleBoundaryPreset" | "moduleBoundaries" | "typeSafety" | "delivery"
   | "allowRouteCommandBindings" | "openApi" | "effect" | "architectureRules" | "envSchema"
+  | "zmodel" | "generateFeatureManifest"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -111,6 +117,8 @@ function validateGovernanceConfig(config: {
   effect?: unknown;
   architectureRules?: unknown;
   envSchema?: unknown;
+  zmodel?: unknown;
+  generateFeatureManifest?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -168,8 +176,11 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules"] as const) {
+  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
+  }
+  if (config["zmodel"] !== undefined && (typeof config["zmodel"] !== "string" || !config["zmodel"].trim())) {
+    throw new Error("zmodel must be a non-empty schema path string.");
   }
   if (config.effect !== undefined) {
     if (!isRecord(config.effect) || Object.keys(config.effect).some((key) =>
@@ -251,6 +262,8 @@ export function resolveSupacloudConfig(
   moduleBoundaries?: NonNullable<CompileOptions["moduleBoundaries"]>;
   typeSafety?: NonNullable<CompileOptions["typeSafety"]>;
   databaseGovernance?: NonNullable<CompileOptions["databaseGovernance"]>;
+  zmodel?: string;
+  generateFeatureManifest?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
   detectOrphanModules: boolean;
@@ -281,6 +294,8 @@ export function resolveSupacloudConfig(
         projectRoot: resolve(cwd, resolved.databaseGovernance.projectRoot ?? "."),
       },
     }),
+    ...(resolved.zmodel === undefined ? {} : { zmodel: resolve(cwd, resolved.zmodel) }),
+    ...(resolved.generateFeatureManifest === undefined ? {} : { generateFeatureManifest: resolved.generateFeatureManifest }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
     detectOrphanModules: resolved.detectOrphanModules ?? DEFAULT_SUPACLOUD_CONFIG.detectOrphanModules,
@@ -297,6 +312,47 @@ export function resolveSupacloudConfig(
   };
 }
 
+function isMissingCompilerPackageError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("@supacloud/compiler") && (
+    message.includes("Cannot find module")
+    || message.includes("Cannot find package")
+    || message.includes("ERR_MODULE_NOT_FOUND")
+  );
+}
+
+const loadedConfigRevs = new Map<string, string>();
+
+function rewriteConfigSpecifiers(source: string, configPath: string): string {
+  const baseUrl = pathToFileURL(resolve(configPath, "..")).href.replace(/\/?$/, "/");
+  return source
+    .replace(/from\s+(["'])@supacloud\/compiler\1/g, `from ${JSON.stringify(import.meta.url)}`)
+    .replace(/from\s+(["'])(\.\.?\/[^"']+)\1/g, (_m, _q, rel: string) =>
+      `from ${JSON.stringify(new URL(rel, baseUrl).href)}`,
+    );
+}
+
+async function importConfigModule(configPath: string): Promise<SupaCloudConfig> {
+  const imported = await import(pathToFileURL(configPath).href) as {
+    default?: SupaCloudConfig;
+  };
+  return defineSupacloudConfig(imported.default ?? {});
+}
+
+async function importConfigViaDataUrl(raw: string, configPath: string, rev: string): Promise<SupaCloudConfig> {
+  const rewritten = rewriteConfigSpecifiers(raw, configPath);
+  const transpiler = new Bun.Transpiler({ loader: "ts" });
+  const transpiled = transpiler.transformSync(rewritten);
+  const directory = await mkdtemp(join(tmpdir(), "supacloud-config-"));
+  const modulePath = join(directory, `config-${rev}.mjs`);
+  await writeFile(modulePath, transpiled);
+  try {
+    return await importConfigModule(modulePath);
+  } finally {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export async function loadSupacloudConfig(cwd = process.cwd()): Promise<SupaCloudConfig> {
   const candidates = [
     join(cwd, "supacloud.config.ts"),
@@ -306,10 +362,24 @@ export async function loadSupacloudConfig(cwd = process.cwd()): Promise<SupaClou
   ];
   const configPath = candidates.find((candidate) => existsSync(candidate));
   if (!configPath) return defineSupacloudConfig();
-  const imported = await import(pathToFileURL(configPath).href) as {
-    default?: SupaCloudConfig;
-  };
-  return defineSupacloudConfig(imported.default ?? {});
+  const raw = await readFile(configPath, "utf8");
+  const rev = createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  const previousRev = loadedConfigRevs.get(configPath);
+  if (previousRev !== undefined && previousRev !== rev) {
+    const updated = await importConfigViaDataUrl(raw, configPath, rev);
+    loadedConfigRevs.set(configPath, rev);
+    return updated;
+  }
+  try {
+    const loaded = await importConfigModule(configPath);
+    loadedConfigRevs.set(configPath, rev);
+    return loaded;
+  } catch (error) {
+    if (!isMissingCompilerPackageError(error)) throw error;
+    const loaded = await importConfigViaDataUrl(raw, configPath, rev);
+    loadedConfigRevs.set(configPath, rev);
+    return loaded;
+  }
 }
 
 export function compileOptionsFromConfig(

@@ -7,6 +7,8 @@ import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { createFrontendTarZstd } from "@supacloud/delivery/frontend-archive";
 import { ApplicationIdSchema } from "@supacloud/delivery";
+import { findProjectConfigFile, parseJsonc } from "../jsonc";
+import { readPublicLocalVars } from "../local-vars";
 import { optional, stringEnum } from "../schema";
 import type { HttpTransport } from "../transports/http";
 import { registerTool, type ToolServer } from "../tool-server";
@@ -146,11 +148,20 @@ async function readJson(path: string): Promise<unknown> {
     }
 }
 
+async function readJsonc(path: string): Promise<unknown | null> {
+    if (!await pathExists(path)) return null;
+    try {
+        return parseJsonc(await readFile(path, "utf8"));
+    } catch (error) {
+        throw new Error(`Invalid JSON file ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
+
 export async function findDeployConfigRoot(startDirectory: string, environmentName?: string): Promise<string> {
     let directory = resolve(startDirectory);
     while (true) {
         const environmentFile = environmentName ? `.env.supacloud.${environmentName}` : null;
-        if (await pathExists(join(directory, "supacloud.json"))
+        if (findProjectConfigFile(directory) !== null
             || await pathExists(join(directory, "supacloud.config.ts"))
             || (environmentFile !== null && await pathExists(join(directory, environmentFile)))) {
             return directory;
@@ -221,9 +232,9 @@ function deployTargetConfig(candidate: unknown, name: string): DeployTargetConfi
     };
 }
 
-async function readDeployConfig(configRoot: string): Promise<DeployConfig> {
-    const configPath = join(configRoot, "supacloud.json");
-    const candidate = await readJson(configPath);
+export async function readDeployConfig(configRoot: string): Promise<DeployConfig> {
+    const configPath = findProjectConfigFile(configRoot) ?? join(configRoot, "supacloud.json");
+    const candidate = await readJsonc(configPath);
     if (candidate === null) return {};
     const config = record(candidate);
     const frontend = record(config?.frontend);
@@ -232,7 +243,7 @@ async function readDeployConfig(configRoot: string): Promise<DeployConfig> {
     if (!config || (config.frontend !== undefined && !frontend)
         || (config.application !== undefined && !application)
         || (config.targets !== undefined && !targetValues)) {
-        throw new Error("supacloud.json must contain object-valued 'application', 'frontend' or 'targets' configuration");
+        throw new Error("supacloud.json must contain object-valued 'application', 'frontend' or 'targets' configuration. Run `supacloud deploy init` to configure frontend defaults.");
     }
     let parsedApplication: DeployConfig["application"];
     if (application) {
@@ -556,6 +567,64 @@ async function createCollectedFrontendArchive(
     }
 }
 
+const PUBLIC_URL_ENV_PATTERN = /^(?:VITE_|NEXT_PUBLIC_|NUXT_PUBLIC_|ASTRO_PUBLIC_|PUBLIC_)?SUPABASE_URL$/;
+const PUBLIC_ANON_ENV_PATTERN = /^(?:VITE_|NEXT_PUBLIC_|NUXT_PUBLIC_|ASTRO_PUBLIC_|PUBLIC_)?SUPABASE_ANON_KEY$/;
+const PUBLIC_PUBLISHABLE_ENV_PATTERN = /^(?:VITE_|NEXT_PUBLIC_|NUXT_PUBLIC_|ASTRO_PUBLIC_|PUBLIC_)?SUPABASE_PUBLISHABLE_KEY$/;
+
+function needsPublicProjectBuildEnv(names: readonly string[]): boolean {
+    return names.some((name) =>
+        PUBLIC_URL_ENV_PATTERN.test(name)
+        || PUBLIC_ANON_ENV_PATTERN.test(name)
+        || PUBLIC_PUBLISHABLE_ENV_PATTERN.test(name),
+    );
+}
+
+export async function resolvePublicProjectBuildVars(
+    http: HttpTransport,
+    projectRef: string,
+    missingNames: readonly string[],
+): Promise<Record<string, string>> {
+    if (!needsPublicProjectBuildEnv(missingNames)) return {};
+    const resolved: Record<string, string> = {};
+    const needUrl = missingNames.some((n) => PUBLIC_URL_ENV_PATTERN.test(n));
+    const needAnon = missingNames.some((n) => PUBLIC_ANON_ENV_PATTERN.test(n));
+    const needPublishable = missingNames.some((n) => PUBLIC_PUBLISHABLE_ENV_PATTERN.test(n));
+
+    let apiOrigin = "";
+    if (needUrl) {
+        const endpointRes = await http.get(`/v1/projects/${encodeURIComponent(projectRef)}/endpoint/projection`).catch(() => null);
+        const endpointData = endpointRes?.ok ? record(endpointRes.data) : null;
+        const endpoints = endpointData ? record(endpointData.endpoints) : null;
+        const api = endpoints ? record(endpoints.api) : null;
+        if (typeof api?.origin === "string" && api.origin.trim()) {
+            apiOrigin = api.origin.trim();
+        }
+    }
+
+    let anonKey = "";
+    let publishableKey = "";
+    if (needAnon || needPublishable) {
+        const keysRes = await http.get(`/v1/projects/${encodeURIComponent(projectRef)}/api-keys`).catch(() => null);
+        if (keysRes?.ok && Array.isArray(keysRes.data)) {
+            for (const entry of keysRes.data) {
+                const item = record(entry);
+                if (!item || typeof item.name !== "string" || typeof item.api_key !== "string") continue;
+                const val = item.api_key.trim();
+                if (!val || /^\*+$/.test(val)) continue;
+                if (item.name === "anon") anonKey = val;
+                if (item.name === "publishable") publishableKey = val;
+            }
+        }
+    }
+
+    for (const name of missingNames) {
+        if (apiOrigin && PUBLIC_URL_ENV_PATTERN.test(name)) resolved[name] = apiOrigin;
+        if (anonKey && PUBLIC_ANON_ENV_PATTERN.test(name)) resolved[name] = anonKey;
+        if (publishableKey && PUBLIC_PUBLISHABLE_ENV_PATTERN.test(name)) resolved[name] = publishableKey;
+    }
+    return resolved;
+}
+
 async function publishConfiguredFrontend(
     http: HttpTransport,
     projectRef: string,
@@ -584,7 +653,23 @@ async function publishConfiguredFrontend(
         projectDirectory,
         configuredOutput || remoteOutput || defaultOutputDirectory(selected.framework),
     );
-    const build = createBuildEnvironment(target.config.buildEnv, environmentVariables);
+    const localPublicVars: Record<string, string> = {
+        ...readPublicLocalVars(configRoot),
+        ...(projectDirectory !== configRoot ? readPublicLocalVars(projectDirectory) : {}),
+    };
+    const mergedBuildValues = environmentVariables
+        ? { ...localPublicVars, ...environmentVariables }
+        : (Object.keys(localPublicVars).length > 0 ? { ...localPublicVars, ...process.env } as Readonly<Record<string, string>> : undefined);
+    let build = createBuildEnvironment(target.config.buildEnv, mergedBuildValues);
+    if (!skipBuild && build.missing.length > 0) {
+        const remotePublicVars = await resolvePublicProjectBuildVars(http, projectRef, build.missing);
+        if (Object.keys(remotePublicVars).length > 0) {
+            build = createBuildEnvironment(
+                target.config.buildEnv,
+                { ...remotePublicVars, ...(mergedBuildValues ?? process.env as Readonly<Record<string, string>>) },
+            );
+        }
+    }
     assertBuildEnvironment(build, skipBuild);
     if (!skipBuild) {
         await runBuild(buildCommand, projectDirectory, build.env, json);
@@ -597,6 +682,101 @@ async function publishConfiguredFrontend(
         http, projectRef, selected.id,
         () => createCollectedFrontendArchive(outputDirectory, collected), collected.treeSha256,
     );
+}
+
+export interface BuiltAndPublishedFrontendResult {
+    deployment: FrontendDeployment;
+    releaseResponse: ToolResponse;
+    injectedPublicEnv: string[];
+}
+
+export async function buildAndPublishFrontendDirectory(
+    http: HttpTransport,
+    input: {
+        projectRef: string;
+        projectDirectory: string;
+        configRoot: string;
+        deploymentId?: string;
+        deploymentName?: string;
+        framework?: string;
+        buildCommand?: string;
+        outputDirectory?: string;
+        buildEnv?: string[];
+        skipBuild?: boolean;
+        json?: boolean;
+        environmentVariables?: Readonly<Record<string, string>>;
+    },
+): Promise<BuiltAndPublishedFrontendResult> {
+    const projectDirectory = input.projectDirectory;
+    const targetState = await lstat(projectDirectory).catch(() => null);
+    if (!targetState?.isDirectory() || targetState.isSymbolicLink()) {
+        throw new Error(`Frontend directory is not a regular directory: ${projectDirectory}`);
+    }
+    const listResponse = await http.get(`/v1/projects/${encodeURIComponent(input.projectRef)}/frontend/deployments`);
+    if (!listResponse.ok) {
+        throw new Error(`Failed to list frontend deployments (HTTP ${listResponse.status})`);
+    }
+    let deployments = deploymentList(listResponse.data);
+    let selected: FrontendDeployment;
+    const pkgName = await packageName(projectDirectory);
+    if (deployments.length === 0) {
+        const name = input.deploymentName || pkgName || basename(projectDirectory) || "web";
+        const framework = input.framework || "react";
+        const created = await http.post(`/v1/projects/${encodeURIComponent(input.projectRef)}/frontend/deployments`, {
+            name,
+            framework,
+            ...(input.buildCommand ? { build_command: input.buildCommand } : {}),
+            ...(input.outputDirectory ? { output_dir: input.outputDirectory } : {}),
+        });
+        if (!created.ok) {
+            throw new Error(`Failed to create frontend deployment (HTTP ${created.status})`);
+        }
+        selected = frontendDeployment(created.data);
+    } else {
+        selected = selectDeployment(deployments, input.deploymentId, pkgName, input.deploymentName);
+    }
+
+    const skipBuild = input.skipBuild === true;
+    const configuredBuildCommand = String(input.buildCommand || selected.buildCommand || "").trim();
+    const buildCommand = configuredBuildCommand || (skipBuild ? "" : await defaultBuildCommand(projectDirectory, input.configRoot));
+    const configuredOutput = String(input.outputDirectory || "").trim();
+    const remoteOutput = selected.outputDirectory && selected.outputDirectory !== "." ? selected.outputDirectory : "";
+    const outputDirectory = resolveInsideProject(
+        projectDirectory,
+        configuredOutput || remoteOutput || defaultOutputDirectory(selected.framework),
+    );
+    const localPublicVars: Record<string, string> = {
+        ...readPublicLocalVars(input.configRoot),
+        ...(projectDirectory !== input.configRoot ? readPublicLocalVars(projectDirectory) : {}),
+    };
+    const mergedBuildValues = input.environmentVariables
+        ? { ...localPublicVars, ...input.environmentVariables }
+        : (Object.keys(localPublicVars).length > 0 ? { ...localPublicVars, ...process.env } as Readonly<Record<string, string>> : undefined);
+    let build = createBuildEnvironment(input.buildEnv, mergedBuildValues);
+    const injectedPublicEnv: string[] = [];
+    if (!skipBuild && build.missing.length > 0) {
+        const remotePublicVars = await resolvePublicProjectBuildVars(http, input.projectRef, build.missing);
+        if (Object.keys(remotePublicVars).length > 0) {
+            injectedPublicEnv.push(...Object.keys(remotePublicVars));
+            build = createBuildEnvironment(
+                input.buildEnv,
+                { ...remotePublicVars, ...(mergedBuildValues ?? process.env as Readonly<Record<string, string>>) },
+            );
+        }
+    }
+    assertBuildEnvironment(build, skipBuild);
+    if (!skipBuild) {
+        await runBuild(buildCommand, projectDirectory, build.env, input.json === true);
+    }
+
+    const actualOutput = await realpath(outputDirectory).catch(() => null);
+    if (actualOutput !== null) resolveInsideProject(await realpath(projectDirectory), actualOutput);
+    const collected = await collectArchiveFiles(outputDirectory);
+    const releaseResponse = await publishFrontendRelease(
+        http, input.projectRef, selected.id,
+        () => createCollectedFrontendArchive(outputDirectory, collected), collected.treeSha256,
+    );
+    return { deployment: selected, releaseResponse, injectedPublicEnv };
 }
 
 export async function publishWorkspaceFrontend(http: HttpTransport, input: {
@@ -645,12 +825,12 @@ export function registerDeployTools(
                 }, { cwd: invocationDirectory });
             }
             const projectRef = String(args.ref || options.projectRef || "").trim();
-            if (!projectRef) throw new Error("A linked project ref is required. Set SUPACLOUD_PROJECT_REF or pass --ref");
+            if (!projectRef) throw new Error("A linked project ref is required. Run `supacloud link` or pass --ref");
             if (args.assets_only === true && args.backend === true) throw new Error("Choose either frontend assets or backend deployment");
             if (typeof args.status === "string") {
                 if (args.assets_only === true || args.backend === true) throw new Error("Status cannot be combined with publishing options");
                 const environmentId = options.environment?.trim() || options.application?.environmentId?.trim();
-                if (!environmentId) throw new Error("Deployment status requires SUPACLOUD_ENV");
+                if (!environmentId) throw new Error("Deployment status requires --env <name> (or default_environment in supacloud.json)");
                 return readProjectDeploymentStatus(http, projectRef, environmentId, args.status);
             }
             const configRoot = await findDeployConfigRoot(invocationDirectory, options.environment ?? undefined);
@@ -670,7 +850,7 @@ export function registerDeployTools(
                 }
                 const environmentId = options.environment?.trim() || application?.environmentId?.trim();
                 if (!environmentId || !Value.Check(ApplicationIdSchema, environmentId)) {
-                    throw new Error("Static asset deployment requires SUPACLOUD_ENV");
+                    throw new Error("Static asset deployment requires --env <name> (or default_environment in supacloud.json)");
                 }
                 await requireProjectDeploymentProtocol(http, projectRef, environmentId);
                 return publishConfiguredFrontend(
@@ -691,7 +871,7 @@ export function registerDeployTools(
                 const environmentId = application.environmentId?.trim();
                 if (!environmentId || !Value.Check(ApplicationIdSchema, environmentId)
                     || !Value.Check(ApplicationIdSchema, application.id)) {
-                    throw new Error("Application profile requires SUPACLOUD_APPLICATION_ENVIRONMENT_ID or SUPACLOUD_ENV");
+                    throw new Error("Application profile requires SUPACLOUD_APPLICATION_ENVIRONMENT_ID, --env <name>, or default_environment in supacloud.json");
                 }
                 const configurationPath = application.configurationPath?.trim();
                 const configurationId = application.configurationId?.trim();

@@ -30,7 +30,12 @@ function parseEnvironmentVariables(value: unknown): Record<string, string> | und
     return environment;
 }
 
-export function registerFrontendTools(server: ToolServer, http: HttpTransport): void {
+export function registerFrontendTools(
+    server: ToolServer,
+    http: HttpTransport,
+    options: { projectRef?: string } = {},
+): void {
+    const defaultRef = options.projectRef;
     registerTool(server,
         "frontend",
         `Frontend hosting and immutable prebuilt releases. Supports: static, react, vue, svelte, sveltekit, sveltekit-static, nextjs, nuxt, astro.
@@ -64,9 +69,10 @@ Actions: list, get, create, update, delete, build_logs, add_domain, remove_domai
         },
         async (args) => {
             const {
-                action, ref, id, name, framework, domain, build_command, output_dir, install_command,
+                action, id, name, framework, domain, build_command, output_dir, install_command,
                 node_version, health_check_path, env_vars, release_id, cursor, limit,
             } = args;
+            const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref : defaultRef;
             const need: <T>(field: string, value: T) => asserts value is NonNullable<T> = (field, value) => {
                 if (value === undefined || value === null || value === "") throw new Error(`'${field}' required for '${action}'`);
             };

@@ -236,7 +236,7 @@
     {
       "name": "CompileOptions",
       "kind": "type",
-      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    rootDir: string;\n    include?: string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n}"
+      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    rootDir: string;\n    include?: string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n}"
     },
     {
       "name": "compileOptionsFromConfig",
@@ -431,7 +431,7 @@
     {
       "name": "DEFAULT_SUPACLOUD_CONFIG",
       "kind": "value",
-      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
+      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\" | \"zmodel\" | \"generateFeatureManifest\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
     },
     {
       "name": "defineSupacloudConfig",
@@ -934,6 +934,16 @@
       "signature": "export interface GeneratedMultiLangClient {\n    readonly language: MultiLangTarget;\n    readonly filename: string;\n    readonly content: string;\n    readonly summary: {\n        readonly models: number;\n        readonly enums: number;\n        readonly endpoints: number;\n    };\n}"
     },
     {
+      "name": "generateEnvModule",
+      "kind": "value",
+      "signature": "export declare function generateEnvModule(envSchema: EnvSchemaConfig): string;"
+    },
+    {
+      "name": "generateFeatureManifestFromGraph",
+      "kind": "value",
+      "signature": "export declare function generateFeatureManifestFromGraph(graph: ApplicationGraph): string;"
+    },
+    {
       "name": "generateFeatureSource",
       "kind": "value",
       "signature": "export declare function generateFeatureSource(spec: FeatureSpecNode): string;"
@@ -949,6 +959,11 @@
       "signature": "export interface GenerateGraphqlSdlOptions {\n    role?: \"anon\" | \"authenticated\" | \"service_role\";\n}"
     },
     {
+      "name": "generateModelSchemasFromCatalog",
+      "kind": "value",
+      "signature": "export declare function generateModelSchemasFromCatalog(document: DataCatalogDocument): string;"
+    },
+    {
       "name": "generateMultiLangClient",
       "kind": "value",
       "signature": "export declare function generateMultiLangClient(options: GenerateMultiLangClientOptions): GeneratedMultiLangClient;"
@@ -961,12 +976,17 @@
     {
       "name": "GenerateOptions",
       "kind": "type",
-      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    artifactHashes?: Map<string, string>;\n}"
+      "signature": "export interface GenerateOptions extends Pick<ValidateOptions, \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"commandCapabilities\"> {\n    rootDir: string;\n    outDir: string;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    catalog?: DataCatalogDocument;\n    envSchema?: EnvSchemaConfig;\n    generateFeatureManifest?: boolean;\n    treeShakeUnusedProviders?: boolean;\n    artifactHashes?: Map<string, string>;\n}"
     },
     {
       "name": "generateRestTypesFromCatalog",
       "kind": "value",
       "signature": "export declare function generateRestTypesFromCatalog(document: DataCatalogDocument): string;"
+    },
+    {
+      "name": "generateTypedCommandTxFromCatalog",
+      "kind": "value",
+      "signature": "export declare function generateTypedCommandTxFromCatalog(document: DataCatalogDocument): string;"
     },
     {
       "name": "getModuleBoundaryPreset",
@@ -1521,7 +1541,7 @@
     {
       "name": "RenderedArtifacts",
       "kind": "type",
-      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    clientCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n    healthCode?: string;\n    piiCode?: string;\n}"
+      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    clientCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n    healthCode?: string;\n    piiCode?: string;\n    modelsSchemaCode?: string;\n    txCode?: string;\n    envCode?: string;\n    featureManifestCode?: string;\n}"
     },
     {
       "name": "renderExpandedStaticPipeline",
@@ -1561,7 +1581,7 @@
     {
       "name": "resolveSupacloudConfig",
       "kind": "value",
-      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n};"
+      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n};"
     },
     {
       "name": "REST_EXECUTION_SURFACES",
@@ -1791,7 +1811,7 @@
     {
       "name": "SupaCloudConfig",
       "kind": "type",
-      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n}"
+      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n}"
     },
     {
       "name": "SupaCloudLanguageServer",

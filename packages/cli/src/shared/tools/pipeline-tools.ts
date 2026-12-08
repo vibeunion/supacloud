@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
+import { findProjectConfigFile, readJsoncObject } from "../jsonc";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolResult, type ToolServer } from "../tool-server";
@@ -137,7 +138,7 @@ export async function connectPipeline(args: Record<string, unknown>, options: Pi
         throw new Error("supacloud.workspace.json is a symlink or not a regular file. Refusing to generate a deploy workflow.");
     }
     const workspacePlanOnly = manifest === "plan";
-    const config = await readJson(join(root, "supacloud.json"));
+    const config = await readJsoncObject(findProjectConfigFile(root) ?? join(root, "supacloud.json"));
     const frontend = record(config.frontend);
     const packageJson = await readJson(join(root, "package.json"));
     const scripts = record(packageJson.scripts);

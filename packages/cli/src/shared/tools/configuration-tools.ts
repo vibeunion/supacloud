@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Type } from "typebox";
+import { findProjectConfigFile, readJsoncObject } from "../jsonc";
+import { readLocalVarsFiles } from "../local-vars";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolResult, type ToolServer } from "../tool-server";
@@ -33,10 +35,10 @@ export const configurationToolSchema: ToolSchema = {
 };
 
 export const environmentSyncSchema: ToolSchema = {
-    action: withDescription(stringEnum(["list", "check", "sync"]), "Environment profile action"),
-    root: optional(Type.String(), "Project directory containing .env.supacloud.* files"),
-    environment: optional(Type.String(), "[sync] Profile name; defaults to the selected environment"),
-    write: optional(Type.Boolean(), "[sync] Persist derived context and the reduced profile example"),
+    action: withDescription(stringEnum(["list", "check", "sync", "pull", "use", "migrate"]), "Environment profile action"),
+    root: optional(Type.String(), "Project directory containing supacloud.json or .env.supacloud.* files"),
+    environment: optional(Type.String(), "[sync/use/migrate] Environment name"),
+    write: optional(Type.Boolean(), "[sync/migrate] Persist derived context to supacloud.json"),
     format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
 };
 
@@ -78,11 +80,11 @@ function parseEnvironment(content: string): Record<string, string> {
 }
 
 async function readJsonObject(path: string): Promise<Record<string, unknown>> {
-    if (!existsSync(path)) return {};
-    const parsed = JSON.parse(await readFile(path, "utf8")) as unknown;
-    const value = record(parsed);
-    if (!value) throw new Error(`${path} must contain a JSON object`);
-    return value;
+    return readJsoncObject(path);
+}
+
+function projectConfigPath(root: string): string {
+    return findProjectConfigFile(root) ?? join(root, "supacloud.json");
 }
 
 async function writeJsonObject(path: string, value: Record<string, unknown>): Promise<void> {
@@ -128,7 +130,10 @@ function classify(name: string, value: string | undefined): "secret" | "platform
     return "override";
 }
 
-function configurationEntries(values: Record<string, string>): Array<Record<string, unknown>> {
+function configurationEntries(
+    values: Record<string, string>,
+    sources: Record<string, string> = {},
+): Array<Record<string, unknown>> {
     const derived = derivedValues(values);
     const names = [...new Set([...Object.keys(values), ...Object.keys(derived)])].sort();
     return names.map(name => {
@@ -137,7 +142,9 @@ function configurationEntries(values: Record<string, string>): Array<Record<stri
         return {
             name,
             kind,
-            source: kind === "derived" ? "platform-default" : (values[name] === undefined ? "absent" : "profile"),
+            source: kind === "derived"
+                ? "platform-default"
+                : (values[name] === undefined ? "absent" : (sources[name] ?? "profile")),
             configured: value !== undefined && value !== "",
             value: kind === "secret" ? (value ? "********" : null) : (value ?? null),
         };
@@ -225,7 +232,7 @@ async function runOnboard(args: Record<string, unknown>, options: ConfigurationT
     const plan = onboardingPlan(args, root);
     if (args.write === true) {
         await mkdir(root, { recursive: true });
-        const path = join(root, "supacloud.json");
+        const path = projectConfigPath(root);
         const config = await readJsonObject(path);
         if (existsSync(path) && config.context !== undefined) {
             throw new Error("supacloud.json already has context metadata; use env sync to update one environment");
@@ -254,20 +261,58 @@ async function runOnboard(args: Record<string, unknown>, options: ConfigurationT
 
 async function runConfiguration(args: Record<string, unknown>, options: ConfigurationToolOptions): Promise<ToolResult> {
     const root = resolve(typeof args.root === "string" ? args.root : options.cwd ?? process.cwd());
-    const config = await readJsonObject(join(root, "supacloud.json"));
-    const environment = options.activeContext?.environment || "";
-    const profileValues = environment && existsSync(join(root, `.env.supacloud.${environment}`))
-        ? parseEnvironment(await readFile(join(root, `.env.supacloud.${environment}`), "utf8"))
+    const configFile = findProjectConfigFile(root);
+    const config = await readJsonObject(configFile ?? projectConfigPath(root));
+    const configContext = contextFromConfig(config);
+    const defaultEnv = typeof configContext.default_environment === "string" ? configContext.default_environment.trim() : "";
+    const environment = options.activeContext?.environment || defaultEnv;
+    const namedProfilePath = environment ? join(root, `.env.supacloud.${environment}`) : "";
+    const hasNamedProfile = Boolean(namedProfilePath && existsSync(namedProfilePath));
+    const profileValues = hasNamedProfile
+        ? parseEnvironment(await readFile(namedProfilePath, "utf8"))
         : {};
     const metadata = environment ? environmentContext(config, environment) : {};
-    const values: Record<string, string> = {
-        ...Object.fromEntries(Object.entries(metadata).filter(([, value]) => typeof value === "string") as Array<[string, string]>),
-        ...profileValues,
+    const localVars = readLocalVarsFiles(root);
+    const contextSource = options.activeContext?.source ?? "none";
+
+    const values: Record<string, string> = {};
+    const sources: Record<string, string> = {};
+    const setSourceValue = (key: string, val: unknown, src: string) => {
+        if (typeof val === "string" && val.length > 0) {
+            values[key] = val;
+            sources[key] = src;
+        }
     };
-    const entries = configurationEntries(Object.fromEntries([
-        ...Object.entries(values),
-        ...requiredConfigurationKeys(options.activeContext).map(name => [name, values[name] ?? ""]),
-    ]));
+
+    for (const [key, val] of Object.entries(metadata)) {
+        setSourceValue(key, val, "project_config");
+    }
+    setSourceValue("SUPACLOUD_API_URL", metadata.api_url, "project_config");
+    setSourceValue("SUPACLOUD_PROJECT_REF", metadata.project_ref, "project_config");
+    setSourceValue("SUPACLOUD_APPLICATION_ID", metadata.application_id, "project_config");
+    setSourceValue("SUPACLOUD_APPLICATION_ENVIRONMENT_ID", metadata.environment_id, "project_config");
+    const publicMetadata = record(metadata.public);
+    if (publicMetadata) {
+        for (const [key, val] of Object.entries(publicMetadata)) {
+            setSourceValue(key, val, "project_config");
+        }
+    }
+
+    const activeSourceLabel = contextSource !== "none" ? contextSource : "active_context";
+    setSourceValue("SUPACLOUD_API_URL", options.activeContext?.apiUrl, activeSourceLabel);
+    setSourceValue("SUPACLOUD_API_TOKEN", options.activeContext?.apiToken, activeSourceLabel);
+    setSourceValue("SUPACLOUD_PROJECT_REF", options.activeContext?.projectRef, activeSourceLabel);
+
+    for (const [key, val] of Object.entries(profileValues)) {
+        values[key] = val;
+        sources[key] = "named_env_file";
+    }
+
+    const mergedWithRequired: Record<string, string> = { ...values };
+    for (const name of requiredConfigurationKeys(options.activeContext)) {
+        if (mergedWithRequired[name] === undefined) mergedWithRequired[name] = "";
+    }
+    const entries = configurationEntries(mergedWithRequired, sources);
     if (args.action === "explain") {
         const key = typeof args.key === "string" ? args.key.trim() : "";
         const selected = key ? entries.filter(entry => entry.name === key) : entries;
@@ -275,19 +320,28 @@ async function runConfiguration(args: Record<string, unknown>, options: Configur
     }
     const missing = entries.filter(entry => entry.configured === false).map(entry => entry.name);
     const secrets = entries.filter(entry => entry.kind === "secret").map(entry => entry.name);
+    const nextSteps = missing.length
+        ? ["supacloud login", "supacloud link", "supacloud config explain"]
+        : (hasNamedProfile
+            ? [`supacloud env sync --env ${environment} --write`, "supacloud status"]
+            : ["supacloud status", "supacloud whoami"]);
     const result = {
         schema: "supacloud.configuration.doctor.v1",
         root,
         environment: environment || null,
+        config_file: configFile,
+        context_source: contextSource,
+        local_vars_files: localVars.files,
         ok: missing.length === 0,
         missing,
         secret_names: secrets,
         entries,
-        next: missing.length ? ["supacloud config explain"] : ["supacloud env sync --env test --write"],
+        next: nextSteps,
     };
     return args.format === "json" ? jsonResult(result, !result.ok) : textResult([
         `Configuration: ${result.ok ? "OK" : "BLOCKED"}`,
         `environment: ${environment || "(none selected)"}`,
+        `source: ${contextSource}`,
         missing.length ? `missing: ${missing.join(", ")}` : "missing: none",
         secrets.length ? `secrets: ${secrets.join(", ")}` : "secrets: none",
     ].join("\n"), !result.ok);
@@ -298,11 +352,11 @@ export async function syncEnvironmentProfile(args: Record<string, unknown>, opti
     const environment = typeof args.environment === "string" && args.environment.trim()
         ? args.environment.trim()
         : options.activeContext?.environment;
-    if (!environment) throw new Error("env sync requires --env <name> or SUPACLOUD_ENV");
+    if (!environment) throw new Error("env sync requires --env <name>, default_environment in supacloud.json, or SUPACLOUD_ENV");
     const profilePath = join(root, `.env.supacloud.${environment}`);
     if (!existsSync(profilePath)) throw new Error(`Environment profile not found: ${profilePath}`);
     const values = parseEnvironment(await readFile(profilePath, "utf8"));
-    const configPath = join(root, "supacloud.json");
+    const configPath = projectConfigPath(root);
     const config = await readJsonObject(configPath);
     const context = contextFromConfig(config);
     const environments = record(context.environments) ?? {};
@@ -339,13 +393,15 @@ export async function readSecretGap(root: string, environment: string): Promise<
     missing: string[];
 }> {
     if (!environment) return { environment, required: [], present: [], missing: [] };
-    const config = await readJsonObject(join(root, "supacloud.json"));
+    const config = await readJsonObject(projectConfigPath(root));
     const metadata = environmentContext(config, environment);
     const required = Array.isArray(metadata.secret_names)
         ? metadata.secret_names.filter((value): value is string => typeof value === "string" && /^[A-Z_][A-Z0-9_]*$/.test(value)).sort()
         : [];
     const profilePath = join(root, `.env.supacloud.${environment}`);
-    const values = existsSync(profilePath) ? parseEnvironment(await readFile(profilePath, "utf8")) : {};
+    const localVars = readLocalVarsFiles(root).vars;
+    const profileValues = existsSync(profilePath) ? parseEnvironment(await readFile(profilePath, "utf8")) : {};
+    const values = { ...localVars, ...profileValues };
     const present = required.filter(name => values[name] !== undefined && values[name] !== "" && !/^<[^>]+>$/.test(values[name]));
     return { environment, required, present, missing: required.filter(name => !present.includes(name)) };
 }

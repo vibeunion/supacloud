@@ -41,6 +41,9 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         ],
         write: ["setup", "install", "upgrade", "backup_cleanup_apply", "tenant_migrate"],
     },
+    completion: {
+        local: ["bash", "zsh", "fish"],
+    },
 };
 
 const DYNAMIC_ACTION_FIELDS: Record<string, string> = {

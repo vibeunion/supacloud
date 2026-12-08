@@ -1,11 +1,26 @@
 ---
 name: supacloud
-description: Use when operating, implementing, diagnosing, deploying, or documenting a SupaCloud project through supacloud, especially project endpoint discovery, database schema, functions/RPC, triggers, RLS, indexes, grants, extensions, migrations, backups, auth, storage, Edge Functions, frontend, queues, task events, diagnostics, or gateway work. Also use when an AI might otherwise call SQL, psql, a database API, or the Management API directly.
+description: Use when operating, implementing, diagnosing, deploying, or documenting a SupaCloud project through supacloud, especially local full-stack dev, project endpoint discovery, database schema, functions/RPC, triggers, RLS, indexes, grants, extensions, migrations, backups, auth, storage, Edge Functions, frontend, queues, task events, diagnostics, or gateway work. Also use when an AI might otherwise call SQL, psql, a database API, or the Management API directly.
 ---
 
 # SupaCloud CLI
 
 Use `supacloud` as the project-level control surface and keep durable changes reproducible from version-controlled files. Use `supacloud-admin` only for server/platform operations.
+
+## Agent Backbone (8 Core Commands)
+
+Start with this minimal 8-command backbone for everyday Vibecoding and delivery; leave low-frequency platform/operations commands (`remote-dev`, `release`, `gateway`, `branch`, `queue`) out of the default loop unless requested:
+
+| Intent | Primary Command | Notes |
+| --- | --- | --- |
+| Initialize | `supacloud app init --name my-app --format json` | Creates compiler/Effect app + `supabase/` + `supacloud.apphost.json` |
+| Local Full-Stack Dev | `supacloud dev` | Boots Lite (DB, Auth, Storage, Realtime, Functions) + Studio + AppHost + hot reload |
+| Database & RLS | `supacloud lite migrate` / `supacloud lite complete --module_file supabase/db/modules.ts` | Live Control RPC routes cleanly while `dev`/`start` runs; `db check` / `db context` inspect ownership |
+| Compile & Check | `supacloud app check --format json` | Verifies compiler, generated artifacts, and database contracts |
+| Focused Test | `supacloud app verify --changed --format json` | Runs focused module tests (tolerates unborn `HEAD` in fresh git repos) |
+| Diagnose & Fix | `supacloud app doctor --format json` / `supacloud app fix --from-doctor doctor.json --fix-index 0` | Covers compiler + 4 Vibecoding failure classes (RLS, migration drift, Edge Functions, contract drift) |
+| Preview | `supacloud app preview --ref <project-ref> --id <app-id> --environment_id test --release_id <sha256> --configuration_id <uuid> --wait` | Ephemeral preview branch deployment |
+| Deploy | `supacloud --env <name> deploy` | Server-owned full deployment pipeline |
 
 ## Non-negotiable rules
 
@@ -16,145 +31,107 @@ Use `supacloud` as the project-level control surface and keep durable changes re
    supacloud status
    ```
 
-   A missing remote project context does not block local `app init/generate/context/check/doctor`, `migration_new`, `db_diff`, or `db_reset`; it blocks remote inspection/apply until context is supplied.
+   A missing remote project context does not block local `dev`, `lite`, `app init`, `app generate`, `app context`, `app check`, `app doctor`, `app verify`, `supabase migration_new`, or `supabase db_diff`; it blocks remote inspection/apply until context is supplied.
 
 2. Never place secrets, service-role keys, database URLs, passwords, or tokens in commands that will be logged, source files, migration files, or chat output. The Lite agent handoff is only `url`, `anon_key`, and `next`. Do not request or repeat the `service_role` key.
 3. Treat schema, functions/RPC, triggers, RLS policies, indexes, grants, extensions, and seed/reference-data changes as migrations. Do not apply them through `database query`, `psql`, a dashboard SQL editor, or a raw Management API call.
 4. Use `database query` only for read-only inspection unless the user explicitly authorizes a documented break-glass operation. Break-glass work still requires a backup, rollback SQL, and a follow-up migration in the same task.
 5. Run a remote migration dry-run before apply. Production apply requires explicit user approval in the current task.
-6. Do not edit `supabase_migrations.schema_migrations` through ordinary SQL. Migration history is an application ledger, not a schema backup or source of truth. For a proven-equivalent historical baseline, use the controlled `database baseline_migrations` action with dry-run and explicit approval.
+6. Do not edit `supabase_migrations.schema_migrations` through ordinary SQL. For a proven-equivalent historical baseline, use the controlled `database baseline_migrations` action with dry-run and explicit approval.
 7. Service-role credentials authenticate the SupaCloud Management API. Never reinterpret them as PostgreSQL passwords or forward them to the official Supabase CLI.
-8. Read project domains through `supacloud project endpoints`. Do not infer API, Auth, or Studio origins by concatenating project refs and base domains. The projection reports configuration, not DNS/certificate/runtime readiness.
+8. Read project domains through `supacloud project endpoints`. Do not infer API, Auth, or Studio origins by concatenating project refs and base domains.
 9. Cross-project enumeration is an Admin boundary. Use `supacloud-admin project list` or `supacloud-admin project list_endpoints`; do not attempt to widen project credentials.
+
+## Dev Loop vs Pre-Ship Gate
+
+- **Dev Loop (fast iteration + soft warnings + full hot reload)**:
+  - Run `supacloud dev` (or `supacloud lite dev --studio --apphost --project_dir .`) to start local PGlite, Auth, Storage, Realtime, Edge Functions, Local Studio (`/_supacloud/studio`), Trace Waterfall (`/_supacloud/traces/ui`), and any `supacloud.apphost.json` services.
+  - Saving `supabase/functions/**`, `supabase/migrations/*.sql`, `supabase/config.toml`, or `*.zmodel` hot-reloads functions, applies pending migrations, and regenerates `database.types.ts` automatically.
+  - While Lite is running, `supacloud lite migrate`, `supacloud lite complete`, `supacloud lite db_check`, `supacloud lite gen_types`, `supacloud lite auth_create_user`, `supacloud lite auth_dev_tokens`, `supacloud lite inspect`, and `supacloud lite db_reset` route transparently over the Loopback Control RPC without stopping the server.
+  - Mint dev-only multi-user JWTs (`userA`, `userB`, `admin`) for instant RLS testing via:
+    ```bash
+    supacloud lite auth_dev_tokens --project_dir . --format json
+    ```
+- **Pre-Ship Gate (strict fail-closed)**:
+  - Run `supacloud lite complete --project_dir . --module_file supabase/db/modules.ts --format json` (or `supacloud db module_check --lite --project_dir .`), `supacloud app check --format json`, `supacloud app verify --changed`, and multi-user RLS tests using `@supacloud/testing` (`defineRlsMatrix` / `runRlsMatrix`).
+  - `completion.rls_checks: "skipped"` is not done. Never ship with `--runtime-mode` weaknesses or privileged keys in client bundles.
 
 ## Workflow
 
 For normal application deployment, run `supacloud --env <name> deploy`.
-Use the current application delivery configuration and a bound application ID.
-Do not assemble a client-side sequence of scope generation, backup, migration
-apply, Postrust refresh, Function deployment and Web activation.
-The server owns that sequence. Old `deploy --target` and `frontend` publishing
-actions are removed: upgrade CLI and server together, migrate the configuration,
-and retry the unified command. Do not substitute a legacy endpoint when it fails.
-The inspection and database-maintenance workflow below is not a deployment checklist.
+The server owns that deployment sequence. Old `deploy --target` and standalone `frontend` publishing actions are removed.
 
 1. Classify the request using [references/command-map.md](references/command-map.md).
-2. For application code changes, load [references/app-workflow.md](references/app-workflow.md) and use the init → context → generate → check → fix → verify loop.
+2. For application code changes, load [references/app-workflow.md](references/app-workflow.md) and use the init → dev → context → doctor → fix → check → verify loop.
 3. For database work, load [references/database-workflow.md](references/database-workflow.md) and choose either new-change or historical-drift reconciliation.
 4. For AI-assisted database changes, first request bounded context:
 
    ```bash
-   supacloud db context --module_file db/modules.ts --module <module>
-   supacloud db context --module_file db/modules.ts --target <object>
+   supacloud db context --root . --module_file db/modules.ts --module <module>
+   supacloud db context --root . --module_file db/modules.ts --target <object>
    ```
 
-   Use the returned source/test paths and ownership boundary; do not scan or
-   edit the complete schema dump.
-5. Prefer the smallest read-only inspection that proves current state.
-6. Create or update version-controlled artifacts before remote writes.
-7. Verify locally, inspect the diff, and run the narrowest relevant tests.
-8. Preview remote changes with `--dry_run`.
-9. Apply only within the user-authorized environment and scope.
-10. Read back migration history and affected resources; report exact evidence and any remaining drift.
+5. Preview remote changes with `--dry_run`, apply only within the user-authorized environment, and read back migration history.
 
-## Application authoring
+## Application authoring & Local Lite Backend
 
 Use the stable local loop when creating or changing application code:
 
 ```bash
 supacloud app init --root ./orders-api --name orders-api --format json
+supacloud dev --project_dir ./orders-api
 supacloud app context --format json
-supacloud app generate --kind feature --name case-approval --format json
+supacloud app generate --kind slice --model Order --permission orders:approve --format json
 supacloud app check --format json
 supacloud app doctor --format json
-supacloud app verify-plan --target <module>
+supacloud app fix --from-doctor doctor.json --fix-index 0
+supacloud app verify-plan --target orders
 ```
 
-For a local isolated backend, start Lite and read the handoff. Do not create a
-second project database in the same worktree.
+For an explicit Lite handoff or headless dev server:
 
 ```bash
-supacloud-lite start --json --project-dir .
+supacloud lite dev --project_dir . --studio --apphost --format json
 supacloud lite handoff --project_dir .
-supacloud lite complete --project_dir . --module_file supabase/db/modules.ts
+supacloud lite auth_dev_tokens --project_dir . --format json
+supacloud lite complete --project_dir . --module_file supabase/db/modules.ts --format json
 ```
 
-`handoff` prints only the project URL, the anon key, and the next commands.
-Schema and seed changes are forward files under `supabase/migrations`, applied
-with `lite migrate`. `complete` runs the existing RLS reconcile. A skipped RLS
-check is not done. Production MCP stays plan-only. See
-`docs/vibecoding-lite-agent-contract.md`.
-
-Read [references/app-workflow.md](references/app-workflow.md) for the full
-sequence and guardrails. `app fix` previews one reviewed diagnostic repair;
-`--write` applies it and requires a recheck. These local app actions do not need
-remote project credentials.
+`handoff` prints only `url`, `anon_key`, and `next`. Schema and seed changes are forward files under `supabase/migrations`, applied with `supacloud lite migrate` (or automatically on save in `supacloud dev`). See `docs/vibecoding-lite-agent-contract.md` and [references/app-workflow.md](references/app-workflow.md).
 
 ## Project endpoint inspection
-
-For the selected project:
 
 ```bash
 supacloud status
 supacloud project endpoints
 ```
 
-The fixed projection contains credential-free API/Auth/Studio origins, hosts,
-schemes, source classifications, and API aliases. Follow it with the relevant
-health or gateway command before claiming that DNS, TLS, routing, or a runtime is
-ready. Project-wide or fleet-wide inventories belong to `supacloud-admin`.
-
 ## Database default
-
-For a new database change:
 
 ```bash
 supacloud supabase migration_new --name add_accounts
-# Edit the generated SQL migration.
 supacloud supabase db_reset --no_seed
 supacloud supabase push --ref <project-ref> --dir supabase/migrations --dry_run
-# Apply only after explicit approval.
 supacloud supabase push --ref <project-ref> --dir supabase/migrations
 ```
 
-Use `db_diff` as an authoring aid, not as permission to bypass review:
+For historical drift reconciliation, see [references/database-workflow.md](references/database-workflow.md) and preview with:
 
 ```bash
-supacloud supabase db_diff --schema public --name reconcile_public_schema
-```
-
-For existing declarative SQL projects, `supabase db_schema_declarative_sync`
-generates without applying by default. Preserve the repository's schema authority
-and review the migration before any apply. `config_pull` previews official
-Supabase configuration, not SupaCloud Management settings. Native local stacks
-remain alpha and require `SUPACLOUD_ENABLE_NATIVE_STACK=1`; do not silently switch
-an existing Docker workflow. Lite drift pull writes drafts by default; only use
-`--baseline` for reviewed DDL already present in the live local state.
-
-For a database that was previously changed directly, stop further direct writes and follow the reconciliation workflow in [references/database-workflow.md](references/database-workflow.md). Do not push guessed historical migrations against a live database. After schema equivalence is proven, preview and record the baseline through:
-
-```bash
-supacloud database baseline_migrations \
-  --ref <project-ref> \
-  --dir supabase/migrations \
-  --dry_run
+supacloud database baseline_migrations --ref <project-ref> --dir supabase/migrations --dry_run
 ```
 
 ## CLI boundaries
 
-- `supacloud`: selected-project status and endpoint projection, database, migrations, auth, storage, Edge Functions, frontend, queues, task events, diagnostics, and project gateway configuration.
-- `supacloud-admin`: installation, upgrades, SSH diagnostics, platform-wide project/endpoint inventory, project lifecycle, tenant runtime, and server operations.
-- Official `supabase` CLI: invoked only through the allowlisted `supacloud supabase` adapter for supported local authoring or explicit-DSN inspection commands.
-- Direct HTTP/SQL: read-only diagnosis or an explicitly approved break-glass path; never the default implementation path.
+- `supacloud`: unified local `dev`, `app`, `lite`, `db`, `database`, `supabase`, `auth`, `storage`, `edge_functions`, `frontend`, `secrets`, `deploy`, and `remote-dev` (non-prod SSH sync).
+- `supacloud-admin`: installation, upgrades, SSH diagnostics, fleet-wide inventory, and server operations.
+- Official `supabase` CLI: invoked only through `supacloud supabase`.
 
 ## Completion evidence
 
 Before declaring success, provide:
 
-- the Lite `complete` result, or `db check` / `db module_check` evidence whose `completion.done` is true, when the change touches a backend schema. `completion.rls_checks: "skipped"` is not done;
-- migration filenames and reviewed diff;
-- local reset/test/typecheck evidence appropriate to the project;
-- remote dry-run evidence;
-- explicit approval reference for production apply;
-- applied migration/read-back evidence;
-- backup and rollback references for destructive or reconciliation work.
+- the Lite `complete` result (or `db module_check` evidence) whose `completion.done` is `true` when the change touches a backend schema (`rls_checks: "skipped"` is not done);
+- `@supacloud/testing` RLS Matrix / focused test results (`app verify --changed` or `bun test <file>`);
+- migration filenames and reviewed diff (`git diff --check`);
+- remote dry-run evidence and explicit approval reference when deploying or mutating a remote environment.

@@ -15,11 +15,12 @@
 #
 # Actions:
 #   plan       Print one JSON plan. Exit 0. No PostgreSQL binaries required.
-#   preflight  Same plan. Exit 78 until a measured restore drill exists.
+#   preflight  Same plan. Exit 0 only when a matching measured evidence file
+#              confirms restore, cutover, rollback and live execute capability.
 #   execute    Run only inside an isolated work directory when binaries exist.
-#              Exit 78 because cluster cutover stays unmeasured.
+#              Exit 78 because this provider never performs a live cutover.
 #   rollback   Delete this executor's isolated drill directory when the marker
-#              matches. Exit 78 because cluster rollback stays unmeasured.
+#              matches. Exit 78 because this provider never rolls back a live cluster.
 #
 # Exit codes:
 #   0   plan emitted
@@ -27,8 +28,10 @@
 #   78  real major upgrade unmeasured (no cluster cutover)
 #   1   refused or the isolated drill failed
 #
-# A real major upgrade is unmeasured. measured, restore_verified,
-# cutover_verified, and rollback_verified stay false.
+# A real major upgrade stays unmeasured until
+# SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_FILE points at a matching
+# provider-owned receipt. This provider always reports execute_supported=false;
+# live cutover belongs to a deployment-specific provider.
 #
 # Isolated execute (never the deploy data directory):
 #   SUPACLOUD_POSTGRES_UPGRADE_WORK_DIR=/tmp/pg-upgrade.XXXX
@@ -46,6 +49,8 @@
 set -euo pipefail
 umask 077
 
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/postgres_major_upgrade_evidence.sh"
+
 ACTION=""
 UPGRADE_ID=""
 FENCING_TOKEN=""
@@ -55,6 +60,26 @@ DEPLOY_ROOT="${SUPACLOUD_DEPLOY_ROOT:-}"
 REQUESTED_WORK_DIR="${SUPACLOUD_POSTGRES_UPGRADE_WORK_DIR:-}"
 DATA_DIRECTORY="${SUPACLOUD_POSTGRES_DATA_DIR:-}"
 PROFILE="${SUPACLOUD_POSTGRES_UPGRADE_PROFILE:-}"
+PROVIDER_ID="supacloud-postgres-major-upgrade-provider"
+CAN_EXECUTE_LIVE="false"
+
+EVIDENCE_FILE="${SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_FILE:-}"
+EVIDENCE_MAX_AGE_DAYS="${SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_MAX_AGE_DAYS:-365}"
+EVIDENCE_STATUS="missing"
+EVIDENCE_ERROR=""
+EVIDENCE_RESTORE="false"
+EVIDENCE_CUTOVER_CAPABILITY="false"
+EVIDENCE_ROLLBACK_CAPABILITY="false"
+EVIDENCE_EXECUTE_SUPPORTED="false"
+EVIDENCE_MEASURED_AT=""
+EVIDENCE_PROFILE=""
+EVIDENCE_RESTORE_DRILL=""
+EVIDENCE_RESTORE_RECEIPT=""
+EVIDENCE_CUTOVER_DRILL=""
+EVIDENCE_CUTOVER_RECEIPT=""
+EVIDENCE_ROLLBACK_DRILL=""
+EVIDENCE_ROLLBACK_RECEIPT=""
+MEASURED="false"
 
 STATE_DIR=""
 WORK_REAL=""
@@ -110,8 +135,9 @@ Environment:
   SUPACLOUD_POSTGRES_UPGRADE_PROFILE   pigsty|docker-self-host|docker-dev|declared|arguments
   SUPACLOUD_PG_BIN_ROOT                <root>/<major>/bin
   SUPACLOUD_PG14_BIN ... SUPACLOUD_PG19_BIN
+  SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_FILE
 
-Stdout is one JSON object. A real major upgrade is unmeasured.
+Stdout is one JSON object. Without measured evidence a real major upgrade is unmeasured.
 EOF
 }
 
@@ -481,7 +507,22 @@ discover() {
     fi
   fi
 
-  add_blocker real-major-upgrade-unmeasured
+  load_postgres_major_upgrade_evidence
+  case "$EVIDENCE_STATUS" in
+    loaded)
+      MEASURED="true"
+      if [[ "$EVIDENCE_RESTORE" != "true" || "$EVIDENCE_CUTOVER_CAPABILITY" != "true" \
+        || "$EVIDENCE_ROLLBACK_CAPABILITY" != "true" || "$EVIDENCE_EXECUTE_SUPPORTED" != "true" ]]; then
+        add_blocker upgrade-evidence-incomplete
+      fi
+      ;;
+    invalid)
+      add_blocker upgrade-evidence-invalid
+      ;;
+    *)
+      add_blocker real-major-upgrade-unmeasured
+      ;;
+  esac
 
   READ_DEPLOY_DETAIL="profile=${PROFILE}; declared=${DECLARED_MAJOR:-none}; data_directory_major=${DATA_DIRECTORY_MAJOR:-none}; docker_image_major=${IMAGE_MAJOR:-none}; self_host_volume=${VOLUME_SELF_HOST:-none}; dev_volume=${VOLUME_DEV:-none}"
 }
@@ -659,6 +700,22 @@ emit() {
   EXEC_DRILL_PREPARED="$DRILL_PREPARED" \
   EXEC_DRILL_REMOVED="$DRILL_REMOVED" \
   EXEC_TRANSFER_CHECK="$TRANSFER_CHECK" \
+  EXEC_PROVIDER_ID="$PROVIDER_ID" \
+  EXEC_MEASURED="$MEASURED" \
+  EXEC_EVIDENCE_STATUS="$EVIDENCE_STATUS" \
+  EXEC_EVIDENCE_ERROR="$EVIDENCE_ERROR" \
+  EXEC_RESTORE_VERIFIED="$EVIDENCE_RESTORE" \
+  EXEC_CUTOVER_CAPABILITY="$EVIDENCE_CUTOVER_CAPABILITY" \
+  EXEC_ROLLBACK_CAPABILITY="$EVIDENCE_ROLLBACK_CAPABILITY" \
+  EXEC_EXECUTE_SUPPORTED="$EVIDENCE_EXECUTE_SUPPORTED" \
+  EXEC_EVIDENCE_MEASURED_AT="$EVIDENCE_MEASURED_AT" \
+  EXEC_EVIDENCE_PROFILE="$EVIDENCE_PROFILE" \
+  EXEC_RESTORE_DRILL="$EVIDENCE_RESTORE_DRILL" \
+  EXEC_RESTORE_RECEIPT="$EVIDENCE_RESTORE_RECEIPT" \
+  EXEC_CUTOVER_DRILL="$EVIDENCE_CUTOVER_DRILL" \
+  EXEC_CUTOVER_RECEIPT="$EVIDENCE_CUTOVER_RECEIPT" \
+  EXEC_ROLLBACK_DRILL="$EVIDENCE_ROLLBACK_DRILL" \
+  EXEC_ROLLBACK_RECEIPT="$EVIDENCE_ROLLBACK_RECEIPT" \
   python3 - "$STATE_DIR" <<'PY'
 import json
 import os
@@ -686,9 +743,10 @@ for line in (state / "steps.tsv").read_text().splitlines():
     steps.append({"id": step_id, "status": status, "detail": detail})
 
 blockers = [line for line in (state / "blockers.txt").read_text().splitlines() if line]
+measured = os.environ["EXEC_MEASURED"] == "true"
 payload = {
     "schema": "supacloud.postgres-major-upgrade-executor.v1",
-    "executor": "supacloud-postgres-major-upgrade-provider",
+    "executor": os.environ["EXEC_PROVIDER_ID"],
     "action": os.environ["EXEC_ACTION"],
     "upgrade_id": optional_text("EXEC_UPGRADE_ID"),
     "fencing_token": optional_text("EXEC_FENCING_TOKEN"),
@@ -698,16 +756,37 @@ payload = {
     "cluster_scope": True,
     "affects_all_projects": True,
     "strategy": "new-datadir-or-volume",
-    "measured": False,
-    "real_major_upgrade": "unmeasured",
-    "restore_verified": False,
+    "measured": measured,
+    "real_major_upgrade": "measured" if measured else "unmeasured",
+    "restore_verified": os.environ["EXEC_RESTORE_VERIFIED"] == "true",
     "cutover_verified": False,
     "rollback_verified": False,
+    "cutover_capability": os.environ["EXEC_CUTOVER_CAPABILITY"] == "true",
+    "rollback_capability": os.environ["EXEC_ROLLBACK_CAPABILITY"] == "true",
+    "execute_supported": os.environ["EXEC_EXECUTE_SUPPORTED"] == "true",
     "source_unchanged": flag("EXEC_SOURCE_UNCHANGED"),
     "execution": os.environ["EXEC_EXECUTION"],
     "drill_prepared": flag("EXEC_DRILL_PREPARED"),
     "drill_removed": flag("EXEC_DRILL_REMOVED"),
     "transfer_check": os.environ["EXEC_TRANSFER_CHECK"],
+    "evidence": {
+        "status": os.environ["EXEC_EVIDENCE_STATUS"],
+        "error": optional_text("EXEC_EVIDENCE_ERROR"),
+        "measured_at": optional_text("EXEC_EVIDENCE_MEASURED_AT"),
+        "profile": optional_text("EXEC_EVIDENCE_PROFILE"),
+        "restore": {
+            "drill_id": optional_text("EXEC_RESTORE_DRILL"),
+            "receipt_sha256": optional_text("EXEC_RESTORE_RECEIPT"),
+        },
+        "cutover": {
+            "drill_id": optional_text("EXEC_CUTOVER_DRILL"),
+            "receipt_sha256": optional_text("EXEC_CUTOVER_RECEIPT"),
+        },
+        "rollback": {
+            "drill_id": optional_text("EXEC_ROLLBACK_DRILL"),
+            "receipt_sha256": optional_text("EXEC_ROLLBACK_RECEIPT"),
+        },
+    },
     "profile": {
         "kind": os.environ["EXEC_PROFILE"],
         "declared_major": optional_int("EXEC_DECLARED_MAJOR"),
@@ -728,7 +807,7 @@ payload = {
     "steps": steps,
     "blockers": blockers,
     "notes": [
-        "A real PostgreSQL major upgrade was not measured.",
+        "A real PostgreSQL major upgrade was measured." if measured else "A real PostgreSQL major upgrade was not measured.",
         "This executor does not delete Docker volumes and does not reuse a data directory across major versions.",
         "Replication, PrivateLink, and metering are out of scope.",
         "Cluster cutover is not performed.",
@@ -826,6 +905,16 @@ main() {
   assign_plan_steps
 
   local reason="real major upgrade unmeasured"
+  if has_blocker upgrade-evidence-invalid; then
+    reason="postgres major upgrade refused: evidence invalid"
+    if [[ "$ACTION" == "plan" ]]; then
+      finish 0 ""
+    fi
+    finish 1 "$reason"
+  fi
+  if has_blocker upgrade-evidence-incomplete; then
+    reason="postgres major upgrade evidence incomplete"
+  fi
   if fatal_representation; then
     reason="postgres major upgrade refused: representation mismatch"
     if [[ "$ACTION" == "plan" ]]; then
@@ -842,6 +931,11 @@ main() {
       finish 0 ""
       ;;
     preflight)
+      if [[ "$MEASURED" == "true" && "$EVIDENCE_RESTORE" == "true" \
+        && "$EVIDENCE_CUTOVER_CAPABILITY" == "true" && "$EVIDENCE_ROLLBACK_CAPABILITY" == "true" \
+        && "$EVIDENCE_EXECUTE_SUPPORTED" == "true" ]]; then
+        finish 0 ""
+      fi
       finish 78 "$reason"
       ;;
     rollback)

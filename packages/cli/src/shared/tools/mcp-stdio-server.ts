@@ -1,0 +1,1017 @@
+import { existsSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import packageMetadata from "../../../package.json" with { type: "json" };
+import { resolveLiteCommand } from "./lite-cli-command";
+import { runHostedCompatPreflight } from "./hosted-compat-preflight";
+
+export const LOCAL_MCP_PROTOCOL_VERSION = "2025-06-18";
+export const LOCAL_MCP_SERVER_NAME = "supacloud-local";
+
+export interface LocalMcpToolDefinition {
+    name: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+}
+
+export interface LocalMcpToolResult {
+    content: Array<{ type: "text"; text: string }>;
+    isError?: boolean;
+}
+
+export interface LiteCliExecInput {
+    args: string[];
+    cwd: string;
+}
+
+export interface LiteCliExecOutput {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+}
+
+export interface LocalMcpHandlerOptions {
+    projectDir: string;
+    liteUrl?: string;
+    fetchFn?: typeof fetch;
+    runLiteCli?: (input: LiteCliExecInput) => Promise<LiteCliExecOutput>;
+    runBunTest?: (input: { testFile: string; cwd: string }) => Promise<LiteCliExecOutput>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function assertSafeLoopbackLiteUrl(rawUrl: string): string {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:") {
+        throw new Error(`Local MCP lite_url must use http:// on loopback (got ${parsed.protocol})`);
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") {
+        throw new Error(`Local MCP lite_url must target loopback (127.0.0.1, localhost, or ::1); got ${host}`);
+    }
+    return `${parsed.origin}`;
+}
+
+export function resolveLocalLiteUrl(explicitUrl?: string, env: NodeJS.ProcessEnv = process.env): string {
+    const candidate = explicitUrl?.trim()
+        || env.SUPACLOUD_LITE_URL?.trim()
+        || env.SUPACLOUD_LOCAL_URL?.trim()
+        || "http://127.0.0.1:54321";
+    return assertSafeLoopbackLiteUrl(candidate);
+}
+
+export function assertNoServiceRoleLeak(text: string): void {
+    if (/service_role\s+key\s*:/i.test(text) || /"service_role_key"\s*:/i.test(text) || /SUPABASE_SERVICE_ROLE_KEY/i.test(text)) {
+        throw new Error("Refusing to emit service_role credential in local MCP response");
+    }
+    for (const match of text.matchAll(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g)) {
+        const payload = match[0]?.split(".")[1];
+        if (!payload) continue;
+        try {
+            const claims = JSON.parse(
+                Buffer.from(payload.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
+            ) as { role?: unknown };
+            if (claims.role === "service_role") {
+                throw new Error("Refusing to emit service_role JWT in local MCP response");
+            }
+        } catch (err) {
+            if (err instanceof Error && err.message.includes("service_role")) throw err;
+        }
+    }
+}
+
+function resolveInsideProjectDir(projectDir: string, candidatePath: string): string {
+    const root = resolve(projectDir);
+    const target = resolve(root, candidatePath);
+    const rel = relative(root, target);
+    if (!rel || rel === ".." || rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) || isAbsolute(rel)) {
+        throw new Error(`Path must stay inside project directory (${root}): ${candidatePath}`);
+    }
+    return target;
+}
+
+function formatTimestampForMigration(date = new Date()): string {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return [
+        date.getUTCFullYear(),
+        pad(date.getUTCMonth() + 1),
+        pad(date.getUTCDate()),
+        pad(date.getUTCHours()),
+        pad(date.getUTCMinutes()),
+        pad(date.getUTCSeconds()),
+    ].join("");
+}
+
+function sanitizeMigrationSlug(name: string): string {
+    const slug = name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+    return slug || "migration";
+}
+
+async function readLocalMigrationsAndSeed(projectDir: string): Promise<{
+    migrations: Array<{ name: string; sql: string }>;
+    seedSql?: string;
+}> {
+    const migrationsDir = join(projectDir, "supabase", "migrations");
+    const migrations: Array<{ name: string; sql: string }> = [];
+    let entries: string[] = [];
+    try {
+        entries = await readdir(migrationsDir);
+    } catch {
+        entries = [];
+    }
+    for (const entry of entries.sort()) {
+        const full = join(migrationsDir, entry);
+        const info = await lstat(full).catch(() => null);
+        if (!info || info.isSymbolicLink()) continue;
+        if (info.isFile() && entry.endsWith(".sql")) {
+            const sql = await readFile(full, "utf8");
+            migrations.push({ name: entry.replace(/\.sql$/, ""), sql });
+        } else if (info.isDirectory() && /^\d/.test(entry)) {
+            const nested = join(full, "migration.sql");
+            if (existsSync(nested)) {
+                const sql = await readFile(nested, "utf8");
+                migrations.push({ name: entry, sql });
+            }
+        }
+    }
+    const seedPath = join(projectDir, "supabase", "seed.sql");
+    const seedSql = existsSync(seedPath) ? await readFile(seedPath, "utf8") : undefined;
+    return { migrations, seedSql };
+}
+
+async function defaultRunLiteCli(input: LiteCliExecInput): Promise<LiteCliExecOutput> {
+    const command = [...resolveLiteCommand(input.cwd), ...input.args];
+    const child = Bun.spawn(command, {
+        cwd: input.cwd,
+        env: { ...process.env, NO_COLOR: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+        child.stdout ? new Response(child.stdout).text() : Promise.resolve(""),
+        child.stderr ? new Response(child.stderr).text() : Promise.resolve(""),
+        child.exited,
+    ]);
+    return { exitCode: exitCode ?? 1, stdout, stderr };
+}
+
+async function defaultRunBunTest(input: { testFile: string; cwd: string }): Promise<LiteCliExecOutput> {
+    const child = Bun.spawn([process.execPath, "test", input.testFile], {
+        cwd: input.cwd,
+        env: { ...process.env, NO_COLOR: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+        child.stdout ? new Response(child.stdout).text() : Promise.resolve(""),
+        child.stderr ? new Response(child.stderr).text() : Promise.resolve(""),
+        child.exited,
+    ]);
+    return { exitCode: exitCode ?? 1, stdout, stderr };
+}
+
+async function fetchJsonWithTimeout(
+    fetchFn: typeof fetch,
+    url: string,
+    init?: RequestInit,
+    timeoutMs = 5_000,
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetchFn(url, { ...init, signal: controller.signal });
+        const text = await res.text();
+        let data: unknown = text;
+        if (text) {
+            try {
+                data = JSON.parse(text) as unknown;
+            } catch {
+                data = text;
+            }
+        }
+        return { ok: res.ok, status: res.status, data };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
+    {
+        name: "project_status_and_handoff",
+        description: "Get local SupaCloud Lite URL, anon key, running services status, and next commands. Never exposes service_role.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                project_dir: { type: "string", description: "Optional project directory override" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "db_schema_and_rls",
+        description: "Inspect live database tables, columns, foreign keys, active pg_policy definitions, and missing-RLS warnings.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                schema: { type: "string", description: "PostgreSQL schema name (default: public)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "db_apply_migration_and_gen_types",
+        description: "Optionally create a new forward migration SQL file, apply pending migrations to Lite, regenerate database.types.ts, and return RLS check warnings.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                sql: { type: "string", description: "Optional SQL content for a new forward migration" },
+                migration_name: { type: "string", description: "Migration suffix when sql is provided (e.g. add_tasks)" },
+                types_output: { type: "string", description: "Relative output path inside projectDir (default: src/lib/database.types.ts or supabase/database.types.ts)" },
+                schema: { type: "string", description: "Target schema for type generation and RLS check (default: public)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "debug_recent_errors",
+        description: "Aggregate recent 4xx/5xx traces, server error logs, RLS denial/silent-empty explanations, and AppHost frontend/backend stderr.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                limit: { type: "number", description: "Maximum items per section (default: 30)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "test_request_as_user",
+        description: "Execute a local HTTP request as anon or a specified authenticated user (sub/claims) and return status, body, spans, and RLS explanation. Refuses service_role.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                path: { type: "string", description: "Relative request path starting with /rest/v1, /functions/v1, /graphql/v1, or /storage/v1" },
+                method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"], description: "HTTP method (default: GET)" },
+                role: { type: "string", enum: ["anon", "authenticated"], description: "Caller role (default: anon; service_role is forbidden)" },
+                user_id: { type: "string", description: "UUID sub claim when role is authenticated" },
+                email: { type: "string", description: "Email claim when role is authenticated" },
+                claims: { type: "object", description: "Additional non-privileged JWT claims" },
+                headers: { type: "object", description: "Optional HTTP headers" },
+                body: { description: "Optional JSON request body for POST/PATCH/PUT" },
+            },
+            required: ["path"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "run_rls_matrix",
+        description: "Run an isolated rollback-transaction multi-role RLS matrix against Lite (or run a @supacloud/testing test file) and return pass/fail cell results.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                schema: { type: "string", description: "Schema to inspect when auto-generating a default matrix (default: public)" },
+                spec: { type: "object", description: "Optional declarative RlsMatrixSpec ({ roles, tables })" },
+                test_file: { type: "string", description: "Optional relative path to a *.test.ts file using @supacloud/testing" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "preflight_hosted_compat",
+        description: "Scan the workspace (migrations, RLS, extensions, functions secrets, frontend service_role leaks) for hosted preview/ship compatibility.",
+        inputSchema: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "checkpoint_create",
+        description: "Capture a coupled Git workspace + Lite database logical checkpoint before making risky edits.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                label: { type: "string", description: "Human-readable checkpoint label" },
+                turn_id: { type: "string", description: "Optional conversation/turn identifier" },
+                schema: { type: "string", description: "Database schema to capture (default: public)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "checkpoint_list",
+        description: "List coupled Git code + database checkpoints for this workspace (newest first).",
+        inputSchema: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "checkpoint_rollback",
+        description: "Time-travel rollback: atomically restore workspace files and Lite database state to a prior checkpoint.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                checkpoint_id: { type: "string", description: "Target checkpoint ID to restore" },
+                create_safety_checkpoint: { type: "boolean", description: "Capture a pre-rollback checkpoint first (default: true)" },
+            },
+            required: ["checkpoint_id"],
+            additionalProperties: false,
+        },
+    },
+];
+
+interface LocalCheckpointRecord {
+    id: string;
+    label: string;
+    turnId?: string;
+    createdAt: string;
+    gitCommitSha: string;
+    gitTreeSha: string;
+    dbMode: "logical_db" | "none";
+    dbSnapshotPath: string | null;
+    tablesCount: number;
+    totalRows: number;
+}
+
+function runGitInWorkspace(
+    projectDir: string,
+    args: string[],
+    envOverrides?: Record<string, string>,
+): string {
+    const proc = Bun.spawnSync(["git", "-C", projectDir, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || "SupaCloud Checkpoint",
+            GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || "checkpoint@supacloud.local",
+            GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME || "SupaCloud Checkpoint",
+            GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL || "checkpoint@supacloud.local",
+            ...(envOverrides ?? {}),
+        },
+    });
+    if (proc.exitCode !== 0) {
+        throw new Error(proc.stderr.toString("utf8").trim() || `git ${args.join(" ")} failed`);
+    }
+    return proc.stdout.toString("utf8").trim();
+}
+
+async function captureWorkspaceGitTree(
+    projectDir: string,
+    checkpointId: string,
+    label: string,
+): Promise<{ gitTreeSha: string; gitCommitSha: string }> {
+    if (runGitInWorkspace(projectDir, ["rev-parse", "--is-inside-work-tree"]) !== "true") {
+        throw new Error(`Checkpoint requires a Git repository at ${projectDir}`);
+    }
+    const tempDir = await mkdtemp(join(tmpdir(), "supacloud-mcp-git-"));
+    const tempIndex = join(tempDir, "index");
+    try {
+        runGitInWorkspace(
+            projectDir,
+            ["add", "-A", "--", ".", ":!.supacloud-lite", ":!node_modules"],
+            { GIT_INDEX_FILE: tempIndex },
+        );
+        const gitTreeSha = runGitInWorkspace(projectDir, ["write-tree"], { GIT_INDEX_FILE: tempIndex });
+        const cleanLabel = label.replace(/[\r\n\0]+/g, " ").slice(0, 120);
+        const gitCommitSha = runGitInWorkspace(projectDir, [
+            "commit-tree",
+            gitTreeSha,
+            "-m",
+            `supacloud-checkpoint:${checkpointId} ${cleanLabel}`,
+        ]);
+        runGitInWorkspace(projectDir, ["update-ref", `refs/supacloud/checkpoints/${checkpointId}`, gitCommitSha]);
+        return { gitTreeSha, gitCommitSha };
+    } finally {
+        await rm(tempDir, { recursive: true, force: true });
+    }
+}
+
+async function restoreWorkspaceGitTree(projectDir: string, gitTreeSha: string): Promise<void> {
+    if (!/^[0-9a-f]{40,64}$/.test(gitTreeSha)) {
+        throw new Error(`Invalid gitTreeSha: ${gitTreeSha}`);
+    }
+    const targetFiles = new Set(
+        runGitInWorkspace(projectDir, ["ls-tree", "-r", "-z", "--name-only", gitTreeSha])
+            .split("\0")
+            .filter(Boolean),
+    );
+    const currentFiles = runGitInWorkspace(projectDir, [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ])
+        .split("\0")
+        .filter(Boolean);
+    for (const relPath of currentFiles) {
+        if (
+            relPath === ".git"
+            || relPath.startsWith(".git/")
+            || relPath === ".supacloud-lite"
+            || relPath.startsWith(".supacloud-lite/")
+            || relPath === "node_modules"
+            || relPath.startsWith("node_modules/")
+        ) {
+            continue;
+        }
+        if (!targetFiles.has(relPath)) {
+            await unlink(join(projectDir, relPath)).catch(() => {});
+        }
+    }
+    const tempDir = await mkdtemp(join(tmpdir(), "supacloud-mcp-restore-"));
+    const tempIndex = join(tempDir, "index");
+    try {
+        runGitInWorkspace(projectDir, ["read-tree", gitTreeSha], { GIT_INDEX_FILE: tempIndex });
+        runGitInWorkspace(projectDir, ["checkout-index", "-a", "-f"], { GIT_INDEX_FILE: tempIndex });
+    } finally {
+        await rm(tempDir, { recursive: true, force: true });
+    }
+}
+
+async function readWorkspaceCheckpoints(projectDir: string): Promise<LocalCheckpointRecord[]> {
+    const indexPath = join(projectDir, ".supacloud-lite", "checkpoints", "index.json");
+    if (!existsSync(indexPath)) return [];
+    const parsed = JSON.parse(await readFile(indexPath, "utf8")) as unknown;
+    return Array.isArray(parsed) ? [...(parsed as LocalCheckpointRecord[])].reverse() : [];
+}
+
+async function appendWorkspaceCheckpoint(projectDir: string, record: LocalCheckpointRecord): Promise<void> {
+    const dir = join(projectDir, ".supacloud-lite", "checkpoints");
+    await mkdir(dir, { recursive: true });
+    const indexPath = join(dir, "index.json");
+    const existing = existsSync(indexPath)
+        ? ((JSON.parse(await readFile(indexPath, "utf8")) as unknown) as LocalCheckpointRecord[])
+        : [];
+    const list = Array.isArray(existing) ? existing : [];
+    list.push(record);
+    await writeFile(indexPath, `${JSON.stringify(list, null, 2)}\n`, "utf8");
+}
+
+export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
+    const projectDir = resolve(options.projectDir);
+    const liteUrl = resolveLocalLiteUrl(options.liteUrl);
+    const fetchFn = options.fetchFn ?? fetch;
+    const runLiteCli = options.runLiteCli ?? defaultRunLiteCli;
+    const runBunTest = options.runBunTest ?? defaultRunBunTest;
+
+    function jsonResult(data: unknown, isError = false): LocalMcpToolResult {
+        const text = JSON.stringify(data, null, 2);
+        assertNoServiceRoleLeak(text);
+        return {
+            ...(isError ? { isError: true } : {}),
+            content: [{ type: "text", text }],
+        };
+    }
+
+    async function callTool(name: string, rawArgs: unknown): Promise<LocalMcpToolResult> {
+        const args = isRecord(rawArgs) ? rawArgs : {};
+
+        switch (name) {
+            case "project_status_and_handoff": {
+                const targetDir = typeof args.project_dir === "string" && args.project_dir.trim()
+                    ? resolve(projectDir, args.project_dir.trim())
+                    : projectDir;
+                let running = false;
+                let overview: unknown = null;
+                let services: unknown[] = [];
+
+                try {
+                    const health = await fetchJsonWithTimeout(fetchFn, `${liteUrl}/health`, undefined, 1_500);
+                    running = health.ok;
+                    if (running) {
+                        const [ov, svc] = await Promise.all([
+                            fetchJsonWithTimeout(fetchFn, `${liteUrl}/_supacloud/studio/api/overview`, undefined, 1_500).catch(() => null),
+                            fetchJsonWithTimeout(fetchFn, `${liteUrl}/_supacloud/studio/api/services`, undefined, 1_500).catch(() => null),
+                        ]);
+                        overview = ov?.ok ? ov.data : null;
+                        if (svc?.ok && isRecord(svc.data) && Array.isArray(svc.data.services)) {
+                            services = svc.data.services;
+                        }
+                    }
+                } catch {
+                    running = false;
+                }
+
+                let handoff: unknown = null;
+                let handoffError: string | null = null;
+                try {
+                    const res = await runLiteCli({
+                        cwd: targetDir,
+                        args: ["handoff", "--project-dir", targetDir, "--api-url", liteUrl, "--json"],
+                    });
+                    if (res.exitCode === 0 && res.stdout.trim()) {
+                        assertNoServiceRoleLeak(res.stdout);
+                        handoff = JSON.parse(res.stdout.trim()) as unknown;
+                    } else {
+                        handoffError = res.stderr.trim() || res.stdout.trim() || `handoff exited with ${res.exitCode}`;
+                    }
+                } catch (err) {
+                    handoffError = err instanceof Error ? err.message : String(err);
+                }
+
+                return jsonResult({
+                    projectDir: targetDir,
+                    liteUrl,
+                    running,
+                    ...(running ? { overview, services } : { startHint: `supacloud-lite start --project-dir ${targetDir}` }),
+                    handoff,
+                    ...(handoffError ? { handoffError } : {}),
+                });
+            }
+
+            case "db_schema_and_rls": {
+                const schema = typeof args.schema === "string" && args.schema.trim() ? args.schema.trim() : "public";
+                const res = await fetchJsonWithTimeout(
+                    fetchFn,
+                    `${liteUrl}/_supacloud/debug/schema?schema=${encodeURIComponent(schema)}`,
+                ).catch((err) => ({ ok: false, status: 0, data: { error: err instanceof Error ? err.message : String(err) } }));
+                if (!res.ok) {
+                    return jsonResult({
+                        error: `Failed to inspect schema from Lite at ${liteUrl}`,
+                        status: res.status,
+                        details: res.data,
+                        hint: `Ensure supacloud-lite is running on ${liteUrl}`,
+                    }, true);
+                }
+                return jsonResult(res.data);
+            }
+
+            case "db_apply_migration_and_gen_types": {
+                const schema = typeof args.schema === "string" && args.schema.trim() ? args.schema.trim() : "public";
+                let createdMigrationPath: string | null = null;
+
+                if (typeof args.sql === "string" && args.sql.trim()) {
+                    const slug = sanitizeMigrationSlug(
+                        typeof args.migration_name === "string" ? args.migration_name : "migration",
+                    );
+                    const fileName = `${formatTimestampForMigration()}_${slug}.sql`;
+                    const relMigPath = join("supabase", "migrations", fileName);
+                    const absMigPath = resolveInsideProjectDir(projectDir, relMigPath);
+                    await mkdir(dirname(absMigPath), { recursive: true });
+                    await writeFile(absMigPath, args.sql.endsWith("\n") ? args.sql : `${args.sql}\n`, "utf8");
+                    createdMigrationPath = relMigPath.replaceAll("\\", "/");
+                }
+
+                const defaultTypesRel = existsSync(join(projectDir, "src"))
+                    ? "src/lib/database.types.ts"
+                    : "supabase/database.types.ts";
+                const typesRel = typeof args.types_output === "string" && args.types_output.trim()
+                    ? args.types_output.trim()
+                    : defaultTypesRel;
+                const absTypesPath = resolveInsideProjectDir(projectDir, typesRel);
+
+                const { migrations, seedSql } = await readLocalMigrationsAndSeed(projectDir);
+                let liveApplied: string[] | null = null;
+                let rlsSummary: { missingRlsTables?: unknown; warnings?: unknown; tables?: unknown } | null = null;
+                let typesSource: string | null = null;
+
+                try {
+                    const applyRes = await fetchJsonWithTimeout(
+                        fetchFn,
+                        `${liteUrl}/_supacloud/debug/apply-migrations`,
+                        {
+                            method: "POST",
+                            headers: { "content-type": "application/json" },
+                            body: JSON.stringify({ migrations, seedSql, schema }),
+                        },
+                        15_000,
+                    );
+                    if (applyRes.ok && isRecord(applyRes.data)) {
+                        liveApplied = Array.isArray(applyRes.data.applied) ? applyRes.data.applied as string[] : [];
+                        typesSource = typeof applyRes.data.types === "string" ? applyRes.data.types : null;
+                        rlsSummary = isRecord(applyRes.data.rlsSummary) ? applyRes.data.rlsSummary : null;
+                    } else if (applyRes.status >= 400) {
+                        return jsonResult({
+                            error: "Migration apply failed on running Lite instance",
+                            createdMigrationPath,
+                            details: applyRes.data,
+                        }, true);
+                    }
+                } catch {
+                    // Lite not running; fall back to offline CLI migrate + gen types
+                }
+
+                if (typesSource === null) {
+                    const migRes = await runLiteCli({
+                        cwd: projectDir,
+                        args: ["migrate", "--project-dir", projectDir],
+                    });
+                    if (migRes.exitCode !== 0) {
+                        return jsonResult({
+                            error: "Offline supacloud-lite migrate failed",
+                            createdMigrationPath,
+                            stderr: migRes.stderr,
+                            stdout: migRes.stdout,
+                        }, true);
+                    }
+                    await mkdir(dirname(absTypesPath), { recursive: true });
+                    const genRes = await runLiteCli({
+                        cwd: projectDir,
+                        args: ["gen", "types", "--project-dir", projectDir, "--output", absTypesPath],
+                    });
+                    if (genRes.exitCode !== 0) {
+                        return jsonResult({
+                            error: "Offline supacloud-lite gen types failed",
+                            createdMigrationPath,
+                            stderr: genRes.stderr,
+                            stdout: genRes.stdout,
+                        }, true);
+                    }
+                    typesSource = await readFile(absTypesPath, "utf8").catch(() => null);
+                } else {
+                    await mkdir(dirname(absTypesPath), { recursive: true });
+                    await writeFile(absTypesPath, typesSource, "utf8");
+                }
+
+                const missingRlsTables = Array.isArray(rlsSummary?.missingRlsTables) ? rlsSummary.missingRlsTables : [];
+                const warnings = Array.isArray(rlsSummary?.warnings) ? rlsSummary.warnings : [];
+                return jsonResult({
+                    createdMigrationPath,
+                    appliedMigrations: liveApplied ?? migrations.map((m) => m.name),
+                    typesOutputPath: relative(projectDir, absTypesPath).replaceAll("\\", "/"),
+                    rlsOk: missingRlsTables.length === 0,
+                    missingRlsTables,
+                    warnings,
+                    tablesCount: Array.isArray(rlsSummary?.tables) ? rlsSummary.tables.length : null,
+                });
+            }
+
+            case "debug_recent_errors": {
+                const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
+                    ? Math.max(1, Math.min(200, Math.trunc(args.limit)))
+                    : 30;
+                const res = await fetchJsonWithTimeout(
+                    fetchFn,
+                    `${liteUrl}/_supacloud/debug/errors?limit=${limit}`,
+                ).catch((err) => ({ ok: false, status: 0, data: { error: err instanceof Error ? err.message : String(err) } }));
+                if (!res.ok) {
+                    return jsonResult({
+                        error: `Failed to fetch debug errors from Lite at ${liteUrl}`,
+                        status: res.status,
+                        details: res.data,
+                    }, true);
+                }
+                return jsonResult(res.data);
+            }
+
+            case "test_request_as_user": {
+                const path = typeof args.path === "string" ? args.path.trim() : "";
+                if (!path) {
+                    return jsonResult({ error: "'path' is required" }, true);
+                }
+                const role = typeof args.role === "string" ? args.role.trim() : "anon";
+                if (role !== "anon" && role !== "authenticated") {
+                    return jsonResult({
+                        error: "role must be 'anon' or 'authenticated' (service_role is strictly forbidden)",
+                    }, true);
+                }
+                const res = await fetchJsonWithTimeout(
+                    fetchFn,
+                    `${liteUrl}/_supacloud/debug/test-as-user`,
+                    {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({
+                            path,
+                            method: typeof args.method === "string" ? args.method : "GET",
+                            role,
+                            ...(typeof args.user_id === "string" ? { userId: args.user_id } : {}),
+                            ...(typeof args.email === "string" ? { email: args.email } : {}),
+                            ...(isRecord(args.claims) ? { claims: args.claims } : {}),
+                            ...(isRecord(args.headers) ? { headers: args.headers } : {}),
+                            ...(args.body !== undefined ? { body: args.body } : {}),
+                        }),
+                    },
+                    10_000,
+                ).catch((err) => ({ ok: false, status: 0, data: { error: err instanceof Error ? err.message : String(err) } }));
+                if (!res.ok) {
+                    return jsonResult({
+                        error: "test_request_as_user failed",
+                        status: res.status,
+                        details: res.data,
+                    }, true);
+                }
+                return jsonResult(res.data);
+            }
+
+            case "run_rls_matrix": {
+                if (typeof args.test_file === "string" && args.test_file.trim()) {
+                    const rel = args.test_file.trim();
+                    const abs = resolveInsideProjectDir(projectDir, rel);
+                    if (!/\.(?:test|spec)\.(?:ts|tsx|js|jsx)$/.test(abs)) {
+                        return jsonResult({ error: "test_file must end with .test.ts / .spec.ts" }, true);
+                    }
+                    const out = await runBunTest({ testFile: relative(projectDir, abs), cwd: projectDir });
+                    const combined = `${out.stdout}\n${out.stderr}`;
+                    assertNoServiceRoleLeak(combined);
+                    return jsonResult({
+                        mode: "bun_test",
+                        testFile: relative(projectDir, abs).replaceAll("\\", "/"),
+                        exitCode: out.exitCode,
+                        passed: out.exitCode === 0,
+                        stdout: out.stdout,
+                        stderr: out.stderr,
+                    }, out.exitCode !== 0);
+                }
+
+                const res = await fetchJsonWithTimeout(
+                    fetchFn,
+                    `${liteUrl}/_supacloud/debug/rls-matrix`,
+                    {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({
+                            ...(typeof args.schema === "string" ? { schema: args.schema } : {}),
+                            ...(isRecord(args.spec) ? { spec: args.spec } : {}),
+                        }),
+                    },
+                    15_000,
+                ).catch((err) => ({ ok: false, status: 0, data: { error: err instanceof Error ? err.message : String(err) } }));
+                if (!res.ok) {
+                    return jsonResult({
+                        error: "run_rls_matrix failed against Lite",
+                        status: res.status,
+                        details: res.data,
+                    }, true);
+                }
+                const passed = isRecord(res.data) ? res.data.passed !== false : true;
+                return jsonResult({ mode: "lite_rls_matrix", ...(isRecord(res.data) ? res.data : { result: res.data }) }, !passed);
+            }
+
+            case "preflight_hosted_compat": {
+                const report = await runHostedCompatPreflight({
+                    projectDir,
+                    liteUrl,
+                    fetchFn,
+                });
+                return jsonResult(report, !report.ok);
+            }
+
+            case "checkpoint_create": {
+                const id = `cp_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
+                const label = typeof args.label === "string" && args.label.trim() ? args.label.trim() : `Checkpoint ${id}`;
+                const turnId = typeof args.turn_id === "string" && args.turn_id.trim() ? args.turn_id.trim() : undefined;
+                const schema = typeof args.schema === "string" && args.schema.trim() ? args.schema.trim() : "public";
+                const { gitTreeSha, gitCommitSha } = await captureWorkspaceGitTree(projectDir, id, label);
+
+                let dbSnapshotPath: string | null = null;
+                let tablesCount = 0;
+                let totalRows = 0;
+                let dbMode: "logical_db" | "none" = "none";
+
+                try {
+                    const capRes = await fetchJsonWithTimeout(
+                        fetchFn,
+                        `${liteUrl}/_supacloud/debug/checkpoints/capture`,
+                        {
+                            method: "POST",
+                            headers: { "content-type": "application/json" },
+                            body: JSON.stringify({ schema }),
+                        },
+                        10_000,
+                    );
+                    if (capRes.ok && isRecord(capRes.data) && Array.isArray(capRes.data.tables)) {
+                        const relPath = join(".supacloud-lite", "checkpoints", `${id}.db.json`).replaceAll("\\", "/");
+                        const absPath = resolveInsideProjectDir(projectDir, relPath);
+                        await mkdir(dirname(absPath), { recursive: true });
+                        await writeFile(absPath, `${JSON.stringify(capRes.data, null, 2)}\n`, "utf8");
+                        dbSnapshotPath = relPath;
+                        dbMode = "logical_db";
+                        tablesCount = capRes.data.tables.length;
+                        totalRows = capRes.data.tables.reduce((sum, table) => {
+                            const rows = isRecord(table) && Array.isArray(table.rows) ? table.rows.length : 0;
+                            return sum + rows;
+                        }, 0);
+                    }
+                } catch {
+                    // Lite not running; Git code checkpoint still created cleanly
+                }
+
+                const record: LocalCheckpointRecord = {
+                    id,
+                    label,
+                    ...(turnId ? { turnId } : {}),
+                    createdAt: new Date().toISOString(),
+                    gitCommitSha,
+                    gitTreeSha,
+                    dbMode,
+                    dbSnapshotPath,
+                    tablesCount,
+                    totalRows,
+                };
+                await appendWorkspaceCheckpoint(projectDir, record);
+                return jsonResult(record);
+            }
+
+            case "checkpoint_list": {
+                const checkpoints = await readWorkspaceCheckpoints(projectDir);
+                return jsonResult({ checkpoints, total: checkpoints.length });
+            }
+
+            case "checkpoint_rollback": {
+                const checkpointId = typeof args.checkpoint_id === "string" ? args.checkpoint_id.trim() : "";
+                if (!checkpointId) {
+                    return jsonResult({ error: "'checkpoint_id' is required" }, true);
+                }
+                const checkpoints = await readWorkspaceCheckpoints(projectDir);
+                const target = checkpoints.find((c) => c.id === checkpointId);
+                if (!target) {
+                    return jsonResult({ error: `Checkpoint not found: ${checkpointId}` }, true);
+                }
+
+                let safetyCheckpoint: LocalCheckpointRecord | null = null;
+                if (args.create_safety_checkpoint !== false) {
+                    const safetyRes = await callTool("checkpoint_create", {
+                        label: `pre-rollback:${target.id}`,
+                    });
+                    if (!safetyRes.isError && safetyRes.content[0]?.text) {
+                        safetyCheckpoint = JSON.parse(safetyRes.content[0].text) as LocalCheckpointRecord;
+                    }
+                }
+
+                await restoreWorkspaceGitTree(projectDir, target.gitTreeSha);
+
+                let restoredDb = false;
+                let restoredTables = 0;
+                let restoredRows = 0;
+                if (target.dbSnapshotPath) {
+                    const absSnap = resolveInsideProjectDir(projectDir, target.dbSnapshotPath);
+                    const snapshot = JSON.parse(await readFile(absSnap, "utf8")) as unknown;
+                    const restRes = await fetchJsonWithTimeout(
+                        fetchFn,
+                        `${liteUrl}/_supacloud/debug/checkpoints/restore`,
+                        {
+                            method: "POST",
+                            headers: { "content-type": "application/json" },
+                            body: JSON.stringify({ snapshot }),
+                        },
+                        15_000,
+                    );
+                    if (!restRes.ok) {
+                        return jsonResult({
+                            error: "Code files were restored, but Lite DB checkpoint restore failed",
+                            details: restRes.data,
+                        }, true);
+                    }
+                    restoredDb = true;
+                    if (isRecord(restRes.data)) {
+                        restoredTables = typeof restRes.data.restoredTables === "number" ? restRes.data.restoredTables : 0;
+                        restoredRows = typeof restRes.data.restoredRows === "number" ? restRes.data.restoredRows : 0;
+                    }
+                }
+
+                return jsonResult({
+                    rolledBackTo: target,
+                    safetyCheckpoint,
+                    restoredFiles: true,
+                    restoredDb,
+                    restoredTables,
+                    restoredRows,
+                });
+            }
+
+            default:
+                throw new Error(`Unknown tool: ${name}`);
+        }
+    }
+
+    async function handleJsonRpcMessage(raw: unknown): Promise<Record<string, unknown> | null> {
+        if (!isRecord(raw) || raw.jsonrpc !== "2.0" || typeof raw.method !== "string") {
+            return {
+                jsonrpc: "2.0",
+                id: isRecord(raw) && (typeof raw.id === "string" || typeof raw.id === "number") ? raw.id : null,
+                error: { code: -32600, message: "Invalid JSON-RPC 2.0 request" },
+            };
+        }
+
+        const hasId = raw.id !== undefined && raw.id !== null;
+        const id = hasId ? (raw.id as string | number) : null;
+        const params = isRecord(raw.params) ? raw.params : {};
+
+        if (!hasId || raw.method.startsWith("notifications/")) {
+            return null;
+        }
+
+        try {
+            switch (raw.method) {
+                case "initialize":
+                    return {
+                        jsonrpc: "2.0",
+                        id,
+                        result: {
+                            protocolVersion: LOCAL_MCP_PROTOCOL_VERSION,
+                            capabilities: { tools: {} },
+                            serverInfo: {
+                                name: LOCAL_MCP_SERVER_NAME,
+                                version: packageMetadata.version,
+                            },
+                        },
+                    };
+                case "ping":
+                    return { jsonrpc: "2.0", id, result: {} };
+                case "tools/list":
+                    return {
+                        jsonrpc: "2.0",
+                        id,
+                        result: { tools: LOCAL_MCP_TOOLS },
+                    };
+                case "tools/call": {
+                    const toolName = typeof params.name === "string" ? params.name : "";
+                    if (!toolName) {
+                        return {
+                            jsonrpc: "2.0",
+                            id,
+                            error: { code: -32602, message: "tools/call requires params.name" },
+                        };
+                    }
+                    const known = LOCAL_MCP_TOOLS.some((t) => t.name === toolName);
+                    if (!known) {
+                        return {
+                            jsonrpc: "2.0",
+                            id,
+                            error: { code: -32602, message: `Unknown MCP tool: ${toolName}` },
+                        };
+                    }
+                    try {
+                        const result = await callTool(toolName, params.arguments);
+                        return { jsonrpc: "2.0", id, result };
+                    } catch (err) {
+                        const message = err instanceof Error ? err.message : String(err);
+                        return {
+                            jsonrpc: "2.0",
+                            id,
+                            result: {
+                                isError: true,
+                                content: [{ type: "text", text: message }],
+                            },
+                        };
+                    }
+                }
+                default:
+                    return {
+                        jsonrpc: "2.0",
+                        id,
+                        error: { code: -32601, message: `Method not found: ${raw.method}` },
+                    };
+            }
+        } catch (err) {
+            return {
+                jsonrpc: "2.0",
+                id,
+                error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+            };
+        }
+    }
+
+    return {
+        tools: LOCAL_MCP_TOOLS,
+        callTool,
+        handleJsonRpcMessage,
+    };
+}
+
+export async function runLocalMcpStdioServer(options: {
+    projectDir: string;
+    liteUrl?: string;
+    input?: NodeJS.ReadableStream;
+    output?: NodeJS.WritableStream;
+    fetchFn?: typeof fetch;
+}): Promise<void> {
+    const handler = createLocalMcpHandler({
+        projectDir: options.projectDir,
+        liteUrl: options.liteUrl,
+        fetchFn: options.fetchFn,
+    });
+    const input = options.input ?? process.stdin;
+    const output = options.output ?? process.stdout;
+    const rl = createInterface({ input, crlfDelay: Infinity });
+
+    for await (const line of rl) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let parsed: unknown;
+        let response: Record<string, unknown> | null;
+        try {
+            parsed = JSON.parse(trimmed) as unknown;
+            response = await handler.handleJsonRpcMessage(parsed);
+        } catch (err) {
+            response = {
+                jsonrpc: "2.0",
+                id: null,
+                error: { code: -32700, message: err instanceof Error ? err.message : "Parse error" },
+            };
+        }
+        if (response !== null) {
+            output.write(`${JSON.stringify(response)}\n`);
+        }
+    }
+}

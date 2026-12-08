@@ -213,7 +213,8 @@
     "reports": "监控与诊断",
     "realtime_inspector": "实时订阅调试器",
     "tasks": "任务中心",
-    "scheduled_functions": "定时函数"
+    "scheduled_functions": "定时函数",
+    "workbench": "AI 工作台"
   },
   "Project": {
     "home": "首页",
@@ -2362,6 +2363,30 @@
     "env_modify_hint": "可通过环境变量 DASHBOARD_USERNAME / DASHBOARD_PASSWORD 或 STUDIO_USERNAME / STUDIO_PASSWORD 修改",
     "redirecting": "正在重定向..."
   },
+  "CliLogin": {
+    "title": "授权 SupaCloud CLI",
+    "subtitle": "确认是否允许本地命令行工具访问您的 SupaCloud 控制台",
+    "device_label": "请求设备",
+    "callback_label": "本地回调",
+    "scope_label": "授权范围",
+    "scope_project": "仅授权指定项目",
+    "scope_admin": "全部项目（管理员控制台权限）",
+    "select_project": "请选择要授权的项目",
+    "no_projects": "当前没有可用项目",
+    "session_hint": "该会话有效期 30 天，可随时通过 `supacloud logout` 吊销。",
+    "authorize_btn": "允许授权",
+    "authorizing": "正在授权...",
+    "cancel_btn": "拒绝",
+    "invalid_request": "CLI 授权请求参数无效",
+    "auth_failed": "授权失败，请重试",
+    "device_code_label": "终端验证码",
+    "device_code_invalid": "请输入有效的 8 位授权码（如 WXYZ-2345）",
+    "device_approved_title": "CLI 设备已授权",
+    "device_approved_desc": "您可以关闭此页面并返回终端继续操作。",
+    "device_denied_title": "已拒绝此次 CLI 授权",
+    "device_denied_desc": "终端不会获得任何访问凭证，您可以安全关闭此页面。",
+    "admin_scope_notice": "管理员 CLI 请求全平台管理权限，已默认选中管理员范围。"
+  },
   "PlatformExtensions": {
     "loading": "正在加载扩展...",
     "vector_database_extension_for_aiml": "向量数据库扩展，AI/ML 嵌入搜索",
@@ -2558,7 +2583,18 @@
     "model_identifier_used_by_the": "AI 助手发送消息时使用的模型标识符，如 gpt-4o-mini、qwen-plus、deepseek-chat 等",
     "saved": "已保存",
     "save_settings": "保存配置",
-    "test_connection": "测试连接"
+    "test_connection": "测试连接",
+    "cli_sessions_title": "CLI 登录会话",
+    "cli_sessions_desc": "查看并管理通过 `supacloud login` 或 `supacloud-admin login` 签发的长期访问会话，支持一键吊销。",
+    "cli_sessions_refresh": "刷新",
+    "cli_sessions_loading": "正在加载 CLI 会话...",
+    "cli_sessions_empty": "暂无已记录的 CLI 会话。",
+    "cli_session_active": "有效",
+    "cli_session_revoked": "已吊销",
+    "cli_session_user": "用户",
+    "cli_session_last_seen": "最近使用",
+    "cli_session_expires": "到期时间",
+    "cli_session_revoke": "吊销"
   },
   "PlatformStorage": {
     "please_fill_in_complete_s3": "请填写完整的 S3 连接信息",

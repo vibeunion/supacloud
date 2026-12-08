@@ -24,7 +24,7 @@ test('closes the project and releases its data lock on SIGINT', async () => {
   try {
     await firstRun.ready
     await access(lockPath)
-    for (const command of [['inspect'], ['db', 'diff'], ['db', 'pull']]) {
+    for (const command of [['db', 'diff'], ['db', 'pull']]) {
       const blockedRun = await runCli(projectDir, command)
       expect(blockedRun.exitCode).toBe(1)
       expect(blockedRun.stderr.match(/PGlite data directory is already in use/g)).toHaveLength(1)

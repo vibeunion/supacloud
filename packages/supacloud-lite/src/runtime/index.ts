@@ -16,7 +16,7 @@ import { LogBuffer } from './log-buffer.js'
 import { FunctionsHandler, type FunctionRegistryValue } from './functions/handler.js'
 import { installPgredisShim, PgredisCache } from './functions/pgredis.js'
 import { Database } from './db/database.js'
-import { mintProjectApiKeys, verifyJwt } from './jwt.js'
+import { mintProjectApiKeys, signJwt, verifyJwt, type JwtClaims } from './jwt.js'
 import { RealtimeEngine } from './realtime/engine.js'
 import { RestHandler } from './rest/handler.js'
 import { MemoryStorageDriver } from './storage/driver.js'
@@ -32,7 +32,25 @@ import { GraphqlHandler, inspectGraphql, type GraphqlCapability } from './graphq
 import { runtimeMode } from './functions/profile.js'
 import { ApiError } from './types.js'
 import { validateExternalIdentityClaims } from './identity.js'
+import { generateTypes } from './gen-types.js'
 import { inspectDb, type TableInfo } from './db/inspect.js'
+import {
+  captureLogicalDbSnapshot,
+  restoreLogicalDbSnapshot,
+  type LogicalDbSnapshot,
+} from '../checkpoint.js'
+import {
+  RlsDiagnosticBuffer,
+  buildRlsExplanation,
+  inspectSchemaRlsSummary,
+  inspectTableRls,
+  runLocalRlsMatrix,
+  sanitizeJwtClaims,
+  type LocalRlsMatrixSpec,
+  type RlsDiagnostic,
+  type RlsDiagnosticReason,
+  type RlsOperationKind,
+} from './rls-explain.js'
 import { renderLiteStudioHtml } from './studio-ui.js'
 import {
   TraceBuffer,
@@ -87,6 +105,25 @@ export { inspectDb, type TableInfo }
 export type { GraphqlRequestMetric } from './graphql.js'
 export { TraceBuffer, renderLiteTraceWaterfallHtml, type LiteTraceSpan, type LiteTraceLayer } from './trace-buffer.js'
 export { renderLiteStudioHtml, type LiteStudioUiOptions } from './studio-ui.js'
+export {
+  RlsDiagnosticBuffer,
+  inspectTableRls,
+  inspectSchemaRlsSummary,
+  runLocalRlsMatrix,
+  type RlsDiagnostic,
+  type RlsDiagnosticReason,
+  type RlsOperationKind,
+  type RlsPolicyDetail,
+  type TableRlsInspection,
+  type SchemaTableRlsSummary,
+  type SchemaRlsSummaryReport,
+  type LocalRlsMatrixRole,
+  type LocalRlsMatrixProbe,
+  type LocalRlsMatrixTableSpec,
+  type LocalRlsMatrixSpec,
+  type LocalRlsMatrixCellResult,
+  type LocalRlsMatrixReport,
+} from './rls-explain.js'
 
 /**
  * A running SupaCloud Lite backend. The one field a consumer always needs is
@@ -122,12 +159,20 @@ export interface SupaCloudLiteBackend {
   logs: LogBuffer
   /** In-memory W3C Trace Waterfall span ring buffer for local dev debugging. */
   traces: TraceBuffer
+  /** Loopback-only RLS rejection & silent-empty diagnostic ring buffer. */
+  rlsDiagnostics: RlsDiagnosticBuffer
   /** Captured dev email inbox mounted only on loopback, or null when disabled or replaced. */
   inbox: InboxMailer | null
   /** Independent captured dev SMS inbox mounted only on loopback, or null when a sender is configured/exposed. */
   smsInbox: SmsInbox | null
   /** Apply additional migrations at runtime. */
   migrate: (migrations: MigrationFile[], seedSql?: string) => Promise<string[]>
+  /** Replace registered edge functions and their runtime env/JWT settings (used by dev hot-reload). */
+  reloadFunctions: (
+    functions: Map<string, FunctionRegistryValue> | Record<string, FunctionRegistryValue>,
+    functionEnv?: Record<string, string>,
+    functionVerifyJwt?: Record<string, boolean>,
+  ) => void
   /** Attach a local multi-process AppHost handle after HTTP server startup. */
   setAppHost: (handle: AppHostRuntimeHandle | null) => void
   /** Tear down every background service and close the database. Idempotent-safe to await once. */
@@ -165,10 +210,11 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   const siteUrl = config.siteUrl ?? apiUrl
   const jwtExpiry = config.jwtExpiry ?? 3600
 
-  // capture server logs and lightweight trace waterfall spans
+  // capture server logs, lightweight trace waterfall spans, and local RLS diagnostics
   let appHostHandle: AppHostRuntimeHandle | null = config.appHost ?? null
   const logs = new LogBuffer()
   const traces = new TraceBuffer(500)
+  const rlsDiagnostics = new RlsDiagnosticBuffer(200)
   const baseLog = config.log ?? ((m: string) => console.log(m))
   const log = (m: string) => {
     logs.push(m)
@@ -318,15 +364,17 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
     config.functions instanceof Map
       ? config.functions
       : new Map(Object.entries(config.functions ?? {}))
-  const fnEnv = {
-    ...(config.functionEnv ?? {}),
+  const buildFnEnv = (extraEnv?: Record<string, string>) => ({
+    ...(extraEnv ?? {}),
     // These are host-owned connection credentials. Project function secrets
     // may add values, but cannot redirect the Supabase-compatible base client.
     SUPABASE_URL: apiUrl,
     SUPABASE_ANON_KEY: anonKey,
     SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey,
     SUPACLOUD_RUNTIME_MODE: 'lite',
-  }
+  })
+  const fnEnv = buildFnEnv(config.functionEnv)
+  let functionVerifyJwt: Record<string, boolean> = { ...(config.functionVerifyJwt ?? {}) }
 
   try {
     installPgredisShim()
@@ -619,6 +667,342 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       }
     }
 
+    if (path === '/_supacloud/debug' || path.startsWith('/_supacloud/debug/')) {
+      if (isNetworkExposed(config.host)) {
+        return withCors(
+          new Response(
+            JSON.stringify({ error: 'Local debug endpoints are disabled when listening on a network-exposed host' }),
+            { status: 403, headers: { 'content-type': 'application/json' } }
+          )
+        )
+      }
+      if (path === '/_supacloud/debug/rls' && req.method === 'GET') {
+        const traceId = url.searchParams.get('trace_id') ?? undefined
+        const limitRaw = url.searchParams.get('limit')
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined
+        const diagnostics = rlsDiagnostics.list({ traceId, limit })
+        return withCors(
+          new Response(JSON.stringify({ diagnostics, total: rlsDiagnostics.size }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      }
+      if (path === '/_supacloud/debug/schema' && req.method === 'GET') {
+        const schema = url.searchParams.get('schema') ?? 'public'
+        try {
+          const summary = await inspectSchemaRlsSummary(db, schema)
+          return withCors(
+            new Response(JSON.stringify(summary), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        } catch (err) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+      }
+      if (path === '/_supacloud/debug/errors' && req.method === 'GET') {
+        const limitRaw = url.searchParams.get('limit')
+        const parsedLimit = limitRaw ? Number.parseInt(limitRaw, 10) : 50
+        const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 50
+        const serverLogs = logs
+          .list(200)
+          .filter((entry) => entry.level === 'error' || entry.level === 'warn')
+          .slice(0, limit)
+        const failedTraces = traces
+          .list({ limit: 200 })
+          .filter((span) => span.status >= 400)
+          .slice(0, limit)
+        const appHostServices = (appHostHandle ? appHostHandle.snapshot() : []).map((svc) => ({
+          name: svc.name,
+          status: svc.status,
+          pid: svc.pid,
+          exitCode: svc.exitCode,
+          restarts: svc.restarts,
+          stderrLines: svc.recentLogs.filter((line) => line.startsWith('[stderr]')).slice(-limit),
+          recentLogs: svc.recentLogs.slice(-limit),
+        }))
+        return withCors(
+          new Response(
+            JSON.stringify({
+              serverLogs,
+              failedTraces,
+              rlsDiagnostics: rlsDiagnostics.list({ limit }),
+              appHostServices,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        )
+      }
+      if (path === '/_supacloud/debug/test-as-user' && req.method === 'POST') {
+        const raw = (await req.json().catch(() => null)) as Record<string, unknown> | null
+        if (!raw || typeof raw !== 'object') {
+          return withCors(
+            new Response(JSON.stringify({ error: 'Expected JSON request body' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        const reqPath = typeof raw['path'] === 'string' ? raw['path'].trim() : ''
+        if (
+          !reqPath.startsWith('/') ||
+          reqPath.startsWith('//') ||
+          !['/rest/v1', '/functions/v1', '/graphql/v1', '/storage/v1'].some(
+            (prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`) || reqPath.startsWith(`${prefix}?`)
+          )
+        ) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: 'path must target /rest/v1, /functions/v1, /graphql/v1, or /storage/v1' }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+        const roleRaw = raw['role']
+        const role = roleRaw === undefined ? 'anon' : String(roleRaw)
+        if (role !== 'anon' && role !== 'authenticated') {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: "role must be 'anon' or 'authenticated' (service_role is forbidden)" }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+        const methodRaw = typeof raw['method'] === 'string' ? raw['method'].trim().toUpperCase() : 'GET'
+        if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(methodRaw)) {
+          return withCors(
+            new Response(JSON.stringify({ error: `Unsupported HTTP method: ${methodRaw}` }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        const customClaims =
+          raw['claims'] && typeof raw['claims'] === 'object' && !Array.isArray(raw['claims'])
+            ? (raw['claims'] as Record<string, unknown>)
+            : {}
+        if (customClaims['role'] === 'service_role') {
+          return withCors(
+            new Response(JSON.stringify({ error: 'service_role claims are forbidden in test-as-user' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        const userId =
+          typeof raw['userId'] === 'string' && raw['userId'].trim()
+            ? raw['userId'].trim()
+            : '00000000-0000-4000-8000-000000000001'
+        const email =
+          typeof raw['email'] === 'string' && raw['email'].trim()
+            ? raw['email'].trim()
+            : 'test-user@local.test'
+        let bearerToken = anonKey
+        if (role === 'authenticated') {
+          const now = Math.floor(Date.now() / 1000)
+          const claims: JwtClaims = {
+            ...customClaims,
+            iss: 'supabase',
+            ref: 'local',
+            aud: 'authenticated',
+            role: 'authenticated',
+            sub: userId,
+            email,
+            iat: now,
+            exp: now + 300,
+          }
+          bearerToken = await signJwt(claims, jwtSecret)
+        }
+        const headers = new Headers()
+        if (raw['headers'] && typeof raw['headers'] === 'object' && !Array.isArray(raw['headers'])) {
+          for (const [k, v] of Object.entries(raw['headers'] as Record<string, unknown>)) {
+            if (typeof v === 'string') headers.set(k, v)
+          }
+        }
+        headers.set('apikey', anonKey)
+        headers.set('authorization', `Bearer ${bearerToken}`)
+        let reqBody: string | undefined
+        if (raw['body'] !== undefined && !['GET', 'HEAD'].includes(methodRaw)) {
+          reqBody = typeof raw['body'] === 'string' ? raw['body'] : JSON.stringify(raw['body'])
+          if (!headers.has('content-type')) headers.set('content-type', 'application/json')
+        }
+        const targetUrl = new URL(reqPath, 'http://127.0.0.1').toString()
+        const testReq = new Request(targetUrl, {
+          method: methodRaw,
+          headers,
+          ...(reqBody !== undefined ? { body: reqBody } : {}),
+        })
+        const testRes = await loggedFetch(testReq)
+        const text = methodRaw === 'HEAD' ? '' : await testRes.text()
+        let parsedBody: unknown = text
+        if (text && (testRes.headers.get('content-type') ?? '').includes('application/json')) {
+          try {
+            parsedBody = JSON.parse(text) as unknown
+          } catch {
+            parsedBody = text
+          }
+        }
+        const traceId = testRes.headers.get('x-supacloud-trace-id')
+        const traceSpans = traceId ? traces.list({ traceId, limit: 50 }) : []
+        const rlsDiagnostic = traceId ? rlsDiagnostics.list({ traceId, limit: 1 })[0] ?? null : null
+        return withCors(
+          new Response(
+            JSON.stringify({
+              status: testRes.status,
+              ok: testRes.ok,
+              headers: Object.fromEntries(testRes.headers.entries()),
+              body: parsedBody,
+              traceId,
+              role,
+              userId: role === 'authenticated' ? userId : null,
+              spans: traceSpans,
+              rlsDiagnostic,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          )
+        )
+      }
+      if (path === '/_supacloud/debug/rls-matrix' && req.method === 'POST') {
+        const raw = (await req.json().catch(() => ({}))) as {
+          schema?: string
+          spec?: LocalRlsMatrixSpec
+        } | null
+        try {
+          const report = await runLocalRlsMatrix(db, raw?.spec, {
+            schema: typeof raw?.schema === 'string' ? raw.schema : undefined,
+          })
+          return withCors(
+            new Response(JSON.stringify(report), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        } catch (err) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+      }
+      if (path === '/_supacloud/debug/apply-migrations' && req.method === 'POST') {
+        const raw = (await req.json().catch(() => null)) as {
+          migrations?: unknown
+          seedSql?: unknown
+          schema?: unknown
+        } | null
+        if (!raw || !Array.isArray(raw.migrations)) {
+          return withCors(
+            new Response(JSON.stringify({ error: 'Expected { migrations: [{ name, sql }] }' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        const migrations: MigrationFile[] = []
+        for (const item of raw.migrations) {
+          if (
+            !item ||
+            typeof item !== 'object' ||
+            typeof (item as { name?: unknown }).name !== 'string' ||
+            typeof (item as { sql?: unknown }).sql !== 'string'
+          ) {
+            return withCors(
+              new Response(JSON.stringify({ error: 'Each migration requires string name and sql' }), {
+                status: 400,
+                headers: { 'content-type': 'application/json' },
+              })
+            )
+          }
+          migrations.push({
+            name: (item as { name: string }).name,
+            sql: (item as { sql: string }).sql,
+          })
+        }
+        const seedSql = typeof raw.seedSql === 'string' ? raw.seedSql : undefined
+        const schema = typeof raw.schema === 'string' && raw.schema.trim() ? raw.schema.trim() : 'public'
+        try {
+          const applied = await db.runMigrations(migrations, seedSql)
+          if (config.graphql?.enabled !== false) {
+            const capability = await inspectGraphql()
+            delete graphqlCapability.version
+            delete graphqlCapability.reason
+            Object.assign(graphqlCapability, capability)
+          }
+          const types = await generateTypes(db, schema)
+          const rlsSummary = await inspectSchemaRlsSummary(db, schema)
+          return withCors(
+            new Response(JSON.stringify({ applied, types, rlsSummary }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        } catch (err) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+      }
+      if (path === '/_supacloud/debug/checkpoints/capture' && req.method === 'POST') {
+        const raw = (await req.json().catch(() => ({}))) as { schema?: unknown } | null
+        const schema = typeof raw?.schema === 'string' && raw.schema.trim() ? raw.schema.trim() : 'public'
+        try {
+          const snapshot = await captureLogicalDbSnapshot(db, schema)
+          return withCors(
+            new Response(JSON.stringify(snapshot), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        } catch (err) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+      }
+      if (path === '/_supacloud/debug/checkpoints/restore' && req.method === 'POST') {
+        const raw = (await req.json().catch(() => null)) as { snapshot?: unknown } | null
+        if (!raw || !raw.snapshot || typeof raw.snapshot !== 'object') {
+          return withCors(
+            new Response(JSON.stringify({ error: 'Expected { snapshot }' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        try {
+          const restored = await restoreLogicalDbSnapshot(db, raw.snapshot as LogicalDbSnapshot)
+          return withCors(
+            new Response(JSON.stringify(restored), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        } catch (err) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+      }
+    }
+
     if (inbox && (path === '/inbox' || path.startsWith('/inbox/'))) {
       return withCors(inbox.serve(req, url))
     }
@@ -678,7 +1062,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
 
     if (path.startsWith('/functions/v1/')) {
       const functionName = path.replace(/^\/functions\/v1\/?/, '').split('/')[0]
-      if (functionName && config.functionVerifyJwt?.[functionName] === false) {
+      if (functionName && functionVerifyJwt[functionName] === false) {
         return withCors(await functions.handle(req, { role: 'anon', claims: null }, url))
       }
     }
@@ -818,6 +1202,136 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           durationMs,
         })
         const layer = detectLiteLayer(p)
+        let rlsDiagnostic: RlsDiagnostic | undefined
+        if (!isNetworkExposed(config.host) && p.startsWith('/rest/v1')) {
+          try {
+            const reqMethod = req.method.toUpperCase()
+            const authz = req.headers.get('authorization')
+            const bearer = authz?.toLowerCase().startsWith('bearer ') ? authz.slice(7) : null
+            const token = bearer ?? req.headers.get('apikey') ?? new URL(req.url).searchParams.get('apikey')
+            const claims = token ? await verifyJwt(token, jwtSecret) : null
+            const role = typeof claims?.role === 'string' ? claims.role : 'anon'
+            const jwtSub = typeof claims?.sub === 'string' ? claims.sub : null
+            const schema =
+              (reqMethod === 'GET' || reqMethod === 'HEAD'
+                ? req.headers.get('accept-profile')
+                : req.headers.get('content-profile')) ?? 'public'
+            const restTarget = decodeURIComponent(p.replace(/^\/rest\/v1\/?/, ''))
+            const isRpc = restTarget.startsWith('rpc/')
+            const tableName = !isRpc && restTarget ? restTarget.split('/')[0] || null : null
+            const operation: RlsOperationKind = isRpc
+              ? 'RPC'
+              : reqMethod === 'GET' || reqMethod === 'HEAD'
+                ? 'SELECT'
+                : reqMethod === 'POST'
+                  ? 'INSERT'
+                  : reqMethod === 'PATCH'
+                    ? 'UPDATE'
+                    : reqMethod === 'DELETE'
+                      ? 'DELETE'
+                      : 'UNKNOWN'
+
+            let reason: RlsDiagnosticReason | null = null
+            let sqlState: string | undefined
+            let errorMessage: string | undefined
+            let tableRls: Awaited<ReturnType<typeof inspectTableRls>> = null
+
+            if (res.status === 401 || res.status === 403) {
+              if (reqMethod !== 'HEAD' && (res.headers.get('content-type') ?? '').includes('application/json')) {
+                const bodyText = await res.clone().text().catch(() => '')
+                if (bodyText) {
+                  try {
+                    const parsed = JSON.parse(bodyText) as { code?: unknown; message?: unknown }
+                    if (typeof parsed.code === 'string') sqlState = parsed.code
+                    if (typeof parsed.message === 'string') errorMessage = parsed.message
+                  } catch {
+                    // ignore non-json error body
+                  }
+                }
+              }
+              if (tableName) {
+                tableRls = await inspectTableRls(db, schema, tableName, role, operation).catch(() => null)
+              }
+              if (res.status === 401 && (!claims || !token)) {
+                reason = 'auth_rejected'
+              } else if (tableRls?.missingGrant) {
+                reason = 'grant_missing'
+              } else if (sqlState === '42501' || res.status === 403) {
+                reason = 'rls_denied_42501'
+              } else {
+                reason = 'auth_rejected'
+              }
+            } else if (
+              reqMethod === 'GET' &&
+              (res.status === 200 || res.status === 206) &&
+              tableName &&
+              (res.headers.get('content-type') ?? '').includes('application/json')
+            ) {
+              const bodyText = await res.clone().text().catch(() => '')
+              if (bodyText.trim() === '[]') {
+                tableRls = await inspectTableRls(db, schema, tableName, role, 'SELECT').catch(() => null)
+                if (tableRls && (tableRls.rlsEnabled || tableRls.missingGrant)) {
+                  reason = tableRls.missingGrant ? 'grant_missing' : 'rls_filtered_empty'
+                }
+              }
+            } else if (
+              (reqMethod === 'PATCH' || reqMethod === 'DELETE') &&
+              (res.status === 200 || res.status === 204) &&
+              tableName
+            ) {
+              let zeroAffected = false
+              if (res.status === 200 && (res.headers.get('content-type') ?? '').includes('application/json')) {
+                const bodyText = await res.clone().text().catch(() => '')
+                if (bodyText.trim() === '[]') zeroAffected = true
+              } else if (res.status === 204) {
+                const contentRange = res.headers.get('content-range') ?? ''
+                if (contentRange.endsWith('/0')) zeroAffected = true
+              }
+              if (zeroAffected) {
+                tableRls = await inspectTableRls(db, schema, tableName, role, operation).catch(() => null)
+                if (tableRls && (tableRls.rlsEnabled || tableRls.missingGrant)) {
+                  reason = tableRls.missingGrant ? 'grant_missing' : 'rls_zero_rows_affected'
+                }
+              }
+            }
+
+            if (reason) {
+              const explanation = buildRlsExplanation({
+                reason,
+                role,
+                jwtSub,
+                schema,
+                table: tableName,
+                operation,
+                status: res.status,
+                sqlState,
+                errorMessage,
+                tableRls,
+              })
+              rlsDiagnostic = {
+                traceId,
+                timestamp: new Date().toISOString(),
+                method: reqMethod,
+                path: p,
+                status: res.status,
+                reason,
+                role,
+                jwtSub,
+                jwtClaims: sanitizeJwtClaims(claims),
+                schema,
+                table: tableName,
+                operation,
+                ...(sqlState !== undefined ? { sqlState } : {}),
+                ...(errorMessage !== undefined ? { errorMessage } : {}),
+                tableRls,
+                explanation,
+              }
+              rlsDiagnostics.push(rlsDiagnostic)
+            }
+          } catch {
+            // never let RLS diagnostics break a response
+          }
+        }
         if (layer !== 'http') {
           traces.push({
             traceId,
@@ -831,6 +1345,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             startTimeMs: startMs + Math.min(0.1, durationMs * 0.1),
             endTimeMs: endMs,
             durationMs: Math.max(0.05, durationMs * 0.9),
+            ...(rlsDiagnostic !== undefined ? { rlsDiagnostic } : {}),
           })
         }
       }
@@ -864,6 +1379,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
     jwtSecret,
     logs,
     traces,
+    rlsDiagnostics,
     inbox,
     smsInbox,
     migrate: async (migrations, seedSql) => {
@@ -875,6 +1391,17 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
         Object.assign(graphqlCapability, capability)
       }
       return applied
+    },
+    reloadFunctions: (nextFunctions, nextFunctionEnv, nextVerifyJwt) => {
+      const nextMap =
+        nextFunctions instanceof Map
+          ? nextFunctions
+          : new Map(Object.entries(nextFunctions))
+      const mergedEnv = nextFunctionEnv ? buildFnEnv(nextFunctionEnv) : undefined
+      functions.replaceAll(nextMap, mergedEnv)
+      if (nextVerifyJwt) {
+        functionVerifyJwt = { ...nextVerifyJwt }
+      }
     },
     setAppHost: (handle) => {
       appHostHandle = handle

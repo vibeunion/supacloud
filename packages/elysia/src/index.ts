@@ -69,9 +69,35 @@ export {
   createDefaultEffectRuntime,
   createEffectRuntimeFromLayer,
   EffectApplicationError,
+  mergeStandardEffectErrors,
   runCompiledEffect,
+  STANDARD_EFFECT_ERRORS,
 } from "./effect";
-export type { CompiledEffectDescriptor, SupaCloudEffectRuntime } from "./effect";
+export type { CompiledEffectDescriptor, CompiledEffectError, SupaCloudEffectRuntime } from "./effect";
+export {
+  createLiteDevHost,
+  createModelHost,
+  createModelSlicePort,
+  verifyModelHostRole,
+} from "./model-host";
+export type {
+  LiteDevHostOptions,
+  ModelHostActor,
+  ModelHostContextBinding,
+  ModelHostDatabaseFacade,
+  ModelHostIdentityAuthority,
+  ModelHostOptions,
+  ModelHostPool,
+  ModelHostPrincipal,
+  ModelHostScopedDatabase,
+  ModelHostWorkerClaim,
+  ModelSliceCommandConstructor,
+  ModelSliceCommandInstance,
+  ModelSliceConfirmedReceipt,
+  ModelSlicePort,
+  ModelSlicePortOptions,
+  ModelSliceReadDelegate,
+} from "./model-host";
 export { createZenStackReadPlugin } from "./zenstack-read";
 export type {
   ZenStackReadAdapterOptions,

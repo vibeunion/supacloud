@@ -7,6 +7,7 @@ export interface GlobalAdminOptions {
 
 const GLOBAL_FLAGS = {
     "--env": "environmentName",
+    "-e": "environmentName",
     "--env-file": "envFile",
     "--confirm-production": "confirmProduction",
 } as const;
@@ -38,7 +39,7 @@ function globalFlagValue(
         return { flagValue: inlineValue, consumed: 1 };
     }
     const followingValue = args[index + 1];
-    if (!followingValue || followingValue.startsWith("--")) {
+    if (!followingValue || followingValue.startsWith("-")) {
         throw new Error(`${flag} requires a value`);
     }
     return { flagValue: followingValue, consumed: 2 };
@@ -61,7 +62,8 @@ function parseGlobalArgument(
     if (!flag) return { commandArgument: args[index], consumed: 1 };
     const optionKey = GLOBAL_FLAGS[flag];
     if (selectedOptions[optionKey] !== undefined) {
-        throw new Error(`${flag} may be provided only once`);
+        const displayFlag = optionKey === "environmentName" ? "--env" : flag;
+        throw new Error(`${displayFlag} may be provided only once`);
     }
     const parsedFlag = globalFlagValue(args, index, flag);
     return { optionKey, optionValue: parsedFlag.flagValue, consumed: parsedFlag.consumed };

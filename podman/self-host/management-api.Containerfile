@@ -16,6 +16,8 @@ COPY packages/worker/scripts/roles.ts packages/worker/scripts/scheduler.ts packa
 COPY packages/web-console ./packages/web-console
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_executor.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_executor.sh
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh
+COPY --chmod=0644 scripts/lib/postgres_major_upgrade_evidence.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_evidence.sh
+COPY --chmod=0755 scripts/lib/postgres_major_upgrade_docker_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_docker_provider.sh
 COPY --chmod=0755 podman/self-host/management-api-entrypoint.sh /usr/local/bin/supacloud-management-entrypoint
 
 RUN cd /app/packages/contracts && bun install --frozen-lockfile && bun --bun run build

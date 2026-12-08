@@ -34,12 +34,12 @@
     "@supacloud/contracts": "file:../contracts"
   },
   "devDependencies": {
-    "typebox": "1.4.3",
+    "typebox": "1.4.7",
     "@types/bun": "1.4.5",
     "typescript": "7.1.0-beta"
   },
   "peerDependencies": {
-    "typebox": "1.4.3"
+    "typebox": "1.4.7"
   },
   "peerDependenciesMeta": {
     "typebox": {

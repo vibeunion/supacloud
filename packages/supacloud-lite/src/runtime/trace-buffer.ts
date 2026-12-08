@@ -1,3 +1,5 @@
+import type { RlsDiagnostic } from './rls-explain.js'
+
 export type LiteTraceLayer =
   | 'http'
   | 'rest'
@@ -21,6 +23,7 @@ export interface LiteTraceSpan {
   startTimeMs: number
   endTimeMs: number
   durationMs: number
+  rlsDiagnostic?: RlsDiagnostic
 }
 
 const TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/i

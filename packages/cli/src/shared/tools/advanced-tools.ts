@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { Type } from "typebox";
 import { buildFunctionAot, validateFunctionAot } from "./function-aot";
+import { parseDotEnv } from "../local-vars";
 import { decodedSchema, optional, stringEnum, withDescription } from "../schema";
 import { projectRefPathSegment } from "../project-ref";
 import { registerTool, type ToolServer } from "../tool-server";
@@ -55,7 +56,7 @@ function scaffoldFiles(framework: FunctionFramework, slug: string): Record<strin
             "package.json": JSON.stringify({
                 private: true,
                 type: "module",
-                dependencies: { elysia: "2.0.0-rc.6" },
+                dependencies: { elysia: "2.0.0-rc.7" },
             }, null, 2) + "\n",
             "index.ts": `import { Elysia } from "elysia";\n\nexport default new Elysia()\n  .get("/", () => ({ function: "${slug}", framework: "elysia" }));\n`,
         };
@@ -654,6 +655,124 @@ function secretsForUpsert(
     return inlineSecrets;
 }
 
+async function readSecretStdin(): Promise<string> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+}
+
+async function promptSecretMasked(question: string): Promise<string> {
+    if (!process.stdin.isTTY || !process.stderr.isTTY) {
+        throw new Error("secrets put requires piped stdin or an interactive TTY");
+    }
+    process.stderr.write(question);
+    const stdin = process.stdin;
+    const wasRaw = stdin.isRaw;
+    if (typeof stdin.setRawMode === "function") {
+        stdin.setRawMode(true);
+    }
+    stdin.resume();
+    return new Promise<string>((resolvePrompt, rejectPrompt) => {
+        let buffer = "";
+        const cleanup = () => {
+            stdin.removeListener("data", onData);
+            if (typeof stdin.setRawMode === "function") {
+                stdin.setRawMode(Boolean(wasRaw));
+            }
+            stdin.pause();
+        };
+        const onData = (chunk: Buffer | string) => {
+            const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+            for (const ch of text) {
+                if (ch === "\r" || ch === "\n") {
+                    process.stderr.write("\n");
+                    cleanup();
+                    resolvePrompt(buffer);
+                    return;
+                }
+                if (ch === "\u0003") {
+                    process.stderr.write("\n");
+                    cleanup();
+                    rejectPrompt(new Error("Secret prompt cancelled"));
+                    return;
+                }
+                if (ch === "\u007f" || ch === "\b") {
+                    buffer = buffer.slice(0, -1);
+                } else {
+                    buffer += ch;
+                }
+            }
+        };
+        stdin.on("data", onData);
+    });
+}
+
+function validateAndLimitSecrets(entries: SecretEntry[]): SecretEntry[] {
+    if (entries.length === 0 || entries.length > MAX_SECRET_COUNT) {
+        throw new Error(INVALID_ENVIRONMENT_SECRET_NAMES_MESSAGE);
+    }
+    const seen = new Set<string>();
+    for (const entry of entries) {
+        if (!ENVIRONMENT_SECRET_NAME_PATTERN.test(entry.name) || seen.has(entry.name)) {
+            throw new Error(`Invalid or duplicate secret name '${entry.name}'`);
+        }
+        seen.add(entry.name);
+        if (!entry.value || Buffer.byteLength(entry.value) > MAX_ENVIRONMENT_SECRET_BYTES) {
+            throw new Error(INVALID_ENVIRONMENT_SECRET_VALUES_MESSAGE);
+        }
+    }
+    if (!jsonWithinSecretLimit(entries)) {
+        throw new Error(INVALID_ENVIRONMENT_SECRET_VALUES_MESSAGE);
+    }
+    return entries;
+}
+
+function parseBulkSecretsContent(rawContent: string, filePath: string): SecretEntry[] {
+    const trimmed = rawContent.trim();
+    if (!trimmed) {
+        throw new Error(`Secrets file is empty: ${filePath}`);
+    }
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(trimmed);
+        } catch (error) {
+            throw new Error(`Invalid JSON secrets file ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (Array.isArray(parsed)) {
+            const entries: SecretEntry[] = parsed.map((item) => {
+                if (!item || typeof item !== "object" || Array.isArray(item)) {
+                    throw new Error(`Invalid secret entry in ${filePath}`);
+                }
+                const record = item as Record<string, unknown>;
+                if (typeof record.name !== "string" || typeof record.value !== "string") {
+                    throw new Error(`Each array entry in ${filePath} must have string 'name' and 'value'`);
+                }
+                return { name: record.name.trim(), value: record.value };
+            });
+            return validateAndLimitSecrets(entries);
+        }
+        if (parsed && typeof parsed === "object") {
+            const entries: SecretEntry[] = Object.entries(parsed as Record<string, unknown>).map(([name, value]) => {
+                if (typeof value !== "string") {
+                    throw new Error(`Secret '${name}' in ${filePath} must have a string value`);
+                }
+                return { name: name.trim(), value };
+            });
+            return validateAndLimitSecrets(entries);
+        }
+        throw new Error(`Secrets JSON file ${filePath} must contain an object or array`);
+    }
+    const parsedMap = parseDotEnv(rawContent);
+    const entries = Object.entries(parsedMap).map(([name, value]) => ({ name, value }));
+    if (entries.length === 0) {
+        throw new Error(`No secrets found in ${filePath}`);
+    }
+    return validateAndLimitSecrets(entries);
+}
+
 const INVALID_FUNCTION_LIST_RESPONSE = "❌ Edge Function list response is invalid";
 const INVALID_FUNCTION_SOURCE_RESPONSE = "❌ Edge Function source response is invalid";
 
@@ -1032,8 +1151,15 @@ export function registerAdvancedTools(
     server: ToolServer,
     http: HttpTransport,
     environment: NodeJS.ProcessEnv = process.env,
-    options: { readOnly?: boolean } = {},
+    options: {
+        readOnly?: boolean;
+        projectRef?: string;
+        cwd?: string;
+        readStdin?: () => Promise<string>;
+        promptSecret?: (question: string) => Promise<string>;
+    } = {},
 ): void {
+    const defaultRef = options.projectRef;
 
     // ═══ Edge Functions (8→1) ═══
     registerTool(server,
@@ -1091,7 +1217,10 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
             atomic: optional(Type.Boolean(), "[deploy_manifest] Required atomic project release publication"),
             "mutation-id": optional(Type.String(), "[deploy_manifest] Release mutation correlation UUIDv4"),
         },
-        async (args) => {
+        async (rawArgs) => {
+            const args = rawArgs.action === "scaffold" || rawArgs.action === "check" || rawArgs.ref !== undefined || !defaultRef
+                ? rawArgs
+                : { ...rawArgs, ref: defaultRef };
             // AOT imports trusted application code, so block it before any local execution.
             if (args.aot === true && options.readOnly) {
                 return {
@@ -1291,23 +1420,27 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
         }
     );
 
-    // ═══ Secrets (3→1) ═══
+    // ═══ Secrets (5→1) ═══
     registerTool(server,
         "secrets",
         `Project secrets (environment variables for Edge Functions).
-Actions: list, upsert, delete`,
+Actions: list, upsert, put, bulk, delete`,
         {
-            action: withDescription(stringEnum(["list", "upsert", "delete"]), "Action"),
-            ref: withDescription(Type.String(), "Project ref"),
+            action: withDescription(stringEnum(["list", "upsert", "put", "bulk", "delete"]), "Action"),
+            ref: optional(Type.String(), "Project ref (defaults to linked project)"),
             secrets: withDescription(secretsSchema, "[upsert] Secret list as JSON array or KEY=VALUE,KEY2=VALUE2"),
             "from-env": withDescription(
                 environmentSecretNamesSchema,
                 "[upsert] Comma-separated environment variable names; values are read from the selected CLI environment",
             ),
-            name: optional(Type.String(), "[delete] Secret name to delete"),
+            file: optional(Type.String(), "[bulk] Path to .dev.vars, .env, or JSON file containing secrets"),
+            name: optional(Type.String(), "[put/delete] Secret name"),
         },
         async (args) => {
-            const { action, ref, secrets, name } = args;
+            const { action, secrets, name, file } = args;
+            const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : defaultRef;
+            if (!ref) throw new Error("'ref' is required; run `supacloud link` or pass --ref <project-ref>");
+            projectRefPathSegment(ref, "Secrets");
             const environmentNames = args["from-env"] as string[] | undefined;
             let text: string;
             switch (action) {
@@ -1325,11 +1458,73 @@ Actions: list, upsert, delete`,
                         : JSON.stringify(maskedSecrets, null, 2);
                     break;
                 }
-                case "upsert":
+                case "upsert": {
                     const secretsToUpsert = secretsForUpsert(secrets, environmentNames, environment);
                     text = (await http.post(`/v1/projects/${ref}/secrets`, secretsToUpsert)).ok
                         ? `✅ Updated ${secretsToUpsert.length} secrets` : `❌ Failed`;
                     break;
+                }
+                case "put": {
+                    const secretName = typeof name === "string" ? name.trim() : "";
+                    if (!secretName) throw new Error("'name' required for put (e.g. --name OPENAI_API_KEY)");
+                    if (!ENVIRONMENT_SECRET_NAME_PATTERN.test(secretName)) {
+                        throw new Error(`Invalid secret name '${secretName}'`);
+                    }
+                    if (secrets !== undefined || environmentNames !== undefined || file !== undefined) {
+                        throw new Error("'secrets put' reads the value from stdin or a masked prompt; do not pass --secrets, --from-env, or --file");
+                    }
+                    const useStdin = options.readStdin !== undefined || !process.stdin.isTTY;
+                    const rawValue = useStdin
+                        ? await (options.readStdin ?? readSecretStdin)()
+                        : await (options.promptSecret ?? promptSecretMasked)(`Enter value for ${secretName}: `);
+                    const secretValue = rawValue.replace(/\r?\n$/, "");
+                    const validated = validateAndLimitSecrets([{ name: secretName, value: secretValue }]);
+                    text = (await http.post(`/v1/projects/${ref}/secrets`, validated)).ok
+                        ? `✅ Updated secret ${secretName}`
+                        : "❌ Failed";
+                    break;
+                }
+                case "bulk": {
+                    const fileArg = typeof file === "string" ? file.trim() : "";
+                    let rawContent: string;
+                    let sourceLabel: string;
+                    if (fileArg) {
+                        const resolvedPath = resolve(options.cwd ?? process.cwd(), fileArg);
+                        if (!existsSync(resolvedPath)) {
+                            throw new Error(`Secrets file not found: ${resolvedPath}`);
+                        }
+                        rawContent = readFileSync(resolvedPath, "utf8");
+                        sourceLabel = fileArg;
+                    } else {
+                        const defaultDevVarsPath = resolve(options.cwd ?? process.cwd(), ".dev.vars");
+                        if (options.readStdin !== undefined) {
+                            rawContent = await options.readStdin();
+                            sourceLabel = "<stdin>";
+                        } else if (!process.stdin.isTTY) {
+                            const piped = await readSecretStdin();
+                            if (piped.trim().length > 0) {
+                                rawContent = piped;
+                                sourceLabel = "<stdin>";
+                            } else if (existsSync(defaultDevVarsPath)) {
+                                rawContent = readFileSync(defaultDevVarsPath, "utf8");
+                                sourceLabel = ".dev.vars";
+                            } else {
+                                throw new Error("'file' required for bulk (pass a file path such as `supacloud secrets bulk .dev.vars`, create .dev.vars, or pipe stdin)");
+                            }
+                        } else if (existsSync(defaultDevVarsPath)) {
+                            rawContent = readFileSync(defaultDevVarsPath, "utf8");
+                            sourceLabel = ".dev.vars";
+                        } else {
+                            throw new Error("'file' required for bulk (pass a file path such as `supacloud secrets bulk .dev.vars`, create .dev.vars, or pipe stdin)");
+                        }
+                    }
+                    const parsedSecrets = parseBulkSecretsContent(rawContent, sourceLabel);
+                    const response = await http.post(`/v1/projects/${ref}/secrets`, parsedSecrets);
+                    text = response.ok
+                        ? `✅ Updated ${parsedSecrets.length} secret(s) from ${sourceLabel}: ${parsedSecrets.map((entry) => entry.name).join(", ")}`
+                        : `❌ Failed (${response.status})`;
+                    break;
+                }
                 case "delete":
                     if (!name) throw new Error("'name' required");
                     text = (await http.delete(`/v1/projects/${ref}/secrets/${name}`)).ok
@@ -1403,12 +1598,15 @@ Actions: metrics, list_backups, create_backup, network, update_network, list_org
 Actions: register_webhook, unregister_webhook, inspect_webhook`,
         {
             action: withDescription(stringEnum(["register_webhook", "unregister_webhook", "inspect_webhook"]), "Action"),
-            ref: withDescription(Type.String(), "Project ref"),
+            ref: optional(Type.String(), "Project ref (defaults to linked project)"),
             url: optional(Type.String(), "[register_webhook] HTTPS webhook URL for task lifecycle events"),
             secret: optional(Type.String(), "[register_webhook] Optional HMAC secret for webhook verification"),
         },
         async (args) => {
-            const { action, ref, url, secret } = args;
+            const { action, url, secret } = args;
+            const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : defaultRef;
+            if (!ref) throw new Error("'ref' is required; run `supacloud link` or pass --ref <project-ref>");
+            projectRefPathSegment(ref, "Task events");
             let text: string;
             switch (action) {
                 case "register_webhook": {
@@ -1454,7 +1652,8 @@ Actions: list_checks, run_checks, get_run, repair`,
             check_id: optional(Type.String(), "[repair] Check result ID to repair"),
         },
         async (args) => {
-            const { action, ref, run_id, check_id } = args;
+            const { action, run_id, check_id } = args;
+            const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : defaultRef;
             let text: string;
             switch (action) {
                 case "list_checks": {

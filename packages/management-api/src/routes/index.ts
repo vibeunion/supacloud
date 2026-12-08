@@ -72,3 +72,4 @@ export { projectOrganizationRoutes } from "./project-organizations";
 export { projectCollaboratorRoutes } from "./project-collaborators";
 export { pipelineRoutes } from "./pipelines";
 export { databaseWrapperRoutes } from "./database-wrappers";
+export { agentWorkbenchRoutes, createAgentWorkbenchRoutes } from "./agent-workbench";

@@ -108,17 +108,180 @@ const formatTaskStats = (data: unknown): string => {
 const ok = (res: HttpResult<unknown>) => res.ok ? JSON.stringify(res.data, null, 2) : `❌ Failed (${res.status}): ${JSON.stringify(res.data)}`;
 const simple = (res: HttpResult<unknown>, msg: string) => res.ok ? `✅ ${msg}` : `❌ Failed (${res.status})`;
 
-function buildProjectLogsPath(ref: string, logType?: string): string {
-    const params = new URLSearchParams({ limit: "200" });
+const MAX_SEEN_LOG_KEYS = 5000;
+
+export const logsToolSchema = {
+    ref: optional(Type.String(), "Optional project ref override (defaults to linked project)"),
+    type: optional(stringEnum(["all", "auth", "database", "api"]), "Service filter (default: all)"),
+    limit: optional(Type.Integer({ minimum: 1, maximum: 1000 }), "Max entries (default: 200, or 50 with --follow)"),
+    follow: optional(Type.Boolean(), "Stream new log entries continuously (Ctrl+C to stop); alias -f"),
+    interval: optional(Type.Integer({ minimum: 500, maximum: 60_000 }), "Polling interval in ms for --follow (default: 2000)"),
+} satisfies ToolSchema;
+
+export interface LogsShortcutOptions {
+    projectRef?: string;
+    writeLine?: (line: string) => void;
+    sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+    maxPolls?: number;
+    signal?: AbortSignal;
+}
+
+export function extractLogEntries(data: unknown): unknown[] {
+    if (Array.isArray(data)) return data;
+    if (data && typeof data === "object") {
+        const record = data as Record<string, unknown>;
+        for (const key of ["logs", "entries", "items", "data"]) {
+            if (Array.isArray(record[key])) return record[key] as unknown[];
+        }
+        return [data];
+    }
+    return data === null || data === undefined ? [] : [data];
+}
+
+export function logEntryKey(entry: unknown): string {
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const record = entry as Record<string, unknown>;
+        if (typeof record.id === "string" || typeof record.id === "number") {
+            return `id:${String(record.id)}`;
+        }
+        const ts = typeof record.timestamp === "string"
+            ? record.timestamp
+            : (typeof record.created_at === "string" ? record.created_at : "");
+        const svc = typeof record.service === "string"
+            ? record.service
+            : (typeof record.level === "string" ? record.level : "");
+        const msg = typeof record.message === "string"
+            ? record.message
+            : (typeof record.msg === "string" ? record.msg : "");
+        if (ts || msg) {
+            return `row:${ts}|${svc}|${msg}`;
+        }
+    }
+    try {
+        return `raw:${JSON.stringify(entry)}`;
+    } catch {
+        return `raw:${String(entry)}`;
+    }
+}
+
+export function formatLogEntryLine(entry: unknown): string {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return String(entry);
+    }
+    const record = entry as Record<string, unknown>;
+    const ts = typeof record.timestamp === "string"
+        ? record.timestamp
+        : (typeof record.created_at === "string" ? record.created_at : "");
+    const svc = typeof record.service === "string"
+        ? record.service
+        : (typeof record.source === "string" ? record.source : "");
+    const level = typeof record.level === "string" ? record.level : "";
+    const msg = typeof record.message === "string"
+        ? record.message
+        : (typeof record.msg === "string" ? record.msg : "");
+    if (!ts && !msg) {
+        return JSON.stringify(entry);
+    }
+    const prefix = [ts ? `[${ts}]` : "", svc, level].filter(Boolean).join(" ");
+    return prefix && msg ? `${prefix} ${msg}` : (msg || prefix);
+}
+
+function defaultLogSleep(ms: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise((resolvePromise) => {
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolvePromise();
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            resolvePromise();
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+function buildProjectLogsPath(ref: string, logType?: string, limit = 200): string {
+    const cappedLimit = Number.isInteger(limit) && limit >= 1 && limit <= 1000 ? limit : 200;
+    const params = new URLSearchParams({ limit: String(cappedLimit) });
     if (logType && logType !== "all") {
         params.set("service", logType);
     }
     return `/v1/projects/${ref}/logs?${params.toString()}`;
 }
 
+export function registerLogsShortcutTool(
+    server: ToolServer,
+    http: HttpTransport,
+    options: LogsShortcutOptions = {},
+): void {
+    const { projectRef } = options;
+    registerTool(
+        server,
+        "logs",
+        "Fetch recent logs for the linked project (shortcut for `project logs`; supports --follow / -f).",
+        logsToolSchema,
+        async ({ ref, type, limit, follow, interval }) => {
+            const resolvedRef = resolveRef(ref, projectRef);
+            const logType = type || "all";
+            if (follow !== true) {
+                const path = buildProjectLogsPath(resolvedRef, logType, limit);
+                return { content: [{ type: "text" as const, text: ok(await http.get(path)) }] };
+            }
+
+            const pollPath = buildProjectLogsPath(resolvedRef, logType, limit ?? 50);
+            const intervalMs = typeof interval === "number" ? interval : 2000;
+            const writeLine = options.writeLine ?? ((line: string) => { process.stdout.write(`${line}\n`); });
+            const sleepFn = options.sleep ?? defaultLogSleep;
+            const controller = new AbortController();
+            const onSignal = () => controller.abort();
+            const onExternalAbort = () => controller.abort();
+            process.on("SIGINT", onSignal);
+            process.on("SIGTERM", onSignal);
+            if (options.signal) {
+                if (options.signal.aborted) controller.abort();
+                else options.signal.addEventListener("abort", onExternalAbort, { once: true });
+            }
+
+            const seen = new Set<string>();
+            let pollCount = 0;
+            try {
+                while (!controller.signal.aborted) {
+                    pollCount += 1;
+                    const res = await http.get(pollPath);
+                    if (!res.ok) {
+                        return { isError: true, content: [{ type: "text" as const, text: ok(res) }] };
+                    }
+                    const entries = extractLogEntries(res.data);
+                    for (const entry of entries) {
+                        const key = logEntryKey(entry);
+                        if (seen.has(key)) continue;
+                        if (seen.size >= MAX_SEEN_LOG_KEYS) {
+                            const oldest = seen.values().next().value;
+                            if (oldest !== undefined) seen.delete(oldest);
+                        }
+                        seen.add(key);
+                        writeLine(formatLogEntryLine(entry));
+                    }
+                    if (options.maxPolls !== undefined && pollCount >= options.maxPolls) {
+                        break;
+                    }
+                    if (controller.signal.aborted) break;
+                    await sleepFn(intervalMs, controller.signal);
+                }
+            } finally {
+                process.off("SIGINT", onSignal);
+                process.off("SIGTERM", onSignal);
+                options.signal?.removeEventListener("abort", onExternalAbort);
+            }
+            return { content: [] };
+        },
+    );
+}
+
 function resolveRef(refFromArgs: string | undefined, defaultRef?: string): string {
     const ref = refFromArgs || defaultRef;
-    if (!ref) throw new Error("'ref' is required for this action");
+    if (!ref) throw new Error("'ref' is required for this action. Run `supacloud link` or pass --ref <project-ref>.");
     return ref;
 }
 

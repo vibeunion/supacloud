@@ -77,11 +77,11 @@
     "@electric-sql/pglite-tools-v18": "npm:@electric-sql/pglite-tools@0.4.0",
     "@electric-sql/pglite-v18": "npm:@electric-sql/pglite@0.5.16",
     "@supacloud/db": "file:../db",
-    "exact-mirror": "1.2.7",
+    "exact-mirror": "1.2.8",
     "graphql": "16.14.2",
     "fast-xml-parser": "5.12.1",
     "tar": "8.1.0",
-    "typebox": "1.4.3"
+    "typebox": "1.4.7"
   },
   "devDependencies": {
     "@supacloud/app": "file:../app",
@@ -90,8 +90,8 @@
     "@supacloud/elysia": "file:../elysia",
     "@supabase/supabase-js": "2.118.0",
     "@types/bun": "^1.4.5",
-    "effect": "4.0.5",
-    "elysia": "2.0.0-rc.6",
+    "effect": "4.2.0",
+    "elysia": "2.0.0-rc.7",
     "jose": "^6.2.13",
     "typescript": "7.1.0-beta"
   },

@@ -507,7 +507,12 @@ function executeBucketAction(
     return BUCKET_ACTION_HANDLERS[action as BucketAction](http, args);
 }
 
-export function registerStorageTools(server: ToolServer, http: HttpTransport): void {
+export function registerStorageTools(
+    server: ToolServer,
+    http: HttpTransport,
+    options: { projectRef?: string } = {},
+): void {
+    const defaultRef = options.projectRef;
     registerTool(server,
         "storage",
         `S3/MinIO storage management.
@@ -532,9 +537,12 @@ Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_
             path: optional(Type.String(), "[upload/upload_file] Alias for file_path"),
             timeout_ms: optional(Type.Integer({ minimum: 1, maximum: 36 * 60_000 }), "[upload/upload_file] Request timeout in milliseconds (default: 2160000 ms / 36 min)"),
         },
-        async (args) => {
-            const action = String(args.action) as StorageAction;
-            assertActionArguments(action, args);
+        async (rawArgs) => {
+            const action = String(rawArgs.action) as StorageAction;
+            assertActionArguments(action, rawArgs);
+            const args = action !== "status" && rawArgs.ref === undefined && defaultRef
+                ? { ...rawArgs, ref: defaultRef }
+                : rawArgs;
             const bucketAction = executeBucketAction(action, http, args);
             const bucketActionResponse = bucketAction ? await bucketAction : null;
             if (bucketActionResponse) return bucketActionResponse;

@@ -4,8 +4,11 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 PROVIDER="$ROOT/scripts/lib/postgres_major_upgrade_provider.sh"
-BASH_BIN=$(command -v bash)
-TMP=$(mktemp -d)
+BASH_BIN="${BASH_BIN:-$(command -v bash)}"
+if [[ "$BASH_BIN" == "/bin/bash" && -x /opt/homebrew/bin/bash ]]; then
+  BASH_BIN=/opt/homebrew/bin/bash
+fi
+TMP=$(mktemp -d /tmp/supacloud-pg-upgrade-test.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 
 UPGRADE_ID="11111111-1111-4111-8111-111111111111"
@@ -19,6 +22,7 @@ PROFILE=""
 BIN_ROOT=""
 PG17_BIN=""
 PG18_BIN=""
+EVIDENCE_FILE=""
 PGPASSWORD=""
 JWT_SECRET=""
 STDOUT=""
@@ -50,6 +54,7 @@ run() {
     SUPACLOUD_PG_BIN_ROOT="$BIN_ROOT" \
     SUPACLOUD_PG17_BIN="$PG17_BIN" \
     SUPACLOUD_PG18_BIN="$PG18_BIN" \
+    SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_FILE="$EVIDENCE_FILE" \
     "$BASH_BIN" "$PROVIDER" "$@" >"$stdout_file" 2>"$stderr_file"
   code=$?
   STDOUT=$(cat "$stdout_file")
@@ -128,6 +133,7 @@ reset_context() {
   BIN_ROOT=""
   PG17_BIN=""
   PG18_BIN=""
+  EVIDENCE_FILE=""
   PGPASSWORD=""
   JWT_SECRET=""
 }
@@ -141,6 +147,46 @@ make_fixture() {
   printf '      - postgres-data:/var/lib/postgresql\n' > "$root/docker/self-host/docker-compose.yml"
   printf '      - pgdata18:/var/lib/postgresql\n' > "$root/docker/dev/docker-compose.yml"
   printf '%s\n' "$major" > "$root/data/PG_VERSION"
+}
+
+make_evidence() {
+  local path="$1"
+  local target_major="${2:-18}"
+  local execute_supported="${3:-false}"
+  local measured_at="${4:-2026-12-07T00:00:00Z}"
+  python3 - "$path" "$target_major" "$execute_supported" "$measured_at" <<'PY'
+import json
+import sys
+
+path, target_major, execute_supported, measured_at = sys.argv[1:5]
+doc = {
+    "schema": "supacloud.postgres-major-upgrade-evidence.v1",
+    "provider": "supacloud-postgres-major-upgrade-provider",
+    "current_major": 17,
+    "target_major": int(target_major),
+    "profile": "pigsty",
+    "measured_at": measured_at,
+    "restore_verified": True,
+    "cutover_capability": True,
+    "rollback_capability": True,
+    "execute_supported": execute_supported == "true",
+    "restore": {
+        "drill_id": "44444444-4444-4444-8444-444444444444",
+        "receipt_sha256": "a" * 64,
+    },
+    "cutover": {
+        "drill_id": "55555555-5555-4555-8555-555555555555",
+        "receipt_sha256": "b" * 64,
+    },
+    "rollback": {
+        "drill_id": "66666666-6666-4666-8666-666666666666",
+        "receipt_sha256": "c" * 64,
+    },
+}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(doc, handle, separators=(",", ":"))
+PY
+  chmod 0600 "$path"
 }
 
 make_bins() {
@@ -185,11 +231,11 @@ bash -n "$ROOT/scripts/lib/postgres_major_upgrade_executor.sh"
 python3 - "$PROVIDER" <<'PY'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text()
-for key in ("measured", "restore_verified", "cutover_verified", "rollback_verified"):
+for key in ("measured", "restore_verified", "cutover_verified", "rollback_verified", "execute_supported"):
     if re.search(rf'"{key}"\s*:\s*True', text):
         raise SystemExit(f"{key} can be claimed true")
-if '"real_major_upgrade": "unmeasured"' not in text:
-    raise SystemExit("missing unmeasured marker")
+if '"real_major_upgrade": "measured" if measured else "unmeasured"' not in text:
+    raise SystemExit("missing unmeasured fallback")
 PY
 
 reset_context
@@ -331,6 +377,55 @@ json_eq rollback_verified 'false'
 json_eq drill_removed 'true'
 json_eq execution '"drill-cleaned"'
 json_eq real_major_upgrade '"unmeasured"'
+
+reset_context
+make_fixture "$FIXTURE" 17
+DATA_DIR="$FIXTURE/data"
+DEPLOY_ROOT="$FIXTURE"
+PROFILE="pigsty"
+EVIDENCE_FILE="$TMP/evidence.json"
+make_evidence "$EVIDENCE_FILE" 18 false
+expect_code 0 plan --current-major 17 --target-major 18 --deploy-root "$FIXTURE"
+json_eq measured 'true'
+json_eq real_major_upgrade '"measured"'
+json_eq restore_verified 'true'
+json_eq cutover_capability 'true'
+json_eq rollback_capability 'true'
+json_eq execute_supported 'false'
+has_blocker upgrade-evidence-incomplete
+expect_code 78 preflight --upgrade-id "$UPGRADE_ID" --current-major 17 --target-major 18 --fencing-token "$FENCING_TOKEN" --deploy-root "$FIXTURE"
+[[ "$STDERR" == *"evidence incomplete"* ]] || fail "incomplete evidence stderr: $STDERR"
+json_eq measured 'true'
+json_eq restore_verified 'true'
+
+make_evidence "$EVIDENCE_FILE" 18 true
+expect_code 0 plan --current-major 17 --target-major 18 --deploy-root "$FIXTURE"
+has_blocker upgrade-evidence-invalid
+expect_code 1 preflight --upgrade-id "$UPGRADE_ID" --current-major 17 --target-major 18 --fencing-token "$FENCING_TOKEN" --deploy-root "$FIXTURE"
+[[ "$STDERR" == *"evidence invalid"* ]] || fail "capability mismatch stderr: $STDERR"
+has_blocker upgrade-evidence-invalid
+
+make_evidence "$EVIDENCE_FILE" 19 false
+expect_code 1 preflight --upgrade-id "$UPGRADE_ID" --current-major 17 --target-major 18 --fencing-token "$FENCING_TOKEN" --deploy-root "$FIXTURE"
+has_blocker upgrade-evidence-invalid
+
+make_evidence "$EVIDENCE_FILE" 18 false
+chmod 0666 "$EVIDENCE_FILE"
+expect_code 1 preflight --upgrade-id "$UPGRADE_ID" --current-major 17 --target-major 18 --fencing-token "$FENCING_TOKEN" --deploy-root "$FIXTURE"
+has_blocker upgrade-evidence-invalid
+chmod 0600 "$EVIDENCE_FILE"
+
+make_evidence "$EVIDENCE_FILE" 18 false "2099-01-01T00:00:00Z"
+expect_code 1 preflight --upgrade-id "$UPGRADE_ID" --current-major 17 --target-major 18 --fencing-token "$FENCING_TOKEN" --deploy-root "$FIXTURE"
+has_blocker upgrade-evidence-invalid
+
+make_evidence "$EVIDENCE_FILE" 18 false "2020-01-01T00:00:00Z"
+expect_code 1 preflight --upgrade-id "$UPGRADE_ID" --current-major 17 --target-major 18 --fencing-token "$FENCING_TOKEN" --deploy-root "$FIXTURE"
+has_blocker upgrade-evidence-invalid
+
+EVIDENCE_FILE=""
+expect_code 78 preflight --upgrade-id "$UPGRADE_ID" --current-major 17 --target-major 18 --fencing-token "$FENCING_TOKEN" --deploy-root "$FIXTURE"
+assert_unmeasured
 
 grep -q '/opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh' "$ROOT/install.sh"
 grep -q 'postgres_major_upgrade_provider.sh' "$ROOT/docker/dev/docker-compose.yml"

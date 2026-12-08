@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 
+import { createInterface } from "node:readline";
 import { Type } from "typebox";
 import { stringEnum, validateToolArguments } from "./shared/schema";
 import { cliToolResultIsError, runCli } from "./shared/cli";
 import {
+    findProjectRoot,
     resolveSupaCloudContext,
     type ContextCredentialScope,
     type ResolvedContext,
@@ -18,7 +20,7 @@ import { registerStorageTools } from "./shared/tools/storage-tools";
 import { registerAdvancedTools } from "./shared/tools/advanced-tools";
 import { registerFrontendTools } from "./shared/tools/frontend-tools";
 import { registerApplicationTools } from "./shared/tools/application-tools";
-import { registerUserProjectCliTools } from "./shared/tools/project-cli-tools";
+import { logsToolSchema, registerLogsShortcutTool, registerUserProjectCliTools } from "./shared/tools/project-cli-tools";
 import { registerQueueTools } from "./shared/tools/queue-tools";
 import { registerGatewayTools } from "./shared/tools/gateway-tools";
 import { registerBranchTools } from "./shared/tools/branch-tools";
@@ -26,14 +28,18 @@ import { registerSupabaseCliTools } from "./shared/tools/supabase-cli-tools";
 import { registerLiteCliTools } from "./shared/tools/lite-cli-tools";
 import { registerAiTools } from "./shared/tools/ai-tools";
 import { registerMcpTools } from "./shared/tools/mcp-tools";
+import { registerCompletionTools } from "./shared/tools/completion-tools";
 import { registerAppTools } from "./shared/tools/app-tools";
 import { registerDbGovernanceTools } from "./shared/tools/db-governance-tools";
 import { registerScheduledFunctionTools } from "./shared/tools/scheduled-function-tools";
 import { registerMutationTools } from "./shared/tools/mutation-tools";
 import { registerReleaseTools } from "./shared/tools/release-tools";
 import { deployToolSchema, findDeployConfigRoot, registerDeployTools } from "./shared/tools/deploy-tools";
+import { registerGraduationTools } from "./shared/tools/graduation-tools";
 import { registerRemoteDevTools } from "./shared/tools/remote-dev-tools";
+import { registerLocalDevTools } from "./shared/tools/local-dev-tools";
 import { initializeProject, registerDeveloperExperienceTools } from "./shared/tools/developer-experience-tools";
+import { registerCliAuthTools, runLinkAction, runLoginAction } from "./shared/tools/cli-auth-tools";
 import { registerConfigurationTools } from "./shared/tools/configuration-tools";
 import { registerPipelineTools } from "./shared/tools/pipeline-tools";
 import { registerWorkspaceTools } from "./shared/tools/workspace-plan";
@@ -281,22 +287,47 @@ function printHelp(context: ResolvedContext) {
 
 USAGE
 
+  ${preferredCommand} login [--url <studio-url>] [--device]
+  ${preferredCommand} logout [--all]
+  ${preferredCommand} whoami [--all]
+  ${preferredCommand} link [<project-ref>] [--ref <project-ref>]
+  ${preferredCommand} open [section] [--print]
+  ${preferredCommand} dev [--project-dir <dir>] [--port <n>] [--studio] [--apphost]
   ${preferredCommand} [global flags] deploy [--flags]
+  ${preferredCommand} [global flags] preview [up|preflight|list|down] [--flags]
+  ${preferredCommand} [global flags] ship [deploy|preflight] [--flags]
+  ${preferredCommand} [global flags] logs [type] [--follow|-f] [-n <limit>]
   ${preferredCommand} [global flags] <module> <action> [--flags]
+  ${preferredCommand} app init [--root <directory>] [--name <name>]
   ${preferredCommand} deploy init [--root <directory>]
   ${preferredCommand} onboard [--profile solo] [--domain <domain>] [--write]
   ${preferredCommand} config <doctor|explain>
   ${preferredCommand} pipeline connect [--write] [--preview]
   ${preferredCommand} workspace plan --environment <name> (--base <commit> | --changed <file>)
   ${preferredCommand} workspace publish --environment <name> --application <id> --base <commit> --plan-sha256 <hash> --source-revision <commit> --execute
-  ${preferredCommand} env <list|check> [--root <directory>]
+  ${preferredCommand} env <list|check|sync|pull|use|migrate> [--root <directory>]
+  ${preferredCommand} completion <bash|zsh|fish>
   ${preferredCommand} [global flags] status
   ${preferredCommand} --help
   ${preferredCommand} --version
 
+AGENT & DEVELOPER BACKBONE (8 CORE COMMANDS)
+
+  init       ${preferredCommand} app init --name my-app (or deploy init)
+  dev        ${preferredCommand} dev (unified Lite DB/Auth/Storage/Functions + Studio + AppHost)
+  db         ${preferredCommand} lite migrate | lite complete | db context | db check
+  check      ${preferredCommand} app check --format json (compiler + generated + database)
+  test       ${preferredCommand} app verify --changed (focused tests; tolerates fresh repos)
+  debug      ${preferredCommand} app doctor --format json / app fix --from-doctor doctor.json --fix-index 0
+  preview    ${preferredCommand} app preview --ref <ref> --id <app> --environment_id test ...
+  deploy     ${preferredCommand} --env <name> deploy
+
+  Low-frequency & operations commands (\`remote-dev\`, \`release\`, \`gateway\`, \`branch\`,
+  \`queue\`, \`scheduled_functions\`) remain available via \`${preferredCommand} <module> --help\`.
+
 GLOBAL FLAGS
 
-  --env <name>                    Load .env.supacloud.<name> from the current directory.
+  -e, --env <name>                Select environment profile (supacloud.json / .env.supacloud.<name>).
   --env-file <path>               Load an exact file that declares SUPACLOUD_ENV.
   --confirm-production <ref>      Confirm a write to the selected production project.
 
@@ -305,12 +336,12 @@ GLOBAL FLAGS
 
 DEFAULT CONTEXT
 
-  Without a selector or project variables, runs use the current project's legacy .env.
+  Run \`${preferredCommand} login\` once to store credentials in ~/.config/supacloud/credentials.json,
+  and \`${preferredCommand} link\` inside a project directory to save non-secret defaults in supacloud.json.
+  Without a selector, the CLI automatically walks up to find supacloud.json and merges
+  your saved login session, named environment, or legacy .env.
+  In CI, set SUPACLOUD_API_TOKEN (plus supacloud.json, or SUPACLOUD_API_URL + SUPACLOUD_PROJECT_REF).
   Application status accepts SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
-  Management-backed project commands require SUPACLOUD_API_URL +
-  SUPACLOUD_API_TOKEN. Only release canary stage/disable replay actions may additionally use
-  the selected project's SUPABASE_* pair for fixed application-origin RPCs.
-  SUPACLOUD_PROJECT_REF is required when it cannot be inferred from <ref>.api.*.
 
   SUPACLOUD_READ_ONLY=true blocks remote writes. Production writes require an
   exact --confirm-production value, and cannot override the selected project ref.
@@ -322,6 +353,17 @@ DEFAULT CONTEXT
 
 EXAMPLES
 
+  ${preferredCommand} login
+  ${preferredCommand} login --device
+  ${preferredCommand} link
+  ${preferredCommand} whoami --all
+  ${preferredCommand} open sql
+  ${preferredCommand} logs database --follow
+  ${preferredCommand} env pull
+  ${preferredCommand} env use staging
+  ${preferredCommand} secrets put OPENAI_API_KEY
+  ${preferredCommand} secrets bulk .dev.vars
+  ${preferredCommand} completion zsh
   ${preferredCommand} deploy init
   ${preferredCommand} onboard
   ${preferredCommand} config doctor --format json
@@ -331,14 +373,13 @@ EXAMPLES
   ${preferredCommand} env sync --env test --write
   ${preferredCommand} env check --format json
   ${preferredCommand} status
-  ${preferredCommand} deploy
+  ${preferredCommand} dev
+  ${preferredCommand} dev --project-dir . --studio --apphost
   ${preferredCommand} --env test deploy
   ${preferredCommand} --env production deploy --confirm-production <project-ref>
-  ${preferredCommand} dev sync --env test --target functions --function api
-  ${preferredCommand} dev status --env test
-  ${preferredCommand} dev watch --env test --target project
-  ${preferredCommand} dev sync --env test --target db
-  ${preferredCommand} dev migrate --env test
+  ${preferredCommand} remote-dev sync --env test --target functions --function api
+  ${preferredCommand} remote-dev status --env test
+  ${preferredCommand} remote-dev watch --env test --target project
   ${preferredCommand} project get
   ${preferredCommand} project logs --log_type database
   ${preferredCommand} project task_stats
@@ -371,7 +412,8 @@ EXAMPLES
   ${preferredCommand} branch promote --branch_ref preview123 --plan_checksum <sha256>
   ${preferredCommand} ai show_skill
   ${preferredCommand} ai install_skill --dry_run
-  ${preferredCommand} mcp config
+  ${preferredCommand} mcp config --local
+  ${preferredCommand} mcp serve --project-dir . --lite-url http://127.0.0.1:54321
   ${preferredCommand} app init --name my-service
   ${preferredCommand} app generate --kind module --name billing
   ${preferredCommand} app generate --kind command --module billing --name issue-invoice
@@ -474,7 +516,12 @@ function writeDevProgress(result: { content: Array<{ type: string; text: string 
     for (const item of result.content) process.stderr.write(`${item.text}\n`);
 }
 
-function createCliTools(context: ResolvedContext, confirmProduction?: string): ToolMap {
+function createCliTools(
+    context: ResolvedContext,
+    contextDirectory: string,
+    selectedEnvironment: string | undefined,
+    confirmProduction?: string,
+): ToolMap {
     let pushMigrations: ToolInvocation | undefined;
     let workspaceHttp: HttpTransport | null = null;
     const tools: ToolMap = {
@@ -484,31 +531,46 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
         },
     };
 
+    Object.assign(tools, captureTools((server) => registerCliAuthTools(server, {
+        cwd: contextDirectory,
+        env: process.env,
+        activeContext: context,
+        selectedEnvironment,
+    })));
     Object.assign(tools, captureTools((server) => registerSupabaseCliTools(server, {
         getPushMigrations: () => pushMigrations,
         projectRef: context.projectRef || undefined,
         readOnly: context.readOnly,
     })));
     Object.assign(tools, captureTools((server) => registerLiteCliTools(server)));
+    Object.assign(tools, captureTools((server) => registerLocalDevTools(server, {
+        cwd: contextDirectory,
+    })));
     Object.assign(tools, captureTools((server) => registerAiTools(server)));
-    Object.assign(tools, captureTools((server) => registerMcpTools(server, context)));
+    Object.assign(tools, captureTools((server) => registerMcpTools(server, context, { cwd: contextDirectory })));
+    Object.assign(tools, captureTools((server) => registerCompletionTools(server)));
     Object.assign(tools, captureTools((server) => registerDeveloperExperienceTools(server, {
-        cwd: process.cwd(),
+        cwd: contextDirectory,
+        env: process.env,
         activeContext: context,
+        getHttp: () => workspaceHttp ?? undefined,
     })));
     Object.assign(tools, captureTools((server) => registerConfigurationTools(server, {
-        cwd: process.cwd(),
+        cwd: contextDirectory,
         activeContext: context,
     })));
     Object.assign(tools, captureTools((server) => registerPipelineTools(server, {
-        cwd: process.cwd(),
+        cwd: contextDirectory,
     })));
     Object.assign(tools, captureTools((server) => registerWorkspaceTools(server, {
-        cwd: process.cwd(),
+        cwd: contextDirectory,
         getHttp: () => workspaceHttp,
         context,
     })));
-    Object.assign(tools, captureTools((server) => registerAppTools(server, { onDevProgress: writeDevProgress })));
+    Object.assign(tools, captureTools((server) => registerAppTools(server, {
+        onDevProgress: writeDevProgress,
+        environment: context.environment,
+    })));
     Object.assign(tools, captureTools((server) => registerDbGovernanceTools(server, {
         projectRef: context.projectRef || undefined,
         apiUrl: context.apiUrl || undefined,
@@ -525,14 +587,14 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
                         text: [
                             "⚠️ Project commands need a Management API context.",
                             "",
-                            "Provide one of these sources:",
-                            "  - --env <name> for .env.supacloud.<name>",
-                            "  - --env-file <path> for a file declaring SUPACLOUD_ENV",
-                            "  - SUPACLOUD_API_URL + SUPACLOUD_API_TOKEN",
-                            "  - SUPACLOUD_PROJECT_REF when the profile cannot infer it",
+                            "Quick setup (recommended):",
+                            `  1. ${preferredCommand} login`,
+                            `  2. ${preferredCommand} link`,
                             "",
-                            "SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY application profiles",
-                            "are accepted only by status and local commands.",
+                            "Or provide one of these explicit sources:",
+                            "  - -e / --env <name> for supacloud.json or .env.supacloud.<name>",
+                            "  - --env-file <path> for a file declaring SUPACLOUD_ENV",
+                            "  - SUPACLOUD_API_TOKEN (with supacloud.json, or SUPACLOUD_API_URL + SUPACLOUD_PROJECT_REF)",
                             "",
                             "Then retry commands such as:",
                             `  ${preferredCommand} project get`,
@@ -542,15 +604,15 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
                 ],
             }),
         };
-        for (const name of ["database", "auth", "oauth_clients", "storage", "edge_functions", "secrets", "frontend", "queue", "task_events", "scheduled_functions", "mutations", "diagnostics", "gateway", "branch", "release"]) {
+        for (const name of ["logs", "database", "auth", "oauth_clients", "storage", "edge_functions", "secrets", "frontend", "queue", "task_events", "scheduled_functions", "mutations", "diagnostics", "gateway", "branch", "release"]) {
             tools[name] = {
-                schema: { action: genericActionSchema },
+                schema: name === "logs" ? logsToolSchema : { action: genericActionSchema },
                 callback: async () => ({
                     isError: true,
                     content: [
                         {
                             type: "text" as const,
-                            text: `⚠️ This command requires Management API context. Run \`${preferredCommand} status\` to inspect current detection.`,
+                            text: `⚠️ This command requires Management API context. Run \`${preferredCommand} login\` (or \`${preferredCommand} status\` to inspect current detection).`,
                         },
                     ],
                 }),
@@ -593,7 +655,7 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
                     isError: true,
                     content: [{
                         type: "text" as const,
-                        text: `⚠️ Deploy requires Management API context. Run \`${preferredCommand} status\` to inspect current detection.`,
+                        text: `⚠️ Deploy requires Management API context. Run \`${preferredCommand} login\` and \`${preferredCommand} link\` (or \`${preferredCommand} status\` to inspect current detection).`,
                     }],
                 };
             },
@@ -606,13 +668,18 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
             projectRef: context.projectRef || undefined,
         })));
         Object.assign(tools, captureTools((server) => registerRemoteDevTools(server, {
-            cwd: process.cwd(),
+            cwd: contextDirectory,
             host: process.env.SUPACLOUD_DEV_HOST || context.host,
             sshUser: context.sshUser,
             sshPort: context.sshPort,
             sshKey: context.sshKey,
             projectRef: context.projectRef || undefined,
             environment: context.environment,
+        })));
+        Object.assign(tools, captureTools((server) => registerGraduationTools(server, {
+            cwd: contextDirectory,
+            projectRef: context.projectRef || undefined,
+            environmentVariables: context.environmentVariables,
         })));
         tools.setup_help = {
             schema: {},
@@ -624,16 +691,13 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
                         text: [
                             `⚠️ No project context found for ${preferredCommand}.`,
                             "",
-                            `${preferredCommand} remote tools require Management API credentials.`,
-                            "Provide one of these sources:",
+                            "Recommended interactive setup:",
+                            `  ${preferredCommand} login`,
+                            `  ${preferredCommand} link`,
                             "",
-                            "  1. Named environment file",
-                            "     supacloud --env test status",
-                            "",
-                            "  2. Explicit environment variables",
-                            "     SUPACLOUD_API_URL=https://your-project.example.com",
-                            "     SUPACLOUD_API_TOKEN=...",
-                            "     SUPACLOUD_PROJECT_REF=your-project-ref",
+                            "Or provide CI / file-based credentials:",
+                            `  ${preferredCommand} -e test status`,
+                            "  SUPACLOUD_API_URL=https://studio.example.com SUPACLOUD_API_TOKEN=... SUPACLOUD_PROJECT_REF=...",
                             "",
                             "Application SUPABASE_* profiles remain available to status and local commands.",
                             "",
@@ -664,52 +728,61 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
 
     const assign = (extra: ToolMap) => Object.assign(tools, extra);
 
+    const projectRef = context.projectRef || undefined;
     assign(captureTools((server) => registerUserProjectCliTools(server, http, {
-        projectRef: context.projectRef || undefined,
+        projectRef,
+    })));
+    assign(captureTools((server) => registerLogsShortcutTool(server, http, {
+        projectRef,
     })));
     const databaseTools = captureTools((server) => registerDatabaseTools(server, http, {
-        projectRef: context.projectRef || undefined,
+        projectRef,
         readOnly: context.readOnly,
     }));
     pushMigrations = databaseTools.database?.callback;
     assign(databaseTools);
     assign(captureTools((server) => registerRemoteDevTools(server, {
-        cwd: process.cwd(),
+        cwd: contextDirectory,
         host: process.env.SUPACLOUD_DEV_HOST || context.host,
         sshUser: context.sshUser,
         sshPort: context.sshPort,
         sshKey: context.sshKey,
-        projectRef: context.projectRef || undefined,
+        projectRef,
         environment: context.environment,
     })));
-    assign(captureTools((server) => registerAuthTools(server, http)));
-    assign(captureTools((server) => registerOAuthClientTools(server, http)));
-    assign(captureTools((server) => registerStorageTools(server, http)));
+    assign(captureTools((server) => registerAuthTools(server, http, { projectRef })));
+    assign(captureTools((server) => registerOAuthClientTools(server, http, { projectRef })));
+    assign(captureTools((server) => registerStorageTools(server, http, { projectRef })));
+    const scheduledEnv: NodeJS.ProcessEnv = { ...process.env, ...context.environmentVariables };
     const advancedTools = captureTools((server) => registerAdvancedTools(server, http, context.environmentVariables, {
         readOnly: context.readOnly,
+        projectRef,
+        cwd: contextDirectory,
     }));
     assign(advancedTools);
-    assign(captureTools((server) => registerScheduledFunctionTools(server, http, process.env, {
+    assign(captureTools((server) => registerScheduledFunctionTools(server, http, scheduledEnv, {
         readOnly: context.readOnly,
+        projectRef,
     })));
-    assign(captureTools((server) => registerMutationTools(server, http)));
+    assign(captureTools((server) => registerMutationTools(server, http, { projectRef })));
     assign(captureTools((server) => registerReleaseTools(server, http, {
-        projectRef: context.projectRef || undefined,
+        projectRef,
         applicationHttp,
         applicationOrigin: context.inferredSupabaseUrl || undefined,
     })));
-    assign(captureTools((server) => registerFrontendTools(server, http)));
+    assign(captureTools((server) => registerFrontendTools(server, http, { projectRef })));
     const applicationTools = captureTools((server) => registerApplicationTools(server, http));
     Object.assign(tools, captureTools((server) => registerAppTools(server, {
         getApplications: () => applicationTools.applications?.callback,
         onDevProgress: writeDevProgress,
-        projectRef: context.projectRef || undefined,
+        projectRef,
+        environment: context.environment,
         projectDeployment: args => runProjectDeployment(http, args),
     })));
     assign(captureTools((server) => registerDeployTools(server, http, {
         environment: context.environment,
-        projectRef: context.projectRef || undefined,
-        cwd: process.cwd(),
+        projectRef,
+        cwd: contextDirectory,
         environmentVariables: context.environmentVariables,
         application: context.applicationId ? {
             id: context.applicationId,
@@ -735,25 +808,113 @@ function createCliTools(context: ResolvedContext, confirmProduction?: string): T
     assign(captureTools((server) => registerQueueTools(server, http, {
         projectRef: context.projectRef || undefined,
     })));
+    assign(captureTools((server) => registerGraduationTools(server, {
+        http,
+        projectRef,
+        cwd: contextDirectory,
+        environmentVariables: context.environmentVariables,
+        pushMigrations,
+        deployFunction: advancedTools.edge_functions?.callback,
+    })));
 
     delete tools.platform;
     return authorizedToolMap(tools, context, confirmProduction);
 }
 
+const MANAGEMENT_INTERACTIVE_COMMANDS = new Set([
+    "project",
+    "logs",
+    "database",
+    "auth",
+    "oauth_clients",
+    "storage",
+    "edge_functions",
+    "scheduled_functions",
+    "mutations",
+    "release",
+    "secrets",
+    "frontend",
+    "gateway",
+    "branch",
+    "queue",
+    "applications",
+    "remote-dev",
+]);
+
+function requestsJsonOutput(args: string[]): boolean {
+    if (args.some((arg) => arg === "--format=json" || arg === "--json")) return true;
+    const idx = args.indexOf("--format");
+    return idx !== -1 && args[idx + 1] === "json";
+}
+
+function commandRequiresManagementContext(args: string[]): boolean {
+    const command = args[0] ?? "";
+    const action = args[1] ?? "";
+    if (!command) return false;
+    if (command === "deploy") return action !== "init";
+    if (command === "preview" || command === "ship") return action !== "preflight";
+    if (command === "env") return action === "pull";
+    if (command === "db") return args.includes("--remote");
+    return MANAGEMENT_INTERACTIVE_COMMANDS.has(command);
+}
+
+function commandRequiresProjectLink(args: string[]): boolean {
+    const command = args[0] ?? "";
+    const action = args[1] ?? "";
+    if (!commandRequiresManagementContext(args)) return false;
+    if (args.some((arg) => arg === "--ref" || arg.startsWith("--ref="))) return false;
+    if (command === "project" && action === "list") return false;
+    if (command === "edge_functions" && (action === "check" || action === "scaffold")) return false;
+    if (command === "storage" && action === "status") return false;
+    if (command === "applications") return false;
+    return true;
+}
+
+export function canPromptInteractively(input: {
+    args: string[];
+    envFile?: string;
+    isTty: boolean;
+    env: NodeJS.ProcessEnv;
+}): boolean {
+    if (!input.isTty) return false;
+    if (input.env.CI?.trim()) return false;
+    if (input.envFile) return false;
+    if (input.args.length === 0) return false;
+    if (input.args.includes("--help") || input.args.includes("-h") || input.args.includes("--version")) {
+        return false;
+    }
+    if (requestsJsonOutput(input.args)) return false;
+    return commandRequiresManagementContext(input.args);
+}
+
+async function confirmStderrPrompt(question: string): Promise<boolean> {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+        const answer = await new Promise<string>((resolvePrompt) => {
+            rl.question(question, (value) => resolvePrompt(value));
+        });
+        const normalized = answer.trim().toLowerCase();
+        return normalized === "" || normalized === "y" || normalized === "yes";
+    } finally {
+        rl.close();
+    }
+}
+
 async function main() {
     const rawArgs = process.argv.slice(2);
-    if (rawArgs.length === 1 && rawArgs[0] === "--version") {
+    if (rawArgs.length === 1 && (rawArgs[0] === "--version" || rawArgs[0] === "-v")) {
         console.log(packageMetadata.version);
         return;
     }
     const globalOptions = parseGlobalOptions(rawArgs);
     const args = globalOptions.args;
-    const contextDirectory = args[0] === "deploy"
+    const contextDirectory = ["deploy", "preview", "ship"].includes(args[0] ?? "")
         ? await findDeployConfigRoot(process.cwd(), globalOptions.environmentName)
-        : process.cwd();
-    const context = resolveSupaCloudContext(process.env, contextDirectory, {
+        : findProjectRoot(process.cwd(), globalOptions.environmentName);
+    let context = resolveSupaCloudContext(process.env, contextDirectory, {
         environmentName: globalOptions.environmentName,
         envFile: globalOptions.envFile,
+        allowMissingEnvironment: ["login", "logout", "link"].includes(args[0] ?? ""),
     });
     if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
         printHelp(context);
@@ -761,11 +922,66 @@ async function main() {
         return;
     }
 
-    const cliTools = createCliTools(context, globalOptions.confirmProduction);
-    if (args.length === 1 && !["ai", "supabase", "lite", "app", "db", "env", "workspace"].includes(args[0]) && cliTools[args[0]]) {
-        if ("action" in cliTools[args[0]].schema && args[0] !== "deploy") {
+    if (canPromptInteractively({
+        args,
+        envFile: globalOptions.envFile,
+        isTty: Boolean(process.stdin.isTTY && process.stderr.isTTY),
+        env: process.env,
+    })) {
+        if (context.credentialScope !== "management" || !context.apiUrl || !context.apiToken) {
+            if (await confirmStderrPrompt("Not logged in to SupaCloud. Log in now? [Y/n] ")) {
+                const loginResult = await runLoginAction({}, {
+                    cwd: contextDirectory,
+                    env: process.env,
+                    activeContext: context,
+                    selectedEnvironment: globalOptions.environmentName,
+                });
+                if (cliToolResultIsError(loginResult)) {
+                    process.exitCode = 1;
+                    return;
+                }
+                context = resolveSupaCloudContext(process.env, contextDirectory, {
+                    environmentName: globalOptions.environmentName,
+                    envFile: globalOptions.envFile,
+                    allowMissingEnvironment: true,
+                });
+            }
+        }
+        if (
+            context.credentialScope === "management"
+            && context.apiUrl
+            && context.apiToken
+            && !context.projectRef
+            && commandRequiresProjectLink(args)
+        ) {
+            if (await confirmStderrPrompt("No linked SupaCloud project found in this directory. Link one now? [Y/n] ")) {
+                const linkResult = await runLinkAction({}, {
+                    cwd: contextDirectory,
+                    env: process.env,
+                    activeContext: context,
+                    selectedEnvironment: globalOptions.environmentName,
+                });
+                if (!cliToolResultIsError(linkResult)) {
+                    context = resolveSupaCloudContext(process.env, contextDirectory, {
+                        environmentName: globalOptions.environmentName,
+                        envFile: globalOptions.envFile,
+                        allowMissingEnvironment: true,
+                    });
+                }
+            }
+        }
+    }
+
+    const cliTools = createCliTools(
+        context,
+        contextDirectory,
+        globalOptions.environmentName,
+        globalOptions.confirmProduction,
+    );
+    if (args.length === 1 && !["ai", "supabase", "lite", "app", "db", "env", "workspace", "completion"].includes(args[0]) && cliTools[args[0]]) {
+        if ("action" in cliTools[args[0]].schema && !["deploy", "dev", "preview", "ship"].includes(args[0])) {
             if (context.credentialScope !== "management" || !context.apiUrl || !context.apiToken) {
-                console.error(`This command requires Management API context. Run \`${preferredCommand} status\` to inspect current detection.`);
+                console.error(`This command requires Management API context. Run \`${preferredCommand} login\` (or \`${preferredCommand} status\` to inspect current detection).`);
                 process.exitCode = 1;
                 return;
             }

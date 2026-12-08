@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { apiClient } from "$lib/api";
-  import { Save, RefreshCw, Bot, Key, Globe, Cpu, CheckCircle, AlertTriangle } from "lucide-svelte";
+  import { Save, RefreshCw, Bot, Key, Globe, Cpu, CheckCircle, AlertTriangle, Terminal, Trash2, Shield } from "lucide-svelte";
   import { t } from "svelte-i18n";
 
   interface SettingItem {
@@ -11,6 +11,19 @@
     is_secret: boolean;
     configured: boolean;
     updated_at: string;
+  }
+
+  interface CliSessionItem {
+    id: string;
+    username: string;
+    scope: "admin" | "project";
+    project_ref: string | null;
+    label: string;
+    created_at: string;
+    last_seen_at: string;
+    expires_at: string;
+    revoked_at: string | null;
+    active: boolean;
   }
 
   // Form state
@@ -26,6 +39,12 @@
   let testResult = $state<{ ok: boolean; message: string } | null>(null);
   let saveSuccess = $state(false);
   let loadError = $state("");
+
+  // CLI sessions state
+  let cliSessions = $state<CliSessionItem[]>([]);
+  let cliSessionsLoading = $state(false);
+  let cliSessionsError = $state("");
+  let revokingSessionId = $state<string | null>(null);
     
   // Preset providers
   const PROVIDERS = [
@@ -117,7 +136,57 @@
     aiModel = provider.model;
   }
 
-  onMount(loadSettings);
+  async function loadCliSessions() {
+    cliSessionsLoading = true;
+    cliSessionsError = "";
+    try {
+      const response = await fetch("/auth/cli/sessions", {
+        method: "GET",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const res = await response.json() as { sessions?: CliSessionItem[] };
+      cliSessions = Array.isArray(res.sessions) ? res.sessions : [];
+    } catch (error: unknown) {
+      cliSessionsError = error instanceof Error ? error.message : String(error);
+    } finally {
+      cliSessionsLoading = false;
+    }
+  }
+
+  async function revokeCliSession(id: string) {
+    if (revokingSessionId) return;
+    revokingSessionId = id;
+    cliSessionsError = "";
+    try {
+      const response = await fetch(`/auth/cli/sessions/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      await loadCliSessions();
+    } catch (error: unknown) {
+      cliSessionsError = error instanceof Error ? error.message : String(error);
+    } finally {
+      revokingSessionId = null;
+    }
+  }
+
+  function formatTimestamp(iso: string): string {
+    const parsed = new Date(iso);
+    return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString();
+  }
+
+  onMount(() => {
+    void loadSettings();
+    void loadCliSessions();
+  });
 </script>
 
 <div class="max-w-3xl mx-auto space-y-8">
@@ -247,4 +316,88 @@
       </div>
     {/if}
   {/if}
+
+  <!-- CLI Sessions Management -->
+  <div class="pt-4 border-t space-y-5">
+    <div class="flex items-start justify-between gap-4">
+      <div>
+        <h3 class="text-xl font-bold flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-md">
+            <Terminal size={18} class="text-white" />
+          </div>
+          {$t("PlatformSettings.cli_sessions_title") || "CLI 登录会话"}
+        </h3>
+        <p class="text-sm text-muted-foreground mt-1.5">
+          {$t("PlatformSettings.cli_sessions_desc") || "查看并管理通过 `supacloud login` 或 `supacloud-admin login` 签发的长期访问会话，支持一键吊销。"}
+        </p>
+      </div>
+      <button
+        type="button"
+        onclick={loadCliSessions}
+        disabled={cliSessionsLoading}
+        class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border hover:bg-muted/50 transition-all disabled:opacity-50"
+      >
+        <RefreshCw size={14} class={cliSessionsLoading ? "animate-spin" : ""} />
+        {$t("PlatformSettings.cli_sessions_refresh") || "刷新"}
+      </button>
+    </div>
+
+    {#if cliSessionsError}
+      <div class="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+        {cliSessionsError}
+      </div>
+    {/if}
+
+    <div class="rounded-2xl border bg-card shadow-sm overflow-hidden">
+      {#if cliSessionsLoading && cliSessions.length === 0}
+        <div class="flex items-center justify-center py-10 text-sm text-muted-foreground">
+          <RefreshCw size={16} class="animate-spin mr-2" />
+          {$t("PlatformSettings.cli_sessions_loading") || "正在加载 CLI 会话..."}
+        </div>
+      {:else if cliSessions.length === 0}
+        <div class="py-10 px-6 text-center text-sm text-muted-foreground">
+          {$t("PlatformSettings.cli_sessions_empty") || "暂无已记录的 CLI 会话。"}
+        </div>
+      {:else}
+        <div class="divide-y">
+          {#each cliSessions as session (session.id)}
+            <div class="p-4 flex items-center justify-between gap-4">
+              <div class="min-w-0 space-y-1">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="font-semibold text-sm truncate">
+                    {session.label || session.username || "CLI Session"}
+                  </span>
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full {session.scope === 'admin' ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'}">
+                    <Shield size={11} />
+                    {session.scope === "admin" ? "admin" : `project: ${session.project_ref ?? "-"}`}
+                  </span>
+                  <span class="px-2 py-0.5 text-[11px] font-medium rounded-full {session.active ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-zinc-500/10 text-zinc-500'}">
+                    {session.active
+                      ? ($t("PlatformSettings.cli_session_active") || "有效")
+                      : ($t("PlatformSettings.cli_session_revoked") || "已吊销")}
+                  </span>
+                </div>
+                <div class="text-xs text-muted-foreground flex flex-wrap gap-x-4 gap-y-1">
+                  <span>{$t("PlatformSettings.cli_session_user") || "用户"}: {session.username}</span>
+                  <span>{$t("PlatformSettings.cli_session_last_seen") || "最近使用"}: {formatTimestamp(session.last_seen_at)}</span>
+                  <span>{$t("PlatformSettings.cli_session_expires") || "到期时间"}: {formatTimestamp(session.expires_at)}</span>
+                </div>
+              </div>
+              {#if session.active}
+                <button
+                  type="button"
+                  onclick={() => revokeCliSession(session.id)}
+                  disabled={revokingSessionId === session.id}
+                  class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-destructive/30 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50"
+                >
+                  <Trash2 size={13} />
+                  {$t("PlatformSettings.cli_session_revoke") || "吊销"}
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </div>
 </div>

@@ -78,14 +78,16 @@ Seed data for the agent path belongs in a forward migration. `supabase/seed.sql`
 remains the existing operator replay file used by migrate and reset. It is not
 a second ledger and it is not permission to run arbitrary SQL.
 
-`migrate`, `complete`, `db check`, `db reset` and `auth create-user` open the
-project database themselves, and opening it takes the data-directory lock. They
-fail with `database data directory is already in use` while `start` holds it,
-which is the one-process-per-database rule, not a defect. Stop the Lite process
-before running them, and read the handoff `next` list as work for the stopped
-window rather than for the running server. The anon key is derived from the
-project secrets and the URL from the same `--host`/`--port` flags, so both
-survive the restart.
+`migrate`, `complete`, `db check`, `db reset`, `gen types`, `inspect`, `auth create-user`, and
+`auth dev-tokens` automatically route over the authenticated Loopback Control RPC
+(`/_supacloud/control/rpc`, discovered via `.supacloud-lite/control.json`) when a
+local `supacloud-lite start` or `supacloud-lite dev` process is running on that
+data directory, refreshing the schema cache in-process without needing to stop
+and restart the server. Offline commands that still open the database directly
+(`db diff`, `db pull`, `snapshot`) enforce the exclusive data-directory lock and
+fail with `database data directory is already in use` while `start`/`dev` holds
+it. The anon key is derived from the project secrets and the URL from the same
+`--host`/`--port` flags, so both survive restarts.
 
 ## RLS completion
 

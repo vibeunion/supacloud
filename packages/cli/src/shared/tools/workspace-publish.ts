@@ -53,8 +53,10 @@ export async function runWorkspacePublish(
     if (target.project_ref !== context.projectRef) {
         return reject("The planned project ref does not match the active Management API profile.");
     }
-    if (!await workspaceTracksFile(root, `${site.root}/supacloud.json`)) {
-        return reject("The site-local supacloud.json must be tracked in HEAD.");
+    const hasJsonConfig = await workspaceTracksFile(root, `${site.root}/supacloud.json`);
+    const hasJsoncConfig = !hasJsonConfig && await workspaceTracksFile(root, `${site.root}/supacloud.jsonc`);
+    if (!hasJsonConfig && !hasJsoncConfig) {
+        return reject("The site-local supacloud.json (or supacloud.jsonc) must be tracked in HEAD.");
     }
     const buildCommand = site.tasks.find(task => task.kind === "build")?.command;
     if (!buildCommand) return reject("The selected frontend lacks a planned build command.");

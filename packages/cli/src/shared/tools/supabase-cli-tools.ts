@@ -464,8 +464,7 @@ function missingMigrationContextResult() {
             type: "text" as const,
             text: [
                 "⚠️ Remote migration push requires SupaCloud Management API context.",
-                "Provide SUPACLOUD_API_URL + SUPACLOUD_API_TOKEN.",
-                "Also pass --ref or set SUPACLOUD_PROJECT_REF when the project ref cannot be inferred from the URL.",
+                "Run `supacloud login` and `supacloud link` first (or set SUPACLOUD_API_TOKEN with --ref).",
                 "The Management token is sent only to the SupaCloud Management API and is never forwarded to the official CLI.",
             ].join("\n"),
         }],
@@ -487,7 +486,7 @@ function missingProjectRefResult() {
         isError: true,
         content: [{
             type: "text" as const,
-            text: "⚠️ Remote migration push requires a project ref. Pass --ref or set SUPACLOUD_PROJECT_REF.",
+            text: "⚠️ Remote migration push requires a project ref. Run `supacloud link` or pass --ref <project-ref>.",
         }],
     };
 }

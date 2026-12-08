@@ -21,8 +21,11 @@ COPY packages/management-api ./packages/management-api
 COPY packages/delivery ./packages/delivery
 COPY packages/db ./packages/db
 COPY packages/contracts ./packages/contracts
+COPY scripts/copy-dual-declarations.mjs ./scripts/copy-dual-declarations.mjs
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_executor.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_executor.sh
 COPY --chmod=0755 scripts/lib/postgres_major_upgrade_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_provider.sh
+COPY --chmod=0644 scripts/lib/postgres_major_upgrade_evidence.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_evidence.sh
+COPY --chmod=0755 scripts/lib/postgres_major_upgrade_docker_provider.sh /opt/supacloud/scripts/lib/postgres_major_upgrade_docker_provider.sh
 
 WORKDIR /app/packages/management-api
 
@@ -30,9 +33,6 @@ WORKDIR /app/packages/management-api
 RUN cd /app/packages/contracts && bun install --frozen-lockfile && bun run build
 RUN cd /app/packages/db && bun install --frozen-lockfile && bun run build
 RUN bun install --frozen-lockfile
-
-# Build management API
-RUN bun run build
 
 EXPOSE 9090
 

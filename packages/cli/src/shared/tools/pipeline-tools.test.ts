@@ -67,3 +67,16 @@ test("pipeline connect writes an executable GitLab CI workflow", async () => {
     expect(workflow).toContain("npx @supacloud/cli deploy");
     await expect(connectPipeline({ root, provider: "gitlab", write: true })).rejects.toThrow("Refusing to overwrite");
 });
+
+test("pipeline connect reads build settings from supacloud.jsonc", async () => {
+    const root = await mkdtemp(join(tmpdir(), "supacloud-pipeline-jsonc-"));
+    roots.push(root);
+    await writeFile(join(root, "supacloud.jsonc"), `{
+      // Frontend settings
+      "frontend": { "buildCommand": "vite build", "outputDirectory": "build", },
+    }\n`);
+    const result = await connectPipeline({ root, provider: "github", format: "json" });
+    expect(JSON.parse(result.content[0].text)).toMatchObject({
+        detected: { build_command: "vite build", output_directory: "build" },
+    });
+});

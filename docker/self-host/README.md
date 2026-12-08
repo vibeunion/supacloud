@@ -208,6 +208,29 @@ If you enabled pgsodium on a fresh volume and need to disable it:
 
 **Important**: Once pgsodium has been initialized, encrypted data (including Vault secrets) depends on the original key. Starting over with a new volume means that data is lost. If you need to keep existing data, do **not** remove the volume. Instead, keep the same `PGSODIUM_KEY` or `PGSODIUM_KEY_FILE` value and simply stop using the `pgsodium` and `vault` schemas. The extension stays loaded in `shared_preload_libraries` until you rebuild PostgreSQL with `ENABLE_PGSODIUM=false` on a fresh volume.
 
+## PostgreSQL major upgrade (opt-in)
+
+The Management API can run the Docker provider for a logical PostgreSQL major
+upgrade, for example 18 to 19. This is opt-in because it mounts the Docker
+socket into the Management container, which is root-equivalent. The default
+stack does not include the override and keeps the socket out of the container.
+
+1. Record a measured evidence receipt and keep it root-owned with mode `0600`.
+2. Set `SUPACLOUD_POSTGRES_MAJOR_UPGRADE_EVIDENCE_HOST_FILE` in `.env` to that
+   file, and optionally `SUPACLOUD_PG_UPGRADE_BACKUP_DIR`.
+3. Start with both Compose files:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.major-upgrade.yml up -d --build
+```
+
+4. Run the upgrade through the Management API so backup, approval, fencing and
+   the rollback journal are recorded. The provider never deletes a volume;
+   rollback switches `docker-compose.override.yml` back to the source image and
+   volume. Keep starting the stack with both Compose files during the rollback
+   window so the Management container retains provider access. See
+   [PostgreSQL major upgrade](../../docs/postgres-major-upgrade.md).
+
 ## Frontend release activation: unresolved `outcome_unknown` recovery
 
 Management refuses to open its listener while any frontend release activation mutation is still unresolved (`pending`, `running`, `failed_retryable`, or `outcome_unknown`). Startup first drains every automatically recoverable row; only rows whose outcome cannot be proven remain. Because the Compose service uses `restart: unless-stopped`, an unresolved `outcome_unknown` row keeps the container in a restart loop. This is an intentional fail-closed gate: the platform cannot prove whether the gateway route was switched, so it refuses to serve rather than risk split-brain route authority.

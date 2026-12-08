@@ -21,6 +21,7 @@ import { loadSupabaseProject } from './runtime/node/project.js'
 import {
   createProjectBackend,
   loadProjectBindings,
+  reloadProjectFunctions,
   assertResetPathsSafe,
   ensureProjectSecrets,
   mintProjectKeys,
@@ -32,11 +33,12 @@ import {
   type ProjectRuntimeOptions,
 } from './project-runtime.js'
 import { createSnapshot, restoreSnapshot } from './snapshot.js'
-import { runZModelCatalogSync, startDevWatchLoop } from './dev-watch.js'
+import { runZModelCatalogSync, startDevWatchLoop, syncDatabaseTypes } from './dev-watch.js'
 import { AppHostOrchestrator, loadAppHostManifest } from './apphost.js'
 import { migratePgliteDataDir } from './runtime/db/pglite-migration.js'
 import { waitForShutdown } from './shutdown.js'
-import { createLocalAuthUser } from './auth-cli.js'
+import { createDevAuthTokens, createLocalAuthUser } from './auth-cli.js'
+import { tryControlRpc } from './control-rpc.js'
 import { buildVersionMatrix } from './compat-matrix.js'
 import { formatImportReport, runSupabaseImport } from './import-lab.js'
 import {
@@ -61,6 +63,8 @@ interface CliOptions extends ProjectRuntimeOptions {
   studio?: boolean
   apphost?: boolean
   apphostFile?: string
+  typesOutput?: string
+  devUsers?: string[]
   production: boolean
   externalAuthProxyIssuer?: string
   email?: string
@@ -94,7 +98,10 @@ function parseArgs(argv: string[]): CliOptions {
   }
 
   for (let index: number = 0; index < args.length; index++) {
-    const argument = args[index]!
+    const rawArgument = args[index]!
+    const argument = rawArgument.startsWith('--')
+      ? `--${rawArgument.slice(2).replaceAll('_', '-')}`
+      : rawArgument
     const next = () => {
       const value = args[++index]
       if (!value) throw new Error(`missing value for ${argument}`)
@@ -141,9 +148,14 @@ function parseArgs(argv: string[]): CliOptions {
     else if (argument === '--studio') options.studio = true
     else if (argument === '--apphost') {
       options.apphost = true
-      const nextArg = args[0]
-      if (nextArg && !nextArg.startsWith('-')) options.apphostFile = resolve(args.shift()!)
+      const nextArg = args[index + 1]
+      if (nextArg && !nextArg.startsWith('-')) {
+        options.apphostFile = resolve(nextArg)
+        index += 1
+      }
     }
+    else if (argument === '--types-output') options.typesOutput = resolve(next())
+    else if (argument === '--users') options.devUsers = commaSeparated(next())
     else if (argument === '--production') options.production = true
     else if (argument === '--email') options.email = next()
     else if (argument === '--password-stdin') options.passwordStdin = true
@@ -170,6 +182,9 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
   if (options.command !== 'auth' && (options.email !== undefined || options.passwordStdin || options.emailConfirm)) {
     throw new Error('--email, --password-stdin and --email-confirm are only supported by auth create-user')
+  }
+  if (options.command !== 'auth' && options.devUsers !== undefined) {
+    throw new Error('--users is only supported by auth dev-tokens')
   }
   if (options.sourceDir && options.command !== 'import') throw new Error('--from is only valid with import')
   if (options.reportPath && options.command !== 'import') throw new Error('--report is only valid with import')
@@ -200,14 +215,28 @@ async function main(): Promise<void> {
   }
 
   if (options.command === 'auth') {
-    if (options.positionals.length !== 1 || options.positionals[0] !== 'create-user') {
-      throw new Error('usage: auth create-user --email <email> --password-stdin [--email-confirm] [--json]')
+    if (options.positionals.length === 1 && options.positionals[0] === 'create-user') {
+      const user = await createLocalAuthUser(options)
+      await writeStandardOutput(options.json
+        ? `${JSON.stringify(user, null, 2)}\n`
+        : `Created Auth user ${user.id} (${user.email}); email confirmed: ${user.email_confirmed ? 'yes' : 'no'}\n`)
+      return
     }
-    const user = await createLocalAuthUser(options)
-    await writeStandardOutput(options.json
-      ? `${JSON.stringify(user, null, 2)}\n`
-      : `Created Auth user ${user.id} (${user.email}); email confirmed: ${user.email_confirmed ? 'yes' : 'no'}\n`)
-    return
+    if (options.positionals.length === 1 && options.positionals[0] === 'dev-tokens') {
+      const tokens = await createDevAuthTokens({ ...options, users: options.devUsers })
+      if (options.json) {
+        await writeStandardOutput(`${JSON.stringify(tokens, null, 2)}\n`)
+      } else {
+        const lines = [
+          `Development Auth tokens (${tokens.url}):`,
+          `  anon_token: ${tokens.anon_token}`,
+          ...tokens.users.map((u) => `  ${u.label} (${u.email}): ${u.access_token}`),
+        ]
+        await writeStandardOutput(`${lines.join('\n')}\n`)
+      }
+      return
+    }
+    throw new Error('usage: auth create-user --email <email> --password-stdin [--email-confirm] [--json] | auth dev-tokens [--users userA,userB,admin] [--json]')
   }
 
   if (options.command === 'version' || options.command === '--version') {
@@ -258,6 +287,20 @@ async function main(): Promise<void> {
     if (options.positionals[0] && options.positionals[0] !== 'types' && options.positionals[0] !== 'typescript') {
       throw new Error(`unknown gen subcommand: ${options.positionals[0]}`)
     }
+    const writeOrPrintTypes = async (source: string) => {
+      if (options.output) {
+        await mkdir(dirname(options.output), { recursive: true })
+        await writeFile(options.output, source)
+        await writeStandardOutput(`Wrote ${options.output}\n`)
+      } else await writeStandardOutput(source)
+    }
+    if (!options.memory) {
+      const rpc = await tryControlRpc<{ source: string }>(paths, 'gen_types')
+      if (rpc.routed) {
+        await writeOrPrintTypes(rpc.data.source)
+        return
+      }
+    }
     const project = await createProjectBackend({
       ...options,
       applyMigrations: false,
@@ -270,11 +313,7 @@ async function main(): Promise<void> {
     })
     try {
       const source = await generateTypes(project.backend.db, 'public')
-      if (options.output) {
-        await mkdir(dirname(options.output), { recursive: true })
-        await writeFile(options.output, source)
-        await writeStandardOutput(`Wrote ${options.output}\n`)
-      } else await writeStandardOutput(source)
+      await writeOrPrintTypes(source)
     } finally {
       await project.backend.close()
     }
@@ -282,6 +321,13 @@ async function main(): Promise<void> {
   }
 
   if (options.command === 'inspect') {
+    if (!options.memory) {
+      const rpc = await tryControlRpc<{ tables: Awaited<ReturnType<typeof inspectDb>> }>(paths, 'inspect')
+      if (rpc.routed) {
+        await printInspection(rpc.data.tables)
+        return
+      }
+    }
     const project = await createProjectBackend({
       ...options,
       applyMigrations: false,
@@ -364,6 +410,34 @@ async function main(): Promise<void> {
   }
 
   if (options.command === 'migrate' || options.command === 'status') {
+    const printMigrationResult = async (
+      applied: { version: string; name: string | null }[],
+      bindingAttestation: unknown,
+    ) => {
+      if (options.json) {
+        await writeStandardOutput(`${JSON.stringify({
+          schema: 'supacloud.lite-migrations.v1', command: options.command,
+          applied, binding_attestation: bindingAttestation ?? null,
+        }, null, 2)}\n`)
+        return
+      }
+      const output = options.command === 'migrate'
+        ? `${applied.length} migration(s) applied.`
+        : applied.length === 0
+          ? 'no migrations applied'
+          : applied.map((migration) => `${migration.version}  ${migration.name ?? ''}`).join('\n')
+      await writeStandardOutput(`${output}\n`)
+    }
+    if (!options.memory) {
+      const rpc = await tryControlRpc<{
+        applied: { version: string; name: string | null }[]
+        binding_attestation?: unknown
+      }>(paths, options.command === 'migrate' ? 'migrate' : 'status')
+      if (rpc.routed) {
+        await printMigrationResult(rpc.data.applied, rpc.data.binding_attestation)
+        return
+      }
+    }
     const project = await createProjectBackend({
       ...options,
       applyMigrations: options.command === 'migrate',
@@ -377,19 +451,7 @@ async function main(): Promise<void> {
     })
     try {
       const applied = await project.backend.db.listAppliedMigrations()
-      if (options.json) {
-        await writeStandardOutput(`${JSON.stringify({
-          schema: 'supacloud.lite-migrations.v1', command: options.command,
-          applied, binding_attestation: project.bindingAttestation ?? null,
-        }, null, 2)}\n`)
-        return
-      }
-      const output = options.command === 'migrate'
-        ? `${applied.length} migration(s) applied.`
-        : applied.length === 0
-          ? 'no migrations applied'
-          : applied.map((migration) => `${migration.version}  ${migration.name ?? ''}`).join('\n')
-      await writeStandardOutput(`${output}\n`)
+      await printMigrationResult(applied, project.bindingAttestation)
     } finally {
       await project.backend.close()
     }
@@ -421,7 +483,55 @@ async function main(): Promise<void> {
   let watchHandle: { close(): void } | null = null
   if (options.command === 'dev') {
     await runZModelCatalogSync({ projectDir: paths.projectDir, log })
-    watchHandle = startDevWatchLoop({ projectDir: paths.projectDir, log })
+    if (options.typesOutput || existsSync(join(paths.projectDir, 'supabase', 'migrations'))) {
+      await syncDatabaseTypes({
+        db: project.backend.db,
+        projectDir: paths.projectDir,
+        outputPath: options.typesOutput,
+        log,
+      })
+    }
+    const reloadFunctionsAndLog = async () => {
+      const names = await reloadProjectFunctions(project)
+      log(`[dev] reloaded edge functions (${names.length ? names.join(', ') : 'none'})`)
+    }
+    watchHandle = startDevWatchLoop({
+      projectDir: paths.projectDir,
+      log,
+      onFunctionsChanged: reloadFunctionsAndLog,
+      onConfigChanged: reloadFunctionsAndLog,
+      onMigrationsChanged: async () => {
+        const config = loadProjectConfig(paths.projectDir, process.env, project.config.lite.runtimeMode)
+        const bindings = await loadProjectBindings(paths.projectDir, config)
+        const loaded = await loadSupabaseProject(paths.projectDir, {
+          enabled: config.seed.enabled,
+          paths: config.seed.paths,
+          bindings,
+        })
+        const applied = await project.backend.migrate(loaded.migrations, loaded.seedSql)
+        project.backend.db.invalidateSchemaCache()
+        if (applied.length > 0) {
+          log(`[dev] applied ${applied.length} migration(s): ${applied.join(', ')}`)
+        }
+        await syncDatabaseTypes({
+          db: project.backend.db,
+          projectDir: paths.projectDir,
+          outputPath: options.typesOutput,
+          log,
+        })
+        const moduleFile = options.moduleFile ?? join(paths.projectDir, 'supabase', 'db', 'modules.ts')
+        if (existsSync(moduleFile)) {
+          try {
+            const check = await checkDatabaseModules({ moduleFile, executor: checkExecutor(project) })
+            if (!check.ok) {
+              log(`[dev] soft db-check warning:\n${formatDatabaseModuleCheck(check).trimEnd()}`)
+            }
+          } catch (err) {
+            log(`[dev] soft db-check warning: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+      },
+    })
   }
   const shutdown = waitForShutdown(async () => {
     watchHandle?.close()
@@ -525,6 +635,13 @@ async function writeCompletion(completion: RlsCompletion, json: boolean): Promis
 async function runCompleteCommand(options: CliOptions): Promise<void> {
   const paths = resolveProjectPaths(options)
   const moduleFile = options.moduleFile ?? join(paths.projectDir, 'supabase', 'db', 'modules.ts')
+  if (!options.memory) {
+    const rpc = await tryControlRpc<{ completion: RlsCompletion }>(paths, 'complete', { moduleFile })
+    if (rpc.routed) {
+      await writeCompletion(rpc.data.completion, options.json)
+      return
+    }
+  }
   let ownedTableCount = 0
   try {
     const modules = await loadDatabaseModules(moduleFile)
@@ -567,6 +684,13 @@ async function runDbCommand(options: CliOptions): Promise<void> {
       throw new Error('db reset refuses the s3 storage backend because remote objects cannot be deleted atomically')
     }
     await assertResetPathsSafe(paths)
+    if (!options.memory) {
+      const rpc = await tryControlRpc<{ appliedCount: number }>(paths, 'db_reset')
+      if (rpc.routed) {
+        await writeStandardOutput(`reset complete: ${rpc.data.appliedCount} migration(s) applied\n`)
+        return
+      }
+    }
     await assertDataDirUnlocked(paths.dataDir)
     if (paths.dataDir) await rm(paths.dataDir, { recursive: true, force: true })
     await rm(paths.storageDir, { recursive: true, force: true })
@@ -656,6 +780,14 @@ async function runDbCommand(options: CliOptions): Promise<void> {
 
   if (subcommand === 'check') {
     const moduleFile = options.moduleFile ?? join(paths.projectDir, 'supabase', 'db', 'modules.ts')
+    if (!options.memory) {
+      const rpc = await tryControlRpc<{ ok: boolean; formatted: string }>(paths, 'db_check', { moduleFile })
+      if (rpc.routed) {
+        await writeStandardOutput(rpc.data.formatted)
+        if (!rpc.data.ok) throw new Error('db check found error-level issues')
+        return
+      }
+    }
     const project = await openCheckBackend(options)
     try {
       const result = await checkDatabaseModules({ moduleFile, executor: checkExecutor(project) })
@@ -966,7 +1098,8 @@ Commands:
   status                list applied migrations
   keys                  print the anon key
   keys --service-role   operator-only privileged key; never pass it to an agent
-  auth create-user      create a local Auth user while the project server is stopped
+  auth create-user      create a local Auth user (live via Control RPC when running)
+  auth dev-tokens       mint dev-only authenticated JWTs for userA/userB/admin (non-strict only)
   gen types             emit Supabase-shaped TypeScript database types
   db reset              reset initialized database/storage and re-run migrations
   db diff               print schema changes outside migrations
@@ -1012,6 +1145,8 @@ Options:
       --json              agent handoff for start/keys; JSON for doctor/migrate/status/auth/complete
       --studio            print Local Studio dashboard URL for dev/start (loopback only)
       --apphost [file]    start multi-process AppHost services from supacloud.apphost.json
+      --types-output <p>  dev: write regenerated database.types.ts to this path
+      --users <list>      auth dev-tokens: comma-separated persona labels (default userA,userB,admin)
       --from <dir>        import: Supabase project directory to read
       --report <file>     import: also write the JSON report to this path
       --email <email>     auth create-user: account email

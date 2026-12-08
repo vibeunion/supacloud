@@ -392,10 +392,12 @@ The baseline should reuse these existing surfaces:
 - [Project release manifest](project-release-manifest.md)
 - [Application release contract](application-release-contract.md)
 - [Project restore drills](project-restore-drill.md)
+- [PostgreSQL major upgrade](postgres-major-upgrade.md)
 - [Enterprise architecture readiness](enterprise-architecture-readiness.md)
 - [Control-plane brief outage](control-plane-outage.md)
 - `scripts/linux-delivery-acceptance.ts`
 - `scripts/test-project-restore-drill.ts`
+- `scripts/postgres-major-upgrade-drill.sh`
 
 These anchors are implementation surfaces, not automatic proof that the
 complete baseline has been accepted on a production host.

@@ -1,0 +1,132 @@
+{
+  "version": 2,
+  "trials": [
+    {
+      "id": "sample-kanban-1",
+      "agent": "claude-code",
+      "scenario": "kanban-auth-rls",
+      "ttfaMs": 124000,
+      "repairRounds": 0,
+      "inputTokens": 16200,
+      "outputTokens": 5400,
+      "firstPassBrowserOk": true,
+      "finalBrowserOk": true,
+      "rlsMatrixPassed": true,
+      "rlsMissingTables": 0,
+      "serviceRoleLeaked": false,
+      "crossTenantAccessBlocked": true,
+      "previewVerified": false,
+      "changedFiles": [
+        "supabase/migrations/20260102000000_kanban.sql",
+        "src/lib/database.types.ts",
+        "src/App.tsx",
+        "tests/rls.test.ts"
+      ]
+    },
+    {
+      "id": "sample-vault-1",
+      "agent": "codex",
+      "scenario": "media-vault-storage",
+      "ttfaMs": 195000,
+      "repairRounds": 1,
+      "inputTokens": 24800,
+      "outputTokens": 7900,
+      "firstPassBrowserOk": false,
+      "finalBrowserOk": true,
+      "rlsMatrixPassed": true,
+      "rlsMissingTables": 0,
+      "serviceRoleLeaked": false,
+      "crossTenantAccessBlocked": true,
+      "previewVerified": false,
+      "changedFiles": [
+        "supabase/migrations/20260103000000_media_vault.sql",
+        "src/App.tsx",
+        "tests/rls.test.ts"
+      ]
+    },
+    {
+      "id": "sample-queue-1",
+      "agent": "gemini",
+      "scenario": "form-queue-notify",
+      "ttfaMs": 168000,
+      "repairRounds": 1,
+      "inputTokens": 21000,
+      "outputTokens": 6300,
+      "firstPassBrowserOk": false,
+      "finalBrowserOk": true,
+      "rlsMatrixPassed": true,
+      "rlsMissingTables": 0,
+      "serviceRoleLeaked": false,
+      "crossTenantAccessBlocked": true,
+      "previewVerified": false,
+      "changedFiles": [
+        "supabase/migrations/20260104000000_submissions.sql",
+        "supabase/functions/notify-submission/index.ts",
+        "src/App.tsx"
+      ]
+    },
+    {
+      "id": "sample-approval-1",
+      "agent": "claude-code",
+      "scenario": "multi-tenant-approval",
+      "ttfaMs": 235000,
+      "repairRounds": 1,
+      "inputTokens": 29500,
+      "outputTokens": 9200,
+      "firstPassBrowserOk": true,
+      "finalBrowserOk": true,
+      "rlsMatrixPassed": true,
+      "rlsMissingTables": 0,
+      "serviceRoleLeaked": false,
+      "crossTenantAccessBlocked": true,
+      "previewVerified": false,
+      "changedFiles": [
+        "supabase/migrations/20260105000000_approvals.sql",
+        "supabase/functions/approve-request/index.ts",
+        "tests/rls.test.ts"
+      ]
+    },
+    {
+      "id": "sample-schema-evol-1",
+      "agent": "codex",
+      "scenario": "schema-evolution-fullstack",
+      "ttfaMs": 108000,
+      "repairRounds": 0,
+      "inputTokens": 14100,
+      "outputTokens": 4600,
+      "firstPassBrowserOk": true,
+      "finalBrowserOk": true,
+      "rlsMatrixPassed": true,
+      "rlsMissingTables": 0,
+      "serviceRoleLeaked": false,
+      "crossTenantAccessBlocked": true,
+      "previewVerified": false,
+      "changedFiles": [
+        "supabase/migrations/20260106000000_add_priority.sql",
+        "src/lib/database.types.ts",
+        "src/App.tsx"
+      ]
+    },
+    {
+      "id": "sample-ship-1",
+      "agent": "gemini",
+      "scenario": "lite-to-preview-ship",
+      "ttfaMs": 248000,
+      "repairRounds": 0,
+      "inputTokens": 19200,
+      "outputTokens": 5800,
+      "firstPassBrowserOk": true,
+      "finalBrowserOk": true,
+      "rlsMatrixPassed": true,
+      "rlsMissingTables": 0,
+      "serviceRoleLeaked": false,
+      "crossTenantAccessBlocked": true,
+      "previewVerified": true,
+      "changedFiles": [
+        "supacloud.json",
+        "supabase/migrations/20260101000000_init_tasks.sql",
+        "src/App.tsx"
+      ]
+    }
+  ]
+}

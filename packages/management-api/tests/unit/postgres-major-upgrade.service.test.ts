@@ -4,6 +4,7 @@ import {
   buildPostgresMajorUpgradePlan,
   buildPostgresUpgradeScopeSnapshot,
   canTransitionPostgresUpgrade,
+  hasCompletePostgresUpgradePreflightEvidence,
   normalizePostgresMajor,
   parsePostgresUpgradeScopeDatabases,
   publicPostgresUpgradeStatus,
@@ -41,6 +42,23 @@ describe("PostgreSQL major upgrade workflow", () => {
       { id: "backup", status: "fail", message: "No readable full backup" },
       { id: "disk", status: "unknown", message: "Cannot inspect target volume" },
     ])).toEqual({ ready: false, blockers: ["backup", "disk"], warnings: [] });
+  });
+
+  test("requires restore, cutover, rollback, and live execute evidence before approval", () => {
+    const complete = {
+      cluster_scope: true,
+      restore_verified: true,
+      cutover_capability: true,
+      rollback_capability: true,
+      execute_supported: true,
+    };
+    expect(hasCompletePostgresUpgradePreflightEvidence(complete)).toBe(true);
+    expect(hasCompletePostgresUpgradePreflightEvidence({ ...complete, cluster_scope: false })).toBe(false);
+    expect(hasCompletePostgresUpgradePreflightEvidence({ ...complete, restore_verified: false })).toBe(false);
+    expect(hasCompletePostgresUpgradePreflightEvidence({ ...complete, cutover_capability: false })).toBe(false);
+    expect(hasCompletePostgresUpgradePreflightEvidence({ ...complete, rollback_capability: false })).toBe(false);
+    expect(hasCompletePostgresUpgradePreflightEvidence({ ...complete, execute_supported: false })).toBe(false);
+    expect(hasCompletePostgresUpgradePreflightEvidence({ ...complete, execute_supported: undefined })).toBe(false);
   });
 
   test("permits only explicit durable state transitions", () => {

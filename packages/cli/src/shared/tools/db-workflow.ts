@@ -7,6 +7,7 @@ import {
     renderReverseSnapshot, reverseDatabase, type QueryExecutor,
 } from "@supacloud/db";
 import { parseDatabaseSourcesConfig } from "@supacloud/db/source-contracts";
+import { resolveLocalDatabaseUrl } from "../local-vars";
 import {
     buildOfficialSupabaseArgs, createOfficialSupabaseEnvironment, resolveOfficialSupabaseCommand,
     type SupabaseCliArgs,
@@ -111,7 +112,10 @@ function connect(url: string) {
 async function withDatabase<T>(
     args: DbWorkflowArguments, options: DbWorkflowOptions, work: (executor: QueryExecutor, url: string) => Promise<T>,
 ): Promise<T> {
-    const url = args.database_url ?? (options.environment ?? process.env).DATABASE_URL;
+    const fallbackRoot = resolve(args.root ?? process.cwd());
+    const url = args.database_url
+        ?? (options.environment ?? process.env).DATABASE_URL
+        ?? resolveLocalDatabaseUrl(fallbackRoot, ["DATABASE_URL", "SUPACLOUD_DEV_DATABASE_URL"]);
     if (!url) throw new Error("Select DATABASE_URL or --database_url explicitly");
     let parsed: URL;
     try { parsed = new URL(url); } catch { throw new Error("Expected a valid PostgreSQL URL"); }

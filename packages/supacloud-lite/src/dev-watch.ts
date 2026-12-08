@@ -1,6 +1,8 @@
-import { existsSync, watch, type FSWatcher } from 'node:fs'
+import { existsSync, readdirSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
+import type { Database } from './runtime/db/database.js'
+import { generateTypes } from './runtime/index.js'
 
 export interface ZModelSyncResult {
   synced: boolean
@@ -26,6 +28,8 @@ interface CompilerCatalogModule {
   }): Promise<DataCatalogDoc>
   generateRestTypesFromCatalog?(catalog: DataCatalogDoc): string
   generateGraphqlSdlFromCatalog?(catalog: DataCatalogDoc, options?: { role?: 'anon' | 'authenticated' | 'service_role' }): string
+  generateModelSchemasFromCatalog?(catalog: DataCatalogDoc): string
+  generateTypedCommandTxFromCatalog?(catalog: DataCatalogDoc): string
   emitCatalogGrants?(source: string, options?: { role?: 'anon' | 'authenticated' | 'service_role'; forceRls?: boolean }): Promise<{ sql: string }>
 }
 
@@ -50,6 +54,7 @@ export async function runZModelCatalogSync(options: {
   projectDir: string
   schemaPath?: string
   outDir?: string
+  appGeneratedDir?: string
   log?: (message: string) => void
 }): Promise<ZModelSyncResult> {
   const outDir = resolve(options.projectDir, options.outDir ?? '.supacloud-lite/generated')
@@ -89,6 +94,36 @@ export async function runZModelCatalogSync(options: {
   if (compiler.generateRestTypesFromCatalog) {
     await writeArtifact('rest-types.ts', compiler.generateRestTypesFromCatalog(catalog))
   }
+  let modelsSchemaCode: string | undefined
+  let typedCommandTxCode: string | undefined
+  if (compiler.generateModelSchemasFromCatalog) {
+    modelsSchemaCode = compiler.generateModelSchemasFromCatalog(catalog)
+    await writeArtifact('models.schema.ts', modelsSchemaCode)
+  }
+  if (compiler.generateTypedCommandTxFromCatalog) {
+    typedCommandTxCode = compiler.generateTypedCommandTxFromCatalog(catalog)
+    await writeArtifact('tx.ts', typedCommandTxCode)
+  }
+  const appGeneratedDir = options.appGeneratedDir
+    ? resolve(options.projectDir, options.appGeneratedDir)
+    : options.outDir === undefined &&
+        (existsSync(join(options.projectDir, 'generated', 'models.schema.ts')) ||
+          existsSync(join(options.projectDir, 'generated', 'tx.ts')))
+      ? resolve(options.projectDir, 'generated')
+      : undefined
+  if (appGeneratedDir && appGeneratedDir !== outDir && (modelsSchemaCode !== undefined || typedCommandTxCode !== undefined)) {
+    await mkdir(appGeneratedDir, { recursive: true })
+    if (modelsSchemaCode !== undefined) {
+      const target = join(appGeneratedDir, 'models.schema.ts')
+      await writeFile(target, modelsSchemaCode, 'utf8')
+      written.push(target)
+    }
+    if (typedCommandTxCode !== undefined) {
+      const target = join(appGeneratedDir, 'tx.ts')
+      await writeFile(target, typedCommandTxCode, 'utf8')
+      written.push(target)
+    }
+  }
   if (compiler.generateGraphqlSdlFromCatalog) {
     await writeArtifact(
       'catalog.graphql',
@@ -112,6 +147,56 @@ export async function runZModelCatalogSync(options: {
   }
 }
 
+export async function syncDatabaseTypes(options: {
+  db: Database
+  projectDir: string
+  outputPath?: string
+  log?: (message: string) => void
+}): Promise<string> {
+  const target = resolve(options.projectDir, options.outputPath ?? '.supacloud-lite/generated/database.types.ts')
+  const source = await generateTypes(options.db, 'public')
+  await mkdir(dirname(target), { recursive: true })
+  await writeFile(target, source, 'utf8')
+  options.log?.(`[dev] synced database types -> ${relative(options.projectDir, target).replaceAll('\\', '/')}`)
+  return target
+}
+
+function watchDirectoryTree(
+  rootDir: string,
+  onChange: (filename: string | null) => void,
+  onError?: (error: unknown) => void,
+): FSWatcher[] {
+  const watchers: FSWatcher[] = []
+  if (!existsSync(rootDir)) return watchers
+  try {
+    watchers.push(watch(rootDir, { recursive: true }, (_event, filename) => {
+      onChange(filename ? filename.toString() : null)
+    }))
+    return watchers
+  } catch {
+    // Fallback for platforms (e.g. older Linux kernels) that reject recursive fs.watch.
+  }
+  const addFlat = (dir: string) => {
+    try {
+      watchers.push(watch(dir, (_event, filename) => {
+        onChange(filename ? filename.toString() : null)
+      }))
+    } catch (error: unknown) {
+      onError?.(error)
+    }
+  }
+  addFlat(rootDir)
+  try {
+    for (const entry of readdirSync(rootDir)) {
+      const child = join(rootDir, entry)
+      if (statSync(child).isDirectory()) addFlat(child)
+    }
+  } catch (error: unknown) {
+    onError?.(error)
+  }
+  return watchers
+}
+
 export function startDevWatchLoop(options: {
   projectDir: string
   schemaPath?: string
@@ -119,6 +204,9 @@ export function startDevWatchLoop(options: {
   debounceMs?: number
   log?: (message: string) => void
   onSynced?: (result: ZModelSyncResult) => void
+  onFunctionsChanged?: () => void | Promise<void>
+  onMigrationsChanged?: () => void | Promise<void>
+  onConfigChanged?: () => void | Promise<void>
   onError?: (error: unknown) => void
 }): { close(): void } {
   const candidates = defaultZModelCandidates(options.projectDir, options.schemaPath)
@@ -126,47 +214,117 @@ export function startDevWatchLoop(options: {
   const watchDir = dirname(targetSchema)
   const debounceMs = options.debounceMs ?? 150
 
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let watcher: FSWatcher | null = null
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const watchers: FSWatcher[] = []
   let closed = false
+  let queue: Promise<void> = Promise.resolve()
 
-  const triggerSync = () => {
-    if (closed) return
-    void runZModelCatalogSync({
-      projectDir: options.projectDir,
-      schemaPath: options.schemaPath,
-      outDir: options.outDir,
-      log: options.log,
-    })
-      .then((res) => options.onSynced?.(res))
+  const enqueue = (label: string, task: () => void | Promise<void>) => {
+    queue = queue
+      .then(() => {
+        if (!closed) return task()
+      })
       .catch((err: unknown) => {
-        options.log?.(`[dev] ZModel sync error: ${err instanceof Error ? err.message : String(err)}`)
+        options.log?.(`[dev] ${label} error: ${err instanceof Error ? err.message : String(err)}`)
         options.onError?.(err)
       })
   }
 
+  const debounced = (fn: () => void) => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    return () => {
+      if (closed) return
+      if (timer) {
+        clearTimeout(timer)
+        timers.delete(timer)
+      }
+      timer = setTimeout(() => {
+        if (timer) timers.delete(timer)
+        timer = null
+        if (!closed) fn()
+      }, debounceMs)
+      timers.add(timer)
+    }
+  }
+
+  const triggerSync = debounced(() => {
+    enqueue('ZModel sync', async () => {
+      const res = await runZModelCatalogSync({
+        projectDir: options.projectDir,
+        schemaPath: options.schemaPath,
+        outDir: options.outDir,
+        log: options.log,
+      })
+      options.onSynced?.(res)
+    })
+  })
+
   if (existsSync(watchDir)) {
     try {
-      watcher = watch(watchDir, (_event, filename) => {
+      watchers.push(watch(watchDir, (_event, filename) => {
         if (closed) return
         if (filename && !filename.toString().endsWith('.zmodel')) return
-        if (timer) clearTimeout(timer)
-        timer = setTimeout(triggerSync, debounceMs)
-      })
+        triggerSync()
+      }))
     } catch (error: unknown) {
       options.onError?.(error)
+    }
+  }
+
+  if (options.onFunctionsChanged) {
+    const fnDir = join(options.projectDir, 'supabase', 'functions')
+    const onFnChange = options.onFunctionsChanged
+    const triggerFnReload = debounced(() => enqueue('function reload', onFnChange))
+    watchers.push(...watchDirectoryTree(fnDir, () => triggerFnReload(), options.onError))
+  }
+
+  if (options.onMigrationsChanged) {
+    const migrationsDir = join(options.projectDir, 'supabase', 'migrations')
+    const onMigChange = options.onMigrationsChanged
+    const triggerMigReload = debounced(() => enqueue('migration sync', onMigChange))
+    if (existsSync(migrationsDir)) {
+      try {
+        watchers.push(watch(migrationsDir, (_event, filename) => {
+          if (closed) return
+          if (filename && !filename.toString().endsWith('.sql')) return
+          triggerMigReload()
+        }))
+      } catch (error: unknown) {
+        options.onError?.(error)
+      }
+    }
+  }
+
+  if (options.onConfigChanged) {
+    const supabaseDir = join(options.projectDir, 'supabase')
+    const onCfgChange = options.onConfigChanged
+    const triggerCfgReload = debounced(() => enqueue('config reload', onCfgChange))
+    if (existsSync(supabaseDir)) {
+      try {
+        watchers.push(watch(supabaseDir, (_event, filename) => {
+          if (closed) return
+          if (filename && filename.toString() !== 'config.toml') return
+          triggerCfgReload()
+        }))
+      } catch (error: unknown) {
+        options.onError?.(error)
+      }
     }
   }
 
   return {
     close() {
       closed = true
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
+      for (const timer of timers) clearTimeout(timer)
+      timers.clear()
+      for (const watcher of watchers) {
+        try {
+          watcher.close()
+        } catch {
+          // ignore
+        }
       }
-      watcher?.close()
-      watcher = null
+      watchers.length = 0
     },
   }
 }

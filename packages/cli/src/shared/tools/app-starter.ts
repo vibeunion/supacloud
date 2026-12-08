@@ -5,11 +5,13 @@ import { basename, dirname, join, resolve } from "node:path";
 import { STARTER_ENVIRONMENT, STARTER_ENVIRONMENT_TEST } from "./app-starter-environment";
 import {
     appTemplateFiles,
+    liteBridgeFiles,
     resolveStarterTemplate,
     type StarterTemplate,
     type StarterTemplateInput,
 } from "./app-starter-templates";
 import { modelCommandTemplateFiles } from "./app-model-command-starter";
+import { fullstackTemplateFiles } from "./app-fullstack-starter";
 import { STARTER_REVIEW_JOB, STARTER_REVIEW_JOB_TEST } from "./app-starter-review-job";
 import { STARTER_ATTACHMENT_POSTGRES, STARTER_ATTACHMENT_SCHEMA } from "./app-starter-attachments";
 import { STARTER_ATTACHMENT_WORKER, STARTER_ATTACHMENT_DELIVERY_WORKER } from "./app-starter-attachment-worker";
@@ -30,6 +32,7 @@ const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 /** Embedded source strings are included in both the npm CLI and standalone binary. */
 export function appStarterFiles(name: string): Record<string, string> {
     return {
+        ...liteBridgeFiles(name),
         ...starterDatabaseFiles(),
         "src/review/list-reviews.ts": STARTER_REVIEW_QUERY,
         "src/review/task-contracts.ts": STARTER_TASK_CONTRACTS,
@@ -53,6 +56,7 @@ export function appStarterFiles(name: string): Record<string, string> {
                 check: "bun run db:check && bun run compile && bun run check:generated && bun run typecheck && bun run test",
                 test: "bun run compile && bun --no-env-file scripts/environment.ts test bun test",
                 dev: "bun --no-env-file scripts/environment.ts development bun scripts/dev.ts",
+                "dev:stack": "supacloud dev",
                 "dev:integration": "bun --no-env-file scripts/environment.ts development bun scripts/integration.ts",
                 build: "bun run db:check && bun run compile && bun run typecheck && bun build src/application.ts --target bun --minify --outdir output/supacloud",
                 "env:development": "bun --no-env-file scripts/environment.ts development",
@@ -71,8 +75,8 @@ export function appStarterFiles(name: string): Record<string, string> {
                 ...dbZenstackMetadata.dependencies,
                 "@supacloud/js": `^${sdkMetadata.version}`,
                 "@supabase/supabase-js": sdkMetadata.peerDependencies["@supabase/supabase-js"],
-                effect: "4.0.5",
-                elysia: "2.0.0-rc.6",
+                effect: "4.2.0",
+                elysia: "2.0.0-rc.7",
                 rxjs: appMetadata.dependencies.rxjs,
             },
             devDependencies: {
@@ -96,7 +100,7 @@ export function appStarterFiles(name: string): Record<string, string> {
         }),
         "bunfig.toml": "env = false\n",
         ".gitignore": [
-            "node_modules/", "dist/", "output/supacloud/", "output/database-audit/", "db/migration-candidates/", ".env", ".env.*", "!.env.*.example", "!.env.test", "",
+            "node_modules/", "dist/", "output/supacloud/", "output/database-audit/", ".supacloud-lite/", "db/migration-candidates/", ".env", ".env.*", "!.env.*.example", "!.env.test", "",
         ].join("\n"),
         ".env.development.example": "APP_ENV=development\nPORT=3000\n",
         ".env.test": "APP_ENV=test\n",
@@ -1030,6 +1034,8 @@ export async function initializeAppProject(options: {
                 return appStarterFiles(name);
             case "model-command":
                 return modelCommandTemplateFiles(name, sdk);
+            case "fullstack":
+                return fullstackTemplateFiles(name, sdk);
             case "minimal":
             case "client":
                 return appTemplateFiles(name, template, sdk);

@@ -7,6 +7,7 @@ export interface GlobalCliOptions {
 
 const GLOBAL_FLAGS = {
     "--env": "environmentName",
+    "-e": "environmentName",
     "--env-file": "envFile",
     "--confirm-production": "confirmProduction",
 } as const;
@@ -27,7 +28,7 @@ function globalFlagValue(args: string[], index: number, flag: string): { value: 
         return { value: inlineValue, consumed: 1 };
     }
     const value = args[index + 1];
-    if (!value || value.startsWith("--")) throw new Error(`${flag} requires a value`);
+    if (!value || value.startsWith("-")) throw new Error(`${flag} requires a value`);
     return { value, consumed: 2 };
 }
 
@@ -51,7 +52,8 @@ export function parseGlobalOptions(args: string[]): GlobalCliOptions {
             continue;
         }
         const key = GLOBAL_FLAGS[flag];
-        if (values[key] !== undefined) throw new Error(`${flag} may be provided only once`);
+        const canonicalFlag = flag === "-e" ? "--env" : flag;
+        if (values[key] !== undefined) throw new Error(`${canonicalFlag} may be provided only once`);
         const parsed = globalFlagValue(args, index, flag);
         values[key] = parsed.value;
         index += parsed.consumed;

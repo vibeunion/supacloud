@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://supacloud.dev/schemas/supacloud.schema.json",
+  "title": "SupaCloud Project Configuration",
+  "description": "Configuration file for supacloud.json or supacloud.jsonc.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Path or URL to the SupaCloud JSON schema."
+    },
+    "api_url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Default SupaCloud Management / Studio origin URL (e.g. https://studio.example.com)."
+    },
+    "project_ref": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "Default linked SupaCloud project reference ID."
+    },
+    "default_environment": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+      "description": "Default environment name when --env / -e is omitted."
+    },
+    "vars": {
+      "type": "object",
+      "description": "Non-secret top-level public environment variables available across environments.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "defaultTarget": {
+      "type": "string",
+      "description": "Default deploy target name when targets is configured."
+    },
+    "context": {
+      "type": "object",
+      "description": "Per-environment non-secret connection and application bindings.",
+      "additionalProperties": true,
+      "properties": {
+        "default_environment": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        },
+        "api_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "project_ref": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "environments": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "api_url": {
+                "type": ["string", "null"]
+              },
+              "project_ref": {
+                "type": ["string", "null"]
+              },
+              "application_id": {
+                "type": ["string", "null"]
+              },
+              "environment_id": {
+                "type": ["string", "null"]
+              },
+              "public": {
+                "type": "object",
+                "description": "Non-secret environment variables specific to this environment.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "secret_names": {
+                "type": "array",
+                "description": "Names of required runtime secrets (values stay in secrets store / local .dev.vars).",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Z_][A-Z0-9_]*$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "frontend": {
+      "type": "object",
+      "description": "Single-frontend deployment configuration.",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "root": { "type": "string" },
+        "buildCommand": { "type": "string" },
+        "outputDirectory": { "type": "string" },
+        "buildEnv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z_][A-Z0-9_]*$"
+          }
+        }
+      }
+    },
+    "application": {
+      "type": "object",
+      "description": "Compiled application delivery binding.",
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string" },
+        "environmentId": { "type": "string" },
+        "configurationPath": { "type": "string" },
+        "configurationId": { "type": "string" },
+        "manifestPath": { "type": "string" },
+        "root": { "type": "string" },
+        "outDir": { "type": "string" },
+        "strict": { "type": "boolean" }
+      }
+    },
+    "targets": {
+      "type": "object",
+      "description": "Named deployment targets for monorepos and multi-target apps.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["frontend", "edge_function"]
+          },
+          "root": { "type": "string" },
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "slug": { "type": "string" },
+          "buildCommand": { "type": "string" },
+          "outputDirectory": { "type": "string" },
+          "buildEnv": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Z_][A-Z0-9_]*$"
+            }
+          },
+          "bundleDirectory": { "type": "string" },
+          "entrypoint": { "type": "string" },
+          "verifyJwt": { "type": "boolean" },
+          "minify": { "type": "boolean" },
+          "framework": {
+            "type": "string",
+            "enum": ["fetch", "elysia", "hono", "sveltekit-function"]
+          }
+        }
+      }
+    },
+    "dev": {
+      "type": "object",
+      "description": "Remote test-server dev sync configuration.",
+      "additionalProperties": true,
+      "properties": {
+        "host": { "type": "string" },
+        "user": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "key": { "type": "string" },
+        "reloadCommand": { "type": "string" }
+      }
+    }
+  }
+}

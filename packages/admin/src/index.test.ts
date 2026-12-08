@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import {
     chmodSync,
@@ -15,15 +15,17 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { createAdminTools } from "./index";
+import { canPromptAdminInteractively, createAdminTools } from "./index";
 import { cliToolResultIsError, formatCliError } from "./shared/cli";
 import { schemaEnumValues } from "./shared/schema";
 import packageMetadata from "../package.json" with { type: "json" };
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const ADMIN_ENTRYPOINT = join(PACKAGE_ROOT, "src/index.ts");
+let isolatedConfigDir = "";
 
 beforeAll(() => {
+    isolatedConfigDir = mkdtempSync(join(tmpdir(), "supacloud-admin-isolated-config-"));
     const build = Bun.spawnSync([process.execPath, "run", "build"], {
         cwd: PACKAGE_ROOT, stdout: "pipe", stderr: "pipe", timeout: 60_000,
     });
@@ -33,6 +35,13 @@ beforeAll(() => {
             new TextDecoder().decode(build.stdout) + new TextDecoder().decode(build.stderr),
     }).toEqual({ exitCode: 0, diagnostics: "" });
 }, 60_000);
+
+afterAll(() => {
+    if (isolatedConfigDir) {
+        rmSync(isolatedConfigDir, { recursive: true, force: true });
+    }
+});
+
 const ADMIN_CONTEXT_KEYS = new Set([
     "SUPABASE_URL",
     "SUPABASE_SERVICE_ROLE_KEY",
@@ -50,6 +59,7 @@ const ADMIN_CONTEXT_KEYS = new Set([
     "SUPACLOUD_SSH_PORT",
     "SUPACLOUD_ENV",
     "SUPACLOUD_READ_ONLY",
+    "SUPACLOUD_CONFIG_DIR",
 ]);
 
 const EXISTING_PHYSICAL_BACKUP = {
@@ -93,7 +103,11 @@ function cleanEnvironment(overrides: Record<string, string> = {}): Record<string
     for (const [key, value] of Object.entries(process.env)) {
         if (value !== undefined && !ADMIN_CONTEXT_KEYS.has(key)) env[key] = value;
     }
-    return { ...env, ...overrides };
+    return {
+        ...(isolatedConfigDir ? { SUPACLOUD_CONFIG_DIR: isolatedConfigDir } : {}),
+        ...env,
+        ...overrides,
+    };
 }
 
 async function runAdminCli(
@@ -1591,5 +1605,96 @@ describe("supacloud-admin process contract", () => {
         expect(formatted).toContain("do not retry blindly");
         expect(formatted).toContain("SSH stream closed");
         expect(formatted).toContain("Local bundle cleanup failed");
+    });
+
+    test("supports supacloud-admin login --token-stdin, whoami, -e shorthand, and logout via auth-store", async () => {
+        const sandbox = mkdtempSync(join(tmpdir(), "supacloud-admin-login-flow-"));
+        const configDir = join(sandbox, "config");
+        const apiServer = Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === "/health") return Response.json({ status: "ok" });
+                if (url.pathname === "/auth/cli/session") {
+                    return Response.json({
+                        authenticated: true,
+                        kind: "cli_session",
+                        username: "ops-root",
+                        scope: "admin",
+                    });
+                }
+                if (url.pathname === "/v1/projects") {
+                    return Response.json([{
+                        id: "proj-id-1",
+                        ref: "proja",
+                        organization_id: "org-1",
+                        organization_slug: "default",
+                        name: "App A",
+                        region: "local",
+                        created_at: "2026-12-08T00:00:00.000Z",
+                        status: "ACTIVE_HEALTHY",
+                    }]);
+                }
+                if (url.pathname === "/auth/cli/logout" && request.method === "POST") {
+                    return Response.json({ ok: true, revoked: true });
+                }
+                return new Response("Not found", { status: 404 });
+            },
+        });
+        try {
+            const apiUrl = `http://127.0.0.1:${apiServer.port}`;
+            const envOverrides = { SUPACLOUD_CONFIG_DIR: configDir };
+            const loginProc = Bun.spawn(
+                [process.execPath, ADMIN_ENTRYPOINT, "login", "--url", apiUrl, "--token-stdin", "--format", "json"],
+                {
+                    cwd: sandbox,
+                    env: cleanEnvironment(envOverrides),
+                    stdin: new TextEncoder().encode("sc_cli_admin_proc_0123456789abcdef\n"),
+                    stdout: "pipe",
+                    stderr: "pipe",
+                },
+            );
+            const [loginCode, loginOut] = await Promise.all([
+                loginProc.exited,
+                new Response(loginProc.stdout).text(),
+            ]);
+            expect(loginCode).toBe(0);
+            expect(JSON.parse(loginOut)).toMatchObject({ ok: true, scope: "admin", mode: "admin" });
+
+            const whoamiRes = await runAdminCli(["whoami", "--format", "json"], envOverrides, sandbox);
+            expect(whoamiRes.exitCode).toBe(0);
+            expect(JSON.parse(whoamiRes.output)).toMatchObject({
+                authenticated: true,
+                scope: "admin",
+                username: "ops-root",
+            });
+
+            const listRes = await runAdminCli(["project", "list"], envOverrides, sandbox);
+            expect(listRes.exitCode).toBe(0);
+            expect(listRes.output).toContain("proja");
+
+            const logoutRes = await runAdminCli(["logout", "--format", "json"], envOverrides, sandbox);
+            expect(logoutRes.exitCode).toBe(0);
+            expect(JSON.parse(logoutRes.output)).toMatchObject({ ok: true, removed: true });
+
+            const completionRes = await runAdminCli(["completion", "zsh"], envOverrides, sandbox);
+            expect(completionRes.exitCode).toBe(0);
+            expect(completionRes.output).toContain("#compdef supacloud-admin");
+        } finally {
+            apiServer.stop(true);
+            rmSync(sandbox, { recursive: true, force: true });
+        }
+    });
+
+    test("interactive TTY auto-prompt gates out CI, JSON, --env-file, and ssh commands", () => {
+        expect(canPromptAdminInteractively({ args: ["project", "list"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptAdminInteractively({ args: ["platform", "metrics"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptAdminInteractively({ args: ["project", "list"], isTty: false, env: {} })).toBe(false);
+        expect(canPromptAdminInteractively({ args: ["project", "list"], isTty: true, env: { CI: "true" } })).toBe(false);
+        expect(canPromptAdminInteractively({ args: ["project", "list"], isTty: true, env: {}, envFile: ".env" })).toBe(false);
+        expect(canPromptAdminInteractively({ args: ["project", "list", "--format", "json"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptAdminInteractively({ args: ["ssh", "ping"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptAdminInteractively({ args: ["login"], isTty: true, env: {} })).toBe(false);
     });
 });

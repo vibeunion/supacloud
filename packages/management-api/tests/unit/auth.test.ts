@@ -220,4 +220,54 @@ describe("Auth Middleware Logic", () => {
       config.supaoauthBffSigningSecret = previousSigningSecret;
     }
   });
+
+  test("accepts sc_cli_ admin and project sessions while enforcing project isolation", async () => {
+    const resolver = createAuthResolver({
+      studioSessions: { verify: async () => null },
+      cliSessions: {
+        verify: async (token: string) => {
+          if (token === "sc_cli_admin_session_0123456789") {
+            return {
+              id: "cli-admin",
+              username: "admin",
+              scope: "admin",
+              projectRef: null,
+              label: "laptop",
+              expiresAt: new Date(Date.now() + 60_000),
+            };
+          }
+          if (token === "sc_cli_proj_session_0123456789") {
+            return {
+              id: "cli-proj",
+              username: "admin",
+              scope: "project",
+              projectRef: "proj_1",
+              label: "laptop",
+              expiresAt: new Date(Date.now() + 60_000),
+            };
+          }
+          return null;
+        },
+      },
+    });
+
+    expect(await resolver(new Request("https://console.example.com/v1/projects", {
+      headers: { authorization: "Bearer sc_cli_admin_session_0123456789" },
+    }))).toEqual({ role: "admin", source: "bearer", principalId: "cli:admin" });
+
+    expect(await resolver(new Request("https://console.example.com/v1/projects/proj_1/health", {
+      headers: { authorization: "Bearer sc_cli_proj_session_0123456789" },
+    }))).toEqual({ role: "project", ref: "proj_1", principalId: "cli:admin:proj_1" });
+
+    expect(await resolver(new Request("https://console.example.com/v1/projects/other_proj/health", {
+      headers: { authorization: "Bearer sc_cli_proj_session_0123456789" },
+    }))).toEqual({
+      status: 403,
+      body: { error: "Token scoped strictly to project proj_1, cannot access /v1/projects/other_proj/health" },
+    });
+
+    expect(await resolver(new Request("https://console.example.com/v1/projects/proj_1/health", {
+      headers: { authorization: "Bearer sc_cli_revoked_0123456789" },
+    }))).toEqual({ status: 401, body: { error: "Invalid token" } });
+  });
 });

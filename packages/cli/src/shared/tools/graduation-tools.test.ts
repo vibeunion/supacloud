@@ -1,0 +1,336 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FRONTEND_ARCHIVE_FORMAT, FRONTEND_ARCHIVE_RELEASE_SCHEMA } from "@supacloud/delivery/frontend-archive";
+import { resolveSupaCloudContext } from "../context";
+import { authorizeExecution, validateExecutionPolicyCoverage } from "../execution-policy";
+import type { ToolSchema } from "../schema";
+import type { ToolInvocation } from "../tool-server";
+import { HttpTransport } from "../transports/http";
+import { createFrontendArchive } from "./deploy-tools";
+import { registerGraduationTools } from "./graduation-tools";
+import { runHostedCompatPreflight } from "./hosted-compat-preflight";
+
+const dirs: string[] = [];
+const servers: Array<ReturnType<typeof Bun.serve>> = [];
+
+afterEach(async () => {
+    for (const s of servers.splice(0)) s.stop(true);
+    for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+async function makeTempDir(prefix = "supacloud-grad-"): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), prefix));
+    dirs.push(dir);
+    return dir;
+}
+
+function captureGraduationTools(options: Parameters<typeof registerGraduationTools>[1]) {
+    const map: Record<string, { schema: ToolSchema; callback: ToolInvocation }> = {};
+    registerGraduationTools(
+        {
+            tool(name, _desc, schema, callback) {
+                map[name] = { schema, callback };
+            },
+        },
+        options,
+    );
+    return map;
+}
+
+test("runHostedCompatPreflight catches missing RLS, frontend service_role leaks, loopback site_url, and missing secrets", async () => {
+    const dir = await makeTempDir();
+    await mkdir(join(dir, "supabase", "migrations"), { recursive: true });
+    await mkdir(join(dir, "supabase", "functions", "notify"), { recursive: true });
+    await mkdir(join(dir, "src"), { recursive: true });
+
+    await writeFile(
+        join(dir, "supabase", "migrations", "20260101000000_open.sql"),
+        "CREATE EXTENSION IF NOT EXISTS my_custom_ext;\nCREATE TABLE public.orders (id uuid PRIMARY KEY);\n",
+    );
+    await writeFile(
+        join(dir, "supabase", "config.toml"),
+        'project_id = "demo"\n[auth]\nsite_url = "http://127.0.0.1:5173"\n',
+    );
+    await writeFile(
+        join(dir, "supabase", "functions", "notify", "index.ts"),
+        'const webhookSecret = Deno.env.get("RESEND_API_KEY");\n',
+    );
+    await writeFile(
+        join(dir, "src", "leak.ts"),
+        'const bad = import.meta.env.VITE_SUPABASE_SERVICE_ROLE_KEY;\n',
+    );
+
+    const mockApi = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            const path = new URL(req.url).pathname;
+            if (path === "/v1/projects/proj-1/secrets") {
+                return Response.json([{ name: "OTHER_SECRET" }]);
+            }
+            return Response.json({}, { status: 404 });
+        },
+    });
+    servers.push(mockApi);
+
+    const http = new HttpTransport({ baseUrl: mockApi.url.origin, token: "tok" });
+    const report = await runHostedCompatPreflight({
+        projectDir: dir,
+        http,
+        projectRef: "proj-1",
+    });
+
+    expect(report.ok).toBe(false);
+    expect(report.blockers.map((b) => b.code).sort()).toEqual([
+        "migration_rls_missing",
+        "service_role_exposed_to_frontend",
+    ]);
+    expect(report.warnings.map((w) => w.code).sort()).toEqual([
+        "extension_compat_warning",
+        "loopback_site_url",
+        "missing_hosted_secrets",
+    ]);
+    expect(report.discovered.requiredSecrets).toEqual(["RESEND_API_KEY"]);
+});
+
+test("preview up orchestrates preflight, CoW branch creation, migrations, functions, frontend publish, and smoke check", async () => {
+    const dir = await makeTempDir();
+    await mkdir(join(dir, "supabase", "migrations"), { recursive: true });
+    await mkdir(join(dir, "supabase", "functions", "hello"), { recursive: true });
+    await mkdir(join(dir, "dist", "assets"), { recursive: true });
+    await writeFile(
+        join(dir, "supabase", "migrations", "20260101000000_tasks.sql"),
+        "CREATE TABLE public.tasks (id uuid PRIMARY KEY);\nALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;\n",
+    );
+    await writeFile(
+        join(dir, "supabase", "functions", "hello", "index.ts"),
+        'Deno.serve(() => new Response("ok"));\n',
+    );
+    await writeFile(join(dir, "dist", "index.html"), "<html><body>Preview App</body></html>\n");
+    await writeFile(join(dir, "dist", "assets", "main.js"), "console.log('ok');\n");
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            frontend: {
+                name: "web",
+                framework: "react",
+                buildCommand: "bun run build",
+                outputDirectory: "dist",
+                buildEnv: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"],
+            },
+        }),
+    );
+
+    const archive = await createFrontendArchive(join(dir, "dist"));
+    const releaseRecord = {
+        schema: FRONTEND_ARCHIVE_RELEASE_SCHEMA,
+        project_ref: "preview-br1",
+        deployment_id: "dep-web",
+        release_id: archive.sha256,
+        sha256: archive.sha256,
+        tree_sha256: archive.treeSha256,
+        size_bytes: archive.archiveBytes,
+        file_count: archive.fileCount,
+        created_at: "2026-12-08T00:00:00.000Z",
+        kind: "prebuilt_static",
+        archive_format: FRONTEND_ARCHIVE_FORMAT,
+    };
+    await archive.cleanup();
+
+    let activeRelease: typeof releaseRecord | null = null;
+    let activeActivationId: string | null = null;
+    const requests: string[] = [];
+
+    // Separate smoke server to serve preview frontend + REST root
+    const smokeServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            const path = new URL(req.url).pathname;
+            requests.push(`SMOKE ${req.method} ${path}`);
+            if (path === "/") return new Response("<html>ok</html>", { status: 200 });
+            if (path === "/rest/v1/") return Response.json({ openapi: "3.0.0" }, { status: 200 });
+            return new Response("not found", { status: 404 });
+        },
+    });
+    servers.push(smokeServer);
+
+    const mgmtServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(req) {
+            const path = new URL(req.url).pathname;
+            requests.push(`${req.method} ${path}`);
+
+            if (req.method === "POST" && path === "/v1/projects/parent-ref/branches") {
+                return Response.json({ branch_ref: "preview-br1", name: "preview-test" });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-br1/endpoint/projection") {
+                return Response.json({ endpoints: { api: { origin: smokeServer.url.origin } } });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-br1/api-keys") {
+                return Response.json([{ name: "anon", api_key: "anon-preview-key" }]);
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-br1/functions/hello/config") {
+                return Response.json({}, { status: 404 });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-br1/frontend/deployments") {
+                return Response.json([]);
+            }
+            if (req.method === "POST" && path === "/v1/projects/preview-br1/frontend/deployments") {
+                return Response.json({
+                    id: "dep-web",
+                    name: "web",
+                    framework: "react",
+                    build_command: "bun run build",
+                    output_dir: "dist",
+                    deployment_url: smokeServer.url.origin,
+                });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-br1/frontend/deployments/dep-web/active-release") {
+                return Response.json({
+                    project_ref: "preview-br1",
+                    deployment_id: "dep-web",
+                    active_release_id: activeRelease?.release_id ?? null,
+                    active_activation_id: activeActivationId,
+                    releases: activeRelease ? [activeRelease] : [],
+                    next_cursor: null,
+                });
+            }
+            if (req.method === "POST" && path === "/v1/projects/preview-br1/frontend/deployments/dep-web/releases") {
+                return Response.json({
+                    project_ref: "preview-br1",
+                    deployment_id: "dep-web",
+                    release: releaseRecord,
+                }, { status: 201 });
+            }
+            if (req.method === "POST" && path.endsWith("/activate")) {
+                const body = (await req.json()) as { mutation_id: string };
+                activeRelease = releaseRecord;
+                activeActivationId = body.mutation_id;
+                return Response.json({
+                    project_ref: "preview-br1",
+                    deployment_id: "dep-web",
+                    active_release_id: releaseRecord.release_id,
+                    activation_id: activeActivationId,
+                    release: releaseRecord,
+                    mutation: { mutation_id: activeActivationId, status: "succeeded", replayed: false },
+                });
+            }
+            return Response.json({}, { status: 404 });
+        },
+    });
+    servers.push(mgmtServer);
+
+    const migCalls: Array<unknown> = [];
+    const fnCalls: Array<unknown> = [];
+    const tools = captureGraduationTools({
+        http: new HttpTransport({ baseUrl: mgmtServer.url.origin, token: "tok" }),
+        projectRef: "parent-ref",
+        cwd: dir,
+        pushMigrations: async (args) => {
+            migCalls.push(args);
+            return { content: [{ type: "text", text: "pushed 1 migration" }] };
+        },
+        deployFunction: async (args) => {
+            fnCalls.push(args);
+            return { content: [{ type: "text", text: "deployed hello" }] };
+        },
+    });
+
+    const result = await tools.preview!.callback({
+        action: "up",
+        skip_build: true,
+        format: "json",
+    });
+
+    expect(result.isError).not.toBe(true);
+    const receipt = JSON.parse(result.content[0]!.text) as {
+        ok: boolean;
+        mode: string;
+        parent_ref: string;
+        target_ref: string;
+        preview_url: string;
+        migrations: { pushed: boolean; count: number };
+        functions: Array<{ slug: string }>;
+        frontend: { published: boolean; releaseId: string };
+        smoke_check: { ok: boolean; frontendStatus: number; apiStatus: number };
+    };
+    expect(receipt.ok).toBe(true);
+    expect(receipt.mode).toBe("preview");
+    expect(receipt.parent_ref).toBe("parent-ref");
+    expect(receipt.target_ref).toBe("preview-br1");
+    expect(receipt.preview_url).toBe(smokeServer.url.origin);
+    expect(receipt.migrations).toMatchObject({ pushed: true, count: 1 });
+    expect(receipt.functions.map((f) => f.slug)).toEqual(["hello"]);
+    expect(receipt.frontend.published).toBe(true);
+    expect(receipt.frontend.releaseId).toBe(releaseRecord.release_id);
+    expect(receipt.smoke_check).toMatchObject({ ok: true, frontendStatus: 200, apiStatus: 200 });
+
+    expect(migCalls[0]).toMatchObject({ action: "push_migrations", ref: "preview-br1" });
+    expect(fnCalls[0]).toMatchObject({
+        action: "deploy",
+        ref: "preview-br1",
+        slug: "hello",
+        expected_active_version: "absent",
+        expected_activation_id: "legacy",
+    });
+    expect(requests).toContain("SMOKE GET /");
+    expect(requests).toContain("SMOKE GET /rest/v1/");
+});
+
+test("preview up aborts before creating a branch when preflight finds blockers", async () => {
+    const dir = await makeTempDir();
+    await mkdir(join(dir, "supabase", "migrations"), { recursive: true });
+    await writeFile(
+        join(dir, "supabase", "migrations", "20260101000000_no_rls.sql"),
+        "CREATE TABLE public.unsafe_items (id uuid PRIMARY KEY);\n",
+    );
+
+    const requests: string[] = [];
+    const mgmtServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            requests.push(`${req.method} ${new URL(req.url).pathname}`);
+            return Response.json({});
+        },
+    });
+    servers.push(mgmtServer);
+
+    const tools = captureGraduationTools({
+        http: new HttpTransport({ baseUrl: mgmtServer.url.origin, token: "tok" }),
+        projectRef: "parent-ref",
+        cwd: dir,
+    });
+
+    const result = await tools.preview!.callback({ action: "up", format: "json" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("migration_rls_missing");
+    expect(requests).toEqual([]);
+});
+
+test("execution policy enforces readOnly and production confirmation on preview and ship", () => {
+    const tools = captureGraduationTools({ cwd: process.cwd() });
+    validateExecutionPolicyCoverage(tools);
+
+    const readOnlyCtx = resolveSupaCloudContext({
+        SUPACLOUD_API_URL: "https://api.example.com",
+        SUPACLOUD_API_TOKEN: "tok",
+        SUPACLOUD_PROJECT_REF: "proj-1",
+        SUPACLOUD_READ_ONLY: "true",
+    }, "/tmp");
+    expect(() => authorizeExecution("ship", {}, { context: readOnlyCtx })).toThrow(/read-only/i);
+    expect(() => authorizeExecution("preview", { action: "preflight" }, { context: readOnlyCtx })).not.toThrow();
+
+    const prodCtx = resolveSupaCloudContext({
+        SUPACLOUD_API_URL: "https://api.example.com",
+        SUPACLOUD_API_TOKEN: "tok",
+        SUPACLOUD_PROJECT_REF: "proj-1",
+        SUPACLOUD_ENV: "production",
+    }, "/tmp");
+    expect(() => authorizeExecution("ship", {}, { context: prodCtx })).toThrow(/--confirm-production/);
+    expect(() => authorizeExecution("ship", {}, { context: prodCtx, confirmProduction: "proj-1" })).not.toThrow();
+});

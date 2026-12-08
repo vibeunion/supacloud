@@ -60,6 +60,7 @@ import {
 import { optional, stringEnum, validateToolArguments, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolServer } from "../tool-server";
+import { resolveLocalDatabaseUrl } from "../local-vars";
 import { buildToolDefinitions, type AppManifest } from "./app-tool-export";
 import { initializeAppProject } from "./app-starter";
 import { checkAppDatabaseSources } from "./app-database-check";
@@ -72,7 +73,14 @@ import {
 } from "./application-workflow-schemas";
 import { resourceScaffold } from "./app-resource";
 import { featureScaffold, featureTestingScaffold } from "./app-feature";
+import { buildSliceScaffold, parseSliceOperations, syncSliceSupacloudConfig } from "./app-slice";
 import { runLocalDevelopment } from "./app-local-dev";
+import {
+    analyzeVibecodingProject,
+    applyVibecodingFix,
+    isVibecodingFix,
+    type VibecodingRepairPlanItem,
+} from "./vibecoding-diagnostics";
 import { createVerificationPlan } from "./app-verification-plan";
 import { applyScaffoldWrites, planScaffoldWrites, scaffoldPath, ScaffoldError, type ScaffoldWrite } from "./app-scaffold-writes";
 import { readSecretGap } from "./configuration-tools";
@@ -124,6 +132,7 @@ export interface AppToolOptions {
     getApplications?: () => ((args: Record<string, unknown>) => Promise<ToolResult>) | undefined;
     projectDeployment?: (args: Record<string, unknown>) => Promise<ToolResult>;
     projectRef?: string;
+    environment?: string;
     /** Abort signal for long-running local actions (`app dev` watch), used for cancellation and tests. */
     signal?: AbortSignal;
     /** Watch progress only. The caller owns its transport; the final result is returned separately. */
@@ -212,9 +221,12 @@ export interface AppToolArguments {
     ttl_seconds?: number;
     wait?: boolean;
     timeout_seconds?: number;
-    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature";
-    template?: "minimal" | "client" | "command" | "model-command" | "app";
+    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature" | "slice";
+    template?: "minimal" | "client" | "command" | "model-command" | "fullstack" | "app";
     name?: string;
+    model?: string;
+    ops?: string;
+    zmodel?: string;
     module?: string;
     permission?: string;
     read_permission?: string;
@@ -239,8 +251,8 @@ export interface AppToolArguments {
     from_doctor?: string;
     fix_index?: number;
     write?: boolean;
-    /** `app dev` local profile. `fast` is local/ephemeral; `integration` requires an explicit database URL. */
-    profile?: "fast" | "integration";
+    /** `app dev` local profile. `fast` is local/ephemeral; `integration` requires an explicit database URL; `lite` boots SupaCloud Lite + AppHost. */
+    profile?: "fast" | "integration" | "lite";
     /** `app dev`: validate and report once without watching. */
     once?: boolean;
     /** `app dev`: watch for changes (default true; `--once` disables). */
@@ -267,6 +279,8 @@ async function initProject(args: AppToolArguments): Promise<ToolResult> {
     });
     const next = template === "client"
         ? ["bun install", "bun run check"]
+        : template === "fullstack"
+        ? ["bun install", "bun run dev", "# Connect AI agent: supacloud mcp serve --project-dir ."]
         : [
             "bun install",
             ...(template === "command" || template === "model-command" ? ["bun run db:generate"] : []),
@@ -277,6 +291,8 @@ async function initProject(args: AppToolArguments): Promise<ToolResult> {
         ];
     const note = template === "client"
         ? "Data-plane client only (@supabase/supabase-js). The forced default is app init (minimal compiler/Effect stack)."
+        : template === "fullstack"
+        ? "Full-stack React + Vite + Tailwind + AuthShell + PostgreSQL RLS + Lite AppHost starter; see AGENTS.md."
         : template === "model-command"
         ? "Requires an explicitly selected database, reviewed migrations and trusted HTTP/worker identity authority; see README.md."
         : "Local demo only. Production requires persistent governance and identity adapters; see README.md.";
@@ -446,8 +462,8 @@ export const ${prefix}Aspect = defineOperationAspect({
 
 async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     const kind = args.kind;
-    if (!kind || !["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature"].includes(kind)) {
-        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|aspect|resource|feature)");
+    if (!kind || !["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice"].includes(kind)) {
+        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|aspect|resource|feature|slice)");
     }
     for (const flag of ["dry_run", "force"] as const) {
         if (args[flag] !== undefined && typeof args[flag] !== "boolean") {
@@ -470,7 +486,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     if (registerIn === undefined && !existingModuleTarget
-        && (kind === "module" || kind === "resource" || kind === "feature")) {
+        && (kind === "module" || kind === "resource" || kind === "feature" || kind === "slice")) {
         try {
             const project = await projectCompileConfig({ ...args, action: "check" });
             const inference = createInferencePlan(project.result.graph, {
@@ -493,7 +509,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     let moduleName = args.module;
-    if (moduleName === undefined && !["module", "resource", "feature"].includes(kind)) {
+    if (moduleName === undefined && !["module", "resource", "feature", "slice"].includes(kind)) {
         try {
             const project = await projectCompileConfig({ ...args, action: "check" });
             const inference = createInferencePlan(project.result.graph, {
@@ -513,14 +529,17 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     if (dir !== ".") scaffoldPath(root, dir);
-    if (registerIn !== undefined && kind !== "resource" && kind !== "module" && kind !== "feature") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in is only supported for a new module, resource or feature");
+    if (registerIn !== undefined && kind !== "resource" && kind !== "module" && kind !== "feature" && kind !== "slice") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in is only supported for a new module, resource, feature or slice");
     }
-    if ((kind === "resource" || kind === "feature") && (args.force || args.module !== undefined)) {
+    if ((kind === "resource" || kind === "feature" || kind === "slice") && (args.force || args.module !== undefined)) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", `${kind} creates its own module; use --name and optionally --register-in, never --force or --module`);
     }
-    if (kind !== "feature" && (args.permission !== undefined || args.read_permission !== undefined || args.rpc !== undefined)) {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--permission, --read-permission and --rpc are only supported for feature generation");
+    if (kind !== "feature" && kind !== "slice" && (args.permission !== undefined || args.read_permission !== undefined || args.rpc !== undefined)) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--permission, --read-permission and --rpc are only supported for feature or slice generation");
+    }
+    if (kind !== "slice" && (args.model !== undefined || args.ops !== undefined || args.zmodel !== undefined)) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--model, --ops and --zmodel are only supported for slice generation");
     }
     const featureGovernance = kind === "feature" ? {
         permission: requireFeatureCapability(args.permission, "permission"),
@@ -538,9 +557,59 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     const writes: ScaffoldWrite[] = [];
     let modulePath: string | undefined;
     let moduleSymbol: string | undefined;
+    let registerModuleName: string | undefined;
     let contractName: string | undefined;
-    if (kind === "module" || kind === "resource" || kind === "feature") {
+    if (kind === "slice") {
+        const model = args.model?.trim();
+        if (!model) {
+            throw new ScaffoldError("SCAFFOLD_OPTION_REQUIRED", "app generate --kind slice requires --model <ZModelName>");
+        }
+        const permission = requireFeatureCapability(args.permission, "permission");
+        const readPermission = args.read_permission !== undefined
+            ? requireFeatureCapability(args.read_permission, "read-permission")
+            : undefined;
+        const rpc = args.rpc !== undefined
+            ? requireFeatureCapability(args.rpc, "rpc")
+            : undefined;
+        const slice = await buildSliceScaffold({
+            root,
+            model,
+            permission,
+            ...(args.name?.trim() ? { name: args.name.trim() } : {}),
+            ...(args.dir ? { dir: args.dir } : {}),
+            ...(args.zmodel?.trim() ? { zmodelPath: args.zmodel.trim() } : {}),
+            ...(readPermission ? { readPermission } : {}),
+            ...(rpc ? { rpc } : {}),
+            ...(args.ops !== undefined ? { ops: parseSliceOperations(args.ops) } : {}),
+        });
+        modulePath = slice.modulePath;
+        moduleSymbol = slice.moduleSymbol;
+        registerModuleName = slice.slug;
+        for (const file of slice.files) {
+            writes.push({
+                path: file.path,
+                content: file.content,
+                ...(file.overwrite ? { overwrite: true } : {}),
+            });
+        }
+        if (existsSync(scaffoldPath(root, "supacloud.config.ts"))) {
+            const configTarget = scaffoldPath(root, "supacloud.config.ts");
+            const originalConfig = await readFile(configTarget, "utf8");
+            const updatedConfig = syncSliceSupacloudConfig(originalConfig, {
+                zmodelPath: args.zmodel?.trim() || "zenstack/schema.zmodel",
+                ...(rpc ? { rpc } : {}),
+            });
+            if (updatedConfig !== null) {
+                writes.push({
+                    path: "supacloud.config.ts",
+                    content: updatedConfig,
+                    expected: originalConfig,
+                });
+            }
+        }
+    } else if (kind === "module" || kind === "resource" || kind === "feature") {
         const name = requireIdentifier(args.name, "name");
+        registerModuleName = name;
         modulePath = join(dir, name, kind === "feature" ? `${name}.feature.ts` : `${name}.module.ts`).replaceAll("\\", "/");
         moduleSymbol = kind === "feature" ? `${pascalName(name)}Feature` : `${pascalName(name)}Module`;
         if (kind === "module") writes.push({ path: modulePath, content: moduleScaffold(name), overwrite: args.force === true });
@@ -603,7 +672,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         let importPath = relative(dirname(target), resolve(root, modulePath)).replaceAll("\\", "/").replace(/\.ts$/, "");
         if (!importPath.startsWith(".")) importPath = `./${importPath}`;
         const edit = await applyDiagnosticFix({
-            type: "add_module_import", targetFile: registerIn, module: requireIdentifier(args.name, "name"), importPath, symbol: moduleSymbol,
+            type: "add_module_import", targetFile: registerIn, module: registerModuleName ?? requireIdentifier(args.name, "name"), importPath, symbol: moduleSymbol,
         }, { rootDir: root, dryRun: true });
         if (await readFile(target, "utf8") !== original) throw new ScaffoldError("SCAFFOLD_CHANGED", "Registration source changed during planning");
         writes.push({ path: registerIn, content: edit.content, expected: original });
@@ -637,6 +706,11 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         `Approval feature scaffold ${args.dry_run ? "planned" : "created"}; no database, authorization or job adapter is fabricated.`,
         "Bind the explicit RPC in compiler capabilities and runtime governance. Review the generated delivery checklist.",
         "Generate the client through app compile; no handwritten transport or database schema is created.",
+    );
+    if (kind === "slice") lines.push(
+        `ZModel slice ${args.dry_run ? "planned" : "created"} (3+1 files + generated models.schema.ts/tx.ts + migration candidate).`,
+        "Review db/migration-candidates/<slice>.sql and move it into supabase/migrations/ before applying.",
+        "Run app compile, app check --format json and your generated slice test.",
     );
     if (contractName) {
         const prefix = pascalName(contractName);
@@ -1051,6 +1125,7 @@ async function runLens(args: AppToolArguments): Promise<ToolResult> {
 function doctorFixPlan(
     doctor: ReturnType<typeof doctorProject>,
     inference?: ReturnType<typeof createInferencePlan>,
+    vibecodingRepairs: readonly VibecodingRepairPlanItem[] = [],
 ) {
     const diagnostics = createDiagnosticRepairPlan(doctor.diagnostics ?? [])
         .map((repair, index) => ({
@@ -1072,7 +1147,17 @@ function doctorFixPlan(
             reason: item.evidence.join("; "),
             command: `supacloud app fix --from-doctor <doctor.json> --fix-index ${diagnostics.length + index}`,
         }));
-    return [...diagnostics, ...inferred];
+    const vibecoding = vibecodingRepairs.map((item, index) => ({
+        code: item.code,
+        category: item.category,
+        type: item.type,
+        targetFile: item.targetFile,
+        fix: item.fix,
+        readiness: item.readiness,
+        reason: item.reason,
+        command: `supacloud app fix --from-doctor <doctor.json> --fix-index ${diagnostics.length + inferred.length + index}`,
+    }));
+    return [...diagnostics, ...inferred, ...vibecoding];
 }
 
 interface UnwiredContract {
@@ -1123,7 +1208,7 @@ async function findUnwiredContracts(rootDir: string): Promise<UnwiredContract[]>
     return unwired;
 }
 
-async function runDoctor(args: AppToolArguments): Promise<ToolResult> {
+async function runDoctor(args: AppToolArguments, options: AppToolOptions = {}): Promise<ToolResult> {
     const { root, sourceDir, outDir, result } = await projectCompileConfig(args);
     const inference = createInferencePlan(result.graph, {
         rootDir: root,
@@ -1135,7 +1220,8 @@ async function runDoctor(args: AppToolArguments): Promise<ToolResult> {
     const doctor = doctorProject(root, outDir,
         { ...result.graph, ...(context ? { modules: context.modules } : {}), diagnostics: [] },
         result.upToDate, context?.diagnostics ?? result.diagnostics);
-    const secretGap = await readSecretGap(root, process.env.SUPACLOUD_ENV?.trim() ?? "");
+    const selectedEnvironment = options.environment?.trim() || process.env.SUPACLOUD_ENV?.trim() || "";
+    const secretGap = await readSecretGap(root, selectedEnvironment);
     if (secretGap.missing.length > 0) {
         doctor.errors += 1;
         doctor.diagnostics = [...(doctor.diagnostics ?? []), {
@@ -1149,7 +1235,11 @@ async function runDoctor(args: AppToolArguments): Promise<ToolResult> {
         doctor.checks.push(database);
         if (!database.ok) doctor.errors += 1;
     }
-    const fixPlan = doctorFixPlan(doctor, inference);
+    const vibecoding = context ? { diagnostics: [], repairs: [] } : await analyzeVibecodingProject(root);
+    for (const item of vibecoding.diagnostics) {
+        if (item.severity === "error") doctor.errors += 1;
+    }
+    const fixPlan = doctorFixPlan(doctor, inference, vibecoding.repairs);
     const inferredSafe = inference.items.filter((item) => item.readiness === "safe");
     const inferredConfirm = inference.items.filter((item) => item.readiness === "confirm");
     const inferredNever = inference.items.filter((item) => item.readiness === "never");
@@ -1176,6 +1266,7 @@ async function runDoctor(args: AppToolArguments): Promise<ToolResult> {
                 inference: { safe: inferredSafe.length, confirm: inferredConfirm.length, never: inferredNever.length, plan: inference },
                 unwiredContracts,
                 secretGap,
+                ...(vibecoding.diagnostics.length > 0 ? { vibecodingDiagnostics: vibecoding.diagnostics } : {}),
                 ...(scope ? { scope } : {}), ...doctor }, null, 2),
             doctor.errors > 0,
         );
@@ -1187,6 +1278,9 @@ async function runDoctor(args: AppToolArguments): Promise<ToolResult> {
     if (scope) lines.unshift(`TARGET ${scope.target}; omitted project diagnostics=${scope.omittedProjectDiagnostics}; generated drift remains project-wide`);
     for (const diagnostic of doctor.diagnostics ?? []) {
         lines.push(formatDiagnostic(diagnostic));
+    }
+    for (const item of vibecoding.diagnostics) {
+        lines.push(`${item.severity.toUpperCase()} ${item.code}${item.file ? ` (${item.file})` : ""}: ${item.message} -> ${item.suggestion}`);
     }
     lines.push("");
     lines.push(doctor.errors === 0
@@ -1249,7 +1343,9 @@ async function runFix(args: AppToolArguments): Promise<ToolResult> {
         parsed = JSON.parse(await readFile(resolve(root, fixPath!), "utf8")) as unknown;
     }
     const write = args.write === true;
-    const applied = await applyDiagnosticFix(parsed as Parameters<typeof applyDiagnosticFix>[0], { rootDir: root, dryRun: !write });
+    const applied = isVibecodingFix(parsed)
+        ? await applyVibecodingFix(parsed, { rootDir: root, dryRun: !write })
+        : await applyDiagnosticFix(parsed as Parameters<typeof applyDiagnosticFix>[0], { rootDir: root, dryRun: !write });
     return textResult(JSON.stringify({
         ok: true,
         source,
@@ -1278,7 +1374,7 @@ const DEV_NOT_VERIFIED: Record<DevProfile, string[]> = {
 };
 
 /** Validate the supported URL shape before reporting only its non-credential components. */
-function devDatabase(profile: DevProfile, explicit: string | undefined) {
+function devDatabase(profile: DevProfile, explicit: string | undefined, root: string) {
     if (profile === "fast") {
         if (explicit !== undefined) {
             throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--database-url applies only to app dev --profile integration");
@@ -1286,10 +1382,15 @@ function devDatabase(profile: DevProfile, explicit: string | undefined) {
         // An ambient integration setting must not make the fast report claim an external binding.
         return { mode: "local", configured: false, url: null };
     }
-    const value = (explicit ?? process.env.SUPACLOUD_DEV_DATABASE_URL)?.trim();
+    const rawCandidate = explicit !== undefined
+        ? explicit
+        : (process.env.SUPACLOUD_DEV_DATABASE_URL !== undefined
+            ? process.env.SUPACLOUD_DEV_DATABASE_URL
+            : resolveLocalDatabaseUrl(root, ["SUPACLOUD_DEV_DATABASE_URL", "DATABASE_URL"]));
+    const value = rawCandidate?.trim();
     if (!value) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID",
-            "app dev --profile integration requires an explicit database URL via --database-url or SUPACLOUD_DEV_DATABASE_URL");
+            "app dev --profile integration requires an explicit database URL via --database-url, SUPACLOUD_DEV_DATABASE_URL, or .dev.vars");
     }
     try {
         const parsed = new URL(value);
@@ -1346,8 +1447,8 @@ async function runAppDev(args: AppToolArguments, options: AppToolOptions): Promi
     if (profile !== "fast" && profile !== "integration") {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "app dev --profile must be fast or integration");
     }
-    const database = devDatabase(profile, args.database_url);
     const root = resolve(args.root || process.cwd());
+    const database = devDatabase(profile, args.database_url, root);
     const loadedConfig = await loadSupacloudConfig(root);
     const defaults = resolveSupacloudConfig(loadedConfig, root);
     const configuredRoot = sourceRoot(args, root, loadedConfig.root);
@@ -1383,7 +1484,7 @@ async function runAppDev(args: AppToolArguments, options: AppToolOptions): Promi
             `  modules:  ${hasError ? "(current compile failed; any previous artifacts are retained)" : modules.length > 0 ? modules.join(", ") : "(none)"}`,
             `  written:  ${event.written.length} file(s)`,
             "", formatDiagnostics(event.diagnostics), "",
-            state === "watching" ? "Watching for changes. Press Ctrl+C to stop. Remote test-server sync remains `supacloud dev sync`."
+            state === "watching" ? "Watching for changes. Press Ctrl+C to stop. Remote test-server sync moved to `supacloud remote-dev sync`."
                 : state === "stopped" ? "Watch stopped."
                 : "Single validation pass. Omit --once and --watch=false to watch for changes.",
             `Not verified in this profile: ${notVerified.join("; ")}.`,
@@ -1826,7 +1927,16 @@ async function readChangedProjectFiles(root: string): Promise<string[]> {
         const repoRootOutput = readGitOutput(root, ["rev-parse", "--show-toplevel"]);
         const repoRoot = resolve(repoRootOutput.trim());
         const [realRepoRoot, realProjectRoot] = await Promise.all([realpath(repoRoot), realpath(root)]);
-        const diff = readGitOutput(repoRoot, ["diff", "--name-only", "HEAD", "--"]);
+        let hasHead = false;
+        try {
+            readGitOutput(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+            hasHead = true;
+        } catch {
+            hasHead = false;
+        }
+        const diff = hasHead
+            ? readGitOutput(repoRoot, ["diff", "--name-only", "HEAD", "--"])
+            : readGitOutput(repoRoot, ["diff", "--cached", "--name-only", "--"]);
         const untracked = readGitOutput(repoRoot, ["ls-files", "--others", "--exclude-standard"]);
         const paths = `${diff}\n${untracked}`
             .split(/\r?\n/)
@@ -1881,7 +1991,14 @@ async function runFocusedVerificationTests(root: string, tests: string[]): Promi
 
 async function runDiffCheck(root: string): Promise<{ ok: boolean; exitCode: number }> {
     try {
-        await execFileAsync("git", ["-C", root, "diff", "--check"], {
+        let hasHead = false;
+        try {
+            readGitOutput(root, ["rev-parse", "--verify", "HEAD"]);
+            hasHead = true;
+        } catch {
+            hasHead = false;
+        }
+        await execFileAsync("git", ["-C", root, "diff", ...(hasHead ? [] : ["--cached"]), "--check"], {
             encoding: "utf8",
             maxBuffer: 512 * 1024,
         });
@@ -2740,7 +2857,7 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "export-tools": return runExportTools(request);
         case "context": return runContext(request);
         case "lens": return runLens(request);
-        case "doctor": return runDoctor(request);
+        case "doctor": return runDoctor(request, options);
         case "fix": return runFix(request);
         case "upgrade": return runUpgrade(request);
         case "client-sdk": return runClientSdk(request);
@@ -2761,9 +2878,12 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
-            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature"]), "[generate] Scaffold kind"),
-            template: optional(stringEnum(["minimal", "client", "command", "model-command", "app"]), "[init] minimal (default) is the compiler/Effect stack; client is @supabase/supabase-js only; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
+            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice"]), "[generate] Scaffold kind"),
+            template: optional(stringEnum(["minimal", "client", "command", "model-command", "fullstack", "app"]), "[init] minimal (default) is the compiler/Effect stack; client is @supabase/supabase-js only; fullstack is React + Vite + Auth UI + RLS + AppHost; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
             name: optional(Type.String(), "[init/generate] Project or object name"),
+            model: optional(Type.String(), "[generate slice] ZenStack model name from zenstack/schema.zmodel"),
+            ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,approve)"),
+            zmodel: optional(Type.String(), "[generate slice] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
             module: optional(Type.String(), "[generate] Target feature module; inferred when the project has one top-level module"),
             permission: optional(Type.String(), "[generate feature] Explicit approval permission; not inferred from name"),
             read_permission: optional(Type.String(), "[generate feature] Explicit read permission; not inferred from name"),
@@ -2780,7 +2900,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             out_dir: optional(Type.String(), "[dev/compile/plan/build/export-tools] Output directory (default: configured outDir)"),
             strict: optional(Type.Boolean(), "[dev/compile/check] Promote warnings to errors"),
             format: optional(stringEnum(["text", "json"]), "[*] Output format (default: text)"),
-            profile: optional(stringEnum(["fast", "integration"]), "[dev] Run dev or dev:integration; integration verifies an explicit loopback database"),
+            profile: optional(stringEnum(["fast", "integration", "lite"]), "[dev] Run dev, dev:integration, or local SupaCloud Lite + AppHost stack"),
             once: optional(Type.Boolean(), "[dev] Validate and report once without watching"),
             watch: optional(Type.Boolean(), "[dev] Watch for changes (default: true; --once disables)"),
             database_url: optional(Type.String(), "[dev] Explicit loopback integration URL; watch/once only inspect its shape"),
@@ -2826,8 +2946,11 @@ const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "e
  */
 export function registerAppAliases(server: ToolServer): void {
     const schema: ToolSchema = {
-        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature"]), "[generate] Scaffold kind"),
+        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice"]), "[generate] Scaffold kind"),
         name: optional(Type.String(), "[generate] Object name"),
+        model: optional(Type.String(), "[generate slice] ZenStack model name from zenstack/schema.zmodel"),
+        ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,approve)"),
+        zmodel: optional(Type.String(), "[generate slice] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
         module: optional(Type.String(), "[generate] Target feature module"),
         permission: optional(Type.String(), "[generate feature] Explicit approval permission; not inferred from name"),
         read_permission: optional(Type.String(), "[generate feature] Explicit read permission; not inferred from name"),

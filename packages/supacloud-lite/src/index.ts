@@ -4,12 +4,29 @@ export {
   decodeJwt,
   generateTypes,
   inspectDb,
+  inspectSchemaRlsSummary,
+  inspectTableRls,
+  RlsDiagnosticBuffer,
+  runLocalRlsMatrix,
   signJwt,
   verifyJwt,
 } from './runtime/index.js'
 export type {
   BackendConfig as SupaCloudLiteConfig,
+  LocalRlsMatrixCellResult,
+  LocalRlsMatrixProbe,
+  LocalRlsMatrixReport,
+  LocalRlsMatrixRole,
+  LocalRlsMatrixSpec,
+  LocalRlsMatrixTableSpec,
+  RlsDiagnostic,
+  RlsDiagnosticReason,
+  RlsOperationKind,
+  RlsPolicyDetail,
+  SchemaRlsSummaryReport,
+  SchemaTableRlsSummary,
   SupaCloudLiteBackend,
+  TableRlsInspection,
 } from './runtime/index.js'
 export type {
   BucketSeed,
@@ -111,6 +128,19 @@ export {
   type RestoreSnapshotResult,
   type SnapshotManifest,
 } from './snapshot.js'
+export {
+  captureGitWorkspaceTree,
+  captureLogicalDbSnapshot,
+  createCodeDbCheckpoint,
+  listCodeDbCheckpoints,
+  restoreGitWorkspaceTree,
+  restoreLogicalDbSnapshot,
+  rollbackCodeDbCheckpoint,
+  type CodeDbCheckpointRecord,
+  type CodeDbRollbackResult,
+  type LogicalDbSnapshot,
+  type LogicalDbTableSnapshot,
+} from './checkpoint.js'
 export type {
   ConfiguredStorageBackend,
   DatabaseEngine,

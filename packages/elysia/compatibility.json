@@ -1,10 +1,10 @@
 {
   "bun": "1.4.5",
   "packages": {
-    "elysia": "2.0.0-rc.6",
-    "effect": "4.0.5",
+    "elysia": "2.0.0-rc.7",
+    "effect": "4.2.0",
     "typescript": "7.1.0-beta",
-    "typebox": "1.4.3",
-    "exact-mirror": "1.2.7"
+    "typebox": "1.4.7",
+    "exact-mirror": "1.2.8"
   }
 }

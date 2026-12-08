@@ -25,6 +25,7 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         write: ["pause", "restore", "task_cancel", "task_retry", "update_background_settings"],
         local: ["list"],
     },
+    logs: { read: ["logs"] },
     database: {
         read: ["list_tables", "describe_columns", "export_svadmin_schema", "list_indexes", "list_constraints", "list_extensions", "extension_catalog", "rls_status", "rls_policies", "list_auth_users", "get_auth_user", "connections", "stats", "slow_queries", "list_migrations", "migration_inventory", "migration_import", "delivery_migration_plan", "project_url", "generate_types", "database_lint", "db_lint", "rpc_catalog", "list_rpcs", "governance_check", "role_check"],
         local: ["lint_migrations", "lint", "rebase_migrations"],
@@ -42,7 +43,9 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     },
     lite: {
         local: [
-            "version", "start", "handoff", "complete", "migrate", "status", "keys", "gen_types", "db_reset", "db_diff", "db_pull",
+            "version", "start", "dev", "handoff", "complete", "migrate", "status", "keys", "gen_types",
+            "auth_create_user", "auth_dev_tokens",
+            "db_reset", "db_diff", "db_pull",
             "db_check", "snapshot_create", "snapshot_restore", "upgrade", "inspect", "doctor",
         ],
     },
@@ -70,7 +73,7 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         local: ["scope_inspect", "scope_rebind", "scope_create", "contract_plan"],
         write: ["logical_backup_create", "logical_backup_restore", "postrust_restart", "release_canary_fixture_stage_replay", "release_canary_fixture_disable_replay"],
     },
-    secrets: { read: ["list"], write: ["upsert", "delete"] },
+    secrets: { read: ["list"], write: ["upsert", "put", "bulk", "delete"] },
     frontend: {
         read: ["list", "get", "build_logs", "list_frameworks", "list_records", "list_releases", "get_active_release", "get_release", "verify_release"],
         write: ["create", "update", "delete", "deploy_git", "deploy_upload", "redeploy", "add_domain", "remove_domain", "set_env", "upload_release", "activate_release", "rollback"],
@@ -82,14 +85,17 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         write: ["upsert_route", "update_route", "delete_route", "config", "update_certificate", "issue_certificate", "deploy_certificate", "rebuild", "set_custom_hostname", "delete_custom_hostname", "verify_custom_hostname"],
     },
     branch: { read: ["list", "promotion_plan"], write: ["create", "delete", "promote"] },
+    preview: { local: ["preflight"], read: ["list"], write: ["up", "down"] },
+    ship: { local: ["preflight"], write: ["deploy"] },
     queue: {
         read: ["list", "stats", "list_messages", "dlq", "get_message", "get_settings"],
         write: ["send", "receive", "ack", "release", "fail", "retry", "delete_message", "update_settings"],
     },
     ai: { local: ["show_skill", "install_skill"] },
-    mcp: { local: ["config"] },
+    mcp: { local: ["config", "serve"] },
+    completion: { local: ["bash", "zsh", "fish"] },
     init: { local: ["init"] },
-    env: { local: ["list", "check", "sync"] },
+    env: { local: ["list", "check", "sync", "use", "migrate"], read: ["pull"] },
     app: {
         local: ["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff", "sql-prepare", "plan", "build"],
         read: ["status", "evidence", "logs", "transfer-plan", "promote-plan", "rollback-plan", "history", "deploy-plan", "diff", "promote-status", "preview-plan", "previews", "preview-list", "preview-status"],
@@ -100,7 +106,8 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         read: ["check", "module_check", "reverse", "plan", "role_check"],
         write: ["apply"],
     },
-    dev: { read: ["status"], write: ["sync", "watch", "migrate"] },
+    dev: { local: ["dev", "start"] },
+    "remote-dev": { read: ["status"], write: ["sync", "watch", "migrate"] },
     workspace: {
         local: ["plan"],
         read: ["status"],
@@ -133,7 +140,7 @@ export function executionMode(moduleName: string, action: string, args: Record<s
         && ["push_migrations", "baseline_migrations"].includes(action)
         && args.dry_run === true) return "read";
     if (moduleName === "supabase" && action === "push" && args.dry_run === true) return "read";
-    if (moduleName === "dev" && action === "migrate" && args.apply !== true) return "read";
+    if (moduleName === "remote-dev" && action === "migrate" && args.apply !== true) return "read";
     return declaredMode(moduleName, action);
 }
 
@@ -142,7 +149,17 @@ export function authorizeExecution(
     args: Record<string, unknown>,
     authorization: ExecutionAuthorization,
 ): void {
-    const action = typeof args.action === "string" ? args.action : moduleName === "deploy" ? "deploy" : "";
+    const action = typeof args.action === "string"
+        ? args.action
+        : moduleName === "deploy"
+            ? "deploy"
+            : moduleName === "preview"
+                ? "up"
+                : moduleName === "ship"
+                    ? "deploy"
+                    : moduleName === "logs"
+                        ? "logs"
+                        : "";
     if (!action) return;
     const mode = executionMode(moduleName, action, args);
     const { context, confirmProduction } = authorization;

@@ -36,6 +36,7 @@ bash scripts/upgrade_postgres_docker_4_4_compat.sh \
 - PG17 到 PG18 不是本脚本负责的原地升级。必须使用新卷配合逻辑 dump/restore，或按 PostgreSQL 官方流程执行经过演练的 `pg_upgrade`。
 - `docker/dev` 已改用新的 `pgdata18` volume 名称；旧的 `pgdata` volume 不会被自动删除或挂载。需要保留本地开发数据时，先从 PG17 容器逻辑导出，再恢复到 PG18。
 - 回滚只恢复应用/脚本版本和必要的兼容对象；不要自动删除 `_supabase` 数据库或新 API Key 元数据列。
+- 跨大版本升级（例如 18→19）走带证据契约的 provider 流程，见 [PostgreSQL major upgrade](./postgres-major-upgrade.md)。
 
 ## 与原生 Pigsty 入口的区别
 

@@ -1282,6 +1282,209 @@ async function resolveStaticArrayLiteral(
   return ts.isArrayLiteralExpression(input) ? input : undefined;
 }
 
+const BUILTIN_STANDARD_EFFECT_ERRORS: readonly EffectErrorMappingNode[] = [
+  { tag: "AUTHENTICATION_REQUIRED", status: 401, code: "AUTHENTICATION_REQUIRED" },
+  { tag: "FEATURE_CONTEXT_REQUIRED", status: 401, code: "FEATURE_CONTEXT_REQUIRED" },
+  { tag: "PERMISSION_DENIED", status: 403, code: "PERMISSION_DENIED" },
+  { tag: "COMMAND_REJECTED", status: 403, code: "COMMAND_REJECTED" },
+  { tag: "COMMAND_INPUT_INVALID", status: 400, code: "COMMAND_INPUT_INVALID" },
+  { tag: "FEATURE_NOT_FOUND", status: 404, code: "FEATURE_NOT_FOUND" },
+  { tag: "VERSION_CONFLICT", status: 409, code: "VERSION_CONFLICT" },
+  { tag: "FEATURE_TRANSITION_CONFLICT", status: 409, code: "FEATURE_TRANSITION_CONFLICT" },
+  { tag: "COMMAND_IDEMPOTENCY_CONFLICT", status: 409, code: "COMMAND_IDEMPOTENCY_CONFLICT" },
+  { tag: "FEATURE_ENTITY_RESULT_MISMATCH", status: 409, code: "FEATURE_ENTITY_RESULT_MISMATCH" },
+  { tag: "FEATURE_OPERATION_RESULT_MISMATCH", status: 409, code: "FEATURE_OPERATION_RESULT_MISMATCH" },
+  { tag: "COMMAND_RECEIPT_INVALID", status: 409, code: "COMMAND_RECEIPT_INVALID" },
+  { tag: "COMMAND_OUTCOME_UNKNOWN", status: 503, code: "COMMAND_OUTCOME_UNKNOWN", outcomeUnknown: true },
+  { tag: "COMMAND_UNAVAILABLE", status: 503, code: "COMMAND_UNAVAILABLE" },
+  { tag: "FEATURE_ADAPTER_UNAVAILABLE", status: 503, code: "FEATURE_ADAPTER_UNAVAILABLE" },
+];
+
+function unwrapStaticExpression(expr: Expression): Expression {
+  let current = expr;
+  while (
+    ts.isAsExpression(current)
+    || ts.isSatisfiesExpression(current)
+    || ts.isParenthesizedExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function parseErrorMappingLiteral(
+  errorExpr: Expression,
+  routeHandler: string,
+  file: string,
+  ctx: AnalysisContext,
+): EffectErrorMappingNode | undefined {
+  if (!ts.isObjectLiteralExpression(errorExpr)) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-effect-errors",
+      errorCode: "SC3034",
+      docsUrl: "https://supacloud.dev/errors/SC3034",
+      file,
+      line: lineOf(errorExpr),
+      message: `Route ${routeHandler} effect.errors entries must be object literals.`,
+    });
+    return undefined;
+  }
+  const tag = stringLiteralProp(errorExpr, "tag");
+  const code = stringLiteralProp(errorExpr, "code");
+  const status = numberLiteralProp(errorExpr, "status");
+  const message = stringLiteralProp(errorExpr, "message");
+  const codeFromError = booleanLiteralProp(errorExpr, "codeFromError");
+  const messageFromError = booleanLiteralProp(errorExpr, "messageFromError");
+  const statusFromError = booleanLiteralProp(errorExpr, "statusFromError");
+  const retryable = booleanLiteralProp(errorExpr, "retryable");
+  const outcomeUnknown = booleanLiteralProp(errorExpr, "outcomeUnknown");
+  if (invalidBooleanProp(errorExpr, "codeFromError")
+    || invalidBooleanProp(errorExpr, "messageFromError")
+    || invalidBooleanProp(errorExpr, "statusFromError")
+    || invalidBooleanProp(errorExpr, "retryable")
+    || invalidBooleanProp(errorExpr, "outcomeUnknown")) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-effect-errors",
+      errorCode: "SC3034",
+      docsUrl: "https://supacloud.dev/errors/SC3034",
+      file,
+      line: lineOf(errorExpr),
+      message: `Route ${routeHandler} effect.errors instance flags must be boolean literals.`,
+    });
+    return undefined;
+  }
+  if (!tag || !code || status === undefined || !Number.isInteger(status) || status < 400 || status > 599) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-effect-errors",
+      errorCode: "SC3034",
+      docsUrl: "https://supacloud.dev/errors/SC3034",
+      file,
+      line: lineOf(errorExpr),
+      message: `Route ${routeHandler} effect.errors entries require tag, code and an HTTP status from 400 to 599.`,
+    });
+    return undefined;
+  }
+  return {
+    tag,
+    code,
+    status,
+    ...(message === undefined ? {} : { message }),
+    ...(codeFromError === undefined ? {} : { codeFromError }),
+    ...(messageFromError === undefined ? {} : { messageFromError }),
+    ...(statusFromError === undefined ? {} : { statusFromError }),
+    ...(retryable === undefined ? {} : { retryable }),
+    ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
+  };
+}
+
+async function resolveEffectErrorsExpression(
+  errorsExpr: Expression,
+  routeHandler: string,
+  file: string,
+  ctx: AnalysisContext,
+  seen = new Set<ts.Node>(),
+): Promise<EffectErrorMappingNode[] | undefined> {
+  if (seen.has(errorsExpr)) return undefined;
+  seen.add(errorsExpr);
+  const unwrapped = unwrapStaticExpression(errorsExpr);
+
+  if (ts.isIdentifier(unwrapped)) {
+    if (unwrapped.text === "STANDARD_GOVERNANCE_ERRORS" || unwrapped.text === "STANDARD_EFFECT_ERRORS") {
+      return BUILTIN_STANDARD_EFFECT_ERRORS.map((entry) => ({ ...entry }));
+    }
+    const declaration = (await resolveDeclaration(unwrapped, ctx)).find(ts.isVariableDeclaration);
+    const list = declaration?.parent;
+    const isConst = Boolean(list && ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0);
+    if (isConst && declaration?.initializer) {
+      return resolveEffectErrorsExpression(declaration.initializer, routeHandler, file, ctx, seen);
+    }
+  }
+
+  if (
+    ts.isCallExpression(unwrapped)
+    && ts.isIdentifier(unwrapped.expression)
+    && (unwrapped.expression.text === "withStandardErrors" || unwrapped.expression.text === "mergeStandardEffectErrors")
+  ) {
+    if (unwrapped.arguments.length === 0) {
+      return BUILTIN_STANDARD_EFFECT_ERRORS.map((entry) => ({ ...entry }));
+    }
+    if (unwrapped.arguments.length === 1) {
+      const arg = unwrapped.arguments[0]!;
+      const domainArray = await resolveStaticArrayLiteral(arg, ctx);
+      if (!domainArray) {
+        ctx.diagnostics.push({
+          severity: "error",
+          code: "invalid-effect-errors",
+          errorCode: "SC3034",
+          docsUrl: "https://supacloud.dev/errors/SC3034",
+          file,
+          line: lineOf(arg),
+          message: `Route ${routeHandler} withStandardErrors(...) argument must be a static object array.`,
+        });
+        return undefined;
+      }
+      const byTag = new Map<string, EffectErrorMappingNode>();
+      for (const entry of BUILTIN_STANDARD_EFFECT_ERRORS) byTag.set(entry.tag, { ...entry });
+      const seenDomain = new Set<string>();
+      for (const errorExpr of domainArray.elements) {
+        const parsed = parseErrorMappingLiteral(errorExpr, routeHandler, file, ctx);
+        if (!parsed) continue;
+        if (seenDomain.has(parsed.tag)) {
+          ctx.diagnostics.push({
+            severity: "error",
+            code: "invalid-effect-errors",
+            errorCode: "SC3034",
+            docsUrl: "https://supacloud.dev/errors/SC3034",
+            file,
+            line: lineOf(errorsExpr),
+            message: `Route ${routeHandler} effect.errors must not contain duplicate tags.`,
+            suggestion: "Map each tagged failure exactly once.",
+          });
+        }
+        seenDomain.add(parsed.tag);
+        byTag.set(parsed.tag, parsed);
+      }
+      return [...byTag.values()];
+    }
+  }
+
+  const errorsArray = await resolveStaticArrayLiteral(errorsExpr, ctx);
+  if (!errorsArray) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-effect-errors",
+      errorCode: "SC3034",
+      docsUrl: "https://supacloud.dev/errors/SC3034",
+      file,
+      line: lineOf(errorsExpr),
+      message: `Route ${routeHandler} effect.errors must be an object array or a const initialized with one.`,
+    });
+    return undefined;
+  }
+
+  const errors: EffectErrorMappingNode[] = [];
+  for (const errorExpr of errorsArray.elements) {
+    const parsed = parseErrorMappingLiteral(errorExpr, routeHandler, file, ctx);
+    if (parsed) errors.push(parsed);
+  }
+  if (new Set(errors.map((entry) => entry.tag)).size !== errors.length) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-effect-errors",
+      errorCode: "SC3034",
+      docsUrl: "https://supacloud.dev/errors/SC3034",
+      file,
+      line: lineOf(errorsExpr),
+      message: `Route ${routeHandler} effect.errors must not contain duplicate tags.`,
+      suggestion: "Map each tagged failure exactly once.",
+    });
+  }
+  return errors;
+}
+
 async function routePolicyProperty(
   object: ObjectLiteralExpression,
   name: string,
@@ -1942,6 +2145,15 @@ async function effectFailureTags(
     const propertyType = (await ctx.checker.getTypeOfSymbolAtLocation(property, location));
     const tag = stringLiteralTypeValue(propertyType);
     if (tag) return { tags: [tag], invalid: false };
+    if (propertyType.isUnionType()) {
+      const unionMembers = (await propertyType.getTypes());
+      const memberTags = unionMembers
+        .map(stringLiteralTypeValue)
+        .filter((v: string | undefined): v is string => v !== undefined);
+      if (memberTags.length === unionMembers.length && memberTags.length > 0) {
+        return { tags: memberTags, invalid: false };
+      }
+    }
   }
   return { tags: [], invalid: true };
 }
@@ -2445,92 +2657,9 @@ async function parseController(
             }
             const errorsExpr = getProp(effectObject, "errors");
             if (errorsExpr !== undefined) {
-              const errorsArray = (await resolveStaticArrayLiteral(errorsExpr, ctx));
-              if (!errorsArray) {
-                ctx.diagnostics.push({
-                  severity: "error",
-                  code: "invalid-effect-errors",
-                  errorCode: "SC3034",
-                  docsUrl: "https://supacloud.dev/errors/SC3034",
-                  file,
-                  line: lineOf(errorsExpr),
-                  message: `Route ${route.handler} effect.errors must be an object array or a const initialized with one.`,
-                });
-              } else {
-                const errors: EffectErrorMappingNode[] = [];
-                for (const errorExpr of errorsArray.elements) {
-                  if (!ts.isObjectLiteralExpression(errorExpr)) {
-                    ctx.diagnostics.push({
-                      severity: "error",
-                      code: "invalid-effect-errors",
-                      errorCode: "SC3034",
-                      docsUrl: "https://supacloud.dev/errors/SC3034",
-                      file,
-                      line: lineOf(errorExpr),
-                      message: `Route ${route.handler} effect.errors entries must be object literals.`,
-                    });
-                    continue;
-                  }
-                  const tag = stringLiteralProp(errorExpr, "tag");
-                  const code = stringLiteralProp(errorExpr, "code");
-                  const status = numberLiteralProp(errorExpr, "status");
-                  const message = stringLiteralProp(errorExpr, "message");
-                  const codeFromError = booleanLiteralProp(errorExpr, "codeFromError");
-                  const messageFromError = booleanLiteralProp(errorExpr, "messageFromError");
-                  const statusFromError = booleanLiteralProp(errorExpr, "statusFromError");
-                  const retryable = booleanLiteralProp(errorExpr, "retryable");
-                  const outcomeUnknown = booleanLiteralProp(errorExpr, "outcomeUnknown");
-                  if (invalidBooleanProp(errorExpr, "codeFromError")
-                    || invalidBooleanProp(errorExpr, "messageFromError")
-                    || invalidBooleanProp(errorExpr, "statusFromError")
-                    || invalidBooleanProp(errorExpr, "retryable")
-                    || invalidBooleanProp(errorExpr, "outcomeUnknown")) {
-                    ctx.diagnostics.push({
-                      severity: "error",
-                      code: "invalid-effect-errors",
-                      errorCode: "SC3034",
-                      docsUrl: "https://supacloud.dev/errors/SC3034",
-                      file,
-                      line: lineOf(errorExpr),
-                      message: `Route ${route.handler} effect.errors instance flags must be boolean literals.`,
-                    });
-                    continue;
-                  }
-                  if (!tag || !code || status === undefined || !Number.isInteger(status) || status < 400 || status > 599) {
-                    ctx.diagnostics.push({
-                      severity: "error",
-                      code: "invalid-effect-errors",
-                      errorCode: "SC3034",
-                      docsUrl: "https://supacloud.dev/errors/SC3034",
-                      file,
-                      line: lineOf(errorExpr),
-                      message: `Route ${route.handler} effect.errors entries require tag, code and an HTTP status from 400 to 599.`,
-                    });
-                    continue;
-                  }
-                  errors.push({
-                    tag, code, status,
-                    ...(message === undefined ? {} : { message }),
-                    ...(codeFromError === undefined ? {} : { codeFromError }),
-                    ...(messageFromError === undefined ? {} : { messageFromError }),
-                    ...(statusFromError === undefined ? {} : { statusFromError }),
-                    ...(retryable === undefined ? {} : { retryable }),
-                    ...(outcomeUnknown === undefined ? {} : { outcomeUnknown }),
-                  });
-                }
-                effect.errors = errors;
-                if (new Set(errors.map((entry) => entry.tag)).size !== errors.length) {
-                  ctx.diagnostics.push({
-                    severity: "error",
-                    code: "invalid-effect-errors",
-                    errorCode: "SC3034",
-                    docsUrl: "https://supacloud.dev/errors/SC3034",
-                    file,
-                    line: lineOf(errorsExpr),
-                    message: `Route ${route.handler} effect.errors must not contain duplicate tags.`,
-                    suggestion: "Map each tagged failure exactly once.",
-                  });
-                }
+              const resolvedErrors = await resolveEffectErrorsExpression(errorsExpr, route.handler, file, ctx);
+              if (resolvedErrors !== undefined) {
+                effect.errors = resolvedErrors;
               }
             }
             route.effect = effect;
