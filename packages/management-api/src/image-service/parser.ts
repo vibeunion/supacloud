@@ -430,6 +430,32 @@ function parseFilters(content: string, options: TransformOptions): void {
                 options.avifOptions = { subsample: args.trim() };
                 break;
             }
+            case "hue": {
+                const degrees = Number.parseFloat(args.trim());
+                if (Number.isFinite(degrees)) options.hueRotateDeg = degrees;
+                break;
+            }
+            case "modulate": {
+                // sharp-style modulate: brightness multiplier, saturation
+                // multiplier, hue rotation degrees.
+                const parts = args.split(",");
+                const brightness = Number.parseFloat(parts[0]?.trim() ?? "");
+                const saturation = Number.parseFloat(parts[1]?.trim() ?? "");
+                const hue = Number.parseFloat(parts[2]?.trim() ?? "");
+                if (Number.isFinite(brightness) && brightness > 0) {
+                    // brightness is a multiplier around 1; the engine uses an
+                    // additive -255..255 range, so scale the delta.
+                    options.brightness = Math.round((brightness - 1) * 100);
+                }
+                if (Number.isFinite(saturation) && saturation >= 0) options.saturation = saturation;
+                if (Number.isFinite(hue)) options.hueRotateDeg = hue;
+                break;
+            }
+            case "bitdepth": {
+                const depth = Number.parseInt(args.trim(), 10);
+                if (Number.isInteger(depth) && depth >= 1 && depth <= 8) options.pngBitDepth = depth;
+                break;
+            }
             case "strip_metadata":
             case "strip_icc":
             case "strip_exif": {

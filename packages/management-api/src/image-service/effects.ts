@@ -382,8 +382,14 @@ export function applyFilters(transformer: Transformer, options: TransformOptions
     if (options.saturation !== undefined && options.saturation !== 1) {
         replacePixels(transformer, applySaturation(transformer, options.saturation));
     }
+    if (options.hueRotateDeg !== undefined && options.hueRotateDeg % 360 !== 0) {
+        replacePixels(transformer, applyHueRotate(transformer, options.hueRotateDeg));
+    }
     if (options.gamma !== undefined && options.gamma > 0 && options.gamma !== 1) {
         replacePixels(transformer, applyGamma(transformer, options.gamma));
+    }
+    if (options.pngBitDepth !== undefined && options.pngBitDepth < 8 && options.pngBitDepth >= 1) {
+        replacePixels(transformer, applyBitDepthReduction(transformer, options.pngBitDepth));
     }
     if (options.monochrome && options.monochrome.intensity > 0) {
         replacePixels(transformer, applyMonochrome(transformer, options.monochrome.intensity, options.monochrome.color));
@@ -455,6 +461,65 @@ function applySaturation(transformer: Transformer, saturation: number): Transfor
             b: clamp(Math.round(luma + (pixel.b - luma) * saturation), 0, 255),
             a: pixel.a,
         };
+    });
+}
+
+function applyBitDepthReduction(transformer: Transformer, bitDepth: number): Transformer {
+    const levels = (1 << bitDepth) - 1;
+    return mapPixels(transformer, (pixel) => ({
+        r: clamp(Math.round((Math.round((pixel.r / 255) * levels) / levels) * 255), 0, 255),
+        g: clamp(Math.round((Math.round((pixel.g / 255) * levels) / levels) * 255), 0, 255),
+        b: clamp(Math.round((Math.round((pixel.b / 255) * levels) / levels) * 255), 0, 255),
+        a: pixel.a,
+    }));
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const luma = (max + min) / 2;
+    if (max === min) return [0, 0, luma];
+    const delta = max - min;
+    const saturation = luma > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+    let hue: number;
+    if (max === rn) hue = ((gn - bn) / delta + (gn < bn ? 6 : 0)) / 6;
+    else if (max === gn) hue = ((bn - rn) / delta + 2) / 6;
+    else hue = ((rn - gn) / delta + 4) / 6;
+    return [hue * 360, saturation, luma];
+}
+
+function hslToRgb(hue: number, saturation: number, luma: number): [number, number, number] {
+    if (saturation === 0) {
+        const gray = Math.round(luma * 255);
+        return [gray, gray, gray];
+    }
+    const q = luma < 0.5 ? luma * (1 + saturation) : luma + saturation - luma * saturation;
+    const p = 2 * luma - q;
+    const h = ((hue % 360) + 360) % 360 / 360;
+    const channel = (t: number): number => {
+        let tn = t;
+        if (tn < 0) tn += 1;
+        if (tn > 1) tn -= 1;
+        if (tn < 1 / 6) return p + (q - p) * 6 * tn;
+        if (tn < 1 / 2) return q;
+        if (tn < 2 / 3) return p + (q - p) * (2 / 3 - tn) * 6;
+        return p;
+    };
+    return [
+        Math.round(channel(h + 1 / 3) * 255),
+        Math.round(channel(h) * 255),
+        Math.round(channel(h - 1 / 3) * 255),
+    ];
+}
+
+function applyHueRotate(transformer: Transformer, degrees: number): Transformer {
+    return mapPixels(transformer, (pixel) => {
+        const [hue, saturation, luma] = rgbToHsl(pixel.r, pixel.g, pixel.b);
+        const [r, g, b] = hslToRgb(hue + degrees, saturation, luma);
+        return { r, g, b, a: pixel.a };
     });
 }
 

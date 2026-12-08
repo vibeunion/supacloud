@@ -46,8 +46,15 @@ describe("image transform request", () => {
     });
 
     test("still drops parameters with no imgproxy meaning", () => {
-        const request = buildImageTransformRequest({ width: 64, bitdepth: "8" });
+        const request = buildImageTransformRequest({ width: 64, blurhash: "abc", thumbhash: "def" });
         expect(request.path).toBe("/64x0/filters:format(webp):quality(80)/");
+    });
+
+    test("hue, modulate and bitdepth map to filter segments", () => {
+        const request = buildImageTransformRequest({ hue: "90", modulate: "1.2,0.8,45", bitdepth: "4" });
+        expect(request.path).toContain("hue(90)");
+        expect(decodeURIComponent(request.path)).toContain("modulate(1.2,0.8,45)");
+        expect(request.path).toContain("bitdepth(4)");
     });
 
     test("format=origin degrades to the negotiated default instead of failing", () => {

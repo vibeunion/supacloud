@@ -144,6 +144,8 @@ export type TransformOptions = {
     dpr?: number;
     saturation?: number;
     gamma?: number;
+    hueRotateDeg?: number;
+    pngBitDepth?: number;
     pixelateSize?: number;
     monochrome?: { intensity: number; color?: string };
     duotone?: DuotoneOptions;
