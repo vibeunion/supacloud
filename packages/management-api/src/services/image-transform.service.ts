@@ -41,8 +41,14 @@ const SUPPORTED_QUERY_KEYS = new Set([
     "trim", "trim_side", "trim_tolerance",
     "padding", "background", "background_color",
     "pixelate", "saturation",
-    "max_bytes", "png_options",
+    "max_bytes", "png_options", "jpeg_options", "webp_options", "avif_options",
     "strip_metadata", "strip_icc", "strip_exif",
+    "gravity", "crop", "dpr", "zoom",
+    "extend", "extend_aspect_ratio",
+    "resize_filter", "resizing_algorithm", "resizing_type",
+    "min_width", "min_height", "auto_rotate",
+    "adjust", "gamma", "monochrome", "duotone", "colorize",
+    "unsharp_masking",
     "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
     "text_width", "text_align", "text_justify", "text_wrap",
     "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
@@ -307,6 +313,24 @@ export function buildImageTransformRequest(
     }
     if (queryString(query, "png_options") !== undefined) {
         filters.push(filter("png_options", [queryString(query, "png_options")!]));
+    }
+    const passthroughFilters = [
+        "gravity", "crop", "dpr", "zoom",
+        "resize_filter", "resizing_algorithm", "resizing_type",
+        "min_width", "min_height",
+        "adjust", "gamma",
+        "jpeg_options", "webp_options", "avif_options",
+    ] as const;
+    for (const key of passthroughFilters) {
+        const value = queryString(query, key);
+        if (value !== undefined) filters.push(filter(key, [value]));
+    }
+    for (const key of ["extend", "extend_aspect_ratio", "auto_rotate"] as const) {
+        if (query[key] !== undefined) filters.push(filter(key, [query[key] === true || query[key] === "true" || query[key] === "1" ? "1" : "0"]));
+    }
+    for (const key of ["monochrome", "duotone", "colorize", "unsharp_masking"] as const) {
+        const value = queryString(query, key);
+        if (value !== undefined) filters.push(filter(key, [value]));
     }
     for (const stripKey of ["strip_metadata", "strip_icc", "strip_exif"] as const) {
         if (enabled(query, stripKey)) filters.push(filter(stripKey, ["1"]));
