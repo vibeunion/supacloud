@@ -114,6 +114,14 @@ describe("agent-sandbox.service", () => {
       ),
     ).rejects.toThrow(/inside workspacesRoot/);
 
+    await mkdir(join(root, "proj_2"), { recursive: true });
+    await expect(
+      buildSandboxCommandSpec(
+        { projectRef: "proj_1", workspaceDir: "proj_2", command: ["ls"] },
+        cfg,
+      ),
+    ).rejects.toThrow(/authorized project workspace/);
+
     await expect(
       buildSandboxCommandSpec(
         { projectRef: "proj_1", workspaceDir: "proj_1", command: ["bun", "install"], allowEgress: true },
