@@ -24,9 +24,19 @@ describe("image transform request", () => {
         expect(path).toContain(Buffer.from("ACME").toString("base64url"));
     });
 
-    test("rejects unsupported parameters", () => {
-        expect(() => assertSupportedImageTransform({ trim: "true" })).toThrow(ImageTransformRequestError);
-        expect(() => assertSupportedImageTransform({ format: "origin" })).toThrow(ImageTransformRequestError);
+    test("drops parameters the native service does not implement", () => {
+        const request = buildImageTransformRequest({
+            width: 64,
+            no_upscale: "true",
+            bitdepth: "8",
+            trim: "true",
+        });
+        expect(request.path).toBe("/64x0/filters:format(webp):quality(80)/");
+    });
+
+    test("format=origin degrades to the negotiated default instead of failing", () => {
+        const request = buildImageTransformRequest({ format: "origin" });
+        expect(request.path).toContain("format(webp)");
     });
 
     test("rejects gif output that the native engine cannot encode", () => {

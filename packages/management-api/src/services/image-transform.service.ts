@@ -128,22 +128,23 @@ function outputMimeType(format: string | null, sourceContentType?: string): stri
 
 /**
  * The native service implements the Supabase-compatible resize/format/quality
- * path. Reject unsupported parameters instead of silently
- * returning an image that ignored them.
+ * path. Parameters it does not implement (imgproxy-style knobs such as
+ * `no_upscale` or `bitdepth`) are dropped so a transform degrades gracefully
+ * instead of failing the whole request. Values that are supported but invalid
+ * still fail fast.
  */
-export function assertSupportedImageTransform(query: ImageTransformQuery): void {
+export function stripUnsupportedImageTransformParams(query: ImageTransformQuery): ImageTransformQuery {
+    const filtered: ImageTransformQuery = {};
     for (const [key, value] of Object.entries(query)) {
-        if (value === undefined || value === null || value === "") continue;
-        if (!SUPPORTED_QUERY_KEYS.has(key)) {
-            throw new ImageTransformRequestError(`Unsupported image transform parameter: ${key}`);
-        }
+        if (SUPPORTED_QUERY_KEYS.has(key)) filtered[key] = value;
     }
+    return filtered;
+}
+
+export function assertSupportedImageTransform(query: ImageTransformQuery): void {
 
     const format = queryString(query, "format")?.toLowerCase();
-    if (format === "origin") {
-        throw new ImageTransformRequestError("format=origin is not supported by the native image service");
-    }
-    if (format && !SUPPORTED_FORMATS.has(format)) {
+    if (format && format !== "origin" && !SUPPORTED_FORMATS.has(format)) {
         throw new ImageTransformRequestError(`Unsupported image format: ${format}`);
     }
 
@@ -204,6 +205,7 @@ export function buildImageTransformRequest(
     operation: ImageTransformOperation = "standard",
     accept?: string,
 ): ImageTransformRequest {
+    query = stripUnsupportedImageTransformParams(query);
     assertSupportedImageTransform(query);
     const negotiated = negotiatedFormat(query, accept);
     if (negotiated && (queryString(query, "format") === undefined || queryString(query, "format") === "origin")) {
