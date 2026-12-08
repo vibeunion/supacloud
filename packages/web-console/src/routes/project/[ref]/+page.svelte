@@ -294,15 +294,26 @@
     </div>
   {/snippet}
 
+  {#snippet toolbar()}
+    {#if overview && !error}
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <span class="text-xs font-medium text-muted-foreground">{$t("ProjectOverview.perspective_label")}</span>
+        <StatusTabs
+          items={perspectiveTabs}
+          value={perspective}
+          variant="segmented"
+          onchange={handlePerspectiveChange}
+        />
+      </div>
+    {/if}
+  {/snippet}
+
   {#snippet metrics()}
     {#if overview && !error}
-      <a
-        data-metric="database"
-        href={projectRef ? resolve("/project/[ref]/database", { ref: projectRef }) : undefined}
-        class="block h-full rounded-lg transition-shadow hover:ring-1 hover:ring-brand/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
+      <div data-metric="database" class="h-full">
         <MetricBlock
           class="h-full"
+          href={projectRef ? resolve("/project/[ref]/database", { ref: projectRef }) : undefined}
           label={$t("ProjectOverview.metric_database")}
           value={database?.size ?? "-"}
           detail={dbDetail}
@@ -311,15 +322,12 @@
         >
           {#snippet icon()}<Database class="size-4" />{/snippet}
         </MetricBlock>
-      </a>
+      </div>
 
-      <a
-        data-metric="connections"
-        href={projectRef ? resolve("/project/[ref]/reports/query-performance", { ref: projectRef }) : undefined}
-        class="block h-full rounded-lg transition-shadow hover:ring-1 hover:ring-brand/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
+      <div data-metric="connections" class="h-full">
         <MetricBlock
           class="h-full"
+          href={projectRef ? resolve("/project/[ref]/reports/query-performance", { ref: projectRef }) : undefined}
           label={$t("ProjectOverview.metric_connections")}
           value={database?.connections ?? "-"}
           detail={connectionDetail}
@@ -328,23 +336,20 @@
         >
           {#snippet icon()}<Activity class="size-4" />{/snippet}
         </MetricBlock>
-      </a>
+      </div>
 
       {#if auth?.source === "local"}
-        <a
-          data-metric="users"
-          href={projectRef ? resolve("/project/[ref]/auth", { ref: projectRef }) : undefined}
-          class="block h-full rounded-lg transition-shadow hover:ring-1 hover:ring-brand/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
+        <div data-metric="users" class="h-full">
           <MetricBlock
             class="h-full"
+            href={projectRef ? resolve("/project/[ref]/auth", { ref: projectRef }) : undefined}
             label={$t("ProjectOverview.metric_users")}
             value={auth.total_users ?? "-"}
             detail={$t("ProjectOverview.auth_mode_local")}
           >
             {#snippet icon()}<Users class="size-4" />{/snippet}
           </MetricBlock>
-        </a>
+        </div>
       {:else if auth?.source === "supauth"}
         <div class="flex h-full flex-col justify-between rounded-lg border border-border bg-card p-4 shadow-sm">
           <div class="flex items-center justify-between text-sm text-muted-foreground">
@@ -370,13 +375,10 @@
         </div>
       {/if}
 
-      <a
-        data-metric="tasks"
-        href={projectRef ? resolve("/project/[ref]/tasks", { ref: projectRef }) : undefined}
-        class="block h-full rounded-lg transition-shadow hover:ring-1 hover:ring-brand/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
+      <div data-metric="tasks" class="h-full">
         <MetricBlock
           class="h-full"
+          href={projectRef ? resolve("/project/[ref]/tasks", { ref: projectRef }) : undefined}
           label={$t("ProjectOverview.metric_tasks")}
           value={tasks?.running ?? "-"}
           detail={taskDetail}
@@ -385,37 +387,31 @@
         >
           {#snippet icon()}<ListChecks class="size-4" />{/snippet}
         </MetricBlock>
-      </a>
+      </div>
 
-      <a
-        data-metric="storage"
-        href={projectRef ? resolve("/project/[ref]/storage", { ref: projectRef }) : undefined}
-        class="block h-full rounded-lg transition-shadow hover:ring-1 hover:ring-brand/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
+      <div data-metric="storage" class="h-full">
         <MetricBlock
           class="h-full"
+          href={projectRef ? resolve("/project/[ref]/storage", { ref: projectRef }) : undefined}
           label={$t("ProjectOverview.metric_storage")}
           value={storage?.size ?? "-"}
           detail={$t("ProjectOverview.storage_desc")}
         >
           {#snippet icon()}<HardDrive class="size-4" />{/snippet}
         </MetricBlock>
-      </a>
+      </div>
 
-      <a
-        data-metric="functions"
-        href={projectRef ? resolve("/project/[ref]/functions", { ref: projectRef }) : undefined}
-        class="block h-full rounded-lg transition-shadow hover:ring-1 hover:ring-brand/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
+      <div data-metric="functions" class="h-full">
         <MetricBlock
           class="h-full"
+          href={projectRef ? resolve("/project/[ref]/functions", { ref: projectRef }) : undefined}
           label={$t("ProjectOverview.metric_functions")}
           value={functions?.count ?? "-"}
           detail={$t("ProjectOverview.functions_desc")}
         >
           {#snippet icon()}<Zap class="size-4" />{/snippet}
         </MetricBlock>
-      </a>
+      </div>
     {/if}
   {/snippet}
 
@@ -431,16 +427,6 @@
     <DataState state="loading" loadingLabel={$t("ProjectOverview.loading")} />
   {:else if overview}
     <div class="space-y-4 pb-16">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <span class="text-xs font-medium text-muted-foreground">{$t("ProjectOverview.perspective_label")}</span>
-        <StatusTabs
-          items={perspectiveTabs}
-          value={perspective}
-          variant="segmented"
-          onchange={handlePerspectiveChange}
-        />
-      </div>
-
       {#if degradedServices.length > 0}
         <FeedbackNotice
           tone="danger"
@@ -544,64 +530,54 @@
           title={$t("ProjectOverview.quickstart_title")}
           description={$t("ProjectOverview.quickstart_desc")}
           padding="compact"
+          collapsible
+          bind:open={() => quickstartExpanded, (next) => { quickstartOverride = Boolean(next); }}
         >
-          {#snippet actions()}
-            <Button
-              variant="ghost"
-              size="sm"
-              onclick={() => { quickstartOverride = !quickstartExpanded; }}
+          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <a
+              href={`${resolve("/project/[ref]/sql", { ref: projectRef })}?sql=${encodeURIComponent(starterSql)}&name=starter_items`}
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
             >
-              {#if quickstartExpanded}<ChevronUp class="size-3.5" />{$t("ProjectOverview.hide_details")}{:else}<ChevronDown class="size-3.5" />{$t("ProjectOverview.show_more")}{/if}
-            </Button>
-          {/snippet}
+              <div class="flex items-center justify-between text-xs font-semibold text-foreground">
+                <span>{$t("ProjectOverview.quickstart_step_table")}</span>
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+              </div>
+              <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_table_desc")}</p>
+            </a>
 
-          {#if quickstartExpanded}
-            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <a
-                href={`${resolve("/project/[ref]/sql", { ref: projectRef })}?sql=${encodeURIComponent(starterSql)}&name=starter_items`}
-                class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
-              >
-                <div class="flex items-center justify-between text-xs font-semibold text-foreground">
-                  <span>{$t("ProjectOverview.quickstart_step_table")}</span>
-                  <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
-                </div>
-                <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_table_desc")}</p>
-              </a>
+            <a
+              href={resolve("/project/[ref]/api", { ref: projectRef })}
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
+            >
+              <div class="flex items-center justify-between text-xs font-semibold text-foreground">
+                <span>{$t("ProjectOverview.quickstart_step_api")}</span>
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+              </div>
+              <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_api_desc")}</p>
+            </a>
 
-              <a
-                href={resolve("/project/[ref]/api", { ref: projectRef })}
-                class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
-              >
-                <div class="flex items-center justify-between text-xs font-semibold text-foreground">
-                  <span>{$t("ProjectOverview.quickstart_step_api")}</span>
-                  <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
-                </div>
-                <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_api_desc")}</p>
-              </a>
+            <a
+              href={resolve("/project/[ref]/auth/url-configuration", { ref: projectRef })}
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
+            >
+              <div class="flex items-center justify-between text-xs font-semibold text-foreground">
+                <span>{$t("ProjectOverview.quickstart_step_auth")}</span>
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+              </div>
+              <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_auth_desc")}</p>
+            </a>
 
-              <a
-                href={resolve("/project/[ref]/auth/url-configuration", { ref: projectRef })}
-                class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
-              >
-                <div class="flex items-center justify-between text-xs font-semibold text-foreground">
-                  <span>{$t("ProjectOverview.quickstart_step_auth")}</span>
-                  <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
-                </div>
-                <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_auth_desc")}</p>
-              </a>
-
-              <a
-                href={resolve("/project/[ref]/functions", { ref: projectRef })}
-                class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
-              >
-                <div class="flex items-center justify-between text-xs font-semibold text-foreground">
-                  <span>{$t("ProjectOverview.quickstart_step_function")}</span>
-                  <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
-                </div>
-                <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_function_desc")}</p>
-              </a>
-            </div>
-          {/if}
+            <a
+              href={resolve("/project/[ref]/functions", { ref: projectRef })}
+              class="group rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/40"
+            >
+              <div class="flex items-center justify-between text-xs font-semibold text-foreground">
+                <span>{$t("ProjectOverview.quickstart_step_function")}</span>
+                <ArrowUpRight class="size-3.5 text-muted-foreground group-hover:text-brand" />
+              </div>
+              <p class="mt-1 text-xs text-muted-foreground">{$t("ProjectOverview.quickstart_step_function_desc")}</p>
+            </a>
+          </div>
         </DataPanel>
       {/if}
     </div>
@@ -727,55 +703,42 @@
         {/if}
 
         {#if recentUsers.length > 0 && perspective !== "operator"}
-          <DataPanel title={$t("ProjectOverview.recent_users_title")} padding="compact">
-            {#snippet actions()}
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
-                onclick={() => (usersExpanded = !usersExpanded)}
-              >
-                {usersExpanded ? $t("ProjectOverview.hide_details") : $t("ProjectOverview.show_more")}
-              </button>
+          <DataPanel
+            title={$t("ProjectOverview.recent_users_title")}
+            padding="compact"
+            collapsible
+            bind:open={usersExpanded}
+          >
+            {#snippet summary()}
+              <span class="text-xs text-muted-foreground">
+                {recentUsers.length} · {$t("ProjectOverview.recent_users_expand")}
+              </span>
             {/snippet}
 
-            {#if usersExpanded}
-              <div class="space-y-2">
-                {#each recentUsers as user (user.id)}
-                  <div class="flex items-center justify-between gap-2 rounded-md border border-border px-2.5 py-2 text-xs">
-                    <span class="truncate font-medium text-foreground">
-                      {user.email ?? $t("ProjectOverview.no_email")}
-                    </span>
-                    <span class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                      {user.created_at.slice(0, 10)}
-                    </span>
-                  </div>
-                {/each}
-                {#if projectRef}
-                  <a
-                    href={resolve("/project/[ref]/auth", { ref: projectRef })}
-                    class="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
-                  >
-                    {$t("ProjectOverview.recent_users_open_auth")}
-                    <ArrowUpRight class="size-3" />
-                  </a>
-                {/if}
-              </div>
-            {:else}
-              <p class="text-xs text-muted-foreground">
-                {recentUsers.length} · {$t("ProjectOverview.recent_users_expand")}
-              </p>
-            {/if}
+            <div class="space-y-2">
+              {#each recentUsers as user (user.id)}
+                <div class="flex items-center justify-between gap-2 rounded-md border border-border px-2.5 py-2 text-xs">
+                  <span class="truncate font-medium text-foreground">
+                    {user.email ?? $t("ProjectOverview.no_email")}
+                  </span>
+                  <span class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    {user.created_at.slice(0, 10)}
+                  </span>
+                </div>
+              {/each}
+              {#if projectRef}
+                <a
+                  href={resolve("/project/[ref]/auth", { ref: projectRef })}
+                  class="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
+                >
+                  {$t("ProjectOverview.recent_users_open_auth")}
+                  <ArrowUpRight class="size-3" />
+                </a>
+              {/if}
+            </div>
           </DataPanel>
         {/if}
       </div>
     {/if}
   {/snippet}
 </DashboardPage>
-
-<style>
-  @media (min-width: 64rem) {
-    :global([data-svadmin-content-page="project-overview"] [data-svadmin-workspace-columns]) {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 22rem);
-    }
-  }
-</style>

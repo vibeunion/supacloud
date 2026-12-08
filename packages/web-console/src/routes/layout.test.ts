@@ -64,7 +64,7 @@ describe("root layout source guards", () => {
     expect(layoutSource.match(/<SvadminToast/g)).toHaveLength(1);
     expect(layoutSource).toContain("<PageSkeleton");
     expect(layoutSource).toContain("<Header");
-    expect(layoutSource).toContain("showNotifications={false} showThemeSettings={false}");
+    expect(layoutSource).toContain("showNotifications={false} showThemeSettings={false} showLocaleSwitcher={false}");
     expect(layoutSource).toContain("username={sessionUsername}");
     expect(layoutSource).not.toContain("<Toaster");
     expect(layoutSource).not.toContain("projects.find(p => p.ref === refFromUrl) || projects[0]");

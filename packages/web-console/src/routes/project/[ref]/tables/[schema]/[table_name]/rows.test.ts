@@ -52,6 +52,7 @@ test("real table rows isolate project context, metadata errors and stale navigat
     window, document: window.document, navigator: window.navigator, location: window.location, history: window.history,
     localStorage: window.localStorage, sessionStorage: window.sessionStorage,
     HTMLElement: window.HTMLElement, HTMLButtonElement: window.HTMLButtonElement, HTMLInputElement: window.HTMLInputElement,
+    HTMLMediaElement: window.HTMLMediaElement,
     Element: window.Element, Node: window.Node, Text: window.Text, Comment: window.Comment,
     Event: window.Event, CustomEvent: window.CustomEvent, MouseEvent: window.MouseEvent,
     KeyboardEvent: window.KeyboardEvent, FocusEvent: window.FocusEvent, MutationObserver: window.MutationObserver,

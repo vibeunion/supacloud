@@ -375,7 +375,7 @@
       {/if}
       
       <main class="flex-1 overflow-y-auto relative bg-muted/30">
-        <Header showBreadcrumbs={false} showSearch={false} showNotifications={false} showThemeSettings={false}>
+        <Header showBreadcrumbs={false} showSearch={false} showNotifications={false} showThemeSettings={false} showLocaleSwitcher={false}>
           {#snippet children()}
           <button
             bind:this={mobileNavTrigger}
