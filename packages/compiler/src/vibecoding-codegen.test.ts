@@ -110,6 +110,7 @@ test("generateFeatureManifestFromGraph summarizes module routes, commands, queri
   const graph: ApplicationGraph = {
     modules: [{
       name: "orders",
+      className: "OrdersModule",
       file: "src/features/orders/orders.module.ts",
       line: 1,
       tags: ["type:feature"],
@@ -119,7 +120,7 @@ test("generateFeatureManifestFromGraph summarizes module routes, commands, queri
       controllers: [{
         className: "OrdersController",
         file: "src/features/orders/orders.controller.ts",
-        line: 1,
+        importPath: "./orders.controller",
         path: "/orders",
         scope: "request",
         deps: [],
@@ -141,16 +142,12 @@ test("generateFeatureManifestFromGraph summarizes module routes, commands, queri
         idempotency: "required",
         audit: "orders.approved",
         rpc: "modelOrders",
-        file: "src/features/orders/orders.commands.ts",
-        line: 1,
       }],
       queries: [{
         className: "ListOrdersQuery",
         name: "orders.list",
         permission: "orders:read",
         tenantScope: "required",
-        file: "src/features/orders/orders.queries.ts",
-        line: 1,
       }],
     }],
     externalTokens: [],

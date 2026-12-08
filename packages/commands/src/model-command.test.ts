@@ -103,7 +103,7 @@ test("ModelCommand enforces actor, tenant, and permission, supports replay, and 
 test("ModelCommand runs aspect pipeline and defineModelCommand provides functional parity", async () => {
   const f = createFixture();
   const events: string[] = [];
-  const command = defineModelCommand({
+  const command = defineModelCommand<typeof Input, typeof Result, OrderDb>({
     store: f.store,
     principal: { id: "u1", tenantId: "t1", permissions: ["orders:approve"] },
     name: "orders.approve",
@@ -121,6 +121,7 @@ test("ModelCommand runs aspect pipeline and defineModelCommand provides function
   });
 
   const receipt = await command.execute({ tenantId: "t1", actorId: "u1" }, "op-2", { id: "ord-2" });
+  if (receipt.status !== "confirmed") throw new Error(`expected confirmed receipt, received ${receipt.status}`);
   expect(receipt.result).toEqual({ id: "ord-2", state: "approved" });
   expect(events).toEqual(["before:orders.approve", "after:orders.approve"]);
 

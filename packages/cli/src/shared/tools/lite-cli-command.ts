@@ -36,9 +36,14 @@ export function resolveLiteCommand(workdir: string, environment: NodeJS.ProcessE
     }
     const currentDir = dirname(fileURLToPath(import.meta.url));
     const monorepoLiteDir = resolve(currentDir, "../../../../supacloud-lite");
-    for (const candidate of [join(monorepoLiteDir, "dist", "launcher.mjs"), join(monorepoLiteDir, "src", "cli.ts")]) {
-        if (existsSync(candidate) && statSync(candidate).isFile()) {
-            return [process.execPath, candidate];
+    const repoRoot = resolve(monorepoLiteDir, "../..");
+    const relativeWorkdir = relative(repoRoot, resolve(workdir));
+    const workdirInRepo = relativeWorkdir === "" || (!relativeWorkdir.startsWith("..") && !isAbsolute(relativeWorkdir));
+    if (workdirInRepo) {
+        for (const candidate of [join(monorepoLiteDir, "dist", "launcher.mjs"), join(monorepoLiteDir, "src", "cli.ts")]) {
+            if (existsSync(candidate) && statSync(candidate).isFile()) {
+                return [process.execPath, candidate];
+            }
         }
     }
     return ["supacloud-lite"];

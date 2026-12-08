@@ -73,14 +73,18 @@ export function mapGovernanceError(error: unknown): StandardGovernanceError {
  * Strip properties whose value is `undefined` so object literals remain
  * ergonomic under `exactOptionalPropertyTypes: true`.
  */
-export function omitUndefined<T extends Record<string, unknown>>(
-  value: T,
-): { [K in keyof T]: Exclude<T[K], undefined> } {
+type OmitUndefined<T extends Record<string, unknown>> = {
+  [K in keyof T as undefined extends T[K] ? never : K]: T[K];
+} & {
+  [K in keyof T as undefined extends T[K] ? (T[K] extends undefined ? never : K) : never]?: Exclude<T[K], undefined>;
+};
+
+export function omitUndefined<T extends Record<string, unknown>>(value: T): OmitUndefined<T> {
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
     if (entry !== undefined) result[key] = entry;
   }
-  return result as { [K in keyof T]: Exclude<T[K], undefined> };
+  return result as OmitUndefined<T>;
 }
 
 /** Minimal verified principal contract consumed by ModelCommand handlers. */

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { assertGraphqlOptions } from "./graphql-options";
@@ -331,14 +332,25 @@ function rewriteConfigSpecifiers(source: string, configPath: string): string {
     );
 }
 
+async function importConfigModule(configPath: string): Promise<SupaCloudConfig> {
+  const imported = await import(pathToFileURL(configPath).href) as {
+    default?: SupaCloudConfig;
+  };
+  return defineSupacloudConfig(imported.default ?? {});
+}
+
 async function importConfigViaDataUrl(raw: string, configPath: string, rev: string): Promise<SupaCloudConfig> {
   const rewritten = rewriteConfigSpecifiers(raw, configPath);
   const transpiler = new Bun.Transpiler({ loader: "ts" });
   const transpiled = transpiler.transformSync(rewritten);
-  const withRev = `// rev:${rev}\n${transpiled}`;
-  const dataUrl = `data:text/javascript;base64,${Buffer.from(withRev, "utf8").toString("base64")}`;
-  const imported = await import(dataUrl) as { default?: SupaCloudConfig };
-  return defineSupacloudConfig(imported.default ?? {});
+  const directory = await mkdtemp(join(tmpdir(), "supacloud-config-"));
+  const modulePath = join(directory, `config-${rev}.mjs`);
+  await writeFile(modulePath, transpiled);
+  try {
+    return await importConfigModule(modulePath);
+  } finally {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 export async function loadSupacloudConfig(cwd = process.cwd()): Promise<SupaCloudConfig> {
@@ -359,11 +371,9 @@ export async function loadSupacloudConfig(cwd = process.cwd()): Promise<SupaClou
     return updated;
   }
   try {
-    const imported = await import(pathToFileURL(configPath).href) as {
-      default?: SupaCloudConfig;
-    };
+    const loaded = await importConfigModule(configPath);
     loadedConfigRevs.set(configPath, rev);
-    return defineSupacloudConfig(imported.default ?? {});
+    return loaded;
   } catch (error) {
     if (!isMissingCompilerPackageError(error)) throw error;
     const loaded = await importConfigViaDataUrl(raw, configPath, rev);
