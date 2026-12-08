@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "./supabase-types.js";
+import type { SupabaseClient, SupabaseRpcClient, SupabaseRpcResult } from "./supabase-types.js";
 
 type WorkflowMutationName =
   | "supacloud_workflow_start" | "supacloud_workflow_claim" | "supacloud_workflow_cancel"
@@ -38,9 +38,10 @@ async function invokeWorkflowRpc(
       controller.abort();
     }, 15000);
   });
-  let result: { data: unknown; error: unknown; status: number };
+  let result: SupabaseRpcResult;
   try {
-    const pending = supabase.rpc(functionName, { request })
+    const rpcClient: SupabaseRpcClient = supabase;
+    const pending = rpcClient.rpc(functionName, { request })
       .retry(false).abortSignal(controller.signal);
     result = await Promise.race([pending, deadline]);
   } catch {

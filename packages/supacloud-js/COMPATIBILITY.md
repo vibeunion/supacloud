@@ -52,7 +52,12 @@ have independent identities.
 The type-only Supabase bridge explicitly selects both upstream declaration
 graphs with `resolution-mode: import` and `resolution-mode: require`.
 Both SDK declaration formats accept either upstream client and preserve the
-caller's exact client/database type without casts or type erasure.
+caller's exact client/database type without casts or type erasure. Internally
+the dual graph is a union, and TypeScript 7.1 RC rejects the union's deeply
+generic PostgREST request chains as excessively deep (TS2589). SDK RPC calls
+therefore go through the structural `SupabaseRpcClient` contract in
+`src/supabase-types.ts`; both graphs satisfy it and callers still pass their own
+client unchanged.
 
 Installed `.mts` and `.cts` NodeNext consumers check normal and opposite-format
 Supabase clients, task generics, table-name inference and reactive query types.

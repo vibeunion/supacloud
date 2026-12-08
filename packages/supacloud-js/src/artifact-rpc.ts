@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "./supabase-types.js";
+import type { SupabaseClient, SupabaseRpcClient, SupabaseRpcResult } from "./supabase-types.js";
 
 export async function invokeArtifactRpc(
   supabase: SupabaseClient,
@@ -11,9 +11,10 @@ export async function invokeArtifactRpc(
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => { reject(failure()); controller.abort(); }, 15000);
   });
-  let result: { data: unknown; error: unknown; status: number };
+  let result: SupabaseRpcResult;
   try {
-    const pending = supabase.rpc(name, { request }).retry(false).abortSignal(controller.signal);
+    const rpcClient: SupabaseRpcClient = supabase;
+    const pending = rpcClient.rpc(name, { request }).retry(false).abortSignal(controller.signal);
     result = await Promise.race([pending, deadline]);
   } catch {
     throw failure();

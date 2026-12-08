@@ -259,7 +259,7 @@ export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDepen
       devDependencies: {
         "@supacloud/compiler": `^${compilerMetadata.version}`,
         "@types/bun": "^1.4.5",
-        typescript: "7.1.0-beta",
+        typescript: "7.1.1-rc",
       },
     }),
     "tsconfig.json": json({
@@ -341,7 +341,7 @@ function supabaseClientTemplate(name: string, sdkDependencies: StarterSdkDepende
       },
       devDependencies: {
         "@types/bun": "^1.4.5",
-        typescript: "7.1.0-beta",
+        typescript: "7.1.1-rc",
       },
     }),
     "tsconfig.json": json({

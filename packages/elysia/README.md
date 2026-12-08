@@ -53,7 +53,7 @@ The runtime adapter pins Effect `4.2.0` and consumes its `Exit`-based
 execution boundary.
 `compatibility.json` records the acceptance target: Bun 1.4.5, Elysia
 2.0.0-rc.7, Effect 4.2.0, `typebox` 1.4.7, `exact-mirror` 1.2.8,
-and TypeScript 7.1.0-beta. The matrix is a required target, not proof of an
+and TypeScript 7.1.1-rc. The matrix is a required target, not proof of an
 execution. See the dated, commit-specific
 [framework acceptance record](../../docs/framework-acceptance.md) for actual
 results. The contract-upgrade gate checks the TypeScript CLI and API. These tests

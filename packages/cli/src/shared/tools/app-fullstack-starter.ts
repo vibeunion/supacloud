@@ -40,7 +40,7 @@ export function fullstackTemplateFiles(
                 "@types/react-dom": "^19.0.0",
                 "@vitejs/plugin-react": "^4.3.4",
                 tailwindcss: "^4.0.0",
-                typescript: "7.1.0-beta",
+                typescript: "7.1.1-rc",
                 vite: "^6.0.0",
             },
         }),
