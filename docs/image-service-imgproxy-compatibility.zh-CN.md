@@ -8,7 +8,8 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 
 - 兼容 `/:signature/:options/:source`、`/info/:signature/:options/:source`、`plain`、Base64、`enc` 和 `@ext` / `.ext` 扩展名。
 - 兼容 HMAC-SHA256 签名、多组 key/salt、`IMGPROXY_TRUSTED_SIGNATURES`、签名长度、Bearer 鉴权、CORS、`expires`、`hashsum`、`fallback_image_url`、`presets`。
-- 支持 HTTP(S)、data URI、本地文件和加密源，不支持 S3/GCS/Azure/Swift 原生源，但可以通过预签名 URL 间接访问。
+- 支持 HTTP(S)、data URI、本地文件、加密源，以及复用平台 storage 配置的 `s3://` 原生源（MinIO / JuiceFS S3 gateway / 外部 S3）。GCS/Azure/Swift 原生源不在范围内，使用预签名 URL 间接访问。
+- 每个项目自己的外部 S3 配置仍由 storage 负责：图片服务不读取项目密钥，调用方使用项目 storage 的签名 URL 或 `getInternalSourceUrl`。
 - 支持 JPEG、PNG、WebP、AVIF、GIF、BMP、TIFF、ICO 输出，支持 JPEG/PNG/WebP/AVIF/JXL/BMP/TIFF/ICO/SVG/GIF 输入。
 - 保留原有 Thumbor 风格 POST API 和管理 API，不改变现有调用方。
 
@@ -22,7 +23,7 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 - **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染。
 - **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj`、`autoquality` 等保持文档化的近似实现。
 
-明确不做 100% 的项目：Pro 专属能力、云原生源（S3/GCS/Azure/Swift，使用预签名 URL 即可）、内部结果缓存/缓存标签/Prometheus、完整动画与多页、ICC/HDR/IPTC/XMP、JXL/HEIC 编码、高级编码 flags、Pango 富文本水印。未支持项必须显式返回 `400`/`422`，不得静默忽略。
+明确不做 100% 的项目：Pro 专属能力、GCS/Azure/Swift 原生源（使用预签名 URL）、内部结果缓存/缓存标签/Prometheus、完整动画与多页、ICC/HDR/IPTC/XMP、JXL/HEIC 编码、高级编码 flags、Pango 富文本水印。平台 S3 原生源是例外：它复用 storage 的 `S3_*` 配置，覆盖 MinIO 与 JuiceFS。未支持项必须显式返回 `400`/`422`，不得静默忽略。
 
 ## URL 与签名
 
@@ -71,8 +72,19 @@ const signature = createHmac("sha256", key)
 | `enc` | `/enc/<base64url>` | AES-CBC 加密源 URL，需配置加密 key |
 | data URI | Base64 编码后作为源 | 适合小图和内联测试 |
 | 本地文件 | `/plain/local://path/to/a.jpg` | 需配置 `IMGPROXY_LOCAL_FILESYSTEM_ROOT` |
+| S3 | `/plain/s3://supabase-storage/path/a.jpg` | 复用 `S3_*` 平台 storage 配置，bucket 需在白名单 |
 
-本地源必须使用 `plain/local://...`，否则 `local:` 会被解析成处理选项。
+本地源必须使用 `plain/local://...`，否则 `local:` 会被解析成处理选项。S3 源同理，必须写成 `s3://bucket/key`；`s3:` 不会进入处理选项解析。
+
+### S3 源与 storage / JuiceFS
+
+`S3_ENDPOINT`、`S3_REGION`、`S3_ACCESS_KEY`、`S3_SECRET_KEY`、`S3_FORCE_PATH_STYLE` 与 storage 数据面使用同一组值，因此：
+
+- MinIO：沿用 storage 的 endpoint 与 path-style。
+- JuiceFS：`S3_ENDPOINT` 指向 JuiceFS S3 gateway（默认 `http://<internal-ip>:9000`），`S3_FORCE_PATH_STYLE=true`，无需额外的 `IMGPROXY_S3_*` 密钥；`--multi-buckets` 下的 bucket 名直接出现在 `s3://` URL 中。
+- 外部 S3：部署级 `S3_STORAGE_TYPE=external` 时同样复用 `S3_*`；项目级外部 S3 不应把密钥写进图片服务，改用 storage 签名 URL。
+
+启用条件（全部满足）：`IMGPROXY_S3_ENABLED` 不为 false、`S3_ENDPOINT` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` 非空、`IMGPROXY_S3_ALLOWED_BUCKETS` 非空。`IMGPROXY_S3_ALLOWED_BUCKETS=*` 允许所有 bucket，生产建议改为显式 bucket 列表。源不存在返回 `404`，bucket 不在白名单返回 `403`，格式错误返回 `400`。
 
 ### Info 接口
 
@@ -102,7 +114,7 @@ const signature = createHmac("sha256", key)
 | data URI 源 | 是 | 是 | 是 | |
 | 本地文件源 | 是 | 是 | 是 | 需 `IMGPROXY_LOCAL_FILESYSTEM_ROOT` |
 | `plain` / Base64 / `enc` 源 | 是 | 是 | 是 | `enc` 使用 AES-CBC |
-| S3 原生源 | 是 | 是 | 否 | 可用预签名 URL |
+| S3 原生源 | 是 | 是 | 是 | 复用 `S3_*`，覆盖 MinIO/JuiceFS；bucket 白名单 |
 | GCS 原生源 | 是 | 是 | 否 | |
 | Azure Blob 原生源 | 否 | 是 | 否 | |
 | OpenStack Swift 原生源 | 否 | 是 | 否 | |
@@ -255,6 +267,10 @@ const signature = createHmac("sha256", key)
 | `IMGPROXY_ALLOW_LINK_LOCAL_SOURCE_ADDRESSES` | `false` | 允许 169.254.0.0/16、fe80::/10 |
 | `IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES` | `true` | 允许私网，默认开启便于内网 MinIO |
 | `IMGPROXY_LOCAL_FILESYSTEM_ROOT` | 空 | 本地源根目录，为空则禁用 |
+| `IMGPROXY_S3_ENABLED` | `true` | 是否允许 `s3://` 源 |
+| `IMGPROXY_S3_ALLOWED_BUCKETS` | 空 | S3 bucket 白名单，逗号分隔；`*` 允许全部；为空则禁用 |
+| `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` | 空 / `us-east-1` / 空 / 空 | 与 storage 共用的 S3 连接配置 |
+| `S3_FORCE_PATH_STYLE` | `true`（图片服务） | true 时关闭 virtual-hosted style，MinIO/JuiceFS 需要 |
 | `IMGPROXY_SOURCE_URL_ENCRYPTION_KEY` | 空 | `enc` 源的 AES key，16/24/32 字节 |
 | `IMGPROXY_BASE_URL` | 空 | 相对源 URL 的前缀 |
 | `IMGPROXY_PDF_RENDERER_PATH` | `pdftocairo` | PDF 页面栅格化程序路径 |

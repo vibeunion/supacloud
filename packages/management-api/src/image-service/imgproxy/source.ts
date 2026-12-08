@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { MAX_PAYLOAD_BYTES } from "../engine";
 import type { ImgproxyConfig } from "./config";
+import { assertS3SourceAllowed, parseS3Source, readS3Object, type S3SourceLocation, type S3SourceObject } from "./s3-source";
 import { ImgproxyError } from "./errors";
 import type { Hashsum, ImgproxyRequest } from "./options";
 import type { SourceRef } from "./url";
@@ -49,6 +50,56 @@ export async function resolveSource(
         assertSourceSize(bytes.byteLength, request, config);
         verifyHashsum(bytes, request.hashsum);
         return { bytes, url, size: bytes.byteLength };
+    }
+
+    if (url.startsWith("s3://")) {
+        let location: S3SourceLocation;
+        try {
+            location = parseS3Source(url);
+            assertS3SourceAllowed(location.bucket, config);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : "Invalid S3 source";
+            throw new ImgproxyError(message, message.includes("not configured") || message.includes("not allowed") ? 403 : 400);
+        }
+        let object: S3SourceObject | null;
+        try {
+            object = await readS3Object(location, config);
+        } catch (error) {
+            if (error instanceof ImgproxyError) throw error;
+            throw new ImgproxyError("S3 source request failed", 422);
+        }
+        if (!object) {
+            throw new ImgproxyError("Source image was not found", 404);
+        }
+        if (object.size !== undefined) {
+            assertSourceSize(object.size, request, config);
+        }
+        if (request.raw) {
+            if (!object.stream) {
+                throw new ImgproxyError("S3 source response has no body", 422);
+            }
+            return {
+                stream: object.stream,
+                contentType: object.contentType,
+                size: object.size,
+                url,
+            };
+        }
+        let bytes = object.bytes;
+        if (!bytes) {
+            if (!object.stream) {
+                throw new ImgproxyError("S3 source response has no body", 422);
+            }
+            bytes = new Uint8Array(await new Response(object.stream).arrayBuffer());
+        }
+        assertSourceSize(bytes.byteLength, request, config);
+        verifyHashsum(bytes, request.hashsum);
+        return {
+            bytes,
+            contentType: object.contentType,
+            size: bytes.byteLength,
+            url,
+        };
     }
 
     if (!/^https?:\/\//i.test(url)) {

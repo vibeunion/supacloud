@@ -41,6 +41,14 @@ export type ImgproxyConfig = {
     pdfRendererPath: string;
     pdfInfoPath: string;
     mediaProcessTimeoutMs: number;
+    s3SourcesEnabled: boolean;
+    s3Endpoint: string;
+    s3Region: string;
+    s3AccessKeyId: string;
+    s3SecretAccessKey: string;
+    s3SessionToken: string;
+    s3VirtualHostedStyle: boolean;
+    s3AllowedBuckets: string[];
 };
 
 function env(name: string, fallback = ""): string {
@@ -177,6 +185,17 @@ export function getImgproxyConfig(): ImgproxyConfig {
         pdfRendererPath: env("IMGPROXY_PDF_RENDERER_PATH", "pdftocairo"),
         pdfInfoPath: env("IMGPROXY_PDF_INFO_PATH", "pdfinfo"),
         mediaProcessTimeoutMs: Math.max(1, intEnv("IMGPROXY_MEDIA_PROCESS_TIMEOUT", 30)) * 1000,
+        // Reuse the platform storage endpoint. JuiceFS exposes an S3-compatible
+        // gateway on S3_ENDPOINT, so the image service needs no second credential
+        // set; per-project external S3 stays behind storage signed URLs.
+        s3SourcesEnabled: boolEnv("IMGPROXY_S3_ENABLED", true),
+        s3Endpoint: env("S3_ENDPOINT", ""),
+        s3Region: env("S3_REGION", "us-east-1"),
+        s3AccessKeyId: env("S3_ACCESS_KEY", ""),
+        s3SecretAccessKey: env("S3_SECRET_KEY", ""),
+        s3SessionToken: env("S3_SESSION_TOKEN", ""),
+        s3VirtualHostedStyle: !boolEnv("S3_FORCE_PATH_STYLE", true),
+        s3AllowedBuckets: env("IMGPROXY_S3_ALLOWED_BUCKETS", "").split(",").map((item) => item.trim()).filter(Boolean),
     };
 
     parsePresets(config);
