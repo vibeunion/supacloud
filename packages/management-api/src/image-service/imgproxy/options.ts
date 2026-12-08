@@ -82,6 +82,8 @@ export type ImgproxyRequest = {
     page: number;
     /** DPI used when rasterizing a PDF page. */
     pdfDpi: number;
+    /** Timestamp in seconds for the extracted video cover frame. */
+    videoThumbnailSecond: number;
 };
 
 function splitOption(segment: string, separator: string): { name: string; args: string[] } {
@@ -292,6 +294,7 @@ export function parseProcessingOptions(
         maxAnimationFrameResolution: config.maxAnimationFrameResolution,
         page: 0,
         pdfDpi: 150,
+        videoThumbnailSecond: 0,
     };
 
     for (const segment of applyPresets(segments, config)) {
@@ -769,6 +772,11 @@ export function parseProcessingOptions(
                 break;
             case "video_thumbnail_second":
             case "vts":
+                request.videoThumbnailSecond = Math.min(
+                    86_400,
+                    Math.max(0, floatValue(args[0], 0)),
+                );
+                break;
             case "video_thumbnail_keyframes":
             case "vtk":
             case "video_thumbnail_tile":
@@ -819,6 +827,7 @@ export function createInfoRequest(source: SourceRef, config: ImgproxyConfig): Im
         maxAnimationFrameResolution: config.maxAnimationFrameResolution,
         page: 0,
         pdfDpi: 150,
+        videoThumbnailSecond: 0,
     };
 }
 
@@ -858,9 +867,8 @@ export function parseInfoOptions(segments: string[], config: ImgproxyConfig): In
                 break;
             case "video_meta":
             case "vm":
-                if (enabled) {
-                    throw new ImgproxyError("video_meta requires imgproxy Pro video support", 422);
-                }
+                // Video sources expose basic stream/container metadata through
+                // the same /info response; image sources ignore this flag.
                 options.videoMeta = enabled;
                 break;
             case "detect_objects":

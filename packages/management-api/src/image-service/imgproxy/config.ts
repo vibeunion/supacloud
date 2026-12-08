@@ -40,6 +40,8 @@ export type ImgproxyConfig = {
     stripColorProfile: boolean;
     pdfRendererPath: string;
     pdfInfoPath: string;
+    ffmpegPath: string;
+    ffprobePath: string;
     mediaProcessTimeoutMs: number;
     s3SourcesEnabled: boolean;
     s3Endpoint: string;
@@ -184,6 +186,8 @@ export function getImgproxyConfig(): ImgproxyConfig {
         stripColorProfile: boolEnv("IMGPROXY_STRIP_COLOR_PROFILE", true),
         pdfRendererPath: env("IMGPROXY_PDF_RENDERER_PATH", "pdftocairo"),
         pdfInfoPath: env("IMGPROXY_PDF_INFO_PATH", "pdfinfo"),
+        ffmpegPath: env("IMGPROXY_FFMPEG_PATH", "ffmpeg"),
+        ffprobePath: env("IMGPROXY_FFPROBE_PATH", "ffprobe"),
         mediaProcessTimeoutMs: Math.max(1, intEnv("IMGPROXY_MEDIA_PROCESS_TIMEOUT", 30)) * 1000,
         // Reuse the platform storage endpoint. JuiceFS exposes an S3-compatible
         // gateway on S3_ENDPOINT, so the image service needs no second credential
