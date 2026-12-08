@@ -203,6 +203,87 @@ function parseFilters(content: string, options: TransformOptions): void {
                 }
                 break;
             }
+            case "upscale":
+            case "enlarge": {
+                const flag = args.trim().toLowerCase();
+                options.enlarge = flag === "" || flag === "1" || flag === "true";
+                break;
+            }
+            case "no_upscale": {
+                const flag = args.trim().toLowerCase();
+                if (flag === "" || flag === "1" || flag === "true") options.enlarge = false;
+                break;
+            }
+            case "trim": {
+                const parts = args.split(",");
+                const threshold = Number.parseFloat(parts[0]?.trim() ?? "");
+                if (Number.isFinite(threshold)) {
+                    options.trim = {
+                        threshold,
+                        color: parts[1]?.trim() || undefined,
+                        equalHorizontal: parts[2] === undefined ? undefined : parts[2].trim() === "1" || parts[2].trim() === "true",
+                        equalVertical: parts[3] === undefined ? undefined : parts[3].trim() === "1" || parts[3].trim() === "true",
+                    };
+                }
+                break;
+            }
+            case "padding": {
+                const parts = args.split(",").map((value) => Number.parseInt(value.trim(), 10));
+                const [top, right = top, bottom = top, left = right] = parts;
+                if (Number.isInteger(top)) {
+                    options.padding = {
+                        top,
+                        right: Number.isInteger(right) ? right : top,
+                        bottom: Number.isInteger(bottom) ? bottom : top,
+                        left: Number.isInteger(left) ? left : (Number.isInteger(right) ? right : top),
+                    };
+                }
+                break;
+            }
+            case "pixelate": {
+                const size = Number.parseFloat(args.trim());
+                if (Number.isFinite(size) && size > 1) options.pixelateSize = size;
+                break;
+            }
+            case "saturation": {
+                const saturation = Number.parseFloat(args.trim());
+                if (Number.isFinite(saturation) && saturation >= 0) options.saturation = saturation;
+                break;
+            }
+            case "max_bytes": {
+                const maxBytes = Number.parseInt(args.trim(), 10);
+                if (Number.isInteger(maxBytes) && maxBytes > 0) options.maxBytes = maxBytes;
+                break;
+            }
+            case "background": {
+                const color = parseColor(args.split(",")[0]);
+                options.background = color;
+                const alpha = Number.parseFloat(args.split(",")[1]?.trim() ?? "");
+                if (Number.isFinite(alpha)) {
+                    options.backgroundAlpha = Math.min(1, Math.max(0, alpha > 1 ? alpha / 100 : alpha));
+                }
+                break;
+            }
+            case "png_options": {
+                // imgproxy png_options: interlaced, quantize, quantization_colors
+                const parts = args.split(",").map((value) => value.trim().toLowerCase());
+                options.pngOptions = {
+                    ...options.pngOptions,
+                    interlaced: parts[0] === "1" || parts[0] === "true",
+                    quantize: parts[1] === "1" || parts[1] === "true",
+                    ...(parts[2] && Number.isInteger(Number.parseInt(parts[2], 10))
+                        ? { quantizationColors: Number.parseInt(parts[2], 10) }
+                        : {}),
+                };
+                break;
+            }
+            case "strip_metadata":
+            case "strip_icc":
+            case "strip_exif": {
+                // Metadata is never preserved by the re-encode path; accept the
+                // parameter as a no-op for imgproxy compatibility.
+                break;
+            }
             case "watermark": {
                 const parts = args.split(",");
                 options.watermarkX = parseWatermarkAnchor(parts[1], "center");

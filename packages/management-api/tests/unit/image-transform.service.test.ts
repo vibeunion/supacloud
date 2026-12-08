@@ -24,9 +24,35 @@ describe("image transform request", () => {
         expect(path).toContain(Buffer.from("ACME").toString("base64url"));
     });
 
-    test("rejects unsupported parameters", () => {
-        expect(() => assertSupportedImageTransform({ trim: "true" })).toThrow(ImageTransformRequestError);
-        expect(() => assertSupportedImageTransform({ format: "origin" })).toThrow(ImageTransformRequestError);
+    test("implements imgproxy-style transform parameters instead of rejecting them", () => {
+        const request = buildImageTransformRequest({
+            width: 64,
+            upscale: "true",
+            trim: "true",
+            pixelate: "4",
+            saturation: "1.5",
+            max_bytes: "100000",
+        });
+        expect(request.path).toContain("upscale(1)");
+        expect(request.path).toContain("trim(");
+        expect(request.path).toContain("pixelate(4)");
+        expect(request.path).toContain("saturation(1.5)");
+        expect(request.path).toContain("max_bytes(100000)");
+    });
+
+    test("no_upscale maps to an explicit enlarge guard", () => {
+        const request = buildImageTransformRequest({ width: 64, no_upscale: "1" });
+        expect(request.path).toContain("no_upscale(1)");
+    });
+
+    test("still drops parameters with no imgproxy meaning", () => {
+        const request = buildImageTransformRequest({ width: 64, bitdepth: "8" });
+        expect(request.path).toBe("/64x0/filters:format(webp):quality(80)/");
+    });
+
+    test("format=origin degrades to the negotiated default instead of failing", () => {
+        const request = buildImageTransformRequest({ format: "origin" });
+        expect(request.path).toContain("format(webp)");
     });
 
     test("rejects gif output that the native engine cannot encode", () => {

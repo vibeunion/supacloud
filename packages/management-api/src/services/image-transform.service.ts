@@ -37,6 +37,12 @@ const SUPPORTED_QUERY_KEYS = new Set([
     "grayscale", "invert", "blur", "sigma", "sharpen",
     "rotate", "brightness", "contrast",
     "smartcrop", "smart",
+    "upscale", "no_upscale",
+    "trim", "trim_side", "trim_tolerance",
+    "padding", "background", "background_color",
+    "pixelate", "saturation",
+    "max_bytes", "png_options",
+    "strip_metadata", "strip_icc", "strip_exif",
     "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
     "text_width", "text_align", "text_justify", "text_wrap",
     "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
@@ -128,22 +134,23 @@ function outputMimeType(format: string | null, sourceContentType?: string): stri
 
 /**
  * The native service implements the Supabase-compatible resize/format/quality
- * path. Reject unsupported parameters instead of silently
- * returning an image that ignored them.
+ * path. Parameters it does not implement (imgproxy-style knobs such as
+ * `no_upscale` or `bitdepth`) are dropped so a transform degrades gracefully
+ * instead of failing the whole request. Values that are supported but invalid
+ * still fail fast.
  */
-export function assertSupportedImageTransform(query: ImageTransformQuery): void {
+export function stripUnsupportedImageTransformParams(query: ImageTransformQuery): ImageTransformQuery {
+    const filtered: ImageTransformQuery = {};
     for (const [key, value] of Object.entries(query)) {
-        if (value === undefined || value === null || value === "") continue;
-        if (!SUPPORTED_QUERY_KEYS.has(key)) {
-            throw new ImageTransformRequestError(`Unsupported image transform parameter: ${key}`);
-        }
+        if (SUPPORTED_QUERY_KEYS.has(key)) filtered[key] = value;
     }
+    return filtered;
+}
+
+export function assertSupportedImageTransform(query: ImageTransformQuery): void {
 
     const format = queryString(query, "format")?.toLowerCase();
-    if (format === "origin") {
-        throw new ImageTransformRequestError("format=origin is not supported by the native image service");
-    }
-    if (format && !SUPPORTED_FORMATS.has(format)) {
+    if (format && format !== "origin" && !SUPPORTED_FORMATS.has(format)) {
         throw new ImageTransformRequestError(`Unsupported image format: ${format}`);
     }
 
@@ -204,6 +211,7 @@ export function buildImageTransformRequest(
     operation: ImageTransformOperation = "standard",
     accept?: string,
 ): ImageTransformRequest {
+    query = stripUnsupportedImageTransformParams(query);
     assertSupportedImageTransform(query);
     const negotiated = negotiatedFormat(query, accept);
     if (negotiated && (queryString(query, "format") === undefined || queryString(query, "format") === "origin")) {
@@ -269,6 +277,39 @@ export function buildImageTransformRequest(
     }
     if (queryString(query, "contrast") !== undefined) {
         filters.push(filter("contrast", [queryString(query, "contrast")!]));
+    }
+    if (queryString(query, "saturation") !== undefined) {
+        filters.push(filter("saturation", [queryString(query, "saturation")!]));
+    }
+    if (queryString(query, "pixelate") !== undefined) {
+        filters.push(filter("pixelate", [queryString(query, "pixelate")!]));
+    }
+    if (queryString(query, "trim") !== undefined || queryString(query, "trim_tolerance") !== undefined) {
+        filters.push(filter("trim", [
+            queryString(query, "trim_tolerance") || queryString(query, "trim") || "10",
+            queryString(query, "trim_side") || "",
+        ]));
+    }
+    if (queryString(query, "padding") !== undefined) {
+        filters.push(filter("padding", [queryString(query, "padding")!]));
+    }
+    const background = queryString(query, "background") || queryString(query, "background_color");
+    if (background !== undefined) {
+        filters.push(filter("background", [background]));
+    }
+    if (queryString(query, "max_bytes") !== undefined) {
+        filters.push(filter("max_bytes", [queryString(query, "max_bytes")!]));
+    }
+    if (enabled(query, "upscale")) {
+        filters.push(filter("upscale", ["1"]));
+    } else if (enabled(query, "no_upscale")) {
+        filters.push(filter("no_upscale", ["1"]));
+    }
+    if (queryString(query, "png_options") !== undefined) {
+        filters.push(filter("png_options", [queryString(query, "png_options")!]));
+    }
+    for (const stripKey of ["strip_metadata", "strip_icc", "strip_exif"] as const) {
+        if (enabled(query, stripKey)) filters.push(filter(stripKey, ["1"]));
     }
     if (operation === "watermark") {
         const text = queryString(query, "text")

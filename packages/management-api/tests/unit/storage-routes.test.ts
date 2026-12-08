@@ -37,8 +37,8 @@ describe("storage management routes", () => {
     expect(webp.path).toContain("format(webp)");
     expect(imageTransformUsesAccept({ width: 320 })).toBe(true);
     expect(imageTransformUsesAccept({ format: "png" })).toBe(false);
-    expect(() => buildImageTransformRequest({ width: 320, format: "origin" }, "standard", "image/avif"))
-      .toThrow("format=origin is not supported");
+    const origin = buildImageTransformRequest({ width: 320, format: "origin" }, "standard", "image/avif");
+    expect(origin.path).toContain("format(avif)");
     expect(() => buildImageTransformRequest({ image: "https://untrusted.example/image.png" }, "watermark"))
       .toThrow("Remote watermark images are not allowed");
   });
