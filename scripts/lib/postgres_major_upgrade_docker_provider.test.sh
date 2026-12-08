@@ -26,6 +26,44 @@ grep -q '"execute_supported": True' "$PROVIDER" || fail "provider must declare l
 grep -q '"cutover_verified": flag(' "$PROVIDER" || fail "cutover evidence must be runtime-derived"
 grep -q '"rollback_verified": flag(' "$PROVIDER" || fail "rollback evidence must be runtime-derived"
 
+cat > "$TMP/globals.sql" <<'EOF'
+-- header
+\restrict TOKEN
+
+SET default_transaction_read_only = off;
+
+CREATE ROLE postgres;
+ALTER ROLE postgres WITH SUPERUSER;
+CREATE ROLE app_user LOGIN;
+\unrestrict TOKEN
+EOF
+python3 - "$PROVIDER" "$TMP/globals.sql" "$TMP/filtered.sql" <<'PY'
+import re
+import subprocess
+import sys
+
+provider, source, destination = sys.argv[1:4]
+text = open(provider, encoding="utf-8").read()
+match = re.search(r"python3 - \"\$BACKUP_FILE\" \"\$filtered\" \"\$existing\" <<'PY'\n(.*?)\nPY\n", text, re.S)
+if not match:
+    raise SystemExit("provider globals filter heredoc not found")
+subprocess.run(
+    ["python3", "-", source, destination, "postgres"],
+    input=match.group(1),
+    text=True,
+    check=True,
+)
+filtered = open(destination, encoding="utf-8").read()
+if "CREATE ROLE postgres;" in filtered:
+    raise SystemExit("existing postgres role was not filtered after psql restrict command")
+if "CREATE ROLE app_user LOGIN;" not in filtered:
+    raise SystemExit("new application role was filtered unexpectedly")
+if "ALTER ROLE postgres WITH SUPERUSER;" not in filtered:
+    raise SystemExit("existing role ALTER statement was filtered unexpectedly")
+if "\\restrict TOKEN" not in filtered or "\\unrestrict TOKEN" not in filtered:
+    raise SystemExit("psql restrict markers were not preserved")
+PY
+
 "$PROVIDER" --help >/dev/null
 "$PROVIDER" plan --current-major 18 --target-major 19 > "$TMP/plan.json"
 python3 - "$TMP/plan.json" <<'PY'
