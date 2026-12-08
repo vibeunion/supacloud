@@ -512,7 +512,7 @@ existing = {line.strip() for line in existing_raw.splitlines() if line.strip()}
 def role_name(statement):
     for raw_line in statement.splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("--"):
+        if not line or line.startswith("--") or line.startswith("\\"):
             continue
         upper = line.upper()
         if not (upper.startswith("CREATE ROLE ") or upper.startswith("CREATE USER ")):
@@ -550,6 +550,13 @@ def statements(sql):
     while index < len(sql):
         char = sql[index]
         current.append(char)
+        if char == "\n" and len(current) >= 2:
+            stripped = "".join(current[:-1]).strip()
+            if stripped.startswith("\\"):
+                yield "".join(current)
+                current = []
+                index += 1
+                continue
         if quote == "'":
             if char == "'" and index + 1 < len(sql) and sql[index + 1] == "'":
                 current.append(sql[index + 1])
