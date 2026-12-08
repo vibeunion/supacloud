@@ -85,7 +85,6 @@ describe("agentWorkspaceService", () => {
     const listedAfterRollback = await listAgentWorkspaceFiles("proj_ws1", root);
     expect(listedAfterRollback.files.map((f) => f.path)).not.toContain("src/ExtraBroken.tsx");
   });
-});
 
   test("refuses to read or write through a workspace symlink", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "supacloud-agent-ws-link-"));
@@ -114,3 +113,4 @@ describe("agentWorkspaceService", () => {
     )).rejects.toThrow(/symlink/i);
     expect(await readFile(secret, "utf8")).toBe("host-secret");
   });
+});
