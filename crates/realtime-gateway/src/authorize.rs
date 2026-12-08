@@ -38,7 +38,9 @@ VALUES ($1, 'broadcast', 'authz', '{}'::jsonb, true)";
 const SET_SUBSCRIBER: &str = "\
 SELECT set_config('role', $1, true),
        set_config('request.jwt.claims', $2, true),
-       set_config('realtime.topic', $3, true)";
+       set_config('request.jwt.claim.role', $1, true),
+       set_config('request.jwt.claim.sub', $3, true),
+       set_config('realtime.topic', $4, true)";
 
 const READ_PROBE: &str = "SELECT count(*)::bigint FROM realtime.messages WHERE topic = $1";
 
@@ -83,20 +85,23 @@ async fn probe(
     role: &str,
     claims: &Value,
 ) -> Result<PrivateAuthorization, String> {
-    // Seed a visible row with the gateway's own identity so a SELECT policy can
-    // be evaluated without requiring the subscriber to be able to insert first.
+    // Seed the probe as the connection's own role, before switching to the
+    // subscriber. Upstream does the same: the gateway connection owns or bypasses
+    // RLS, while switching to a service role here would prevent the later
+    // `SET ROLE authenticated` (service_role is not a member of authenticated).
     transaction
-        .execute("SELECT set_config('role', 'service_role', true)", &[])
+        .execute("SELECT set_config('realtime.topic', $1, true)", &[&topic])
         .await
-        .map_err(|error| format!("private channel authorization role setup failed: {error}"))?;
+        .map_err(|error| format!("private channel authorization topic setup failed: {error}"))?;
     transaction
         .execute(SEED_PROBE, &[&topic])
         .await
         .map_err(|error| format!("private channel authorization seed failed: {error:?}"))?;
 
+    let sub = claims.get("sub").and_then(Value::as_str).unwrap_or("");
     let claims = claims.to_string();
     transaction
-        .execute(SET_SUBSCRIBER, &[&role, &claims, &topic])
+        .execute(SET_SUBSCRIBER, &[&role, &claims, &sub, &topic])
         .await
         .map_err(|error| format!("private channel authorization claims setup failed: {error}"))?;
 
