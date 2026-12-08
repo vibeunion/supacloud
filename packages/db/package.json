@@ -96,7 +96,7 @@
   "dependencies": {
     "libpg-query": "18.1.5",
     "@supacloud/contracts": "file:../contracts",
-    "typescript": "7.1.0-beta"
+    "typescript": "7.1.1-rc"
   },
   "peerDependencies": {
     "@supacloud/db-zenstack": "^0.1.0 || ^0.2.0 || ^0.3.0"
