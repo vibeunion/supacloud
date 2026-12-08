@@ -15,6 +15,9 @@ describe("project dashboard", () => {
     expect(pageSource).toContain('from "@svadmin/ui/components/content/StatusBadge.svelte"');
     expect(pageSource).toContain('from "@svadmin/ui/components/content/StatusTabs.svelte"');
     expect(pageSource).toContain('from "@svadmin/ui/components/content/FeedbackNotice.svelte"');
+    expect(pageSource).not.toContain("[data-svadmin-workspace-columns]");
+    expect(pageSource).toContain("{#snippet toolbar()}");
+    expect(pageSource).toContain("collapsible");
   });
 
   test("localizes service status, supports role perspectives, and folds secondary details", () => {

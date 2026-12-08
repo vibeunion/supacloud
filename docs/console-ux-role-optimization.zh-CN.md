@@ -2,7 +2,7 @@
 
 > 状态：已实施并完成本地验证（非生产部署/真实主机验收；遵守[自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md)：合码 ≠ 上线）
 >
-> 更新时间：2026-12-06
+> 更新时间：2026-12-08
 
 ## 1. 与既有控制台进展去重
 
@@ -29,8 +29,10 @@
 
 ## 3. 本轮原子问题实施清单
 
-### 3.1 `@svadmin/*` 依赖升级（`0.140.0` 发布线）
-- `packages/web-console/package.json` 升级至 `@svadmin/ui@0.140.0`、`@svadmin/core@^0.84.5`、`@svadmin/ai-elements@0.15.8`、`@svadmin/elysia@0.14.42`、`@svadmin/sveltekit@0.13.40`、`@svadmin/devtools@0.6.20`、`svelte@^5.60.2`；同步更新 [SVAdmin SDK 集成基线](./svadmin-sdk-integration.md) 与 `tables/page.test.ts`。
+### 3.1 `@svadmin/*` 依赖升级（`0.142.0` / `0.85.0` 发布线）
+- `packages/web-console/package.json` 升级至 `@svadmin/ui@0.142.0`、`@svadmin/core@^0.85.0`、`@svadmin/ai-elements@0.15.10`、`@svadmin/elysia@0.14.44`、`@svadmin/sveltekit@0.13.42`、`@svadmin/devtools@0.6.22`、`svelte@^5.60.2`；同步更新 [SVAdmin SDK 集成基线](./svadmin-sdk-integration.md)、`packages/web-console/README.md` 与 `tables/page.test.ts`。
+- `+layout.svelte` 的 `<Header>` 显式传入 `showLocaleSwitcher={false}`，保留控制台自有的 `svelte-i18n` 语言切换并继续双向同步到 `@svadmin/core`。
+- `project/[ref]/+page.svelte` 消费 `@svadmin/ui@0.142.0` 新增原语：`DashboardPage` `toolbar` 片段、`MetricBlock` 原生 `href`、`DataPanel` `collapsible` 模式，并移除局部双栏 CSS 兜底。
 - 因 `svelte@5.60.2` 运行时读取全局 `customElements`，同步为 `packages/web-console/src/` 下 18 个 `new JSDOM(...)` 夹具补齐 `customElements` 注入。
 
 ### 3.2 旗舰整页样板：`project/[ref]/+page.svelte`（项目概览）
@@ -46,10 +48,8 @@
 - 去掉“数据库”列对 `project.ref` 的重复展示，替换为每项目的 **1 键快捷跳转（`SQL` / `表` / `认证` / `日志`）**；修复顶部“新建项目”直达 `/projects/create` 并保留“查看全部项目”入口。
 - 宿主机系统运行详情（`systemInfo`）支持折叠/展开，并在全局侧栏展示真实登录会话用户名（`session.username`）、修复 `"GraphQL Explorer"` 未走 i18n、隐藏 `<Header>` 空通知铃铛与重复主题抽屉、并将组织面包屑改为返回 `/` 的可点击链接。
 
-### 3.4 上游 `vibeunion/svadmin` PR 追踪
-- `vibeunion/svadmin#967`：修复 `FilterToolbar` 中英文默认文案与 `onClear` 回调，以及 `Textarea` 对原生 `maxlength` 的字数限制与清除按钮 i18n，并收紧 `i18n.svelte.ts` 行数以通过架构预算检查。
-- `vibeunion/svadmin#968`：`DashboardPage` 透传 `eyebrow` / `toolbar` / `secondaryWidth` / `secondaryCollapsed`，以及 `ProjectCard` 接入 `useTranslation()` 消除硬编码英文 `"Progress"` 与原始状态值，并满足 `i18n.svelte.ts` 架构行数上限。
-- `vibeunion/svadmin#969`：修复 `WorkspaceLayout` 在宿主使用 Tailwind CSS v4 时 `@layer utilities`（`.grid-cols-1`）覆盖 `@layer utilities.svadmin-ui` 导致桌面双栏退化为单栏的级联问题，并附带 `1440×900` / `1920×1080` Chromium 截图证据。
+### 3.4 上游 `vibeunion/svadmin` PR 追踪（已在 `0.142.0` / `0.85.0` 消费）
+- `vibeunion/svadmin#964`–`#969`、`#972`、`#976`、`#979` 已合入并随 `@svadmin/ui@0.142.0` / `@svadmin/core@0.85.0` 发布：涵盖 `MetricBlock` `href` 交互、`DataPanel` `collapsible` 模式、`DashboardPage` `toolbar`/`secondaryWidth` 透传、`FilterToolbar` 本地化与 `onClear`、`WorkspaceLayout` Tailwind v4 桌面双栏修复、`DataTableShell` 相对定位以及 monorepo 架构收口。
 
 ### 3.5 P0 / P1 / P2 竞品对标能力落地
 1. **P0 高频开发路径（已完成）**：
@@ -67,7 +67,7 @@
    - 新增 `src/lib/function-templates.ts` 并在 `functions/+page.svelte` 创建面板接入 5 套可一键载入的 Edge Function 起步模板。
 
 ## 4. 后续按原子问题推进计划（待真机验收）
-1. **上游 PR 合入与版本消费**：待 `vibeunion/svadmin` `#967` / `#968` / `#969` 合并发版后，升级 `web-console` 至对应版本并清理 `project/[ref]/+page.svelte` 中的局部双栏 CSS 兜底。
+1. **上游 PR 合入与版本消费（已完成）**：`web-console` 已升级至 `@svadmin/ui@0.142.0` / `@svadmin/core@0.85.0`，并移除 `project/[ref]/+page.svelte` 中的局部双栏 CSS 兜底。
 2. **真实 Pigsty v4.6.0 / PG18 多项目主机验收（第 2–4 道验收门）**：在真机完成多项目隔离、加密密钥、`Patroni HA` 切换及协作者/Schema 关系图真实数据联调。
 
 ## 5. 本地验证边界说明
