@@ -172,8 +172,8 @@ test("compileProject resolves STANDARD_GOVERNANCE_ERRORS/withStandardErrors and 
   await mkdir(join(nodeModules, "@supacloud"), { recursive: true });
   await symlink(join(repo, "packages/app"), join(nodeModules, "@supacloud/app"));
   await symlink(join(repo, "packages/compiler/node_modules/typebox"), join(nodeModules, "typebox"));
-  await symlink(join(repo, "packages/cli/node_modules/effect"), join(nodeModules, "effect"));
-  await symlink(join(repo, "packages/cli/node_modules/elysia"), join(nodeModules, "elysia"));
+  await symlink(join(repo, "packages/elysia/node_modules/effect"), join(nodeModules, "effect"));
+  await symlink(join(repo, "packages/elysia/node_modules/elysia"), join(nodeModules, "elysia"));
 
   await writeFile(join(zmodelDir, "schema.zmodel"), SAMPLE_ZMODEL);
   await writeFile(join(root, "tsconfig.json"), JSON.stringify({
