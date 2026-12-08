@@ -188,8 +188,9 @@ describe("official realtime tenant schema", () => {
           return [{ state: pinned }];
         },
       })).toBe(false);
-      expect(presentCalls).toHaveLength(1);
+      expect(presentCalls).toHaveLength(2);
       expect(presentCalls[0]).toContain("realtime.list_changes(name,name,integer,integer)");
+      expect(presentCalls[1]).toContain("PARTITION OF realtime.messages");
 
       const divergentCalls: string[] = [];
       const divergent = {
@@ -204,7 +205,8 @@ describe("official realtime tenant schema", () => {
           return [{ state: divergent }];
         },
       }, "proj_elixir")).toBe(false);
-      expect(divergentCalls).toHaveLength(1);
+      expect(divergentCalls).toHaveLength(2);
+      expect(divergentCalls[1]).toContain("PARTITION OF realtime.messages");
       expect(warn).toHaveBeenCalledTimes(1);
       const warning = String(warn.mock.calls[0]?.[0]);
       expect(warning).toContain("proj_elixir");
@@ -218,10 +220,11 @@ describe("official realtime tenant schema", () => {
           return [{ state: emptyState() }];
         },
       })).toBe(true);
-      expect(applied).toHaveLength(2);
+      expect(applied).toHaveLength(3);
       expect(applied[1]).toContain("function realtime.list_changes");
       expect(applied[1]).not.toMatch(/create schema\s+"realtime"/i);
       expect(applied[1]).not.toMatch(/drop schema/i);
+      expect(applied[2]).toContain("PARTITION OF realtime.messages");
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();

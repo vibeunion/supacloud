@@ -1,3 +1,4 @@
+pub mod authorize;
 pub mod broadcast;
 #[cfg(test)]
 mod contract;

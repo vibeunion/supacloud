@@ -454,6 +454,15 @@ The current supported model is:
 browser -> Caddy -> Management API (:9090) -> Realtime upstream
 ```
 
+The Rust gateway enforces `realtime.messages` RLS for `private` channels, so a
+join without a SELECT policy fails closed and an INSERT policy is required to
+broadcast or track presence. Database-issued broadcasts (`realtime.send()` /
+`realtime.broadcast_changes()`) are polled from `realtime.messages` and
+delivered to the same topics. The pinned tenant schema partitions `messages` by
+day; tenant bootstrap creates a rolling window and the gateway refreshes it.
+The supported and explicitly unsupported surfaces are listed in
+[Realtime compatibility scope](realtime-compatibility.md).
+
 ## Realtime Tenant Recovery
 
 If a project's Realtime channel fails after install, migration, or manual environment edits, use:

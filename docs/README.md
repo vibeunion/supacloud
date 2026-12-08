@@ -65,6 +65,8 @@
 - [Control-plane brief outage](./control-plane-outage.md) - Single-node SLO for authenticated REST, Auth, Storage, and Functions while the Management API listener is down
 - [Platform Component Upgrade Notes](./platform-component-upgrade-notes.md) - Breaking changes, migrations, optional features, and rollback notes for current runtime components
 - [Native Realtime Release](./realtime-native-release.md) - CI-only OTP releases, signed tar.zst bundles, and Solo/Full Platform asset boundaries
+- [Realtime Compatibility Scope](./realtime-compatibility.md) - Pinned v2.150.0 contract, private-channel RLS, database broadcasts, and explicit non-goals
+- [Image Service imgproxy Compatibility](./image-service-imgproxy-compatibility.zh-CN.md) - URL protocol, PDF rendering, supported transforms, and explicit Pro/non-goal boundaries
 - [Upgrade to Pigsty 4.6](./upgrade-to-pigsty-4.6.md) - Current Pigsty version pin and upgrade validation
 - [Historical Pigsty 4.5 upgrade](./upgrade-to-pigsty-4.5.md) - Previous pin, kept for hosts moving from the 4.5 baseline
 - [Historical Pigsty 4.4 compatibility migration](./upgrade-to-pigsty-4.4.md) - Analytics and Supabase compatibility migration background

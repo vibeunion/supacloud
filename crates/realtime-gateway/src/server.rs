@@ -1,3 +1,4 @@
+use crate::authorize;
 use crate::broadcast::{
     next_connection_id, ChannelHub, PostgresChangeSubscription, TopicSubscriptionConfig,
 };
@@ -417,7 +418,9 @@ async fn handle_client_message(
             if !token.is_empty() {
                 match verify_join_access_token(state, tenant_id, token) {
                     Ok((role, claims)) => {
-                        hub.update_connection_auth(conn_id, role, claims);
+                        hub.update_connection_auth(conn_id, role.clone(), claims.clone());
+                        reauthorize_private_channels(state, tenant_id, conn_id, &role, &claims)
+                            .await;
                     }
                     Err(reason) => {
                         let reply = PhoenixV2Message::reply(
@@ -449,11 +452,67 @@ async fn handle_client_message(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        let presence_enabled = config
+            .get("presence")
+            .and_then(|p| p.get("enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
         let presence_key = config
             .get("presence")
             .and_then(|p| p.get("key"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+
+        let is_private = config
+            .get("private")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let can_broadcast = if is_private {
+            let Some(tenant) = state.registry.get(tenant_id) else {
+                let reply = PhoenixV2Message::reply(
+                    join_ref,
+                    reference,
+                    topic,
+                    "error",
+                    json!({ "reason": "private channel authorization requires a registered tenant" }),
+                );
+                hub.send_to_connection(conn_id, reply);
+                return;
+            };
+            let role = hub
+                .connection_role(conn_id)
+                .unwrap_or_else(|| "anon".to_string());
+            match authorize::authorize_private(&tenant, topic, &role, &claims).await {
+                Ok(authorization) if authorization.read => authorization.write,
+                Ok(_) => {
+                    let reply = PhoenixV2Message::reply(
+                        join_ref,
+                        reference,
+                        topic,
+                        "error",
+                        json!({ "reason": "Unauthorized" }),
+                    );
+                    hub.send_to_connection(conn_id, reply);
+                    return;
+                }
+                Err(reason) => {
+                    warn!(conn_id = %conn_id, topic = %topic, %reason, "private channel authorization failed closed");
+                    let reply = PhoenixV2Message::reply(
+                        join_ref,
+                        reference,
+                        topic,
+                        "error",
+                        json!({ "reason": reason }),
+                    );
+                    hub.send_to_connection(conn_id, reply);
+                    return;
+                }
+            }
+        } else {
+            true
+        };
 
         let mut specs: Vec<ChangeSpec> = Vec::new();
         if let Some(changes_val) = config.get("postgres_changes").and_then(Value::as_array) {
@@ -525,7 +584,10 @@ async fn handle_client_message(
             join_ref: join_ref.clone(),
             broadcast_self,
             broadcast_ack,
+            presence_enabled,
             presence_key,
+            private: is_private,
+            can_broadcast,
             postgres_changes: change_subs,
         };
 
@@ -543,12 +605,14 @@ async fn handle_client_message(
         );
         hub.send_to_connection(conn_id, reply);
 
-        // Phoenix clients buffer presence diffs until they receive the initial
-        // state, so an empty room still needs this frame. Without it a client's
-        // own first track() never appears in presenceState().
-        let pres_state = hub.get_presence_state(tenant_id, topic);
-        let state_msg = PhoenixV2Message::presence_state(topic, pres_state);
-        hub.send_to_connection(conn_id, state_msg);
+        if presence_enabled {
+            // Phoenix clients buffer presence diffs until they receive the
+            // initial state, so an empty room still needs this frame. Without
+            // it a client's own first track() never appears in presenceState().
+            let pres_state = hub.get_presence_state(tenant_id, topic);
+            let state_msg = PhoenixV2Message::presence_state(topic, pres_state);
+            hub.send_to_connection(conn_id, state_msg);
+        }
         return;
     }
 
@@ -576,6 +640,17 @@ async fn handle_client_message(
 
     // 4. broadcast
     if event == "broadcast" {
+        if !hub.can_broadcast(conn_id, topic) {
+            let reply = PhoenixV2Message::reply(
+                join_ref,
+                reference,
+                topic,
+                "error",
+                json!({ "reason": "Unauthorized" }),
+            );
+            hub.send_to_connection(conn_id, reply);
+            return;
+        }
         let bcast_payload = msg.payload.clone();
         hub.broadcast(Some(conn_id), tenant_id, topic, bcast_payload);
 
@@ -589,6 +664,25 @@ async fn handle_client_message(
 
     // 5. presence
     if event == "presence" {
+        if !hub.presence_enabled(conn_id, topic) {
+            if let Some(reference) = reference {
+                let reply =
+                    PhoenixV2Message::reply(join_ref, Some(reference), topic, "ok", json!({}));
+                hub.send_to_connection(conn_id, reply);
+            }
+            return;
+        }
+        if !hub.can_broadcast(conn_id, topic) {
+            let reply = PhoenixV2Message::reply(
+                join_ref,
+                reference,
+                topic,
+                "error",
+                json!({ "reason": "Unauthorized" }),
+            );
+            hub.send_to_connection(conn_id, reply);
+            return;
+        }
         let pres_type = msg.payload.get("event").and_then(|v| v.as_str());
         if pres_type == Some("track") {
             let payload = msg.payload.get("payload").cloned().unwrap_or(json!({}));
@@ -676,6 +770,47 @@ async fn handle_client_message(
     if let Some(ref r) = reference {
         let reply = PhoenixV2Message::reply(join_ref, Some(r.clone()), topic, "ok", json!({}));
         hub.send_to_connection(conn_id, reply);
+    }
+}
+
+/// Re-run the `realtime.messages` probe for every private topic after a token
+/// refresh. A read revocation leaves the channel; a write revocation keeps the
+/// subscription but refuses later broadcasts.
+async fn reauthorize_private_channels(
+    state: &AppState,
+    tenant_id: &str,
+    conn_id: &str,
+    role: &str,
+    claims: &Value,
+) {
+    let topics = state.hub.private_topics(conn_id);
+    if topics.is_empty() {
+        return;
+    }
+    let Some(tenant) = state.registry.get(tenant_id) else {
+        for topic in topics {
+            state.hub.set_can_broadcast(conn_id, &topic, false);
+        }
+        return;
+    };
+    for topic in topics {
+        match authorize::authorize_private(&tenant, &topic, role, claims).await {
+            Ok(authorization) if authorization.read => {
+                state
+                    .hub
+                    .set_can_broadcast(conn_id, &topic, authorization.write);
+            }
+            Ok(_) | Err(_) => {
+                state.hub.set_can_broadcast(conn_id, &topic, false);
+                let reply = PhoenixV2Message::error_reply(
+                    None,
+                    None,
+                    &topic,
+                    "Unauthorized after access_token refresh",
+                );
+                state.hub.send_to_connection(conn_id, reply);
+            }
+        }
     }
 }
 
@@ -786,6 +921,9 @@ mod tests {
                 broadcast_self: true,
                 broadcast_ack: true,
                 presence_key: None,
+                presence_enabled: true,
+                private: false,
+                can_broadcast: true,
                 postgres_changes: Vec::new(),
             },
         );
