@@ -37,6 +37,12 @@ const SUPPORTED_QUERY_KEYS = new Set([
     "grayscale", "invert", "blur", "sigma", "sharpen",
     "rotate", "brightness", "contrast",
     "smartcrop", "smart",
+    "upscale", "no_upscale",
+    "trim", "trim_side", "trim_tolerance",
+    "padding", "background", "background_color",
+    "pixelate", "saturation",
+    "max_bytes", "png_options",
+    "strip_metadata", "strip_icc", "strip_exif",
     "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
     "text_width", "text_align", "text_justify", "text_wrap",
     "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
@@ -271,6 +277,39 @@ export function buildImageTransformRequest(
     }
     if (queryString(query, "contrast") !== undefined) {
         filters.push(filter("contrast", [queryString(query, "contrast")!]));
+    }
+    if (queryString(query, "saturation") !== undefined) {
+        filters.push(filter("saturation", [queryString(query, "saturation")!]));
+    }
+    if (queryString(query, "pixelate") !== undefined) {
+        filters.push(filter("pixelate", [queryString(query, "pixelate")!]));
+    }
+    if (queryString(query, "trim") !== undefined || queryString(query, "trim_tolerance") !== undefined) {
+        filters.push(filter("trim", [
+            queryString(query, "trim_tolerance") || queryString(query, "trim") || "10",
+            queryString(query, "trim_side") || "",
+        ]));
+    }
+    if (queryString(query, "padding") !== undefined) {
+        filters.push(filter("padding", [queryString(query, "padding")!]));
+    }
+    const background = queryString(query, "background") || queryString(query, "background_color");
+    if (background !== undefined) {
+        filters.push(filter("background", [background]));
+    }
+    if (queryString(query, "max_bytes") !== undefined) {
+        filters.push(filter("max_bytes", [queryString(query, "max_bytes")!]));
+    }
+    if (enabled(query, "upscale")) {
+        filters.push(filter("upscale", ["1"]));
+    } else if (enabled(query, "no_upscale")) {
+        filters.push(filter("no_upscale", ["1"]));
+    }
+    if (queryString(query, "png_options") !== undefined) {
+        filters.push(filter("png_options", [queryString(query, "png_options")!]));
+    }
+    for (const stripKey of ["strip_metadata", "strip_icc", "strip_exif"] as const) {
+        if (enabled(query, stripKey)) filters.push(filter(stripKey, ["1"]));
     }
     if (operation === "watermark") {
         const text = queryString(query, "text")

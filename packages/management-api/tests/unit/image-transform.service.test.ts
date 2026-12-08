@@ -24,13 +24,29 @@ describe("image transform request", () => {
         expect(path).toContain(Buffer.from("ACME").toString("base64url"));
     });
 
-    test("drops parameters the native service does not implement", () => {
+    test("implements imgproxy-style transform parameters instead of rejecting them", () => {
         const request = buildImageTransformRequest({
             width: 64,
-            no_upscale: "true",
-            bitdepth: "8",
+            upscale: "true",
             trim: "true",
+            pixelate: "4",
+            saturation: "1.5",
+            max_bytes: "100000",
         });
+        expect(request.path).toContain("upscale(1)");
+        expect(request.path).toContain("trim(");
+        expect(request.path).toContain("pixelate(4)");
+        expect(request.path).toContain("saturation(1.5)");
+        expect(request.path).toContain("max_bytes(100000)");
+    });
+
+    test("no_upscale maps to an explicit enlarge guard", () => {
+        const request = buildImageTransformRequest({ width: 64, no_upscale: "1" });
+        expect(request.path).toContain("no_upscale(1)");
+    });
+
+    test("still drops parameters with no imgproxy meaning", () => {
+        const request = buildImageTransformRequest({ width: 64, bitdepth: "8" });
         expect(request.path).toBe("/64x0/filters:format(webp):quality(80)/");
     });
 
