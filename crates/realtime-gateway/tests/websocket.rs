@@ -491,6 +491,43 @@ fn presence_tracking_uses_the_joined_presence_key() {
     );
 }
 
+#[test]
+fn presence_disabled_suppresses_state_and_tracking() {
+    let server = Server::start();
+    server.register_tenant();
+    let mut socket = server.socket(&token("authenticated"), TENANT);
+    let reply = socket.join_with(
+        "1",
+        "room:quiet",
+        r#"{"config":{"presence":{"enabled":false}}}"#,
+    );
+    assert_eq!(
+        reply[4]["status"], "ok",
+        "presence-disabled join failed: {reply}"
+    );
+
+    socket
+        .stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .ok();
+    assert!(
+        socket
+            .read_frame(|frame| frame[3] == "presence_state")
+            .is_none(),
+        "a presence-disabled channel must not emit the initial state"
+    );
+
+    socket.send_text(
+        r#"[null,"2","room:quiet","presence",{"event":"track","payload":{"name":"Alice"}}]"#,
+    );
+    assert!(
+        socket
+            .read_frame(|frame| frame[3] == "presence_diff")
+            .is_none(),
+        "a presence-disabled channel must not emit presence diffs"
+    );
+}
+
 fn token_with(role: &str, secret: &str) -> String {
     let header =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);

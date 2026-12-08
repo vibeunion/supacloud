@@ -2,12 +2,14 @@ use crate::broadcast::ChannelHub;
 use crate::tenant::TenantConfig;
 use crate::wal::{self, ChangeFeed, PublicationFilter};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio_postgres::error::SqlState;
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 /// Membership is refreshed on a timer rather than on every poll: the gateway
 /// polls a few times per second per tenant, and `ALTER PUBLICATION` is rare.
@@ -48,6 +50,48 @@ WHERE wal IS NOT NULL";
 /// Advances a slot whose publication does not exist yet. `list_changes` does
 /// not call `pg_logical_slot_get_changes` when the publication is missing, and
 /// a stalled slot retains WAL. Nothing from this call is delivered.
+/// `realtime.messages` is partitioned by day and the pinned schema ships no
+/// partitions. Create a small rolling window before the first insert so
+/// `realtime.send()` and the private-channel probe can write.
+const ENSURE_MESSAGE_PARTITIONS_SQL: &str = "\
+DO $$
+DECLARE
+  day date;
+  partition_name text;
+BEGIN
+  IF to_regclass('realtime.messages') IS NULL THEN
+    RETURN;
+  END IF;
+  FOR day_offset IN 0..2 LOOP
+    day := (now() AT TIME ZONE 'utc')::date + day_offset;
+    partition_name := 'messages_' || to_char(day, 'YYYYMMDD');
+    EXECUTE format(
+      'CREATE TABLE IF NOT EXISTS realtime.%I PARTITION OF realtime.messages FOR VALUES FROM (%L) TO (%L)',
+      partition_name,
+      day::timestamp,
+      (day + 1)::timestamp
+    );
+  END LOOP;
+END
+$$";
+
+/// Broadcast rows written by `realtime.send()` / `realtime.broadcast_changes()`.
+///
+/// The official tenant schema stores them in `realtime.messages`; upstream
+/// Realtime delivers them to the topic's subscribers. The gateway polls the
+/// table with a `(inserted_at, id)` cursor so a DB broadcast reaches the same
+/// clients as a socket broadcast without a second schema object.
+const BROADCAST_CURSOR_SQL: &str = "\
+SELECT extract(epoch FROM now())::double precision, '00000000-0000-0000-0000-000000000000'::uuid";
+
+const BROADCAST_SQL: &str = "\
+SELECT id, topic, event, payload::text, extract(epoch FROM inserted_at)::double precision \
+FROM realtime.messages \
+WHERE extension = 'broadcast' AND payload IS NOT NULL \
+  AND (extract(epoch FROM inserted_at)::double precision > $1 \
+       OR (extract(epoch FROM inserted_at)::double precision = $1::double precision AND id > $2)) \
+ORDER BY inserted_at, id LIMIT $3";
+
 const DISCARD_SLOT_SQL: &str = "\
 SELECT count(*) FROM pg_logical_slot_get_changes(\
 $1, NULL, $2, \
@@ -240,6 +284,16 @@ async fn poll_changes(
         Err(error) => return Outcome::Retry(error),
     };
 
+    let mut broadcast_cursor = match client.query_one(BROADCAST_CURSOR_SQL, &[]).await {
+        Ok(row) => BroadcastCursor::default_from(&row),
+        Err(_) => BroadcastCursor {
+            inserted_at: 0.0,
+            id: Uuid::nil(),
+        },
+    };
+    let mut broadcast_polling = true;
+    let mut partitions_refreshed_at = std::time::Instant::now();
+
     let mut publication: Option<PublicationFilter> = None;
     let mut publication_missing = false;
     let mut refresh_at = std::time::Instant::now();
@@ -252,6 +306,34 @@ async fn poll_changes(
         }
         if client.is_closed() {
             return Outcome::Retry("the change stream connection closed".to_owned());
+        }
+
+        if partitions_refreshed_at.elapsed() >= Duration::from_secs(6 * 60 * 60) {
+            partitions_refreshed_at = std::time::Instant::now();
+            if let Err(error) = client.batch_execute(ENSURE_MESSAGE_PARTITIONS_SQL).await {
+                debug!(tenant = %tenant_id, %error, "Could not refresh realtime.messages partitions");
+            }
+        }
+
+        if broadcast_polling {
+            match poll_broadcasts(
+                hub,
+                tenant_id,
+                client,
+                feed.max_changes,
+                &mut broadcast_cursor,
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(BroadcastPollError::Unsupported(error)) => {
+                    broadcast_polling = false;
+                    debug!(tenant = %tenant_id, %error, "Database broadcasts are unavailable for this tenant");
+                }
+                Err(BroadcastPollError::Transient(error)) => {
+                    warn!(tenant = %tenant_id, %error, "Database broadcast poll failed");
+                }
+            }
         }
 
         if publication.is_none() || std::time::Instant::now() >= refresh_at {
@@ -320,6 +402,70 @@ async fn poll_changes(
             }
         }
     }
+}
+
+enum BroadcastPollError {
+    Unsupported(String),
+    Transient(String),
+}
+
+struct BroadcastCursor {
+    inserted_at: f64,
+    id: Uuid,
+}
+
+impl BroadcastCursor {
+    fn default_from(row: &tokio_postgres::Row) -> Self {
+        Self {
+            inserted_at: row.get(0),
+            id: row.get(1),
+        }
+    }
+}
+
+async fn poll_broadcasts(
+    hub: &Arc<ChannelHub>,
+    tenant_id: &str,
+    client: &tokio_postgres::Client,
+    limit: i32,
+    cursor: &mut BroadcastCursor,
+) -> Result<(), BroadcastPollError> {
+    let rows = client
+        .query(
+            BROADCAST_SQL,
+            &[&cursor.inserted_at, &cursor.id, &i64::from(limit.max(1))],
+        )
+        .await
+        .map_err(|error| {
+            if error.code() == Some(&SqlState::UNDEFINED_TABLE) {
+                BroadcastPollError::Unsupported(error.to_string())
+            } else {
+                BroadcastPollError::Transient(error.to_string())
+            }
+        })?;
+
+    for row in rows {
+        let id: Uuid = row.get(0);
+        let topic: String = row.get(1);
+        let event: String = row.get(2);
+        let payload: String = row.get(3);
+        let inserted_at: f64 = row.get(4);
+        cursor.id = id;
+        cursor.inserted_at = inserted_at;
+
+        let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+        let full_topic = format!("realtime:{topic}");
+        hub.send_to_topic(
+            tenant_id,
+            &full_topic,
+            None,
+            crate::protocol::PhoenixV2Message::broadcast(
+                full_topic.clone(),
+                json!({ "type": "broadcast", "event": event, "payload": payload }),
+            ),
+        );
+    }
+    Ok(())
 }
 
 /// Returns the slot to poll, adopting an existing one or creating it once.

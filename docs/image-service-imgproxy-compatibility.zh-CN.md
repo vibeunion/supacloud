@@ -12,7 +12,17 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 - 支持 JPEG、PNG、WebP、AVIF、GIF、BMP、TIFF、ICO 输出，支持 JPEG/PNG/WebP/AVIF/JXL/BMP/TIFF/ICO/SVG/GIF 输入。
 - 保留原有 Thumbor 风格 POST API 和管理 API，不改变现有调用方。
 
-它适合作为 imgproxy OSS 的日常替代，尤其是“对象存储 + CDN + 签名缩略图”的场景。imgproxy Pro 的视频缩略图、PDF、ONNX 物体检测/分类、C2PA 等能力不在当前实现范围内，相关选项会返回 `422`，不会静默产出错误结果。
+它适合作为 imgproxy OSS 的日常替代，尤其是“对象存储 + CDN + 签名缩略图”的场景。PDF 通过同一套 URL 协议和 storage 的认证 transform 路由提供（`pdftocairo` / `pdfinfo`），默认渲染第 0 页并支持 `/info` 返回页数。imgproxy Pro 的视频缩略图、ONNX 物体检测/分类、C2PA 等能力不在当前实现范围内，相关选项会返回 `422`，不会静默产出错误结果。
+
+## 兼容目标分层
+
+“100% 兼容”只按下面三层验收，不承诺跟随 imgproxy 无限升级：
+
+- **协议 100%**：URL 形态、签名、鉴权、presets、`expires`/`hashsum`/`raw`/`skip_processing`、错误码。
+- **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染。
+- **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj`、`autoquality` 等保持文档化的近似实现。
+
+明确不做 100% 的项目：Pro 专属能力、云原生源（S3/GCS/Azure/Swift，使用预签名 URL 即可）、内部结果缓存/缓存标签/Prometheus、完整动画与多页、ICC/HDR/IPTC/XMP、JXL/HEIC 编码、高级编码 flags、Pango 富文本水印。未支持项必须显式返回 `400`/`422`，不得静默忽略。
 
 ## URL 与签名
 
@@ -179,7 +189,7 @@ const signature = createHmac("sha256", key)
 | HEIC 输出 | 是 | 是 | 平台相关 | Linux 通常不可用 |
 | JXL 输出 | 是 | 是 | 否 | 仅解码 |
 | SVG 输入 | 是 | 是 | 是 | 可注入 CSS |
-| PDF 输入 | 否 | 是 | 否 | |
+| PDF 输入 | 否 | 是 | 是 | `pdftocairo` 栅格化；`page` 从 0 开始 |
 | 视频输入 | 否 | 是 | 否 | |
 | `quality` / `format_quality` | 是 | 是 | 是 | |
 | `autoquality` | 是 | 是 | 部分 | 基于 `max_bytes` 的质量递减 |
@@ -215,7 +225,6 @@ const signature = createHmac("sha256", key)
 | `blur_detections` | 近似 | 当前为全图模糊 |
 | `draw_detections` | 否 | 返回 422 |
 | 视频缩略图 | 否 | `video_thumbnail_*` 返回 422 |
-| PDF 缩略图 | 否 | |
 | C2PA | 否 | 参数被忽略 |
 | `max_animation_frames` / `max_animation_frame_resolution` | 部分 | 解析参数，但只处理首帧，未强制限制 |
 
@@ -226,7 +235,7 @@ const signature = createHmac("sha256", key)
 | GIF 解码 | 是 | 只取第一帧 |
 | 动画 WebP 解码 | 部分 | 由 napi-rs 行为决定，通常取首帧 |
 | GIF 编码 | 是 | 单帧 |
-| `page` / `pages` | 部分 | `page > 0` 或 `pages != 1` 返回 422 |
+| `page` / `pages` | 部分 | `page` 对 PDF 生效（0 基），其他源 `page > 0` 返回 422；`pages != 1` 返回 422 |
 | `disable_animation` | 是 | 接受参数，输出仍是单帧 |
 | 多页 TIFF | 部分 | 由 napi-rs 行为决定 |
 
@@ -248,9 +257,9 @@ const signature = createHmac("sha256", key)
 | `IMGPROXY_LOCAL_FILESYSTEM_ROOT` | 空 | 本地源根目录，为空则禁用 |
 | `IMGPROXY_SOURCE_URL_ENCRYPTION_KEY` | 空 | `enc` 源的 AES key，16/24/32 字节 |
 | `IMGPROXY_BASE_URL` | 空 | 相对源 URL 的前缀 |
-| `IMGPROXY_FFMPEG_PATH` | `ffmpeg` | 视频媒体处理程序路径 |
 | `IMGPROXY_PDF_RENDERER_PATH` | `pdftocairo` | PDF 页面栅格化程序路径 |
 | `IMGPROXY_PDF_INFO_PATH` | `pdfinfo` | PDF 页数检测程序路径 |
+| `IMGPROXY_MEDIA_PROCESS_TIMEOUT` | `30` | PDF 渲染子进程超时秒数 |
 | `IMGPROXY_PRESETS` | 空 | 内联预设，`name=options`，逗号分隔 |
 | `IMGPROXY_PRESETS_SEPARATOR` | `,` | 内联预设分隔符 |
 | `IMGPROXY_PRESETS_PATH` | 空 | 预设文件路径，每行 `name=options` |
@@ -318,7 +327,7 @@ systemctl restart supacloud-image
 3. 保持签名算法和路径格式不变，现有 imgproxy 客户端通常无需改动。
 4. 用 `/info` 和签名 URL 做冒烟测试。
 5. 如果使用了 S3/GCS/Azure/Swift 原生源，改成预签名 URL，或保留 imgproxy 作为源适配层。
-6. 如果使用了视频、PDF、ONNX、C2PA，保留 imgproxy Pro 或增加对应适配器。
+6. 如果使用了视频、ONNX、C2PA，保留 imgproxy Pro 或增加对应适配器；PDF 单页缩略图可直接迁移。
 
 ### 常用 URL
 
@@ -338,8 +347,14 @@ systemctl restart supacloud-image
 # 原图返回
 /<sig>/raw:1/plain/http://example.com/a.jpg
 
+# PDF 第 0 页缩略图
+/<sig>/rs:fit:800:800/pg:0/plain/http://example.com/a.pdf@png
+
 # 获取 Info
 /info/<sig>/plain/http://example.com/a.jpg
+
+# 获取 PDF 页数
+/info/<sig>/plain/http://example.com/a.pdf
 ```
 
 ## 已知差距
@@ -347,7 +362,7 @@ systemctl restart supacloud-image
 以下能力当前不提供，需要保留 imgproxy Pro 或在外围补齐：
 
 - S3、GCS、Azure Blob、Swift 原生源适配。
-- 视频缩略图、PDF 缩略图、PSD。
+- 视频缩略图、PSD；PDF 已支持，但只渲染单页。
 - ONNX 物体检测、分类、`draw_detections`、真实 `blur_detections`。
 - C2PA 内容凭证。
 - 完整动画 GIF/WebP、多页 TIFF、动画帧数和帧分辨率限制。
@@ -355,4 +370,4 @@ systemctl restart supacloud-image
 - 内部结果缓存、缓存标签、Prometheus 指标。
 - Pango 富文本水印。
 
-这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片走 SupaCloud 图片服务，视频/PDF/ONNX 继续走 imgproxy Pro。
+这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片和 PDF 单页缩略图走 SupaCloud 图片服务，视频/ONNX 继续走 imgproxy Pro。

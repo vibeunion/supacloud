@@ -31,7 +31,10 @@ pub struct TopicSubscriptionConfig {
     pub join_ref: Option<String>,
     pub broadcast_self: bool,
     pub broadcast_ack: bool,
+    pub presence_enabled: bool,
     pub presence_key: Option<String>,
+    pub private: bool,
+    pub can_broadcast: bool,
     pub postgres_changes: Vec<PostgresChangeSubscription>,
 }
 
@@ -116,6 +119,59 @@ impl ChannelHub {
             .read()
             .get(connection_id)
             .map(|conn| conn.claims.clone())
+    }
+
+    pub fn connection_role(&self, connection_id: &str) -> Option<String> {
+        self.connections
+            .read()
+            .get(connection_id)
+            .map(|conn| conn.role.clone())
+    }
+
+    /// Whether the connection may broadcast or track presence on the topic.
+    /// Public channels always allow it; private channels carry the RLS result
+    /// from the join probe, or from the last `access_token` refresh.
+    pub fn can_broadcast(&self, connection_id: &str, topic: &str) -> bool {
+        self.connections
+            .read()
+            .get(connection_id)
+            .and_then(|conn| conn.subscriptions.get(topic))
+            .map(|sub| !sub.private || sub.can_broadcast)
+            .unwrap_or(false)
+    }
+
+    /// Whether presence frames are enabled for one joined topic.
+    pub fn presence_enabled(&self, connection_id: &str, topic: &str) -> bool {
+        self.connections
+            .read()
+            .get(connection_id)
+            .and_then(|conn| conn.subscriptions.get(topic))
+            .map(|sub| sub.presence_enabled)
+            .unwrap_or(true)
+    }
+
+    /// Joined topics that require `realtime.messages` authorization.
+    pub fn private_topics(&self, connection_id: &str) -> Vec<String> {
+        self.connections
+            .read()
+            .get(connection_id)
+            .map(|conn| {
+                conn.subscriptions
+                    .iter()
+                    .filter(|(_, sub)| sub.private)
+                    .map(|(topic, _)| topic.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Refresh the cached write authorization after an `access_token` update.
+    pub fn set_can_broadcast(&self, connection_id: &str, topic: &str, can_broadcast: bool) {
+        if let Some(conn) = self.connections.write().get_mut(connection_id) {
+            if let Some(sub) = conn.subscriptions.get_mut(topic) {
+                sub.can_broadcast = can_broadcast;
+            }
+        }
     }
 
     /// Subscribe connection to a topic
@@ -402,6 +458,9 @@ mod tests {
                 broadcast_self: false,
                 broadcast_ack: false,
                 presence_key: None,
+                presence_enabled: true,
+                private: false,
+                can_broadcast: true,
                 postgres_changes: vec![],
             },
         );
@@ -415,6 +474,9 @@ mod tests {
                 broadcast_self: false,
                 broadcast_ack: false,
                 presence_key: None,
+                presence_enabled: true,
+                private: false,
+                can_broadcast: true,
                 postgres_changes: vec![],
             },
         );
@@ -475,7 +537,10 @@ mod tests {
                     join_ref: Some("1".into()),
                     broadcast_self: false,
                     broadcast_ack: false,
+                    presence_enabled: true,
                     presence_key: None,
+                    private: false,
+                    can_broadcast: true,
                     postgres_changes: vec![],
                 },
             );
@@ -503,6 +568,9 @@ mod tests {
                 broadcast_self: false,
                 broadcast_ack: false,
                 presence_key: None,
+                presence_enabled: true,
+                private: false,
+                can_broadcast: true,
                 postgres_changes: vec![PostgresChangeSubscription {
                     id: Some("sub_1".into()),
                     db_id: Some("11111111-1111-1111-1111-111111111111".into()),

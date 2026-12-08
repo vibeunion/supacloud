@@ -108,6 +108,36 @@ export interface RealtimeSchemaClient {
 }
 
 /**
+ * `realtime.messages` is range-partitioned by `inserted_at`, and the pinned
+ * schema ships no partitions. Upstream Realtime creates them as it runs; the
+ * Rust gateway and `realtime.send()` need a partition before the first insert.
+ * Keep a rolling window so a tenant that is idle for a few days still accepts
+ * database broadcasts and private-channel probes.
+ */
+export function realtimeMessagePartitionSql(days = 7): string {
+  return `DO $$
+DECLARE
+  day date;
+  partition_name text;
+BEGIN
+  IF to_regclass('realtime.messages') IS NULL THEN
+    RETURN;
+  END IF;
+  FOR day_offset IN 0..${days} LOOP
+    day := (now() AT TIME ZONE 'utc')::date + day_offset;
+    partition_name := 'messages_' || to_char(day, 'YYYYMMDD');
+    EXECUTE format(
+      'CREATE TABLE IF NOT EXISTS realtime.%I PARTITION OF realtime.messages FOR VALUES FROM (%L) TO (%L)',
+      partition_name,
+      day::timestamp,
+      (day + 1)::timestamp
+    );
+  END LOOP;
+END
+$$`;
+}
+
+/**
  * Install the official realtime tenant objects when the Rust gateway is the
  * Realtime server. Elixir's own migrations remain the installer when
  * `SUPACLOUD_REALTIME_ENGINE=container`.
@@ -134,9 +164,13 @@ export async function ensureOfficialRealtimeTenantSchema(
     logger.warn(
       `[realtime-tenant-schema] ${projectRef} keeps its existing realtime schema; it is not the pinned ${artifact.version} artifact: ${difference}`,
     );
-    return false;
   }
-  if (decision.mode !== "install") return false;
-  await sql.unsafe(officialRealtimeTenantSchemaSql());
-  return true;
+  if (decision.mode === "install") {
+    await sql.unsafe(officialRealtimeTenantSchemaSql());
+  }
+  // The message partitions are independent of the catalog pin: a pinned or
+  // externally migrated schema still needs today's partition for
+  // `realtime.send()` and the private-channel probe.
+  await sql.unsafe(realtimeMessagePartitionSql());
+  return decision.mode === "install";
 }

@@ -78,6 +78,10 @@ export type ImgproxyRequest = {
     fallbackImageUrl?: string;
     watermarkUrl?: string;
     cachebuster?: string;
+    /** Zero-based PDF page; ignored for raster sources. */
+    page: number;
+    /** DPI used when rasterizing a PDF page. */
+    pdfDpi: number;
 };
 
 function splitOption(segment: string, separator: string): { name: string; args: string[] } {
@@ -286,6 +290,8 @@ export function parseProcessingOptions(
         maxResultDimension: config.maxResultDimension,
         maxAnimationFrames: config.maxAnimationFrames,
         maxAnimationFrameResolution: config.maxAnimationFrameResolution,
+        page: 0,
+        pdfDpi: 150,
     };
 
     for (const segment of applyPresets(segments, config)) {
@@ -575,11 +581,13 @@ export function parseProcessingOptions(
             case "st":
                 transform.svgStyle = decodeBase64Url(args[0] ?? "");
                 break;
+            case "dpi":
+                request.pdfDpi = Math.min(600, Math.max(36, intValue(args[0], 150)));
+                break;
             case "strip_metadata":
             case "sm":
             case "keep_copyright":
             case "kcr":
-            case "dpi":
             case "strip_color_profile":
             case "scp":
             case "preserve_hdr":
@@ -687,9 +695,7 @@ export function parseProcessingOptions(
             }
             case "page":
             case "pg":
-                if (intValue(args[0], 0) > 0) {
-                    throw new ImgproxyError("Animated and multi-page images are not supported", 422);
-                }
+                request.page = Math.max(0, intValue(args[0], 0));
                 break;
             case "pages":
             case "pgs":
@@ -811,6 +817,8 @@ export function createInfoRequest(source: SourceRef, config: ImgproxyConfig): Im
         maxResultDimension: config.maxResultDimension,
         maxAnimationFrames: config.maxAnimationFrames,
         maxAnimationFrameResolution: config.maxAnimationFrameResolution,
+        page: 0,
+        pdfDpi: 150,
     };
 }
 

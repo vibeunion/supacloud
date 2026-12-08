@@ -1,4 +1,5 @@
 import { ImageEngineError, processImage } from "../engine";
+import { detectMediaKind, inspectPdf, renderPdfPage } from "../media";
 import type { ProcessedImage, TargetFormat, TransformOptions } from "../types";
 import { getImgproxyConfig, type ImgproxyConfig } from "./config";
 import { ImgproxyError } from "./errors";
@@ -73,9 +74,37 @@ export async function handleImgproxyRequest(request: Request, url: URL): Promise
             throw new ImgproxyError("Source image has no bytes", 422);
         }
 
+        const sourceKind = detectMediaKind(source.bytes, imgproxyRequest.extension, source.contentType);
+        if (sourceKind !== "pdf" && imgproxyRequest.page > 0) {
+            throw new ImgproxyError("page is only supported for PDF sources", 422);
+        }
+
+        // PDF is supported as a first-class source through the same rendering
+        // path as the authenticated storage transform routes. The page option
+        // is zero-based, matching the imgproxy URL contract, while pdftocairo
+        // takes a one-based page number.
+        const renderedPdfPage = sourceKind === "pdf"
+            ? await renderPdfPage(source.bytes, imgproxyRequest.page + 1, config, imgproxyRequest.pdfDpi)
+            : undefined;
+        const bytes = renderedPdfPage ?? source.bytes;
+        const sourceContentType = renderedPdfPage ? "image/png" : source.contentType;
+
         if (parsed.info) {
+            if (sourceKind === "pdf") {
+                const pdf = await inspectPdf(source.bytes, config);
+                const json = JSON.stringify({
+                    size: source.size ?? source.bytes.byteLength,
+                    format: "pdf",
+                    mime_type: "application/pdf",
+                    pages: pdf.pages,
+                }, null, 2);
+                const infoHeaders = new Headers(headers);
+                infoHeaders.set("Content-Type", "application/json; charset=utf-8");
+                infoHeaders.set("Cache-Control", config.cacheControl);
+                return new Response(json, { status: 200, headers: infoHeaders });
+            }
             const json = buildInfoJson(
-                source.bytes,
+                bytes,
                 source.size,
                 imgproxyRequest.infoOptions,
                 imgproxyRequest.maxSrcResolution > 0
@@ -88,10 +117,10 @@ export async function handleImgproxyRequest(request: Request, url: URL): Promise
             return new Response(json, { status: 200, headers: infoHeaders });
         }
 
-        if (shouldSkipProcessing(imgproxyRequest, source)) {
+        if (renderedPdfPage === undefined && shouldSkipProcessing(imgproxyRequest, source)) {
             return imageResponse(
-                source.bytes,
-                source.contentType ?? "application/octet-stream",
+                bytes,
+                sourceContentType ?? "application/octet-stream",
                 imgproxyRequest,
                 config,
                 headers,
@@ -107,10 +136,10 @@ export async function handleImgproxyRequest(request: Request, url: URL): Promise
 
         const result = await processWithFormat(
             imgproxyRequest,
-            source.bytes,
+            bytes,
             watermarkImage,
             request.headers.get("accept"),
-            source.contentType,
+            sourceContentType,
         );
         const responseHeaders = new Headers(headers);
         responseHeaders.set("Content-Type", result.result.contentType);

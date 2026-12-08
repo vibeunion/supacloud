@@ -274,6 +274,25 @@ impl Postgres {
         for relative in order.lines().map(str::trim).filter(|line| !line.is_empty()) {
             self.psql_file(database, &root.join(relative));
         }
+        self.psql(
+            database,
+            "DO $$
+             DECLARE day date;
+                     partition_name text;
+             BEGIN
+               IF to_regclass('realtime.messages') IS NULL THEN
+                 RETURN;
+               END IF;
+               FOR day_offset IN 0..2 LOOP
+                 day := (now() AT TIME ZONE 'utc')::date + day_offset;
+                 partition_name := 'messages_' || to_char(day, 'YYYYMMDD');
+                 EXECUTE format(
+                   'CREATE TABLE IF NOT EXISTS realtime.%I PARTITION OF realtime.messages FOR VALUES FROM (%L) TO (%L)',
+                   partition_name, day::timestamp, (day + 1)::timestamp
+                 );
+               END LOOP;
+             END $$;",
+        );
     }
 
     /// The two tables every scenario uses: one published, one deliberately not.
@@ -348,8 +367,8 @@ impl Drop for Postgres {
                 "immediate",
                 "stop",
             ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
             .status();
         let _ = std::fs::remove_dir_all(&self.data_dir);
     }
@@ -1059,4 +1078,94 @@ fn join_access_token_selects_the_authenticated_rls_role() {
     let delivered = alice.expect_event(is_postgres_change);
     assert_eq!(delivered[4]["data"]["record"]["body"], "alice-private");
     assert_eq!(delivered[4]["ids"], serde_json::json!(["alice-join"]));
+}
+#[test]
+fn private_channel_requires_realtime_messages_select_policy() {
+    let Some(postgres) = Postgres::start() else {
+        return;
+    };
+    postgres.create_tables("postgres");
+    postgres.publish("postgres", &["todos"]);
+    postgres.psql(
+        "postgres",
+        "CREATE POLICY private_read ON realtime.messages
+           FOR SELECT TO anon USING (realtime.topic() = 'realtime:secret');
+         CREATE POLICY private_write ON realtime.messages
+           FOR INSERT TO anon WITH CHECK (realtime.topic() = 'realtime:secret');
+         CREATE POLICY private_read_only ON realtime.messages
+           FOR SELECT TO anon USING (realtime.topic() = 'realtime:readonly');",
+    );
+    let server = Server::start();
+    server.register_tenant("cdc-private", &postgres);
+    postgres.wait_for_slot("postgres");
+
+    let mut socket = server.socket(&token("anon"), "cdc-private");
+    socket.send_text(r#"[null,"1","realtime:secret","phx_join",{"config":{"private":true}}]"#);
+    let allowed = socket
+        .read_frame(|frame| frame[3] == "phx_reply")
+        .expect("the private join should be answered");
+    assert_eq!(
+        allowed[4]["status"], "ok",
+        "a matching realtime.messages SELECT policy must allow the join: {allowed}"
+    );
+
+    socket.send_text(r#"[null,"2","realtime:open","phx_join",{"config":{"private":true}}]"#);
+    let denied = socket
+        .read_frame(|frame| frame[3] == "phx_reply" && frame[2] == "realtime:open")
+        .expect("the denied private join should be answered");
+    assert_eq!(
+        denied[4]["status"], "error",
+        "a private channel without a SELECT policy must fail closed: {denied}"
+    );
+
+    socket.send_text(r#"[null,"3","realtime:readonly","phx_join",{"config":{"private":true}}]"#);
+    let read_only = socket
+        .read_frame(|frame| frame[3] == "phx_reply" && frame[2] == "realtime:readonly")
+        .expect("the read-only private join should be answered");
+    assert_eq!(
+        read_only[4]["status"], "ok",
+        "a SELECT-only policy must allow the join: {read_only}"
+    );
+
+    socket.send_text(
+        r#"[null,"4","realtime:readonly","broadcast",{"type":"broadcast","event":"cursor","payload":{"x":1}}]"#,
+    );
+    let refused = socket
+        .read_frame(|frame| frame[3] == "phx_reply" && frame[2] == "realtime:readonly")
+        .expect("the refused broadcast should be answered");
+    assert_eq!(
+        refused[4]["status"], "error",
+        "broadcasting without an INSERT policy must fail closed: {refused}"
+    );
+}
+
+#[test]
+fn database_broadcast_reaches_the_topic_subscribers() {
+    let Some(postgres) = Postgres::start() else {
+        return;
+    };
+    postgres.create_tables("postgres");
+    postgres.publish("postgres", &["todos"]);
+    let server = Server::start();
+    server.register_tenant("cdc-broadcast", &postgres);
+    postgres.wait_for_slot("postgres");
+
+    let mut socket = server.socket(&token("service_role"), "cdc-broadcast");
+    socket.send_text(r#"[null,"1","realtime:pgflow:run:abc","phx_join",{"config":{}}]"#);
+    let joined = socket
+        .read_frame(|frame| frame[3] == "phx_reply")
+        .expect("the broadcast topic join should be answered");
+    assert_eq!(joined[4]["status"], "ok", "broadcast join failed: {joined}");
+
+    // `realtime.send()` writes realtime.messages; the gateway polls that table
+    // for the tenant and must deliver it as a broadcast frame.
+    postgres.psql(
+        "postgres",
+        "SELECT realtime.send('{\"step\":\"started\"}'::jsonb, 'progress', 'pgflow:run:abc', false)",
+    );
+    let delivered = socket.expect_event(|frame| frame[3] == "broadcast");
+    assert_eq!(delivered[2], "realtime:pgflow:run:abc");
+    assert_eq!(delivered[4]["type"], "broadcast");
+    assert_eq!(delivered[4]["event"], "progress");
+    assert_eq!(delivered[4]["payload"]["step"], "started");
 }
