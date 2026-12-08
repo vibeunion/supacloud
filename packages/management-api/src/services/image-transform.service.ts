@@ -47,6 +47,7 @@ const SUPPORTED_QUERY_KEYS = new Set([
     "extend", "extend_aspect_ratio",
     "resize_filter", "resizing_algorithm", "resizing_type",
     "min_width", "min_height", "auto_rotate",
+    "video_thumbnail_second",
     "adjust", "gamma", "monochrome", "duotone", "colorize",
     "unsharp_masking",
     "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
@@ -401,11 +402,13 @@ export async function runImageTransformWithRequest(
 ): Promise<{ request: ImageTransformRequest; response: Response }> {
     const request = buildImageTransformRequest(query, operation, options.accept);
     const watermarkImage = options.watermarkImage ?? await resolveWatermarkImage(query);
+    const videoSecond = queryString(query, "video_thumbnail_second");
     const response = await fetch(`${IMAGE_TRANSFORM_URL}${request.path}`, {
         method: "POST",
         headers: {
             "Content-Type": source.contentType,
             ...(options.accept ? { Accept: options.accept } : {}),
+            ...(videoSecond !== undefined ? { "X-SupaCloud-Video-Second": videoSecond } : {}),
             ...(watermarkImage ? { "X-SupaCloud-Watermark-Image": Buffer.from(watermarkImage).toString("base64") } : {}),
         },
         body: source.bytes,

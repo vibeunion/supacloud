@@ -385,6 +385,8 @@ systemctl restart supacloud-image
 /info/<sig>/plain/http://example.com/a.mp4
 ```
 
+storage 的认证 transform 路由（`POST /v1/storage/:ref/transform/bytes`）也接受视频源；默认取首帧，`?video_thumbnail_second=3` 指定时间点，内部以 `X-SupaCloud-Video-Second` 传给图片服务。
+
 ## 已知差距
 
 以下能力当前不提供，需要保留 imgproxy Pro 或在外围补齐：

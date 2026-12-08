@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getImgproxyConfig, resetImgproxyConfigCache } from "../../src/image-service/imgproxy/config";
 import { handleImgproxyRequest } from "../../src/image-service/imgproxy/handler";
+import { createImageServiceHandler } from "../../src/image-service/server";
 import { signPath } from "../../src/image-service/imgproxy/signature";
 
 const TEST_KEY = "736563726574";
@@ -13,7 +14,7 @@ const saltBytes = Buffer.from(TEST_SALT, "hex");
 const originalEnv = { ...process.env };
 const directory = mkdtempSync(join(tmpdir(), "imgproxy-video-"));
 const videoPath = join(directory, "cover.mp4");
-const hasFfmpeg = Bun.spawnSync(["ffmpeg", "-version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0;
+const hasFfmpeg = Boolean(Bun.which("ffmpeg")) && Boolean(Bun.which("ffprobe"));
 
 if (hasFfmpeg) {
     const generated = Bun.spawnSync([
@@ -83,6 +84,27 @@ describe.skipIf(!hasFfmpeg)("video cover frames", () => {
 
         const page = await call(signed("/f:png/pg:1/plain/local://cover.mp4"));
         expect(page.status).toBe(422);
+    });
+
+    test("extracts a frame through the authenticated POST transform path", async () => {
+        configure();
+        const body = new Uint8Array(await Bun.file(videoPath).arrayBuffer());
+        const response = await createImageServiceHandler()(new Request(
+            "http://image.local/80x60/filters:format(png)",
+            {
+                method: "POST",
+                headers: {
+                    "content-type": "video/mp4",
+                    "x-supacloud-video-second": "1",
+                },
+                body,
+            },
+        ));
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toBe("image/png");
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(16)).toBe(80);
+        expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(20)).toBe(60);
     });
 
     test("reports video metadata through /info", async () => {
