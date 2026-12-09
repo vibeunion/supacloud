@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.51.0](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.50.1...supacloud-js-v0.51.0) (2026-12-09)
+
+
+### Features
+
+* expand media transform suite, CLI/Admin auth UX, and npm publish error handling ([#3004](https://github.com/vibeunion/supacloud/issues/3004)) ([e88c0fb](https://github.com/vibeunion/supacloud/commit/e88c0fb4a7073b761f1c7f04a7c8f439f0458b42))
+* **office:** expose @supacloud/js/office, OpenXML images/docxCells/validate, and office-converter release ([#3007](https://github.com/vibeunion/supacloud/issues/3007)) ([d6eb0da](https://github.com/vibeunion/supacloud/commit/d6eb0da460a98f00fd1879c47c405319121a08d2))
+
 ## [0.50.1](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.50.0...supacloud-js-v0.50.1) (2026-12-09)
 
 

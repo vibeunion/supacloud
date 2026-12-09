@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.151.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.150.1...management-api-v0.151.0) (2026-12-09)
+
+
+### Features
+
+* expand media transform suite, CLI/Admin auth UX, and npm publish error handling ([#3004](https://github.com/vibeunion/supacloud/issues/3004)) ([e88c0fb](https://github.com/vibeunion/supacloud/commit/e88c0fb4a7073b761f1c7f04a7c8f439f0458b42))
+
 ## [0.150.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.150.0...management-api-v0.150.1) (2026-12-09)
 
 
