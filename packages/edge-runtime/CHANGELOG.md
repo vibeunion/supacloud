@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.0...edge-runtime-v0.42.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **edge-runtime:** preserve host private egress env and trust internal REST origin ([#3005](https://github.com/vibeunion/supacloud/issues/3005)) ([d3cbd13](https://github.com/vibeunion/supacloud/commit/d3cbd13de7ec85ce5c7538ac31b625558d2b209d))
+
 ## [0.42.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.41.0...edge-runtime-v0.42.0) (2026-12-09)
 
 

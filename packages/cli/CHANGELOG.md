@@ -14,6 +14,18 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.135.0](https://github.com/vibeunion/supacloud/compare/cli-v0.134.0...cli-v0.135.0) (2026-12-09)
+
+
+### Features
+
+* expand media transform suite, CLI/Admin auth UX, and npm publish error handling ([#3004](https://github.com/vibeunion/supacloud/issues/3004)) ([e88c0fb](https://github.com/vibeunion/supacloud/commit/e88c0fb4a7073b761f1c7f04a7c8f439f0458b42))
+
+
+### Bug Fixes
+
+* **cli:** sync published compiler dependency ([#3003](https://github.com/vibeunion/supacloud/issues/3003)) ([c5b3362](https://github.com/vibeunion/supacloud/commit/c5b3362b665a96c2602b8e633dc2cbeb74031f3c))
+
 ## [0.134.0](https://github.com/vibeunion/supacloud/compare/cli-v0.133.0...cli-v0.134.0) (2026-12-09)
 
 

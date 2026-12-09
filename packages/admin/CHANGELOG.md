@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.0](https://github.com/vibeunion/supacloud/compare/admin-v0.36.0...admin-v0.37.0) (2026-12-09)
+
+
+### Features
+
+* expand media transform suite, CLI/Admin auth UX, and npm publish error handling ([#3004](https://github.com/vibeunion/supacloud/issues/3004)) ([e88c0fb](https://github.com/vibeunion/supacloud/commit/e88c0fb4a7073b761f1c7f04a7c8f439f0458b42))
+
 ## [0.36.0](https://github.com/vibeunion/supacloud/compare/admin-v0.35.2...admin-v0.36.0) (2026-12-09)
 
 
