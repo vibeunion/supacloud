@@ -1142,7 +1142,7 @@ export class PingModule {}
       changedFiles: ["supacloud.config.ts"],
     });
     assertOk(cleanRatchet.ok, "Expected non-downgrading upgrade ratchet to pass");
-    // Adversarial probes (non-destructive) verifying SC4207 table ownership, SC4230 config downgrade, and SC4233 @ts-ignore block
+    // Adversarial probes (non-destructive) verifying SC4207 table ownership, SC4230 config downgrade, and SC4233 type-suppression block
     const crossWriteDiags = lintArchitectureRules({
       graph: s11Compiled.graph,
       rules: [{ id: "no-cross-feature-table-write", kind: "forbid-cross-feature-table-write", severity: "error" }],
