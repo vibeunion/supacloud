@@ -86,8 +86,9 @@ build_static_ffmpeg_native() {
     libwebp-dev \
     libwebp-static
 
-  rm -rf "$build_root" "$deps_dir" "$ffmpeg_out"
+  rm -rf "$build_root" "$deps_dir"
   mkdir -p "$build_root" "$deps_dir" "$ffmpeg_out"
+  (shopt -s dotglob nullglob; rm -rf -- "${ffmpeg_out:?}"/*)
 
   export PKG_CONFIG_PATH="${deps_dir}/lib/pkgconfig"
 

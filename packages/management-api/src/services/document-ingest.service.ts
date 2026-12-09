@@ -804,15 +804,18 @@ export class DocumentIngestService {
           .join("\n\n");
         metadata["pptx_slides"] = entries.length;
       }
+      if (resolved.contentType) {
+        metadata["declared_mime"] = resolved.contentType;
+      }
       const chunks = chunkDocumentText(text, {
-        maxChars: input.chunk_size,
-        overlapChars: input.chunk_overlap,
+        chunkSize: input.chunk_size,
+        chunkOverlap: input.chunk_overlap,
       });
       const wordCount = text ? text.split(/\s+/).filter(Boolean).length : 0;
       const sha256 = createHash("sha256").update(text).digest("hex");
       return {
+        project_ref: projectRef,
         filename: resolved.filename,
-        declared_mime: resolved.contentType ?? null,
         detected_mime: "application/zip",
         format: resolved.format,
         text,
