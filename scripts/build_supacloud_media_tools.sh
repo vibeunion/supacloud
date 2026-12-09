@@ -283,12 +283,14 @@ if [[ -f "${PDFIUM_EXTRACT}/LICENSE" ]]; then
 fi
 
 echo "=> Downloading Noto Sans CJK SC font (${NOTO_CJK_TAG})..."
+NOTO_CJK_ARCHIVE="${WORK_DIR}/noto-cjk.zip"
 curl -fsSL "${DOWNLOAD_RETRY[@]}" \
-  "https://raw.githubusercontent.com/notofonts/noto-cjk/${NOTO_CJK_TAG}/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" \
-  -o "${STAGE_DIR}/fonts/NotoSansCJKsc-Regular.otf"
-curl -fsSL "${DOWNLOAD_RETRY[@]}" \
-  "https://raw.githubusercontent.com/notofonts/noto-cjk/${NOTO_CJK_TAG}/Sans/LICENSE" \
-  -o "${STAGE_DIR}/licenses/NOTO-CJK-OFL.txt"
+  "https://github.com/notofonts/noto-cjk/releases/download/${NOTO_CJK_TAG}/08_NotoSansCJKsc.zip" \
+  -o "$NOTO_CJK_ARCHIVE"
+unzip -p "$NOTO_CJK_ARCHIVE" NotoSansCJKsc-Regular.otf \
+  > "${STAGE_DIR}/fonts/NotoSansCJKsc-Regular.otf"
+unzip -p "$NOTO_CJK_ARCHIVE" LICENSE \
+  > "${STAGE_DIR}/licenses/NOTO-CJK-OFL.txt"
 chmod 0644 "${STAGE_DIR}/fonts/NotoSansCJKsc-Regular.otf" "${STAGE_DIR}/licenses/NOTO-CJK-OFL.txt"
 
 cat > "${STAGE_DIR}/THIRD_PARTY_NOTICES.txt" <<EOF
