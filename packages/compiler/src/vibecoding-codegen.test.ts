@@ -543,8 +543,64 @@ test("generateSlicesRegistryFromGraph emits empty no-op and slice registry witho
         }],
         queries: [],
       },
+      {
+        name: "reports",
+        file: "features/reports/reports.module.ts",
+        line: 1,
+        imports: [],
+        exports: [],
+        providers: [],
+        controllers: [{
+          className: "ReportsController",
+          path: "/reports",
+          file: "features/reports/reports.module.ts",
+          scope: "request",
+          deps: ["reports.port", "REQUEST_CONTEXT"],
+          routes: [],
+        }],
+        commands: [
+          {
+            className: "EnqueueReportsJob",
+            name: "reports.enqueue",
+            file: "features/reports/reports.commands.ts",
+            permission: "reports:run",
+            transaction: "required",
+            idempotency: "required",
+          },
+          {
+            className: "AdvanceReportsJob",
+            name: "reports.advance",
+            file: "features/reports/reports.commands.ts",
+            permission: "reports:run",
+            transaction: "required",
+            idempotency: "required",
+          },
+          {
+            className: "CancelReportsJob",
+            name: "reports.cancel",
+            file: "features/reports/reports.commands.ts",
+            permission: "reports:run",
+            transaction: "required",
+            idempotency: "required",
+          },
+          {
+            className: "ReplayReportsJob",
+            name: "reports.replay",
+            file: "features/reports/reports.commands.ts",
+            permission: "reports:run",
+            transaction: "required",
+            idempotency: "required",
+          },
+        ],
+        jobs: [{
+          className: "ReportsJobWorker",
+          name: "reports.worker",
+          scope: "job",
+        }],
+        queries: [],
+      },
     ],
-    externalTokens: ["ORDERS", "members.port", "checkout.port"],
+    externalTokens: ["ORDERS", "members.port", "checkout.port", "reports.port"],
     diagnostics: [],
   };
 
@@ -559,6 +615,12 @@ test("generateSlicesRegistryFromGraph emits empty no-op and slice registry witho
   expect(extendedCode).toContain("createTxCommandPort");
   expect(extendedCode).toContain('"checkout.port": createTxCommandPort');
   expect(extendedCode).toContain("command: ExecuteCheckout");
+  expect(extendedCode).toContain("createJobSlicePort");
+  expect(extendedCode).toContain('"reports.port": createJobSlicePort');
+  expect(extendedCode).toContain('jobName: "reports.worker"');
+  expect(extendedCode).toContain("enqueue: EnqueueReportsJob");
+  expect(extendedCode).toContain("replay: ReplayReportsJob");
+  expect(extendedCode).toContain('"reports": "reports.port"');
   expect(extendedCode).toContain('"members": "members.port"');
   expect(extendedCode).toContain('"checkout": "checkout.port"');
 });

@@ -757,3 +757,269 @@ test("createModelSlicePort.list translates q, sortBy, sortDir, limit, offset cle
     skip: 0,
   });
 });
+
+test("createJobSlicePort binds background_job_runs lifecycle with tenant isolation", async () => {
+  const { createJobSlicePort } = await import("./index");
+  const rows: Array<Record<string, unknown>> = [
+    {
+      id: "run-other",
+      tenantId: "tenant-b",
+      jobName: "reports.worker",
+      status: "queued",
+      progress: 0,
+      payload: { target: "other" },
+      result: null,
+      errorMessage: null,
+      attempts: 0,
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    },
+  ];
+  const delegate = {
+    async findMany(args?: { readonly where?: Record<string, unknown> }) {
+      return rows.filter((r) =>
+        Object.entries(args?.where ?? {}).every(([k, v]) => r[k] === v),
+      );
+    },
+    async findFirst(args?: { readonly where?: Record<string, unknown> }) {
+      return rows.find((r) =>
+        Object.entries(args?.where ?? {}).every(([k, v]) => r[k] === v),
+      ) ?? null;
+    },
+    async createMany(args: { readonly data: readonly Record<string, unknown>[] }) {
+      rows.push(...args.data.map((d) => ({ ...d })));
+      return { count: args.data.length };
+    },
+    async updateMany(args: { readonly where?: Record<string, unknown>; readonly data: Record<string, unknown> }) {
+      let count = 0;
+      for (const r of rows) {
+        if (Object.entries(args.where ?? {}).every(([k, v]) => r[k] === v)) {
+          Object.assign(r, args.data);
+          count++;
+        }
+      }
+      return { count };
+    },
+  };
+  const makeJobStore = () => ({
+    async transaction<T>(run: (s: {
+      transaction: { db: Record<string, unknown> };
+      lock: () => Promise<void>;
+      read: () => Promise<null>;
+      insert: () => Promise<void>;
+      confirm: () => Promise<void>;
+      markUnknown: () => Promise<void>;
+      audit: () => Promise<void>;
+      completeAudit: () => Promise<void>;
+    }) => Promise<T>): Promise<T> {
+      return run({
+        transaction: { db: { backgroundJobRun: delegate } },
+        async lock() {},
+        async read() { return null; },
+        async insert() {},
+        async confirm() {},
+        async markUnknown() {},
+        async audit() {},
+        async completeAudit() {},
+      });
+    },
+  });
+  const makeJobCmd = <TInput,>(fn: (tx: {
+    enqueueRun: (t: string, a: string, i: { jobName: string; payload: Record<string, unknown> }) => Promise<unknown>;
+    advanceRun: (t: string, a: string, i: { id: string; status: "completed"; progress: number; result: Record<string, unknown> }) => Promise<unknown>;
+    cancelRun: (t: string, a: string, i: { id: string }) => Promise<unknown>;
+  }, i: TInput, tenantId: string, actorId: string) => Promise<unknown>) =>
+    class {
+      constructor(
+        private readonly store: { transaction: (run: (s: { transaction: never }) => Promise<unknown>) => Promise<unknown> },
+        private readonly principal: ModelHostPrincipal,
+      ) {}
+      async execute(identity: CommandIdentity, idempotencyKey: string, input: TInput) {
+        const result = await this.store.transaction((s) => fn(s.transaction, input, this.principal.tenantId, this.principal.id));
+        return {
+          tenantId: identity.tenantId,
+          actorId: identity.actorId,
+          command: "reports.op",
+          operationId: idempotencyKey,
+          dispatchKey: idempotencyKey,
+          status: "confirmed" as const,
+          audit: "complete" as const,
+          result,
+        };
+      }
+    };
+
+  const EnqueueCmd = makeJobCmd<{ jobName: string; payload: Record<string, unknown> }>((tx, i, t, a) => tx.enqueueRun(t, a, i));
+  const AdvanceCmd = makeJobCmd<{ id: string; status: "completed"; progress: number; result: Record<string, unknown> }>((tx, i, t, a) => tx.advanceRun(t, a, i));
+  const CancelCmd = makeJobCmd<{ id: string }>((tx, i, t, a) => tx.cancelRun(t, a, i));
+
+  const port = createJobSlicePort({
+    bind: async () => ({
+      principal: { id: "u1", tenantId: "tenant-a", permissions: ["reports:run"] },
+      identity: { tenantId: "tenant-a", actorId: "u1", permissions: ["reports:run"] },
+      signal: undefined,
+      scoped: { commandStore: makeJobStore(), models: { backgroundJobRun: delegate } },
+    }),
+    jobName: "reports.worker",
+    commands: {
+      enqueue: EnqueueCmd as never,
+      advance: AdvanceCmd as never,
+      cancel: CancelCmd as never,
+    },
+  });
+
+  const enqueued = await port.enqueue({}, "job-1", { jobName: "reports.worker", payload: { topic: "q4" } });
+  const runRow = enqueued.result as { id: string; status: string };
+  expect(runRow.status).toBe("queued");
+
+  const runsA = await port.listRuns({});
+  expect(runsA.length).toBe(1);
+  expect(runsA[0]!.payload).toEqual({ topic: "q4" });
+
+  const advanced = await port.advance({}, "job-2", {
+    id: runRow.id,
+    status: "completed",
+    progress: 100,
+    result: { ok: true },
+  });
+  expect((advanced.result as { status: string; progress: number }).progress).toBe(100);
+  const cancelledAfterDone = await port.cancel({}, "job-3", { id: runRow.id });
+  expect(cancelledAfterDone.result).toBeNull();
+});
+
+test("createJobSlicePort supports exponential backoff retries, DLQ replay, pgmq dispatch hook, and worker loop", async () => {
+  const { computeJobBackoffMs, createJobSlicePort, startJobSliceWorkerLoop } = await import("./index");
+  expect(computeJobBackoffMs(1, 500, 10_000)).toBe(500);
+  expect(computeJobBackoffMs(2, 500, 10_000)).toBe(1_000);
+  expect(computeJobBackoffMs(6, 500, 10_000)).toBe(10_000);
+
+  const rows: Array<Record<string, unknown>> = [];
+  const pgmqDispatches: Array<{ queueName: string; payload: Record<string, unknown>; idempotencyKey: string }> = [];
+  const delegate = {
+    async findMany(args?: { readonly where?: Record<string, unknown> }) {
+      return rows.filter((r) => Object.entries(args?.where ?? {}).every(([k, v]) => r[k] === v));
+    },
+    async findFirst(args?: { readonly where?: Record<string, unknown> }) {
+      return rows.find((r) => Object.entries(args?.where ?? {}).every(([k, v]) => r[k] === v)) ?? null;
+    },
+    async createMany(args: { readonly data: readonly Record<string, unknown>[] }) {
+      rows.push(...args.data.map((d) => ({ ...d })));
+      return { count: args.data.length };
+    },
+    async updateMany(args: { readonly where?: Record<string, unknown>; readonly data: Record<string, unknown> }) {
+      let count = 0;
+      for (const r of rows) {
+        if (Object.entries(args.where ?? {}).every(([k, v]) => r[k] === v)) {
+          Object.assign(r, args.data);
+          count += 1;
+        }
+      }
+      return { count };
+    },
+  };
+  const makeJobStore = () => ({
+    async transaction<T>(run: (s: {
+      transaction: { db: Record<string, unknown> };
+      lock: () => Promise<void>;
+      read: () => Promise<null>;
+      insert: () => Promise<void>;
+      confirm: () => Promise<void>;
+      markUnknown: () => Promise<void>;
+      audit: () => Promise<void>;
+      completeAudit: () => Promise<void>;
+    }) => Promise<T>): Promise<T> {
+      return run({
+        transaction: { db: { backgroundJobRun: delegate } },
+        async lock() {},
+        async read() { return null; },
+        async insert() {},
+        async confirm() {},
+        async markUnknown() {},
+        async audit() {},
+        async completeAudit() {},
+      });
+    },
+  });
+  const makeJobCmd = <TInput,>(fn: (tx: {
+    enqueueRun: (t: string, a: string, i: never) => Promise<unknown>;
+    advanceRun: (t: string, a: string, i: never) => Promise<unknown>;
+    cancelRun: (t: string, a: string, i: never) => Promise<unknown>;
+    replayRun?: (t: string, a: string, i: never) => Promise<unknown>;
+  }, i: TInput, t: string, a: string) => Promise<unknown>) =>
+    class {
+      constructor(
+        private readonly store: { transaction: (run: (s: { transaction: never }) => Promise<unknown>) => Promise<unknown> },
+        private readonly principal: ModelHostPrincipal,
+      ) {}
+      async execute(identity: CommandIdentity, idempotencyKey: string, input: TInput) {
+        const result = await this.store.transaction((s) => fn(s.transaction, input, this.principal.tenantId, this.principal.id));
+        return {
+          tenantId: identity.tenantId,
+          actorId: identity.actorId,
+          command: "reports.op",
+          operationId: idempotencyKey,
+          dispatchKey: idempotencyKey,
+          status: "confirmed" as const,
+          audit: "complete" as const,
+          result,
+        };
+      }
+    };
+
+  const port = createJobSlicePort({
+    bind: async () => ({
+      principal: { id: "u1", tenantId: "tenant-a", permissions: ["reports:run"] },
+      identity: { tenantId: "tenant-a", actorId: "u1", permissions: ["reports:run"] },
+      signal: undefined,
+      scoped: { commandStore: makeJobStore(), models: { backgroundJobRun: delegate } },
+    }),
+    jobName: "reports.worker",
+    queueName: "reports_queue",
+    onEnqueuePgmq: async (entry) => {
+      pgmqDispatches.push(entry);
+      return `pgmq-${pgmqDispatches.length}`;
+    },
+    commands: {
+      enqueue: makeJobCmd((tx, i, t, a) => tx.enqueueRun(t, a, i)) as never,
+      advance: makeJobCmd((tx, i, t, a) => tx.advanceRun(t, a, i)) as never,
+      cancel: makeJobCmd((tx, i, t, a) => tx.cancelRun(t, a, i)) as never,
+      replay: makeJobCmd((tx, i, t, a) => tx.replayRun!(t, a, i)) as never,
+    },
+  });
+
+  const enq = await port.enqueue({}, "enq-1", { jobName: "reports.worker", payload: { label: "fail-first" }, maxAttempts: 2 });
+  const runId = (enq.result as { id: string; pgmqMsgId: string | null }).id;
+  expect((enq.result as { pgmqMsgId: string | null }).pgmqMsgId).toBe("pgmq-1");
+  expect(pgmqDispatches.length).toBe(1);
+
+  let shouldFail = true;
+  const firstPass = await port.processDueRuns({}, async () => {
+    if (shouldFail) throw new Error("transient outage");
+    return { done: true };
+  }, { baseBackoffMs: 10 });
+  expect(firstPass).toEqual({ processed: 1, completed: 0, retrying: 1, deadLettered: 0 });
+  expect(rows[0]!.status).toBe("retrying");
+  expect(rows[0]!.attempts).toBe(1);
+
+  const secondPass = await port.processDueRuns({}, async () => {
+    throw new Error("still failing");
+  }, { now: new Date(Date.now() + 5_000), baseBackoffMs: 10 });
+  expect(secondPass).toEqual({ processed: 1, completed: 0, retrying: 0, deadLettered: 1 });
+  expect(rows[0]!.status).toBe("dead_letter");
+  expect(rows[0]!.attempts).toBe(2);
+
+  const replayed = await port.replay({}, "replay-1", { id: runId });
+  expect((replayed.result as { status: string; attempts: number }).status).toBe("queued");
+  expect((replayed.result as { attempts: number }).attempts).toBe(0);
+
+  shouldFail = false;
+  const loop = startJobSliceWorkerLoop({
+    intervalMs: 5_000,
+    runOnce: async () => (await port.processDueRuns({}, async () => ({ recovered: true }))).processed,
+  });
+  const processedCount = await loop.tick();
+  loop.stop();
+  expect(processedCount).toBe(1);
+  expect(rows[0]!.status).toBe("completed");
+  expect((rows[0]!.logs as string[]).some((l) => l.includes("replayed from dlq"))).toBe(true);
+});

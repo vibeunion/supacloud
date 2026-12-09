@@ -74,6 +74,8 @@ describe("multi-framework frontend templates (React, Vue 3, Svelte 5, none)", ()
 
             expect(existsSync(join(root, "web/package.json"))).toBe(true);
             expect(existsSync(join(root, "web/vite.config.ts"))).toBe(true);
+            expect(existsSync(join(root, "web/src/styles/tokens.css"))).toBe(true);
+            expect(existsSync(join(root, "web/src/lib/ui-primitives.ts"))).toBe(true);
             expect(existsSync(join(root, "supabase/db/modules.ts"))).toBe(true);
             expect(existsSync(join(root, "supacloud.apphost.json"))).toBe(true);
 
@@ -113,8 +115,11 @@ describe("multi-framework frontend templates (React, Vue 3, Svelte 5, none)", ()
             const appFile = fw === "react" ? "web/src/App.tsx" : fw === "vue" ? "web/src/App.vue" : "web/src/App.svelte";
             const appRouterSource = await readFile(join(root, appFile), "utf8");
             expect(appRouterSource).toContain("workspace-sidebar");
-            expect(appRouterSource).toContain("#/slice/");
+            expect(appRouterSource).toContain("parseSliceHashRoute");
+            expect(appRouterSource).toContain("buildSliceHashRoute");
             expect(appRouterSource).toContain("session.user.id");
+            const uiPrimSource = await readFile(join(root, "web/src/lib/ui-primitives.ts"), "utf8");
+            expect(uiPrimSource).toContain("#/slice/");
 
             const rootPkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
                 workspaces?: string[];
@@ -199,6 +204,25 @@ describe("multi-framework frontend templates (React, Vue 3, Svelte 5, none)", ()
             expect(panelFile!.content).toContain('data-testid="slice-page-prev"');
             expect(panelFile!.content).toContain('data-testid="slice-page-indicator"');
             expect(panelFile!.content).toContain('data-testid="slice-page-next"');
+            expect(panelFile!.content).toContain('data-testid="slice-row-status"');
+            expect(panelFile!.content).toContain('data-testid="slice-row-meta"');
+            expect(panelFile!.content).toContain('data-testid="slice-detail-btn"');
+            expect(panelFile!.content).toContain('data-testid="slice-detail-drawer"');
+            expect(panelFile!.content).toContain('data-testid="slice-view-list"');
+            expect(panelFile!.content).toContain('data-testid="slice-view-table"');
+            expect(panelFile!.content).toContain('data-testid="slice-table"');
+            expect(panelFile!.content).toContain('data-testid="slice-select-all"');
+            expect(panelFile!.content).toContain('data-testid="slice-bulk-bar"');
+            expect(panelFile!.content).toContain('data-testid="slice-confirm-dialog"');
+            expect(panelFile!.content).toContain('data-testid="slice-empty-state"');
+            expect(panelFile!.content).toContain("ui-primitives");
+            expect(panelFile!.content).toContain("formatFieldValue");
+            expect(panelFile!.content).toContain("statusBadgeClass");
+            expect(panelFile!.content).toContain("validateFormValues");
+            expect(panelFile!.content).toContain("applyOptimisticRows");
+            expect(panelFile!.content).toContain("buildSliceHashRoute");
+            expect(panelFile!.content).toContain("parseSliceHashRoute");
+            expect(panelFile!.content).toContain('event.key === "Escape"');
             expect(panelFile!.content).toContain(".query.queryOptions");
             expect(panelFile!.content.toLowerCase()).not.toContain("service_role");
 

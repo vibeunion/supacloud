@@ -75,15 +75,26 @@ export {
 } from "./effect";
 export type { CompiledEffectDescriptor, CompiledEffectError, SupaCloudEffectRuntime } from "./effect";
 export {
+  computeJobBackoffMs,
+  createJobSlicePort,
   createLiteDevHost,
   createLiteModelBridge,
   createMembersSlicePort,
   createModelHost,
   createModelSlicePort,
   createTxCommandPort,
+  startJobSliceWorkerLoop,
   verifyModelHostRole,
 } from "./model-host";
 export type {
+  JobSliceCommandConstructor,
+  JobSlicePort,
+  JobSlicePortOptions,
+  JobSliceProcessDueResult,
+  JobSliceRunRow,
+  JobSliceStatus,
+  JobSliceStoreTx,
+  JobWorkerLoopHandle,
   LiteDevHostOptions,
   LiteModelBridgeOptions,
   MembersSliceCommandConstructor,

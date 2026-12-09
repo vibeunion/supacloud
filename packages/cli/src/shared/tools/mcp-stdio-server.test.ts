@@ -1,15 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import { pathToFileURL } from "node:url";
+import { encodePngRgba, readPngDimensions } from "./preview-snapshot-diff";
 import {
     assertNoServiceRoleLeak,
     assertSafeLoopbackLiteUrl,
     createLocalMcpHandler,
     runLocalMcpStdioServer,
 } from "./mcp-stdio-server";
+import { loadLiteCreateBackend } from "./test-lite-helper.test-fixtures";
 import { localMcpConfiguration } from "./mcp-tools";
 import { runAppTool } from "./app-tools";
 
@@ -41,6 +43,9 @@ function startMockLiteServer() {
             const url = new URL(req.url);
             if (url.pathname === "/health") {
                 return Response.json({ name: "supacloud-lite", status: "healthy" });
+            }
+            if (url.pathname === "/auth/v1/health") {
+                return Response.json({ version: "v2.0", name: "GoTrue" });
             }
             if (url.pathname === "/_supacloud/studio/api/overview") {
                 return Response.json({ status: "healthy", trace_count: 2 });
@@ -124,9 +129,13 @@ test("localMcpConfiguration emits stdio config without Management API context", 
         safety: { service_role_exposed: false, loopback_only: true },
     });
     expect(Array.isArray(config.tools)).toBe(true);
-    expect((config.tools as string[]).length).toBe(19);
+    expect((config.tools as string[]).length).toBe(23);
     expect(config.tools).toContain("app_generate_tx_command");
+    expect(config.tools).toContain("app_generate_job_slice");
     expect(config.tools).toContain("app_graduate");
+    expect(config.tools).toContain("app_heal");
+    expect(config.tools).toContain("hosted_smoke_check");
+    expect(config.tools).toContain("preview_snapshot");
 });
 
 test("rejects non-loopback lite URLs and service_role JWT leaks", () => {
@@ -188,7 +197,11 @@ test("JSON-RPC stdio server exposes all 7 tools and executes workflows safely", 
         "app_schema_diff",
         "preview_check",
         "app_generate_tx_command",
+        "app_generate_job_slice",
         "app_graduate",
+        "app_heal",
+        "hosted_smoke_check",
+        "preview_snapshot",
     ]);
 
     const schemaResult = JSON.parse(((lines[2]!.result!.content as Array<{ text: string }>)[0]!).text) as { schema: string; missingRlsTables: string[] };
@@ -519,13 +532,7 @@ test("MCP server advertises and reads live resources with subscribe/unsubscribe 
 });
 
 test("MCP server pushes event-driven updates via live Lite SSE and fs.watch without polling", async () => {
-    const liteRuntimePath = resolve(import.meta.dir, "../../../../supacloud-lite/src/runtime/index.ts");
-    const { createBackend } = (await import(pathToFileURL(liteRuntimePath).href)) as {
-        createBackend: (opts: { host: string; log: () => void }) => Promise<{
-            fetch(req: Request | string, init?: RequestInit): Promise<Response>;
-            close(): Promise<void>;
-        }>;
-    };
+    const createBackend = await loadLiteCreateBackend();
     const projectDir = await makeTempProject();
     const backend = await createBackend({ host: "127.0.0.1", log: () => {} });
     const liteHttpServer = Bun.serve({
@@ -592,3 +599,295 @@ test("MCP server pushes event-driven updates via live Lite SSE and fs.watch with
         await backend.close();
     }
 }, 20_000);
+
+test("MCP server exposes app_heal, hosted_smoke_check, and preview_snapshot with loopback safety", async () => {
+    const projectDir = await makeTempProject();
+    await mkdir(join(projectDir, "generated"), { recursive: true });
+    await writeFile(
+        join(projectDir, "generated/app.manifest.json"),
+        JSON.stringify({
+            modules: [{ controllers: [{ path: "/tasks", routes: [{ method: "GET", path: "" }] }] }],
+        }),
+        "utf8",
+    );
+    await writeFile(
+        join(projectDir, "src/lib/leaky-env.ts"),
+        "export const sampleFlag = process.env.SAMPLE_FLAG ?? '';\n",
+        "utf8",
+    );
+
+    const apiServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            const url = new URL(req.url);
+            if (url.pathname === "/health") return Response.json({ status: "healthy" });
+            if (url.pathname === "/tasks") return Response.json({ error: "unauthorized" }, { status: 401 });
+            return Response.json({ error: "not_found" }, { status: 404 });
+        },
+    });
+    servers.push(apiServer);
+
+    const liteUrl = startMockLiteServer();
+    const capturedUrls: string[] = [];
+    const handler = createLocalMcpHandler({
+        projectDir,
+        liteUrl,
+        capturePreviewSnapshot: async ({ url, screenshotPath }) => {
+            capturedUrls.push(url);
+            return {
+                ok: true,
+                available: true,
+                title: "SupaCloud Preview",
+                bodyTextSnippet: "Orders Ready",
+                consoleErrors: [],
+                pageErrors: [],
+                screenshotPath,
+            };
+        },
+    });
+
+    const healRes = await handler.callTool("app_heal", { write: true, max_rounds: 2 });
+    expect(healRes.isError).toBeUndefined();
+    const healJson = JSON.parse(healRes.content[0]!.text) as { ok: boolean; converged: boolean };
+    expect(healJson.ok).toBe(true);
+    expect(healJson.converged).toBe(true);
+
+    const smokeRes = await handler.callTool("hosted_smoke_check", {
+        api_url: apiServer.url.origin,
+        lite_url: liteUrl,
+    });
+    expect(smokeRes.isError).toBeUndefined();
+    const smokeJson = JSON.parse(smokeRes.content[0]!.text) as { ok: boolean; targetKind: string };
+    expect(smokeJson.ok).toBe(true);
+    expect(smokeJson.targetKind).toBe("local-lite");
+
+    const snapRes = await handler.callTool("preview_snapshot", {
+        url: "http://127.0.0.1:5173/orders",
+        name: "orders-view",
+    });
+    expect(snapRes.isError).toBeUndefined();
+    const snapJson = JSON.parse(snapRes.content[0]!.text) as {
+        ok: boolean;
+        relativeScreenshotPath: string;
+        bodyTextSnippet: string;
+    };
+    expect(snapJson.ok).toBe(true);
+    expect(snapJson.bodyTextSnippet).toBe("Orders Ready");
+    expect(snapJson.relativeScreenshotPath.startsWith(".supacloud/preview-snapshots/orders-view-")).toBe(true);
+    expect(capturedUrls).toEqual(["http://127.0.0.1:5173"]);
+
+    await expect(
+        handler.callTool("preview_snapshot", { url: "https://example.com" }),
+    ).rejects.toThrow("loopback");
+
+    handler.dispose();
+});
+
+test("MCP server supports app_generate_job_slice and preview_snapshot blank-screen + baseline regression diffing", async () => {
+    const projectDir = await makeTempProject();
+    const liteUrl = startMockLiteServer();
+
+    let mode: "blank" | "healthy" | "regressed" = "blank";
+    const handler = createLocalMcpHandler({
+        projectDir,
+        liteUrl,
+        capturePreviewSnapshot: async ({ screenshotPath }) => {
+            if (mode === "blank") {
+                return {
+                    ok: true,
+                    available: true,
+                    title: "Blank App",
+                    bodyTextSnippet: "",
+                    consoleErrors: [],
+                    pageErrors: [],
+                    screenshotPath,
+                    testIds: [],
+                    screenshotBytes: 64,
+                    screenshotSha256: "blank000",
+                    width: 1280,
+                    height: 720,
+                };
+            }
+            if (mode === "healthy") {
+                return {
+                    ok: true,
+                    available: true,
+                    title: "Orders Workspace",
+                    bodyTextSnippet: "Orders Workspace Dashboard Ready with interactive filters and table rows",
+                    consoleErrors: [],
+                    pageErrors: [],
+                    screenshotPath,
+                    testIds: ["slice-panel", "slice-table"],
+                    screenshotBytes: 1024,
+                    screenshotSha256: "healthy111",
+                    width: 1280,
+                    height: 720,
+                };
+            }
+            return {
+                ok: true,
+                available: true,
+                title: "Orders Workspace",
+                bodyTextSnippet: "Broken",
+                consoleErrors: ["TypeError: undefined is not a function"],
+                pageErrors: [],
+                screenshotPath,
+                testIds: ["slice-panel"],
+                screenshotBytes: 512,
+                screenshotSha256: "broken222",
+                width: 1280,
+                height: 720,
+            };
+        },
+    });
+
+    const jobSliceRes = await handler.callTool("app_generate_job_slice", {
+        name: "reports",
+        permission: "reports:run",
+        read_permission: "reports:read",
+        frontend: "react",
+        dry_run: true,
+    });
+    expect(jobSliceRes.isError).toBeUndefined();
+    const jobSlicePayload = JSON.parse(jobSliceRes.content[0]!.text) as { changes: Array<{ path: string; content: string }> };
+    expect(jobSlicePayload.changes.some((c) => c.path.includes("reports.job.ts"))).toBe(true);
+    expect(jobSlicePayload.changes.some((c) => c.path.includes("ReportsPanel.tsx"))).toBe(true);
+    expect(jobSlicePayload.changes.some((c) => c.path === "db/migration-candidates/background_job_runs.sql")).toBe(true);
+
+    // 1. Blank screen fails closed and does NOT persist a baseline
+    const blankRes = await handler.callTool("preview_snapshot", {
+        url: "http://127.0.0.1:5173/orders",
+        name: "orders-smoke",
+        save_baseline: true,
+    });
+    expect(blankRes.isError).toBe(true);
+    const blankJson = JSON.parse(blankRes.content[0]!.text) as {
+        ok: boolean;
+        screenHealth: { isBlank: boolean };
+        savedBaselinePath?: string;
+    };
+    expect(blankJson.ok).toBe(false);
+    expect(blankJson.screenHealth.isBlank).toBe(true);
+    expect(blankJson.savedBaselinePath).toBeUndefined();
+
+    // 2. Healthy snapshot saves baseline
+    mode = "healthy";
+    const healthyRes = await handler.callTool("preview_snapshot", {
+        url: "http://127.0.0.1:5173/orders",
+        name: "orders-smoke",
+        save_baseline: true,
+    });
+    expect(healthyRes.isError).toBeUndefined();
+    const healthyJson = JSON.parse(healthyRes.content[0]!.text) as {
+        ok: boolean;
+        savedBaselinePath?: string;
+    };
+    expect(healthyJson.ok).toBe(true);
+    expect(healthyJson.savedBaselinePath).toBe(".supacloud/preview-snapshots/baselines/orders-smoke.json");
+
+    // 3. Regressed snapshot diffs automatically against saved baseline and fails closed
+    mode = "regressed";
+    const regressedRes = await handler.callTool("preview_snapshot", {
+        url: "http://127.0.0.1:5173/orders",
+        name: "orders-smoke",
+    });
+    expect(regressedRes.isError).toBe(true);
+    const regressedJson = JSON.parse(regressedRes.content[0]!.text) as {
+        ok: boolean;
+        comparison?: { regressed: boolean; missingTestIds: string[]; newErrorCountDelta: number };
+    };
+    expect(regressedJson.ok).toBe(false);
+    expect(regressedJson.comparison?.regressed).toBe(true);
+    expect(regressedJson.comparison?.missingTestIds).toEqual(["slice-table"]);
+    expect(regressedJson.comparison?.newErrorCountDelta).toBe(1);
+
+    // 4. Real PNG baseline save + within-tolerance diff passes + large pixel diff fails closed
+    const makeTestPng = (changedPixels: number): Uint8Array => {
+        const w = 10;
+        const h = 10;
+        const rgba = new Uint8Array(w * h * 4);
+        for (let i = 0; i < w * h; i += 1) {
+            const p = i * 4;
+            if (i < changedPixels) {
+                rgba[p] = 250;
+                rgba[p + 1] = 20;
+                rgba[p + 2] = 40;
+                rgba[p + 3] = 255;
+            } else {
+                rgba[p] = 15;
+                rgba[p + 1] = 30;
+                rgba[p + 2] = 60;
+                rgba[p + 3] = 255;
+            }
+        }
+        return encodePngRgba(w, h, rgba);
+    };
+
+    let changedPixels = 0;
+    const pixelHandler = createLocalMcpHandler({
+        projectDir,
+        liteUrl,
+        capturePreviewSnapshot: async ({ screenshotPath }) => {
+            await mkdir(dirname(screenshotPath), { recursive: true });
+            await writeFile(screenshotPath, makeTestPng(changedPixels));
+            return {
+                ok: true,
+                available: true,
+                title: "Pixel Preview",
+                bodyTextSnippet: "Orders Workspace Dashboard Ready with interactive filters and table rows",
+                consoleErrors: [],
+                pageErrors: [],
+                screenshotPath,
+                testIds: ["slice-panel", "slice-table"],
+            };
+        },
+    });
+
+    const savedPixelBase = await pixelHandler.callTool("preview_snapshot", {
+        url: "http://127.0.0.1:5173/orders",
+        name: "pixel-smoke",
+        save_baseline: true,
+    });
+    expect(savedPixelBase.isError).toBeUndefined();
+    expect(existsSync(join(projectDir, ".supacloud/preview-snapshots/baselines/pixel-smoke.png"))).toBe(true);
+
+    changedPixels = 3; // 3% within 5% max_pixel_diff_ratio
+    const minorDiffRes = await pixelHandler.callTool("preview_snapshot", {
+        url: "http://127.0.0.1:5173/orders",
+        name: "pixel-smoke",
+        max_pixel_diff_ratio: 0.05,
+    });
+    expect(minorDiffRes.isError).toBeUndefined();
+    const minorDiffJson = JSON.parse(minorDiffRes.content[0]!.text) as {
+        ok: boolean;
+        comparison?: {
+            regressed: boolean;
+            pixelDiffPercentage?: number;
+            diffImagePath?: string;
+        };
+    };
+    expect(minorDiffJson.ok).toBe(true);
+    expect(minorDiffJson.comparison?.regressed).toBe(false);
+    expect(minorDiffJson.comparison?.pixelDiffPercentage).toBe(3);
+    expect(minorDiffJson.comparison?.diffImagePath).toBeDefined();
+    expect(readPngDimensions(await readFile(join(projectDir, minorDiffJson.comparison!.diffImagePath!)))).toEqual({ width: 10, height: 10 });
+
+    changedPixels = 20; // 20% exceeds 5%
+    const majorDiffRes = await pixelHandler.callTool("preview_snapshot", {
+        url: "http://127.0.0.1:5173/orders",
+        name: "pixel-smoke",
+        max_pixel_diff_ratio: 0.05,
+    });
+    expect(majorDiffRes.isError).toBe(true);
+    const majorDiffJson = JSON.parse(majorDiffRes.content[0]!.text) as {
+        ok: boolean;
+        comparison?: { regressed: boolean; pixelDiffPercentage?: number };
+    };
+    expect(majorDiffJson.ok).toBe(false);
+    expect(majorDiffJson.comparison?.regressed).toBe(true);
+    expect(majorDiffJson.comparison?.pixelDiffPercentage).toBe(20);
+
+    pixelHandler.dispose();
+    handler.dispose();
+});

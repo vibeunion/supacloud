@@ -77,10 +77,14 @@ import { buildSliceScaffold, parseSliceOperations, syncSliceDbModulesContent, sy
 import { buildTxCommandScaffold, parseTxCommandModels } from "./app-tx-command";
 import { computeZModelSchemaDiff } from "./app-schema-diff";
 import { buildMembersScaffold } from "./app-members";
+import { buildJobSliceScaffold } from "./app-job-slice";
 import { graduateAppProject } from "./app-graduate";
+import { runAppHeal } from "./app-heal";
+import { runTargetSmokeGate } from "./app-smoke";
 import {
     FRONTEND_FRAMEWORKS,
     type FrontendFramework,
+    UI_PRIMITIVES_SOURCE,
     detectProjectFrontendFramework,
     syncSliceFrontendRegistry,
 } from "./app-frontend-templates";
@@ -186,7 +190,7 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 
 export interface AppToolArguments {
     action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
-        | "upgrade" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "graduate"
+        | "heal" | "smoke" | "upgrade" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "graduate"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
     migrations_dir?: string;
     out_file?: string;
@@ -234,7 +238,7 @@ export interface AppToolArguments {
     ttl_seconds?: number;
     wait?: boolean;
     timeout_seconds?: number;
-    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature" | "slice" | "members" | "tx-command" | "delivery-host";
+    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature" | "slice" | "members" | "job-slice" | "tx-command" | "delivery-host";
     template?: "minimal" | "client" | "command" | "model-command" | "fullstack" | "app";
     frontend?: FrontendFramework;
     storage_bucket?: string;
@@ -286,6 +290,13 @@ export interface AppToolArguments {
     events?: string;
     /** `app context`: exact opaque request ID to correlate from events. */
     request_id?: string;
+    max_rounds?: number;
+    apply_schema_diff?: boolean;
+    verify_tests?: boolean;
+    api_url?: string;
+    lite_url?: string;
+    auth_url?: string;
+    functions_url?: string;
 }
 
 async function initProject(args: AppToolArguments): Promise<ToolResult> {
@@ -484,8 +495,8 @@ export const ${prefix}Aspect = defineOperationAspect({
 
 async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     const kind = args.kind;
-    if (!kind || !["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "tx-command", "delivery-host"].includes(kind)) {
-        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|aspect|resource|feature|slice|members|tx-command|delivery-host)");
+    if (!kind || !["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "job-slice", "tx-command", "delivery-host"].includes(kind)) {
+        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|aspect|resource|feature|slice|members|job-slice|tx-command|delivery-host)");
     }
     for (const flag of ["dry_run", "force"] as const) {
         if (args[flag] !== undefined && typeof args[flag] !== "boolean") {
@@ -508,7 +519,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     if (registerIn === undefined && !existingModuleTarget
-        && (kind === "module" || kind === "resource" || kind === "feature" || kind === "slice" || kind === "members" || kind === "tx-command")) {
+        && (kind === "module" || kind === "resource" || kind === "feature" || kind === "slice" || kind === "members" || kind === "job-slice" || kind === "tx-command")) {
         try {
             const project = await projectCompileConfig({ ...args, action: "check" });
             const inference = createInferencePlan(project.result.graph, {
@@ -531,7 +542,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     let moduleName = args.module;
-    if (moduleName === undefined && !["module", "resource", "feature", "slice", "members", "tx-command"].includes(kind)) {
+    if (moduleName === undefined && !["module", "resource", "feature", "slice", "members", "job-slice", "tx-command"].includes(kind)) {
         try {
             const project = await projectCompileConfig({ ...args, action: "check" });
             const inference = createInferencePlan(project.result.graph, {
@@ -551,14 +562,14 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     if (dir !== ".") scaffoldPath(root, dir);
-    if (registerIn !== undefined && kind !== "resource" && kind !== "module" && kind !== "feature" && kind !== "slice" && kind !== "members" && kind !== "tx-command") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in is only supported for a new module, resource, feature, slice, members or tx-command");
+    if (registerIn !== undefined && kind !== "resource" && kind !== "module" && kind !== "feature" && kind !== "slice" && kind !== "members" && kind !== "job-slice" && kind !== "tx-command") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in is only supported for a new module, resource, feature, slice, members, job-slice or tx-command");
     }
-    if ((kind === "resource" || kind === "feature" || kind === "slice" || kind === "members" || kind === "tx-command") && (args.force || args.module !== undefined)) {
+    if ((kind === "resource" || kind === "feature" || kind === "slice" || kind === "members" || kind === "job-slice" || kind === "tx-command") && (args.force || args.module !== undefined)) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", `${kind} creates its own module; use --name and optionally --register-in, never --force or --module`);
     }
-    if (kind !== "feature" && kind !== "slice" && kind !== "members" && kind !== "tx-command" && (args.permission !== undefined || args.read_permission !== undefined || args.rpc !== undefined)) {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--permission, --read-permission and --rpc are only supported for feature, slice, members or tx-command generation");
+    if (kind !== "feature" && kind !== "slice" && kind !== "members" && kind !== "job-slice" && kind !== "tx-command" && (args.permission !== undefined || args.read_permission !== undefined || args.rpc !== undefined)) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--permission, --read-permission and --rpc are only supported for feature, slice, members, job-slice or tx-command generation");
     }
     if (kind !== "slice" && kind !== "tx-command" && args.zmodel !== undefined) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--zmodel is only supported for slice or tx-command generation");
@@ -569,8 +580,8 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     if (kind !== "tx-command" && args.models !== undefined) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--models is only supported for tx-command generation");
     }
-    if (args.frontend !== undefined && kind !== "slice" && kind !== "members") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--frontend is only supported for slice or members generation");
+    if (args.frontend !== undefined && kind !== "slice" && kind !== "members" && kind !== "job-slice") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--frontend is only supported for slice, members, or job-slice generation");
     }
     const featureGovernance = kind === "feature" ? {
         permission: requireFeatureCapability(args.permission, "permission"),
@@ -708,10 +719,80 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
                 }
             }
         }
+        if (existsSync(scaffoldPath(root, "supacloud.config.ts"))) {
+            const configTarget = scaffoldPath(root, "supacloud.config.ts");
+            const originalConfig = await readFile(configTarget, "utf8");
+            const updatedConfig = syncSliceSupacloudConfig(originalConfig, {
+                zmodelPath: args.zmodel?.trim() || "zenstack/schema.zmodel",
+            });
+            if (updatedConfig !== null) {
+                writes.push({ path: "supacloud.config.ts", content: updatedConfig, expected: originalConfig });
+            }
+        }
         if (existsSync(scaffoldPath(root, "supabase/db/modules.ts"))) {
             const modulesTarget = scaffoldPath(root, "supabase/db/modules.ts");
             const originalModules = await readFile(modulesTarget, "utf8");
             const updatedModules = syncSliceDbModulesContent(originalModules, members.modelSchema, members.modelTable);
+            if (updatedModules !== null) {
+                writes.push({ path: "supabase/db/modules.ts", content: updatedModules, expected: originalModules });
+            }
+        }
+    } else if (kind === "job-slice") {
+        const name = requireIdentifier(args.name, "name");
+        const permission = requireFeatureCapability(args.permission, "permission");
+        const readPermission = args.read_permission !== undefined
+            ? requireFeatureCapability(args.read_permission, "read-permission")
+            : undefined;
+        const jobSlice = buildJobSliceScaffold({
+            root,
+            name,
+            permission,
+            ...(readPermission ? { readPermission } : {}),
+            ...(args.dir ? { dir: args.dir } : {}),
+            ...(args.frontend !== undefined ? { frontend: args.frontend } : {}),
+        });
+        modulePath = jobSlice.modulePath;
+        moduleSymbol = jobSlice.moduleSymbol;
+        registerModuleName = jobSlice.slug;
+        for (const file of jobSlice.files) {
+            writes.push({ path: file.path, content: file.content });
+        }
+        if (jobSlice.frontendPanelPath && !existsSync(scaffoldPath(root, "web/src/lib/ui-primitives.ts"))) {
+            writes.push({ path: "web/src/lib/ui-primitives.ts", content: UI_PRIMITIVES_SOURCE });
+        }
+        const registryRel = "web/src/features/registry.ts";
+        if (jobSlice.frontendPanelPath && existsSync(scaffoldPath(root, registryRel))) {
+            const panelFramework = args.frontend !== undefined && args.frontend !== "none"
+                ? args.frontend
+                : detectProjectFrontendFramework(root);
+            if (panelFramework !== "none") {
+                const registryTarget = scaffoldPath(root, registryRel);
+                const originalRegistry = await readFile(registryTarget, "utf8");
+                const updatedRegistry = syncSliceFrontendRegistry(originalRegistry, {
+                    slug: jobSlice.slug,
+                    className: jobSlice.className,
+                    title: `${jobSlice.className} Jobs`,
+                    framework: panelFramework,
+                });
+                if (updatedRegistry !== null) {
+                    writes.push({ path: registryRel, content: updatedRegistry, expected: originalRegistry });
+                }
+            }
+        }
+        if (existsSync(scaffoldPath(root, "supacloud.config.ts"))) {
+            const configTarget = scaffoldPath(root, "supacloud.config.ts");
+            const originalConfig = await readFile(configTarget, "utf8");
+            const updatedConfig = syncSliceSupacloudConfig(originalConfig, {
+                zmodelPath: args.zmodel?.trim() || "zenstack/schema.zmodel",
+            });
+            if (updatedConfig !== null) {
+                writes.push({ path: "supacloud.config.ts", content: updatedConfig, expected: originalConfig });
+            }
+        }
+        if (existsSync(scaffoldPath(root, "supabase/db/modules.ts"))) {
+            const modulesTarget = scaffoldPath(root, "supabase/db/modules.ts");
+            const originalModules = await readFile(modulesTarget, "utf8");
+            const updatedModules = syncSliceDbModulesContent(originalModules, jobSlice.modelSchema, jobSlice.modelTable);
             if (updatedModules !== null) {
                 writes.push({ path: "supabase/db/modules.ts", content: updatedModules, expected: originalModules });
             }
@@ -901,6 +982,10 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         `Tenant members & RBAC feature ${args.dry_run ? "planned" : "created"} (contracts/commands/module/test + RLS candidate + web panel).`,
         "Promote db/migration-candidates/tenant_memberships.sql and run `supacloud app compile` + `bun test src/features/members/members.test.ts`.",
     );
+    if (kind === "job-slice") lines.push(
+        `Async background job vertical slice ${args.dry_run ? "planned" : "created"} (@Job worker, durable enqueue/advance/cancel commands, RLS candidate + web panel).`,
+        "Promote db/migration-candidates/background_job_runs.sql and run `supacloud app compile`.",
+    );
     if (kind === "tx-command") lines.push(
         `Atomic cross-model transaction command ${args.dry_run ? "planned" : "created"} (contracts/commands/module/test + updated generated/models.schema.ts & tx.ts).`,
         "Run `supacloud app compile`, `supacloud app check --format json` and your generated tx-command test.",
@@ -939,6 +1024,49 @@ async function runGraduate(args: AppToolArguments): Promise<ToolResult> {
         ...result.nextSteps.map((step) => `  $ ${step}`),
     ];
     return textResult(lines.join("\n"));
+}
+
+async function runHeal(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const write = args.write === true && args.dry_run !== true;
+    const result = await runAppHeal({
+        root,
+        write,
+        ...(args.max_rounds !== undefined ? { maxRounds: args.max_rounds } : {}),
+        ...(args.apply_schema_diff !== undefined ? { applySchemaDiff: args.apply_schema_diff } : {}),
+        ...(args.target ? { target: args.target } : {}),
+        ...(args.lite_url ? { liteUrl: args.lite_url } : {}),
+        ...(args.verify_tests !== undefined ? { verifyTests: args.verify_tests } : {}),
+    });
+    if (args.format === "json") {
+        return textResult(JSON.stringify(result, null, 2), !result.ok);
+    }
+    const lines = [
+        `App heal (${write ? "write" : "preview"}): ${result.ok ? "CONVERGED" : `${result.remainingErrorCount} remaining error(s)`} in ${result.roundsExecuted}/${result.maxRounds} round(s)`,
+        ...result.rounds.map((r) => `  round ${r.round}: errorsBefore=${r.errorCountBefore}, planned=${r.plannedRepairs}, applied=${r.appliedFixes.length}, compile=${r.compileExecuted}`),
+        ...result.manualInterventionRequired.map((msg) => `  manual: ${msg}`),
+    ];
+    return textResult(lines.join("\n"), !result.ok);
+}
+
+async function runSmoke(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const result = await runTargetSmokeGate({
+        root,
+        ...(args.api_url ? { apiUrl: args.api_url } : {}),
+        ...(args.lite_url ? { liteUrl: args.lite_url } : {}),
+        ...(args.auth_url ? { authUrl: args.auth_url } : {}),
+        ...(args.functions_url ? { functionsUrl: args.functions_url } : {}),
+        ...(args.database_url ? { databaseUrl: args.database_url } : {}),
+    });
+    if (args.format === "json") {
+        return textResult(JSON.stringify(result, null, 2), !result.ok);
+    }
+    const lines = [
+        `App smoke (${result.targetKind}): ${result.ok ? "PASSED" : "FAILED"}`,
+        ...result.checks.map((c) => `  [${c.ok ? "PASS" : "FAIL"}] ${c.name}: ${c.detail}`),
+    ];
+    return textResult(lines.join("\n"), !result.ok);
 }
 
 function formatDiagnostic(diagnostic: Diagnostic): string {
@@ -3018,11 +3146,11 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
     if (request.register_in !== undefined && request.action !== "generate") {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in applies only to app generate");
     }
-    if (request.dry_run !== undefined && request.action !== "generate" && request.action !== "graduate") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--dry-run applies only to app generate or app graduate");
+    if (request.dry_run !== undefined && request.action !== "generate" && request.action !== "graduate" && request.action !== "heal") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--dry-run applies only to app generate, app graduate, or app heal");
     }
-    if (request.database_url !== undefined && request.action !== "dev" && request.action !== "watch") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--database-url applies only to app dev --profile integration");
+    if (request.database_url !== undefined && request.action !== "dev" && request.action !== "watch" && request.action !== "smoke") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--database-url applies only to app dev --profile integration or app smoke");
     }
     if (request.changed !== undefined && request.action !== "verify") {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--changed applies only to app verify");
@@ -3129,6 +3257,8 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "sql-prepare": return runSqlPrepare(request);
         case "schema-diff": return runSchemaDiff(request);
         case "graduate": return runGraduate(request);
+        case "heal": return runHeal(request);
+        case "smoke": return runSmoke(request);
         default:
             return textResult(`Unknown app action: ${String(request.action)}`, true);
     }
@@ -3140,11 +3270,11 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "graduate",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "heal", "smoke", "upgrade", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "graduate",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
-            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
+            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "job-slice", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
             template: optional(stringEnum(["minimal", "client", "command", "model-command", "fullstack", "app"]), "[init] minimal (default) is the compiler/Effect + Vite frontend full-stack starter; client is @supabase/supabase-js only; fullstack is UI + Auth + RLS + AppHost; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
             frontend: optional(stringEnum([...FRONTEND_FRAMEWORKS]), "[init/generate slice/members] Frontend framework (react | vue | svelte | none)"),
             name: optional(Type.String(), "[init/generate] Project or object name"),
@@ -3176,7 +3306,14 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             profile: optional(stringEnum(["fast", "integration", "lite"]), "[dev] Run dev, dev:integration, or local SupaCloud Lite + AppHost stack"),
             once: optional(Type.Boolean(), "[dev] Validate and report once without watching"),
             watch: optional(Type.Boolean(), "[dev] Watch for changes (default: true; --once disables)"),
-            database_url: optional(Type.String(), "[dev] Explicit loopback integration URL; watch/once only inspect its shape"),
+            database_url: optional(Type.String(), "[dev/smoke] Explicit database URL; watch/once only inspect its shape"),
+            max_rounds: optional(Type.Number({ minimum: 1, maximum: 5, multipleOf: 1 }), "[heal] Maximum self-heal convergence rounds (1..5, default 3)"),
+            apply_schema_diff: optional(Type.Boolean(), "[heal] Apply additive forward ZModel schema-diff migration when drift exists"),
+            verify_tests: optional(Type.Boolean(), "[heal] Run matching slice/feature unit tests after applying heal fixes"),
+            api_url: optional(Type.String(), "[smoke] Target API base URL for live health and fail-closed auth probe"),
+            lite_url: optional(Type.String(), "[heal/smoke] SupaCloud Lite URL for live runtime preview and RLS schema verification"),
+            auth_url: optional(Type.String(), "[smoke] Target GoTrue Auth URL for health and fail-closed probe"),
+            functions_url: optional(Type.String(), "[smoke] Target Edge Functions base URL for CORS/preflight probe"),
             target: optional(Type.String(), "[explain/context/lens/verify-plan] Provider class name / token name / command name / job name / module name"),
             detail: optional(Type.Boolean(), "[lens] Include the per-node value payload (larger output)"),
             changed: optional(Type.Boolean(), "[verify] Read changed files from Git and run only affected focused tests"),
@@ -3210,7 +3347,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
     );
 }
 
-const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix", "schema-diff", "graduate"] as const;
+const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix", "heal", "smoke", "schema-diff", "graduate"] as const;
 
 /**
  * Promotes the single-entry development verbs to top-level commands so an AI or
@@ -3219,7 +3356,7 @@ const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "e
  */
 export function registerAppAliases(server: ToolServer): void {
     const schema: ToolSchema = {
-        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
+        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "job-slice", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
         name: optional(Type.String(), "[generate] Object name"),
         model: optional(Type.String(), "[generate slice] ZenStack model name from zenstack/schema.zmodel"),
         models: optional(Type.String(), "[generate tx-command] Comma-separated participating ZModel names (at least 2)"),
@@ -3257,7 +3394,23 @@ export function registerAppAliases(server: ToolServer): void {
         fix: optional(Type.String(), "[fix] Path to a DiagnosticFix JSON file produced by `doctor --format json`"),
         from_doctor: optional(Type.String(), "[fix] Read one fix from a doctor --format json output"),
         fix_index: optional(Type.Number({ minimum: 0, multipleOf: 1 }), "[fix] Zero-based fixPlan index used with --from-doctor"),
-        write: optional(Type.Boolean(), "[fix] Write the fix to disk (default: preview only)"),
+        write: optional(Type.Boolean(), "[fix/heal] Write fixes to disk (default: preview only)"),
+        max_rounds: optional(Type.Number({ minimum: 1, maximum: 5, multipleOf: 1 }), "[heal] Maximum self-heal convergence rounds (1..5, default 3)"),
+        "max-rounds": optional(Type.Number({ minimum: 1, maximum: 5, multipleOf: 1 }), "[heal] CLI alias of max_rounds"),
+        apply_schema_diff: optional(Type.Boolean(), "[heal] Apply additive forward ZModel schema-diff migration when drift exists"),
+        "apply-schema-diff": optional(Type.Boolean(), "[heal] CLI alias of apply_schema_diff"),
+        verify_tests: optional(Type.Boolean(), "[heal] Run matching slice/feature unit tests after applying heal fixes"),
+        "verify-tests": optional(Type.Boolean(), "[heal] CLI alias of verify_tests"),
+        api_url: optional(Type.String(), "[smoke] Target API base URL for live health and fail-closed auth probe"),
+        "api-url": optional(Type.String(), "[smoke] CLI alias of api_url"),
+        lite_url: optional(Type.String(), "[heal/smoke] SupaCloud Lite URL for live runtime preview and RLS schema verification"),
+        "lite-url": optional(Type.String(), "[heal/smoke] CLI alias of lite_url"),
+        auth_url: optional(Type.String(), "[smoke] Target GoTrue Auth URL for health and fail-closed probe"),
+        "auth-url": optional(Type.String(), "[smoke] CLI alias of auth_url"),
+        functions_url: optional(Type.String(), "[smoke] Target Edge Functions base URL for CORS/preflight probe"),
+        "functions-url": optional(Type.String(), "[smoke] CLI alias of functions_url"),
+        database_url: optional(Type.String(), "[smoke] Explicit PostgreSQL database URL"),
+        "database-url": optional(Type.String(), "[smoke] CLI alias of database_url"),
     };
     for (const action of APP_ALIAS_ACTIONS) {
         registerTool(server, action, `Top-level alias of \`app ${action}\`.`, schema,
