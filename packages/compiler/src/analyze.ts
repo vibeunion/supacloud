@@ -964,6 +964,7 @@ async function parseModule(
         commands.push({
           className: cls.name?.text ?? "<anonymous>",
           name: commandName,
+          file: sourcePath(ctx.rootDir, cls.getSourceFile().fileName),
           ...(permission === undefined ? {} : { permission }),
           ...(rpc === undefined ? {} : { rpc }),
           ...(branches === undefined ? {} : { branches }),
@@ -1575,19 +1576,21 @@ function checkedRouteTags(
   expression: Expression | undefined,
   ctx: AnalysisContext,
   route: string,
+  property: "tags" | "invalidateTags" = "tags",
 ): string[] | undefined {
   if (expression === undefined) return undefined;
+  const example = property === "tags" ? "tags: [\"cases.list\"]" : "invalidateTags: [\"cases.list\"]";
   if (!ts.isArrayLiteralExpression(expression)
     || expression.elements.some((element) => !ts.isStringLiteral(element) || element.text.trim().length === 0)) {
     ctx.diagnostics.push({
       severity: "error",
-      code: "invalid-route-tags",
+      code: property === "tags" ? "invalid-route-tags" : "invalid-route-invalidate-tags",
       errorCode: "SC3029",
       docsUrl: "https://supacloud.dev/errors/SC3029",
-      message: `${route}.tags must be a static array of non-empty string literals.`,
+      message: `${route}.${property} must be a static array of non-empty string literals.`,
       file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
       line: lineOf(expression),
-      suggestion: "Declare stable cache tags explicitly, for example tags: [\"cases.list\"].",
+      suggestion: `Declare stable cache tags explicitly, for example ${example}.`,
     });
     return undefined;
   }
@@ -1595,10 +1598,10 @@ function checkedRouteTags(
   if (new Set(tags).size !== tags.length) {
     ctx.diagnostics.push({
       severity: "error",
-      code: "duplicate-route-tags",
+      code: property === "tags" ? "duplicate-route-tags" : "duplicate-route-invalidate-tags",
       errorCode: "SC3030",
       docsUrl: "https://supacloud.dev/errors/SC3030",
-      message: `${route}.tags must not contain duplicate values.`,
+      message: `${route}.${property} must not contain duplicate values.`,
       file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
       line: lineOf(expression),
     });
@@ -2370,17 +2373,21 @@ async function parseController(
             };
           } else if (dName === "Query") {
             hasBindingDecorator = true;
-            const parsed = parseBindingOptions(dArgs, pName);
-            queryBindings.push(parsed.name);
-            if (parsed.transform) queryTransforms[parsed.name] = parsed.transform;
-            if (parsed.default !== undefined) queryDefaults[parsed.name] = parsed.default;
-            paramNode = {
-              name: pName,
-              kind: "query",
-              bindingName: parsed.name,
-              ...(parsed.transform ? { transform: parsed.transform } : {}),
-              default: parsed.default,
-            };
+            if (dArgs.length === 0) {
+              paramNode = { name: pName, kind: "query" };
+            } else {
+              const parsed = parseBindingOptions(dArgs, pName);
+              queryBindings.push(parsed.name);
+              if (parsed.transform) queryTransforms[parsed.name] = parsed.transform;
+              if (parsed.default !== undefined) queryDefaults[parsed.name] = parsed.default;
+              paramNode = {
+                name: pName,
+                kind: "query",
+                bindingName: parsed.name,
+                ...(parsed.transform ? { transform: parsed.transform } : {}),
+                default: parsed.default,
+              };
+            }
           } else if (dName === "Body") {
             hasBindingDecorator = true;
             hasBodyBinding = true;
@@ -2486,12 +2493,15 @@ async function parseController(
         const idempotency = checkedRouteIdempotency(optionsObject, ctx, route.handler);
         if (idempotency !== undefined) route.idempotency = idempotency;
         const tagsPolicy = (await routePolicyProperty(optionsObject, "tags", ctx));
-        if (parsePolicy.unresolved || deletePolicy.unresolved || tagsPolicy.unresolved) {
+        const invalidateTagsPolicy = (await routePolicyProperty(optionsObject, "invalidateTags", ctx));
+        if (parsePolicy.unresolved || deletePolicy.unresolved || tagsPolicy.unresolved || invalidateTagsPolicy.unresolved) {
           ctx.diagnostics.push({ severity: "error", code: "unresolved-route-body-policy", file,
             message: `Route ${route.handler} body policy must be statically resolvable; dynamic spreads, computed keys and shorthand policies are unsupported.` });
         }
-        const tags = checkedRouteTags(tagsPolicy.value, ctx, route.handler);
+        const tags = checkedRouteTags(tagsPolicy.value, ctx, route.handler, "tags");
         if (tags !== undefined) route.tags = tags;
+        const invalidateTags = checkedRouteTags(invalidateTagsPolicy.value, ctx, route.handler, "invalidateTags");
+        if (invalidateTags !== undefined) route.invalidateTags = invalidateTags;
         const parse = parsePolicy.value;
         if (parse) {
           if (ts.isStringLiteral(parse) && parse.text === "none") route.parse = "none";

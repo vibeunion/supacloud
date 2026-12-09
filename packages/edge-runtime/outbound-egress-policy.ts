@@ -1,0 +1,205 @@
+import { lookup } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
+
+type FetchLike = typeof globalThis.fetch;
+
+const BLOCKED_HOSTNAMES = new Set([
+  "localhost",
+  "localhost.localdomain",
+  "metadata",
+  "metadata.google.internal",
+]);
+
+const BLOCKED_ADDRESSES = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24],
+  ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as Array<[string, number]>) {
+  BLOCKED_ADDRESSES.addSubnet(address, prefix, "ipv4");
+}
+for (const [address, prefix] of [
+  ["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8],
+  ["2001:db8::", 32],
+] as Array<[string, number]>) {
+  BLOCKED_ADDRESSES.addSubnet(address, prefix, "ipv6");
+}
+
+function normalizeHost(hostname: string): string {
+  const lower = hostname.trim().toLowerCase().replace(/\.$/, "");
+  return lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+}
+
+function mappedIpv4(address: string): string | null {
+  const lower = address.toLowerCase();
+  if (!lower.startsWith("::ffff:")) return null;
+  const suffix = lower.slice(7);
+  if (isIP(suffix) === 4) return suffix;
+  const parts = suffix.split(":");
+  if (parts.length !== 2 || parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null;
+  const bytes = parts.flatMap((part) => {
+    const seg = Number.parseInt(part, 16);
+    return [seg >> 8, seg & 255];
+  });
+  return bytes.join(".");
+}
+
+export function isBlockedEdgeOutboundAddress(address: string): boolean {
+  const mapped = mappedIpv4(address);
+  if (mapped) return BLOCKED_ADDRESSES.check(mapped, "ipv4");
+  const family = isIP(address);
+  if (family === 4) return BLOCKED_ADDRESSES.check(address, "ipv4");
+  if (family === 6) return BLOCKED_ADDRESSES.check(address, "ipv6");
+  return true;
+}
+
+function isAlternateNumericHost(hostname: string): boolean {
+  if (!hostname || hostname.includes(":")) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return false;
+  if (hostname.startsWith("0x") && /^0x[0-9a-f]+$/.test(hostname)) return true;
+  if (/^\d+$/.test(hostname)) return true;
+  if (/^0[0-7]*(\.0?[0-7]+){1,3}$/.test(hostname)) return true;
+  return false;
+}
+
+function matchesHostPattern(hostname: string, pattern: string): boolean {
+  const host = normalizeHost(hostname);
+  const pat = normalizeHost(pattern);
+  if (!host || !pat) return false;
+  if (pat.startsWith("*.")) {
+    const suffix = pat.slice(2);
+    return host === suffix || host.endsWith(`.${suffix}`);
+  }
+  return host === pat;
+}
+
+export interface EdgeProjectEgressPolicy {
+  enabled: boolean;
+  mode: "allowlist" | "denylist_private_only";
+  allowed_domains: string[];
+  denied_domains: string[];
+  allowed_ports: number[];
+  allow_private_addresses: boolean;
+  max_redirects: number;
+}
+
+export type EdgeOutboundPolicyOptions = {
+  allowedHosts?: string[];
+  policyAllowedHosts?: string[];
+  mode?: "allowlist" | "denylist_private_only";
+  deniedHosts?: string[];
+  allowedPorts?: number[];
+  trustedOrigins?: string[];
+  allowPrivate?: boolean;
+  maxRedirects?: number;
+  lookupImpl?: (hostname: string) => Promise<Array<{ address: string }>>;
+};
+
+export async function validateEdgeOutboundUrl(
+  rawUrl: string,
+  options: EdgeOutboundPolicyOptions,
+): Promise<URL> {
+  const url = new URL(rawUrl);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`Outbound protocol is not allowed: ${url.protocol}`);
+  }
+
+  const hostname = normalizeHost(url.hostname);
+  if (!hostname || isAlternateNumericHost(hostname)) {
+    throw new Error(`Outbound host is invalid or blocked: ${url.hostname}`);
+  }
+
+  const isTrustedOrigin = (options.trustedOrigins ?? []).includes(url.origin);
+  if (!isTrustedOrigin && options.allowedPorts && options.allowedPorts.length > 0) {
+    const port = url.port ? Number(url.port) : (url.protocol === "https:" ? 443 : 80);
+    if (!options.allowedPorts.includes(port)) {
+      throw new Error(`Outbound port is blocked by project egress policy: ${port}`);
+    }
+  }
+
+  if (!options.allowPrivate && !isTrustedOrigin) {
+    if (BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost")) {
+      throw new Error(`Outbound private or local host is blocked by egress policy: ${url.hostname}`);
+    }
+
+    const literalFamily = isIP(hostname);
+    if (literalFamily) {
+      if (isBlockedEdgeOutboundAddress(hostname)) {
+        throw new Error(`Outbound private IP is blocked by egress policy: ${hostname}`);
+      }
+    } else {
+      const dnsLookup = options.lookupImpl ?? (async (host: string) => lookup(host, { all: true, verbatim: true }));
+      const resolved = await dnsLookup(hostname).catch(() => [] as Array<{ address: string }>);
+      if (resolved.some((entry) => isBlockedEdgeOutboundAddress(entry.address))) {
+        throw new Error(`Outbound host resolved to a blocked private address: ${hostname}`);
+      }
+    }
+  }
+
+  if (!isTrustedOrigin && options.deniedHosts && options.deniedHosts.length > 0) {
+    if (options.deniedHosts.some((pattern) => matchesHostPattern(hostname, pattern))) {
+      throw new Error(`Outbound host is denied by project egress policy: ${url.hostname}`);
+    }
+  }
+
+  if (!isTrustedOrigin && options.mode === "allowlist") {
+    const policyHosts = options.policyAllowedHosts ?? options.allowedHosts ?? [];
+    if (policyHosts.length === 0 || !policyHosts.some((pattern) => matchesHostPattern(hostname, pattern))) {
+      throw new Error(`Outbound host is not allowed by project egress allowlist: ${url.hostname}`);
+    }
+  }
+
+  if (options.allowedHosts !== undefined) {
+    const permitted = options.allowedHosts.some((pattern) => matchesHostPattern(hostname, pattern));
+    if (!permitted) {
+      throw new Error(`Outbound host is not allowed by Function capability policy: ${url.hostname}`);
+    }
+  }
+
+  return url;
+}
+
+export function createEdgeOutboundFetch(
+  originalFetch: FetchLike,
+  options: EdgeOutboundPolicyOptions,
+): FetchLike {
+  const maxRedirects = options.maxRedirects ?? 5;
+  return (async (input, init) => {
+    const initialUrl = typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+
+    const requestedManual = init?.redirect === "manual"
+      || (typeof input === "object" && "redirect" in input && input.redirect === "manual");
+
+    let currentUrl = initialUrl;
+    let currentInit = init;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      await validateEdgeOutboundUrl(currentUrl, options);
+      const response = await originalFetch(
+        hop === 0 && typeof input !== "string" && !(input instanceof URL)
+          ? input
+          : currentUrl,
+        requestedManual
+          ? currentInit
+          : { ...currentInit, redirect: "manual" },
+      );
+
+      if (!requestedManual && hop < maxRedirects && response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location");
+        if (!location) return response;
+        currentUrl = new URL(location, currentUrl).toString();
+        if (response.status === 303 && currentInit?.method && currentInit.method.toUpperCase() !== "HEAD") {
+          currentInit = { ...currentInit, method: "GET", body: undefined };
+        }
+        continue;
+      }
+      return response;
+    }
+
+    throw new Error(`Outbound request exceeded maximum redirects (${maxRedirects})`);
+  }) as FetchLike;
+}

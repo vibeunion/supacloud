@@ -31,6 +31,8 @@ import { assertSecretsSafe, isNetworkExposed } from './security.js'
 import { GraphqlHandler, inspectGraphql, type GraphqlCapability } from './graphql.js'
 import { runtimeMode } from './functions/profile.js'
 import { ApiError } from './types.js'
+import { createLiteModelBridgeHandler } from '../model-bridge.js'
+import { mintDevPersonas } from './dev-personas.js'
 import { validateExternalIdentityClaims } from './identity.js'
 import { generateTypes } from './gen-types.js'
 import { inspectDb, type TableInfo } from './db/inspect.js'
@@ -77,7 +79,7 @@ export { InboxMailer, type InboxEntry } from './auth/inbox.js'
 export { SmsInbox, type SmsInboxEntry } from './auth/sms-inbox.js'
 export { LogBuffer, type LogEntry, type LogLevel } from './log-buffer.js'
 export { RealtimeEngine, type RealtimeSocketLike } from './realtime/engine.js'
-export { signJwt, verifyJwt, decodeJwt } from './jwt.js'
+export { signJwt, verifyJwt, verifyJwtWithKeys, decodeJwt } from './jwt.js'
 export {
   FunctionsHandler,
   VERIFIED_JWT_SUBJECT_HEADER,
@@ -215,6 +217,29 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   const logs = new LogBuffer()
   const traces = new TraceBuffer(500)
   const rlsDiagnostics = new RlsDiagnosticBuffer(200)
+  const debugEventSubscribers = new Set<(event: { type: string; uri: string; timestamp: string }) => void>()
+  const closeDebugEventStreams = new Set<() => void>()
+  const emitDebugEvent = (type: 'preview_error' | 'trace' | 'rls_diagnostic', uri: string) => {
+    if (debugEventSubscribers.size === 0) return
+    const payload = { type, uri, timestamp: new Date().toISOString() }
+    for (const subscriber of [...debugEventSubscribers]) {
+      try {
+        subscriber(payload)
+      } catch {
+        debugEventSubscribers.delete(subscriber)
+      }
+    }
+  }
+  const previewErrors: Array<{
+    kind: string
+    message: string
+    stack?: string
+    url?: string
+    method?: string
+    status?: number
+    traceId?: string
+    timestamp: string
+  }> = []
   const baseLog = config.log ?? ((m: string) => console.log(m))
   const log = (m: string) => {
     logs.push(m)
@@ -234,6 +259,15 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   const engine = config.engine
   const dataDir = config.memory ? undefined : config.dataDir
   const db = await Database.create(engine ?? dataDir, { vaultKey, strict: mode === 'strict' })
+  const modelBridge =
+    config.modelBridgeToken && !isNetworkExposed(config.host) && mode !== 'strict'
+      ? createLiteModelBridgeHandler({
+          db,
+          host: config.host ?? '127.0.0.1',
+          runtimeMode: mode,
+          token: config.modelBridgeToken,
+        })
+      : null
 
   // Anything created after the engine (a running native Postgres child, the
   // realtime LISTEN, background timers) must be torn down if a later step throws
@@ -445,6 +479,11 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       )
     }
 
+    if (modelBridge && path === '/_supacloud/control/model-tx') {
+      const bridgeRes = await modelBridge(req)
+      if (bridgeRes) return bridgeRes
+    }
+
     if (path === '/_supacloud/v1/traces' && req.method === 'POST') {
       if (isNetworkExposed(config.host)) {
         return withCors(
@@ -638,7 +677,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
     }
 
     if (!isNetworkExposed(config.host)) {
-      if (path === '/_supacloud/traces' && req.method === 'GET') {
+      if ((path === '/_supacloud/traces' || path === '/_supacloud/debug/traces') && req.method === 'GET') {
         const traceId = url.searchParams.get('trace_id') ?? undefined
         const limitRaw = url.searchParams.get('limit')
         const limit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined
@@ -650,7 +689,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           })
         )
       }
-      if (path === '/_supacloud/traces' && req.method === 'DELETE') {
+      if ((path === '/_supacloud/traces' || path === '/_supacloud/debug/traces') && req.method === 'DELETE') {
         traces.clear()
         return withCors(
           new Response(JSON.stringify({ cleared: true }), {
@@ -674,6 +713,56 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             JSON.stringify({ error: 'Local debug endpoints are disabled when listening on a network-exposed host' }),
             { status: 403, headers: { 'content-type': 'application/json' } }
           )
+        )
+      }
+      if (path === '/_supacloud/debug/events' && req.method === 'GET') {
+        const encoder = new TextEncoder()
+        let cleanup: (() => void) | null = null
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let closed = false
+            const closeStream = () => {
+              if (closed) return
+              closed = true
+              if (cleanup) {
+                debugEventSubscribers.delete(onEvent)
+                closeDebugEventStreams.delete(closeStream)
+                req.signal.removeEventListener('abort', closeStream)
+                cleanup = null
+              }
+              try {
+                controller.close()
+              } catch {
+                // already closed
+              }
+            }
+            const onEvent = (event: { type: string; uri: string; timestamp: string }) => {
+              if (closed) return
+              try {
+                controller.enqueue(encoder.encode(`event: resource_updated\ndata: ${JSON.stringify(event)}\n\n`))
+              } catch {
+                closeStream()
+              }
+            }
+            cleanup = closeStream
+            debugEventSubscribers.add(onEvent)
+            closeDebugEventStreams.add(closeStream)
+            req.signal.addEventListener('abort', closeStream, { once: true })
+            controller.enqueue(encoder.encode(': connected\n\n'))
+          },
+          cancel() {
+            cleanup?.()
+          },
+        })
+        return withCors(
+          new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream; charset=utf-8',
+              'cache-control': 'no-cache',
+              connection: 'keep-alive',
+            },
+          })
         )
       }
       if (path === '/_supacloud/debug/rls' && req.method === 'GET') {
@@ -707,6 +796,95 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           )
         }
       }
+      if (path === '/_supacloud/debug/dev-personas' && req.method === 'POST') {
+        if (mode === 'strict') {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: 'dev-personas is disabled in strict runtime mode' }),
+              { status: 403, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+        const raw = (await req.json().catch(() => ({}))) as {
+          users?: unknown
+          permissions?: unknown
+        } | null
+        const requestedUsers = Array.isArray(raw?.users)
+          ? raw.users.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          : undefined
+        const configuredPerms = typeof config.devPersonaPermissions === 'function'
+          ? config.devPersonaPermissions()
+          : (config.devPersonaPermissions ?? [])
+        const requestPerms = Array.isArray(raw?.permissions)
+          ? raw.permissions.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          : []
+        const discoveredPermissions = [...new Set([...configuredPerms, ...requestPerms])]
+        try {
+          const internalFetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+            safeHandle(input instanceof Request && init === undefined ? input : new Request(input, init))) as typeof fetch
+          const minted = await mintDevPersonas({
+            fetchImpl: internalFetch,
+            db,
+            jwtSecret,
+            apiUrl,
+            anonKey,
+            serviceRoleKey,
+            jwtExpiry,
+            runtimeMode: mode,
+            host: config.host,
+            authEnabled: config.authEnabled,
+            users: requestedUsers,
+            discoveredPermissions,
+          })
+          return withCors(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                mode: minted.mode,
+                personas: minted.users,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        } catch (err) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
+      }
+      if (path === '/_supacloud/debug/preview-telemetry' && req.method === 'POST') {
+        const raw = (await req.json().catch(() => null)) as Record<string, unknown> | null
+        const ev = raw && typeof raw['event'] === 'object' && raw['event'] !== null ? (raw['event'] as Record<string, unknown>) : raw
+        if (!ev || typeof ev !== 'object' || typeof ev['message'] !== 'string') {
+          return withCors(
+            new Response(JSON.stringify({ error: 'Expected telemetry event with string message' }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          )
+        }
+        previewErrors.push({
+          kind: typeof ev['kind'] === 'string' ? ev['kind'] : 'runtime_exception',
+          message: ev['message'].slice(0, 2000),
+          ...(typeof ev['stack'] === 'string' ? { stack: ev['stack'].slice(0, 4000) } : {}),
+          ...(typeof ev['url'] === 'string' ? { url: ev['url'].slice(0, 500) } : {}),
+          ...(typeof ev['method'] === 'string' ? { method: ev['method'].slice(0, 16) } : {}),
+          ...(typeof ev['status'] === 'number' ? { status: ev['status'] } : {}),
+          ...(typeof ev['traceId'] === 'string' ? { traceId: ev['traceId'].slice(0, 128) } : {}),
+          timestamp: typeof ev['timestamp'] === 'string' ? ev['timestamp'] : new Date().toISOString(),
+        })
+        if (previewErrors.length > 100) previewErrors.shift()
+        emitDebugEvent('preview_error', 'supacloud://local/preview-errors')
+        return withCors(
+          new Response(JSON.stringify({ recorded: true, total: previewErrors.length }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        )
+      }
       if (path === '/_supacloud/debug/errors' && req.method === 'GET') {
         const limitRaw = url.searchParams.get('limit')
         const parsedLimit = limitRaw ? Number.parseInt(limitRaw, 10) : 50
@@ -735,6 +913,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
               failedTraces,
               rlsDiagnostics: rlsDiagnostics.list({ limit }),
               appHostServices,
+              previewErrors: previewErrors.slice(-limit),
             }),
             { status: 200, headers: { 'content-type': 'application/json' } }
           )
@@ -750,10 +929,18 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             })
           )
         }
+        const targetMode = raw['target'] === 'app' ? 'app' : 'lite'
         const reqPath = typeof raw['path'] === 'string' ? raw['path'].trim() : ''
+        if (!reqPath.startsWith('/') || reqPath.startsWith('//')) {
+          return withCors(
+            new Response(
+              JSON.stringify({ error: 'path must start with a single leading slash (/)' }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            )
+          )
+        }
         if (
-          !reqPath.startsWith('/') ||
-          reqPath.startsWith('//') ||
+          targetMode === 'lite' &&
           !['/rest/v1', '/functions/v1', '/graphql/v1', '/storage/v1'].some(
             (prefix) => reqPath === prefix || reqPath.startsWith(`${prefix}/`) || reqPath.startsWith(`${prefix}?`)
           )
@@ -764,6 +951,30 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
               { status: 400, headers: { 'content-type': 'application/json' } }
             )
           )
+        }
+        let appOrigin = 'http://127.0.0.1:3000'
+        if (targetMode === 'app') {
+          const requestedAppUrl = typeof raw['appUrl'] === 'string' && raw['appUrl'].trim()
+            ? raw['appUrl'].trim()
+            : (appHostHandle?.serviceUrl?.('api') ?? 'http://127.0.0.1:3000')
+          try {
+            const parsedApp = new URL(requestedAppUrl)
+            const hostName = parsedApp.hostname.toLowerCase()
+            if (
+              parsedApp.protocol !== 'http:' ||
+              (hostName !== '127.0.0.1' && hostName !== 'localhost' && hostName !== '::1' && hostName !== '[::1]')
+            ) {
+              throw new Error('non-loopback')
+            }
+            appOrigin = parsedApp.origin
+          } catch {
+            return withCors(
+              new Response(
+                JSON.stringify({ error: 'appUrl must use http:// on loopback (127.0.0.1, localhost, or ::1)' }),
+                { status: 400, headers: { 'content-type': 'application/json' } }
+              )
+            )
+          }
         }
         const roleRaw = raw['role']
         const role = roleRaw === undefined ? 'anon' : String(roleRaw)
@@ -833,13 +1044,13 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           reqBody = typeof raw['body'] === 'string' ? raw['body'] : JSON.stringify(raw['body'])
           if (!headers.has('content-type')) headers.set('content-type', 'application/json')
         }
-        const targetUrl = new URL(reqPath, 'http://127.0.0.1').toString()
+        const targetUrl = new URL(reqPath, targetMode === 'app' ? appOrigin : 'http://127.0.0.1').toString()
         const testReq = new Request(targetUrl, {
           method: methodRaw,
           headers,
           ...(reqBody !== undefined ? { body: reqBody } : {}),
         })
-        const testRes = await loggedFetch(testReq)
+        const testRes = targetMode === 'app' ? await fetch(testReq) : await loggedFetch(testReq)
         const text = methodRaw === 'HEAD' ? '' : await testRes.text()
         let parsedBody: unknown = text
         if (text && (testRes.headers.get('content-type') ?? '').includes('application/json')) {
@@ -849,7 +1060,8 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             parsedBody = text
           }
         }
-        const traceId = testRes.headers.get('x-supacloud-trace-id')
+        const parsedTp = parseLiteTraceparent(testRes.headers.get('traceparent'))
+        const traceId = testRes.headers.get('x-supacloud-trace-id') ?? parsedTp?.traceId ?? null
         const traceSpans = traceId ? traces.list({ traceId, limit: 50 }) : []
         const rlsDiagnostic = traceId ? rlsDiagnostics.list({ traceId, limit: 1 })[0] ?? null : null
         return withCors(
@@ -862,6 +1074,8 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
               traceId,
               role,
               userId: role === 'authenticated' ? userId : null,
+              target: targetMode,
+              ...(targetMode === 'app' ? { appOrigin } : {}),
               spans: traceSpans,
               rlsDiagnostic,
             }),
@@ -1201,6 +1415,10 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           endTimeMs: endMs,
           durationMs,
         })
+        emitDebugEvent('trace', 'supacloud://local/traces')
+        if (level === 'error' || level === 'warn') {
+          emitDebugEvent('trace', 'supacloud://local/preview-errors')
+        }
         const layer = detectLiteLayer(p)
         let rlsDiagnostic: RlsDiagnostic | undefined
         if (!isNetworkExposed(config.host) && p.startsWith('/rest/v1')) {
@@ -1327,6 +1545,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
                 explanation,
               }
               rlsDiagnostics.push(rlsDiagnostic)
+              emitDebugEvent('rls_diagnostic', 'supacloud://local/preview-errors')
             }
           } catch {
             // never let RLS diagnostics break a response
@@ -1347,6 +1566,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             durationMs: Math.max(0.05, durationMs * 0.9),
             ...(rlsDiagnostic !== undefined ? { rlsDiagnostic } : {}),
           })
+          emitDebugEvent('trace', 'supacloud://local/traces')
         }
       }
     } catch {
@@ -1416,6 +1636,10 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             firstError ??= error
           }
         }
+        await stop(() => {
+          for (const closeStream of [...closeDebugEventStreams]) closeStream()
+        })
+        await stop(() => modelBridge?.dispose())
         await stop(() => appHostHandle?.stopAll())
         await stop(() => auth.stop())
         await stop(() => cron.stop())

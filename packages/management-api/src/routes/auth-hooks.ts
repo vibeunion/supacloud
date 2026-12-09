@@ -7,6 +7,7 @@ import { getAuthRuntimeManagedError } from "../services/auth-runtime.service";
 import { redactAuditValue } from "../services/audit.service";
 import { projectControlSecretsService } from "../services/project-control-secrets.service";
 import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { validateOutboundHttpUrl } from "../utils/outbound-http";
 
 const GOTRUE_AUTH_HOOKS = [
   "custom_access_token_hook",
@@ -111,13 +112,17 @@ export const authHooksRoutes = new Elysia({ prefix: "/v1/projects" })
         const hookName = (body as Record<string, unknown>).hook_name as string;
         const hookSchema = (body as Record<string, unknown>).hook_schema || (body as Record<string, unknown>).schema_name || 'public';
         const hookTable = (body as Record<string, unknown>).hook_table || (body as Record<string, unknown>).table_name || '';
-        const requestUrl = (body as Record<string, unknown>).request_url || (body as Record<string, unknown>).hook_url || '';
+        const requestUrl = String((body as Record<string, unknown>).request_url || (body as Record<string, unknown>).hook_url || '');
+        const urlValidation = validateOutboundHttpUrl(requestUrl);
+        if (!urlValidation.ok) {
+          return status(400, { message: urlValidation.error, code: "400" });
+        }
         const requestHeaders = (body as Record<string, unknown>).request_headers || {};
         const events = (body as Record<string, unknown>).events || [];
         const isRlsEnabled = (body as Record<string, unknown>).is_rls_enabled ?? (body as Record<string, unknown>).is_enabled ?? false;
         const rows = await db`
           INSERT INTO supabase_functions.hooks (hook_table_id, hook_name, hook_schema, hook_table, request_url, request_headers, events, is_rls_enabled)
-          VALUES (${hookTableId}, ${hookName}, ${hookSchema}, ${hookTable}, ${requestUrl}, ${JSON.stringify(requestHeaders)}, ${events}, ${isRlsEnabled})
+          VALUES (${hookTableId}, ${hookName}, ${hookSchema}, ${hookTable}, ${urlValidation.url}, ${JSON.stringify(requestHeaders)}, ${events}, ${isRlsEnabled})
           RETURNING id, hook_table_id, hook_name, hook_schema, hook_table, request_url, request_headers, events, created_at, updated_at, is_rls_enabled
         `;
         return publicDatabaseHook(rows[0] || {});
@@ -181,12 +186,20 @@ export const authHooksRoutes = new Elysia({ prefix: "/v1/projects" })
         if (current.length === 0) return status(404, { message: "Webhook not found", code: "404" });
 
         const existing = current[0] as Record<string, unknown>;
+        let nextRequestUrl = existing.request_url;
+        if (body.request_url !== undefined) {
+          const urlValidation = validateOutboundHttpUrl(body.request_url);
+          if (!urlValidation.ok) {
+            return status(400, { message: urlValidation.error, code: "400" });
+          }
+          nextRequestUrl = urlValidation.url;
+        }
         const updated = await db`
           UPDATE supabase_functions.hooks SET
             hook_name = ${body.hook_name ?? existing.hook_name},
             hook_schema = ${body.hook_schema ?? existing.hook_schema},
             hook_table = ${body.hook_table ?? existing.hook_table},
-            request_url = ${body.request_url ?? existing.request_url},
+            request_url = ${nextRequestUrl},
             request_headers = ${body.request_headers ? JSON.stringify(body.request_headers) : existing.request_headers},
             events = ${body.events ?? existing.events},
             is_rls_enabled = ${body.is_rls_enabled ?? existing.is_rls_enabled},

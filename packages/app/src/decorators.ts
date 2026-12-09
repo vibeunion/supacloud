@@ -232,6 +232,8 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   idempotency?: "required" | "none";
   /** Explicit query cache tags exposed to generated clients. */
   tags?: readonly string[];
+  /** Explicit query cache tags invalidated after this HTTP mutation succeeds. */
+  invalidateTags?: readonly string[];
   /** Leave the original Request body unread for domain-owned parsing. */
   parse?: "none";
   /** Explicit compatibility opt-in for existing DELETE endpoints with a body. */

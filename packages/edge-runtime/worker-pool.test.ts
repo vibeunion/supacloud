@@ -2588,7 +2588,7 @@ describe("WorkerPool TLS policy handoff", () => {
         projectRef: "test-project",
         functionPath,
         projectRoot,
-        env: {},
+        env: { SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS: "true" },
         request: new Request("http://edge.local/functions/v1/tls"),
       });
 

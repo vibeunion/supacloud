@@ -78,8 +78,12 @@ export type {
 } from "./pgmq-batch";
 export {
   ModelCommand,
+  createInMemoryModelCommandStore,
   defineModelCommand,
   type DefineModelCommandOptions,
+  type InMemoryModelCommandStore,
+  type InMemoryModelCommandStoreOptions,
+  type InMemoryModelDelegate,
   type ModelCommandAspect,
   type ModelCommandAspectContext,
   type ModelCommandExecutionContext,

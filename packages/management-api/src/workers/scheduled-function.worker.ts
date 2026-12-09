@@ -23,6 +23,11 @@ import {
 } from "../utils/scheduled-function-headers";
 import {
   isScheduledFunctionConfig,
+  normalizeMaxCatchUp,
+  normalizeMisfireGraceSeconds,
+  normalizeMisfirePolicy,
+  normalizeScheduleTimezone,
+  resolveMisfireOccurrences,
   scheduledFunctionBodyWithinLimit,
   scheduledFunctionsFromProjectConfig,
   type ScheduledFunctionConfig,
@@ -32,6 +37,8 @@ import {
   completeScheduledFunctionRun,
   enqueueScheduledFunctionRun,
   failScheduledFunctionRun,
+  reclaimExpiredScheduledFunctionRuns,
+  recordSkippedMisfireRun,
   scheduledRunMinute,
   skipScheduledFunctionRun,
   startManualScheduledFunctionRun,
@@ -40,12 +47,13 @@ import {
 import {
   advanceScheduledJob,
   backfillScheduledJobs,
-  listDueScheduledJobs,
+  claimDueScheduledJobs,
+  completeOneShotJob,
   removeScheduledJob,
   type DueScheduledJob,
 } from "../services/scheduled-job-projection.service";
 
-const POLL_INTERVAL_MS = 60_000;
+const POLL_INTERVAL_MS = Math.max(1_000, Number(process.env["SUPACLOUD_SCHEDULER_POLL_MS"] ?? 5_000) || 5_000);
 const INVOKE_TIMEOUT_MS = 30_000;
 const SCHEDULE_LOAD_FAILED = "SCHEDULE_LOAD_FAILED";
 const SCHEDULE_CONFIG_INVALID = "SCHEDULE_CONFIG_INVALID";
@@ -78,14 +86,15 @@ export function scheduledFunctionsDueAt(
     if (!Array.isArray(rawSchedules)) continue;
     for (const candidate of rawSchedules) {
       if (!validInvocationSchedule(row.ref, candidate) || !candidate.enabled) continue;
-      if (isDue(candidate.cron, now)) due.push({ ref: row.ref, schedule: candidate });
+      const tz = normalizeScheduleTimezone(candidate.timezone);
+      if (isDue(candidate.cron, now, tz)) due.push({ ref: row.ref, schedule: candidate });
     }
   }
   return due;
 }
 
-export function isDue(cronExpr: string, date: Date): boolean {
-  return scheduledFunctionCronMatches(cronExpr, date);
+export function isDue(cronExpr: string, date: Date, timeZone = "UTC"): boolean {
+  return scheduledFunctionCronMatches(cronExpr, date, timeZone);
 }
 
 async function loadAllSchedules(): Promise<DueSchedule[]> {
@@ -103,10 +112,38 @@ async function loadAllSchedules(): Promise<DueSchedule[]> {
   return scheduledFunctionsDueAt(rows, new Date());
 }
 
-async function loadDueProjectionSchedules(now: Date): Promise<DueProjectionSchedule[]> {
-  const jobs = await listDueScheduledJobs(now);
+function oneShotScheduleFromJob(job: DueScheduledJob): ScheduledFunctionConfig | null {
+  if (!job.slug) return null;
+  const nowIso = new Date().toISOString();
+  return {
+    id: job.scheduleId,
+    name: job.scheduleName,
+    slug: job.slug,
+    cron: "* * * * *",
+    method: job.method ?? "POST",
+    ...(job.body ? { body: job.body } : {}),
+    ...(job.headers ? { headers: job.headers } : {}),
+    enabled: true,
+    timezone: job.timezone,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+}
+
+async function loadDueProjectionSchedules(now: Date, workerId: string): Promise<DueProjectionSchedule[]> {
+  const jobs = await claimDueScheduledJobs(now, workerId);
   const due: DueProjectionSchedule[] = [];
   for (const job of jobs) {
+    if (job.kind === "once") {
+      const oneShot = oneShotScheduleFromJob(job);
+      if (!oneShot) {
+        await completeOneShotJob(job);
+        continue;
+      }
+      due.push({ ref: job.projectRef, schedule: oneShot, job });
+      continue;
+    }
+
     let project: Awaited<ReturnType<typeof projectRepository.findByRef>>;
     try {
       project = await projectRepository.findByRef(job.projectRef);
@@ -120,7 +157,7 @@ async function loadDueProjectionSchedules(now: Date): Promise<DueProjectionSched
     const schedule = scheduledFunctionsFromProjectConfig(project.config)
       .find((candidate) => candidate.id === job.scheduleId);
     if (!schedule || !schedule.enabled) {
-      const nextRunAt = nextScheduledFunctionRunAt(job.cron, now);
+      const nextRunAt = nextScheduledFunctionRunAt(job.cron, now, job.timezone);
       if (nextRunAt) await advanceScheduledJob(job, nextRunAt);
       else await removeScheduledJob(job);
       continue;
@@ -239,24 +276,29 @@ async function invokeEdgeFunction(ref: string, schedule: ScheduledFunctionConfig
 }
 
 class ScheduledFunctionWorker {
+  private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private projectionReady = false;
   private readonly workerId = `scheduled-function:${process.pid}:${crypto.randomUUID()}`;
 
   start(): void {
-    if (this.timer) return;
-    // Align to minute boundary, then poll every 60s.
-    const msToNextMinute = (60 - new Date().getSeconds()) * 1000;
-    setTimeout(() => {
-      this.tick();
-      this.timer = setInterval(() => this.tick(), POLL_INTERVAL_MS);
+    if (this.timer || this.startupTimer) return;
+    this.startupTimer = setTimeout(() => {
+      this.startupTimer = null;
+      void this.tick();
+      this.timer = setInterval(() => void this.tick(), POLL_INTERVAL_MS);
       this.timer.unref?.();
-    }, msToNextMinute);
-    logger.info("[scheduled-functions] worker started");
+    }, 1_000);
+    this.startupTimer.unref?.();
+    logger.info("[scheduled-functions] worker started", { pollIntervalMs: POLL_INTERVAL_MS });
   }
 
   stop(): void {
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer);
+      this.startupTimer = null;
+    }
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -285,13 +327,14 @@ class ScheduledFunctionWorker {
     try {
       await this.ensureProjection();
       const now = new Date();
+      await reclaimExpiredScheduledFunctionRuns(now);
       const scheduledFor = scheduledRunMinute(now);
       const directFallback: Array<DueSchedule & { scheduledFor: Date }> = [];
 
       if (this.projectionReady) {
         let projectionDue: DueProjectionSchedule[] = [];
         try {
-          projectionDue = await loadDueProjectionSchedules(now);
+          projectionDue = await loadDueProjectionSchedules(now, this.workerId);
         } catch (error) {
           logger.warn("[scheduled-functions] projection lookup failed; using full scan fallback", {
             error: error instanceof Error ? error.message : String(error),
@@ -302,22 +345,68 @@ class ScheduledFunctionWorker {
           logger.debug(`[scheduled-functions] ${projectionDue.length} projected schedule(s) due`);
         }
         for (const item of projectionDue) {
-          const nextRunAt = nextScheduledFunctionRunAt(item.schedule.cron, now);
+          if (item.job.kind === "once") {
+            if (!(await completeOneShotJob(item.job))) continue;
+            const enqueued = await enqueueScheduledFunctionRun({
+              ref: item.ref,
+              scheduleId: item.schedule.id,
+              scheduleName: item.schedule.name,
+              scheduledFor: item.job.nextRunAt,
+              triggerSource: "once",
+              timezone: item.job.timezone,
+              misfireDelayMs: Math.max(0, now.getTime() - item.job.nextRunAt.getTime()),
+            });
+            if (enqueued.kind === "unavailable") {
+              directFallback.push({ ...item, scheduledFor: item.job.nextRunAt });
+            }
+            continue;
+          }
+
+          const timezone = normalizeScheduleTimezone(item.schedule.timezone ?? item.job.timezone);
+          const nextRunAt = nextScheduledFunctionRunAt(item.schedule.cron, now, timezone);
           if (!nextRunAt) {
             await removeScheduledJob(item.job);
             continue;
           }
           // Compare-and-swap the due occurrence so only one process handles it.
           if (!(await advanceScheduledJob(item.job, nextRunAt))) continue;
-          const enqueued = await enqueueScheduledFunctionRun({
-            ref: item.ref,
-            scheduleId: item.schedule.id,
-            scheduleName: item.schedule.name,
+
+          const misfire = resolveMisfireOccurrences({
             scheduledFor: item.job.nextRunAt,
+            now,
+            cron: item.schedule.cron,
+            timezone,
+            misfirePolicy: normalizeMisfirePolicy(item.schedule.misfire_policy ?? item.job.misfirePolicy),
+            graceSeconds: normalizeMisfireGraceSeconds(item.schedule.misfire_grace_seconds ?? item.job.misfireGraceSeconds),
+            maxCatchUp: normalizeMaxCatchUp(item.schedule.max_catch_up ?? item.job.maxCatchUp),
           });
-          // A duplicate means the ledger already owns this occurrence.
-          if (enqueued.kind === "unavailable") {
-            directFallback.push({ ...item, scheduledFor: item.job.nextRunAt });
+
+          for (const skippedAt of misfire.skip) {
+            await recordSkippedMisfireRun({
+              ref: item.ref,
+              scheduleId: item.schedule.id,
+              scheduleName: item.schedule.name,
+              scheduledFor: skippedAt,
+              timezone,
+              misfireDelayMs: misfire.misfireDelayMs,
+              reason: `misfire_skipped_after_${item.job.misfireGraceSeconds}s`,
+            });
+          }
+
+          for (const occurrence of misfire.enqueue) {
+            const enqueued = await enqueueScheduledFunctionRun({
+              ref: item.ref,
+              scheduleId: item.schedule.id,
+              scheduleName: item.schedule.name,
+              scheduledFor: occurrence,
+              triggerSource: "schedule",
+              timezone,
+              misfireDelayMs: misfire.misfireDelayMs,
+            });
+            // A duplicate means the ledger already owns this occurrence.
+            if (enqueued.kind === "unavailable") {
+              directFallback.push({ ...item, scheduledFor: occurrence });
+            }
           }
         }
       }
@@ -366,15 +455,75 @@ class ScheduledFunctionWorker {
    * FOR UPDATE SKIP LOCKED, so multiple Management API instances may call this
    * concurrently without double-dispatching one run.
    */
-  async dispatchPendingRuns(maxRuns = 10): Promise<number> {
-    let processed = 0;
-    while (processed < maxRuns) {
+  async dispatchPendingRuns(maxRuns = 10, concurrency = 4): Promise<number> {
+    const runs: ClaimedScheduledRun[] = [];
+    for (let index = 0; index < maxRuns; index += 1) {
       const run = await claimScheduledFunctionRun(this.workerId);
       if (run === null) break;
-      await this.executeClaimedRun(run);
-      processed += 1;
+      runs.push(run);
     }
-    return processed;
+    if (runs.length === 0) return 0;
+
+    let cursor = 0;
+    const workerCount = Math.min(concurrency, runs.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < runs.length) {
+          const next = runs[cursor++];
+          if (next) await this.executeClaimedRun(next);
+        }
+      }),
+    );
+    return runs.length;
+  }
+
+  private async resolveScheduleForRun(
+    run: ClaimedScheduledRun,
+    projectConfig: unknown,
+  ): Promise<ScheduledFunctionConfig | null> {
+    const cronMatch = scheduledFunctionsFromProjectConfig(projectConfig)
+      .find((candidate) => candidate.id === run.scheduleId);
+    if (cronMatch && cronMatch.enabled) return cronMatch;
+
+    try {
+      const [row] = await sql`
+        SELECT project_ref, schedule_id, schedule_name, kind, cron, timezone,
+               misfire_policy, misfire_grace_seconds, max_catch_up,
+               slug, method, body, headers, next_run_at
+        FROM scheduled_jobs
+        WHERE project_ref = ${run.projectRef}
+          AND schedule_id = ${run.scheduleId}
+          AND kind = 'once'
+        LIMIT 1
+      ` as Array<Record<string, unknown>>;
+      if (!row || typeof row.slug !== "string") return null;
+      let parsedBody: Record<string, unknown> | undefined;
+      if (typeof row.body === "string" && row.body.trim()) {
+        try {
+          parsedBody = JSON.parse(row.body) as Record<string, unknown>;
+        } catch {
+          parsedBody = undefined;
+        }
+      }
+      const parsedHeaders = row.headers && typeof row.headers === "object" && !Array.isArray(row.headers)
+        ? (row.headers as Record<string, string>)
+        : undefined;
+      return {
+        id: String(row.schedule_id),
+        name: String(row.schedule_name),
+        slug: row.slug,
+        cron: "* * * * *",
+        method: row.method === "GET" ? "GET" : "POST",
+        body: parsedBody,
+        headers: parsedHeaders,
+        enabled: true,
+        timezone: normalizeScheduleTimezone(row.timezone),
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+    } catch {
+      return null;
+    }
   }
 
   private async executeClaimedRun(run: ClaimedScheduledRun): Promise<void> {
@@ -389,9 +538,8 @@ class ScheduledFunctionWorker {
       await skipScheduledFunctionRun(run, SCHEDULE_PROJECT_NOT_FOUND);
       return;
     }
-    const schedule = scheduledFunctionsFromProjectConfig(project.config)
-      .find((candidate) => candidate.id === run.scheduleId);
-    if (!schedule || !schedule.enabled) {
+    const schedule = await this.resolveScheduleForRun(run, project.config);
+    if (!schedule) {
       await skipScheduledFunctionRun(run, SCHEDULE_CONFIG_INVALID);
       return;
     }

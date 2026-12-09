@@ -321,7 +321,8 @@ function isMissingCompilerPackageError(error: unknown): boolean {
   );
 }
 
-const loadedConfigRevs = new Map<string, string>();
+const fileImportInitialRev = new Map<string, string>();
+const transpiledConfigCache = new Map<string, SupaCloudConfig>();
 
 function rewriteConfigSpecifiers(source: string, configPath: string): string {
   const baseUrl = pathToFileURL(resolve(configPath, "..")).href.replace(/\/?$/, "/");
@@ -339,7 +340,10 @@ async function importConfigModule(configPath: string): Promise<SupaCloudConfig> 
   return defineSupacloudConfig(imported.default ?? {});
 }
 
-async function importConfigViaDataUrl(raw: string, configPath: string, rev: string): Promise<SupaCloudConfig> {
+async function importConfigViaTempModule(raw: string, configPath: string, rev: string): Promise<SupaCloudConfig> {
+  const cacheKey = `${configPath}\0${rev}`;
+  const cached = transpiledConfigCache.get(cacheKey);
+  if (cached) return cached;
   const rewritten = rewriteConfigSpecifiers(raw, configPath);
   const transpiler = new Bun.Transpiler({ loader: "ts" });
   const transpiled = transpiler.transformSync(rewritten);
@@ -347,7 +351,9 @@ async function importConfigViaDataUrl(raw: string, configPath: string, rev: stri
   const modulePath = join(directory, `config-${rev}.mjs`);
   await writeFile(modulePath, transpiled);
   try {
-    return await importConfigModule(modulePath);
+    const parsed = await importConfigModule(modulePath);
+    transpiledConfigCache.set(cacheKey, parsed);
+    return parsed;
   } finally {
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -364,21 +370,19 @@ export async function loadSupacloudConfig(cwd = process.cwd()): Promise<SupaClou
   if (!configPath) return defineSupacloudConfig();
   const raw = await readFile(configPath, "utf8");
   const rev = createHash("sha256").update(raw).digest("hex").slice(0, 16);
-  const previousRev = loadedConfigRevs.get(configPath);
-  if (previousRev !== undefined && previousRev !== rev) {
-    const updated = await importConfigViaDataUrl(raw, configPath, rev);
-    loadedConfigRevs.set(configPath, rev);
-    return updated;
+  const initialFileRev = fileImportInitialRev.get(configPath);
+  if (initialFileRev !== undefined && initialFileRev !== rev) {
+    return importConfigViaTempModule(raw, configPath, rev);
   }
   try {
     const loaded = await importConfigModule(configPath);
-    loadedConfigRevs.set(configPath, rev);
+    if (initialFileRev === undefined) {
+      fileImportInitialRev.set(configPath, rev);
+    }
     return loaded;
   } catch (error) {
     if (!isMissingCompilerPackageError(error)) throw error;
-    const loaded = await importConfigViaDataUrl(raw, configPath, rev);
-    loadedConfigRevs.set(configPath, rev);
-    return loaded;
+    return importConfigViaTempModule(raw, configPath, rev);
   }
 }
 

@@ -1,0 +1,341 @@
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{0}")]
+pub struct ImgproxyConfigError(pub String);
+
+#[derive(Debug, Clone)]
+pub struct ImgproxyConfig {
+    pub keys: Vec<Vec<u8>>,
+    pub salts: Vec<Vec<u8>>,
+    pub signature_size: usize,
+    pub trusted_signatures: HashSet<String>,
+    pub allowed_sources: Vec<String>,
+    pub allow_loopback: bool,
+    pub allow_link_local: bool,
+    pub allow_private: bool,
+    pub local_filesystem_root: String,
+    pub source_url_encryption_key: Option<Vec<u8>>,
+    pub presets: HashMap<String, String>,
+    pub only_presets: bool,
+    pub base_url: String,
+    pub quality: u8,
+    pub format_quality: HashMap<String, u8>,
+    pub max_src_resolution: f64,
+    pub max_src_file_size: usize,
+    pub max_result_dimension: u32,
+    pub max_animation_frames: u32,
+    pub max_animation_frame_resolution: f64,
+    pub auto_rotate: bool,
+    pub return_attachment: bool,
+    pub secret: String,
+    pub allow_origin: String,
+    pub timeout_ms: u64,
+    pub cache_control: String,
+    pub args_separator: String,
+    pub skip_processing_formats: HashSet<String>,
+    pub strip_metadata: bool,
+    pub strip_color_profile: bool,
+    pub pdf_renderer_path: String,
+    pub pdf_info_path: String,
+    pub pdfium_library_path: String,
+    pub ffmpeg_path: String,
+    pub ffprobe_path: String,
+    pub media_process_timeout_ms: u64,
+    pub media_max_concurrency: usize,
+    pub object_detection_model_path: String,
+    pub classification_model_path: String,
+    pub onnx_threads: usize,
+    pub object_detection_confidence: f32,
+    pub keep_c2pa: bool,
+    pub watermark_font_path: Option<String>,
+}
+
+impl Default for ImgproxyConfig {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            salts: Vec::new(),
+            signature_size: 32,
+            trusted_signatures: HashSet::new(),
+            allowed_sources: Vec::new(),
+            allow_loopback: false,
+            allow_link_local: false,
+            allow_private: false,
+            local_filesystem_root: String::new(),
+            source_url_encryption_key: None,
+            presets: HashMap::new(),
+            only_presets: false,
+            base_url: String::new(),
+            quality: 80,
+            format_quality: HashMap::new(),
+            max_src_resolution: 0.0,
+            max_src_file_size: 0,
+            max_result_dimension: 0,
+            max_animation_frames: 0,
+            max_animation_frame_resolution: 0.0,
+            auto_rotate: true,
+            return_attachment: false,
+            secret: String::new(),
+            allow_origin: String::new(),
+            timeout_ms: 10_000,
+            cache_control: "public, max-age=3600, stale-while-revalidate=86400".to_string(),
+            args_separator: ":".to_string(),
+            skip_processing_formats: HashSet::new(),
+            strip_metadata: true,
+            strip_color_profile: true,
+            pdf_renderer_path: "pdftocairo".to_string(),
+            pdf_info_path: "pdfinfo".to_string(),
+            pdfium_library_path: String::new(),
+            ffmpeg_path: "ffmpeg".to_string(),
+            ffprobe_path: "ffprobe".to_string(),
+            media_process_timeout_ms: 30_000,
+            media_max_concurrency: 4,
+            object_detection_model_path: String::new(),
+            classification_model_path: String::new(),
+            onnx_threads: 1,
+            object_detection_confidence: 0.25,
+            keep_c2pa: false,
+            watermark_font_path: None,
+        }
+    }
+}
+
+fn env_str(name: &str, fallback: &str) -> String {
+    env::var(name).unwrap_or_else(|_| fallback.to_string())
+}
+
+fn bool_env(name: &str, fallback: bool) -> bool {
+    let val = env::var(name).unwrap_or_default();
+    let trimmed = val.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return fallback;
+    }
+    matches!(trimmed.as_str(), "1" | "t" | "true" | "yes" | "on")
+}
+
+fn int_env(name: &str, fallback: i64) -> i64 {
+    env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(fallback)
+}
+
+fn float_env(name: &str, fallback: f64) -> f64 {
+    env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(fallback)
+}
+
+fn parse_hex(name: &str, value: &str) -> Result<Option<Vec<u8>>, ImgproxyConfigError> {
+    let normalized = value.trim();
+    if normalized.is_empty() {
+        return Ok(None);
+    }
+    if !normalized.len().is_multiple_of(2) || !normalized.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ImgproxyConfigError(format!("{name} must be hex-encoded")));
+    }
+    let decoded = hex::decode(normalized)
+        .map_err(|_| ImgproxyConfigError(format!("{name} must be hex-encoded")))?;
+    Ok(Some(decoded))
+}
+
+fn parse_hex_list(name: &str, value: &str) -> Result<Vec<Vec<u8>>, ImgproxyConfigError> {
+    let mut out = Vec::new();
+    for entry in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some(bytes) = parse_hex(name, entry)? else {
+            return Err(ImgproxyConfigError(format!(
+                "{name} contains an empty value"
+            )));
+        };
+        out.push(bytes);
+    }
+    Ok(out)
+}
+
+fn parse_presets(presets: &mut HashMap<String, String>) -> Result<(), ImgproxyConfigError> {
+    let separator = env_str("IMGPROXY_PRESETS_SEPARATOR", ",");
+    let inline = env_str("IMGPROXY_PRESETS", "");
+    let path = env_str("IMGPROXY_PRESETS_PATH", "");
+    let mut definitions = Vec::new();
+
+    if !inline.is_empty() {
+        if separator.is_empty() {
+            definitions.push(inline.trim().to_string());
+        } else {
+            definitions.extend(
+                inline
+                    .split(&separator)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        }
+    }
+
+    if !path.is_empty() {
+        let content = fs::read_to_string(PathBuf::from(&path)).map_err(|err| {
+            ImgproxyConfigError(format!(
+                "Failed to read IMGPROXY_PRESETS_PATH {path}: {err}"
+            ))
+        })?;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                definitions.push(trimmed.to_string());
+            }
+        }
+    }
+
+    for def in definitions {
+        if let Some(sep_idx) = def.find('=') {
+            if sep_idx > 0 {
+                let name = def[..sep_idx].trim();
+                let options = def[sep_idx + 1..].trim();
+                if !name.is_empty() {
+                    presets.insert(name.to_string(), options.to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_format_quality(value: &str) -> HashMap<String, u8> {
+    let mut result = HashMap::new();
+    for entry in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((fmt, qual)) = entry.split_once('=') {
+            let format = fmt.trim().to_ascii_lowercase();
+            if let Ok(parsed) = qual.trim().parse::<i64>() {
+                if !format.is_empty() {
+                    result.insert(format, parsed.clamp(1, 100) as u8);
+                }
+            }
+        }
+    }
+    result
+}
+
+impl ImgproxyConfig {
+    pub fn from_env() -> Result<Self, ImgproxyConfigError> {
+        let keys = parse_hex_list("IMGPROXY_KEY", &env_str("IMGPROXY_KEY", ""))?;
+        let salts = parse_hex_list("IMGPROXY_SALT", &env_str("IMGPROXY_SALT", ""))?;
+        if keys.len() != salts.len() {
+            return Err(ImgproxyConfigError(
+                "IMGPROXY_KEY and IMGPROXY_SALT must contain the same number of values".to_string(),
+            ));
+        }
+        if !keys.is_empty() && keys.iter().any(Vec::is_empty) {
+            return Err(ImgproxyConfigError(
+                "IMGPROXY_KEY contains an empty value".to_string(),
+            ));
+        }
+
+        let encryption_key = parse_hex(
+            "IMGPROXY_SOURCE_URL_ENCRYPTION_KEY",
+            &env_str("IMGPROXY_SOURCE_URL_ENCRYPTION_KEY", ""),
+        )?;
+        if let Some(ref key) = encryption_key {
+            if !matches!(key.len(), 16 | 24 | 32) {
+                return Err(ImgproxyConfigError(
+                    "IMGPROXY_SOURCE_URL_ENCRYPTION_KEY must be 16, 24, or 32 bytes".to_string(),
+                ));
+            }
+        }
+
+        let mut presets = HashMap::new();
+        parse_presets(&mut presets)?;
+
+        let watermark_font_path = env::var("IMAGE_WATERMARK_FONT_PATH")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        Ok(Self {
+            keys,
+            salts,
+            signature_size: int_env("IMGPROXY_SIGNATURE_SIZE", 32).clamp(1, 32) as usize,
+            trusted_signatures: env_str("IMGPROXY_TRUSTED_SIGNATURES", "")
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+            allowed_sources: env_str("IMGPROXY_ALLOWED_SOURCES", "")
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+            allow_loopback: bool_env("IMGPROXY_ALLOW_LOOPBACK_SOURCE_ADDRESSES", false),
+            allow_link_local: bool_env("IMGPROXY_ALLOW_LINK_LOCAL_SOURCE_ADDRESSES", false),
+            allow_private: bool_env("IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES", false),
+            local_filesystem_root: env_str("IMGPROXY_LOCAL_FILESYSTEM_ROOT", "")
+                .trim_end_matches('/')
+                .to_string(),
+            source_url_encryption_key: encryption_key,
+            presets,
+            only_presets: bool_env("IMGPROXY_ONLY_PRESETS", false),
+            base_url: env_str("IMGPROXY_BASE_URL", "")
+                .trim_end_matches('/')
+                .to_string(),
+            quality: int_env("IMGPROXY_QUALITY", 80).clamp(1, 100) as u8,
+            format_quality: parse_format_quality(&env_str("IMGPROXY_FORMAT_QUALITY", "")),
+            max_src_resolution: float_env("IMGPROXY_MAX_SRC_RESOLUTION", 0.0).max(0.0),
+            max_src_file_size: int_env("IMGPROXY_MAX_SRC_FILE_SIZE", 0).max(0) as usize,
+            max_result_dimension: int_env("IMGPROXY_MAX_RESULT_DIMENSION", 0).max(0) as u32,
+            max_animation_frames: int_env("IMGPROXY_MAX_ANIMATION_FRAMES", 0).max(0) as u32,
+            max_animation_frame_resolution: float_env(
+                "IMGPROXY_MAX_ANIMATION_FRAME_RESOLUTION",
+                0.0,
+            )
+            .max(0.0),
+            auto_rotate: bool_env("IMGPROXY_AUTO_ROTATE", true),
+            return_attachment: bool_env("IMGPROXY_RETURN_ATTACHMENT", false),
+            secret: env_str("IMGPROXY_SECRET", ""),
+            allow_origin: env_str("IMGPROXY_ALLOW_ORIGIN", ""),
+            timeout_ms: (int_env("IMGPROXY_TIMEOUT", 10).max(1) as u64) * 1000,
+            cache_control: env_str(
+                "IMGPROXY_CACHE_CONTROL",
+                "public, max-age=3600, stale-while-revalidate=86400",
+            ),
+            args_separator: {
+                let s = env_str("IMGPROXY_ARGUMENTS_SEPARATOR", ":");
+                if s.is_empty() {
+                    ":".to_string()
+                } else {
+                    s
+                }
+            },
+            skip_processing_formats: env_str("IMGPROXY_SKIP_PROCESSING_FORMATS", "")
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+            strip_metadata: bool_env("IMGPROXY_STRIP_METADATA", true),
+            strip_color_profile: bool_env("IMGPROXY_STRIP_COLOR_PROFILE", true),
+            pdf_renderer_path: env_str("IMGPROXY_PDF_RENDERER_PATH", "pdftocairo"),
+            pdf_info_path: env_str("IMGPROXY_PDF_INFO_PATH", "pdfinfo"),
+            pdfium_library_path: env_str("IMGPROXY_PDFIUM_LIBRARY_PATH", ""),
+            ffmpeg_path: env_str("IMGPROXY_FFMPEG_PATH", "ffmpeg"),
+            ffprobe_path: env_str("IMGPROXY_FFPROBE_PATH", "ffprobe"),
+            media_process_timeout_ms: (int_env("IMGPROXY_MEDIA_PROCESS_TIMEOUT", 30).max(1) as u64)
+                * 1000,
+            media_max_concurrency: int_env("IMGPROXY_MEDIA_MAX_CONCURRENCY", 4).max(1) as usize,
+            object_detection_model_path: env_str("IMGPROXY_OBJECT_DETECTION_MODEL", ""),
+            classification_model_path: env_str("IMGPROXY_CLASSIFICATION_MODEL", ""),
+            onnx_threads: int_env("IMGPROXY_ONNX_THREADS", 1).max(1) as usize,
+            object_detection_confidence: (float_env("IMGPROXY_OBJECT_DETECTION_CONFIDENCE", 0.25)
+                as f32)
+                .clamp(0.01, 1.0),
+            keep_c2pa: bool_env("IMGPROXY_KEEP_C2PA", false),
+            watermark_font_path,
+        })
+    }
+}

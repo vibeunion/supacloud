@@ -3098,6 +3098,50 @@ describe("CaddyGatewayProvider route headers", () => {
 
         restore();
     });
+
+    test("setupUpstream switches REST and GraphQL routes to dataplane on cutover and restores Postrust on rollback", async () => {
+        const calls: Array<{ url: string; method: string; body: any }> = [];
+        const restore = captureFetch(calls);
+        const provider = new CaddyGatewayProvider();
+
+        try {
+            await provider.setupUpstream("dpproj", 3110, 3210, {
+                active_data_plane: "dataplane",
+                dataplane_port: 3456,
+            });
+            const cutoverLoad = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+            const cutoverRoutes = cutoverLoad?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+
+            const dpRest = cutoverRoutes.find((route: any) => route["@id"] === "route-project-dpproj-rest");
+            const dpRestSerialized = JSON.stringify(dpRest);
+            expect(dpRestSerialized).toContain("127.0.0.1:3456");
+            expect(dpRestSerialized).not.toContain('"strip_path_prefix":"/rest/v1"');
+
+            const dpGraphql = cutoverRoutes.find((route: any) => route["@id"] === "route-project-dpproj-graphql");
+            const dpGraphqlSerialized = JSON.stringify(dpGraphql);
+            expect(dpGraphqlSerialized).toContain("127.0.0.1:3456");
+            expect(dpGraphqlSerialized).not.toContain("/v1/graphql");
+
+            await provider.setupUpstream("dpproj", 3110, 3210, {
+                active_data_plane: "postrust",
+                dataplane_port: 3456,
+            });
+            const rollbackLoad = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+            const rollbackRoutes = rollbackLoad?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+
+            const pgRest = rollbackRoutes.find((route: any) => route["@id"] === "route-project-dpproj-rest");
+            const pgRestSerialized = JSON.stringify(pgRest);
+            expect(pgRestSerialized).toContain("127.0.0.1:3110");
+            expect(pgRestSerialized).toContain('"strip_path_prefix":"/rest/v1"');
+
+            const pgGraphql = rollbackRoutes.find((route: any) => route["@id"] === "route-project-dpproj-graphql");
+            const pgGraphqlSerialized = JSON.stringify(pgGraphql);
+            expect(pgGraphqlSerialized).toContain("127.0.0.1:3110");
+            expect(pgGraphqlSerialized).toContain("/v1/graphql");
+        } finally {
+            restore();
+        }
+    });
 });
 
 describe("CaddyGatewayProvider ensureGatewayReady", () => {

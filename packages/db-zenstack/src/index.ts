@@ -1,8 +1,10 @@
 export {
+  createPostgresModelDatabase,
   createZenStackDatabase,
   type ModelClient,
   type ModelCommandTransaction,
   type ModelReadClient,
+  type PostgresModelDatabaseOptions,
   type ReadFunctionScalar,
 } from "./zenstack";
 export type {

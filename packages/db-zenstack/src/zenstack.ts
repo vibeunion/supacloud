@@ -346,3 +346,40 @@ export function createZenStackDatabase<S extends SchemaDef>(schema: S, pool: Bun
     async dispose() { disposed = true; await client.$disconnect(); },
   });
 }
+
+export type PostgresModelDatabaseOptions<S extends SchemaDef> = Omit<
+  ClientOptions<S>,
+  keyof QueryOptions<S> | "dialect" | "plugins" | "validateInput" | "skipValidationForComputedFields"
+> & {
+  readonly callFunction?: CallFunctionPolicy;
+  readonly bindJwtClaims?: boolean;
+};
+
+/**
+ * One-line PostgreSQL model database facade compatible with `@supacloud/elysia`
+ * `createModelHost`. Defaults `bindJwtClaims: true` so every command transaction
+ * binds transaction-local `request.jwt.claims` for PostgreSQL RLS enforcement.
+ */
+export function createPostgresModelDatabase<S extends SchemaDef>(
+  schema: S,
+  pool: BunSqlPool,
+  options?: PostgresModelDatabaseOptions<S>,
+) {
+  const { bindJwtClaims = true, ...clientOptions } = (options ?? {}) as PostgresModelDatabaseOptions<S>;
+  const base = createZenStackDatabase(
+    schema,
+    pool,
+    clientOptions as Omit<
+      ClientOptions<S>,
+      keyof QueryOptions<S> | "dialect" | "plugins" | "validateInput" | "skipValidationForComputedFields"
+    > & { readonly callFunction?: CallFunctionPolicy },
+  );
+  return Object.freeze({
+    forIdentity(identity: AuthType<S>, submission?: CommandSubmissionBinding) {
+      return base.forIdentity(identity, submission, { bindJwtClaims });
+    },
+    dispose() {
+      return base.dispose();
+    },
+  });
+}

@@ -53,3 +53,13 @@ export type {
   OfflineOutboxFlushResult,
   OfflineOutboxStorage,
 } from "./offline-outbox.js";
+export {
+  createProcedureQuerySubscription,
+  createProcedureMutationController,
+} from "./reactive.js";
+export type {
+  ProcedureQuerySnapshot,
+  ProcedureQuerySubscription,
+  ProcedureMutationSnapshot,
+  ProcedureMutationController,
+} from "./reactive.js";

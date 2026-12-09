@@ -33,7 +33,7 @@ import {
   type ProjectRuntimeOptions,
 } from './project-runtime.js'
 import { createSnapshot, restoreSnapshot } from './snapshot.js'
-import { runZModelCatalogSync, startDevWatchLoop, syncDatabaseTypes } from './dev-watch.js'
+import { runAppCompileSync, runZModelCatalogSync, startDevWatchLoop, syncDatabaseTypes } from './dev-watch.js'
 import { AppHostOrchestrator, loadAppHostManifest } from './apphost.js'
 import { migratePgliteDataDir } from './runtime/db/pglite-migration.js'
 import { waitForShutdown } from './shutdown.js'
@@ -474,6 +474,7 @@ async function main(): Promise<void> {
         projectDir: paths.projectDir,
         apiUrl: project.url,
         anonKey: project.backend.anonKey,
+        ...(project.modelBridgeToken ? { modelBridgeToken: project.modelBridgeToken } : {}),
       })
       project.backend.setAppHost(appHost)
       appHost.startAll()
@@ -500,6 +501,13 @@ async function main(): Promise<void> {
       log,
       onFunctionsChanged: reloadFunctionsAndLog,
       onConfigChanged: reloadFunctionsAndLog,
+      onAppSourceChanged: async () => {
+        const res = await runAppCompileSync({ projectDir: paths.projectDir, log })
+        if (res.compiled && res.errorCount === 0 && appHost?.snapshot().some((s) => s.name === 'api')) {
+          await appHost.restartService('api')
+          log('[dev] recompiled app artifacts and restarted api service')
+        }
+      },
       onMigrationsChanged: async () => {
         const config = loadProjectConfig(paths.projectDir, process.env, project.config.lite.runtimeMode)
         const bindings = await loadProjectBindings(paths.projectDir, config)

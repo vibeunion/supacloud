@@ -73,7 +73,18 @@ import {
 } from "./application-workflow-schemas";
 import { resourceScaffold } from "./app-resource";
 import { featureScaffold, featureTestingScaffold } from "./app-feature";
-import { buildSliceScaffold, parseSliceOperations, syncSliceSupacloudConfig } from "./app-slice";
+import { buildSliceScaffold, parseSliceOperations, syncSliceDbModulesContent, syncSliceSupacloudConfig } from "./app-slice";
+import { buildTxCommandScaffold, parseTxCommandModels } from "./app-tx-command";
+import { computeZModelSchemaDiff } from "./app-schema-diff";
+import { buildMembersScaffold } from "./app-members";
+import { graduateAppProject } from "./app-graduate";
+import {
+    FRONTEND_FRAMEWORKS,
+    type FrontendFramework,
+    detectProjectFrontendFramework,
+    syncSliceFrontendRegistry,
+} from "./app-frontend-templates";
+import { deliveryHostScaffold } from "./app-starter-templates";
 import { runLocalDevelopment } from "./app-local-dev";
 import {
     analyzeVibecodingProject,
@@ -175,8 +186,10 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 
 export interface AppToolArguments {
     action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
-        | "upgrade" | "client-sdk" | "contract-diff" | "sql-prepare"
+        | "upgrade" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "graduate"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
+    migrations_dir?: string;
+    out_file?: string;
     lang?: MultiLangTarget;
     catalog?: string;
     openapi?: string;
@@ -221,8 +234,13 @@ export interface AppToolArguments {
     ttl_seconds?: number;
     wait?: boolean;
     timeout_seconds?: number;
-    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature" | "slice";
+    kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature" | "slice" | "members" | "tx-command" | "delivery-host";
     template?: "minimal" | "client" | "command" | "model-command" | "fullstack" | "app";
+    frontend?: FrontendFramework;
+    storage_bucket?: string;
+    with_relations?: boolean;
+    models?: string;
+    promote_candidates?: boolean;
     name?: string;
     model?: string;
     ops?: string;
@@ -276,7 +294,9 @@ async function initProject(args: AppToolArguments): Promise<ToolResult> {
         root: args.root,
         name: args.name,
         template: args.template,
+        frontend: args.frontend,
     });
+    const resolvedFrontend = args.frontend ?? (template === "minimal" || template === "fullstack" ? "react" : "none");
     const next = template === "client"
         ? ["bun install", "bun run check"]
         : template === "fullstack"
@@ -292,10 +312,12 @@ async function initProject(args: AppToolArguments): Promise<ToolResult> {
     const note = template === "client"
         ? "Data-plane client only (@supabase/supabase-js). The forced default is app init (minimal compiler/Effect stack)."
         : template === "fullstack"
-        ? "Full-stack React + Vite + Tailwind + AuthShell + PostgreSQL RLS + Lite AppHost starter; see AGENTS.md."
+        ? `Full-stack ${resolvedFrontend} + Vite + Tailwind + AuthShell + PostgreSQL RLS + Lite AppHost starter; see AGENTS.md.`
         : template === "model-command"
         ? "Requires an explicitly selected database, reviewed migrations and trusted HTTP/worker identity authority; see README.md."
-        : "Local demo only. Production requires persistent governance and identity adapters; see README.md.";
+        : resolvedFrontend === "none"
+        ? "Backend compiler/Effect starter (frontend=none). Production requires persistent governance and identity adapters; see README.md."
+        : `Full-stack ${resolvedFrontend} + Vite + compiler/Effect + ZModel slice + Lite AppHost default starter; see README.md.`;
     if (args.format === "json") return textResult(JSON.stringify({
         version: 1,
         ok: true,
@@ -462,8 +484,8 @@ export const ${prefix}Aspect = defineOperationAspect({
 
 async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     const kind = args.kind;
-    if (!kind || !["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice"].includes(kind)) {
-        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|aspect|resource|feature|slice)");
+    if (!kind || !["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "tx-command", "delivery-host"].includes(kind)) {
+        throw new ScaffoldError("SCAFFOLD_KIND_INVALID", "app generate requires --kind (module|command|query|controller|job|contract|aspect|resource|feature|slice|members|tx-command|delivery-host)");
     }
     for (const flag of ["dry_run", "force"] as const) {
         if (args[flag] !== undefined && typeof args[flag] !== "boolean") {
@@ -486,7 +508,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     if (registerIn === undefined && !existingModuleTarget
-        && (kind === "module" || kind === "resource" || kind === "feature" || kind === "slice")) {
+        && (kind === "module" || kind === "resource" || kind === "feature" || kind === "slice" || kind === "members" || kind === "tx-command")) {
         try {
             const project = await projectCompileConfig({ ...args, action: "check" });
             const inference = createInferencePlan(project.result.graph, {
@@ -509,7 +531,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     let moduleName = args.module;
-    if (moduleName === undefined && !["module", "resource", "feature", "slice"].includes(kind)) {
+    if (moduleName === undefined && !["module", "resource", "feature", "slice", "members", "tx-command"].includes(kind)) {
         try {
             const project = await projectCompileConfig({ ...args, action: "check" });
             const inference = createInferencePlan(project.result.graph, {
@@ -529,17 +551,26 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         }
     }
     if (dir !== ".") scaffoldPath(root, dir);
-    if (registerIn !== undefined && kind !== "resource" && kind !== "module" && kind !== "feature" && kind !== "slice") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in is only supported for a new module, resource, feature or slice");
+    if (registerIn !== undefined && kind !== "resource" && kind !== "module" && kind !== "feature" && kind !== "slice" && kind !== "members" && kind !== "tx-command") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in is only supported for a new module, resource, feature, slice, members or tx-command");
     }
-    if ((kind === "resource" || kind === "feature" || kind === "slice") && (args.force || args.module !== undefined)) {
+    if ((kind === "resource" || kind === "feature" || kind === "slice" || kind === "members" || kind === "tx-command") && (args.force || args.module !== undefined)) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", `${kind} creates its own module; use --name and optionally --register-in, never --force or --module`);
     }
-    if (kind !== "feature" && kind !== "slice" && (args.permission !== undefined || args.read_permission !== undefined || args.rpc !== undefined)) {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--permission, --read-permission and --rpc are only supported for feature or slice generation");
+    if (kind !== "feature" && kind !== "slice" && kind !== "members" && kind !== "tx-command" && (args.permission !== undefined || args.read_permission !== undefined || args.rpc !== undefined)) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--permission, --read-permission and --rpc are only supported for feature, slice, members or tx-command generation");
     }
-    if (kind !== "slice" && (args.model !== undefined || args.ops !== undefined || args.zmodel !== undefined)) {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--model, --ops and --zmodel are only supported for slice generation");
+    if (kind !== "slice" && kind !== "tx-command" && args.zmodel !== undefined) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--zmodel is only supported for slice or tx-command generation");
+    }
+    if (kind !== "slice" && (args.model !== undefined || args.ops !== undefined || args.storage_bucket !== undefined || args.with_relations !== undefined)) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--model, --ops, --storage-bucket and --with-relations are only supported for slice generation");
+    }
+    if (kind !== "tx-command" && args.models !== undefined) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--models is only supported for tx-command generation");
+    }
+    if (args.frontend !== undefined && kind !== "slice" && kind !== "members") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--frontend is only supported for slice or members generation");
     }
     const featureGovernance = kind === "feature" ? {
         permission: requireFeatureCapability(args.permission, "permission"),
@@ -581,11 +612,129 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
             ...(readPermission ? { readPermission } : {}),
             ...(rpc ? { rpc } : {}),
             ...(args.ops !== undefined ? { ops: parseSliceOperations(args.ops) } : {}),
+            ...(args.frontend !== undefined ? { frontend: args.frontend } : {}),
+            ...(args.storage_bucket?.trim() ? { storageBucket: args.storage_bucket.trim() } : {}),
+            ...(args.with_relations === true ? { withRelations: true } : {}),
         });
         modulePath = slice.modulePath;
         moduleSymbol = slice.moduleSymbol;
         registerModuleName = slice.slug;
         for (const file of slice.files) {
+            writes.push({
+                path: file.path,
+                content: file.content,
+                ...(file.overwrite ? { overwrite: true } : {}),
+            });
+        }
+        const registryRel = "web/src/features/registry.ts";
+        if (slice.frontendPanelPath && existsSync(scaffoldPath(root, registryRel))) {
+            const panelFramework = args.frontend !== undefined && args.frontend !== "none"
+                ? args.frontend
+                : detectProjectFrontendFramework(root);
+            if (panelFramework !== "none") {
+                const registryTarget = scaffoldPath(root, registryRel);
+                const originalRegistry = await readFile(registryTarget, "utf8");
+                const updatedRegistry = syncSliceFrontendRegistry(originalRegistry, {
+                    slug: slice.slug,
+                    className: slice.className,
+                    title: slice.modelName,
+                    framework: panelFramework,
+                });
+                if (updatedRegistry !== null) {
+                    writes.push({
+                        path: registryRel,
+                        content: updatedRegistry,
+                        expected: originalRegistry,
+                    });
+                }
+            }
+        }
+        if (existsSync(scaffoldPath(root, "supacloud.config.ts"))) {
+            const configTarget = scaffoldPath(root, "supacloud.config.ts");
+            const originalConfig = await readFile(configTarget, "utf8");
+            const updatedConfig = syncSliceSupacloudConfig(originalConfig, {
+                zmodelPath: args.zmodel?.trim() || "zenstack/schema.zmodel",
+                ...(rpc ? { rpc } : {}),
+            });
+            if (updatedConfig !== null) {
+                writes.push({
+                    path: "supacloud.config.ts",
+                    content: updatedConfig,
+                    expected: originalConfig,
+                });
+            }
+        }
+        if (existsSync(scaffoldPath(root, "supabase/db/modules.ts"))) {
+            const modulesTarget = scaffoldPath(root, "supabase/db/modules.ts");
+            const originalModules = await readFile(modulesTarget, "utf8");
+            const updatedModules = syncSliceDbModulesContent(originalModules, slice.modelSchema, slice.modelTable);
+            if (updatedModules !== null) {
+                writes.push({
+                    path: "supabase/db/modules.ts",
+                    content: updatedModules,
+                    expected: originalModules,
+                });
+            }
+        }
+    } else if (kind === "members") {
+        const members = buildMembersScaffold({
+            root,
+            ...(args.dir ? { dir: args.dir } : {}),
+            ...(args.permission?.trim() ? { permission: requireFeatureCapability(args.permission, "permission") } : {}),
+            ...(args.frontend !== undefined ? { frontend: args.frontend } : {}),
+        });
+        modulePath = members.modulePath;
+        moduleSymbol = members.moduleSymbol;
+        registerModuleName = members.slug;
+        for (const file of members.files) {
+            writes.push({ path: file.path, content: file.content });
+        }
+        const registryRel = "web/src/features/registry.ts";
+        if (members.frontendPanelPath && existsSync(scaffoldPath(root, registryRel))) {
+            const panelFramework = args.frontend !== undefined && args.frontend !== "none"
+                ? args.frontend
+                : detectProjectFrontendFramework(root);
+            if (panelFramework !== "none") {
+                const registryTarget = scaffoldPath(root, registryRel);
+                const originalRegistry = await readFile(registryTarget, "utf8");
+                const updatedRegistry = syncSliceFrontendRegistry(originalRegistry, {
+                    slug: members.slug,
+                    className: members.className,
+                    title: "Members & RBAC",
+                    framework: panelFramework,
+                });
+                if (updatedRegistry !== null) {
+                    writes.push({ path: registryRel, content: updatedRegistry, expected: originalRegistry });
+                }
+            }
+        }
+        if (existsSync(scaffoldPath(root, "supabase/db/modules.ts"))) {
+            const modulesTarget = scaffoldPath(root, "supabase/db/modules.ts");
+            const originalModules = await readFile(modulesTarget, "utf8");
+            const updatedModules = syncSliceDbModulesContent(originalModules, members.modelSchema, members.modelTable);
+            if (updatedModules !== null) {
+                writes.push({ path: "supabase/db/modules.ts", content: updatedModules, expected: originalModules });
+            }
+        }
+    } else if (kind === "tx-command") {
+        const name = requireIdentifier(args.name, "name");
+        const models = parseTxCommandModels(args.models);
+        const permission = requireFeatureCapability(args.permission, "permission");
+        const rpc = args.rpc !== undefined ? requireFeatureCapability(args.rpc, "rpc") : undefined;
+        const txCmd = await buildTxCommandScaffold({
+            root,
+            name,
+            models,
+            permission,
+            ...(rpc ? { rpc } : {}),
+            ...(args.dir ? { dir: args.dir } : {}),
+            ...(args.out_dir ? { outDir: args.out_dir } : {}),
+            ...(args.zmodel?.trim() ? { zmodelPath: args.zmodel.trim() } : {}),
+        });
+        modulePath = txCmd.modulePath;
+        moduleSymbol = txCmd.moduleSymbol;
+        registerModuleName = txCmd.slug;
+        for (const file of txCmd.files) {
             writes.push({
                 path: file.path,
                 content: file.content,
@@ -633,6 +782,13 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
                 writes.push({ path: join(dir, name, file).replaceAll("\\", "/"), content });
             }
         }
+    } else if (kind === "delivery-host") {
+        const hostName = args.name?.trim() || "app";
+        writes.push({
+            path: "src/delivery-host.ts",
+            content: deliveryHostScaffold(hostName),
+            overwrite: args.force === true,
+        });
     } else {
         if (!moduleName?.trim()) {
             throw new ScaffoldError("SCAFFOLD_MODULE_REQUIRED", "app generate requires --module; no unique top-level module was inferred");
@@ -679,6 +835,29 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     }
     const plan = await planScaffoldWrites(root, writes);
     if (!args.dry_run) await applyScaffoldWrites(plan);
+    let sliceCompile: { ok: boolean; written: string[]; errorCount: number } | undefined;
+    if ((kind === "slice" || kind === "members" || kind === "tx-command") && !args.dry_run && existsSync(join(root, "node_modules"))) {
+        const loadedConfig = await loadSupacloudConfig(root);
+        const defaults = resolveSupacloudConfig(loadedConfig, root);
+        const configuredRoot = sourceRoot(args, root, loadedConfig.root);
+        const include = parseInclude(args.include) ?? loadedConfig.include;
+        const compileResult = await compileProject({
+            ...compileOptionsFromConfig({
+                ...loadedConfig,
+                ...(configuredRoot === undefined ? {} : { root: configuredRoot }),
+                outDir: args.out_dir ? resolve(root, args.out_dir) : defaults.outDir,
+                ...(include === undefined ? {} : { include }),
+                strict: args.strict ?? loadedConfig.strict ?? false,
+            }, root),
+            writeOnError: false,
+        });
+        const errorCount = compileResult.diagnostics.filter((diagnostic) => diagnostic.severity === "error").length;
+        sliceCompile = {
+            ok: errorCount === 0,
+            written: compileResult.written.map((filePath) => relative(plan.root, filePath).replaceAll("\\", "/")),
+            errorCount,
+        };
+    }
     const changes = plan.writes.map((write) => ({
         path: write.path.replaceAll("\\", "/"),
         action: write.before ? "overwritten" : "created",
@@ -690,10 +869,16 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     };
     if (args.format === "json") return textResult(JSON.stringify({
         version: 1, ok: true, kind, root: plan.root, written: !args.dry_run, changes,
+        ...(sliceCompile ? { compiled: sliceCompile } : {}),
         ...(Object.keys(inferenceEvidence).length > 0 ? { inference: inferenceEvidence } : {}),
     }, null, 2));
     const lines = changes.map((change) => `${args.dry_run ? "PREVIEW" : "✅"} ${change.action}: ${join(plan.root, change.path)}`);
     if (args.dry_run) lines.push("No files written. Omit --dry-run to apply this generation.");
+    if (sliceCompile) {
+        lines.push(sliceCompile.ok
+            ? `Compiled generated artifacts (${sliceCompile.written.length} updated).`
+            : `Auto-compile reported ${sliceCompile.errorCount} error(s); run \`supacloud app check\` to inspect.`);
+    }
     if (inferredRegistration) lines.push(`Inferred registration: ${inferredRegistration.target} (${inferredRegistration.evidence.join("; ")}).`);
     if (inferredModule) lines.push(`Inferred module: ${inferredModule.name} (${inferredModule.evidence.join("; ")}).`);
     if (kind === "resource") lines.push(
@@ -712,6 +897,18 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
         "Review db/migration-candidates/<slice>.sql and move it into supabase/migrations/ before applying.",
         "Run app compile, app check --format json and your generated slice test.",
     );
+    if (kind === "members") lines.push(
+        `Tenant members & RBAC feature ${args.dry_run ? "planned" : "created"} (contracts/commands/module/test + RLS candidate + web panel).`,
+        "Promote db/migration-candidates/tenant_memberships.sql and run `supacloud app compile` + `bun test src/features/members/members.test.ts`.",
+    );
+    if (kind === "tx-command") lines.push(
+        `Atomic cross-model transaction command ${args.dry_run ? "planned" : "created"} (contracts/commands/module/test + updated generated/models.schema.ts & tx.ts).`,
+        "Run `supacloud app compile`, `supacloud app check --format json` and your generated tx-command test.",
+    );
+    if (kind === "delivery-host") lines.push(
+        `Managed PostgreSQL delivery host ${args.dry_run ? "planned" : "created"} at src/delivery-host.ts.`,
+        "Install @supacloud/db-zenstack + zenstack, run `bunx zenstack generate`, and provide a non-superuser DATABASE_URL role.",
+    );
     if (contractName) {
         const prefix = pascalName(contractName);
         lines.push("", "Next, bind the contract to a route so the compiler can check route/schema drift:",
@@ -719,6 +916,28 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
             `  @Post("/", { body: ${prefix}Body, responses: { 200: ${prefix}Response } })`,
             "Fill in the schema fields and reuse them in command decoders; never widen them to unknown.");
     }
+    return textResult(lines.join("\n"));
+}
+
+async function runGraduate(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const result = await graduateAppProject({
+        root,
+        ...(args.target?.trim() ? { target: args.target.trim() } : {}),
+        dryRun: args.dry_run === true,
+        force: args.force === true,
+        promoteCandidates: args.promote_candidates === true,
+    });
+    if (args.format === "json") {
+        return textResult(JSON.stringify(result, null, 2));
+    }
+    const lines = [
+        `App graduation (${result.target})${result.dryRun ? " [dry-run]" : ""}:`,
+        ...(result.written.length > 0 ? result.written.map((file) => `- ${result.dryRun ? "would write" : "wrote"}: ${file}`) : ["- No changes required."]),
+        ...(result.warnings.length > 0 ? ["Warnings:", ...result.warnings.map((w) => `  ! ${w}`)] : []),
+        "Next steps:",
+        ...result.nextSteps.map((step) => `  $ ${step}`),
+    ];
     return textResult(lines.join("\n"));
 }
 
@@ -1917,6 +2136,37 @@ async function runSqlPrepare(args: AppToolArguments): Promise<ToolResult> {
     }
 }
 
+async function runSchemaDiff(args: AppToolArguments): Promise<ToolResult> {
+    const root = resolve(args.root || process.cwd());
+    const result = await computeZModelSchemaDiff({
+        root,
+        ...(args.zmodel?.trim() ? { zmodelPath: args.zmodel.trim() } : {}),
+        ...(args.migrations_dir?.trim() ? { migrationsDir: args.migrations_dir.trim() } : {}),
+        ...(args.out_file?.trim() ? { outFile: args.out_file.trim() } : {}),
+        write: args.write === true,
+    });
+    if (args.format === "json") {
+        return textResult(JSON.stringify(result, null, 2));
+    }
+    if (!result.hasChanges && result.reviewWarnings.length === 0) {
+        return textResult(`No ZModel schema drift between ${result.zmodelPath} and ${result.migrationsDir}.`);
+    }
+    const lines = [
+        `ZModel schema diff (${result.zmodelPath} vs ${result.migrationsDir}):`,
+        ...(result.addedTables.length > 0 ? [`- Added tables: ${result.addedTables.join(", ")}`] : []),
+        ...(result.addedColumns.length > 0 ? [`- Added columns: ${result.addedColumns.join(", ")}`] : []),
+        ...(result.addedPolicies.length > 0 ? [`- Added policies: ${result.addedPolicies.join(", ")}`] : []),
+        ...(result.addedIndexes.length > 0 ? [`- Added indexes: ${result.addedIndexes.join(", ")}`] : []),
+        ...(result.addedForeignKeys.length > 0 ? [`- Added foreign keys: ${result.addedForeignKeys.join(", ")}`] : []),
+        ...(result.reviewWarnings.length > 0 ? [`- Review warnings:\n${result.reviewWarnings.map((w) => `  * ${w}`).join("\n")}`] : []),
+        ...(result.writtenFile ? [`Wrote forward migration: ${result.writtenFile}`] : ["Preview only; re-run with --write to emit migration file."]),
+    ];
+    if (result.sql) {
+        lines.push("", result.sql.trimEnd());
+    }
+    return textResult(lines.join("\n"));
+}
+
 function projectRelativePath(root: string, path: string): string | undefined {
     const value = relative(root, path).replaceAll("\\", "/");
     return value === ".." || value.startsWith("../") || value.startsWith("/") ? undefined : value;
@@ -1965,7 +2215,18 @@ function moduleOwnsChangedPath(
         ...(module.featureSpec?.file ? [module.featureSpec.file] : []),
         ...(graph.moduleHandlerFiles?.[module.name] ?? []),
     ].map((file) => resolve(sourceDir, file));
-    return files.some((file) => changed === file);
+    if (files.some((file) => changed === file)) return true;
+
+    const stripTsExt = (filePath: string) => filePath.replace(/\.(?:[cm]?tsx?|jsx?)$/, "");
+    const changedNoExt = stripTsExt(changed);
+    const schemaImports = [
+        ...module.controllers.flatMap((controller) => Object.values(controller.schemaImports ?? {})),
+        ...(module.jobs ?? []).flatMap((job) => Object.values(job.schemaImports ?? {})),
+    ];
+    return schemaImports.some((specifier) => {
+        const resolved = resolve(sourceDir, specifier);
+        return resolved === changed || stripTsExt(resolved) === changedNoExt;
+    });
 }
 
 async function runFocusedVerificationTests(root: string, tests: string[]): Promise<{
@@ -2754,8 +3015,11 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
             throw new Error("Execution context requires app context, --target, --events, --request-id and --format json; --write is not supported");
         }
     }
-    if ((request.dry_run !== undefined || request.register_in !== undefined) && request.action !== "generate") {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--dry-run and --register-in apply only to app generate");
+    if (request.register_in !== undefined && request.action !== "generate") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--register-in applies only to app generate");
+    }
+    if (request.dry_run !== undefined && request.action !== "generate" && request.action !== "graduate") {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--dry-run applies only to app generate or app graduate");
     }
     if (request.database_url !== undefined && request.action !== "dev" && request.action !== "watch") {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--database-url applies only to app dev --profile integration");
@@ -2863,6 +3127,8 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "client-sdk": return runClientSdk(request);
         case "contract-diff": return runContractDiff(request);
         case "sql-prepare": return runSqlPrepare(request);
+        case "schema-diff": return runSchemaDiff(request);
+        case "graduate": return runGraduate(request);
         default:
             return textResult(`Unknown app action: ${String(request.action)}`, true);
     }
@@ -2874,20 +3140,27 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff", "sql-prepare",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "upgrade", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "graduate",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
-            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice"]), "[generate] Scaffold kind"),
-            template: optional(stringEnum(["minimal", "client", "command", "model-command", "fullstack", "app"]), "[init] minimal (default) is the compiler/Effect stack; client is @supabase/supabase-js only; fullstack is React + Vite + Auth UI + RLS + AppHost; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
+            kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
+            template: optional(stringEnum(["minimal", "client", "command", "model-command", "fullstack", "app"]), "[init] minimal (default) is the compiler/Effect + Vite frontend full-stack starter; client is @supabase/supabase-js only; fullstack is UI + Auth + RLS + AppHost; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
+            frontend: optional(stringEnum([...FRONTEND_FRAMEWORKS]), "[init/generate slice/members] Frontend framework (react | vue | svelte | none)"),
             name: optional(Type.String(), "[init/generate] Project or object name"),
             model: optional(Type.String(), "[generate slice] ZenStack model name from zenstack/schema.zmodel"),
-            ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,approve)"),
-            zmodel: optional(Type.String(), "[generate slice] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
+            models: optional(Type.String(), "[generate tx-command] Comma-separated participating ZModel names (at least 2)"),
+            ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,update,delete,approve)"),
+            storage_bucket: optional(Type.String(), "[generate slice] Optional private Storage bucket name to create with tenant/owner RLS + signed upload UI"),
+            with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
+            promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
+            zmodel: optional(Type.String(), "[generate slice/schema-diff] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
+            migrations_dir: optional(Type.String(), "[schema-diff] Migrations directory (default: supabase/migrations)"),
+            out_file: optional(Type.String(), "[schema-diff] Explicit relative SQL output path when --write is set"),
             module: optional(Type.String(), "[generate] Target feature module; inferred when the project has one top-level module"),
-            permission: optional(Type.String(), "[generate feature] Explicit approval permission; not inferred from name"),
-            read_permission: optional(Type.String(), "[generate feature] Explicit read permission; not inferred from name"),
-            rpc: optional(Type.String(), "[generate feature] Explicit durable RPC capability; must be registered by the host"),
+            permission: optional(Type.String(), "[generate feature/slice] Explicit approval permission; not inferred from name"),
+            read_permission: optional(Type.String(), "[generate feature/slice] Explicit read permission; not inferred from name"),
+            rpc: optional(Type.String(), "[generate feature/slice] Explicit durable RPC capability; must be registered by the host"),
             database_source: optional(Type.String(), "[generate feature] Project-relative database source path"),
             database_table: optional(Type.String(), "[generate feature] Schema-qualified table owned by the feature"),
             database_type: optional(Type.String(), "[generate feature] Exported row type derived from the database source"),
@@ -2937,7 +3210,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
     );
 }
 
-const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix"] as const;
+const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix", "schema-diff", "graduate"] as const;
 
 /**
  * Promotes the single-entry development verbs to top-level commands so an AI or
@@ -2946,15 +3219,23 @@ const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "e
  */
 export function registerAppAliases(server: ToolServer): void {
     const schema: ToolSchema = {
-        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice"]), "[generate] Scaffold kind"),
+        kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
         name: optional(Type.String(), "[generate] Object name"),
         model: optional(Type.String(), "[generate slice] ZenStack model name from zenstack/schema.zmodel"),
-        ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,approve)"),
-        zmodel: optional(Type.String(), "[generate slice] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
+        models: optional(Type.String(), "[generate tx-command] Comma-separated participating ZModel names (at least 2)"),
+        ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,update,delete,approve)"),
+        storage_bucket: optional(Type.String(), "[generate slice] Optional private Storage bucket name to create with tenant/owner RLS + signed upload UI"),
+        with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
+        promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
+        "promote-candidates": optional(Type.Boolean(), "[graduate] CLI alias of promote_candidates"),
+        zmodel: optional(Type.String(), "[generate slice/schema-diff] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
+        migrations_dir: optional(Type.String(), "[schema-diff] Migrations directory (default: supabase/migrations)"),
+        out_file: optional(Type.String(), "[schema-diff] Explicit relative SQL output path when --write is set"),
+        frontend: optional(stringEnum([...FRONTEND_FRAMEWORKS]), "[generate slice] Frontend UI panel framework override (react | vue | svelte | none)"),
         module: optional(Type.String(), "[generate] Target feature module"),
-        permission: optional(Type.String(), "[generate feature] Explicit approval permission; not inferred from name"),
-        read_permission: optional(Type.String(), "[generate feature] Explicit read permission; not inferred from name"),
-        rpc: optional(Type.String(), "[generate feature] Explicit durable RPC capability; must be registered by the host"),
+        permission: optional(Type.String(), "[generate feature/slice] Explicit approval permission; not inferred from name"),
+        read_permission: optional(Type.String(), "[generate feature/slice] Explicit read permission; not inferred from name"),
+        rpc: optional(Type.String(), "[generate feature/slice] Explicit durable RPC capability; must be registered by the host"),
         database_source: optional(Type.String(), "[generate feature] Project-relative database source path"),
         database_table: optional(Type.String(), "[generate feature] Schema-qualified table owned by the feature"),
         database_type: optional(Type.String(), "[generate feature] Exported row type derived from the database source"),

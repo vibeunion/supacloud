@@ -2,8 +2,15 @@ use crate::authorize;
 use crate::broadcast::{
     next_connection_id, ChannelHub, PostgresChangeSubscription, TopicSubscriptionConfig,
 };
+use crate::crdt::{
+    api_apply_update, api_compact_room, api_get_room, api_list_rooms, crdt_ws_handler, CrdtRoomHub,
+};
 use crate::postgres::PostgresListenerManager;
 use crate::protocol::PhoenixV2Message;
+use crate::shape_stream::{
+    api_ingest_shape, api_list_shapes, api_pull_shape, api_register_shape, shape_ws_handler,
+    ShapeStreamHub,
+};
 use crate::subscriptions::{self, ChangeSpec};
 use crate::tenant::{TenantConfig, TenantRegistry};
 use axum::{
@@ -31,6 +38,8 @@ pub struct AppState {
     pub registry: Arc<TenantRegistry>,
     pub hub: Arc<ChannelHub>,
     pub pg_manager: Arc<PostgresListenerManager>,
+    pub crdt_hub: Arc<CrdtRoomHub>,
+    pub shape_hub: Arc<ShapeStreamHub>,
     pub control_token: String,
 }
 
@@ -87,6 +96,25 @@ pub fn create_router(state: AppState) -> Router {
             get(get_tenant).put(update_tenant).delete(delete_tenant),
         )
         .route("/api/tenants/{id}/cdc", post(ingest_cdc))
+        .route("/api/tenants/{id}/crdt/rooms", get(api_list_rooms))
+        .route("/api/tenants/{id}/crdt/rooms/{room}", get(api_get_room))
+        .route(
+            "/api/tenants/{id}/crdt/rooms/{room}/updates",
+            post(api_apply_update),
+        )
+        .route(
+            "/api/tenants/{id}/crdt/rooms/{room}/compact",
+            post(api_compact_room),
+        )
+        .route(
+            "/api/tenants/{id}/shapes",
+            post(api_register_shape).get(api_list_shapes),
+        )
+        .route(
+            "/api/tenants/{id}/shapes/{shape}/ingest",
+            post(api_ingest_shape),
+        )
+        .route("/api/tenants/{id}/shapes/{shape}/pull", get(api_pull_shape))
         .route("/api/broadcast", post(api_broadcast))
         .route_layer(from_fn_with_state(state.clone(), require_control_token));
 
@@ -98,6 +126,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/metrics", get(metrics))
         .route("/socket/websocket", get(ws_handler))
         .route("/realtime/v1/websocket", get(ws_handler))
+        .route("/realtime/v1/crdt/{tenant}/{room}", get(crdt_ws_handler))
+        .route(
+            "/realtime/v1/shapes/{tenant}/{shape}",
+            get(shape_ws_handler),
+        )
         .merge(control)
         .layer(cors)
         .layer(TraceLayer::new_for_http())
@@ -111,6 +144,8 @@ async fn health_check(State(state): State<AppState>) -> impl IntoResponse {
         "version": env!("CARGO_PKG_VERSION"),
         "connections": state.hub.connection_count(),
         "topics": state.hub.topic_count(),
+        "crdt_rooms": state.crdt_hub.room_count(),
+        "shape_streams": state.shape_hub.stream_count(),
     }))
 }
 
@@ -121,9 +156,17 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
          supacloud_realtime_connections {}\n\
          # HELP supacloud_realtime_topics Current active topics\n\
          # TYPE supacloud_realtime_topics gauge\n\
-         supacloud_realtime_topics {}\n",
+         supacloud_realtime_topics {}\n\
+         # HELP supacloud_realtime_crdt_rooms Current active CRDT rooms\n\
+         # TYPE supacloud_realtime_crdt_rooms gauge\n\
+         supacloud_realtime_crdt_rooms {}\n\
+         # HELP supacloud_realtime_shape_streams Current active local-first shape streams\n\
+         # TYPE supacloud_realtime_shape_streams gauge\n\
+         supacloud_realtime_shape_streams {}\n",
         state.hub.connection_count(),
-        state.hub.topic_count()
+        state.hub.topic_count(),
+        state.crdt_hub.room_count(),
+        state.shape_hub.stream_count()
     )
 }
 
@@ -931,6 +974,8 @@ mod tests {
             registry: TenantRegistry::new(None),
             hub: hub.clone(),
             pg_manager: PostgresListenerManager::new(hub),
+            crdt_hub: CrdtRoomHub::new(),
+            shape_hub: ShapeStreamHub::new(),
             control_token: "control".into(),
         };
         handle_client_message(&state, "tenant", "conn", parsed).await;
@@ -978,6 +1023,8 @@ mod tests {
             registry,
             hub: hub.clone(),
             pg_manager: PostgresListenerManager::new(hub),
+            crdt_hub: CrdtRoomHub::new(),
+            shape_hub: ShapeStreamHub::new(),
             control_token: "control".into(),
         };
 

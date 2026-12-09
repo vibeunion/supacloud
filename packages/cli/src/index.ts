@@ -22,6 +22,7 @@ import { registerFrontendTools } from "./shared/tools/frontend-tools";
 import { registerApplicationTools } from "./shared/tools/application-tools";
 import { logsToolSchema, registerLogsShortcutTool, registerUserProjectCliTools } from "./shared/tools/project-cli-tools";
 import { registerQueueTools } from "./shared/tools/queue-tools";
+import { registerPlatformServicesTools } from "./shared/tools/platform-services-tools";
 import { registerGatewayTools } from "./shared/tools/gateway-tools";
 import { registerBranchTools } from "./shared/tools/branch-tools";
 import { registerSupabaseCliTools } from "./shared/tools/supabase-cli-tools";
@@ -414,7 +415,12 @@ EXAMPLES
   ${preferredCommand} ai install_skill --dry_run
   ${preferredCommand} mcp config --local
   ${preferredCommand} mcp serve --project-dir . --lite-url http://127.0.0.1:54321
-  ${preferredCommand} app init --name my-service
+  ${preferredCommand} app init --name my-service --frontend react
+  ${preferredCommand} app generate --kind slice --model Item --permission items:approve --ops list,detail,create,update,delete,approve --storage-bucket attachments --with-relations
+  ${preferredCommand} app generate --kind members --permission members:manage --register-in src/app.module.ts
+  ${preferredCommand} app generate --kind delivery-host --name my-service
+  ${preferredCommand} app graduate --target managed-pg
+  ${preferredCommand} app schema-diff --root . --zmodel zenstack/schema.zmodel
   ${preferredCommand} app generate --kind module --name billing
   ${preferredCommand} app generate --kind command --module billing --name issue-invoice
   ${preferredCommand} app generate --kind job --module billing --name sync-orders
@@ -808,6 +814,9 @@ function createCliTools(
     assign(captureTools((server) => registerQueueTools(server, http, {
         projectRef: context.projectRef || undefined,
     })));
+    assign(captureTools((server) => registerPlatformServicesTools(server, http, {
+        projectRef: context.projectRef || undefined,
+    })));
     assign(captureTools((server) => registerGraduationTools(server, {
         http,
         projectRef,
@@ -837,6 +846,7 @@ const MANAGEMENT_INTERACTIVE_COMMANDS = new Set([
     "gateway",
     "branch",
     "queue",
+    "services",
     "applications",
     "remote-dev",
 ]);

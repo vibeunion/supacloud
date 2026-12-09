@@ -2,7 +2,8 @@ import * as ts from "@supacloud/db/typescript";
 import type { EmittedPolicyRls } from "@supacloud/db/source-contracts";
 import type { EnvSchemaConfig } from "./architecture-governance";
 import type { DataCatalogDocument } from "./data-catalog";
-import type { ApplicationGraph } from "./types";
+import type { ApplicationGraph, CommandNode } from "./types";
+import { camelName, isRequestContextToken, relativeImportPath } from "./util";
 
 export interface GenerateGraphqlSdlOptions {
   /** Target PostgreSQL data-plane role documented on the SDL boundary. */
@@ -851,7 +852,8 @@ export function generateEnvModule(envSchema: EnvSchemaConfig): string {
     const valueType = rule.enum && rule.enum.length > 0
       ? rule.enum.map((v) => JSON.stringify(v)).join(" | ")
       : "string";
-    lines.push(`  readonly ${key}${rule.required === true ? "" : "?"}: ${valueType};`);
+    const fieldType = rule.required === true ? valueType : `${valueType} | undefined`;
+    lines.push(`  readonly ${key}${rule.required === true ? "" : "?"}: ${fieldType};`);
   }
   lines.push("}");
   lines.push("");
@@ -889,12 +891,16 @@ export function generateEnvModule(envSchema: EnvSchemaConfig): string {
   lines.push("}");
   lines.push("");
   lines.push("export function readEnv(source: Readonly<Record<string, string | undefined>> = process.env): GeneratedEnv {");
-  lines.push("  const out: Record<string, string | undefined> = {};");
-  lines.push("  for (const key of Object.keys(ENV_RULES)) {");
-  lines.push("    const val = readOneEnv(key, source);");
-  lines.push("    if (val !== undefined) out[key] = val;");
-  lines.push("  }");
-  lines.push("  return out as GeneratedEnv;");
+  lines.push("  return {");
+  for (const key of keys) {
+    const rule = envSchema[key]!;
+    if (rule.required === true) {
+      lines.push(`    ${key}: readOneEnv(${JSON.stringify(key)}, source) as NonNullable<GeneratedEnv[${JSON.stringify(key)}]>,`);
+    } else {
+      lines.push(`    ${key}: readOneEnv(${JSON.stringify(key)}, source) as GeneratedEnv[${JSON.stringify(key)}],`);
+    }
+  }
+  lines.push("  };");
   lines.push("}");
   lines.push("");
   lines.push("export const env: GeneratedEnv = {");
@@ -932,6 +938,7 @@ export function generateFeatureManifestFromGraph(graph: ApplicationGraph): strin
         command: route.command ?? null,
         idempotency: route.idempotency ?? null,
         tags: [...(route.tags ?? [])],
+        invalidateTags: [...(route.invalidateTags ?? [])],
       })),
     })),
     commands: mod.commands.map((cmd) => ({
@@ -958,11 +965,15 @@ export function generateFeatureManifestFromGraph(graph: ApplicationGraph): strin
   }));
 
   const routeTags = new Map<string, readonly string[]>();
+  const routeInvalidateTags = new Map<string, readonly string[]>();
   for (const mod of modules) {
     for (const ctrl of mod.controllers) {
       for (const route of ctrl.routes) {
         if (route.tags.length > 0) {
           routeTags.set(`${route.method} ${ctrl.path}${route.path}`, route.tags);
+        }
+        if (route.invalidateTags.length > 0) {
+          routeInvalidateTags.set(`${route.method} ${ctrl.path}${route.path}`, route.invalidateTags);
         }
       }
     }
@@ -975,5 +986,320 @@ export function generateFeatureManifestFromGraph(graph: ApplicationGraph): strin
     "",
     `export const FEATURE_ROUTE_TAGS = ${JSON.stringify(Object.fromEntries(routeTags), null, 2)} as const;`,
     "",
+    `export const FEATURE_ROUTE_INVALIDATE_TAGS = ${JSON.stringify(Object.fromEntries(routeInvalidateTags), null, 2)} as const;`,
+    "",
   ].join("\n");
+}
+
+function normalizeModelLookupKey(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function resolveSliceModel(
+  modelHint: string | undefined,
+  token: string,
+  models: readonly CatalogModel[],
+): CatalogModel | undefined {
+  if (models.length === 0) return undefined;
+  if (modelHint) {
+    const exact = models.find((m) => m.name === modelHint || m.name.toLowerCase() === modelHint.toLowerCase());
+    if (exact) return exact;
+  }
+  const tokenNorm = normalizeModelLookupKey(token);
+  const singularNorm = tokenNorm.endsWith("ies")
+    ? `${tokenNorm.slice(0, -3)}y`
+    : tokenNorm.endsWith("es")
+      ? tokenNorm.slice(0, -2)
+      : tokenNorm.endsWith("s")
+        ? tokenNorm.slice(0, -1)
+        : tokenNorm;
+  return models.find((m) => {
+    const nameNorm = normalizeModelLookupKey(m.name);
+    const tableNorm = normalizeModelLookupKey(m.table);
+    return nameNorm === tokenNorm || nameNorm === singularNorm || tableNorm === tokenNorm || tableNorm === singularNorm;
+  });
+}
+
+function resolveSliceCommandFile(rootDir: string, cmd: CommandNode, moduleFile: string): string | undefined {
+  if (cmd.file) return cmd.file.startsWith("/") ? cmd.file : `${rootDir.replace(/\/+$/, "")}/${cmd.file.replace(/^\.\//, "")}`;
+  if (!moduleFile) return undefined;
+  const fallback = moduleFile.replace(/\.module\.(ts|mts|js)$/, ".commands.$1");
+  return fallback.startsWith("/") ? fallback : `${rootDir.replace(/\/+$/, "")}/${fallback.replace(/^\.\//, "")}`;
+}
+
+/**
+ * Generates `generated/slices.ts` so `createLiteDevHost` can bind all ZModel-backed
+ * 3+1 feature slices automatically with zero manual host wiring.
+ */
+export function generateSlicesRegistryFromGraph(
+  graph: ApplicationGraph,
+  options: {
+    readonly rootDir: string;
+    readonly outDir: string;
+    readonly catalog?: DataCatalogDocument;
+  },
+): string {
+  const models = (options.catalog?.models ?? []).filter((m) => !m.ignored);
+  const externalSet = new Set(graph.externalTokens);
+  const slices: Array<{
+    moduleName: string;
+    token: string;
+    modelKey: string;
+    idField: string;
+    tenantScoped: boolean;
+    searchFields: string[];
+    sortableFields: string[];
+    createCmd?: { className: string; importPath: string };
+    updateCmd?: { className: string; importPath: string };
+    deleteCmd?: { className: string; importPath: string };
+    approveCmd?: { className: string; importPath: string };
+  }> = [];
+  const memberSlices: Array<{
+    moduleName: string;
+    token: string;
+    inviteCmd?: { className: string; importPath: string };
+    updateRoleCmd?: { className: string; importPath: string };
+    revokeCmd?: { className: string; importPath: string };
+  }> = [];
+  const txCommandSlices: Array<{
+    moduleName: string;
+    token: string;
+    commandCmd: { className: string; importPath: string };
+  }> = [];
+
+  for (const mod of [...graph.modules].sort((a, b) => a.name.localeCompare(b.name))) {
+    const sliceCtrl = mod.controllers.find((ctrl) =>
+      ctrl.deps.some((dep) => externalSet.has(dep) && !isRequestContextToken(dep)),
+    );
+    const inviteNode = mod.commands.find((cmd) => cmd.name === "members.invite" || cmd.className === "InviteMember");
+    const updateRoleNode = mod.commands.find((cmd) => cmd.name === "members.update_role" || cmd.className === "UpdateMemberRole");
+    const revokeNode = mod.commands.find((cmd) => cmd.name === "members.revoke" || cmd.className === "RevokeMember");
+    if (inviteNode || updateRoleNode || revokeNode) {
+      const rawMemberToken = sliceCtrl?.deps.find((dep) => externalSet.has(dep) && !isRequestContextToken(dep)) ?? "members.port";
+      const token = camelName(rawMemberToken);
+      const inviteAbs = inviteNode ? resolveSliceCommandFile(options.rootDir, inviteNode, mod.file) : undefined;
+      const updateRoleAbs = updateRoleNode ? resolveSliceCommandFile(options.rootDir, updateRoleNode, mod.file) : undefined;
+      const revokeAbs = revokeNode ? resolveSliceCommandFile(options.rootDir, revokeNode, mod.file) : undefined;
+      memberSlices.push({
+        moduleName: mod.name,
+        token,
+        ...(inviteNode && inviteAbs
+          ? { inviteCmd: { className: inviteNode.className, importPath: relativeImportPath(options.outDir, inviteAbs) } }
+          : {}),
+        ...(updateRoleNode && updateRoleAbs
+          ? { updateRoleCmd: { className: updateRoleNode.className, importPath: relativeImportPath(options.outDir, updateRoleAbs) } }
+          : {}),
+        ...(revokeNode && revokeAbs
+          ? { revokeCmd: { className: revokeNode.className, importPath: relativeImportPath(options.outDir, revokeAbs) } }
+          : {}),
+      });
+      continue;
+    }
+
+    const createNode = mod.commands.find((cmd) => cmd.name.endsWith(".create") || /^Create[A-Z]/.test(cmd.className));
+    const updateNode = mod.commands.find((cmd) => cmd.name.endsWith(".update") || /^Update[A-Z]/.test(cmd.className));
+    const deleteNode = mod.commands.find((cmd) => cmd.name.endsWith(".delete") || /^Delete[A-Z]/.test(cmd.className));
+    const approveNode = mod.commands.find((cmd) => cmd.name.endsWith(".approve") || /^Approve[A-Z]/.test(cmd.className));
+
+    if (!createNode && !updateNode && !deleteNode && !approveNode) {
+      const txExecNode = mod.commands.find((cmd) => cmd.name.endsWith(".execute"));
+      const rawTxToken = sliceCtrl?.deps.find((dep) => externalSet.has(dep) && !isRequestContextToken(dep));
+      if (txExecNode && rawTxToken) {
+        const txAbs = resolveSliceCommandFile(options.rootDir, txExecNode, mod.file);
+        if (txAbs) {
+          txCommandSlices.push({
+            moduleName: mod.name,
+            token: camelName(rawTxToken),
+            commandCmd: { className: txExecNode.className, importPath: relativeImportPath(options.outDir, txAbs) },
+          });
+          continue;
+        }
+      }
+      if (!sliceCtrl) continue;
+    }
+
+    const rawToken = sliceCtrl?.deps.find((dep) => externalSet.has(dep) && !isRequestContextToken(dep)) ?? mod.name;
+    const token = camelName(rawToken);
+    const hintClass = createNode?.className.replace(/^Create/, "")
+      ?? updateNode?.className.replace(/^Update/, "")
+      ?? deleteNode?.className.replace(/^Delete/, "")
+      ?? approveNode?.className.replace(/^Approve/, "");
+    const catalogModel = resolveSliceModel(hintClass, token, models);
+    if (!createNode && !updateNode && !deleteNode && !approveNode && !catalogModel) continue;
+
+    const modelName = catalogModel?.name ?? hintClass ?? token;
+    const modelKey = camelCaseModelName(modelName);
+    const idField = catalogModel?.fields.find((f) => f.id)?.name ?? "id";
+    const tenantScoped = catalogModel
+      ? catalogModel.fields.some((f) => f.name === "tenantId" || f.column === "tenant_id")
+      : true;
+
+    const searchFields = catalogModel
+      ? catalogModel.fields
+          .filter((f) => !f.ignored && f.kind !== "relation" && !f.array && f.typeName === "String" && !f.id && !["id", "tenantId", "ownerId", "tenant_id", "owner_id"].includes(f.name))
+          .map((f) => f.name)
+      : [];
+    const sortableFields = catalogModel
+      ? catalogModel.fields
+          .filter((f) => !f.ignored && f.kind !== "relation" && !f.array && f.typeName !== "Json" && f.typeName !== "Bytes")
+          .map((f) => f.name)
+      : [];
+
+    const createAbs = createNode ? resolveSliceCommandFile(options.rootDir, createNode, mod.file) : undefined;
+    const updateAbs = updateNode ? resolveSliceCommandFile(options.rootDir, updateNode, mod.file) : undefined;
+    const deleteAbs = deleteNode ? resolveSliceCommandFile(options.rootDir, deleteNode, mod.file) : undefined;
+    const approveAbs = approveNode ? resolveSliceCommandFile(options.rootDir, approveNode, mod.file) : undefined;
+
+    slices.push({
+      moduleName: mod.name,
+      token,
+      modelKey,
+      idField,
+      tenantScoped,
+      searchFields,
+      sortableFields,
+      ...(createNode && createAbs
+        ? { createCmd: { className: createNode.className, importPath: relativeImportPath(options.outDir, createAbs) } }
+        : {}),
+      ...(updateNode && updateAbs
+        ? { updateCmd: { className: updateNode.className, importPath: relativeImportPath(options.outDir, updateAbs) } }
+        : {}),
+      ...(deleteNode && deleteAbs
+        ? { deleteCmd: { className: deleteNode.className, importPath: relativeImportPath(options.outDir, deleteAbs) } }
+        : {}),
+      ...(approveNode && approveAbs
+        ? { approveCmd: { className: approveNode.className, importPath: relativeImportPath(options.outDir, approveAbs) } }
+        : {}),
+    });
+  }
+
+  if (slices.length === 0 && memberSlices.length === 0 && txCommandSlices.length === 0) {
+    return [
+      "// GENERATED BY @supacloud/compiler — do not edit",
+      "",
+      "export const GENERATED_SLICE_MODELS = [] as const;",
+      "export const GENERATED_SLICE_TOKENS = {} as const;",
+      "",
+      "export function createGeneratedSliceDeps(_bind?: unknown): Record<string, unknown> {",
+      "  return {};",
+      "}",
+      "",
+    ].join("\n");
+  }
+
+  const importsByFile = new Map<string, string[]>();
+  const addImport = (importPath: string, symbol: string) => {
+    const list = importsByFile.get(importPath) ?? [];
+    if (!list.includes(symbol)) list.push(symbol);
+    importsByFile.set(importPath, list);
+  };
+  for (const slice of slices) {
+    if (slice.createCmd) addImport(slice.createCmd.importPath, slice.createCmd.className);
+    if (slice.updateCmd) addImport(slice.updateCmd.importPath, slice.updateCmd.className);
+    if (slice.deleteCmd) addImport(slice.deleteCmd.importPath, slice.deleteCmd.className);
+    if (slice.approveCmd) addImport(slice.approveCmd.importPath, slice.approveCmd.className);
+  }
+  for (const mSlice of memberSlices) {
+    if (mSlice.inviteCmd) addImport(mSlice.inviteCmd.importPath, mSlice.inviteCmd.className);
+    if (mSlice.updateRoleCmd) addImport(mSlice.updateRoleCmd.importPath, mSlice.updateRoleCmd.className);
+    if (mSlice.revokeCmd) addImport(mSlice.revokeCmd.importPath, mSlice.revokeCmd.className);
+  }
+  for (const txSlice of txCommandSlices) {
+    addImport(txSlice.commandCmd.importPath, txSlice.commandCmd.className);
+  }
+
+  const elysiaImports = [
+    ...(slices.length > 0 ? ["createModelSlicePort"] : []),
+    ...(memberSlices.length > 0 ? ["createMembersSlicePort", "type MembersSliceCommandConstructor"] : []),
+    ...(txCommandSlices.length > 0 ? ["createTxCommandPort"] : []),
+    "type ModelHostContextBinding",
+    "type ModelHostPrincipal",
+    "type ModelSliceCommandConstructor",
+  ];
+
+  const lines: string[] = [
+    "// GENERATED BY @supacloud/compiler — do not edit",
+    "import {",
+    ...elysiaImports.map((sym) => `  ${sym},`),
+    "} from \"@supacloud/elysia\";",
+  ];
+  for (const [spec, symbols] of [...importsByFile.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    lines.push(`import { ${[...symbols].sort().join(", ")} } from ${JSON.stringify(spec)};`);
+  }
+  lines.push("");
+  const allTokens = [
+    ...slices.map((s) => s.token),
+    ...memberSlices.map((m) => m.token),
+    ...txCommandSlices.map((t) => t.token),
+  ];
+  lines.push(`export const GENERATED_SLICE_MODELS = [${allTokens.map((t) => JSON.stringify(t)).join(", ")}] as const;`);
+  const tokenMapEntries = [
+    ...slices.map((s) => `${JSON.stringify(s.moduleName)}: ${JSON.stringify(s.token)}`),
+    ...memberSlices.map((m) => `${JSON.stringify(m.moduleName)}: ${JSON.stringify(m.token)}`),
+    ...txCommandSlices.map((t) => `${JSON.stringify(t.moduleName)}: ${JSON.stringify(t.token)}`),
+  ];
+  lines.push(`export const GENERATED_SLICE_TOKENS = { ${tokenMapEntries.join(", ")} } as const;`);
+  lines.push("");
+  lines.push("export function createGeneratedSliceDeps(");
+  lines.push("  bind: (context: unknown) => Promise<ModelHostContextBinding<ModelHostPrincipal>>,");
+  lines.push("): Record<string, unknown> {");
+  lines.push("  return {");
+  for (const slice of slices) {
+    lines.push(`    ${JSON.stringify(slice.token)}: createModelSlicePort({`);
+    lines.push("      bind,");
+    lines.push(`      model: ${JSON.stringify(slice.modelKey)},`);
+    lines.push(`      idField: ${JSON.stringify(slice.idField)},`);
+    lines.push(`      tenantScoped: ${String(slice.tenantScoped)},`);
+    if (slice.searchFields.length > 0) {
+      lines.push(`      searchFields: [${slice.searchFields.map((f) => JSON.stringify(f)).join(", ")}],`);
+    }
+    if (slice.sortableFields.length > 0) {
+      lines.push(`      sortableFields: [${slice.sortableFields.map((f) => JSON.stringify(f)).join(", ")}],`);
+    }
+    if (slice.createCmd || slice.updateCmd || slice.deleteCmd || slice.approveCmd) {
+      lines.push("      commands: {");
+      if (slice.createCmd) {
+        lines.push(`        create: ${slice.createCmd.className} as unknown as ModelSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+      }
+      if (slice.updateCmd) {
+        lines.push(`        update: ${slice.updateCmd.className} as unknown as ModelSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+      }
+      if (slice.deleteCmd) {
+        lines.push(`        remove: ${slice.deleteCmd.className} as unknown as ModelSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+      }
+      if (slice.approveCmd) {
+        lines.push(`        approve: ${slice.approveCmd.className} as unknown as ModelSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+      }
+      lines.push("      },");
+    }
+    lines.push("    }),");
+  }
+  for (const mSlice of memberSlices) {
+    lines.push(`    ${JSON.stringify(mSlice.token)}: createMembersSlicePort({`);
+    lines.push("      bind,");
+    if (mSlice.inviteCmd || mSlice.updateRoleCmd || mSlice.revokeCmd) {
+      lines.push("      commands: {");
+      if (mSlice.inviteCmd) {
+        lines.push(`        invite: ${mSlice.inviteCmd.className} as unknown as MembersSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+      }
+      if (mSlice.updateRoleCmd) {
+        lines.push(`        updateRole: ${mSlice.updateRoleCmd.className} as unknown as MembersSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+      }
+      if (mSlice.revokeCmd) {
+        lines.push(`        revoke: ${mSlice.revokeCmd.className} as unknown as MembersSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+      }
+      lines.push("      },");
+    }
+    lines.push("    }),");
+  }
+  for (const txSlice of txCommandSlices) {
+    lines.push(`    ${JSON.stringify(txSlice.token)}: createTxCommandPort({`);
+    lines.push("      bind,");
+    lines.push(`      command: ${txSlice.commandCmd.className} as unknown as ModelSliceCommandConstructor<never, unknown, ModelHostPrincipal>,`);
+    lines.push("    }),");
+  }
+  lines.push("  };");
+  lines.push("}");
+  lines.push("");
+  return lines.join("\n");
 }

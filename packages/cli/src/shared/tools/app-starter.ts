@@ -12,6 +12,7 @@ import {
 } from "./app-starter-templates";
 import { modelCommandTemplateFiles } from "./app-model-command-starter";
 import { fullstackTemplateFiles } from "./app-fullstack-starter";
+import { resolveFrontendFramework, type FrontendFramework } from "./app-frontend-templates";
 import { STARTER_REVIEW_JOB, STARTER_REVIEW_JOB_TEST } from "./app-starter-review-job";
 import { STARTER_ATTACHMENT_POSTGRES, STARTER_ATTACHMENT_SCHEMA } from "./app-starter-attachments";
 import { STARTER_ATTACHMENT_WORKER, STARTER_ATTACHMENT_DELIVERY_WORKER } from "./app-starter-attachment-worker";
@@ -1009,8 +1010,9 @@ export async function initializeAppProject(options: {
     root?: string;
     name?: string;
     template?: StarterTemplateInput;
+    frontend?: FrontendFramework | string;
 }): Promise<{
-    root: string; name: string; files: string[]; template: StarterTemplate;
+    root: string; name: string; files: string[]; template: StarterTemplate; frontend: FrontendFramework;
 }> {
     const root = resolve(options.root ?? process.cwd());
     const name = options.name ?? basename(root);
@@ -1024,6 +1026,12 @@ export async function initializeAppProject(options: {
         throw new Error("app init requires an empty directory (an existing .git directory is allowed)");
     }
     const template = resolveStarterTemplate(options.template);
+    const defaultFrontend: FrontendFramework =
+        template === "minimal" || template === "fullstack" ? "react" : "none";
+    const frontend = resolveFrontendFramework(options.frontend, defaultFrontend);
+    if (template === "fullstack" && frontend === "none") {
+        throw new Error("--template fullstack requires --frontend react, vue, or svelte");
+    }
     const sdk = {
         "@supacloud/js": `^${sdkMetadata.version}`,
         "@supabase/supabase-js": sdkMetadata.peerDependencies["@supabase/supabase-js"],
@@ -1035,10 +1043,10 @@ export async function initializeAppProject(options: {
             case "model-command":
                 return modelCommandTemplateFiles(name, sdk);
             case "fullstack":
-                return fullstackTemplateFiles(name, sdk);
+                return fullstackTemplateFiles(name, sdk, frontend as "react" | "vue" | "svelte");
             case "minimal":
             case "client":
-                return appTemplateFiles(name, template, sdk);
+                return appTemplateFiles(name, template, sdk, frontend);
             default: {
                 const exhausted: never = template;
                 throw new Error(`Unknown app init template: ${String(exhausted)}`);
@@ -1050,5 +1058,5 @@ export async function initializeAppProject(options: {
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, content, { encoding: "utf8", flag: "wx" });
     }
-    return { root, name, files: Object.keys(files), template };
+    return { root, name, files: Object.keys(files), template, frontend };
 }

@@ -4,10 +4,62 @@ import { FunctionsHttpError } from "@supabase/supabase-js";
 import { SupaCloudWorkflowsClient } from "./workflows.js";
 import { SupaCloudCommandsClient } from "./commands.js";
 import { SupaCloudArtifactsClient } from "./artifacts.js";
+import {
+  SupaCloudRateLimitClient,
+  buildRateLimitHeaders,
+  createRateLimitResponse,
+  type RateLimitAlgorithm,
+  type SupaCloudRateLimitCheckInput,
+  type SupaCloudRateLimitResult,
+} from "./rate-limit.js";
+import {
+  SupaCloudCaptchaClient,
+  type CaptchaProviderKind,
+  type CaptchaVerifyInput,
+  type CaptchaVerifyResult,
+} from "./captcha.js";
+export {
+  SupaCloudRateLimitClient,
+  buildRateLimitHeaders,
+  createRateLimitResponse,
+  type RateLimitAlgorithm,
+  type SupaCloudRateLimitCheckInput,
+  type SupaCloudRateLimitResult,
+} from "./rate-limit.js";
+export {
+  SupaCloudCaptchaClient,
+  type CaptchaProviderKind,
+  type CaptchaVerifyInput,
+  type CaptchaVerifyResult,
+} from "./captcha.js";
 import { SupaCloudApiError } from "./api-error.js";
 import { createBoundedRpcFetch, type FetchTransport } from "./bounded-rpc-fetch.js";
 import { SupaCloudOAuthClientsClient } from "./oauth-clients.js";
 import { SupaCloudOAuthServerClient } from "./oauth-server.js";
+import { SupaCloudNotificationsClient } from "./notifications.js";
+import { SupaCloudAiClient } from "./ai.js";
+import { SupaCloudDocumentsClient } from "./documents.js";
+import { SupaCloudMediaPipelineClient } from "./media-pipeline.js";
+import { SupaCloudSearchClient } from "./search.js";
+import { SupaCloudInboundWebhooksClient } from "./inbound-webhooks.js";
+import { SupaCloudLocksClient } from "./locks.js";
+import { SupaCloudFlagsClient } from "./flags.js";
+import { SupaCloudTabularClient } from "./tabular.js";
+import { SupaCloudContentClient } from "./content.js";
+import { SupaCloudLinksClient } from "./links.js";
+import { SupaCloudComplianceClient } from "./compliance.js";
+import { SupaCloudMeteringClient } from "./metering.js";
+import { SupaCloudBrowserClient } from "./browser.js";
+import { SupaCloudAuditClient } from "./audit.js";
+import { SupaCloudGovernanceClient } from "./governance.js";
+import { SupaCloudSandboxClient } from "./sandbox.js";
+import { SupaCloudConnectionsClient } from "./connections.js";
+import { SupaCloudCrdtClient } from "./crdt.js";
+import { SupaCloudMcpClient } from "./mcp.js";
+import { SupaCloudSyncClient } from "./sync.js";
+import { SupaCloudRtcClient } from "./rtc.js";
+import { SupaCloudInboundEmailClient } from "./inbound-email.js";
+import { SupaCloudModerationClient } from "./moderation.js";
 import {
   createRealtimeAdapter,
   type RealtimeChannelConfig,
@@ -70,6 +122,30 @@ export {
 export * from "./commands.js";
 export * from "./artifacts.js";
 export * from "./realtime.js";
+export * from "./notifications.js";
+export * from "./ai.js";
+export * from "./documents.js";
+export * from "./media-pipeline.js";
+export * from "./search.js";
+export * from "./inbound-webhooks.js";
+export * from "./locks.js";
+export * from "./flags.js";
+export * from "./tabular.js";
+export * from "./content.js";
+export * from "./links.js";
+export * from "./compliance.js";
+export * from "./metering.js";
+export * from "./browser.js";
+export * from "./audit.js";
+export * from "./governance.js";
+export * from "./sandbox.js";
+export * from "./connections.js";
+export * from "./crdt.js";
+export * from "./mcp.js";
+export * from "./sync.js";
+export * from "./rtc.js";
+export * from "./inbound-email.js";
+export * from "./moderation.js";
 
 export type SupaCloudTaskStatus =
   | "pending"
@@ -2030,6 +2106,32 @@ type SupaCloudClientBase<TClient extends SupabaseClient> = {
   readonly commands: SupaCloudCommandsClient<TClient>;
   readonly artifacts: SupaCloudArtifactsClient<TClient>;
   readonly queues: SupaCloudQueuesClient<TClient>;
+  readonly rateLimit: SupaCloudRateLimitClient;
+  readonly captcha: SupaCloudCaptchaClient;
+  readonly notifications: SupaCloudNotificationsClient;
+  readonly ai: SupaCloudAiClient;
+  readonly documents: SupaCloudDocumentsClient;
+  readonly media: SupaCloudMediaPipelineClient;
+  readonly search: SupaCloudSearchClient;
+  readonly inboundWebhooks: SupaCloudInboundWebhooksClient;
+  readonly locks: SupaCloudLocksClient;
+  readonly flags: SupaCloudFlagsClient;
+  readonly tabular: SupaCloudTabularClient;
+  readonly content: SupaCloudContentClient;
+  readonly links: SupaCloudLinksClient;
+  readonly compliance: SupaCloudComplianceClient;
+  readonly metering: SupaCloudMeteringClient;
+  readonly browser: SupaCloudBrowserClient;
+  readonly audit: SupaCloudAuditClient;
+  readonly governance: SupaCloudGovernanceClient;
+  readonly sandbox: SupaCloudSandboxClient;
+  readonly connections: SupaCloudConnectionsClient;
+  readonly crdt: SupaCloudCrdtClient;
+  readonly mcp: SupaCloudMcpClient;
+  readonly sync: SupaCloudSyncClient;
+  readonly rtc: SupaCloudRtcClient;
+  readonly inboundEmail: SupaCloudInboundEmailClient;
+  readonly moderation: SupaCloudModerationClient;
   readonly realtime: SupaCloudRealtimeAdapter;
   channel(topic: string, config?: RealtimeChannelConfig): SupaCloudRealtimeChannel;
   queue(name: string): SupaCloudQueueClient<TClient>;
@@ -2119,9 +2221,43 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
   const oauthServer = new SupaCloudOAuthServerClient(normalized);
   const oauthClients = new SupaCloudOAuthClientsClient(normalized);
   const queues = new SupaCloudQueuesClient(normalized);
+  const notifications = new SupaCloudNotificationsClient(normalized);
+  const ai = new SupaCloudAiClient(normalized);
+  const documents = new SupaCloudDocumentsClient(normalized);
+  const media = new SupaCloudMediaPipelineClient(normalized);
+  const search = new SupaCloudSearchClient(normalized);
+  const inboundWebhooks = new SupaCloudInboundWebhooksClient(normalized);
+  const locks = new SupaCloudLocksClient(normalized);
+  const flags = new SupaCloudFlagsClient(normalized);
+  const tabular = new SupaCloudTabularClient(normalized);
+  const content = new SupaCloudContentClient(normalized);
+  const links = new SupaCloudLinksClient(normalized);
+  const compliance = new SupaCloudComplianceClient(normalized);
+  const metering = new SupaCloudMeteringClient(normalized);
+  const browser = new SupaCloudBrowserClient(normalized);
+  const audit = new SupaCloudAuditClient(normalized);
+  const governance = new SupaCloudGovernanceClient(normalized);
+  const sandbox = new SupaCloudSandboxClient(normalized);
+  const connections = new SupaCloudConnectionsClient(normalized);
+  const crdt = new SupaCloudCrdtClient(normalized);
+  const mcp = new SupaCloudMcpClient(normalized);
+  const sync = new SupaCloudSyncClient(normalized);
+  const rtc = new SupaCloudRtcClient(normalized);
+  const inboundEmail = new SupaCloudInboundEmailClient(normalized);
+  const moderation = new SupaCloudModerationClient(normalized);
   const workflows = new SupaCloudWorkflowsClient(options.supabase);
   const commands = new SupaCloudCommandsClient(options.supabase);
   const artifacts = new SupaCloudArtifactsClient(options.supabase);
+  const rateLimit = new SupaCloudRateLimitClient({
+    managementApiUrl: normalized.managementApiUrl,
+    projectRef: normalized.projectRef,
+    getAccessToken: normalized.getAccessToken,
+  });
+  const captcha = new SupaCloudCaptchaClient({
+    managementApiUrl: normalized.managementApiUrl,
+    projectRef: normalized.projectRef,
+    getAccessToken: normalized.getAccessToken,
+  });
   const realtime = createRealtimeAdapter({
     transport: options.realtimeTransport ?? undefined,
     projectRef: normalized.projectRef,
@@ -2141,6 +2277,32 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
     commands,
     artifacts,
     queues,
+    rateLimit,
+    captcha,
+    notifications,
+    ai,
+    documents,
+    media,
+    search,
+    inboundWebhooks,
+    locks,
+    flags,
+    tabular,
+    content,
+    links,
+    compliance,
+    metering,
+    browser,
+    audit,
+    governance,
+    sandbox,
+    connections,
+    crdt,
+    mcp,
+    sync,
+    rtc,
+    inboundEmail,
+    moderation,
     realtime,
     channel: (topic: string, config?: RealtimeChannelConfig) =>
       options.realtimeTransport

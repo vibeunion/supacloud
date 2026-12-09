@@ -5,6 +5,7 @@ import { createPgKvCache, type PgKvCache, type PgKvCacheListenerFactory, type Pg
 import type { PgSqlLike } from "@postgresx/noredis";
 import { createBudgetedAdapter, createDatabaseBudget, type DatabaseBudget } from "./database-budget";
 import { recordInvalidationPublish, recordTransactionRetry, recordTransactionRetryExhausted } from "./metrics";
+import { createTenantRateLimitPrimitives, type TenantRateLimitPrimitives } from "./ratelimit-store";
 import {
   loadTenantDatabaseConfig,
   TenantConfigError,
@@ -38,6 +39,7 @@ export interface TenantCache {
 
 interface TenantCacheBackend {
   cache: TenantCache;
+  ratelimit?: TenantRateLimitPrimitives;
   close(): Promise<void>;
 }
 
@@ -53,6 +55,7 @@ interface TenantCacheEntry extends TenantCacheBackend {
 
 export interface TenantCacheLease {
   cache: TenantCache;
+  ratelimit?: TenantRateLimitPrimitives;
   release(): void;
 }
 
@@ -436,6 +439,7 @@ async function createPostgresBackend(
 
   return {
     cache: transactionalCache,
+    ratelimit: createTenantRateLimitPrimitives(adapter),
     async close() {
       unsubscribeConnected();
       cache.stopInvalidationListener();
@@ -482,6 +486,7 @@ export class TenantCacheRegistry {
     let released: boolean = false;
     return {
       cache: entry.cache,
+      ratelimit: entry.ratelimit,
       release: () => {
         if (released) return;
         released = true;
@@ -507,6 +512,9 @@ export class TenantCacheRegistry {
       entry.leases += 1;
       try {
         deleted += await entry.cache.cleanupExpired(limit);
+        if (entry.ratelimit) {
+          deleted += await entry.ratelimit.cleanupExpired(limit);
+        }
       } catch {
         // Cleanup is best effort; the next interval retries the batch.
       } finally {

@@ -3,14 +3,18 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  analyzeProject,
   checkProject,
   compileDataCatalog,
   compileProject,
   generateEnvModule,
   generateFeatureManifestFromGraph,
   generateModelSchemasFromCatalog,
+  generateSlicesRegistryFromGraph,
   generateTypedCommandTxFromCatalog,
   loadSupacloudConfig,
+  renderApplication,
+  renderOpenApi,
   type ApplicationGraph,
 } from "./index";
 
@@ -100,7 +104,7 @@ test("generateEnvModule produces strict env reader validating required, pattern,
   });
   expect(envCode).toContain("export interface GeneratedEnv");
   expect(envCode).toContain('readonly APP_ENV: "development" | "test" | "production";');
-  expect(envCode).toContain("readonly OPTIONAL_TAG?: string;");
+  expect(envCode).toContain("readonly OPTIONAL_TAG?: string | undefined;");
   expect(envCode).toContain("export function readEnv(");
   expect(envCode).toContain("export const env: GeneratedEnv = {");
   expect(envCode).not.toMatch(/\bany\b/);
@@ -189,16 +193,20 @@ test("compileProject resolves STANDARD_GOVERNANCE_ERRORS/withStandardErrors and 
     include: ["src/**/*.ts", "generated/**/*.ts"],
   }));
 
+  await writeFile(join(srcDir, "orders.contracts.ts"), `import { t } from "elysia";
+
+export const IdParams = t.Object({ id: t.String() });
+export const OrderOut = t.Object({ id: t.String() });
+`);
+
   await writeFile(join(srcDir, "orders.module.ts"), `import { Effect } from "effect";
 import {
   Controller, Get, Module, Post, Param,
   STANDARD_GOVERNANCE_ERRORS, withStandardErrors,
   type StandardGovernanceError,
 } from "@supacloud/app/core";
-import { t } from "elysia";
+import { IdParams, OrderOut } from "./orders.contracts";
 
-const IdParams = t.Object({ id: t.String() });
-const OrderOut = t.Object({ id: t.String() });
 type DomainError = StandardGovernanceError | { readonly _tag: "ORDER_ALREADY_CLOSED" };
 
 @Controller("/orders")
@@ -220,6 +228,7 @@ export class OrdersController {
   @Post("/:id/close", {
     params: IdParams,
     idempotency: "none",
+    invalidateTags: ["orders.list", "orders.detail"],
     responses: { 200: OrderOut },
     effect: {
       required: true,
@@ -245,6 +254,7 @@ export class AppModule {}
     rootDir: srcDir,
     outDir,
     strict: true,
+    generateClient: true,
     zmodel: "zenstack/schema.zmodel",
     envSchema: { PORT: { required: false, pattern: "^[0-9]+$" } },
     generateFeatureManifest: true,
@@ -256,11 +266,17 @@ export class AppModule {}
   expect(compiled.written.some((p) => p.endsWith("tx.ts"))).toBe(true);
   expect(compiled.written.some((p) => p.endsWith("env.ts"))).toBe(true);
   expect(compiled.written.some((p) => p.endsWith("feature-manifest.ts"))).toBe(true);
+  const featureManifestText = await readFile(join(outDir, "feature-manifest.ts"), "utf8");
+  expect(featureManifestText).toContain("FEATURE_ROUTE_INVALIDATE_TAGS");
+  expect(featureManifestText).toContain('"POST /orders/:id/close"');
+  const clientText = await readFile(join(outDir, "client.ts"), "utf8");
+  expect(clientText).toContain('"invalidateTags":["orders.list","orders.detail"]');
 
   const checkOk = await checkProject({
     rootDir: srcDir,
     outDir,
     strict: true,
+    generateClient: true,
     zmodel: "zenstack/schema.zmodel",
     envSchema: { PORT: { required: false, pattern: "^[0-9]+$" } },
     generateFeatureManifest: true,
@@ -273,6 +289,7 @@ export class AppModule {}
     rootDir: srcDir,
     outDir,
     strict: true,
+    generateClient: true,
     zmodel: "zenstack/schema.zmodel",
     envSchema: { PORT: { required: false, pattern: "^[0-9]+$" } },
     generateFeatureManifest: true,
@@ -313,4 +330,280 @@ export default defineSupacloudConfig({
   const reloaded = await loadSupacloudConfig(root);
   expect(reloaded.zmodel).toBe("zenstack/v2.zmodel");
   expect(reloaded.generateFeatureManifest).toBe(false);
+
+  const reloadedAgain = await loadSupacloudConfig(root);
+  expect(reloadedAgain.zmodel).toBe("zenstack/v2.zmodel");
+  expect(reloadedAgain.generateFeatureManifest).toBe(false);
+});
+
+test("loadSupacloudConfig keeps returning updated config across repeated calls when node_modules exists", async () => {
+  const root = await mkdtemp(join(tmpdir(), "compiler-config-with-nm-"));
+  tempDirs.push(root);
+  await mkdir(join(root, "node_modules", "@supacloud"), { recursive: true });
+  await symlink(resolve(import.meta.dir, ".."), join(root, "node_modules", "@supacloud", "compiler"));
+
+  await writeFile(
+    join(root, "supacloud.config.ts"),
+    `import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  zmodel: "zenstack/schema.zmodel",
+  generateFeatureManifest: true,
+});
+`,
+    "utf8",
+  );
+  const v1 = await loadSupacloudConfig(root);
+  expect(v1.zmodel).toBe("zenstack/schema.zmodel");
+  expect(v1.generateFeatureManifest).toBe(true);
+
+  await writeFile(
+    join(root, "supacloud.config.ts"),
+    `import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  zmodel: "zenstack/v2.zmodel",
+  generateFeatureManifest: false,
+});
+`,
+    "utf8",
+  );
+  const v2First = await loadSupacloudConfig(root);
+  expect(v2First.zmodel).toBe("zenstack/v2.zmodel");
+  expect(v2First.generateFeatureManifest).toBe(false);
+
+  // Repeated call on the same v2 file must NOT revert to Bun's cached file:// v1 import.
+  const v2Second = await loadSupacloudConfig(root);
+  expect(v2Second.zmodel).toBe("zenstack/v2.zmodel");
+  expect(v2Second.generateFeatureManifest).toBe(false);
+});
+
+test("generateSlicesRegistryFromGraph emits empty no-op and slice registry without any", async () => {
+  const catalog = await compileDataCatalog({
+    source: SAMPLE_ZMODEL,
+    schemaPath: "zenstack/schema.zmodel",
+    restExecution: "postrust",
+  });
+  const emptyGraph: ApplicationGraph = { modules: [], externalTokens: [], diagnostics: [] };
+  const emptyCode = generateSlicesRegistryFromGraph(emptyGraph, {
+    rootDir: "/app/src",
+    outDir: "/app/generated",
+    catalog,
+  });
+  expect(emptyCode).toContain("export const GENERATED_SLICE_MODELS = [] as const;");
+  expect(emptyCode).toContain("export const GENERATED_SLICE_TOKENS = {} as const;");
+  expect(emptyCode).toContain("return {};");
+
+  const sliceGraph: ApplicationGraph = {
+    modules: [{
+      name: "orders",
+      className: "OrdersModule",
+      file: "features/orders/orders.module.ts",
+      line: 1,
+      imports: [],
+      exports: [],
+      providers: [],
+      controllers: [{
+        className: "OrdersController",
+        file: "features/orders/orders.controller.ts",
+        importPath: "features/orders/orders.module",
+        path: "/orders",
+        scope: "request",
+        deps: ["ORDERS"],
+        routes: [],
+      }],
+      commands: [
+        {
+          className: "CreateOrder",
+          name: "orders.create",
+          file: "features/orders/orders.commands.ts",
+          permission: "orders:approve",
+          transaction: "required",
+          idempotency: "required",
+        },
+        {
+          className: "UpdateOrder",
+          name: "orders.update",
+          file: "features/orders/orders.commands.ts",
+          permission: "orders:write",
+          transaction: "required",
+          idempotency: "required",
+        },
+        {
+          className: "DeleteOrder",
+          name: "orders.delete",
+          file: "features/orders/orders.commands.ts",
+          permission: "orders:write",
+          transaction: "required",
+          idempotency: "required",
+        },
+        {
+          className: "ApproveOrder",
+          name: "orders.approve",
+          file: "features/orders/orders.commands.ts",
+          permission: "orders:approve",
+          transaction: "required",
+          idempotency: "required",
+        },
+      ],
+      queries: [],
+    }],
+    externalTokens: ["ORDERS"],
+    diagnostics: [],
+  };
+  const sliceCode = generateSlicesRegistryFromGraph(sliceGraph, {
+    rootDir: "/app/src",
+    outDir: "/app/generated",
+    catalog,
+  });
+  expect(sliceCode).toContain('import { ApproveOrder, CreateOrder, DeleteOrder, UpdateOrder } from "../src/features/orders/orders.commands";');
+  expect(sliceCode).toContain("update: UpdateOrder");
+  expect(sliceCode).toContain("remove: DeleteOrder");
+  expect(sliceCode).toContain('export const GENERATED_SLICE_MODELS = ["orders"] as const;');
+  expect(sliceCode).toContain('export const GENERATED_SLICE_TOKENS = { "orders": "orders" } as const;');
+  expect(sliceCode).toContain('model: "order"');
+  expect(sliceCode).toContain('searchFields: ["title", "note"]');
+  expect(sliceCode).toContain('sortableFields: ["id", "tenantId", "title", "amount", "version", "active", "note", "state"]');
+  expect(sliceCode).toContain('idField: "id"');
+  expect(sliceCode).toContain("tenantScoped: true");
+  expect(sliceCode).not.toMatch(/\bany\b/);
+
+  const extendedGraph: ApplicationGraph = {
+    modules: [
+      ...sliceGraph.modules,
+      {
+        name: "members",
+        className: "MembersModule",
+        file: "features/members/members.module.ts",
+        line: 1,
+        imports: [],
+        exports: [],
+        providers: [],
+        controllers: [{
+          className: "MembersController",
+          file: "features/members/members.module.ts",
+          importPath: "features/members/members.module",
+          path: "/members",
+          scope: "request",
+          deps: ["members.port"],
+          routes: [],
+        }],
+        commands: [
+          {
+            className: "InviteMember",
+            name: "members.invite",
+            file: "features/members/members.commands.ts",
+            permission: "members:manage",
+            transaction: "required",
+            idempotency: "required",
+          },
+          {
+            className: "UpdateMemberRole",
+            name: "members.update_role",
+            file: "features/members/members.commands.ts",
+            permission: "members:manage",
+            transaction: "required",
+            idempotency: "required",
+          },
+          {
+            className: "RevokeMember",
+            name: "members.revoke",
+            file: "features/members/members.commands.ts",
+            permission: "members:manage",
+            transaction: "required",
+            idempotency: "required",
+          },
+        ],
+        queries: [],
+      },
+      {
+        name: "checkout",
+        className: "CheckoutModule",
+        file: "features/checkout/checkout.module.ts",
+        line: 1,
+        imports: [],
+        exports: [],
+        providers: [],
+        controllers: [{
+          className: "CheckoutController",
+          file: "features/checkout/checkout.module.ts",
+          importPath: "features/checkout/checkout.module",
+          path: "/checkout",
+          scope: "request",
+          deps: ["checkout.port"],
+          routes: [],
+        }],
+        commands: [{
+          className: "ExecuteCheckout",
+          name: "checkout.execute",
+          file: "features/checkout/checkout.commands.ts",
+          permission: "checkout:execute",
+          transaction: "required",
+          idempotency: "required",
+        }],
+        queries: [],
+      },
+    ],
+    externalTokens: ["ORDERS", "members.port", "checkout.port"],
+    diagnostics: [],
+  };
+
+  const extendedCode = generateSlicesRegistryFromGraph(extendedGraph, {
+    rootDir: "/app/src",
+    outDir: "/app/generated",
+    catalog,
+  });
+  expect(extendedCode).toContain("createMembersSlicePort");
+  expect(extendedCode).toContain('"members.port": createMembersSlicePort');
+  expect(extendedCode).toContain("invite: InviteMember");
+  expect(extendedCode).toContain("createTxCommandPort");
+  expect(extendedCode).toContain('"checkout.port": createTxCommandPort');
+  expect(extendedCode).toContain("command: ExecuteCheckout");
+  expect(extendedCode).toContain('"members": "members.port"');
+  expect(extendedCode).toContain('"checkout": "checkout.port"');
+});
+
+test("@Query() whole-object binding passes full req.query without emitting queryBindings for wrapper name", async () => {
+  const root = await mkdtemp(join(tmpdir(), "compiler-whole-query-"));
+  tempDirs.push(root);
+  const srcDir = join(root, "src");
+  await mkdir(srcDir, { recursive: true });
+  await writeFile(join(srcDir, "search.module.ts"), `import { Controller, Get, Module, Query } from "@supacloud/app/core";
+
+@Controller("/search")
+export class SearchController {
+  @Get("/all")
+  queryAll(@Query() query: { q?: string; sortDir?: "asc" | "desc" }) {
+    return query;
+  }
+
+  @Get("/single")
+  querySingle(@Query("q") q?: string) {
+    return q ?? "";
+  }
+}
+
+@Module({
+  name: "search",
+  controllers: [SearchController],
+})
+export class SearchModule {}
+`, "utf8");
+
+  const graph = await analyzeProject(srcDir);
+  const ctrl = graph.modules[0]?.controllers[0];
+  const allRoute = ctrl?.routes.find((r) => r.handler === "queryAll");
+  const singleRoute = ctrl?.routes.find((r) => r.handler === "querySingle");
+  expect(allRoute?.queryBindings).toBeUndefined();
+  expect(allRoute?.handlerParams).toEqual([{ name: "query", kind: "query" }]);
+  expect(singleRoute?.queryBindings).toEqual(["q"]);
+
+  const rendered = renderApplication(graph, { rootDir: srcDir, outDir: join(root, "generated") });
+  expect(rendered.applicationCode).toContain("handler.call(ctrl, (req.query ?? {}))");
+  expect(rendered.applicationCode).toContain('req.query?.["q"]');
+
+  const openapiCode = renderOpenApi(graph, { rootDir: srcDir, outDir: join(root, "generated") });
+  expect(openapiCode).toContain('"queryParams": []');
+  expect(openapiCode).toContain('"queryParams": [\n      "q"\n    ]');
+  expect(openapiCode).not.toContain('"queryParams": [\n      "query"\n    ]');
 });

@@ -2,9 +2,10 @@ import { timingSafeEqual } from "node:crypto";
 import { Elysia, t } from "elysia";
 import type { Static } from "elysia/type";
 import { TenantCapacityError, type TenantCache, type TenantCacheRegistry } from "./cache-registry";
-import { InvalidCapabilityError, verifyPgredisCapability } from "./capability";
+import { InvalidCapabilityError, hasCapabilityScope, verifyPgredisCapability } from "./capability";
 import { pgredisExtensionPolicy } from "./extension-policy";
 import { recordCacheOperation, renderPgredisMetrics } from "./metrics";
+import type { TenantRateLimitPrimitives } from "./ratelimit-store";
 import { PROJECT_REF_PATTERN, TenantConfigError } from "./tenant-config";
 
 type CacheOperation = "get" | "set" | "delete" | "ttl" | "getset" | "getdel" | "mget" | "mset";
@@ -211,6 +212,143 @@ const adminCacheRequestSchema = t.Union([
 ]);
 type AdminCacheRequest = Static<typeof adminCacheRequestSchema>;
 
+const rateLimitRequestSchema = t.Union([
+  t.Object({
+    op: t.Literal("fixed_window_hit"),
+    key: CACHE_KEY_SCHEMA,
+    limit: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+    windowMs: t.Integer({ minimum: 100, maximum: 86_400_000 * 30 }),
+    cost: t.Optional(t.Integer({ minimum: 1, maximum: 10_000 })),
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("fixed_window_get"),
+    key: CACHE_KEY_SCHEMA,
+    limit: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+    windowMs: t.Integer({ minimum: 100, maximum: 86_400_000 * 30 }),
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("fixed_window_block"),
+    key: CACHE_KEY_SCHEMA,
+    limit: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+    windowMs: t.Integer({ minimum: 100, maximum: 86_400_000 * 30 }),
+    blockMs: t.Integer({ minimum: 100, maximum: 86_400_000 * 30 }),
+    count: t.Optional(t.Integer({ minimum: 0 })),
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("fixed_window_reward"),
+    key: CACHE_KEY_SCHEMA,
+    limit: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+    windowMs: t.Integer({ minimum: 100, maximum: 86_400_000 * 30 }),
+    cost: t.Optional(t.Integer({ minimum: 1, maximum: 10_000 })),
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("fixed_window_delete"),
+    key: CACHE_KEY_SCHEMA,
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("sliding_window_hit"),
+    key: CACHE_KEY_SCHEMA,
+    limit: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+    windowMs: t.Integer({ minimum: 100, maximum: 86_400_000 * 30 }),
+    cost: t.Optional(t.Integer({ minimum: 1, maximum: 10_000 })),
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("token_bucket_consume"),
+    key: CACHE_KEY_SCHEMA,
+    capacity: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+    refillTokens: t.Integer({ minimum: 1, maximum: 1_000_000 }),
+    refillIntervalMs: t.Integer({ minimum: 100, maximum: 86_400_000 }),
+    cost: t.Optional(t.Integer({ minimum: 1, maximum: 10_000 })),
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("counter_get"),
+    key: CACHE_KEY_SCHEMA,
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("counter_delete"),
+    key: CACHE_KEY_SCHEMA,
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Literal("counter_set"),
+    key: CACHE_KEY_SCHEMA,
+    value: t.Number(),
+    ttlMs: t.Optional(t.Union([t.Integer({ minimum: 0 }), t.Null()])),
+  }, { additionalProperties: false }),
+  t.Object({
+    op: t.Union([t.Literal("counter_incr"), t.Literal("counter_decr")]),
+    key: CACHE_KEY_SCHEMA,
+    amount: t.Optional(t.Integer({ minimum: 1, maximum: 1_000_000 })),
+    ttlMs: t.Optional(t.Union([t.Integer({ minimum: 0 }), t.Null()])),
+  }, { additionalProperties: false }),
+]);
+type RateLimitRequest = Static<typeof rateLimitRequestSchema>;
+
+const adminRateLimitRequestSchema = t.Intersect([
+  t.Object({ projectRef: projectRefSchema }),
+  rateLimitRequestSchema,
+]);
+
+async function executeRateLimitOperation(
+  ratelimit: TenantRateLimitPrimitives | undefined,
+  body: RateLimitRequest,
+): Promise<Record<string, unknown>> {
+  if (!ratelimit) {
+    throw new Error("Rate limit primitives are not enabled for this tenant backend");
+  }
+  switch (body.op) {
+    case "fixed_window_hit":
+      return await ratelimit.fixedWindowHit(body.key, {
+        limit: body.limit,
+        windowMs: body.windowMs,
+        cost: body.cost,
+      });
+    case "fixed_window_get":
+      return { result: await ratelimit.fixedWindowGet(body.key, { limit: body.limit, windowMs: body.windowMs }) };
+    case "fixed_window_block":
+      return await ratelimit.fixedWindowBlock(body.key, {
+        limit: body.limit,
+        windowMs: body.windowMs,
+        blockMs: body.blockMs,
+        count: body.count,
+      });
+    case "fixed_window_reward":
+      return {
+        result: await ratelimit.fixedWindowReward(body.key, {
+          limit: body.limit,
+          windowMs: body.windowMs,
+          cost: body.cost,
+        }),
+      };
+    case "fixed_window_delete":
+      return { deleted: await ratelimit.fixedWindowDelete(body.key) };
+    case "sliding_window_hit":
+      return await ratelimit.slidingWindowHit(body.key, {
+        limit: body.limit,
+        windowMs: body.windowMs,
+        cost: body.cost,
+      });
+    case "token_bucket_consume":
+      return {
+        ...(await ratelimit.tokenBucketConsume(body.key, {
+          capacity: body.capacity,
+          refillTokens: body.refillTokens,
+          refillIntervalMs: body.refillIntervalMs,
+          cost: body.cost,
+        })),
+      };
+    case "counter_get":
+      return { value: await ratelimit.counterGet(body.key) };
+    case "counter_set":
+      return { value: await ratelimit.counterSet(body.key, body.value, body.ttlMs) };
+    case "counter_incr":
+      return { value: await ratelimit.counterIncr(body.key, body.amount, body.ttlMs) };
+    case "counter_decr":
+      return { value: await ratelimit.counterDecr(body.key, body.amount, body.ttlMs) };
+    case "counter_delete":
+      return { deleted: await ratelimit.counterDelete(body.key) };
+  }
+}
+
 export function createPgredisRuntimeApp(options: PgredisRuntimeAppOptions) {
   const adminToken = options.adminToken ?? options.signingSecret;
   const maxKeysPerRequest = options.maxKeysPerRequest ?? DEFAULT_MAX_KEYS_PER_REQUEST;
@@ -253,6 +391,7 @@ export function createPgredisRuntimeApp(options: PgredisRuntimeAppOptions) {
       l1: true,
       queue: false,
       rateLimit: false,
+      appRateLimitPrimitives: true,
       extensions: pgredisExtensionPolicy(),
       activeTenants: options.registry.size(),
     }))
@@ -264,6 +403,7 @@ export function createPgredisRuntimeApp(options: PgredisRuntimeAppOptions) {
         namespace: "supacloud-edge-runtime",
         queue: false,
         rateLimit: false,
+        appRateLimitPrimitives: true,
         extensions: pgredisExtensionPolicy(),
         ...options.registry.snapshot(),
       };
@@ -356,6 +496,9 @@ export function createPgredisRuntimeApp(options: PgredisRuntimeAppOptions) {
         const capability = verifyPgredisCapability(capabilityToken, options.signingSecret, {
           maxTtlMs: options.capabilityMaxTtlMs,
         });
+        if (!hasCapabilityScope(capability, "cache")) {
+          throw new InvalidCapabilityError();
+        }
         const lease = await options.registry.acquire(capability.projectRef);
         try {
           return await executeMeasuredCacheOperation(
@@ -365,6 +508,45 @@ export function createPgredisRuntimeApp(options: PgredisRuntimeAppOptions) {
             options.maxTtlMs,
             maxKeysPerRequest,
           );
+        } finally {
+          lease.release();
+        }
+      },
+    )
+    .post(
+      "/internal/v1/admin/ratelimit",
+      {
+        body: adminRateLimitRequestSchema,
+      },
+      async ({ body, request }) => {
+        requireInternalToken(request, adminToken);
+        const lease = await options.registry.acquire(body.projectRef);
+        try {
+          return await executeRateLimitOperation(lease.ratelimit, body);
+        } finally {
+          lease.release();
+        }
+      },
+    )
+    .post(
+      "/internal/v1/ratelimit",
+      {
+        body: rateLimitRequestSchema,
+      },
+      async ({ body, request }) => {
+        const authorization = request.headers.get("authorization") || "";
+        const capabilityToken = authorization.startsWith("Bearer ")
+          ? authorization.slice("Bearer ".length)
+          : "";
+        const capability = verifyPgredisCapability(capabilityToken, options.signingSecret, {
+          maxTtlMs: options.capabilityMaxTtlMs,
+        });
+        if (!hasCapabilityScope(capability, "ratelimit")) {
+          throw new InvalidCapabilityError();
+        }
+        const lease = await options.registry.acquire(capability.projectRef);
+        try {
+          return await executeRateLimitOperation(lease.ratelimit, body);
         } finally {
           lease.release();
         }

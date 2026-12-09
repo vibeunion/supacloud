@@ -22,7 +22,7 @@ const MAX_REDIRECTS = 5
  * doing so would add a per-request lookup that can hang for 30s on an
  * unresolvable host. Returns an error string, or null when the URL is allowed.
  */
-export function blockedNetTarget(rawUrl: string): string | null {
+export function blockedNetTarget(rawUrl: string, allowedDomains?: readonly string[]): string | null {
   let u: URL
   try {
     u = new URL(rawUrl)
@@ -39,6 +39,18 @@ export function blockedNetTarget(rawUrl: string): string | null {
   // 0x-prefixed; dotted-IPv4 and IPv6 literals were already checked above.
   if (!host.includes(':') && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host) && (host.startsWith('0x') || !/[a-z]/i.test(host))) {
     return `blocked host: ${host} (non-DNS address encoding)`
+  }
+  if (allowedDomains && allowedDomains.length > 0) {
+    const matched = allowedDomains.some((pattern) => {
+      const pat = pattern.trim().toLowerCase()
+      if (!pat) return false
+      if (pat.startsWith('*.')) {
+        const suffix = pat.slice(2)
+        return host === suffix || host.endsWith(`.${suffix}`)
+      }
+      return host === pat
+    })
+    if (!matched) return `blocked host: ${host} (not in egress allowlist)`
   }
   return null
 }
@@ -69,10 +81,15 @@ function isPrivateIp(host: string): boolean {
  * {@link blockedNetTarget} on each target. Throws with the block reason on a
  * rejected hop.
  */
-export async function guardedFetch(fetchImpl: typeof fetch, url: string, init: RequestInit = {}): Promise<Response> {
+export async function guardedFetch(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit = {},
+  allowedDomains?: readonly string[],
+): Promise<Response> {
   let current = url
   for (let hop: number = 0; hop <= MAX_REDIRECTS; hop++) {
-    const blocked = blockedNetTarget(current)
+    const blocked = blockedNetTarget(current, allowedDomains)
     if (blocked) throw new Error(blocked)
     const res = await fetchImpl(current, { ...init, redirect: 'manual' })
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
@@ -121,7 +138,8 @@ export class NetService {
     private fetchImpl: typeof fetch = fetch,
     /** how often to drain the queue (ms) */
     private tickMs = 500,
-    private onDeliver?: (d: NetDelivery) => void
+    private onDeliver?: (d: NetDelivery) => void,
+    private allowedDomains?: readonly string[],
   ) {}
 
   /** Begin draining the queue on the tick interval; no-op if already running. */
@@ -208,7 +226,7 @@ export class NetService {
         headers,
         ...(hasBody && row.body !== null ? { body: row.body } : {}),
         signal: controller.signal,
-      })
+      }, this.allowedDomains)
       status = res.status
       contentType = res.headers.get('content-type')
       respHeaders = Object.fromEntries(res.headers.entries())

@@ -29,8 +29,11 @@ on:
       - ".github/workflows/workspace-tooling.yml"
       - "infrastructure/realtime/**"
       - "infrastructure/systemd/supacloud-realtime.service"
+      - "crates/image-core/**"
+      - "crates/image-gateway/**"
       - "crates/realtime-gateway/**"
       - "crates/runtime-core/**"
+      - "scripts/build_supacloud_image.sh"
       - "scripts/build_supacloud_realtime_gateway.sh"
       - "rust-toolchain.toml"
       - "install.sh"
@@ -239,6 +242,7 @@ jobs:
               bun run ../../scripts/build-command-dependencies.ts cli
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build)
+              (cd ../supacloud-lite && bun install --frozen-lockfile)
               mkdir -p node_modules/@supacloud
               ln -sfn ../../../db-zenstack node_modules/@supacloud/db-zenstack
             typecheck_script: |
@@ -864,6 +868,17 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust image-gateway build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/image-gateway
+
+      - name: Build Rust image gateway for unit tests
+        run: cargo build --release --manifest-path crates/image-gateway/Cargo.toml
+
       - name: Install ffmpeg for image media tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
@@ -1485,6 +1500,19 @@ jobs:
           # xcaddy creates its module in a temporary directory; this repo has no go.mod.
           cache: false
 
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - name: Ensure the requested Rust targets are installed
+        shell: bash
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
+
+      - name: Install the Linux arm64 cross linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
       - name: Configure Caddy Go cache paths
         run: |
           echo "GOCACHE=$RUNNER_TEMP/caddy-go-build" >> "$GITHUB_ENV"
@@ -1635,6 +1663,19 @@ jobs:
           # xcaddy creates its module in a temporary directory; this repo has no go.mod.
           cache: false
 
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+
+      - name: Ensure the requested Rust targets are installed
+        shell: bash
+        run: |
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do rustup target add "$target"; done
+
+      - name: Install the Linux arm64 cross linker
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
       - name: Show runtime versions
         run: |
           node --version
@@ -1683,10 +1724,22 @@ jobs:
         run: |
           mkdir -p dist
           bun run build:linux
-          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
-            --target bun-linux-x64 --outfile supacloud-image-linux-amd64
-          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
-            --target bun-linux-arm64 --outfile supacloud-image-linux-arm64
+          OUT_DIR=dist/image-amd64 \
+            SUPACLOUD_IMAGE_TARGET=x86_64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-amd64 \
+            bash ../../scripts/build_supacloud_image.sh --all
+          OUT_DIR=dist/image-arm64 \
+            SUPACLOUD_IMAGE_TARGET=aarch64-unknown-linux-gnu \
+            SUPACLOUD_IMAGE_OUTFILE=supacloud-image-linux-arm64 \
+            CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+            CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++ \
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-g++ \
+            bash ../../scripts/build_supacloud_image.sh --all
+          cp dist/image-amd64/supacloud-image-linux-amd64 dist/
+          cp dist/image-amd64/supacloud-image-onnx-linux-amd64 dist/
+          cp dist/image-arm64/supacloud-image-linux-arm64 dist/
+          cp dist/image-arm64/supacloud-image-onnx-linux-arm64 dist/
+          rm -rf dist/image-amd64 dist/image-arm64
           mv supacloud-linux-amd64 dist/
           mv supacloud-linux-arm64 dist/
 
@@ -1718,10 +1771,6 @@ jobs:
         working-directory: packages/management-api
         run: |
           bun run build:macos
-          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
-            --target bun-darwin-x64 --outfile supacloud-image-macos-amd64
-          OUT_DIR=dist ../../scripts/build_supacloud_image.sh \
-            --target bun-darwin-arm64 --outfile supacloud-image-macos-arm64
           mv supacloud-macos-amd64 dist/
           mv supacloud-macos-arm64 dist/
 

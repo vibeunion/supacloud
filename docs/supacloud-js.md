@@ -238,7 +238,9 @@ Lifecycle event types:
 
 ## Message Queues
 
-Queues are project-scoped and built on the same `project_tasks` storage. Queue names may contain letters, numbers, `.`, `_`, and `-`, and are encoded by the SDK.
+Queues are project-scoped and built on the Supabase Queues/PGMQ foundation.
+Queue names may contain lowercase letters, numbers, `_`, and `-`, and are encoded by the SDK.
+Delivery is at-least-once: consumers must make business side effects idempotent.
 
 Producer:
 
@@ -251,19 +253,30 @@ const message = await queue.send(
     template: "welcome",
   },
   {
-    idempotencyKey: "welcome-user-123",
-    delayMs: 10_000,
-    maxAttempts: 5,
-    traceId: "trace-123",
-    correlationId: "signup-123",
-    businessTaskId: "email-job-123",
-    metadata: {
-      source: "signup",
-      billing_subject: "user-123",
-    },
+    sleepSeconds: 10,
   },
 );
 ```
+
+PGMQ messages are plain JSON payloads. Put trace IDs, correlation IDs, business
+IDs and metadata inside the payload or in the application's own command/outbox
+records. Queue settings govern consumer retry for governed workers; they are not
+stored per message. For enqueue deduplication, use the explicit extension:
+
+```ts
+await queue.sendIdempotent(
+  {
+    operationId: "email-job-123",
+    to: "user@example.com",
+    template: "welcome",
+  },
+  "email-job-123",
+  { sleepSeconds: 10 },
+);
+```
+
+`sendIdempotent` deduplicates enqueue submission for the same tenant-local job
+key and input. It does not make business execution exactly-once.
 
 Consumer:
 
@@ -273,7 +286,7 @@ const leased = await queue.receive({ visibilityTimeoutSec: 60 });
 if (leased) {
   try {
     await sendEmail(leased.payload);
-    await queue.ack(leased.id, { delivered: true });
+    await queue.ack(leased.id);
   } catch (error) {
     await queue.release(leased.id, {
       delayMs: 30_000,
@@ -283,21 +296,28 @@ if (leased) {
 }
 ```
 
-Failure and DLQ flow:
+Failure and archive inspection:
 
 ```ts
 await queue.fail(leased.id, { error: "template_missing", deadLetter: true });
 
 const failed = await queue.listFailed(100);
-await queue.retry(failed[0].id);
 await queue.delete(failed[0].id);
 ```
+
+`fail()` is a compatibility alias for PGMQ `archive`: the message leaves the live
+queue and can be inspected through `listArchived()` / `listFailed()`. PGMQ does
+not store a separate failure reason or failed state. Operators can replay
+selected archived messages through the management API's DLQ replay endpoint;
+the deprecated `retry()` compatibility method is not a supported replay path.
+The optional `release(..., { error })` value is caller-facing diagnostic context
+for the release request; PGMQ stores the original message and visibility time,
+not that error string.
 
 Operations:
 
 ```ts
 const messages = await queue.list({ status: ["pending", "leased"], limit: 50 });
-const message = await queue.get("msg_123");
 const stats = await queue.stats();
 
 const settings = await queue.getSettings();
@@ -311,12 +331,54 @@ await queue.updateSettings({
 
 Queue settings:
 
-- `max_in_flight`: maximum concurrently leased/running messages for this queue
-- `default_visibility_timeout_sec`: lease timeout used by `receive()` when no override is passed
-- `max_attempts`: default retry budget for new messages
-- `rate_limit_per_minute`: enqueue rate limit for producers
+- `max_in_flight`: consumption concurrency/batch bound for this queue. SupaCloud governed workers use it as process-local concurrency, and the Management API receive endpoint also uses it as the maximum batch count for one receive call.
+- `default_visibility_timeout_sec`: default lease timeout used by `createGovernedQueueWorker` and the Management API receive endpoint when no override is passed
+- `max_attempts`: default total attempt budget used by SupaCloud governed workers
+- `rate_limit_per_minute`: process-local consumption pacing used by SupaCloud governed workers
 
-Terminal queue states should be treated like task states: `succeeded`, `failed`, `dead_lettered`, and `cancelled` are not in-flight.
+These settings do not change PGMQ itself and are not a distributed producer
+quota or cross-process exact in-flight lock. Applications using compiled Jobs
+can compose them into the recommended governed worker path with
+`createGovernedQueueWorker`:
+
+```ts
+import { createGovernedQueueWorker } from "@supacloud/elysia";
+
+const composed = await createGovernedQueueWorker({
+  queue,
+  modules,
+  decodeClaim: message => {
+    const payload = message.payload as { jobName: string; input: unknown };
+    return {
+      id: String(message.msg_id),
+      job: payload.jobName,
+      payload: payload.input,
+      attempt: message.read_ct ?? 1,
+    };
+  },
+  messageId: claim => claim.id,
+  mapClaim: claim => ({
+    id: claim.id,
+    jobName: claim.job,
+    input: claim.payload,
+    attempt: claim.attempt,
+  }),
+});
+
+await composed.worker.start();
+```
+
+The factory reads `queue.getSettings()` once when it is created. It applies
+`max_attempts`, `max_in_flight`, `default_visibility_timeout_sec` and
+`rate_limit_per_minute` inside that worker process: early failures are released with a retry delay, terminal failures are
+archived through the queue failure operation, and acknowledgement receipts keep
+their platform type. This is application worker governance, not a managed
+platform worker service or a distributed quota. Updating queue settings does
+not mutate an already-created worker; stop it and create a replacement with the
+new settings during the normal deployment/restart flow.
+
+Terminal queue states should be treated like task states: archived/dead-lettered
+and deleted messages are not in-flight.
 
 ## Durable Workflows
 

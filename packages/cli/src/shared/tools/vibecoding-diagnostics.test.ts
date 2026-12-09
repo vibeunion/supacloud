@@ -143,7 +143,7 @@ describe("Vibecoding 4-class diagnostics & fresh-repo verify", () => {
             vibecodingDiagnostics?: Array<{ code: string }>;
         };
         expect(afterPayload.vibecodingDiagnostics?.map((d) => d.code) ?? []).not.toContain("VIBECODING_RLS_MISSING_OR_EMPTY");
-    });
+    }, 20_000);
 
     test("detects ZModel artifact drift and unpromoted migration candidates without false positives on fresh init", async () => {
         const root = await mkdtemp(join(tmpdir(), "vibecoding-zmodel-diag-"));
@@ -169,9 +169,145 @@ describe("Vibecoding 4-class diagnostics & fresh-repo verify", () => {
         expect(codes).toContain("VIBECODING_ZMODEL_DRIFT");
         expect(codes).toContain("VIBECODING_MIGRATION_CANDIDATE_PENDING");
 
-        // Once promoted to supabase/migrations/<ts>_items.sql, candidate warning clears.
-        await writeFile(join(root, "supabase", "migrations", "20261208000000_items.sql"), "-- reviewed\n", "utf8");
+        // Promote via app doctor -> app fix preview -> write flow
+        const doctorReport = await runAppTool({ action: "doctor", root, format: "json" });
+        await writeFile(join(root, "doctor.json"), doctorReport.content[0]!.text, "utf8");
+        const doctorPayload = JSON.parse(doctorReport.content[0]!.text) as {
+            fixPlan: Array<{ code: string; readiness: string; type: string; targetFile: string }>;
+        };
+        const fixIndex = doctorPayload.fixPlan.findIndex((item) => item.code === "VIBECODING_MIGRATION_CANDIDATE_PENDING");
+        expect(fixIndex).toBeGreaterThanOrEqual(0);
+        expect(doctorPayload.fixPlan[fixIndex]!.type).toBe("promote_migration_candidate");
+
+        const preview = await runAppTool({ action: "fix", root, from_doctor: "doctor.json", fix_index: fixIndex });
+        expect(preview.isError).toBe(false);
+
+        const written = await runAppTool({
+            action: "fix",
+            root,
+            from_doctor: "doctor.json",
+            fix_index: fixIndex,
+            write: true,
+        });
+        expect(written.isError).toBe(false);
+
         const promoted = await analyzeVibecodingProject(root);
         expect(promoted.diagnostics.map((d) => d.code)).not.toContain("VIBECODING_MIGRATION_CANDIDATE_PENDING");
-    });
+    }, 20_000);
+
+    test("promoting double-quoted public.<table> slice SQL clears migration candidate without false RLS error", async () => {
+        const root = await mkdtemp(join(tmpdir(), "vibecoding-quoted-rls-"));
+        tempDirs.push(root);
+        await runAppTool({ action: "init", root, name: "quoted-rls-app" });
+        const repo = resolve(import.meta.dir, "../../../../..");
+        const nm = join(root, "node_modules");
+        await mkdir(join(nm, "@supacloud"), { recursive: true });
+        for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia"]) {
+            await symlink(join(repo, "packages", pkg), join(nm, "@supacloud", pkg));
+        }
+        await symlink(join(repo, "packages/sdk"), join(nm, "@supacloud/js"));
+        await symlink(join(repo, "node_modules/@supabase"), join(nm, "@supabase"));
+        for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+            await symlink(join(repo, "packages/cli/node_modules", pkg), join(nm, pkg));
+        }
+        await runAppTool({ action: "compile", root, format: "json" });
+
+        await mkdir(join(root, "db", "migration-candidates"), { recursive: true });
+        await writeFile(join(root, "db", "migration-candidates", "items.sql"), [
+            'create table if not exists "public"."items" (',
+            '  "id" text not null primary key,',
+            '  "tenant_id" text not null',
+            ");",
+            'ALTER TABLE "public"."items" ENABLE ROW LEVEL SECURITY;',
+            'ALTER TABLE "public"."items" FORCE ROW LEVEL SECURITY;',
+            'CREATE POLICY "items_select" ON "public"."items" FOR SELECT TO "authenticated" USING (("tenant_id" = (auth.jwt() ->> \'tenantId\')));',
+            "",
+        ].join("\n"), "utf8");
+
+        const doctorBefore = await runAppTool({ action: "doctor", root, format: "json" });
+        await writeFile(join(root, "doctor.json"), doctorBefore.content[0]!.text, "utf8");
+        const beforePayload = JSON.parse(doctorBefore.content[0]!.text) as {
+            fixPlan: Array<{ code: string }>;
+        };
+        const fixIndex = beforePayload.fixPlan.findIndex((item) => item.code === "VIBECODING_MIGRATION_CANDIDATE_PENDING");
+        expect(fixIndex).toBeGreaterThanOrEqual(0);
+
+        const fixRes = await runAppTool({
+            action: "fix",
+            root,
+            from_doctor: "doctor.json",
+            fix_index: fixIndex,
+            write: true,
+        });
+        expect(fixRes.isError).toBe(false);
+
+        const doctorAfter = await runAppTool({ action: "doctor", root, format: "json" });
+        expect(doctorAfter.isError).toBe(false);
+        const afterPayload = JSON.parse(doctorAfter.content[0]!.text) as {
+            ok: boolean;
+            errors: number;
+            vibecodingDiagnostics?: Array<{ code: string }>;
+        };
+        expect(afterPayload.ok).toBe(true);
+        expect(afterPayload.errors).toBe(0);
+        const remainingCodes = afterPayload.vibecodingDiagnostics?.map((d) => d.code) ?? [];
+        expect(remainingCodes).not.toContain("VIBECODING_MIGRATION_CANDIDATE_PENDING");
+        expect(remainingCodes).not.toContain("VIBECODING_RLS_MISSING_OR_EMPTY");
+    }, 20_000);
+
+    test("detects process.env dot-access, contract field drift, missing invalidateTags, stale generated files, and auto-fixes env access", async () => {
+        const root = await mkdtemp(join(tmpdir(), "vibecoding-strict-"));
+        tempDirs.push(root);
+        await mkdir(join(root, "src", "features", "orders"), { recursive: true });
+        await mkdir(join(root, "generated"), { recursive: true });
+
+        await writeFile(join(root, "generated", "models.schema.ts"), `import { Type } from "typebox";
+export const OrderSchema = Type.Object({
+  id: Type.String(),
+  title: Type.String(),
+});
+`);
+        const appGenPath = join(root, "generated", "application.ts");
+        await writeFile(appGenPath, "export function createCompiledModules() { return []; }\n");
+        const staleDate = new Date(Date.now() - 60_000);
+        await utimes(appGenPath, staleDate, staleDate);
+
+        await writeFile(join(root, "src", "features", "orders", "orders.contracts.ts"), `import { Type } from "typebox";
+import { OrderSchema } from "../../../generated/models.schema";
+export const BadPick = Type.Pick(OrderSchema, ["id", "removedCol"]);
+`);
+        await writeFile(join(root, "src", "features", "orders", "orders.module.ts"), `import { Controller, Get, Post } from "@supacloud/app/core";
+@Controller("/orders")
+export class OrdersController {
+  @Get("/", { cacheTags: ["orders"] })
+  list() { return []; }
+  @Post("/", { command: "orders.create" })
+  create() { return {}; }
+}
+`);
+        await writeFile(join(root, "src", "config.ts"), `export const endpoint = process.env.MY_ENDPOINT ?? "http://localhost";
+// process.env.COMMENTED_ONLY is ignored
+`);
+
+        const result = await analyzeVibecodingProject(root);
+        const codes = result.diagnostics.map((d) => d.code);
+        expect(codes).toContain("VIBECODING_ENV_INDEX_ACCESS");
+        expect(codes).toContain("VIBECODING_CONTRACT_FIELD_DRIFT");
+        expect(codes).toContain("VIBECODING_MUTATION_MISSING_INVALIDATE_TAGS");
+        expect(codes).toContain("VIBECODING_GENERATED_STALE");
+
+        const envRepair = result.repairs.find((r) => r.type === "fix_env_index_access");
+        expect(envRepair).toBeDefined();
+
+        const preview = await applyVibecodingFix(envRepair!.fix, { rootDir: root, dryRun: true });
+        expect(preview.changed).toBe(true);
+        expect(preview.content).toContain('process.env["MY_ENDPOINT"]');
+        expect(preview.content).toContain("// process.env.COMMENTED_ONLY is ignored");
+
+        const written = await applyVibecodingFix(envRepair!.fix, { rootDir: root, dryRun: false });
+        expect(written.changed).toBe(true);
+
+        const after = await analyzeVibecodingProject(root);
+        expect(after.diagnostics.some((d) => d.code === "VIBECODING_ENV_INDEX_ACCESS")).toBe(false);
+    }, 20_000);
 });

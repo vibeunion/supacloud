@@ -86,11 +86,10 @@ export function publicFailure(error: unknown): OrderFailure {
 }
 `;
 
-const COMMANDS = `import { Command, defineOperationAspect, type Aspect } from "@supacloud/app/core";
-import { createTypeBoxTransactionalCommand } from "@supacloud/commands/typebox";
-import { plaintextCommandInput } from "@supacloud/commands";
-import { CommandError, type CommandIdentity, type CommandStore } from "@supacloud/contracts";
-import type { CallFunctionOptions, JsonArgument, ReadFunctionArg, ReadFunctionRow } from "@supacloud/db/model-contract";
+const COMMANDS = `import { Command, defineOperationAspect } from "@supacloud/app/core";
+import { ModelCommand, type ModelCommandExecutionContext } from "@supacloud/commands";
+import type { CommandAuthorization, CommandIdentity } from "@supacloud/contracts";
+import { CommandError } from "@supacloud/contracts";
 import { Type } from "typebox";
 import { CreateInput, ApproveInput, Decision, decodeApprove, decodeDecision, decodeOrder, decoder, type Principal } from "./contracts";
 
@@ -102,28 +101,13 @@ type OrderDb = {
     updateMany(args: { readonly where: Record<string, unknown>; readonly data: Record<string, unknown> }): Promise<{ readonly count: number }>;
   };
 };
-type Tx = {
-  readonly db: OrderDb;
-  readonly lock: (keys: readonly string[]) => Promise<void>;
-  readonly readFunction: (name: string, args?: readonly ReadFunctionArg[]) => Promise<unknown>;
-  readonly readFunctionByRow: (name: string, row: ReadFunctionRow) => Promise<unknown>;
-  readonly callFunction: (name: string, args?: readonly JsonArgument[], options?: CallFunctionOptions) => Promise<unknown>;
-};
-type Store = CommandStore<unknown>;
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
-function isTx(value: unknown): value is Tx {
-  const root = isRecord(value) ? value : undefined;
-  const db = root && isRecord(root["db"]) ? root["db"] : undefined;
+function isOrderDb(value: unknown): value is OrderDb {
+  const db = isRecord(value) ? value : undefined;
   const order = db && isRecord(db["order"]) ? db["order"] : undefined;
-  const methods = ["lock", "readFunction", "readFunctionByRow", "callFunction"];
-  return !!root && !!db && !!order && methods.every(name => typeof root[name] === "function")
-    && ["createMany", "findUniqueOrThrow", "updateMany"].every(name => typeof order[name] === "function");
-}
-function decodeTx(value: unknown): Tx {
-  if (!isTx(value)) throw new TypeError("Invalid model command transaction");
-  return value;
+  return !!order && ["createMany", "findUniqueOrThrow", "updateMany"].every(name => typeof order[name] === "function");
 }
 const decodeCapabilities = decoder(Type.Object({ canApprove: Type.Boolean() }, { additionalProperties: false }));
 export const approvalAspect = defineOperationAspect({
@@ -139,56 +123,72 @@ function sameActor(identity: CommandIdentity, principal: Principal): boolean {
 }
 
 @Command({ name: "orders.create", permission: "orders:create", rpc: "modelOrders", transaction: "required", idempotency: "required", audit: "orders.create.decided" })
-export class CreateOrder {
-  private readonly executor;
-  constructor(store: Store, principal: Principal) {
-    this.executor = createTypeBoxTransactionalCommand({
-      name: "orders.create", store, schemas: { input: CreateInput, result: Decision },
-      // This sample contains no secret inputs. Use an authenticated codec for sensitive data.
-      inputCodec: plaintextCommandInput,
-      authorize: identity => sameActor(identity, principal) && principal.canCreate ? "allow" : "deny",
-      audit: { event: "orders.create.decided", details: (input, result) => ({ id: input.id, outcome: result.outcome }) },
-      execute: async (rawTx, input): Promise<Decision> => {
-        const tx = decodeTx(rawTx);
-        const created: { count: number } = await tx.db.order.createMany({ data: [{ ...input, tenantId: principal.tenantId, ownerId: principal.id, state: "draft", version: 1 }], skipDuplicates: true });
-        if (created.count !== 1) return { outcome: "conflict", order: null };
-        const row: { id: string; title: string; state: string; version: number } = await tx.db.order.findUniqueOrThrow({ where: { tenantId_id: { tenantId: principal.tenantId, id: input.id } }, select: { id: true, title: true, state: true, version: true } });
-        return { outcome: "applied", order: decodeOrder(row) };
-      },
-    });
+export class CreateOrder extends ModelCommand<typeof CreateInput, typeof Decision, OrderDb, Principal, unknown> {
+  readonly name = "orders.create";
+  readonly input = CreateInput;
+  readonly result = Decision;
+  readonly auditEvent = "orders.create.decided";
+
+  protected override validateDb(db: unknown): db is OrderDb {
+    return isOrderDb(db);
   }
-  execute(identity: CommandIdentity, key: string, input: CreateInput, signal?: AbortSignal) {
-    return this.executor.execute(identity, key, input, signal);
+
+  protected override authorize(identity: CommandIdentity, principal: Principal): CommandAuthorization {
+    return sameActor(identity, principal) && principal.canCreate ? "allow" : "deny";
+  }
+
+  protected override auditDetails(input: { readonly id: string }, result: Decision): unknown {
+    return { id: input.id, outcome: result.outcome };
+  }
+
+  async run(ctx: ModelCommandExecutionContext<OrderDb, Principal>, input: { readonly id: string; readonly title: string }): Promise<Decision> {
+    const created: { count: number } = await ctx.db.order.createMany({
+      data: [{ ...input, tenantId: ctx.principal.tenantId, ownerId: ctx.principal.id, state: "draft", version: 1 }],
+      skipDuplicates: true,
+    });
+    if (created.count !== 1) return { outcome: "conflict", order: null };
+    const row: OrderRow = await ctx.db.order.findUniqueOrThrow({
+      where: { tenantId_id: { tenantId: ctx.principal.tenantId, id: input.id } },
+      select: { id: true, title: true, state: true, version: true },
+    });
+    return { outcome: "applied", order: decodeOrder(row) };
   }
 }
 
 @Command({ name: "orders.approve", permission: "orders:approve", rpc: "modelOrders", transaction: "required", idempotency: "required", audit: "orders.approval.decided", aspects: [approvalAspect] })
-export class ApproveOrder {
-  private readonly executor;
-  constructor(store: Store, principal: Principal, pipeline: Aspect) {
-    this.executor = createTypeBoxTransactionalCommand({
-      name: "orders.approve", store, schemas: { input: ApproveInput, result: Decision }, inputCodec: plaintextCommandInput,
-      authorize: identity => sameActor(identity, principal) && principal.canApprove ? "allow" : "deny",
-      audit: { event: "orders.approval.decided", details: (input, result) => ({ id: input.id, outcome: result.outcome }) },
-      execute: async (rawTx, input) => {
-        const tx = decodeTx(rawTx);
-        return decodeDecision(await pipeline({
-        kind: "command", name: "orders.approve", input,
-        services: { approval: { canApprove: principal.canApprove } },
-      }, async (): Promise<Decision> => {
-        const changed: { count: number } = await tx.db.order.updateMany({
-          where: { tenantId: principal.tenantId, id: input.id, state: "draft", version: input.expectedVersion },
-          data: { state: "approved", version: { increment: 1 } },
-        });
-        if (changed.count !== 1) return { outcome: "conflict", order: null };
-        const row: { id: string; title: string; state: string; version: number } = await tx.db.order.findUniqueOrThrow({ where: { tenantId_id: { tenantId: principal.tenantId, id: input.id } }, select: { id: true, title: true, state: true, version: true } });
-        return { outcome: "applied", order: decodeOrder(row) };
-      }));
-      },
-    });
+export class ApproveOrder extends ModelCommand<typeof ApproveInput, typeof Decision, OrderDb, Principal, unknown> {
+  readonly name = "orders.approve";
+  readonly input = ApproveInput;
+  readonly result = Decision;
+  readonly auditEvent = "orders.approval.decided";
+
+  protected override validateDb(db: unknown): db is OrderDb {
+    return isOrderDb(db);
   }
-  execute(identity: CommandIdentity, key: string, input: ApproveInput, signal?: AbortSignal) {
-    return this.executor.execute(identity, key, input, signal);
+
+  protected override authorize(identity: CommandIdentity, principal: Principal): CommandAuthorization {
+    return sameActor(identity, principal) && principal.canApprove ? "allow" : "deny";
+  }
+
+  protected override auditDetails(input: { readonly id: string }, result: Decision): unknown {
+    return { id: input.id, outcome: result.outcome };
+  }
+
+  protected override aspectServices(): Record<string, unknown> {
+    return { approval: { canApprove: this.principal.canApprove } };
+  }
+
+  async run(ctx: ModelCommandExecutionContext<OrderDb, Principal>, input: { readonly id: string; readonly expectedVersion: number }): Promise<Decision> {
+    const changed: { count: number } = await ctx.db.order.updateMany({
+      where: { tenantId: ctx.principal.tenantId, id: input.id, state: "draft", version: input.expectedVersion },
+      data: { state: "approved", version: { increment: 1 } },
+    });
+    if (changed.count !== 1) return { outcome: "conflict", order: null };
+    const row: OrderRow = await ctx.db.order.findUniqueOrThrow({
+      where: { tenantId_id: { tenantId: ctx.principal.tenantId, id: input.id } },
+      select: { id: true, title: true, state: true, version: true },
+    });
+    return { outcome: "applied", order: decodeOrder(row) };
   }
 }
 `;
@@ -229,13 +229,13 @@ export class OrdersModule {}
 `;
 
 const HOST = `import type { SQL } from "bun";
-import { createApplication, ApplicationError, type CompiledModule } from "@supacloud/elysia";
-import { createZenStackDatabase } from "@supacloud/db-zenstack";
+import { createModelHost, type CompiledModule, type ModelHostDatabaseFacade } from "@supacloud/elysia";
+import { createPostgresModelDatabase } from "@supacloud/db-zenstack";
 import { CommandError, type CommandStore } from "@supacloud/contracts";
 import { schema } from "../../zenstack/generated/schema";
 import { createCompiledModules } from "../../generated/application";
 import { CreateOrder, ApproveOrder } from "../features/orders/commands";
-import { decodeApprove, decodeCreate, decodeOrder, decodeReceipt, type ApproveInput, type Principal, type OrderPort } from "../features/orders/contracts";
+import { decodeApprove, decodeCreate, decodeOrder, decodeReceipt, type ApproveInput, type Principal, type OrderPort, type OrderReceipt } from "../features/orders/contracts";
 
 export interface ActorBinding { readonly id: string; readonly tenantId: string }
 export interface VerifiedClaim { readonly actor: ActorBinding; readonly operationId: string; readonly input: ApproveInput }
@@ -258,22 +258,11 @@ function requireCommandStore(value: unknown): CommandStore<unknown> {
   if (!isCommandStore(value)) throw new CommandError("COMMAND_UNAVAILABLE");
   return value;
 }
-interface ScopedDatabase {
-  readonly commandStore: unknown;
-  readonly models: { readonly order: { findUnique(args: unknown): Promise<unknown> } };
+interface OrderModelRead {
+  readonly order: { findUnique(args: unknown): Promise<unknown> };
 }
-interface DatabaseFacade {
-  forIdentity(identity: Principal): ScopedDatabase;
-  dispose(): Promise<void>;
-}
-function isDatabaseFacade(value: unknown): value is DatabaseFacade {
-  if (!isRecord(value) || typeof value["forIdentity"] !== "function" || typeof value["dispose"] !== "function") return false;
-  const scoped = value["forIdentity"];
-  return typeof scoped === "function";
-}
-function requireDatabase(value: unknown): DatabaseFacade {
-  if (!isDatabaseFacade(value)) throw new CommandError("COMMAND_UNAVAILABLE");
-  return value;
+function isOrderModels(value: unknown): value is OrderModelRead {
+  return isRecord(value) && isRecord(value["order"]) && typeof value["order"]["findUnique"] === "function";
 }
 
 export async function createModelOrderHost(
@@ -281,69 +270,64 @@ export async function createModelOrderHost(
   authority: IdentityAuthority,
   compiledModules: CompiledModule[] = createCompiledModules(),
 ) {
-  const roles = await pool<unknown[]>\`SELECT rolsuper, rolbypassrls, pg_has_role(current_user, 'model_orders_app', 'USAGE') AS allowed,
-    EXISTS (SELECT FROM pg_class WHERE oid IN ('public.model_orders'::regclass, 'supacloud_commands.execution_receipts'::regclass, 'supacloud_commands.execution_audit'::regclass)
-      AND pg_has_role(current_user, relowner, 'MEMBER')) AS owns_data
-    FROM pg_roles WHERE rolname=current_user\`;
-  const role: unknown = roles[0];
-  if (!role || typeof role !== "object" || !("rolsuper" in role) || role.rolsuper !== false
-    || !("rolbypassrls" in role) || role.rolbypassrls !== false || !("allowed" in role) || role.allowed !== true
-    || !("owns_data" in role) || role.owns_data !== false) {
-    throw new Error("Use a non-owner application login with model_orders_app membership");
-  }
-  const database = requireDatabase(createZenStackDatabase(schema, pool, { fixPostgresTimezone: false }));
-  const modules = compiledModules;
-  const ordersModule = modules.find(module => module.name === "orders");
+  const ordersModule = compiledModules.find(module => module.name === "orders");
   const approval = ordersModule?.commands?.find(command => command.name === "orders.approve")?.aspectPipeline;
-  if (!approval) { await database.dispose(); throw new Error("Compile the orders command and its aspect first"); }
-  const bindings = new WeakMap<object, { actor: ActorBinding; signal: AbortSignal | undefined }>();
-  const issue = (actor: ActorBinding | null, signal?: AbortSignal): object => {
-    if (!actor || typeof actor.id !== "string" || !actor.id || typeof actor.tenantId !== "string" || !actor.tenantId) {
-      throw new ApplicationError("Verified actor required", { status: 401, code: "IDENTITY_REQUIRED" });
-    }
-    const context = Object.freeze({ requestId: crypto.randomUUID() });
-    bindings.set(context, { actor: Object.freeze({ id: actor.id, tenantId: actor.tenantId }), signal });
-    return context;
-  };
-  const bind = async (context: unknown) => {
-    const issued = context !== null && typeof context === "object" ? bindings.get(context) : undefined;
-    if (!issued) throw new CommandError("COMMAND_REJECTED");
-    const resolved = await authority.resolve(issued.actor);
-    if (!resolved || resolved.id !== issued.actor.id || resolved.tenantId !== issued.actor.tenantId
-      || typeof resolved.canCreate !== "boolean" || typeof resolved.canApprove !== "boolean") throw new CommandError("COMMAND_REJECTED");
-    const principal = Object.freeze({ id: resolved.id, tenantId: resolved.tenantId, canCreate: resolved.canCreate, canApprove: resolved.canApprove });
-    return { principal, signal: issued.signal, identity: { tenantId: principal.tenantId, actorId: principal.id }, scoped: database.forIdentity(principal) };
-  };
-  const port: OrderPort = {
-    create: async (context, key, input) => {
-      const bound = await bind(context);
-      return decodeReceipt(await new CreateOrder(requireCommandStore(bound.scoped.commandStore), bound.principal).execute(bound.identity, key, decodeCreate(input), bound.signal));
-    },
-    approve: async (context, key, input) => {
-      const bound = await bind(context);
-      return decodeReceipt(await new ApproveOrder(requireCommandStore(bound.scoped.commandStore), bound.principal, approval).execute(bound.identity, key, decodeApprove(input), bound.signal));
-    },
-    read: async (context, id) => {
-      const bound = await bind(context);
-      const row = await bound.scoped.models.order.findUnique({ where: { tenantId_id: { tenantId: bound.principal.tenantId, id } }, select: { id: true, title: true, state: true, version: true } });
-      return { order: row ? decodeOrder(row) : null };
-    },
-  };
-  const app = createApplication({
-    name: "model-orders", modules, deps: { orders: port },
-    requestContext: async (request, _context, signal) => issue(await authority.verifyHttp(request), signal),
-    // These handlers enter the durable facade themselves. Accidental route-level
-    // command binding must fail, rather than adding a second governance boundary.
-    commandExecutor: () => { throw new ApplicationError("Use the identity-bound order facade", { code: "COMMAND_BOUNDARY_HANDLER_OWNED" }); },
+  if (!approval) {
+    throw new Error("Compile the orders command and its aspect first");
+  }
+
+  const database: ModelHostDatabaseFacade<Principal> = createPostgresModelDatabase(schema, pool, {
+    fixPostgresTimezone: false,
+    bindJwtClaims: false,
   });
-  return {
-    app,
-    worker: async (claim: unknown, signal?: AbortSignal) => {
-      const verified = await authority.verifyWorker(claim);
-      return port.approve(issue(verified.actor, signal), verified.operationId, decodeApprove(verified.input));
+
+  const host = await createModelHost<Principal, { readonly orders: OrderPort }, ApproveInput, OrderReceipt>({
+    name: "model-orders",
+    modules: compiledModules,
+    database,
+    pool,
+    requiredRole: "model_orders_app",
+    ownedTables: ["public.model_orders"],
+    verifyRole: true,
+    authority: {
+      verifyHttp: request => authority.verifyHttp(request),
+      verifyWorker: claim => authority.verifyWorker(claim),
+      resolve: async actor => {
+        const resolved = await authority.resolve(actor);
+        if (!resolved || resolved.id !== actor.id || resolved.tenantId !== actor.tenantId
+          || typeof resolved.canCreate !== "boolean" || typeof resolved.canApprove !== "boolean") {
+          return null;
+        }
+        return resolved;
+      },
     },
+    createPorts: (bind) => ({
+      orders: {
+        create: async (context, key, input) => {
+          const bound = await bind(context);
+          return decodeReceipt(await new CreateOrder(requireCommandStore(bound.scoped.commandStore), bound.principal).execute(bound.identity, key, decodeCreate(input), bound.signal));
+        },
+        approve: async (context, key, input) => {
+          const bound = await bind(context);
+          return decodeReceipt(await new ApproveOrder(requireCommandStore(bound.scoped.commandStore), bound.principal, approval).execute(bound.identity, key, decodeApprove(input), bound.signal));
+        },
+        read: async (context, id) => {
+          const bound = await bind(context);
+          if (!isOrderModels(bound.scoped.models)) throw new CommandError("COMMAND_UNAVAILABLE");
+          const row = await bound.scoped.models.order.findUnique({ where: { tenantId_id: { tenantId: bound.principal.tenantId, id } }, select: { id: true, title: true, state: true, version: true } });
+          return { order: row ? decodeOrder(row) : null };
+        },
+      },
+    }),
+    handleWorker: (ports, verified, issueContext) =>
+      ports.orders.approve(issueContext(verified.actor), verified.operationId, decodeApprove(verified.input)),
+  });
+
+  return {
+    app: host.app,
+    worker: host.worker,
     // The caller owns pool.close(); stop HTTP/worker intake and drain it before disposal.
-    dispose: () => database.dispose(),
+    dispose: host.dispose,
   };
 }
 `;

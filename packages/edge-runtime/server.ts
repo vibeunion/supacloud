@@ -57,6 +57,8 @@ import fs from "fs/promises";
 import { createHash } from "node:crypto";
 import type { PgredisRuntimeEndpointConfig } from "./internal-bindings";
 import { createPgredisCapability } from "./pgredis-capability";
+import { createPlatformCapability, type PlatformCapabilityScope } from "./platform-capability";
+import type { EdgeProjectEgressPolicy } from "./outbound-egress-policy";
 import {
   EDGE_RUNTIME_PREHEAT_ATTESTATION_SCHEMA,
   type EdgeRuntimePreheatIdentity,
@@ -125,6 +127,97 @@ const PROJECT_WORKER_CACHE_OPTIONS = resolveProjectWorkerCacheOptions(process.en
 const TENANT_CAPACITY = tenantCapacityFromEnvironment(process.env);
 const MAX_CONCURRENT_EXECUTIONS = resolveMaxConcurrentExecutions(POOL_SIZE, process.env);
 const INTERNAL_TOKEN = process.env.EDGE_RUNTIME_MASTER_KEY || process.env.MASTER_TOKEN || "";
+const PLATFORM_CAPABILITY_SECRET = process.env.SUPACLOUD_PLATFORM_CAPABILITY_SECRET?.trim()
+  || process.env.PLATFORM_CAPABILITY_SECRET?.trim()
+  || INTERNAL_TOKEN;
+const PLATFORM_CAPABILITY_TIMEOUT_MS = Number(process.env.PLATFORM_CAPABILITY_TIMEOUT_MS) || 60_000;
+const PLATFORM_CAPABILITY_TTL_MS = Number(process.env.PLATFORM_CAPABILITY_TTL_MS) || 600_000;
+const EGRESS_POLICY_CACHE_TTL_MS = 30_000;
+const DEFAULT_EDGE_EGRESS_POLICY: EdgeProjectEgressPolicy = {
+  enabled: true,
+  mode: "denylist_private_only",
+  allowed_domains: [],
+  denied_domains: [],
+  allowed_ports: [80, 443],
+  allow_private_addresses: false,
+  max_redirects: 5,
+};
+type CachedEgressPolicy = {
+  policy: EdgeProjectEgressPolicy & { channel_edge_fetch_domains?: string[] };
+  expiresAt: number;
+};
+const projectEgressPolicyCache = new Map<string, CachedEgressPolicy>();
+
+async function loadEdgeProjectEgressPolicy(
+  projectRef: string,
+  capabilityHosts?: string[],
+): Promise<EdgeProjectEgressPolicy> {
+  const now = Date.now();
+  let cached = projectEgressPolicyCache.get(projectRef);
+  if (!cached || cached.expiresAt <= now) {
+    let policy: EdgeProjectEgressPolicy & { channel_edge_fetch_domains?: string[] } = {
+      ...DEFAULT_EDGE_EGRESS_POLICY,
+    };
+    if (INTERNAL_TOKEN && MGMT_API) {
+      try {
+        const res = await fetch(`${MGMT_API.replace(/\/+$/, "")}/v1/projects/${encodeURIComponent(projectRef)}/egress-policy`, {
+          headers: { authorization: `Bearer ${INTERNAL_TOKEN}` },
+          signal: AbortSignal.timeout(2_000),
+        });
+        if (res.ok) {
+          const json = await res.json() as { policy?: Record<string, unknown> };
+          const raw = json.policy;
+          if (raw && typeof raw === "object") {
+            const overrides = raw.channel_overrides && typeof raw.channel_overrides === "object"
+              ? (raw.channel_overrides as Record<string, unknown>)
+              : {};
+            const edgeFetchOverride = overrides.edge_fetch && typeof overrides.edge_fetch === "object"
+              ? (overrides.edge_fetch as Record<string, unknown>)
+              : {};
+            const channelDomains = Array.isArray(edgeFetchOverride.allowed_domains)
+              ? edgeFetchOverride.allowed_domains.filter((item): item is string => typeof item === "string")
+              : [];
+            const baseDomains = Array.isArray(raw.allowed_domains)
+              ? raw.allowed_domains.filter((item): item is string => typeof item === "string")
+              : [];
+            policy = {
+              enabled: raw.enabled !== false,
+              mode: raw.mode === "allowlist" ? "allowlist" : "denylist_private_only",
+              allowed_domains: baseDomains,
+              denied_domains: Array.isArray(raw.denied_domains)
+                ? raw.denied_domains.filter((item): item is string => typeof item === "string")
+                : [],
+              allowed_ports: Array.isArray(raw.allowed_ports)
+                ? raw.allowed_ports.filter((item): item is number => typeof item === "number")
+                : [80, 443],
+              allow_private_addresses: raw.allow_private_addresses === true,
+              max_redirects: typeof raw.max_redirects === "number" ? raw.max_redirects : 5,
+              channel_edge_fetch_domains: channelDomains,
+            };
+          }
+        }
+      } catch {
+        // Safe default private-IP deny policy on management API fetch failure
+      }
+    }
+    cached = { policy, expiresAt: now + EGRESS_POLICY_CACHE_TTL_MS };
+    projectEgressPolicyCache.set(projectRef, cached);
+  }
+
+  const effectiveDomains =
+    cached.policy.channel_edge_fetch_domains && cached.policy.channel_edge_fetch_domains.length > 0
+      ? cached.policy.channel_edge_fetch_domains
+      : cached.policy.allowed_domains;
+  return {
+    enabled: cached.policy.enabled,
+    mode: cached.policy.mode,
+    allowed_domains: [...new Set(effectiveDomains)],
+    denied_domains: cached.policy.denied_domains,
+    allowed_ports: cached.policy.allowed_ports,
+    allow_private_addresses: cached.policy.allow_private_addresses,
+    max_redirects: cached.policy.max_redirects,
+  };
+}
 const RUNTIME_INSTANCE_ID = process.env.EDGE_RUNTIME_INSTANCE_ID?.trim() || crypto.randomUUID();
 const PROJECT_REF_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const FUNCTION_SLUG_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -655,6 +748,10 @@ async function dispatchFunction(
       throw new Error("Runtime environment changed during Function activation");
     }
     await assertDispatchAuthorityCurrent(projectRef, functionName, activation);
+    const egressPolicy = await loadEdgeProjectEgressPolicy(
+      projectRef,
+      activation.capabilities.outbound_hosts,
+    );
     const dispatchReservation = reserveTenantEnvDispatch(projectRef);
     const runtimeLogContext = {
       functionVersion: activeVersion,
@@ -667,6 +764,7 @@ async function dispatchFunction(
       projectRoot,
       projectRef,
       framework: activation.framework,
+      egressPolicy,
       bytecode: activation.bytecode,
       capabilities: activation.capabilities,
       limits: activation.limits,
@@ -680,10 +778,93 @@ async function dispatchFunction(
               projectRef,
               subject: functionId,
               ttlMs: PGREDIS_RUNTIME_ENDPOINT.capabilityTtlMs,
+              scope: "all",
             }),
             timeoutMs: PGREDIS_RUNTIME_ENDPOINT.timeoutMs,
+            ...(process.env["MANAGEMENT_API_INTERNAL"] && process.env["MASTER_TOKEN"]
+              ? {
+                  captchaEndpoint: `http://${process.env["MANAGEMENT_API_INTERNAL"]}/v1/projects/${projectRef}/internal/captcha/verify`,
+                  captchaToken: process.env["MASTER_TOKEN"],
+                }
+              : {}),
           }
         : undefined,
+      platformBindings: (() => {
+        if (!PLATFORM_CAPABILITY_SECRET || !MGMT_API) return undefined;
+        const bindingsList = activation.capabilities.bindings;
+        const isBound = (name: PlatformCapabilityScope) =>
+          bindingsList === undefined || bindingsList.includes(name);
+        const aiEnabled = isBound("ai");
+        const notificationsEnabled = isBound("notifications");
+        const documentsEnabled = isBound("documents");
+        const mediaEnabled = isBound("media");
+        const searchEnabled = isBound("search");
+        const locksEnabled = isBound("locks");
+        const flagsEnabled = isBound("flags");
+        const contentEnabled = isBound("content");
+        const meteringEnabled = isBound("metering");
+        const complianceEnabled = isBound("compliance");
+        const browserEnabled = isBound("browser");
+        const auditEnabled = isBound("audit");
+        const sandboxEnabled = isBound("sandbox");
+        const connectionsEnabled = isBound("connections");
+        const crdtEnabled = isBound("crdt");
+        const syncEnabled = isBound("sync");
+        const rtcEnabled = isBound("rtc");
+        const inboundEmailEnabled = isBound("inbound_email");
+        const moderationEnabled = isBound("moderation");
+        const scopes: PlatformCapabilityScope[] = [];
+        if (aiEnabled) scopes.push("ai");
+        if (notificationsEnabled) scopes.push("notifications");
+        if (documentsEnabled) scopes.push("documents");
+        if (mediaEnabled) scopes.push("media");
+        if (searchEnabled) scopes.push("search");
+        if (locksEnabled) scopes.push("locks");
+        if (flagsEnabled) scopes.push("flags");
+        if (contentEnabled) scopes.push("content");
+        if (meteringEnabled) scopes.push("metering");
+        if (complianceEnabled) scopes.push("compliance");
+        if (browserEnabled) scopes.push("browser");
+        if (auditEnabled) scopes.push("audit");
+        if (sandboxEnabled) scopes.push("sandbox");
+        if (connectionsEnabled) scopes.push("connections");
+        if (crdtEnabled) scopes.push("crdt");
+        if (syncEnabled) scopes.push("sync");
+        if (rtcEnabled) scopes.push("rtc");
+        if (inboundEmailEnabled) scopes.push("inbound_email");
+        if (moderationEnabled) scopes.push("moderation");
+        if (scopes.length === 0) return undefined;
+        return {
+          managementApiUrl: MGMT_API,
+          projectRef,
+          capabilityToken: createPlatformCapability(PLATFORM_CAPABILITY_SECRET, {
+            projectRef,
+            subject: functionId,
+            scopes,
+            ttlMs: PLATFORM_CAPABILITY_TTL_MS,
+          }),
+          aiEnabled,
+          notificationsEnabled,
+          documentsEnabled,
+          mediaEnabled,
+          searchEnabled,
+          locksEnabled,
+          flagsEnabled,
+          contentEnabled,
+          meteringEnabled,
+          complianceEnabled,
+          browserEnabled,
+          auditEnabled,
+          sandboxEnabled,
+          connectionsEnabled,
+          crdtEnabled,
+          syncEnabled,
+          rtcEnabled,
+          inboundEmailEnabled,
+          moderationEnabled,
+          timeoutMs: PLATFORM_CAPABILITY_TIMEOUT_MS,
+        };
+      })(),
       moduleVersion,
       artifactSha256: activation.attested ? activation.artifactSha256 : undefined,
       env: dispatchEnv,

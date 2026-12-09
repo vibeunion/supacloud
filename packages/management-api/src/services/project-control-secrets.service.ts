@@ -1,10 +1,27 @@
 import type { SQL } from "bun";
 import { sql } from "../db";
-import { encryptSecretIfNeeded, decryptSecretIfNeeded } from "../utils/secret-crypto";
+import { decryptSecretIfNeeded, encryptSecretIfNeeded } from "../utils/secret-crypto";
+import { isEncryptedSecret } from "../utils/secret-crypto-core";
+import { isEnvelopeSecret } from "../utils/kms-envelope";
+import { kmsService } from "./kms.service";
 import { ValidationError } from "../utils/errors";
 import { PROJECT_STORAGE_SECRET } from "./project-storage-contract";
 
-export const CONTROL_SECRET_SCOPES = ["captcha", "connector", "auth-hook", "sms-provider"] as const;
+export const CONTROL_SECRET_SCOPES = [
+  "captcha",
+  "connector",
+  "auth-hook",
+  "sms-provider",
+  "wrapper",
+  "notification",
+  "ai-provider",
+  "inbound-webhook",
+  "inbound-email",
+  "moderation",
+  "audit-sink",
+  "rtc",
+  "app-secret",
+] as const;
 export type ControlSecretScope = (typeof CONTROL_SECRET_SCOPES)[number];
 export type ManagedControlSecretScope = ControlSecretScope | "webhook";
 
@@ -72,9 +89,22 @@ export async function storeManagedControlSecret(database: SQL, input: ManagedSec
   assertManagedScope(input.scope);
   assertName(input.name);
   if (!input.secretValue) throw new ValidationError("Secret value must not be empty");
+  let encrypted: string;
+  if (isEncryptedSecret(input.secretValue)) {
+    encrypted = input.secretValue;
+  } else {
+    const candidate = encryptSecretIfNeeded(input.secretValue);
+    encrypted = candidate.startsWith("enc:v1:")
+      ? (await kmsService.encrypt(
+        input.secretValue,
+        { projectRef: input.projectRef, scope: input.scope, name: input.name },
+        { db: database },
+      )).ciphertext
+      : candidate;
+  }
   await database`
     INSERT INTO project_control_secrets (project_ref, scope, name, value_encrypted)
-    VALUES (${input.projectRef}, ${input.scope}, ${input.name}, ${encryptSecretIfNeeded(input.secretValue)})
+    VALUES (${input.projectRef}, ${input.scope}, ${input.name}, ${encrypted})
     ON CONFLICT (project_ref, scope, name)
     DO UPDATE SET value_encrypted = EXCLUDED.value_encrypted, updated_at = NOW()
   `;
@@ -98,9 +128,16 @@ export async function readManagedControlSecret(database: SQL, input: ManagedSecr
     WHERE project_ref = ${input.projectRef} AND scope = ${input.scope} AND name = ${input.name}
     LIMIT 1
   ` as Array<Record<string, unknown>>;
-  return typeof secretRow?.["value_encrypted"] === "string"
-    ? decryptSecretIfNeeded(secretRow["value_encrypted"])
-    : null;
+  if (typeof secretRow?.["value_encrypted"] !== "string") return null;
+  const raw = secretRow["value_encrypted"];
+  if (isEnvelopeSecret(raw)) {
+    return kmsService.decrypt(
+      raw,
+      { projectRef: input.projectRef, scope: input.scope, name: input.name },
+      { db: database },
+    );
+  }
+  return decryptSecretIfNeeded(raw);
 }
 
 export const projectControlSecretsService = {

@@ -6,6 +6,7 @@ import commandsPublicSql from "./sql-modules/commands-public.sql" with { type: "
 import pgmqPublicSql from "./sql-modules/pgmq-public.sql" with { type: "text" };
 import postrustRequestContextSql from "./sql-modules/postrust-request-context.sql" with { type: "text" };
 import realtimeAutoAttachTriggerSql from "./sql-modules/realtime-auto-attach-trigger.sql" with { type: "text" };
+import searchPublicSql from "./sql-modules/search-public.sql" with { type: "text" };
 import storagePathHelpersSql from "./sql-modules/storage-path-helpers.sql" with { type: "text" };
 import workflowsPublicSql from "./sql-modules/workflows-public.sql" with { type: "text" };
 
@@ -18,6 +19,7 @@ export const SQL_MODULES = {
   "pgmq-public": pgmqPublicSql.trim(),
   "postrust-request-context": postrustRequestContextSql.trim(),
   "realtime-auto-attach-trigger": realtimeAutoAttachTriggerSql.trim(),
+  "search-public": searchPublicSql.trim(),
   "storage-path-helpers": storagePathHelpersSql.trim(),
   "workflows-public": workflowsPublicSql.trim(),
 } as const;

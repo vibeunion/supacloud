@@ -1,0 +1,54 @@
+# SupaCloud Background & Queue Worker Runtime (Worker Role)
+#
+# Runs heavy asynchronous queue and pipeline workers (--role=worker) without
+# serving public HTTP control-plane traffic, exposing an internal health/ready
+# HTTP probe on SUPACLOUD_WORKER_HEALTH_PORT (default 9099).
+
+[Unit]
+Description=SupaCloud Heavy & Queue Worker Runtime
+Documentation=https://github.com/supacloud/supacloud
+After=network.target patroni.service supacloud-pgredis-runtime.service
+Wants=patroni.service
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/supabase/management-api.env
+Environment=SUPACLOUD_PROCESS_ROLE=worker
+Environment=SUPACLOUD_WORKER_HEALTH_PORT=9099
+Environment=SUPACLOUD_DISTRIBUTED_STATE=postgres
+
+ExecStart=/usr/local/bin/supacloud --role=worker
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=supacloud-worker
+
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=false
+ReadWritePaths=/etc/supabase /opt/supacloud /tmp /var/log/supacloud /var/lib/supacloud
+
+SystemCallFilter=@system-service @chown
+SystemCallFilter=~@mount @reboot @swap @raw-io @keyring
+SystemCallArchitectures=native
+
+MemoryMax=6G
+MemoryHigh=5G
+CPUQuota=600%
+TasksMax=4096
+
+LimitNOFILE=65536
+LimitNPROC=4096
+
+PrivateTmp=false
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

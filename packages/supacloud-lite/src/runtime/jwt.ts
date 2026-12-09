@@ -108,6 +108,109 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtClaim
   }
 }
 
+const SUPPORTED_JWT_ALGS = new Set(['HS256', 'RS256', 'ES256'])
+
+function parseJwksKeys(jwtJwks: string): JsonWebKey[] {
+  const parsed = JSON.parse(jwtJwks) as { keys?: unknown } | JsonWebKey
+  if (parsed && typeof parsed === 'object' && 'keys' in parsed && Array.isArray(parsed.keys)) {
+    return parsed.keys.filter((entry): entry is JsonWebKey => Boolean(entry && typeof entry === 'object'))
+  }
+  if (parsed && typeof parsed === 'object' && 'kty' in parsed) {
+    return [parsed as JsonWebKey]
+  }
+  return []
+}
+
+async function verifyWithJwk(
+  alg: 'HS256' | 'RS256' | 'ES256',
+  jwk: JsonWebKey,
+  signingInput: Uint8Array,
+  signatureBytes: Uint8Array,
+): Promise<boolean> {
+  if (jwk.alg && jwk.alg !== alg) return false
+  if (alg === 'RS256') {
+    if (jwk.kty !== 'RSA') return false
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    )
+    return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, signatureBytes as BufferSource, signingInput as BufferSource)
+  }
+  if (alg === 'ES256') {
+    if (jwk.kty !== 'EC' || jwk.crv !== 'P-256') return false
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    )
+    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signatureBytes as BufferSource, signingInput as BufferSource)
+  }
+  if (jwk.kty !== 'oct') return false
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify'],
+  )
+  return crypto.subtle.verify('HMAC', key, signatureBytes as BufferSource, signingInput as BufferSource)
+}
+
+/**
+ * Verify a JWT against an optional JWKS (RS256/ES256/HS256) and/or symmetric HS256 secret.
+ * Rejects `alg: "none"` and unknown algorithms; enforces `exp` claim when present.
+ */
+export async function verifyJwtWithKeys(
+  token: string,
+  options: { jwtSecret?: string; jwtJwks?: string },
+): Promise<JwtClaims | null> {
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  const [header, payload, signature] = parts
+  if (!header || !payload || !signature) return null
+  try {
+    const head = JSON.parse(decoder.decode(base64UrlToBytes(header))) as { alg?: string; kid?: string }
+    if (!head.alg || head.alg === 'none' || !SUPPORTED_JWT_ALGS.has(head.alg)) return null
+    const alg = head.alg as 'HS256' | 'RS256' | 'ES256'
+    const signingInput = encoder.encode(`${header}.${payload}`)
+    const signatureBytes = base64UrlToBytes(signature)
+
+    let verified = false
+    if (options.jwtJwks) {
+      const keys = parseJwksKeys(options.jwtJwks)
+      const candidates = typeof head.kid === 'string' && head.kid.length > 0
+        ? keys.filter((entry) => (entry as JsonWebKey & { kid?: string }).kid === head.kid)
+        : keys
+      for (const jwk of candidates) {
+        try {
+          if (await verifyWithJwk(alg, jwk, signingInput, signatureBytes)) {
+            verified = true
+            break
+          }
+        } catch {
+          // Try next matching candidate JWK.
+        }
+      }
+    }
+
+    if (!verified && alg === 'HS256' && options.jwtSecret) {
+      return verifyJwt(token, options.jwtSecret)
+    }
+    if (!verified) return null
+
+    const claims = JSON.parse(decoder.decode(base64UrlToBytes(payload))) as JwtClaims
+    if (typeof claims.exp === 'number' && claims.exp * 1000 < Date.now()) return null
+    return claims
+  } catch {
+    return null
+  }
+}
+
 /** Decode without verification (for introspection/debugging only). */
 export function decodeJwt(token: string): JwtClaims | null {
   const parts = token.split('.')

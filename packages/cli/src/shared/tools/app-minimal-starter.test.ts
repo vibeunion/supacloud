@@ -68,6 +68,15 @@ test("default initialization is the compiler/Effect stack with supabase-js as th
   expect(manifest.scripts.compile).toContain("@supacloud/compiler");
   expect(await readFile(join(root, "src/app.module.ts"), "utf8")).toContain("HealthModule");
   expect(await readFile(join(root, "src/features/health/health.ts"), "utf8")).toContain("Effect");
+  expect(manifest.workspaces).toEqual(["web"]);
+  expect(JSON.parse(await readFile(join(root, ".mcp.json"), "utf8"))).toMatchObject({
+    mcpServers: {
+      "supacloud-local": {
+        command: "supacloud",
+        args: ["mcp", "serve", "--project-dir", "."],
+      },
+    },
+  });
   await expect(readFile(join(root, "src/client.ts"), "utf8")).rejects.toThrow();
   await expect(readFile(join(root, "graphql/schema.graphql"), "utf8")).rejects.toThrow();
   await expect(initializeAppProject({ root, name: "sample" })).rejects.toThrow("empty directory");

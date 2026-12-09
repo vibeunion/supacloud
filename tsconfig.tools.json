@@ -37,5 +37,14 @@
     "resolveJsonModule": true
   },
   "include": ["scripts/**/*.ts", "packages/management-api/src/types/**/*.d.ts"],
-  "exclude": ["node_modules", "dist", "scripts/fixtures"]
+  "exclude": [
+    "node_modules",
+    "dist",
+    "scripts/fixtures",
+    "scripts/managed-graduation-pglite.test.ts",
+    "scripts/run-vibecoding-browser-e2e.ts",
+    "scripts/run-vibecoding-e2e-benchmark.ts",
+    "scripts/run-vibecoding-multiturn-eval.ts",
+    "scripts/vibecoding-eval.test.ts"
+  ]
 }

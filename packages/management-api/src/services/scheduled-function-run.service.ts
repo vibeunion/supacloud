@@ -19,6 +19,9 @@ export interface EnqueueScheduledRunInput {
   scheduleName: string;
   scheduledFor: Date;
   maxAttempts?: number;
+  triggerSource?: "schedule" | "once" | "backfill" | "manual";
+  timezone?: string;
+  misfireDelayMs?: number | null;
 }
 
 export type EnqueueScheduledRunResult =
@@ -74,14 +77,19 @@ export async function enqueueScheduledFunctionRun(
   input: EnqueueScheduledRunInput,
 ): Promise<EnqueueScheduledRunResult> {
   const maxAttempts = input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  const triggerSource = input.triggerSource ?? "schedule";
+  const timezone = input.timezone ?? "UTC";
+  const misfireDelayMs = input.misfireDelayMs ?? null;
   try {
     const rows = await sql`
       INSERT INTO scheduled_function_runs (
         project_ref, schedule_id, schedule_name, scheduled_for,
-        status, attempt, max_attempts, next_attempt_at
+        status, attempt, max_attempts, next_attempt_at,
+        trigger_source, timezone, misfire_delay_ms
       ) VALUES (
         ${input.ref}, ${input.scheduleId}, ${input.scheduleName}, ${input.scheduledFor},
-        'pending', 0, ${maxAttempts}, NOW()
+        'pending', 0, ${maxAttempts}, NOW(),
+        ${triggerSource}, ${timezone}, ${misfireDelayMs}
       )
       ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
       RETURNING id
@@ -93,6 +101,60 @@ export async function enqueueScheduledFunctionRun(
       error: boundedScheduledRunError(error),
     });
     return { kind: "unavailable" };
+  }
+}
+
+export async function recordSkippedMisfireRun(input: {
+  ref: string;
+  scheduleId: string;
+  scheduleName: string;
+  scheduledFor: Date;
+  timezone: string;
+  misfireDelayMs: number;
+  reason?: string;
+}): Promise<void> {
+  try {
+    await sql`
+      INSERT INTO scheduled_function_runs (
+        project_ref, schedule_id, schedule_name, scheduled_for,
+        status, attempt, max_attempts, next_attempt_at,
+        trigger_source, timezone, misfire_delay_ms, error, finished_at
+      ) VALUES (
+        ${input.ref}, ${input.scheduleId}, ${input.scheduleName}, ${input.scheduledFor},
+        'skipped', 0, 1, NOW(),
+        'schedule', ${input.timezone}, ${input.misfireDelayMs},
+        ${boundedScheduledRunError(input.reason ?? "misfire_skipped")}, NOW()
+      )
+      ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
+    `;
+  } catch {
+    // Non-fatal if run ledger is unavailable
+  }
+}
+
+export async function reclaimExpiredScheduledFunctionRuns(
+  now = new Date(),
+  db = sql,
+): Promise<number> {
+  try {
+    const rows = await db`
+      UPDATE scheduled_function_runs
+      SET status = CASE WHEN attempt >= max_attempts THEN 'dead_lettered' ELSE 'retry_scheduled' END,
+          next_attempt_at = CASE WHEN attempt >= max_attempts THEN next_attempt_at ELSE NOW() + INTERVAL '5 seconds' END,
+          finished_at = CASE WHEN attempt >= max_attempts THEN NOW() ELSE NULL END,
+          error = COALESCE(error, 'worker_lease_expired'),
+          locked_at = NULL,
+          locked_by = NULL,
+          lease_until = NULL,
+          updated_at = NOW()
+      WHERE status = 'running'
+        AND lease_until IS NOT NULL
+        AND lease_until <= ${now}
+      RETURNING id
+    ` as Array<{ id: string }>;
+    return rows.length;
+  } catch {
+    return 0;
   }
 }
 
@@ -142,7 +204,10 @@ export async function startManualScheduledFunctionRun(input: {
   }
 }
 
-export async function claimScheduledFunctionRun(workerId: string): Promise<ClaimedScheduledRun | null> {
+export async function claimScheduledFunctionRun(
+  workerId: string,
+  leaseSeconds = 60,
+): Promise<ClaimedScheduledRun | null> {
   try {
     return await sql.begin(async (transaction) => {
       const rows = await transaction`
@@ -156,12 +221,14 @@ export async function claimScheduledFunctionRun(workerId: string): Promise<Claim
       ` as Array<{ id: string }>;
       const row = rows[0];
       if (!row) return null;
+      const leaseUntil = new Date(Date.now() + leaseSeconds * 1_000);
       const updated = await transaction`
         UPDATE scheduled_function_runs
         SET status = 'running',
             attempt = attempt + 1,
             locked_at = NOW(),
             locked_by = ${workerId},
+            lease_until = ${leaseUntil},
             started_at = COALESCE(started_at, NOW()),
             updated_at = NOW()
         WHERE id = ${row.id}
@@ -203,7 +270,7 @@ export async function completeScheduledFunctionRun(
     await sql`
       UPDATE scheduled_function_runs
       SET status = 'succeeded', http_status = ${httpStatus}, error = NULL,
-          finished_at = NOW(), locked_at = NULL, locked_by = NULL, updated_at = NOW()
+          finished_at = NOW(), locked_at = NULL, locked_by = NULL, lease_until = NULL, updated_at = NOW()
       WHERE id = ${run.id} AND status = 'running'
     `;
   } catch (error) {
@@ -222,7 +289,7 @@ export async function skipScheduledFunctionRun(
     await sql`
       UPDATE scheduled_function_runs
       SET status = 'skipped', error = ${boundedScheduledRunError(reason)},
-          finished_at = NOW(), locked_at = NULL, locked_by = NULL, updated_at = NOW()
+          finished_at = NOW(), locked_at = NULL, locked_by = NULL, lease_until = NULL, updated_at = NOW()
       WHERE id = ${run.id} AND status = 'running'
     `;
   } catch (error) {
@@ -261,7 +328,7 @@ async function updateFailedRun(
       SET status = ${status}, http_status = ${httpStatus}, error = ${error},
           next_attempt_at = ${nextAttemptAt ?? new Date()},
           finished_at = ${status === "dead_lettered" ? new Date() : null},
-          locked_at = NULL, locked_by = NULL, updated_at = NOW()
+          locked_at = NULL, locked_by = NULL, lease_until = NULL, updated_at = NOW()
       WHERE id = ${run.id} AND status = 'running'
     `;
   } catch (writeError) {

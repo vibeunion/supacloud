@@ -40,6 +40,24 @@ const CAPABILITIES: Record<string, ExtensionCapability> = {
     resources: ["gin_index_memory"],
     notes: "Use with tsvector/GIN for fuzzy and hybrid search; keep the RLS predicate in the RPC or table policy.",
   },
+  zhparser: {
+    ...DEFAULT_CAPABILITY,
+    support: "optional",
+    resources: ["fts_dictionary_memory"],
+    notes: "Optional Chinese text search parser; supacloud_search falls back cleanly to CJK bigram + simple tsvector when absent.",
+  },
+  pg_jieba: {
+    ...DEFAULT_CAPABILITY,
+    support: "optional",
+    resources: ["fts_dictionary_memory"],
+    notes: "Optional Chinese segmentation extension; supacloud_search uses built-in CJK bigrams when not installed.",
+  },
+  pg_bigm: {
+    ...DEFAULT_CAPABILITY,
+    support: "optional",
+    resources: ["gin_index_memory"],
+    notes: "Optional CJK 2-gram GIN index extension complementing pg_trgm.",
+  },
   postgis: {
     ...DEFAULT_CAPABILITY,
     support: "supported",

@@ -16,6 +16,12 @@ import {
   DataPlaneUnavailableError,
   dataPlaneRuntimeService,
 } from "../services/dataplane-runtime.service";
+import {
+  getShadowReport,
+  parseDataPlaneShadowConfig,
+  resetShadowReport,
+} from "../services/dataplane-shadow.service";
+import { normalizeProjectConfig } from "../utils/project-config";
 import { runtimeSnapshotService } from "../services/runtime-snapshot.service";
 import {
   getAuthRuntimeDescriptor,
@@ -332,6 +338,167 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
 
+  // Provision per-project data plane configuration and port
+  .post(
+    "/:ref/services/dataplane/provision",
+    {
+      params: t.Object({ ref: t.String() }),
+      detail: { tags: ["projects"], summary: "Provision data plane configuration and port" },
+    },
+    async ({ params, request, set }) => {
+      const authError = await requireProjectOrAdminAuth(request, params.ref);
+      if (authError) return status(authError.status, authError.body);
+      const project = await projectService.getProject(params.ref);
+      if (!project) {
+        return status(404, { message: "Project not found" });
+      }
+      try {
+        return await dataPlaneRuntimeService.provision(params.ref);
+      } catch (err: unknown) {
+        if (err instanceof DataPlaneUnavailableError) {
+          set.status = 409;
+          return { message: err.message, code: err.code };
+        }
+        set.status = 500;
+        return {
+          message: `Failed to provision data plane: ${err instanceof Error ? err.message : String(err)}`,
+          code: "500",
+        };
+      }
+    },
+  )
+
+  // Atomically switch Caddy /rest/v1 and /graphql/v1 traffic to supacloud-dataplane
+  .post(
+    "/:ref/services/dataplane/cutover",
+    {
+      params: t.Object({ ref: t.String() }),
+      detail: { tags: ["projects"], summary: "Cut over project REST and GraphQL traffic to data plane" },
+    },
+    async ({ params, request, set }) => {
+      const authError = await requireProjectOrAdminAuth(request, params.ref);
+      if (authError) return status(authError.status, authError.body);
+      const project = await projectService.getProject(params.ref);
+      if (!project) {
+        return status(404, { message: "Project not found" });
+      }
+      try {
+        return await dataPlaneRuntimeService.cutover(params.ref);
+      } catch (err: unknown) {
+        if (err instanceof DataPlaneUnavailableError) {
+          set.status = 409;
+          return { message: err.message, code: err.code };
+        }
+        set.status = 500;
+        return {
+          message: `Failed to cut over data plane: ${err instanceof Error ? err.message : String(err)}`,
+          code: "500",
+        };
+      }
+    },
+  )
+
+  // Atomically roll back Caddy /rest/v1 and /graphql/v1 traffic to Postrust
+  .post(
+    "/:ref/services/dataplane/rollback",
+    {
+      params: t.Object({ ref: t.String() }),
+      body: t.Optional(
+        t.Object({
+          stop_dataplane: t.Optional(t.Boolean()),
+        }),
+      ),
+      detail: { tags: ["projects"], summary: "Roll back project REST and GraphQL traffic to Postrust" },
+    },
+    async ({ params, body, request, set }) => {
+      const authError = await requireProjectOrAdminAuth(request, params.ref);
+      if (authError) return status(authError.status, authError.body);
+      const project = await projectService.getProject(params.ref);
+      if (!project) {
+        return status(404, { message: "Project not found" });
+      }
+      try {
+        return await dataPlaneRuntimeService.rollback(params.ref, {
+          stopDataPlane: body?.stop_dataplane === true,
+        });
+      } catch (err: unknown) {
+        if (err instanceof DataPlaneUnavailableError) {
+          set.status = 409;
+          return { message: err.message, code: err.code };
+        }
+        set.status = 500;
+        return {
+          message: `Failed to roll back data plane: ${err instanceof Error ? err.message : String(err)}`,
+          code: "500",
+        };
+      }
+    },
+  )
+
+  // Read-only shadow comparison report and config
+  .get(
+    "/:ref/services/dataplane/shadow",
+    {
+      params: t.Object({ ref: t.String() }),
+      detail: { tags: ["projects"], summary: "Get read-only shadow comparison config and report" },
+    },
+    async ({ params, request }) => {
+      const authError = await requireProjectOrAdminAuth(request, params.ref);
+      if (authError) return status(authError.status, authError.body);
+      const project = await projectService.getProject(params.ref);
+      if (!project) {
+        return status(404, { message: "Project not found" });
+      }
+      return {
+        config: parseDataPlaneShadowConfig(project.config),
+        report: getShadowReport(params.ref),
+      };
+    },
+  )
+
+  // Configure read-only shadow comparison for a project
+  .put(
+    "/:ref/services/dataplane/shadow",
+    {
+      params: t.Object({ ref: t.String() }),
+      body: t.Object({
+        enabled: t.Optional(t.Boolean()),
+        sample_rate: t.Optional(t.Number({ minimum: 0, maximum: 1 })),
+        timeout_ms: t.Optional(t.Integer({ minimum: 200, maximum: 10_000 })),
+        reset: t.Optional(t.Boolean()),
+      }),
+      detail: { tags: ["projects"], summary: "Update read-only shadow comparison config" },
+    },
+    async ({ params, body, request }) => {
+      const authError = await requireProjectOrAdminAuth(request, params.ref);
+      if (authError) return status(authError.status, authError.body);
+      const project = await projectService.getProject(params.ref);
+      if (!project) {
+        return status(404, { message: "Project not found" });
+      }
+      const currentCfg = normalizeProjectConfig(project.config);
+      const currentShadow = parseDataPlaneShadowConfig(currentCfg);
+      const nextShadow = parseDataPlaneShadowConfig({
+        dataplane_shadow: {
+          enabled: body.enabled ?? currentShadow.enabled,
+          sample_rate: body.sample_rate ?? currentShadow.sample_rate,
+          timeout_ms: body.timeout_ms ?? currentShadow.timeout_ms,
+        },
+      });
+      await projectService.updateProjectSettings(params.ref, {
+        ...currentCfg,
+        dataplane_shadow: nextShadow,
+      });
+      if (body.reset === true) {
+        resetShadowReport(params.ref);
+      }
+      return {
+        config: nextShadow,
+        report: getShadowReport(params.ref),
+      };
+    },
+  )
+
   // Individual service control (start/stop/restart)
   .post(
     "/:ref/services/:service/:action",
@@ -430,7 +597,9 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
               ? await dataPlaneRuntimeService.stop(ref)
               : action === "status"
                 ? await dataPlaneRuntimeService.status(ref)
-                : await dataPlaneRuntimeService.start(ref);
+                : action === "restart"
+                  ? await dataPlaneRuntimeService.restart(ref)
+                  : await dataPlaneRuntimeService.start(ref);
 
           return {
             service: "dataplane",

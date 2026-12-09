@@ -31,6 +31,7 @@ import type { SeedOptions } from './runtime/node/project.js'
 import { isNetworkExposed } from './runtime/security.js'
 import {
   createControlRpcHandler,
+  discoverProjectSlicePermissions,
   mintDevAuthTokensOnBackend,
   removeControlChannel,
   writeControlChannel,
@@ -132,6 +133,7 @@ export interface ProjectBackend {
   storageBackend: StorageBackend
   databaseEngine: DatabaseEngine
   replicationProfile?: ReplicationProfile
+  modelBridgeToken?: string
 }
 
 export type DatabaseEngine = 'pglite' | 'native'
@@ -368,6 +370,13 @@ export async function createProjectBackend(options: ProjectRuntimeOptions = {}):
   const realtimeCore =
     options.realtimeCore ??
     (options.startRuntimeServices === true ? await openLiteRealtimeCore() : undefined)
+  const modelBridgeToken =
+    options.startRuntimeServices === true &&
+    !isNetworkExposed(host) &&
+    !options.memory &&
+    config.lite.runtimeMode !== 'strict'
+      ? randomHex(32)
+      : undefined
   let backend: SupaCloudLiteBackend | undefined
   try {
     backend = await createBackend({
@@ -407,6 +416,8 @@ export async function createProjectBackend(options: ProjectRuntimeOptions = {}):
       startRuntimeServices: options.startRuntimeServices,
       storageDriver,
       s3Endpoint: options.s3Endpoint ?? resolveS3EndpointOptions(),
+      ...(modelBridgeToken ? { modelBridgeToken } : {}),
+      devPersonaPermissions: () => discoverProjectSlicePermissions(paths.projectDir),
       log: options.log,
     })
     if (replication && options.applyMigrations !== false) {
@@ -450,6 +461,7 @@ export async function createProjectBackend(options: ProjectRuntimeOptions = {}):
     storageBackend,
     databaseEngine,
     replicationProfile: replication?.profile,
+    ...(modelBridgeToken ? { modelBridgeToken } : {}),
   }
 }
 

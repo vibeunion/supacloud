@@ -178,6 +178,14 @@ export const projectCapabilityRoutes = new Elysia({ prefix: "/v1/projects/:ref" 
       },
       storage_v1: storage.available ? available("supacloud", "v1") : unavailable("supacloud", storage.reason ?? "storage_configuration_unavailable"),
       edge_runtime_streaming_upload_v1: available("supacloud", "v1"),
+      kms_envelope_v1: available("supacloud", "v1"),
+      egress_policy_v1: available("supacloud", "v1"),
+      error_tracking_v1: available("supacloud", "v1"),
+      scheduler_v2: available("supacloud", "v2"),
+      app_ratelimit_v1: available("supacloud", "v1"),
+      captcha_verify_v1: available("supacloud", "v1"),
+      storage_postprocess_v1: available("supacloud", "v1"),
+      hybrid_search_v1: available("supacloud", "v1"),
     };
 
     return {

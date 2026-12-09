@@ -80,27 +80,16 @@ test("VictoriaLogs systemd wrapper honors EnvironmentFile overrides", () => {
   }
 });
 
-test("Vector log collector configuration and systemd unit are complete and valid", () => {
-  const vectorConfig = readRepoFile("infrastructure/vector/vector.toml");
-  const vectorUnit = readRepoFile("infrastructure/systemd/supacloud-vector.service");
+test("residual Vector log collector assets and installer flags are removed", () => {
+  const { existsSync } = require("node:fs") as typeof import("node:fs");
+  const configEnv = readRepoFile("config.env");
   const installer = readRepoFile("install.sh");
 
-  expect(vectorConfig).toContain('[sources.journald]');
-  expect(vectorConfig).toContain('type = "journald"');
-  expect(vectorConfig).toContain('supacloud-gotrue@*.service');
-  expect(vectorConfig).toContain('supacloud-postrust@*.service');
-  expect(vectorConfig).toContain('[sources.functions]');
-  expect(vectorConfig).toContain('/opt/supacloud/functions/**/logs/*.log');
-  expect(vectorConfig).toContain('[transforms.process_journal]');
-  expect(vectorConfig).toContain('[transforms.process_functions]');
-  expect(vectorConfig).toContain('[sinks.victorialogs]');
-  expect(vectorConfig).toContain('http://127.0.0.1:9428/insert/jsonline');
-  expect(vectorConfig).toContain('application/stream+json');
-
-  expect(vectorUnit).toContain('Description=SupaCloud Vector Log Collector');
-  expect(vectorUnit).toContain('Environment=VECTOR_CONFIG=/etc/supabase/vector.toml');
-  expect(vectorUnit).toContain('ExecStart=/bin/sh -ec \'exec "$${VECTOR_BINARY}" --config "$${VECTOR_CONFIG}"\'');
-
-  expect(installer).toContain('install_vector_collector');
-  expect(installer).toContain('SUPACLOUD_LOG_COLLECTOR_ENGINE');
+  expect(existsSync(join(repoRoot, "infrastructure/vector/vector.toml"))).toBe(false);
+  expect(existsSync(join(repoRoot, "infrastructure/systemd/supacloud-vector.service"))).toBe(false);
+  expect(configEnv).not.toContain("SUPACLOUD_LOG_COLLECTOR_ENGINE");
+  expect(configEnv).not.toContain("VECTOR_VERSION");
+  expect(installer).not.toContain("install_vector_collector");
+  expect(installer).not.toContain("install_vector_binary");
+  expect(installer).toContain("systemctl disable --now supacloud-vector");
 });

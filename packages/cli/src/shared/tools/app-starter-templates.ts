@@ -1,5 +1,6 @@
 import starterMetadata from "./starter-metadata.json" with { type: "json" };
 import { STARTER_ENVIRONMENT, STARTER_ENVIRONMENT_TEST } from "./app-starter-environment";
+import { webDirectoryFiles, type FrontendFramework } from "./app-frontend-templates";
 
 const {
   compiler: compilerMetadata,
@@ -58,7 +59,7 @@ function assertNeverTemplate(value: never): never {
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
 /** Bridge generated app projects with SupaCloud Lite + AppHost single-command local stack. */
-export function liteBridgeFiles(name: string): Record<string, string> {
+export function liteBridgeFiles(name: string, includeWeb = false): Record<string, string> {
   return {
     "supabase/config.toml": [
       `project_id = ${JSON.stringify(name)}`,
@@ -74,13 +75,28 @@ export function liteBridgeFiles(name: string): Record<string, string> {
       "",
     ].join("\n"),
     "supabase/migrations/.gitkeep": "",
+    "supabase/db/modules.ts": `export default {
+  name: "app",
+  owns: { tables: [] as string[] },
+};
+`,
     "supacloud.apphost.json": json({
       services: [
         {
           name: "api",
           command: "bun",
           args: ["run", "dev"],
+          url: "http://127.0.0.1:3000",
         },
+        ...(includeWeb
+          ? [{
+              name: "web",
+              command: "bun",
+              args: ["run", "dev:web"],
+              url: "http://127.0.0.1:5173",
+              exposeBridge: false,
+            }]
+          : []),
       ],
     }),
   };
@@ -119,22 +135,23 @@ process.once("SIGTERM", close);
 await watcher.ready;
 `;
 
-const SERVE_SCRIPT = `import { createDemo } from "./sandbox";
+const SERVE_SCRIPT = `import { createDevApp } from "./sandbox";
 
 if (process.env["APP_ENV"] !== "development") throw new Error("The demo server is development-only");
 const port = Number(process.env["PORT"] ?? "3000");
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid PORT");
-const sandbox = createDemo();
+const app = createDevApp();
 const server = Bun.serve({
   hostname: "127.0.0.1", port,
-  fetch: (request) => sandbox.app.handle(request),
+  fetch: (request) => app.handle(request),
 });
 console.log("Local demo: " + server.url);
 `;
 
-const APPLICATION_SOURCE = (name: string): string => `import { createApplication } from "@supacloud/elysia";
-import {
+const APPLICATION_SOURCE = (name: string): string => `import {
+  createApplication,
   createSupAuthRequestContext,
+  isApplicationHost,
   type SupAuthContextOptions,
   type CommandGovernance,
   type ExecutionObserver,
@@ -160,23 +177,6 @@ export interface CreatedApplication {
   destroy: () => Promise<void>;
 }
 
-function isRecord(value: unknown): value is { readonly [key: string]: unknown } {
-  return typeof value === "object" && value !== null;
-}
-
-function isApplicationHost(value: unknown): value is {
-  fetch: (request: Request) => Response | Promise<Response>;
-  handle: (request: Request) => Response | Promise<Response>;
-  initialize: () => void | Promise<void>;
-  destroy: () => void | Promise<void>;
-} {
-  return isRecord(value)
-    && typeof value["fetch"] === "function"
-    && typeof value["handle"] === "function"
-    && typeof value["initialize"] === "function"
-    && typeof value["destroy"] === "function";
-}
-
 function isRequestContextFactory(value: unknown): value is AppAdapters["requestContext"] {
   return typeof value === "function";
 }
@@ -186,7 +186,7 @@ export function readCreatedApplication(value: unknown): CreatedApplication {
     throw new Error("createApplication returned an invalid application host");
   }
   return {
-    fetch: async (request) => await value.fetch(request),
+    fetch: async (request) => await value.handle(request),
     handle: async (request) => await value.handle(request),
     initialize: async () => { await value.initialize(); },
     destroy: async () => { await value.destroy(); },
@@ -225,11 +225,40 @@ export function createCompiledModules(): never {
 }
 `;
 
-export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDependencies): Record<string, string> {
+const GENERATED_SLICES_BOOTSTRAP = `// BOOTSTRAP ARTIFACT: bun run compile replaces this file.
+export const GENERATED_SLICE_MODELS = [] as const;
+export function createGeneratedSliceDeps(_bind?: unknown): Record<string, unknown> {
+  return {};
+}
+`;
+
+const GENERATED_CLIENT_BOOTSTRAP = `// BOOTSTRAP ARTIFACT: bun run compile replaces this file.
+export function createApiClient(_options?: {
+  baseUrl?: string;
+  fetch?: typeof globalThis.fetch;
+}) {
   return {
-    ...liteBridgeFiles(name),
+    health: {
+      health: {
+        query: async (_input: Record<string, unknown>) => ({ ok: true }),
+      },
+    },
+    procedureClient: {},
+  };
+}
+`;
+
+export function baseTemplateFiles(
+  name: string,
+  sdkDependencies: StarterSdkDependencies,
+  frontend: FrontendFramework = "react",
+): Record<string, string> {
+  const includeWeb = frontend !== "none";
+  return {
+    ...liteBridgeFiles(name, includeWeb),
     "package.json": json({
       name, version: "0.0.0", private: true, type: "module",
+      ...(includeWeb ? { workspaces: ["web"] } : {}),
       engines: { bun: ">=1.4.5" },
       scripts: {
         compile: "bun --no-env-file node_modules/@supacloud/compiler/dist/cli.js compile",
@@ -239,6 +268,13 @@ export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDepen
         check: "bun run compile && bun run check:generated && bun run typecheck && bun run test",
         test: "bun run compile && bun --no-env-file scripts/environment.ts test bun test",
         dev: "bun --no-env-file scripts/environment.ts development bun scripts/dev.ts",
+        ...(includeWeb
+          ? {
+              "dev:web": "bun run --cwd web dev",
+              "build:web": "bun run --cwd web build",
+              "typecheck:web": "bun run --cwd web typecheck",
+            }
+          : {}),
         "dev:stack": "supacloud dev",
         build: "bun run compile && bun run typecheck && bun build src/application.ts --target bun --minify --outdir output/supacloud",
         "env:development": "bun --no-env-file scripts/environment.ts development",
@@ -275,17 +311,36 @@ export function baseTemplateFiles(name: string, sdkDependencies: StarterSdkDepen
       include: ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "generated/**/*.ts", "supacloud.config.ts"],
     }),
     "bunfig.toml": "env = false\n",
-    ".gitignore": ["node_modules/", "dist/", "output/supacloud/", ".supacloud-lite/", ".env", ".env.*", "!.env.*.example", "!.env.test", ""].join("\n"),
+    ".mcp.json": json({
+      mcpServers: {
+        "supacloud-local": {
+          command: "supacloud",
+          args: ["mcp", "serve", "--project-dir", "."],
+        },
+      },
+    }),
+    ".gitignore": ["node_modules/", "web/node_modules/", "web/dist/", "dist/", "output/supacloud/", ".supacloud-lite/", ".env", ".env.*", "!.env.*.example", "!.env.test", ""].join("\n"),
     ".env.development.example": "APP_ENV=development\nPORT=3000\n",
     ".env.test": "APP_ENV=test\n",
     ".env.staging.example": "APP_ENV=staging\n# Inject credentials using the deployment platform.\n",
     ".env.production.example": "APP_ENV=production\n# Inject credentials using the deployment platform.\n",
     "supacloud.config.ts": `import { defineSupacloudConfig } from "@supacloud/compiler";
 
-export default defineSupacloudConfig();
+export default defineSupacloudConfig({
+  zmodel: "zenstack/schema.zmodel",
+  generateFeatureManifest: true,
+  envSchema: {
+    APP_ENV: { required: true, enum: ["development", "test", "staging", "production"] },
+    PORT: { required: false, pattern: "^[0-9]+$" },
+    SUPABASE_URL: { required: false },
+    SUPABASE_ANON_KEY: { required: false },
+  },
+});
 `,
     "src/application.ts": APPLICATION_SOURCE(name),
     "generated/application.ts": GENERATED_BOOTSTRAP,
+    "generated/slices.ts": GENERATED_SLICES_BOOTSTRAP,
+    "generated/client.ts": GENERATED_CLIENT_BOOTSTRAP,
     "scripts/environment.ts": STARTER_ENVIRONMENT,
     "tests/environment.test.ts": STARTER_ENVIRONMENT_TEST,
     "scripts/dev.ts": DEV_SCRIPT,
@@ -357,6 +412,14 @@ function supabaseClientTemplate(name: string, sdkDependencies: StarterSdkDepende
       include: ["src/**/*.ts", "tests/**/*.ts"],
     }),
     "bunfig.toml": "env = false\n",
+    ".mcp.json": json({
+      mcpServers: {
+        "supacloud-local": {
+          command: "supacloud",
+          args: ["mcp", "serve", "--project-dir", "."],
+        },
+      },
+    }),
     ".gitignore": ["node_modules/", ".env", ".env.*", "!.env.example", ""].join("\n"),
     ".env.example": "SUPABASE_URL=http://127.0.0.1:54321\nSUPABASE_ANON_KEY=replace-with-anon-or-publishable-key\n",
     "src/client.ts": DATA_CLIENT,
@@ -404,9 +467,14 @@ reference recipes. Do not add those dependencies to this client project.
   };
 }
 
-function appFrameworkTemplate(name: string, sdkDependencies: StarterSdkDependencies): Record<string, string> {
+function appFrameworkTemplate(
+  name: string,
+  sdkDependencies: StarterSdkDependencies,
+  frontend: FrontendFramework = "react",
+): Record<string, string> {
   return {
-    ...baseTemplateFiles(name, sdkDependencies),
+    ...baseTemplateFiles(name, sdkDependencies, frontend),
+    ...(frontend === "none" ? {} : webDirectoryFiles(name, frontend, sdkDependencies)),
     "src/features/health/contracts.ts": `import { t } from "elysia";
 export const HealthResult = t.Object({ ok: t.Boolean() });
 `,
@@ -439,8 +507,9 @@ import { HealthModule } from "./features/health/health";
 @Module({ name: "application-root", tags: ["type:app"], imports: [HealthModule] })
 export class AppModule {}
 `,
-    "scripts/sandbox.ts": `import { createMemorySandbox } from "@supacloud/elysia";
+    "scripts/sandbox.ts": `import { createLiteDevHost, createMemorySandbox } from "@supacloud/elysia";
 import { createCompiledModules } from "../generated/application";
+import { createGeneratedSliceDeps } from "../generated/slices";
 
 export function createDemo(deps?: Record<string, unknown>) {
   if (process.env["APP_ENV"] !== "development" && process.env["APP_ENV"] !== "test") {
@@ -452,6 +521,26 @@ export function createDemo(deps?: Record<string, unknown>) {
     memoryGovernance: true,
     ...(deps ? { deps } : {}),
   });
+}
+
+export function createDevApp(deps?: Record<string, unknown>) {
+  if (process.env["APP_ENV"] !== "development" && process.env["APP_ENV"] !== "test") {
+    throw new Error("Local adapters are restricted to development and test");
+  }
+  const liteUrl = process.env["SUPABASE_URL"]?.trim();
+  const anonKey = process.env["SUPABASE_ANON_KEY"]?.trim();
+  if (liteUrl && anonKey) {
+    return createLiteDevHost({
+      name: ${JSON.stringify(name)},
+      modules: createCompiledModules(),
+      liteUrl,
+      anonKey,
+      publicPaths: ["/health"],
+      createSliceDeps: createGeneratedSliceDeps,
+      ...(deps ? { deps } : {}),
+    });
+  }
+  return createDemo(deps).app;
 }
 `,
     "zenstack/schema.zmodel": `datasource db {
@@ -490,7 +579,8 @@ model Item {
     "AGENTS.md": `# Application changes
 
 - Business code and its tests belong in src/features/<feature>.
-- Define domain tables and RLS policies once in \`zenstack/schema.zmodel\`, then scaffold 3+1 model-backed slices with \`supacloud app generate --kind slice --model <Model> --permission <perm>\`.
+- Define domain tables and RLS policies once in \`zenstack/schema.zmodel\`, then scaffold 3+1 model-backed slices with \`supacloud app generate --kind slice --model <Model> --permission <perm> [--ops list,detail,create,update,delete,approve] [--storage-bucket <bucket>]\`.
+- Generated slice UI panels auto-register in \`web/src/features/registry.ts\` and mount in \`web/src/App.(tsx|vue|svelte)\` (React, Vue 3, or Svelte 5).
 - Reuse \`STANDARD_GOVERNANCE_ERRORS\` and \`mapGovernanceError\` from \`@supacloud/app/core\`, plus \`ModelCommand\` from \`@supacloud/commands\` and \`generated/models.schema.ts\` / \`generated/tx.ts\`.
 - Use @supacloud/app/core for metadata; keep UI in the selected frontend framework.
 - Reuse @supacloud/js and the existing Supabase session for platform access.
@@ -498,13 +588,13 @@ model Item {
 - Cross-table business writes require trusted authorization, transactions,
   idempotency and audit. Never put service-role or Management tokens in a browser.
 - Do not edit generated/. Do not rewrite historical migrations.
-- Start with \`supacloud dev\` (full-stack Lite + Studio + AppHost), \`supacloud app context --format json\` and \`supacloud app doctor --format json\`.
-  Do not scan the whole repository first or treat generated/ as source.
-- Preview and apply reviewed diagnostic fixes with \`supacloud app doctor --format json > doctor.json\`
-  and \`supacloud app fix --from-doctor doctor.json --fix-index <n>\`, then re-run check and doctor.
-  Never weaken compiler governance to hide a diagnostic.
-- Run the directly related single test file and git diff --check for daily changes.
-- Use \`supacloud app verify-plan --target <module>\` to inspect the focused verification plan.
+- Start with \`supacloud dev\` (full-stack Lite + Studio + AppHost) and MCP tools (\`supacloud mcp serve --project-dir .\`):
+  1. Understand state first via \`app_context\` / \`inspect_schema\`, never guess generated schemas.
+  2. Mutate features via \`app_generate_slice\` and \`app_schema_diff\`; after ZModel edits, promote reviewed forward SQL into \`supabase/migrations/\`.
+  3. Verify via \`app_verify\`, \`preview_check\` (live UI + API + preview errors), \`run_rls_matrix\`, and \`test_request_as_user\` (\`target: "lite" | "app"\`).
+  4. Diagnose & repair compiler/strictness issues via \`app_doctor\` -> \`app_fix\` (never weaken compiler governance).
+- Graduate to managed PostgreSQL with \`supacloud app generate --kind delivery-host\`.
+- Run the directly related single test file and \`git diff --check\` for daily changes.
 - Do not introduce another workflow engine, DI container or session store.
 `,
     "README.md": `# ${name}
@@ -565,17 +655,129 @@ regeneration, then validate types, database permissions and authenticated behavi
   };
 }
 
+export function deliveryHostScaffold(name = "app"): string {
+  return `import {
+  createModelHost,
+  type CompiledModule,
+  type ModelHostActor,
+  type ModelHostDatabaseFacade,
+  type ModelHostIdentityAuthority,
+  type ModelHostPool,
+  type ModelHostPrincipal,
+} from "@supacloud/elysia";
+import { createCompiledModules } from "../generated/application";
+import { createGeneratedSliceDeps } from "../generated/slices";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Verifies end-user Bearer JWTs against the project's Supabase Auth endpoint
+ * (GoTrue / SupAuth). Fails closed when tenant_id cannot be established.
+ */
+export function createSupabaseAuthAuthority(options: {
+  readonly supabaseUrl: string;
+  readonly anonKey: string;
+  readonly fetchImpl?: typeof fetch;
+}): ModelHostIdentityAuthority<ModelHostPrincipal> {
+  const baseUrl = new URL(options.supabaseUrl);
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const permissionsByActor = new Map<string, readonly string[]>();
+
+  return {
+    async verifyHttp(request: Request): Promise<ModelHostActor | null> {
+      const authHeader = request.headers.get("authorization");
+      if (!authHeader || !authHeader.toLowerCase().startsWith("bearer ")) {
+        return null;
+      }
+      const res = await fetchFn(new URL("/auth/v1/user", baseUrl), {
+        method: "GET",
+        headers: {
+          authorization: authHeader,
+          apikey: options.anonKey,
+        },
+      });
+      if (!res.ok) return null;
+      const payload: unknown = await res.json().catch(() => null);
+      if (!isRecord(payload) || typeof payload["id"] !== "string" || !payload["id"]) {
+        return null;
+      }
+      const appMeta = isRecord(payload["app_metadata"]) ? payload["app_metadata"] : undefined;
+      const tenantId = typeof appMeta?.["tenant_id"] === "string" && appMeta["tenant_id"]
+        ? appMeta["tenant_id"]
+        : "";
+      if (!tenantId) return null;
+      const rawPermissions = appMeta?.["permissions"];
+      const permissions: readonly string[] = Array.isArray(rawPermissions)
+        ? rawPermissions.filter((item: unknown): item is string => typeof item === "string")
+        : [];
+      permissionsByActor.set(\`\${tenantId}:\${payload["id"]}\`, permissions);
+      return { id: payload["id"], tenantId };
+    },
+    async resolve(actor: ModelHostActor): Promise<ModelHostPrincipal | null> {
+      const permissions = permissionsByActor.get(\`\${actor.tenantId}:\${actor.id}\`);
+      if (!permissions) return null;
+      return Object.freeze({
+        id: actor.id,
+        tenantId: actor.tenantId,
+        permissions,
+      });
+    },
+  };
+}
+
+/**
+ * Production graduation entrypoint binding \`createModelHost\` to your managed
+ * PostgreSQL pool with non-superuser RLS role verification enabled.
+ *
+ * When graduating from Lite to managed PostgreSQL:
+ * \`\`\`ts
+ * import { createPostgresModelDatabase } from "@supacloud/db-zenstack";
+ * import { schema } from "../zenstack/generated/schema"; // bunx zenstack generate
+ * const database = createPostgresModelDatabase(schema, pool, { fixPostgresTimezone: false, bindJwtClaims: true });
+ * \`\`\`
+ */
+export async function createManagedDeliveryHost(options: {
+  readonly name?: string;
+  readonly database: ModelHostDatabaseFacade<ModelHostPrincipal>;
+  readonly pool: ModelHostPool;
+  readonly authority: ModelHostIdentityAuthority<ModelHostPrincipal>;
+  readonly requiredRole: string;
+  readonly ownedTables?: readonly string[];
+  readonly compiledModules?: CompiledModule[];
+  readonly extraDeps?: Record<string, unknown>;
+}) {
+  return createModelHost<ModelHostPrincipal, Record<string, unknown>>({
+    name: options.name ?? ${JSON.stringify(name)},
+    modules: options.compiledModules ?? createCompiledModules(),
+    database: options.database,
+    pool: options.pool,
+    requiredRole: options.requiredRole,
+    ownedTables: options.ownedTables ?? [],
+    verifyRole: true,
+    authority: options.authority,
+    createPorts: (bind) => ({
+      ...createGeneratedSliceDeps(bind),
+      ...(options.extraDeps ?? {}),
+    }),
+  });
+}
+`;
+}
+
 /** `minimal` is the forced compiler/Effect stack. `client` is supabase-js only. */
 export function appTemplateFiles(
   name: string,
   template: "minimal" | "client",
   sdkDependencies: StarterSdkDependencies,
+  frontend: FrontendFramework = "react",
 ): Record<string, string> {
   switch (template) {
     case "client":
       return supabaseClientTemplate(name, sdkDependencies);
     case "minimal":
-      return appFrameworkTemplate(name, sdkDependencies);
+      return appFrameworkTemplate(name, sdkDependencies, frontend);
     default:
       return assertNeverTemplate(template);
   }

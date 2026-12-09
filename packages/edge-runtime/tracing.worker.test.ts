@@ -32,7 +32,7 @@ test("real worker propagates handler and waitUntil traces across tenant reuse", 
       const traceId = String(index + 1).repeat(32);
       const response = await pool.dispatch({
         functionId: `${tenant}_trace`, projectRef: tenant, functionPath: path,
-        projectRoot: root, env: {},
+        projectRoot: root, env: { SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS: "true" },
         request: new Request("http://edge.local/functions/v1/trace", {
           headers: { traceparent: `00-${traceId}-${"a".repeat(16)}-00`, "x-test-tenant": tenant },
         }),

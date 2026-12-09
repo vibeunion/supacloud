@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export type VibecodingDiagnosticCategory = "rls" | "migration_drift" | "edge_function" | "contract_drift";
+export type VibecodingDiagnosticCategory = "rls" | "migration_drift" | "edge_function" | "contract_drift" | "strict_ts";
 
 export type VibecodingFix =
     | {
@@ -22,6 +22,17 @@ export type VibecodingFix =
         type: "add_function_cors_handler";
         targetFile: string;
         functionName: string;
+    }
+    | {
+        type: "promote_migration_candidate";
+        targetFile: string;
+        sourceFile: string;
+        sql: string;
+    }
+    | {
+        type: "fix_env_index_access";
+        targetFile: string;
+        keys: string[];
     };
 
 export interface VibecodingDiagnostic {
@@ -106,13 +117,13 @@ function extractCreatedTables(sql: string): Array<{ schema: string; table: strin
 
 function hasRlsEnabled(combinedSql: string, table: string): boolean {
     const escaped = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const regex = new RegExp(`alter\\s+table\\s+(?:only\\s+)?(?:public\\.)?"?${escaped}"?\\s+enable\\s+row\\s+level\\s+security`, "i");
+    const regex = new RegExp(`alter\\s+table\\s+(?:only\\s+)?(?:"?public"?\\.)?"?${escaped}"?\\s+enable\\s+row\\s+level\\s+security`, "i");
     return regex.test(combinedSql);
 }
 
 function hasRlsPolicy(combinedSql: string, table: string): boolean {
     const escaped = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const regex = new RegExp(`create\\s+policy\\s+.+?\\s+on\\s+(?:public\\.)?"?${escaped}"?(?:\\s|;)`, "is");
+    const regex = new RegExp(`create\\s+policy\\s+.+?\\s+on\\s+(?:"?public"?\\.)?"?${escaped}"?(?:\\s|;)`, "is");
     return regex.test(combinedSql);
 }
 
@@ -239,6 +250,181 @@ async function inspectMigrationsAndRls(root: string, diagnostics: VibecodingDiag
     }
 
     return { hasMigrations: true, latestMigrationMtimeMs: latestMtimeMs };
+}
+
+async function collectTsFilesUnder(
+    root: string,
+    subdir: string,
+): Promise<Array<{ rel: string; abs: string; mtimeMs: number }>> {
+    const base = join(root, subdir);
+    if (!existsSync(base)) return [];
+    const results: Array<{ rel: string; abs: string; mtimeMs: number }> = [];
+    const walk = async (dir: string): Promise<void> => {
+        const entries = await readdir(dir, { withFileTypes: true });
+        for (const entry of entries) {
+            if (entry.name === "node_modules" || entry.name === "dist" || entry.name === ".git") continue;
+            const full = join(dir, entry.name);
+            if (entry.isDirectory()) {
+                await walk(full);
+            } else if (entry.isFile() && /\.(?:ts|tsx|mts|cts)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
+                const info = await stat(full);
+                results.push({
+                    rel: relative(root, full).replaceAll("\\", "/"),
+                    abs: full,
+                    mtimeMs: info.mtimeMs,
+                });
+            }
+        }
+    };
+    await walk(base);
+    return results;
+}
+
+function findProcessEnvDotKeys(source: string): string[] {
+    const keys = new Set<string>();
+    for (const rawLine of source.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
+        const codePart = rawLine.replace(/\/\/.*$/, "");
+        for (const match of codePart.matchAll(/\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+            if (match[1]) keys.add(match[1]);
+        }
+    }
+    return [...keys].sort();
+}
+
+function rewriteProcessEnvDotAccess(source: string, keys: readonly string[]): string {
+    const keySet = new Set(keys);
+    return source
+        .split("\n")
+        .map((line) => {
+            const trimmed = line.trim();
+            if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+                return line;
+            }
+            return line.replace(/\bprocess\.env\.([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, key: string) => (
+                keySet.size === 0 || keySet.has(key) ? `process.env[${JSON.stringify(key)}]` : full
+            ));
+        })
+        .join("\n");
+}
+
+function extractGeneratedModelFields(modelsSchemaSource: string): Map<string, Set<string>> {
+    const models = new Map<string, Set<string>>();
+    const objectStartRegex = /export\s+const\s+([A-Za-z_][A-Za-z0-9_]*)Schema\s*=\s*Type\.Object\s*\(\s*\{/g;
+    for (const match of modelsSchemaSource.matchAll(objectStartRegex)) {
+        const modelName = match[1]!;
+        const startIdx = match.index + match[0].length;
+        const closeIdx = modelsSchemaSource.indexOf("}", startIdx);
+        if (closeIdx < 0) continue;
+        const body = modelsSchemaSource.slice(startIdx, closeIdx);
+        const fields = new Set<string>();
+        for (const line of body.split(/\r?\n/)) {
+            const fieldMatch = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))\s*:/.exec(line);
+            const name = fieldMatch?.[1] ?? fieldMatch?.[2] ?? fieldMatch?.[3];
+            if (name) fields.add(name);
+        }
+        models.set(modelName, fields);
+    }
+    return models;
+}
+
+async function inspectStrictTsAndAppDrift(root: string, diagnostics: VibecodingDiagnostic[]): Promise<void> {
+    const srcFiles = await collectTsFilesUnder(root, "src");
+    const scriptFiles = await collectTsFilesUnder(root, "scripts");
+    const tsFiles = [...srcFiles, ...scriptFiles];
+
+    const modelsSchemaPath = join(root, "generated", "models.schema.ts");
+    const modelFields = existsSync(modelsSchemaPath)
+        ? extractGeneratedModelFields(await readFile(modelsSchemaPath, "utf8"))
+        : new Map<string, Set<string>>();
+
+    let maxNonTestSrcMtimeMs = 0;
+
+    for (const file of tsFiles) {
+        const content = await readFile(file.abs, "utf8");
+        if (file.rel.startsWith("src/") && !/\.(?:test|spec)\./.test(file.rel) && file.mtimeMs > maxNonTestSrcMtimeMs) {
+            maxNonTestSrcMtimeMs = file.mtimeMs;
+        }
+
+        // 1. noPropertyAccessFromIndexSignature: process.env.X -> process.env["X"]
+        const dotKeys = findProcessEnvDotKeys(content);
+        if (dotKeys.length > 0) {
+            diagnostics.push({
+                category: "strict_ts",
+                severity: "warning",
+                code: "VIBECODING_ENV_INDEX_ACCESS",
+                message: `Strict TS requires bracket notation for process.env (${dotKeys.map((k) => `process.env.${k}`).join(", ")}) in ${file.rel}`,
+                file: file.rel,
+                suggestion: "Use bracket notation (`process.env[\"KEY\"]`) or generated typed `env` (`generated/env.ts`).",
+                fix: {
+                    type: "fix_env_index_access",
+                    targetFile: file.rel,
+                    keys: dotKeys,
+                },
+            });
+        }
+
+        // 2. Contract Type.Pick(<Model>Schema, [...]) field drift
+        if (file.rel.endsWith(".contracts.ts") && modelFields.size > 0) {
+            const pickRegex = /Type\.Pick\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)Schema\s*,\s*\[([^\]]*)\]/gs;
+            for (const match of content.matchAll(pickRegex)) {
+                const modelName = match[1]!;
+                const validFields = modelFields.get(modelName);
+                if (!validFields) continue;
+                const picked = [...match[2]!.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
+                const missing = picked.filter((f) => !validFields.has(f));
+                if (missing.length > 0) {
+                    diagnostics.push({
+                        category: "contract_drift",
+                        severity: "warning",
+                        code: "VIBECODING_CONTRACT_FIELD_DRIFT",
+                        message: `${file.rel} Type.Pick(${modelName}Schema, ...) references unknown field(s): ${missing.join(", ")}`,
+                        file: file.rel,
+                        suggestion: "Re-run `supacloud app compile` or update the Type.Pick field list to match generated/models.schema.ts.",
+                    });
+                }
+            }
+        }
+
+        // 3. Mutation command route missing invalidateTags when controller reads use cacheTags
+        if (content.includes("@Controller(") && /@Get\s*\([^()]*\bcacheTags\s*:/s.test(content)) {
+            const mutationRegex = /@(?:Post|Put|Patch|Delete)\s*\(([^()]*)\)/gs;
+            for (const match of content.matchAll(mutationRegex)) {
+                const opts = match[1] ?? "";
+                if (/\bcommand\s*:/.test(opts) && !/\binvalidateTags\s*:/.test(opts)) {
+                    diagnostics.push({
+                        category: "contract_drift",
+                        severity: "warning",
+                        code: "VIBECODING_MUTATION_MISSING_INVALIDATE_TAGS",
+                        message: `${file.rel} has a mutation route with \`command:\` but omits \`invalidateTags\`, while @Get routes use \`cacheTags\``,
+                        file: file.rel,
+                        suggestion: "Add `invalidateTags` matching the query's `cacheTags` so `@supacloud/query` mutations invalidate stale views automatically.",
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Stale generated/application.ts or generated/slices.ts relative to src/**
+    if (maxNonTestSrcMtimeMs > 0) {
+        for (const rel of ["generated/application.ts", "generated/slices.ts"]) {
+            const abs = join(root, rel);
+            if (!existsSync(abs)) continue;
+            const info = await stat(abs);
+            if (info.mtimeMs + 1_000 < maxNonTestSrcMtimeMs) {
+                diagnostics.push({
+                    category: "contract_drift",
+                    severity: "warning",
+                    code: "VIBECODING_GENERATED_STALE",
+                    message: `Generated artifact (${rel}) is older than source files under src/`,
+                    file: rel,
+                    suggestion: "Recompile with `supacloud app compile` before running check or dev.",
+                });
+            }
+        }
+    }
 }
 
 async function inspectEdgeFunctions(root: string, diagnostics: VibecodingDiagnostic[]): Promise<void> {
@@ -372,17 +558,27 @@ async function inspectMigrationCandidates(
         ? (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql"))
         : [];
 
-    for (const entry of candidates) {
+    const stamp = migrationTimestamp();
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+        const entry = candidates[idx]!;
         const promoted = migrations.some((m) => m === entry || m.endsWith(`_${entry}`));
         if (promoted) continue;
         const stem = entry.replace(/\.sql$/, "").replace(/[^A-Za-z0-9_]+/g, "_");
+        const candidateSql = await readFile(join(candidatesDir, entry), "utf8");
+        const targetFile = `supabase/migrations/${stamp}${idx === 0 ? "" : `_${idx}`}_${stem}.sql`;
         diagnostics.push({
             category: "migration_drift",
             severity: "warning",
             code: "VIBECODING_MIGRATION_CANDIDATE_PENDING",
             message: `Migration candidate "db/migration-candidates/${entry}" has not been reviewed into supabase/migrations/`,
             file: `db/migration-candidates/${entry}`,
-            suggestion: `Review the candidate SQL and promote it into supabase/migrations/ (e.g., via \`supacloud supabase migration_new --name ${stem}\`).`,
+            suggestion: `Review the candidate SQL and promote it into ${targetFile} (preview with \`supacloud app fix\`).`,
+            fix: {
+                type: "promote_migration_candidate",
+                targetFile,
+                sourceFile: `db/migration-candidates/${entry}`,
+                sql: candidateSql,
+            },
         });
     }
 }
@@ -424,6 +620,7 @@ export async function analyzeVibecodingProject(rootDir: string): Promise<Vibecod
     await inspectMigrationCandidates(root, diagnostics);
     await inspectEdgeFunctions(root, diagnostics);
     await inspectContractDrift(root, hasMigrations, latestMigrationMtimeMs, diagnostics);
+    await inspectStrictTsAndAppDrift(root, diagnostics);
 
     const repairs: VibecodingRepairPlanItem[] = diagnostics.flatMap((diag): VibecodingRepairPlanItem[] => {
         if (!diag.fix) return [];
@@ -446,7 +643,9 @@ export function isVibecodingFix(value: unknown): value is VibecodingFix {
     const type = (value as { type?: unknown }).type;
     return type === "create_rls_migration"
         || type === "add_function_env_placeholder"
-        || type === "add_function_cors_handler";
+        || type === "add_function_cors_handler"
+        || type === "promote_migration_candidate"
+        || type === "fix_env_index_access";
 }
 
 async function resolveSafeTargetFile(rootDir: string, targetFile: string): Promise<{ root: string; file: string }> {
@@ -480,7 +679,8 @@ export async function applyVibecodingFix(
     let content: string;
 
     switch (fix.type) {
-        case "create_rls_migration": {
+        case "create_rls_migration":
+        case "promote_migration_candidate": {
             content = fix.sql;
             break;
         }
@@ -519,6 +719,13 @@ export async function applyVibecodingFix(
                 }
                 content = `${corsBlock}${replaced}`;
             }
+            break;
+        }
+        case "fix_env_index_access": {
+            if (!existsSync(file)) {
+                throw new Error(`Target source file not found: ${fix.targetFile}`);
+            }
+            content = rewriteProcessEnvDotAccess(original, fix.keys);
             break;
         }
     }

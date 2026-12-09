@@ -1,9 +1,12 @@
 import { createHmac } from "node:crypto";
 
+export type PgredisCapabilityScope = "cache" | "ratelimit" | "all";
+
 export interface PgredisCapabilityOptions {
   projectRef: string;
   subject: string;
   ttlMs: number;
+  scope?: PgredisCapabilityScope;
   now?: number;
 }
 
@@ -19,7 +22,7 @@ export function createPgredisCapability(
   const payload = encode({
     v: 1,
     aud: "pgredis-runtime",
-    scope: "cache",
+    scope: options.scope ?? "cache",
     projectRef: options.projectRef,
     sub: options.subject,
     iat: issuedAt,

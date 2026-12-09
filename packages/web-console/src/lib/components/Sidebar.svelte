@@ -10,6 +10,7 @@
     Code2,
     Database,
     Globe,
+    Layers,
     LayoutDashboard,
     ListChecks,
     MemoryStick,
@@ -71,6 +72,7 @@
     { titleKey: "Navigation.edge_functions", icon: Zap, href: `/project/${projectRef}/functions` },
     { titleKey: "Navigation.scheduled_functions", icon: CalendarClock, href: `/project/${projectRef}/scheduled-functions` },
     { titleKey: "Navigation.cache", icon: MemoryStick, href: `/project/${projectRef}/cache` },
+    { titleKey: "Navigation.platform_hub", icon: Layers, href: `/project/${projectRef}/platform-hub` },
     { titleKey: "Hosting.title", icon: Globe, href: `/project/${projectRef}/hosting` },
   ] : []);
 

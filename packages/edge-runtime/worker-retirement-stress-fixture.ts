@@ -70,7 +70,10 @@ async function runStress(): Promise<void> {
       projectRef: "proj_retirement_stress",
       functionPath,
       projectRoot,
-      env: { HELD_FETCH_URL: `http://127.0.0.1:${heldFetchServer.port}` },
+      env: {
+        HELD_FETCH_URL: `http://127.0.0.1:${heldFetchServer.port}`,
+        SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS: "true",
+      },
       limits: { wait_until_timeout_ms: 25 },
       request: new Request(`http://edge.local/functions/v1/stress/${path}`),
     });

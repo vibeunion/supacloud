@@ -109,7 +109,7 @@ alongside the report; absent evidence stays unmeasured, never zero.
 
 Each recorded stage reports `passed`, `repairRounds`, `handwrittenLoc`, `generatedLoc`, `moduleBoundaryViolations`, `rlsGaps`, `serviceRoleLeaks`, and `unauthorizedEdits`. `antiSpaghettiPassed` succeeds only when all five stages are present, every stage passes, and all four invariant violation counters equal `0`.
 
-Live multi-turn agent trial files (`version: 3`) remain unrecorded / pending real agent runs; only deterministic scaffold measurements and unit tests are verified locally so far.
+Wave 3 adds runnable scripted `version: 3` baseline measurement (`bun run scripts/run-vibecoding-multiturn-eval.ts`) and real headless Chromium Playwright + framework compiler verification (`bun run scripts/run-vibecoding-browser-e2e.ts`). Scripted baselines emit `provenance: "scripted-reference-baseline-not-live-llm"` and must never be reported as live LLM trials until external agent runs are recorded via `--live-agent-cmd`.
 
 ## Deterministic slice vs. legacy feature scaffold measurement
 
@@ -119,4 +119,22 @@ Run:
 bun scripts/run-vibecoding-slice-benchmark.ts
 ```
 
-This compares the legacy `app generate --kind feature` scaffold (including its test scaffold) against the ZModel-driven `app generate --kind slice` (`3+1` handwritten `src/features/<slug>/` files plus generated `generated/models.schema.ts`, `generated/tx.ts`, and `db/migration-candidates/<slug>.sql`) under strict compiler checks (`strict: true`, `0` error diagnostics). Recorded single-run output: `933` handwritten non-blank lines across `10` legacy files vs. `349` handwritten non-blank lines across `4` slice `src/` files (`62.59%` reduction, with `111` lines offloaded to generated/migration artifacts).
+This compares the legacy `app generate --kind feature` scaffold (including its test scaffold) against the ZModel-driven `app generate --kind slice` (`3+1` handwritten `src/features/<slug>/` files plus generated `generated/models.schema.ts`, `generated/tx.ts`, and `db/migration-candidates/<slug>.sql`) under strict compiler checks (`strict: true`, `0` error diagnostics). Recorded single-run output: `933` handwritten non-blank lines across `10` legacy files vs. `257` handwritten non-blank lines across `4` slice `src/` files (`72.45%` reduction, with `104` lines offloaded to generated/migration artifacts).
+
+## Non-mocked End-to-End Vibecoding Benchmark
+
+Run locally against embedded SupaCloud Lite PGlite + Model Bridge + real compiled `createLiteDevHost`:
+
+```bash
+bun run scripts/run-vibecoding-e2e-benchmark.ts
+bun test --timeout 60000 scripts/vibecoding-eval.test.ts
+```
+
+Verified local scenarios in `scripts/run-vibecoding-e2e-benchmark.ts`:
+
+1. `slice_real_pglite_http_rls_ledger`: `minimal` scaffold + `Order` ZModel -> `app generate --kind slice` -> `app compile` (`generated/slices.ts` + `generated/application.ts`) -> `createLiteDevHost` + `supacloud-lite` Model Bridge -> live HTTP unauthenticated `401`, `POST /orders` create + idempotent replay, PostgreSQL RLS tenant isolation (`tenantARows: 1`, `tenantBRows: 0`), `POST /orders/:id/approve` + stale-version conflict, and verified `3` rows in `supacloud_commands.execution_receipts` / `execution_audit`.
+2. `day2_zmodel_schema_diff_pglite`: ZModel additive column (`priority Int?`) + `delete` policy -> `computeZModelSchemaDiff` forward SQL -> applied onto live PGlite database without dropping existing columns.
+3. `strict_ts_env_autofix`: `analyzeVibecodingProject` detects `VIBECODING_ENV_INDEX_ACCESS` (`process.env.DEMO_BENCH_FLAG`) -> `applyVibecodingFix` rewrites to `process.env["DEMO_BENCH_FLAG"]` -> re-analysis clears the warning.
+4. `multi_framework_panels_and_query_reactivity`: React (`.tsx`), Vue 3 (`.vue`), and Svelte 5 (`.svelte`) slice panels generated without `service_role` strings, plus live `@supacloud/query` (`createProcedureQuerySubscription` + `createProcedureMutationController`) tag-invalidated state update verification.
+
+These are local workspace E2E results against embedded PGlite, not hosted production deployment or live multi-turn LLM benchmark runs.

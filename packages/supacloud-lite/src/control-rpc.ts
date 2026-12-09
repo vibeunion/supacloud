@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { chmod, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { buildLiteAgentHandoff, evaluateRlsCompletion, type RlsCompletion } from './agent-contract.js'
@@ -7,8 +7,8 @@ import type { ProjectBackend, ProjectPaths } from './project-runtime.js'
 import { loadProjectBindings, reloadProjectFunctions } from './project-runtime.js'
 import { loadAuthSettings } from './runtime/auth/settings.js'
 import { inspectDb, type TableInfo } from './runtime/db/inspect.js'
+import { mintDevPersonas, type DevPersonaToken } from './runtime/dev-personas.js'
 import { generateTypes } from './runtime/index.js'
-import { signJwt } from './runtime/jwt.js'
 import { checkDatabaseModules, formatDatabaseModuleCheck, loadDatabaseModules } from './runtime/node/db-check.js'
 import { loadProjectConfig } from './runtime/node/load-config.js'
 import { loadSupabaseProject } from './runtime/node/project.js'
@@ -39,13 +39,7 @@ export type ControlRpcAction =
   | 'db_reset'
   | 'reload_functions'
 
-export interface DevAuthTokenUser {
-  label: string
-  id: string
-  email: string
-  role: 'authenticated'
-  access_token: string
-}
+export type DevAuthTokenUser = DevPersonaToken
 
 export interface DevAuthTokensResult {
   mode: 'development'
@@ -212,24 +206,46 @@ function bearerMatches(header: string | null, expectedToken: string): boolean {
   return timingSafeEqual(a, b)
 }
 
-function sanitizeDevUserLabel(raw: string): string {
-  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]/g, '')
-  if (!cleaned) throw new Error(`Invalid dev user label: ${raw}`)
-  return cleaned
-}
+const SLICE_PERMISSION_LITERAL = /\bpermission\s*=\s*["']([a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*)["']/g
+const PERMISSIONS_CATALOG_ENTRY = /["']([a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*)["']/g
 
-function parseDevSeedEntry(raw: string): { label: string; email: string } {
-  const trimmed = raw.trim()
-  if (trimmed.includes('@')) {
-    const email = trimmed.toLowerCase()
-    if (!/^[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+$/.test(email)) {
-      throw new Error(`Invalid dev seed user email: ${raw}`)
+export function discoverProjectSlicePermissions(projectRoot?: string): string[] {
+  if (!projectRoot) return []
+  const permissions = new Set<string>()
+  const permissionsFile = join(projectRoot, 'generated', 'permissions.ts')
+  if (existsSync(permissionsFile)) {
+    try {
+      const content = readFileSync(permissionsFile, 'utf8')
+      for (const match of content.matchAll(PERMISSIONS_CATALOG_ENTRY)) {
+        if (match[1]) permissions.add(match[1])
+      }
+    } catch {
+      // ignore unreadable generated file
     }
-    const label = sanitizeDevUserLabel(email.split('@')[0]!)
-    return { label, email }
   }
-  const label = sanitizeDevUserLabel(trimmed)
-  return { label, email: `${label.toLowerCase()}@dev.supacloud.local` }
+  const featuresDir = join(projectRoot, 'src', 'features')
+  if (existsSync(featuresDir)) {
+    try {
+      for (const featureEntry of readdirSync(featuresDir, { withFileTypes: true })) {
+        if (!featureEntry.isDirectory()) continue
+        const featurePath = join(featuresDir, featureEntry.name)
+        for (const fileEntry of readdirSync(featurePath, { withFileTypes: true })) {
+          if (!fileEntry.isFile() || !fileEntry.name.endsWith('.commands.ts')) continue
+          try {
+            const content = readFileSync(join(featurePath, fileEntry.name), 'utf8')
+            for (const match of content.matchAll(SLICE_PERMISSION_LITERAL)) {
+              if (match[1]) permissions.add(match[1])
+            }
+          } catch {
+            // ignore unreadable slice command file
+          }
+        }
+      }
+    } catch {
+      // ignore unreadable features directory
+    }
+  }
+  return [...permissions].sort((a, b) => a.localeCompare(b))
 }
 
 export async function mintDevAuthTokensOnBackend(options: {
@@ -239,104 +255,24 @@ export async function mintDevAuthTokensOnBackend(options: {
   users?: string[]
 }): Promise<DevAuthTokensResult> {
   const { project, url, host } = options
-  if (project.config.lite.runtimeMode === 'strict') {
-    throw new Error('auth dev-tokens is disabled in strict runtime mode')
-  }
-  if (isNetworkExposed(host)) {
-    throw new Error('auth dev-tokens is disabled on network-exposed hosts')
-  }
-  if (project.config.auth.enabled === false) {
-    throw new Error('cannot mint dev tokens: Auth is disabled in config.toml')
-  }
-
   const configuredSeedUsers = project.config.lite.devSeedUsers
-  const rawEntries = options.users && options.users.length > 0
+  const requestedUsers = options.users && options.users.length > 0
     ? options.users
     : (configuredSeedUsers && configuredSeedUsers.length > 0 ? configuredSeedUsers : ['userA', 'userB', 'admin'])
-  const parsedEntries: Array<{ label: string; email: string }> = []
-  const seenEmails = new Set<string>()
-  for (const raw of rawEntries) {
-    const entry = parseDevSeedEntry(raw)
-    if (seenEmails.has(entry.email)) continue
-    seenEmails.add(entry.email)
-    parsedEntries.push(entry)
-  }
-  const nowSec = Math.floor(Date.now() / 1000)
-  const expSec = nowSec + (project.config.auth.jwtExpiry ?? 3600)
-  const issuer = `${url.replace(/\/+$/, '')}/auth/v1`
-  const mintedUsers: DevAuthTokenUser[] = []
-
-  for (const { label, email } of parsedEntries) {
-    const existing = await project.backend.db.query<{ id: string }>(
-      'select id from auth.users where email = $1 limit 1',
-      [email],
-    )
-    let userId = existing.rows[0]?.id
-    if (!userId) {
-      const randomPassword = `dev-${crypto.randomUUID()}-${crypto.randomUUID()}`
-      const res = await project.backend.fetch('http://local/auth/v1/admin/users', {
-        method: 'POST',
-        headers: {
-          apikey: project.backend.serviceRoleKey,
-          authorization: `Bearer ${project.backend.serviceRoleKey}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          email,
-          password: randomPassword,
-          email_confirm: true,
-          app_metadata: {
-            provider: 'email',
-            providers: ['email'],
-            ...(label.toLowerCase() === 'admin' ? { role: 'admin' } : {}),
-          },
-          user_metadata: { dev_persona: label },
-        }),
-      })
-      if (!res.ok) {
-        throw new Error(`Failed to provision dev user ${email} (HTTP ${res.status})`)
-      }
-      const created = (await res.json()) as { id?: unknown }
-      if (typeof created.id !== 'string') {
-        throw new Error(`Invalid user payload while provisioning dev user ${email}`)
-      }
-      userId = created.id
-    }
-
-    const token = await signJwt(
-      {
-        aud: 'authenticated',
-        role: 'authenticated',
-        sub: userId,
-        email,
-        iss: issuer,
-        iat: nowSec,
-        exp: expSec,
-        aal: 'aal1',
-        app_metadata: {
-          provider: 'email',
-          providers: ['email'],
-          ...(label.toLowerCase() === 'admin' ? { role: 'admin' } : {}),
-        },
-        user_metadata: { dev_persona: label },
-      },
-      project.backend.jwtSecret,
-    )
-    mintedUsers.push({
-      label,
-      id: userId,
-      email,
-      role: 'authenticated',
-      access_token: token,
-    })
-  }
-
-  return {
-    mode: 'development',
-    url,
-    anon_token: project.backend.anonKey,
-    users: mintedUsers,
-  }
+  return mintDevPersonas({
+    fetchImpl: project.backend.fetch,
+    db: project.backend.db,
+    jwtSecret: project.backend.jwtSecret,
+    apiUrl: url,
+    anonKey: project.backend.anonKey,
+    serviceRoleKey: project.backend.serviceRoleKey,
+    jwtExpiry: project.config.auth.jwtExpiry,
+    runtimeMode: project.config.lite.runtimeMode,
+    host,
+    authEnabled: project.config.auth.enabled,
+    users: requestedUsers,
+    discoveredPermissions: discoverProjectSlicePermissions(project.paths.projectDir),
+  })
 }
 
 export async function runLiveDbReset(project: ProjectBackend): Promise<number> {

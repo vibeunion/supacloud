@@ -49,7 +49,9 @@ jobs:
           bun test src/shared/tools/app-local-dev.test.ts
           bun test src/shared/tools/app-verification-plan.test.ts
       - name: Recorded vibecoding metrics contract
-        run: bun test scripts/vibecoding-eval.test.ts
+        run: |
+          (cd packages/supacloud-lite && bun install --frozen-lockfile --ignore-scripts)
+          bun test scripts/vibecoding-eval.test.ts
       - name: Keep the exact Elysia beta policy intact
         if: ${{ !cancelled() }}
         run: node scripts/check-elysia-compatibility.mjs

@@ -5,9 +5,11 @@ import { Elysia } from "elysia";
 const authModule = await import("../../src/middleware/auth");
 const servicesModule = await import("../../src/services");
 const dataPlaneModule = await import("../../src/services/dataplane-runtime.service");
+const shadowModule = await import("../../src/services/dataplane-shadow.service");
 
 const requireProjectOrAdminAuth = mock(async () => null);
-const getProject = mock(async (ref: string) => ({ ref, config: {} }));
+const getProject = mock(async (ref: string) => ({ ref, config: {} as Record<string, unknown> }));
+const updateProjectSettings = mock(async (_ref: string, cfg: Record<string, unknown>) => cfg);
 const status = mock(async () => ({
   component: "dataplane",
   desired: "stopped",
@@ -18,6 +20,9 @@ const status = mock(async () => ({
   last_error: null,
   updated_at: null,
   enabled: false,
+  provisioned: false,
+  active_data_plane: "postrust",
+  config_revision: null,
 }));
 const stop = mock(async () => ({
   component: "dataplane",
@@ -29,6 +34,9 @@ const stop = mock(async () => ({
   last_error: null,
   updated_at: null,
   enabled: true,
+  provisioned: false,
+  active_data_plane: "postrust",
+  config_revision: null,
 }));
 // Captured before the spy replaces it, so one test can exercise the real gate.
 const realStart = dataPlaneModule.dataPlaneRuntimeService.start;
@@ -38,6 +46,44 @@ const start = mock(async (): Promise<never> => {
     "Data plane is disabled (DATA_PLANE_ENABLED=false); Postrust remains the project REST data plane",
   );
 });
+const restart = mock(async () => ({
+  component: "dataplane" as const,
+  desired: "running" as const,
+  actual: "running" as const,
+  health: "healthy" as const,
+  port: 3411,
+  unit: "supacloud-dataplane@proj_1",
+  last_error: null,
+  updated_at: null,
+  enabled: true,
+  provisioned: true,
+  active_data_plane: "postrust" as const,
+  config_revision: "rev1",
+}));
+const provision = mock(async () => ({
+  component: "dataplane" as const,
+  project_ref: "proj_1",
+  port: 3411,
+  env_path: "/etc/supacloud/dataplane/proj_1.env",
+  unit: "supacloud-dataplane@proj_1",
+  revision: "rev1",
+  schemas: ["public", "storage"],
+}));
+const cutover = mock(async () => ({
+  operation_id: "op-1",
+  project_ref: "proj_1",
+  active_data_plane: "dataplane" as const,
+  dataplane_port: 3411,
+  postrust_port: 3110,
+  rollback_available: true as const,
+}));
+const rollback = mock(async () => ({
+  operation_id: "op-2",
+  project_ref: "proj_1",
+  active_data_plane: "postrust" as const,
+  postrust_port: 3110,
+  dataplane_stopped: false,
+}));
 
 const spies = [
   spyOn(authModule, "requireProjectOrAdminAuth").mockImplementation(
@@ -45,6 +91,9 @@ const spies = [
   ),
   spyOn(servicesModule.projectService, "getProject").mockImplementation(
     getProject as unknown as typeof servicesModule.projectService.getProject,
+  ),
+  spyOn(servicesModule.projectService, "updateProjectSettings").mockImplementation(
+    updateProjectSettings as unknown as typeof servicesModule.projectService.updateProjectSettings,
   ),
   spyOn(dataPlaneModule.dataPlaneRuntimeService, "status").mockImplementation(
     status as unknown as typeof dataPlaneModule.dataPlaneRuntimeService.status,
@@ -55,6 +104,18 @@ const spies = [
   spyOn(dataPlaneModule.dataPlaneRuntimeService, "start").mockImplementation(
     start as unknown as typeof dataPlaneModule.dataPlaneRuntimeService.start,
   ),
+  spyOn(dataPlaneModule.dataPlaneRuntimeService, "restart").mockImplementation(
+    restart as unknown as typeof dataPlaneModule.dataPlaneRuntimeService.restart,
+  ),
+  spyOn(dataPlaneModule.dataPlaneRuntimeService, "provision").mockImplementation(
+    provision as unknown as typeof dataPlaneModule.dataPlaneRuntimeService.provision,
+  ),
+  spyOn(dataPlaneModule.dataPlaneRuntimeService, "cutover").mockImplementation(
+    cutover as unknown as typeof dataPlaneModule.dataPlaneRuntimeService.cutover,
+  ),
+  spyOn(dataPlaneModule.dataPlaneRuntimeService, "rollback").mockImplementation(
+    rollback as unknown as typeof dataPlaneModule.dataPlaneRuntimeService.rollback,
+  ),
 ];
 
 const { projectServiceRoutes } = await import(
@@ -62,10 +123,14 @@ const { projectServiceRoutes } = await import(
 );
 const app = new Elysia().use(projectServiceRoutes);
 
-function call(path: string, method: "GET" | "POST" = "GET") {
+function call(path: string, method: "GET" | "POST" | "PUT" = "GET", body?: Record<string, unknown>) {
   return app.handle(new Request(`http://localhost${path}`, {
     method,
-    headers: { authorization: "Bearer dev-master-token" },
+    headers: {
+      authorization: "Bearer dev-master-token",
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
   }));
 }
 
@@ -76,9 +141,15 @@ beforeEach(() => {
   requireProjectOrAdminAuth.mockResolvedValue(null);
   getProject.mockReset();
   getProject.mockImplementation(async (ref: string) => ({ ref, config: {} } as never));
+  updateProjectSettings.mockClear();
   status.mockClear();
   stop.mockClear();
   start.mockClear();
+  restart.mockClear();
+  provision.mockClear();
+  cutover.mockClear();
+  rollback.mockClear();
+  shadowModule.resetShadowReport("proj_1");
 });
 
 describe("project data plane service routes", () => {
@@ -146,5 +217,66 @@ describe("project data plane service routes", () => {
     expect(response.status).toBe(400);
     expect(start).not.toHaveBeenCalled();
     expect(stop).not.toHaveBeenCalled();
+  });
+
+  test("provision, cutover, rollback, restart, and 409 conflict mappings work", async () => {
+    const provRes = await call("/v1/projects/proj_1/services/dataplane/provision", "POST");
+    expect(provRes.status).toBe(200);
+    expect(await provRes.json()).toMatchObject({ port: 3411, revision: "rev1" });
+
+    const restartRes = await call("/v1/projects/proj_1/services/dataplane/restart", "POST");
+    expect(restartRes.status).toBe(200);
+    expect(restart).toHaveBeenCalledWith("proj_1");
+
+    const cutoverRes = await call("/v1/projects/proj_1/services/dataplane/cutover", "POST");
+    expect(cutoverRes.status).toBe(200);
+    expect(await cutoverRes.json()).toMatchObject({ active_data_plane: "dataplane" });
+
+    cutover.mockRejectedValueOnce(new dataPlaneModule.DataPlaneUnavailableError("DATA_PLANE_UNHEALTHY", "not healthy"));
+    const unhealthyCutover = await call("/v1/projects/proj_1/services/dataplane/cutover", "POST");
+    expect(unhealthyCutover.status).toBe(409);
+    expect(await unhealthyCutover.json()).toMatchObject({ code: "DATA_PLANE_UNHEALTHY" });
+
+    stop.mockRejectedValueOnce(new dataPlaneModule.DataPlaneUnavailableError("DATA_PLANE_ACTIVE_TRAFFIC", "active traffic"));
+    const activeStop = await call("/v1/projects/proj_1/services/dataplane/stop", "POST");
+    expect(activeStop.status).toBe(409);
+    expect(await activeStop.json()).toMatchObject({ code: "DATA_PLANE_ACTIVE_TRAFFIC" });
+
+    const rollbackRes = await call("/v1/projects/proj_1/services/dataplane/rollback", "POST", { stop_dataplane: true });
+    expect(rollbackRes.status).toBe(200);
+    expect(rollback).toHaveBeenCalledWith("proj_1", { stopDataPlane: true });
+  });
+
+  test("GET and PUT shadow endpoints read, update config, and reset counters", async () => {
+    const initial = await call("/v1/projects/proj_1/services/dataplane/shadow", "GET");
+    expect(initial.status).toBe(200);
+    expect(await initial.json()).toMatchObject({
+      config: { enabled: false, sample_rate: 1, timeout_ms: 3000 },
+      report: { total: 0, matched: 0, mismatched: 0, errors: 0 },
+    });
+
+    shadowModule.recordShadowObservation("proj_1", {
+      surface: "rest",
+      method: "GET",
+      pathname: "/rest/v1/items",
+      primaryStatus: 200,
+      shadowStatus: 500,
+      reasons: ["status_mismatch"],
+      primaryDurationMs: 4,
+      shadowDurationMs: 6,
+    });
+
+    const updated = await call("/v1/projects/proj_1/services/dataplane/shadow", "PUT", {
+      enabled: true,
+      sample_rate: 0.25,
+      timeout_ms: 1500,
+      reset: true,
+    });
+    expect(updated.status).toBe(200);
+    expect(updateProjectSettings).toHaveBeenCalled();
+    expect(await updated.json()).toMatchObject({
+      config: { enabled: true, sample_rate: 0.25, timeout_ms: 1500 },
+      report: { total: 0, matched: 0, mismatched: 0, errors: 0 },
+    });
   });
 });

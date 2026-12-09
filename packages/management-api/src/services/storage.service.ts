@@ -224,8 +224,9 @@ export class StorageService {
    */
   static async listBuckets(projectRef: string): Promise<Record<string, unknown>[]> {
     const buckets = await getStorageDriver().listBuckets(projectRef);
-    // Internal bucket used by object versioning is never part of the user-visible namespace.
-    return buckets.filter((bucket) => String(bucket["id"] ?? bucket["name"] ?? "") !== ".supacloud_versions");
+    // Internal buckets used by versioning/sidecars/quarantine are never part of the user-visible namespace.
+    const internalBuckets = new Set([".supacloud_versions", ".supacloud_sidecars", ".supacloud_quarantine"]);
+    return buckets.filter((bucket) => !internalBuckets.has(String(bucket["id"] ?? bucket["name"] ?? "")));
   }
 
   static async listFiles(projectRef: string, bucketName: string): Promise<Record<string, unknown>[]> {

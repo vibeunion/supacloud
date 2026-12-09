@@ -91,7 +91,7 @@ describe("dataProvider resource adapters", () => {
         logs: [{ id: "log-1" }],
         total: 7,
         nextCursor: "cursor-2",
-        backend: "vector",
+        backend: "victorialogs",
       },
       { resource: "v1/projects/project-a/functions/send-email/logs" },
     );
@@ -100,7 +100,7 @@ describe("dataProvider resource adapters", () => {
       data: [{ id: "log-1" }],
       total: 7,
       nextCursor: "cursor-2",
-      backend: "vector",
+      backend: "victorialogs",
     });
   });
 

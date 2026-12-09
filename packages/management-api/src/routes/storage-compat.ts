@@ -51,6 +51,7 @@ import {
     PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL,
     runImageTransformWithRequest,
 } from "../services/image-transform.service";
+import { storagePostprocessService } from "../services/storage-postprocess.service";
 import { logger } from "../utils/logger";
 import { config } from "../config";
 import { matchProjectRefFromHost } from "../utils/project-routing";
@@ -952,6 +953,13 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
                 );
             }
 
+            void storagePostprocessService.onObjectUploaded(ref, {
+                bucket: params.bucket,
+                objectPath: filePath,
+                declaredMime: fileMimeType,
+                sizeBytes: size,
+            });
+
             return {
                 Id: `${params.bucket}/${filePath}`,
                 Key: `${params.bucket}/${filePath}`,
@@ -997,6 +1005,13 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
             if (!finalPermit.permitted) return status(finalPermit.error === 'Bucket not found' || finalPermit.error === 'Object not found' ? 404 : (finalPermit.error === 'Failed to write physical object' ? 500 : 403), { statusCode: finalPermit.error === 'Bucket not found' || finalPermit.error === 'Object not found' ? '404' : (finalPermit.error === 'Failed to write physical object' ? '500' : '403'), error: finalPermit.error === 'Object not found' ? 'Not Found' : (finalPermit.error === 'Failed to write physical object' ? 'Internal' : 'Forbidden'), message: finalPermit.error || 'Access Denied.' });
 
+            void storagePostprocessService.onObjectUploaded(ref, {
+                bucket: params.bucket,
+                objectPath: filePath,
+                declaredMime: fileMimeType,
+                sizeBytes: size,
+            });
+
             return {
                 Id: `${params.bucket}/${filePath}`,
                 Key: `${params.bucket}/${filePath}`,
@@ -1024,6 +1039,11 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
         if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
 
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
         // If transform params are present, proxy to the image service
         if (hasTransformQuery(query as Record<string, unknown>)) {
             return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true, headers.accept);
@@ -1045,13 +1065,26 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
         try {
             const info = await StorageRLS.getObjectInfo(ref, params.bucket, filePath, undefined, true);
+            const rawCc = (info?.cache_control as string) || '3600';
+            if (!(query as Record<string, string | undefined>).download) {
+                const sidecar = await storagePostprocessService.resolveReadySidecar(ref, params.bucket, filePath, headers.accept);
+                if (sidecar) {
+                    const sidecarRes = await StorageService.getDownloadResponse(ref, sidecar.sidecarBucket, sidecar.sidecarPath);
+                    if (sidecarRes?.body) {
+                        set.headers['Content-Type'] = sidecar.contentType;
+                        set.headers['Vary'] = 'Accept';
+                        set.headers['X-SupaCloud-Sidecar'] = 'hit';
+                        set.headers['Cache-Control'] = /^\d+$/.test(rawCc) ? `public, max-age=${rawCc}` : rawCc;
+                        return new Response(sidecarRes.body);
+                    }
+                }
+            }
             const res = await StorageService.getDownloadResponse(ref, params.bucket, filePath);
             if (!res) return status(404, { statusCode: "404", error: 'Not Found', message: 'Object not found internally' });
 
             set.headers['Content-Type'] = resolveDownloadContentType(res, info);
             const contentEncoding = resolveContentEncoding(info);
             if (contentEncoding) set.headers['Content-Encoding'] = contentEncoding;
-            const rawCc = (info?.cache_control as string) || '3600';
             set.headers['Cache-Control'] = /^\d+$/.test(rawCc) ? `public, max-age=${rawCc}` : rawCc;
             const contentLength = res.headers?.get('Content-Length');
             if (contentLength) set.headers['Content-Length'] = contentLength;
@@ -1095,11 +1128,29 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const permitted = await StorageRLS.authorizeAction(ref, auth, 'download', params.bucket, filePath);
         if (!permitted.permitted) return status(permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? 404 : 403, { statusCode: permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? '404' : '403', error: permitted.error === 'Object not found' ? 'Not Found' : 'Forbidden', message: permitted.error || 'Access Denied.' });
 
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
         if (hasTransformQuery(query as Record<string, unknown>)) {
             return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
         }
 
         try {
+            if (!(query as Record<string, string | undefined>).download) {
+                const sidecar = await storagePostprocessService.resolveReadySidecar(ref, params.bucket, filePath, headers.accept);
+                if (sidecar) {
+                    const sidecarRes = await StorageService.getDownloadResponse(ref, sidecar.sidecarBucket, sidecar.sidecarPath);
+                    if (sidecarRes?.body) {
+                        set.headers['Content-Type'] = sidecar.contentType;
+                        set.headers['Vary'] = 'Accept';
+                        set.headers['X-SupaCloud-Sidecar'] = 'hit';
+                        set.headers['Cache-Control'] = 'private, max-age=3600';
+                        return new Response(sidecarRes.body);
+                    }
+                }
+            }
             const res = await StorageService.getDownloadResponse(ref, params.bucket, filePath);
             if (!res) return status(404, { statusCode: "404", error: 'Not Found', message: 'Object not found internally' });
 
@@ -1226,11 +1277,29 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const permitted = await StorageRLS.authorizeAction(ref, auth, 'download', params.bucket, filePath);
         if (!permitted.permitted) return status(permitted.error === 'Object not found' ? 404 : 403, { statusCode: permitted.error === 'Object not found' ? '404' : '403', error: permitted.error === 'Object not found' ? 'Not Found' : 'Forbidden', message: permitted.error || 'Access Denied.' });
 
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
         if (hasTransformQuery(query as Record<string, unknown>)) {
             return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
         }
 
         try {
+            if (!(query as Record<string, string | undefined>).download) {
+                const sidecar = await storagePostprocessService.resolveReadySidecar(ref, params.bucket, filePath, headers.accept);
+                if (sidecar) {
+                    const sidecarRes = await StorageService.getDownloadResponse(ref, sidecar.sidecarBucket, sidecar.sidecarPath);
+                    if (sidecarRes?.body) {
+                        set.headers['Content-Type'] = sidecar.contentType;
+                        set.headers['Vary'] = 'Accept';
+                        set.headers['X-SupaCloud-Sidecar'] = 'hit';
+                        set.headers['Cache-Control'] = 'private, max-age=3600';
+                        return new Response(sidecarRes.body);
+                    }
+                }
+            }
             const res = await StorageService.getDownloadResponse(ref, params.bucket, filePath);
             if (!res) return status(404, { statusCode: "404", error: 'Not Found', message: 'Object not found internally' });
 
@@ -2191,6 +2260,12 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
                 await TusStore.complete(params.uploadId);
                 await asm.cleanup();
+                void storagePostprocessService.onObjectUploaded(upload.ref, {
+                    bucket: upload.bucket,
+                    objectPath: upload.objectName,
+                    declaredMime: upload.contentType,
+                    sizeBytes: upload.totalSize,
+                });
             } catch (error) {
                 // Once the object write starts, its outcome may be ambiguous. Never replay it automatically.
                 logger.warn('[StorageCompat] TUS finalization failed', {
@@ -2448,10 +2523,10 @@ async function proxyToImageTransform(
     const sourceInfo = await StorageRLS.getObjectInfo(ref, logicalBucket, filePath, undefined, true);
     const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
 
-    // Only raster images are rendered by the native service. Other types are
-    // rejected before the bytes are posted.
+    // Raster images and video covers are rendered by the native service. Other
+    // types are rejected before the bytes are posted.
     const sourceMediaType = sourceContentType.split(';', 1)[0]?.trim().toLowerCase() || '';
-    if (sourceMediaType && !sourceMediaType.startsWith('image/')) {
+    if (sourceMediaType && !sourceMediaType.startsWith('image/') && !sourceMediaType.startsWith('video/')) {
         return status(400, { message: `Cannot transform non-image file (Content-Type: ${sourceContentType})` }) as unknown as { message: string };
     }
 
@@ -2496,7 +2571,7 @@ async function proxyToImageTransform(
         set.headers['ETag'] = imageTransformEtag(sourceVersion, transformRequest);
         if (imageTransformUsesAccept(transformQuery)) set.headers['Vary'] = 'Accept';
         setDownloadDisposition(query as Record<string, string | undefined>, filePath, set as { headers: Record<string, string> });
-        set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
+        set.headers['X-Image-Engine'] = res.headers.get('x-image-engine') || 'supacloud-image/rust';
         return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
     } catch (err: unknown) {
         if (err instanceof ImageTransformRequestError) {

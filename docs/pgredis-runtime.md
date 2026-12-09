@@ -40,7 +40,7 @@ Web Console
 - 租户凭据只存在于 runtime 专属目录
   `/etc/supabase/pgredis-tenants/<ref>_pgredis.env`，并要求数据库角色匹配
   `role_<ref>`。
-- PGMQ 继续作为唯一队列实现；Caddy 继续负责网关级限流。
+- PGMQ 继续作为唯一队列实现；Caddy 继续负责网关级 DDoS / IP 粗粒度限流，而应用身份级限流配额原语由 `pgredis-runtime` 限流面承担。
 
 ## 数据语义
 
@@ -217,3 +217,20 @@ L1 指标来自上游 `PgKvCache.stats()`（`@postgresx/noredis@0.8.0` 起提供
   `PGREDIS_PROJECT_NOT_CONFIGURED`。
 - 回滚面板和 Management API 代理不会影响 Edge 数据面；回滚 runtime 前应保持
   `@postgresx/noredis@0.6.1` 的 L1 失效和原子交换修复，避免恢复到已知阻塞版本。
+
+## 应用身份级限流 / 配额原语边界
+
+`pgredis-runtime` 不承担网关级 / DDoS 粗粒度 IP 限流（该职责继续由 Caddy 处理），
+也不向浏览器直接开放。当 Edge Functions 或应用后端需要按 `user_id`、`phone`、
+`api_key` 或租户配额执行原子限流时，可通过独立作用域的限流端点接入：
+
+- **Capability 作用域**：`scope: "cache" | "ratelimit" | "all"`；Edge Runtime 默认签发
+  `scope: "all"` 短时 capability，并通过全局 `SupaCloud.ratelimit` / `SupaCloud.captcha`
+  只读绑定暴露。
+- **内部端点**：`POST /internal/v1/ratelimit`（Edge capability）与
+  `POST /internal/v1/admin/ratelimit`（控制面令牌），支持 `counter`（原子计数）、
+  `fixed_window`、`sliding_window` 与 `token_bucket`。
+- **持久表策略**：限流表由 `@postgresx/noredis` 创建并显式开启 `unlogged: false`，保证
+  配额状态崩溃可恢复，不与 `UNLOGGED` KV 缓存混用；控制面 `/status` 仍固定汇报
+  `capabilities.rateLimit: false`（表示不替代 Caddy 网关限流），并额外汇报
+  `capabilities.appRateLimitPrimitives: true`。

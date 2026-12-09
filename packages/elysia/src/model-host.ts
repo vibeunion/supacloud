@@ -1,4 +1,14 @@
-import { CommandError, type CommandIdentity, type DurableCommandReceipt } from "@supacloud/contracts";
+import {
+  CommandError,
+  type CommandIdentity,
+  type CommandStore,
+  type CommandStoreSession,
+  type DurableCommandReceipt,
+  type OperationReference,
+  type StoredCommand,
+} from "@supacloud/contracts";
+import { createOtlpSpanExporter } from "@supacloud/commands";
+import { createHttpTelemetry, createOtlpHttpTelemetryObserver } from "./http-telemetry";
 import { ApplicationError, createApplication, type CommandGovernance, type CompiledModule, type ExecutionObserver } from "./index";
 
 export interface ModelHostActor {
@@ -235,10 +245,207 @@ export interface LiteDevHostOptions {
   readonly liteUrl: string;
   readonly anonKey: string;
   readonly deps?: Record<string, unknown>;
+  readonly bridgeToken?: string;
+  readonly otlpEndpoint?: string;
+  readonly createSliceDeps?: (
+    bind: (context: unknown) => Promise<ModelHostContextBinding<ModelHostPrincipal>>,
+  ) => Record<string, unknown>;
   readonly commandGovernance?: CommandGovernance;
   readonly onExecution?: ExecutionObserver;
   readonly verifyUser?: (request: Request) => Promise<ModelHostPrincipal | null>;
+  /** Extra permissions expanded when a dev principal carries `*` wildcard claims. */
+  readonly declaredPermissions?: readonly string[];
+  /** Exact GET pathnames permitted without authentication (fail-closed by default). */
+  readonly publicPaths?: readonly string[];
   readonly fetchImpl?: typeof fetch;
+}
+
+export interface LiteModelBridgeOptions {
+  readonly liteUrl: string;
+  readonly bridgeToken: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+const FORBIDDEN_MODEL_KEYS = new Set(["constructor", "__proto__", "prototype", "toJSON", "then", "valueOf", "toString"]);
+const SAFE_MODEL_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function createModelMapProxy(
+  makeDelegate: (model: string) => Record<string, unknown>,
+): Record<string, Record<string, unknown>> {
+  const cache = new Map<string, Record<string, unknown>>();
+  const resolve = (prop: string | symbol): Record<string, unknown> | undefined => {
+    if (typeof prop !== "string" || FORBIDDEN_MODEL_KEYS.has(prop) || !SAFE_MODEL_KEY.test(prop)) {
+      return undefined;
+    }
+    let delegate = cache.get(prop);
+    if (!delegate) {
+      delegate = makeDelegate(prop);
+      cache.set(prop, delegate);
+    }
+    return delegate;
+  };
+  return new Proxy(Object.create(null) as Record<string, Record<string, unknown>>, {
+    get(_target, prop) {
+      return resolve(prop);
+    },
+    has(_target, prop) {
+      return resolve(prop) !== undefined;
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      const value = resolve(prop);
+      if (!value) return undefined;
+      return { configurable: true, enumerable: true, writable: false, value };
+    },
+    ownKeys() {
+      return [];
+    },
+  });
+}
+
+function flattenMemoryWhere(where: unknown, out: Array<[string, unknown]> = []): Array<[string, unknown]> {
+  if (!isRecord(where)) return out;
+  for (const [key, val] of Object.entries(where)) {
+    if (val === undefined) continue;
+    if (key.includes("_") && isRecord(val)) {
+      flattenMemoryWhere(val, out);
+    } else {
+      out.push([key, val]);
+    }
+  }
+  return out;
+}
+
+function matchesMemoryWhere(row: Record<string, unknown>, where: unknown): boolean {
+  if (where === undefined || where === null) return true;
+  for (const [key, expected] of flattenMemoryWhere(where)) {
+    const actual = row[key];
+    if (isRecord(expected)) {
+      if (Object.hasOwn(expected, "equals")) {
+        if (actual !== expected["equals"]) return false;
+      } else if (Array.isArray(expected["in"])) {
+        if (!expected["in"].includes(actual)) return false;
+      } else if (actual !== expected) {
+        return false;
+      }
+    } else if (actual !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function applyMemoryUpdate(row: Record<string, unknown>, data: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...row };
+  for (const [key, val] of Object.entries(data)) {
+    if (val === undefined) continue;
+    if (isRecord(val) && typeof val["increment"] === "number" && Number.isFinite(val["increment"])) {
+      const current = next[key];
+      next[key] = (typeof current === "number" ? current : 0) + val["increment"];
+    } else {
+      next[key] = structuredClone(val);
+    }
+  }
+  return next;
+}
+
+function createLazyInMemoryModelDatabase(): ModelHostDatabaseFacade<ModelHostPrincipal> {
+  const tables = new Map<string, Record<string, unknown>[]>();
+  const receipts = new Map<string, StoredCommand>();
+  const refKey = (ref: OperationReference) =>
+    JSON.stringify([ref.tenantId, ref.actorId, ref.command, ref.operationId]);
+  const getTable = (store: Map<string, Record<string, unknown>[]>, model: string) => store.get(model) ?? [];
+
+  const readDelegate = (store: () => Map<string, Record<string, unknown>[]>, model: string) => ({
+    async findMany(args?: { readonly where?: Record<string, unknown>; readonly take?: number; readonly skip?: number }) {
+      const matched = getTable(store(), model).filter((r) => matchesMemoryWhere(r, args?.where));
+      const start = args?.skip ?? 0;
+      const end = args?.take !== undefined ? start + args.take : undefined;
+      return structuredClone(matched.slice(start, end));
+    },
+    async findFirst(args?: { readonly where?: Record<string, unknown> }) {
+      const found = getTable(store(), model).find((r) => matchesMemoryWhere(r, args?.where));
+      return found ? structuredClone(found) : null;
+    },
+  });
+
+  const txDelegate = (pendingTables: Map<string, Record<string, unknown>[]>, model: string) => ({
+    ...readDelegate(() => pendingTables, model),
+    async findUniqueOrThrow(args: { readonly where?: Record<string, unknown> }) {
+      const found = getTable(pendingTables, model).find((r) => matchesMemoryWhere(r, args?.where));
+      if (!found) throw new Error(`Record not found in ${model}`);
+      return structuredClone(found);
+    },
+    async createMany(args: { readonly data: readonly Record<string, unknown>[]; readonly skipDuplicates?: boolean }) {
+      const list = [...getTable(pendingTables, model)];
+      let count = 0;
+      for (const item of args.data) {
+        if (args.skipDuplicates && item["id"] !== undefined && list.some((r) => r["id"] === item["id"])) {
+          continue;
+        }
+        list.push(structuredClone(item));
+        count += 1;
+      }
+      pendingTables.set(model, list);
+      return { count };
+    },
+    async updateMany(args: { readonly where?: Record<string, unknown>; readonly data: Record<string, unknown> }) {
+      let count = 0;
+      const list = getTable(pendingTables, model).map((row) => {
+        if (!matchesMemoryWhere(row, args.where)) return row;
+        count += 1;
+        return applyMemoryUpdate(row, args.data);
+      });
+      pendingTables.set(model, list);
+      return { count };
+    },
+    async deleteMany(args?: { readonly where?: Record<string, unknown> }) {
+      const list = getTable(pendingTables, model);
+      const remaining = list.filter((row) => !matchesMemoryWhere(row, args?.where));
+      pendingTables.set(model, remaining);
+      return { count: list.length - remaining.length };
+    },
+  });
+
+  return Object.freeze({
+    forIdentity(): ModelHostScopedDatabase {
+      const models = createModelMapProxy((model) => readDelegate(() => tables, model));
+      const commandStore: CommandStore<unknown> = {
+        async transaction(run) {
+          const pendingTables = new Map<string, Record<string, unknown>[]>();
+          for (const [k, v] of tables) pendingTables.set(k, structuredClone(v));
+          const pendingReceipts = structuredClone(receipts);
+          const db = createModelMapProxy((model) => txDelegate(pendingTables, model));
+          const tx = {
+            db,
+            lock: async () => {},
+            readFunction: async () => null,
+            readFunctionByRow: async () => null,
+            callFunction: async () => null,
+          };
+          const out = await run({
+            transaction: tx,
+            lock: async () => {},
+            read: async (ref) => pendingReceipts.get(refKey(ref)) ?? null,
+            insert: async (record) => { pendingReceipts.set(refKey(record.receipt), record); },
+            confirm: async () => { throw new Error("Not transactional"); },
+            markUnknown: async () => { throw new Error("Not transactional"); },
+            audit: async () => {},
+            completeAudit: async () => { throw new Error("Not transactional"); },
+          });
+          tables.clear();
+          for (const [k, v] of pendingTables) tables.set(k, v);
+          receipts.clear();
+          for (const [k, v] of pendingReceipts) receipts.set(k, v);
+          return out;
+        },
+      };
+      return Object.freeze({ models, commandStore });
+    },
+    async dispose() {
+      tables.clear();
+      receipts.clear();
+    },
+  });
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -257,6 +464,168 @@ function assertLoopbackLiteUrl(rawUrl: string): URL {
 }
 
 /**
+ * Connects compiled ModelCommand slices to a running SupaCloud Lite loopback
+ * database via `POST /_supacloud/control/model-tx`, enforcing RLS claims and
+ * atomic `supacloud_commands` receipt/audit persistence in development/test.
+ */
+export function createLiteModelBridge(
+  options: LiteModelBridgeOptions,
+): ModelHostDatabaseFacade<ModelHostPrincipal> {
+  const appEnv = process.env["APP_ENV"] ?? "";
+  const supacloudEnv = process.env["SUPACLOUD_ENV"] ?? "";
+  if (appEnv === "production" || appEnv === "staging" || supacloudEnv === "production") {
+    throw new Error("createLiteModelBridge is restricted to local development and test environments");
+  }
+  const baseUrl = assertLoopbackLiteUrl(options.liteUrl);
+  const bridgeUrl = new URL("/_supacloud/control/model-tx", baseUrl).toString();
+  const bridgeToken = options.bridgeToken.trim();
+  if (!bridgeToken) {
+    throw new Error("createLiteModelBridge requires a non-empty bridgeToken");
+  }
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+
+  const postBridge = async (payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const res = await fetchFn(bridgeUrl, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${bridgeToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    const text = await res.text();
+    let parsed: unknown = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        parsed = { error: text };
+      }
+    }
+    if (!res.ok) {
+      const msg = isRecord(parsed) && typeof parsed["error"] === "string"
+        ? parsed["error"]
+        : `Lite model bridge request failed (${res.status})`;
+      throw new Error(msg);
+    }
+    return isRecord(parsed) ? parsed : {};
+  };
+
+  return Object.freeze({
+    forIdentity(principal: ModelHostPrincipal): ModelHostScopedDatabase {
+      const identity = {
+        actorId: principal.id,
+        tenantId: principal.tenantId,
+        ...(principal.permissions ? { permissions: [...principal.permissions] } : {}),
+      };
+      const models = createModelMapProxy((model) => ({
+        findMany: async (args?: Record<string, unknown>) => {
+          const res = await postBridge({ action: "read", identity, model, op: "findMany", ...(args ? { args } : {}) });
+          return Array.isArray(res["rows"]) ? res["rows"] : [];
+        },
+        findFirst: async (args?: Record<string, unknown>) => {
+          const res = await postBridge({ action: "read", identity, model, op: "findFirst", ...(args ? { args } : {}) });
+          return res["row"] ?? null;
+        },
+      }));
+
+      const commandStore: CommandStore<unknown> = {
+        async transaction<T>(run: (session: CommandStoreSession<unknown>) => Promise<T>): Promise<T> {
+          const started = await postBridge({ action: "begin", identity });
+          const txId = typeof started["txId"] === "string" ? started["txId"] : "";
+          if (!txId) throw new CommandError("COMMAND_UNAVAILABLE");
+
+          const txOp = async (payload: Record<string, unknown>) => {
+            const res = await postBridge({ action: "op", txId, ...payload });
+            return res["result"];
+          };
+
+          const txModels = createModelMapProxy((model) => ({
+            findMany: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "findMany", ...(args ? { args } : {}) }),
+            findFirst: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "findFirst", ...(args ? { args } : {}) }),
+            findUniqueOrThrow: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "findUniqueOrThrow", ...(args ? { args } : {}) }),
+            createMany: (args: Record<string, unknown>) => txOp({ kind: "model", model, op: "createMany", args }),
+            updateMany: (args: Record<string, unknown>) => txOp({ kind: "model", model, op: "updateMany", args }),
+            deleteMany: (args?: Record<string, unknown>) => txOp({ kind: "model", model, op: "deleteMany", ...(args ? { args } : {}) }),
+          }));
+
+          const session: CommandStoreSession<unknown> = {
+            transaction: {
+              db: txModels,
+              lock: async () => {},
+              readFunction: async () => null,
+              readFunctionByRow: async () => null,
+              callFunction: async () => null,
+            },
+            lock: async () => {},
+            read: async (ref) => {
+              const res = await txOp({ kind: "ledger", op: "lookupReceipt", command: ref.command, operationId: ref.operationId });
+              if (!isRecord(res) || res["found"] !== true || !isRecord(res["receipt"])) return null;
+              const r = res["receipt"];
+              const kind = res["kind"] === "external" ? "external" : "transactional";
+              const inputFingerprint = typeof res["inputFingerprint"] === "string" ? res["inputFingerprint"] : "";
+              const inputPayload = typeof res["inputPayload"] === "string" ? res["inputPayload"] : null;
+              const baseRef = {
+                tenantId: String(r["tenantId"]),
+                actorId: String(r["actorId"]),
+                command: String(r["command"]),
+                operationId: String(r["operationId"]),
+                dispatchKey: String(r["dispatchKey"]),
+              };
+              const receipt: DurableCommandReceipt<unknown> = r["status"] === "confirmed"
+                ? { ...baseRef, status: "confirmed", audit: r["audit"] === "complete" ? "complete" : "pending", result: r["result"] }
+                : r["status"] === "rejected"
+                  ? { ...baseRef, status: "rejected", audit: "complete" }
+                  : r["status"] === "unknown"
+                    ? { ...baseRef, status: "unknown", audit: "pending" }
+                    : { ...baseRef, status: "pending", audit: "pending" };
+              return { receipt, kind, inputFingerprint, inputPayload };
+            },
+            insert: async (record) => {
+              await txOp({
+                kind: "ledger",
+                op: "insertReceipt",
+                command: record.receipt.command,
+                operationId: record.receipt.operationId,
+                dispatchKey: record.receipt.dispatchKey,
+                inputFingerprint: record.inputFingerprint,
+                inputPayload: record.inputPayload,
+                result: record.receipt.status === "confirmed" ? record.receipt.result : null,
+              });
+            },
+            confirm: async () => { throw new Error("Transactional receipt ledger only"); },
+            markUnknown: async () => { throw new Error("Transactional receipt ledger only"); },
+            audit: async (ref, event, details) => {
+              await txOp({
+                kind: "ledger",
+                op: "insertAudit",
+                command: ref.command,
+                operationId: ref.operationId,
+                event,
+                details,
+              });
+            },
+            completeAudit: async () => { throw new Error("Transactional receipt ledger only"); },
+          };
+
+          try {
+            const output = await run(session);
+            await postBridge({ action: "commit", txId });
+            return output;
+          } catch (error) {
+            await postBridge({ action: "rollback", txId }).catch(() => {});
+            throw error;
+          }
+        },
+      };
+
+      return Object.freeze({ models, commandStore: Object.freeze(commandStore) });
+    },
+    async dispose() {},
+  });
+}
+
+/**
  * Local development host binding compiled application modules to a running
  * SupaCloud Lite loopback instance. Strictly refuses production/staging.
  */
@@ -268,9 +637,68 @@ export function createLiteDevHost(options: LiteDevHostOptions) {
   }
   const baseUrl = assertLoopbackLiteUrl(options.liteUrl);
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const normalizePath = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
+  const publicPathSet = new Set((options.publicPaths ?? []).map(normalizePath));
+
+  const bridgeToken = (options.bridgeToken ?? process.env["SUPACLOUD_LITE_MODEL_BRIDGE_TOKEN"] ?? "").trim();
+  const otlpRaw = (options.otlpEndpoint ?? process.env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] ?? "").trim();
+  const otlpEndpoint = (() => {
+    if (!otlpRaw) return undefined;
+    try {
+      return assertLoopbackLiteUrl(otlpRaw).toString();
+    } catch {
+      return undefined;
+    }
+  })();
+
+  const bindings = new WeakMap<object, { principal: ModelHostPrincipal; signal: AbortSignal | undefined }>();
+  const databaseFacade = bridgeToken
+    ? createLiteModelBridge({ liteUrl: baseUrl.toString().replace(/\/+$/, ""), bridgeToken, fetchImpl: fetchFn })
+    : (options.createSliceDeps ? createLazyInMemoryModelDatabase() : undefined);
+
+  const sliceDeps = options.createSliceDeps && databaseFacade
+    ? options.createSliceDeps(async (context) => {
+        const entry = isRecord(context) ? bindings.get(context) : undefined;
+        if (!entry) throw new CommandError("COMMAND_REJECTED");
+        return {
+          principal: entry.principal,
+          identity: { tenantId: entry.principal.tenantId, actorId: entry.principal.id },
+          signal: entry.signal,
+          scoped: databaseFacade.forIdentity(entry.principal),
+        };
+      })
+    : {};
+
+  const collectModulePermissions = (): string[] => {
+    const out = new Set<string>();
+    for (const perm of options.declaredPermissions ?? []) {
+      if (perm.trim()) out.add(perm.trim());
+    }
+    for (const mod of options.modules) {
+      for (const cmd of mod.commands ?? []) {
+        if (typeof cmd.permission === "string" && cmd.permission.trim()) out.add(cmd.permission.trim());
+      }
+    }
+    return [...out];
+  };
+
+  const expandDevPermissions = (permissions: readonly string[] | undefined): readonly string[] => {
+    const raw = permissions ?? [];
+    if (!raw.includes("*")) return raw;
+    const expanded = new Set<string>(raw.filter((item) => item !== "*"));
+    for (const perm of collectModulePermissions()) expanded.add(perm);
+    return Object.freeze([...expanded]);
+  };
 
   const verifyViaLite = async (request: Request): Promise<ModelHostPrincipal | null> => {
-    if (options.verifyUser) return options.verifyUser(request);
+    if (options.verifyUser) {
+      const resolved = await options.verifyUser(request);
+      if (!resolved) return null;
+      return Object.freeze({
+        ...resolved,
+        permissions: expandDevPermissions(resolved.permissions),
+      });
+    }
     const authHeader = request.headers.get("authorization");
     if (!authHeader || !authHeader.toLowerCase().startsWith("bearer ")) return null;
     const userUrl = new URL("/auth/v1/user", baseUrl);
@@ -294,32 +722,69 @@ export function createLiteDevHost(options: LiteDevHostOptions) {
     return Object.freeze({
       id: payload["id"],
       tenantId,
-      permissions,
+      permissions: expandDevPermissions(permissions),
     });
   };
 
-  return createApplication({
+  const otlpExporter = otlpEndpoint
+    ? createOtlpSpanExporter({
+        serviceName: options.name,
+        endpoint: otlpEndpoint,
+        maxBatchSize: 1,
+        flushIntervalMs: 50,
+        fetchImpl: fetchFn,
+      })
+    : undefined;
+
+  const app = createApplication({
     name: options.name,
     modules: options.modules,
     deps: {
+      ...sliceDeps,
       ...(options.deps ?? {}),
       liteConfig: Object.freeze({ url: baseUrl.toString().replace(/\/+$/, ""), anonKey: options.anonKey }),
     },
-    requestContext: async (request) => {
+    requestContext: async (request, _context, signal) => {
       const principal = await verifyViaLite(request);
       if (!principal) {
+        if (request.method === "GET") {
+          const pathname = normalizePath(new URL(request.url, "http://127.0.0.1").pathname);
+          if (publicPathSet.has(pathname)) {
+            return Object.freeze({
+              requestId: crypto.randomUUID(),
+              authenticated: false,
+            });
+          }
+        }
         throw new ApplicationError("Authentication required", { status: 401, code: "AUTHENTICATION_REQUIRED" });
       }
-      return Object.freeze({
+      const ctx = Object.freeze({
         requestId: crypto.randomUUID(),
         tenantId: principal.tenantId,
         actorId: principal.id,
         permissions: principal.permissions ?? [],
       });
+      bindings.set(ctx, { principal: Object.freeze({ ...principal }), signal });
+      return ctx;
     },
-    ...(options.commandGovernance ? { commandGovernance: options.commandGovernance } : {}),
+    ...(options.commandGovernance
+      ? { commandGovernance: options.commandGovernance }
+      : options.createSliceDeps
+        ? {
+            commandExecutor: () => {
+              throw new ApplicationError("Use the identity-bound slice facade", {
+                status: 500,
+                code: "COMMAND_BOUNDARY_HANDLER_OWNED",
+              });
+            },
+          }
+        : {}),
     ...(options.onExecution ? { onExecution: options.onExecution } : {}),
   });
+  if (otlpExporter) {
+    app.use(createHttpTelemetry(createOtlpHttpTelemetryObserver(otlpExporter, { spanPrefix: options.name })));
+  }
+  return app;
 }
 
 export interface ModelSliceReadDelegate<TRow = unknown> {
@@ -369,6 +834,8 @@ export interface ModelSlicePortOptions<
   TApproveInput = unknown,
   TDecision = unknown,
   TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+  TUpdateInput = unknown,
+  TDeleteInput = unknown,
 > {
   readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;
   readonly model: string;
@@ -376,8 +843,12 @@ export interface ModelSlicePortOptions<
   readonly tenantScoped?: boolean;
   readonly commands?: {
     readonly create?: ModelSliceCommandConstructor<TCreateInput, TDecision, TPrincipal>;
+    readonly update?: ModelSliceCommandConstructor<TUpdateInput, TDecision, TPrincipal>;
+    readonly remove?: ModelSliceCommandConstructor<TDeleteInput, TDecision, TPrincipal>;
     readonly approve?: ModelSliceCommandConstructor<TApproveInput, TDecision, TPrincipal>;
   };
+  readonly searchFields?: readonly string[];
+  readonly sortableFields?: readonly string[];
   readonly delegateOverride?: ModelSliceReadDelegate<TRow>;
 }
 
@@ -386,13 +857,25 @@ export interface ModelSlicePort<
   TCreateInput = unknown,
   TApproveInput = unknown,
   TDecision = unknown,
+  TUpdateInput = unknown,
+  TDeleteInput = unknown,
 > {
-  list(context: unknown): Promise<TRow[]>;
+  list(context: unknown, filter?: Readonly<Record<string, unknown>>): Promise<TRow[]>;
   detail(context: unknown, id: string): Promise<TRow | null>;
   create(
     context: unknown,
     idempotencyKey: string,
     input: TCreateInput,
+  ): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  update(
+    context: unknown,
+    idempotencyKey: string,
+    input: TUpdateInput,
+  ): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  remove(
+    context: unknown,
+    idempotencyKey: string,
+    input: TDeleteInput,
   ): Promise<ModelSliceConfirmedReceipt<TDecision>>;
   approve(
     context: unknown,
@@ -408,7 +891,7 @@ function resolveSliceReadDelegate<TRow>(
 ): ModelSliceReadDelegate<TRow> {
   if (override) return override;
   const models = isRecord(scoped.models) ? scoped.models : undefined;
-  const delegate = models?.[modelKey];
+  const delegate = models && Object.hasOwn(models, modelKey) ? models[modelKey] : undefined;
   if (
     !isRecord(delegate)
     || typeof delegate["findMany"] !== "function"
@@ -447,18 +930,82 @@ export function createModelSlicePort<
   TApproveInput = unknown,
   TDecision = unknown,
   TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+  TUpdateInput = unknown,
+  TDeleteInput = unknown,
 >(
-  options: ModelSlicePortOptions<TRow, TCreateInput, TApproveInput, TDecision, TPrincipal>,
-): ModelSlicePort<TRow, TCreateInput, TApproveInput, TDecision> {
+  options: ModelSlicePortOptions<TRow, TCreateInput, TApproveInput, TDecision, TPrincipal, TUpdateInput, TDeleteInput>,
+): ModelSlicePort<TRow, TCreateInput, TApproveInput, TDecision, TUpdateInput, TDeleteInput> {
   const idField = options.idField ?? "id";
   const tenantScoped = options.tenantScoped ?? true;
 
+  const runCommand = async <TInput>(
+    Ctor: ModelSliceCommandConstructor<TInput, TDecision, TPrincipal> | undefined,
+    context: unknown,
+    idempotencyKey: string,
+    input: TInput,
+  ): Promise<ModelSliceConfirmedReceipt<TDecision>> => {
+    if (!Ctor) throw new CommandError("COMMAND_UNAVAILABLE");
+    const binding = await options.bind(context);
+    const cmd = new Ctor(binding.scoped.commandStore as never, binding.principal);
+    const receipt = await cmd.execute(binding.identity, idempotencyKey, input, binding.signal);
+    return assertConfirmedReceipt(receipt);
+  };
+
   return {
-    async list(context: unknown): Promise<TRow[]> {
+    async list(context: unknown, filter?: Readonly<Record<string, unknown>>): Promise<TRow[]> {
       const binding = await options.bind(context);
       const delegate = resolveSliceReadDelegate<TRow>(binding.scoped, options.model, options.delegateOverride);
+      const safeFilter: Record<string, unknown> = {};
+      let rawQ: unknown;
+      let rawSortBy: unknown;
+      let rawSortDir: unknown;
+      let rawLimit: unknown;
+      let rawOffset: unknown;
+      if (filter && isRecord(filter)) {
+        for (const [key, value] of Object.entries(filter)) {
+          if (key === "tenantId" || value === undefined) continue;
+          if (key === "q") { rawQ = value; continue; }
+          if (key === "sortBy") { rawSortBy = value; continue; }
+          if (key === "sortDir") { rawSortDir = value; continue; }
+          if (key === "limit") { rawLimit = value; continue; }
+          if (key === "offset") { rawOffset = value; continue; }
+          safeFilter[key] = value;
+        }
+      }
+      const where: Record<string, unknown> = tenantScoped
+        ? { ...safeFilter, tenantId: binding.principal.tenantId }
+        : { ...safeFilter };
+      if (typeof rawQ === "string" && rawQ.trim() && options.searchFields && options.searchFields.length > 0) {
+        const needle = rawQ.trim();
+        where["OR"] = options.searchFields.map((col) => ({
+          [col]: { contains: needle, mode: "insensitive" },
+        }));
+      }
+      let orderBy: Record<string, "asc" | "desc"> | undefined;
+      if (
+        typeof rawSortBy === "string"
+        && /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawSortBy)
+        && (!options.sortableFields || options.sortableFields.includes(rawSortBy))
+      ) {
+        orderBy = { [rawSortBy]: rawSortDir === "desc" ? "desc" : "asc" };
+      }
+      const parseBoundInt = (raw: unknown): number | undefined => {
+        if (typeof raw === "number" && Number.isInteger(raw)) return raw;
+        if (typeof raw === "string" && /^-?[0-9]+$/.test(raw.trim())) {
+          const n = Number.parseInt(raw.trim(), 10);
+          return Number.isSafeInteger(n) ? n : undefined;
+        }
+        return undefined;
+      };
+      const parsedLimit = parseBoundInt(rawLimit);
+      const parsedOffset = parseBoundInt(rawOffset);
+      const take = parsedLimit !== undefined ? Math.min(Math.max(parsedLimit, 1), 200) : undefined;
+      const skip = parsedOffset !== undefined ? Math.max(parsedOffset, 0) : undefined;
       return delegate.findMany({
-        where: tenantScoped ? { tenantId: binding.principal.tenantId } : {},
+        where,
+        ...(orderBy !== undefined ? { orderBy } : {}),
+        ...(take !== undefined ? { take } : {}),
+        ...(skip !== undefined ? { skip } : {}),
       });
     },
 
@@ -470,28 +1017,380 @@ export function createModelSlicePort<
       });
     },
 
-    async create(
+    create(
       context: unknown,
       idempotencyKey: string,
       input: TCreateInput,
     ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
-      const Ctor = options.commands?.create;
-      if (!Ctor) throw new CommandError("COMMAND_UNAVAILABLE");
-      const binding = await options.bind(context);
-      const cmd = new Ctor(binding.scoped.commandStore as never, binding.principal);
-      const receipt = await cmd.execute(binding.identity, idempotencyKey, input, binding.signal);
-      return assertConfirmedReceipt(receipt);
+      return runCommand(options.commands?.create, context, idempotencyKey, input);
     },
 
-    async approve(
+    update(
+      context: unknown,
+      idempotencyKey: string,
+      input: TUpdateInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runCommand(options.commands?.update, context, idempotencyKey, input);
+    },
+
+    remove(
+      context: unknown,
+      idempotencyKey: string,
+      input: TDeleteInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runCommand(options.commands?.remove, context, idempotencyKey, input);
+    },
+
+    approve(
       context: unknown,
       idempotencyKey: string,
       input: TApproveInput,
     ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
-      const Ctor = options.commands?.approve;
-      if (!Ctor) throw new CommandError("COMMAND_UNAVAILABLE");
+      return runCommand(options.commands?.approve, context, idempotencyKey, input);
+    },
+  };
+}
+
+export type MembersSliceRole = "member" | "admin" | "owner";
+export type MembersSliceStatus = "invited" | "active" | "revoked";
+
+export interface MembersSliceRow {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly email: string;
+  readonly role: MembersSliceRole;
+  readonly status: MembersSliceStatus;
+  readonly permissions: string[];
+}
+
+export interface MembersSliceStoreTx {
+  upsertMember(
+    tenantId: string,
+    actorId: string,
+    input: { readonly email: string; readonly role: MembersSliceRole; readonly permissions: readonly string[] },
+  ): Promise<MembersSliceRow>;
+  updateRole(
+    tenantId: string,
+    actorId: string,
+    input: { readonly id: string; readonly role: MembersSliceRole; readonly permissions: readonly string[] },
+  ): Promise<MembersSliceRow | null>;
+  revokeMember(
+    tenantId: string,
+    actorId: string,
+    input: { readonly id: string },
+  ): Promise<MembersSliceRow | null>;
+}
+
+export type MembersSliceCommandConstructor<
+  TInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+> = ModelSliceCommandConstructor<TInput, TDecision, TPrincipal>;
+
+export interface MembersSlicePortOptions<
+  TInviteInput = unknown,
+  TUpdateRoleInput = unknown,
+  TRevokeInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+> {
+  readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;
+  readonly model?: string;
+  readonly commands?: {
+    readonly invite?: MembersSliceCommandConstructor<TInviteInput, TDecision, TPrincipal>;
+    readonly updateRole?: MembersSliceCommandConstructor<TUpdateRoleInput, TDecision, TPrincipal>;
+    readonly revoke?: MembersSliceCommandConstructor<TRevokeInput, TDecision, TPrincipal>;
+  };
+  readonly delegateOverride?: ModelSliceReadDelegate<unknown>;
+}
+
+export interface MembersSlicePort<
+  TInviteInput = unknown,
+  TUpdateRoleInput = unknown,
+  TRevokeInput = unknown,
+  TDecision = unknown,
+> {
+  list(context: unknown): Promise<MembersSliceRow[]>;
+  invite(context: unknown, idempotencyKey: string, input: TInviteInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  updateRole(context: unknown, idempotencyKey: string, input: TUpdateRoleInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  revoke(context: unknown, idempotencyKey: string, input: TRevokeInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+}
+
+function normalizeMemberRole(value: unknown): MembersSliceRole {
+  return value === "admin" || value === "owner" ? value : "member";
+}
+
+function normalizeMemberStatus(value: unknown): MembersSliceStatus {
+  return value === "active" || value === "revoked" ? value : "invited";
+}
+
+function normalizeMemberRow(raw: unknown): MembersSliceRow {
+  if (!isRecord(raw)) {
+    throw new CommandError("COMMAND_UNAVAILABLE");
+  }
+  const id = typeof raw["id"] === "string" ? raw["id"] : "";
+  const tenantId = typeof raw["tenantId"] === "string"
+    ? raw["tenantId"]
+    : (typeof raw["tenant_id"] === "string" ? raw["tenant_id"] : "");
+  const email = typeof raw["email"] === "string" ? raw["email"] : "";
+  const rawPerms = raw["permissions"];
+  const permissions = Array.isArray(rawPerms)
+    ? rawPerms.filter((item): item is string => typeof item === "string")
+    : [];
+  if (!id || !tenantId || !email) {
+    throw new CommandError("COMMAND_UNAVAILABLE");
+  }
+  return {
+    id,
+    tenantId,
+    email,
+    role: normalizeMemberRole(raw["role"]),
+    status: normalizeMemberStatus(raw["status"]),
+    permissions,
+  };
+}
+
+interface TxModelDelegateLike {
+  findFirst(args?: { readonly where?: Record<string, unknown> }): Promise<unknown>;
+  createMany(args: { readonly data: readonly Record<string, unknown>[] }): Promise<{ readonly count: number }>;
+  updateMany(args: { readonly where?: Record<string, unknown>; readonly data: Record<string, unknown> }): Promise<{ readonly count: number }>;
+}
+
+function resolveTxMemberDelegate(scopedTx: unknown, modelKey: string): TxModelDelegateLike {
+  const db = isRecord(scopedTx) && isRecord(scopedTx["db"]) ? scopedTx["db"] : undefined;
+  const delegate = db && Object.hasOwn(db, modelKey) ? db[modelKey] : undefined;
+  if (
+    !isRecord(delegate)
+    || typeof delegate["findFirst"] !== "function"
+    || typeof delegate["createMany"] !== "function"
+    || typeof delegate["updateMany"] !== "function"
+  ) {
+    throw new CommandError("COMMAND_UNAVAILABLE");
+  }
+  return delegate as unknown as TxModelDelegateLike;
+}
+
+/**
+ * Binds generated `MembersModule` (`MEMBERS_PORT`) onto `tenant_memberships` reads
+ * and durable transactional command writes without manual host adapters.
+ */
+export function createMembersSlicePort<
+  TInviteInput = unknown,
+  TUpdateRoleInput = unknown,
+  TRevokeInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+>(
+  options: MembersSlicePortOptions<TInviteInput, TUpdateRoleInput, TRevokeInput, TDecision, TPrincipal>,
+): MembersSlicePort<TInviteInput, TUpdateRoleInput, TRevokeInput, TDecision> {
+  const modelKey = options.model ?? "tenantMembership";
+
+  const createMembershipStore = (
+    binding: ModelHostContextBinding<TPrincipal>,
+  ): CommandStore<MembersSliceStoreTx> => ({
+    async transaction<T>(run: (session: CommandStoreSession<MembersSliceStoreTx>) => Promise<T>): Promise<T> {
+      const baseStore = binding.scoped.commandStore as CommandStore<unknown>;
+      if (!isRecord(baseStore) || typeof baseStore.transaction !== "function") {
+        throw new CommandError("COMMAND_UNAVAILABLE");
+      }
+      return baseStore.transaction(async (baseSession) => {
+        const delegate = resolveTxMemberDelegate(baseSession.transaction, modelKey);
+        const tx: MembersSliceStoreTx = {
+          async upsertMember(tenantId, _actorId, input) {
+            const existingRaw = await delegate.findFirst({
+              where: { tenantId, email: input.email },
+            });
+            const permissions = [...input.permissions];
+            if (existingRaw) {
+              const existing = normalizeMemberRow(existingRaw);
+              const nextStatus: MembersSliceStatus = existing.status === "revoked" ? "invited" : existing.status;
+              await delegate.updateMany({
+                where: { tenantId, id: existing.id },
+                data: {
+                  role: input.role,
+                  permissions,
+                  status: nextStatus,
+                },
+              });
+              return {
+                id: existing.id,
+                tenantId,
+                email: existing.email,
+                role: input.role,
+                status: nextStatus,
+                permissions,
+              };
+            }
+            const id = crypto.randomUUID();
+            await delegate.createMany({
+              data: [
+                {
+                  id,
+                  tenantId,
+                  email: input.email,
+                  role: input.role,
+                  status: "invited",
+                  permissions,
+                },
+              ],
+            });
+            return {
+              id,
+              tenantId,
+              email: input.email,
+              role: input.role,
+              status: "invited",
+              permissions,
+            };
+          },
+          async updateRole(tenantId, _actorId, input) {
+            const existingRaw = await delegate.findFirst({
+              where: { tenantId, id: input.id },
+            });
+            if (!existingRaw) return null;
+            const existing = normalizeMemberRow(existingRaw);
+            const permissions = [...input.permissions];
+            const res = await delegate.updateMany({
+              where: { tenantId, id: existing.id },
+              data: {
+                role: input.role,
+                permissions,
+                status: "active",
+              },
+            });
+            if (res.count !== 1) return null;
+            return {
+              id: existing.id,
+              tenantId,
+              email: existing.email,
+              role: input.role,
+              status: "active",
+              permissions,
+            };
+          },
+          async revokeMember(tenantId, _actorId, input) {
+            const existingRaw = await delegate.findFirst({
+              where: { tenantId, id: input.id },
+            });
+            if (!existingRaw) return null;
+            const existing = normalizeMemberRow(existingRaw);
+            const res = await delegate.updateMany({
+              where: { tenantId, id: existing.id },
+              data: { status: "revoked" },
+            });
+            if (res.count !== 1) return null;
+            return {
+              id: existing.id,
+              tenantId,
+              email: existing.email,
+              role: existing.role,
+              status: "revoked",
+              permissions: existing.permissions,
+            };
+          },
+        };
+
+        return run({
+          transaction: tx,
+          lock: (ref) => baseSession.lock(ref),
+          read: (ref) => baseSession.read(ref),
+          insert: (record) => baseSession.insert(record),
+          confirm: (ref, result) => baseSession.confirm(ref, result),
+          markUnknown: (ref) => baseSession.markUnknown(ref),
+          ...(baseSession.reject ? { reject: (ref: OperationReference) => baseSession.reject!(ref) } : {}),
+          audit: (ref, event, details) => baseSession.audit(ref, event, details),
+          completeAudit: (ref) => baseSession.completeAudit(ref),
+        });
+      });
+    },
+  });
+
+  const runMemberCommand = async <TInput>(
+    Ctor: MembersSliceCommandConstructor<TInput, TDecision, TPrincipal> | undefined,
+    context: unknown,
+    idempotencyKey: string,
+    input: TInput,
+  ): Promise<ModelSliceConfirmedReceipt<TDecision>> => {
+    if (!Ctor) throw new CommandError("COMMAND_UNAVAILABLE");
+    const binding = await options.bind(context);
+    const store = createMembershipStore(binding);
+    const cmd = new Ctor(store as never, binding.principal);
+    const receipt = await cmd.execute(binding.identity, idempotencyKey, input, binding.signal);
+    return assertConfirmedReceipt(receipt);
+  };
+
+  return {
+    async list(context: unknown): Promise<MembersSliceRow[]> {
       const binding = await options.bind(context);
-      const cmd = new Ctor(binding.scoped.commandStore as never, binding.principal);
+      const delegate = resolveSliceReadDelegate<unknown>(binding.scoped, modelKey, options.delegateOverride);
+      const rows = await delegate.findMany({
+        where: { tenantId: binding.principal.tenantId },
+      });
+      return rows.map(normalizeMemberRow);
+    },
+
+    invite(
+      context: unknown,
+      idempotencyKey: string,
+      input: TInviteInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runMemberCommand(options.commands?.invite, context, idempotencyKey, input);
+    },
+
+    updateRole(
+      context: unknown,
+      idempotencyKey: string,
+      input: TUpdateRoleInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runMemberCommand(options.commands?.updateRole, context, idempotencyKey, input);
+    },
+
+    revoke(
+      context: unknown,
+      idempotencyKey: string,
+      input: TRevokeInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runMemberCommand(options.commands?.revoke, context, idempotencyKey, input);
+    },
+  };
+}
+
+export interface TxCommandSlicePortOptions<
+  TInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+> {
+  readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;
+  readonly command: ModelSliceCommandConstructor<TInput, TDecision, TPrincipal>;
+}
+
+export interface TxCommandSlicePort<TInput = unknown, TDecision = unknown> {
+  execute(
+    context: unknown,
+    idempotencyKey: string,
+    input: TInput,
+  ): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+}
+
+/**
+ * Binds an atomic multi-model `ModelCommand` port generated by
+ * `app generate --kind tx-command` onto `binding.scoped.commandStore`.
+ */
+export function createTxCommandPort<
+  TInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+>(
+  options: TxCommandSlicePortOptions<TInput, TDecision, TPrincipal>,
+): TxCommandSlicePort<TInput, TDecision> {
+  return {
+    async execute(
+      context: unknown,
+      idempotencyKey: string,
+      input: TInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      const binding = await options.bind(context);
+      const cmd = new options.command(binding.scoped.commandStore as never, binding.principal);
       const receipt = await cmd.execute(binding.identity, idempotencyKey, input, binding.signal);
       return assertConfirmedReceipt(receipt);
     },

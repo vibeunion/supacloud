@@ -34,10 +34,11 @@ is not done when the existing RLS reconcile is skipped.
 ## Quick start
 
 ```bash
-supacloud app init --root ./orders-api --name orders-api   # default: compiler/Effect stack
-cd orders-api && bun install && bun run check
+supacloud app init --root ./orders-app --name orders-app --frontend react   # default full-stack starter (react|vue|svelte|none)
+cd orders-app && bun install && bun run check
 
 supacloud app init --template client --root ./orders-client --name orders-client  # explicit client only
+supacloud app schema-diff --root . --format json     # forward-only additive ZModel DDL + RLS delta
 supacloud app context --format json > context.json   # AI reads the compiled project graph
 supacloud app verify --changed --format json         # verify only modules affected by Git changes
 supacloud app doctor --format json > doctor.json     # actionable diagnostics + fix plan
@@ -81,10 +82,14 @@ business modules, generated files and protected files without scanning:
 src/
   application.ts # host factory
   app.module.ts  # application composition
-  features/   # business slices with colocated tests
-  shared/     # tokens, cross-module contracts and utilities
-generated/    # compiler output (do not hand-edit; checked for drift)
+  features/      # business slices with colocated tests
+  shared/        # tokens, cross-module contracts and utilities
+web/             # isolated Vite workspace (React, Vue 3, or Svelte 5 unless --frontend none)
+  src/features/registry.ts  # auto-registered SLICE_PANELS mounted by App.(tsx|vue|svelte)
+generated/       # compiler output including slices.ts & client.ts (do not hand-edit; checked for drift)
+supabase/db/modules.ts # RLS ownership manifest kept in sync by slice generator
 supacloud.config.ts
+.mcp.json        # local workspace MCP config (`supacloud mcp serve --project-dir .`, 18 tools)
 ```
 
 The default `minimal` starter and the generators use `src/features/`. The
@@ -103,6 +108,11 @@ Common tasks have stable, re-runnable generators whose output is readable,
 editable and repeatable — never a black box:
 
 ```bash
+supacloud app generate --kind slice    --model Order --permission orders:approve --ops list,detail,create,update,delete,approve --storage-bucket attachments --with-relations
+supacloud app generate --kind tx-command --name checkout --models Order,OrderItem --permission orders:write
+supacloud app generate --kind members  --permission members:manage --register-in src/app.module.ts
+supacloud app generate --kind delivery-host --name orders-app
+supacloud app graduate --target managed-pg --promote-candidates
 supacloud app generate --kind module   --name orders
 supacloud app generate --kind controller --module orders
 supacloud app generate --kind command  --module orders --name accept
@@ -197,8 +207,15 @@ connection or changes grants or policies.
 ## Three golden paths
 
 The minimal default precedes these opt-in recipes; it does not install all three.
-New business metadata uses `@supacloud/app/core`, while the frontend continues to
-use `@supacloud/js` with its existing Supabase session and selected UI framework.
+When initialized with a frontend (`react` default, `vue`, or `svelte`), the workspace
+connects Vite (`/api` proxy), `@supacloud/query` framework-agnostic reactive subscriptions
+(`createProcedureQuerySubscription`, `createProcedureMutationController`), generated
+slice ports (`generated/slices.ts`), and the SupaCloud Lite Model Bridge
+(`POST /_supacloud/control/model-tx`) against live PGlite + PostgreSQL RLS +
+`supacloud_commands` receipts/audit without service-role leaks. Local MCP exposes 16
+workspace tools including `test_request_as_user` (`target: "lite" | "app"`) and six
+`app_*` tools (`app_context`, `app_generate_slice`, `app_doctor`, `app_fix`,
+`app_verify`, `app_schema_diff`).
 
 Support a small number of stable paths first, each with a generator, example,
 tests and a deployment flow:

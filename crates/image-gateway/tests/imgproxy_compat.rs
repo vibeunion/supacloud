@@ -1,0 +1,993 @@
+use std::sync::Arc;
+
+use axum::body::to_bytes;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::routing::get;
+use axum::Router;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
+use image::codecs::png::PngEncoder;
+use image::{ColorType, ImageEncoder, Rgba, RgbaImage};
+use supacloud_image_gateway::config::ImgproxyConfig;
+use supacloud_image_gateway::engine::{decode_image, process_image};
+use supacloud_image_gateway::imgproxy::handler::{handle_imgproxy_request, GatewayState};
+use supacloud_image_gateway::imgproxy::signature::sign_path;
+use supacloud_image_gateway::types::{TargetFormat, TransformOptions};
+use tokio::net::TcpListener;
+
+const KEY_HEX: &str = "736563726574";
+const SALT_HEX: &str = "68656C6C6F";
+
+fn base_config() -> ImgproxyConfig {
+    ImgproxyConfig {
+        keys: vec![hex::decode(KEY_HEX).expect("key")],
+        salts: vec![hex::decode(SALT_HEX).expect("salt")],
+        signature_size: 32,
+        ..ImgproxyConfig::default()
+    }
+}
+
+fn make_png(width: u32, height: u32) -> Vec<u8> {
+    let mut img = RgbaImage::new(width, height);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let r = if x < width / 2 { 240 } else { 20 };
+        let g = if y < height / 2 { 190 } else { 50 };
+        *px = Rgba([r, g, 90, 255]);
+    }
+    let mut out = Vec::new();
+    PngEncoder::new(&mut out)
+        .write_image(&img, width, height, ColorType::Rgba8.into())
+        .expect("encode png");
+    out
+}
+
+fn data_source(bytes: &[u8], mime: &str, ext: &str) -> String {
+    let data = format!("data:{mime};base64,{}", STANDARD.encode(bytes));
+    format!("{}.{ext}", URL_SAFE_NO_PAD.encode(data.as_bytes()))
+}
+
+fn sign(config: &ImgproxyConfig, path: &str) -> String {
+    let sig = sign_path(
+        path,
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    format!("/{sig}{path}")
+}
+
+async fn exec(
+    config: &ImgproxyConfig,
+    method: Method,
+    path: &str,
+    headers: HeaderMap,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let state = Arc::new(GatewayState::from_config(config.clone()).expect("gateway state"));
+    let uri: Uri = path.parse().expect("valid uri");
+    let resp = handle_imgproxy_request(state, method, uri, headers).await;
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("read body")
+        .to_vec();
+    (status, resp_headers, body)
+}
+
+#[tokio::test]
+async fn imgproxy_signature_auth_cors_and_expiration() {
+    let mut config = base_config();
+    config.secret = "top-secret-token".to_string();
+    config.allow_origin = "https://app.example.com".to_string();
+    config.trusted_signatures.insert("trusted-dev".to_string());
+
+    let png = make_png(32, 32);
+    let src = data_source(&png, "image/png", "png");
+    let signed = sign(&config, &format!("/rs:fit:16:16/f:png/{src}"));
+
+    // OPTIONS preflight succeeds BEFORE Bearer auth
+    let mut preflight_headers = HeaderMap::new();
+    preflight_headers.insert(
+        "origin",
+        HeaderValue::from_static("https://app.example.com"),
+    );
+    let (st, hdrs, _) = exec(&config, Method::OPTIONS, &signed, preflight_headers).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert_eq!(
+        hdrs.get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://app.example.com")
+    );
+
+    // Missing Bearer token -> 401
+    let (st, _, _) = exec(&config, Method::GET, &signed, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Valid Bearer + invalid signature -> 403
+    let mut auth = HeaderMap::new();
+    auth.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer top-secret-token"),
+    );
+    let bad_sig = format!("/wrong_sig/rs:fit:16:16/f:png/{src}");
+    let (st, _, _) = exec(&config, Method::GET, &bad_sig, auth.clone()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Trusted signature bypasses HMAC check
+    let trusted_path = format!("/trusted-dev/rs:fit:16:16/f:png/{src}");
+    let (st, hdrs, body) = exec(&config, Method::GET, &trusted_path, auth.clone()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("x-image-engine").and_then(|v| v.to_str().ok()),
+        Some("supacloud-image/rust")
+    );
+    assert!(!body.is_empty());
+
+    // Expired URL -> 404
+    let expired = sign(&config, &format!("/exp:1000/rs:fit:16:16/f:png/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &expired, auth).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn imgproxy_ssrf_blocks_loopback_by_default_and_allows_when_enabled() {
+    let app = Router::new().route(
+        "/test.png",
+        get({
+            let png = make_png(24, 24);
+            move || {
+                let bytes = png.clone();
+                async move { ([("content-type", "image/png")], bytes) }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let remote_url = format!("http://{addr}/test.png");
+    let src_b64 = format!("{}.png", URL_SAFE_NO_PAD.encode(remote_url.as_bytes()));
+
+    let config_blocked = base_config();
+    let path = sign(&config_blocked, &format!("/rs:fit:12:12/f:png/{src_b64}"));
+    let (st, _, _) = exec(&config_blocked, Method::GET, &path, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let mut config_allowed = base_config();
+    config_allowed.allow_loopback = true;
+    let (st, hdrs, body) = exec(&config_allowed, Method::GET, &path, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let decoded = decode_image(&body, None, 0).expect("decode output");
+    assert_eq!((decoded.width, decoded.height), (12, 12));
+}
+
+#[tokio::test]
+async fn imgproxy_local_filesystem_boundary_svg_hashsum_and_disposition() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svg_path = dir.path().join("badge.svg");
+    std::fs::write(
+        &svg_path,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="red"/></svg>"#,
+    )
+    .expect("write svg");
+
+    let mut config = base_config();
+    config.local_filesystem_root = dir.path().to_string_lossy().into_owned();
+
+    // Traversal outside root -> 403
+    let escape = format!("{}.svg", URL_SAFE_NO_PAD.encode(b"local:///../etc/passwd"));
+    let escape_req = sign(&config, &format!("/rs:fit:20:20/f:png/{escape}"));
+    let (st, _, _) = exec(&config, Method::GET, &escape_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Valid local:// SVG + Content-Disposition + raw/hashsum verification
+    let local_src = format!("{}.png", URL_SAFE_NO_PAD.encode(b"local:///badge.svg"));
+    let render_req = sign(
+        &config,
+        &format!("/rs:fit:20:20/fn:icon.png:0/att:1/f:png/{local_src}"),
+    );
+    let (st, hdrs, body) = exec(&config, Method::GET, &render_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-disposition")
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"icon.png\"; filename*=UTF-8''icon.png")
+    );
+    let decoded = decode_image(&body, None, 0).expect("decode rendered svg");
+    assert_eq!((decoded.width, decoded.height), (20, 20));
+    assert!(!body.windows(4).any(|w| w == b"PLTE"));
+
+    // Quantized PNG adds PLTE when requested
+    let quant_req = sign(
+        &config,
+        &format!("/rs:fit:20:20/pngo:0:1:16/f:png/{local_src}"),
+    );
+    let (st, _, quant_body) = exec(&config, Method::GET, &quant_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(quant_body.windows(4).any(|w| w == b"PLTE"));
+
+    // Hashsum mismatch -> 422
+    let bad_hash = sign(
+        &config,
+        &format!("/hs:sha256:0000000000000000/raw:1/{local_src}"),
+    );
+    let (st, _, _) = exec(&config, Method::GET, &bad_hash, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imgproxy_info_icc_c2pa_and_onnx_feature_gate() {
+    let config = base_config();
+    let png = make_png(48, 36);
+    let c2pa_png =
+        supacloud_image_core::c2pa::embed_c2pa_payload(&png, "png", b"c2pa-jumb-test-payload")
+            .expect("embed c2pa");
+    let src = data_source(&c2pa_png, "image/png", "png");
+
+    let info_sig = sign_path(
+        &format!("/s:1/f:1/d:1/cs:1/dc:1/{src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let info_path = format!("/info/{info_sig}/s:1/f:1/d:1/cs:1/dc:1/{src}");
+    let (st, _, body) = exec(&config, Method::GET, &info_path, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let info: serde_json::Value = serde_json::from_slice(&body).expect("info json");
+    assert_eq!(info["format"], "png");
+    assert_eq!(info["width"], 48);
+    assert_eq!(info["height"], 36);
+    assert_eq!(info["colorspace"], "srgb");
+    assert!(info["dominant_colors"].is_object());
+    assert!(info["dominant_colors"]["vibrant"].is_string());
+    assert!(info["c2pa"].is_object());
+
+    // ICC profile pixel conversion (sRGB -> Display P3) + keep C2PA in processed output
+    let orig_decoded = decode_image(&c2pa_png, None, 0).expect("decode orig");
+    let processed = process_image(
+        &c2pa_png,
+        &TransformOptions {
+            format: Some(TargetFormat::Png),
+            color_profile: Some("display-p3".to_string()),
+            strip_color_profile: Some(false),
+            keep_c2pa: true,
+            ..TransformOptions::default()
+        },
+        None,
+    )
+    .expect("process with icc + c2pa");
+    let p3_decoded = decode_image(&processed.bytes, None, 0).expect("decode p3");
+    assert_ne!(p3_decoded.rgba, orig_decoded.rgba);
+    assert!(supacloud_image_core::c2pa::extract_c2pa_payload(&processed.bytes).is_some());
+
+    // ONNX object-detection /info option returns 422 when feature is disabled
+    #[cfg(not(feature = "onnx"))]
+    {
+        let do_sig = sign_path(
+            &format!("/do:1/{src}"),
+            &config.keys[0],
+            &config.salts[0],
+            config.signature_size,
+        );
+        let obj_req = format!("/info/{do_sig}/do:1/{src}");
+        let (st, _, _) = exec(&config, Method::GET, &obj_req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+#[tokio::test]
+async fn imgproxy_info_handles_skip_processing_and_head() {
+    let mut config = base_config();
+    config.skip_processing_formats.insert("png".to_string());
+    let png = make_png(16, 16);
+    let src = data_source(&png, "image/png", "png");
+
+    // Without transform options, PNG passes through untouched
+    let skip_req = sign(&config, &format!("/{src}"));
+    let (st, _, body) = exec(&config, Method::GET, &skip_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body, png);
+
+    let (st_head, hdrs_head, body_head) =
+        exec(&config, Method::HEAD, &skip_req, HeaderMap::new()).await;
+    assert_eq!(st_head, StatusCode::OK);
+    assert!(body_head.is_empty());
+    assert_eq!(
+        hdrs_head
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()),
+        Some(png.len().to_string().as_str())
+    );
+
+    // With resize transform options, processing still runs despite skip_processing
+    let resized_req = sign(&config, &format!("/rs:fit:8:8/f:png/{src}"));
+    let (st_rs, _, rs_body) = exec(&config, Method::GET, &resized_req, HeaderMap::new()).await;
+    assert_eq!(st_rs, StatusCode::OK);
+    let decoded = decode_image(&rs_body, None, 0).expect("decode resized");
+    assert_eq!((decoded.width, decoded.height), (8, 8));
+}
+
+fn solid_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for _ in 0..(width as usize) * (height as usize) {
+        out.extend_from_slice(&rgba);
+    }
+    out
+}
+
+fn make_animated_gif_3frames(width: u32, height: u32) -> Vec<u8> {
+    use supacloud_image_gateway::animation::{encode_animated_gif, AnimationFrame};
+    use supacloud_image_gateway::watermark::RgbaBuffer;
+
+    let frames = vec![
+        AnimationFrame {
+            rgba: RgbaBuffer {
+                data: solid_rgba(width, height, [255, 0, 0, 255]),
+                width,
+                height,
+            },
+            delay_ms: 60,
+        },
+        AnimationFrame {
+            rgba: RgbaBuffer {
+                data: solid_rgba(width, height, [0, 255, 0, 255]),
+                width,
+                height,
+            },
+            delay_ms: 80,
+        },
+        AnimationFrame {
+            rgba: RgbaBuffer {
+                data: solid_rgba(width, height, [0, 0, 255, 255]),
+                width,
+                height,
+            },
+            delay_ms: 100,
+        },
+    ];
+    encode_animated_gif(&frames).expect("encode 3-frame animated gif")
+}
+
+fn make_multipage_tiff_2pages(width: u32, height: u32) -> Vec<u8> {
+    use std::io::Cursor;
+    use tiff::encoder::colortype::RGBA8;
+    use tiff::encoder::TiffEncoder;
+
+    let mut out = Vec::new();
+    let mut enc = TiffEncoder::new(Cursor::new(&mut out)).expect("tiff encoder");
+    enc.write_image::<RGBA8>(
+        width,
+        height,
+        &solid_rgba(width, height, [240, 20, 20, 255]),
+    )
+    .expect("write page 0");
+    enc.write_image::<RGBA8>(
+        width,
+        height,
+        &solid_rgba(width, height, [20, 40, 240, 255]),
+    )
+    .expect("write page 1");
+    out
+}
+
+fn build_rich_exif_le() -> Vec<u8> {
+    // Tags strictly ascending: Make (0x010F), Orientation (0x0112), Artist (0x013B), Copyright (0x8298)
+    let make = b"Canon\0";
+    let artist = b"Jane\0";
+    let copyright = b"ACME 2026\0";
+
+    let entry_count = 4u16;
+    let ifd_start = 8usize;
+    let data_start = ifd_start + 2 + (entry_count as usize) * 12 + 4;
+
+    let make_off = data_start as u32;
+    let artist_off = make_off + make.len() as u32;
+    let copyright_off = artist_off + artist.len() as u32;
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"II\x2A\x00");
+    out.extend_from_slice(&(ifd_start as u32).to_le_bytes());
+    out.extend_from_slice(&entry_count.to_le_bytes());
+
+    // Make (0x010F, ASCII=2)
+    out.extend_from_slice(&0x010Fu16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&(make.len() as u32).to_le_bytes());
+    out.extend_from_slice(&make_off.to_le_bytes());
+
+    // Orientation = 6 (0x0112, SHORT=3)
+    out.extend_from_slice(&0x0112u16.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&6u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+
+    // Artist (0x013B, ASCII=2)
+    out.extend_from_slice(&0x013Bu16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&(artist.len() as u32).to_le_bytes());
+    out.extend_from_slice(&artist_off.to_le_bytes());
+
+    // Copyright (0x8298, ASCII=2)
+    out.extend_from_slice(&0x8298u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&(copyright.len() as u32).to_le_bytes());
+    out.extend_from_slice(&copyright_off.to_le_bytes());
+
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(make);
+    out.extend_from_slice(artist);
+    out.extend_from_slice(copyright);
+    out
+}
+
+#[tokio::test]
+async fn imgproxy_multiframe_gif_and_animated_webp() {
+    use supacloud_image_gateway::animation::{count_animation_frames, try_decode_animation};
+
+    let config = base_config();
+    let gif = make_animated_gif_3frames(32, 32);
+    let src = data_source(&gif, "image/gif", "gif");
+
+    // 1. /info reports animated + pages: 3
+    let info_sig = sign_path(
+        &format!("/s:1/f:1/d:1/{src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let info_path = format!("/info/{info_sig}/s:1/f:1/d:1/{src}");
+    let (st, _, info_body) = exec(&config, Method::GET, &info_path, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let info: serde_json::Value = serde_json::from_slice(&info_body).expect("info json");
+    assert_eq!(info["pages"], 3);
+    assert_eq!(info["animated"], true);
+
+    // 2. Animated GIF resize preserves all 3 frames & resized dimensions
+    let gif_req = sign(&config, &format!("/rs:fit:16:16/{src}"));
+    let (st, hdrs, gif_out) = exec(&config, Method::GET, &gif_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/gif")
+    );
+    assert_eq!(count_animation_frames(&gif_out), Some(3));
+    let decoded_gif = try_decode_animation(&gif_out, 0, 0.0, 0, false)
+        .expect("decode gif anim")
+        .expect("is anim gif");
+    assert_eq!(decoded_gif.frames.len(), 3);
+    assert_eq!(
+        (
+            decoded_gif.frames[0].rgba.width,
+            decoded_gif.frames[0].rgba.height
+        ),
+        (16, 16)
+    );
+    assert!(decoded_gif.frames[0].rgba.data[0] > 200); // red frame
+    assert!(decoded_gif.frames[1].rgba.data[1] > 200); // green frame
+    assert!(decoded_gif.frames[2].rgba.data[2] > 200); // blue frame
+
+    // 3. GIF -> Animated WebP preserves all 3 frames
+    let webp_req = sign(&config, &format!("/rs:fit:16:16/f:webp/{src}"));
+    let (st, hdrs, webp_out) = exec(&config, Method::GET, &webp_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+    assert_eq!(count_animation_frames(&webp_out), Some(3));
+
+    // 4. Animated WebP input -> resize -> animated GIF & WebP
+    let webp_src = data_source(&webp_out, "image/webp", "webp");
+    let webp_info_sig = sign_path(
+        &format!("/s:1/f:1/{webp_src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let (st, _, wi_body) = exec(
+        &config,
+        Method::GET,
+        &format!("/info/{webp_info_sig}/s:1/f:1/{webp_src}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let wi: serde_json::Value = serde_json::from_slice(&wi_body).expect("webp info json");
+    assert_eq!(wi["pages"], 3);
+    assert_eq!(wi["animated"], true);
+
+    let webp_to_gif = sign(&config, &format!("/rs:fit:8:8/f:gif/{webp_src}"));
+    let (st, _, wg_out) = exec(&config, Method::GET, &webp_to_gif, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_animation_frames(&wg_out), Some(3));
+
+    // 5. disable_animation (da:1), pages (pgs:2), page selection (pg:1), out-of-range page (422)
+    let da_req = sign(&config, &format!("/da:1/rs:fit:12:12/{src}"));
+    let (st, _, da_out) = exec(&config, Method::GET, &da_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_animation_frames(&da_out), Some(1));
+
+    let pgs_req = sign(&config, &format!("/pgs:2/rs:fit:12:12/{src}"));
+    let (st, _, pgs_out) = exec(&config, Method::GET, &pgs_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(count_animation_frames(&pgs_out), Some(2));
+
+    let pg1_req = sign(&config, &format!("/pg:1/rs:fit:8:8/f:png/{src}"));
+    let (st, _, pg1_out) = exec(&config, Method::GET, &pg1_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let pg1_dec = decode_image(&pg1_out, None, 0).expect("decode pg1");
+    assert!(pg1_dec.rgba[1] > 200 && pg1_dec.rgba[0] < 30);
+
+    let pg5_req = sign(&config, &format!("/pg:5/f:png/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &pg5_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 6. maf & mafr enforcement -> 422
+    let maf_req = sign(&config, &format!("/maf:2/rs:fit:16:16/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &maf_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mafr_req = sign(&config, &format!("/mafr:0.0001/rs:fit:16:16/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &mafr_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imgproxy_multipage_tiff_selection_and_info() {
+    let config = base_config();
+    let tiff = make_multipage_tiff_2pages(16, 16);
+    let src = data_source(&tiff, "image/tiff", "tiff");
+
+    let info_sig = sign_path(
+        &format!("/s:1/f:1/d:1/{src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let (st, _, info_body) = exec(
+        &config,
+        Method::GET,
+        &format!("/info/{info_sig}/s:1/f:1/d:1/{src}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let info: serde_json::Value = serde_json::from_slice(&info_body).expect("tiff info json");
+    assert_eq!(info["format"], "tiff");
+    assert_eq!(info["pages"], 2);
+
+    let pg0_req = sign(&config, &format!("/pg:0/f:png/{src}"));
+    let (st, _, pg0_out) = exec(&config, Method::GET, &pg0_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let p0 = decode_image(&pg0_out, None, 0).expect("decode tiff pg0");
+    assert!(p0.rgba[0] > 200 && p0.rgba[2] < 40);
+
+    let pg1_req = sign(&config, &format!("/pg:1/f:png/{src}"));
+    let (st, _, pg1_out) = exec(&config, Method::GET, &pg1_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let p1 = decode_image(&pg1_out, None, 0).expect("decode tiff pg1");
+    assert!(p1.rgba[2] > 200 && p1.rgba[0] < 40);
+
+    let pg2_req = sign(&config, &format!("/pg:2/f:png/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &pg2_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imgproxy_fine_grained_encoder_options() {
+    let config = base_config();
+    let png = make_png(32, 24);
+    let src = data_source(&png, "image/png", "png");
+
+    // 1. JPEG progressive + 4:4:4 no_subsample + trellis/optimize_scans + quant_table
+    let jpg_req = sign(&config, &format!("/jpgo:1:1:1:0:1:2/f:jpeg/{src}"));
+    let (st, _, jpg_out) = exec(&config, Method::GET, &jpg_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let sof2_pos = jpg_out
+        .windows(2)
+        .position(|w| w == [0xFF, 0xC2])
+        .expect("progressive JPEG must contain SOF2 (0xFF 0xC2)");
+    // In SOF2 segment: marker (2), length (2), precision (1), height (2), width (2), ncomp (1), comp1_id (1), sampling (1)
+    assert_eq!(jpg_out[sof2_pos + 11], 0x11, "expected 4:4:4 sampling");
+    let dec_jpg = decode_image(&jpg_out, None, 0).expect("decode custom jpeg");
+    assert_eq!((dec_jpg.width, dec_jpg.height), (32, 24));
+
+    // 2. PNG Adam7 interlaced RGBA8 (non-quantized)
+    let png_req = sign(&config, &format!("/pngo:1:0/f:png/{src}"));
+    let (st, _, png_out) = exec(&config, Method::GET, &png_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    // PNG IHDR starts at byte 8: len(4) + "IHDR"(4) + w(4) + h(4) + depth(1) + color(1) + comp(1) + filt(1) + interlace(1) -> index 28
+    assert_eq!(png_out[28], 1, "expected Adam7 interlace_method = 1");
+    assert!(!png_out.windows(4).any(|w| w == b"PLTE"));
+    let dec_orig = decode_image(&png, None, 0).expect("decode orig png");
+    let dec_interlaced = decode_image(&png_out, None, 0).expect("decode interlaced png");
+    assert_eq!(dec_interlaced.rgba, dec_orig.rgba);
+
+    // 3. PNG Adam7 interlaced + quantized
+    let png_q_req = sign(&config, &format!("/pngo:1:1:16/f:png/{src}"));
+    let (st, _, png_q_out) = exec(&config, Method::GET, &png_q_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(png_q_out[28], 1, "expected Adam7 interlace_method = 1");
+    assert!(png_q_out.windows(4).any(|w| w == b"PLTE"));
+    let dec_q = decode_image(&png_q_out, None, 0).expect("decode quantized interlaced png");
+    assert_eq!((dec_q.width, dec_q.height), (32, 24));
+
+    // 4. WebP lossless + smart_subsample + icon preset -> VP8L pixel-exact
+    let webp_req = sign(&config, &format!("/webpo:lossless:1:icon/f:webp/{src}"));
+    let (st, _, webp_out) = exec(&config, Method::GET, &webp_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(webp_out.windows(4).any(|w| w == b"VP8L"));
+    let dec_webp = decode_image(&webp_out, None, 0).expect("decode lossless webp");
+    assert_eq!(dec_webp.rgba, dec_orig.rgba);
+}
+
+#[tokio::test]
+async fn imgproxy_metadata_keep_copyright_and_icc_writeback() {
+    use supacloud_image_core::icc::inspect_icc_profile;
+    use supacloud_image_gateway::metadata::{
+        encode_named_icc_profile, inject_png_metadata, OutputMetadata,
+    };
+
+    let config = base_config();
+    let base_png = make_png(24, 16);
+    let p3_icc = encode_named_icc_profile("display-p3").expect("display-p3 profile");
+    let rich_exif = build_rich_exif_le();
+    let rich_png = inject_png_metadata(
+        &base_png,
+        &OutputMetadata {
+            icc: Some(p3_icc),
+            exif: Some(rich_exif),
+            copyright_text: Some("ACME 2026".to_string()),
+            artist_text: Some("Jane".to_string()),
+        },
+    );
+    let src = data_source(&rich_png, "image/png", "png");
+
+    // 1. Default strips metadata and ICC
+    for fmt in ["png", "jpeg", "webp"] {
+        let req = sign(&config, &format!("/rs:fit:16:16/f:{fmt}/{src}"));
+        let (st, _, out) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(inspect_icc_profile(&out).is_none());
+        let dec = decode_image(&out, None, 0).expect("decode default stripped");
+        assert!(dec.exif.is_none());
+    }
+
+    // 2. sm:0 preserves full EXIF (Make, Copyright, Artist) & normalizes Orientation to 1 across formats
+    for fmt in ["png", "jpeg", "webp"] {
+        let req = sign(&config, &format!("/sm:0/f:{fmt}/{src}"));
+        let (st, _, out) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        let dec = decode_image(&out, None, 0).expect("decode sm:0");
+        assert_eq!(
+            dec.orientation, 1,
+            "orientation must be normalized after auto-rotate"
+        );
+        let exif_obj = dec.exif.expect("sm:0 must preserve exif");
+        assert!(exif_obj.get("Make").is_some(), "expected Make in {fmt}");
+        assert!(
+            exif_obj.get("Copyright").is_some(),
+            "expected Copyright in {fmt}"
+        );
+        assert!(exif_obj.get("Artist").is_some(), "expected Artist in {fmt}");
+    }
+
+    // 3. kcr:1 (with default sm:1) strips Make but keeps Copyright & Artist
+    for fmt in ["png", "jpeg", "webp"] {
+        let req = sign(&config, &format!("/kcr:1/f:{fmt}/{src}"));
+        let (st, _, out) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        let dec = decode_image(&out, None, 0).expect("decode kcr:1");
+        let exif_obj = dec.exif.expect("kcr:1 must emit copyright exif");
+        assert!(
+            exif_obj.get("Make").is_none(),
+            "Make must be stripped in {fmt}"
+        );
+        assert!(
+            exif_obj.get("Copyright").is_some(),
+            "Copyright must remain in {fmt}"
+        );
+        assert!(
+            exif_obj.get("Artist").is_some(),
+            "Artist must remain in {fmt}"
+        );
+    }
+
+    // 4. scp:0 preserves source Display P3 ICC profile across formats
+    for fmt in ["png", "jpeg", "webp"] {
+        let req = sign(&config, &format!("/scp:0/f:{fmt}/{src}"));
+        let (st, _, out) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        let icc_info = inspect_icc_profile(&out).expect("scp:0 must embed ICC");
+        assert_eq!(icc_info.colorspace, "display-p3");
+    }
+
+    // 5. cp:display-p3 embeds named ICC profile from an sRGB source
+    let srgb_src = data_source(&base_png, "image/png", "png");
+    for fmt in ["png", "jpeg", "webp"] {
+        let req = sign(&config, &format!("/cp:display-p3/f:{fmt}/{srgb_src}"));
+        let (st, _, out) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK);
+        let icc_info = inspect_icc_profile(&out).expect("cp:display-p3 must embed ICC");
+        assert_eq!(icc_info.colorspace, "display-p3");
+    }
+}
+
+#[tokio::test]
+async fn imgproxy_info_blurhash_iptc_and_xmp_metadata() {
+    let config = base_config();
+    let base_png = make_png(24, 16);
+
+    // 1. BlurHash in /info
+    let png_src = data_source(&base_png, "image/png", "png");
+    let bh_sig = sign_path(
+        &format!("/bh:4:3/{png_src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let (st, _, bh_body) = exec(
+        &config,
+        Method::GET,
+        &format!("/info/{bh_sig}/bh:4:3/{png_src}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bh_json: serde_json::Value = serde_json::from_slice(&bh_body).expect("bh json");
+    let hash = bh_json["blurhash"].as_str().expect("blurhash string");
+    assert_eq!(hash.len(), 28);
+
+    // bh:1 -> default 4x3 (28 chars); bh:0 -> omitted; bh:12:3 -> 400
+    let bh1_sig = sign_path(
+        &format!("/bh:1/{png_src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let (st, _, bh1_body) = exec(
+        &config,
+        Method::GET,
+        &format!("/info/{bh1_sig}/bh:1/{png_src}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bh1_json: serde_json::Value = serde_json::from_slice(&bh1_body).expect("bh1 json");
+    assert_eq!(bh1_json["blurhash"].as_str().map(str::len), Some(28));
+
+    let bh0_sig = sign_path(
+        &format!("/bh:0/{png_src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let (st, _, bh0_body) = exec(
+        &config,
+        Method::GET,
+        &format!("/info/{bh0_sig}/bh:0/{png_src}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bh0_json: serde_json::Value = serde_json::from_slice(&bh0_body).expect("bh0 json");
+    assert!(bh0_json.get("blurhash").is_none());
+
+    let bh_bad_sig = sign_path(
+        &format!("/bh:12:3/{png_src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let (st, _, _) = exec(
+        &config,
+        Method::GET,
+        &format!("/info/{bh_bad_sig}/bh:12:3/{png_src}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 2. XMP + IPTC extraction from JPEG with APP1 XMP + APP13 8BIM IPTC
+    let base_jpg = process_image(
+        &base_png,
+        &TransformOptions {
+            format: Some(TargetFormat::Jpeg),
+            ..TransformOptions::default()
+        },
+        None,
+    )
+    .expect("encode base jpg")
+    .bytes;
+
+    let xmp_xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><rdf:Description xmp:CreatorTool="SupaCloudTest"><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Sunset</rdf:li></rdf:Alt></dc:title><dc:subject><rdf:Bag><rdf:li>sun</rdf:li><rdf:li>sea</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let mut xmp_payload = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+    xmp_payload.extend_from_slice(xmp_xml.as_bytes());
+
+    let mut iim = Vec::new();
+    for (tag, val) in [(105u8, "Gate Headline"), (80, "Alice"), (25, "alpha")] {
+        iim.push(0x1C);
+        iim.push(2);
+        iim.push(tag);
+        iim.extend_from_slice(&(val.len() as u16).to_be_bytes());
+        iim.extend_from_slice(val.as_bytes());
+    }
+    let mut app13_payload = b"Photoshop 3.0\0".to_vec();
+    app13_payload.extend_from_slice(b"8BIM");
+    app13_payload.extend_from_slice(&0x0404u16.to_be_bytes());
+    app13_payload.extend_from_slice(&[0, 0]);
+    app13_payload.extend_from_slice(&(iim.len() as u32).to_be_bytes());
+    app13_payload.extend_from_slice(&iim);
+    if !iim.len().is_multiple_of(2) {
+        app13_payload.push(0);
+    }
+
+    let mut rich_jpg = vec![0xFF, 0xD8];
+    rich_jpg.extend_from_slice(&[0xFF, 0xE1]);
+    rich_jpg.extend_from_slice(&((xmp_payload.len() + 2) as u16).to_be_bytes());
+    rich_jpg.extend_from_slice(&xmp_payload);
+    rich_jpg.extend_from_slice(&[0xFF, 0xED]);
+    rich_jpg.extend_from_slice(&((app13_payload.len() + 2) as u16).to_be_bytes());
+    rich_jpg.extend_from_slice(&app13_payload);
+    rich_jpg.extend_from_slice(&base_jpg[2..]);
+
+    let jpg_src = data_source(&rich_jpg, "image/jpeg", "jpg");
+    let meta_sig = sign_path(
+        &format!("/xmp:1/iptc:1/{jpg_src}"),
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let (st, _, meta_body) = exec(
+        &config,
+        Method::GET,
+        &format!("/info/{meta_sig}/xmp:1/iptc:1/{jpg_src}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let meta_json: serde_json::Value = serde_json::from_slice(&meta_body).expect("xmp/iptc json");
+    assert_eq!(meta_json["xmp"]["dc:title"], "Sunset");
+    assert_eq!(meta_json["xmp"]["xmp:CreatorTool"], "SupaCloudTest");
+    assert_eq!(
+        meta_json["xmp"]["dc:subject"],
+        serde_json::json!(["sun", "sea"])
+    );
+    assert_eq!(meta_json["iptc"]["Headline"], "Gate Headline");
+    assert_eq!(meta_json["iptc"]["Byline"], "Alice");
+    assert_eq!(meta_json["iptc"]["Keywords"], serde_json::json!(["alpha"]));
+}
+
+#[tokio::test]
+async fn imgproxy_pango_rich_text_watermark_and_detections_gate() {
+    let config = base_config();
+    let white_png = {
+        let img = RgbaImage::from_pixel(160, 80, Rgba([255, 255, 255, 255]));
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(&img, 160, 80, ColorType::Rgba8.into())
+            .expect("white png");
+        out
+    };
+    let src = data_source(&white_png, "image/png", "png");
+
+    let markup = r##"<span foreground="#ff0000" background="#00ff00"><b>SALE</b></span>"##;
+    let b64_text = URL_SAFE_NO_PAD.encode(markup.as_bytes());
+    let wm_req = sign(
+        &config,
+        &format!("/wmt:{b64_text}:ce:28:000000/f:png/{src}"),
+    );
+    let (st, _, out) = exec(&config, Method::GET, &wm_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let dec = decode_image(&out, None, 0).expect("decode rich wm");
+    let has_red = dec
+        .rgba
+        .chunks_exact(4)
+        .any(|p| p[0] > 180 && p[1] < 80 && p[2] < 80);
+    assert!(has_red, "Pango rich-text watermark must render red pixels");
+
+    // draw_detections returns 422 without ONNX model configured
+    let dd_req = sign(&config, &format!("/dd:1/f:png/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &dd_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // vta/vtt/vtk rejected cleanly on raster images with 422
+    for opt in ["vta:1", "vtt:1:2:2", "vtk:1"] {
+        let req = sign(&config, &format!("/{opt}/f:png/{src}"));
+        let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected 422 for {opt} on PNG"
+        );
+    }
+}
+
+#[tokio::test]
+async fn imgproxy_video_tile_animation_and_keyframes() {
+    use supacloud_image_gateway::animation::count_animation_frames;
+
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+
+    let ff_out = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=32x24:d=0.6:r=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=32x24:d=0.6:r=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=32x24:d=0.6:r=10",
+            "-filter_complex",
+            "[0:v][1:v][2:v]concat=n=3:v=1:a=0",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "mp4",
+            "-movflags",
+            "frag_keyframe+empty_moov",
+            "pipe:1",
+        ])
+        .output()
+        .expect("run ffmpeg");
+    assert!(ff_out.status.success(), "ffmpeg video fixture failed");
+
+    let config = base_config();
+    let src = data_source(&ff_out.stdout, "video/mp4", "webp");
+
+    // 1. vtt sprite sheet (2x2 grid of 32x24 tiles => 64x48)
+    let vtt_req = sign(&config, &format!("/vtt:0.6:2:2:32:24/f:png/{src}"));
+    let (st, _, vtt_out) = exec(&config, Method::GET, &vtt_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let vtt_dec = decode_image(&vtt_out, None, 0).expect("decode vtt sprite");
+    assert_eq!((vtt_dec.width, vtt_dec.height), (64, 48));
+
+    // 2. vta animated WebP
+    let vta_webp_req = sign(&config, &format!("/vta:0.6:80:3:32:24/f:webp/{src}"));
+    let (st, hdrs, vta_webp_out) =
+        exec(&config, Method::GET, &vta_webp_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+    assert_eq!(count_animation_frames(&vta_webp_out), Some(3));
+
+    // 3. vta animated GIF
+    let vta_gif_req = sign(&config, &format!("/vta:0.6:80:3:16:12/f:gif/{src}"));
+    let (st, hdrs, vta_gif_out) = exec(&config, Method::GET, &vta_gif_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/gif")
+    );
+    assert_eq!(count_animation_frames(&vta_gif_out), Some(3));
+
+    // 4. vtk keyframe extraction
+    let vtk_req = sign(&config, &format!("/vtk:1/f:png/{src}"));
+    let (st, _, vtk_out) = exec(&config, Method::GET, &vtk_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let vtk_dec = decode_image(&vtk_out, None, 0).expect("decode vtk keyframe");
+    assert_eq!((vtk_dec.width, vtk_dec.height), (32, 24));
+}

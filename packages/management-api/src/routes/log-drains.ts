@@ -11,9 +11,9 @@ import * as authMiddleware from "../middleware/auth";
 import { projectRepository } from "../repositories/project.repository";
 import { mergeProjectConfig, normalizeProjectConfig } from "../utils/project-config";
 import { logger } from "../utils/logger";
+import { egressProxyService, EgressPolicyError } from "../services/egress-proxy.service";
 import {
   isOutboundUrlSafe,
-  safeOutboundFetch,
   validateOutboundHttpUrl,
 } from "../utils/outbound-http";
 
@@ -261,11 +261,6 @@ export async function forwardLogEvent(
   await Promise.allSettled(
     drains.map(async (drain) => {
       try {
-        if (!(await isLogDrainUrlSafeForFetch(drain.url))) {
-          logger.warn("[log-drains] skipped unsafe drain url", { projectRef, drainId: drain.id });
-          return;
-        }
-
         const headers: Record<string, string> = { "content-type": "application/json" };
         if (drain.token) {
           if (drain.type === "datadog") {
@@ -275,13 +270,26 @@ export async function forwardLogEvent(
           }
         }
 
-        await safeOutboundFetch(drain.url, {
-          method: "POST",
-          headers,
-          body: basePayload,
-          signal: AbortSignal.timeout(5000),
-        });
+        await egressProxyService.fetch(
+          projectRef,
+          "log_drain",
+          drain.url,
+          {
+            method: "POST",
+            headers,
+            body: basePayload,
+          },
+          { timeoutMs: 5000 },
+        );
       } catch (err) {
+        if (err instanceof EgressPolicyError) {
+          logger.warn("[log-drains] blocked by project egress policy", {
+            projectRef,
+            drainId: drain.id,
+            code: err.code,
+          });
+          return;
+        }
         logger.debug("[log-drains] failed to forward", {
           projectRef,
           drainId: drain.id,

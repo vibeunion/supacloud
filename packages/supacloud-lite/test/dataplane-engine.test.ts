@@ -131,22 +131,37 @@ describe('data plane configuration', () => {
       host: '127.0.0.1',
       exposedSchemas: ['public', 'storage', 'graphql_public'],
       maxRows: 1000,
+      dbPoolMax: 3,
+      schemaReloadChannels: ['pgrst', 'supacloud_schema_reload'],
+      graphqlEnabled: true,
+      graphqlAllowlistMode: 'off',
       projectRef: 'unknown',
     })
   })
 
-  test('prefers the data plane names over the Postrust ones', () => {
+  test('prefers the data plane names over the Postrust ones and parses pool, JWKS, GraphQL and reload options', () => {
     const config = readDataPlaneConfig({
       ...base,
       DATA_PLANE_PORT: '3200',
       PGRST_SERVER_PORT: '3101',
       DATA_PLANE_SCHEMAS: 'public',
       DATA_PLANE_PROJECT_REF: 'abcdefghijkl',
+      DATA_PLANE_DB_POOL: '5',
+      DATA_PLANE_JWT_JWKS: '{"keys":[{"kty":"EC","crv":"P-256","x":"a","y":"b"}]}',
+      DATA_PLANE_SCHEMA_RELOAD_CHANNELS: 'pgrst,supacloud_schema_reload',
+      PGRST_DB_CHANNEL: 'pgrst_abcdefghijkl',
+      DATA_PLANE_GRAPHQL_ENABLED: 'false',
+      DATA_PLANE_GRAPHQL_ALLOWLIST_MODE: 'enforce',
     })
     expect(config.port).toBe(3200)
     expect(config.exposedSchemas).toEqual(['public'])
     expect(config.projectRef).toBe('abcdefghijkl')
     expect(config.maxRows).toBeUndefined()
+    expect(config.dbPoolMax).toBe(5)
+    expect(config.jwtJwks).toContain('"kty":"EC"')
+    expect(config.schemaReloadChannels).toEqual(['pgrst', 'supacloud_schema_reload', 'pgrst_abcdefghijkl'])
+    expect(config.graphqlEnabled).toBe(false)
+    expect(config.graphqlAllowlistMode).toBe('enforce')
   })
 
   test('fails closed on missing or invalid configuration', () => {

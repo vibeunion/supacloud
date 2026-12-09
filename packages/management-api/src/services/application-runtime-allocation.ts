@@ -240,14 +240,16 @@ export async function isApplicationPortAvailable(port: number): Promise<boolean>
 }
 
 async function persistedTenantPorts(database: SQL): Promise<number[]> {
-  const rows = await database`SELECT config FROM projects`;
+  const rows = await database`SELECT config, dataplane_port FROM projects WHERE deleted_at IS NULL`;
   const ports: number[] = [];
   for (const row of rows) {
     const project = normalizeProjectConfig(row.config);
-    for (const name of ["postrust_port", "postgrest_port", "gotrue_port"]) {
+    for (const name of ["postrust_port", "postgrest_port", "dataplane_port", "gotrue_port"]) {
       const port = Number(project[name]);
       if (Number.isInteger(port) && port > 0 && port <= 65535) ports.push(port);
     }
+    const columnPort = Number(row.dataplane_port);
+    if (Number.isInteger(columnPort) && columnPort > 0 && columnPort <= 65535) ports.push(columnPort);
   }
   return ports;
 }

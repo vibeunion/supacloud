@@ -17,7 +17,12 @@
 
 import { Database } from './runtime/db/database.js'
 import { RestHandler } from './runtime/rest/handler.js'
-import { verifyJwt, type JwtClaims } from './runtime/jwt.js'
+import {
+  GraphqlHandler,
+  type GraphqlAllowedOperation,
+  type GraphqlOptions,
+} from './runtime/graphql.js'
+import { verifyJwtWithKeys, type JwtClaims } from './runtime/jwt.js'
 import type { DbEngine } from './runtime/db/engine.js'
 import type { RequestContext } from './runtime/types.js'
 import { SUPACLOUD_LITE_VERSION } from './version.js'
@@ -61,6 +66,8 @@ export interface DataPlaneOptions {
   engine: DbEngine
   /** HMAC secret shared with GoTrue; project JWTs and `apikey` values verify here. */
   jwtSecret: string
+  /** Optional JWKS JSON string for RS256/ES256 token verification alongside `jwtSecret`. */
+  jwtJwks?: string
   /** Schemas reachable through `Accept-Profile`/`Content-Profile`. Defaults to `public`. */
   exposedSchemas?: string[]
   /** Row cap for reads. Undefined means unlimited. */
@@ -73,6 +80,8 @@ export interface DataPlaneOptions {
    * instead of silently pretending reload works.
    */
   schemaReloadChannels?: readonly string[]
+  /** Read-only Hasura GraphQL endpoint configuration (`/graphql/v1`, `/v1/graphql`). Pass `false` to disable. */
+  graphql?: GraphqlOptions | false
   /** Operator-visible log sink. */
   log?: (message: string) => void
   /**
@@ -87,7 +96,7 @@ export interface DataPlaneOptions {
 export type SchemaReloadState = 'active' | 'unavailable' | 'disabled'
 
 export interface DataPlane {
-  /** Serve one request. The only supported paths are `/health` and `/rest/v1/*`. */
+  /** Serve one request. Supported surfaces are `/health`, `/rest/v1/*`, and read-only `/graphql/v1`. */
   fetch(request: Request): Promise<Response>
   /** Close the attached database engine and every schema-reload subscription. */
   close(): Promise<void>
@@ -100,6 +109,7 @@ async function resolveContext(
   request: Request,
   url: URL,
   jwtSecret: string,
+  jwtJwks?: string,
 ): Promise<RequestContext | Response> {
   const authorization = request.headers.get('authorization')
   const bearer = authorization?.toLowerCase().startsWith('bearer ') ? authorization.slice(7) : null
@@ -110,7 +120,10 @@ async function resolveContext(
       hint: 'No `apikey` request header or url param was found.',
     })
   }
-  const claims = await verifyJwt(token, jwtSecret)
+  const claims = await verifyJwtWithKeys(token, {
+    jwtSecret,
+    ...(jwtJwks ? { jwtJwks } : {}),
+  })
   if (!claims) return json(401, { message: 'Invalid API key' })
   const role = typeof claims.role === 'string' ? claims.role : 'anon'
   if (!allowedRoles.has(role)) return json(401, { message: `Invalid role: ${role}` })
@@ -128,14 +141,27 @@ async function resolveContext(
  * serves stale columns in production.
  */
 export async function createDataPlane(options: DataPlaneOptions): Promise<DataPlane> {
-  const { engine, jwtSecret } = options
+  const { engine, jwtSecret, jwtJwks } = options
   const closeEngine = options.closeEngine !== false
   const log = options.log ?? (() => {})
   const database = Database.attach(engine)
+  const exposedSchemas = options.exposedSchemas ?? ['public']
   const rest = new RestHandler(database, {
-    ...(options.exposedSchemas ? { exposedSchemas: options.exposedSchemas } : {}),
+    exposedSchemas,
     ...(options.maxRows === undefined ? {} : { maxRows: options.maxRows }),
   })
+  const graphqlEnabled = options.graphql !== false
+  const graphqlHandler = graphqlEnabled
+    ? new GraphqlHandler(
+        database,
+        { status: 'supported', extension: 'postrust-hasura', dialect: 'postrust-hasura' },
+        {
+          allowGet: true,
+          ...(typeof options.graphql === 'object' ? options.graphql : {}),
+        },
+        exposedSchemas,
+      )
+    : null
   const projectRef = options.projectRef ?? 'unknown'
   const channels = options.schemaReloadChannels ?? DEFAULT_SCHEMA_RELOAD_CHANNELS
 
@@ -176,6 +202,7 @@ export async function createDataPlane(options: DataPlaneOptions): Promise<DataPl
           engine: 'postgres',
           version: SUPACLOUD_LITE_VERSION,
           schema_reload: schemaReload,
+          graphql: graphqlEnabled ? 'read-only-hasura' : 'disabled',
           error: error instanceof Error ? error.message : 'database probe failed',
         })
       }
@@ -186,7 +213,20 @@ export async function createDataPlane(options: DataPlaneOptions): Promise<DataPl
         engine: 'postgres',
         version: SUPACLOUD_LITE_VERSION,
         schema_reload: schemaReload,
+        graphql: graphqlEnabled ? 'read-only-hasura' : 'disabled',
       })
+    }
+
+    const isGraphqlPath = path === '/graphql/v1' || path.startsWith('/graphql/v1/') || path === '/v1/graphql'
+    if (isGraphqlPath) {
+      if (!graphqlHandler) {
+        return json(404, {
+          errors: [{ message: 'GraphQL is disabled.', extensions: { code: 'GRAPHQL_DISABLED' } }],
+        })
+      }
+      const context = await resolveContext(request, url, jwtSecret, jwtJwks)
+      if (context instanceof Response) return context
+      return withCors(await graphqlHandler.handle(request, context))
     }
 
     // Postrust answers its OpenAPI document on the root path, and clients rely
@@ -205,12 +245,12 @@ export async function createDataPlane(options: DataPlaneOptions): Promise<DataPl
       // Auth, storage, functions and realtime are separate processes. Answering
       // them here would silently create a second runtime.
       return json(404, {
-        message: `Data plane serves /rest/v1 only: ${path}`,
+        message: `Data plane serves /rest/v1 and /graphql/v1 only: ${path}`,
         hint: 'auth, storage, functions and realtime run on their own endpoints',
       })
     }
 
-    const context = await resolveContext(request, url, jwtSecret)
+    const context = await resolveContext(request, url, jwtSecret, jwtJwks)
     if (context instanceof Response) return context
 
     if (isRootAlias) {
@@ -251,10 +291,17 @@ export async function createDataPlane(options: DataPlaneOptions): Promise<DataPl
 export interface DataPlaneConfig {
   databaseUrl: string
   jwtSecret: string
+  jwtJwks?: string
   port: number
   host: string
   exposedSchemas: string[]
   maxRows?: number
+  dbPoolMax: number
+  schemaReloadChannels: string[]
+  graphqlEnabled: boolean
+  graphqlAllowlistMode: 'off' | 'enforce'
+  graphqlAllowedOperations?: GraphqlAllowedOperation[]
+  dbPreRequest?: string
   projectRef: string
 }
 
@@ -263,6 +310,39 @@ function read(env: Record<string, string | undefined>, primary: string, fallback
   if (value) return value
   const alternate = fallback ? env[fallback]?.trim() : undefined
   return alternate ? alternate : undefined
+}
+
+function parsePositiveBoundedInt(
+  rawValue: string | undefined,
+  defaultValue: number,
+  name: string,
+  max: number,
+): number {
+  if (!rawValue) return defaultValue
+  const parsed = Number(rawValue)
+  if (!Number.isInteger(parsed) || parsed <= 0 || parsed > max) {
+    throw new Error(`${name} must be an integer between 1 and ${max}, received ${rawValue}`)
+  }
+  return parsed
+}
+
+function parseAllowedOperations(rawValue: string | undefined): GraphqlAllowedOperation[] | undefined {
+  if (!rawValue) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawValue)
+  } catch {
+    throw new Error('DATA_PLANE_GRAPHQL_ALLOWED_OPERATIONS must be valid JSON')
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('DATA_PLANE_GRAPHQL_ALLOWED_OPERATIONS must be a JSON array')
+  }
+  return parsed.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error('DATA_PLANE_GRAPHQL_ALLOWED_OPERATIONS entries must be objects')
+    }
+    return entry as GraphqlAllowedOperation
+  })
 }
 
 /**
@@ -277,6 +357,7 @@ export function readDataPlaneConfig(env: Record<string, string | undefined> = pr
   if (!databaseUrl) throw new Error('DATA_PLANE_DATABASE_URL (or PGRST_DB_URI) is required')
   const jwtSecret = read(env, 'DATA_PLANE_JWT_SECRET', 'PGRST_JWT_SECRET')
   if (!jwtSecret) throw new Error('DATA_PLANE_JWT_SECRET (or PGRST_JWT_SECRET) is required')
+  const jwtJwks = read(env, 'DATA_PLANE_JWT_JWKS', 'PGRST_JWT_JWKS')
 
   const rawPort = read(env, 'DATA_PLANE_PORT', 'PGRST_SERVER_PORT') ?? '3000'
   const port = Number(rawPort)
@@ -298,13 +379,47 @@ export function readDataPlaneConfig(env: Record<string, string | undefined> = pr
     maxRows = parsed
   }
 
+  const dbPoolMax = parsePositiveBoundedInt(
+    read(env, 'DATA_PLANE_DB_POOL', 'PGRST_DB_POOL'),
+    3,
+    'DATA_PLANE_DB_POOL',
+    100,
+  )
+
+  const rawReloadChannels = read(env, 'DATA_PLANE_SCHEMA_RELOAD_CHANNELS')
+  const baseChannels = rawReloadChannels !== undefined
+    ? rawReloadChannels.split(',').map((c) => c.trim()).filter((c) => c.length > 0)
+    : [...DEFAULT_SCHEMA_RELOAD_CHANNELS]
+  const pgrstChannel = read(env, 'PGRST_DB_CHANNEL')
+  const schemaReloadChannels = [...new Set([
+    ...baseChannels,
+    ...(pgrstChannel ? [pgrstChannel] : []),
+  ])]
+
+  const rawGraphqlEnabled = read(env, 'DATA_PLANE_GRAPHQL_ENABLED')
+  const graphqlEnabled = rawGraphqlEnabled === undefined
+    ? true
+    : rawGraphqlEnabled.toLowerCase() !== 'false'
+
+  const rawAllowlistMode = read(env, 'DATA_PLANE_GRAPHQL_ALLOWLIST_MODE')
+  const graphqlAllowlistMode = rawAllowlistMode === 'enforce' ? 'enforce' : 'off'
+  const graphqlAllowedOperations = parseAllowedOperations(read(env, 'DATA_PLANE_GRAPHQL_ALLOWED_OPERATIONS'))
+  const dbPreRequest = read(env, 'DATA_PLANE_DB_PRE_REQUEST', 'PGRST_DB_PRE_REQUEST')
+
   return {
     databaseUrl,
     jwtSecret,
+    ...(jwtJwks ? { jwtJwks } : {}),
     port,
     host: read(env, 'DATA_PLANE_HOST') ?? '127.0.0.1',
     exposedSchemas,
     ...(maxRows === undefined ? {} : { maxRows }),
+    dbPoolMax,
+    schemaReloadChannels,
+    graphqlEnabled,
+    graphqlAllowlistMode,
+    ...(graphqlAllowedOperations ? { graphqlAllowedOperations } : {}),
+    ...(dbPreRequest ? { dbPreRequest } : {}),
     projectRef: read(env, 'DATA_PLANE_PROJECT_REF') ?? 'unknown',
   }
 }

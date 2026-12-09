@@ -16,9 +16,16 @@ import {
   scheduledFunctionService,
   type ScheduledFunctionPatch,
 } from "../services/scheduled-function.service";
-import { listScheduledFunctionRuns } from "../services/scheduled-function-run.service";
+import {
+  enqueueScheduledFunctionRun,
+  listScheduledFunctionRuns,
+} from "../services/scheduled-function-run.service";
 import { scheduledFunctionWorker } from "../workers/scheduled-function.worker";
-import { isValidScheduledFunctionCron } from "../utils/scheduled-function-cron";
+import {
+  isValidScheduleTimezone,
+  isValidScheduledFunctionCron,
+  listScheduledRunsBetween,
+} from "../utils/scheduled-function-cron";
 import {
   normalizedScheduledFunctionHeaders,
   SCHEDULE_HEADERS_INVALID,
@@ -26,6 +33,10 @@ import {
 import {
   isCanonicalScheduledFunctionTimestamp,
   MAX_SCHEDULE_NAME_LENGTH,
+  normalizeMaxCatchUp,
+  normalizeMisfireGraceSeconds,
+  normalizeMisfirePolicy,
+  normalizeScheduleTimezone,
   normalizedScheduledFunctionName,
   normalizedScheduledFunctionSlug,
   publicScheduledFunction,
@@ -33,6 +44,7 @@ import {
   scheduledFunctionsFromProjectConfig,
   type ScheduledFunctionConfig,
   type ScheduledFunctionMethod,
+  type ScheduledMisfirePolicy,
 } from "../utils/scheduled-function-config";
 
 export type { ScheduledFunctionConfig, ScheduledFunctionMethod } from "../utils/scheduled-function-config";
@@ -41,7 +53,18 @@ const ALLOWED_METHODS: ReadonlySet<ScheduledFunctionMethod> = new Set(["GET", "P
 const PROJECT_REF_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const SCHEDULE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SCHEDULE_BODY_INVALID = "SCHEDULE_BODY_INVALID";
-const SCHEDULE_PATCH_FIELDS = ["name", "cron", "method", "body", "headers", "enabled"] as const;
+const SCHEDULE_PATCH_FIELDS = [
+  "name",
+  "cron",
+  "method",
+  "body",
+  "headers",
+  "enabled",
+  "timezone",
+  "misfire_policy",
+  "misfire_grace_seconds",
+  "max_catch_up",
+] as const;
 
 interface ScheduleCreateInput {
   request_id: string;
@@ -51,11 +74,15 @@ interface ScheduleCreateInput {
   method: ScheduledFunctionMethod;
   body?: Record<string, unknown>;
   headers?: Record<string, string>;
+  timezone?: string;
+  misfire_policy?: ScheduledMisfirePolicy;
+  misfire_grace_seconds?: number;
+  max_catch_up?: number;
 }
 
 type SchedulePatchInput = Partial<Pick<
   ScheduledFunctionConfig,
-  "name" | "cron" | "method" | "body" | "headers" | "enabled"
+  "name" | "cron" | "method" | "body" | "headers" | "enabled" | "timezone" | "misfire_policy" | "misfire_grace_seconds" | "max_catch_up"
 >> & { request_id: string; expected_updated_at: string };
 
 function validatedScheduleCreateInput(
@@ -74,6 +101,9 @@ function validatedScheduleCreateInput(
     return { error: `method must be one of: ${[...ALLOWED_METHODS].join(", ")}` };
   }
   if (!scheduledFunctionBodyWithinLimit(input.body)) return { error: SCHEDULE_BODY_INVALID };
+  if (input.timezone !== undefined && !isValidScheduleTimezone(input.timezone)) {
+    return { error: "timezone must be a valid IANA timezone identifier" };
+  }
   return { name, slug, cron };
 }
 
@@ -92,6 +122,9 @@ function schedulePatchError(input: SchedulePatchInput): string | null {
     return "cron must be a valid bounded 5-field expression";
   }
   if (input.method !== undefined && !ALLOWED_METHODS.has(input.method)) return "method must be GET or POST";
+  if (input.timezone !== undefined && !isValidScheduleTimezone(input.timezone)) {
+    return "timezone must be a valid IANA timezone identifier";
+  }
   if (!scheduledFunctionBodyWithinLimit(input.body)) return SCHEDULE_BODY_INVALID;
   return null;
 }
@@ -107,6 +140,12 @@ function normalizedSchedulePatch(
     ...(input.body !== undefined ? { body: input.body } : {}),
     ...(input.headers !== undefined && headers ? { headers } : {}),
     ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+    ...(input.timezone !== undefined ? { timezone: normalizeScheduleTimezone(input.timezone) } : {}),
+    ...(input.misfire_policy !== undefined ? { misfire_policy: normalizeMisfirePolicy(input.misfire_policy) } : {}),
+    ...(input.misfire_grace_seconds !== undefined
+      ? { misfire_grace_seconds: normalizeMisfireGraceSeconds(input.misfire_grace_seconds) }
+      : {}),
+    ...(input.max_catch_up !== undefined ? { max_catch_up: normalizeMaxCatchUp(input.max_catch_up) } : {}),
   };
 }
 
@@ -129,6 +168,86 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
     if (!project) return status(404, { error: "Project not found" });
     const schedules = scheduledFunctionsFromProjectConfig(project.config).map(publicScheduledFunction);
     return { project_ref: params.ref, schedules };
+  })
+  .get("/delayed", {
+    query: t.Object({
+      include_completed: t.Optional(t.String()),
+      limit: t.Optional(t.String()),
+    }),
+    detail: { tags: ["scheduled-functions"], summary: "List one-shot delayed jobs" },
+  }, async ({ params, query }) => {
+    const limit = query.limit ? Number.parseInt(query.limit, 10) : 50;
+    const items = await scheduledFunctionService.listDelayedJobs(params.ref, {
+      includeCompleted: query.include_completed === "true",
+      limit: Number.isFinite(limit) ? limit : 50,
+    });
+    return { project_ref: params.ref, jobs: items, total: items.length };
+  })
+  .post("/delayed", {
+    body: t.Object({
+      slug: t.String(),
+      name: t.Optional(t.String()),
+      delay_seconds: t.Optional(t.Integer({ minimum: 1, maximum: 31_536_000 })),
+      run_at: t.Optional(t.String()),
+      idempotency_key: t.Optional(t.String({ minLength: 1, maxLength: 255 })),
+      method: t.Optional(t.Union([t.Literal("GET"), t.Literal("POST")])),
+      body: t.Optional(t.Record(t.String(), t.Unknown())),
+      headers: t.Optional(t.Record(t.String(), t.String())),
+      timezone: t.Optional(t.String()),
+    }),
+    detail: { tags: ["scheduled-functions"], summary: "Schedule an idempotent one-shot delayed function invocation" },
+  }, async ({ params, body }) => {
+    const slug = normalizedScheduledFunctionSlug(body.slug);
+    if (!slug) return status(400, { error: "slug must be 1-128 alphanumeric/dash/underscore characters" });
+    if (!scheduledFunctionBodyWithinLimit(body.body)) return status(400, { error: SCHEDULE_BODY_INVALID });
+    const headers = scheduleHeaders(body.headers);
+    if (headers === null) return status(400, { error: SCHEDULE_HEADERS_INVALID });
+    if (body.timezone !== undefined && !isValidScheduleTimezone(body.timezone)) {
+      return status(400, { error: "timezone must be a valid IANA timezone identifier" });
+    }
+
+    let runAt: Date;
+    if (body.run_at) {
+      const parsed = Date.parse(body.run_at);
+      if (!Number.isFinite(parsed)) return status(400, { error: "run_at must be a valid ISO timestamp" });
+      runAt = new Date(parsed);
+    } else if (typeof body.delay_seconds === "number") {
+      runAt = new Date(Date.now() + body.delay_seconds * 1_000);
+    } else {
+      return status(400, { error: "Either delay_seconds or run_at is required" });
+    }
+
+    const result = await scheduledFunctionService.createDelayedJob({
+      ref: params.ref,
+      name: body.name,
+      slug,
+      runAt,
+      idempotencyKey: body.idempotency_key,
+      method: body.method,
+      body: body.body,
+      headers: headers ?? undefined,
+      timezone: body.timezone,
+    });
+    if (result.kind === "project_not_found") return status(404, { error: "Project not found" });
+    if (result.kind === "limit_reached") {
+      return status(429, { error: "Pending delayed jobs limit reached for project" });
+    }
+    return {
+      created: result.kind === "created",
+      deduplicated: result.kind === "deduplicated",
+      project_ref: params.ref,
+      job: result.job,
+    };
+  })
+  .delete("/delayed/:jobId", {
+    detail: { tags: ["scheduled-functions"], summary: "Cancel a pending one-shot delayed job" },
+  }, async ({ params }) => {
+    if (!SCHEDULE_ID_PATTERN.test(params.jobId)) {
+      return status(400, { error: "Delayed job ID is invalid" });
+    }
+    const deleted = await scheduledFunctionService.cancelDelayedJob(params.ref, params.jobId);
+    if (!deleted) return status(404, { error: "Delayed job not found" });
+    return { deleted: true, project_ref: params.ref, job_id: params.jobId };
   })
   .get("/:scheduleId/runs", {
     query: t.Object({ limit: t.Optional(t.String()) }),
@@ -170,6 +289,10 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       method: t.Union([t.Literal("GET"), t.Literal("POST")]),
       body: t.Optional(t.Record(t.String(), t.Unknown())),
       headers: t.Optional(t.Record(t.String(), t.String())),
+      timezone: t.Optional(t.String()),
+      misfire_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("fire_once"), t.Literal("catch_up")])),
+      misfire_grace_seconds: t.Optional(t.Integer({ minimum: 10, maximum: 86_400 })),
+      max_catch_up: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
     }),
     detail: { tags: ["scheduled-functions"], summary: "Create a scheduled function" },
   }, async ({ params, body }) => {
@@ -189,6 +312,12 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       body: input.body,
       headers: headers ?? undefined,
       enabled: true,
+      ...(input.timezone !== undefined ? { timezone: normalizeScheduleTimezone(input.timezone) } : {}),
+      ...(input.misfire_policy !== undefined ? { misfire_policy: normalizeMisfirePolicy(input.misfire_policy) } : {}),
+      ...(input.misfire_grace_seconds !== undefined
+        ? { misfire_grace_seconds: normalizeMisfireGraceSeconds(input.misfire_grace_seconds) }
+        : {}),
+      ...(input.max_catch_up !== undefined ? { max_catch_up: normalizeMaxCatchUp(input.max_catch_up) } : {}),
       created_at: now,
       updated_at: now,
     };
@@ -222,6 +351,10 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       body: t.Optional(t.Record(t.String(), t.Unknown())),
       headers: t.Optional(t.Record(t.String(), t.String())),
       enabled: t.Optional(t.Boolean()),
+      timezone: t.Optional(t.String()),
+      misfire_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("fire_once"), t.Literal("catch_up")])),
+      misfire_grace_seconds: t.Optional(t.Integer({ minimum: 10, maximum: 86_400 })),
+      max_catch_up: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
     }),
     detail: { tags: ["scheduled-functions"], summary: "Update a scheduled function" },
   }, async ({ params, body }) => {
@@ -297,4 +430,55 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
     const invocation = await scheduledFunctionWorker.triggerOnceWithRun(params.ref, target);
     if (!invocation.ok) return status(502, { error: invocation.error });
     return { triggered: true, project_ref: params.ref, schedule_id: params.scheduleId, status: invocation.status };
+  })
+  .post("/:scheduleId/backfill", {
+    body: t.Object({
+      from: t.String(),
+      to: t.String(),
+      max_runs: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
+    }),
+    detail: { tags: ["scheduled-functions"], summary: "Enqueue backfill runs for missed cron occurrences" },
+  }, async ({ params, body }) => {
+    if (!SCHEDULE_ID_PATTERN.test(params.scheduleId)) return status(400, { error: "Scheduled function ID is invalid" });
+    const fromMs = Date.parse(body.from);
+    const toMs = Date.parse(body.to);
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs < fromMs) {
+      return status(400, { error: "from and to must be valid ISO timestamps with to >= from" });
+    }
+    const project = await projectRepository.findByRef(params.ref);
+    if (!project) return status(404, { error: "Project not found" });
+    const target = scheduledFunctionsFromProjectConfig(project.config)
+      .find((schedule) => schedule.id === params.scheduleId);
+    if (!target) return status(404, { error: "Scheduled function not found" });
+
+    const timezone = normalizeScheduleTimezone(target.timezone);
+    const occurrences = listScheduledRunsBetween(
+      target.cron,
+      new Date(fromMs),
+      new Date(toMs),
+      timezone,
+      body.max_runs ?? 20,
+    );
+    let enqueued = 0;
+    let duplicates = 0;
+    for (const scheduledFor of occurrences) {
+      const outcome = await enqueueScheduledFunctionRun({
+        ref: params.ref,
+        scheduleId: target.id,
+        scheduleName: target.name,
+        scheduledFor,
+        triggerSource: "backfill",
+        timezone,
+      });
+      if (outcome.kind === "enqueued") enqueued += 1;
+      else if (outcome.kind === "duplicate") duplicates += 1;
+    }
+    return {
+      project_ref: params.ref,
+      schedule_id: params.scheduleId,
+      timezone,
+      matched: occurrences.length,
+      enqueued,
+      duplicates,
+    };
   });

@@ -20,8 +20,9 @@ export const databaseWrapperRoutes = new Elysia({ prefix: "/v1/projects/:ref/dat
       schema_name: t.Optional(t.String({ maxLength: 63 })),
       credential: t.String({ minLength: 1, maxLength: 64 * 1024 }),
       api_version: t.Optional(t.String({ maxLength: 64 })),
+      credential_source: t.Optional(t.Union([t.Literal("kms"), t.Literal("vault")])),
     }),
-    detail: { tags: ["projects", "database", "wrappers"], summary: "Configure a Vault-backed Stripe or MongoDB wrapper" },
+    detail: { tags: ["projects", "database", "wrappers"], summary: "Configure a KMS- or Vault-backed Stripe or MongoDB wrapper" },
   }, async ({ params, body, request, set }) => {
     const authError = await requireProjectOrAdminAuth(request, params.ref);
     if (authError) return authResponse(authError, set);

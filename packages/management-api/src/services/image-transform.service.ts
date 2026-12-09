@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { config } from "../config";
+import { safeOutboundFetch } from "../utils/outbound-http";
 
 export type ImageTransformQuery = Record<string, unknown>;
 
@@ -47,9 +48,9 @@ const SUPPORTED_QUERY_KEYS = new Set([
     "extend", "extend_aspect_ratio",
     "resize_filter", "resizing_algorithm", "resizing_type",
     "min_width", "min_height", "auto_rotate",
-    "video_thumbnail_second",
     "adjust", "gamma", "monochrome", "duotone", "colorize",
     "unsharp_masking", "hue", "modulate", "bitdepth",
+    "video_thumbnail_second", "vts",
     "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
     "text_width", "text_align", "text_justify", "text_wrap",
     "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
@@ -141,8 +142,8 @@ function outputMimeType(format: string | null, sourceContentType?: string): stri
 
 /**
  * The native service implements the Supabase-compatible resize/format/quality
- * path. Parameters it does not implement (imgproxy-style knobs such as
- * `no_upscale` or `bitdepth`) are dropped so a transform degrades gracefully
+ * path and imgproxy-style filters. Unimplemented Pro-only parameters (such as
+ * `blurhash` or `thumbhash`) are dropped so a transform degrades gracefully
  * instead of failing the whole request. Values that are supported but invalid
  * still fail fast.
  */
@@ -176,6 +177,31 @@ export function assertSupportedImageTransform(query: ImageTransformQuery): void 
         const quality = Number(qualityRaw);
         if (!Number.isInteger(quality) || quality < 0 || quality > 100) {
             throw new ImageTransformRequestError("quality must be an integer from 0 to 100");
+        }
+    }
+
+    const bitdepthRaw = queryString(query, "bitdepth");
+    if (bitdepthRaw !== undefined) {
+        const depth = Number(bitdepthRaw);
+        if (!Number.isInteger(depth) || depth < 1 || depth > 8) {
+            throw new ImageTransformRequestError("bitdepth must be an integer from 1 to 8");
+        }
+    }
+
+    const hueRaw = queryString(query, "hue");
+    if (hueRaw !== undefined) {
+        const hue = Number(hueRaw);
+        if (!Number.isFinite(hue)) {
+            throw new ImageTransformRequestError("hue must be a finite number");
+        }
+    }
+
+    for (const key of ["video_thumbnail_second", "vts"] as const) {
+        const raw = queryString(query, key);
+        if (raw === undefined) continue;
+        const second = Number(raw);
+        if (!Number.isFinite(second) || second < 0) {
+            throw new ImageTransformRequestError("video_thumbnail_second must be a non-negative number");
         }
     }
 
@@ -333,6 +359,10 @@ export function buildImageTransformRequest(
         const value = queryString(query, key);
         if (value !== undefined) filters.push(filter(key, [value]));
     }
+    const videoSecond = queryString(query, "video_thumbnail_second") ?? queryString(query, "vts");
+    if (videoSecond !== undefined) {
+        filters.push(filter("vts", [videoSecond]));
+    }
     for (const stripKey of ["strip_metadata", "strip_icc", "strip_exif"] as const) {
         if (enabled(query, stripKey)) filters.push(filter(stripKey, ["1"]));
     }
@@ -383,7 +413,12 @@ export function buildImageTransformRequest(
 async function resolveWatermarkImage(query: ImageTransformQuery): Promise<Uint8Array | undefined> {
     const url = queryString(query, "image") || queryString(query, "wm_image");
     if (!url) return undefined;
-    const response = await fetch(url);
+    const response = await safeOutboundFetch(url, {
+        signal: AbortSignal.timeout(10_000),
+    }, {
+        maxResponseBytes: MAX_WATERMARK_BYTES,
+        maxRedirects: 3,
+    });
     if (!response.ok) {
         throw new ImageTransformRequestError("Watermark image could not be downloaded");
     }
@@ -402,13 +437,11 @@ export async function runImageTransformWithRequest(
 ): Promise<{ request: ImageTransformRequest; response: Response }> {
     const request = buildImageTransformRequest(query, operation, options.accept);
     const watermarkImage = options.watermarkImage ?? await resolveWatermarkImage(query);
-    const videoSecond = queryString(query, "video_thumbnail_second");
     const response = await fetch(`${IMAGE_TRANSFORM_URL}${request.path}`, {
         method: "POST",
         headers: {
             "Content-Type": source.contentType,
             ...(options.accept ? { Accept: options.accept } : {}),
-            ...(videoSecond !== undefined ? { "X-SupaCloud-Video-Second": videoSecond } : {}),
             ...(watermarkImage ? { "X-SupaCloud-Watermark-Image": Buffer.from(watermarkImage).toString("base64") } : {}),
         },
         body: source.bytes,
@@ -426,6 +459,55 @@ export async function runImageTransform(
 
 export async function checkImageTransformHealth(): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/healthcheck`);
+}
+
+export async function runPdfMetaTransform(bytes: Uint8Array): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/meta`, {
+        method: "POST",
+        headers: { "Content-Type": "application/pdf" },
+        body: bytes as unknown as BodyInit,
+    });
+}
+
+export async function runPdfPageTransform(
+    bytes: Uint8Array,
+    page: number,
+    dpi: number,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/page/${page}?dpi=${dpi}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/pdf" },
+        body: bytes as unknown as BodyInit,
+    });
+}
+
+export async function runVideoMetaTransform(
+    bytes: Uint8Array,
+    contentType = "video/mp4",
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/meta`, {
+        method: "POST",
+        headers: { "Content-Type": contentType },
+        body: bytes as unknown as BodyInit,
+    });
+}
+
+export async function runVideoFrameTransform(
+    bytes: Uint8Array,
+    contentType: string,
+    second: number,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/frame?second=${encodeURIComponent(String(second))}`, {
+        method: "POST",
+        headers: {
+            "Content-Type": contentType,
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
+        body: bytes as unknown as BodyInit,
+    });
 }
 
 export function imageTransformOutputContentType(

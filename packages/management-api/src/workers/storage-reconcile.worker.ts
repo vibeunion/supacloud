@@ -63,10 +63,11 @@ async function reconcileProject(
     let bucketDirs: string[];
     try {
         const entries = await fs.readdir(projectRoot, { withFileTypes: true });
+        const internalBuckets = new Set([".supacloud_versions", ".supacloud_sidecars", ".supacloud_quarantine"]);
         bucketDirs = entries
             .filter(e => e.isDirectory())
             .map(e => e.name)
-            .filter(name => name !== ".supacloud_versions");
+            .filter(name => !internalBuckets.has(name));
     } catch (e) {
         logger.warn(`[StorageReconcile] Cannot list buckets for ${ref}:`, {
             error: e instanceof Error ? e.message : String(e),

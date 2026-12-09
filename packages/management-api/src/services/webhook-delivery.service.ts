@@ -5,6 +5,7 @@ import { ConflictError, NotFoundError, ValidationError } from "../utils/errors";
 import { isLogDrainUrlSafeForFetch, validateLogDrainUrl } from "../routes/log-drains";
 import { redactAuditValue } from "./audit.service";
 import { safeOutboundFetch } from "../utils/outbound-http";
+import { egressProxyService } from "./egress-proxy.service";
 import {
   readManagedControlSecret,
   removeManagedControlSecret,
@@ -736,13 +737,19 @@ async function deliverRequest(
   if (claimed.replay_of_delivery_id) {
     headers["X-SupaCloud-Replay-Of"] = claimed.replay_of_delivery_id;
   }
-  return fetchImpl(claimed.url, {
+  const init: RequestInit = {
     method: "POST",
     headers,
     body: request.body,
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),
-  });
+  };
+  if (fetchImpl === safeOutboundFetch) {
+    return egressProxyService.fetch(claimed.project_ref, "webhook", claimed.url, init, {
+      maxRedirects: 0,
+    });
+  }
+  return fetchImpl(claimed.url, init);
 }
 
 async function completedAttempt(request: DeliveryRequest, response: Response): Promise<DeliveryAttempt> {
@@ -763,6 +770,8 @@ async function sendDelivery(
   const request = deliveryRequest(claimed, deliveryId);
   try {
     if (!(await isLogDrainUrlSafeForFetch(claimed.url))) throw new Error("webhook url is not allowed");
+    const policyEval = await egressProxyService.evaluateUrl(claimed.project_ref, "webhook", claimed.url);
+    if (!policyEval.allowed) throw new Error(policyEval.reason);
     return completedAttempt(request, await deliverRequest(claimed, deliveryId, request, fetchImpl));
   } catch (error: unknown) {
     return failedAttempt(request, error);

@@ -247,8 +247,9 @@ async function detectFrontend(projectDir: string): Promise<{ hasFrontend: boolea
         }
     }
 
-    const pkgRaw = await safeReadText(join(projectDir, "package.json"));
-    if (pkgRaw) {
+    for (const pkgCandidate of [join(projectDir, "package.json"), join(projectDir, "web", "package.json")]) {
+        const pkgRaw = await safeReadText(pkgCandidate);
+        if (!pkgRaw) continue;
         try {
             const pkg = JSON.parse(pkgRaw) as {
                 dependencies?: Record<string, string>;
@@ -257,7 +258,10 @@ async function detectFrontend(projectDir: string): Promise<{ hasFrontend: boolea
             const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
             const frontendIndicators = ["vite", "react", "next", "svelte", "@sveltejs/kit", "nuxt", "astro", "vue"];
             if (frontendIndicators.some((dep) => dep in allDeps)) {
-                return { hasFrontend: true, frontendRoot: "." };
+                return {
+                    hasFrontend: true,
+                    frontendRoot: pkgCandidate.includes(`${join("web", "package.json")}`) ? "web" : ".",
+                };
             }
         } catch {
             // ignore invalid package.json
@@ -349,10 +353,21 @@ export async function runHostedCompatPreflight(options: {
 
     // 3. Frontend & env service_role leak scan
     const frontendScanTargets: string[] = [];
-    for (const dirName of ["src", "app", "pages", "public"]) {
+    for (const dirName of ["src", "app", "pages", "public", "web"]) {
         frontendScanTargets.push(...(await collectSourceFiles(join(projectDir, dirName), 5)));
     }
-    for (const topFile of ["index.html", "supacloud.json", "supacloud.jsonc", ".env", ".env.local", ".env.production"]) {
+    for (const topFile of [
+        "index.html",
+        "web/index.html",
+        "supacloud.json",
+        "supacloud.jsonc",
+        ".env",
+        ".env.local",
+        ".env.production",
+        "web/.env",
+        "web/.env.local",
+        "web/.env.production",
+    ]) {
         const candidate = join(projectDir, topFile);
         const info = await lstat(candidate).catch(() => null);
         if (info?.isFile() && !info.isSymbolicLink()) {
@@ -427,7 +442,7 @@ export async function runHostedCompatPreflight(options: {
                 const summary = (await res.json()) as { missingRlsTables?: unknown };
                 if (Array.isArray(summary.missingRlsTables)) {
                     for (const tableName of summary.missingRlsTables) {
-                        if (typeof tableName !== "string") continue;
+                        if (typeof tableName !== "string" || tableName === "public.supacloud_pgredis_kv") continue;
                         if (findings.some((f) => f.code === "migration_rls_missing" && f.message.includes(tableName))) {
                             continue;
                         }

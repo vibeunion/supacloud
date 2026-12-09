@@ -17,6 +17,7 @@ on:
     paths:
       - "crates/**"
       - "rust-toolchain.toml"
+      - "scripts/build_supacloud_image.sh"
       - "scripts/build_supacloud_jit_gateway.sh"
       - "scripts/build_supacloud_realtime_gateway.sh"
       - ".github/workflows/rust.yml"
@@ -48,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [image-core, runtime-core, jit-gateway, realtime-gateway]
+        crate: [image-core, image-gateway, runtime-core, jit-gateway, realtime-gateway]
 
     steps:
       - name: Checkout code
@@ -103,3 +104,10 @@ jobs:
         if: matrix.crate != 'runtime-core'
         working-directory: crates/${{ matrix.crate }}
         run: cargo build --release --locked
+
+      - name: Lint and test ONNX variant
+        if: matrix.crate == 'image-gateway'
+        working-directory: crates/image-gateway
+        run: |
+          cargo clippy --all-targets --locked --features onnx -- -D warnings
+          cargo test --locked --features onnx

@@ -50,11 +50,21 @@ describe("image transform request", () => {
         expect(request.path).toBe("/64x0/filters:format(webp):quality(80)/");
     });
 
-    test("hue, modulate and bitdepth map to filter segments", () => {
-        const request = buildImageTransformRequest({ hue: "90", modulate: "1.2,0.8,45", bitdepth: "4" });
+    test("hue, modulate, bitdepth and video_thumbnail_second map to filter segments and validate bounds", () => {
+        const request = buildImageTransformRequest({
+            hue: "90",
+            modulate: "1.2,0.8,45",
+            bitdepth: "4",
+            video_thumbnail_second: "1.5",
+        });
         expect(request.path).toContain("hue(90)");
         expect(decodeURIComponent(request.path)).toContain("modulate(1.2,0.8,45)");
         expect(request.path).toContain("bitdepth(4)");
+        expect(request.path).toContain("vts(1.5)");
+
+        expect(() => buildImageTransformRequest({ bitdepth: "9" })).toThrow(/bitdepth/i);
+        expect(() => buildImageTransformRequest({ hue: "not-a-number" })).toThrow(/hue/i);
+        expect(() => buildImageTransformRequest({ vts: "-1" })).toThrow(/video_thumbnail_second/i);
     });
 
     test("format=origin degrades to the negotiated default instead of failing", () => {

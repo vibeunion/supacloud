@@ -42,6 +42,8 @@ export interface GraphqlAllowedOperation {
 export interface GraphqlOptions {
   /** true requires the extension at startup; false disables the endpoint; omitted auto-detects. */
   enabled?: boolean
+  /** Allow HTTP GET GraphQL read queries via URL query parameters (default false). */
+  allowGet?: boolean
   /** Restrict requests to the compiler-emitted operation manifest. */
   allowlist?: 'off' | 'enforce'
   /** Operations accepted when {@link allowlist} is `enforce`. */
@@ -69,12 +71,14 @@ export class GraphqlHandler {
   readonly maxBytes: number
   readonly timeoutMs: number
   readonly slowQueryThresholdMs: number
+  private readonly allowGet: boolean
   private readonly allowlist: 'off' | 'enforce'
   private readonly allowedOperations: readonly GraphqlAllowedOperation[]
   private readonly dbPreRequest: string | undefined
   private readonly onRequest: GraphqlOptions['onRequest']
 
   constructor(private db: Database, private capability: GraphqlCapability, options: GraphqlOptions = {}, private schemas = ['public']) {
+    this.allowGet = options.allowGet === true
     this.allowlist = options.allowlist ?? 'off'
     this.allowedOperations = normalizeAllowedOperations(options.allowedOperations ?? [])
     this.dbPreRequest = options.dbPreRequest ? normalizePreRequestProc(options.dbPreRequest) : undefined
@@ -103,13 +107,44 @@ export class GraphqlHandler {
           extensions: { code: this.capability.reason ?? 'GRAPHQL_DISABLED' } }],
       }))
     }
-    if (request.method !== 'POST') return finish(response(405, { errors: [{ message: 'Use POST for GraphQL requests.' }] }, { allow: 'POST' }))
+    const method = request.method.toUpperCase()
+    if (method !== 'POST' && !(this.allowGet && method === 'GET')) {
+      return finish(response(405, { errors: [{ message: this.allowGet ? 'Use GET or POST for GraphQL requests.' : 'Use POST for GraphQL requests.' }] }, { allow: this.allowGet ? 'GET, POST' : 'POST' }))
+    }
     try {
-      if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
-        throw new ApiError(415, { message: 'GraphQL requests require application/json' })
+      let body: Record<string, unknown>
+      if (method === 'GET') {
+        const url = new URL(request.url)
+        if (url.search.length > this.maxBytes) {
+          throw new ApiError(413, { message: 'GraphQL request too large' })
+        }
+        const rawQuery = url.searchParams.get('query')
+        const rawOpName = url.searchParams.get('operationName')
+        const rawVariables = url.searchParams.get('variables')
+        const rawExtensions = url.searchParams.get('extensions')
+        let parsedVariables: unknown
+        let parsedExtensions: unknown
+        try {
+          if (rawVariables !== null && rawVariables.trim() !== '') parsedVariables = JSON.parse(rawVariables)
+          if (rawExtensions !== null && rawExtensions.trim() !== '') parsedExtensions = JSON.parse(rawExtensions)
+        } catch {
+          throw new ApiError(400, { message: 'Invalid GraphQL request' })
+        }
+        body = {
+          ...(rawQuery !== null ? { query: rawQuery } : {}),
+          ...(rawOpName !== null ? { operationName: rawOpName } : {}),
+          ...(parsedVariables !== undefined ? { variables: parsedVariables } : {}),
+          ...(parsedExtensions !== undefined ? { extensions: parsedExtensions } : {}),
+        }
+      } else {
+        if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+          throw new ApiError(415, { message: 'GraphQL requests require application/json' })
+        }
+        const parsed: unknown = JSON.parse(await boundedBody(request, this.maxBytes))
+        if (!isObject(parsed)) throw new ApiError(400, { message: 'Invalid GraphQL request' })
+        body = parsed
       }
-      const body: unknown = JSON.parse(await boundedBody(request, this.maxBytes))
-      if (!isObject(body) ||
+      if (
         (body["query"] !== undefined && (typeof body["query"] !== 'string' || !body["query"].trim())) ||
         (body["variables"] != null && !isObject(body["variables"])) ||
         (body["extensions"] != null && !isObject(body["extensions"])) ||

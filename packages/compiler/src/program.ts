@@ -156,12 +156,29 @@ function openIncrementalProgramSession(
  * down. A live server holds the process open, so a CLI child never exits and
  * the test's kill timer reports SIGTERM (143).
  */
-const retainedSessions = new Map<string, IncrementalProgramSession>();
+interface RetainedSessionEntry {
+  readonly key: string;
+  readonly session: IncrementalProgramSession;
+  readonly wrapper: IncrementalProgramSession;
+  activeUses: number;
+}
+
+const retainedSessions = new Map<string, RetainedSessionEntry>();
 const RETAINED_SESSION_LIMIT = 2;
 const RETAINED_SESSION_IDLE_MS = 200;
 let typeServerUsers = 0;
 let closeGeneration = 0;
 let idleClose: ReturnType<typeof setTimeout> | undefined;
+
+async function trimIdleRetainedSessions(): Promise<void> {
+  if (typeServerUsers > 0 || retainedSessions.size <= RETAINED_SESSION_LIMIT) return;
+  for (const [key, entry] of [...retainedSessions.entries()]) {
+    if (retainedSessions.size <= RETAINED_SESSION_LIMIT) break;
+    if (entry.activeUses > 0) continue;
+    retainedSessions.delete(key);
+    await entry.session.reset();
+  }
+}
 
 /** Holds retained servers for the whole compile, including work after the snapshot update. */
 export async function retainTypeServers<T>(run: () => Promise<T>): Promise<T> {
@@ -185,6 +202,7 @@ function beginTypeServerUse(): void {
 function endTypeServerUse(): void {
   typeServerUsers = Math.max(0, typeServerUsers - 1);
   if (typeServerUsers > 0) return;
+  void trimIdleRetainedSessions();
   const generation = closeGeneration;
   idleClose = setTimeout(() => {
     idleClose = undefined;
@@ -194,22 +212,38 @@ function endTypeServerUse(): void {
 }
 
 async function closeRetainedSessions(generation: number): Promise<void> {
-  for (const session of retainedSessions.values()) {
+  for (const entry of [...retainedSessions.values()]) {
     if (generation !== closeGeneration || typeServerUsers > 0) return;
-    await session.reset();
+    if (entry.activeUses > 0) continue;
+    await entry.session.reset();
   }
 }
 
-function trackRetainedSession(session: IncrementalProgramSession): IncrementalProgramSession {
+function trackRetainedSession(
+  rawSession: IncrementalProgramSession,
+  getEntry: () => RetainedSessionEntry,
+): IncrementalProgramSession {
+  const runTracked = async <T>(op: () => Promise<T>): Promise<T> => {
+    const entry = getEntry();
+    entry.activeUses++;
+    try {
+      return await op();
+    } finally {
+      entry.activeUses = Math.max(0, entry.activeUses - 1);
+      if (entry.activeUses === 0) {
+        void trimIdleRetainedSessions();
+      }
+    }
+  };
   return {
-    getProgram: () => session.getProgram(),
-    getTypeChecker: () => session.getTypeChecker(),
-    getTraits: () => session.getTraits(),
-    update: (rootNames, changedPaths) => retainTypeServers(() => session.update(rootNames, changedPaths)),
-    getDiagnostics: () => retainTypeServers(() => session.getDiagnostics()),
-    emit: () => retainTypeServers(() => session.emit()),
-    reset: () => session.reset(),
-    async [Symbol.asyncDispose]() { await session[Symbol.asyncDispose](); },
+    getProgram: () => rawSession.getProgram(),
+    getTypeChecker: () => rawSession.getTypeChecker(),
+    getTraits: () => rawSession.getTraits(),
+    update: (rootNames, changedPaths) => retainTypeServers(() => runTracked(() => rawSession.update(rootNames, changedPaths))),
+    getDiagnostics: () => retainTypeServers(() => runTracked(() => rawSession.getDiagnostics())),
+    emit: () => retainTypeServers(() => runTracked(() => rawSession.emit())),
+    reset: () => rawSession.reset(),
+    async [Symbol.asyncDispose]() { await rawSession[Symbol.asyncDispose](); },
   };
 }
 
@@ -226,18 +260,18 @@ export async function acquireIncrementalProgramSession(
   if (retained) {
     retainedSessions.delete(key);
     retainedSessions.set(key, retained);
-    return retained;
+    return retained.wrapper;
   }
-  while (retainedSessions.size >= RETAINED_SESSION_LIMIT) {
-    const oldest = retainedSessions.keys().next().value;
-    if (oldest === undefined) break;
-    const session = retainedSessions.get(oldest);
-    retainedSessions.delete(oldest);
-    await session?.reset();
-  }
-  const session = trackRetainedSession(openIncrementalProgramSession(root, { ...options, cwd }));
-  retainedSessions.set(key, session);
-  return session;
+  await trimIdleRetainedSessions();
+  const rawSession = openIncrementalProgramSession(root, { ...options, cwd });
+  const entry: RetainedSessionEntry = {
+    key,
+    session: rawSession,
+    wrapper: trackRetainedSession(rawSession, () => entry),
+    activeUses: 0,
+  };
+  retainedSessions.set(key, entry);
+  return entry.wrapper;
 }
 
 function stableOptionsKey(options: ts.CompilerOptions): string {

@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# SupaCloud Multi-Role Host & Platform Services Acceptance Check
+# Verifies live Linux host runtime state (systemd split units, worker probe,
+# distributed governance store, sandbox/browser/ffmpeg/clamd capabilities,
+# and native Rust Realtime Gateway CRDT/Shape gauges).
+#
+# Note: This is a live-host verification script; local unit tests do NOT
+# replace running this against a deployed multi-role host.
+
+set -euo pipefail
+
+API_BASE_URL="${API_BASE_URL:-http://127.0.0.1:8080}"
+WORKER_HEALTH_URL="${WORKER_HEALTH_URL:-http://127.0.0.1:9099}"
+REALTIME_GATEWAY_URL="${REALTIME_GATEWAY_URL:-http://127.0.0.1:4000}"
+PROJECT_REF="${PROJECT_REF:-default}"
+MASTER_TOKEN="${MASTER_TOKEN:-}"
+CHECK_SYSTEMD="${CHECK_SYSTEMD:-true}"
+
+PASS_COUNT=0
+WARN_COUNT=0
+FAIL_COUNT=0
+
+log_pass() {
+  PASS_COUNT=$((PASS_COUNT + 1))
+  printf '[PASS] %s\n' "$1"
+}
+
+log_warn() {
+  WARN_COUNT=$((WARN_COUNT + 1))
+  printf '[WARN] %s\n' "$1"
+}
+
+log_fail() {
+  FAIL_COUNT=$((FAIL_COUNT + 1))
+  printf '[FAIL] %s\n' "$1" >&2
+}
+
+printf '=== SupaCloud Multi-Role Host Verification (%s) ===\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf 'API_BASE_URL=%s WORKER_HEALTH_URL=%s REALTIME_GATEWAY_URL=%s PROJECT_REF=%s\n\n' \
+  "$API_BASE_URL" "$WORKER_HEALTH_URL" "$REALTIME_GATEWAY_URL" "$PROJECT_REF"
+
+# 1. Systemd dual-role units
+if [[ "$CHECK_SYSTEMD" == "true" ]]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    for unit in supacloud-api.service supacloud-worker.service; do
+      if systemctl is-active --quiet "$unit"; then
+        log_pass "systemd unit active: $unit"
+      else
+        log_fail "systemd unit not active: $unit"
+      fi
+    done
+  else
+    log_warn "systemctl not installed on this host; skipping systemd unit checks"
+  fi
+else
+  log_warn "CHECK_SYSTEMD=$CHECK_SYSTEMD; skipping systemd unit checks"
+fi
+
+# 2. Worker standalone readiness & role probe
+if worker_health="$(curl -fsS --max-time 5 "${WORKER_HEALTH_URL%/}/health" 2>/dev/null)"; then
+  if echo "$worker_health" | grep -q '"role":"worker"'; then
+    log_pass "Worker probe healthy and reporting role=worker (${WORKER_HEALTH_URL%/}/health)"
+  else
+    log_warn "Worker probe reachable but unexpected payload: $worker_health"
+  fi
+else
+  log_fail "Worker health endpoint unreachable: ${WORKER_HEALTH_URL%/}/health"
+fi
+
+if curl -fsS --max-time 5 "${WORKER_HEALTH_URL%/}/ready" >/dev/null 2>&1; then
+  log_pass "Worker readiness endpoint returned 200 (${WORKER_HEALTH_URL%/}/ready)"
+else
+  log_fail "Worker readiness endpoint failed: ${WORKER_HEALTH_URL%/}/ready"
+fi
+
+# 3. Management API overview & distributed governance convergence
+if [[ -n "$MASTER_TOKEN" ]]; then
+  if overview_json="$(curl -fsS --max-time 8 \
+    -H "Authorization: Bearer ${MASTER_TOKEN}" \
+    "${API_BASE_URL%/}/v1/projects/${PROJECT_REF}/platform-governance/overview" 2>/dev/null)"; then
+    if echo "$overview_json" | grep -q '"process_role"'; then
+      log_pass "Management API governance overview reachable for project=$PROJECT_REF"
+    else
+      log_fail "Management API governance overview missing process_role: $overview_json"
+    fi
+  else
+    log_fail "Failed to query ${API_BASE_URL%/}/v1/projects/${PROJECT_REF}/platform-governance/overview"
+  fi
+
+  if sandbox_json="$(curl -fsS --max-time 8 \
+    -H "Authorization: Bearer ${MASTER_TOKEN}" \
+    "${API_BASE_URL%/}/v1/projects/${PROJECT_REF}/sandbox/status" 2>/dev/null)"; then
+    log_pass "Sandbox status endpoint reachable: $sandbox_json"
+  else
+    log_warn "Sandbox status endpoint unreachable or disabled for project=$PROJECT_REF"
+  fi
+else
+  log_warn "MASTER_TOKEN not set; skipping authenticated Management API governance/sandbox probes"
+fi
+
+# 4. Native Rust Realtime Gateway healthcheck & CRDT/Shape Prometheus gauges
+if rt_health="$(curl -fsS --max-time 5 "${REALTIME_GATEWAY_URL%/}/healthcheck" 2>/dev/null)"; then
+  if echo "$rt_health" | grep -q 'supacloud-realtime-gateway/rust'; then
+    log_pass "Native Rust Realtime Gateway healthy (${REALTIME_GATEWAY_URL%/}/healthcheck)"
+  else
+    log_fail "Unexpected Realtime Gateway engine payload: $rt_health"
+  fi
+else
+  log_fail "Realtime Gateway unreachable: ${REALTIME_GATEWAY_URL%/}/healthcheck"
+fi
+
+if rt_metrics="$(curl -fsS --max-time 5 "${REALTIME_GATEWAY_URL%/}/metrics" 2>/dev/null)"; then
+  if echo "$rt_metrics" | grep -q 'supacloud_realtime_crdt_rooms' \
+    && echo "$rt_metrics" | grep -q 'supacloud_realtime_shape_streams'; then
+    log_pass "Realtime Gateway exposes CRDT room & Shape stream Prometheus gauges"
+  else
+    log_fail "Realtime Gateway /metrics missing crdt_rooms or shape_streams gauges"
+  fi
+else
+  log_fail "Failed to scrape Realtime Gateway metrics: ${REALTIME_GATEWAY_URL%/}/metrics"
+fi
+
+# 5. Host media/browser/antivirus binary readiness
+for bin in ffmpeg python3 node; do
+  if command -v "$bin" >/dev/null 2>&1; then
+    log_pass "Host binary present: $bin ($(command -v "$bin"))"
+  else
+    log_warn "Host binary missing: $bin"
+  fi
+done
+
+if command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1; then
+  log_pass "Headless Chromium/Chrome binary available for Browser Pool"
+else
+  log_warn "No Chromium/Chrome binary detected in PATH"
+fi
+
+if [[ -S /var/run/clamav/clamd.ctl ]] || [[ -S /run/clamav/clamd.ctl ]] || command -v clamdscan >/dev/null 2>&1; then
+  log_pass "ClamAV scanner available"
+else
+  log_warn "ClamAV socket/clamdscan not detected (heuristic magic-byte & ZIP bomb checks still active)"
+fi
+
+printf '\n=== Summary: PASS=%d WARN=%d FAIL=%d ===\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT"
+if [[ "$FAIL_COUNT" -gt 0 ]]; then
+  exit 1
+fi

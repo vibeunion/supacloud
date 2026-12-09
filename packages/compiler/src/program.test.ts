@@ -249,4 +249,26 @@ const { execute } = command;`]]),
     expect(diagnostics.map(item => item.code)).toEqual(["command-executor-bypass", "command-executor-bypass"]);
   });
 
+  test("does not evict active retained sessions when compiling 3 projects concurrently", async () => {
+    const { retainTypeServers } = await import("./program");
+    const projectDirs = await Promise.all([
+      fixture({ "src/a.ts": "export const a = 1;\n" }),
+      fixture({ "src/b.ts": "export const b = 2;\n" }),
+      fixture({ "src/c.ts": "export const c = 3;\n" }),
+    ]);
+
+    const results = await Promise.all(
+      projectDirs.map((dir, index) =>
+        retainTypeServers(async () => {
+          const session = await acquireIncrementalProgramSession(dir, "concurrent-test");
+          const entry = join(dir, "src", `${["a", "b", "c"][index]}.ts`);
+          await session.update([entry]);
+          const diags = await session.getDiagnostics();
+          return { dir, diagsCount: diags.length };
+        }),
+      ),
+    );
+    expect(results.map((r) => r.diagsCount)).toEqual([0, 0, 0]);
+  });
+
 });

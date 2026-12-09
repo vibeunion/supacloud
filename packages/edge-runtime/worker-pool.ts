@@ -11,7 +11,11 @@ import { tmpdir } from "os";
 import path from "path";
 import { resolveEdgeFetchTlsPolicy } from "./fetch-tls-policy";
 import type { EdgeFetchTlsPolicy } from "./fetch-tls-policy";
-import type { PgredisRuntimeBindingConfig } from "./internal-bindings";
+import type {
+  PgredisRuntimeBindingConfig,
+  PlatformRuntimeBindingConfig,
+} from "./internal-bindings";
+import type { EdgeProjectEgressPolicy } from "./outbound-egress-policy";
 import type { EmittedTraceSpan } from "./otlp-exporter";
 import { EMBEDDED_WORKER_HASH, EMBEDDED_WORKER_SOURCE } from "./generated/embedded-worker";
 import { assertCanonicalPositiveFunctionVersion } from "./function-version";
@@ -55,6 +59,8 @@ interface DispatchOptions {
   bytecode?: "off" | "auto" | "required";
   env: Record<string, string>;
   internalBindings?: Omit<PgredisRuntimeBindingConfig, "signal">;
+  platformBindings?: Omit<PlatformRuntimeBindingConfig, "signal">;
+  egressPolicy?: EdgeProjectEgressPolicy;
   request: Request;
   cancelKey?: string;
   signal?: AbortSignal;
@@ -1207,7 +1213,10 @@ export class WorkerPool {
         artifactSha256: opts.artifactSha256, bytecode: opts.bytecode,
         bytecodeArtifact: functionBytecodeCache.lookup(opts), env: opts.env,
         maxHeapBytes: this.heapBudget(opts.limits),
-        internalBindings: opts.internalBindings, tlsPolicy,
+        internalBindings: opts.internalBindings,
+        platformBindings: opts.platformBindings,
+        egressPolicy: opts.egressPolicy,
+        tlsPolicy,
         url: opts.request.url, method: opts.request.method, headers, body,
       }, body ? [body] : []);
       body = null;

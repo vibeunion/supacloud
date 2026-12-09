@@ -1,14 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn, type Subprocess } from "bun";
+import { spawn } from "bun";
+import { startImageGateway, type ImageGatewayHandle } from "../helpers/image-gateway";
 
 const repoRoot = join(import.meta.dir, "../../../..");
-const apiRoot = join(repoRoot, "packages/management-api");
-const serviceEntry = join(apiRoot, "src/image-service/main.ts");
 const readRepoFile = (relativePath: string) => readFileSync(join(repoRoot, relativePath), "utf8");
-const nativeModuleAvailable = existsSync(join(apiRoot, "node_modules/@napi-rs/image"));
-const serviceAvailable = existsSync(serviceEntry) && nativeModuleAvailable;
 
 test("config.env does not deploy imagor", () => {
   const template = readRepoFile("config.env");
@@ -27,18 +24,16 @@ test("config.env exposes imgproxy signature settings", () => {
   expect(template).toContain("IMGPROXY_SECRET");
 });
 
-test("install.sh deploys the native image service without an imagor fallback", () => {
+test("install.sh deploys the Rust image gateway without an imagor fallback", () => {
   const installer = readRepoFile("install.sh");
   expect(installer).toContain("install_image_service_binary()");
   expect(installer).toContain("deploy_image_service()");
   expect(installer).toContain("supacloud-image.service");
   expect(installer).toContain("scripts/build_supacloud_image.sh");
+  expect(installer).toContain("crates/image-gateway/target/release/supacloud-image");
   expect(installer).toContain("IMGPROXY_KEY");
   expect(installer).toContain("IMGPROXY_SALT");
   expect(installer).toContain("IMGPROXY_ALLOWED_SOURCES");
-  expect(installer).not.toContain("crates/image-service");
-  expect(installer).not.toContain("install_rust_image_binary");
-  expect(installer).not.toContain("deploy_rust_image_service");
   expect(installer).not.toContain("--name supacloud-imagor");
   expect(installer).not.toContain("IMAGOR_IMAGE");
 });
@@ -54,90 +49,62 @@ test("supacloud-image systemd unit has sandboxing and memory limits", () => {
   expect(unit).toContain("MemoryMax=1G");
 });
 
-test("scripts/build_supacloud_image.sh compiles the Bun service", () => {
+test("scripts/build_supacloud_image.sh compiles the Rust gateway", () => {
   const buildScript = readRepoFile("scripts/build_supacloud_image.sh");
-  expect(buildScript).toContain("packages/management-api");
-  expect(buildScript).toContain("bun build src/image-service/main.ts");
-  expect(buildScript).toContain("--compile");
-  expect(buildScript).not.toContain("cargo build");
+  expect(buildScript).toContain("crates/image-gateway");
+  expect(buildScript).toContain("cargo build --release --locked");
+  expect(buildScript).not.toContain("bun build src/image-service/main.ts");
+  expect(buildScript).not.toContain("@napi-rs/image");
 });
 
-test("scripts/build_supacloud_image.sh supports explicit cross-build targets", () => {
+test("scripts/build_supacloud_image.sh supports explicit cross-build targets and onnx variants", () => {
   const buildScript = readRepoFile("scripts/build_supacloud_image.sh");
   expect(buildScript).toContain("--target");
   expect(buildScript).toContain("--outfile");
+  expect(buildScript).toContain("--onnx");
+  expect(buildScript).toContain("--all");
   expect(buildScript).toContain("SUPACLOUD_IMAGE_TARGET");
-  expect(buildScript).toContain("@napi-rs/image-linux-arm64-gnu");
+  expect(buildScript).toContain("x86_64-unknown-linux-gnu");
+  expect(buildScript).toContain("aarch64-unknown-linux-gnu");
 });
 
-// A valid 2x2 red PNG image with correct IDAT chunk CRC
+// A valid 2x2 red RGB (no-alpha) PNG image with correct IDAT chunk CRC
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
 const tinyPngBytes = Buffer.from(TINY_PNG_BASE64, "base64");
 
-const TEST_PORT = 9876;
-let proc: Subprocess | null = null;
+let gateway: ImageGatewayHandle;
 
 beforeAll(async () => {
-  if (!serviceAvailable) return;
-  proc = spawn({
-    cmd: [process.execPath, serviceEntry],
-    cwd: apiRoot,
-    env: {
-      ...process.env,
-      IMAGE_SERVICE_HOST: "127.0.0.1",
-      IMAGE_SERVICE_PORT: String(TEST_PORT),
-    },
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-
-  const start = Date.now();
-  let healthy = false;
-  while (Date.now() - start < 10000) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${TEST_PORT}/healthcheck`);
-      if (res.status === 200) {
-        healthy = true;
-        break;
-      }
-    } catch {
-      await Bun.sleep(100);
-    }
-  }
-  if (!healthy) {
-    proc.kill();
-    throw new Error("supacloud-image failed to start in test harness");
-  }
+  gateway = await startImageGateway();
 });
 
-afterAll(() => {
-  if (proc) {
-    proc.kill();
-  }
+afterAll(async () => {
+  await gateway.stop();
 });
 
-test.skipIf(!serviceAvailable)("native image service responds to /healthcheck", async () => {
-  const res = await fetch(`http://127.0.0.1:${TEST_PORT}/healthcheck`);
+test("Rust image gateway responds to /healthcheck", async () => {
+  const res = await fetch(`${gateway.url}/healthcheck`);
   expect(res.status).toBe(200);
-  expect(res.headers.get("x-image-engine")).toBe("supacloud-image/napi-rs");
-  const data = (await res.json()) as { status: string; engine: string };
+  expect(res.headers.get("x-image-engine")).toBe("supacloud-image/rust");
+  const data = (await res.json()) as { status: string; engine: string; imgproxy: boolean };
   expect(data.status).toBe("healthy");
-  expect(data.engine).toBe("supacloud-image/napi-rs");
+  expect(data.engine).toBe("supacloud-image/rust");
+  expect(data.imgproxy).toBe(true);
 });
 
-test.skipIf(!serviceAvailable)("transforms PNG to lossy WebP", async () => {
+test("transforms PNG to lossy WebP", async () => {
   const res = await fetch(
-    `http://127.0.0.1:${TEST_PORT}/fit-in/100x100/filters:format(webp):quality(80):brightness(10)/`,
+    `${gateway.url}/fit-in/100x100/filters:format(webp):quality(80):brightness(10)/`,
     {
       method: "POST",
       headers: { "Content-Type": "image/png" },
-      body: tinyPngBytes,
+      body: tinyPngBytes as unknown as BodyInit,
     },
   );
 
   expect(res.status).toBe(200);
-  expect(res.headers.get("x-image-engine")).toBe("supacloud-image/napi-rs");
+  expect(res.headers.get("x-image-engine")).toBe("supacloud-image/rust");
   expect(res.headers.get("content-type")).toBe("image/webp");
   const buffer = await res.arrayBuffer();
   expect(buffer.byteLength).toBeGreaterThan(0);
@@ -145,11 +112,11 @@ test.skipIf(!serviceAvailable)("transforms PNG to lossy WebP", async () => {
   expect(String.fromCharCode(...new Uint8Array(buffer.slice(8, 12)))).toBe("WEBP");
 });
 
-test.skipIf(!serviceAvailable)("extracts image metadata JSON using /meta/", async () => {
-  const res = await fetch(`http://127.0.0.1:${TEST_PORT}/meta/`, {
+test("extracts image metadata JSON using /meta/", async () => {
+  const res = await fetch(`${gateway.url}/meta/`, {
     method: "POST",
     headers: { "Content-Type": "image/png" },
-    body: tinyPngBytes,
+    body: tinyPngBytes as unknown as BodyInit,
   });
 
   expect(res.status).toBe(200);
@@ -168,14 +135,14 @@ test.skipIf(!serviceAvailable)("extracts image metadata JSON using /meta/", asyn
   expect(meta.size_bytes).toBe(tinyPngBytes.byteLength);
 });
 
-test.skipIf(!serviceAvailable)("negotiates AVIF via Accept and sets Vary", async () => {
-  const res = await fetch(`http://127.0.0.1:${TEST_PORT}/50x50/`, {
+test("negotiates AVIF via Accept and sets Vary", async () => {
+  const res = await fetch(`${gateway.url}/50x50/`, {
     method: "POST",
     headers: {
       "Content-Type": "image/png",
       Accept: "image/avif,image/webp,*/*",
     },
-    body: tinyPngBytes,
+    body: tinyPngBytes as unknown as BodyInit,
   });
 
   expect(res.status).toBe(200);
@@ -183,13 +150,13 @@ test.skipIf(!serviceAvailable)("negotiates AVIF via Accept and sets Vary", async
   expect(res.headers.get("vary")).toBe("Accept");
 });
 
-test.skipIf(!serviceAvailable)("supports smartcrop", async () => {
+test("supports smartcrop", async () => {
   const res = await fetch(
-    `http://127.0.0.1:${TEST_PORT}/fit-in/32x32/smart/filters:format(webp):quality(80)/`,
+    `${gateway.url}/fit-in/32x32/smart/filters:format(webp):quality(80)/`,
     {
       method: "POST",
       headers: { "Content-Type": "image/png" },
-      body: tinyPngBytes,
+      body: tinyPngBytes as unknown as BodyInit,
     },
   );
 
@@ -197,14 +164,14 @@ test.skipIf(!serviceAvailable)("supports smartcrop", async () => {
   expect(res.headers.get("content-type")).toBe("image/webp");
 });
 
-test.skipIf(!serviceAvailable)("applies a text watermark", async () => {
+test("applies a text watermark", async () => {
   const encoded = Buffer.from("ACME", "utf8").toString("base64url");
   const res = await fetch(
-    `http://127.0.0.1:${TEST_PORT}/fit-in/64x0/filters:format(webp):quality(80):text(b64%3A${encoded},center,bottom,sans%20bold%2024,white,80,,0,low,false,word)/`,
+    `${gateway.url}/fit-in/64x0/filters:format(webp):quality(80):text(b64%3A${encoded},center,bottom,sans%20bold%2024,white,80,,0,low,false,word)/`,
     {
       method: "POST",
       headers: { "Content-Type": "image/png" },
-      body: tinyPngBytes,
+      body: tinyPngBytes as unknown as BodyInit,
     },
   );
 
@@ -212,16 +179,16 @@ test.skipIf(!serviceAvailable)("applies a text watermark", async () => {
   expect(res.headers.get("content-type")).toBe("image/webp");
 });
 
-test.skipIf(!serviceAvailable)("applies an image watermark from the request header", async () => {
+test("applies an image watermark from the request header", async () => {
   const res = await fetch(
-    `http://127.0.0.1:${TEST_PORT}/fit-in/64x0/filters:format(webp):quality(80):watermark(b64%3AaHR0cDovL2V4YW1wbGUuY29tL3dtLnBuZw,center,center,50,16,16)/`,
+    `${gateway.url}/fit-in/64x0/filters:format(webp):quality(80):watermark(b64%3AaHR0cDovL2V4YW1wbGUuY29tL3dtLnBuZw,center,center,50,16,16)/`,
     {
       method: "POST",
       headers: {
         "Content-Type": "image/png",
-        "X-SupaCloud-Watermark-Image": tinyPngBytes.toString("base64"),
+        "X-SupaCloud-Watermark-Image": Buffer.from(tinyPngBytes).toString("base64"),
       },
-      body: tinyPngBytes,
+      body: tinyPngBytes as unknown as BodyInit,
     },
   );
 
@@ -229,15 +196,24 @@ test.skipIf(!serviceAvailable)("applies an image watermark from the request head
   expect(res.headers.get("content-type")).toBe("image/webp");
 });
 
-test.skipIf(!serviceAvailable)("accepts AVIF input", async () => {
-  const { Transformer } = await import("@napi-rs/image");
-  const avif = new Transformer(tinyPngBytes).avifSync({ quality: 60, speed: 6 });
+test("accepts AVIF input", async () => {
+  const avifRes = await fetch(
+    `${gateway.url}/filters:format(avif):quality(60)/`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "image/png" },
+      body: tinyPngBytes as unknown as BodyInit,
+    },
+  );
+  expect(avifRes.status).toBe(200);
+  const avif = new Uint8Array(await avifRes.arrayBuffer());
+
   const res = await fetch(
-    `http://127.0.0.1:${TEST_PORT}/fit-in/64x0/filters:format(webp):quality(80)/`,
+    `${gateway.url}/fit-in/64x0/filters:format(webp):quality(80)/`,
     {
       method: "POST",
       headers: { "Content-Type": "image/avif" },
-      body: avif,
+      body: avif as unknown as BodyInit,
     },
   );
 
@@ -245,12 +221,47 @@ test.skipIf(!serviceAvailable)("accepts AVIF input", async () => {
   expect(res.headers.get("content-type")).toBe("image/webp");
 });
 
-test.skipIf(!serviceAvailable)("rejects an empty payload", async () => {
-  const res = await fetch(`http://127.0.0.1:${TEST_PORT}/fit-in/100x100/`, {
+test("rejects an empty payload", async () => {
+  const res = await fetch(`${gateway.url}/fit-in/100x100/`, {
     method: "POST",
     body: new Uint8Array(),
   });
 
   expect(res.status).toBe(400);
   expect(await res.text()).toContain("Empty image payload");
+});
+
+test.skipIf(!Bun.which("ffmpeg"))("extracts a video first-frame cover via POST", async () => {
+  const child = spawn([
+    "ffmpeg",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "color=c=green:s=16x16:d=1",
+    "-f",
+    "mp4",
+    "-movflags",
+    "frag_keyframe+empty_moov",
+    "pipe:1",
+  ], { stdout: "pipe", stderr: "pipe" });
+  const mp4 = new Uint8Array(await new Response(child.stdout).arrayBuffer());
+  expect(await child.exited).toBe(0);
+
+  const res = await fetch(
+    `${gateway.url}/fit-in/32x32/filters:format(webp):quality(80)/`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "video/mp4" },
+      body: mp4 as unknown as BodyInit,
+    },
+  );
+
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toBe("image/webp");
+  const buffer = await res.arrayBuffer();
+  expect(String.fromCharCode(...new Uint8Array(buffer.slice(0, 4)))).toBe("RIFF");
+  expect(String.fromCharCode(...new Uint8Array(buffer.slice(8, 12)))).toBe("WEBP");
 });
