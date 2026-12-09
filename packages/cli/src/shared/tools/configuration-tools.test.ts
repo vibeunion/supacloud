@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { __internal, readSecretGap, registerConfigurationTools } from "./configuration-tools";
 import { syncEnvironmentProfile } from "./configuration-tools";
+import { saveAuthProfile } from "../auth-store";
 
 const temporaryDirectories: string[] = [];
 
@@ -145,6 +146,42 @@ describe("configuration automation", () => {
             required: ["API_KEY"],
             present: ["API_KEY"],
             missing: [],
+        });
+    });
+
+    test("readSecretGap satisfies SUPACLOUD_API_TOKEN from auth_store and custom secrets from process env", async () => {
+        const root = await workspace();
+        const configDir = await workspace();
+        const env: NodeJS.ProcessEnv = {
+            SUPACLOUD_CONFIG_DIR: configDir,
+            WEBHOOK_SECRET: "from-ci-env",
+        };
+        saveAuthProfile("default", {
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_saved_gap_token",
+            scope: "project",
+            projectRef: "proj_gap",
+            updatedAt: new Date().toISOString(),
+        }, env);
+        await writeFile(join(root, "supacloud.jsonc"), JSON.stringify({
+            context: {
+                default_environment: "test",
+                environments: {
+                    test: {
+                        api_url: "https://studio.example.com",
+                        project_ref: "proj_gap",
+                        secret_names: ["SUPACLOUD_API_TOKEN", "WEBHOOK_SECRET", "MISSING_KEY"],
+                    },
+                },
+            },
+        }) + "\n");
+
+        const gap = await readSecretGap(root, "test", env);
+        expect(gap).toEqual({
+            environment: "test",
+            required: ["MISSING_KEY", "SUPACLOUD_API_TOKEN", "WEBHOOK_SECRET"],
+            present: ["SUPACLOUD_API_TOKEN", "WEBHOOK_SECRET"],
+            missing: ["MISSING_KEY"],
         });
     });
 });

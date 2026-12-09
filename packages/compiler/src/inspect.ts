@@ -1,6 +1,20 @@
 import { existsSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import type { ApplicationGraph, AspectRefNode, Diagnostic, ModuleNode, ProviderNode } from "./types";
+import type {
+  ApplicationGraph,
+  AspectRefNode,
+  DefaultAspectsConfig,
+  Diagnostic,
+  GovernanceProfileName,
+  ModuleBoundaryPresetName,
+  ModuleNode,
+  ProviderNode,
+  SliceHygieneOptions,
+} from "./types";
+import type { ArchitectureRule } from "./architecture-governance";
+import { checkProject } from "./compile";
+import { compileOptionsFromConfig, type SupaCloudConfig } from "./config";
 import { inspectRouteContracts } from "./route-contracts";
 import { featureTransitionForRoute } from "./feature";
 import { createSemanticSnapshot, type SemanticSnapshot } from "./semantic";
@@ -14,6 +28,39 @@ export interface ExecutionPlan {
   stages: string[];
   /** Alternative stage sequences for commands with conditional execution paths. */
   stagePaths?: string[][];
+}
+
+export interface ContextGovernanceSkippedAspect {
+  kind: "route" | "command" | "job";
+  operation: string;
+  aspect: string;
+  reason: string;
+}
+
+export interface ContextGovernanceSummary {
+  profile?: GovernanceProfileName;
+  moduleBoundaryPreset?: ModuleBoundaryPresetName;
+  effectiveDefaultAspects: {
+    route: string[];
+    command: string[];
+    job: string[];
+  };
+  skippedAspects: ContextGovernanceSkippedAspect[];
+  activeArchitectureRules: string[];
+  hygiene?: {
+    enabled: boolean;
+    severity: "warn" | "error";
+    maxFileLines: number;
+    maxMethodLines: number;
+  };
+}
+
+export interface ContextPackGovernanceOptions {
+  profile?: GovernanceProfileName;
+  moduleBoundaryPreset?: ModuleBoundaryPresetName;
+  defaultAspects?: DefaultAspectsConfig;
+  architectureRules?: readonly ArchitectureRule[];
+  hygiene?: SliceHygieneOptions;
 }
 
 export interface ContextPack {
@@ -56,6 +103,7 @@ export interface ContextPack {
     hash: string;
     nodes: Array<{ id: string; kind: string; hash: string }>;
   };
+  governance?: ContextGovernanceSummary;
   graphql?: ApplicationGraph["graphql"];
 }
 
@@ -125,7 +173,12 @@ export function explainGraph(graph: ApplicationGraph, subject: string): string {
  * Extracts the smallest graph neighborhood that is useful for an agent
  * editing one feature: the subject module, its imports, and its dependents.
  */
-export function createContextPack(graph: ApplicationGraph, subject: string, snapshot?: SemanticSnapshot): ContextPack {
+export function createContextPack(
+  graph: ApplicationGraph,
+  subject: string,
+  snapshot?: SemanticSnapshot,
+  governanceOptions?: ContextPackGovernanceOptions,
+): ContextPack {
   const subjectModule = resolveContextModule(graph, subject);
 
   const byName = new Map(graph.modules.map((module) => [module.name, module]));
@@ -195,6 +248,52 @@ export function createContextPack(graph: ApplicationGraph, subject: string, snap
 
   const semantic = snapshot ?? createSemanticSnapshot(graph);
   const selectedModuleNames = new Set(modules.map(module => module.name));
+  const skippedAspects: ContextGovernanceSkippedAspect[] = [];
+  for (const mod of modules) {
+    for (const ctrl of mod.controllers) {
+      for (const route of ctrl.routes) {
+        const joinedPath = `${ctrl.path}/${route.path}`.replace(/\/+/g, "/");
+        const opName = `${route.method} ${joinedPath.length > 1 ? joinedPath.replace(/\/+$/, "") : joinedPath}`;
+        for (const skip of route.skipAspects ?? []) {
+          skippedAspects.push({ kind: "route", operation: opName, aspect: skip.name, reason: skip.reason });
+        }
+      }
+    }
+    for (const cmd of mod.commands) {
+      for (const skip of cmd.skipAspects ?? []) {
+        skippedAspects.push({ kind: "command", operation: cmd.name, aspect: skip.name, reason: skip.reason });
+      }
+    }
+    for (const job of mod.jobs ?? []) {
+      for (const skip of job.skipAspects ?? []) {
+        skippedAspects.push({ kind: "job", operation: job.name, aspect: skip.name, reason: skip.reason });
+      }
+    }
+  }
+  const governance: ContextGovernanceSummary | undefined =
+    governanceOptions !== undefined || skippedAspects.length > 0
+      ? {
+          ...(governanceOptions?.profile ? { profile: governanceOptions.profile } : {}),
+          ...(governanceOptions?.moduleBoundaryPreset ? { moduleBoundaryPreset: governanceOptions.moduleBoundaryPreset } : {}),
+          effectiveDefaultAspects: {
+            route: (governanceOptions?.defaultAspects?.route ?? []).map((item) => item.name),
+            command: (governanceOptions?.defaultAspects?.command ?? []).map((item) => item.name),
+            job: (governanceOptions?.defaultAspects?.job ?? []).map((item) => item.name),
+          },
+          skippedAspects,
+          activeArchitectureRules: (governanceOptions?.architectureRules ?? []).map((rule) => rule.id),
+          ...(governanceOptions?.hygiene
+            ? {
+                hygiene: {
+                  enabled: governanceOptions.hygiene.enabled ?? true,
+                  severity: governanceOptions.hygiene.severity ?? "warn",
+                  maxFileLines: governanceOptions.hygiene.maxFileLines ?? 400,
+                  maxMethodLines: governanceOptions.hygiene.maxMethodLines ?? 100,
+                },
+              }
+            : {}),
+        }
+      : undefined;
   return {
     version: 1,
     subject: subjectModule.name,
@@ -236,6 +335,7 @@ export function createContextPack(graph: ApplicationGraph, subject: string, snap
         .filter(item => item.module === undefined || selectedModuleNames.has(item.module))
         .map(item => ({ id: item.id, kind: item.kind, hash: item.hash })),
     },
+    ...(governance ? { governance } : {}),
   };
 }
 
@@ -515,4 +615,305 @@ export function exportGraphDot(graph: ApplicationGraph): string {
   }
   lines.push("}");
   return lines.join("\n");
+}
+
+export interface AspectOperationInspection {
+  readonly module: string;
+  readonly kind: "route" | "command" | "job";
+  readonly operation: string;
+  readonly defaultAspects: readonly string[];
+  readonly explicitAspects: readonly string[];
+  readonly effectiveStages: readonly string[];
+  readonly skippedAspects: ReadonlyArray<{ readonly name: string; readonly reason: string }>;
+}
+
+export interface AspectInspectionReport {
+  readonly profile?: GovernanceProfileName;
+  readonly defaultAspects: {
+    readonly route: ReadonlyArray<{ readonly name: string; readonly from: string }>;
+    readonly command: ReadonlyArray<{ readonly name: string; readonly from: string }>;
+    readonly job: ReadonlyArray<{ readonly name: string; readonly from: string }>;
+  };
+  readonly operations: readonly AspectOperationInspection[];
+  readonly totalSkippedCount: number;
+}
+
+/**
+ * Summarizes compile-time aspect onion order (`defaultAspects` -> explicit aspects -> handler)
+ * and audited `skipAspects` exemptions across routes, commands, and jobs.
+ */
+export function inspectApplicationAspects(
+  graph: ApplicationGraph,
+  governanceOptions?: ContextPackGovernanceOptions,
+  filterTarget?: string,
+): AspectInspectionReport {
+  const filter = filterTarget?.trim().toLowerCase();
+  const plans = createExecutionPlans(graph);
+  const planByKey = new Map<string, ExecutionPlan>();
+  for (const plan of plans) {
+    planByKey.set(`${plan.kind}:${plan.module}:${plan.name}`, plan);
+  }
+
+  const routeDefaults = (governanceOptions?.defaultAspects?.route ?? []).map((item) => ({ name: item.name, from: item.from }));
+  const commandDefaults = (governanceOptions?.defaultAspects?.command ?? []).map((item) => ({ name: item.name, from: item.from }));
+  const jobDefaults = (governanceOptions?.defaultAspects?.job ?? []).map((item) => ({ name: item.name, from: item.from }));
+
+  const defaultRouteSet = new Set(routeDefaults.map((item) => item.name));
+  const defaultCommandSet = new Set(commandDefaults.map((item) => item.name));
+  const defaultJobSet = new Set(jobDefaults.map((item) => item.name));
+
+  const matchesFilter = (moduleName: string, operationName: string): boolean => {
+    if (!filter) return true;
+    return moduleName.toLowerCase() === filter
+      || moduleName.toLowerCase().includes(filter)
+      || operationName.toLowerCase().includes(filter);
+  };
+
+  const operations: AspectOperationInspection[] = [];
+  for (const mod of graph.modules) {
+    for (const ctrl of mod.controllers) {
+      for (const route of ctrl.routes) {
+        const joinedPath = `${ctrl.path}/${route.path}`.replace(/\/+/g, "/");
+        const opName = `${route.method} ${joinedPath.length > 1 ? joinedPath.replace(/\/+$/, "") : joinedPath}`;
+        if (!matchesFilter(mod.name, opName)) continue;
+        const plan = planByKey.get(`route:${mod.name}:${opName}`);
+        const aspects = (route.aspects ?? []).map((a) => a.name);
+        operations.push({
+          module: mod.name,
+          kind: "route",
+          operation: opName,
+          defaultAspects: aspects.filter((name) => defaultRouteSet.has(name)),
+          explicitAspects: aspects.filter((name) => !defaultRouteSet.has(name)),
+          effectiveStages: plan?.stages ?? ["handler"],
+          skippedAspects: (route.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
+        });
+      }
+    }
+    for (const cmd of mod.commands) {
+      if (!matchesFilter(mod.name, cmd.name) && !(cmd.className.toLowerCase().includes(filter ?? ""))) continue;
+      const plan = planByKey.get(`command:${mod.name}:${cmd.name}`);
+      const aspects = (cmd.aspects ?? []).map((a) => a.name);
+      operations.push({
+        module: mod.name,
+        kind: "command",
+        operation: cmd.name,
+        defaultAspects: aspects.filter((name) => defaultCommandSet.has(name)),
+        explicitAspects: aspects.filter((name) => !defaultCommandSet.has(name)),
+        effectiveStages: plan?.stages ?? ["handler"],
+        skippedAspects: (cmd.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
+      });
+    }
+    for (const job of mod.jobs ?? []) {
+      if (!matchesFilter(mod.name, job.name) && !(job.className.toLowerCase().includes(filter ?? ""))) continue;
+      const plan = planByKey.get(`job:${mod.name}:${job.name}`);
+      const aspects = (job.aspects ?? []).map((a) => a.name);
+      operations.push({
+        module: mod.name,
+        kind: "job",
+        operation: job.name,
+        defaultAspects: aspects.filter((name) => defaultJobSet.has(name)),
+        explicitAspects: aspects.filter((name) => !defaultJobSet.has(name)),
+        effectiveStages: plan?.stages ?? ["handler"],
+        skippedAspects: (job.skipAspects ?? []).map((s) => ({ name: s.name, reason: s.reason })),
+      });
+    }
+  }
+
+  return {
+    ...(governanceOptions?.profile ? { profile: governanceOptions.profile } : {}),
+    defaultAspects: {
+      route: routeDefaults,
+      command: commandDefaults,
+      job: jobDefaults,
+    },
+    operations,
+    totalSkippedCount: operations.reduce((sum, op) => sum + op.skippedAspects.length, 0),
+  };
+}
+
+/** Formats `AspectInspectionReport` as human-readable onion layers and skip audit text. */
+export function formatAspectInspectionText(report: AspectInspectionReport): string {
+  const lines: string[] = [
+    `AOP Execution & Governance Inspection (profile=${report.profile ?? "default"})`,
+    `  defaultAspects.route: ${report.defaultAspects.route.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
+    `  defaultAspects.command: ${report.defaultAspects.command.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
+    `  defaultAspects.job: ${report.defaultAspects.job.map((a) => `${a.name} (${a.from})`).join(", ") || "(none)"}`,
+    `  operations (${report.operations.length}):`,
+  ];
+  for (const op of report.operations) {
+    lines.push(`  - [${op.module}] ${op.kind} ${op.operation}`);
+    lines.push(`      onion: ${op.effectiveStages.join(" -> ")}`);
+    if (op.skippedAspects.length > 0) {
+      lines.push(`      skipped: ${op.skippedAspects.map((s) => `${s.name} (reason: ${s.reason})`).join("; ")}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+/** Formats a PR-ready Markdown governance scorecard for CI and agent handoffs. */
+export function formatGovernancePrSummaryMarkdown(input: {
+  readonly ok: boolean;
+  readonly profile?: GovernanceProfileName;
+  readonly changedFiles?: readonly string[];
+  readonly affectedModules?: readonly string[];
+  readonly diagnostics: readonly Diagnostic[];
+  readonly ratchetOk: boolean;
+  readonly ratchetSkipped?: boolean;
+  readonly aspectReport?: AspectInspectionReport;
+}): string {
+  const errors = input.diagnostics.filter((d) => d.severity === "error");
+  const warnings = input.diagnostics.filter((d) => d.severity === "warn");
+  const lines: string[] = [
+    `## SupaCloud Governance Scorecard (${input.ok ? "PASS" : "FAIL"})`,
+    "",
+    `- **Governance Profile**: \`${input.profile ?? "standard"}\``,
+    `- **Git Governance Ratchet**: \`${input.ratchetSkipped ? "skipped (non-git workspace)" : input.ratchetOk ? "pass" : "FAIL"}\``,
+    `- **Diagnostics**: ${errors.length} error(s), ${warnings.length} warning(s)`,
+    `- **Changed Files**: ${input.changedFiles && input.changedFiles.length > 0 ? input.changedFiles.map((f) => `\`${f}\``).join(", ") : "(none)"}`,
+    `- **Affected Modules**: ${input.affectedModules && input.affectedModules.length > 0 ? input.affectedModules.map((m) => `\`${m}\``).join(", ") : "(none)"}`,
+  ];
+
+  if (input.aspectReport) {
+    const ar = input.aspectReport;
+    const coveredOps = ar.operations.filter((op) => op.effectiveStages.some((s) => s.includes(".aspect["))).length;
+    lines.push(
+      `- **Static AOP Coverage**: ${coveredOps}/${ar.operations.length} operation(s)`,
+      `- **Default Aspects**: route=[${ar.defaultAspects.route.map((a) => `\`${a.name}\``).join(", ") || "none"}], command=[${ar.defaultAspects.command.map((a) => `\`${a.name}\``).join(", ") || "none"}], job=[${ar.defaultAspects.job.map((a) => `\`${a.name}\``).join(", ") || "none"}]`,
+      `- **Audited Aspect Skips**: ${ar.totalSkippedCount}`,
+    );
+    const skippedOps = ar.operations.filter((op) => op.skippedAspects.length > 0);
+    if (skippedOps.length > 0) {
+      lines.push("", "| Module | Kind | Operation | Skipped Aspect | Reason |", "| --- | --- | --- | --- | --- |");
+      for (const op of skippedOps) {
+        for (const s of op.skippedAspects) {
+          lines.push(`| \`${op.module}\` | ${op.kind} | \`${op.operation}\` | \`${s.name}\` | ${s.reason} |`);
+        }
+      }
+    }
+  }
+
+  const boundaryCount = input.diagnostics.filter((d) =>
+    ["SC4204", "SC4205", "SC4206", "SC4207", "SC4208", "SC4209", "SC4214", "SC4215"].includes(d.errorCode ?? ""),
+  ).length;
+  const hygieneCount = input.diagnostics.filter((d) =>
+    ["SC4220", "SC4221", "SC4222"].includes(d.errorCode ?? ""),
+  ).length;
+  const ratchetCount = input.diagnostics.filter((d) =>
+    ["SC4230", "SC4231", "SC4232", "SC4233"].includes(d.errorCode ?? ""),
+  ).length;
+  const autofixableCount = input.diagnostics.filter((d) => Boolean(d.fix)).length;
+  lines.push(
+    `- **Anti-Spaghetti Breakdown**: boundary/mutation=${boundaryCount}, hygiene=${hygieneCount}, ratchet=${ratchetCount}, autofixable=${autofixableCount}${autofixableCount > 0 ? " (run `supacloud app heal --write`)" : ""}`,
+  );
+
+  if (errors.length > 0 || warnings.length > 0) {
+    lines.push("", "| Severity | Code | File | Message |", "| --- | --- | --- | --- |");
+    for (const d of [...errors, ...warnings].slice(0, 20)) {
+      lines.push(`| ${d.severity} | \`${d.errorCode ?? d.code}\` | ${d.file ? `\`${d.file}\`` : "-"} | ${d.message.replaceAll("|", "\\|")} |`);
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+export interface GovernanceUpgradeAssessment {
+  readonly currentGovernance: GovernanceProfileName;
+  readonly targetGovernance: GovernanceProfileName;
+  readonly ready: boolean;
+  readonly isDowngrade: boolean;
+  readonly blockers: readonly Diagnostic[];
+  readonly warnings: readonly Diagnostic[];
+  readonly autofixableBlockerCount: number;
+  readonly compactSliceTargets: readonly string[];
+  readonly nextSteps: readonly string[];
+}
+
+const GOVERNANCE_TIER_RANK: Readonly<Record<GovernanceProfileName, number>> = {
+  starter: 1,
+  standard: 2,
+  enterprise: 3,
+};
+
+async function findCompactSliceTargets(rootDir: string): Promise<string[]> {
+  const featuresDir = join(rootDir, "features");
+  if (!existsSync(featuresDir)) return [];
+  const entries = await readdir(featuresDir, { withFileTypes: true }).catch(() => []);
+  const targets: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const subFiles = await readdir(join(featuresDir, entry.name)).catch(() => []);
+    if (subFiles.some((file) => file.endsWith(".feature.ts"))) {
+      targets.push(entry.name);
+    }
+  }
+  return targets.sort();
+}
+
+/**
+ * Simulates graduating a project's `governance` tier (`starter` -> `standard` -> `enterprise`)
+ * without modifying disk state, rejecting downgrades (`SC4230`) and surfacing blockers/compact slices.
+ */
+export async function assessGovernanceUpgrade(input: {
+  readonly projectDir: string;
+  readonly config: SupaCloudConfig;
+  readonly targetGovernance: GovernanceProfileName;
+}): Promise<GovernanceUpgradeAssessment> {
+  const currentGovernance: GovernanceProfileName = input.config.governance ?? "standard";
+  if (GOVERNANCE_TIER_RANK[input.targetGovernance] < GOVERNANCE_TIER_RANK[currentGovernance]) {
+    const blocker: Diagnostic = {
+      severity: "error",
+      code: "ratchet-governance-downgrade",
+      errorCode: "SC4230",
+      file: "supacloud.config.ts",
+      message: `Governance ratchet rejected downgrade from "${currentGovernance}" to "${input.targetGovernance}".`,
+      suggestion: "Keep or promote the configured governance tier instead of weakening project gates.",
+    };
+    return {
+      currentGovernance,
+      targetGovernance: input.targetGovernance,
+      ready: false,
+      isDowngrade: true,
+      blockers: [blocker],
+      warnings: [],
+      autofixableBlockerCount: 0,
+      compactSliceTargets: [],
+      nextSteps: ["Keep or promote governance tier; downgrades are forbidden by Governance Ratchet (SC4230)."],
+    };
+  }
+
+  const simulated = compileOptionsFromConfig(
+    { ...input.config, governance: input.targetGovernance },
+    input.projectDir,
+  );
+  const [checked, compactSliceTargets] = await Promise.all([
+    checkProject(simulated),
+    findCompactSliceTargets(simulated.rootDir),
+  ]);
+  const blockers = checked.diagnostics.filter((d) => d.severity === "error");
+  const warnings = checked.diagnostics.filter((d) => d.severity === "warn");
+  const autofixableBlockerCount = blockers.filter((d) => Boolean(d.fix)).length;
+  const nextSteps: string[] = [];
+  if (autofixableBlockerCount > 0) {
+    nextSteps.push("Run `supacloud app heal --write` to auto-repair fixable blockers.");
+  }
+  if (input.targetGovernance !== "starter" && compactSliceTargets.length > 0) {
+    nextSteps.push(`Optional: split compact starter slice(s) via \`supacloud app split --target ${compactSliceTargets[0]}\`.`);
+  }
+  if (blockers.length === 0) {
+    nextSteps.push(`Run \`supacloud app upgrade --governance ${input.targetGovernance} --write\` to persist and recompile.`);
+  } else if (autofixableBlockerCount < blockers.length) {
+    nextSteps.push("Resolve the remaining non-autofixable blockers above before writing the upgraded tier.");
+  }
+
+  return {
+    currentGovernance,
+    targetGovernance: input.targetGovernance,
+    ready: blockers.length === 0,
+    isDowngrade: false,
+    blockers,
+    warnings,
+    autofixableBlockerCount,
+    compactSliceTargets,
+    nextSteps,
+  };
 }

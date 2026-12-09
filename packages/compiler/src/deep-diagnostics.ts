@@ -268,7 +268,7 @@ export function lintEffectErrorExhaustiveness(graph: ApplicationGraph): Diagnost
             });
           }
         }
-        if (route.command && errors.length === 0) {
+        if (route.command && route.effect.errors === undefined) {
           diagnostics.push({
             severity: "warn",
             code: "effect-error-governance",

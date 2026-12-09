@@ -9,6 +9,7 @@ export {
   Post, Put, Query, UseGuards,
 } from "./decorators";
 export type {
+  AspectSkipDeclaration,
   CanActivateFn, CommandOptions, ControllerOptions, InfraResourceOptions,
   EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, ModuleOptions, RouteOptions,
 } from "./decorators";

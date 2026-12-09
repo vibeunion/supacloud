@@ -39,8 +39,11 @@ export async function applyDiagnosticFix(
   if (options.expectedSourceHash !== undefined && options.expectedSourceHash !== sourceHash) {
     throw new Error("Fix source changed since preview; analyze the project again");
   }
-  const originalSource = await parse(file, original);
-  let source = originalSource;
+  const shouldParseTs = !(
+    (fix.type === "replace_client_service_role_env" || fix.type === "narrow_client_select_columns")
+    && !/\.(?:ts|mts|cts|tsx|js|mjs|cjs|jsx)$/.test(file)
+  );
+  let source = shouldParseTs ? await parse(file, original) : undefined;
   let content: string;
 
   switch (fix.type) {
@@ -49,18 +52,19 @@ export async function applyDiagnosticFix(
         (fix.value !== "required" && fix.value !== "none")) {
         throw new Error("Command mode fix requires an explicit property and policy value");
       }
-      const object = decoratorObject(findClass(source, fix.command), "Command");
+      const tsSource = source!;
+      const object = decoratorObject(findClass(tsSource, fix.command), "Command");
       const current = property(object, fix.property);
-      if (!current || current.initializer.getText(source) !== fix.expectedExpression) {
+      if (!current || current.initializer.getText(tsSource) !== fix.expectedExpression) {
         throw new Error("Command mode changed since diagnosis; analyze the project again");
       }
-      content = (await replaceProperty(source, object, fix.property, ts.factory.createStringLiteral(fix.value, ts.TokenFlags.None)));
+      content = (await replaceProperty(tsSource, object, fix.property, ts.factory.createStringLiteral(fix.value, ts.TokenFlags.None)));
       break;
     }
     case "add_module_import": {
       if (!fix.importPath || !fix.symbol) throw new Error("Module fix requires importPath and symbol");
       identifier(fix.symbol);
-      const withImport = (await importSymbol(source, fix.importPath, fix.symbol));
+      const withImport = (await importSymbol(source!, fix.importPath, fix.symbol));
       const importedSource = await parse(file, withImport);
       source = importedSource;
       const object = unique(
@@ -89,17 +93,19 @@ export async function applyDiagnosticFix(
       if (!permission?.trim()) {
         throw new Error("Permission fix requires an explicit permission; privileges are never inferred");
       }
-      const command = findClass(source, fix.command);
+      const tsSource = source!;
+      const command = findClass(tsSource, fix.command);
       const object = decoratorObject(command, "Command");
       const current = property(object, "permission");
       if (current && (!ts.isStringLiteral(current.initializer) || current.initializer.text !== permission)) {
         throw new Error("Command permission already exists with a different value");
       }
-      content = current ? original : (await replaceProperty(source, object, "permission", ts.factory.createStringLiteral(permission, ts.TokenFlags.None)));
+      content = current ? original : (await replaceProperty(tsSource, object, "permission", ts.factory.createStringLiteral(permission, ts.TokenFlags.None)));
       break;
     }
     case "add_route_parameter_binding": {
-      const controller = findClass(source, fix.controller);
+      const tsSource = source!;
+      const controller = findClass(tsSource, fix.controller);
       const method = unique(controller.members.filter((member): member is ts.MethodDeclaration =>
         ts.isMethodDeclaration(member) && nameOf(member.name) === fix.route), "route handler");
       const parameter = unique(method.parameters.filter((candidate) =>
@@ -108,7 +114,7 @@ export async function applyDiagnosticFix(
       if (!binding) throw new Error("Invalid route binding");
       const decorators = ts.getDecorators(parameter) ?? [];
       if (decorators.length > 0) throw new Error("Parameter already has a decorator");
-      const framework = unique(source.statements.filter((statement) =>
+      const framework = unique(tsSource.statements.filter((statement) =>
         ts.isImportDeclaration(statement) &&
         statement.importClause?.namedBindings &&
         ts.isNamedImports(statement.importClause.namedBindings) &&
@@ -118,17 +124,130 @@ export async function applyDiagnosticFix(
       if (!ts.isImportDeclaration(framework) || !ts.isStringLiteral(framework.moduleSpecifier)) {
         throw new Error("Framework import must be static");
       }
-      const edited = original.slice(0, parameter.getStart(source)) +
+      const edited = original.slice(0, parameter.getStart(tsSource)) +
         `@${binding}(${JSON.stringify(fix.parameter)}) ` +
-        original.slice(parameter.getStart(source));
+        original.slice(parameter.getStart(tsSource));
       const editedSource = await parse(file, edited);
       content = await importSymbol(editedSource, framework.moduleSpecifier.text, binding);
+      break;
+    }
+    case "remove_unused_command": {
+      identifier(fix.command);
+      const tsSource = source!;
+      const commandClass = findClass(tsSource, fix.command);
+      decoratorObject(commandClass, "Command");
+      const declStart = commandClass.getStart(tsSource);
+      const declEnd = commandClass.end;
+      let externalRef = false;
+      const checkRefs = (node: ts.Node): void => {
+        if (externalRef) return;
+        if (node.pos >= commandClass.pos && node.end <= commandClass.end) return;
+        if (ts.isIdentifier(node) && node.text === fix.command) {
+          externalRef = true;
+          return;
+        }
+        ts.forEachChild(node, checkRefs);
+      };
+      checkRefs(tsSource);
+      if (externalRef) {
+        throw new Error(`Command '${fix.command}' is still referenced inside '${fix.targetFile}'`);
+      }
+      const lineStart = original.lastIndexOf("\n", declStart - 1);
+      const sliceFrom = lineStart === -1 ? 0 : lineStart + 1;
+      const before = original.slice(0, sliceFrom);
+      const after = original.slice(declEnd).replace(/^(?:[ \t]*\r?\n){1,2}/, "");
+      content = `${before}${after}`;
+      break;
+    }
+    case "remove_obsolete_skip_aspect": {
+      const edits: Array<{ readonly start: number; readonly end: number; readonly replacement: string }> = [];
+      const tsSource = source!;
+      const visitSkipProps = (node: ts.Node): void => {
+        if (
+          ts.isPropertyAssignment(node)
+          && nameOf(node.name) === "skipAspects"
+          && ts.isArrayLiteralExpression(node.initializer)
+        ) {
+          const kept: string[] = [];
+          let matchedAny = false;
+          for (const elem of node.initializer.elements) {
+            if (ts.isObjectLiteralExpression(elem)) {
+              const nameProp = property(elem, "name");
+              const aspectName = nameProp && ts.isStringLiteral(nameProp.initializer) ? nameProp.initializer.text : undefined;
+              if (aspectName === fix.aspect) {
+                matchedAny = true;
+                continue;
+              }
+            }
+            kept.push(elem.getText(tsSource));
+          }
+          if (matchedAny) {
+            if (kept.length === 0) {
+              let start = node.getStart(tsSource);
+              let end = node.end;
+              if (original[end] === ",") end += 1;
+              while (end < original.length && (original[end] === " " || original[end] === "\t")) end += 1;
+              if (original[end] === "\r") end += 1;
+              if (original[end] === "\n") end += 1;
+              const prevNewline = original.lastIndexOf("\n", start - 1);
+              if (prevNewline !== -1 && /^[ \t]*$/.test(original.slice(prevNewline + 1, start))) {
+                start = prevNewline + 1;
+              }
+              edits.push({ start, end, replacement: "" });
+            } else {
+              edits.push({
+                start: node.initializer.getStart(tsSource),
+                end: node.initializer.end,
+                replacement: `[${kept.join(", ")}]`,
+              });
+            }
+          }
+        }
+        ts.forEachChild(node, visitSkipProps);
+      };
+      visitSkipProps(tsSource);
+      let nextText = original;
+      for (const edit of edits.sort((a, b) => b.start - a.start)) {
+        nextText = nextText.slice(0, edit.start) + edit.replacement + nextText.slice(edit.end);
+      }
+      content = nextText;
+      break;
+    }
+    case "replace_client_service_role_env": {
+      content = original.replace(/\bSUPABASE_SERVICE_ROLE_KEY\b/g, "SUPABASE_ANON_KEY");
+      break;
+    }
+    case "remove_escape_hatch_comment": {
+      content = original
+        .replace(/^[ \t]*\/\/\s*@(?:ts-ignore|ts-expect-error|ts-nocheck)\b[^\n]*\r?\n?/gm, "")
+        .replace(/^[ \t]*\/\/\s*eslint-disable(?:-next-line)?\b[^\n]*\r?\n?/gm, "")
+        .replace(/^[ \t]*\/\*\s*eslint-disable[\s\S]*?\*\/[ \t]*\r?\n?/gm, "")
+        .replace(/[ \t]*\/\/\s*@(?:ts-ignore|ts-expect-error|ts-nocheck)\b[^\n]*/g, "")
+        .replace(/[ \t]*\/\/\s*eslint-disable(?:-next-line)?\b[^\n]*/g, "")
+        .replace(/[ \t]*\/\*\s*eslint-disable[\s\S]*?\*\//g, "");
+      break;
+    }
+    case "narrow_client_select_columns": {
+      const table = fix.table?.trim();
+      const columns = fix.columns?.map((c) => c.trim()).filter((c) => c.length > 0) ?? [];
+      if (!table || columns.length === 0) {
+        throw new Error("narrow_client_select_columns requires non-empty table and safe columns");
+      }
+      const escapedTable = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const chainSelectRegex = new RegExp(
+        `(\\.from\\(\\s*["']${escapedTable}["']\\s*\\)[\\s\\S]{0,280}?\\.select\\()\\s*(?:(["'])\\s*\\*\\s*\\2)?\\s*\\)`,
+        "g",
+      );
+      const colListLiteral = JSON.stringify(columns.join(", "));
+      content = original.replace(chainSelectRegex, `$1${colListLiteral})`);
       break;
     }
     default:
       throw new Error(`Diagnostic fix '${fix.type}' requires a manual semantic decision; no files changed`);
   }
-  await parse(file, content);
+  if (shouldParseTs) {
+    await parse(file, content);
+  }
   const result = { file, changed: content !== original, content, sourceHash };
   if (options.dryRun === false && result.changed) {
     const temporary = `${file}.supacloud-fix-${randomUUID()}`;

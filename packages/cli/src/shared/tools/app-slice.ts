@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import {
     compileDataCatalog,
@@ -45,6 +45,8 @@ export interface SliceGeneratorInput {
     readonly frontend?: FrontendFramework;
     readonly storageBucket?: string;
     readonly withRelations?: boolean;
+    readonly simpleReads?: boolean;
+    readonly compact?: boolean;
 }
 
 export interface SliceScaffoldWrite {
@@ -807,6 +809,17 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     if (storageBucket && !/^[a-z0-9][a-z0-9_-]{1,62}$/.test(storageBucket)) {
         throw new Error(`Invalid --storage-bucket name: ${JSON.stringify(input.storageBucket)}`);
     }
+    let simpleReads = input.simpleReads;
+    if (simpleReads === undefined) {
+        const cfgPath = join(root, "supacloud.config.ts");
+        if (existsSync(cfgPath)) {
+            const cfgText = await readFile(cfgPath, "utf8");
+            simpleReads = /\bgovernance\s*:\s*["']starter["']/.test(cfgText)
+                || /\brequireRouteEffects\s*:\s*false\b/.test(cfgText);
+        } else {
+            simpleReads = false;
+        }
+    }
 
     const source = await readFile(zmodel.abs, "utf8");
     const catalog = await compileDataCatalog({
@@ -1028,18 +1041,22 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     // 2. <slug>.commands.ts
     const commandLines: string[] = [];
     const commandClassNames: string[] = [];
+    const commandImportLines: string[] = [];
+    const contractImports: string[] = [`${modelDef.name}Decision`];
     if (hasMutations) {
-        const contractImports: string[] = [`${modelDef.name}Decision`];
         if (hasCreate) contractImports.push(`${modelDef.name}CreateInput`);
         if (hasUpdate) contractImports.push(`${modelDef.name}UpdateInput`);
         if (hasDelete) contractImports.push(`${modelDef.name}DeleteInput`);
         if (hasApprove) contractImports.push(`${modelDef.name}ApproveInput`);
 
-        commandLines.push(
+        commandImportLines.push(
             `import { Command, type ModelCommandPrincipal } from "@supacloud/app/core";`,
-            `import { ModelCommand, type ModelCommandExecutionContext } from "@supacloud/commands";`,
-            `import type { GeneratedCommandTx, GeneratedModelDb } from "${genImportBase}/tx";`,
+            `import { DecoratedModelCommand, type ModelCommandExecutionContext } from "@supacloud/commands";`,
+            `import type { GeneratedModelDb } from "${genImportBase}/tx";`,
             `import { ${contractImports.join(", ")} } from "./${slug}.contracts";`,
+        );
+        commandLines.push(
+            ...commandImportLines,
             "",
         );
 
@@ -1070,18 +1087,13 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
                 `  idempotency: "required",`,
                 `  audit: ${JSON.stringify(`${slug}.create.decided`)},`,
                 `})`,
-                `export class Create${modelDef.name} extends ModelCommand<`,
+                `export class Create${modelDef.name} extends DecoratedModelCommand<`,
                 `  typeof ${modelDef.name}CreateInput,`,
                 `  typeof ${modelDef.name}Decision,`,
-                `  GeneratedModelDb,`,
-                `  ModelCommandPrincipal,`,
-                `  GeneratedCommandTx`,
+                `  GeneratedModelDb`,
                 `> {`,
-                `  readonly name = ${JSON.stringify(`${slug}.create`)};`,
                 `  readonly input = ${modelDef.name}CreateInput;`,
                 `  readonly result = ${modelDef.name}Decision;`,
-                `  readonly auditEvent = ${JSON.stringify(`${slug}.create.decided`)};`,
-                `  override readonly permission = ${JSON.stringify(permission)};`,
                 "",
                 `  protected override auditDetails(input: ${modelDef.name}CreateInput, result: ${modelDef.name}Decision) {`,
                 `    return { id: input.${idField}, outcome: result.outcome };`,
@@ -1129,18 +1141,13 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
                 `  idempotency: "required",`,
                 `  audit: ${JSON.stringify(`${slug}.update.decided`)},`,
                 `})`,
-                `export class Update${modelDef.name} extends ModelCommand<`,
+                `export class Update${modelDef.name} extends DecoratedModelCommand<`,
                 `  typeof ${modelDef.name}UpdateInput,`,
                 `  typeof ${modelDef.name}Decision,`,
-                `  GeneratedModelDb,`,
-                `  ModelCommandPrincipal,`,
-                `  GeneratedCommandTx`,
+                `  GeneratedModelDb`,
                 `> {`,
-                `  readonly name = ${JSON.stringify(`${slug}.update`)};`,
                 `  readonly input = ${modelDef.name}UpdateInput;`,
                 `  readonly result = ${modelDef.name}Decision;`,
-                `  readonly auditEvent = ${JSON.stringify(`${slug}.update.decided`)};`,
-                `  override readonly permission = ${JSON.stringify(permission)};`,
                 "",
                 `  protected override auditDetails(input: ${modelDef.name}UpdateInput, result: ${modelDef.name}Decision) {`,
                 `    return { id: input.id, outcome: result.outcome };`,
@@ -1181,18 +1188,13 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
                 `  idempotency: "required",`,
                 `  audit: ${JSON.stringify(`${slug}.delete.decided`)},`,
                 `})`,
-                `export class Delete${modelDef.name} extends ModelCommand<`,
+                `export class Delete${modelDef.name} extends DecoratedModelCommand<`,
                 `  typeof ${modelDef.name}DeleteInput,`,
                 `  typeof ${modelDef.name}Decision,`,
-                `  GeneratedModelDb,`,
-                `  ModelCommandPrincipal,`,
-                `  GeneratedCommandTx`,
+                `  GeneratedModelDb`,
                 `> {`,
-                `  readonly name = ${JSON.stringify(`${slug}.delete`)};`,
                 `  readonly input = ${modelDef.name}DeleteInput;`,
                 `  readonly result = ${modelDef.name}Decision;`,
-                `  readonly auditEvent = ${JSON.stringify(`${slug}.delete.decided`)};`,
-                `  override readonly permission = ${JSON.stringify(permission)};`,
                 "",
                 `  protected override auditDetails(input: ${modelDef.name}DeleteInput, result: ${modelDef.name}Decision) {`,
                 `    return { id: input.id, outcome: result.outcome };`,
@@ -1249,18 +1251,13 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
                 `  idempotency: "required",`,
                 `  audit: ${JSON.stringify(`${slug}.approve.decided`)},`,
                 `})`,
-                `export class Approve${modelDef.name} extends ModelCommand<`,
+                `export class Approve${modelDef.name} extends DecoratedModelCommand<`,
                 `  typeof ${modelDef.name}ApproveInput,`,
                 `  typeof ${modelDef.name}Decision,`,
-                `  GeneratedModelDb,`,
-                `  ModelCommandPrincipal,`,
-                `  GeneratedCommandTx`,
+                `  GeneratedModelDb`,
                 `> {`,
-                `  readonly name = ${JSON.stringify(`${slug}.approve`)};`,
                 `  readonly input = ${modelDef.name}ApproveInput;`,
                 `  readonly result = ${modelDef.name}Decision;`,
-                `  readonly auditEvent = ${JSON.stringify(`${slug}.approve.decided`)};`,
-                `  override readonly permission = ${JSON.stringify(permission)};`,
                 "",
                 `  protected override auditDetails(input: ${modelDef.name}ApproveInput, result: ${modelDef.name}Decision) {`,
                 `    return { id: input.id, outcome: result.outcome };`,
@@ -1287,6 +1284,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     }
 
     // 3. <slug>.module.ts
+    const needsEffect = hasMutations || !simpleReads;
     const appCoreImports = new Set<string>([
         "Controller",
         "Inject",
@@ -1294,9 +1292,9 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         "InjectionToken",
         "Module",
         "REQUEST_CONTEXT",
-        "STANDARD_GOVERNANCE_ERRORS",
-        "mapGovernanceError",
-        "type StandardGovernanceError",
+        ...(needsEffect
+            ? ["STANDARD_GOVERNANCE_ERRORS", "mapGovernanceError", "type StandardGovernanceError"]
+            : []),
     ]);
     if (hasList || hasDetail) appCoreImports.add("Get");
     if (hasList) appCoreImports.add("Query");
@@ -1329,10 +1327,16 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             ...readPermLine,
             `    tags: [${JSON.stringify(`${slug}.list`)}],`,
             `    responses: { 200: ${className}ListResponse },`,
-            `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+            simpleReads
+                ? `    effect: false,`
+                : `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
             `  })`,
-            `  list(): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
-            `    return Effect.tryPromise({ try: () => this.port.list(this.context), catch: mapGovernanceError });`,
+            simpleReads
+                ? `  list(): Promise<${className}ListResponse> {`
+                : `  list(): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
+            simpleReads
+                ? `    return this.port.list(this.context);`
+                : `    return Effect.tryPromise({ try: () => this.port.list(this.context), catch: mapGovernanceError });`,
             `  }`,
             "",
             `  @Get("/query", {`,
@@ -1340,10 +1344,16 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `    tags: [${JSON.stringify(`${slug}.list`)}],`,
             `    query: ${className}ListQuery,`,
             `    responses: { 200: ${className}ListResponse },`,
-            `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+            simpleReads
+                ? `    effect: false,`
+                : `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
             `  })`,
-            `  query(@Query() query: ${className}ListQuery): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
-            `    return Effect.tryPromise({ try: () => this.port.list(this.context, query), catch: mapGovernanceError });`,
+            simpleReads
+                ? `  query(@Query() query: ${className}ListQuery): Promise<${className}ListResponse> {`
+                : `  query(@Query() query: ${className}ListQuery): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
+            simpleReads
+                ? `    return this.port.list(this.context, query);`
+                : `    return Effect.tryPromise({ try: () => this.port.list(this.context, query), catch: mapGovernanceError });`,
             `  }`,
         );
         if (outgoingRelations.length > 0) {
@@ -1354,10 +1364,16 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
                 `    tags: [${JSON.stringify(`${slug}.list`)}],`,
                 `    query: ${className}ListQuery,`,
                 `    responses: { 200: ${className}ListResponse },`,
-                `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+                simpleReads
+                    ? `    effect: false,`
+                    : `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
                 `  })`,
-                `  filter(@Query() query: ${className}ListQuery): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
-                `    return Effect.tryPromise({ try: () => this.port.list(this.context, query), catch: mapGovernanceError });`,
+                simpleReads
+                    ? `  filter(@Query() query: ${className}ListQuery): Promise<${className}ListResponse> {`
+                    : `  filter(@Query() query: ${className}ListQuery): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
+                simpleReads
+                    ? `    return this.port.list(this.context, query);`
+                    : `    return Effect.tryPromise({ try: () => this.port.list(this.context, query), catch: mapGovernanceError });`,
                 `  }`,
             );
         }
@@ -1371,10 +1387,16 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `    tags: [${JSON.stringify(`${slug}.detail`)}],`,
             `    params: ${className}Params,`,
             `    responses: { 200: ${className}DetailResponse },`,
-            `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+            simpleReads
+                ? `    effect: false,`
+                : `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
             `  })`,
-            `  detail(@Param("id") id: string): Effect.Effect<${className}DetailResponse, StandardGovernanceError, never> {`,
-            `    return Effect.tryPromise({ try: () => this.port.detail(this.context, ${detailArg}), catch: mapGovernanceError });`,
+            simpleReads
+                ? `  detail(@Param("id") id: string): Promise<${className}DetailResponse> {`
+                : `  detail(@Param("id") id: string): Effect.Effect<${className}DetailResponse, StandardGovernanceError, never> {`,
+            simpleReads
+                ? `    return this.port.detail(this.context, ${detailArg});`
+                : `    return Effect.tryPromise({ try: () => this.port.detail(this.context, ${detailArg}), catch: mapGovernanceError });`,
             `  }`,
         );
     }
@@ -1476,16 +1498,8 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         );
     }
 
-    const moduleLines: string[] = [
-        `import { Effect } from "effect";`,
-        `import {`,
-        `  ${[...appCoreImports].join(", ")},`,
-        `} from "@supacloud/app/core";`,
-        ...(commandClassNames.length > 0
-            ? [`import { ${commandClassNames.join(", ")} } from "./${slug}.commands";`]
-            : []),
-        `import { ${moduleContractImports.join(", ")} } from "./${slug}.contracts";`,
-        "",
+    const compact = input.compact === true;
+    const moduleBodyLines: string[] = [
         `export const ${portToken} = new InjectionToken<${className}Port>(${JSON.stringify(`${slug}.port`)});`,
         `export const ${portToken}_PORT = ${portToken};`,
         "",
@@ -1508,6 +1522,19 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         `})`,
         `export class ${className}Module {}`,
         "",
+    ];
+
+    const moduleLines: string[] = [
+        ...(needsEffect ? [`import { Effect } from "effect";`] : []),
+        `import {`,
+        `  ${[...appCoreImports].join(", ")},`,
+        `} from "@supacloud/app/core";`,
+        ...(commandClassNames.length > 0
+            ? [`import { ${commandClassNames.join(", ")} } from "./${slug}.commands";`]
+            : []),
+        `import { ${moduleContractImports.join(", ")} } from "./${slug}.contracts";`,
+        "",
+        ...moduleBodyLines,
     ];
 
     // 4. <slug>.test.ts
@@ -1542,7 +1569,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         testLines.push(
             `import { createInMemoryModelCommandStore } from "@supacloud/commands";`,
             `import type { GeneratedCommandTx, ${modelDef.name}Row } from "${genImportBase}/tx";`,
-            `import { ${commandClassNames.join(", ")} } from "./${slug}.commands";`,
+            `import { ${commandClassNames.join(", ")} } from "./${slug}.${compact ? "feature" : "commands"}";`,
             "",
             `const SAMPLE_DEFAULTS: ${modelDef.name}Row = { ${sampleRowEntries.join(", ")} };`,
             "",
@@ -1680,8 +1707,52 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     }
 
     const migrationCandidatePath = `db/migration-candidates/${slug}.sql`;
-    const modulePath = `${dir}/${slug}/${slug}.module.ts`;
+    const modulePath = compact ? `${dir}/${slug}/${slug}.feature.ts` : `${dir}/${slug}/${slug}.module.ts`;
     const moduleSymbol = `${className}Module`;
+
+    const buildCompactFeatureContent = (): string => {
+        const coreCombined = new Set<string>([...appCoreImports]);
+        if (hasMutations) {
+            coreCombined.add("Command");
+            coreCombined.add("type ModelCommandPrincipal");
+        }
+        const combinedContracts = [...new Set([
+            ...(hasMutations ? contractImports : []),
+            ...moduleContractImports,
+        ])];
+        const cmdBodyLines = hasMutations
+            ? commandLines.slice(commandImportLines.length + 1)
+            : commandLines;
+        return [
+            ...(needsEffect ? [`import { Effect } from "effect";`] : []),
+            `import {`,
+            `  ${[...coreCombined].join(", ")},`,
+            `} from "@supacloud/app/core";`,
+            ...(hasMutations ? [
+                `import { DecoratedModelCommand, type ModelCommandExecutionContext } from "@supacloud/commands";`,
+                `import type { GeneratedModelDb } from "${genImportBase}/tx";`,
+            ] : []),
+            `import { ${combinedContracts.join(", ")} } from "./${slug}.contracts";`,
+            "",
+            `// --- supacloud:compact-slice:commands ---`,
+            ...cmdBodyLines,
+            `// --- supacloud:compact-slice:module ---`,
+            ...moduleBodyLines,
+        ].join("\n");
+    };
+
+    const featureFiles: SliceScaffoldWrite[] = compact
+        ? [
+            { path: `${dir}/${slug}/${slug}.contracts.ts`, content: contractLines.join("\n") },
+            { path: modulePath, content: buildCompactFeatureContent() },
+            { path: `${dir}/${slug}/${slug}.test.ts`, content: testLines.join("\n") },
+        ]
+        : [
+            { path: `${dir}/${slug}/${slug}.contracts.ts`, content: contractLines.join("\n") },
+            { path: `${dir}/${slug}/${slug}.commands.ts`, content: commandLines.join("\n") },
+            { path: modulePath, content: moduleLines.join("\n") },
+            { path: `${dir}/${slug}/${slug}.test.ts`, content: testLines.join("\n") },
+        ];
 
     const files: SliceScaffoldWrite[] = [
         {
@@ -1694,22 +1765,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             content: generateTypedCommandTxFromCatalog(catalog),
             overwrite: true,
         },
-        {
-            path: `${dir}/${slug}/${slug}.contracts.ts`,
-            content: contractLines.join("\n"),
-        },
-        {
-            path: `${dir}/${slug}/${slug}.commands.ts`,
-            content: commandLines.join("\n"),
-        },
-        {
-            path: modulePath,
-            content: moduleLines.join("\n"),
-        },
-        {
-            path: `${dir}/${slug}/${slug}.test.ts`,
-            content: testLines.join("\n"),
-        },
+        ...featureFiles,
         {
             path: migrationCandidatePath,
             content: buildMigrationCandidateSql(modelDef, grants.statements, compoundIdFields, enumValues, {
@@ -1804,5 +1860,128 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         ops,
         modelFields: fieldNames,
         ...(storageBucket ? { storageBucket } : {}),
+    };
+}
+
+function filterImportsForBody(importHeader: string, body: string): string[] {
+    const lines: string[] = [];
+    const importRegex = /import\s+(type\s+)?\{([^}]*)\}\s+from\s+["']([^"']+)["']\s*;/g;
+    let match: RegExpExecArray | null;
+    while ((match = importRegex.exec(importHeader)) !== null) {
+        const isTypeImport = Boolean(match[1]);
+        const rawSpecifiers = (match[2] ?? "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const source = match[3]!;
+        const kept = rawSpecifiers.filter((spec) => {
+            const cleaned = spec.replace(/^type\s+/, "").trim();
+            const localName = cleaned.includes(" as ")
+                ? cleaned.split(/\s+as\s+/).pop()!.trim()
+                : cleaned;
+            return localName ? new RegExp(`\\b${localName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(body) : false;
+        });
+        if (kept.length === 0) continue;
+        const prefix = isTypeImport ? "import type" : "import";
+        lines.push(`${prefix} { ${kept.join(", ")} } from ${JSON.stringify(source)};`);
+    }
+    return lines;
+}
+
+/**
+ * Splits a single-file compact starter slice (`<slug>.feature.ts`) back into
+ * standard separated `<slug>.commands.ts` and `<slug>.module.ts` files cleanly.
+ */
+export async function splitCompactSlice(input: {
+    readonly root: string;
+    readonly target: string;
+    readonly dryRun?: boolean;
+}): Promise<{
+    readonly ok: boolean;
+    readonly slug: string;
+    readonly created: readonly string[];
+    readonly updated: readonly string[];
+    readonly removed: readonly string[];
+}> {
+    const root = resolve(input.root);
+    const slug = input.target
+        .trim()
+        .replace(/^src\/features\//, "")
+        .replace(/\/.*$/, "")
+        .replace(/\.feature\.ts$/, "");
+    if (!slug) {
+        throw new Error("app split requires --target <feature-slug>");
+    }
+
+    const featureRel = `src/features/${slug}/${slug}.feature.ts`;
+    const featureAbs = join(root, featureRel);
+    if (!existsSync(featureAbs)) {
+        throw new Error(`Compact slice file not found: ${featureRel}`);
+    }
+
+    const source = await readFile(featureAbs, "utf8");
+    const cmdMarker = "// --- supacloud:compact-slice:commands ---";
+    const modMarker = "// --- supacloud:compact-slice:module ---";
+    const cmdIdx = source.indexOf(cmdMarker);
+    const modIdx = source.indexOf(modMarker);
+    if (cmdIdx === -1 || modIdx === -1 || modIdx <= cmdIdx) {
+        throw new Error(`File "${featureRel}" does not contain valid compact-slice markers for splitting`);
+    }
+
+    const importHeader = source.slice(0, cmdIdx);
+    const commandsBody = source.slice(cmdIdx + cmdMarker.length, modIdx).trim();
+    const moduleBody = source.slice(modIdx + modMarker.length).trim();
+
+    const cmdImports = filterImportsForBody(importHeader, commandsBody);
+    const modImports = filterImportsForBody(importHeader, moduleBody);
+    const exportedCmds = [...commandsBody.matchAll(/export\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)].map((m) => m[1]!);
+
+    const commandsRel = `src/features/${slug}/${slug}.commands.ts`;
+    const moduleRel = `src/features/${slug}/${slug}.module.ts`;
+    const commandsContent = `${cmdImports.join("\n")}\n\n${commandsBody}\n`;
+    const moduleImportCmdLine = exportedCmds.length > 0
+        ? [`import { ${exportedCmds.join(", ")} } from "./${slug}.commands";`]
+        : [];
+    const moduleContent = `${[...modImports, ...moduleImportCmdLine].join("\n")}\n\n${moduleBody}\n`;
+
+    const updated: string[] = [];
+    const appModuleRel = "src/app.module.ts";
+    const appModuleAbs = join(root, appModuleRel);
+    let nextAppModule: string | undefined;
+    if (existsSync(appModuleAbs)) {
+        const prev = await readFile(appModuleAbs, "utf8");
+        const next = prev.replaceAll(`./features/${slug}/${slug}.feature`, `./features/${slug}/${slug}.module`);
+        if (next !== prev) {
+            nextAppModule = next;
+            updated.push(appModuleRel);
+        }
+    }
+
+    const testRel = `src/features/${slug}/${slug}.test.ts`;
+    const testAbs = join(root, testRel);
+    let nextTestContent: string | undefined;
+    if (existsSync(testAbs)) {
+        const prev = await readFile(testAbs, "utf8");
+        const next = prev.replaceAll(`./${slug}.feature`, `./${slug}.commands`);
+        if (next !== prev) {
+            nextTestContent = next;
+            updated.push(testRel);
+        }
+    }
+
+    if (input.dryRun !== true) {
+        await writeFile(join(root, commandsRel), commandsContent, "utf8");
+        await writeFile(join(root, moduleRel), moduleContent, "utf8");
+        if (nextAppModule !== undefined) await writeFile(appModuleAbs, nextAppModule, "utf8");
+        if (nextTestContent !== undefined) await writeFile(testAbs, nextTestContent, "utf8");
+        await rm(featureAbs, { force: true });
+    }
+
+    return {
+        ok: true,
+        slug,
+        created: [commandsRel, moduleRel],
+        updated,
+        removed: [featureRel],
     };
 }

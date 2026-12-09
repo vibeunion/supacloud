@@ -14,6 +14,8 @@ import { validateEffectPolicies, validateJobPolicies } from "./effect-governance
 import { checkDatabaseGovernance } from "./database-governance";
 import { renderPiiRedactorsModule } from "./pii-codegen";
 import { retainTypeServers } from "./program";
+import { resolveDefaultAspects } from "./default-aspects";
+import { runDeepGovernanceChecks } from "./deep-governance";
 
 function withDefaultGovernance(options: CompileOptions): CompileOptions {
   return {
@@ -77,9 +79,14 @@ export async function compileProject(options: CompileOptions): Promise<CompileRe
 
 async function compileProjectNow(options: CompileOptions): Promise<CompileResult> {
   options = withDefaultGovernance(options);
-  const graph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect);
+  const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
+  const graph = woven.graph;
+  const aspectErrors = woven.diagnostics.filter((d) => d.severity === "error");
+  const aspectWarnings = woven.diagnostics.filter((d) => d.severity !== "error");
   const diagnostics: Diagnostic[] = [
     ...(graph.diagnostics ?? []),
+    ...aspectErrors,
     ...validateGraph(graph, options),
     ...validateClientSchemaBoundaries(graph, options),
     ...validateEffectPolicies(graph, options.effect),
@@ -115,6 +122,20 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (zmodelLoaded.diagnostics.length > 0) {
     return { diagnostics, graph, written: [] };
   }
+  const deepDiagnostics = [
+    ...aspectWarnings,
+    ...(await runDeepGovernanceChecks({
+      graph,
+      options,
+      ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
+    })),
+  ];
+  if (options.governance === "enterprise") {
+    for (const diagnostic of deepDiagnostics) {
+      if (diagnostic.severity === "warn") diagnostic.severity = "error";
+    }
+  }
+  diagnostics.push(...deepDiagnostics);
   const rendered = renderApplication(graph, {
     ...options,
     ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
@@ -185,9 +206,14 @@ export async function checkProject(options: CompileOptions): Promise<CheckProjec
 
 async function checkProjectNow(options: CompileOptions): Promise<CheckProjectResult> {
   options = withDefaultGovernance(options);
-  const graph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect);
+  const rawGraph = await analyzeProject(options.rootDir, options.include, options.cache, options.changedPaths, options.effect);
+  const woven = await resolveDefaultAspects(rawGraph, options.defaultAspects, options.rootDir);
+  const graph = woven.graph;
+  const aspectErrors = woven.diagnostics.filter((d) => d.severity === "error");
+  const aspectWarnings = woven.diagnostics.filter((d) => d.severity !== "error");
   const diagnostics: Diagnostic[] = [
     ...(graph.diagnostics ?? []),
+    ...aspectErrors,
     ...validateGraph(graph, options),
     ...validateClientSchemaBoundaries(graph, options),
     ...validateEffectPolicies(graph, options.effect),
@@ -223,6 +249,20 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (zmodelCheckLoaded.diagnostics.length > 0) {
     return { diagnostics, graph, upToDate: false, mismatches: ["ZModel catalog loading failed."] };
   }
+  const deepDiagnostics = [
+    ...aspectWarnings,
+    ...(await runDeepGovernanceChecks({
+      graph,
+      options,
+      ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
+    })),
+  ];
+  if (options.governance === "enterprise") {
+    for (const diagnostic of deepDiagnostics) {
+      if (diagnostic.severity === "warn") diagnostic.severity = "error";
+    }
+  }
+  diagnostics.push(...deepDiagnostics);
   const rendered = renderApplication(graph, {
     ...options,
     ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),

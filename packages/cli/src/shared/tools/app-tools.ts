@@ -12,6 +12,7 @@ import { formatDeploymentEvidence, parseDeploymentEvidence } from "@supacloud/de
 import { parseApplicationReleaseTransferPlan, parseApplicationReleaseTransferResult, parseApplicationPromotionPlan } from "@supacloud/delivery";
 import {
     applyDiagnosticFix,
+    assessGovernanceUpgrade,
     assessMigration,
     buildDeliveryProject,
     checkProject,
@@ -27,14 +28,11 @@ import {
     extractStaticSqlQueriesFromSource,
     formatContractDiffReport,
     formatDoctorCheck,
+    formatAspectInspectionText,
+    formatGovernancePrSummaryMarkdown,
     formatMigrationAssessment,
     generateMultiLangClient,
-    lintArchitectureRules,
-    lintAspectUsage,
-    lintEffectErrorExhaustiveness,
-    lintEnvContract,
-    lintRlsIndexes,
-    lintSqlAgainstCatalog,
+    inspectApplicationAspects,
     loadSupacloudConfig,
     migrateProject,
     parseDataCatalogDocument,
@@ -43,16 +41,17 @@ import {
     readOpenApiJson,
     resolveSupacloudConfig,
     readExecutionMetadata,
+    runGitGovernanceRatchet,
     createProjectSemanticSnapshot,
     createSemanticLens,
     watchProject,
     type AsyncApiDocument,
     type DataCatalogDocument,
     type Diagnostic,
+    type GovernanceProfileName,
     type ModuleNode,
     type MultiLangTarget,
     type RlsPolicySnapshot,
-    type SourceTextFile,
     type SqlPrepareCacheDocument,
     type SqlPrepareExecutor,
     verifySqlQueriesAgainstPostgres,
@@ -73,7 +72,7 @@ import {
 } from "./application-workflow-schemas";
 import { resourceScaffold } from "./app-resource";
 import { featureScaffold, featureTestingScaffold } from "./app-feature";
-import { buildSliceScaffold, parseSliceOperations, syncSliceDbModulesContent, syncSliceSupacloudConfig } from "./app-slice";
+import { buildSliceScaffold, parseSliceOperations, splitCompactSlice, syncSliceDbModulesContent, syncSliceSupacloudConfig } from "./app-slice";
 import { buildTxCommandScaffold, parseTxCommandModels } from "./app-tx-command";
 import { computeZModelSchemaDiff } from "./app-schema-diff";
 import { buildMembersScaffold } from "./app-members";
@@ -192,7 +191,7 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 
 export interface AppToolArguments {
     action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
-        | "heal" | "smoke" | "upgrade" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "graduate"
+        | "heal" | "smoke" | "upgrade" | "split" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "graduate"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
     migrations_dir?: string;
     out_file?: string;
@@ -242,9 +241,13 @@ export interface AppToolArguments {
     timeout_seconds?: number;
     kind?: "module" | "command" | "query" | "controller" | "job" | "contract" | "aspect" | "resource" | "feature" | "slice" | "members" | "job-slice" | "tx-command" | "delivery-host";
     template?: "minimal" | "client" | "command" | "model-command" | "fullstack" | "app";
+    governance?: GovernanceProfileName;
     frontend?: FrontendFramework;
     storage_bucket?: string;
     with_relations?: boolean;
+    compact?: boolean;
+    aspects?: boolean;
+    markdown?: boolean;
     models?: string;
     promote_candidates?: boolean;
     name?: string;
@@ -266,7 +269,7 @@ export interface AppToolArguments {
     include?: string;
     out_dir?: string;
     strict?: boolean;
-    format?: "text" | "json";
+    format?: "text" | "json" | "markdown";
     target?: string;
     detail?: boolean;
     /** `app verify`: select changed source files from Git and run affected tests. */
@@ -308,6 +311,7 @@ async function initProject(args: AppToolArguments): Promise<ToolResult> {
         name: args.name,
         template: args.template,
         frontend: args.frontend,
+        ...(args.governance ? { governance: args.governance } : {}),
     });
     const resolvedFrontend = args.frontend ?? (template === "minimal" || template === "fullstack" ? "react" : "none");
     const next = template === "client"
@@ -576,8 +580,8 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
     if (kind !== "slice" && kind !== "tx-command" && args.zmodel !== undefined) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--zmodel is only supported for slice or tx-command generation");
     }
-    if (kind !== "slice" && (args.model !== undefined || args.ops !== undefined || args.storage_bucket !== undefined || args.with_relations !== undefined)) {
-        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--model, --ops, --storage-bucket and --with-relations are only supported for slice generation");
+    if (kind !== "slice" && (args.model !== undefined || args.ops !== undefined || args.storage_bucket !== undefined || args.with_relations !== undefined || args.compact !== undefined)) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--model, --ops, --storage-bucket, --with-relations and --compact are only supported for slice generation");
     }
     if (kind !== "tx-command" && args.models !== undefined) {
         throw new ScaffoldError("SCAFFOLD_OPTION_INVALID", "--models is only supported for tx-command generation");
@@ -628,6 +632,7 @@ async function generateScaffold(args: AppToolArguments): Promise<ToolResult> {
             ...(args.frontend !== undefined ? { frontend: args.frontend } : {}),
             ...(args.storage_bucket?.trim() ? { storageBucket: args.storage_bucket.trim() } : {}),
             ...(args.with_relations === true ? { withRelations: true } : {}),
+            ...(args.compact === true ? { compact: true } : {}),
         });
         modulePath = slice.modulePath;
         moduleSymbol = slice.moduleSymbol;
@@ -1120,6 +1125,7 @@ async function projectCompileConfig(args: AppToolArguments): Promise<{
     sourceDir: string;
     configFile: string | null;
     outDir: string;
+    loadedConfig: Awaited<ReturnType<typeof loadSupacloudConfig>>;
     result: Awaited<ReturnType<typeof checkProject>>;
 }> {
     const root = resolve(args.root || process.cwd());
@@ -1139,7 +1145,7 @@ async function projectCompileConfig(args: AppToolArguments): Promise<{
         strict: args.strict ?? loadedConfig.strict ?? false,
     }, root);
     const result = await checkProject(compileOptions);
-    return { root, sourceDir: compileOptions.rootDir, configFile, outDir, result };
+    return { root, sourceDir: compileOptions.rootDir, configFile, outDir, loadedConfig, result };
 }
 
 interface ProjectContextPack {
@@ -1285,6 +1291,13 @@ function formatModuleContextPack(pack: ReturnType<typeof createContextPack>): st
         `  imports: ${pack.relatedModules.imports.join(", ") || "-"}`,
         `  imported by: ${pack.relatedModules.importedBy.join(", ") || "-"}`,
         `  semantic hash: ${pack.semantic.hash}`,
+        ...(pack.governance ? [
+            `  governance: ${pack.governance.profile ?? "default"} (preset=${pack.governance.moduleBoundaryPreset ?? "modular-monolith"}, rules=${pack.governance.activeArchitectureRules.join(",") || "-"})`,
+            `  default aspects: route=[${pack.governance.effectiveDefaultAspects.route.join(", ")}] command=[${pack.governance.effectiveDefaultAspects.command.join(", ")}] job=[${pack.governance.effectiveDefaultAspects.job.join(", ")}]`,
+            ...(pack.governance.skippedAspects.length > 0
+                ? [`  skipped aspects: ${pack.governance.skippedAspects.map((s) => `${s.operation}:${s.aspect} (${s.reason})`).join("; ")}`]
+                : []),
+        ] : []),
         ...(pack.graphql ? [
             `  graphql schema: ${pack.graphql.schema}`,
             `  graphql queries: ${pack.graphql.operations.map((operation) => operation.name).join(", ") || "-"}`,
@@ -1294,16 +1307,31 @@ function formatModuleContextPack(pack: ReturnType<typeof createContextPack>): st
     ].join("\n");
 }
 
+function buildGovernanceInspectionOptions(loadedConfig: Awaited<ReturnType<typeof loadSupacloudConfig>>) {
+    return {
+        ...(loadedConfig.governance ? { profile: loadedConfig.governance } : {}),
+        ...(loadedConfig.moduleBoundaryPreset ? { moduleBoundaryPreset: loadedConfig.moduleBoundaryPreset } : {}),
+        ...(loadedConfig.defaultAspects ? { defaultAspects: loadedConfig.defaultAspects } : {}),
+        ...(loadedConfig.architectureRules ? { architectureRules: loadedConfig.architectureRules } : {}),
+        ...(loadedConfig.hygiene ? { hygiene: loadedConfig.hygiene } : {}),
+    };
+}
+
 /**
  * `app context` is the AI entry point: the compiled graph and diagnostics as
  * structured data, so an agent does not need to scan the repository. A
  * `--target <name>` resolves a module or owned symbol to its module neighborhood.
  */
 async function runContext(args: AppToolArguments): Promise<ToolResult> {
-    const { root, sourceDir, configFile, outDir, result } = await projectCompileConfig(args);
+    const { root, sourceDir, configFile, outDir, loadedConfig, result } = await projectCompileConfig(args);
     const subject = args.target?.trim();
     if (subject) {
-        const pack = createContextPack({ ...result.graph, diagnostics: result.diagnostics }, subject);
+        const pack = createContextPack(
+            { ...result.graph, diagnostics: result.diagnostics },
+            subject,
+            undefined,
+            buildGovernanceInspectionOptions(loadedConfig),
+        );
         const execution = args.events === undefined ? undefined : createExecutionContextPack(
             { ...result.graph, diagnostics: result.diagnostics },
             subject,
@@ -1587,6 +1615,11 @@ async function runDoctor(args: AppToolArguments, options: AppToolOptions = {}): 
     const vibecoding = context ? { diagnostics: [], repairs: [] } : await analyzeVibecodingProject(root);
     for (const item of vibecoding.diagnostics) {
         if (item.severity === "error") doctor.errors += 1;
+    }
+    const ratchet = context ? { ok: true, skipped: true, diagnostics: [] } : await runGitGovernanceRatchet(root);
+    if (!ratchet.ok) {
+        doctor.errors += ratchet.diagnostics.filter((d) => d.severity === "error").length;
+        doctor.diagnostics = [...(doctor.diagnostics ?? []), ...ratchet.diagnostics];
     }
     const fixPlan = doctorFixPlan(doctor, inference, vibecoding.repairs);
     const inferredSafe = inference.items.filter((item) => item.readiness === "safe");
@@ -1920,87 +1953,7 @@ async function runCheck(args: AppToolArguments): Promise<ToolResult> {
         strict: args.strict ?? loadedConfig.strict ?? false,
     }, root);
     const result = await checkProject(config);
-    const aspectDiagnostics = lintAspectUsage(result.graph);
-    const effectDiagnostics = lintEffectErrorExhaustiveness(result.graph);
-
-    const collectSourceFiles = async (dirPath: string): Promise<SourceTextFile[]> => {
-        const out: SourceTextFile[] = [];
-        const skipDirs = new Set(["node_modules", ".git", basename(config.outDir)]);
-        const walk = async (current: string) => {
-            const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
-            for (const entry of entries) {
-                const full = join(current, entry.name);
-                if (entry.isDirectory()) {
-                    if (!skipDirs.has(entry.name)) await walk(full);
-                    continue;
-                }
-                if (entry.isFile() && /\.(?:ts|mts|svelte)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
-                    const relToSource = relative(config.rootDir, full).replaceAll("\\", "/");
-                    out.push({
-                        file: relToSource,
-                        content: await readFile(full, "utf8"),
-                    });
-                }
-            }
-        };
-        await walk(config.rootDir);
-        return out;
-    };
-    const sourceFiles = await collectSourceFiles(config.rootDir);
-
-    const catalogCandidates = [
-        join(defaults.outDir, "data-catalog.json"),
-        join(root, "data-catalog.json"),
-        join(root, "generated", "data-catalog.json"),
-    ];
-    const catalogPath = catalogCandidates.find((candidate) => existsSync(candidate));
-    const sqlDiagnostics: Diagnostic[] = [];
-    if (catalogPath) {
-        try {
-            const catalogDoc = parseDataCatalogDocument(JSON.parse(await readFile(catalogPath, "utf8")));
-            for (const src of sourceFiles) {
-                sqlDiagnostics.push(...lintSqlAgainstCatalog({ sourceText: src.content, file: src.file, catalog: catalogDoc }));
-            }
-        } catch {
-            // Skip SQL catalog checks if catalog artifact is malformed; database governance validates separately.
-        }
-    }
-
-    const archDiagnostics = loadedConfig.architectureRules?.length
-        ? lintArchitectureRules({
-            graph: result.graph,
-            rules: loadedConfig.architectureRules,
-            sourceFiles,
-        })
-        : [];
-    const envDiagnostics = loadedConfig.envSchema
-        ? lintEnvContract({
-            envSchema: loadedConfig.envSchema,
-            sourceFiles,
-        })
-        : [];
-
-    const zmodelCandidates = [
-        join(root, "zenstack", "schema.zmodel"),
-        join(root, "prisma", "schema.zmodel"),
-        join(root, "schema.zmodel"),
-    ];
-    const zmodelPath = zmodelCandidates.find((candidate) => existsSync(candidate));
-    const rlsDiagnostics: Diagnostic[] = zmodelPath
-        ? lintRlsIndexes({
-            file: projectRelativePath(root, zmodelPath) ?? "schema.zmodel",
-            zmodelText: await readFile(zmodelPath, "utf8"),
-        })
-        : [];
-    const combinedDiagnostics = [
-        ...result.diagnostics,
-        ...aspectDiagnostics,
-        ...effectDiagnostics,
-        ...sqlDiagnostics,
-        ...archDiagnostics,
-        ...envDiagnostics,
-        ...rlsDiagnostics,
-    ];
+    const combinedDiagnostics = result.diagnostics;
     const diagnosticError = combinedDiagnostics.some((diagnostic) => diagnostic.severity === "error");
     const hasError = diagnosticError || result.mismatches.length > 0 || database?.ok === false;
     const next = hasError
@@ -2026,6 +1979,58 @@ async function runCheck(args: AppToolArguments): Promise<ToolResult> {
 async function runUpgrade(args: AppToolArguments): Promise<ToolResult> {
     const root = resolve(args.root || process.cwd());
     const loadedConfig = await loadSupacloudConfig(root);
+    if (args.governance) {
+        const assessment = await assessGovernanceUpgrade({
+            projectDir: root,
+            config: loadedConfig,
+            targetGovernance: args.governance,
+        });
+        let wroteConfig = false;
+        let compiledAfterUpgrade = false;
+        if (args.write === true && assessment.ready) {
+            const configPath = join(root, "supacloud.config.ts");
+            if (existsSync(configPath)) {
+                const raw = await readFile(configPath, "utf8");
+                const nextConfig = /\bgovernance\s*:\s*["'][^"']+["']/.test(raw)
+                    ? raw.replace(/\bgovernance\s*:\s*["'][^"']+["']/, `governance: ${JSON.stringify(args.governance)}`)
+                    : raw.replace(/defineSupacloudConfig\s*\(\s*\{/, `defineSupacloudConfig({\n  governance: ${JSON.stringify(args.governance)},`);
+                await writeFile(configPath, nextConfig, "utf8");
+            } else {
+                await writeFile(
+                    configPath,
+                    `import { defineSupacloudConfig } from "@supacloud/compiler";\n\nexport default defineSupacloudConfig({\n  governance: ${JSON.stringify(args.governance)},\n});\n`,
+                    "utf8",
+                );
+            }
+            wroteConfig = true;
+            const reloaded = await loadSupacloudConfig(root);
+            const recompiled = await compileProject(compileOptionsFromConfig(reloaded, root));
+            compiledAfterUpgrade = recompiled.diagnostics.every((d) => d.severity !== "error");
+        }
+        const ok = assessment.ready && (args.write !== true || compiledAfterUpgrade);
+        const payload = {
+            version: 1,
+            kind: "governance-upgrade",
+            ok,
+            dryRun: args.write !== true,
+            wroteConfig,
+            compiledAfterUpgrade,
+            ...assessment,
+        };
+        if (args.format === "json") {
+            return textResult(JSON.stringify(payload, null, 2), !ok);
+        }
+        return textResult(
+            [
+                `Governance upgrade (${assessment.currentGovernance} -> ${assessment.targetGovernance}, ${args.write === true ? "write" : "preview"}): ${ok ? "READY" : "BLOCKED"}`,
+                `  blockers: ${assessment.blockers.length} (autofixable: ${assessment.autofixableBlockerCount}), warnings: ${assessment.warnings.length}`,
+                ...(assessment.compactSliceTargets.length > 0 ? [`  compact slices: ${assessment.compactSliceTargets.join(", ")}`] : []),
+                ...assessment.blockers.slice(0, 10).map((b) => `  - [${b.errorCode ?? b.code}] ${b.file ?? "-"}: ${b.message}`),
+                ...assessment.nextSteps.map((step) => `  next: ${step}`),
+            ].join("\n"),
+            !ok,
+        );
+    }
     const defaults = resolveSupacloudConfig(loadedConfig, root);
     const configuredRoot = sourceRoot(args, root, loadedConfig.root);
     const include = parseInclude(args.include) ?? loadedConfig.include;
@@ -2405,7 +2410,7 @@ async function runVerify(args: AppToolArguments): Promise<ToolResult> {
     if (args.changed !== true) {
         throw new Error("app verify requires --changed; use app verify-plan --target <module> for a read-only plan");
     }
-    const { root, sourceDir, outDir, result } = await projectCompileConfig(args);
+    const { root, sourceDir, outDir, loadedConfig, result } = await projectCompileConfig(args);
     const changed = await readChangedProjectFiles(root);
     const affectedModules = result.graph.modules
         .filter((module) => changed.some((path) => moduleOwnsChangedPath(module, result.graph, root, sourceDir, path)))
@@ -2414,7 +2419,9 @@ async function runVerify(args: AppToolArguments): Promise<ToolResult> {
     const plans = await Promise.all(affectedModules.map((target) =>
         createVerificationPlan(root, result.graph, target, sourceDir)));
     const tests = [...new Set(plans.flatMap((plan) => plan.tests))].sort();
-    const diagnosticError = result.diagnostics.some((diagnostic) => diagnostic.severity === "error");
+    const ratchet = await runGitGovernanceRatchet(root);
+    const allDiagnostics = [...result.diagnostics, ...ratchet.diagnostics];
+    const diagnosticError = allDiagnostics.some((diagnostic) => diagnostic.severity === "error");
     const artifactError = result.mismatches.length > 0;
     const database = checkAppDatabaseSources(root);
     const databaseError = database?.ok === false;
@@ -2422,10 +2429,26 @@ async function runVerify(args: AppToolArguments): Promise<ToolResult> {
         ? { executed: false, ok: false, exitCode: null }
         : await runFocusedVerificationTests(root, tests);
     const diff = await runDiffCheck(root);
-    const ok = !diagnosticError && !artifactError && !databaseError && testsResult.ok && diff.ok;
+    const ok = !diagnosticError && !artifactError && !databaseError && ratchet.ok && testsResult.ok && diff.ok;
     const next = ok
         ? [["git", "diff", "--check"], ["supacloud", "app", "check", "--format", "json"]]
         : [["supacloud", "app", "doctor", "--format", "json"], ["supacloud", "app", "context", "--format", "json"]];
+    if (args.markdown === true || args.format === "markdown") {
+        const aspectReport = inspectApplicationAspects(result.graph, buildGovernanceInspectionOptions(loadedConfig));
+        return textResult(
+            formatGovernancePrSummaryMarkdown({
+                ok,
+                ...(loadedConfig.governance ? { profile: loadedConfig.governance } : {}),
+                changedFiles: changed,
+                affectedModules,
+                diagnostics: allDiagnostics,
+                ratchetOk: ratchet.ok,
+                ...(ratchet.skipped === undefined ? {} : { ratchetSkipped: ratchet.skipped }),
+                aspectReport,
+            }),
+            !ok,
+        );
+    }
     const payload = {
         version: 1,
         schema: "supacloud.vibecoding-verification.v1",
@@ -2437,13 +2460,14 @@ async function runVerify(args: AppToolArguments): Promise<ToolResult> {
         affectedModules,
         tests,
         plans,
-        diagnostics: result.diagnostics,
+        diagnostics: allDiagnostics,
         mismatches: result.mismatches,
         ...(database ? { database } : {}),
         checks: {
             compiler: { ok: !diagnosticError },
             generatedArtifacts: { ok: !artifactError },
             database: database ? { ok: !databaseError } : { ok: true, skipped: true },
+            governanceRatchet: ratchet.skipped ? { ok: true, skipped: true } : { ok: ratchet.ok },
             focusedTests: testsResult,
             diffCheck: diff,
         },
@@ -2457,9 +2481,10 @@ async function runVerify(args: AppToolArguments): Promise<ToolResult> {
         `  focused tests: ${tests.join(", ") || "-"}`,
         `  compiler: ${diagnosticError ? "FAIL" : "OK"}`,
         `  generated artifacts: ${artifactError ? "FAIL" : "OK"}`,
+        `  governance ratchet: ${ratchet.skipped ? "SKIPPED" : ratchet.ok ? "OK" : "FAIL"}`,
         `  focused tests: ${testsResult.executed ? (testsResult.ok ? "OK" : `FAIL (exit ${testsResult.exitCode ?? 1})`) : "SKIPPED"}`,
         `  git diff --check: ${diff.ok ? "OK" : "FAIL"}`,
-        ...result.diagnostics.map(formatDiagnostic),
+        ...allDiagnostics.map(formatDiagnostic),
         ...result.mismatches.map((path) => `generated artifact mismatch: ${path}`),
         ...plans.flatMap((plan) => plan.manual.map((item) => `manual: ${plan.target}: ${item}`)),
         "",
@@ -2576,6 +2601,19 @@ function explainController(manifest: AppManifest, module: ModuleNode, index: num
 }
 
 async function runExplain(args: AppToolArguments): Promise<ToolResult> {
+    if (args.aspects === true) {
+        const { loadedConfig, result } = await projectCompileConfig(args);
+        const report = inspectApplicationAspects(
+            result.graph,
+            buildGovernanceInspectionOptions(loadedConfig),
+            args.target?.trim(),
+        );
+        return textResult(
+            args.format === "json"
+                ? JSON.stringify(report, null, 2)
+                : formatAspectInspectionText(report),
+        );
+    }
     const target = args.target?.trim();
     if (!target) throw new Error("app explain requires --target（provider 类名 / token 名 / command 名 / job 名）");
     const root = resolve(args.root || process.cwd());
@@ -3151,6 +3189,28 @@ async function runPromotion(
     return format === "json" ? result : formatPromotionExecution(result);
 }
 
+async function runSplit(args: AppToolArguments): Promise<ToolResult> {
+    const target = args.target?.trim() || args.name?.trim();
+    if (!target) {
+        throw new ScaffoldError("SCAFFOLD_OPTION_REQUIRED", "app split requires --target <feature-slug>");
+    }
+    const root = resolve(args.root || process.cwd());
+    const res = await splitCompactSlice({
+        root,
+        target,
+        ...(args.dry_run === true ? { dryRun: true } : {}),
+    });
+    if (args.format === "json") {
+        return textResult(JSON.stringify(res, null, 2));
+    }
+    return textResult([
+        `Split compact slice ${res.slug}:`,
+        `  created: ${res.created.join(", ")}`,
+        `  updated: ${res.updated.join(", ") || "(none)"}`,
+        `  removed: ${res.removed.join(", ")}`,
+    ].join("\n"));
+}
+
 export async function runAppTool(request: AppToolArguments, options: AppToolOptions = {}): Promise<ToolResult> {
     if (request.events !== undefined || request.request_id !== undefined) {
         if (request.action !== "context" || !request.events?.trim() || !request.target?.trim()
@@ -3276,6 +3336,7 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "doctor": return runDoctor(request, options);
         case "fix": return runFix(request);
         case "upgrade": return runUpgrade(request);
+        case "split": return runSplit(request);
         case "client-sdk": return runClientSdk(request);
         case "contract-diff": return runContractDiff(request);
         case "sql-prepare": return runSqlPrepare(request);
@@ -3294,12 +3355,13 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "heal", "smoke", "upgrade", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "graduate",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "heal", "smoke", "upgrade", "split", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "graduate",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
             kind: optional(stringEnum(["module", "command", "query", "controller", "job", "contract", "aspect", "resource", "feature", "slice", "members", "job-slice", "tx-command", "delivery-host"]), "[generate] Scaffold kind"),
             template: optional(stringEnum(["minimal", "client", "command", "model-command", "fullstack", "app"]), "[init] minimal (default) is the compiler/Effect + Vite frontend full-stack starter; client is @supabase/supabase-js only; fullstack is UI + Auth + RLS + AppHost; command is the native-SQL reference; model-command adds ZenStack HTTP/worker commands; app is an alias of minimal"),
+            governance: optional(stringEnum(["starter", "standard", "enterprise"]), "[init/upgrade] Progressive governance profile (starter | standard | enterprise; default standard)"),
             frontend: optional(stringEnum([...FRONTEND_FRAMEWORKS]), "[init/generate slice/members] Frontend framework (react | vue | svelte | none)"),
             name: optional(Type.String(), "[init/generate] Project or object name"),
             model: optional(Type.String(), "[generate slice] ZenStack model name from zenstack/schema.zmodel"),
@@ -3307,6 +3369,9 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,update,delete,approve)"),
             storage_bucket: optional(Type.String(), "[generate slice] Optional private Storage bucket name to create with tenant/owner RLS + signed upload UI"),
             with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
+            compact: optional(Type.Boolean(), "[generate slice] Combine commands/controller/module into one <slug>.feature.ts file for starter ergonomics"),
+            aspects: optional(Type.Boolean(), "[explain] Inspect compile-time aspect onion weaving and skipAspects exemptions"),
+            markdown: optional(Type.Boolean(), "[verify] Render a PR-ready Markdown governance scorecard"),
             promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
             zmodel: optional(Type.String(), "[generate slice/schema-diff] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
             migrations_dir: optional(Type.String(), "[schema-diff] Migrations directory (default: supabase/migrations)"),
@@ -3326,7 +3391,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             include: optional(Type.String(), "[dev/compile/check] Comma-separated glob patterns for source files"),
             out_dir: optional(Type.String(), "[dev/compile/plan/build/export-tools] Output directory (default: configured outDir)"),
             strict: optional(Type.Boolean(), "[dev/compile/check] Promote warnings to errors"),
-            format: optional(stringEnum(["text", "json"]), "[*] Output format (default: text)"),
+            format: optional(stringEnum(["text", "json", "markdown"]), "[*] Output format (default: text)"),
             profile: optional(stringEnum(["fast", "integration", "lite"]), "[dev] Run dev, dev:integration, or local SupaCloud Lite + AppHost stack"),
             once: optional(Type.Boolean(), "[dev] Validate and report once without watching"),
             watch: optional(Type.Boolean(), "[dev] Watch for changes (default: true; --once disables)"),
@@ -3371,7 +3436,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
     );
 }
 
-const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix", "heal", "smoke", "schema-diff", "graduate"] as const;
+const APP_ALIAS_ACTIONS = ["generate", "verify", "compile", "check", "graph", "explain", "context", "doctor", "fix", "heal", "smoke", "split", "schema-diff", "graduate"] as const;
 
 /**
  * Promotes the single-entry development verbs to top-level commands so an AI or
@@ -3387,6 +3452,9 @@ export function registerAppAliases(server: ToolServer): void {
         ops: optional(Type.String(), "[generate slice] Comma-separated slice operations (list,detail,create,update,delete,approve)"),
         storage_bucket: optional(Type.String(), "[generate slice] Optional private Storage bucket name to create with tenant/owner RLS + signed upload UI"),
         with_relations: optional(Type.Boolean(), "[generate slice] Include outgoing FK dropdowns and incoming related child rows UI"),
+        compact: optional(Type.Boolean(), "[generate slice] Combine commands/controller/module into one <slug>.feature.ts file"),
+        aspects: optional(Type.Boolean(), "[explain] Inspect compile-time aspect onion weaving and skipAspects exemptions"),
+        markdown: optional(Type.Boolean(), "[verify] Render a PR-ready Markdown governance scorecard"),
         promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
         "promote-candidates": optional(Type.Boolean(), "[graduate] CLI alias of promote_candidates"),
         zmodel: optional(Type.String(), "[generate slice/schema-diff] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
@@ -3410,7 +3478,7 @@ export function registerAppAliases(server: ToolServer): void {
         include: optional(Type.String(), "[compile/check] Comma-separated glob patterns for source files"),
         out_dir: optional(Type.String(), "[compile/export-tools] Output directory (default: <root>/generated)"),
         strict: optional(Type.Boolean(), "[compile/check] Promote warnings to errors"),
-        format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
+        format: optional(stringEnum(["text", "json", "markdown"]), "Output format (default: text)"),
         target: optional(Type.String(), "[explain/context] Provider class name / token name / command name / job name / module name"),
         changed: optional(Type.Boolean(), "[verify] Read changed files from Git and run only affected focused tests"),
         events: optional(Type.String(), "[context] Project-relative execution metadata JSON or generated JSON-lines file"),

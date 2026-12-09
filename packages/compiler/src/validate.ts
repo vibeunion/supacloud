@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import type {
   ApplicationGraph,
   AspectRefNode,
@@ -1381,6 +1382,22 @@ function detectOrphanModules(graph: ApplicationGraph): Diagnostic[] {
   for (const mod of graph.modules) {
     if (!reachable.has(mod.name)) {
       const meta = COMPILER_DIAGNOSTIC_CODES["orphan-module"];
+      const targetRoot = rootModules[0];
+      let fix: DiagnosticFix | undefined;
+      if (targetRoot?.file && mod.className && mod.file) {
+        const rootDir = posix.dirname(targetRoot.file.replaceAll("\\", "/").replace(/^\.\//, ""));
+        const modFileNorm = mod.file.replaceAll("\\", "/").replace(/^\.\//, "");
+        const relImport = posix.relative(rootDir === "." ? "" : rootDir, modFileNorm).replace(/\.(?:ts|mts|cts)$/, "");
+        const importPath = relImport.startsWith(".") ? relImport : `./${relImport}`;
+        fix = {
+          type: "add_module_import",
+          targetFile: targetRoot.file,
+          module: targetRoot.name,
+          importPath,
+          symbol: mod.className,
+          targetModule: targetRoot.name,
+        };
+      }
       diagnostics.push({
         severity: "warn",
         code: "orphan-module",
@@ -1388,6 +1405,7 @@ function detectOrphanModules(graph: ApplicationGraph): Diagnostic[] {
         file: mod.file,
         line: mod.line,
         ...(meta ? { errorCode: meta.code, docsUrl: meta.docsUrl } : {}),
+        ...(fix ? { fix } : {}),
       });
     }
   }

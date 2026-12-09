@@ -1434,6 +1434,14 @@ function createTestJobStore(): CommandStore<${className}JobStore> {
   };
 }
 
+function expectConfirmed<T>(receipt: { readonly status: string; readonly result?: T }): T {
+  expect(receipt.status).toBe("confirmed");
+  if (receipt.status !== "confirmed" || receipt.result === undefined) {
+    throw new Error("Expected confirmed receipt");
+  }
+  return receipt.result;
+}
+
 describe(${JSON.stringify(`${className}JobSlice`)}, () => {
   test("enqueues, executes worker, completes, cancels, and enforces permission", async () => {
     const store = createTestJobStore();
@@ -1442,15 +1450,15 @@ describe(${JSON.stringify(`${className}JobSlice`)}, () => {
       tenantId: "tenant-a",
       permissions: [${JSON.stringify(permission)}],
     };
-    const identity = { tenantId: principal.tenantId, actorId: principal.id, permissions: principal.permissions };
+    const identity = { tenantId: principal.tenantId, actorId: principal.id };
 
     const enqueued = await new Enqueue${className}Job(store, principal).execute(identity, "k-1", {
       jobName: ${JSON.stringify(jobWorkerName)},
       payload: { label: "monthly-export" },
     });
-    expect(enqueued.status).toBe("confirmed");
-    expect(enqueued.result.run?.status).toBe("queued");
-    const runId = enqueued.result.run!.id;
+    const enqueuedResult = expectConfirmed(enqueued);
+    expect(enqueuedResult.run?.status).toBe("queued");
+    const runId = enqueuedResult.run!.id;
 
     const workerOut = await new ${className}JobWorker().run({ label: "monthly-export" });
     expect(workerOut.processedLabel).toBe("monthly-export");
@@ -1462,24 +1470,24 @@ describe(${JSON.stringify(`${className}JobSlice`)}, () => {
       result: workerOut,
       errorMessage: null,
     });
-    expect(completed.result.run?.status).toBe("completed");
-    expect(completed.result.run?.progress).toBe(100);
+    expect(expectConfirmed(completed).run?.status).toBe("completed");
+    expect(expectConfirmed(completed).run?.progress).toBe(100);
 
     const second = await new Enqueue${className}Job(store, principal).execute(identity, "k-3", {
       jobName: ${JSON.stringify(jobWorkerName)},
       payload: { label: "cancellable" },
     });
     const cancelled = await new Cancel${className}Job(store, principal).execute(identity, "k-4", {
-      id: second.result.run!.id,
+      id: expectConfirmed(second).run!.id,
     });
-    expect(cancelled.result.run?.status).toBe("cancelled");
+    expect(expectConfirmed(cancelled).run?.status).toBe("cancelled");
 
     const retryableJob = await new Enqueue${className}Job(store, principal).execute(identity, "k-5", {
       jobName: ${JSON.stringify(jobWorkerName)},
       payload: { label: "dlq-check" },
       maxAttempts: 2,
     });
-    const retryRunId = retryableJob.result.run!.id;
+    const retryRunId = expectConfirmed(retryableJob).run!.id;
     const retried = await new Advance${className}Job(store, principal).execute(identity, "k-6", {
       id: retryRunId,
       status: "failed",
@@ -1487,8 +1495,8 @@ describe(${JSON.stringify(`${className}JobSlice`)}, () => {
       errorMessage: "temporary timeout",
       retryable: true,
     });
-    expect(retried.result.run?.status).toBe("retrying");
-    expect(retried.result.run?.attempts).toBe(1);
+    expect(expectConfirmed(retried).run?.status).toBe("retrying");
+    expect(expectConfirmed(retried).run?.attempts).toBe(1);
 
     const dlq = await new Advance${className}Job(store, principal).execute(identity, "k-7", {
       id: retryRunId,
@@ -1497,19 +1505,19 @@ describe(${JSON.stringify(`${className}JobSlice`)}, () => {
       errorMessage: "persistent failure",
       retryable: true,
     });
-    expect(dlq.result.run?.status).toBe("dead_letter");
-    expect(dlq.result.run?.attempts).toBe(2);
+    expect(expectConfirmed(dlq).run?.status).toBe("dead_letter");
+    expect(expectConfirmed(dlq).run?.attempts).toBe(2);
 
     const replayed = await new Replay${className}Job(store, principal).execute(identity, "k-8", {
       id: retryRunId,
     });
-    expect(replayed.result.run?.status).toBe("queued");
-    expect(replayed.result.run?.attempts).toBe(0);
+    expect(expectConfirmed(replayed).run?.status).toBe("queued");
+    expect(expectConfirmed(replayed).run?.attempts).toBe(0);
 
     const deniedPrincipal: ModelCommandPrincipal = { id: "u2", tenantId: "tenant-a", permissions: [] };
     await expect(
       new Enqueue${className}Job(store, deniedPrincipal).execute(
-        { tenantId: "tenant-a", actorId: "u2", permissions: [] },
+        { tenantId: "tenant-a", actorId: "u2" },
         "k-denied",
         { jobName: ${JSON.stringify(jobWorkerName)}, payload: { label: "blocked" } },
       ),

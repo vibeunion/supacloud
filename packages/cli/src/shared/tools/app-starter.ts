@@ -9,6 +9,7 @@ import {
     resolveStarterTemplate,
     type StarterTemplate,
     type StarterTemplateInput,
+    type GovernanceProfileName,
 } from "./app-starter-templates";
 import { modelCommandTemplateFiles } from "./app-model-command-starter";
 import { fullstackTemplateFiles } from "./app-fullstack-starter";
@@ -1011,6 +1012,7 @@ export async function initializeAppProject(options: {
     name?: string;
     template?: StarterTemplateInput;
     frontend?: FrontendFramework | string;
+    governance?: GovernanceProfileName;
 }): Promise<{
     root: string; name: string; files: string[]; template: StarterTemplate; frontend: FrontendFramework;
 }> {
@@ -1046,7 +1048,7 @@ export async function initializeAppProject(options: {
                 return fullstackTemplateFiles(name, sdk, frontend as "react" | "vue" | "svelte");
             case "minimal":
             case "client":
-                return appTemplateFiles(name, template, sdk, frontend);
+                return appTemplateFiles(name, template, sdk, frontend, options.governance ?? "standard");
             default: {
                 const exhausted: never = template;
                 throw new Error(`Unknown app init template: ${String(exhausted)}`);

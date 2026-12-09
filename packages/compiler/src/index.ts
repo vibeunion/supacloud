@@ -92,12 +92,21 @@ export type {
 export {
   createContextPack,
   createExecutionPlans,
+  assessGovernanceUpgrade,
   doctorProject,
   explainGraph,
+  formatAspectInspectionText,
   formatDoctorCheck,
+  formatGovernancePrSummaryMarkdown,
   formatGraph,
+  inspectApplicationAspects,
   exportGraphDot,
   exportGraphMermaid,
+} from "./inspect";
+export type {
+  AspectInspectionReport,
+  AspectOperationInspection,
+  GovernanceUpgradeAssessment,
 } from "./inspect";
 export { createSemanticSnapshot, createProjectSemanticSnapshot, diffSemanticSnapshots, diagnoseSemanticConflicts, createSemanticLens, parseSemanticSnapshot } from "./semantic";
 export type {
@@ -137,7 +146,16 @@ export type {
   OpenApiJsonWriteResult,
   OpenApiObject,
 } from "./openapi-tools";
-export type { ContextPack, DoctorCheck, DoctorLayer, DoctorResult, ExecutionPlan } from "./inspect";
+export type {
+  ContextGovernanceSkippedAspect,
+  ContextGovernanceSummary,
+  ContextPack,
+  ContextPackGovernanceOptions,
+  DoctorCheck,
+  DoctorLayer,
+  DoctorResult,
+  ExecutionPlan,
+} from "./inspect";
 export type {
   MigrateFileResult,
   MigrateProjectOptions,
@@ -152,12 +170,14 @@ export type { TypeSafetyScanOptions } from "./type-safety";
 export { scanQuerySql, SQL_SAFETY_DIAGNOSTIC_CODES } from "./sql-safety";
 export {
   DEFAULT_SUPACLOUD_CONFIG,
+  GOVERNANCE_PROFILES,
   compileOptionsFromConfig,
   defineSupacloudConfig,
   loadSupacloudConfig,
+  resolveGovernanceProfile,
   resolveSupacloudConfig,
 } from "./config";
-export type { SupaCloudConfig } from "./config";
+export type { GovernanceProfileDefaults, SupaCloudConfig } from "./config";
 export { camelName } from "./util";
 export {
   ANGULAR_ENTERPRISE_RULES,
@@ -171,12 +191,14 @@ export {
 export type {
   ApplicationGraph,
   AspectRefNode,
+  AspectSkipNode,
   CachedModuleEntry,
   CheckProjectResult,
   CommandExecutionCapabilities,
   CommandNode,
   CompileOptions,
   DatabaseGovernanceOptions,
+  DefaultAspectsConfig,
   CompileResult,
   CompileStats,
   CompiledExecutionManifest,
@@ -197,6 +219,7 @@ export type {
   EffectErrorMappingNode,
   EffectRetryPolicy,
   EffectRouteNode,
+  GovernanceProfileName,
   ModuleBoundaryPresetName,
   ModuleBoundaryProfile,
   ModuleBoundaryRule,
@@ -207,6 +230,8 @@ export type {
   QueryNode,
   RouteNode,
   Scope,
+  SliceHygieneOptions,
+  StaticAspectRefSpec,
   TokenKind,
   TypeSafetyOptions,
   ValidateOptions,
@@ -338,13 +363,25 @@ export type {
   RlsPolicySnapshot,
   SemVerBumpKind,
 } from "./contract-diff";
-export { lintArchitectureRules, lintEnvContract } from "./architecture-governance";
+export {
+  DEFAULT_ANTI_SPAGHETTI_RULES,
+  antiSpaghettiRulesForGovernance,
+  lintArchitectureRules,
+  lintEnvContract,
+} from "./architecture-governance";
 export type {
   ArchitectureRule,
   EnvSchemaConfig,
   EnvVarRule,
   SourceTextFile,
 } from "./architecture-governance";
+export { SLICE_HYGIENE_DIAGNOSTIC_CODES, lintSliceHygiene } from "./slice-hygiene";
+export { CLIENT_QUERY_DIAGNOSTIC_CODES, lintClientDataQueries } from "./client-query-lint";
+export type { LintClientDataQueriesInput } from "./client-query-lint";
+export { checkGovernanceRatchet, runGitGovernanceRatchet } from "./governance-ratchet";
+export type { GovernanceRatchetInput, GovernanceRatchetResult } from "./governance-ratchet";
+export { resolveDefaultAspects } from "./default-aspects";
+export { runDeepGovernanceChecks } from "./deep-governance";
 export {
   SQL_PREPARE_DIAGNOSTIC_CODES,
   extractStaticSqlQueriesFromSource,

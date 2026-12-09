@@ -7,6 +7,7 @@ import { readLocalVarsFiles } from "../local-vars";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolResult, type ToolServer } from "../tool-server";
+import { findStoredCredential } from "../auth-store";
 import type { ResolvedContext } from "../context";
 
 export interface ConfigurationToolOptions {
@@ -386,7 +387,11 @@ export async function syncEnvironmentProfile(args: Record<string, unknown>, opti
     return jsonResult({ ...result, written: true, reduced_profile_example: `${profilePath}.example` });
 }
 
-export async function readSecretGap(root: string, environment: string): Promise<{
+export async function readSecretGap(
+    root: string,
+    environment: string,
+    env: NodeJS.ProcessEnv = process.env,
+): Promise<{
     environment: string;
     required: string[];
     present: string[];
@@ -401,8 +406,21 @@ export async function readSecretGap(root: string, environment: string): Promise<
     const profilePath = join(root, `.env.supacloud.${environment}`);
     const localVars = readLocalVarsFiles(root).vars;
     const profileValues = existsSync(profilePath) ? parseEnvironment(await readFile(profilePath, "utf8")) : {};
-    const values = { ...localVars, ...profileValues };
-    const present = required.filter(name => values[name] !== undefined && values[name] !== "" && !/^<[^>]+>$/.test(values[name]));
+    const values: Record<string, string | undefined> = { ...localVars, ...profileValues };
+    const hasNonPlaceholder = (candidate: string | undefined): boolean =>
+        typeof candidate === "string" && candidate.length > 0 && !/^<[^>]+>$/.test(candidate);
+    const storedMatch = required.includes("SUPACLOUD_API_TOKEN")
+        ? findStoredCredential(env, {
+            environment,
+            apiUrl: typeof metadata.api_url === "string" ? metadata.api_url : undefined,
+            projectRef: typeof metadata.project_ref === "string" ? metadata.project_ref : undefined,
+            allowDefaultFallback: true,
+        })
+        : null;
+    const present = required.filter((name) =>
+        hasNonPlaceholder(values[name])
+        || hasNonPlaceholder(env[name])
+        || (name === "SUPACLOUD_API_TOKEN" && Boolean(storedMatch)));
     return { environment, required, present, missing: required.filter(name => !present.includes(name)) };
 }
 

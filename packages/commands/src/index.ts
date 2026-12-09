@@ -77,6 +77,7 @@ export type {
   WithoutOverlappingResult,
 } from "./pgmq-batch";
 export {
+  DecoratedModelCommand,
   ModelCommand,
   createInMemoryModelCommandStore,
   defineModelCommand,

@@ -130,6 +130,43 @@ bun run scripts/run-vibecoding-e2e-benchmark.ts
 bun test --timeout 60000 scripts/vibecoding-eval.test.ts
 ```
 
+## Extended 12-Stage Anti-Spaghetti Benchmark & Friction Taxonomy (`version: 4`)
+
+To evaluate long-horizon evolution from a low-friction starter project (`governance: "starter"`) through Day-2 changes, governance upgrades, aspect weaving, and pre-deploy checks without mistaking ceremony for safety, `scripts/vibecoding-eval.ts` and `scripts/run-vibecoding-extended-eval.ts` add a `version: 4` 12-stage evaluation protocol:
+
+- **12 sequential stages (`EXTENDED_MULTI_TURN_STAGES`)**:
+  1. `stage01_starter_init` — `app init --governance starter` minimal workspace setup
+  2. `stage02_first_slice` — `DecoratedModelCommand` + `simpleReads` (`effect: false`) slice generation + live PGlite HTTP create
+  3. `stage03_day2_schema_diff` — ZModel additive evolution (`computeZModelSchemaDiff`) applied to PGlite
+  4. `stage04_rls_isolation` — cross-tenant PostgreSQL RLS isolation check
+  5. `stage05_cross_table_tx` — relational `OrderItem` slice + cross-table atomic `tx-command` (`checkout`)
+  6. `stage06_storage_callback` — feature-scoped storage callback provider without shared-I/O leakage (`SC4204`)
+  7. `stage07_second_feature_import` — second independent `Invoice` feature module boundary check
+  8. `stage08_async_job_slice` — background worker `job-slice` compilation & manifest registration
+  9. `stage09_dead_command_prune` — `lintSliceHygiene` (`SC4222`) detection of an unbound `@Command` and Autofix-First pruning via `applyDiagnosticFix` (`remove_unused_command`)
+  10. `stage10_upgrade_standard_governance` — guided graduation via `supacloud app upgrade --governance standard --write` (verifying `starter -> standard` readiness and `SC4230` downgrade rejection)
+  11. `stage11_default_aspects_and_skip` — built-in (`@supacloud/app/aspects`) and local static `defaultAspects` weaving into `generated/application.ts` + audited `skipAspects` verification in `executionPlan` and `inspectApplicationAspects`
+  12. `stage12_hosted_preflight_and_ratchet` — `runHostedCompatPreflight`, non-destructive adversarial probes (`SC4207` cross-feature table write, `SC4208` cross-feature deep import, `SC4209` unguarded mutation route, `SC4214`/`SC4215` client-ZModel RLS/PII query & `narrow_client_select_columns` autofix, `SC4230` config downgrade, `SC4233` `@ts-ignore` escape hatch), and full strict `tsc --noEmit` (including generated feature & job-slice tests)
+
+- **12-stage live agent prompts (`scripts/vibecoding-agent-driver.ts`)**:
+  - `buildStageAgentPrompt` injects stage-specific invariants for every stage in `EXTENDED_MULTI_TURN_STAGES` when invoking external agents via `--live-agent-cmd` (`--adapter claude|codex|gemini|agy|custom`).
+
+- **Diagnostic friction taxonomy (`classifyDiagnosticFriction`)**:
+  - **Good friction (`"good"`)**: High-signal architectural, security, RLS, command-capability, hygiene, and ratchet guardrails (`SC42xx`, `SC43xx`, `SC4008`–`SC4011`, `SC4016`, `SC4021`, `SC4024`, `SC4025`, `SC4031`, `SC4032`, `SC4104`–`SC4107`, `VIBECODING_*`).
+  - **Bad friction (`"bad"`)**: Ceremony/configuration boilerplate friction without safety payoff (`SC4101`–`SC4103`, `SC4006`, `SC4012`, `SC4013`, `SC4017`, `SC4018`).
+  - **Neutral (`"neutral"`)**: All other informational diagnostics, excluded from `goodFrictionRatio = good / (good + bad)`.
+
+- **Running locally**:
+
+```bash
+bun scripts/run-vibecoding-extended-eval.ts --compare-bare
+bun scripts/run-vibecoding-extended-eval.ts --live-agent-cmd "<command>" --compare-bare --model-label claude-4 --ledger output/vibecoding-eval-ledger.jsonl --compare-baseline output/vibecoding-eval-ledger.jsonl --ledger-markdown-out ledger.md --markdown-out report.md
+```
+
+- **Eval Ledger & CI (`scripts/vibecoding-eval-ledger.ts`, `.github/workflows/app-governance-check.yml`)**:
+  - Multi-model historical metrics are persisted in JSONL (`--ledger`), keeping `scripted-reference-baseline-not-live-llm` strictly segregated from `external-agent-command` runs via `provenanceMismatch` checks when running `--compare-baseline`.
+  - Runs without `--live-agent-cmd` explicitly report `provenance: "scripted-reference-baseline-not-live-llm"`, and `--compare-bare` materializes a temporary ungoverned bare Elysia + `@supabase/supabase-js` project and measures real static analyzer violations (`lintArchitectureRules`, `lintClientDataQueries`, `lintSliceHygiene`, `checkGovernanceRatchet`, and missing RLS policies) plus actual handwritten LOC (`bareBaselineSource: "measured-local-bare-project"`), without claiming live LLM A/B attestation unless recorded from real agent runs.
+
 Verified local scenarios in `scripts/run-vibecoding-e2e-benchmark.ts`:
 
 1. `slice_real_pglite_http_rls_ledger`: `minimal` scaffold + `Order` ZModel -> `app generate --kind slice` -> `app compile` (`generated/slices.ts` + `generated/application.ts`) -> `createLiteDevHost` + `supacloud-lite` Model Bridge -> live HTTP unauthenticated `401`, `POST /orders` create + idempotent replay, PostgreSQL RLS tenant isolation (`tenantARows: 1`, `tenantBRows: 0`), `POST /orders/:id/approve` + stale-version conflict, and verified `3` rows in `supacloud_commands.execution_receipts` / `execution_audit`.

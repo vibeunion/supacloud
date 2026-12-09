@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import {
     compileDataCatalog,
     emitCatalogGrants,
@@ -36,6 +36,7 @@ export interface ZModelSchemaDiffResult {
     readonly reviewWarnings: readonly string[];
     readonly sql: string;
     readonly writtenFile?: string;
+    readonly syncedTestFiles?: readonly string[];
 }
 
 interface ParsedTableState {
@@ -380,6 +381,7 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const addedForeignKeys: string[] = [];
     const reviewWarnings: string[] = [];
     const chunks: string[] = [];
+    const addedFieldsByTable = new Map<string, readonly DiffScalarField[]>();
 
     const activeModels = catalog.models.filter((m) => !m.ignored);
     const activeTableKeys = new Set<string>();
@@ -436,10 +438,12 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         const modelCols = new Set(scalarFields.map((f) => f.column.toLowerCase()));
 
         const alterLines: string[] = [];
+        const modelAddedFields: Array<typeof scalarFields[number]> = [];
         for (const field of scalarFields) {
             const colLower = field.column.toLowerCase();
             if (existing.columns.has(colLower)) continue;
             addedColumns.push(`${schema}.${model.table}.${field.column}`);
+            modelAddedFields.push(field);
             const baseSql = sqlTypeForField(field);
             const sqlType = field.array ? `${baseSql}[]` : baseSql;
             const defaultClause = defaultSqlExprForField(field, enumValues);
@@ -519,6 +523,9 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         if (alterLines.length > 0) {
             chunks.push(`-- Forward delta for ZModel ${model.name} (${schema}.${model.table})\n${alterLines.join("\n")}`);
         }
+        if (modelAddedFields.length > 0) {
+            addedFieldsByTable.set(model.table, modelAddedFields);
+        }
     }
 
     if (deferredFkLines.length > 0) {
@@ -544,6 +551,7 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         || addedForeignKeys.length > 0;
 
     let writtenFile: string | undefined;
+    let syncedTestFiles: string[] = [];
     if (input.write && hasChanges && sql) {
         const targetRel = input.outFile?.trim()
             ? input.outFile.trim()
@@ -552,6 +560,9 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         await mkdir(dirname(targetInfo.abs), { recursive: true });
         await writeFile(targetInfo.abs, sql, "utf8");
         writtenFile = targetInfo.rel;
+        if (addedFieldsByTable.size > 0) {
+            syncedTestFiles = await syncFeatureTestDefaults(root, addedFieldsByTable, enumValues);
+        }
     }
 
     return {
@@ -567,5 +578,75 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         reviewWarnings,
         sql,
         ...(writtenFile ? { writtenFile } : {}),
+        ...(syncedTestFiles.length > 0 ? { syncedTestFiles } : {}),
     };
+}
+
+type DiffScalarField = {
+    readonly name: string;
+    readonly kind: string;
+    readonly typeName: string;
+    readonly optional: boolean;
+    readonly array: boolean;
+};
+
+function tsDefaultLiteralForAddedField(field: DiffScalarField, enumValues: ReadonlyMap<string, readonly string[]>): string {
+    if (field.optional) return "null";
+    if (field.array) return "[]";
+    if (field.kind === "enum") {
+        return JSON.stringify(enumValues.get(field.typeName)?.[0] ?? "draft");
+    }
+    switch (field.typeName) {
+        case "Int":
+        case "Float":
+            return "0";
+        case "BigInt":
+            return "0n";
+        case "Decimal":
+            return JSON.stringify("0");
+        case "Boolean":
+            return "false";
+        case "DateTime":
+            return JSON.stringify("2026-01-01T00:00:00.000Z");
+        case "Json":
+            return "{}";
+        default:
+            return JSON.stringify("sample");
+    }
+}
+
+async function syncFeatureTestDefaults(
+    root: string,
+    addedFieldsByTable: ReadonlyMap<string, readonly DiffScalarField[]>,
+    enumValues: ReadonlyMap<string, readonly string[]>,
+): Promise<string[]> {
+    const synced: string[] = [];
+    for (const [table, fields] of addedFieldsByTable.entries()) {
+        const slug = table.toLowerCase().replaceAll("_", "-");
+        const rel = `src/features/${slug}/${slug}.test.ts`;
+        const abs = join(root, rel);
+        if (!existsSync(abs)) continue;
+        const original = await readFile(abs, "utf8");
+        const match = /(const\s+SAMPLE_DEFAULTS(?:\s*:\s*[^=]+)?=\s*\{)([^}]*)(\};)/.exec(original);
+        if (!match) continue;
+        const prefix = match[1]!;
+        let body = match[2]!;
+        const suffix = match[3]!;
+        let changed = false;
+        for (const field of fields) {
+            const keyPattern = new RegExp(`(?:^|[,{\\s])["']?${field.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?\\s*:`);
+            if (keyPattern.test(body)) continue;
+            const trimmedEnd = body.trimEnd();
+            const needsComma = trimmedEnd.length > 0 && !trimmedEnd.endsWith(",");
+            const literal = tsDefaultLiteralForAddedField(field, enumValues);
+            body = `${trimmedEnd}${needsComma ? "," : ""} ${JSON.stringify(field.name)}: ${literal} `;
+            changed = true;
+        }
+        if (changed) {
+            const updated = original.slice(0, match.index) + `${prefix}${body}${suffix}` + original.slice(match.index + match[0].length);
+            await writeFile(abs, updated, "utf8");
+            synced.push(rel);
+        }
+    }
+    return synced;
 }

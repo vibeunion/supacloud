@@ -74,6 +74,24 @@ export interface ModelCommandExecutor<Input, Result> {
   ): Promise<DurableCommandReceipt<Result> | null>;
 }
 
+const COMMAND_METADATA_KEY = "supacloud:command";
+
+export interface DecoratedCommandMetadata {
+  readonly name?: string;
+  readonly audit?: string;
+  readonly permission?: string;
+}
+
+function readDecoratedCommandMeta(target: object): DecoratedCommandMetadata | undefined {
+  const raw = (target as Record<string, unknown>)[COMMAND_METADATA_KEY];
+  if (!isRecord(raw)) return undefined;
+  return {
+    ...(typeof raw["name"] === "string" ? { name: raw["name"] } : {}),
+    ...(typeof raw["audit"] === "string" ? { audit: raw["audit"] } : {}),
+    ...(typeof raw["permission"] === "string" ? { permission: raw["permission"] } : {}),
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
@@ -145,7 +163,8 @@ export abstract class ModelCommand<
     _input: Static<TInputSchema>,
     _db: TDb,
   ): CommandAuthorization | Promise<CommandAuthorization> {
-    return defaultAuthorize(identity, principal, this.permission);
+    const effectivePermission = this.permission ?? readDecoratedCommandMeta(this.constructor)?.permission;
+    return defaultAuthorize(identity, principal, effectivePermission);
   }
 
   protected auditDetails(
@@ -254,6 +273,62 @@ export abstract class ModelCommand<
     key: string,
   ): Promise<DurableCommandReceipt<Static<TResultSchema>> | null> {
     return this.getExecutor().lookupByReference(identity, key);
+  }
+}
+
+/**
+ * Slim base class for `@Command(...)`-decorated durable commands.
+ * Reads `name`, `auditEvent`, and `permission` directly from `@Command` metadata
+ * so subclasses never duplicate governance fields.
+ */
+export abstract class DecoratedModelCommand<
+  TInputSchema extends TSchema,
+  TResultSchema extends TSchema,
+  TDb = unknown,
+  TPrincipal extends ModelCommandPrincipal = ModelCommandPrincipal,
+  TTransaction = ModelCommandTransactionLike<TDb>,
+> extends ModelCommand<TInputSchema, TResultSchema, TDb, TPrincipal, TTransaction> {
+  constructor(
+    store: CommandStore<TTransaction>,
+    principal: TPrincipal,
+    pipeline?: ModelCommandAspect,
+  ) {
+    super(store, principal, pipeline);
+    const metaPerm = readDecoratedCommandMeta(this.constructor)?.permission?.trim();
+    if (this.permission === undefined && metaPerm && metaPerm.length > 0) {
+      Object.defineProperty(this, "permission", {
+        value: metaPerm,
+        configurable: true,
+        enumerable: true,
+        writable: false,
+      });
+    }
+  }
+
+  private requireMeta(): DecoratedCommandMetadata {
+    const meta = readDecoratedCommandMeta(this.constructor);
+    if (!meta) {
+      throw new TypeError(
+        `${this.constructor.name || "DecoratedModelCommand"} is missing @Command({...}) metadata; declare name, permission, and audit on @Command.`,
+      );
+    }
+    return meta;
+  }
+
+  get name(): string {
+    const name = this.requireMeta().name?.trim();
+    if (!name) {
+      throw new TypeError(`${this.constructor.name || "DecoratedModelCommand"} @Command metadata must declare a non-empty name.`);
+    }
+    return name;
+  }
+
+  get auditEvent(): string {
+    const audit = this.requireMeta().audit?.trim();
+    if (!audit) {
+      throw new TypeError(`${this.constructor.name || "DecoratedModelCommand"} @Command metadata must declare a non-empty audit event.`);
+    }
+    return audit;
   }
 }
 

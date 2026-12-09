@@ -3,9 +3,30 @@
  * No runtime reflection or container; all metadata is explicitly represented here and in generated code.
  */
 
-import type { EnvSchemaConfig } from "./architecture-governance";
+import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
 import type { IncrementalProgramSession } from "./program";
 import type { PiiFieldRule } from "./pii-codegen";
+
+export type GovernanceProfileName = "starter" | "standard" | "enterprise";
+
+export interface SliceHygieneOptions {
+  readonly enabled?: boolean;
+  readonly severity?: "warn" | "error";
+  readonly maxFileLines?: number;
+  readonly maxMethodLines?: number;
+  readonly detectDeadCommands?: boolean;
+}
+
+export interface StaticAspectRefSpec {
+  readonly name: string;
+  readonly from: string;
+}
+
+export interface DefaultAspectsConfig {
+  readonly route?: readonly StaticAspectRefSpec[];
+  readonly command?: readonly StaticAspectRefSpec[];
+  readonly job?: readonly StaticAspectRefSpec[];
+}
 
 export interface PiiRedactorSpec {
   readonly name: string;
@@ -73,6 +94,15 @@ export interface FunctionalInjectNode {
   self?: boolean;
   skipSelf?: boolean;
   host?: boolean;
+}
+
+export interface AspectSkipNode {
+  /** Static identifier name of the configured default aspect to skip. */
+  name: string;
+  /** Mandatory audit justification. */
+  reason: string;
+  file?: string;
+  line?: number;
 }
 
 export interface AspectRefNode {
@@ -188,6 +218,31 @@ export type DiagnosticFix =
       targetFile: string;
       controller: string;
       route: string;
+    }
+  | {
+      type: "remove_unused_command";
+      targetFile: string;
+      command: string;
+    }
+  | {
+      type: "remove_obsolete_skip_aspect";
+      targetFile: string;
+      aspect: string;
+    }
+  | {
+      type: "replace_client_service_role_env";
+      targetFile: string;
+    }
+  | {
+      type: "remove_escape_hatch_comment";
+      targetFile: string;
+      suppression: string;
+    }
+  | {
+      type: "narrow_client_select_columns";
+      targetFile: string;
+      table: string;
+      columns: string[];
     };
 
 export interface DependencyOptions {
@@ -346,6 +401,8 @@ export interface RouteNode {
   handlerParams?: HandlerParamNode[];
   /** Explicit aspects applied around this route. */
   aspects?: AspectRefNode[];
+  /** Explicit audit-justified skips for configured default aspects. */
+  skipAspects?: AspectSkipNode[];
 }
 
 export interface ControllerNode {
@@ -394,6 +451,8 @@ export interface CommandNode {
   uses?: InfraResourceUseRef[];
   /** Explicit aspects applied around this command. */
   aspects?: AspectRefNode[];
+  /** Explicit audit-justified skips for configured default aspects. */
+  skipAspects?: AspectSkipNode[];
 }
 
 export interface CommandBranchNode {
@@ -430,6 +489,7 @@ export interface JobNode {
   /** Infrastructure resources this job uses, with the declared operations. */
   uses?: InfraResourceUseRef[];
   aspects?: AspectRefNode[];
+  skipAspects?: AspectSkipNode[];
 }
 
 /** Static provider information exposed to deployment and tooling consumers. */
@@ -726,6 +786,14 @@ export interface CompileOptions {
   typeSafety?: TypeSafetyOptions;
   /** Compile-time Effect governance for routes and command handlers. */
   effect?: EffectCompilerOptions;
+  /** Progressive governance tier (`starter` | `standard` | `enterprise`). */
+  governance?: GovernanceProfileName;
+  /** Compile-time anti-spaghetti architecture rules. */
+  architectureRules?: ArchitectureRule[];
+  /** Slice hygiene and dead-command budgets. */
+  hygiene?: SliceHygieneOptions;
+  /** Compile-time default static aspects woven outermost per operation boundary. */
+  defaultAspects?: DefaultAspectsConfig;
 }
 
 export interface EffectCompilerOptions {

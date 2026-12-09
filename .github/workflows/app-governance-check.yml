@@ -1,0 +1,80 @@
+name: SupaCloud App Governance & Anti-Spaghetti Eval
+
+on:
+  pull_request:
+    paths:
+      - "packages/app/**"
+      - "packages/commands/**"
+      - "packages/compiler/**"
+      - "packages/cli/**"
+      - "scripts/*vibecoding*"
+      - "docs/vibecoding*"
+      - ".github/workflows/app-governance-check.yml"
+  workflow_dispatch:
+    inputs:
+      live_agent_adapter:
+        description: "Optional external agent adapter for live LLM eval (none | claude | codex | gemini)"
+        required: false
+        default: "none"
+      model_label:
+        description: "Model label recorded in the evaluation ledger"
+        required: false
+        default: "scripted-baseline"
+
+permissions:
+  contents: read
+
+jobs:
+  app-governance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install workspace dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build @supacloud/compiler and verify public API / diagnostic docs
+        run: |
+          (cd packages/compiler && bun run prepare:db && bun x --no-install tsc -p tsconfig.json --noEmit && bun x --no-install tsc -p tsconfig.test.json --noEmit && bun test --timeout 15000 src/anti-spaghetti-governance.test.ts src/config.test.ts src/architecture-governance.test.ts src/inspect.test.ts src/validate.test.ts && bun run build:js && bun run build:types)
+          bun run scripts/build-command-dependencies.ts app
+          (cd packages/app && bun install --frozen-lockfile)
+          (cd packages/query && bun install --frozen-lockfile && bun run build)
+          (cd packages/supacloud-js && bun install --frozen-lockfile && bun run build)
+          bun run check:public-api
+          bun run check:diagnostic-docs
+          bun run scripts/build-command-dependencies.ts cli
+          bun install --cwd packages/cli --force --frozen-lockfile
+          (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build)
+          (cd packages/supacloud-lite && bun install --frozen-lockfile)
+          mkdir -p packages/cli/node_modules/@supacloud
+          ln -sfn ../../../db-zenstack packages/cli/node_modules/@supacloud/db-zenstack
+
+      - name: Verify @supacloud/cli anti-spaghetti, starter, heal, upgrade, and slice suites
+        run: |
+          (cd packages/cli && bun test --timeout 60000 src/shared/tools/app-tools.test.ts src/shared/tools/app-heal-smoke.test.ts src/shared/tools/app-minimal-starter.test.ts src/shared/tools/app-slice.test.ts && bun x --no-install tsc --noEmit)
+
+      - name: Run Vibecoding eval tests and 12-stage extended baseline (--compare-bare)
+        env:
+          LIVE_AGENT_ADAPTER: ${{ github.event.inputs.live_agent_adapter || 'none' }}
+          EVAL_MODEL_LABEL: ${{ github.event.inputs.model_label || 'scripted-baseline' }}
+        run: |
+          bun test --timeout 120000 scripts/vibecoding-eval.test.ts
+          EXTRA_ARGS=""
+          if [ "$LIVE_AGENT_ADAPTER" != "none" ]; then
+            EXTRA_ARGS="--live-agent-cmd \"bun scripts/vibecoding-agent-driver.ts --adapter $LIVE_AGENT_ADAPTER\""
+          fi
+          eval bun scripts/run-vibecoding-extended-eval.ts \
+            --compare-bare \
+            --model-label "$EVAL_MODEL_LABEL" \
+            --ledger output/vibecoding-eval-ledger.jsonl \
+            --markdown-out governance-eval.md \
+            --ledger-markdown-out governance-ledger.md \
+            $EXTRA_ARGS
+          cat governance-eval.md >> "$GITHUB_STEP_SUMMARY"
+          cat governance-ledger.md >> "$GITHUB_STEP_SUMMARY"
