@@ -19,6 +19,12 @@ test("does not mistake AVIF/HEIC ISO brands for video", () => {
     expect(detectMediaKind(avif, undefined, "image/avif")).toBeUndefined();
     expect(detectMediaKind(avif)).toBeUndefined();
 
+    const heif = new Uint8Array(32);
+    heif.set([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70], 0);
+    heif.set([0x69, 0x73, 0x6f, 0x6d], 8);
+    heif.set([0x68, 0x65, 0x69, 0x66], 16);
+    expect(detectMediaKind(heif)).toBeUndefined();
+
     const mp4 = new Uint8Array(32);
     mp4.set([0x66, 0x74, 0x79, 0x70], 4);
     mp4.set([0x69, 0x73, 0x6f, 0x6d], 8);

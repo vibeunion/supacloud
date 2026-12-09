@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ImgproxyConfig } from "./imgproxy/config";
 
 const MAX_MEDIA_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -47,7 +50,7 @@ export function videoMimeType(extension?: string, contentType?: string, bytes?: 
         return VIDEO_MIME_TYPES[normalizedExtension];
     }
     if (bytes) {
-        if (asciiAt(bytes, 4, "ftyp") && !ISO_IMAGE_BRANDS.has(isoBrand(bytes))) {
+        if (asciiAt(bytes, 4, "ftyp") && !isIsoImage(bytes)) {
             return isoBrand(bytes) === "qt  " ? "video/quicktime" : "video/mp4";
         }
         if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
@@ -72,18 +75,33 @@ function asciiAt(bytes: Uint8Array, offset: number, value: string): boolean {
 }
 
 const ISO_IMAGE_BRANDS = new Set([
-    "avif", "avis", "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "miaf",
+    "avif", "avis", "heic", "heif", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "miaf",
 ]);
 
 function isoBrand(bytes: Uint8Array): string {
     return bytes.byteLength >= 12 ? String.fromCharCode(...bytes.slice(8, 12)) : "";
 }
 
+function isIsoImage(bytes: Uint8Array): boolean {
+    if (ISO_IMAGE_BRANDS.has(isoBrand(bytes))) return true;
+    // Some HEIF/AVIF encoders use `isom` as the major brand and declare the
+    // image brand only in the compatible-brand list after the 16-byte header.
+    if (!asciiAt(bytes, 4, "ftyp") || bytes.byteLength < 16) return false;
+    const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+    const end = Math.min(bytes.byteLength, boxSize >= 16 ? boxSize : bytes.byteLength);
+    for (let offset = 16; offset + 4 <= end; offset += 4) {
+        if (ISO_IMAGE_BRANDS.has(String.fromCharCode(...bytes.slice(offset, offset + 4)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function looksLikeVideo(bytes: Uint8Array): boolean {
     // ISO BMFF (MP4/MOV/M4V) and QuickTime. AVIF/HEIC share the `ftyp` box,
     // so inspect the brand before classifying the source as video.
     if (asciiAt(bytes, 4, "ftyp")) {
-        return !ISO_IMAGE_BRANDS.has(isoBrand(bytes));
+        return !isIsoImage(bytes);
     }
     if (asciiAt(bytes, 4, "moov") || asciiAt(bytes, 4, "mdat")) {
         return true;
@@ -144,14 +162,16 @@ export async function renderVideoFrame(
     const timestamp = Number.isFinite(timestampSeconds) && timestampSeconds > 0
         ? Math.min(timestampSeconds, 86_400)
         : 0;
-    const args = ["-hide_banner", "-loglevel", "error", "-i", "pipe:0"];
-    if (timestamp > 0) {
-        args.push("-ss", timestamp.toFixed(3));
-    }
-    args.push("-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "png", "pipe:1");
-    return runMediaCommand(
+    return runMediaFileCommand(
         config.ffmpegPath,
-        args,
+        (inputPath) => {
+            const args = ["-hide_banner", "-loglevel", "error", "-i", inputPath];
+            if (timestamp > 0) {
+                args.push("-ss", timestamp.toFixed(3));
+            }
+            args.push("-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "png", "pipe:1");
+            return args;
+        },
         input,
         config.mediaProcessTimeoutMs,
         "Video frame extraction requires ffmpeg",
@@ -162,14 +182,14 @@ export async function inspectVideo(
     input: Uint8Array,
     config: ImgproxyConfig,
 ): Promise<{ width?: number; height?: number; duration?: number }> {
-    const output = await runMediaCommand(
+    const output = await runMediaFileCommand(
         config.ffprobePath,
-        [
+        (inputPath) => [
             "-v", "error",
             "-select_streams", "v:0",
             "-show_entries", "stream=width,height:format=duration",
             "-of", "json",
-            "-",
+            inputPath,
         ],
         input,
         config.mediaProcessTimeoutMs,
@@ -231,6 +251,66 @@ export async function inspectPdf(
         throw new MediaDependencyError("PDF metadata did not include a valid page count");
     }
     return { pages };
+}
+
+async function runMediaFileCommand(
+    executable: string,
+    buildArgs: (inputPath: string) => string[],
+    input: Uint8Array,
+    timeoutMs: number,
+    unavailableMessage: string,
+): Promise<Uint8Array> {
+    // ffmpeg/ffprobe need a seekable input for MP4/MOV files whose `moov` atom
+    // is at the end. Feeding `pipe:0` fails with "partial file" for those files.
+    const directory = await mkdtemp(join(tmpdir(), "supacloud-media-"));
+    const inputPath = join(directory, "input");
+    try {
+        await writeFile(inputPath, input);
+        let process: ReturnType<typeof Bun.spawn>;
+        try {
+            process = Bun.spawn([executable, ...buildArgs(inputPath)], {
+                stdin: "ignore",
+                stdout: "pipe",
+                stderr: "pipe",
+            });
+        } catch {
+            throw new MediaDependencyError(unavailableMessage);
+        }
+        const stdout = process.stdout;
+        const stderr = process.stderr;
+        if (!stdout || typeof stdout === "number"
+            || !stderr || typeof stderr === "number") {
+            process.kill();
+            throw new MediaDependencyError(unavailableMessage);
+        }
+        const timeout = setTimeout(() => process.kill(), Math.max(1_000, timeoutMs));
+        try {
+            const [exitCode, output, errorOutput] = await Promise.all([
+                process.exited,
+                new Response(stdout).arrayBuffer(),
+                new Response(stderr).text().catch(() => ""),
+            ]);
+            if (exitCode !== 0) {
+                const detail = errorOutput.trim().replace(/\s+/g, " ").slice(0, 240);
+                throw new MediaDependencyError(detail || unavailableMessage);
+            }
+            const bytes = new Uint8Array(output);
+            if (bytes.byteLength === 0) {
+                throw new MediaDependencyError(unavailableMessage);
+            }
+            if (bytes.byteLength > MAX_MEDIA_OUTPUT_BYTES) {
+                throw new MediaDependencyError("Rendered media output exceeds the image payload limit");
+            }
+            return bytes;
+        } catch (error) {
+            if (error instanceof MediaDependencyError) throw error;
+            throw new MediaDependencyError(unavailableMessage);
+        } finally {
+            clearTimeout(timeout);
+        }
+    } finally {
+        await rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
 }
 
 async function runMediaCommand(

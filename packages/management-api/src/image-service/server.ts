@@ -7,7 +7,7 @@ import { parsePath } from "./parser";
 import type { TargetFormat } from "./types";
 import { getImgproxyConfig } from "./imgproxy/config";
 import { handleImgproxyRequest } from "./imgproxy/handler";
-import { detectMediaKind, renderVideoFrame } from "./media";
+import { detectMediaKind, MediaDependencyError, renderVideoFrame } from "./media";
 
 export const ENGINE_NAME = "supacloud-image/napi-rs";
 export const ENGINE_VERSION = "0.2.0";
@@ -101,7 +101,7 @@ export function createImageServiceHandler(): (request: Request) => Promise<Respo
             if (negotiatedFormat) headers.set("Vary", "Accept");
             return new Response(new Uint8Array(result.bytes).buffer, { status: 200, headers });
         } catch (error) {
-            if (error instanceof ImageEngineError) {
+            if (error instanceof ImageEngineError || error instanceof MediaDependencyError) {
                 return new Response(error.message, { status: error.status, headers: engineHeaders() });
             }
             console.error("[image-service] processing error:", error);

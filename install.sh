@@ -5325,6 +5325,23 @@ deploy_image_service() {
         supacloud_write_service_env_pairs /etc/supabase/image-service.env \
             IMAGE_WATERMARK_FONT_PATH "$font_path" || true
     fi
+    # S3 image sources use the platform credentials. Restrict the default
+    # bucket allowlist to the configured storage bucket unless the deployment
+    # explicitly opts into every bucket (local MinIO/JuiceFS still need the
+    # dynamic per-project buckets).
+    local image_s3_allowed_buckets="${IMGPROXY_S3_ALLOWED_BUCKETS:-}"
+    if [[ -z "$image_s3_allowed_buckets" ]]; then
+        case "${S3_STORAGE_TYPE:-}" in
+            juicefs|minio)
+                image_s3_allowed_buckets="*"
+                log_warn "Image service S3 sources allow every bucket; set IMGPROXY_S3_ALLOWED_BUCKETS to restrict them."
+                ;;
+            *)
+                image_s3_allowed_buckets="${S3_BUCKET:-}"
+                ;;
+        esac
+    fi
+
     supacloud_write_service_env_pairs /etc/supabase/image-service.env \
         IMGPROXY_KEY "$IMGPROXY_KEY" \
         IMGPROXY_SALT "$IMGPROXY_SALT" \
@@ -5336,8 +5353,9 @@ deploy_image_service() {
         S3_REGION "${S3_REGION:-us-east-1}" \
         S3_ACCESS_KEY "${S3_ACCESS_KEY:-}" \
         S3_SECRET_KEY "${S3_SECRET_KEY:-}" \
+        S3_SESSION_TOKEN "${S3_SESSION_TOKEN:-}" \
         S3_FORCE_PATH_STYLE "${S3_FORCE_PATH_STYLE:-true}" \
-        IMGPROXY_S3_ALLOWED_BUCKETS "${IMGPROXY_S3_ALLOWED_BUCKETS:-*}" || true
+        IMGPROXY_S3_ALLOWED_BUCKETS "$image_s3_allowed_buckets" || true
 
     install -m 644 "$unit_src" /etc/systemd/system/supacloud-image.service
     systemctl daemon-reload

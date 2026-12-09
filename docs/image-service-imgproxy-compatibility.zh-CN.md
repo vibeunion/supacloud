@@ -84,7 +84,13 @@ const signature = createHmac("sha256", key)
 - JuiceFS：`S3_ENDPOINT` 指向 JuiceFS S3 gateway（默认 `http://<internal-ip>:9000`），`S3_FORCE_PATH_STYLE=true`，无需额外的 `IMGPROXY_S3_*` 密钥；`--multi-buckets` 下的 bucket 名直接出现在 `s3://` URL 中。
 - 外部 S3：部署级 `S3_STORAGE_TYPE=external` 时同样复用 `S3_*`；项目级外部 S3 不应把密钥写进图片服务，改用 storage 签名 URL。
 
-启用条件（全部满足）：`IMGPROXY_S3_ENABLED` 不为 false、`S3_ENDPOINT` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` 非空、`IMGPROXY_S3_ALLOWED_BUCKETS` 非空。`IMGPROXY_S3_ALLOWED_BUCKETS=*` 允许所有 bucket，生产建议改为显式 bucket 列表。源不存在返回 `404`，bucket 不在白名单返回 `403`，格式错误返回 `400`。
+启用条件（全部满足）：`IMGPROXY_S3_ENABLED` 不为 false、`S3_ENDPOINT` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` 非空、`IMGPROXY_S3_ALLOWED_BUCKETS` 非空。`install.sh` 对 MinIO/JuiceFS 默认写 `*`（项目 bucket 动态创建），对外部 S3 默认使用 `S3_BUCKET`，避免图片服务拿到平台凭据后读取任意 bucket；生产环境建议显式列出 bucket。源不存在返回 `404`，bucket 不在白名单返回 `403`，格式错误返回 `400`。
+
+如果配置了 `IMGPROXY_ALLOWED_SOURCES`，需要把 `s3://` 也纳入白名单，否则会在进入 bucket 白名单前返回 `403`。例如：
+
+```bash
+IMGPROXY_ALLOWED_SOURCES="https://storage.example.com/*,s3://*"
+```
 
 ### Info 接口
 
@@ -386,6 +392,8 @@ systemctl restart supacloud-image
 ```
 
 storage 的认证 transform 路由（`POST /v1/storage/:ref/transform/bytes`）也接受视频源；默认取首帧，`?video_thumbnail_second=3` 指定时间点，内部以 `X-SupaCloud-Video-Second` 传给图片服务。
+
+视频先写入临时文件再交给 ffmpeg/ffprobe，因此支持 `moov` atom 位于文件尾部的非 faststart MP4。受图片服务请求体上限约束，当前单个视频源最大 64MB；更大的视频应先在 storage 侧生成封面或拆出短片段。`ffmpeg` 缺失、视频损坏或超时会返回 `422`，不会返回 `500`。
 
 ## 已知差距
 

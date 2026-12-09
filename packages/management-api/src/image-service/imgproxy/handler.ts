@@ -1,5 +1,5 @@
 import { ImageEngineError, processImage } from "../engine";
-import { detectMediaKind, inspectPdf, inspectVideo, renderPdfPage, renderVideoFrame, videoMimeType } from "../media";
+import { detectMediaKind, inspectPdf, inspectVideo, MediaDependencyError, renderPdfPage, renderVideoFrame, videoMimeType } from "../media";
 import type { ProcessedImage, TargetFormat, TransformOptions } from "../types";
 import { getImgproxyConfig, type ImgproxyConfig } from "./config";
 import { ImgproxyError } from "./errors";
@@ -395,7 +395,7 @@ async function fallbackOrError(
         }
     }
 
-    if (!(error instanceof ImgproxyError) && !(error instanceof ImageEngineError)) {
+    if (!(error instanceof ImgproxyError) && !(error instanceof ImageEngineError) && !(error instanceof MediaDependencyError)) {
         console.error("[image-service] imgproxy processing error:", error);
         return errorResponse(new ImgproxyError("Internal image processing error", 500), headers);
     }
@@ -403,7 +403,7 @@ async function fallbackOrError(
 }
 
 function errorResponse(error: unknown, baseHeaders: Headers): Response {
-    const status = error instanceof ImgproxyError || error instanceof ImageEngineError
+    const status = error instanceof ImgproxyError || error instanceof ImageEngineError || error instanceof MediaDependencyError
         ? error.status
         : 500;
     const message = error instanceof Error ? error.message : "Internal image processing error";
