@@ -96,6 +96,30 @@ export type EdgeOutboundPolicyOptions = {
   lookupImpl?: (hostname: string) => Promise<Array<{ address: string }>>;
 };
 
+const TRUSTED_ORIGIN_ENV_KEYS = [
+  "SUPABASE_URL",
+  "API_EXTERNAL_URL",
+  "SUPACLOUD_INTERNAL_REST_URL",
+] as const;
+
+/** Extract trusted HTTP(S) origins from Supabase/SupaCloud environment URLs. */
+export function trustedOriginsFromEnv(env: Record<string, string | undefined>): string[] {
+  const origins = new Set<string>();
+  for (const key of TRUSTED_ORIGIN_ENV_KEYS) {
+    const value = env[key];
+    if (!value) continue;
+    try {
+      const parsed = new URL(value);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        origins.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed env URLs
+    }
+  }
+  return [...origins];
+}
+
 export async function validateEdgeOutboundUrl(
   rawUrl: string,
   options: EdgeOutboundPolicyOptions,

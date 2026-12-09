@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { createEdgeOutboundFetch, isBlockedEdgeOutboundAddress } from "./outbound-egress-policy";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createEdgeOutboundFetch,
+  isBlockedEdgeOutboundAddress,
+  trustedOriginsFromEnv,
+} from "./outbound-egress-policy";
+import { WorkerPool } from "./worker-pool";
 
 describe("edge-runtime outbound egress policy", () => {
   test("blocks private IP literals, metadata hosts, and DNS rebinding by default", async () => {
@@ -77,5 +85,179 @@ describe("edge-runtime outbound egress policy", () => {
     await expect(safeFetch("https://blocked.trusted.dev/secret")).rejects.toThrow("denied");
     await expect(safeFetch("https://unlisted.example.com/path")).rejects.toThrow("allowlist");
     await expect(safeFetch("https://api.openai.com:8443/v1/chat")).rejects.toThrow("port is blocked");
+  });
+
+  test("trustedOriginsFromEnv extracts SUPABASE_URL, API_EXTERNAL_URL, and SUPACLOUD_INTERNAL_REST_URL", () => {
+    expect(trustedOriginsFromEnv({
+      SUPABASE_URL: "https://proj.example.com/auth",
+      API_EXTERNAL_URL: "https://proj.example.com/rest",
+      SUPACLOUD_INTERNAL_REST_URL: "http://127.0.0.1:3272/rest/v1",
+      MALFORMED_URL: "not-a-url",
+      FTP_URL: "ftp://files.example.com",
+    })).toEqual([
+      "https://proj.example.com",
+      "http://127.0.0.1:3272",
+    ]);
+
+    expect(trustedOriginsFromEnv({
+      SUPABASE_URL: "not-a-url",
+      API_EXTERNAL_URL: "ftp://files.example.com",
+      SUPACLOUD_INTERNAL_REST_URL: "http://127.0.0.1:54321",
+    })).toEqual(["http://127.0.0.1:54321"]);
+  });
+
+  test("honors host SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS across repeated worker dispatches", async () => {
+    const previousAllowPrivate = process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS;
+    const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-allow-private-host-"));
+    const functionPath = join(projectRoot, "fn.ts");
+    let server: ReturnType<typeof Bun.serve> | undefined;
+    let pool: WorkerPool | undefined;
+
+    try {
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch() {
+          return new Response("private-ok", { status: 200 });
+        },
+      });
+
+      await Bun.write(functionPath, `
+        export default {
+          async fetch() {
+            const res = await fetch("http://127.0.0.1:${server.port}/probe");
+            return new Response(await res.text(), { status: res.status });
+          }
+        }
+      `);
+
+      process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS = "true";
+      pool = new WorkerPool({ size: 1, requestTimeout: 5_000 });
+
+      const first = await pool.dispatch({
+        functionId: "proj_host_allow_private",
+        projectRef: "test-project",
+        functionPath,
+        projectRoot,
+        env: {},
+        request: new Request("http://edge.local/functions/v1/probe"),
+      });
+      expect(first.status).toBe(200);
+      expect(await first.text()).toBe("private-ok");
+
+      const second = await pool.dispatch({
+        functionId: "proj_host_allow_private",
+        projectRef: "test-project",
+        functionPath,
+        projectRoot,
+        env: {},
+        request: new Request("http://edge.local/functions/v1/probe"),
+      });
+      expect(second.status).toBe(200);
+      expect(await second.text()).toBe("private-ok");
+    } finally {
+      if (previousAllowPrivate === undefined) {
+        delete process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS;
+      } else {
+        process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS = previousAllowPrivate;
+      }
+      await pool?.shutdown();
+      server?.stop(true);
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("trusts SUPACLOUD_INTERNAL_REST_URL under strict project egress policy while blocking other loopback ports", async () => {
+    const previousAllowPrivate = process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS;
+    const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-internal-rest-origin-"));
+    const functionPath = join(projectRoot, "fn.ts");
+    let restServer: ReturnType<typeof Bun.serve> | undefined;
+    let otherServer: ReturnType<typeof Bun.serve> | undefined;
+    let pool: WorkerPool | undefined;
+
+    try {
+      restServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          const url = new URL(req.url);
+          return new Response(`rest:${url.pathname}`, { status: 200 });
+        },
+      });
+      otherServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch() {
+          return new Response("other-secret", { status: 200 });
+        },
+      });
+
+      await Bun.write(functionPath, `
+        export default {
+          async fetch(req: Request) {
+            const target = new URL(req.url).searchParams.get("target");
+            if (target === "other") {
+              try {
+                const res = await fetch("http://127.0.0.1:${otherServer.port}/secret");
+                return new Response(await res.text(), { status: res.status });
+              } catch (error) {
+                return new Response(error instanceof Error ? error.message : String(error), { status: 403 });
+              }
+            }
+            const res = await fetch(\`\${process.env.SUPACLOUD_INTERNAL_REST_URL}/todos\`);
+            return new Response(await res.text(), { status: res.status });
+          }
+        }
+      `);
+
+      delete process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS;
+      pool = new WorkerPool({ size: 1, requestTimeout: 5_000 });
+      const strictEgressPolicy = {
+        enabled: true,
+        mode: "allowlist" as const,
+        allowed_domains: ["api.example.com"],
+        denied_domains: [],
+        allowed_ports: [80, 443],
+        allow_private_addresses: false,
+        max_redirects: 5,
+      };
+      const env = {
+        SUPACLOUD_INTERNAL_REST_URL: `http://127.0.0.1:${restServer.port}`,
+      };
+
+      const restRes = await pool.dispatch({
+        functionId: "proj_internal_rest",
+        projectRef: "test-project",
+        functionPath,
+        projectRoot,
+        env,
+        egressPolicy: strictEgressPolicy,
+        request: new Request("http://edge.local/functions/v1/internal-rest"),
+      });
+      expect(restRes.status).toBe(200);
+      expect(await restRes.text()).toBe("rest:/todos");
+
+      const otherRes = await pool.dispatch({
+        functionId: "proj_internal_rest",
+        projectRef: "test-project",
+        functionPath,
+        projectRoot,
+        env,
+        egressPolicy: strictEgressPolicy,
+        request: new Request("http://edge.local/functions/v1/internal-rest?target=other"),
+      });
+      expect(otherRes.status).toBe(403);
+      expect(await otherRes.text()).toContain("port is blocked by project egress policy");
+    } finally {
+      if (previousAllowPrivate === undefined) {
+        delete process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS;
+      } else {
+        process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS = previousAllowPrivate;
+      }
+      await pool?.shutdown();
+      restServer?.stop(true);
+      otherServer?.stop(true);
+      await rm(projectRoot, { recursive: true, force: true });
+    }
   });
 });
