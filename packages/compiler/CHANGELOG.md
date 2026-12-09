@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.72.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.71.0...compiler-v0.72.0) (2026-12-09)
+
+
+### Features
+
+* **vibecoding:** Wave 7 + Vue 3 Chrome E2E, job-slice retries/DLQ, Slice UI UX, and pixel diff snapshots ([#2999](https://github.com/vibeunion/supacloud/issues/2999)) ([e2e6af6](https://github.com/vibeunion/supacloud/commit/e2e6af6431e028f264458ea9480c85a94f23460e))
+
 ## [0.71.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.70.0...compiler-v0.71.0) (2026-12-09)
 
 

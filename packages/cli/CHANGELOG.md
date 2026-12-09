@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.134.0](https://github.com/vibeunion/supacloud/compare/cli-v0.133.0...cli-v0.134.0) (2026-12-09)
+
+
+### Features
+
+* **vibecoding:** Wave 7 + Vue 3 Chrome E2E, job-slice retries/DLQ, Slice UI UX, and pixel diff snapshots ([#2999](https://github.com/vibeunion/supacloud/issues/2999)) ([e2e6af6](https://github.com/vibeunion/supacloud/commit/e2e6af6431e028f264458ea9480c85a94f23460e))
+
 ## [0.133.0](https://github.com/vibeunion/supacloud/compare/cli-v0.132.1...cli-v0.133.0) (2026-12-09)
 
 

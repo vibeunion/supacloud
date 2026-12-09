@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.150.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.150.0...management-api-v0.150.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **ci:** avoid live DNS in AI unit test and wait for npm dependency tarballs ([#2998](https://github.com/vibeunion/supacloud/issues/2998)) ([fc1c7db](https://github.com/vibeunion/supacloud/commit/fc1c7dbf4895124dc2e0e116382f4e0e5b1a03ff))
+
 ## [0.150.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.149.0...management-api-v0.150.0) (2026-12-09)
 
 
