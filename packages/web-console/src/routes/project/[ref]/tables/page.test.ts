@@ -221,9 +221,9 @@ describe("database tables column visibility", () => {
     const packageJson: unknown = await Bun.file(new URL("package.json", packageRoot)).json();
     const lockSource = await Bun.file(new URL("bun.lock", packageRoot)).text();
 
-    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.142.0" } });
-    expect(lockSource).toContain('"@svadmin/ui": "0.142.0"');
-    expect(lockSource).toContain('"@svadmin/ui@0.142.0"');
+    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.143.0" } });
+    expect(lockSource).toContain('"@svadmin/ui": "0.143.0"');
+    expect(lockSource).toContain('"@svadmin/ui@0.143.0"');
   });
 
   test("keeps every installed SVAdmin adapter compatible with the shared Core", async () => {

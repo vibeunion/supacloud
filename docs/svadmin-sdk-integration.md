@@ -242,17 +242,17 @@ SMTP, hooks and other unrelated forms remain outside this scoped migration.
 ### Web Console upgrade baseline
 
 The Web Console tracks the newest jointly compatible published SVAdmin line
-verified against npm on 2026-12-08:
+verified against npm on 2026-12-09:
 
-- `@svadmin/core` `0.85.0`
-- `@svadmin/ui` `0.142.0`
-- `@svadmin/elysia` `0.14.44`
-- `@svadmin/sveltekit` `0.13.42`
-- `@svadmin/ai-elements` `0.15.10`
+- `@svadmin/core` `0.86.0`
+- `@svadmin/ui` `0.143.0`
+- `@svadmin/elysia` `0.14.46`
+- `@svadmin/sveltekit` `0.13.44`
+- `@svadmin/ai-elements` `0.16.0`
 
 These packages form one compatible set: UI, Elysia, SvelteKit and AI Elements
-declare `@svadmin/core` peer ranges satisfied by `0.85.0`. The Console pins the
-transitive `@svadmin/devtools` dependency to `0.6.22`, matching the UI release.
+declare `@svadmin/core` peer ranges satisfied by `0.86.0`. The Console pins the
+transitive `@svadmin/devtools` dependency to `0.6.24`, matching the UI release.
 Do not substitute local source packages or widen peer ranges to bypass a
 publication gap.
 
