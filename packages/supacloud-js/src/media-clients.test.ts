@@ -271,7 +271,7 @@ describe("SupaCloudImagesClient & SupaCloudVideoClient", () => {
       "https://proj1.api.example.com/storage/v1/render/video/frame/sign/videos/clip.mp4?second=4.5&format=webp&maxWidth=640&token=vid_tok&expiresAt=1900000400&scope=video",
     );
     expect(scoped.getMetaUrl()).toBe(
-      "https://proj1.api.example.com/storage/v1/render/video/meta/sign/videos/clip.mp4?token=vid_tok&expiresAt=1900000400&scope=video",
+      "https://proj1.api.example.com/storage/v1/render/video/meta/sign/videos/clip.mp4?format=webp&maxWidth=640&token=vid_tok&expiresAt=1900000400&scope=video",
     );
   });
 });

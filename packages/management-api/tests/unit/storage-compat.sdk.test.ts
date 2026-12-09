@@ -1183,6 +1183,12 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
     const frameBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x01]);
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes("/media/pdf/meta")) {
+        return new Response(JSON.stringify({ pages: 12 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Image-Engine": "supacloud-image/rust" },
+        });
+      }
       if (url.includes("/media/video/meta")) {
         return new Response(
           JSON.stringify({ width: 1280, height: 720, duration: 9.25, codec: "h264", format: "mp4" }),
@@ -1302,6 +1308,12 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
       const reqHeaders = new Headers(init?.headers);
       fetchCalls.push({ url, sourceUrl: reqHeaders.get("x-supacloud-source-url") });
 
+      if (url.includes("/media/pdf/meta")) {
+        return new Response(JSON.stringify({ pages: 12 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Image-Engine": "supacloud-image/rust" },
+        });
+      }
       if (url.includes("/media/video/meta")) {
         videoMetaCalls += 1;
         return new Response(JSON.stringify({ width: 1920, height: 1080, duration: 15, codec: "h264", format: "mp4" }), {
@@ -1386,6 +1398,27 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
       });
       expect(mismatchedDpi.status).toBe(401);
 
+      const metaUrl = docUrl.replace("/render/pdf/sign/", "/render/pdf/meta/sign/");
+      const pdfMetaRes = await request(`/storage/v1${metaUrl}`, { headers: { apikey: "test-token" } });
+      expect(pdfMetaRes.status).toBe(200);
+      expect(pdfMetaRes.headers.get("x-pdf-page-count")).toBe("12");
+
+      const headPdfMetaRes = await request(`/storage/v1${metaUrl}`, {
+        method: "HEAD",
+        headers: { apikey: "test-token" },
+      });
+      expect(headPdfMetaRes.status).toBe(200);
+      expect(headPdfMetaRes.headers.get("x-pdf-page-count")).toBe("12");
+
+      const strippedPdfMetaUrl = new URL(metaUrl, "https://example.local");
+      strippedPdfMetaUrl.searchParams.delete("dpi");
+      strippedPdfMetaUrl.searchParams.delete("format");
+      strippedPdfMetaUrl.searchParams.delete("maxWidth");
+      const strippedPdfMetaRes = await request(`/storage/v1${strippedPdfMetaUrl.pathname}${strippedPdfMetaUrl.search}`, {
+        headers: { apikey: "test-token" },
+      });
+      expect(strippedPdfMetaRes.status).toBe(401);
+
       // 3. Scoped Video signed URL allows switching seconds on one token
       const signVid = await request("/storage/v1/object/sign/private-media/clip.mp4", {
         method: "POST",
@@ -1402,8 +1435,22 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
       expect(sec5Res.status).toBe(200);
       expect(sec5Res.headers.get("x-video-duration")).toBe("15");
 
+      const vidMetaUrl = vidUrl.replace("/render/video/frame/sign/", "/render/video/meta/sign/");
+      const vidMetaRes = await request(`/storage/v1${vidMetaUrl}`, { headers: { apikey: "test-token" } });
+      expect(vidMetaRes.status).toBe(200);
+      expect(vidMetaRes.headers.get("x-video-duration")).toBe("15.000");
+
+      const strippedVidMetaUrl = new URL(vidMetaUrl, "https://example.local");
+      strippedVidMetaUrl.searchParams.delete("format");
+      strippedVidMetaUrl.searchParams.delete("maxWidth");
+      const strippedVidMetaRes = await request(`/storage/v1${strippedVidMetaUrl.pathname}${strippedVidMetaUrl.search}`, {
+        headers: { apikey: "test-token" },
+      });
+      expect(strippedVidMetaRes.status).toBe(401);
+
       // 4. Singleflight coalescing on video meta + >64 MiB Range URL fast path for big video & big PDF
       downloadSpy.mockClear();
+      videoMetaCalls = 0;
       const [vm1, vm2] = await Promise.all([
         request("/storage/v1/render/video/meta/authenticated/private-media/big-movie.mp4", {
           headers: { apikey: "test-token", authorization: "Bearer valid-user-jwt" },
