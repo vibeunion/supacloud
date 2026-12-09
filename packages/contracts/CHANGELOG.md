@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/vibeunion/supacloud/compare/contracts-v0.17.0...contracts-v0.17.1) (2026-12-09)
+
+
+### Miscellaneous Chores
+
+* **deps:** upgrade TypeScript to 7.1.1-rc ([#2992](https://github.com/vibeunion/supacloud/issues/2992)) ([e2ec0db](https://github.com/vibeunion/supacloud/commit/e2ec0dbe3c2999cffccfd497ff64cb535d51906b))
+
 ## [0.17.0](https://github.com/vibeunion/supacloud/compare/contracts-v0.16.3...contracts-v0.17.0) (2026-11-29)
 
 
