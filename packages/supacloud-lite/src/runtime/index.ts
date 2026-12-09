@@ -1236,7 +1236,15 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       path.startsWith('/storage/v1/object/public/') ||
       path.startsWith('/storage/v1/object/sign/') ||
       path.startsWith('/storage/v1/render/image/public/') ||
-      path.startsWith('/storage/v1/render/image/sign/')
+      path.startsWith('/storage/v1/render/image/sign/') ||
+      path.startsWith('/storage/v1/render/pdf/public/') ||
+      path.startsWith('/storage/v1/render/pdf/sign/') ||
+      path.startsWith('/storage/v1/render/pdf/meta/public/') ||
+      path.startsWith('/storage/v1/render/pdf/meta/sign/') ||
+      path.startsWith('/storage/v1/render/video/frame/public/') ||
+      path.startsWith('/storage/v1/render/video/frame/sign/') ||
+      path.startsWith('/storage/v1/render/video/meta/public/') ||
+      path.startsWith('/storage/v1/render/video/meta/sign/')
     ) {
       if (req.method === 'GET' || req.method === 'HEAD') {
         return withCors(await storage.handle(req, { role: 'anon', claims: null }, url))

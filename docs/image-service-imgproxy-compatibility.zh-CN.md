@@ -370,6 +370,45 @@ systemctl restart supacloud-image
 - 离线确定性黄金基线套件：`packages/management-api/tests/unit/imgproxy-golden.test.ts` 与基线清单 `packages/management-api/tests/fixtures/imgproxy-golden-baseline.json`（覆盖无损 `maxDiff = 0`、PSNR/SSIM、单调质量曲线及精确像素级参考实现）。
 - 一键运行与上游对照脚本：`scripts/verify_imgproxy_golden.sh`（默认离线执行；传入 `--live` 可拉起 `darthsim/imgproxy` Docker 实例进行实时像素差异对比）。
 
+- 黄金图像素回归测试套件详见上方；以下为 Storage PDF 渲染与 `@supacloud/js` 约定。
+
+## Storage 图片/PDF 渲染、批量光栅化与 `@supacloud/js`
+
+Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完整的图片与 PDF 渲染、元信息、单飞去重（singleflight）与服务端有界结果缓存（支持 `If-None-Match` -> `304`、`X-PDF-Page-Count` 与隔离态 `423 Locked` 拦截）：
+
+- **图片兼容路由与安全加固**：
+  - 支持 `GET /storage/v1/render/image/{public,authenticated,sign}/:bucket/*` 与 `GET /storage/v1/render/image/info/{public,authenticated,sign}/:bucket/*`（带用户 JWT+RLS / Signed URL / 服务端缓存 + 304）。
+  - 所有 `/object/sign/*`、`/render/image/*`、`/render/pdf/*` 及原生 `/v1/storage/:ref/render/*` / `/transform/*` 均前置校验 `isObjectQuarantined`（隔离态返回 `423`）与 `64 MiB` 源文件大小上限（超限返回 `413`），私有桶严格返回 `Cache-Control: private, max-age=3600`。
+  - `format=origin` 保留原图编码并跳过 `Accept` 协商；支持 `format=gif`、`gravity` 与 `smartcrop + watermark + blur` 组合变换；Rust 引擎支持 HEIC/HEIF 解码与 `into_dimensions()` + `image::Limits` 解压炸弹前置拦截。
+  - Signed URL（带 `transform` 参数签发时）将规范化 transform 参数与 `versionId` 绑定进签名校验，防止篡改分辨率/水印或降级读取原件。
+  - 异步上传后处理 sidecar 绑定 `object_version` 并在新版本处理/隔离期间自动回退源对象，避免返回旧版本缓存图。
+- **Storage PDF 对象路径渲染（1-based `page`，默认 `page=1`、`dpi=150`）**：
+  - `GET /storage/v1/render/pdf/public/:bucket/*`
+  - `GET /storage/v1/render/pdf/authenticated/:bucket/*`（支持用户 JWT + Storage RLS 及项目 `service_role`）
+  - `GET /storage/v1/render/pdf/sign/:bucket/*`（校验签名 URL `token` / `expiresAt` / `versionId` / transform 参数）
+  - `GET /storage/v1/render/pdf/meta/{public,authenticated,sign}/:bucket/*`（返回 `{ pages, format, mime_type }` 并附带 `X-PDF-Page-Count`）
+  - `GET /storage/v1/render/pdf/pages/{public,authenticated,sign}/:bucket/*?pages=1-6&dpi=150&format=webp`（单次下载 + 单次解析批量出图，并自动预热单页缓存）
+  - 兼容入口 `GET /storage/v1/render/image/{public,authenticated,sign}/:bucket/*` 与 `GET /storage/v1/object/*?...` 同样支持 `application/pdf` 对象及 `page`/`dpi`/`maxWidth`/`format`/`quality` 参数。
+- **页码约定、加密错误与健康探针**：
+  - Storage HTTP 路由与 `/v1/storage/:ref/transform/pdf/*` 对外统一使用 **1-based** 页码（`page >= 1`）；`image-gateway` 内部 Thumbor/imgproxy 协议保持 **0-based**（`pg:0` 为第 1 页），由 Management API 在边界层自动转换。
+  - 加密 PDF 返回 `422` 与稳定错误码 `PDF_PASSWORD_REQUIRED`；`/v1/storage/image-transform/health` 返回 `media` 探针（含 `pdfium_available`、`pdftocairo_available`、`heic_supported`、`cjk_fonts_detected` 等）。
+- **格式、缩放与 CORS 暴露头**：支持 `format=webp|jpeg|png|avif|gif|origin`、`width`、`height`、`maxWidth`（自动等比缩放且不放大）、`resize`、`quality`，并在 CORS 中暴露 `X-PDF-Page-Count`、`X-Image-Engine` 与 `X-SupaCloud-Transform-Cache`。
+- **字节流与单次解析批量出图**：
+  - `POST /v1/storage/:ref/transform/pdf/meta`
+  - `POST /v1/storage/:ref/transform/pdf/page/:page?dpi=150&format=webp&maxWidth=1200`（支持 `format`/`width`/`maxWidth`/`quality`，默认输出 `webp`）
+  - `POST /v1/storage/:ref/transform/pdf/pages?pages=1-6&dpi=150&format=webp`（单次解析 PDF 批量渲染最多 20 页，底层对应 `image-gateway` `POST /media/pdf/pages`）
+- **Storage 与字节流视频截帧 / 元数据**：
+  - `GET /storage/v1/render/video/meta/{public,authenticated,sign}/:bucket/*`（带 RLS / 签名校验、隔离态 `423`、`If-None-Match` -> `304` 与结果缓存，响应头附带 `X-Video-Duration` / `X-Video-Width` / `X-Video-Height`）
+  - `GET /storage/v1/render/video/frame/{public,authenticated,sign}/:bucket/*?second=1.5&maxWidth=640&format=webp`（默认 `webp`，带 `Cache-Control` 私有/公有隔离与 `X-Video-*` 头）
+  - `POST /v1/storage/:ref/transform/video/meta`
+  - `POST /v1/storage/:ref/transform/video/frame?second=1.5&format=webp`（非兼容原生路由默认输出 `webp`，显式支持 `format=png|jpeg|avif`）
+  - `POST /v1/storage/:ref/transform/video/frames?seconds=0,1.5,3&maxWidth=640&format=webp`（单次解析视频批量截取最多 20 帧，底层对应 `image-gateway` `POST /media/video/frames`）
+- **SDK 封装**：`@supacloud/js` 提供强类型：
+  - `client.pdf`（`SupaCloudPdfClient`，含 `getPublicPageUrl` / `getAuthenticatedPageUrl` / `getSignedPageUrl` / `renderObjectPage` / `renderObjectPages` / `getObjectMeta` / `inspectBytes` / `renderBytesPage` / `renderBytesPages`）
+  - `client.images`（`SupaCloudImagesClient`，含 `getObjectRenderUrl` / `getObjectInfoUrl` / `getSignedRenderUrl` / `getObjectInfo` / `renderObject` / `transformBytes`）
+  - `client.video`（`SupaCloudVideoClient`，含 `getObjectMetaUrl` / `getObjectFrameUrl` / `getSignedFrameUrl` / `getObjectMeta` / `renderObjectFrame` / `inspectBytes` / `extractBytesFrame` / `extractBytesFrames`）
+- **`supacloud-lite` 本地对齐**：本地开发运行时同样提供 `/storage/v1/render/pdf/*`、`/storage/v1/render/video/*` 与 `maxWidth`（不放大原图）变换支持（调用本机 `pdfinfo`/`pdftocairo`/`ffprobe`/`ffmpeg`）。
+
 ## 已知差距
 
 以下能力当前不提供，需要保留 imgproxy Pro 或在外围补齐：

@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
     assertSupportedImageTransform,
     buildImageTransformRequest,
+    classifyPdfProcessingErrorCode,
     ImageTransformRequestError,
+    parsePdfPagesSpec,
 } from "../../src/services/image-transform.service";
 
 describe("image transform request", () => {
@@ -67,14 +69,53 @@ describe("image transform request", () => {
         expect(() => buildImageTransformRequest({ vts: "-1" })).toThrow(/video_thumbnail_second/i);
     });
 
-    test("format=origin degrades to the negotiated default instead of failing", () => {
-        const request = buildImageTransformRequest({ format: "origin" });
-        expect(request.path).toContain("format(webp)");
+    test("format=origin preserves original format and disables Accept negotiation", () => {
+        const request = buildImageTransformRequest({ format: "origin" }, "standard", "image/avif,image/webp");
+        expect(request.preserveOriginFormat).toBe(true);
+        expect(request.outputFormat).toBeNull();
+        expect(request.path).not.toContain("format(");
+        expect(request.path).toBe("/filters:quality(80)/");
     });
 
-    test("rejects gif output that the native engine cannot encode", () => {
-        expect(() => buildImageTransformRequest({ format: "gif" }))
-            .toThrow(/unsupported image format: gif/i);
+    test("supports gif output format", () => {
+        const request = buildImageTransformRequest({ format: "gif" });
+        expect(request.path).toContain("format(gif)");
+        expect(request.outputFormat).toBe("gif");
+    });
+
+    test("allows gravity on standard transforms and combines smartcrop + watermark + blur under auto", () => {
+        const standardWithGravity = buildImageTransformRequest({
+            width: 300,
+            height: 300,
+            gravity: "north",
+        }, "standard");
+        expect(standardWithGravity.path).toContain("gravity(north)");
+
+        const combined = buildImageTransformRequest({
+            width: 400,
+            height: 400,
+            smart: "1",
+            blur: 3,
+            text: "ACME",
+        }, "auto");
+        expect(combined.path).toContain("/smart/");
+        expect(combined.path).toContain("blur(3)");
+        expect(decodeURIComponent(combined.path)).toContain("text(b64:");
+
+        const resizeSmartcrop = buildImageTransformRequest({
+            width: 300,
+            height: 300,
+            resize: "smartcrop",
+        }, "auto");
+        expect(resizeSmartcrop.path).toContain("/smart/");
+    });
+
+    test("classifies password-protected PDF errors cleanly", () => {
+        expect(classifyPdfProcessingErrorCode("PDF_PASSWORD_REQUIRED: PDF document is password-protected", 422))
+            .toBe("PDF_PASSWORD_REQUIRED");
+        expect(classifyPdfProcessingErrorCode("Command Line Error: Incorrect password", 422))
+            .toBe("PDF_PASSWORD_REQUIRED");
+        expect(classifyPdfProcessingErrorCode("Malformed PDF stream", 422)).toBe("422");
     });
 
     test("rejects watermark parameters on a non-watermark operation", () => {
@@ -85,5 +126,29 @@ describe("image transform request", () => {
     test("rejects disallowed watermark origins", () => {
         expect(() => assertSupportedImageTransform({ image: "https://example.com/wm.png" }))
             .toThrow(/not allowed/i);
+    });
+
+    test("maps 1-based page, dpi, and maxWidth to imgproxy filters and fit-in", () => {
+        const request = buildImageTransformRequest({
+            page: "2",
+            dpi: "150",
+            maxWidth: "800",
+            format: "webp",
+            quality: "82",
+        });
+        expect(request.path).toBe(
+            "/fit-in/800x0/filters:format(webp):quality(82):no_upscale(1):page(1):dpi(150)/",
+        );
+
+        expect(() => buildImageTransformRequest({ page: "0" })).toThrow(/page/i);
+        expect(() => buildImageTransformRequest({ dpi: "20" })).toThrow(/dpi/i);
+        expect(() => buildImageTransformRequest({ maxWidth: "-1" })).toThrow(/maxWidth/i);
+    });
+
+    test("parses PDF batch page ranges and enforces max page count", () => {
+        expect(parsePdfPagesSpec("1-3, 5, 2", 20)).toEqual([1, 2, 3, 5]);
+        expect(() => parsePdfPagesSpec("", 20)).toThrow(/required/i);
+        expect(() => parsePdfPagesSpec("4-2", 20)).toThrow(/invalid pdf page range/i);
+        expect(() => parsePdfPagesSpec("1-21", 20)).toThrow(/at most 20/i);
     });
 });

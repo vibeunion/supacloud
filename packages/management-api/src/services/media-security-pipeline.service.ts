@@ -7,6 +7,7 @@ import type { SQL } from "bun";
 import { sql, type Project } from "../db";
 import { projectRepository } from "../repositories/project.repository";
 import { countPdfPages, sanitizeStorageTarget } from "./document-render.service";
+import { buildImageTransformRequest, imageTransformOutputContentType, runPdfPageTransform } from "./image-transform.service";
 import { egressProxyService, EgressPolicyError } from "./egress-proxy.service";
 import { hybridSearchService } from "./hybrid-search.service";
 import { normalizeProjectAiGatewayConfig } from "./project-ai-gateway.service";
@@ -53,6 +54,8 @@ export interface MediaPipelineOperation {
   target_path?: string;
   page?: number;
   dpi?: number;
+  width?: number;
+  height?: number;
   timestamp_sec?: number;
   format?: "mp4" | "webm" | "webp" | "png" | "jpg";
   audio_format?: "mp3" | "aac" | "opus" | "wav";
@@ -433,10 +436,22 @@ async function runFfmpegOperation(input: {
   try {
     const inPath = join(workDir, "input.bin");
     const targetExt = input.operation.type === "video_poster"
-      ? (input.operation.format === "jpg" || input.operation.format === "webp" ? input.operation.format : "png")
+      ? (input.operation.format === "png" || input.operation.format === "jpg" || input.operation.format === "webp"
+          ? input.operation.format
+          : "webp")
       : (input.operation.format === "webm" ? "webm" : "mp4");
     const outPath = join(workDir, `output.${targetExt}`);
     await writeFile(inPath, input.sourceBytes);
+
+    const scaleWidth = typeof input.operation.width === "number" && input.operation.width > 0
+      ? Math.trunc(input.operation.width)
+      : null;
+    const scaleHeight = typeof input.operation.height === "number" && input.operation.height > 0
+      ? Math.trunc(input.operation.height)
+      : null;
+    const posterScaleArgs = scaleWidth || scaleHeight
+      ? ["-vf", `scale=${scaleWidth ?? -1}:${scaleHeight ?? -1}:force_original_aspect_ratio=decrease`]
+      : [];
 
     const args = input.operation.type === "video_poster"
       ? [
@@ -448,6 +463,7 @@ async function runFfmpegOperation(input: {
           inPath,
           "-vframes",
           "1",
+          ...posterScaleArgs,
           outPath,
         ]
       : [
@@ -627,6 +643,44 @@ export interface MediaSttResult {
   model: string;
 }
 
+export interface PdfPreviewResult {
+  bytes: Uint8Array;
+  contentType: string;
+  totalPages?: number;
+}
+
+export async function runPdfPreviewOperation(input: {
+  bytes: Uint8Array;
+  page: number;
+  dpi: number;
+  format: "png" | "webp" | "jpg";
+  width?: number;
+  height?: number;
+}): Promise<PdfPreviewResult> {
+  const normalizedFormat = input.format === "jpg" ? "jpeg" : input.format;
+  const transformRequest = buildImageTransformRequest({
+    format: normalizedFormat,
+    ...(input.width !== undefined ? { width: input.width } : {}),
+    ...(input.height !== undefined ? { height: input.height } : {}),
+    ...(input.width !== undefined || input.height !== undefined ? { resize: "contain" } : {}),
+  });
+  const res = await runPdfPageTransform(input.bytes, input.page, input.dpi, transformRequest);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new AppError(
+      `PDF preview rendering failed: ${errText || `status ${res.status}`}`,
+      res.status >= 400 && res.status < 500 ? res.status : 502,
+      "MEDIA_PDF_PREVIEW_FAILED",
+    );
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const rawPageCount = Number(res.headers.get("x-pdf-page-count") || "");
+  const totalPages = Number.isInteger(rawPageCount) && rawPageCount >= 1 ? rawPageCount : undefined;
+  const contentType = imageTransformOutputContentType(res, transformRequest, `image/${normalizedFormat}`)
+    || `image/${normalizedFormat}`;
+  return { bytes, contentType, totalPages };
+}
+
 export interface MediaSecurityPipelineDependencies {
   db?: SQL;
   findProject?: (ref: string) => Promise<Project | null>;
@@ -637,6 +691,14 @@ export interface MediaSecurityPipelineDependencies {
   ffprobeRunner?: typeof runFfprobeOperation;
   audioTranscodeRunner?: typeof runAudioTranscodeOperation;
   hlsRunner?: typeof runVideoHlsOperation;
+  pdfPreviewRunner?: (input: {
+    bytes: Uint8Array;
+    page: number;
+    dpi: number;
+    format: "png" | "webp" | "jpg";
+    width?: number;
+    height?: number;
+  }) => Promise<PdfPreviewResult>;
   sttRunner?: (input: {
     projectRef: string;
     bytes: Uint8Array;
@@ -960,12 +1022,34 @@ export class MediaSecurityPipelineService {
         }
 
         if (op.type === "pdf_preview") {
-          const pages = countPdfPages(downloaded.bytes);
+          const page = Math.max(1, Math.trunc(op.page ?? 1));
+          const dpi = Math.min(600, Math.max(36, Math.trunc(op.dpi ?? 150)));
+          const format: "png" | "webp" | "jpg" =
+            op.format === "png" || op.format === "jpg" || op.format === "webp"
+              ? op.format
+              : "webp";
+          const pdfRunner = this.deps.pdfPreviewRunner ?? runPdfPreviewOperation;
+          const rendered = await pdfRunner({
+            bytes: downloaded.bytes,
+            page,
+            dpi,
+            format,
+            width: op.width,
+            height: op.height,
+          });
+          const destBucket = op.target_bucket ?? job.source_bucket;
+          const destPath = op.target_path ?? `${job.source_path}.page-${page}.${format}`;
+          const target = sanitizeStorageTarget(destBucket, destPath);
+          await this.uploadObject(projectRef, target.bucket, target.path, rendered.bytes, rendered.contentType);
           outputs.push({
             operation: "pdf_preview",
-            pages,
-            page: op.page ?? 1,
-            dpi: op.dpi ?? 150,
+            bucket: target.bucket,
+            path: target.path,
+            content_type: rendered.contentType,
+            size_bytes: rendered.bytes.byteLength,
+            pages: rendered.totalPages ?? countPdfPages(downloaded.bytes),
+            page,
+            dpi,
             detected_mime: detectMagicMime(downloaded.bytes),
           });
           continue;
@@ -980,7 +1064,9 @@ export class MediaSecurityPipelineService {
             ffmpegBin,
           });
           const destBucket = op.target_bucket ?? job.source_bucket;
-          const defaultSuffix = op.type === "video_poster" ? ".poster.png" : ".transcoded.mp4";
+          const posterExt = op.format === "png" || op.format === "jpg" || op.format === "webp" ? op.format : "webp";
+          const videoExt = op.format === "webm" ? "webm" : "mp4";
+          const defaultSuffix = op.type === "video_poster" ? `.poster.${posterExt}` : `.transcoded.${videoExt}`;
           const destPath = op.target_path ?? `${job.source_path}${defaultSuffix}`;
           const target = sanitizeStorageTarget(destBucket, destPath);
           await this.uploadObject(projectRef, target.bucket, target.path, rendered.bytes, rendered.contentType);

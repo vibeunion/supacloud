@@ -9,11 +9,12 @@ export type ImageTransformSource = {
     contentType: string;
 };
 
-export type ImageTransformOperation = "standard" | "smartcrop" | "watermark" | "blur" | "info" | "thumbnail";
+export type ImageTransformOperation = "standard" | "smartcrop" | "watermark" | "blur" | "info" | "thumbnail" | "auto";
 
 export type ImageTransformRequest = {
     path: string;
     outputFormat: string | null;
+    preserveOriginFormat?: boolean;
 };
 
 export class ImageTransformRequestError extends Error {
@@ -30,7 +31,7 @@ export const PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL =
 
 const IMAGE_TRANSFORM_URL = config.imageTransformUrl.replace(/\/+$/, "");
 
-const SUPPORTED_FORMATS = new Set(["avif", "jpeg", "jpg", "png", "webp", "bmp", "tiff", "tif"]);
+const SUPPORTED_FORMATS = new Set(["avif", "jpeg", "jpg", "png", "webp", "gif", "bmp", "tiff", "tif"]);
 const SUPPORTED_QUERY_KEYS = new Set([
     "width", "height", "resize", "format", "quality",
     "fit_in", "full_fit_in", "stretch",
@@ -51,9 +52,10 @@ const SUPPORTED_QUERY_KEYS = new Set([
     "adjust", "gamma", "monochrome", "duotone", "colorize",
     "unsharp_masking", "hue", "modulate", "bitdepth",
     "video_thumbnail_second", "vts",
+    "page", "dpi", "pdf_dpi", "maxWidth", "max_width",
     "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
     "text_width", "text_align", "text_justify", "text_wrap",
-    "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
+    "image", "wm", "wm_text", "wm_image", "wm_opacity",
     "wm_gravity", "wm_dx", "wm_dy", "wm_width", "wm_height",
 ]);
 
@@ -89,7 +91,7 @@ function enabled(query: ImageTransformQuery, key: string): boolean {
 
 function negotiatedFormat(query: ImageTransformQuery, accept: string | undefined): string | undefined {
     const requested = queryString(query, "format")?.toLowerCase();
-    if (requested && requested !== "origin") return undefined;
+    if (requested) return undefined;
     const normalized = accept?.toLowerCase() || "";
     if (normalized.includes("image/avif")) return "avif";
     if (normalized.includes("image/webp")) return "webp";
@@ -116,6 +118,27 @@ export function resolveImageTransformMaxBytes(
     return Number.isSafeInteger(configured) && configured > 0 && configured <= DEFAULT_IMAGE_TRANSFORM_MAX_BYTES
         ? configured
         : DEFAULT_IMAGE_TRANSFORM_MAX_BYTES;
+}
+
+const DEFAULT_IMAGE_TRANSFORM_TIMEOUT_MS = 60_000;
+
+export function resolveImageTransformTimeoutMs(
+    value = process.env.SUPACLOUD_IMAGE_TRANSFORM_TIMEOUT_MS,
+): number {
+    const configured = Number(value);
+    return Number.isSafeInteger(configured) && configured >= 1_000 && configured <= 300_000
+        ? configured
+        : DEFAULT_IMAGE_TRANSFORM_TIMEOUT_MS;
+}
+
+export function classifyPdfProcessingErrorCode(message: string, statusCode: number): string {
+    if (
+        message.includes("PDF_PASSWORD_REQUIRED")
+        || /incorrect password|password-protected|encrypted/i.test(message)
+    ) {
+        return "PDF_PASSWORD_REQUIRED";
+    }
+    return String(statusCode);
 }
 
 function filter(name: string, args: string[] = []): string {
@@ -205,12 +228,29 @@ export function assertSupportedImageTransform(query: ImageTransformQuery): void 
         }
     }
 
-    for (const key of ["width", "height"]) {
+    for (const key of ["width", "height", "maxWidth", "max_width"]) {
         const raw = queryString(query, key);
         if (raw === undefined) continue;
         const value = Number(raw);
         if (!Number.isInteger(value) || value < 0 || value > 10000) {
             throw new ImageTransformRequestError(`${key} must be an integer from 0 to 10000`);
+        }
+    }
+
+    const pageRaw = queryString(query, "page");
+    if (pageRaw !== undefined) {
+        const page = Number(pageRaw);
+        if (!Number.isInteger(page) || page < 1 || page > 10000) {
+            throw new ImageTransformRequestError("page must be an integer from 1 to 10000");
+        }
+    }
+
+    for (const key of ["dpi", "pdf_dpi"] as const) {
+        const dpiRaw = queryString(query, key);
+        if (dpiRaw === undefined) continue;
+        const dpi = Number(dpiRaw);
+        if (!Number.isInteger(dpi) || dpi < 36 || dpi > 600) {
+            throw new ImageTransformRequestError("dpi must be an integer from 36 to 600");
         }
     }
 
@@ -245,31 +285,46 @@ export function buildImageTransformRequest(
     accept?: string,
 ): ImageTransformRequest {
     query = stripUnsupportedImageTransformParams(query);
+    const resizeRaw = queryString(query, "resize")?.toLowerCase();
+    if (operation === "auto" && resizeRaw === "smartcrop") {
+        query = { ...query, smartcrop: true, resize: "cover" };
+    }
     assertSupportedImageTransform(query);
-    const negotiated = negotiatedFormat(query, accept);
-    if (negotiated && (queryString(query, "format") === undefined || queryString(query, "format") === "origin")) {
+    const preserveOriginFormat = queryString(query, "format")?.toLowerCase() === "origin";
+    const negotiated = preserveOriginFormat ? undefined : negotiatedFormat(query, accept);
+    if (negotiated && queryString(query, "format") === undefined) {
         query = { ...query, format: negotiated };
     }
 
     const watermarkKeys = [
         "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
         "text_width", "text_align", "text_justify", "text_wrap",
-        "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
+        "image", "wm", "wm_text", "wm_image", "wm_opacity",
         "wm_gravity", "wm_dx", "wm_dy", "wm_width", "wm_height",
     ];
-    if (operation !== "watermark" && watermarkKeys.some((key) => query[key] !== undefined)) {
+    const hasWatermarkParams = watermarkKeys.some((key) => query[key] !== undefined);
+    const hasSmartcropParams = query.smartcrop !== undefined || query.smart !== undefined;
+    if (operation !== "watermark" && operation !== "auto" && hasWatermarkParams) {
         throw new ImageTransformRequestError("Watermark parameters require the watermark transform operation");
     }
-    if (operation !== "smartcrop" && (query.smartcrop !== undefined || query.smart !== undefined)) {
+    if (operation !== "smartcrop" && operation !== "auto" && hasSmartcropParams) {
         throw new ImageTransformRequestError("Smartcrop parameters require the smartcrop transform operation");
     }
 
+    const useSmartcrop = operation === "smartcrop"
+        || (operation === "auto" && (enabled(query, "smartcrop") || enabled(query, "smart")));
+    const useWatermark = operation === "watermark" || (operation === "auto" && hasWatermarkParams);
+
     const parts: string[] = [];
     if (operation === "info") parts.push("meta");
-    if (operation === "smartcrop") parts.push("smart");
+    if (useSmartcrop) parts.push("smart");
 
-    const [width, height] = normalizeDimensions(query, operation);
-    const resize = queryString(query, "resize")?.toLowerCase() || (operation === "thumbnail" ? "contain" : "cover");
+    const maxWidth = positiveInteger(query, "maxWidth") ?? positiveInteger(query, "max_width");
+    const [rawWidth, height] = normalizeDimensions(query, operation);
+    const width = rawWidth ?? maxWidth;
+    const usedMaxWidth = rawWidth === undefined && maxWidth !== undefined;
+    const resize = queryString(query, "resize")?.toLowerCase()
+        || (operation === "thumbnail" || usedMaxWidth ? "contain" : "cover");
     const fitIn = enabled(query, "fit_in") || resize === "contain" || resize === "embed";
     const stretch = resize === "fill" || enabled(query, "stretch");
     const flipHorizontal = queryString(query, "flip") === "horizontal"
@@ -291,7 +346,9 @@ export function buildImageTransformRequest(
 
     const filters: string[] = [];
     if (operation !== "info") {
-        filters.push(filter("format", [normalizeFormat(query) || "webp"]));
+        if (!preserveOriginFormat) {
+            filters.push(filter("format", [normalizeFormat(query) || "webp"]));
+        }
         const quality = Number(queryString(query, "quality") ?? "80");
         filters.push(filter("quality", [String(Math.min(100, Math.max(0, Math.round(quality))))]));
     }
@@ -335,7 +392,7 @@ export function buildImageTransformRequest(
     }
     if (enabled(query, "upscale")) {
         filters.push(filter("upscale", ["1"]));
-    } else if (enabled(query, "no_upscale")) {
+    } else if (enabled(query, "no_upscale") || usedMaxWidth) {
         filters.push(filter("no_upscale", ["1"]));
     }
     if (queryString(query, "png_options") !== undefined) {
@@ -363,10 +420,18 @@ export function buildImageTransformRequest(
     if (videoSecond !== undefined) {
         filters.push(filter("vts", [videoSecond]));
     }
+    const pageNumber = positiveInteger(query, "page");
+    if (pageNumber !== undefined) {
+        filters.push(filter("page", [String(pageNumber - 1)]));
+    }
+    const pdfDpi = queryString(query, "dpi") ?? queryString(query, "pdf_dpi");
+    if (pdfDpi !== undefined) {
+        filters.push(filter("dpi", [pdfDpi]));
+    }
     for (const stripKey of ["strip_metadata", "strip_icc", "strip_exif"] as const) {
         if (enabled(query, stripKey)) filters.push(filter(stripKey, ["1"]));
     }
-    if (operation === "watermark") {
+    if (useWatermark) {
         const text = queryString(query, "text")
             || queryString(query, "watermark")
             || queryString(query, "wm")
@@ -401,12 +466,17 @@ export function buildImageTransformRequest(
 
     const filterSegment = filters.length > 0 ? `filters:${filters.join(":")}` : "";
     if (filterSegment) parts.push(filterSegment);
-    if (parts.length === 0 && operation !== "info") parts.push("filters:format(webp):quality(80)");
+    if (parts.length === 0 && operation !== "info") {
+        parts.push(preserveOriginFormat ? "filters:quality(80)" : "filters:format(webp):quality(80)");
+    }
 
-    const outputFormat = operation === "info" ? null : normalizeFormat(query) || "webp";
+    const outputFormat = operation === "info" || preserveOriginFormat
+        ? null
+        : normalizeFormat(query) || "webp";
     return {
         path: `/${parts.join("/")}/`,
         outputFormat,
+        ...(preserveOriginFormat ? { preserveOriginFormat: true } : {}),
     };
 }
 
@@ -433,18 +503,21 @@ export async function runImageTransformWithRequest(
     query: ImageTransformQuery,
     source: ImageTransformSource,
     operation: ImageTransformOperation = "standard",
-    options: { accept?: string; watermarkImage?: Uint8Array } = {},
+    options: { accept?: string; watermarkImage?: Uint8Array; skipPdfPageCount?: boolean } = {},
 ): Promise<{ request: ImageTransformRequest; response: Response }> {
     const request = buildImageTransformRequest(query, operation, options.accept);
     const watermarkImage = options.watermarkImage ?? await resolveWatermarkImage(query);
+    const acceptHeader = !request.preserveOriginFormat && options.accept ? options.accept : undefined;
     const response = await fetch(`${IMAGE_TRANSFORM_URL}${request.path}`, {
         method: "POST",
         headers: {
             "Content-Type": source.contentType,
-            ...(options.accept ? { Accept: options.accept } : {}),
+            ...(acceptHeader ? { Accept: acceptHeader } : {}),
+            ...(options.skipPdfPageCount ? { "X-SupaCloud-Skip-Pdf-Page-Count": "1" } : {}),
             ...(watermarkImage ? { "X-SupaCloud-Watermark-Image": Buffer.from(watermarkImage).toString("base64") } : {}),
         },
         body: source.bytes,
+        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
     });
     return { request, response };
 }
@@ -458,7 +531,9 @@ export async function runImageTransform(
 }
 
 export async function checkImageTransformHealth(): Promise<Response> {
-    return await fetch(`${IMAGE_TRANSFORM_URL}/healthcheck`);
+    return await fetch(`${IMAGE_TRANSFORM_URL}/healthcheck`, {
+        signal: AbortSignal.timeout(5_000),
+    });
 }
 
 export async function runPdfMetaTransform(bytes: Uint8Array): Promise<Response> {
@@ -466,18 +541,104 @@ export async function runPdfMetaTransform(bytes: Uint8Array): Promise<Response> 
         method: "POST",
         headers: { "Content-Type": "application/pdf" },
         body: bytes as unknown as BodyInit,
+        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
     });
+}
+
+export function parsePdfPagesSpec(raw: string, maxPages = 20): number[] {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        throw new ImageTransformRequestError("pages query parameter is required");
+    }
+
+    const result: number[] = [];
+    const seen = new Set<number>();
+
+    for (const rawPart of trimmed.split(",")) {
+        const part = rawPart.trim();
+        if (!part) {
+            throw new ImageTransformRequestError("pages query parameter contains an empty segment");
+        }
+        const dashIndex = part.indexOf("-");
+        if (dashIndex !== -1) {
+            const startRaw = part.slice(0, dashIndex).trim();
+            const endRaw = part.slice(dashIndex + 1).trim();
+            if (!/^\d+$/.test(startRaw) || !/^\d+$/.test(endRaw)) {
+                throw new ImageTransformRequestError(`Invalid PDF page range: ${part}`);
+            }
+            const start = Number(startRaw);
+            const end = Number(endRaw);
+            if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start) {
+                throw new ImageTransformRequestError(`Invalid PDF page range: ${part}`);
+            }
+            for (let page = start; page <= end; page += 1) {
+                if (!seen.has(page)) {
+                    if (result.length >= maxPages) {
+                        throw new ImageTransformRequestError(`At most ${maxPages} PDF pages can be rendered per batch request`);
+                    }
+                    seen.add(page);
+                    result.push(page);
+                }
+            }
+        } else {
+            if (!/^\d+$/.test(part)) {
+                throw new ImageTransformRequestError(`Invalid PDF page number: ${part}`);
+            }
+            const page = Number(part);
+            if (!Number.isInteger(page) || page < 1) {
+                throw new ImageTransformRequestError("PDF page numbers must be >= 1");
+            }
+            if (!seen.has(page)) {
+                if (result.length >= maxPages) {
+                    throw new ImageTransformRequestError(`At most ${maxPages} PDF pages can be rendered per batch request`);
+                }
+                seen.add(page);
+                result.push(page);
+            }
+        }
+    }
+
+    if (result.length === 0) {
+        throw new ImageTransformRequestError("pages query parameter is empty");
+    }
+    return result;
 }
 
 export async function runPdfPageTransform(
     bytes: Uint8Array,
     page: number,
     dpi: number,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
 ): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/page/${page}?dpi=${dpi}`, {
         method: "POST",
-        headers: { "Content-Type": "application/pdf" },
+        headers: {
+            "Content-Type": "application/pdf",
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
         body: bytes as unknown as BodyInit,
+        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+    });
+}
+
+export async function runPdfPagesTransform(
+    bytes: Uint8Array,
+    pagesSpec: string,
+    dpi: number,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/pages?pages=${encodeURIComponent(pagesSpec)}&dpi=${dpi}`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/pdf",
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
+        body: bytes as unknown as BodyInit,
+        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
     });
 }
 
@@ -489,6 +650,7 @@ export async function runVideoMetaTransform(
         method: "POST",
         headers: { "Content-Type": contentType },
         body: bytes as unknown as BodyInit,
+        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
     });
 }
 
@@ -507,6 +669,54 @@ export async function runVideoFrameTransform(
             ...(accept ? { Accept: accept } : {}),
         },
         body: bytes as unknown as BodyInit,
+        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+    });
+}
+
+export function parseVideoSecondsSpec(raw: string, maxFrames = 20): number[] {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        throw new ImageTransformRequestError("seconds query parameter is required");
+    }
+
+    const seconds: number[] = [];
+    for (const rawPart of trimmed.split(",")) {
+        const part = rawPart.trim();
+        if (!part) {
+            throw new ImageTransformRequestError("seconds query parameter contains an empty segment");
+        }
+        const value = Number(part);
+        if (!Number.isFinite(value) || value < 0) {
+            throw new ImageTransformRequestError(`Invalid video timestamp: ${part}`);
+        }
+        if (seconds.length >= maxFrames) {
+            throw new ImageTransformRequestError(`At most ${maxFrames} video frames can be extracted per batch request`);
+        }
+        seconds.push(value);
+    }
+
+    if (seconds.length === 0) {
+        throw new ImageTransformRequestError("seconds query parameter is empty");
+    }
+    return seconds;
+}
+
+export async function runVideoFramesTransform(
+    bytes: Uint8Array,
+    contentType: string,
+    secondsSpec: string,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/frames?seconds=${encodeURIComponent(secondsSpec)}`, {
+        method: "POST",
+        headers: {
+            "Content-Type": contentType,
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
+        body: bytes as unknown as BodyInit,
+        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
     });
 }
 

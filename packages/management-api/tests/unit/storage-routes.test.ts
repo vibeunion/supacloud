@@ -6,6 +6,8 @@ import { projectStorageRoutes, storageRoutes } from "../../src/routes/storage";
 import { StorageService } from "../../src/services/storage.service";
 import { mockBuckets, StorageRLS } from "../../src/services/storage-rls";
 import { storageVectorInternals } from "../../src/services/storage-vector.service";
+import { storagePostprocessService } from "../../src/services/storage-postprocess.service";
+import { transformResultCache } from "../../src/services/transform-cache.service";
 import {
   buildImageTransformRequest,
   DEFAULT_IMAGE_TRANSFORM_MAX_BYTES,
@@ -38,7 +40,8 @@ describe("storage management routes", () => {
     expect(imageTransformUsesAccept({ width: 320 })).toBe(true);
     expect(imageTransformUsesAccept({ format: "png" })).toBe(false);
     const origin = buildImageTransformRequest({ width: 320, format: "origin" }, "standard", "image/avif");
-    expect(origin.path).toContain("format(avif)");
+    expect(origin.preserveOriginFormat).toBe(true);
+    expect(origin.path).toBe("/320x0/filters:quality(80)/");
     expect(() => buildImageTransformRequest({ image: "https://untrusted.example/image.png" }, "watermark"))
       .toThrow("Remote watermark images are not allowed");
   });
@@ -723,7 +726,7 @@ describe("storage management routes", () => {
       height: 2,
       data: new Uint8ClampedArray([255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]),
     });
-    const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith("/media/pdf/meta")) {
         return new Response(JSON.stringify({ pages: 2 }), {
@@ -735,13 +738,47 @@ describe("storage management routes", () => {
         });
       }
       if (url.includes("/media/pdf/page/2?dpi=120")) {
-        return new Response(samplePng as unknown as BodyInit, {
+        const transformPath = new Headers(init?.headers).get("x-supacloud-transform-path");
+        if (transformPath?.includes("format(png)")) {
+          return new Response(samplePng as unknown as BodyInit, {
+            status: 200,
+            headers: {
+              "Content-Type": "image/png",
+              "X-PDF-Page-Count": "5",
+              "X-Image-Engine": "supacloud-image/rust",
+            },
+          });
+        }
+        return new Response(new Uint8Array([0x52, 0x49, 0x46, 0x46]), {
           status: 200,
           headers: {
-            "Content-Type": "image/png",
+            "Content-Type": "image/webp",
+            "X-PDF-Page-Count": "5",
             "X-Image-Engine": "supacloud-image/rust",
           },
         });
+      }
+      if (url.includes("/media/pdf/pages?")) {
+        return new Response(
+          JSON.stringify({
+            total_pages: 5,
+            dpi: 150,
+            content_type: "image/webp",
+            pages: [
+              { page: 1, content_type: "image/webp", byte_length: 3, data_base64: "AQID" },
+              { page: 2, content_type: "image/webp", byte_length: 3, data_base64: "BAUG" },
+              { page: 3, content_type: "image/webp", byte_length: 3, data_base64: "BwgJ" },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-PDF-Page-Count": "5",
+              "X-Image-Engine": "supacloud-image/rust",
+            },
+          },
+        );
       }
       return new Response("Not found", { status: 404 });
     });
@@ -756,21 +793,42 @@ describe("storage management routes", () => {
       expect(metadata.headers.get("x-image-engine")).toBe("supacloud-image/rust");
       expect(await metadata.json()).toEqual({ pages: 2 });
 
-      const page = await request("/v1/storage/proj_1/transform/pdf/page/2?dpi=120", {
+      const pagePng = await request("/v1/storage/proj_1/transform/pdf/page/2?dpi=120&format=png", {
         method: "POST",
         headers,
         body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
       });
-      expect(page.status).toBe(200);
-      expect(page.headers.get("content-type")).toBe("image/png");
-      expect(page.headers.get("x-image-engine")).toBe("supacloud-image/rust");
-      expect(new Uint8Array(await page.arrayBuffer())).toEqual(samplePng);
+      expect(pagePng.status).toBe(200);
+      expect(pagePng.headers.get("content-type")).toBe("image/png");
+      expect(pagePng.headers.get("x-pdf-page-count")).toBe("5");
+      expect(pagePng.headers.get("x-image-engine")).toBe("supacloud-image/rust");
+      expect(new Uint8Array(await pagePng.arrayBuffer())).toEqual(samplePng);
+
+      const pageWebp = await request("/v1/storage/proj_1/transform/pdf/page/2?dpi=120&maxWidth=800", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      });
+      expect(pageWebp.status).toBe(200);
+      expect(pageWebp.headers.get("content-type")).toBe("image/webp");
+      expect(pageWebp.headers.get("x-pdf-page-count")).toBe("5");
+
+      const batch = await request("/v1/storage/proj_1/transform/pdf/pages?pages=1-3&dpi=150&format=webp", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      });
+      expect(batch.status).toBe(200);
+      expect(batch.headers.get("x-pdf-page-count")).toBe("5");
+      const batchJson = await batch.json() as { total_pages: number; pages: Array<{ page: number }> };
+      expect(batchJson.total_pages).toBe(5);
+      expect(batchJson.pages.map((p) => p.page)).toEqual([1, 2, 3]);
     } finally {
       fetcher.mockRestore();
     }
   });
 
-  test("native PDF routes reject anonymous and invalid page requests", async () => {
+  test("native PDF routes reject anonymous, invalid page, and over-limit batch requests", async () => {
     const anonymous = await request("/v1/storage/proj_1/transform/pdf/meta", {
       method: "POST",
       headers: { "Content-Type": "application/pdf" },
@@ -784,6 +842,13 @@ describe("storage management routes", () => {
       body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     });
     expect(invalidPage.status).toBe(400);
+
+    const invalidBatch = await request("/v1/storage/proj_1/transform/pdf/pages?pages=1-25", {
+      method: "POST",
+      headers: { Authorization: "Bearer dev-master-token", "Content-Type": "application/pdf" },
+      body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    });
+    expect(invalidBatch.status).toBe(400);
   });
 
   test("native video metadata and first-frame cover routes proxy through the image service", async () => {
@@ -810,22 +875,62 @@ describe("storage management routes", () => {
           },
         );
       }
-      if (url.includes("/media/video/frame")) {
-        const transformPath = reqHeaders.get("x-supacloud-transform-path");
-        if (transformPath?.includes("format(webp)")) {
-          return new Response(sampleWebp as unknown as BodyInit, {
+      if (url.includes("/media/video/frames")) {
+        return new Response(
+          JSON.stringify({
+            duration: 4.5,
+            width: 320,
+            height: 180,
+            content_type: "image/webp",
+            frames: [
+              {
+                second: 0,
+                content_type: "image/webp",
+                byte_length: sampleWebp.byteLength,
+                data_base64: Buffer.from(sampleWebp).toString("base64"),
+              },
+              {
+                second: 1.5,
+                content_type: "image/webp",
+                byte_length: sampleWebp.byteLength,
+                data_base64: Buffer.from(sampleWebp).toString("base64"),
+              },
+            ],
+          }),
+          {
             status: 200,
             headers: {
-              "Content-Type": "image/webp",
+              "Content-Type": "application/json",
+              "X-Video-Duration": "4.5",
+              "X-Video-Width": "320",
+              "X-Video-Height": "180",
               "X-Image-Engine": "supacloud-image/rust",
+            },
+          },
+        );
+      }
+      if (url.includes("/media/video/frame")) {
+        const transformPath = reqHeaders.get("x-supacloud-transform-path");
+        const videoHeaders = {
+          "X-Image-Engine": "supacloud-image/rust",
+          "X-Video-Duration": "4.5",
+          "X-Video-Width": "320",
+          "X-Video-Height": "180",
+        };
+        if (transformPath?.includes("format(png)")) {
+          return new Response(samplePng as unknown as BodyInit, {
+            status: 200,
+            headers: {
+              "Content-Type": "image/png",
+              ...videoHeaders,
             },
           });
         }
-        return new Response(samplePng as unknown as BodyInit, {
+        return new Response(sampleWebp as unknown as BodyInit, {
           status: 200,
           headers: {
-            "Content-Type": "image/png",
-            "X-Image-Engine": "supacloud-image/rust",
+            "Content-Type": "image/webp",
+            ...videoHeaders,
           },
         });
       }
@@ -854,19 +959,32 @@ describe("storage management routes", () => {
         body: new Uint8Array([0x00, 0x00, 0x00, 0x18]),
       });
       expect(firstFrame.status).toBe(200);
-      expect(firstFrame.headers.get("content-type")).toBe("image/png");
-      expect(new Uint8Array(await firstFrame.arrayBuffer())).toEqual(samplePng);
+      expect(firstFrame.headers.get("content-type")).toBe("image/webp");
+      expect(firstFrame.headers.get("x-video-duration")).toBe("4.5");
+      expect(firstFrame.headers.get("x-video-width")).toBe("320");
+      expect(firstFrame.headers.get("x-video-height")).toBe("180");
+      expect(new Uint8Array(await firstFrame.arrayBuffer())).toEqual(sampleWebp);
       expect(calls.some((c) => c.url.endsWith("/media/video/frame?second=0"))).toBe(true);
 
-      const webpCover = await request("/v1/storage/proj_1/transform/video/frame?second=1.5&width=4&format=webp", {
+      const pngFrame = await request("/v1/storage/proj_1/transform/video/frame?second=1.5&width=4&format=png", {
         method: "POST",
         headers,
         body: new Uint8Array([0x00, 0x00, 0x00, 0x18]),
       });
-      expect(webpCover.status).toBe(200);
-      expect(webpCover.headers.get("content-type")).toBe("image/webp");
+      expect(pngFrame.status).toBe(200);
+      expect(pngFrame.headers.get("content-type")).toBe("image/png");
       const secondCall = calls.find((c) => c.url.includes("second=1.5"));
       expect(secondCall?.headers.get("x-supacloud-transform-path")).toContain("/4x0/");
+
+      const batchFrames = await request("/v1/storage/proj_1/transform/video/frames?seconds=0,1.5&format=webp", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x00, 0x00, 0x00, 0x18]),
+      });
+      expect(batchFrames.status).toBe(200);
+      expect(batchFrames.headers.get("x-video-duration")).toBe("4.5");
+      const batchJson = await batchFrames.json() as { frames: Array<{ second: number }> };
+      expect(batchJson.frames.map((f) => f.second)).toEqual([0, 1.5]);
     } finally {
       fetcher.mockRestore();
     }
@@ -893,6 +1011,13 @@ describe("storage management routes", () => {
       body: new Uint8Array([1, 2, 3]),
     });
     expect(negativeSecond.status).toBe(400);
+
+    const invalidBatchSeconds = await request("/v1/storage/proj_1/transform/video/frames?seconds=-1,2", {
+      method: "POST",
+      headers: { Authorization: "Bearer dev-master-token", "Content-Type": "video/mp4" },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(invalidBatchSeconds.status).toBe(400);
 
     const fetcher = spyOn(globalThis, "fetch").mockImplementation(async () => {
       return new Response("Video thumbnails require ffmpeg", { status: 422 });
@@ -932,6 +1057,120 @@ describe("storage management routes", () => {
       fetcher.mockRestore();
       downloadSpy.mockRestore();
       bucketSpy.mockRestore();
+    }
+  });
+
+  test("native image routes enforce quarantine 423, private Cache-Control, cache HIT/304, upstream 4xx pass-through, and health media", async () => {
+    transformResultCache.clear();
+    let isPublicBucket = false;
+    const bucketSpy = spyOn(StorageRLS, "getLogicalBucket").mockImplementation(async (_ref, bucket) => ({
+      id: bucket,
+      name: bucket,
+      public: isPublicBucket,
+    }));
+    const quarantineSpy = spyOn(storagePostprocessService, "isObjectQuarantined").mockImplementation(async (_ref, _bucket, path) =>
+      path === "infected.png" ? { quarantined: true, reason: "ClamAV detected malware" } : { quarantined: false },
+    );
+    const infoSpy = spyOn(StorageRLS, "getObjectInfo").mockResolvedValue({
+      id: "img-native-1",
+      name: "doc.png",
+      bucket_id: "private-assets",
+      content_type: "image/png",
+      version: "v-native-1",
+    });
+    const downloadSpy = spyOn(StorageService, "getDownloadResponse").mockImplementation(async () =>
+      new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "Content-Type": "image/png" } }),
+    );
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/healthcheck")) {
+        return new Response(
+          JSON.stringify({
+            status: "healthy",
+            engine: "supacloud-image/rust",
+            media: { heic_supported: true, gif_output_supported: true, cjk_fonts_detected: true },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/meta/")) {
+        return new Response(JSON.stringify({ format: "png", width: 100, height: 100 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Image-Engine": "supacloud-image/rust" },
+        });
+      }
+      return new Response(new Uint8Array([9, 8, 7]), {
+        status: 200,
+        headers: { "Content-Type": "image/webp", "X-Image-Engine": "supacloud-image/rust" },
+      });
+    });
+
+    try {
+      const quarantined = await request("/v1/storage/proj_1/transform/thumbnail/private-assets/infected.png", {
+        headers: { Authorization: "Bearer dev-master-token" },
+      });
+      expect(quarantined.status).toBe(423);
+
+      // Private bucket must emit private Cache-Control and cache HIT -> 304
+      const priv1 = await request("/v1/storage/proj_1/render/image/public/private-assets/doc.png?width=64&format=webp", {
+        headers: { Authorization: "Bearer dev-master-token" },
+      });
+      expect(priv1.status).toBe(200);
+      expect(priv1.headers.get("cache-control")).toBe("private, max-age=3600");
+      expect(priv1.headers.get("x-supacloud-transform-cache")).toBe("MISS");
+      const etag = priv1.headers.get("etag")!;
+      expect(etag).toBeTruthy();
+
+      const priv2 = await request("/v1/storage/proj_1/render/image/public/private-assets/doc.png?width=64&format=webp", {
+        headers: { Authorization: "Bearer dev-master-token" },
+      });
+      expect(priv2.status).toBe(200);
+      expect(priv2.headers.get("x-supacloud-transform-cache")).toBe("HIT");
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+
+      const priv304 = await request("/v1/storage/proj_1/render/image/public/private-assets/doc.png?width=64&format=webp", {
+        headers: { Authorization: "Bearer dev-master-token", "If-None-Match": etag },
+      });
+      expect(priv304.status).toBe(304);
+
+      // Public bucket emits public Cache-Control
+      isPublicBucket = true;
+      const pubInfo = await request("/v1/storage/proj_1/transform/info/public-assets/doc.png");
+      expect(pubInfo.status).toBe(200);
+      expect(pubInfo.headers.get("cache-control")).toContain("public, max-age=3600");
+
+      // Upstream 415/422 is passed through instead of masked as 502 on /transform/bytes
+      fetchSpy.mockResolvedValueOnce(new Response("Unsupported image codec", { status: 415 }));
+      const badBytes = await request("/v1/storage/proj_1/transform/bytes?width=64", {
+        method: "POST",
+        headers: { Authorization: "Bearer dev-master-token", "Content-Type": "image/heic" },
+        body: new Uint8Array([1, 2, 3]),
+      });
+      expect(badBytes.status).toBe(415);
+
+      // Password-protected PDF exposes stable PDF_PASSWORD_REQUIRED code
+      fetchSpy.mockResolvedValueOnce(new Response("PDF_PASSWORD_REQUIRED: PDF document is password-protected", { status: 422 }));
+      const lockedPdf = await request("/v1/storage/proj_1/transform/pdf/meta", {
+        method: "POST",
+        headers: { Authorization: "Bearer dev-master-token", "Content-Type": "application/pdf" },
+        body: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
+      });
+      expect(lockedPdf.status).toBe(422);
+      expect(await lockedPdf.json()).toMatchObject({ code: "PDF_PASSWORD_REQUIRED" });
+
+      const health = await request("/v1/storage/image-transform/health");
+      expect(health.status).toBe(200);
+      expect(await health.json()).toMatchObject({
+        status: "healthy",
+        media: { heic_supported: true, gif_output_supported: true, cjk_fonts_detected: true },
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      downloadSpy.mockRestore();
+      infoSpy.mockRestore();
+      quarantineSpy.mockRestore();
+      bucketSpy.mockRestore();
+      transformResultCache.clear();
     }
   });
 });

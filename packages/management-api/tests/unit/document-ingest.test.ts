@@ -259,4 +259,28 @@ describe("document ingest & multi-modal parsing", () => {
       skipped_chunks: 0,
     });
   });
+
+  test("DocumentIngestService populates accurate metadata.pages via pdfMetaInspector while preserving pages_estimate", async () => {
+    const streamBody = Buffer.from("BT /F1 12 Tf (Multi Page Contract) Tj ET");
+    const deflated = deflateSync(streamBody);
+    const pdfBuffer = Buffer.concat([
+      Buffer.from("%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Filter /FlateDecode /Length "),
+      Buffer.from(String(deflated.byteLength)),
+      Buffer.from(" >>\nstream\n"),
+      deflated,
+      Buffer.from("\nendstream\nendobj\n%%EOF"),
+    ]);
+
+    const service = new DocumentIngestService({
+      findProject: async (ref) => makeProject(ref),
+      pdfMetaInspector: async () => ({ pages: 7 }),
+    });
+    const parsed = await service.parse("proj-doc-ingest", {
+      filename: "contract.pdf",
+      content_base64: pdfBuffer.toString("base64"),
+    });
+    expect(parsed.format).toBe("pdf");
+    expect(parsed.metadata["pages_estimate"]).toBe(1);
+    expect(parsed.metadata["pages"]).toBe(7);
+  });
 });

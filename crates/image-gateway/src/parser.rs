@@ -140,9 +140,7 @@ fn parse_filters(content: &str, options: &mut TransformOptions) {
         match name.as_str() {
             "format" => {
                 if let Some(fmt) = TargetFormat::from_str_normalized(args.trim()) {
-                    if fmt != TargetFormat::Gif {
-                        options.format = Some(fmt);
-                    }
+                    options.format = Some(fmt);
                 }
             }
             "quality" => {
@@ -624,6 +622,13 @@ fn parse_filters(content: &str, options: &mut TransformOptions) {
                     options.page = p;
                 }
             }
+            "dpi" | "pdf_dpi" => {
+                if let Ok(dpi) = args.trim().parse::<u32>() {
+                    if (36..=600).contains(&dpi) {
+                        options.pdf_dpi = Some(dpi);
+                    }
+                }
+            }
             "watermark" => {
                 let parts: Vec<&str> = args.split(',').collect();
                 options.watermark_x =
@@ -757,5 +762,22 @@ mod tests {
     #[test]
     fn parses_metadata_mode() {
         assert!(parse_path("/meta/").is_meta);
+    }
+
+    #[test]
+    fn parses_pdf_page_and_dpi_filters() {
+        let options = parse_path("/fit-in/800x0/filters:format(webp):page(2):dpi(180)/");
+        assert_eq!(options.width, Some(800));
+        assert_eq!(options.height, None);
+        assert!(options.fit_in);
+        assert_eq!(options.format, Some(TargetFormat::Webp));
+        assert_eq!(options.page, 2);
+        assert_eq!(options.pdf_dpi, Some(180));
+    }
+
+    #[test]
+    fn parses_gif_output_format() {
+        let options = parse_path("/filters:format(gif)/");
+        assert_eq!(options.format, Some(TargetFormat::Gif));
     }
 }

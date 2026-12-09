@@ -39,7 +39,10 @@ import { SupaCloudOAuthServerClient } from "./oauth-server.js";
 import { SupaCloudNotificationsClient } from "./notifications.js";
 import { SupaCloudAiClient } from "./ai.js";
 import { SupaCloudDocumentsClient } from "./documents.js";
+import { SupaCloudImagesClient } from "./images.js";
 import { SupaCloudMediaPipelineClient } from "./media-pipeline.js";
+import { SupaCloudPdfClient } from "./pdf.js";
+import { SupaCloudVideoClient } from "./video.js";
 import { SupaCloudSearchClient } from "./search.js";
 import { SupaCloudInboundWebhooksClient } from "./inbound-webhooks.js";
 import { SupaCloudLocksClient } from "./locks.js";
@@ -125,7 +128,10 @@ export * from "./realtime.js";
 export * from "./notifications.js";
 export * from "./ai.js";
 export * from "./documents.js";
+export * from "./images.js";
 export * from "./media-pipeline.js";
+export * from "./pdf.js";
+export * from "./video.js";
 export * from "./search.js";
 export * from "./inbound-webhooks.js";
 export * from "./locks.js";
@@ -392,6 +398,7 @@ export type SupaCloudClientOptions<TClient extends SupabaseClient = SupabaseClie
   supabase: TClient;
   managementApiUrl: string;
   projectRef: string;
+  storageBaseUrl?: string;
   getAccessToken?: () => Promise<string | null> | string | null;
   pollingIntervalMs?: number;
   realtimeTransport?: RealtimeTransport | null;
@@ -2111,7 +2118,10 @@ type SupaCloudClientBase<TClient extends SupabaseClient> = {
   readonly notifications: SupaCloudNotificationsClient;
   readonly ai: SupaCloudAiClient;
   readonly documents: SupaCloudDocumentsClient;
+  readonly images: SupaCloudImagesClient;
   readonly media: SupaCloudMediaPipelineClient;
+  readonly pdf: SupaCloudPdfClient;
+  readonly video: SupaCloudVideoClient;
   readonly search: SupaCloudSearchClient;
   readonly inboundWebhooks: SupaCloudInboundWebhooksClient;
   readonly locks: SupaCloudLocksClient;
@@ -2195,6 +2205,23 @@ function createApplicationSurface<TApiClient extends ProcedureSource>(
   };
 }
 
+function extractSupabaseStorageConnection(supabase: unknown): {
+  storageBaseUrl?: string;
+  apikey?: string;
+} {
+  if (!supabase || typeof supabase !== "object") return {};
+  const record = supabase as Record<string, unknown>;
+  const storageBaseUrl =
+    typeof record["supabaseUrl"] === "string" && record["supabaseUrl"].trim()
+      ? record["supabaseUrl"].trim()
+      : undefined;
+  const apikey =
+    typeof record["supabaseKey"] === "string" && record["supabaseKey"].trim()
+      ? record["supabaseKey"].trim()
+      : undefined;
+  return { storageBaseUrl, apikey };
+}
+
 export function createSupaCloudClient<
   TClient extends SupabaseClient = SupabaseClient,
   TApiClient extends ProcedureSource = ProcedureSource,
@@ -2207,9 +2234,13 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
 export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseClient>(
   options: SupaCloudClientOptions<TClient> & { apiClient?: ProcedureSource },
 ): unknown {
+  const supabaseConn = extractSupabaseStorageConnection(options.supabase);
   const normalized: Required<SupaCloudClientOptions<TClient>> = {
     ...options,
     managementApiUrl: normalizeBaseUrl(options.managementApiUrl),
+    storageBaseUrl: normalizeBaseUrl(
+      options.storageBaseUrl ?? supabaseConn.storageBaseUrl ?? options.managementApiUrl,
+    ),
     pollingIntervalMs: options.pollingIntervalMs ?? 3000,
     realtimeTransport: options.realtimeTransport ?? null,
     getAccessToken:
@@ -2225,6 +2256,16 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
   const ai = new SupaCloudAiClient(normalized);
   const documents = new SupaCloudDocumentsClient(normalized);
   const media = new SupaCloudMediaPipelineClient(normalized);
+  const mediaClientOptions = {
+    managementApiUrl: normalized.managementApiUrl,
+    projectRef: normalized.projectRef,
+    storageBaseUrl: normalized.storageBaseUrl,
+    apikey: supabaseConn.apikey,
+    getAccessToken: normalized.getAccessToken,
+  };
+  const images = new SupaCloudImagesClient(mediaClientOptions);
+  const pdf = new SupaCloudPdfClient(mediaClientOptions);
+  const video = new SupaCloudVideoClient(mediaClientOptions);
   const search = new SupaCloudSearchClient(normalized);
   const inboundWebhooks = new SupaCloudInboundWebhooksClient(normalized);
   const locks = new SupaCloudLocksClient(normalized);
@@ -2282,7 +2323,10 @@ export function createSupaCloudClient<TClient extends SupabaseClient = SupabaseC
     notifications,
     ai,
     documents,
+    images,
     media,
+    pdf,
+    video,
     search,
     inboundWebhooks,
     locks,

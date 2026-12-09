@@ -8,7 +8,7 @@ const TRANSFORM_QUERY_KEYS = new Set([
     "flip", "flip_h", "flip_v", "upscale", "no_upscale", "stretch", "grayscale", "invert", "blur", "sigma",
     "sharpen", "pixelate", "rotate", "round_corner", "trim", "trim_side", "trim_tolerance", "strip_metadata",
     "strip_icc", "strip_exif", "lossless", "palette", "bitdepth", "max_bytes", "fallback_format", "compression",
-    "max_frames", "page", "dpi", "orient", "brightness", "contrast", "modulate", "hue", "saturation", "rgb",
+    "max_frames", "page", "dpi", "pdf_dpi", "maxWidth", "max_width", "orient", "brightness", "contrast", "modulate", "hue", "saturation", "rgb",
     "video_thumbnail_second", "vts",
     "to_colorspace", "focal", "crop", "redact", "redact_oval", "draw_detections", "avgcolor", "blurhash",
     "thumbhash", "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y", "text_width",
@@ -16,8 +16,43 @@ const TRANSFORM_QUERY_KEYS = new Set([
     "wm_gravity", "wm_dx", "wm_dy", "wm_width", "wm_height",
 ]);
 
-export function signedUrlPayload(ref: string, bucket: string, path: string, expiresAt: number, versionId?: string): string {
-    return `${ref}:${bucket}/${path}:${expiresAt}${versionId ? `:version:${versionId}` : ""}`;
+export function extractTransformQueryParams(
+    query?: Record<string, unknown>,
+): Record<string, string> {
+    if (!query) return {};
+    const extracted: Record<string, string> = {};
+    for (const [key, value] of Object.entries(query)) {
+        if (!TRANSFORM_QUERY_KEYS.has(key) || value === undefined || value === null) continue;
+        if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+            extracted[key] = String(value);
+        }
+    }
+    return extracted;
+}
+
+export function canonicalizeTransformParams(
+    transform?: Record<string, unknown>,
+): string {
+    const extracted = extractTransformQueryParams(transform);
+    const sortedKeys = Object.keys(extracted).sort();
+    if (sortedKeys.length === 0) return "";
+    const params = new URLSearchParams();
+    for (const key of sortedKeys) {
+        params.set(key, extracted[key]!);
+    }
+    return params.toString();
+}
+
+export function signedUrlPayload(
+    ref: string,
+    bucket: string,
+    path: string,
+    expiresAt: number,
+    versionId?: string,
+    transform?: Record<string, unknown>,
+): string {
+    const canonical = canonicalizeTransformParams(transform);
+    return `${ref}:${bucket}/${path}:${expiresAt}${versionId ? `:version:${versionId}` : ""}${canonical ? `:transform:${canonical}` : ""}`;
 }
 
 export function verifyLegacySignedToken(
@@ -29,11 +64,12 @@ export function verifyLegacySignedToken(
     expiresAt?: number,
     nowSeconds = Math.floor(Date.now() / 1000),
     versionId?: string,
+    transform?: Record<string, unknown>,
 ): boolean {
     if (!expiresAt || expiresAt < nowSeconds || !/^[0-9a-f]{64}$/i.test(token)) return false;
 
     const expectedToken = createHmac("sha256", secret)
-        .update(signedUrlPayload(ref, bucket, path, expiresAt, versionId))
+        .update(signedUrlPayload(ref, bucket, path, expiresAt, versionId, transform))
         .digest("hex");
     const tokenBuffer = Buffer.from(token, "hex");
     const expectedBuffer = Buffer.from(expectedToken, "hex");

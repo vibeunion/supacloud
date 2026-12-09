@@ -1683,7 +1683,16 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 handler: "subroute",
                 routes: [
                     {
-                        match: [{ path: ["/storage/v1/render/image/public/*", "/render/image/public/*"] }],
+                        match: [{ path: [
+                            "/storage/v1/render/image/public/*",
+                            "/render/image/public/*",
+                            "/storage/v1/render/image/info/public/*",
+                            "/render/image/info/public/*",
+                            "/storage/v1/render/pdf/public/*",
+                            "/render/pdf/public/*",
+                            "/storage/v1/render/video/frame/public/*",
+                            "/render/video/frame/public/*",
+                        ] }],
                         handle: [this.makePublicImageCacheHandler(), cachedProxy],
                         terminal: true,
                     },

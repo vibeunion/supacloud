@@ -44,13 +44,21 @@ import {
     validateLifecycleConfiguration,
 } from "../services/storage-versioning";
 import {
+    buildImageTransformRequest,
+    classifyPdfProcessingErrorCode,
     ImageTransformRequestError,
     imageTransformEtag,
     imageTransformOutputContentType,
     imageTransformUsesAccept,
+    parsePdfPagesSpec,
     PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL,
+    resolveImageTransformMaxBytes,
     runImageTransformWithRequest,
+    runPdfMetaTransform,
+    runPdfPagesTransform,
+    runVideoMetaTransform,
 } from "../services/image-transform.service";
+import { matchesIfNoneMatch, transformResultCache } from "../services/transform-cache.service";
 import { storagePostprocessService } from "../services/storage-postprocess.service";
 import { logger } from "../utils/logger";
 import { config } from "../config";
@@ -58,6 +66,7 @@ import { matchProjectRefFromHost } from "../utils/project-routing";
 import { resolveProjectApiKey } from "../utils/project-auth";
 import {
     buildSignedPath,
+    canonicalizeTransformParams,
     getRequestOrigin,
     getUploadMetadata,
     hasTransformQuery,
@@ -90,6 +99,7 @@ const STORAGE_UPLOAD_MAX_BYTES = Math.min(
 const TUS_MAX_SIZE = Number(process.env.TUS_MAX_SIZE || DEFAULT_TUS_MAX_SIZE_BYTES);
 const TUS_MAX_CHUNK_SIZE = Number(process.env.TUS_MAX_CHUNK_SIZE || Math.min(TUS_MAX_SIZE, 16 * 1024 * 1024));
 const STORAGE_BATCH_CONCURRENCY = Math.max(1, Number(process.env.STORAGE_BATCH_CONCURRENCY || 12));
+const MAX_TRANSFORM_SOURCE_BYTES = resolveImageTransformMaxBytes();
 
 function isBucketNotEmpty(error: unknown): error is Error {
     return error instanceof Error && error.message === "Bucket is not empty";
@@ -135,25 +145,50 @@ async function getSigningSecretForTenant(ref: string): Promise<string | null> {
 
 import { jwtVerify } from "jose";
 
-async function generateSignedToken(ref: string, bucket: string, path: string, expiresAt: number, versionId?: string): Promise<string> {
+async function generateSignedToken(
+    ref: string,
+    bucket: string,
+    path: string,
+    expiresAt: number,
+    versionId?: string,
+    transform?: Record<string, unknown>,
+): Promise<string> {
     const secret = await getSigningSecretForTenant(ref);
     if (!secret) throw new Error('Storage signing secret unavailable');
-    const payload = signedUrlPayload(ref, bucket, path, expiresAt, versionId);
+    const payload = signedUrlPayload(ref, bucket, path, expiresAt, versionId, transform);
     const hmac = createHmac('sha256', secret);
     hmac.update(payload);
     return hmac.digest('hex');
 }
 
 /**
- * Verify a signed token against path + expiry.
+ * Verify a signed token against path + expiry (and bound transform parameters when present).
  */
-async function verifySignedToken(ref: string, bucket: string, path: string, token: string, expiresAt?: number, versionId?: string): Promise<boolean> {
+async function verifySignedToken(
+    ref: string,
+    bucket: string,
+    path: string,
+    token: string,
+    expiresAt?: number,
+    versionId?: string,
+    transformQuery?: Record<string, unknown>,
+): Promise<boolean> {
     try {
         const secret = await getSigningSecretForTenant(ref);
         if (!secret) return false;
 
-        if (expiresAt && expiresAt < Math.floor(Date.now() / 1000)) return false;
-        if (verifyLegacySignedToken(secret, ref, bucket, path, token, expiresAt, Math.floor(Date.now() / 1000), versionId)) return true;
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        if (expiresAt && expiresAt < nowSeconds) return false;
+
+        const canonicalTransform = canonicalizeTransformParams(transformQuery);
+        if (canonicalTransform.length > 0) {
+            if (verifyLegacySignedToken(secret, ref, bucket, path, token, expiresAt, nowSeconds, versionId, transformQuery)) {
+                return true;
+            }
+        }
+        if (verifyLegacySignedToken(secret, ref, bucket, path, token, expiresAt, nowSeconds, versionId)) {
+            return true;
+        }
 
         const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
         return payload.url === `${bucket}/${path}` && payload.ref === ref
@@ -438,6 +473,8 @@ const STORAGE_CORS_EXPOSE_HEADERS = [
     "X-Relay-Error", "link", "x-total-count",
     "Tus-Resumable", "Tus-Version", "Tus-Extension", "Tus-Max-Size",
     "Upload-Offset", "Upload-Length", "Location",
+    "X-PDF-Page-Count", "X-Image-Engine", "X-SupaCloud-Transform-Cache",
+    "X-Video-Duration", "X-Video-Width", "X-Video-Height",
 ].join(", ");
 
 const TUS_OWNER_PREFIX = "tus-owner-v1:";
@@ -1046,7 +1083,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
         // If transform params are present, proxy to the image service
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true, headers.accept);
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true, headers.accept, headers['if-none-match']);
         }
 
         const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
@@ -1066,26 +1103,21 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         try {
             const info = await StorageRLS.getObjectInfo(ref, params.bucket, filePath, undefined, true);
             const rawCc = (info?.cache_control as string) || '3600';
-            if (!(query as Record<string, string | undefined>).download) {
-                const sidecar = await storagePostprocessService.resolveReadySidecar(ref, params.bucket, filePath, headers.accept);
-                if (sidecar) {
-                    const sidecarRes = await StorageService.getDownloadResponse(ref, sidecar.sidecarBucket, sidecar.sidecarPath);
-                    if (sidecarRes?.body) {
-                        set.headers['Content-Type'] = sidecar.contentType;
-                        set.headers['Vary'] = 'Accept';
-                        set.headers['X-SupaCloud-Sidecar'] = 'hit';
-                        set.headers['Cache-Control'] = /^\d+$/.test(rawCc) ? `public, max-age=${rawCc}` : rawCc;
-                        return new Response(sidecarRes.body);
-                    }
-                }
-            }
+            const publicCacheControl = /^\d+$/.test(rawCc) ? `public, max-age=${rawCc}` : rawCc;
+            const sidecarResponse = await tryServeReadySidecar(
+                ref, params.bucket, filePath, query as Record<string, string | undefined>,
+                headers as Record<string, string | undefined>,
+                set as { headers: Record<string, string> },
+                info, publicCacheControl,
+            );
+            if (sidecarResponse) return sidecarResponse;
             const res = await StorageService.getDownloadResponse(ref, params.bucket, filePath);
             if (!res) return status(404, { statusCode: "404", error: 'Not Found', message: 'Object not found internally' });
 
             set.headers['Content-Type'] = resolveDownloadContentType(res, info);
             const contentEncoding = resolveContentEncoding(info);
             if (contentEncoding) set.headers['Content-Encoding'] = contentEncoding;
-            set.headers['Cache-Control'] = /^\d+$/.test(rawCc) ? `public, max-age=${rawCc}` : rawCc;
+            set.headers['Cache-Control'] = publicCacheControl;
             const contentLength = res.headers?.get('Content-Length');
             if (contentLength) set.headers['Content-Length'] = contentLength;
             const etag = res.headers?.get('ETag') || (info?.id ? `"${info.id}"` : undefined);
@@ -1134,27 +1166,21 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         }
 
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept, headers['if-none-match']);
         }
 
         try {
-            if (!(query as Record<string, string | undefined>).download) {
-                const sidecar = await storagePostprocessService.resolveReadySidecar(ref, params.bucket, filePath, headers.accept);
-                if (sidecar) {
-                    const sidecarRes = await StorageService.getDownloadResponse(ref, sidecar.sidecarBucket, sidecar.sidecarPath);
-                    if (sidecarRes?.body) {
-                        set.headers['Content-Type'] = sidecar.contentType;
-                        set.headers['Vary'] = 'Accept';
-                        set.headers['X-SupaCloud-Sidecar'] = 'hit';
-                        set.headers['Cache-Control'] = 'private, max-age=3600';
-                        return new Response(sidecarRes.body);
-                    }
-                }
-            }
+            const info = await StorageRLS.getObjectInfo(ref, params.bucket, filePath, undefined, true);
+            const sidecarResponse = await tryServeReadySidecar(
+                ref, params.bucket, filePath, query as Record<string, string | undefined>,
+                headers as Record<string, string | undefined>,
+                set as { headers: Record<string, string> },
+                info, 'private, max-age=3600',
+            );
+            if (sidecarResponse) return sidecarResponse;
             const res = await StorageService.getDownloadResponse(ref, params.bucket, filePath);
             if (!res) return status(404, { statusCode: "404", error: 'Not Found', message: 'Object not found internally' });
 
-            const info = await StorageRLS.getObjectInfo(ref, params.bucket, filePath, undefined, true);
             set.headers['Content-Type'] = resolveDownloadContentType(res, info);
             const contentEncoding = resolveContentEncoding(info);
             if (contentEncoding) set.headers['Content-Encoding'] = contentEncoding;
@@ -1283,27 +1309,21 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         }
 
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept, headers['if-none-match']);
         }
 
         try {
-            if (!(query as Record<string, string | undefined>).download) {
-                const sidecar = await storagePostprocessService.resolveReadySidecar(ref, params.bucket, filePath, headers.accept);
-                if (sidecar) {
-                    const sidecarRes = await StorageService.getDownloadResponse(ref, sidecar.sidecarBucket, sidecar.sidecarPath);
-                    if (sidecarRes?.body) {
-                        set.headers['Content-Type'] = sidecar.contentType;
-                        set.headers['Vary'] = 'Accept';
-                        set.headers['X-SupaCloud-Sidecar'] = 'hit';
-                        set.headers['Cache-Control'] = 'private, max-age=3600';
-                        return new Response(sidecarRes.body);
-                    }
-                }
-            }
+            const info = await StorageRLS.getObjectInfo(ref, params.bucket, filePath, undefined, true);
+            const sidecarResponse = await tryServeReadySidecar(
+                ref, params.bucket, filePath, query as Record<string, string | undefined>,
+                headers as Record<string, string | undefined>,
+                set as { headers: Record<string, string> },
+                info, 'private, max-age=3600',
+            );
+            if (sidecarResponse) return sidecarResponse;
             const res = await StorageService.getDownloadResponse(ref, params.bucket, filePath);
             if (!res) return status(404, { statusCode: "404", error: 'Not Found', message: 'Object not found internally' });
 
-            const info = await StorageRLS.getObjectInfo(ref, params.bucket, filePath, undefined, true);
             set.headers['Content-Type'] = resolveDownloadContentType(res, info);
             const contentEncoding = resolveContentEncoding(info);
             if (contentEncoding) set.headers['Content-Encoding'] = contentEncoding;
@@ -1355,10 +1375,13 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             : await StorageRLS.authorizeAction(ref, auth, 'download', params.bucket, filePath);
         if (!permitted.permitted) return status(400, { statusCode: "400", error: 'Not Found', message: permitted.error || 'Object not found' });
 
-        const expiresAt = Math.floor(Date.now() / 1000) + expiresIn;
-        const token = await generateSignedToken(ref, params.bucket, filePath, expiresAt, versionId);
-
         const transform = payload.transform;
+        const expiresAt = Math.floor(Date.now() / 1000) + expiresIn;
+        const token = await generateSignedToken(
+            ref, params.bucket, filePath, expiresAt, versionId,
+            transform && typeof transform === 'object' ? (transform as Record<string, unknown>) : undefined,
+        );
+
         const signPrefix = transform ? `/render/image/sign` : `/object/sign`;
 
         return {
@@ -1401,7 +1424,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
                 }
 
                 const expiresAt = Math.floor(Date.now() / 1000) + expiresIn;
-                const token = await generateSignedToken(ref, params.bucket, cleanPath, expiresAt);
+                const token = await generateSignedToken(ref, params.bucket, cleanPath, expiresAt, undefined, body.transform);
                 const signPrefix = body.transform ? '/render/image/sign' : '/object/sign';
                 return {
                     error: null,
@@ -1431,12 +1454,13 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         }
 
         const expiresAt = Math.floor(Date.now() / 1000) + expiresIn;
-        const token = await generateSignedToken(ref, params.bucket, filePath, expiresAt);
+        const token = await generateSignedToken(ref, params.bucket, filePath, expiresAt, undefined, body.transform);
         
         const origin = getRequestOrigin(request as unknown as Request);
         const downloadOption = typeof body.download !== 'undefined' ? body.download : undefined;
+        const signPrefix = body.transform ? '/render/image/sign' : '/object/sign';
         return {
-            signedURL: origin + buildSignedPath(`/object/sign/${params.bucket}/${filePath}`, expiresAt, token, body.transform, downloadOption),
+            signedURL: origin + buildSignedPath(`${signPrefix}/${params.bucket}/${filePath}`, expiresAt, token, body.transform, downloadOption),
         };
     })
 
@@ -1566,8 +1590,13 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
         }
 
-        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId)) {
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
             return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
         }
 
         if (versionId) {
@@ -1585,7 +1614,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
         // Transform support for signed URLs
         if (hasTransformQuery(query as Record<string, unknown>)) {
-            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
+            return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept, headers['if-none-match']);
         }
 
         try {
@@ -1605,6 +1634,72 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         }
     })
 
+    // ════════════════════════════════════════════════════════
+    // IMAGE INFO — GET /render/image/info/{public,authenticated,sign}/:bucket/*
+    // Register before /render/image/* so :bucket never captures "info".
+    // ════════════════════════════════════════════════════════
+
+    .get('/render/image/info/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a public image object" },
+    }, async ({ params, headers, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageInfo(ref, params.bucket, filePath, set as { headers: Record<string, string> }, true, headers['if-none-match']);
+    })
+
+    .get('/render/image/info/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for an authenticated image object" },
+    }, async ({ params, headers, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageInfo(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
+    .get('/render/image/info/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a signed image object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageInfo(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
     // GET /render/image/sign/:bucket/* — Serve signed transformed image
     .get('/render/image/sign/:bucket/*', {
         detail: { tags: ["storage"], summary: "Download signed transformed image" },
@@ -1615,16 +1710,22 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
         const token = query.token as string;
         const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
 
         if (!token) {
             return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
         }
 
-        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt)) {
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
             return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
         }
 
-        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept, headers['if-none-match']);
     })
 
     // GET /render/image/authenticated/:bucket/* — Download authenticated transformed file
@@ -1635,33 +1736,493 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const filePath = params['*'];
         if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
 
-        // Tenant apps may write objects straight to the bucket (e.g. direct S3) and
-        // therefore have no storage.objects row for object RLS. The project service
-        // role or an admin may still transform them; everyone else keeps object RLS.
-        const privilegedFailure = await requireProjectOrAdminAuth(request, ref);
-        let projectServiceRole = false;
-        if (privilegedFailure) {
-            // Storage URLs have no /projects/:ref segment for management auth.
-            // Verify against the resolved tenant, preserving bearer precedence.
-            const token = headers.authorization ?? headers.apikey;
-            if (ref && token) {
-                try {
-                    const claims = await StorageRLS.verifyToken(ref, token) as {
-                        role?: string;
-                        __allow_service_role?: boolean;
-                    };
-                    projectServiceRole = claims.role === 'service_role' && claims.__allow_service_role === true;
-                } catch {
-                    // Invalid or foreign credentials must still pass object RLS.
-                }
-            }
-        }
-        if (privilegedFailure && !projectServiceRole) {
-            const permitted = await StorageRLS.authorizeAction(ref, headers['authorization'], 'download', params.bucket, filePath);
-            if (!permitted.permitted) return status(403, { statusCode: "403", error: 'Forbidden', message: permitted.error || 'Access Denied.' });
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
         }
 
-        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
+        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept, headers['if-none-match']);
+    })
+
+    // ════════════════════════════════════════════════════════
+    // PDF RENDER & METADATA — /render/pdf/{meta,pages,public,authenticated,sign}/:bucket/*
+    // Register /render/pdf/meta/* and /render/pdf/pages/* before /render/pdf/* so :bucket never captures them.
+    // ════════════════════════════════════════════════════════
+
+    .get('/render/pdf/meta/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a public PDF object" },
+    }, async ({ params, headers, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToPdfMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, true, headers['if-none-match']);
+    })
+
+    .get('/render/pdf/meta/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for an authenticated PDF object" },
+    }, async ({ params, headers, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToPdfMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
+    .get('/render/pdf/meta/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a signed PDF object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToPdfMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
+    .get('/render/pdf/pages/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Batch render pages from a public PDF object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToPdfPages(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true, headers.accept);
+    })
+
+    .get('/render/pdf/pages/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Batch render pages from an authenticated PDF object" },
+    }, async ({ params, headers, query, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToPdfPages(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
+    })
+
+    .get('/render/pdf/pages/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Batch render pages from a signed PDF object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToPdfPages(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, false, headers.accept);
+    })
+
+    .get('/render/pdf/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Render a page from a public PDF object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            true, headers.accept, headers['if-none-match'],
+            { requirePdf: true, defaultPdfDpi: 150 },
+        );
+    })
+
+    .get('/render/pdf/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Render a page from an authenticated PDF object" },
+    }, async ({ params, headers, query, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            false, headers.accept, headers['if-none-match'],
+            { requirePdf: true, defaultPdfDpi: 150 },
+        );
+    })
+
+    // ════════════════════════════════════════════════════════
+    // VIDEO FRAME & METADATA — /render/video/{meta,frame}/{public,authenticated,sign}/:bucket/*
+    // Register /render/video/meta/* before /render/video/frame/*.
+    // ════════════════════════════════════════════════════════
+
+    .get('/render/video/meta/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a public video object" },
+    }, async ({ params, headers, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToVideoMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, true, headers['if-none-match']);
+    })
+
+    .get('/render/video/meta/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for an authenticated video object" },
+    }, async ({ params, headers, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToVideoMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
+    .get('/render/video/meta/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a signed video object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToVideoMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
+    .get('/render/video/frame/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Extract a frame from a public video object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            true, headers.accept, headers['if-none-match'],
+            { requireVideo: true },
+        );
+    })
+
+    .get('/render/video/frame/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Extract a frame from an authenticated video object" },
+    }, async ({ params, headers, query, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            false, headers.accept, headers['if-none-match'],
+            { requireVideo: true },
+        );
+    })
+
+    .get('/render/video/frame/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Extract a frame from a signed video object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            false, headers.accept, headers['if-none-match'],
+            { requireVideo: true },
+        );
+    })
+
+    .get('/render/pdf/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Render a page from a signed PDF object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            false, headers.accept, headers['if-none-match'],
+            { requirePdf: true, defaultPdfDpi: 150 },
+        );
+    })
+
+    // ════════════════════════════════════════════════════════
+    // VIDEO FRAME & METADATA — /render/video/{meta,frame}/{public,authenticated,sign}/:bucket/*
+    // Register /render/video/meta/* before /render/video/frame/*.
+    // ════════════════════════════════════════════════════════
+
+    .get('/render/video/meta/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a public video object" },
+    }, async ({ params, headers, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToVideoMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, true, headers['if-none-match']);
+    })
+
+    .get('/render/video/meta/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for an authenticated video object" },
+    }, async ({ params, headers, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToVideoMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
+    .get('/render/video/meta/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Read metadata for a signed video object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToVideoMeta(ref, params.bucket, filePath, set as { headers: Record<string, string> }, false, headers['if-none-match']);
+    })
+
+    .get('/render/video/frame/public/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Extract a frame from a public video object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket || !bucket.public) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Bucket is not public' });
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            true, headers.accept, headers['if-none-match'],
+            { requireVideo: true },
+        );
+    })
+
+    .get('/render/video/frame/authenticated/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Extract a frame from an authenticated video object" },
+    }, async ({ params, headers, query, set, request }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const authFailure = await authorizeAuthenticatedRender(request, headers as Record<string, string | undefined>, ref, params.bucket, filePath);
+        if (authFailure) return authFailure;
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            false, headers.accept, headers['if-none-match'],
+            { requireVideo: true },
+        );
+    })
+
+    .get('/render/video/frame/sign/:bucket/*', {
+        detail: { tags: ["storage"], summary: "Extract a frame from a signed video object" },
+    }, async ({ params, headers, query, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const filePath = params['*'];
+        if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
+
+        const token = query.token as string;
+        const expiresAt = query.expiresAt ? Number(query.expiresAt) : undefined;
+        const versionId = typeof query.versionId === 'string' ? query.versionId : undefined;
+        if (!token) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Missing signed URL token' });
+        }
+        if (!await verifySignedToken(ref, params.bucket, filePath, token, expiresAt, versionId, query as Record<string, unknown>)) {
+            return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
+        }
+
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(
+            ref, params.bucket, filePath, query, set as { headers: Record<string, string> },
+            false, headers.accept, headers['if-none-match'],
+            { requireVideo: true },
+        );
     })
 
     // ════════════════════════════════════════════════════════
@@ -1771,7 +2332,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const limit = normalizeListInteger(body?.limit, 1000, 1, 1000);
         const search = body?.search || '';
         let offset = normalizeListInteger(body?.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-        
+
         // Decode cursor if provided overrides offset mapping
         if (body?.cursor) {
             try {
@@ -1782,7 +2343,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
                 }
             } catch (e) {}
         }
-        
+
         const with_delimiter = body?.with_delimiter ?? false;
 
         // Fetch securely from RLS DB (ask for limit + 1 to test hasNext)
@@ -1810,7 +2371,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         }
         const objects = [];
         const folders = [];
-        
+
         const hasNext = files.length > limit;
         if (hasNext) files.pop(); // Remove the +1 lookahead
 
@@ -1981,10 +2542,10 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             );
 
             if (!finalPermit.permitted) {
-                return status(finalPermit.error === 'Object not found' || finalPermit.error === 'Bucket not found' ? 404 : 403, { 
-                    statusCode: finalPermit.error === 'Object not found' || finalPermit.error === 'Bucket not found' ? '404' : '403', 
-                    error: finalPermit.error === 'Object not found' ? 'Not Found' : 'Forbidden', 
-                    message: finalPermit.error || 'Access Denied' 
+                return status(finalPermit.error === 'Object not found' || finalPermit.error === 'Bucket not found' ? 404 : 403, {
+                    statusCode: finalPermit.error === 'Object not found' || finalPermit.error === 'Bucket not found' ? '404' : '403',
+                    error: finalPermit.error === 'Object not found' ? 'Not Found' : 'Forbidden',
+                    message: finalPermit.error || 'Access Denied'
                 });
             }
 
@@ -2046,10 +2607,10 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             );
 
             if (!finalPermitted.permitted) {
-                return status(finalPermitted.error === 'Bucket not found' ? 404 : 403, { 
-                    statusCode: finalPermitted.error === 'Bucket not found' ? '404' : '403', 
-                    error: finalPermitted.error === 'Bucket not found' ? 'Not Found' : 'Forbidden', 
-                    message: finalPermitted.error || 'Access Denied' 
+                return status(finalPermitted.error === 'Bucket not found' ? 404 : 403, {
+                    statusCode: finalPermitted.error === 'Bucket not found' ? '404' : '403',
+                    error: finalPermitted.error === 'Bucket not found' ? 'Not Found' : 'Forbidden',
+                    message: finalPermitted.error || 'Access Denied'
                 });
             }
 
@@ -2074,7 +2635,12 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
         if (!bucket || !bucket.public) return status(400, { message: 'Bucket is not public' });
 
-        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true, headers.accept);
+        const quarantine = await storagePostprocessService.isObjectQuarantined(ref, params.bucket, filePath);
+        if (quarantine.quarantined) {
+            return status(423, { statusCode: "423", error: 'Locked', message: quarantine.reason || 'Object is quarantined' });
+        }
+
+        return proxyToImageTransform(ref, params.bucket, filePath, query, set as { headers: Record<string, string> }, true, headers.accept, headers['if-none-match']);
     })
 
     // ════════════════════════════════════════════════════════
@@ -2147,10 +2713,10 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const metadata = { mimetype: contentType, size: uploadLength, cacheControl: meta.cacheControl, userMetadata: meta };
         const permitted = await StorageRLS.authorizeAction(ref, auth, 'upload', bucket, objectName, metadata, true, upsert);
         if (!permitted.permitted) {
-            return status(permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? 404 : 403, { 
-                statusCode: permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? '404' : '403', 
-                error: permitted.error === 'Object not found' ? 'Not Found' : 'Forbidden', 
-                message: permitted.error || 'Access Denied.' 
+            return status(permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? 404 : 403, {
+                statusCode: permitted.error === 'Bucket not found' || permitted.error === 'Object not found' ? '404' : '403',
+                error: permitted.error === 'Object not found' ? 'Not Found' : 'Forbidden',
+                message: permitted.error || 'Access Denied.'
             });
         }
 
@@ -2485,11 +3051,690 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
     });
 
 
-// ── Shared image transform proxy helper ───────────────────────────
-// POST image body directly to the image service instead of a URL fetch.
+async function authorizeAuthenticatedRender(
+    request: Request,
+    headers: Record<string, string | undefined>,
+    ref: string,
+    bucket: string,
+    filePath: string,
+) {
+    // Tenant apps may write objects straight to the bucket (e.g. direct S3) and
+    // therefore have no storage.objects row for object RLS. The project service
+    // role or an admin may still transform them; everyone else keeps object RLS.
+    const privilegedFailure = await requireProjectOrAdminAuth(request, ref);
+    let projectServiceRole = false;
+    if (privilegedFailure) {
+        const token = headers.authorization ?? headers.apikey;
+        if (ref && token) {
+            try {
+                const claims = await StorageRLS.verifyToken(ref, token) as {
+                    role?: string;
+                    __allow_service_role?: boolean;
+                };
+                projectServiceRole = claims.role === 'service_role' && claims.__allow_service_role === true;
+            } catch {
+                // Invalid or foreign credentials must still pass object RLS.
+            }
+        }
+    }
+    if (privilegedFailure && !projectServiceRole) {
+        const permitted = await StorageRLS.authorizeAction(ref, headers['authorization'], 'download', bucket, filePath);
+        if (!permitted.permitted) {
+            return status(403, { statusCode: "403", error: 'Forbidden', message: permitted.error || 'Access Denied.' });
+        }
+    }
+    return null;
+}
+
+// ── Shared image & PDF transform proxy helpers ───────────────────
+// POST object body directly to the image service instead of a URL fetch.
 // This works for both local/JuiceFS and S3 storage backends.
 const transformRateLimits = new Map<string, { count: number; windowStart: number }>();
 const MAX_TRANSFORMS_PER_MINUTE = 500;
+
+function checkTransformRateLimit(ref: string): { message: string } | null {
+    const now = Date.now();
+    const limitState = transformRateLimits.get(ref) || { count: 0, windowStart: now };
+
+    if (now - limitState.windowStart > 60000) {
+        limitState.count = 0;
+        limitState.windowStart = now;
+    }
+
+    if (limitState.count >= MAX_TRANSFORMS_PER_MINUTE) {
+        return status(429, { message: 'Too Many Requests for image transformations. Please try again later.' }) as unknown as { message: string };
+    }
+
+    limitState.count++;
+    transformRateLimits.set(ref, limitState);
+    return null;
+}
+
+function extractCacheableVersion(info: Record<string, unknown> | null): string | undefined {
+    const raw = info?.version || info?.etag || info?.updated_at || info?.id;
+    return raw ? String(raw) : undefined;
+}
+
+function resolveKnownSourceSize(info: Record<string, unknown> | null): number | null {
+    const raw = info?.size;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw;
+    if (typeof raw === 'string' && raw.trim() !== '') {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+    return null;
+}
+
+async function readSourceBytesWithinLimit(
+    downloadRes: Response,
+    sourceInfo: Record<string, unknown> | null,
+): Promise<{ bytes: ArrayBuffer } | { tooLarge: true }> {
+    const knownSize = resolveKnownSourceSize(sourceInfo);
+    if (knownSize !== null && knownSize > MAX_TRANSFORM_SOURCE_BYTES) {
+        await downloadRes.body?.cancel();
+        return { tooLarge: true };
+    }
+    const headerLength = Number(downloadRes.headers?.get('content-length') ?? '');
+    if (Number.isFinite(headerLength) && headerLength > MAX_TRANSFORM_SOURCE_BYTES) {
+        await downloadRes.body?.cancel();
+        return { tooLarge: true };
+    }
+    const bytes = await downloadRes.arrayBuffer();
+    if (bytes.byteLength > MAX_TRANSFORM_SOURCE_BYTES) {
+        return { tooLarge: true };
+    }
+    return { bytes };
+}
+
+async function tryServeReadySidecar(
+    ref: string,
+    bucket: string,
+    filePath: string,
+    query: Record<string, string | undefined>,
+    headers: Record<string, string | undefined>,
+    set: { headers: Record<string, string> },
+    info: Record<string, unknown> | null,
+    cacheControl: string,
+): Promise<Response | null> {
+    if (query.download) return null;
+    const expectedVersion = extractCacheableVersion(info);
+    const sidecar = await storagePostprocessService.resolveReadySidecar(
+        ref, bucket, filePath, headers.accept, expectedVersion,
+    );
+    if (!sidecar) return null;
+
+    const sidecarEtag = expectedVersion
+        ? `"supacloud-sidecar-${sidecar.format}-${expectedVersion}"`
+        : undefined;
+    if (sidecarEtag && matchesIfNoneMatch(headers['if-none-match'], sidecarEtag)) {
+        set.headers['ETag'] = sidecarEtag;
+        set.headers['Cache-Control'] = cacheControl;
+        set.headers['Vary'] = 'Accept';
+        set.headers['X-SupaCloud-Sidecar'] = 'hit';
+        return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+    }
+
+    const sidecarRes = await StorageService.getDownloadResponse(ref, sidecar.sidecarBucket, sidecar.sidecarPath);
+    if (!sidecarRes?.body) return null;
+    set.headers['Content-Type'] = sidecar.contentType;
+    set.headers['Vary'] = 'Accept';
+    set.headers['X-SupaCloud-Sidecar'] = 'hit';
+    set.headers['Cache-Control'] = cacheControl;
+    if (sidecarEtag) set.headers['ETag'] = sidecarEtag;
+    return new Response(sidecarRes.body);
+}
+
+type CoalescedBinaryOutcome =
+    | {
+        ok: true;
+        bytes: Uint8Array;
+        contentType: string;
+        etag: string;
+        vary?: string;
+        pdfPageCount?: string;
+        videoDuration?: string;
+        videoWidth?: string;
+        videoHeight?: string;
+        imageEngine: string;
+        cacheStatus: 'MISS' | 'BYPASS';
+    }
+    | {
+        ok: false;
+        statusCode: number;
+        message: string;
+        code: string;
+    };
+
+async function proxyToPdfMeta(
+    ref: string,
+    logicalBucket: string,
+    filePath: string,
+    set: { headers: Record<string, string> },
+    isPublic: boolean = false,
+    ifNoneMatch?: string,
+): Promise<Response | { message: string }> {
+    const rateLimited = checkTransformRateLimit(ref);
+    if (rateLimited) return rateLimited;
+
+    const sourceInfo = await StorageRLS.getObjectInfo(ref, logicalBucket, filePath, undefined, true);
+    const knownSize = resolveKnownSourceSize(sourceInfo);
+    if (knownSize !== null && knownSize > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: 'Source PDF exceeds maximum allowed transform size', code: '413' }) as unknown as { message: string };
+    }
+    const cacheableVersion = extractCacheableVersion(sourceInfo);
+    const cacheControl = isPublic ? PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL : 'private, max-age=3600';
+
+    if (cacheableVersion) {
+        const metaKey = transformResultCache.buildKey(['pdf-meta', ref, logicalBucket, filePath, cacheableVersion]);
+        const metaEtag = `"supacloud-pdf-meta-${metaKey.slice(0, 32)}"`;
+        if (matchesIfNoneMatch(ifNoneMatch, metaEtag)) {
+            const cached = transformResultCache.getPdfMeta(metaKey);
+            set.headers['ETag'] = metaEtag;
+            set.headers['Cache-Control'] = cacheControl;
+            if (cached) {
+                set.headers['X-PDF-Page-Count'] = String(cached.pages);
+                set.headers['X-Image-Engine'] = cached.imageEngine;
+            }
+            return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+        }
+        const cached = transformResultCache.getPdfMeta(metaKey);
+        if (cached) {
+            set.headers['Content-Type'] = 'application/json';
+            set.headers['Cache-Control'] = cacheControl;
+            set.headers['ETag'] = cached.etag;
+            set.headers['X-PDF-Page-Count'] = String(cached.pages);
+            set.headers['X-Image-Engine'] = cached.imageEngine;
+            set.headers['X-SupaCloud-Transform-Cache'] = 'HIT';
+            return new Response(
+                JSON.stringify({ pages: cached.pages, format: 'pdf', mime_type: 'application/pdf' }),
+                { headers: set.headers as unknown as HeadersInit },
+            );
+        }
+    }
+
+    const coalesceKey = transformResultCache.buildKey([
+        'coalesce-pdf-meta', ref, logicalBucket, filePath, cacheableVersion || 'latest',
+    ]);
+
+    try {
+        const outcome = await transformResultCache.coalesce(coalesceKey, async () => {
+            const downloadRes = await StorageService.getDownloadResponse(ref, logicalBucket, filePath);
+            if (!downloadRes) {
+                return { ok: false as const, statusCode: 404, message: 'Source PDF not found', code: '404' };
+            }
+            const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
+            const sourceMediaType = sourceContentType.split(';', 1)[0]?.trim().toLowerCase() || '';
+            if (sourceMediaType && sourceMediaType !== 'application/pdf') {
+                await downloadRes.body?.cancel();
+                return {
+                    ok: false as const,
+                    statusCode: 400,
+                    message: `Cannot inspect non-PDF file as PDF (Content-Type: ${sourceContentType})`,
+                    code: '400',
+                };
+            }
+            const loaded = await readSourceBytesWithinLimit(downloadRes, sourceInfo);
+            if ('tooLarge' in loaded) {
+                return {
+                    ok: false as const,
+                    statusCode: 413,
+                    message: 'Source PDF exceeds maximum allowed transform size',
+                    code: '413',
+                };
+            }
+
+            const res = await runPdfMetaTransform(new Uint8Array(loaded.bytes));
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                const message = await res.text();
+                return {
+                    ok: false as const,
+                    statusCode: res.status,
+                    message: message || 'PDF processing error',
+                    code: classifyPdfProcessingErrorCode(message, res.status),
+                };
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return { ok: false as const, statusCode: 502, message: 'PDF processing service unavailable', code: '502' };
+            }
+            const parsed = await res.json() as { pages?: number };
+            const pages = Number(parsed?.pages);
+            if (!Number.isInteger(pages) || pages < 1) {
+                return { ok: false as const, statusCode: 502, message: 'PDF metadata response was invalid', code: '502' };
+            }
+
+            const effectiveVersion = cacheableVersion || downloadRes.headers?.get('etag') || undefined;
+            const imageEngine = res.headers.get('x-image-engine') || 'supacloud-image/rust';
+            let metaEtag: string | undefined;
+            let cacheStatus: 'MISS' | 'BYPASS' = 'BYPASS';
+            if (effectiveVersion) {
+                const metaKey = transformResultCache.buildKey(['pdf-meta', ref, logicalBucket, filePath, effectiveVersion]);
+                metaEtag = `"supacloud-pdf-meta-${metaKey.slice(0, 32)}"`;
+                transformResultCache.setPdfMeta(metaKey, { pages, etag: metaEtag, imageEngine });
+                cacheStatus = 'MISS';
+            }
+            return { ok: true as const, pages, imageEngine, etag: metaEtag, cacheStatus };
+        });
+
+        if (!outcome.ok) {
+            return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502, {
+                message: outcome.message,
+                code: outcome.code,
+            }) as unknown as { message: string };
+        }
+
+        if (outcome.etag) set.headers['ETag'] = outcome.etag;
+        set.headers['X-SupaCloud-Transform-Cache'] = outcome.cacheStatus;
+        set.headers['Content-Type'] = 'application/json';
+        set.headers['Cache-Control'] = cacheControl;
+        set.headers['X-PDF-Page-Count'] = String(outcome.pages);
+        set.headers['X-Image-Engine'] = outcome.imageEngine;
+        return new Response(
+            JSON.stringify({ pages: outcome.pages, format: 'pdf', mime_type: 'application/pdf' }),
+            { headers: set.headers as unknown as HeadersInit },
+        );
+    } catch (err: unknown) {
+        logger.error('PDF metadata proxy error:', { error: err instanceof Error ? err.message : String(err) });
+        return status(502, { message: 'PDF processing service unavailable', code: '502' }) as unknown as { message: string };
+    }
+}
+
+async function proxyToPdfPages(
+    ref: string,
+    logicalBucket: string,
+    filePath: string,
+    query: Record<string, string | undefined>,
+    set: { headers: Record<string, string> },
+    isPublic: boolean = false,
+    accept?: string,
+): Promise<Response | { message: string }> {
+    const rateLimited = checkTransformRateLimit(ref);
+    if (rateLimited) return rateLimited;
+
+    const pagesSpec = typeof query.pages === 'string' ? query.pages : '';
+    const rawDpi = query.dpi ?? query.pdf_dpi;
+    const dpi = rawDpi === undefined ? 150 : Number(rawDpi);
+    if (!Number.isInteger(dpi) || dpi < 36 || dpi > 600) {
+        return status(400, { message: 'PDF dpi must be an integer between 36 and 600', code: '400' }) as unknown as { message: string };
+    }
+
+    try {
+        parsePdfPagesSpec(pagesSpec, 20);
+    } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : 'Invalid PDF pages specification';
+        return status(400, { message, code: '400' }) as unknown as { message: string };
+    }
+
+    const imageQuery: Record<string, unknown> = { ...query };
+    delete imageQuery.pages;
+    delete imageQuery.dpi;
+    delete imageQuery.pdf_dpi;
+    delete imageQuery.page;
+    delete imageQuery.token;
+    delete imageQuery.expiresAt;
+    delete imageQuery.versionId;
+    delete imageQuery.download;
+
+    let transformRequest: ReturnType<typeof buildImageTransformRequest>;
+    try {
+        transformRequest = buildImageTransformRequest(imageQuery, 'standard', accept);
+    } catch (err: unknown) {
+        if (err instanceof ImageTransformRequestError) {
+            return status(400, { message: err.message, code: '400' }) as unknown as { message: string };
+        }
+        throw err;
+    }
+
+    const sourceInfo = await StorageRLS.getObjectInfo(ref, logicalBucket, filePath, undefined, true);
+    const knownSize = resolveKnownSourceSize(sourceInfo);
+    if (knownSize !== null && knownSize > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: 'Source PDF exceeds maximum allowed transform size', code: '413' }) as unknown as { message: string };
+    }
+    const cacheableVersion = extractCacheableVersion(sourceInfo);
+    const cacheControl = isPublic ? PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL : 'private, max-age=3600';
+    const coalesceKey = transformResultCache.buildKey([
+        'coalesce-pdf-pages', ref, logicalBucket, filePath, cacheableVersion || 'latest',
+        pagesSpec, String(dpi), transformRequest.path,
+    ]);
+
+    try {
+        const outcome = await transformResultCache.coalesce(coalesceKey, async () => {
+            const downloadRes = await StorageService.getDownloadResponse(ref, logicalBucket, filePath);
+            if (!downloadRes) {
+                return { ok: false as const, statusCode: 404, message: 'Source PDF not found', code: '404' };
+            }
+            const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
+            const sourceMediaType = sourceContentType.split(';', 1)[0]?.trim().toLowerCase() || '';
+            if (sourceMediaType && sourceMediaType !== 'application/pdf') {
+                await downloadRes.body?.cancel();
+                return {
+                    ok: false as const,
+                    statusCode: 400,
+                    message: `Cannot render non-PDF file as PDF (Content-Type: ${sourceContentType})`,
+                    code: '400',
+                };
+            }
+            const loaded = await readSourceBytesWithinLimit(downloadRes, sourceInfo);
+            if ('tooLarge' in loaded) {
+                return {
+                    ok: false as const,
+                    statusCode: 413,
+                    message: 'Source PDF exceeds maximum allowed transform size',
+                    code: '413',
+                };
+            }
+
+            const res = await runPdfPagesTransform(
+                new Uint8Array(loaded.bytes),
+                pagesSpec,
+                dpi,
+                transformRequest,
+                transformRequest.preserveOriginFormat ? undefined : accept,
+            );
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                const message = await res.text();
+                return {
+                    ok: false as const,
+                    statusCode: res.status,
+                    message: message || 'PDF processing error',
+                    code: classifyPdfProcessingErrorCode(message, res.status),
+                };
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return { ok: false as const, statusCode: 502, message: 'PDF processing service unavailable', code: '502' };
+            }
+
+            const payloadText = await res.text();
+            const imageEngine = res.headers.get('x-image-engine') || 'supacloud-image/rust';
+            const pdfPageCount = res.headers.get('x-pdf-page-count') || undefined;
+            const effectiveVersion = cacheableVersion || downloadRes.headers?.get('etag') || undefined;
+
+            if (effectiveVersion) {
+                try {
+                    const parsed = JSON.parse(payloadText) as {
+                        total_pages?: number;
+                        pages?: Array<{ page: number; content_type: string; data_base64: string }>;
+                    };
+                    if (Number.isInteger(parsed.total_pages) && (parsed.total_pages ?? 0) >= 1) {
+                        const metaKey = transformResultCache.buildKey(['pdf-meta', ref, logicalBucket, filePath, effectiveVersion]);
+                        transformResultCache.setPdfMeta(metaKey, {
+                            pages: parsed.total_pages!,
+                            etag: `"supacloud-pdf-meta-${metaKey.slice(0, 32)}"`,
+                            imageEngine,
+                        });
+                    }
+                    const vary = imageTransformUsesAccept(imageQuery) ? 'Accept' : undefined;
+                    for (const item of parsed.pages || []) {
+                        if (!item || typeof item.data_base64 !== 'string' || !Number.isInteger(item.page)) continue;
+                        const singleReq = buildImageTransformRequest(
+                            { ...imageQuery, page: String(item.page), dpi: String(dpi) },
+                            'standard',
+                            accept,
+                        );
+                        const singleKey = transformResultCache.buildKey([
+                            'transform', ref, logicalBucket, filePath, effectiveVersion, singleReq.path,
+                        ]);
+                        const pageBytes = new Uint8Array(Buffer.from(item.data_base64, 'base64'));
+                        transformResultCache.set(singleKey, {
+                            bytes: pageBytes,
+                            contentType: item.content_type || 'image/webp',
+                            etag: imageTransformEtag(effectiveVersion, singleReq),
+                            vary,
+                            pdfPageCount: pdfPageCount || (parsed.total_pages ? String(parsed.total_pages) : undefined),
+                            imageEngine,
+                        });
+                    }
+                } catch {
+                    // Best-effort warming of single-page cache
+                }
+            }
+
+            return { ok: true as const, payloadText, imageEngine, pdfPageCount };
+        });
+
+        if (!outcome.ok) {
+            return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502, {
+                message: outcome.message,
+                code: outcome.code,
+            }) as unknown as { message: string };
+        }
+
+        set.headers['Content-Type'] = 'application/json';
+        set.headers['Cache-Control'] = cacheControl;
+        if (outcome.pdfPageCount) set.headers['X-PDF-Page-Count'] = outcome.pdfPageCount;
+        set.headers['X-Image-Engine'] = outcome.imageEngine;
+        return new Response(outcome.payloadText, { headers: set.headers as unknown as HeadersInit });
+    } catch (err: unknown) {
+        logger.error('Batch PDF page proxy error:', { error: err instanceof Error ? err.message : String(err) });
+        return status(502, { message: 'PDF processing service unavailable', code: '502' }) as unknown as { message: string };
+    }
+}
+
+async function proxyToImageInfo(
+    ref: string,
+    logicalBucket: string,
+    filePath: string,
+    set: { headers: Record<string, string> },
+    isPublic: boolean = false,
+    ifNoneMatch?: string,
+): Promise<Response | { message: string }> {
+    const rateLimited = checkTransformRateLimit(ref);
+    if (rateLimited) return rateLimited;
+
+    const sourceInfo = await StorageRLS.getObjectInfo(ref, logicalBucket, filePath, undefined, true);
+    const knownSize = resolveKnownSourceSize(sourceInfo);
+    if (knownSize !== null && knownSize > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: 'Source image exceeds maximum allowed transform size', code: '413' }) as unknown as { message: string };
+    }
+    const cacheableVersion = extractCacheableVersion(sourceInfo);
+    const cacheControl = isPublic ? PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL : 'private, max-age=3600';
+
+    if (cacheableVersion) {
+        const infoKey = transformResultCache.buildKey(['image-info', ref, logicalBucket, filePath, cacheableVersion]);
+        const infoEtag = `"supacloud-image-info-${infoKey.slice(0, 32)}"`;
+        if (matchesIfNoneMatch(ifNoneMatch, infoEtag)) {
+            const cached = transformResultCache.getImageInfo(infoKey);
+            set.headers['ETag'] = infoEtag;
+            set.headers['Cache-Control'] = cacheControl;
+            set.headers['X-Image-Engine'] = cached?.imageEngine || 'supacloud-image/rust';
+            return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+        }
+        const cached = transformResultCache.getImageInfo(infoKey);
+        if (cached) {
+            set.headers['Content-Type'] = 'application/json';
+            set.headers['Cache-Control'] = cacheControl;
+            set.headers['ETag'] = cached.etag;
+            set.headers['X-Image-Engine'] = cached.imageEngine;
+            set.headers['X-SupaCloud-Transform-Cache'] = 'HIT';
+            return new Response(JSON.stringify(cached.info), { headers: set.headers as unknown as HeadersInit });
+        }
+    }
+
+    const coalesceKey = transformResultCache.buildKey([
+        'coalesce-image-info', ref, logicalBucket, filePath, cacheableVersion || 'latest',
+    ]);
+
+    try {
+        const outcome = await transformResultCache.coalesce(coalesceKey, async () => {
+            const downloadRes = await StorageService.getDownloadResponse(ref, logicalBucket, filePath);
+            if (!downloadRes) {
+                return { ok: false as const, statusCode: 404, message: 'Source image not found', code: '404' };
+            }
+            const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
+            const sourceMediaType = sourceContentType.split(';', 1)[0]?.trim().toLowerCase() || '';
+            if (
+                sourceMediaType
+                && !sourceMediaType.startsWith('image/')
+                && !sourceMediaType.startsWith('video/')
+                && sourceMediaType !== 'application/pdf'
+            ) {
+                await downloadRes.body?.cancel();
+                return {
+                    ok: false as const,
+                    statusCode: 400,
+                    message: `Cannot inspect non-image file (Content-Type: ${sourceContentType})`,
+                    code: '400',
+                };
+            }
+            const loaded = await readSourceBytesWithinLimit(downloadRes, sourceInfo);
+            if ('tooLarge' in loaded) {
+                return {
+                    ok: false as const,
+                    statusCode: 413,
+                    message: 'Source image exceeds maximum allowed transform size',
+                    code: '413',
+                };
+            }
+
+            const { response: res } = await runImageTransformWithRequest({}, {
+                bytes: loaded.bytes,
+                contentType: sourceContentType,
+            }, 'info');
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                const errText = await res.text();
+                return {
+                    ok: false as const,
+                    statusCode: res.status,
+                    message: errText || 'Image info failed',
+                    code: classifyPdfProcessingErrorCode(errText, res.status),
+                };
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return { ok: false as const, statusCode: 502, message: 'Image info service unavailable', code: '502' };
+            }
+            const infoPayload = await res.json() as Record<string, unknown>;
+            const imageEngine = res.headers.get('x-image-engine') || 'supacloud-image/rust';
+            const effectiveVersion = cacheableVersion || downloadRes.headers?.get('etag') || undefined;
+            let infoEtag: string | undefined;
+            let cacheStatus: 'MISS' | 'BYPASS' = 'BYPASS';
+            if (effectiveVersion) {
+                const infoKey = transformResultCache.buildKey(['image-info', ref, logicalBucket, filePath, effectiveVersion]);
+                infoEtag = `"supacloud-image-info-${infoKey.slice(0, 32)}"`;
+                transformResultCache.setImageInfo(infoKey, { info: infoPayload, etag: infoEtag, imageEngine });
+                cacheStatus = 'MISS';
+            }
+            return { ok: true as const, info: infoPayload, etag: infoEtag, imageEngine, cacheStatus };
+        });
+
+        if (!outcome.ok) {
+            return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502, {
+                message: outcome.message,
+                code: outcome.code,
+            }) as unknown as { message: string };
+        }
+
+        set.headers['Content-Type'] = 'application/json';
+        set.headers['Cache-Control'] = cacheControl;
+        if (outcome.etag) set.headers['ETag'] = outcome.etag;
+        set.headers['X-Image-Engine'] = outcome.imageEngine;
+        set.headers['X-SupaCloud-Transform-Cache'] = outcome.cacheStatus;
+        return new Response(JSON.stringify(outcome.info), { headers: set.headers as unknown as HeadersInit });
+    } catch (err: unknown) {
+        logger.error('Image info proxy error:', { error: err instanceof Error ? err.message : String(err) });
+        return status(502, { message: 'Image processing service unavailable', code: '502' }) as unknown as { message: string };
+    }
+}
+
+async function proxyToVideoMeta(
+    ref: string,
+    logicalBucket: string,
+    filePath: string,
+    set: { headers: Record<string, string> },
+    isPublic: boolean = false,
+    ifNoneMatch?: string,
+): Promise<Response | { message: string }> {
+    const rateLimited = checkTransformRateLimit(ref);
+    if (rateLimited) return rateLimited;
+
+    const sourceInfo = await StorageRLS.getObjectInfo(ref, logicalBucket, filePath, undefined, true);
+    const knownSize = resolveKnownSourceSize(sourceInfo);
+    if (knownSize !== null && knownSize > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: 'Source video exceeds maximum allowed transform size', code: '413' }) as unknown as { message: string };
+    }
+    const cacheableVersion = extractCacheableVersion(sourceInfo);
+    const cacheControl = isPublic ? PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL : 'private, max-age=3600';
+
+    const attachHeaders = (meta: Record<string, unknown>) => {
+        if (typeof meta.width === 'number') set.headers['X-Video-Width'] = String(meta.width);
+        if (typeof meta.height === 'number') set.headers['X-Video-Height'] = String(meta.height);
+        if (typeof meta.duration === 'number') set.headers['X-Video-Duration'] = meta.duration.toFixed(3);
+    };
+
+    if (cacheableVersion) {
+        const metaKey = transformResultCache.buildKey(['video-meta', ref, logicalBucket, filePath, cacheableVersion]);
+        const metaEtag = `"supacloud-video-meta-${metaKey.slice(0, 32)}"`;
+        if (matchesIfNoneMatch(ifNoneMatch, metaEtag)) {
+            const cached = transformResultCache.getVideoMeta(metaKey);
+            set.headers['ETag'] = metaEtag;
+            set.headers['Cache-Control'] = cacheControl;
+            if (cached) {
+                attachHeaders(cached.meta);
+                set.headers['X-Image-Engine'] = cached.imageEngine;
+            }
+            return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+        }
+        const cached = transformResultCache.getVideoMeta(metaKey);
+        if (cached) {
+            set.headers['Content-Type'] = 'application/json';
+            set.headers['Cache-Control'] = cacheControl;
+            set.headers['ETag'] = cached.etag;
+            attachHeaders(cached.meta);
+            set.headers['X-Image-Engine'] = cached.imageEngine;
+            set.headers['X-SupaCloud-Transform-Cache'] = 'HIT';
+            return new Response(JSON.stringify(cached.meta), { headers: set.headers as unknown as HeadersInit });
+        }
+    }
+
+    const downloadRes = await StorageService.getDownloadResponse(ref, logicalBucket, filePath);
+    if (!downloadRes) {
+        return status(404, { message: 'Source video not found' }) as unknown as { message: string };
+    }
+    const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
+    const sourceMediaType = sourceContentType.split(';', 1)[0]?.trim().toLowerCase() || '';
+    if (sourceMediaType && !sourceMediaType.startsWith('video/')) {
+        await downloadRes.body?.cancel();
+        return status(400, { message: `Cannot inspect non-video file as video (Content-Type: ${sourceContentType})` }) as unknown as { message: string };
+    }
+
+    const loaded = await readSourceBytesWithinLimit(downloadRes, sourceInfo);
+    if ('tooLarge' in loaded) {
+        return status(413, { message: 'Source video exceeds maximum allowed transform size', code: '413' }) as unknown as { message: string };
+    }
+
+    try {
+        const res = await runVideoMetaTransform(new Uint8Array(loaded.bytes), sourceContentType || 'video/mp4');
+        if (res.status === 400 || res.status === 422) {
+            const message = await res.text();
+            return status(res.status, { message: message || 'Video processing error', code: String(res.status) }) as unknown as { message: string };
+        }
+        if (!res.ok) {
+            await res.body?.cancel();
+            return status(502, { message: 'Video processing service unavailable', code: '502' }) as unknown as { message: string };
+        }
+        const meta = await res.json() as Record<string, unknown>;
+        const effectiveVersion = cacheableVersion || downloadRes.headers?.get('etag') || undefined;
+        const imageEngine = res.headers.get('x-image-engine') || 'supacloud-image/rust';
+        if (effectiveVersion) {
+            const metaKey = transformResultCache.buildKey(['video-meta', ref, logicalBucket, filePath, effectiveVersion]);
+            const metaEtag = `"supacloud-video-meta-${metaKey.slice(0, 32)}"`;
+            transformResultCache.setVideoMeta(metaKey, { meta, etag: metaEtag, imageEngine });
+            set.headers['ETag'] = metaEtag;
+            set.headers['X-SupaCloud-Transform-Cache'] = 'MISS';
+        } else {
+            set.headers['X-SupaCloud-Transform-Cache'] = 'BYPASS';
+        }
+        set.headers['Content-Type'] = 'application/json';
+        set.headers['Cache-Control'] = cacheControl;
+        attachHeaders(meta);
+        set.headers['X-Image-Engine'] = imageEngine;
+        return new Response(JSON.stringify(meta), { headers: set.headers as unknown as HeadersInit });
+    } catch (err: unknown) {
+        logger.error('Video metadata proxy error:', { error: err instanceof Error ? err.message : String(err) });
+        return status(502, { message: 'Video processing service unavailable', code: '502' }) as unknown as { message: string };
+    }
+}
 
 async function proxyToImageTransform(
     ref: string,
@@ -2499,80 +3744,306 @@ async function proxyToImageTransform(
     set: { headers: Record<string, string> },
     isPublic: boolean = false,
     accept?: string,
+    ifNoneMatch?: string,
+    options: { requirePdf?: boolean; requireVideo?: boolean; defaultPdfDpi?: number } = {},
 ): Promise<Response | { message: string }> {
-    const now = Date.now();
-    const limitState = transformRateLimits.get(ref) || { count: 0, windowStart: now };
-    
-    if (now - limitState.windowStart > 60000) {
-        limitState.count = 0;
-        limitState.windowStart = now;
-    }
-    
-    if (limitState.count >= MAX_TRANSFORMS_PER_MINUTE) {
-        return status(429, { message: 'Too Many Requests for image transformations. Please try again later.' }) as unknown as { message: string };
-    }
-    
-    limitState.count++;
-    transformRateLimits.set(ref, limitState);
+    const rateLimited = checkTransformRateLimit(ref);
+    if (rateLimited) return rateLimited;
 
-    // 1. Read the source image from storage
-    const downloadRes = await StorageService.getDownloadResponse(ref, logicalBucket, filePath);
-    if (!downloadRes) {
-        return status(404, { message: 'Source image not found' }) as unknown as { message: string };
-    }
     const sourceInfo = await StorageRLS.getObjectInfo(ref, logicalBucket, filePath, undefined, true);
-    const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
+    const knownSize = resolveKnownSourceSize(sourceInfo);
+    if (knownSize !== null && knownSize > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: 'Source image exceeds maximum allowed transform size', code: '413' }) as unknown as { message: string };
+    }
+    const cacheableVersion = extractCacheableVersion(sourceInfo);
+    const sourceMeta = sourceInfo?.metadata as Record<string, unknown> | undefined;
+    const knownMime = String(sourceInfo?.content_type || sourceMeta?.mimetype || '')
+        .split(';', 1)[0]
+        ?.trim()
+        .toLowerCase() || '';
 
-    // Raster images and video covers are rendered by the native service. Other
-    // types are rejected before the bytes are posted.
-    const sourceMediaType = sourceContentType.split(';', 1)[0]?.trim().toLowerCase() || '';
-    if (sourceMediaType && !sourceMediaType.startsWith('image/') && !sourceMediaType.startsWith('video/')) {
-        return status(400, { message: `Cannot transform non-image file (Content-Type: ${sourceContentType})` }) as unknown as { message: string };
+    const operation = 'auto' as const;
+
+    const buildNormalizedQuery = (isPdf: boolean, isVideo: boolean): Record<string, unknown> => {
+        const next: Record<string, unknown> = { ...query };
+        if (String(next.resize || '').toLowerCase() === 'smartcrop') {
+            next.smartcrop = 'true';
+            delete next.resize;
+        }
+        if (isPdf) {
+            if (next.page === undefined) next.page = '1';
+            if (next.dpi === undefined && next.pdf_dpi === undefined) {
+                next.dpi = String(options.defaultPdfDpi ?? 150);
+            }
+        }
+        if (isVideo) {
+            if (next.second !== undefined && next.video_thumbnail_second === undefined && next.vts === undefined) {
+                next.video_thumbnail_second = next.second;
+            }
+            delete next.second;
+        }
+        return next;
+    };
+
+    const cacheControl = isPublic ? PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL : 'private, max-age=3600';
+    const initialIsPdf = Boolean(options.requirePdf || knownMime === 'application/pdf');
+    const initialIsVideo = Boolean(options.requireVideo || knownMime.startsWith('video/'));
+    let transformQuery = buildNormalizedQuery(initialIsPdf, initialIsVideo);
+
+    const applyCachedMediaHeaders = (cached: {
+        pdfPageCount?: string;
+        videoDuration?: string;
+        videoWidth?: string;
+        videoHeight?: string;
+    } | null | undefined) => {
+        if (!cached) return;
+        if (cached.pdfPageCount) set.headers['X-PDF-Page-Count'] = cached.pdfPageCount;
+        if (cached.videoDuration) set.headers['X-Video-Duration'] = cached.videoDuration;
+        if (cached.videoWidth) set.headers['X-Video-Width'] = cached.videoWidth;
+        if (cached.videoHeight) set.headers['X-Video-Height'] = cached.videoHeight;
+    };
+
+    if (
+        cacheableVersion
+        && (!options.requirePdf || knownMime === 'application/pdf' || !knownMime)
+        && (!options.requireVideo || knownMime.startsWith('video/') || !knownMime)
+    ) {
+        try {
+            const preRequest = buildImageTransformRequest(transformQuery, operation, accept);
+            const etag = imageTransformEtag(cacheableVersion, preRequest);
+            const cacheKey = transformResultCache.buildKey([
+                'transform', ref, logicalBucket, filePath, cacheableVersion, preRequest.path,
+            ]);
+            const cached = transformResultCache.get(cacheKey);
+            if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+                set.headers['ETag'] = etag;
+                set.headers['Cache-Control'] = cacheControl;
+                if (imageTransformUsesAccept(transformQuery)) set.headers['Vary'] = 'Accept';
+                applyCachedMediaHeaders(cached);
+                set.headers['X-Image-Engine'] = cached?.imageEngine || 'supacloud-image/rust';
+                return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+            }
+            if (cached) {
+                set.headers['Content-Type'] = cached.contentType;
+                set.headers['Cache-Control'] = cacheControl;
+                set.headers['ETag'] = cached.etag;
+                if (cached.vary) set.headers['Vary'] = cached.vary;
+                applyCachedMediaHeaders(cached);
+                setDownloadDisposition(query as Record<string, string | undefined>, filePath, set as { headers: Record<string, string> });
+                set.headers['X-Image-Engine'] = cached.imageEngine;
+                set.headers['X-SupaCloud-Transform-Cache'] = 'HIT';
+                return new Response(cached.bytes as unknown as BodyInit, { headers: set.headers as unknown as HeadersInit });
+            }
+        } catch (err: unknown) {
+            if (err instanceof ImageTransformRequestError) {
+                return status(400, { message: err.message, code: '400' }) as unknown as { message: string };
+            }
+        }
     }
 
-    // The service uses one path grammar for all operations. The operation
-    // label selects compatibility defaults while the service maps the query.
-    const resizeMode = query.resize || 'cover';
-    const operation = query.smartcrop === 'true' || query.smartcrop === '1' || resizeMode === 'smartcrop'
-        ? 'smartcrop'
-        : query.watermark || query.text || query.image || query.wm || query.wm_text || query.wm_image
-            ? 'watermark'
-            : query.blur || query.sigma
-                ? 'blur'
-                : 'standard';
+    let coalescePath = '';
+    try {
+        coalescePath = buildImageTransformRequest(transformQuery, operation, accept).path;
+    } catch (err: unknown) {
+        if (err instanceof ImageTransformRequestError) {
+            return status(400, { message: err.message, code: '400' }) as unknown as { message: string };
+        }
+    }
+    const coalesceKey = transformResultCache.buildKey([
+        'coalesce-transform', ref, logicalBucket, filePath, cacheableVersion || 'latest', coalescePath,
+    ]);
 
     try {
-        // POST the raw image body to the image service (no URL fetch needed).
-        const imageBody = await downloadRes.arrayBuffer();
-        const transformQuery = query as Record<string, unknown>;
-        if (operation === 'smartcrop') {
-            delete transformQuery.smartcrop;
-            delete transformQuery.smart;
-            if (String(transformQuery.resize || '').toLowerCase() === 'smartcrop') delete transformQuery.resize;
-        }
-        const { request: transformRequest, response: res } = await runImageTransformWithRequest(transformQuery, {
-            bytes: imageBody,
-            contentType: sourceContentType,
-        }, operation, { accept });
-        if (!res.ok) {
-            const errText = await res.text();
-            logger.error(`Image ${operation} transform failed:`, { status: res.status, error: errText });
-            return status(502, { message: `Image transform failed: ${errText}`, code: "502" }) as unknown as { message: string };
+        const outcome: CoalescedBinaryOutcome = await transformResultCache.coalesce(coalesceKey, async () => {
+            const downloadRes = await StorageService.getDownloadResponse(ref, logicalBucket, filePath);
+            if (!downloadRes) {
+                return { ok: false, statusCode: 404, message: 'Source image not found', code: '404' };
+            }
+            const sourceContentType = resolveDownloadContentType(downloadRes, sourceInfo);
+            const sourceMediaType = sourceContentType.split(';', 1)[0]?.trim().toLowerCase() || '';
+            if (options.requirePdf && sourceMediaType && sourceMediaType !== 'application/pdf') {
+                await downloadRes.body?.cancel();
+                return {
+                    ok: false,
+                    statusCode: 400,
+                    message: `Cannot render non-PDF file as PDF (Content-Type: ${sourceContentType})`,
+                    code: '400',
+                };
+            }
+            if (options.requireVideo && sourceMediaType && !sourceMediaType.startsWith('video/')) {
+                await downloadRes.body?.cancel();
+                return {
+                    ok: false,
+                    statusCode: 400,
+                    message: `Cannot extract frame from non-video file (Content-Type: ${sourceContentType})`,
+                    code: '400',
+                };
+            }
+            if (
+                sourceMediaType
+                && !sourceMediaType.startsWith('image/')
+                && !sourceMediaType.startsWith('video/')
+                && sourceMediaType !== 'application/pdf'
+            ) {
+                await downloadRes.body?.cancel();
+                return {
+                    ok: false,
+                    statusCode: 400,
+                    message: `Cannot transform non-image file (Content-Type: ${sourceContentType})`,
+                    code: '400',
+                };
+            }
+
+            const isPdf = Boolean(options.requirePdf || sourceMediaType === 'application/pdf');
+            const isVideo = Boolean(options.requireVideo || sourceMediaType.startsWith('video/'));
+            const effectiveQuery = buildNormalizedQuery(isPdf, isVideo);
+            const effectiveVersion = cacheableVersion || downloadRes.headers?.get('etag') || undefined;
+
+            if (!cacheableVersion && effectiveVersion) {
+                const preRequest = buildImageTransformRequest(effectiveQuery, operation, accept);
+                const etag = imageTransformEtag(effectiveVersion, preRequest);
+                const cacheKey = transformResultCache.buildKey([
+                    'transform', ref, logicalBucket, filePath, effectiveVersion, preRequest.path,
+                ]);
+                const cached = transformResultCache.get(cacheKey);
+                if (cached) {
+                    await downloadRes.body?.cancel();
+                    return {
+                        ok: true,
+                        bytes: cached.bytes,
+                        contentType: cached.contentType,
+                        etag,
+                        vary: cached.vary,
+                        pdfPageCount: cached.pdfPageCount,
+                        videoDuration: cached.videoDuration,
+                        videoWidth: cached.videoWidth,
+                        videoHeight: cached.videoHeight,
+                        imageEngine: cached.imageEngine,
+                        cacheStatus: 'MISS',
+                    };
+                }
+            }
+
+            const loaded = await readSourceBytesWithinLimit(downloadRes, sourceInfo);
+            if ('tooLarge' in loaded) {
+                return {
+                    ok: false,
+                    statusCode: 413,
+                    message: 'Source image exceeds maximum allowed transform size',
+                    code: '413',
+                };
+            }
+
+            let knownPdfPageCount: string | undefined;
+            if (isPdf && effectiveVersion) {
+                const metaKey = transformResultCache.buildKey(['pdf-meta', ref, logicalBucket, filePath, effectiveVersion]);
+                const cachedMeta = transformResultCache.getPdfMeta(metaKey);
+                if (cachedMeta) {
+                    knownPdfPageCount = String(cachedMeta.pages);
+                }
+            }
+
+            const { request: transformRequest, response: res } = await runImageTransformWithRequest(
+                effectiveQuery,
+                { bytes: loaded.bytes, contentType: sourceContentType },
+                operation,
+                { accept, skipPdfPageCount: knownPdfPageCount !== undefined },
+            );
+            if (!res.ok) {
+                const errText = await res.text();
+                logger.error(`Image ${operation} transform failed:`, { status: res.status, error: errText });
+                if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                    return {
+                        ok: false,
+                        statusCode: res.status,
+                        message: errText || 'Transform failed',
+                        code: classifyPdfProcessingErrorCode(errText, res.status),
+                    };
+                }
+                return { ok: false, statusCode: 502, message: `Image transform failed: ${errText}`, code: '502' };
+            }
+
+            const contentType = imageTransformOutputContentType(res, transformRequest, sourceContentType) || 'image/webp';
+            const sourceVersion = effectiveVersion || filePath;
+            const etag = imageTransformEtag(sourceVersion, transformRequest);
+            const vary = imageTransformUsesAccept(effectiveQuery) ? 'Accept' : undefined;
+            const pdfPageCount = res.headers.get('x-pdf-page-count') || knownPdfPageCount;
+            const videoDuration = res.headers.get('x-video-duration') || undefined;
+            const videoWidth = res.headers.get('x-video-width') || undefined;
+            const videoHeight = res.headers.get('x-video-height') || undefined;
+            const imageEngine = res.headers.get('x-image-engine') || 'supacloud-image/rust';
+            const renderedBytes = new Uint8Array(await res.arrayBuffer());
+
+            if (effectiveVersion) {
+                const cacheKey = transformResultCache.buildKey([
+                    'transform', ref, logicalBucket, filePath, effectiveVersion, transformRequest.path,
+                ]);
+                transformResultCache.set(cacheKey, {
+                    bytes: renderedBytes,
+                    contentType,
+                    etag,
+                    vary,
+                    pdfPageCount,
+                    videoDuration,
+                    videoWidth,
+                    videoHeight,
+                    imageEngine,
+                });
+                if (isPdf && pdfPageCount) {
+                    const parsedPages = Number(pdfPageCount);
+                    if (Number.isInteger(parsedPages) && parsedPages >= 1) {
+                        const metaKey = transformResultCache.buildKey(['pdf-meta', ref, logicalBucket, filePath, effectiveVersion]);
+                        if (!transformResultCache.getPdfMeta(metaKey)) {
+                            transformResultCache.setPdfMeta(metaKey, {
+                                pages: parsedPages,
+                                etag: `"supacloud-pdf-meta-${metaKey.slice(0, 32)}"`,
+                                imageEngine,
+                            });
+                        }
+                    }
+                }
+            }
+
+            return {
+                ok: true,
+                bytes: renderedBytes,
+                contentType,
+                etag,
+                vary,
+                pdfPageCount,
+                videoDuration,
+                videoWidth,
+                videoHeight,
+                imageEngine,
+                cacheStatus: effectiveVersion ? 'MISS' : 'BYPASS',
+            };
+        });
+
+        if (!outcome.ok) {
+            return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502, {
+                message: outcome.message,
+                code: outcome.code,
+            }) as unknown as { message: string };
         }
 
-        set.headers['Content-Type'] = imageTransformOutputContentType(res, transformRequest, sourceContentType) || 'image/webp';
-
-        if (isPublic) {
-            set.headers['Cache-Control'] = PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL;
-        } else {
-            set.headers['Cache-Control'] = 'private, max-age=3600';
+        if (matchesIfNoneMatch(ifNoneMatch, outcome.etag)) {
+            set.headers['ETag'] = outcome.etag;
+            set.headers['Cache-Control'] = cacheControl;
+            if (outcome.vary) set.headers['Vary'] = outcome.vary;
+            applyCachedMediaHeaders(outcome);
+            set.headers['X-Image-Engine'] = outcome.imageEngine;
+            return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
         }
-        const sourceVersion = String(sourceInfo?.version || sourceInfo?.etag || sourceInfo?.updated_at || sourceInfo?.id || filePath);
-        set.headers['ETag'] = imageTransformEtag(sourceVersion, transformRequest);
-        if (imageTransformUsesAccept(transformQuery)) set.headers['Vary'] = 'Accept';
+
+        set.headers['Content-Type'] = outcome.contentType;
+        set.headers['Cache-Control'] = cacheControl;
+        set.headers['ETag'] = outcome.etag;
+        if (outcome.vary) set.headers['Vary'] = outcome.vary;
+        applyCachedMediaHeaders(outcome);
         setDownloadDisposition(query as Record<string, string | undefined>, filePath, set as { headers: Record<string, string> });
-        set.headers['X-Image-Engine'] = res.headers.get('x-image-engine') || 'supacloud-image/rust';
-        return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
+        set.headers['X-Image-Engine'] = outcome.imageEngine;
+        set.headers['X-SupaCloud-Transform-Cache'] = outcome.cacheStatus;
+        return new Response(outcome.bytes as unknown as BodyInit, { headers: set.headers as unknown as HeadersInit });
     } catch (err: unknown) {
         if (err instanceof ImageTransformRequestError) {
             return status(400, { message: err.message, code: "400" }) as unknown as { message: string };

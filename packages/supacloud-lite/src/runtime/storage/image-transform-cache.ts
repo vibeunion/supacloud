@@ -50,6 +50,7 @@ export function imageTransformCacheKey(version: string | null, options: ImageTra
     version,
     options.width ?? '',
     options.height ?? '',
+    options.maxWidth ?? '',
     options.resize,
     options.quality ?? '',
     options.format,

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import {
   buildSignedPath,
+  canonicalizeTransformParams,
   extractMultipartFileFast,
   getRequestOrigin,
   getUploadMetadata,
@@ -36,6 +37,35 @@ describe("storage compatibility helpers", () => {
     expect(verifyLegacySignedToken(secret, "project-ref", "avatars", "folder/cat.png", token, expiresAt)).toBe(false);
     expect(buildSignedPath("/object/sign/avatars/folder/cat.png", expiresAt, token, undefined, undefined, versionId))
       .toContain(`versionId=${versionId}`);
+  });
+
+  test("binds signed URLs to canonical transform parameters regardless of key order", () => {
+    const secret = "tenant-signing-secret";
+    const expiresAt = 4_000_000_000;
+    const transform = { width: 400, format: "webp", watermark: "ACME" };
+    expect(canonicalizeTransformParams(transform)).toBe("format=webp&watermark=ACME&width=400");
+
+    const payload = signedUrlPayload("project-ref", "avatars", "folder/cat.png", expiresAt, undefined, transform);
+    const token = createHmac("sha256", secret).update(payload).digest("hex");
+
+    expect(
+      verifyLegacySignedToken(secret, "project-ref", "avatars", "folder/cat.png", token, expiresAt, Math.floor(Date.now() / 1000), undefined, {
+        watermark: "ACME",
+        width: "400",
+        format: "webp",
+        token: "ignored",
+        expiresAt: String(expiresAt),
+      }),
+    ).toBe(true);
+    expect(
+      verifyLegacySignedToken(secret, "project-ref", "avatars", "folder/cat.png", token, expiresAt, Math.floor(Date.now() / 1000), undefined, {
+        width: "800",
+        format: "webp",
+      }),
+    ).toBe(false);
+    expect(
+      verifyLegacySignedToken(secret, "project-ref", "avatars", "folder/cat.png", token, expiresAt),
+    ).toBe(false);
   });
 
   test("extracts multipart bytes and merges metadata with cache control", () => {

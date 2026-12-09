@@ -1,7 +1,8 @@
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use image::codecs::png::PngEncoder;
@@ -48,9 +49,37 @@ pub struct VideoMetadata {
     pub format: String,
 }
 
+pub const MAX_BATCH_VIDEO_FRAMES: usize = 20;
+
+#[derive(Debug, Clone)]
+pub struct RenderedVideoFrame {
+    pub png: Vec<u8>,
+    pub meta: Option<VideoMetadata>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedVideoBatch {
+    pub meta: Option<VideoMetadata>,
+    pub frames: Vec<(f64, Vec<u8>)>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PdfMetadata {
     pub pages: u32,
+}
+
+pub const MAX_BATCH_PDF_PAGES: usize = 20;
+
+#[derive(Debug, Clone)]
+pub struct RenderedPdfPage {
+    pub png: Vec<u8>,
+    pub total_pages: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedPdfBatch {
+    pub total_pages: u32,
+    pub pages: Vec<(u32, Vec<u8>)>,
 }
 
 pub fn looks_like_video_bytes(bytes: &[u8]) -> bool {
@@ -108,6 +137,29 @@ pub async fn render_pdf_page(
     config: &ImgproxyConfig,
     semaphore: &Arc<Semaphore>,
 ) -> Result<Vec<u8>, GatewayError> {
+    render_pdf_page_with_meta(input, page, dpi, config, semaphore)
+        .await
+        .map(|rendered| rendered.png)
+}
+
+pub async fn render_pdf_page_with_meta(
+    input: Vec<u8>,
+    page: u32,
+    dpi: u32,
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<RenderedPdfPage, GatewayError> {
+    render_pdf_page_with_options(input, page, dpi, true, config, semaphore).await
+}
+
+pub async fn render_pdf_page_with_options(
+    input: Vec<u8>,
+    page: u32,
+    dpi: u32,
+    include_total_pages: bool,
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<RenderedPdfPage, GatewayError> {
     let safe_page = if page > 0 { page } else { 1 };
     let safe_dpi = if (36..=600).contains(&dpi) { dpi } else { 150 };
     let _permit = semaphore
@@ -126,9 +178,10 @@ pub async fn render_pdf_page(
         .unwrap_or(false);
 
         if pdfium_ok {
-            return tokio::task::spawn_blocking(move || {
-                supacloud_image_core::pdf::render_pdf_page_png(
-                    &input,
+            let input_for_pdfium = input;
+            let (png, total_pages) = tokio::task::spawn_blocking(move || {
+                supacloud_image_core::pdf::render_pdf_page_with_count(
+                    &input_for_pdfium,
                     safe_page,
                     safe_dpi,
                     lib_path.as_deref(),
@@ -136,7 +189,11 @@ pub async fn render_pdf_page(
                 .map_err(|err| GatewayError::unprocessable(err.to_string()))
             })
             .await
-            .map_err(|_| GatewayError::unprocessable("PDF render task panicked"))?;
+            .map_err(|_| GatewayError::unprocessable("PDF render task panicked"))??;
+            return Ok(RenderedPdfPage {
+                png,
+                total_pages: Some(total_pages),
+            });
         }
     }
 
@@ -154,26 +211,280 @@ pub async fn render_pdf_page(
         "-".to_string(),
         "-".to_string(),
     ];
-    run_media_command(
+    let png = run_media_command(
         &config.pdf_renderer_path,
         &args,
         &input,
         config.media_process_timeout_ms,
         "PDF rendering requires pdftocairo",
     )
-    .await
+    .await?;
+    let total_pages = if include_total_pages {
+        inspect_pdf_unlocked(&input, config)
+            .await
+            .ok()
+            .map(|meta| meta.pages)
+    } else {
+        None
+    };
+    Ok(RenderedPdfPage { png, total_pages })
 }
 
-pub async fn inspect_pdf(
+pub fn parse_pdf_pages_spec(spec: &str, max_pages: usize) -> Result<Vec<u32>, GatewayError> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(GatewayError::bad_request("pages query parameter is required"));
+    }
+
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw_part in trimmed.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return Err(GatewayError::bad_request(
+                "pages query parameter contains an empty segment",
+            ));
+        }
+        if let Some((start_raw, end_raw)) = part.split_once('-') {
+            let start = start_raw.trim().parse::<u32>().map_err(|_| {
+                GatewayError::bad_request(format!("Invalid PDF page range: {part}"))
+            })?;
+            let end = end_raw.trim().parse::<u32>().map_err(|_| {
+                GatewayError::bad_request(format!("Invalid PDF page range: {part}"))
+            })?;
+            if start < 1 || end < start {
+                return Err(GatewayError::bad_request(format!(
+                    "Invalid PDF page range: {part}"
+                )));
+            }
+            for page in start..=end {
+                if seen.insert(page) {
+                    if result.len() >= max_pages {
+                        return Err(GatewayError::bad_request(format!(
+                            "At most {max_pages} PDF pages can be rendered per batch request"
+                        )));
+                    }
+                    result.push(page);
+                }
+            }
+        } else {
+            let page = part.parse::<u32>().map_err(|_| {
+                GatewayError::bad_request(format!("Invalid PDF page number: {part}"))
+            })?;
+            if page < 1 {
+                return Err(GatewayError::bad_request(
+                    "PDF page numbers must be >= 1",
+                ));
+            }
+            if seen.insert(page) {
+                if result.len() >= max_pages {
+                    return Err(GatewayError::bad_request(format!(
+                        "At most {max_pages} PDF pages can be rendered per batch request"
+                    )));
+                }
+                result.push(page);
+            }
+        }
+    }
+
+    if result.is_empty() {
+        return Err(GatewayError::bad_request("pages query parameter is empty"));
+    }
+    Ok(result)
+}
+
+pub async fn render_pdf_pages(
     input: Vec<u8>,
+    pages: &[u32],
+    dpi: u32,
     config: &ImgproxyConfig,
     semaphore: &Arc<Semaphore>,
-) -> Result<PdfMetadata, GatewayError> {
+) -> Result<RenderedPdfBatch, GatewayError> {
+    if input.is_empty() {
+        return Err(GatewayError::bad_request("Empty PDF payload"));
+    }
+    if pages.is_empty() {
+        return Err(GatewayError::bad_request("PDF pages list must not be empty"));
+    }
+    if pages.len() > MAX_BATCH_PDF_PAGES {
+        return Err(GatewayError::bad_request(format!(
+            "At most {MAX_BATCH_PDF_PAGES} PDF pages can be rendered per batch request"
+        )));
+    }
+    for &p in pages {
+        if p < 1 {
+            return Err(GatewayError::bad_request(
+                "PDF page numbers must be >= 1",
+            ));
+        }
+    }
+    let safe_dpi = if (36..=600).contains(&dpi) { dpi } else { 150 };
     let _permit = semaphore
         .acquire()
         .await
         .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
 
+    if config.pdf_renderer_path == "pdftocairo" {
+        let lib_path =
+            (!config.pdfium_library_path.is_empty()).then(|| config.pdfium_library_path.clone());
+        let lib_check = lib_path.clone();
+        let pdfium_ok = tokio::task::spawn_blocking(move || {
+            supacloud_image_core::pdf::is_pdfium_available(lib_check.as_deref())
+        })
+        .await
+        .unwrap_or(false);
+
+        if pdfium_ok {
+            let pages_vec = pages.to_vec();
+            let input_for_pdfium = input;
+            let rendered = tokio::task::spawn_blocking(move || {
+                supacloud_image_core::pdf::render_pdf_pages_png(
+                    &input_for_pdfium,
+                    &pages_vec,
+                    safe_dpi,
+                    lib_path.as_deref(),
+                )
+                .map_err(|err| GatewayError::unprocessable(err.to_string()))
+            })
+            .await
+            .map_err(|_| GatewayError::unprocessable("PDF batch render task panicked"))??;
+
+            let mut total_bytes = 0usize;
+            let mut out = Vec::with_capacity(rendered.pages.len());
+            for item in rendered.pages {
+                total_bytes = total_bytes.saturating_add(item.png.len());
+                if total_bytes > MAX_MEDIA_OUTPUT_BYTES {
+                    return Err(GatewayError::payload_too_large(
+                        "Batch PDF output exceeds the 64 MiB limit",
+                    ));
+                }
+                out.push((item.page, item.png));
+            }
+            return Ok(RenderedPdfBatch {
+                total_pages: rendered.total_pages,
+                pages: out,
+            });
+        }
+    }
+
+    let meta = inspect_pdf_unlocked(&input, config).await?;
+    for &p in pages {
+        if p > meta.pages {
+            return Err(GatewayError::unprocessable(format!(
+                "PDF page {p} exceeds page count {}",
+                meta.pages
+            )));
+        }
+    }
+
+    let dir = tempfile::Builder::new()
+        .prefix("supacloud-pdf-")
+        .tempdir()
+        .map_err(|_| GatewayError::unprocessable("Failed to create temporary directory"))?;
+    let input_path = dir.path().join("input.pdf");
+    tokio::fs::write(&input_path, &input)
+        .await
+        .map_err(|_| GatewayError::unprocessable("Failed to write temporary PDF"))?;
+
+    let mut sorted_unique: Vec<u32> = pages.to_vec();
+    sorted_unique.sort_unstable();
+    sorted_unique.dedup();
+    let min_page = *sorted_unique.first().unwrap_or(&1);
+    let max_page = *sorted_unique.last().unwrap_or(&1);
+
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    if (max_page - min_page + 1) as usize <= MAX_BATCH_PDF_PAGES {
+        ranges.push((min_page, max_page));
+    } else {
+        let mut run_start = sorted_unique[0];
+        let mut run_end = sorted_unique[0];
+        for &p in &sorted_unique[1..] {
+            if p == run_end + 1 {
+                run_end = p;
+            } else {
+                ranges.push((run_start, run_end));
+                run_start = p;
+                run_end = p;
+            }
+        }
+        ranges.push((run_start, run_end));
+    }
+
+    let out_prefix = dir.path().join("page");
+    let input_str = input_path.to_string_lossy().to_string();
+    let prefix_str = out_prefix.to_string_lossy().to_string();
+    let dpi_s = safe_dpi.to_string();
+
+    for (start, end) in ranges {
+        let args = vec![
+            "-png".to_string(),
+            "-f".to_string(),
+            start.to_string(),
+            "-l".to_string(),
+            end.to_string(),
+            "-r".to_string(),
+            dpi_s.clone(),
+            input_str.clone(),
+            prefix_str.clone(),
+        ];
+        run_media_command_to_file(
+            &config.pdf_renderer_path,
+            &args,
+            config.media_process_timeout_ms,
+            "PDF rendering requires pdftocairo",
+        )
+        .await?;
+    }
+
+    let mut rendered_by_page: HashMap<u32, Vec<u8>> = HashMap::new();
+    let mut entries = tokio::fs::read_dir(dir.path())
+        .await
+        .map_err(|_| GatewayError::unprocessable("Failed to read rendered PDF directory"))?;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|_| GatewayError::unprocessable("Failed to iterate rendered PDF pages"))?
+    {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if let Some(middle) = name.strip_prefix("page-").and_then(|s| s.strip_suffix(".png")) {
+            if let Ok(page_num) = middle.parse::<u32>() {
+                if sorted_unique.binary_search(&page_num).is_ok() {
+                    let bytes = tokio::fs::read(entry.path()).await.map_err(|_| {
+                        GatewayError::unprocessable("Failed to read rendered PDF page")
+                    })?;
+                    rendered_by_page.insert(page_num, bytes);
+                }
+            }
+        }
+    }
+
+    let mut total_bytes = 0usize;
+    let mut ordered = Vec::with_capacity(pages.len());
+    for &p in pages {
+        let bytes = rendered_by_page.remove(&p).ok_or_else(|| {
+            GatewayError::unprocessable(format!("Rendered PDF page {p} was not produced"))
+        })?;
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        if total_bytes > MAX_MEDIA_OUTPUT_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Batch PDF output exceeds the 64 MiB limit",
+            ));
+        }
+        ordered.push((p, bytes));
+    }
+
+    Ok(RenderedPdfBatch {
+        total_pages: meta.pages,
+        pages: ordered,
+    })
+}
+
+async fn inspect_pdf_unlocked(
+    input: &[u8],
+    config: &ImgproxyConfig,
+) -> Result<PdfMetadata, GatewayError> {
     if config.pdf_info_path == "pdfinfo" {
         let lib_path =
             (!config.pdfium_library_path.is_empty()).then(|| config.pdfium_library_path.clone());
@@ -185,8 +496,9 @@ pub async fn inspect_pdf(
         .unwrap_or(false);
 
         if pdfium_ok {
+            let input_for_pdfium = input.to_vec();
             return tokio::task::spawn_blocking(move || {
-                supacloud_image_core::pdf::inspect_pdf(&input, lib_path.as_deref())
+                supacloud_image_core::pdf::inspect_pdf(&input_for_pdfium, lib_path.as_deref())
                     .map(|meta| PdfMetadata { pages: meta.pages })
                     .map_err(|err| GatewayError::unprocessable(err.to_string()))
             })
@@ -199,7 +511,7 @@ pub async fn inspect_pdf(
     let output = run_media_command(
         &config.pdf_info_path,
         &args,
-        &input,
+        input,
         config.media_process_timeout_ms,
         "PDF metadata requires pdfinfo",
     )
@@ -223,44 +535,69 @@ pub async fn inspect_pdf(
     Ok(PdfMetadata { pages })
 }
 
-pub async fn render_video_frame(
-    input: &[u8],
-    second: f64,
+pub async fn inspect_pdf(
+    input: Vec<u8>,
     config: &ImgproxyConfig,
     semaphore: &Arc<Semaphore>,
-) -> Result<Vec<u8>, GatewayError> {
-    render_video_frame_with_keyframes(input, second, false, config, semaphore).await
+) -> Result<PdfMetadata, GatewayError> {
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    inspect_pdf_unlocked(&input, config).await
 }
 
-pub async fn render_video_frame_with_keyframes(
-    input: &[u8],
+pub fn parse_video_seconds_spec(spec: &str, max_frames: usize) -> Result<Vec<f64>, GatewayError> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(GatewayError::bad_request(
+            "seconds query parameter is required",
+        ));
+    }
+
+    let mut seconds = Vec::new();
+    for raw_part in trimmed.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return Err(GatewayError::bad_request(
+                "seconds query parameter contains an empty segment",
+            ));
+        }
+        let value = part.parse::<f64>().map_err(|_| {
+            GatewayError::bad_request(format!("Invalid video timestamp: {part}"))
+        })?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(GatewayError::bad_request(format!(
+                "Video timestamp must be a non-negative finite number: {part}"
+            )));
+        }
+        if seconds.len() >= max_frames {
+            return Err(GatewayError::bad_request(format!(
+                "At most {max_frames} video frames can be extracted per batch request"
+            )));
+        }
+        seconds.push(value);
+    }
+
+    if seconds.is_empty() {
+        return Err(GatewayError::bad_request(
+            "seconds query parameter is empty",
+        ));
+    }
+    Ok(seconds)
+}
+
+async fn extract_staged_video_frame(
+    input_path: &Path,
     second: f64,
     keyframes: bool,
     config: &ImgproxyConfig,
-    semaphore: &Arc<Semaphore>,
 ) -> Result<Vec<u8>, GatewayError> {
-    if input.is_empty() {
-        return Err(GatewayError::unprocessable("Video input is empty"));
-    }
     let safe_second = if second.is_finite() && second >= 0.0 {
         second
     } else {
         0.0
     };
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
-
-    let dir = tempfile::Builder::new()
-        .prefix("supacloud-video-")
-        .tempdir()
-        .map_err(|_| GatewayError::unprocessable("Failed to create temporary directory"))?;
-    let input_path = dir.path().join("input.bin");
-    tokio::fs::write(&input_path, input)
-        .await
-        .map_err(|_| GatewayError::unprocessable("Failed to stage video input"))?;
-
     let mut args = vec![
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
@@ -299,6 +636,127 @@ pub async fn render_video_frame_with_keyframes(
         "Video did not yield a decodable frame at the requested offset",
     )
     .await
+}
+
+pub async fn render_video_frame(
+    input: &[u8],
+    second: f64,
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<Vec<u8>, GatewayError> {
+    render_video_frame_with_keyframes(input, second, false, config, semaphore).await
+}
+
+pub async fn render_video_frame_with_meta(
+    input: &[u8],
+    second: f64,
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<RenderedVideoFrame, GatewayError> {
+    if input.is_empty() {
+        return Err(GatewayError::unprocessable("Video input is empty"));
+    }
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+
+    let dir = tempfile::Builder::new()
+        .prefix("supacloud-video-")
+        .tempdir()
+        .map_err(|_| GatewayError::unprocessable("Failed to create temporary directory"))?;
+    let input_path = dir.path().join("input.bin");
+    tokio::fs::write(&input_path, input)
+        .await
+        .map_err(|_| GatewayError::unprocessable("Failed to stage video input"))?;
+
+    let png = extract_staged_video_frame(&input_path, second, false, config).await?;
+    let meta = inspect_video_staged(&input_path, config).await.ok();
+    Ok(RenderedVideoFrame { png, meta })
+}
+
+pub async fn render_video_frames(
+    input: &[u8],
+    seconds: &[f64],
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<RenderedVideoBatch, GatewayError> {
+    if input.is_empty() {
+        return Err(GatewayError::bad_request("Empty video payload"));
+    }
+    if seconds.is_empty() {
+        return Err(GatewayError::bad_request("seconds list must not be empty"));
+    }
+    if seconds.len() > MAX_BATCH_VIDEO_FRAMES {
+        return Err(GatewayError::bad_request(format!(
+            "At most {MAX_BATCH_VIDEO_FRAMES} video frames can be extracted per batch request"
+        )));
+    }
+    for &sec in seconds {
+        if !sec.is_finite() || sec < 0.0 {
+            return Err(GatewayError::bad_request(
+                "seconds values must be non-negative finite numbers",
+            ));
+        }
+    }
+
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+
+    let dir = tempfile::Builder::new()
+        .prefix("supacloud-video-batch-")
+        .tempdir()
+        .map_err(|_| GatewayError::unprocessable("Failed to create temporary directory"))?;
+    let input_path = dir.path().join("input.bin");
+    tokio::fs::write(&input_path, input)
+        .await
+        .map_err(|_| GatewayError::unprocessable("Failed to stage video input"))?;
+
+    let meta = inspect_video_staged(&input_path, config).await.ok();
+    let mut frames = Vec::with_capacity(seconds.len());
+    let mut total_bytes = 0usize;
+
+    for &sec in seconds {
+        let png = extract_staged_video_frame(&input_path, sec, false, config).await?;
+        total_bytes = total_bytes.saturating_add(png.len());
+        if total_bytes > MAX_MEDIA_OUTPUT_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Batch video output exceeds the 64 MiB limit",
+            ));
+        }
+        frames.push((sec, png));
+    }
+
+    Ok(RenderedVideoBatch { meta, frames })
+}
+
+pub async fn render_video_frame_with_keyframes(
+    input: &[u8],
+    second: f64,
+    keyframes: bool,
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<Vec<u8>, GatewayError> {
+    if input.is_empty() {
+        return Err(GatewayError::unprocessable("Video input is empty"));
+    }
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+
+    let dir = tempfile::Builder::new()
+        .prefix("supacloud-video-")
+        .tempdir()
+        .map_err(|_| GatewayError::unprocessable("Failed to create temporary directory"))?;
+    let input_path = dir.path().join("input.bin");
+    tokio::fs::write(&input_path, input)
+        .await
+        .map_err(|_| GatewayError::unprocessable("Failed to stage video input"))?;
+
+    extract_staged_video_frame(&input_path, second, keyframes, config).await
 }
 
 async fn probe_staged_video_duration(input_path: &Path, config: &ImgproxyConfig) -> Option<f64> {
@@ -713,28 +1171,10 @@ pub async fn render_video_animation(
     .map_err(|_| GatewayError::internal("Video animation task panicked"))?
 }
 
-pub async fn inspect_video(
-    input: &[u8],
+async fn inspect_video_staged(
+    input_path: &Path,
     config: &ImgproxyConfig,
-    semaphore: &Arc<Semaphore>,
 ) -> Result<VideoMetadata, GatewayError> {
-    if input.is_empty() {
-        return Err(GatewayError::unprocessable("Video input is empty"));
-    }
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
-
-    let dir = tempfile::Builder::new()
-        .prefix("supacloud-video-")
-        .tempdir()
-        .map_err(|_| GatewayError::unprocessable("Failed to create temporary directory"))?;
-    let input_path = dir.path().join("input.bin");
-    tokio::fs::write(&input_path, input)
-        .await
-        .map_err(|_| GatewayError::unprocessable("Failed to stage video input"))?;
-
     let args = vec![
         "-v".to_string(),
         "error".to_string(),
@@ -829,6 +1269,31 @@ pub async fn inspect_video(
     })
 }
 
+pub async fn inspect_video(
+    input: &[u8],
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<VideoMetadata, GatewayError> {
+    if input.is_empty() {
+        return Err(GatewayError::unprocessable("Video input is empty"));
+    }
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+
+    let dir = tempfile::Builder::new()
+        .prefix("supacloud-video-")
+        .tempdir()
+        .map_err(|_| GatewayError::unprocessable("Failed to create temporary directory"))?;
+    let input_path = dir.path().join("input.bin");
+    tokio::fs::write(&input_path, input)
+        .await
+        .map_err(|_| GatewayError::unprocessable("Failed to stage video input"))?;
+
+    inspect_video_staged(&input_path, config).await
+}
+
 async fn run_media_file_command(
     executable: &str,
     args: &[String],
@@ -880,6 +1345,88 @@ async fn run_media_file_command(
     Ok(output.stdout)
 }
 
+pub fn classify_pdf_stderr(stderr: &str, fallback: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("incorrect password")
+        || lower.contains("password")
+        || lower.contains("encrypted")
+    {
+        return "PDF_PASSWORD_REQUIRED: PDF document is password-protected".to_string();
+    }
+    let detail: String = stderr
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect();
+    if detail.is_empty() {
+        fallback.to_string()
+    } else {
+        detail
+    }
+}
+
+fn command_in_path(program: &str) -> bool {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if path.components().count() > 1 {
+        return path.is_file();
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(trimmed);
+        candidate.is_file()
+    })
+}
+
+fn detect_cjk_fonts() -> bool {
+    static CJK_FONTS_DETECTED: OnceLock<bool> = OnceLock::new();
+    *CJK_FONTS_DETECTED.get_or_init(|| {
+        const KNOWN_PATHS: &[&str] = &[
+            "/usr/share/fonts/opentype/noto",
+            "/usr/share/fonts/truetype/noto",
+            "/usr/share/fonts/noto-cjk",
+            "/usr/share/fonts/google-noto-cjk",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+        ];
+        if KNOWN_PATHS.iter().any(|p| Path::new(p).exists()) {
+            return true;
+        }
+        if command_in_path("fc-list") {
+            if let Ok(output) = std::process::Command::new("fc-list")
+                .args([":lang=zh", "family"])
+                .output()
+            {
+                if output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
+pub fn probe_media_environment(config: &ImgproxyConfig) -> serde_json::Value {
+    let lib_path = (!config.pdfium_library_path.is_empty()).then_some(config.pdfium_library_path.as_str());
+    serde_json::json!({
+        "pdfium_available": supacloud_image_core::pdf::is_pdfium_available(lib_path),
+        "pdftocairo_available": command_in_path(&config.pdf_renderer_path),
+        "pdfinfo_available": command_in_path(&config.pdf_info_path),
+        "ffmpeg_available": command_in_path(&config.ffmpeg_path),
+        "ffprobe_available": command_in_path(&config.ffprobe_path),
+        "heic_supported": true,
+        "gif_output_supported": true,
+        "cjk_fonts_detected": detect_cjk_fonts(),
+    })
+}
+
 async fn run_media_command(
     executable: &str,
     args: &[String],
@@ -911,18 +1458,23 @@ async fn run_media_command(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail: String = stderr
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(240)
-            .collect();
-        return Err(GatewayError::unprocessable(if detail.is_empty() {
-            unavailable_msg.to_string()
+        let msg = if unavailable_msg.contains("PDF") {
+            classify_pdf_stderr(&stderr, unavailable_msg)
         } else {
-            detail
-        }));
+            let detail: String = stderr
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(240)
+                .collect();
+            if detail.is_empty() {
+                unavailable_msg.to_string()
+            } else {
+                detail
+            }
+        };
+        return Err(GatewayError::unprocessable(msg));
     }
 
     if output.stdout.is_empty() {
@@ -934,6 +1486,53 @@ async fn run_media_command(
         ));
     }
     Ok(output.stdout)
+}
+
+async fn run_media_command_to_file(
+    executable: &str,
+    args: &[String],
+    timeout_ms: u64,
+    unavailable_msg: &str,
+) -> Result<(), GatewayError> {
+    let mut cmd = Command::new(executable);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let child = cmd
+        .spawn()
+        .map_err(|_| GatewayError::unprocessable(unavailable_msg))?;
+
+    let timeout = Duration::from_millis(timeout_ms.max(1_000));
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| GatewayError::unprocessable(unavailable_msg))?
+        .map_err(|_| GatewayError::unprocessable(unavailable_msg))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let msg = if unavailable_msg.contains("PDF") {
+            classify_pdf_stderr(&stderr, unavailable_msg)
+        } else {
+            let detail: String = stderr
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(240)
+                .collect();
+            if detail.is_empty() {
+                unavailable_msg.to_string()
+            } else {
+                detail
+            }
+        };
+        return Err(GatewayError::unprocessable(msg));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1017,5 +1616,42 @@ mod tests {
 
         let err2 = inspect_video(&[1, 2, 3], &config, &sem).await.unwrap_err();
         assert_eq!(err2.status.as_u16(), 422);
+    }
+
+    #[test]
+    fn parses_pdf_pages_spec_ranges_and_limits() {
+        assert_eq!(
+            parse_pdf_pages_spec("1-3, 5, 3", MAX_BATCH_PDF_PAGES).unwrap(),
+            vec![1, 2, 3, 5]
+        );
+        assert!(parse_pdf_pages_spec("", MAX_BATCH_PDF_PAGES).is_err());
+        assert!(parse_pdf_pages_spec("0", MAX_BATCH_PDF_PAGES).is_err());
+        assert!(parse_pdf_pages_spec("4-2", MAX_BATCH_PDF_PAGES).is_err());
+        assert!(parse_pdf_pages_spec("1-21", MAX_BATCH_PDF_PAGES).is_err());
+    }
+
+    #[test]
+    fn classifies_password_protected_pdf_stderr() {
+        assert_eq!(
+            classify_pdf_stderr("Command Line Error: Incorrect password", "PDF failed"),
+            "PDF_PASSWORD_REQUIRED: PDF document is password-protected"
+        );
+        assert_eq!(
+            classify_pdf_stderr("Syntax Error: Couldn't find trailer dictionary", "PDF failed"),
+            "Syntax Error: Couldn't find trailer dictionary"
+        );
+    }
+
+    #[test]
+    fn parses_video_seconds_spec_and_limits() {
+        assert_eq!(
+            parse_video_seconds_spec("0, 1.5, 10", MAX_BATCH_VIDEO_FRAMES).unwrap(),
+            vec![0.0, 1.5, 10.0]
+        );
+        assert!(parse_video_seconds_spec("", MAX_BATCH_VIDEO_FRAMES).is_err());
+        assert!(parse_video_seconds_spec("-1", MAX_BATCH_VIDEO_FRAMES).is_err());
+        assert!(parse_video_seconds_spec("1,,2", MAX_BATCH_VIDEO_FRAMES).is_err());
+        let too_many = (0..21).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        assert!(parse_video_seconds_spec(&too_many, MAX_BATCH_VIDEO_FRAMES).is_err());
     }
 }

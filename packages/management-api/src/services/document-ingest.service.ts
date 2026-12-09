@@ -11,6 +11,7 @@ import {
   hybridSearchService,
   type IndexSearchDocumentInput,
 } from "./hybrid-search.service";
+import { runPdfMetaTransform } from "./image-transform.service";
 import { detectMagicMime } from "./media-security-pipeline.service";
 import { StorageService } from "./storage.service";
 import { AppError, NotFoundError, ValidationError } from "../utils/errors";
@@ -379,6 +380,7 @@ export interface DocumentIngestDependencies {
     path: string,
   ) => Promise<{ bytes: Uint8Array; contentType?: string }>;
   pdftotextRunner?: (pdfBytes: Uint8Array) => Promise<string | null>;
+  pdfMetaInspector?: (pdfBytes: Uint8Array) => Promise<{ pages: number } | null>;
   ocrExtractor?: (input: {
     projectRef: string;
     bytes: Uint8Array;
@@ -398,6 +400,28 @@ export class DocumentIngestService {
 
   constructor(deps: DocumentIngestDependencies = {}) {
     this.deps = deps;
+  }
+
+  private async inspectPdfPages(bytes: Uint8Array): Promise<number | null> {
+    if (this.deps.pdfMetaInspector) {
+      const inspected = await this.deps.pdfMetaInspector(bytes).catch(() => null);
+      return inspected && Number.isInteger(inspected.pages) && inspected.pages >= 1
+        ? inspected.pages
+        : null;
+    }
+    try {
+      const res = await runPdfMetaTransform(bytes);
+      if (!res.ok) {
+        await res.body?.cancel();
+        return null;
+      }
+      const data = (await res.json()) as { pages?: unknown };
+      return typeof data.pages === "number" && Number.isInteger(data.pages) && data.pages >= 1
+        ? data.pages
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   private async getProjectOrThrow(projectRef: string): Promise<Project> {
@@ -482,9 +506,13 @@ export class DocumentIngestService {
       text = extracted.text;
       metadata["pptx_slides"] = extracted.slides;
     } else if (format === "pdf") {
-      const nativePdf = extractTextFromPdfBytes(bytes);
+      const [nativePdf, inspectedPages] = await Promise.all([
+        Promise.resolve(extractTextFromPdfBytes(bytes)),
+        this.inspectPdfPages(bytes),
+      ]);
       text = nativePdf.text;
       metadata["pages_estimate"] = nativePdf.pagesEstimate;
+      metadata["pages"] = inspectedPages ?? nativePdf.pagesEstimate;
       if (!text) {
         const pdftotext = this.deps.pdftotextRunner ?? runDefaultPdftotext;
         const fallback = await pdftotext(bytes);

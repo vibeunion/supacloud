@@ -7,6 +7,8 @@ import * as dbModule from "../../src/db";
 import { StorageService } from "../../src/services/storage.service";
 import { SignedStore, TusStore, type TusUpload } from "../../src/services/storage-store";
 import { storageVectorInternals } from "../../src/services/storage-vector.service";
+import { storagePostprocessService } from "../../src/services/storage-postprocess.service";
+import { transformResultCache } from "../../src/services/transform-cache.service";
 import { createClient } from "@supabase/supabase-js";
 
 const BASE = "http://localhost";
@@ -20,6 +22,7 @@ function request(path: string, init?: RequestInit) {
 beforeEach(() => {
   mockBuckets.clear();
   mockObjects.clear();
+  transformResultCache.clear();
   storageVectorInternals.resetMockStore();
   config.storageSigningSecret = "test-storage-signing-secret";
 
@@ -44,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   mockBuckets.clear();
   mockObjects.clear();
+  transformResultCache.clear();
 });
 
 describe("storageCompatRoutes supabase-js compatibility", () => {
@@ -832,6 +836,420 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
       infoSpy.mockRestore();
       verifySpy.mockRestore();
       rlsSpy.mockRestore();
+    }
+  });
+
+  test("renders Storage PDF objects via public, authenticated RLS, signed URLs, and caches results with 304 ETag", async () => {
+    mockBuckets.set("private-docs", {
+      id: "private-docs",
+      name: "private-docs",
+      public: false,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      file_size_limit: null,
+      allowed_mime_types: null,
+    });
+
+    const rlsSpy = spyOn(StorageRLS, "authorizeAction").mockImplementation(async (_ref, auth) => {
+      if (auth === "Bearer valid-user-jwt") return { permitted: true };
+      return { permitted: false, error: "Access Denied." };
+    });
+    const infoSpy = spyOn(StorageRLS, "getObjectInfo").mockResolvedValue({
+      id: "obj-pdf-1",
+      name: "invoice.pdf",
+      bucket_id: "private-docs",
+      content_type: "application/pdf",
+      version: "v-pdf-stable-1",
+      updated_at: "2026-12-09T00:00:00.000Z",
+    });
+    const downloadSpy = spyOn(StorageService, "getDownloadResponse").mockImplementation(async () =>
+      new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]), {
+        headers: { "Content-Type": "application/pdf" },
+      }),
+    );
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/media/pdf/meta")) {
+        return new Response(JSON.stringify({ pages: 4 }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Image-Engine": "supacloud-image/rust",
+          },
+        });
+      }
+      return new Response(new Uint8Array([0x52, 0x49, 0x46, 0x46]), {
+        status: 200,
+        headers: {
+          "Content-Type": "image/webp",
+          "X-PDF-Page-Count": "4",
+          "X-Image-Engine": "supacloud-image/rust",
+        },
+      });
+    });
+
+    try {
+      // 1. Unauthorized user is rejected before cache or Storage download
+      const denied = await request("/storage/v1/render/pdf/authenticated/private-docs/invoice.pdf?page=2&dpi=150&format=webp&maxWidth=800", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer wrong-jwt", origin: "https://app.example.com" },
+      });
+      expect(denied.status).toBe(403);
+      expect(downloadSpy).not.toHaveBeenCalled();
+
+      // 2. Authorized user renders page 2 -> cache MISS, exposes X-PDF-Page-Count
+      const first = await request("/storage/v1/render/pdf/authenticated/private-docs/invoice.pdf?page=2&dpi=150&format=webp&maxWidth=800", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt", origin: "https://app.example.com" },
+      });
+      expect(first.status).toBe(200);
+      expect(first.headers.get("content-type")).toBe("image/webp");
+      expect(first.headers.get("x-pdf-page-count")).toBe("4");
+      expect(first.headers.get("x-supacloud-transform-cache")).toBe("MISS");
+      expect(first.headers.get("access-control-expose-headers")).toContain("X-PDF-Page-Count");
+      const etag = first.headers.get("etag")!;
+      expect(etag).toBeTruthy();
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("page(1):dpi(150)");
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("/fit-in/800x0/");
+
+      // 3. Second request hits server-side transform cache without Storage download or image-gateway call
+      const second = await request("/storage/v1/render/pdf/authenticated/private-docs/invoice.pdf?page=2&dpi=150&format=webp&maxWidth=800", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(second.status).toBe(200);
+      expect(second.headers.get("x-supacloud-transform-cache")).toBe("HIT");
+      expect(second.headers.get("x-pdf-page-count")).toBe("4");
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // 4. Unauthorized user still gets 403 even when cache is warm!
+      const deniedWarm = await request("/storage/v1/render/pdf/authenticated/private-docs/invoice.pdf?page=2&dpi=150&format=webp&maxWidth=800", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer intruder-jwt" },
+      });
+      expect(deniedWarm.status).toBe(403);
+
+      // 5. Conditional GET with If-None-Match returns 304 without downloading
+      const notModified = await request("/storage/v1/render/pdf/authenticated/private-docs/invoice.pdf?page=2&dpi=150&format=webp&maxWidth=800", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt", "if-none-match": etag },
+      });
+      expect(notModified.status).toBe(304);
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+
+      // 6. Metadata route reuses warmed page count on invoice.pdf and caches MISS -> HIT on fresh object
+      const warmedMeta = await request("/storage/v1/render/pdf/meta/authenticated/private-docs/invoice.pdf", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(warmedMeta.status).toBe(200);
+      expect(warmedMeta.headers.get("x-pdf-page-count")).toBe("4");
+      expect(warmedMeta.headers.get("x-supacloud-transform-cache")).toBe("HIT");
+      expect(await warmedMeta.json()).toEqual({ pages: 4, format: "pdf", mime_type: "application/pdf" });
+
+      const meta1 = await request("/storage/v1/render/pdf/meta/authenticated/private-docs/meta-only.pdf", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(meta1.status).toBe(200);
+      expect(meta1.headers.get("x-pdf-page-count")).toBe("4");
+      expect(meta1.headers.get("x-supacloud-transform-cache")).toBe("MISS");
+
+      const meta2 = await request("/storage/v1/render/pdf/meta/authenticated/private-docs/meta-only.pdf", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(meta2.status).toBe(200);
+      expect(meta2.headers.get("x-supacloud-transform-cache")).toBe("HIT");
+
+      // 7. Signed URL + public bucket + render/image/* compatibility for PDFs
+      const signRes = await request("/storage/v1/object/sign/private-docs/invoice.pdf", {
+        method: "POST",
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt", "content-type": "application/json" },
+        body: JSON.stringify({ expiresIn: 60, transform: { page: 1, format: "webp", width: 400 } }),
+      });
+      expect(signRes.status).toBe(200);
+      const signed = await signRes.json() as { signedURL: string };
+      const signedPdfUrl = signed.signedURL.replace("/render/image/sign/", "/render/pdf/sign/");
+      const signedRes = await request(`/storage/v1${signedPdfUrl}`, {
+        headers: { apikey: "test-token" },
+      });
+      expect(signedRes.status).toBe(200);
+      expect(signedRes.headers.get("x-pdf-page-count")).toBe("4");
+
+      const publicRes = await request("/storage/v1/render/pdf/public/avatars/public-doc.pdf?page=1&format=webp", {
+        headers: { host: "localhost", apikey: "test-token" },
+      });
+      expect(publicRes.status).toBe(200);
+
+      const compatImageRouteRes = await request("/storage/v1/render/image/authenticated/private-docs/invoice.pdf?page=3&format=webp", {
+        headers: { host: "localhost", apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(compatImageRouteRes.status).toBe(200);
+      expect(compatImageRouteRes.headers.get("x-pdf-page-count")).toBe("4");
+    } finally {
+      fetchSpy.mockRestore();
+      downloadSpy.mockRestore();
+      infoSpy.mockRestore();
+      rlsSpy.mockRestore();
+    }
+  });
+
+  test("hardens image & PDF transforms: quarantine 423, signed transform binding, cache sharing, singleflight, info, and storage PDF batch", async () => {
+    const quarantineSpy = spyOn(storagePostprocessService, "isObjectQuarantined").mockImplementation(async (_ref, _bucket, path) =>
+      path === "folder/quarantined.png" ? { quarantined: true, reason: "Malicious payload" } : { quarantined: false },
+    );
+    const infoSpy = spyOn(StorageRLS, "getObjectInfo").mockImplementation(async (_ref, bucket, path) => {
+      if (path === "folder/oversized.png") {
+        return { id: "big-1", name: path, bucket_id: bucket, content_type: "image/png", size: 65 * 1024 * 1024, version: "v-big" };
+      }
+      if (path === "folder/batch.pdf") {
+        return { id: "pdf-batch-1", name: path, bucket_id: bucket, content_type: "application/pdf", size: 1024, version: "v-batch-1" };
+      }
+      return { id: "img-1", name: path, bucket_id: bucket, content_type: "image/png", size: 1024, version: "v-img-1" };
+    });
+
+    const page1Bytes = new Uint8Array([11, 22, 33]);
+    const page2Bytes = new Uint8Array([44, 55, 66]);
+    const downloadSpy = spyOn(StorageService, "getDownloadResponse").mockImplementation(async (_ref, _bucket, path) => {
+      if (path === "folder/batch.pdf") {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]), { headers: { "Content-Type": "application/pdf" } });
+      }
+      return new Response(new Uint8Array([1, 2, 3, 4]), { headers: { "Content-Type": "image/png" } });
+    });
+
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/media/pdf/pages")) {
+        return new Response(
+          JSON.stringify({
+            total_pages: 3,
+            dpi: 150,
+            content_type: "image/webp",
+            pages: [
+              { page: 1, content_type: "image/webp", byte_length: page1Bytes.byteLength, data_base64: Buffer.from(page1Bytes).toString("base64") },
+              { page: 2, content_type: "image/webp", byte_length: page2Bytes.byteLength, data_base64: Buffer.from(page2Bytes).toString("base64") },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json", "X-PDF-Page-Count": "3", "X-Image-Engine": "supacloud-image/rust" } },
+        );
+      }
+      if (url.includes("/meta/")) {
+        return new Response(JSON.stringify({ format: "png", width: 800, height: 600, orientation: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "X-Image-Engine": "supacloud-image/rust" },
+        });
+      }
+      const reqHeaders = new Headers(init?.headers);
+      if (url.includes("/filters:quality(80)/") && !url.includes("format(")) {
+        expect(reqHeaders.get("accept")).toBeNull();
+        return new Response(new Uint8Array([5, 6, 7]), {
+          status: 200,
+          headers: { "Content-Type": "image/png", "X-Image-Engine": "supacloud-image/rust" },
+        });
+      }
+      return new Response(new Uint8Array([8, 9, 10]), {
+        status: 200,
+        headers: { "Content-Type": "image/webp", "X-Image-Engine": "supacloud-image/rust" },
+      });
+    });
+
+    try {
+      // 1. Quarantine blocks /render/image/public/* with 423
+      const quarantined = await request("/storage/v1/render/image/public/avatars/folder/quarantined.png?width=64", {
+        headers: { apikey: "test-token" },
+      });
+      expect(quarantined.status).toBe(423);
+
+      // 2. Oversized > 64 MiB fails fast with 413 before downloading
+      const oversized = await request("/storage/v1/render/image/public/avatars/folder/oversized.png?width=64", {
+        headers: { apikey: "test-token" },
+      });
+      expect(oversized.status).toBe(413);
+      expect(downloadSpy).not.toHaveBeenCalled();
+
+      // 3. Signed transform URL enforces transform parameter binding & blocks raw downgrade
+      mockObjects.set("avatars/folder/cat.png", { metadata: { size: 4, mimetype: "image/png" }, updated: new Date().toISOString() });
+      const signRes = await request("/storage/v1/object/sign/avatars/folder/cat.png", {
+        method: "POST",
+        headers: { apikey: "test-token", "content-type": "application/json" },
+        body: JSON.stringify({ expiresIn: 60, transform: { width: 200, format: "webp" } }),
+      });
+      expect(signRes.status).toBe(200);
+      const { signedURL } = await signRes.json() as { signedURL: string };
+      expect(signedURL).toContain("/render/image/sign/");
+
+      const validSigned = await request(`/storage/v1${signedURL}`, { headers: { apikey: "test-token" } });
+      expect(validSigned.status).toBe(200);
+
+      const tamperedWidth = await request(`/storage/v1${signedURL.replace("width=200", "width=2000")}`, {
+        headers: { apikey: "test-token" },
+      });
+      expect(tamperedWidth.status).toBe(401);
+
+      const downgradedRaw = await request(`/storage/v1${signedURL.replace("/render/image/sign/", "/object/sign/").replace("&width=200&format=webp", "")}`, {
+        headers: { apikey: "test-token" },
+      });
+      expect(downgradedRaw.status).toBe(401);
+
+      // 4. Cache key ignores raw Accept differences & singleflight coalesces concurrent cold requests
+      downloadSpy.mockClear();
+      fetchSpy.mockClear();
+      const [c1, c2] = await Promise.all([
+        request("/storage/v1/render/image/public/avatars/folder/cat.png?width=300&smartcrop=true&blur=2&text=HI&gravity=north", {
+          headers: { apikey: "test-token", accept: "image/webp" },
+        }),
+        request("/storage/v1/render/image/public/avatars/folder/cat.png?width=300&smartcrop=true&blur=2&text=HI&gravity=north", {
+          headers: { apikey: "test-token", accept: "image/webp,image/png,*/*;q=0.8" },
+        }),
+      ]);
+      expect(c1.status).toBe(200);
+      expect(c2.status).toBe(200);
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // 5. format=origin preserves original Content-Type and omits Accept header upstream
+      const originRes = await request("/storage/v1/render/image/public/avatars/folder/cat.png?format=origin", {
+        headers: { apikey: "test-token", accept: "image/avif,image/webp" },
+      });
+      expect(originRes.status).toBe(200);
+      expect(originRes.headers.get("content-type")).toBe("image/png");
+
+      // 6. Image info endpoint caches metadata and returns 304 on If-None-Match
+      const info1 = await request("/storage/v1/render/image/info/public/avatars/folder/cat.png", {
+        headers: { apikey: "test-token" },
+      });
+      expect(info1.status).toBe(200);
+      expect(info1.headers.get("x-supacloud-transform-cache")).toBe("MISS");
+      expect(await info1.json()).toEqual({ format: "png", width: 800, height: 600, orientation: 1 });
+      const infoEtag = info1.headers.get("etag")!;
+
+      const info2 = await request("/storage/v1/render/image/info/public/avatars/folder/cat.png", {
+        headers: { apikey: "test-token" },
+      });
+      expect(info2.status).toBe(200);
+      expect(info2.headers.get("x-supacloud-transform-cache")).toBe("HIT");
+
+      const info304 = await request("/storage/v1/render/image/info/public/avatars/folder/cat.png", {
+        headers: { apikey: "test-token", "if-none-match": infoEtag },
+      });
+      expect(info304.status).toBe(304);
+
+      // 7. Storage-path PDF batch render downloads once and warms single-page cache
+      downloadSpy.mockClear();
+      fetchSpy.mockClear();
+      const batchRes = await request("/storage/v1/render/pdf/pages/public/avatars/folder/batch.pdf?pages=1-2&dpi=150&format=webp", {
+        headers: { apikey: "test-token" },
+      });
+      expect(batchRes.status).toBe(200);
+      expect(batchRes.headers.get("x-pdf-page-count")).toBe("3");
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+
+      const warmedPage1 = await request("/storage/v1/render/pdf/public/avatars/folder/batch.pdf?page=1&dpi=150&format=webp", {
+        headers: { apikey: "test-token" },
+      });
+      expect(warmedPage1.status).toBe(200);
+      expect(warmedPage1.headers.get("x-supacloud-transform-cache")).toBe("HIT");
+      expect(new Uint8Array(await warmedPage1.arrayBuffer())).toEqual(page1Bytes);
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+      downloadSpy.mockRestore();
+      infoSpy.mockRestore();
+      quarantineSpy.mockRestore();
+    }
+  });
+
+  test("renders Storage video metadata and frames with X-Video headers, caching, 304, private Cache-Control, and quarantine 423", async () => {
+    mockBuckets.set("private-videos", {
+      id: "private-videos",
+      name: "private-videos",
+      public: false,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      file_size_limit: null,
+      allowed_mime_types: null,
+    });
+    const quarantineSpy = spyOn(storagePostprocessService, "isObjectQuarantined").mockImplementation(async (_ref, _bucket, path) =>
+      path === "folder/quarantined.mp4" ? { quarantined: true, reason: "Suspended media" } : { quarantined: false },
+    );
+    const rlsSpy = spyOn(StorageRLS, "authorizeAction").mockImplementation(async (_ref, auth) =>
+      auth === "Bearer valid-user-jwt" ? { permitted: true } : { permitted: false, error: "Access Denied." },
+    );
+    const infoSpy = spyOn(StorageRLS, "getObjectInfo").mockImplementation(async (_ref, bucket, path) => {
+      if (path === "folder/not-video.png") {
+        return { id: "img-v1", name: path, bucket_id: bucket, content_type: "image/png", size: 256, version: "v-notvid" };
+      }
+      return { id: "vid-1", name: path, bucket_id: bucket, content_type: "video/mp4", size: 2048, version: "v-vid-1" };
+    });
+    const downloadSpy = spyOn(StorageService, "getDownloadResponse").mockImplementation(async () =>
+      new Response(new Uint8Array([0x00, 0x00, 0x00, 0x18]), { headers: { "Content-Type": "video/mp4" } }),
+    );
+    const frameBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x01]);
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/media/video/meta")) {
+        return new Response(
+          JSON.stringify({ width: 1280, height: 720, duration: 9.25, codec: "h264", format: "mp4" }),
+          { status: 200, headers: { "Content-Type": "application/json", "X-Image-Engine": "supacloud-image/rust" } },
+        );
+      }
+      if (url.includes("vts(2)")) {
+        return new Response(frameBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/webp",
+            "X-Video-Duration": "9.25",
+            "X-Video-Width": "1280",
+            "X-Video-Height": "720",
+            "X-Image-Engine": "supacloud-image/rust",
+          },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    try {
+      const quarantinedRes = await request("/storage/v1/render/video/frame/public/avatars/folder/quarantined.mp4", {
+        headers: { apikey: "test-token" },
+      });
+      expect(quarantinedRes.status).toBe(423);
+
+      const nonVideoRes = await request("/storage/v1/render/video/meta/public/avatars/folder/not-video.png", {
+        headers: { apikey: "test-token" },
+      });
+      expect(nonVideoRes.status).toBe(400);
+
+      const meta1 = await request("/storage/v1/render/video/meta/authenticated/private-videos/demo.mp4", {
+        headers: { apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(meta1.status).toBe(200);
+      expect(meta1.headers.get("cache-control")).toContain("private");
+      expect(meta1.headers.get("x-video-duration")).toBe("9.250");
+      expect(meta1.headers.get("x-video-width")).toBe("1280");
+      expect(meta1.headers.get("x-video-height")).toBe("720");
+      expect(await meta1.json()).toEqual({ width: 1280, height: 720, duration: 9.25, codec: "h264", format: "mp4" });
+
+      const meta2 = await request("/storage/v1/render/video/meta/authenticated/private-videos/demo.mp4", {
+        headers: { apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(meta2.status).toBe(200);
+      expect(meta2.headers.get("x-supacloud-transform-cache")).toBe("HIT");
+
+      const frame1 = await request("/storage/v1/render/video/frame/authenticated/private-videos/demo.mp4?second=2&maxWidth=640", {
+        headers: { apikey: "test-token", authorization: "Bearer valid-user-jwt" },
+      });
+      expect(frame1.status).toBe(200);
+      expect(frame1.headers.get("cache-control")).toContain("private");
+      expect(frame1.headers.get("content-type")).toBe("image/webp");
+      expect(frame1.headers.get("x-video-duration")).toBe("9.25");
+      const etag = frame1.headers.get("etag")!;
+
+      const frame304 = await request("/storage/v1/render/video/frame/authenticated/private-videos/demo.mp4?second=2&maxWidth=640", {
+        headers: { apikey: "test-token", authorization: "Bearer valid-user-jwt", "if-none-match": etag },
+      });
+      expect(frame304.status).toBe(304);
+      expect(frame304.headers.get("x-video-duration")).toBe("9.25");
+    } finally {
+      fetchSpy.mockRestore();
+      downloadSpy.mockRestore();
+      infoSpy.mockRestore();
+      rlsSpy.mockRestore();
+      quarantineSpy.mockRestore();
     }
   });
 

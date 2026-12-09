@@ -24,20 +24,27 @@ import { requireAdminAuth, requireProjectOrAdminAuth } from "../middleware/auth"
 import {
     buildImageTransformRequest,
     checkImageTransformHealth,
+    classifyPdfProcessingErrorCode,
+    type ImageTransformOperation,
     ImageTransformRequestError,
     imageTransformEtag,
     imageTransformOutputContentType,
     imageTransformUsesAccept,
+    parsePdfPagesSpec,
+    parseVideoSecondsSpec,
     PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL,
     resolveImageTransformMaxBytes,
-    runImageTransform,
     runImageTransformWithRequest,
     runPdfMetaTransform,
+    runPdfPagesTransform,
     runPdfPageTransform,
+    runVideoFramesTransform,
     runVideoFrameTransform,
     runVideoMetaTransform,
 } from "../services/image-transform.service";
-import { hasTransformQuery } from "./storage-compat.helpers";
+import { matchesIfNoneMatch, transformResultCache } from "../services/transform-cache.service";
+import { storagePostprocessService } from "../services/storage-postprocess.service";
+import { hasTransformQuery, resolveDownloadContentType } from "./storage-compat.helpers";
 
 const ErrorResponse = t.Object({ message: t.String() });
 const SuccessResponse = t.Object({ success: t.Boolean(), message: t.String() });
@@ -144,48 +151,259 @@ function buildPublicObjectUrl(request: Request, projectRef: string, bucket: stri
 
 async function ensureImageTransformAccess(request: Request, ref: string, bucket: string) {
     const logicalBucket = await StorageRLS.getLogicalBucket(ref, bucket, undefined, true).catch(() => null);
-    if (logicalBucket?.public === true) return undefined;
-    return await requireProjectOrAdminAuth(request, ref);
+    if (logicalBucket?.public === true) return { isPublic: true };
+    const authError = await requireProjectOrAdminAuth(request, ref);
+    return { isPublic: false, authError };
 }
 
 type TransformSource = { bytes: ArrayBuffer; contentType: string; version: string };
 
 class TransformSourceTooLargeError extends Error {}
 
+function extractNativeCacheableVersion(info: Record<string, unknown> | null): string | undefined {
+    const raw = info?.version || info?.etag || info?.updated_at || info?.id;
+    return raw ? String(raw) : undefined;
+}
+
 /**
  * Load the source image through the storage driver. Transform routes no longer
  * hand the image service a remote URL: private buckets need no anonymous
  * access and the service HTTP loader is not required.
  */
-async function loadTransformSource(ref: string, bucket: string, path: string): Promise<TransformSource | null> {
-    if (!isValidBucketName(bucket)) throw new Error("Invalid bucket name");
-    const normalizedPath = normalizeObjectPath(path);
-    if (!normalizedPath) throw new Error("Invalid object path");
+async function loadTransformSource(
+    ref: string,
+    bucket: string,
+    normalizedPath: string,
+    prefetchedInfo?: Record<string, unknown> | null,
+): Promise<TransformSource | null> {
+    const knownSize = Number(prefetchedInfo?.size ?? "");
+    if (Number.isFinite(knownSize) && knownSize > MAX_TRANSFORM_SOURCE_BYTES) {
+        throw new TransformSourceTooLargeError();
+    }
     const response = await StorageService.getDownloadResponse(ref, bucket, normalizedPath);
     if (!response) return null;
     const declaredLength = Number(response.headers.get("content-length") ?? "");
     if (Number.isFinite(declaredLength) && declaredLength > MAX_TRANSFORM_SOURCE_BYTES) {
+        await response.body?.cancel();
         throw new TransformSourceTooLargeError();
     }
     const bytes = await response.arrayBuffer();
     if (bytes.byteLength > MAX_TRANSFORM_SOURCE_BYTES) throw new TransformSourceTooLargeError();
-    const info = await StorageRLS.getObjectInfo(ref, bucket, normalizedPath, undefined, true).catch(() => null);
-    const version = String(info?.version || info?.etag || info?.updated_at || info?.id || normalizedPath);
-    return { bytes, contentType: response.headers.get("content-type") || "application/octet-stream", version };
+    const info = prefetchedInfo !== undefined
+        ? prefetchedInfo
+        : await StorageRLS.getObjectInfo(ref, bucket, normalizedPath, undefined, true).catch(() => null);
+    const version = String(
+        extractNativeCacheableVersion(info) || response.headers.get("etag") || normalizedPath,
+    );
+    return { bytes, contentType: resolveDownloadContentType(response, info), version };
 }
 
-async function resolveTransformSource(request: Request, ref: string, bucket: string, path: string | undefined) {
+async function resolveTransformAccessAndMeta(
+    request: Request,
+    ref: string,
+    bucket: string,
+    path: string | undefined,
+) {
     if (!path) return { error: status(400, { message: "Missing file path", code: "400" }) };
-    const authError = await ensureImageTransformAccess(request, ref, bucket);
-    if (authError) return { error: status(authError.status as 401 | 403, { message: authError.body.error, code: String(authError.status) }) };
+    if (!isValidBucketName(bucket)) return { error: status(400, { message: "Invalid bucket name", code: "400" }) };
+    const normalizedPath = normalizeObjectPath(path);
+    if (!normalizedPath) return { error: status(400, { message: "Invalid source path", code: "400" }) };
+
+    const access = await ensureImageTransformAccess(request, ref, bucket);
+    if (access.authError) {
+        return {
+            error: status(access.authError.status as 401 | 403, {
+                message: access.authError.body.error,
+                code: String(access.authError.status),
+            }),
+        };
+    }
+
+    const quarantine = await storagePostprocessService.isObjectQuarantined(ref, bucket, normalizedPath);
+    if (quarantine.quarantined) {
+        return { error: status(423, { message: quarantine.reason || "Object is quarantined", code: "423" }) };
+    }
+
+    const info = await StorageRLS.getObjectInfo(ref, bucket, normalizedPath, undefined, true).catch(() => null);
+    return {
+        normalizedPath,
+        isPublic: access.isPublic,
+        info,
+    };
+}
+
+async function serveNativeImageTransform(
+    request: Request,
+    ref: string,
+    bucket: string,
+    path: string | undefined,
+    query: Record<string, unknown>,
+    operation: ImageTransformOperation,
+    set: { headers: Record<string, string> },
+    unavailableMessage: string,
+) {
+    const resolved = await resolveTransformAccessAndMeta(request, ref, bucket, path);
+    if ("error" in resolved) return resolved.error;
+
+    const { normalizedPath, isPublic, info } = resolved;
+    const cacheControl = isPublic ? PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL : "private, max-age=3600";
+    const accept = request.headers.get("accept") || undefined;
+    const ifNoneMatch = request.headers.get("if-none-match") || undefined;
+    const cacheableVersion = extractNativeCacheableVersion(info);
+
+    let transformRequest: ReturnType<typeof buildImageTransformRequest>;
     try {
-        const source = await loadTransformSource(ref, bucket, path);
-        if (!source) return { error: status(404, { message: "Object not found", code: "404" }) };
-        return { source };
-    } catch (error) {
-        if (error instanceof TransformSourceTooLargeError) return { error: status(413, { message: "Image source too large", code: "413" }) };
-        if (error instanceof ProjectStorageError) return { error: status(error.statusCode, { message: error.message, code: error.code }) };
-        return { error: status(400, { message: "Invalid source path", code: "400" }) };
+        transformRequest = buildImageTransformRequest(query, operation, accept);
+    } catch (err: unknown) {
+        if (err instanceof ImageTransformRequestError) {
+            return status(400, { message: err.message, code: "400" });
+        }
+        return status(400, { message: "Invalid transform parameters", code: "400" });
+    }
+
+    if (cacheableVersion) {
+        const etag = imageTransformEtag(cacheableVersion, transformRequest);
+        const cacheKey = transformResultCache.buildKey([
+            "native-transform", ref, bucket, normalizedPath, cacheableVersion, transformRequest.path,
+        ]);
+        const cached = transformResultCache.get(cacheKey);
+        if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+            set.headers["ETag"] = etag;
+            set.headers["Cache-Control"] = cacheControl;
+            if (imageTransformUsesAccept(query)) set.headers["Vary"] = "Accept";
+            if (cached?.pdfPageCount) set.headers["X-PDF-Page-Count"] = cached.pdfPageCount;
+            if (cached?.videoDuration) set.headers["X-Video-Duration"] = cached.videoDuration;
+            if (cached?.videoWidth) set.headers["X-Video-Width"] = cached.videoWidth;
+            if (cached?.videoHeight) set.headers["X-Video-Height"] = cached.videoHeight;
+            set.headers["X-Image-Engine"] = cached?.imageEngine || "supacloud-image/rust";
+            return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+        }
+        if (cached) {
+            set.headers["Content-Type"] = cached.contentType;
+            set.headers["Cache-Control"] = cacheControl;
+            set.headers["ETag"] = cached.etag;
+            if (cached.vary) set.headers["Vary"] = cached.vary;
+            if (cached.pdfPageCount) set.headers["X-PDF-Page-Count"] = cached.pdfPageCount;
+            if (cached.videoDuration) set.headers["X-Video-Duration"] = cached.videoDuration;
+            if (cached.videoWidth) set.headers["X-Video-Width"] = cached.videoWidth;
+            if (cached.videoHeight) set.headers["X-Video-Height"] = cached.videoHeight;
+            set.headers["X-Image-Engine"] = cached.imageEngine;
+            set.headers["X-SupaCloud-Transform-Cache"] = "HIT";
+            return new Response(cached.bytes as unknown as BodyInit, { headers: set.headers as unknown as HeadersInit });
+        }
+    }
+
+    const coalesceKey = transformResultCache.buildKey([
+        "coalesce-native-transform", ref, bucket, normalizedPath, cacheableVersion || "latest", transformRequest.path,
+    ]);
+
+    try {
+        const outcome = await transformResultCache.coalesce(coalesceKey, async () => {
+            const source = await loadTransformSource(ref, bucket, normalizedPath, info);
+            if (!source) {
+                return { ok: false as const, statusCode: 404, message: "Object not found", code: "404" };
+            }
+            const { request: executedRequest, response: res } = await runImageTransformWithRequest(
+                query,
+                source,
+                operation,
+                { accept },
+            );
+            if (!res.ok) {
+                const errText = await res.text();
+                logger.error("Image transform failed:", { status: res.status, error: errText });
+                if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                    return {
+                        ok: false as const,
+                        statusCode: res.status,
+                        message: errText || "Image transform failed",
+                        code: classifyPdfProcessingErrorCode(errText, res.status),
+                    };
+                }
+                return { ok: false as const, statusCode: 502, message: "Image transform failed", code: "502" };
+            }
+
+            const contentType = imageTransformOutputContentType(res, executedRequest, source.contentType) || "image/webp";
+            const etag = imageTransformEtag(source.version, executedRequest);
+            const vary = imageTransformUsesAccept(query) ? "Accept" : undefined;
+            const pdfPageCount = res.headers.get("x-pdf-page-count") || undefined;
+            const videoDuration = res.headers.get("x-video-duration") || undefined;
+            const videoWidth = res.headers.get("x-video-width") || undefined;
+            const videoHeight = res.headers.get("x-video-height") || undefined;
+            const imageEngine = res.headers.get("x-image-engine") || "supacloud-image/rust";
+            const renderedBytes = new Uint8Array(await res.arrayBuffer());
+
+            const effectiveVersion = cacheableVersion || (source.version !== normalizedPath ? source.version : undefined);
+            let cacheStatus: "MISS" | "BYPASS" = "BYPASS";
+            if (effectiveVersion) {
+                const cacheKey = transformResultCache.buildKey([
+                    "native-transform", ref, bucket, normalizedPath, effectiveVersion, executedRequest.path,
+                ]);
+                transformResultCache.set(cacheKey, {
+                    bytes: renderedBytes,
+                    contentType,
+                    etag,
+                    vary,
+                    pdfPageCount,
+                    videoDuration,
+                    videoWidth,
+                    videoHeight,
+                    imageEngine,
+                });
+                cacheStatus = "MISS";
+            }
+
+            return {
+                ok: true as const,
+                bytes: renderedBytes,
+                contentType,
+                etag,
+                vary,
+                pdfPageCount,
+                videoDuration,
+                videoWidth,
+                videoHeight,
+                imageEngine,
+                cacheStatus,
+            };
+        });
+
+        if (!outcome.ok) {
+            return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502, {
+                message: outcome.message,
+                code: outcome.code,
+            });
+        }
+
+        if (matchesIfNoneMatch(ifNoneMatch, outcome.etag)) {
+            set.headers["ETag"] = outcome.etag;
+            set.headers["Cache-Control"] = cacheControl;
+            if (outcome.vary) set.headers["Vary"] = outcome.vary;
+            if (outcome.pdfPageCount) set.headers["X-PDF-Page-Count"] = outcome.pdfPageCount;
+            if (outcome.videoDuration) set.headers["X-Video-Duration"] = outcome.videoDuration;
+            if (outcome.videoWidth) set.headers["X-Video-Width"] = outcome.videoWidth;
+            if (outcome.videoHeight) set.headers["X-Video-Height"] = outcome.videoHeight;
+            set.headers["X-Image-Engine"] = outcome.imageEngine;
+            return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+        }
+
+        set.headers["Content-Type"] = outcome.contentType;
+        set.headers["Cache-Control"] = cacheControl;
+        set.headers["ETag"] = outcome.etag;
+        if (outcome.vary) set.headers["Vary"] = outcome.vary;
+        if (outcome.pdfPageCount) set.headers["X-PDF-Page-Count"] = outcome.pdfPageCount;
+        if (outcome.videoDuration) set.headers["X-Video-Duration"] = outcome.videoDuration;
+        if (outcome.videoWidth) set.headers["X-Video-Width"] = outcome.videoWidth;
+        if (outcome.videoHeight) set.headers["X-Video-Height"] = outcome.videoHeight;
+        set.headers["X-Image-Engine"] = outcome.imageEngine;
+        set.headers["X-SupaCloud-Transform-Cache"] = outcome.cacheStatus;
+        return new Response(outcome.bytes as unknown as BodyInit, { headers: set.headers as unknown as HeadersInit });
+    } catch (error: unknown) {
+        if (error instanceof TransformSourceTooLargeError) return status(413, { message: "Image source too large", code: "413" });
+        if (error instanceof ProjectStorageError) return status(error.statusCode, { message: error.message, code: error.code });
+        if (error instanceof ImageTransformRequestError) return status(400, { message: error.message, code: "400" });
+        logger.error("Image transform proxy failed");
+        return status(502, { message: unavailableMessage, code: "502" });
     }
 }
 
@@ -230,8 +448,14 @@ async function transformRawImageBytes(
             { accept },
         );
         if (!result.ok) {
-            await result.body?.cancel();
-            logger.error("Image transform failed:", { status: result.status });
+            const errText = await result.text();
+            logger.error("Image transform failed:", { status: result.status, error: errText });
+            if (result.status === 400 || result.status === 413 || result.status === 415 || result.status === 422) {
+                return status(result.status, {
+                    message: errText || "Image transform failed",
+                    code: classifyPdfProcessingErrorCode(errText, result.status),
+                });
+            }
             return status(502, { message: "Image transform failed", code: "502" });
         }
 
@@ -593,37 +817,16 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
     // Matches: GET /v1/storage/:ref/render/image/public/:bucket/*
     // This is the exact pattern that supabase-js SDK sends for .download(path, { transform })
     .get('/:ref/render/image/public/:bucket/*', { detail: { tags: ["storage"], summary: "Render a public image with transforms" } }, async ({ params, query, request, set }) => {
-        const bucket = params.bucket;
-        const resolved = await resolveTransformSource(request, params.ref, bucket, params['*']);
-        if ('error' in resolved) return resolved.error;
-
-        try {
-            const { request: transformRequest, response: res } = await runImageTransformWithRequest(
-                query as Record<string, unknown>,
-                resolved.source,
-                "standard",
-                { accept: request.headers.get("accept") || undefined },
-            );
-            if (!res.ok) {
-                await res.body?.cancel();
-                logger.error("Image transform failed:", { status: res.status });
-                return status(502, { message: "Image transform failed", code: "502" });
-            }
-
-            // Stream the processed image back to client with caching headers
-            set.headers['Content-Type'] = imageTransformOutputContentType(res, transformRequest, resolved.source.contentType) || "image/webp";
-            set.headers['Cache-Control'] = PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL;
-            set.headers['ETag'] = imageTransformEtag(resolved.source.version, transformRequest);
-            if (imageTransformUsesAccept(query as Record<string, unknown>)) set.headers['Vary'] = 'Accept';
-            set.headers['X-Image-Engine'] = res.headers.get('x-image-engine') || 'supacloud-image/rust';
-            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
-        } catch (err: unknown) {
-            if (err instanceof ImageTransformRequestError) {
-                return status(400, { message: err.message, code: "400" });
-            }
-            logger.error('Image transform proxy failed');
-            return status(502, { message: 'Image processing service unavailable', code: '502' });
-        }
+        return await serveNativeImageTransform(
+            request,
+            params.ref,
+            params.bucket,
+            params['*'],
+            query as Record<string, unknown>,
+            "auto",
+            set as { headers: Record<string, string> },
+            "Image processing service unavailable",
+        );
     })
 
     // POST /v1/storage/:ref/transform/pdf/meta
@@ -633,9 +836,12 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         if (!(body instanceof Uint8Array)) return body;
         try {
             const res = await runPdfMetaTransform(body);
-            if (res.status === 400 || res.status === 422) {
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
                 const message = await res.text();
-                return status(res.status, { message: message || "PDF processing error", code: String(res.status) });
+                return status(res.status, {
+                    message: message || "PDF processing error",
+                    code: classifyPdfProcessingErrorCode(message, res.status),
+                });
             }
             if (!res.ok) {
                 await res.body?.cancel();
@@ -651,32 +857,106 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         }
     })
 
-    // POST /v1/storage/:ref/transform/pdf/page/:page?dpi=120
-    // The page endpoint deliberately returns PNG so callers can feed it into OCR.
+    // POST /v1/storage/:ref/transform/pdf/page/:page?dpi=150&format=webp&maxWidth=1200
     .post('/:ref/transform/pdf/page/:page', { detail: { tags: ["storage"], summary: "Render an authenticated PDF page" } }, async ({ params, query, request, set }) => {
         const page = Number(params.page);
-        const dpi = query.dpi === undefined ? 120 : Number(query.dpi);
+        const rawQuery = query as Record<string, unknown>;
+        const rawDpi = rawQuery.dpi ?? rawQuery.pdf_dpi;
+        const dpi = rawDpi === undefined ? 150 : Number(rawDpi);
         if (!Number.isInteger(page) || page < 1 || !Number.isInteger(dpi) || dpi < 36 || dpi > 600) {
             return status(400, { message: "PDF page and dpi must be valid positive integers", code: "400" });
         }
         const body = await readPdfTransformBody(request, params.ref);
         if (!(body instanceof Uint8Array)) return body;
+
+        const imageQuery: Record<string, unknown> = { ...rawQuery };
+        delete imageQuery.dpi;
+        delete imageQuery.pdf_dpi;
+        delete imageQuery.page;
+
         try {
-            const res = await runPdfPageTransform(body, page, dpi);
-            if (res.status === 400 || res.status === 422) {
+            const accept = request.headers.get("accept") || undefined;
+            const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
+            const res = await runPdfPageTransform(body, page, dpi, transformRequest, accept);
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
                 const message = await res.text();
-                return status(res.status, { message: message || "PDF processing error", code: String(res.status) });
+                return status(res.status, {
+                    message: message || "PDF processing error",
+                    code: classifyPdfProcessingErrorCode(message, res.status),
+                });
             }
             if (!res.ok) {
                 await res.body?.cancel();
                 return status(502, { message: "PDF processing service unavailable", code: "502" });
             }
-            set.headers["Content-Type"] = "image/png";
+            set.headers["Content-Type"] = imageTransformOutputContentType(res, transformRequest, "image/webp") || "image/webp";
             set.headers["Cache-Control"] = "private, max-age=3600";
+            if (imageTransformUsesAccept(imageQuery)) set.headers["Vary"] = "Accept";
+            const pdfPageCount = res.headers.get("x-pdf-page-count");
+            if (pdfPageCount) set.headers["X-PDF-Page-Count"] = pdfPageCount;
             set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
-        } catch {
+        } catch (error: unknown) {
+            if (error instanceof ImageTransformRequestError) {
+                return status(400, { message: error.message, code: "400" });
+            }
             logger.error("PDF page rendering failed");
+            return status(502, { message: "PDF processing service unavailable", code: "502" });
+        }
+    })
+
+    // POST /v1/storage/:ref/transform/pdf/pages?pages=1-6&dpi=150&format=webp
+    .post('/:ref/transform/pdf/pages', { detail: { tags: ["storage"], summary: "Batch render multiple authenticated PDF pages in a single parse" } }, async ({ params, query, request, set }) => {
+        const rawQuery = query as Record<string, unknown>;
+        const pagesSpec = typeof rawQuery.pages === "string" ? rawQuery.pages : "";
+        const rawDpi = rawQuery.dpi ?? rawQuery.pdf_dpi;
+        const dpi = rawDpi === undefined ? 150 : Number(rawDpi);
+        if (!Number.isInteger(dpi) || dpi < 36 || dpi > 600) {
+            return status(400, { message: "PDF dpi must be an integer between 36 and 600", code: "400" });
+        }
+
+        try {
+            parsePdfPagesSpec(pagesSpec, 20);
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : "Invalid PDF pages specification";
+            return status(400, { message, code: "400" });
+        }
+
+        const body = await readPdfTransformBody(request, params.ref);
+        if (!(body instanceof Uint8Array)) return body;
+
+        const imageQuery: Record<string, unknown> = { ...rawQuery };
+        delete imageQuery.pages;
+        delete imageQuery.dpi;
+        delete imageQuery.pdf_dpi;
+        delete imageQuery.page;
+
+        try {
+            const accept = request.headers.get("accept") || undefined;
+            const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
+            const res = await runPdfPagesTransform(body, pagesSpec, dpi, transformRequest, accept);
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                const message = await res.text();
+                return status(res.status, {
+                    message: message || "PDF processing error",
+                    code: classifyPdfProcessingErrorCode(message, res.status),
+                });
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return status(502, { message: "PDF processing service unavailable", code: "502" });
+            }
+            set.headers["Content-Type"] = "application/json";
+            set.headers["Cache-Control"] = "private, no-store";
+            const pdfPageCount = res.headers.get("x-pdf-page-count");
+            if (pdfPageCount) set.headers["X-PDF-Page-Count"] = pdfPageCount;
+            set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
+            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
+        } catch (error: unknown) {
+            if (error instanceof ImageTransformRequestError) {
+                return status(400, { message: error.message, code: "400" });
+            }
+            logger.error("Batch PDF page rendering failed");
             return status(502, { message: "PDF processing service unavailable", code: "502" });
         }
     })
@@ -699,6 +979,10 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
             }
             set.headers["Content-Type"] = "application/json";
             set.headers["Cache-Control"] = "private, no-store";
+            for (const hdr of ["x-video-duration", "x-video-width", "x-video-height"] as const) {
+                const v = res.headers.get(hdr);
+                if (v) set.headers[hdr] = v;
+            }
             set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch {
@@ -709,7 +993,7 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
 
     // POST /v1/storage/:ref/transform/video/frame?second=0&width=640&format=webp
     // Extracts a video frame (defaults to second=0, the first-frame cover) via
-    // the standalone image service and optionally transforms it.
+    // the standalone image service and transforms it (defaults to webp or Accept-negotiated).
     .post('/:ref/transform/video/frame', { detail: { tags: ["storage"], summary: "Extract a video frame cover as an image" } }, async ({ params, query, request, set }) => {
         const rawQuery = query as Record<string, unknown>;
         const rawSecond = rawQuery.second ?? rawQuery.video_thumbnail_second ?? rawQuery.vts;
@@ -728,11 +1012,9 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         try {
             const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "video/mp4";
             const accept = request.headers.get("accept") || undefined;
-            const transformRequest = hasTransformQuery(imageQuery)
-                ? buildImageTransformRequest(imageQuery, "standard", accept)
-                : undefined;
+            const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
             const res = await runVideoFrameTransform(body, sourceContentType, second, transformRequest, accept);
-            if (res.status === 400 || res.status === 415 || res.status === 422) {
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
                 const message = await res.text();
                 return status(res.status, { message: message || "Video processing error", code: String(res.status) });
             }
@@ -740,11 +1022,13 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
                 await res.body?.cancel();
                 return status(502, { message: "Video processing service unavailable", code: "502" });
             }
-            set.headers["Content-Type"] = transformRequest
-                ? (imageTransformOutputContentType(res, transformRequest, "image/png") || "image/webp")
-                : (res.headers.get("Content-Type") || "image/png");
+            set.headers["Content-Type"] = imageTransformOutputContentType(res, transformRequest, "image/webp") || "image/webp";
             set.headers["Cache-Control"] = "private, max-age=3600";
-            if (transformRequest && imageTransformUsesAccept(imageQuery)) set.headers["Vary"] = "Accept";
+            if (imageTransformUsesAccept(imageQuery)) set.headers["Vary"] = "Accept";
+            for (const hdr of ["x-video-duration", "x-video-width", "x-video-height"] as const) {
+                const v = res.headers.get(hdr);
+                if (v) set.headers[hdr] = v;
+            }
             set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch (error: unknown) {
@@ -752,6 +1036,55 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
                 return status(400, { message: error.message, code: "400" });
             }
             logger.error("Video frame extraction failed");
+            return status(502, { message: "Video processing service unavailable", code: "502" });
+        }
+    })
+
+    // POST /v1/storage/:ref/transform/video/frames?seconds=0,5,10&format=webp&maxWidth=640
+    .post('/:ref/transform/video/frames', { detail: { tags: ["storage"], summary: "Batch extract multiple video frames in a single upload" } }, async ({ params, query, request, set }) => {
+        const rawQuery = query as Record<string, unknown>;
+        const secondsSpec = typeof rawQuery.seconds === "string" ? rawQuery.seconds : "";
+        try {
+            parseVideoSecondsSpec(secondsSpec, 20);
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : "Invalid video seconds specification";
+            return status(400, { message, code: "400" });
+        }
+        const body = await readVideoTransformBody(request, params.ref);
+        if (!(body instanceof Uint8Array)) return body;
+
+        const imageQuery: Record<string, unknown> = { ...rawQuery };
+        delete imageQuery.seconds;
+        delete imageQuery.second;
+        delete imageQuery.video_thumbnail_second;
+        delete imageQuery.vts;
+
+        try {
+            const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "video/mp4";
+            const accept = request.headers.get("accept") || undefined;
+            const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
+            const res = await runVideoFramesTransform(body, sourceContentType, secondsSpec, transformRequest, accept);
+            if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                const message = await res.text();
+                return status(res.status, { message: message || "Video processing error", code: String(res.status) });
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return status(502, { message: "Video processing service unavailable", code: "502" });
+            }
+            set.headers["Content-Type"] = "application/json";
+            set.headers["Cache-Control"] = "private, no-store";
+            for (const hdr of ["x-video-duration", "x-video-width", "x-video-height"] as const) {
+                const v = res.headers.get(hdr);
+                if (v) set.headers[hdr] = v;
+            }
+            set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
+            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
+        } catch (error: unknown) {
+            if (error instanceof ImageTransformRequestError) {
+                return status(400, { message: error.message, code: "400" });
+            }
+            logger.error("Batch video frame extraction failed");
             return status(502, { message: "Video processing service unavailable", code: "502" });
         }
     })
@@ -772,116 +1105,151 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
     // Smart Crop: focus-point aware crop
     // GET /v1/storage/:ref/transform/smartcrop/:bucket/*?width=300&height=300
     .get('/:ref/transform/smartcrop/:bucket/*', { detail: { tags: ["storage"], summary: "Smart crop an image with focus detection" } }, async ({ params, query, request, set }) => {
-        const resolved = await resolveTransformSource(request, params.ref, params.bucket, params['*']);
-        if ('error' in resolved) return resolved.error;
-        try {
-            const transformQuery = { ...query, width: query.width || 300, height: query.height || 300, smartcrop: true };
-            const { request: transformRequest, response: res } = await runImageTransformWithRequest(
-                transformQuery,
-                resolved.source,
-                "smartcrop",
-                { accept: request.headers.get("accept") || undefined },
-            );
-            if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imageTransformOutputContentType(
-                res,
-                transformRequest,
-                resolved.source.contentType,
-            ) || 'image/webp';
-            set.headers['Cache-Control'] = PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL;
-            set.headers['ETag'] = imageTransformEtag(resolved.source.version, transformRequest);
-            if (imageTransformUsesAccept(transformQuery)) set.headers['Vary'] = 'Accept';
-            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
-        } catch (err: unknown) {
-            if (err instanceof ImageTransformRequestError) {
-                return status(400, { message: err.message, code: "400" });
-            }
-            return status(502, { message: 'Smartcrop service unavailable', code: '502' });
-        }
+        const transformQuery = { ...query, width: query.width || 300, height: query.height || 300, smartcrop: true };
+        return await serveNativeImageTransform(
+            request,
+            params.ref,
+            params.bucket,
+            params['*'],
+            transformQuery,
+            "smartcrop",
+            set as { headers: Record<string, string> },
+            "Smartcrop service unavailable",
+        );
     })
 
     // Watermark: overlay text or image watermark
     // GET /v1/storage/:ref/transform/watermark/:bucket/*?text=ACME&font=sans&opacity=0.5
     .get('/:ref/transform/watermark/:bucket/*', { detail: { tags: ["storage"], summary: "Apply watermark to an image" } }, async ({ params, query, request, set }) => {
-        const resolved = await resolveTransformSource(request, params.ref, params.bucket, params['*']);
-        if ('error' in resolved) return resolved.error;
-        try {
-            const transformQuery = {
-                ...query,
-                text: query.text || 'SupaCloud',
-                font: query.font || 'sans bold 14',
-                opacity: query.opacity || 0.3,
-                quality: query.quality || 85,
-            };
-            const { request: transformRequest, response: res } = await runImageTransformWithRequest(
-                transformQuery,
-                resolved.source,
-                "watermark",
-                { accept: request.headers.get("accept") || undefined },
-            );
-            if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imageTransformOutputContentType(
-                res,
-                transformRequest,
-                resolved.source.contentType,
-            ) || 'image/webp';
-            set.headers['Cache-Control'] = PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL;
-            set.headers['ETag'] = imageTransformEtag(resolved.source.version, transformRequest);
-            if (imageTransformUsesAccept(transformQuery)) set.headers['Vary'] = 'Accept';
-            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
-        } catch (err: unknown) {
-            if (err instanceof ImageTransformRequestError) {
-                return status(400, { message: err.message, code: "400" });
-            }
-            return status(502, { message: 'Watermark service unavailable', code: '502' });
-        }
+        const transformQuery = {
+            ...query,
+            text: query.text || 'SupaCloud',
+            font: query.font || 'sans bold 14',
+            opacity: query.opacity || 0.3,
+            quality: query.quality || 85,
+        };
+        return await serveNativeImageTransform(
+            request,
+            params.ref,
+            params.bucket,
+            params['*'],
+            transformQuery,
+            "watermark",
+            set as { headers: Record<string, string> },
+            "Watermark service unavailable",
+        );
     })
 
     // Blur: apply gaussian blur (useful for placeholder images / LQIP)
     // GET /v1/storage/:ref/transform/blur/:bucket/*?sigma=10&width=20
     .get('/:ref/transform/blur/:bucket/*', { detail: { tags: ["storage"], summary: "Apply gaussian blur to an image" } }, async ({ params, query, request, set }) => {
-        const resolved = await resolveTransformSource(request, params.ref, params.bucket, params['*']);
-        if ('error' in resolved) return resolved.error;
-        try {
-            const transformQuery = {
-                ...query,
-                sigma: query.sigma || 10,
-                quality: query.quality || 60,
-            };
-            const { request: transformRequest, response: res } = await runImageTransformWithRequest(
-                transformQuery,
-                resolved.source,
-                "blur",
-                { accept: request.headers.get("accept") || undefined },
-            );
-            if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imageTransformOutputContentType(
-                res,
-                transformRequest,
-                resolved.source.contentType,
-            ) || 'image/webp';
-            set.headers['Cache-Control'] = PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL;
-            set.headers['ETag'] = imageTransformEtag(resolved.source.version, transformRequest);
-            if (imageTransformUsesAccept(transformQuery)) set.headers['Vary'] = 'Accept';
-            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
-        } catch (err: unknown) {
-            if (err instanceof ImageTransformRequestError) {
-                return status(400, { message: err.message, code: "400" });
-            }
-            return status(502, { message: 'Blur service unavailable', code: '502' });
-        }
+        const transformQuery = {
+            ...query,
+            sigma: query.sigma || 10,
+            quality: query.quality || 60,
+        };
+        return await serveNativeImageTransform(
+            request,
+            params.ref,
+            params.bucket,
+            params['*'],
+            transformQuery,
+            "blur",
+            set as { headers: Record<string, string> },
+            "Blur service unavailable",
+        );
     })
 
     // Image Info: extract metadata (dimensions, EXIF, color space) without downloading full image
     // GET /v1/storage/:ref/transform/info/:bucket/*
-    .get('/:ref/transform/info/:bucket/*', { detail: { tags: ["storage"], summary: "Get image metadata and dimensions" } }, async ({ params, request, query }) => {
-        const resolved = await resolveTransformSource(request, params.ref, params.bucket, params['*']);
+    .get('/:ref/transform/info/:bucket/*', { detail: { tags: ["storage"], summary: "Get image metadata and dimensions" } }, async ({ params, request, query, set }) => {
+        const resolved = await resolveTransformAccessAndMeta(request, params.ref, params.bucket, params['*']);
         if ('error' in resolved) return resolved.error;
+        const { normalizedPath, isPublic, info } = resolved;
+        const cacheControl = isPublic ? PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL : "private, max-age=3600";
+        const cacheableVersion = extractNativeCacheableVersion(info);
+        const ifNoneMatch = request.headers.get("if-none-match") || undefined;
+
+        if (cacheableVersion) {
+            const infoKey = transformResultCache.buildKey([
+                "native-image-info", params.ref, params.bucket, normalizedPath, cacheableVersion,
+            ]);
+            const infoEtag = `"supacloud-image-info-${infoKey.slice(0, 32)}"`;
+            if (matchesIfNoneMatch(ifNoneMatch, infoEtag)) {
+                const cached = transformResultCache.getImageInfo(infoKey);
+                set.headers["ETag"] = infoEtag;
+                set.headers["Cache-Control"] = cacheControl;
+                set.headers["X-Image-Engine"] = cached?.imageEngine || "supacloud-image/rust";
+                return new Response(null, { status: 304, headers: set.headers as unknown as HeadersInit });
+            }
+            const cached = transformResultCache.getImageInfo(infoKey);
+            if (cached) {
+                set.headers["Content-Type"] = "application/json";
+                set.headers["Cache-Control"] = cacheControl;
+                set.headers["ETag"] = cached.etag;
+                set.headers["X-Image-Engine"] = cached.imageEngine;
+                set.headers["X-SupaCloud-Transform-Cache"] = "HIT";
+                return new Response(JSON.stringify(cached.info), { headers: set.headers as unknown as HeadersInit });
+            }
+        }
+
+        const coalesceKey = transformResultCache.buildKey([
+            "coalesce-native-image-info", params.ref, params.bucket, normalizedPath, cacheableVersion || "latest",
+        ]);
         try {
-            const res = await runImageTransform(query as Record<string, unknown>, resolved.source, "info");
-            if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            return res.json();
+            const outcome = await transformResultCache.coalesce(coalesceKey, async () => {
+                const source = await loadTransformSource(params.ref, params.bucket, normalizedPath, info);
+                if (!source) {
+                    return { ok: false as const, statusCode: 404, message: "Object not found", code: "404" };
+                }
+                const { response: res } = await runImageTransformWithRequest(
+                    query as Record<string, unknown>,
+                    source,
+                    "info",
+                );
+                if (!res.ok) {
+                    const errText = await res.text();
+                    if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
+                        return {
+                            ok: false as const,
+                            statusCode: res.status,
+                            message: errText || "Image info failed",
+                            code: classifyPdfProcessingErrorCode(errText, res.status),
+                        };
+                    }
+                    return { ok: false as const, statusCode: 502, message: "Image transform failed", code: "502" };
+                }
+                const payload = await res.json() as Record<string, unknown>;
+                const imageEngine = res.headers.get("x-image-engine") || "supacloud-image/rust";
+                const effectiveVersion = cacheableVersion || (source.version !== normalizedPath ? source.version : undefined);
+                let infoEtag: string | undefined;
+                let cacheStatus: "MISS" | "BYPASS" = "BYPASS";
+                if (effectiveVersion) {
+                    const infoKey = transformResultCache.buildKey([
+                        "native-image-info", params.ref, params.bucket, normalizedPath, effectiveVersion,
+                    ]);
+                    infoEtag = `"supacloud-image-info-${infoKey.slice(0, 32)}"`;
+                    transformResultCache.setImageInfo(infoKey, { info: payload, etag: infoEtag, imageEngine });
+                    cacheStatus = "MISS";
+                }
+                return { ok: true as const, info: payload, etag: infoEtag, imageEngine, cacheStatus };
+            });
+
+            if (!outcome.ok) {
+                return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502, {
+                    message: outcome.message,
+                    code: outcome.code,
+                });
+            }
+            set.headers["Content-Type"] = "application/json";
+            set.headers["Cache-Control"] = cacheControl;
+            if (outcome.etag) set.headers["ETag"] = outcome.etag;
+            set.headers["X-Image-Engine"] = outcome.imageEngine;
+            set.headers["X-SupaCloud-Transform-Cache"] = outcome.cacheStatus;
+            return new Response(JSON.stringify(outcome.info), { headers: set.headers as unknown as HeadersInit });
         } catch (err: unknown) {
+            if (err instanceof TransformSourceTooLargeError) return status(413, { message: "Image source too large", code: "413" });
+            if (err instanceof ProjectStorageError) return status(err.statusCode, { message: err.message, code: err.code });
             if (err instanceof ImageTransformRequestError) {
                 return status(400, { message: err.message, code: "400" });
             }
@@ -892,36 +1260,21 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
     // Thumbnail: generate a small, fast thumbnail (great for file browsers / galleries)
     // GET /v1/storage/:ref/transform/thumbnail/:bucket/*?width=150
     .get('/:ref/transform/thumbnail/:bucket/*', { detail: { tags: ["storage"], summary: "Generate a thumbnail for an image" } }, async ({ params, query, request, set }) => {
-        const resolved = await resolveTransformSource(request, params.ref, params.bucket, params['*']);
-        if ('error' in resolved) return resolved.error;
-        try {
-            const transformQuery = {
-                ...query,
-                width: query.width || 150,
-                quality: query.quality || 70,
-            };
-            const { request: transformRequest, response: res } = await runImageTransformWithRequest(
-                transformQuery,
-                resolved.source,
-                "thumbnail",
-                { accept: request.headers.get("accept") || undefined },
-            );
-            if (!res.ok) { await res.body?.cancel(); return status(502, { message: 'Image transform failed', code: '502' }); }
-            set.headers['Content-Type'] = imageTransformOutputContentType(
-                res,
-                transformRequest,
-                resolved.source.contentType,
-            ) || 'image/webp';
-            set.headers['Cache-Control'] = PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL;
-            set.headers['ETag'] = imageTransformEtag(resolved.source.version, transformRequest);
-            if (imageTransformUsesAccept(transformQuery)) set.headers['Vary'] = 'Accept';
-            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
-        } catch (err: unknown) {
-            if (err instanceof ImageTransformRequestError) {
-                return status(400, { message: err.message, code: "400" });
-            }
-            return status(502, { message: 'Thumbnail service unavailable', code: '502' });
-        }
+        const transformQuery = {
+            ...query,
+            width: query.width || 150,
+            quality: query.quality || 70,
+        };
+        return await serveNativeImageTransform(
+            request,
+            params.ref,
+            params.bucket,
+            params['*'],
+            transformQuery,
+            "thumbnail",
+            set as { headers: Record<string, string> },
+            "Thumbnail service unavailable",
+        );
     })
 
     // Health check for the native image service
@@ -929,8 +1282,19 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         try {
             const res = await checkImageTransformHealth();
             if (!res.ok) return { status: 'unhealthy', statusCode: res.status };
-            const payload = await res.json().catch(() => ({})) as { engine?: string };
-            return { status: 'healthy', engine: payload.engine || 'supacloud-image/rust' };
+            const payload = await res.json().catch(() => ({})) as {
+                engine?: string;
+                capabilities?: Record<string, unknown>;
+                features?: Record<string, unknown>;
+                media?: Record<string, unknown>;
+            };
+            return {
+                status: 'healthy',
+                engine: payload.engine || 'supacloud-image/rust',
+                ...(payload.capabilities ? { capabilities: payload.capabilities } : {}),
+                ...(payload.features ? { features: payload.features } : {}),
+                ...(payload.media ? { media: payload.media } : {}),
+            };
         } catch (err: unknown) {
             logger.warn(`[Storage] Image service health check failed: ${(err as Error).message}`);
             return { status: 'unreachable', message: 'Cannot connect to image transform service' };
