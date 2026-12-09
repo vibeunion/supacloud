@@ -763,7 +763,7 @@ jobs:
           node "$GITHUB_WORKSPACE/.github/scripts/publish-npm-package.mjs"
 
       - name: Download Realtime cores for the npm package
-        if: ${{ needs.stage-supacloud-lite-realtime-cores.result == 'success' }}
+        if: ${{ !cancelled() && needs.stage-supacloud-lite-realtime-cores.result == 'success' && (needs.release-please.outputs.supacloud_lite_released == 'true' || inputs.recover_npm == true) }}
         uses: actions/download-artifact@v8
         with:
           pattern: supacloud-lite-realtime-core-*
