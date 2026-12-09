@@ -4,11 +4,17 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { realpathSync } from "node:fs";
-import { cliToolResultIsError, runCli } from "./shared/cli";
+import { cliToolResultIsError, parseAdminCliArgs, runCli } from "./shared/cli";
 import { findAdminProjectRoot, resolveSupaCloudContext, type ResolvedContext } from "./shared/context";
-import { parseGlobalAdminOptions } from "./shared/global-options";
+import { parseGlobalAdminOptions, normalizeEnvironmentName } from "./shared/global-options";
 import { registerAdminAuthTools, runAdminLoginAction } from "./shared/tools/admin-auth-tools";
-import { authorizeExecution, validateExecutionPolicyCoverage } from "./shared/execution-policy";
+import { registerAdminHostTools } from "./shared/tools/admin-host-tools";
+import {
+    authorizeExecution,
+    executionMode,
+    resolveProductionConfirmationTarget,
+    validateExecutionPolicyCoverage,
+} from "./shared/execution-policy";
 import { HttpTransport } from "./shared/transports/http";
 import { SshTransport } from "./shared/transports/ssh";
 import { registerSshTools } from "./shared/tools/ssh-tools";
@@ -67,7 +73,7 @@ function registerUnavailableAdminTools(tools: ToolMap): void {
     tools.platform = unavailableTool(schemas.platform,
         "⚠️ Platform commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
     tools.ssh = unavailableTool(schemas.ssh,
-        "⚠️ SSH commands require SUPACLOUD_HOST, SSH credentials, and SUPACLOUD_SSH_HOST_FINGERPRINT.");
+        "⚠️ SSH commands require SUPACLOUD_HOST (or `supacloud-admin host add`), SSH credentials, and SUPACLOUD_SSH_HOST_FINGERPRINT.");
     tools.gateway = unavailableTool(schemas.gateway,
         "⚠️ Gateway / Caddy commands require admin login. Run `supacloud-admin login` (or set SUPACLOUD_API_URL and SUPACLOUD_API_TOKEN).");
     tools.frontend = unavailableTool(schemas.frontend,
@@ -102,6 +108,7 @@ AUTHENTICATION
   supacloud-admin login [--url https://studio.example.com] [--device] [--token-stdin]
   supacloud-admin whoami [--all]
   supacloud-admin logout [--all]
+  supacloud-admin host <add|list|use|remove>
   supacloud-admin completion <bash|zsh|fish>
 
 EXPECTED CONTEXT
@@ -209,6 +216,7 @@ export function createAdminTools(
         activeContext: context,
         selectedEnvironment,
     })));
+    Object.assign(tools, captureTools((server) => registerAdminHostTools(server, { env: authEnv })));
     Object.assign(tools, captureTools((server) => registerAdminCompletionTools(server)));
 
     registerUnavailableAdminTools(tools);
@@ -325,6 +333,56 @@ export function canPromptAdminInteractively(input: {
     return ADMIN_INTERACTIVE_COMMANDS.has(input.args[0] ?? "");
 }
 
+export function canPromptAdminEnvironmentSelect(input: {
+    args: string[];
+    isTty: boolean;
+    env: NodeJS.ProcessEnv;
+    context: ResolvedContext;
+}): boolean {
+    if (!input.isTty) return false;
+    if (input.env.CI?.trim()) return false;
+    if (input.context.source !== "auth_store" || input.context.environment || input.context.readOnly) {
+        return false;
+    }
+    if (input.args.length === 0) return false;
+    if (input.args.includes("--help") || input.args.includes("-h") || input.args.includes("--version")) {
+        return false;
+    }
+    if (requestsJsonOutput(input.args)) return false;
+    return true;
+}
+
+export function canPromptAdminProductionConfirm(input: {
+    args: string[];
+    isTty: boolean;
+    env: NodeJS.ProcessEnv;
+    context: ResolvedContext;
+    confirmProduction?: string;
+}): boolean {
+    if (!input.isTty) return false;
+    if (input.env.CI?.trim()) return false;
+    if (!input.context.production || input.context.readOnly) return false;
+    if (input.confirmProduction) return false;
+    if (input.args.length === 0) return false;
+    if (input.args.includes("--help") || input.args.includes("-h") || input.args.includes("--version")) {
+        return false;
+    }
+    if (requestsJsonOutput(input.args)) return false;
+    return true;
+}
+
+async function promptAdminStderrLine(question: string): Promise<string> {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+        const answer = await new Promise<string>((resolvePrompt) => {
+            rl.question(question, (value) => resolvePrompt(value));
+        });
+        return answer.trim();
+    } finally {
+        rl.close();
+    }
+}
+
 async function confirmAdminStderrPrompt(question: string): Promise<boolean> {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     try {
@@ -350,7 +408,7 @@ async function main() {
     let context = resolveSupaCloudContext(process.env, contextDirectory, {
         environmentName: globalOptions.environmentName,
         envFile: globalOptions.envFile,
-        allowMissingEnvironment: ["login", "logout"].includes(args[0] ?? ""),
+        allowMissingEnvironment: ["login", "logout", "host"].includes(args[0] ?? ""),
     });
     if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
         printHelp(context);
@@ -385,8 +443,61 @@ async function main() {
         }
     }
 
-    const cliTools = createAdminTools(context, globalOptions.confirmProduction, globalOptions.environmentName, process.env);
-    if (args.length === 1 && args[0] !== "completion" && cliTools[args[0]]) {
+    let confirmProduction = globalOptions.confirmProduction;
+    let cliTools = createAdminTools(context, confirmProduction, globalOptions.environmentName, process.env);
+    const isInteractiveTty = Boolean(process.stdin.isTTY && process.stderr.isTTY);
+    if (canPromptAdminEnvironmentSelect({
+        args,
+        isTty: isInteractiveTty,
+        env: process.env,
+        context,
+    })) {
+        const targetTool = cliTools[args[0] ?? ""];
+        if (targetTool) {
+            const parsedArgs = parseAdminCliArgs(args[0]!, targetTool, args);
+            const actionName = typeof parsedArgs.action === "string" ? parsedArgs.action : "";
+            if (actionName && executionMode(args[0]!, actionName, parsedArgs) === "write") {
+                const typedEnv = await promptAdminStderrLine(
+                    `No environment is bound to this admin session.\nSelect target environment for ${args[0]}.${actionName} [test/staging/production] (or press Enter to cancel): `,
+                );
+                if (typedEnv) {
+                    const selectedEnv = normalizeEnvironmentName(typedEnv);
+                    context = {
+                        ...context,
+                        environment: selectedEnv,
+                        production: selectedEnv === "production",
+                    };
+                    cliTools = createAdminTools(context, confirmProduction, globalOptions.environmentName, process.env);
+                }
+            }
+        }
+    }
+    if (canPromptAdminProductionConfirm({
+        args,
+        isTty: isInteractiveTty,
+        env: process.env,
+        context,
+        confirmProduction,
+    })) {
+        const targetTool = cliTools[args[0] ?? ""];
+        if (targetTool) {
+            const parsedArgs = parseAdminCliArgs(args[0]!, targetTool, args);
+            const expectedTarget = resolveProductionConfirmationTarget(args[0]!, parsedArgs, context);
+            if (expectedTarget) {
+                const actionLabel = typeof parsedArgs.action === "string" && parsedArgs.action
+                    ? `${args[0]}.${parsedArgs.action}`
+                    : args[0];
+                const typed = await promptAdminStderrLine(
+                    `Production write (${actionLabel}) targets '${expectedTarget}'.\nType '${expectedTarget}' to confirm (or press Enter to cancel): `,
+                );
+                if (typed === expectedTarget) {
+                    confirmProduction = typed;
+                    cliTools = createAdminTools(context, confirmProduction, globalOptions.environmentName, process.env);
+                }
+            }
+        }
+    }
+    if (args.length === 1 && !["completion", "host"].includes(args[0]) && cliTools[args[0]]) {
         const toolResponse = await cliTools[args[0]].callback({});
         if (toolResponse?.content && Array.isArray(toolResponse.content)) {
             for (const chunk of toolResponse.content) {

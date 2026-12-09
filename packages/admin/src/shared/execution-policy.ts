@@ -44,6 +44,9 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     completion: {
         local: ["bash", "zsh", "fish"],
     },
+    host: {
+        local: ["add", "list", "use", "remove"],
+    },
 };
 
 const DYNAMIC_ACTION_FIELDS: Record<string, string> = {
@@ -210,6 +213,26 @@ function assertKnownMode(
 ): void {
     if (!mode && (context.production || context.readOnly)) {
         throw new Error(`Execution policy has no classification for ${moduleName}.${action}`);
+    }
+}
+
+export function resolveProductionConfirmationTarget(
+    moduleName: string,
+    args: Record<string, unknown>,
+    context: ResolvedContext,
+): string | null {
+    if (!context.production || context.readOnly || !context.environment) return null;
+    const action = typeof args.action === "string" ? args.action : "";
+    if (!action) return null;
+    const mode = executionMode(moduleName, action, args);
+    if (mode !== "write") return null;
+    const projectRef = requestedProjectRef(moduleName, action, args);
+    if (projectRef && context.projectRef && projectRef !== context.projectRef) return null;
+    if (requiresProjectRef(moduleName, action) && !projectRef) return null;
+    try {
+        return productionConfirmationTarget(moduleName, action, args, context);
+    } catch {
+        return null;
     }
 }
 

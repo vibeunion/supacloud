@@ -189,22 +189,37 @@ export function executionMode(moduleName: string, action: string, args: Record<s
     return declaredMode(moduleName, action);
 }
 
+function resolvedExecutionAction(moduleName: string, args: Record<string, unknown>): string {
+    if (typeof args.action === "string") return args.action;
+    if (moduleName === "deploy" || moduleName === "ship") return "deploy";
+    if (moduleName === "preview") return "up";
+    if (moduleName === "logs") return "logs";
+    return "";
+}
+
+export function resolveProductionConfirmationTarget(
+    moduleName: string,
+    args: Record<string, unknown>,
+    context: ResolvedContext,
+): string | null {
+    if (!context.production || context.readOnly) return null;
+    const action = resolvedExecutionAction(moduleName, args);
+    if (!action) return null;
+    const mode = executionMode(moduleName, action, args);
+    if (mode !== "write") return null;
+    if (moduleName === "diagnostics" && action === "repair") return null;
+    const requestedRef = args.ref ?? context.projectRef;
+    if (typeof requestedRef !== "string" || !requestedRef || !context.projectRef) return null;
+    if (requestedRef !== context.projectRef) return null;
+    return context.projectRef;
+}
+
 export function authorizeExecution(
     moduleName: string,
     args: Record<string, unknown>,
     authorization: ExecutionAuthorization,
 ): void {
-    const action = typeof args.action === "string"
-        ? args.action
-        : moduleName === "deploy"
-            ? "deploy"
-            : moduleName === "preview"
-                ? "up"
-                : moduleName === "ship"
-                    ? "deploy"
-                    : moduleName === "logs"
-                        ? "logs"
-                        : "";
+    const action = resolvedExecutionAction(moduleName, args);
     if (!action) return;
     const mode = executionMode(moduleName, action, args);
     const { context, confirmProduction } = authorization;

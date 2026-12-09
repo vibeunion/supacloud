@@ -158,7 +158,7 @@ function connectionArgs(options: RemoteDevToolOptions, config: DevConfig, args: 
     const user = String(args.remote_user || config.user || options.sshUser || "").trim();
     const port = Number(args.remote_port || config.port || options.sshPort || 22);
     const key = String(args.remote_key || config.key || options.sshKey || "").trim();
-    if (!host) throw new Error("Remote dev requires SUPACLOUD_HOST or --remote_host");
+    if (!host) throw new Error("Remote dev requires SUPACLOUD_HOST, --remote_host, or a logged-in SupaCloud context (`supacloud login`).");
     safeToken(host, "remote_host");
     safeToken(user, "remote_user");
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid remote_port");

@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { Type } from "typebox";
 import type { ResolvedContext } from "../context";
 import { projectRefPathSegment } from "../project-ref";
@@ -16,9 +17,45 @@ function projectMcpEndpoint(context: ResolvedContext): string {
     return `${context.apiUrl}/mcp/projects/${projectRefPathSegment(context.projectRef, "MCP")}`;
 }
 
-export function mcpConfiguration(context: ResolvedContext): Record<string, unknown> {
+export function remoteStdioMcpConfiguration(
+    context: ResolvedContext,
+    options: { projectDir?: string } = {},
+): Record<string, unknown> {
     const endpoint = projectMcpEndpoint(context);
     const projectRef = context.projectRef;
+    const projectDir = resolve(options.projectDir || process.cwd());
+    return {
+        project_ref: projectRef,
+        scope: "project",
+        transport: "stdio",
+        endpoint,
+        authorization: {
+            type: "auth_store_or_env",
+            requires_client_configuration: false,
+        },
+        client_config: {
+            mcpServers: {
+                [`supacloud-${projectRef}`]: {
+                    command: "supacloud",
+                    args: ["mcp", "serve", "--remote", "--project_dir", projectDir],
+                },
+            },
+        },
+        safety: {
+            project_binding: projectRef,
+            cross_project_requests: "rejected",
+            secrets_in_output: false,
+        },
+    };
+}
+
+export function mcpConfiguration(
+    context: ResolvedContext,
+    options: { projectDir?: string } = {},
+): Record<string, unknown> {
+    const endpoint = projectMcpEndpoint(context);
+    const projectRef = context.projectRef;
+    const projectDir = resolve(options.projectDir || process.cwd());
     return {
         project_ref: projectRef,
         scope: "project",
@@ -40,12 +77,117 @@ export function mcpConfiguration(context: ResolvedContext): Record<string, unkno
                 },
             },
         },
+        stdio_client_config: {
+            mcpServers: {
+                [`supacloud-${projectRef}`]: {
+                    command: "supacloud",
+                    args: ["mcp", "serve", "--remote", "--project_dir", projectDir],
+                },
+            },
+        },
         safety: {
             project_binding: projectRef,
             cross_project_requests: "rejected",
             secrets_in_output: false,
         },
     };
+}
+
+export interface RemoteMcpStdioBridgeOptions {
+    fetchImpl?: typeof fetch;
+    input?: NodeJS.ReadableStream;
+    output?: NodeJS.WritableStream;
+}
+
+export async function runRemoteMcpStdioBridge(
+    context: ResolvedContext,
+    options: RemoteMcpStdioBridgeOptions = {},
+): Promise<void> {
+    const endpoint = projectMcpEndpoint(context);
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const input = options.input ?? process.stdin;
+    const output = options.output ?? process.stdout;
+    let sessionId: string | null = null;
+
+    const rl = createInterface({ input, crlfDelay: Infinity });
+    for await (const rawLine of rl) {
+        const trimmed = rawLine.trim();
+        if (!trimmed) continue;
+
+        let requestId: unknown = null;
+        try {
+            const parsed = JSON.parse(trimmed) as { id?: unknown };
+            if (parsed && typeof parsed === "object" && "id" in parsed) {
+                requestId = parsed.id ?? null;
+            }
+        } catch {
+            output.write(`${JSON.stringify({
+                jsonrpc: "2.0",
+                id: null,
+                error: { code: -32700, message: "Parse error" },
+            })}\n`);
+            continue;
+        }
+
+        try {
+            const headers: Record<string, string> = {
+                Authorization: `Bearer ${context.apiToken}`,
+                "Content-Type": "application/json",
+                Accept: "application/json, text/event-stream",
+            };
+            if (sessionId) headers["Mcp-Session-Id"] = sessionId;
+
+            const response = await fetchImpl(endpoint, {
+                method: "POST",
+                headers,
+                body: trimmed,
+                redirect: "error",
+                ...(new URL(endpoint).protocol === "https:"
+                    ? { tls: { rejectUnauthorized: !context.insecureTls } }
+                    : {}),
+            } as RequestInit);
+
+            const nextSession = response.headers.get("mcp-session-id");
+            if (nextSession) sessionId = nextSession;
+
+            const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+            if (!response.ok) {
+                void response.body?.cancel().catch(() => undefined);
+                if (requestId !== null) {
+                    output.write(`${JSON.stringify({
+                        jsonrpc: "2.0",
+                        id: requestId,
+                        error: { code: -32000, message: `Remote MCP request failed (HTTP ${response.status})` },
+                    })}\n`);
+                }
+                continue;
+            }
+
+            const bodyText = await response.text();
+            if (!bodyText.trim()) continue;
+
+            if (contentType.includes("text/event-stream")) {
+                for (const eventLine of bodyText.split(/\r?\n/)) {
+                    if (!eventLine.startsWith("data:")) continue;
+                    const data = eventLine.slice(5).trim();
+                    if (!data || data === "[DONE]") continue;
+                    output.write(`${data}\n`);
+                }
+            } else {
+                output.write(`${bodyText.trim()}\n`);
+            }
+        } catch (error) {
+            const rawMessage = error instanceof Error ? error.message : String(error);
+            const safeMessage = context.apiToken ? rawMessage.replaceAll(context.apiToken, "[REDACTED]") : rawMessage;
+            if (requestId !== null) {
+                output.write(`${JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: requestId,
+                    error: { code: -32000, message: safeMessage || "Remote MCP transport error" },
+                })}\n`);
+            }
+        }
+    }
 }
 
 export function localMcpConfiguration(options: {
@@ -84,10 +226,12 @@ export function registerMcpTools(
     registerTool(
         server,
         "mcp",
-        "Local stdio MCP server (`serve`) and MCP client configuration (`config`) without exposing credentials.",
+        "Local/remote stdio MCP server (`serve`) and MCP client configuration (`config`) without exposing credentials.",
         {
             action: stringEnum(["config", "serve"]),
             local: optional(Type.Boolean(), "[config] Emit local stdio MCP configuration without Management API credentials"),
+            remote: optional(Type.Boolean(), "[serve] Proxy MCP stdio to the linked remote project endpoint using saved login credentials"),
+            stdio: optional(Type.Boolean(), "[config] Emit zero-env stdio proxy MCP client_config using saved login credentials"),
             project_dir: optional(Type.String(), "[serve/config] Workspace directory (default: current directory)"),
             lite_url: optional(Type.String(), "[serve/config] Loopback SupaCloud Lite URL (default: http://127.0.0.1:54321)"),
         },
@@ -100,6 +244,10 @@ export function registerMcpTools(
                 : undefined;
 
             if (args.action === "serve") {
+                if (args.remote === true) {
+                    await runRemoteMcpStdioBridge(context);
+                    return { content: [] };
+                }
                 await runLocalMcpStdioServer({ projectDir, liteUrl });
                 return { content: [] };
             }
@@ -115,8 +263,11 @@ export function registerMcpTools(
                 };
             }
 
+            const config = args.stdio === true
+                ? remoteStdioMcpConfiguration(context, { projectDir })
+                : mcpConfiguration(context, { projectDir });
             return {
-                content: [{ type: "text", text: JSON.stringify(mcpConfiguration(context), null, 2) }],
+                content: [{ type: "text", text: JSON.stringify(config, null, 2) }],
             };
         },
     );

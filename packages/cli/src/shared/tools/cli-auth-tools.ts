@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,10 +18,12 @@ import {
 } from "../auth-store";
 import { canonicalApiOrigin, type ResolvedContext } from "../context";
 import { normalizeEnvironmentName } from "../global-options";
-import { findProjectConfigFile, readJsoncObject } from "../jsonc";
+import { findProjectConfigFile, readJsoncObject, upsertTopLevelJsoncObjectField } from "../jsonc";
 import { optional, stringEnum } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolResult, type ToolServer } from "../tool-server";
+import { HttpTransport } from "../transports/http";
+import { pullEnvironmentVariables } from "./developer-experience-tools";
 
 export interface CliAuthToolOptions {
     cwd?: string;
@@ -31,6 +33,7 @@ export interface CliAuthToolOptions {
     openBrowser?: (url: string) => void;
     readStdin?: () => Promise<string>;
     promptText?: (question: string, secret?: boolean) => Promise<string>;
+    confirmPrompt?: (question: string) => Promise<boolean>;
     sleep?: (ms: number) => Promise<void>;
 }
 
@@ -82,6 +85,7 @@ export const linkToolSchema: ToolSchema = {
     url: optional(Type.String(), "Management / Studio API URL"),
     environment: optional(Type.String(), "Environment name in supacloud.json (default: test)"),
     app_id: optional(Type.String(), "Optional application ID to store in supacloud.json"),
+    pull_env: optional(Type.Boolean(), "Pull non-secret public variables (SUPABASE_URL, ANON_KEY, VITE_*) into .env.local"),
     root: optional(Type.String(), "Project directory containing supacloud.json (default: current directory)"),
     format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
 };
@@ -233,14 +237,46 @@ async function defaultPromptText(question: string, secret = false): Promise<stri
     });
 }
 
+export function normalizeLoginUrlInput(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    let candidate = trimmed;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+        const hostOnly = candidate.split("/")[0]?.split("?")[0]?.split("#")[0] ?? "";
+        const isLoopback = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(hostOnly);
+        candidate = `${isLoopback ? "http" : "https"}://${candidate}`;
+    }
+    try {
+        const parsed = new URL(candidate);
+        if (parsed.username || parsed.password) return "";
+        return canonicalApiOrigin(parsed.origin);
+    } catch {
+        return "";
+    }
+}
+
 function validateApiUrl(rawUrl: string): string {
-    const canonical = canonicalApiOrigin(rawUrl);
+    const canonical = normalizeLoginUrlInput(rawUrl);
     if (!canonical) {
         throw new Error(
             "Invalid Management URL. Use an exact origin such as https://studio.example.com (or http://127.0.0.1:9090 for local development).",
         );
     }
     return canonical;
+}
+
+async function defaultConfirmPrompt(question: string): Promise<boolean> {
+    if (!process.stdin.isTTY || !process.stderr.isTTY) return false;
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+        const answer = await new Promise<string>((resolvePrompt) => {
+            rl.question(question, (value) => resolvePrompt(value));
+        });
+        const normalized = answer.trim().toLowerCase();
+        return normalized === "" || normalized === "y" || normalized === "yes";
+    } finally {
+        rl.close();
+    }
 }
 
 function resolveDefaultApiUrl(
@@ -729,7 +765,7 @@ async function writeLinkedProjectConfig(input: {
         ...(input.applicationId ? { application_id: input.applicationId } : {}),
     };
 
-    config.context = {
+    const nextContext = {
         ...existingContext,
         default_environment: input.environment,
         environments: {
@@ -738,6 +774,14 @@ async function writeLinkedProjectConfig(input: {
         },
     };
 
+    if (configPath.endsWith(".jsonc") && existsSync(configPath)) {
+        const currentContent = await readFile(configPath, "utf8");
+        const nextContent = upsertTopLevelJsoncObjectField(currentContent, "context", nextContext);
+        await writeFile(configPath, nextContent, { encoding: "utf8", mode: 0o644 });
+        return configPath;
+    }
+
+    config.context = nextContext;
     await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o644 });
     return configPath;
 }
@@ -789,21 +833,56 @@ async function verifyProjectAccess(
     }
 }
 
+async function verifyManualTokenLogin(input: {
+    apiUrl: string;
+    rawToken: string;
+    projectRefHint: string | undefined;
+    insecureTls: boolean;
+}): Promise<{ verifiedKind: string; profileToSave: StoredCredentialProfile }> {
+    const token = input.rawToken.trim();
+    if (!token || /[\r\n]/.test(token)) {
+        throw new Error("A single-line non-empty API token is required");
+    }
+    const verified = await verifyBearerSession(input.apiUrl, token, input.projectRefHint, input.insecureTls);
+    if (!verified.ok) {
+        throw new Error(verified.message);
+    }
+    return {
+        verifiedKind: verified.session.kind,
+        profileToSave: {
+            apiUrl: input.apiUrl,
+            apiToken: token,
+            scope: verified.session.scope,
+            authKind: "token",
+            ...(verified.session.projectRef ?? input.projectRefHint
+                ? { projectRef: verified.session.projectRef ?? input.projectRefHint }
+                : {}),
+            ...(verified.session.username ? { username: verified.session.username } : {}),
+            ...(verified.session.expiresAt ? { expiresAt: verified.session.expiresAt } : {}),
+            updatedAt: new Date().toISOString(),
+        },
+    };
+}
+
+function shouldOfferAutoLink(directory: string): boolean {
+    return existsSync(join(directory, "package.json"))
+        || existsSync(join(directory, ".git"))
+        || existsSync(join(directory, "supabase"));
+}
+
 async function runLogin(args: Record<string, unknown>, options: CliAuthToolOptions): Promise<ToolResult> {
     const env = options.env ?? process.env;
     const insecureTls = options.activeContext?.insecureTls ?? true;
     const rawProfile = typeof args.profile === "string" ? args.profile : options.selectedEnvironment;
     const profileName = normalizedAuthProfileName(rawProfile);
     const promptText = options.promptText ?? defaultPromptText;
+    const confirmPrompt = options.confirmPrompt ?? defaultConfirmPrompt;
     const readStdin = options.readStdin ?? defaultReadStdin;
     const openBrowser = options.openBrowser ?? openSystemBrowser;
 
     let apiUrl = resolveDefaultApiUrl(args.url, options, profileName);
     if (!apiUrl) {
-        if (process.stdin.isTTY && process.stderr.isTTY && options.promptText === undefined) {
-            const entered = (await promptText("SupaCloud Studio / Management URL (e.g. https://studio.example.com): ")).trim();
-            apiUrl = validateApiUrl(entered);
-        } else if (options.promptText) {
+        if ((process.stdin.isTTY && process.stderr.isTTY) || options.promptText) {
             const entered = (await promptText("SupaCloud Studio / Management URL (e.g. https://studio.example.com): ")).trim();
             apiUrl = validateApiUrl(entered);
         } else {
@@ -831,81 +910,101 @@ async function runLogin(args: Record<string, unknown>, options: CliAuthToolOptio
 
     let profileToSave: StoredCredentialProfile;
     let verifiedKind: string;
+    const canFallbackToTokenPrompt = args.format !== "json"
+        && (options.promptText !== undefined || (process.stdin.isTTY && process.stderr.isTTY && !env.CI?.trim()));
 
     if (tokenStdin || tokenPrompt) {
         const rawToken = tokenStdin
             ? await readStdin()
             : await promptText("Management API token: ", true);
-        const token = rawToken.trim();
-        if (!token || /[\r\n]/.test(token)) {
-            throw new Error("A single-line non-empty API token is required");
-        }
-        const verified = await verifyBearerSession(apiUrl, token, projectRefHint, insecureTls);
-        if (!verified.ok) {
-            throw new Error(verified.message);
-        }
-        verifiedKind = verified.session.kind;
-        profileToSave = {
+        ({ verifiedKind, profileToSave } = await verifyManualTokenLogin({
             apiUrl,
-            apiToken: token,
-            scope: verified.session.scope,
-            authKind: "token",
-            ...(verified.session.projectRef ?? projectRefHint ? { projectRef: verified.session.projectRef ?? projectRefHint } : {}),
-            ...(verified.session.username ? { username: verified.session.username } : {}),
-            ...(verified.session.expiresAt ? { expiresAt: verified.session.expiresAt } : {}),
-            updatedAt: new Date().toISOString(),
-        };
+            rawToken,
+            projectRefHint,
+            insecureTls,
+        }));
     } else if (deviceFlow) {
         const timeoutSeconds = typeof args.timeout_seconds === "number"
             ? args.timeout_seconds
             : DEFAULT_LOGIN_TIMEOUT_SECONDS;
         const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolveSleep) => setTimeout(resolveSleep, ms)));
-        const completed = await runDeviceLoginFlow({
-            apiUrl,
-            projectRef: projectRefHint,
-            insecureTls,
-            timeoutSeconds,
-            sleep,
-        });
-        verifiedKind = "cli_session";
-        profileToSave = {
-            apiUrl,
-            apiToken: completed.accessToken,
-            scope: completed.scope,
-            authKind: "browser",
-            ...(completed.projectRef ? { projectRef: completed.projectRef } : {}),
-            ...(completed.username ? { username: completed.username } : {}),
-            ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
-            updatedAt: new Date().toISOString(),
-        };
+        try {
+            const completed = await runDeviceLoginFlow({
+                apiUrl,
+                projectRef: projectRefHint,
+                insecureTls,
+                timeoutSeconds,
+                sleep,
+            });
+            verifiedKind = "cli_session";
+            profileToSave = {
+                apiUrl,
+                apiToken: completed.accessToken,
+                scope: completed.scope,
+                authKind: "browser",
+                ...(completed.projectRef ? { projectRef: completed.projectRef } : {}),
+                ...(completed.username ? { username: completed.username } : {}),
+                ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
+                updatedAt: new Date().toISOString(),
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!canFallbackToTokenPrompt || !/(?:\b404\b|does not support (?:browser|device) login)/i.test(message)) {
+                throw error;
+            }
+            process.stderr.write(`Server at ${apiUrl} does not support device login yet. Falling back to API token login.\n`);
+            const rawToken = await promptText("Management API token: ", true);
+            ({ verifiedKind, profileToSave } = await verifyManualTokenLogin({
+                apiUrl,
+                rawToken,
+                projectRefHint,
+                insecureTls,
+            }));
+        }
     } else {
         const noBrowser = args.no_browser === true || env.SUPACLOUD_NO_BROWSER === "1";
         const timeoutSeconds = typeof args.timeout_seconds === "number"
             ? args.timeout_seconds
             : DEFAULT_LOGIN_TIMEOUT_SECONDS;
-        const completed = await runBrowserLoginFlow({
-            apiUrl,
-            projectRef: projectRefHint,
-            insecureTls,
-            noBrowser,
-            timeoutSeconds,
-            openBrowser,
-        });
-        verifiedKind = "cli_session";
-        profileToSave = {
-            apiUrl,
-            apiToken: completed.accessToken,
-            scope: completed.scope,
-            authKind: "browser",
-            ...(completed.projectRef ? { projectRef: completed.projectRef } : {}),
-            ...(completed.username ? { username: completed.username } : {}),
-            ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
-            updatedAt: new Date().toISOString(),
-        };
+        try {
+            const completed = await runBrowserLoginFlow({
+                apiUrl,
+                projectRef: projectRefHint,
+                insecureTls,
+                noBrowser,
+                timeoutSeconds,
+                openBrowser,
+            });
+            verifiedKind = "cli_session";
+            profileToSave = {
+                apiUrl,
+                apiToken: completed.accessToken,
+                scope: completed.scope,
+                authKind: "browser",
+                ...(completed.projectRef ? { projectRef: completed.projectRef } : {}),
+                ...(completed.username ? { username: completed.username } : {}),
+                ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
+                updatedAt: new Date().toISOString(),
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!canFallbackToTokenPrompt || !/(?:\b404\b|does not support (?:browser|device) login)/i.test(message)) {
+                throw error;
+            }
+            process.stderr.write(`Server at ${apiUrl} does not support browser login yet. Falling back to API token login.\n`);
+            const rawToken = await promptText("Management API token: ", true);
+            ({ verifiedKind, profileToSave } = await verifyManualTokenLogin({
+                apiUrl,
+                rawToken,
+                projectRefHint,
+                insecureTls,
+            }));
+        }
     }
 
     const saved = saveAuthProfile(profileName, profileToSave, env);
 
+    const cwdRoot = resolve(options.cwd ?? process.cwd());
     let linkedPath: string | null = null;
     const effectiveRef = profileToSave.projectRef || projectRefHint;
     if (args.link === true && effectiveRef) {
@@ -913,11 +1012,62 @@ async function runLogin(args: Record<string, unknown>, options: CliAuthToolOptio
             ? normalizeEnvironmentName(options.selectedEnvironment)
             : (profileName !== "default" ? profileName : "test");
         linkedPath = await writeLinkedProjectConfig({
-            root: resolve(options.cwd ?? process.cwd()),
+            root: cwdRoot,
             environment: linkEnv,
             apiUrl,
             projectRef: effectiveRef,
         });
+    } else if (
+        args.link !== true
+        && args.link !== false
+        && !options.activeContext?.projectRef
+        && args.format !== "json"
+        && (options.confirmPrompt !== undefined || (process.stdin.isTTY && process.stderr.isTTY && !env.CI?.trim()))
+        && shouldOfferAutoLink(cwdRoot)
+    ) {
+        if (await confirmPrompt("Link this directory to a SupaCloud project now? [Y/n] ")) {
+            try {
+                const linkResult = await runLink(
+                    { ...(effectiveRef ? { ref: effectiveRef } : {}), format: "json" },
+                    {
+                        ...options,
+                        cwd: cwdRoot,
+                        activeContext: {
+                            host: "",
+                            sshUser: "root",
+                            sshPort: 22,
+                            sshKey: "",
+                            sshPass: "",
+                            apiUrl,
+                            apiToken: profileToSave.apiToken,
+                            projectRef: effectiveRef ?? "",
+                            readOnly: false,
+                            environment: profileName !== "default" ? profileName : "test",
+                            production: profileName === "production",
+                            inferredSupabaseUrl: "",
+                            inferredServiceRoleKey: "",
+                            credentialScope: "management",
+                            source: "auth_store",
+                            sourcePath: saved.path,
+                            environmentVariables: {},
+                            applicationId: "",
+                            applicationEnvironmentId: "",
+                            applicationConfigurationPath: "",
+                            applicationConfigurationId: "",
+                            applicationManifestPath: "",
+                            insecureTls,
+                        },
+                    },
+                );
+                const parsedLink = JSON.parse(linkResult.content[0]?.text ?? "{}") as { configPath?: string };
+                if (typeof parsedLink.configPath === "string") {
+                    linkedPath = parsedLink.configPath;
+                }
+            } catch (linkError) {
+                const msg = linkError instanceof Error ? linkError.message : String(linkError);
+                process.stderr.write(`   Skipped auto-link: ${msg}\n`);
+            }
+        }
     }
 
     const payload = {
@@ -1188,6 +1338,33 @@ async function runLink(args: Record<string, unknown>, options: CliAuthToolOption
         applicationId,
     });
 
+    let pulledEnv: { file: string; variables: string[] } | null = null;
+    const autoPullEligible = Boolean(
+        process.stdin.isTTY
+        && process.stderr.isTTY
+        && !env.CI?.trim()
+        && args.format !== "json"
+        && args.pull_env !== false
+        && !existsSync(join(root, ".env.local"))
+        && existsSync(join(root, "package.json")),
+    );
+    if (token && (args.pull_env === true || autoPullEligible)) {
+        try {
+            const pulled = await pullEnvironmentVariables({
+                root,
+                http: new HttpTransport({ baseUrl: apiUrl, token, insecureTls }),
+                projectRef,
+            });
+            pulledEnv = { file: pulled.file, variables: pulled.variables };
+        } catch (pullError) {
+            if (args.pull_env === true) {
+                throw pullError;
+            }
+            const msg = pullError instanceof Error ? pullError.message : String(pullError);
+            process.stderr.write(`   Skipped .env.local pull: ${msg}\n`);
+        }
+    }
+
     const payload = {
         ok: true,
         root,
@@ -1196,12 +1373,14 @@ async function runLink(args: Record<string, unknown>, options: CliAuthToolOption
         apiUrl,
         projectRef,
         ...(applicationId ? { applicationId } : {}),
+        ...(pulledEnv ? { pulledEnvFile: pulledEnv.file, pulledVariables: pulledEnv.variables } : {}),
     };
     if (args.format === "json") return jsonResult(payload);
     return textResult([
         `✅ Linked ${root} to project '${projectRef}' (${environment})`,
         `   Config: ${configPath}`,
         `   API URL: ${apiUrl}`,
+        ...(pulledEnv ? [`   Pulled public env: ${pulledEnv.file} (${pulledEnv.variables.join(", ")})`] : []),
         "",
         "You can now run commands without repeating environment variables, e.g.:",
         "  supacloud status",

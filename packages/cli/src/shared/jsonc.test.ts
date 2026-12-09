@@ -8,6 +8,7 @@ import {
     readJsoncObject,
     stripJsonCommentsAndTrailingCommas,
     updateTopLevelJsoncStringField,
+    upsertTopLevelJsoncObjectField,
 } from "./jsonc";
 
 const dirs: string[] = [];
@@ -78,6 +79,44 @@ describe("jsonc parser", () => {
         expect(parseJsonc(updated)).toEqual({
             default_environment: "production",
             project_ref: "proj_1",
+        });
+    });
+
+    test("preserves comments when upserting or inserting top-level JSONC objects", () => {
+        const input = `{
+  // Team config header
+  "$schema": "./supacloud.schema.json",
+  // Existing linked context
+  "context": {
+    "default_environment": "test",
+    "environments": {
+      "test": { "project_ref": "old" }
+    }
+  },
+}
+`;
+        const withContext = upsertTopLevelJsoncObjectField(input, "context", {
+            default_environment: "staging",
+            environments: { staging: { api_url: "https://studio.example.com", project_ref: "new" } },
+        });
+        expect(withContext).toContain("// Team config header");
+        expect(withContext).toContain("// Existing linked context");
+
+        const withFrontend = upsertTopLevelJsoncObjectField(withContext, "frontend", {
+            root: ".",
+            outputDirectory: "dist",
+        });
+        expect(withFrontend).toContain("// Team config header");
+        expect(parseJsonc(withFrontend)).toEqual({
+            $schema: "./supacloud.schema.json",
+            context: {
+                default_environment: "staging",
+                environments: { staging: { api_url: "https://studio.example.com", project_ref: "new" } },
+            },
+            frontend: {
+                root: ".",
+                outputDirectory: "dist",
+            },
         });
     });
 });

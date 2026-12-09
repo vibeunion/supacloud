@@ -87,6 +87,11 @@ const ADMIN_ACTION_POSITIONAL_FIELD: Record<string, Record<string, string>> = {
     frontend: {
         list_releases: "ref",
     },
+    host: {
+        add: "name",
+        use: "name",
+        remove: "name",
+    },
 };
 
 function editDistance(a: string, b: string): number {

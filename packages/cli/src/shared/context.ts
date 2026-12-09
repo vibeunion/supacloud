@@ -495,18 +495,44 @@ function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSe
 
     if (hasProcessContext(env)) {
         const rawProcess = processValues(env);
-        if (!projectConfig) {
-            return { values: rawProcess, kind: "process_env", path: null, environment: "" };
-        }
-        const defaultEnv = inferDefaultEnvironment(projectConfig);
-        const configValues = projectConfigValuesForEnvironment(projectConfig, defaultEnv);
+        const defaultEnv = projectConfig ? inferDefaultEnvironment(projectConfig) : "";
+        const configValues = projectConfig ? projectConfigValuesForEnvironment(projectConfig, defaultEnv) : {};
         const processOrigin = canonicalApiOrigin(rawProcess.SUPACLOUD_API_URL || "");
         const configOrigin = canonicalApiOrigin(configValues.SUPACLOUD_API_URL || "");
         const safeConfigValues = processOrigin && configOrigin && processOrigin !== configOrigin
             ? {}
             : configValues;
+        const merged = projectConfig ? { ...safeConfigValues, ...rawProcess } : rawProcess;
+        if (!merged.SUPACLOUD_API_TOKEN?.trim() && !rawProcess.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
+            const requestedApiUrl = merged.SUPACLOUD_API_URL?.trim() || "";
+            const safeApiUrl = canonicalApiOrigin(requestedApiUrl);
+            if (!requestedApiUrl || safeApiUrl) {
+                const stored = findStoredCredential(env, {
+                    environment: defaultEnv || undefined,
+                    apiUrl: safeApiUrl || undefined,
+                    projectRef: (merged.SUPACLOUD_PROJECT_REF || "").trim() || undefined,
+                    allowDefaultFallback: true,
+                });
+                if (stored) {
+                    return {
+                        values: {
+                            ...storedToEnv(stored.profile),
+                            ...merged,
+                            SUPACLOUD_API_TOKEN: stored.profile.apiToken,
+                            SUPACLOUD_API_URL: safeApiUrl || stored.profile.apiUrl,
+                        },
+                        kind: "auth_store",
+                        path: stored.path,
+                        environment: defaultEnv,
+                    };
+                }
+            }
+        }
+        if (!projectConfig) {
+            return { values: rawProcess, kind: "process_env", path: null, environment: "" };
+        }
         return {
-            values: { ...safeConfigValues, ...rawProcess },
+            values: merged,
             kind: "process_env",
             path: null,
             environment: defaultEnv,
@@ -562,15 +588,18 @@ function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSe
     const dotenvEnv = dotenvValues.SUPACLOUD_ENV ? normalizeEnvironmentName(dotenvValues.SUPACLOUD_ENV) : "";
     const fallbackProjectEnv = dotenvEnv || inferDefaultEnvironment(projectConfig);
     const projectDefaults = projectConfigValuesForEnvironment(projectConfig, fallbackProjectEnv);
+    const rawDotenvApiUrl = dotenvValues.SUPACLOUD_API_URL?.trim() || "";
+    const safeDotenvApiUrl = canonicalApiOrigin(rawDotenvApiUrl);
     const hasExplicitDotenvManagement = Boolean(
-        dotenvValues.SUPACLOUD_API_URL?.trim() || dotenvValues.SUPACLOUD_API_TOKEN?.trim(),
+        safeDotenvApiUrl && dotenvValues.SUPACLOUD_API_TOKEN?.trim(),
     );
-    if (!hasExplicitDotenvManagement) {
+    if (!hasExplicitDotenvManagement && (!rawDotenvApiUrl || safeDotenvApiUrl)) {
         const dotenvSupabaseUrl = canonicalApiOrigin(dotenvValues.SUPABASE_URL || "");
         const dotenvRef = (dotenvValues.SUPACLOUD_PROJECT_REF || "").trim()
             || inferProjectRefFromSupabaseUrl(dotenvSupabaseUrl);
         const stored = findStoredCredential(env, {
             environment: dotenvEnv || undefined,
+            apiUrl: safeDotenvApiUrl || undefined,
             projectRef: dotenvRef || undefined,
             allowDefaultFallback: true,
         });
@@ -579,6 +608,7 @@ function contextSource(env: NodeJS.ProcessEnv, cwd: string, selection: ContextSe
                 ...projectDefaults,
                 ...dotenvValues,
                 ...storedToEnv(stored.profile),
+                ...(safeDotenvApiUrl ? { SUPACLOUD_API_URL: safeDotenvApiUrl } : {}),
                 ...(dotenvRef ? { SUPACLOUD_PROJECT_REF: dotenvRef } : {}),
             };
             return {

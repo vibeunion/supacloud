@@ -11,9 +11,11 @@ const ADMIN_TOP_LEVEL_COMMANDS = [
     "gateway",
     "frontend",
     "ssh",
+    "host",
     "completion",
 ] as const;
 
+const HOST_ACTIONS = ["add", "list", "use", "remove"] as const;
 const COMPLETION_SHELLS = ["bash", "zsh", "fish"] as const;
 
 export const adminCompletionToolSchema = {
@@ -45,6 +47,9 @@ _supacloud_admin_completions() {
   fi
 
   case "$cmd" in
+    host)
+      COMPREPLY=( $(compgen -W "${HOST_ACTIONS.join(" ")}" -- "$cur") )
+      ;;
     completion)
       COMPREPLY=( $(compgen -W "${COMPLETION_SHELLS.join(" ")}" -- "$cur") )
       ;;
@@ -72,6 +77,9 @@ ${ADMIN_TOP_LEVEL_COMMANDS.map((cmd) => `    '${cmd}'`).join("\n")}
   fi
 
   case "$words[2]" in
+    host)
+      _values 'action' ${HOST_ACTIONS.map((a) => `'${a}'`).join(" ")}
+      ;;
     completion)
       _values 'shell' ${COMPLETION_SHELLS.map((s) => `'${s}'`).join(" ")}
       ;;
@@ -91,6 +99,9 @@ function fishCompletionScript(): string {
     ];
     for (const cmd of ADMIN_TOP_LEVEL_COMMANDS) {
         lines.push(`complete -c supacloud-admin -n "__fish_use_subcommand" -a "${cmd}"`);
+    }
+    for (const action of HOST_ACTIONS) {
+        lines.push(`complete -c supacloud-admin -n "__fish_seen_subcommand_from host" -a "${action}"`);
     }
     for (const shell of COMPLETION_SHELLS) {
         lines.push(`complete -c supacloud-admin -n "__fish_seen_subcommand_from completion" -a "${shell}"`);

@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canPromptInteractively } from "./index";
+import { canPromptInteractively, canPromptProductionConfirm } from "./index";
 import { cliToolResultIsError } from "./shared/cli";
+import { resolveSupaCloudContext } from "./shared/context";
+import { resolveProductionConfirmationTarget } from "./shared/execution-policy";
 import { createFrontendTarZstd } from "@supacloud/delivery/frontend-archive";
 import packageMetadata from "../package.json" with { type: "json" };
 
@@ -3923,10 +3925,20 @@ describe("supacloud process contract", () => {
 
     test("interactive TTY auto-prompt gates out CI, JSON, --env-file, and local commands", () => {
         expect(canPromptInteractively({ args: ["project", "get"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["open"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["supabase", "push"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["app", "status"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["app", "deploy"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["mcp", "config", "--stdio"], isTty: true, env: {} })).toBe(true);
+        expect(canPromptInteractively({ args: ["mcp", "serve", "--remote"], isTty: true, env: {} })).toBe(true);
         expect(canPromptInteractively({ args: ["logs"], isTty: true, env: {} })).toBe(true);
         expect(canPromptInteractively({ args: ["env", "pull"], isTty: true, env: {} })).toBe(true);
         expect(canPromptInteractively({ args: ["deploy"], isTty: true, env: {} })).toBe(true);
         expect(canPromptInteractively({ args: ["completion", "zsh"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["app", "init"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["app", "check"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["supabase", "migration_new"], isTty: true, env: {} })).toBe(false);
+        expect(canPromptInteractively({ args: ["mcp", "config", "--local"], isTty: true, env: {} })).toBe(false);
 
         expect(canPromptInteractively({ args: ["project", "get"], isTty: false, env: {} })).toBe(false);
         expect(canPromptInteractively({ args: ["project", "get"], isTty: true, env: { CI: "true" } })).toBe(false);
@@ -3935,5 +3947,118 @@ describe("supacloud process contract", () => {
         expect(canPromptInteractively({ args: ["login"], isTty: true, env: {} })).toBe(false);
         expect(canPromptInteractively({ args: ["env", "list"], isTty: true, env: {} })).toBe(false);
         expect(canPromptInteractively({ args: ["deploy", "init"], isTty: true, env: {} })).toBe(false);
+    });
+
+    test("interactive TTY production confirmation gates out non-prod/CI/JSON/readOnly and honors dry-run", () => {
+        const prodContext = resolveSupaCloudContext({
+            SUPACLOUD_ENV: "production",
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_API_TOKEN: "sc_cli_user_0123456789abcdef",
+            SUPACLOUD_PROJECT_REF: "proj-prod",
+        }, "/nonexistent");
+
+        expect(canPromptProductionConfirm({
+            args: ["deploy"],
+            isTty: true,
+            env: {},
+            context: prodContext,
+        })).toBe(true);
+        expect(canPromptProductionConfirm({
+            args: ["deploy"],
+            isTty: true,
+            env: {},
+            context: { ...prodContext, production: false },
+        })).toBe(false);
+        expect(canPromptProductionConfirm({
+            args: ["deploy"],
+            isTty: true,
+            env: {},
+            context: { ...prodContext, readOnly: true },
+        })).toBe(false);
+        expect(canPromptProductionConfirm({
+            args: ["deploy"],
+            isTty: true,
+            env: { CI: "true" },
+            context: prodContext,
+        })).toBe(false);
+        expect(canPromptProductionConfirm({
+            args: ["deploy", "--format", "json"],
+            isTty: true,
+            env: {},
+            context: prodContext,
+        })).toBe(false);
+        expect(canPromptProductionConfirm({
+            args: ["deploy"],
+            isTty: true,
+            env: {},
+            context: prodContext,
+            confirmProduction: "proj-prod",
+        })).toBe(false);
+
+        expect(resolveProductionConfirmationTarget("deploy", {}, prodContext)).toBe("proj-prod");
+        expect(resolveProductionConfirmationTarget("deploy", { dry_run: true }, prodContext)).toBeNull();
+        expect(resolveProductionConfirmationTarget("deploy", { ref: "other-proj" }, prodContext)).toBeNull();
+        expect(resolveProductionConfirmationTarget("project", { action: "pause", ref: "proj-prod" }, prodContext)).toBe("proj-prod");
+        expect(resolveProductionConfirmationTarget("project", { action: "get", ref: "proj-prod" }, prodContext)).toBeNull();
+    });
+
+    test("supports -v flag, top-level supacloud init, and secret alias", async () => {
+        const workspace = mkdtempSync(join(tmpdir(), "supacloud-cli-ux-aliases-"));
+        const configDir = join(workspace, "config");
+        temporaryDirectories.push(workspace);
+
+        const apiServer = Bun.serve({
+            port: 0,
+            fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === "/v1/projects/aliasproj/secrets" && request.method === "GET") {
+                    return Response.json([{ name: "OPENAI_API_KEY", value: "********" }]);
+                }
+                return new Response("Not found", { status: 404 });
+            },
+        });
+        servers.push(apiServer);
+
+        const versionRes = await runProjectCli(["-v"], { SUPACLOUD_CONFIG_DIR: configDir }, workspace);
+        expect(versionRes.exitCode).toBe(0);
+        expect(versionRes.stdout.trim()).toBe(packageMetadata.version);
+
+        const emptyAppDir = join(workspace, "MyMixedCaseApp");
+        mkdirSync(emptyAppDir, { recursive: true });
+        const initAppRes = await runProjectCli(["init", "--root", emptyAppDir], { SUPACLOUD_CONFIG_DIR: configDir }, emptyAppDir);
+        expect(initAppRes.exitCode).toBe(0);
+        expect(existsSync(join(emptyAppDir, "package.json"))).toBe(true);
+
+        const frontendDir = join(workspace, "frontend-site");
+        mkdirSync(frontendDir, { recursive: true });
+        const initFrontendRes = await runProjectCli([
+            "init",
+            "--root",
+            frontendDir,
+            "--template",
+            "frontend",
+        ], { SUPACLOUD_CONFIG_DIR: configDir }, frontendDir);
+        expect(initFrontendRes.exitCode).toBe(0);
+        expect(existsSync(join(frontendDir, "supacloud.json"))).toBe(true);
+
+        const apiUrl = `http://127.0.0.1:${apiServer.port}`;
+        const secretAliasRes = await runProjectCli([
+            "secret",
+            "list",
+            "--ref",
+            "aliasproj",
+        ], {
+            SUPACLOUD_CONFIG_DIR: configDir,
+            SUPACLOUD_API_URL: apiUrl,
+            SUPACLOUD_API_TOKEN: "sc_cli_alias_token",
+        }, workspace);
+        expect(secretAliasRes.exitCode).toBe(0);
+        expect(secretAliasRes.stdout).toContain("OPENAI_API_KEY");
+
+        const statusUnauth = await runProjectCli(["status"], { SUPACLOUD_CONFIG_DIR: join(workspace, "empty-cfg") }, workspace);
+        expect(statusUnauth.exitCode).toBe(1);
+        const parsedStatus = JSON.parse(statusUnauth.stdout) as { next?: string[] };
+        expect(parsedStatus.next?.join("\n")).toContain("supacloud login");
+        expect(parsedStatus.next?.join("\n")).toContain("supacloud link");
     });
 });

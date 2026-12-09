@@ -381,7 +381,7 @@ export const BROWSER_SUPABASE_CLIENT_SOURCE = `import { createClient, type Supab
 function readPublicEnv(key: "VITE_SUPABASE_URL" | "VITE_SUPABASE_ANON_KEY"): string {
   const value = import.meta.env[key];
   if (typeof value !== "string" || !value.trim()) {
-    throw new Error(\`Missing public environment variable: \${key}\`);
+    throw new Error(\`Missing public environment variable: \${key}. Run \`supacloud dev\` (local stack) or \`supacloud env pull\` (linked project) to populate .env.local.\`);
   }
   return value.trim();
 }

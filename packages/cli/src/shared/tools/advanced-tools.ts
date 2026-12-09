@@ -1105,7 +1105,10 @@ function functionActivationTarget(args: Record<string, unknown>): FunctionActiva
 function requiredExpectedActiveVersion(args: Record<string, unknown>, action: string): string {
     const expected = args["expected-active-version"];
     if (expected === undefined) {
-        throw new Error(`'--expected-active-version' required for '${action}'`);
+        const autoCasHint = ["deploy", "deploy_bundle"].includes(action)
+            ? " (or pass --auto-cas to resolve automatically)"
+            : "";
+        throw new Error(`'--expected-active-version' required for '${action}'${autoCasHint}`);
     }
     const parsed = parseExpectedActiveVersion(expected);
     if (typeof parsed !== "string") throw new Error("Expected active version is invalid");
@@ -1115,12 +1118,46 @@ function requiredExpectedActiveVersion(args: Record<string, unknown>, action: st
 function requiredExpectedActivationId(args: Record<string, unknown>, action: string): string {
     const expected = args["expected-activation-id"];
     if (expected === undefined) {
-        throw new Error(`'--expected-activation-id' required for '${action}'`);
+        const autoCasHint = ["deploy", "deploy_bundle", "config", "delete"].includes(action)
+            ? " (or pass --auto-cas to resolve automatically)"
+            : "";
+        throw new Error(`'--expected-activation-id' required for '${action}'${autoCasHint}`);
     }
     if (!validObservedActivationId(expected)) {
         throw new Error("Expected activation ID must be a canonical UUID or 'legacy'");
     }
     return expected;
+}
+
+async function resolveAutoCasExpectation(
+    http: HttpTransport,
+    projectRef: string,
+    slug: string,
+): Promise<{ expectedActiveVersion: string; expectedActivationId: string }> {
+    projectRefPathSegment(projectRef, "Edge Function");
+    if (!SAFE_FUNCTION_SLUG_PATTERN.test(slug)) {
+        throw new Error("'slug' is invalid");
+    }
+    const res = await http.get(`${edgeFunctionResourcePath(projectRef, slug)}/config`);
+    if (res.status === 404) {
+        return { expectedActiveVersion: "absent", expectedActivationId: LEGACY_FUNCTION_ACTIVATION_ID };
+    }
+    if (!res.ok) {
+        throw new Error(`Failed to fetch current Edge Function config for '${slug}' (HTTP ${res.status})`);
+    }
+    const data = res.data && typeof res.data === "object" && !Array.isArray(res.data)
+        ? res.data as Record<string, unknown>
+        : {};
+    const activeVersion = data.active_version;
+    const activationId = data.activation_id;
+    return {
+        expectedActiveVersion: typeof activeVersion === "number" || typeof activeVersion === "string"
+            ? String(activeVersion)
+            : "absent",
+        expectedActivationId: typeof activationId === "string" && activationId.trim()
+            ? activationId.trim()
+            : LEGACY_FUNCTION_ACTIVATION_ID,
+    };
 }
 
 async function activateFunctionVersion(
@@ -1212,6 +1249,10 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                 expectedActivationIdSchema,
                 "[deploy/deploy_bundle/config/activate/delete] Required activation ID from list, or 'legacy' for a new or legacy function",
             ),
+            "auto-cas": optional(
+                Type.Boolean(),
+                "[deploy/deploy_bundle/config/delete] Automatically resolve current active version and activation ID before mutating",
+            ),
             manifest: optional(Type.String(), "[deploy_manifest] JSON release manifest path"),
             "bundles-dir": optional(Type.String(), "[deploy_manifest] Directory containing prebuilt <slug>.js files"),
             atomic: optional(Type.Boolean(), "[deploy_manifest] Required atomic project release publication"),
@@ -1241,12 +1282,33 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                 max_request_body_bytes, max_body_size_mb,
             } = args;
             rejectActionSpecificFlags(action, args);
-            const expectedActiveVersion = action === "deploy" || action === "deploy_bundle"
-                ? requiredExpectedActiveVersion(args, action)
-                : undefined;
-            const expectedActivationId = FUNCTION_IDENTITY_MUTATIONS.has(action)
-                ? requiredExpectedActivationId(args, action)
-                : undefined;
+            const autoCas = args["auto-cas"] === true;
+            if (autoCas) {
+                if (!["deploy", "deploy_bundle", "config", "delete"].includes(action)) {
+                    throw new Error(`'--auto-cas' is not supported for '${action}'`);
+                }
+                if (args["expected-active-version"] !== undefined || args["expected-activation-id"] !== undefined) {
+                    throw new Error("'--auto-cas' cannot be combined with explicit CAS expectations");
+                }
+            }
+            const autoCasExpectation = autoCas
+                ? (() => {
+                    if (typeof ref !== "string" || !ref.trim()) throw new Error(`'ref' required for '${action}'`);
+                    if (typeof slug !== "string" || !slug.trim()) throw new Error(`'slug' required for '${action}'`);
+                    return resolveAutoCasExpectation(http, ref.trim(), slug.trim());
+                })()
+                : null;
+            const resolvedAutoCas = autoCasExpectation ? await autoCasExpectation : null;
+            const expectedActiveVersion = resolvedAutoCas
+                ? resolvedAutoCas.expectedActiveVersion
+                : (action === "deploy" || action === "deploy_bundle"
+                    ? requiredExpectedActiveVersion(args, action)
+                    : undefined);
+            const expectedActivationId = resolvedAutoCas
+                ? resolvedAutoCas.expectedActivationId
+                : (FUNCTION_IDENTITY_MUTATIONS.has(action)
+                    ? requiredExpectedActivationId(args, action)
+                    : undefined);
             let code = args.code;
             const need: <T>(field: string, value: T) => asserts value is NonNullable<T> = (field, value) => {
                 if (value === undefined || value === null || value === "") throw new Error(`'${field}' required for '${action}'`);

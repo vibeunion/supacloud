@@ -148,6 +148,8 @@ export interface AppToolOptions {
     projectDeployment?: (args: Record<string, unknown>) => Promise<ToolResult>;
     projectRef?: string;
     environment?: string;
+    applicationId?: string;
+    applicationEnvironmentId?: string;
     /** Abort signal for long-running local actions (`app dev` watch), used for cancellation and tests. */
     signal?: AbortSignal;
     /** Watch progress only. The caller owns its transport; the final result is returned separately. */
@@ -2766,10 +2768,12 @@ async function runAppRelease(
     delegate: (args: Record<string, unknown>) => Promise<ToolResult>,
 ): Promise<ToolResult> {
     const ref = request.ref ?? options.projectRef;
-    const id = request.id?.trim();
-    const environmentId = request.environment_id?.trim();
+    const id = request.id?.trim() || options.applicationId?.trim();
+    const environmentId = request.environment_id?.trim()
+        || options.applicationEnvironmentId?.trim()
+        || options.environment?.trim();
     if (!ref || !id || !environmentId) {
-        throw new Error("app release requires --ref, --id and --environment_id (ref may come from context)");
+        throw new Error("app release requires --ref, --id and --environment_id (or linked application/project context)");
     }
     if (!Value.Check(ApplicationIdSchema, id) || !Value.Check(ApplicationIdSchema, environmentId)) {
         throw new Error("app release requires valid --id and --environment_id");
@@ -3086,10 +3090,18 @@ async function runPromotion(
     delegate: (args: Record<string, unknown>) => Promise<ToolResult>,
 ): Promise<ToolResult> {
     const ref = request.ref ?? options.projectRef;
+    const id = request.id?.trim() || options.applicationId?.trim();
+    const environmentId = request.environment_id?.trim()
+        || options.applicationEnvironmentId?.trim()
+        || options.environment?.trim();
     if (request.mutation_id !== undefined) throw new Error("app promote generates a new mutation ID; use promote-status or promote-reconcile to inspect an existing mutation");
     const { format, ...remoteRequest } = request;
     const planArgs = {
-        ...remoteRequest, action: "get_promotion_plan", ref,
+        ...remoteRequest,
+        action: "get_promotion_plan",
+        ref,
+        ...(id ? { id } : {}),
+        ...(environmentId ? { environment_id: environmentId } : {}),
     };
     validateToolArguments(APPLICATION_TOOL_SCHEMA, planArgs);
     const planned = await delegate(planArgs);
@@ -3103,8 +3115,8 @@ async function runPromotion(
     let plan;
     try { plan = parseApplicationPromotionPlan(payload.plan); }
     catch { return textResult("Promotion plan failed immutable validation.", true); }
-    const identity = { project_ref: ref, application_id: request.id, environment_id: request.environment_id };
-    if (plan.project_ref !== ref || plan.application_id !== request.id || plan.environment_id !== request.environment_id
+    const identity = { project_ref: ref, application_id: id, environment_id: environmentId };
+    if (plan.project_ref !== ref || plan.application_id !== id || plan.environment_id !== environmentId
         || plan.source.project_ref !== request.source_ref || plan.source.environment_id !== request.source_environment_id
         || plan.source.release_id !== request.source_release_id
         || request.configuration_id !== undefined && plan.target.configuration_id !== request.configuration_id) {
@@ -3125,7 +3137,11 @@ async function runPromotion(
     if (!plan.target.configuration_id) return textResult("Promotion plan has no target configuration revision.", true);
     const mutationId = crypto.randomUUID();
     const executeArgs = {
-        ...remoteRequest, action: "promote_application", ref,
+        ...remoteRequest,
+        action: "promote_application",
+        ref,
+        ...(id ? { id } : {}),
+        ...(environmentId ? { environment_id: environmentId } : {}),
         mutation_id: mutationId, source_ref: plan.source.project_ref,
         source_environment_id: plan.source.environment_id, source_release_id: plan.source.release_id,
         configuration_id: plan.target.configuration_id, plan,
@@ -3175,8 +3191,16 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         const action = promotionDiff ? "get_promotion_plan"
             : REMOTE_APP_ACTIONS[request.action as keyof typeof REMOTE_APP_ACTIONS];
         const { format, ...remoteRequest } = request;
+        const resolvedId = request.id?.trim() || options.applicationId?.trim();
+        const resolvedEnvironmentId = request.environment_id?.trim()
+            || options.applicationEnvironmentId?.trim()
+            || options.environment?.trim();
         const args = {
-            ...remoteRequest, action, ref: request.ref ?? options.projectRef,
+            ...remoteRequest,
+            action,
+            ref: request.ref ?? options.projectRef,
+            ...(resolvedId ? { id: resolvedId } : {}),
+            ...(resolvedEnvironmentId ? { environment_id: resolvedEnvironmentId } : {}),
         };
         validateToolArguments(APPLICATION_TOOL_SCHEMA, args);
         const result = await delegate(args);
@@ -3185,15 +3209,15 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
                 const payload: unknown = JSON.parse(result.content[0]!.text);
                 if (payload === null || typeof payload !== "object"
                     || !("project_ref" in payload) || payload.project_ref !== args.ref
-                    || !("application_id" in payload) || payload.application_id !== request.id
-                    || !("environment_id" in payload) || payload.environment_id !== request.environment_id
+                    || !("application_id" in payload) || payload.application_id !== args.id
+                    || !("environment_id" in payload) || payload.environment_id !== args.environment_id
                     || !("evidence" in payload)) throw new Error();
                 if (payload.evidence === null) return textResult(
                     "DEPLOYMENT incomplete: no recorded evidence. Read runtime status and obtain authenticated smoke and recovery evidence.",
                 );
                 const evidence = parseDeploymentEvidence(payload.evidence);
-                if (evidence.scope.project_ref !== args.ref || evidence.scope.application_id !== request.id
-                    || evidence.scope.environment_id !== request.environment_id) throw new Error();
+                if (evidence.scope.project_ref !== args.ref || evidence.scope.application_id !== args.id
+                    || evidence.scope.environment_id !== args.environment_id) throw new Error();
                 return textResult(formatDeploymentEvidence(evidence));
             } catch {
                 return textResult("DEPLOYMENT unknown: invalid or mismatched evidence; no mutation was attempted.", true);
