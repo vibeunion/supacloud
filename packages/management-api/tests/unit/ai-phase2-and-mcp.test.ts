@@ -136,7 +136,7 @@ describe("AI Gateway Phase 2 (Semantic Cache & Prompt Registry) & Remote MCP Gat
       db: mockDb,
       findProject: async (ref) => makeProject(ref),
       readSecret: async () => "sk-test",
-      evaluateEgress: async (_ref, url) => ({ url, bypassAllowed: false }),
+      evaluateEgress: async (_ref, url) => ({ url, bypassAllowed: true }),
       recordUsage: async () => undefined,
       summarizeUsage: async (ref) => ({
         project_ref: ref,
@@ -272,6 +272,7 @@ describe("AI Gateway Phase 2 (Semantic Cache & Prompt Registry) & Remote MCP Gat
     });
     const routes = createProjectMcpRoutes({
       service: svc,
+      governance: { guardExecution: async (_ref, _cap, fn) => await fn() },
       capabilitySecret: secret,
       requireProject: async () => ({ status: 401, body: { error: "nope" } }),
     });

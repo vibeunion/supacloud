@@ -73,8 +73,10 @@ export function prepareCommandPackage(candidate, siblings) {
 async function readJson(path) { return JSON.parse(await readFile(path, 'utf8')); }
 
 /**
- * npm view can 404 for a version that this job just published. Retry those
- * reads so a later package in the same graph is not skipped.
+ * npm view can 404 for a version that this job just published, and version
+ * metadata can become visible before the tarball is downloadable. Wait for
+ * both `npm view` and `npm pack --dry-run` so `bun install` does not 404 on
+ * a sibling package published seconds earlier.
  * @param {readonly string[]} required
  * @param {{
  *   runNpm?: (arguments_: string[]) => Promise<{ stdout?: unknown, stderr?: unknown }>,
@@ -89,6 +91,7 @@ export async function assertPublishedDependencies(required, options = {}) {
     const version = separator > 0 ? spec.slice(separator + 1) : '';
     if (version.length === 0) throw new Error(`Invalid dependency spec: ${spec}`);
     await waitForRegistryVersion(spec, version, runNpm, options);
+    await waitForRegistryTarball(spec, runNpm, options);
   }
 }
 
