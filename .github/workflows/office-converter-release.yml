@@ -1,0 +1,91 @@
+name: Office Converter Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - crates/office-converter/**
+      - scripts/build_supacloud_office.sh
+      - scripts/install_supacloud_office.sh
+      - .github/workflows/office-converter-release.yml
+  workflow_dispatch:
+    inputs:
+      upload_release_tag:
+        description: Existing GitHub Release tag to attach prebuilt supacloud-office-converter binaries; leave blank for artifact-only validation
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: office-converter-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-office-converter:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+          - os: macos-15
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build supacloud-office-converter
+        env:
+          OUT_DIR: ${{ github.workspace }}/dist/office-${{ matrix.rid }}
+        run: bash scripts/build_supacloud_office.sh
+
+      - name: Smoke test converter CLI
+        run: |
+          "${{ github.workspace }}/dist/office-${{ matrix.rid }}/supacloud-office-converter" --help | grep -q "supacloud-office-converter"
+
+      - name: Prepare release asset and checksum
+        run: |
+          mkdir -p release-assets
+          cp "${{ github.workspace }}/dist/office-${{ matrix.rid }}/supacloud-office-converter" \
+            "release-assets/supacloud-office-converter-${{ matrix.rid }}"
+          (cd release-assets && (sha256sum "supacloud-office-converter-${{ matrix.rid }}" 2>/dev/null || shasum -a 256 "supacloud-office-converter-${{ matrix.rid }}") > "supacloud-office-converter-${{ matrix.rid }}.sha256")
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supacloud-office-converter-${{ matrix.rid }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish-release-assets:
+    needs: build-office-converter
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.upload_release_tag != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: supacloud-office-converter-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Upload to existing GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.upload_release_tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber

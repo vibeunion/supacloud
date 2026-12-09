@@ -4,7 +4,7 @@ import { join } from 'node:path';
 export const SDK_NODE_RANGE = '>=24.0.0';
 export const SDK_ENTRYPOINTS = Object.freeze({
   '.': 'index', './task-events': 'task-events', './contracts': 'contracts', './reactive': 'reactive', './realtime': 'realtime',
-  './query': 'query',
+  './query': 'query', './office': 'office',
 });
 export const CONTRACTS_ENTRYPOINTS = Object.freeze({ '.': 'index', './client': 'client', './browser': 'browser' });
 export const SDK_SPECIFIERS = Object.freeze(Object.keys(SDK_ENTRYPOINTS).map(

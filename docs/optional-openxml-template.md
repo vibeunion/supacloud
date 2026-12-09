@@ -2,18 +2,20 @@
 
 ## Scope
 
-SupaCloud can optionally perform high-fidelity OOXML template filling and
-structured editing on modern Office files using the official .NET Open XML SDK:
+SupaCloud can optionally perform high-fidelity OOXML template filling,
+structured editing, and schema validation on modern Office files using the
+official .NET Open XML SDK:
 
 | Format | Capabilities |
 | --- | --- |
-| `.docx` | Cross-run placeholder replacement (body, headers, footers, footnotes, endnotes), table template row cloning while preserving run/cell styling |
-| `.xlsx` | Shared-string & inline-string placeholder replacement, table row expansion with row/cell reference shifting, typed cell updates (`string`, `number`, `boolean`) preserving `StyleIndex` |
-| `.pptx` | Cross-run placeholder replacement across slides & notes slides, table template row cloning |
+| `.docx` | Cross-run placeholder replacement (body, headers, footers, footnotes, endnotes), table template row cloning while preserving run/cell styling, indexed `docxCells` replace/append with multiline `<w:br/>` line breaks, PNG/JPEG embedding (`docx-anchor` & `docx-cell`), `OpenXmlValidator` schema check (`validate`) |
+| `.xlsx` | Shared-string & inline-string placeholder replacement, table row expansion with row/cell reference shifting, `MergeCells`, relative `CellFormula` & `_xlnm.Print_Area` updates, typed cell updates (`string`, `number`, `boolean`) preserving `StyleIndex`, PNG/JPEG embedding (`xlsx-cell`), `OpenXmlValidator` schema check (`validate`) |
+| `.pptx` | Cross-run placeholder replacement across slides & notes slides, table template row cloning, `OpenXmlValidator` schema check (`validate`) |
 
-The adapter lives at `@supacloud/worker/openxml-template`. It is default-off,
-bound to one project and render profile, and never starts a process at import
-time. The worker invokes a short-lived Native AOT child process
+The public Node 24+ / Bun SDK adapter lives at `@supacloud/js/office`, and the
+private worker mirror lives at `@supacloud/worker/openxml-template`. Both are
+default-off, bound to one project and render profile, and never start a process
+at import time. They invoke a short-lived Native AOT child process
 (`supacloud-openxml-helper`), not a daemon or native FFI/Node binding, so the
 existing Worker service remains the lifecycle and systemd boundary.
 
@@ -37,6 +39,14 @@ Install a prebuilt CI binary explicitly (not run by `setup.sh` or `install.sh`):
 ```sh
 PREBUILT_BIN=/path/to/supacloud-openxml-helper-linux-x64 \
 EXPECTED_SHA256=<sha256-from-ci-artifact> \
+sudo scripts/install_supacloud_openxml.sh
+```
+
+Or download a pinned GitHub Release asset with mandatory SHA-256 verification:
+
+```sh
+RELEASE_TAG=<release-tag> \
+EXPECTED_SHA256=<sha256-from-release> \
 sudo scripts/install_supacloud_openxml.sh
 ```
 
@@ -79,13 +89,14 @@ SUPACLOUD_OPENXML_TEMPLATE_MAX_CONCURRENT=1
 ```
 
 The default input/output ceiling is 500 MiB, timeout is 120 seconds, spec payload
-ceiling is 10 MiB, and per-instance concurrency is one (hard cap: 4). There is
+ceiling is 10 MiB (20 MiB when `images` are included, with a 16 MiB cap per
+decoded PNG/JPEG), and per-instance concurrency is one (hard cap: 4). There is
 no auto-detection, fallback to `soffice`, or silent engine substitution.
 
 Trusted Worker code constructs the adapter explicitly:
 
 ```ts
-import { createOpenXmlTemplateProcessorFromEnvironment } from "@supacloud/worker/openxml-template";
+import { createOpenXmlTemplateProcessorFromEnvironment } from "@supacloud/js/office";
 
 const processor = createOpenXmlTemplateProcessorFromEnvironment(process.env);
 ```
@@ -95,13 +106,14 @@ with `createPgflowQueueWorker`. The application owns the queue producer,
 operation receipt, source/spec authorization, bounded reads and private
 artifact publication.
 
-## Spec Format
+## Spec Format & Validation
 
 The worker writes a validated `spec.json` (`0600`) inside its per-attempt
 temporary directory and invokes:
 
 ```sh
 supacloud-openxml-helper fill --input source.docx --spec spec.json --output result.docx
+supacloud-openxml-helper validate --input result.docx
 ```
 
 Example `spec.json`:
@@ -123,6 +135,22 @@ Example `spec.json`:
   "cells": [
     { "sheet": "Report", "cell": "B2", "value": "42.5", "type": "number" },
     { "sheet": "Report", "cell": "C2", "value": "true", "type": "boolean" }
+  ],
+  "docxCells": [
+    { "tableIndex": 0, "rowIndex": 1, "cellIndex": 0, "value": "补充说明\n第二行", "mode": "append" }
+  ],
+  "images": [
+    {
+      "target": "docx-cell",
+      "tableIndex": 0,
+      "rowIndex": 3,
+      "cellIndex": 1,
+      "dataBase64": "<base64-png-or-jpeg>",
+      "mimeType": "image/png",
+      "widthPx": 96,
+      "heightPx": 24,
+      "altText": "审批签名"
+    }
   ]
 }
 ```
@@ -138,7 +166,7 @@ Before enabling a project:
    process, CPU, memory, PID and temporary disk limits around the Worker.
 4. Test real Chinese DOCX/XLSX/PPTX templates (split-run placeholders across
    formatting spans, headers/footers, multi-row tables, merged/styled cells,
-   and `OpenXmlValidator` checks via CI `SmokeTest`).
+   images, and `OpenXmlValidator` checks via `validate` / CI `SmokeTest`).
 5. Verify replay fencing, cancellation, worker restart, cross-project denial,
    private result authorization and orphan cleanup on the actual deployment.
 
@@ -148,6 +176,7 @@ Local TypeScript and Bun checks run without `.NET` via an injected test runner:
 
 ```sh
 bun --no-env-file test --cwd packages/worker tests/openxml-template.test.ts
+bun --no-env-file test --cwd packages/supacloud-js src/office.test.ts
 ```
 
 Native AOT compilation and `OpenXmlValidator` end-to-end verification run in CI

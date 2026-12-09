@@ -4,9 +4,13 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Validation;
 using Drawing = DocumentFormat.OpenXml.Drawing;
+using Pic = DocumentFormat.OpenXml.Drawing.Pictures;
 using Spreadsheet = DocumentFormat.OpenXml.Spreadsheet;
 using Word = DocumentFormat.OpenXml.Wordprocessing;
+using Wp = DocumentFormat.OpenXml.Drawing.Wordprocessing;
+using Xdr = DocumentFormat.OpenXml.Drawing.Spreadsheet;
 
 namespace SupaCloud.OpenXmlHelper;
 
@@ -20,6 +24,12 @@ internal sealed class FillSpec
 
     [JsonPropertyName("cells")]
     public List<CellSpec>? Cells { get; set; }
+
+    [JsonPropertyName("docxCells")]
+    public List<DocxCellSpec>? DocxCells { get; set; }
+
+    [JsonPropertyName("images")]
+    public List<ImageSpec>? Images { get; set; }
 }
 
 internal sealed class TableSpec
@@ -46,8 +56,104 @@ internal sealed class CellSpec
     public string? Type { get; set; }
 }
 
+internal sealed class DocxCellSpec
+{
+    [JsonPropertyName("tableIndex")]
+    public int? TableIndex { get; set; }
+
+    [JsonPropertyName("rowIndex")]
+    public int RowIndex { get; set; }
+
+    [JsonPropertyName("cellIndex")]
+    public int CellIndex { get; set; }
+
+    [JsonPropertyName("value")]
+    public string Value { get; set; } = "";
+
+    [JsonPropertyName("mode")]
+    public string? Mode { get; set; }
+}
+
+internal sealed class ImageSpec
+{
+    [JsonPropertyName("target")]
+    public string Target { get; set; } = "";
+
+    [JsonPropertyName("dataBase64")]
+    public string DataBase64 { get; set; } = "";
+
+    [JsonPropertyName("mimeType")]
+    public string MimeType { get; set; } = "";
+
+    [JsonPropertyName("widthPx")]
+    public int WidthPx { get; set; }
+
+    [JsonPropertyName("heightPx")]
+    public int HeightPx { get; set; }
+
+    [JsonPropertyName("altText")]
+    public string? AltText { get; set; }
+
+    [JsonPropertyName("anchor")]
+    public string? Anchor { get; set; }
+
+    [JsonPropertyName("tableIndex")]
+    public int? TableIndex { get; set; }
+
+    [JsonPropertyName("rowIndex")]
+    public int? RowIndex { get; set; }
+
+    [JsonPropertyName("cellIndex")]
+    public int? CellIndex { get; set; }
+
+    [JsonPropertyName("sheet")]
+    public string? Sheet { get; set; }
+
+    [JsonPropertyName("cell")]
+    public string? Cell { get; set; }
+
+    [JsonPropertyName("toCell")]
+    public string? ToCell { get; set; }
+}
+
+internal sealed class ValidateErrorItem
+{
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = "";
+
+    [JsonPropertyName("part")]
+    public string Part { get; set; } = "";
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = "";
+
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = "";
+}
+
+internal sealed class ValidateOutput
+{
+    [JsonPropertyName("valid")]
+    public bool Valid { get; set; }
+
+    [JsonPropertyName("format")]
+    public string Format { get; set; } = "";
+
+    [JsonPropertyName("errorCount")]
+    public int ErrorCount { get; set; }
+
+    [JsonPropertyName("errors")]
+    public List<ValidateErrorItem> Errors { get; set; } = new();
+}
+
 [JsonSourceGenerationOptions(PropertyNameCaseInsensitive = false)]
 [JsonSerializable(typeof(FillSpec))]
+[JsonSerializable(typeof(TableSpec))]
+[JsonSerializable(typeof(CellSpec))]
+[JsonSerializable(typeof(DocxCellSpec))]
+[JsonSerializable(typeof(ImageSpec))]
+[JsonSerializable(typeof(ValidateOutput))]
+[JsonSerializable(typeof(ValidateErrorItem))]
 internal sealed partial class SpecJsonContext : JsonSerializerContext
 {
 }
@@ -55,10 +161,16 @@ internal sealed partial class SpecJsonContext : JsonSerializerContext
 internal static partial class Program
 {
     private const string UsageText =
-        "usage: supacloud-openxml-helper fill --input PATH --spec PATH --output PATH";
+        "usage: supacloud-openxml-helper <fill --input PATH --spec PATH --output PATH | validate --input PATH>";
+    private const int MaxImageBytes = 16 * 1024 * 1024;
+    private const int MaxValidateErrors = 50;
+    private const long EmusPerPixel = 9525L;
 
     [GeneratedRegex(@"^([A-Z]{1,3})([1-9][0-9]{0,6})$", RegexOptions.CultureInvariant)]
     private static partial Regex CellRefRegex();
+
+    [GeneratedRegex(@"^(\$?[A-Z]{1,3})(\$?)([1-9][0-9]{0,6})$", RegexOptions.CultureInvariant)]
+    private static partial Regex FormulaCellRefRegex();
 
     public static int Main(string[] args)
     {
@@ -68,7 +180,17 @@ internal static partial class Program
             return 0;
         }
 
-        if (!TryParseArgs(args, out var inputPath, out var specPath, out var outputPath))
+        if (args.Length > 0 && args[0] == "validate")
+        {
+            if (!TryParseValidateArgs(args, out var validateInputPath))
+            {
+                Console.Error.WriteLine(UsageText);
+                return 2;
+            }
+            return ExecuteValidate(validateInputPath);
+        }
+
+        if (!TryParseFillArgs(args, out var inputPath, out var specPath, out var outputPath))
         {
             Console.Error.WriteLine(UsageText);
             return 2;
@@ -86,7 +208,23 @@ internal static partial class Program
         }
     }
 
-    private static bool TryParseArgs(
+    private static bool TryParseValidateArgs(string[] args, out string inputPath)
+    {
+        inputPath = "";
+        if (args.Length != 3 || args[0] != "validate" || args[1] != "--input")
+        {
+            return false;
+        }
+        var value = args[2];
+        if (string.IsNullOrEmpty(value) || value.StartsWith('-'))
+        {
+            return false;
+        }
+        inputPath = value;
+        return true;
+    }
+
+    private static bool TryParseFillArgs(
         string[] args,
         out string inputPath,
         out string specPath,
@@ -142,6 +280,78 @@ internal static partial class Program
         specPath = spec;
         outputPath = output;
         return true;
+    }
+
+    private static int ExecuteValidate(string inputPath)
+    {
+        if (!File.Exists(inputPath))
+        {
+            Console.Error.WriteLine("input file does not exist");
+            return 1;
+        }
+
+        var inputExt = Path.GetExtension(inputPath).ToLowerInvariant();
+        if (inputExt is not (".docx" or ".xlsx" or ".pptx"))
+        {
+            Console.Error.WriteLine("only .docx, .xlsx and .pptx inputs are supported");
+            return 1;
+        }
+
+        var format = inputExt[1..];
+        try
+        {
+            using OpenXmlPackage package = inputExt switch
+            {
+                ".docx" => WordprocessingDocument.Open(inputPath, false),
+                ".xlsx" => SpreadsheetDocument.Open(inputPath, false),
+                ".pptx" => PresentationDocument.Open(inputPath, false),
+                _ => throw new InvalidOperationException("unsupported format"),
+            };
+
+            var validator = new OpenXmlValidator();
+            var allErrors = validator.Validate(package).ToList();
+            var items = allErrors
+                .Take(MaxValidateErrors)
+                .Select(err => new ValidateErrorItem
+                {
+                    Path = err.Path?.XPath ?? "",
+                    Part = err.Part?.Uri?.ToString() ?? "",
+                    Description = err.Description ?? "",
+                    Id = err.Id ?? "",
+                })
+                .ToList();
+
+            var output = new ValidateOutput
+            {
+                Valid = allErrors.Count == 0,
+                Format = format,
+                ErrorCount = allErrors.Count,
+                Errors = items,
+            };
+            Console.WriteLine(JsonSerializer.Serialize(output, SpecJsonContext.Default.ValidateOutput));
+            return allErrors.Count == 0 ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            var output = new ValidateOutput
+            {
+                Valid = false,
+                Format = format,
+                ErrorCount = 1,
+                Errors =
+                [
+                    new ValidateErrorItem
+                    {
+                        Path = "/",
+                        Part = "",
+                        Description = ex.Message,
+                        Id = "OPENXML_READ_ERROR",
+                    },
+                ],
+            };
+            Console.WriteLine(JsonSerializer.Serialize(output, SpecJsonContext.Default.ValidateOutput));
+            return 1;
+        }
     }
 
     private static void ExecuteFill(string inputPath, string specPath, string outputPath)
@@ -232,6 +442,106 @@ internal static partial class Program
                 }
             }
         }
+
+        if (spec.DocxCells is not null)
+        {
+            foreach (var dc in spec.DocxCells)
+            {
+                if ((dc.TableIndex ?? 0) < 0 || dc.RowIndex < 0 || dc.CellIndex < 0)
+                {
+                    throw new InvalidOperationException("docxCells indices must be non-negative");
+                }
+                if (dc.Value is null)
+                {
+                    throw new InvalidOperationException("docxCells value must not be null");
+                }
+                if (dc.Mode is not (null or "replace" or "append"))
+                {
+                    throw new InvalidOperationException($"unsupported docxCell mode: {dc.Mode}");
+                }
+            }
+        }
+
+        if (spec.Images is not null)
+        {
+            foreach (var img in spec.Images)
+            {
+                if (img.WidthPx < 1 || img.WidthPx > 10_000 || img.HeightPx < 1 || img.HeightPx > 10_000)
+                {
+                    throw new InvalidOperationException("image dimensions must be between 1 and 10000 px");
+                }
+                if (img.MimeType is not ("image/png" or "image/jpeg"))
+                {
+                    throw new InvalidOperationException($"unsupported image mimeType: {img.MimeType}");
+                }
+                _ = DecodeAndValidateImageBytes(img.DataBase64, img.MimeType);
+                switch (img.Target)
+                {
+                    case "docx-anchor":
+                        if (string.IsNullOrEmpty(img.Anchor))
+                        {
+                            throw new InvalidOperationException("docx-anchor image requires non-empty anchor");
+                        }
+                        break;
+                    case "docx-cell":
+                        if ((img.TableIndex ?? 0) < 0 || (img.RowIndex ?? -1) < 0 || (img.CellIndex ?? -1) < 0)
+                        {
+                            throw new InvalidOperationException("docx-cell image requires valid table/row/cell indices");
+                        }
+                        break;
+                    case "xlsx-cell":
+                        if (string.IsNullOrEmpty(img.Cell) || !CellRefRegex().IsMatch(img.Cell))
+                        {
+                            throw new InvalidOperationException($"invalid xlsx-cell reference: {img.Cell}");
+                        }
+                        if (!string.IsNullOrEmpty(img.ToCell) && !CellRefRegex().IsMatch(img.ToCell))
+                        {
+                            throw new InvalidOperationException($"invalid xlsx-cell toCell reference: {img.ToCell}");
+                        }
+                        break;
+                    default:
+                        throw new InvalidOperationException($"unsupported image target: {img.Target}");
+                }
+            }
+        }
+    }
+
+    private static byte[] DecodeAndValidateImageBytes(string dataBase64, string mimeType)
+    {
+        if (string.IsNullOrWhiteSpace(dataBase64))
+        {
+            throw new InvalidOperationException("image dataBase64 must be non-empty");
+        }
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(dataBase64);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidOperationException("image dataBase64 is not valid base64");
+        }
+        if (bytes.Length == 0 || bytes.Length > MaxImageBytes)
+        {
+            throw new InvalidOperationException("image payload exceeds allowed bounds");
+        }
+        if (mimeType == "image/png")
+        {
+            if (bytes.Length < 8
+                || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47
+                || bytes[4] != 0x0D || bytes[5] != 0x0A || bytes[6] != 0x1A || bytes[7] != 0x0A)
+            {
+                throw new InvalidOperationException("image bytes do not match PNG signature");
+            }
+        }
+        else if (mimeType == "image/jpeg")
+        {
+            if (bytes.Length < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF)
+            {
+                throw new InvalidOperationException("image bytes do not match JPEG signature");
+            }
+        }
+        return bytes;
     }
 
     private static Dictionary<string, string> BuildGlobalReplacements(FillSpec spec)
@@ -437,6 +747,14 @@ internal static partial class Program
         if (main.Document?.Body is not null)
         {
             ProcessDocxContainer(main.Document.Body, spec.Tables, globalReplacements);
+            if (spec.DocxCells is not null && spec.DocxCells.Count > 0)
+            {
+                ApplyDocxCells(main.Document.Body, spec.DocxCells);
+            }
+            if (spec.Images is not null)
+            {
+                ApplyDocxImages(main, spec.Images);
+            }
             main.Document.Save();
         }
 
@@ -469,6 +787,218 @@ internal static partial class Program
             ReplaceWordParagraphs(main.EndnotesPart.Endnotes, globalReplacements);
             main.EndnotesPart.Endnotes.Save();
         }
+    }
+
+    private static Word.TableCell LocateDocxCell(
+        Word.Body body,
+        int tableIndex,
+        int rowIndex,
+        int cellIndex)
+    {
+        var tables = body.Descendants<Word.Table>().ToList();
+        if (tableIndex < 0 || tableIndex >= tables.Count)
+        {
+            throw new InvalidOperationException($"docx tableIndex out of range: {tableIndex}");
+        }
+        var rows = tables[tableIndex].Elements<Word.TableRow>().ToList();
+        if (rowIndex < 0 || rowIndex >= rows.Count)
+        {
+            throw new InvalidOperationException($"docx rowIndex out of range: {rowIndex}");
+        }
+        var cells = rows[rowIndex].Elements<Word.TableCell>().ToList();
+        if (cellIndex < 0 || cellIndex >= cells.Count)
+        {
+            throw new InvalidOperationException($"docx cellIndex out of range: {cellIndex}");
+        }
+        return cells[cellIndex];
+    }
+
+    private static void ApplyDocxCells(Word.Body body, List<DocxCellSpec> docxCells)
+    {
+        foreach (var cellSpec in docxCells)
+        {
+            var tableIndex = cellSpec.TableIndex ?? 0;
+            var cell = LocateDocxCell(body, tableIndex, cellSpec.RowIndex, cellSpec.CellIndex);
+            var existingParagraph = cell.Elements<Word.Paragraph>().FirstOrDefault();
+            var clonedPPr = existingParagraph?.ParagraphProperties?.CloneNode(true) as Word.ParagraphProperties;
+            var clonedRPr = existingParagraph?.Descendants<Word.Run>()
+                .FirstOrDefault()?.RunProperties?.CloneNode(true) as Word.RunProperties;
+
+            var content = cellSpec.Value;
+            if (cellSpec.Mode == "append")
+            {
+                var existingText = string.Concat(
+                    cell.Descendants<Word.Text>().Select(t => t.Text ?? ""));
+                content = existingText + content;
+            }
+
+            foreach (var p in cell.Elements<Word.Paragraph>().ToList())
+            {
+                p.Remove();
+            }
+
+            var newParagraph = new Word.Paragraph();
+            if (clonedPPr is not null)
+            {
+                newParagraph.AppendChild(clonedPPr);
+            }
+
+            var run = new Word.Run();
+            if (clonedRPr is not null)
+            {
+                run.AppendChild(clonedRPr);
+            }
+
+            var normalized = content.Replace("\r\n", "\n", StringComparison.Ordinal)
+                .Replace('\r', '\n');
+            var lines = normalized.Split('\n');
+            for (var i = 0; i < lines.Length; i++)
+            {
+                if (i > 0)
+                {
+                    run.AppendChild(new Word.Break());
+                }
+                var lineText = lines[i];
+                var textNode = new Word.Text(lineText);
+                SetPreserveSpaceIfNeeded(textNode, lineText);
+                run.AppendChild(textNode);
+            }
+
+            newParagraph.AppendChild(run);
+            cell.AppendChild(newParagraph);
+        }
+    }
+
+    private static void ApplyDocxImages(MainDocumentPart main, List<ImageSpec> images)
+    {
+        var body = main.Document?.Body;
+        if (body is null)
+        {
+            return;
+        }
+
+        uint nextDocPrId = 1;
+        foreach (var existing in body.Descendants<Wp.DocProperties>())
+        {
+            if (existing.Id?.Value is uint id && id >= nextDocPrId)
+            {
+                nextDocPrId = id + 1;
+            }
+        }
+
+        var imageCounter = 0;
+        foreach (var img in images)
+        {
+            if (img.Target is not ("docx-anchor" or "docx-cell"))
+            {
+                continue;
+            }
+
+            var imageBytes = DecodeAndValidateImageBytes(img.DataBase64, img.MimeType);
+            var partType = img.MimeType == "image/png" ? ImagePartType.Png : ImagePartType.Jpeg;
+            var imagePart = main.AddImagePart(partType);
+            using (var stream = new MemoryStream(imageBytes))
+            {
+                imagePart.FeedData(stream);
+            }
+            var relId = main.GetIdOfPart(imagePart);
+            var imageName = $"Picture {++imageCounter}";
+            var cx = img.WidthPx * EmusPerPixel;
+            var cy = img.HeightPx * EmusPerPixel;
+
+            if (img.Target == "docx-anchor")
+            {
+                var anchor = img.Anchor!;
+                var anchorMap = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [anchor] = "",
+                };
+                foreach (var paragraph in body.Descendants<Word.Paragraph>().ToList())
+                {
+                    var textNodes = paragraph.Descendants<Word.Text>()
+                        .Cast<OpenXmlLeafTextElement>()
+                        .ToList();
+                    if (ReplaceInTextElements(textNodes, anchorMap))
+                    {
+                        var drawing = BuildWordDrawing(
+                            relId,
+                            nextDocPrId++,
+                            imageName,
+                            img.AltText ?? imageName,
+                            cx,
+                            cy);
+                        paragraph.AppendChild(new Word.Run(drawing));
+                    }
+                }
+            }
+            else
+            {
+                var cell = LocateDocxCell(
+                    body,
+                    img.TableIndex ?? 0,
+                    img.RowIndex ?? 0,
+                    img.CellIndex ?? 0);
+                var paragraph = cell.Elements<Word.Paragraph>().LastOrDefault()
+                    ?? cell.AppendChild(new Word.Paragraph());
+                var drawing = BuildWordDrawing(
+                    relId,
+                    nextDocPrId++,
+                    imageName,
+                    img.AltText ?? imageName,
+                    cx,
+                    cy);
+                paragraph.AppendChild(new Word.Run(drawing));
+            }
+        }
+    }
+
+    private static Word.Drawing BuildWordDrawing(
+        string relationshipId,
+        uint docPrId,
+        string name,
+        string description,
+        long cx,
+        long cy)
+    {
+        return new Word.Drawing(
+            new Wp.Inline(
+                new Wp.Extent { Cx = cx, Cy = cy },
+                new Wp.EffectExtent { LeftEdge = 0L, TopEdge = 0L, RightEdge = 0L, BottomEdge = 0L },
+                new Wp.DocProperties { Id = docPrId, Name = name, Description = description },
+                new Wp.NonVisualGraphicFrameDrawingProperties(
+                    new Drawing.GraphicFrameLocks { NoChangeAspect = true }),
+                new Drawing.Graphic(
+                    new Drawing.GraphicData(
+                        new Pic.Picture(
+                            new Pic.NonVisualPictureProperties(
+                                new Pic.NonVisualDrawingProperties { Id = 0U, Name = name },
+                                new Pic.NonVisualPictureDrawingProperties()),
+                            new Pic.BlipFill(
+                                new Drawing.Blip
+                                {
+                                    Embed = relationshipId,
+                                    CompressionState = Drawing.BlipCompressionValues.Print,
+                                },
+                                new Drawing.Stretch(new Drawing.FillRectangle())),
+                            new Pic.ShapeProperties(
+                                new Drawing.Transform2D(
+                                    new Drawing.Offset { X = 0L, Y = 0L },
+                                    new Drawing.Extents { Cx = cx, Cy = cy }),
+                                new Drawing.PresetGeometry(new Drawing.AdjustValueList())
+                                {
+                                    Preset = Drawing.ShapeTypeValues.Rectangle,
+                                }))
+                    )
+                    {
+                        Uri = "http://schemas.openxmlformats.org/drawingml/2006/picture",
+                    })
+            )
+            {
+                DistanceFromTop = 0U,
+                DistanceFromBottom = 0U,
+                DistanceFromLeft = 0U,
+                DistanceFromRight = 0U,
+            });
     }
 
     private static void ProcessDocxContainer(
@@ -538,9 +1068,20 @@ internal static partial class Program
 
         if (spec.Tables is not null && spec.Tables.Count > 0)
         {
-            foreach (var wsPart in wbPart.WorksheetParts)
+            var sheets = wbPart.Workbook?.Sheets?.Elements<Spreadsheet.Sheet>().ToList() ?? [];
+            for (var sIdx = 0; sIdx < sheets.Count; sIdx++)
             {
-                ExpandXlsxTables(wsPart, sstPart?.SharedStringTable, spec.Tables, globalReplacements);
+                var sheet = sheets[sIdx];
+                if (sheet.Id?.Value is null) continue;
+                var wsPart = (WorksheetPart)wbPart.GetPartById(sheet.Id.Value);
+                ExpandXlsxTables(
+                    wbPart,
+                    wsPart,
+                    sheet.Name?.Value,
+                    (uint)sIdx,
+                    sstPart?.SharedStringTable,
+                    spec.Tables,
+                    globalReplacements);
             }
         }
 
@@ -579,6 +1120,11 @@ internal static partial class Program
             ApplyXlsxCells(wbPart, spec.Cells);
         }
 
+        if (spec.Images is not null)
+        {
+            ApplyXlsxImages(wbPart, spec.Images);
+        }
+
         if (sstPart?.SharedStringTable is not null)
         {
             sstPart.SharedStringTable.Count =
@@ -595,13 +1141,17 @@ internal static partial class Program
     }
 
     private static void ExpandXlsxTables(
+        WorkbookPart wbPart,
         WorksheetPart wsPart,
+        string? sheetName,
+        uint sheetIndex,
         Spreadsheet.SharedStringTable? sst,
         List<TableSpec> tables,
         IReadOnlyDictionary<string, string> globalReplacements)
     {
-        var sheetData = wsPart.Worksheet?.GetFirstChild<Spreadsheet.SheetData>();
-        if (sheetData is null)
+        var worksheet = wsPart.Worksheet;
+        var sheetData = worksheet?.GetFirstChild<Spreadsheet.SheetData>();
+        if (worksheet is null || sheetData is null)
         {
             return;
         }
@@ -625,6 +1175,8 @@ internal static partial class Program
                 {
                     templateRow.Remove();
                     ShiftRows(sheetData, templateRowIndex, -1);
+                    ShiftMergeCells(worksheet, templateRowIndex, -1, cloneTemplateRowMerges: false);
+                    ShiftPrintArea(wbPart, sheetName, sheetIndex, templateRowIndex, -1);
                 }
                 else
                 {
@@ -632,6 +1184,8 @@ internal static partial class Program
                     if (delta > 0)
                     {
                         ShiftRows(sheetData, templateRowIndex, delta);
+                        ShiftMergeCells(worksheet, templateRowIndex, delta, cloneTemplateRowMerges: true);
+                        ShiftPrintArea(wbPart, sheetName, sheetIndex, templateRowIndex, delta);
                     }
 
                     OpenXmlElement anchorElement = templateRow;
@@ -639,7 +1193,7 @@ internal static partial class Program
                     {
                         var cloned = (Spreadsheet.Row)templateRow.CloneNode(true);
                         var targetRowIndex = templateRowIndex + (uint)i;
-                        SetRowIndexAndRefs(cloned, targetRowIndex);
+                        SetRowIndexAndRefs(cloned, targetRowIndex, templateRowIndex, i);
                         var merged = BuildRowReplacements(
                             globalReplacements,
                             tableSpec.Anchor,
@@ -654,6 +1208,177 @@ internal static partial class Program
                 rows = sheetData.Elements<Spreadsheet.Row>().ToList();
                 rIdx = -1;
             }
+        }
+    }
+
+    private static bool TryParseRange(
+        string reference,
+        out string col1,
+        out uint row1,
+        out string col2,
+        out uint row2)
+    {
+        col1 = "";
+        col2 = "";
+        row1 = 0;
+        row2 = 0;
+        var parts = reference.Split(':');
+        if (parts.Length != 2) return false;
+        var m1 = CellRefRegex().Match(parts[0]);
+        var m2 = CellRefRegex().Match(parts[1]);
+        if (!m1.Success || !m2.Success) return false;
+        col1 = m1.Groups[1].Value;
+        row1 = uint.Parse(m1.Groups[2].Value, CultureInfo.InvariantCulture);
+        col2 = m2.Groups[1].Value;
+        row2 = uint.Parse(m2.Groups[2].Value, CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static void ShiftMergeCells(
+        Spreadsheet.Worksheet worksheet,
+        uint templateRowIndex,
+        int delta,
+        bool cloneTemplateRowMerges)
+    {
+        var mergeCells = worksheet.GetFirstChild<Spreadsheet.MergeCells>();
+        if (mergeCells is null || delta == 0)
+        {
+            return;
+        }
+
+        var existing = mergeCells.Elements<Spreadsheet.MergeCell>().ToList();
+        var toAdd = new List<Spreadsheet.MergeCell>();
+        foreach (var mc in existing)
+        {
+            var raw = mc.Reference?.Value;
+            if (string.IsNullOrEmpty(raw) || !TryParseRange(raw, out var c1, out var r1, out var c2, out var r2))
+            {
+                continue;
+            }
+
+            if (delta < 0)
+            {
+                if (r1 >= templateRowIndex && r2 <= templateRowIndex)
+                {
+                    mc.Remove();
+                }
+                else if (r1 <= templateRowIndex && r2 > templateRowIndex)
+                {
+                    var newR2 = (uint)((long)r2 + delta);
+                    mc.Reference = $"{c1}{r1}:{c2}{newR2}";
+                }
+                else if (r1 > templateRowIndex)
+                {
+                    var newR1 = (uint)((long)r1 + delta);
+                    var newR2 = (uint)((long)r2 + delta);
+                    mc.Reference = $"{c1}{newR1}:{c2}{newR2}";
+                }
+            }
+            else
+            {
+                if (cloneTemplateRowMerges && r1 == templateRowIndex && r2 == templateRowIndex)
+                {
+                    for (var i = 1; i <= delta; i++)
+                    {
+                        var clonedRow = templateRowIndex + (uint)i;
+                        toAdd.Add(new Spreadsheet.MergeCell { Reference = $"{c1}{clonedRow}:{c2}{clonedRow}" });
+                    }
+                }
+                else if (r1 <= templateRowIndex && r2 >= templateRowIndex)
+                {
+                    var newR2 = r2 + (uint)delta;
+                    mc.Reference = $"{c1}{r1}:{c2}{newR2}";
+                }
+                else if (r1 > templateRowIndex)
+                {
+                    var newR1 = r1 + (uint)delta;
+                    var newR2 = r2 + (uint)delta;
+                    mc.Reference = $"{c1}{newR1}:{c2}{newR2}";
+                }
+            }
+        }
+
+        foreach (var mc in toAdd)
+        {
+            mergeCells.AppendChild(mc);
+        }
+
+        var count = mergeCells.Elements<Spreadsheet.MergeCell>().Count();
+        if (count == 0)
+        {
+            mergeCells.Remove();
+        }
+        else
+        {
+            mergeCells.Count = (uint)count;
+        }
+    }
+
+    private static void ShiftPrintArea(
+        WorkbookPart wbPart,
+        string? sheetName,
+        uint sheetIndex,
+        uint templateRowIndex,
+        int delta)
+    {
+        var definedNames = wbPart.Workbook?.DefinedNames;
+        if (definedNames is null || delta == 0)
+        {
+            return;
+        }
+
+        foreach (var dn in definedNames.Elements<Spreadsheet.DefinedName>())
+        {
+            if (dn.Name?.Value != "_xlnm.Print_Area")
+            {
+                continue;
+            }
+            if (dn.LocalSheetId is not null && dn.LocalSheetId.Value != sheetIndex)
+            {
+                continue;
+            }
+
+            var text = dn.Text;
+            if (string.IsNullOrEmpty(text))
+            {
+                continue;
+            }
+            if (dn.LocalSheetId is null && !string.IsNullOrEmpty(sheetName))
+            {
+                var quotedPrefix = $"'{sheetName}'!";
+                var plainPrefix = $"{sheetName}!";
+                if (!text.Contains(quotedPrefix, StringComparison.Ordinal)
+                    && !text.Contains(plainPrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+            }
+
+            dn.Text = Regex.Replace(
+                text,
+                @"(\$?[A-Z]{1,3})(\$?)([1-9][0-9]{0,6}):(\$?[A-Z]{1,3})(\$?)([1-9][0-9]{0,6})",
+                match =>
+                {
+                    var c1 = match.Groups[1].Value;
+                    var d1 = match.Groups[2].Value;
+                    var r1 = uint.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+                    var c2 = match.Groups[4].Value;
+                    var d2 = match.Groups[5].Value;
+                    var r2 = uint.Parse(match.Groups[6].Value, CultureInfo.InvariantCulture);
+
+                    if (delta > 0)
+                    {
+                        if (r1 > templateRowIndex) r1 += (uint)delta;
+                        if (r2 >= templateRowIndex) r2 += (uint)delta;
+                    }
+                    else
+                    {
+                        if (r1 > templateRowIndex) r1 = (uint)Math.Max(1L, (long)r1 + delta);
+                        if (r2 > templateRowIndex) r2 = (uint)Math.Max((long)r1, (long)r2 + delta);
+                    }
+                    return $"{c1}{d1}{r1}:{c2}{d2}{r2}";
+                },
+                RegexOptions.CultureInvariant);
         }
     }
 
@@ -789,30 +1514,115 @@ internal static partial class Program
         {
             var current = row.RowIndex!.Value;
             var next = (uint)((long)current + delta);
-            SetRowIndexAndRefs(row, next);
+            SetRowIndexAndRefs(row, next, afterRowIndex, delta, onlyStrictlyAfter: true);
         }
     }
 
-    private static void SetRowIndexAndRefs(Spreadsheet.Row row, uint newRowIndex)
+    private static void SetRowIndexAndRefs(
+        Spreadsheet.Row row,
+        uint newRowIndex,
+        uint thresholdRowIndex,
+        int formulaDelta,
+        bool onlyStrictlyAfter = false)
     {
         row.RowIndex = newRowIndex;
         var rowSuffix = newRowIndex.ToString(CultureInfo.InvariantCulture);
         foreach (var cell in row.Elements<Spreadsheet.Cell>())
         {
             var cellRef = cell.CellReference?.Value;
-            if (string.IsNullOrEmpty(cellRef))
+            if (!string.IsNullOrEmpty(cellRef))
             {
-                continue;
+                var match = CellRefRegex().Match(cellRef);
+                if (match.Success)
+                {
+                    cell.CellReference = match.Groups[1].Value + rowSuffix;
+                }
             }
-            var match = CellRefRegex().Match(cellRef);
-            if (match.Success)
+
+            if (formulaDelta != 0 && cell.CellFormula is not null && !string.IsNullOrEmpty(cell.CellFormula.Text))
             {
-                cell.CellReference = match.Groups[1].Value + rowSuffix;
+                cell.CellFormula.Text = ShiftFormulaRefs(
+                    cell.CellFormula.Text,
+                    thresholdRowIndex,
+                    formulaDelta,
+                    onlyStrictlyAfter);
+                cell.CellValue?.Remove();
             }
         }
     }
 
-    private static void ApplyXlsxCells(WorkbookPart wbPart, List<CellSpec> cells)
+    private static string ShiftFormulaRefs(
+        string formula,
+        uint thresholdRowIndex,
+        int delta,
+        bool onlyStrictlyAfter)
+    {
+        // Rewrite cell references outside double-quoted string literals and single-quoted sheet names.
+        var result = new System.Text.StringBuilder(formula.Length);
+        var i = 0;
+        while (i < formula.Length)
+        {
+            var ch = formula[i];
+            if (ch == '"' || ch == '\'')
+            {
+                var quote = ch;
+                result.Append(ch);
+                i++;
+                while (i < formula.Length)
+                {
+                    result.Append(formula[i]);
+                    if (formula[i] == quote)
+                    {
+                        if (i + 1 < formula.Length && formula[i + 1] == quote)
+                        {
+                            result.Append(formula[i + 1]);
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+
+            if (ch == '$' || (ch >= 'A' && ch <= 'Z'))
+            {
+                var start = i;
+                while (i < formula.Length && (formula[i] == '$' || char.IsAsciiLetterUpper(formula[i]) || char.IsAsciiDigit(formula[i])))
+                {
+                    i++;
+                }
+                var token = formula[start..i];
+                var precededByIdent = start > 0 && (char.IsAsciiLetterOrDigit(formula[start - 1]) || formula[start - 1] == '_');
+                var followedByParen = i < formula.Length && formula[i] == '(';
+                var m = !precededByIdent && !followedByParen ? FormulaCellRefRegex().Match(token) : Match.Empty;
+                if (m.Success && string.IsNullOrEmpty(m.Groups[2].Value))
+                {
+                    var rowNum = uint.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture);
+                    var shouldShift = onlyStrictlyAfter
+                        ? rowNum > thresholdRowIndex
+                        : rowNum == thresholdRowIndex;
+                    if (shouldShift)
+                    {
+                        var nextRow = (uint)Math.Max(1L, (long)rowNum + delta);
+                        result.Append(m.Groups[1].Value);
+                        result.Append(nextRow.ToString(CultureInfo.InvariantCulture));
+                        continue;
+                    }
+                }
+                result.Append(token);
+                continue;
+            }
+
+            result.Append(ch);
+            i++;
+        }
+        return result.ToString();
+    }
+
+    private static WorksheetPart ResolveWorksheetPart(WorkbookPart wbPart, string? sheetName)
     {
         var sheets = wbPart.Workbook?.Sheets?.Elements<Spreadsheet.Sheet>().ToList()
             ?? throw new InvalidOperationException("workbook contains no sheets");
@@ -821,24 +1631,22 @@ internal static partial class Program
             throw new InvalidOperationException("workbook contains no sheets");
         }
 
+        Spreadsheet.Sheet? targetSheet = string.IsNullOrEmpty(sheetName)
+            ? sheets[0]
+            : sheets.FirstOrDefault(s =>
+                string.Equals(s.Name?.Value, sheetName, StringComparison.Ordinal));
+        if (targetSheet?.Id?.Value is null)
+        {
+            throw new InvalidOperationException($"sheet not found: {sheetName ?? "(default)"}");
+        }
+        return (WorksheetPart)wbPart.GetPartById(targetSheet.Id.Value);
+    }
+
+    private static void ApplyXlsxCells(WorkbookPart wbPart, List<CellSpec> cells)
+    {
         foreach (var cellSpec in cells)
         {
-            Spreadsheet.Sheet? targetSheet;
-            if (string.IsNullOrEmpty(cellSpec.Sheet))
-            {
-                targetSheet = sheets[0];
-            }
-            else
-            {
-                targetSheet = sheets.FirstOrDefault(s =>
-                    string.Equals(s.Name?.Value, cellSpec.Sheet, StringComparison.Ordinal));
-            }
-            if (targetSheet?.Id?.Value is null)
-            {
-                throw new InvalidOperationException($"sheet not found: {cellSpec.Sheet ?? "(default)"}");
-            }
-
-            var wsPart = (WorksheetPart)wbPart.GetPartById(targetSheet.Id.Value);
+            var wsPart = ResolveWorksheetPart(wbPart, cellSpec.Sheet);
             var worksheet = wsPart.Worksheet
                 ?? throw new InvalidOperationException($"worksheet is empty: {cellSpec.Sheet ?? "(default)"}");
             var sheetData = worksheet.GetFirstChild<Spreadsheet.SheetData>()
@@ -894,6 +1702,146 @@ internal static partial class Program
                     cell.InlineString = new Spreadsheet.InlineString(textNode);
                     break;
             }
+        }
+    }
+
+    private static void ApplyXlsxImages(WorkbookPart wbPart, List<ImageSpec> images)
+    {
+        var imageCounter = 0;
+        foreach (var img in images)
+        {
+            if (img.Target != "xlsx-cell")
+            {
+                continue;
+            }
+
+            var wsPart = ResolveWorksheetPart(wbPart, img.Sheet);
+            var worksheet = wsPart.Worksheet
+                ?? throw new InvalidOperationException($"worksheet is empty: {img.Sheet ?? "(default)"}");
+
+            var drawingsPart = wsPart.DrawingsPart;
+            if (drawingsPart is null)
+            {
+                drawingsPart = wsPart.AddNewPart<DrawingsPart>();
+                drawingsPart.WorksheetDrawing = new Xdr.WorksheetDrawing();
+            }
+            drawingsPart.WorksheetDrawing ??= new Xdr.WorksheetDrawing();
+
+            var drawingRelId = wsPart.GetIdOfPart(drawingsPart);
+            if (!worksheet.Elements<Spreadsheet.Drawing>().Any(d => d.Id?.Value == drawingRelId))
+            {
+                InsertWorksheetDrawingElement(worksheet, new Spreadsheet.Drawing { Id = drawingRelId });
+            }
+
+            var imageBytes = DecodeAndValidateImageBytes(img.DataBase64, img.MimeType);
+            var partType = img.MimeType == "image/png" ? ImagePartType.Png : ImagePartType.Jpeg;
+            var imagePart = drawingsPart.AddImagePart(partType);
+            using (var stream = new MemoryStream(imageBytes))
+            {
+                imagePart.FeedData(stream);
+            }
+            var imageRelId = drawingsPart.GetIdOfPart(imagePart);
+
+            uint nextId = 1;
+            foreach (var existing in drawingsPart.WorksheetDrawing.Descendants<Xdr.NonVisualDrawingProperties>())
+            {
+                if (existing.Id?.Value is uint id && id >= nextId)
+                {
+                    nextId = id + 1;
+                }
+            }
+
+            var fromMatch = CellRefRegex().Match(img.Cell!);
+            var fromCol = ColumnNameToIndex(fromMatch.Groups[1].Value) - 1;
+            var fromRow = int.Parse(fromMatch.Groups[2].Value, CultureInfo.InvariantCulture) - 1;
+            var cx = img.WidthPx * EmusPerPixel;
+            var cy = img.HeightPx * EmusPerPixel;
+            var name = $"Picture {++imageCounter}";
+            var description = img.AltText ?? name;
+
+            var picture = new Xdr.Picture(
+                new Xdr.NonVisualPictureProperties(
+                    new Xdr.NonVisualDrawingProperties { Id = nextId, Name = name, Description = description },
+                    new Xdr.NonVisualPictureDrawingProperties(
+                        new Drawing.PictureLocks { NoChangeAspect = true })),
+                new Xdr.BlipFill(
+                    new Drawing.Blip
+                    {
+                        Embed = imageRelId,
+                        CompressionState = Drawing.BlipCompressionValues.Print,
+                    },
+                    new Drawing.Stretch(new Drawing.FillRectangle())),
+                new Xdr.ShapeProperties(
+                    new Drawing.Transform2D(
+                        new Drawing.Offset { X = 0L, Y = 0L },
+                        new Drawing.Extents { Cx = cx, Cy = cy }),
+                    new Drawing.PresetGeometry(new Drawing.AdjustValueList())
+                    {
+                        Preset = Drawing.ShapeTypeValues.Rectangle,
+                    }));
+
+            if (!string.IsNullOrEmpty(img.ToCell))
+            {
+                var toMatch = CellRefRegex().Match(img.ToCell);
+                var toCol = ColumnNameToIndex(toMatch.Groups[1].Value) - 1;
+                var toRow = int.Parse(toMatch.Groups[2].Value, CultureInfo.InvariantCulture) - 1;
+                drawingsPart.WorksheetDrawing.AppendChild(
+                    new Xdr.TwoCellAnchor(
+                        new Xdr.FromMarker(
+                            new Xdr.ColumnId(fromCol.ToString(CultureInfo.InvariantCulture)),
+                            new Xdr.ColumnOffset("0"),
+                            new Xdr.RowId(fromRow.ToString(CultureInfo.InvariantCulture)),
+                            new Xdr.RowOffset("0")),
+                        new Xdr.ToMarker(
+                            new Xdr.ColumnId(toCol.ToString(CultureInfo.InvariantCulture)),
+                            new Xdr.ColumnOffset("0"),
+                            new Xdr.RowId(toRow.ToString(CultureInfo.InvariantCulture)),
+                            new Xdr.RowOffset("0")),
+                        picture,
+                        new Xdr.ClientData()));
+            }
+            else
+            {
+                drawingsPart.WorksheetDrawing.AppendChild(
+                    new Xdr.OneCellAnchor(
+                        new Xdr.FromMarker(
+                            new Xdr.ColumnId(fromCol.ToString(CultureInfo.InvariantCulture)),
+                            new Xdr.ColumnOffset("0"),
+                            new Xdr.RowId(fromRow.ToString(CultureInfo.InvariantCulture)),
+                            new Xdr.RowOffset("0")),
+                        new Xdr.Extent { Cx = cx, Cy = cy },
+                        picture,
+                        new Xdr.ClientData()));
+            }
+
+            drawingsPart.WorksheetDrawing.Save();
+        }
+    }
+
+    private static void InsertWorksheetDrawingElement(
+        Spreadsheet.Worksheet worksheet,
+        Spreadsheet.Drawing drawingElement)
+    {
+        // Maintain strict ECMA-376 CT_Worksheet child order so OpenXmlValidator passes.
+        var afterDrawingElements = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "drawingHF",
+            "picture",
+            "oleObjects",
+            "controls",
+            "webPublishItems",
+            "tableParts",
+            "extLst",
+        };
+        var refChild = worksheet.ChildElements
+            .FirstOrDefault(child => afterDrawingElements.Contains(child.LocalName));
+        if (refChild is not null)
+        {
+            worksheet.InsertBefore(drawingElement, refChild);
+        }
+        else
+        {
+            worksheet.AppendChild(drawingElement);
         }
     }
 

@@ -411,3 +411,52 @@ test("OpenXmlTemplateError exposes only a bounded code", () => {
   expect(String(error)).toBe("OpenXmlTemplateError: OPENXML_TEMPLATE_FAILED");
   expect(error.cause).toBeUndefined();
 });
+
+test("supports docxCells, images specs and validate subcommand", async () => {
+  const tinyPng =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y6mAAAAAElFTkSuQmCC";
+  let seenSpec = "";
+  const instance = createOpenXmlTemplateProcessor({
+    enabled: true,
+    projectRef,
+    renderProfile,
+    runner: async (_inputPath, specPath, outputPath) => {
+      seenSpec = await readFile(specPath, "utf8");
+      await writeFile(outputPath, outputZip);
+    },
+    validateRunner: async () => ({
+      valid: false,
+      format: "docx",
+      errorCount: 1,
+      errors: [{ path: "/w:document", part: "/word/document.xml", description: "bad", id: "Sem_01" }],
+    }),
+  });
+
+  await instance.process(input("docx", {
+    docxCells: [{ tableIndex: 0, rowIndex: 1, cellIndex: 2, value: "a\nb", mode: "append" }],
+    images: [{
+      target: "docx-cell",
+      tableIndex: 0,
+      rowIndex: 1,
+      cellIndex: 2,
+      dataBase64: tinyPng,
+      mimeType: "image/png",
+      widthPx: 96,
+      heightPx: 24,
+    }],
+  }));
+  expect(JSON.parse(seenSpec)).toMatchObject({
+    docxCells: [{ tableIndex: 0, rowIndex: 1, cellIndex: 2, value: "a\nb", mode: "append" }],
+  });
+
+  const validated = await instance.validate({
+    projectRef,
+    renderProfile,
+    filename: formats.docx.filename,
+    mimeType: formats.docx.mimeType,
+    sha256: sourceSha256,
+    bytes: source,
+  });
+  expect(validated.valid).toBe(false);
+  expect(validated.errorCount).toBe(1);
+});

@@ -10,12 +10,14 @@ SupaCloud can optionally convert legacy OLE Office files to modern OOXML:
 | `.xls` | `.xlsx` |
 | `.ppt` | `.pptx` |
 
-The adapter lives at `@supacloud/worker/office-conversion`. It is default-off,
-bound to one project and render profile, and never starts a process at import
-time. The worker invokes a separately built Rust helper that uses
-`office_oxide`. The helper is a short-lived child process, not a daemon, so the
-existing Worker service remains the lifecycle and systemd boundary. No Office
-converter systemd unit is installed.
+The public Node 24+ / Bun SDK adapter lives at `@supacloud/js/office` (including
+`createOfficeConversionHttpHandler` for Worker-hosted internal preview HTTP
+endpoints), and the private worker mirror lives at `@supacloud/worker/office-conversion`.
+It is default-off, bound to one project and render profile, and never starts a
+process at import time. The worker invokes a separately built Rust helper that
+uses `office_oxide`. The helper is a short-lived child process, not a daemon, so
+the existing Worker service remains the lifecycle and systemd boundary. No
+Office converter systemd unit is installed.
 
 This feature does not replace the existing DOCX/XLSX to PDF path described in
 [`optional-document-conversion.md`](./optional-document-conversion.md), and it
@@ -23,7 +25,26 @@ does not change PDF or video-thumbnail handling.
 
 ## Build And Install
 
-Rust and Cargo are required only when the optional binary is installed:
+Prebuilt binaries for `linux-x64`, `linux-arm64`, and `osx-arm64` are built in
+CI ([`.github/workflows/office-converter-release.yml`](../.github/workflows/office-converter-release.yml)).
+Install a prebuilt binary or build from source explicitly (not run by `setup.sh`
+or `install.sh`):
+
+```sh
+PREBUILT_BIN=/path/to/supacloud-office-converter-linux-x64 \
+EXPECTED_SHA256=<sha256-from-ci-artifact> \
+sudo scripts/install_supacloud_office.sh
+```
+
+Or download a pinned GitHub Release asset with mandatory SHA-256 verification:
+
+```sh
+RELEASE_TAG=<release-tag> \
+EXPECTED_SHA256=<sha256-from-release> \
+sudo scripts/install_supacloud_office.sh
+```
+
+If building from source, Rust and Cargo are required:
 
 ```sh
 scripts/build_supacloud_office.sh
@@ -71,9 +92,18 @@ binding fallback, or silent engine substitution.
 Trusted Worker code constructs the adapter explicitly:
 
 ```ts
-import { createOfficeConverterFromEnvironment } from "@supacloud/worker/office-conversion";
+import {
+  createOfficeConversionHttpHandler,
+  createOfficeConverterFromEnvironment,
+} from "@supacloud/js/office";
 
 const converter = createOfficeConverterFromEnvironment(process.env);
+const handler = createOfficeConversionHttpHandler({
+  converter,
+  projectRef: process.env.SUPACLOUD_PROJECT_REF!,
+  renderProfile: process.env.SUPACLOUD_OFFICE_CONVERSION_RENDER_PROFILE!,
+  bearerToken: process.env.INTERNAL_OFFICE_TOKEN,
+});
 ```
 
 Use [`examples/office-conversion-worker.ts`](../packages/worker/examples/office-conversion-worker.ts)

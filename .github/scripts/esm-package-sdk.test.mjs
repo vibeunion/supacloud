@@ -134,6 +134,7 @@ async function fixture(work) {
       reactive: 'function observeQuery() {}',
       realtime: 'function createRealtimeAdapter() {}',
       query: 'function createSupaCloudQueryAdapter() {}',
+      office: 'function createOpenXmlTemplateProcessor() { return { enabled: false }; }',
     };
     for (const [file, source] of Object.entries(implementations)) {
       const name = source.match(/(?:function|class) (\w+)/)[1];
