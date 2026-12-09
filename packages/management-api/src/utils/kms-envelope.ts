@@ -63,10 +63,10 @@ export class KmsEnvelopeError extends Error {
 export function canonicalEnvelopeAad(context?: KmsEnvelopeContext): string | undefined {
   if (!context) return undefined;
   const normalized: Record<string, string> = {};
-  if (context.projectRef) normalized.projectRef = context.projectRef;
-  if (context.scope) normalized.scope = context.scope;
-  if (context.name) normalized.name = context.name;
-  if (context.purpose) normalized.purpose = context.purpose;
+  if (context.projectRef) normalized["projectRef"] = context.projectRef;
+  if (context.scope) normalized["scope"] = context.scope;
+  if (context.name) normalized["name"] = context.name;
+  if (context.purpose) normalized["purpose"] = context.purpose;
   const keys = Object.keys(normalized).sort();
   if (keys.length === 0) return undefined;
   return JSON.stringify(Object.fromEntries(keys.map((key) => [key, normalized[key]])));
@@ -236,19 +236,19 @@ export class HttpExternalKmsProvider implements KmsKeyProvider {
   readonly activeKeyId: string;
   readonly activeKeyVersion: number;
   private readonly endpoint: string;
-  private readonly token?: string;
+  private readonly token?: string | undefined;
   private readonly timeoutMs: number;
   private readonly allowPrivateEndpoint: boolean;
-  private readonly fetchImpl?: HttpExternalKmsFetch;
+  private readonly fetchImpl?: HttpExternalKmsFetch | undefined;
 
   constructor(options: {
     endpoint: string;
     activeKeyId: string;
     activeKeyVersion: number;
-    token?: string;
-    timeoutMs?: number;
-    allowPrivateEndpoint?: boolean;
-    fetchImpl?: HttpExternalKmsFetch;
+    token?: string | undefined;
+    timeoutMs?: number | undefined;
+    allowPrivateEndpoint?: boolean | undefined;
+    fetchImpl?: HttpExternalKmsFetch | undefined;
   }) {
     this.endpoint = options.endpoint.replace(/\/+$/, "");
     this.activeKeyId = options.activeKeyId;
@@ -268,7 +268,7 @@ export class HttpExternalKmsProvider implements KmsKeyProvider {
       "Content-Type": "application/json",
     };
     if (this.token) {
-      headers.Authorization = `Bearer ${this.token}`;
+      headers["Authorization"] = `Bearer ${this.token}`;
     }
     const init: RequestInit = {
       method: "POST",

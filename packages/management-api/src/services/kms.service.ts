@@ -59,10 +59,10 @@ export type KmsServiceOptions = {
 };
 
 export function createDefaultKmsProvider(options?: {
-  activeMaterial?: string;
-  legacyMaterial?: string;
-  keyId?: string;
-  keyVersion?: number;
+  activeMaterial?: string | undefined;
+  legacyMaterial?: string | undefined;
+  keyId?: string | undefined;
+  keyVersion?: number | undefined;
 }): KmsKeyProvider {
   const keyId = options?.keyId ?? config.kmsKeyId;
   const keyVersion = options?.keyVersion ?? 1;
@@ -95,9 +95,9 @@ export function createDefaultKmsProvider(options?: {
 
 export class KmsService {
   private readonly db: SQL;
-  private providerOverride?: KmsKeyProvider;
-  private readonly activeMaterialOverride?: string;
-  private readonly legacyMaterialOverride?: string;
+  private providerOverride?: KmsKeyProvider | undefined;
+  private readonly activeMaterialOverride?: string | undefined;
+  private readonly legacyMaterialOverride?: string | undefined;
   private readonly projectKeyVersions = new Map<string, number>();
 
   constructor(options: KmsServiceOptions = {}) {
@@ -490,17 +490,17 @@ export class KmsService {
     }
 
     return rows.map((row) => ({
-      id: String(row.id),
-      project_ref: row.project_ref ? String(row.project_ref) : null,
-      key_id: String(row.key_id),
-      key_version: Number(row.key_version),
-      provider: (row.provider === "external-http" ? "external-http" : "local"),
-      purpose: (row.purpose === "signing" ? "signing" : "envelope"),
-      status: String(row.status) as KmsKeyRecord["status"],
-      fingerprint: String(row.fingerprint),
-      rotated_at: row.rotated_at ? new Date(String(row.rotated_at)).toISOString() : null,
-      created_at: new Date(String(row.created_at)).toISOString(),
-      updated_at: new Date(String(row.updated_at)).toISOString(),
+      id: String(row["id"]),
+      project_ref: row["project_ref"] ? String(row["project_ref"]) : null,
+      key_id: String(row["key_id"]),
+      key_version: Number(row["key_version"]),
+      provider: (row["provider"] === "external-http" ? "external-http" : "local"),
+      purpose: (row["purpose"] === "signing" ? "signing" : "envelope"),
+      status: String(row["status"]) as KmsKeyRecord["status"],
+      fingerprint: String(row["fingerprint"]),
+      rotated_at: row["rotated_at"] ? new Date(String(row["rotated_at"])).toISOString() : null,
+      created_at: new Date(String(row["created_at"])).toISOString(),
+      updated_at: new Date(String(row["updated_at"])).toISOString(),
     }));
   }
 
@@ -520,18 +520,18 @@ export class KmsService {
     ` as Array<Record<string, unknown>>;
 
     return rows.map((row) => ({
-      id: String(row.id),
-      project_ref: row.project_ref ? String(row.project_ref) : null,
-      operation: String(row.operation) as KmsAuditOperation,
-      key_id: String(row.key_id),
-      key_version: Number(row.key_version),
-      provider: (row.provider === "external-http" ? "external-http" : "local"),
-      scope: row.scope ? String(row.scope) : null,
-      secret_name: row.secret_name ? String(row.secret_name) : null,
-      actor: String(row.actor),
-      status: (row.status === "error" ? "error" : "ok"),
-      error_code: row.error_code ? String(row.error_code) : null,
-      created_at: new Date(String(row.created_at)).toISOString(),
+      id: String(row["id"]),
+      project_ref: row["project_ref"] ? String(row["project_ref"]) : null,
+      operation: String(row["operation"]) as KmsAuditOperation,
+      key_id: String(row["key_id"]),
+      key_version: Number(row["key_version"]),
+      provider: (row["provider"] === "external-http" ? "external-http" : "local"),
+      scope: row["scope"] ? String(row["scope"]) : null,
+      secret_name: row["secret_name"] ? String(row["secret_name"]) : null,
+      actor: String(row["actor"]),
+      status: (row["status"] === "error" ? "error" : "ok"),
+      error_code: row["error_code"] ? String(row["error_code"]) : null,
+      created_at: new Date(String(row["created_at"])).toISOString(),
     }));
   }
 }

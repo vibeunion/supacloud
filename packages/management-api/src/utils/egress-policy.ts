@@ -142,9 +142,10 @@ export function normalizeProjectEgressPolicy(raw: unknown): ProjectEgressPolicy 
     return { ...DEFAULT_PROJECT_EGRESS_POLICY, channel_overrides: {} };
   }
   const obj = raw as Record<string, unknown>;
-  const mode = obj.mode === "allowlist" ? "allowlist" : "denylist_private_only";
-  const overridesRaw = obj.channel_overrides && typeof obj.channel_overrides === "object" && !Array.isArray(obj.channel_overrides)
-    ? (obj.channel_overrides as Record<string, unknown>)
+  const mode = obj["mode"] === "allowlist" ? "allowlist" : "denylist_private_only";
+  const rawOverrides = obj["channel_overrides"];
+  const overridesRaw = rawOverrides && typeof rawOverrides === "object" && !Array.isArray(rawOverrides)
+    ? (rawOverrides as Record<string, unknown>)
     : {};
   const channelOverrides: Partial<Record<EgressChannel, EgressChannelOverride>> = {};
   for (const channel of EGRESS_CHANNELS) {
@@ -152,29 +153,29 @@ export function normalizeProjectEgressPolicy(raw: unknown): ProjectEgressPolicy 
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const item = entry as Record<string, unknown>;
     const normalizedEntry: EgressChannelOverride = {};
-    if (Array.isArray(item.allowed_domains)) {
-      normalizedEntry.allowed_domains = normalizeDomainList(item.allowed_domains);
+    if (Array.isArray(item["allowed_domains"])) {
+      normalizedEntry.allowed_domains = normalizeDomainList(item["allowed_domains"]);
     }
-    if (typeof item.timeout_ms === "number") {
-      normalizedEntry.timeout_ms = clampInt(item.timeout_ms, DEFAULT_PROJECT_EGRESS_POLICY.timeout_ms, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
+    if (typeof item["timeout_ms"] === "number") {
+      normalizedEntry.timeout_ms = clampInt(item["timeout_ms"], DEFAULT_PROJECT_EGRESS_POLICY.timeout_ms, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
     }
-    if (typeof item.max_response_bytes === "number") {
-      normalizedEntry.max_response_bytes = clampInt(item.max_response_bytes, DEFAULT_PROJECT_EGRESS_POLICY.max_response_bytes, 1024, MAX_RESPONSE_BYTES_LIMIT);
+    if (typeof item["max_response_bytes"] === "number") {
+      normalizedEntry.max_response_bytes = clampInt(item["max_response_bytes"], DEFAULT_PROJECT_EGRESS_POLICY.max_response_bytes, 1024, MAX_RESPONSE_BYTES_LIMIT);
     }
     channelOverrides[channel] = normalizedEntry;
   }
 
   return {
-    enabled: typeof obj.enabled === "boolean" ? obj.enabled : true,
+    enabled: typeof obj["enabled"] === "boolean" ? obj["enabled"] : true,
     mode,
-    allowed_domains: normalizeDomainList(obj.allowed_domains),
-    denied_domains: normalizeDomainList(obj.denied_domains),
-    allowed_ports: normalizePorts(obj.allowed_ports),
-    allow_private_addresses: obj.allow_private_addresses === true,
-    timeout_ms: clampInt(obj.timeout_ms, DEFAULT_PROJECT_EGRESS_POLICY.timeout_ms, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
-    max_response_bytes: clampInt(obj.max_response_bytes, DEFAULT_PROJECT_EGRESS_POLICY.max_response_bytes, 1024, MAX_RESPONSE_BYTES_LIMIT),
-    max_concurrent_requests: clampInt(obj.max_concurrent_requests, DEFAULT_PROJECT_EGRESS_POLICY.max_concurrent_requests, 1, MAX_CONCURRENT_LIMIT),
-    max_redirects: clampInt(obj.max_redirects, DEFAULT_PROJECT_EGRESS_POLICY.max_redirects, 0, MAX_REDIRECTS_LIMIT),
+    allowed_domains: normalizeDomainList(obj["allowed_domains"]),
+    denied_domains: normalizeDomainList(obj["denied_domains"]),
+    allowed_ports: normalizePorts(obj["allowed_ports"]),
+    allow_private_addresses: obj["allow_private_addresses"] === true,
+    timeout_ms: clampInt(obj["timeout_ms"], DEFAULT_PROJECT_EGRESS_POLICY.timeout_ms, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+    max_response_bytes: clampInt(obj["max_response_bytes"], DEFAULT_PROJECT_EGRESS_POLICY.max_response_bytes, 1024, MAX_RESPONSE_BYTES_LIMIT),
+    max_concurrent_requests: clampInt(obj["max_concurrent_requests"], DEFAULT_PROJECT_EGRESS_POLICY.max_concurrent_requests, 1, MAX_CONCURRENT_LIMIT),
+    max_redirects: clampInt(obj["max_redirects"], DEFAULT_PROJECT_EGRESS_POLICY.max_redirects, 0, MAX_REDIRECTS_LIMIT),
     channel_overrides: channelOverrides,
   };
 }

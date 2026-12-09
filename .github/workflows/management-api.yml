@@ -877,7 +877,7 @@ jobs:
           workspaces: crates/image-gateway
 
       - name: Build Rust image gateway for unit tests
-        run: cargo build --manifest-path crates/image-gateway/Cargo.toml
+        run: cargo build --release --manifest-path crates/image-gateway/Cargo.toml
 
       - name: Run unit tests
         working-directory: packages/management-api

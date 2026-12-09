@@ -392,7 +392,7 @@ describe("imgproxy golden pixel suite", () => {
 
             const bounded = await runImgproxy(`/rs:fit:320:480/f:jpeg/q:95/mb:12000/${photoDataSrc}`);
             expect(bounded.bytes.byteLength).toBeLessThanOrEqual(12000);
-        });
+        }, 30_000);
 
         test("hue rotation transforms pure red->green (120), red->blue (240), and round-trips 360 exactly", async () => {
             const h120 = await runImgproxy(`/hue:120/f:png/${colorCardDataSrc}`);

@@ -101,9 +101,14 @@ export type OutboundTargetCheck = (
 
 async function resolveTarget(
   urlValue: string,
-  options: { allowPrivateAddresses?: boolean; policyCheck?: OutboundTargetCheck } = {},
+  options: { allowPrivateAddresses?: boolean | undefined; policyCheck?: OutboundTargetCheck | undefined } = {},
 ): Promise<ResolvedTarget> {
-  const validated = validateOutboundHttpUrl(urlValue, { allowPrivateAddresses: options.allowPrivateAddresses });
+  const validated = validateOutboundHttpUrl(
+    urlValue,
+    options.allowPrivateAddresses !== undefined
+      ? { allowPrivateAddresses: options.allowPrivateAddresses }
+      : {},
+  );
   if (!validated.ok) throw new Error(validated.error);
   const url = new URL(validated.url);
   const hostname = normalizedHostname(url.hostname);
@@ -268,7 +273,8 @@ export async function safeOutboundFetch(
       }
       currentUrl = new URL(location, currentUrl).toString();
       if (response.status === 303 && currentInit.method && currentInit.method.toUpperCase() !== "HEAD") {
-        currentInit = { ...currentInit, method: "GET", body: undefined };
+        const { body: _droppedBody, ...restInit } = currentInit;
+        currentInit = { ...restInit, method: "GET" };
       }
       continue;
     }

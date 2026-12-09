@@ -296,19 +296,19 @@ export class EgressProxyService {
     ` as Array<Record<string, unknown>>;
 
     return rows.map((row) => ({
-      id: String(row.id),
-      project_ref: String(row.project_ref),
-      channel: String(row.channel) as EgressChannel,
-      method: String(row.method),
-      target_host: String(row.target_host),
-      target_port: typeof row.target_port === "number" ? row.target_port : null,
-      resolved_ip: row.resolved_ip ? String(row.resolved_ip) : null,
-      decision: (row.decision === "blocked" ? "blocked" : "allowed"),
-      block_reason: row.block_reason ? String(row.block_reason) : null,
-      http_status: typeof row.http_status === "number" ? row.http_status : null,
-      response_bytes: typeof row.response_bytes === "number" ? row.response_bytes : null,
-      duration_ms: typeof row.duration_ms === "number" ? row.duration_ms : null,
-      created_at: new Date(String(row.created_at)).toISOString(),
+      id: String(row["id"]),
+      project_ref: String(row["project_ref"]),
+      channel: String(row["channel"]) as EgressChannel,
+      method: String(row["method"]),
+      target_host: String(row["target_host"]),
+      target_port: typeof row["target_port"] === "number" ? row["target_port"] : null,
+      resolved_ip: row["resolved_ip"] ? String(row["resolved_ip"]) : null,
+      decision: (row["decision"] === "blocked" ? "blocked" : "allowed"),
+      block_reason: row["block_reason"] ? String(row["block_reason"]) : null,
+      http_status: typeof row["http_status"] === "number" ? row["http_status"] : null,
+      response_bytes: typeof row["response_bytes"] === "number" ? row["response_bytes"] : null,
+      duration_ms: typeof row["duration_ms"] === "number" ? row["duration_ms"] : null,
+      created_at: new Date(String(row["created_at"])).toISOString(),
     }));
   }
 }

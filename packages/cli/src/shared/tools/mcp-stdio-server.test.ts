@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import {
     assertNoServiceRoleLeak,
     assertSafeLoopbackLiteUrl,
@@ -518,7 +519,13 @@ test("MCP server advertises and reads live resources with subscribe/unsubscribe 
 });
 
 test("MCP server pushes event-driven updates via live Lite SSE and fs.watch without polling", async () => {
-    const { createBackend } = await import("../../../../supacloud-lite/src/runtime/index");
+    const liteRuntimePath = resolve(import.meta.dir, "../../../../supacloud-lite/src/runtime/index.ts");
+    const { createBackend } = (await import(pathToFileURL(liteRuntimePath).href)) as {
+        createBackend: (opts: { host: string; log: () => void }) => Promise<{
+            fetch(req: Request | string, init?: RequestInit): Promise<Response>;
+            close(): Promise<void>;
+        }>;
+    };
     const projectDir = await makeTempProject();
     const backend = await createBackend({ host: "127.0.0.1", log: () => {} });
     const liteHttpServer = Bun.serve({

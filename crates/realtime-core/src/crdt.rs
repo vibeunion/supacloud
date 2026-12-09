@@ -120,7 +120,11 @@ impl CrdtRoomState {
                 self.lww_state.insert(
                     op.key.clone(),
                     LwwEntry {
-                        value: if op.deleted { Value::Null } else { op.value.clone() },
+                        value: if op.deleted {
+                            Value::Null
+                        } else {
+                            op.value.clone()
+                        },
                         clock_ms: op.clock_ms,
                         client_id: op.client_id.clone(),
                         deleted: op.deleted,
