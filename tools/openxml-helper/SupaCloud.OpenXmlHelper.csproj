@@ -10,6 +10,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <StripSymbols>true</StripSymbols>
     <OptimizationPreference>Size</OptimizationPreference>
+    <StartupObject>SupaCloud.OpenXmlHelper.Program</StartupObject>
+    <DefaultItemExcludes>$(DefaultItemExcludes);SmokeTest/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

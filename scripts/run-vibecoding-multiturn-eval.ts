@@ -159,7 +159,7 @@ async function linkAppDeps(root: string): Promise<void> {
     await symlink(join(REPO_ROOT, "packages", pkg), join(nm, "@supacloud", pkg));
   }
   await symlink(join(REPO_ROOT, "packages/cli/node_modules/@supabase"), join(nm, "@supabase"));
-  await symlink(join(REPO_ROOT, "packages/sdk"), join(nm, "@supacloud/js"));
+  await symlink(join(REPO_ROOT, "packages/supacloud-js"), join(nm, "@supacloud/js"));
   for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
     await symlink(join(REPO_ROOT, "packages/cli/node_modules", pkg), join(nm, pkg));
   }

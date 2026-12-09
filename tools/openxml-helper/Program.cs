@@ -434,7 +434,7 @@ internal static partial class Program
             ?? throw new InvalidOperationException("missing main document part");
         var globalReplacements = BuildGlobalReplacements(spec);
 
-        if (main.Document.Body is not null)
+        if (main.Document?.Body is not null)
         {
             ProcessDocxContainer(main.Document.Body, spec.Tables, globalReplacements);
             main.Document.Save();
@@ -559,6 +559,7 @@ internal static partial class Program
 
             foreach (var wsPart in wbPart.WorksheetParts)
             {
+                if (wsPart.Worksheet is null) continue;
                 foreach (var cell in wsPart.Worksheet.Descendants<Spreadsheet.Cell>())
                 {
                     if (cell.DataType?.Value == Spreadsheet.CellValues.InlineString &&
@@ -588,9 +589,9 @@ internal static partial class Program
 
         foreach (var wsPart in wbPart.WorksheetParts)
         {
-            wsPart.Worksheet.Save();
+            wsPart.Worksheet?.Save();
         }
-        wbPart.Workbook.Save();
+        wbPart.Workbook?.Save();
     }
 
     private static void ExpandXlsxTables(
@@ -599,7 +600,7 @@ internal static partial class Program
         List<TableSpec> tables,
         IReadOnlyDictionary<string, string> globalReplacements)
     {
-        var sheetData = wsPart.Worksheet.GetFirstChild<Spreadsheet.SheetData>();
+        var sheetData = wsPart.Worksheet?.GetFirstChild<Spreadsheet.SheetData>();
         if (sheetData is null)
         {
             return;
@@ -813,7 +814,7 @@ internal static partial class Program
 
     private static void ApplyXlsxCells(WorkbookPart wbPart, List<CellSpec> cells)
     {
-        var sheets = wbPart.Workbook.Sheets?.Elements<Spreadsheet.Sheet>().ToList()
+        var sheets = wbPart.Workbook?.Sheets?.Elements<Spreadsheet.Sheet>().ToList()
             ?? throw new InvalidOperationException("workbook contains no sheets");
         if (sheets.Count == 0)
         {
@@ -838,8 +839,10 @@ internal static partial class Program
             }
 
             var wsPart = (WorksheetPart)wbPart.GetPartById(targetSheet.Id.Value);
-            var sheetData = wsPart.Worksheet.GetFirstChild<Spreadsheet.SheetData>()
-                ?? wsPart.Worksheet.AppendChild(new Spreadsheet.SheetData());
+            var worksheet = wsPart.Worksheet
+                ?? throw new InvalidOperationException($"worksheet is empty: {cellSpec.Sheet ?? "(default)"}");
+            var sheetData = worksheet.GetFirstChild<Spreadsheet.SheetData>()
+                ?? worksheet.AppendChild(new Spreadsheet.SheetData());
 
             var match = CellRefRegex().Match(cellSpec.Cell);
             if (!match.Success)

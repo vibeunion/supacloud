@@ -105,6 +105,11 @@ static void TestDocx(string helperBin, string dir)
         ));
 
         var table = new Word.Table(
+            new Word.TableProperties(),
+            new Word.TableGrid(
+                new Word.GridColumn { Width = "2400" },
+                new Word.GridColumn { Width = "2400" }
+            ),
             new Word.TableRow(
                 new Word.TableCell(new Word.Paragraph(new Word.Run(new Word.Text("项目")))),
                 new Word.TableCell(new Word.Paragraph(new Word.Run(new Word.Text("金额"))))
@@ -146,12 +151,13 @@ static void TestDocx(string helperBin, string dir)
     AssertValidOoxml(outDoc, "docx");
 
     var mainOut = outDoc.MainDocumentPart!;
-    var bodyText = mainOut.Document.Body!.InnerText;
+    var bodyOut = mainOut.Document!.Body!;
+    var bodyText = bodyOut.InnerText;
     Assert(bodyText.Contains("SupaCloud 科技 合同", StringComparison.Ordinal), "docx split-run replacement");
-    var firstRun = mainOut.Document.Body.Elements<Word.Paragraph>().First().Elements<Word.Run>().First();
+    var firstRun = bodyOut.Elements<Word.Paragraph>().First().Elements<Word.Run>().First();
     Assert(firstRun.RunProperties?.Bold is not null, "docx preserved Bold formatting");
 
-    var rows = mainOut.Document.Body.Elements<Word.Table>().First().Elements<Word.TableRow>().ToList();
+    var rows = bodyOut.Elements<Word.Table>().First().Elements<Word.TableRow>().ToList();
     Assert(rows.Count == 3, $"expected 3 docx rows, got {rows.Count}");
     Assert(rows[1].InnerText == "存储服务100", $"unexpected row 1: {rows[1].InnerText}");
     Assert(rows[2].InnerText == "计算服务200", $"unexpected row 2: {rows[2].InnerText}");
@@ -272,7 +278,7 @@ static void TestXlsx(string helperBin, string dir)
     var wbOut = outDoc.WorkbookPart!;
     var wsOut = wbOut.WorksheetParts.First();
     var sstOut = wbOut.SharedStringTablePart!.SharedStringTable!;
-    var rows = wsOut.Worksheet.GetFirstChild<Spreadsheet.SheetData>()!.Elements<Spreadsheet.Row>().ToList();
+    var rows = wsOut.Worksheet!.GetFirstChild<Spreadsheet.SheetData>()!.Elements<Spreadsheet.Row>().ToList();
     Assert(rows.Count == 4, $"expected 4 xlsx rows, got {rows.Count}");
 
     var b1 = rows[0].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "B1");
@@ -358,6 +364,7 @@ static void TestPptx(string helperBin, string dir)
             Id = 256U,
             RelationshipId = presPart.GetIdOfPart(slidePart),
         });
+        presPart.Presentation.AppendChild(new Presentation.NotesSize { Cx = 6858000L, Cy = 9144000L });
         presPart.Presentation.Save();
     }
 
