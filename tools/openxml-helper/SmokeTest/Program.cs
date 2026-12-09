@@ -8,6 +8,9 @@ using Presentation = DocumentFormat.OpenXml.Presentation;
 using Spreadsheet = DocumentFormat.OpenXml.Spreadsheet;
 using Word = DocumentFormat.OpenXml.Wordprocessing;
 
+const string TinyPngBase64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y6mAAAAAElFTkSuQmCC";
+
 if (args.Length != 1 || string.IsNullOrWhiteSpace(args[0]))
 {
     Console.Error.WriteLine("usage: SmokeTest <path-to-supacloud-openxml-helper>");
@@ -27,6 +30,7 @@ try
     TestDocx(helperBin, tempDir.FullName);
     TestXlsx(helperBin, tempDir.FullName);
     TestPptx(helperBin, tempDir.FullName);
+    TestValidateInvalid(helperBin, tempDir.FullName);
     Console.WriteLine("All Native AOT OpenXML smoke tests passed.");
     return 0;
 }
@@ -61,6 +65,30 @@ static void RunHelper(string helperBin, string input, string spec, string output
         throw new InvalidOperationException(
             $"helper exited with {proc.ExitCode}: stdout={stdout} stderr={stderr}");
     }
+}
+
+static (int ExitCode, JsonDocument Json) RunValidate(string helperBin, string input)
+{
+    var psi = new ProcessStartInfo(helperBin)
+    {
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+    };
+    psi.ArgumentList.Add("validate");
+    psi.ArgumentList.Add("--input");
+    psi.ArgumentList.Add(input);
+
+    using var proc = Process.Start(psi)
+        ?? throw new InvalidOperationException("failed to start helper binary");
+    var stdout = proc.StandardOutput.ReadToEnd();
+    var stderr = proc.StandardError.ReadToEnd();
+    proc.WaitForExit();
+    if (string.IsNullOrWhiteSpace(stdout))
+    {
+        throw new InvalidOperationException($"validate produced empty stdout (exit={proc.ExitCode}, stderr={stderr})");
+    }
+    return (proc.ExitCode, JsonDocument.Parse(stdout));
 }
 
 static void AssertValidOoxml(OpenXmlPackage package, string label)
@@ -103,6 +131,7 @@ static void TestDocx(string helperBin, string dir)
             new Word.Run(new Word.Text("company")),
             new Word.Run(new Word.Text("}} 合同"))
         ));
+        body.Append(new Word.Paragraph(new Word.Run(new Word.Text("Seal: {{seal}}"))));
 
         var table = new Word.Table(
             new Word.TableProperties(),
@@ -117,6 +146,10 @@ static void TestDocx(string helperBin, string dir)
             new Word.TableRow(
                 new Word.TableCell(new Word.Paragraph(new Word.Run(new Word.Text("{{items}}{{name}}")))),
                 new Word.TableCell(new Word.Paragraph(new Word.Run(new Word.Text("{{price}}"))))
+            ),
+            new Word.TableRow(
+                new Word.TableCell(new Word.Paragraph(new Word.Run(new Word.Text("备注：")))),
+                new Word.TableCell(new Word.Paragraph(new Word.Run(new Word.Text(""))))
             )
         );
         body.Append(table);
@@ -142,28 +175,69 @@ static void TestDocx(string helperBin, string dir)
                 },
             },
         },
+        docxCells = new[]
+        {
+            new { tableIndex = 0, rowIndex = 3, cellIndex = 0, value = "line1\nline2", mode = "append" },
+            new { tableIndex = 0, rowIndex = 3, cellIndex = 1, value = "审批签字", mode = "replace" },
+        },
+        images = new object[]
+        {
+            new
+            {
+                target = "docx-anchor",
+                anchor = "{{seal}}",
+                dataBase64 = TinyPngBase64,
+                mimeType = "image/png",
+                widthPx = 64,
+                heightPx = 32,
+                altText = "印章",
+            },
+            new
+            {
+                target = "docx-cell",
+                tableIndex = 0,
+                rowIndex = 3,
+                cellIndex = 1,
+                dataBase64 = TinyPngBase64,
+                mimeType = "image/png",
+                widthPx = 48,
+                heightPx = 24,
+                altText = "签名",
+            },
+        },
     };
     File.WriteAllText(spec, JsonSerializer.Serialize(specObj));
 
     RunHelper(helperBin, input, spec, output);
 
-    using var outDoc = WordprocessingDocument.Open(output, false);
-    AssertValidOoxml(outDoc, "docx");
+    using (var outDoc = WordprocessingDocument.Open(output, false))
+    {
+        AssertValidOoxml(outDoc, "docx");
 
-    var mainOut = outDoc.MainDocumentPart!;
-    var bodyOut = mainOut.Document!.Body!;
-    var bodyText = bodyOut.InnerText;
-    Assert(bodyText.Contains("SupaCloud 科技 合同", StringComparison.Ordinal), "docx split-run replacement");
-    var firstRun = bodyOut.Elements<Word.Paragraph>().First().Elements<Word.Run>().First();
-    Assert(firstRun.RunProperties?.Bold is not null, "docx preserved Bold formatting");
+        var mainOut = outDoc.MainDocumentPart!;
+        var bodyOut = mainOut.Document!.Body!;
+        var bodyText = bodyOut.InnerText;
+        Assert(bodyText.Contains("SupaCloud 科技 合同", StringComparison.Ordinal), "docx split-run replacement");
+        var firstRun = bodyOut.Elements<Word.Paragraph>().First().Elements<Word.Run>().First();
+        Assert(firstRun.RunProperties?.Bold is not null, "docx preserved Bold formatting");
 
-    var rows = bodyOut.Elements<Word.Table>().First().Elements<Word.TableRow>().ToList();
-    Assert(rows.Count == 3, $"expected 3 docx rows, got {rows.Count}");
-    Assert(rows[1].InnerText == "存储服务100", $"unexpected row 1: {rows[1].InnerText}");
-    Assert(rows[2].InnerText == "计算服务200", $"unexpected row 2: {rows[2].InnerText}");
+        var rows = bodyOut.Elements<Word.Table>().First().Elements<Word.TableRow>().ToList();
+        Assert(rows.Count == 4, $"expected 4 docx rows, got {rows.Count}");
+        Assert(rows[1].InnerText == "存储服务100", $"unexpected row 1: {rows[1].InnerText}");
+        Assert(rows[2].InnerText == "计算服务200", $"unexpected row 2: {rows[2].InnerText}");
+        Assert(rows[3].Elements<Word.TableCell>().ElementAt(0).InnerText == "备注：line1line2", "docxCells append + multiline");
+        Assert(rows[3].Elements<Word.TableCell>().ElementAt(0).Descendants<Word.Break>().Any(), "docxCells multiline break");
+        Assert(rows[3].Elements<Word.TableCell>().ElementAt(1).InnerText == "审批签字", "docxCells replace");
+        Assert(mainOut.ImageParts.Count() == 2, $"expected 2 docx ImageParts, got {mainOut.ImageParts.Count()}");
+        Assert(bodyOut.Descendants<Word.Drawing>().Count() == 2, "expected 2 Word.Drawing nodes");
 
-    var headerText = mainOut.HeaderParts.First().Header!.InnerText;
-    Assert(headerText == "Header: SupaCloud 科技", $"unexpected header: {headerText}");
+        var headerText = mainOut.HeaderParts.First().Header!.InnerText;
+        Assert(headerText == "Header: SupaCloud 科技", $"unexpected header: {headerText}");
+    }
+
+    var (validateExit, validateJson) = RunValidate(helperBin, output);
+    Assert(validateExit == 0, "docx validate exited non-zero");
+    Assert(validateJson.RootElement.GetProperty("valid").GetBoolean(), "docx validate valid=true");
 }
 
 static void TestXlsx(string helperBin, string dir)
@@ -224,6 +298,15 @@ static void TestXlsx(string helperBin, string dir)
                         CellReference = "B2",
                         DataType = Spreadsheet.CellValues.SharedString,
                         CellValue = new Spreadsheet.CellValue("2"),
+                    },
+                    new Spreadsheet.Cell
+                    {
+                        CellReference = "C2",
+                    },
+                    new Spreadsheet.Cell
+                    {
+                        CellReference = "D2",
+                        CellFormula = new Spreadsheet.CellFormula("B2*2"),
                     }
                 ) { RowIndex = 2U },
                 new Spreadsheet.Row(
@@ -232,9 +315,18 @@ static void TestXlsx(string helperBin, string dir)
                         CellReference = "A3",
                         DataType = Spreadsheet.CellValues.InlineString,
                         InlineString = new Spreadsheet.InlineString(new Spreadsheet.Text("Footer")),
+                    },
+                    new Spreadsheet.Cell
+                    {
+                        CellReference = "C3",
+                        CellFormula = new Spreadsheet.CellFormula("SUM(B2:B3)"),
                     }
                 ) { RowIndex = 3U }
-            )
+            ),
+            new Spreadsheet.MergeCells(
+                new Spreadsheet.MergeCell { Reference = "B2:C2" },
+                new Spreadsheet.MergeCell { Reference = "A3:B3" }
+            ) { Count = 2U }
         );
 
         var sheets = wbPart.Workbook.AppendChild(new Spreadsheet.Sheets());
@@ -244,6 +336,9 @@ static void TestXlsx(string helperBin, string dir)
             SheetId = 1U,
             Name = "Report",
         });
+        wbPart.Workbook.AppendChild(new Spreadsheet.DefinedNames(
+            new Spreadsheet.DefinedName("Report!$A$1:$D$3") { Name = "_xlnm.Print_Area", LocalSheetId = 0U }
+        ));
         wbPart.Workbook.Save();
     }
 
@@ -267,31 +362,64 @@ static void TestXlsx(string helperBin, string dir)
             new { sheet = "Report", cell = "B1", value = "42.5", type = "number" },
             new { sheet = "Report", cell = "C1", value = "true", type = "boolean" },
         },
+        images = new[]
+        {
+            new
+            {
+                target = "xlsx-cell",
+                sheet = "Report",
+                cell = "E1",
+                dataBase64 = TinyPngBase64,
+                mimeType = "image/png",
+                widthPx = 96,
+                heightPx = 24,
+                altText = "签名",
+            },
+        },
     };
     File.WriteAllText(spec, JsonSerializer.Serialize(specObj));
 
     RunHelper(helperBin, input, spec, output);
 
-    using var outDoc = SpreadsheetDocument.Open(output, false);
-    AssertValidOoxml(outDoc, "xlsx");
+    using (var outDoc = SpreadsheetDocument.Open(output, false))
+    {
+        AssertValidOoxml(outDoc, "xlsx");
 
-    var wbOut = outDoc.WorkbookPart!;
-    var wsOut = wbOut.WorksheetParts.First();
-    var sstOut = wbOut.SharedStringTablePart!.SharedStringTable!;
-    var rows = wsOut.Worksheet!.GetFirstChild<Spreadsheet.SheetData>()!.Elements<Spreadsheet.Row>().ToList();
-    Assert(rows.Count == 4, $"expected 4 xlsx rows, got {rows.Count}");
+        var wbOut = outDoc.WorkbookPart!;
+        var wsOut = wbOut.WorksheetParts.First();
+        var sstOut = wbOut.SharedStringTablePart!.SharedStringTable!;
+        var rows = wsOut.Worksheet!.GetFirstChild<Spreadsheet.SheetData>()!.Elements<Spreadsheet.Row>().ToList();
+        Assert(rows.Count == 4, $"expected 4 xlsx rows, got {rows.Count}");
 
-    var b1 = rows[0].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "B1");
-    Assert(b1.StyleIndex?.Value == 1U, "xlsx B1 preserved StyleIndex");
-    Assert(b1.CellValue?.Text == "42.5", "xlsx B1 numeric value");
+        var b1 = rows[0].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "B1");
+        Assert(b1.StyleIndex?.Value == 1U, "xlsx B1 preserved StyleIndex");
+        Assert(b1.CellValue?.Text == "42.5", "xlsx B1 numeric value");
 
-    var c1 = rows[0].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "C1");
-    Assert(c1.DataType?.Value == Spreadsheet.CellValues.Boolean && c1.CellValue?.Text == "1", "xlsx C1 boolean value");
+        var c1 = rows[0].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "C1");
+        Assert(c1.DataType?.Value == Spreadsheet.CellValues.Boolean && c1.CellValue?.Text == "1", "xlsx C1 boolean value");
 
-    var a2 = rows[1].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "A2");
-    var a2Idx = int.Parse(a2.CellValue!.Text);
-    Assert(sstOut.Elements<Spreadsheet.SharedStringItem>().ElementAt(a2Idx).InnerText == "Alpha", "xlsx expanded row 2");
-    Assert(rows[3].RowIndex?.Value == 4U, "xlsx shifted footer row to index 4");
+        var a2 = rows[1].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "A2");
+        var a2Idx = int.Parse(a2.CellValue!.Text);
+        Assert(sstOut.Elements<Spreadsheet.SharedStringItem>().ElementAt(a2Idx).InnerText == "Alpha", "xlsx expanded row 2");
+        Assert(rows[3].RowIndex?.Value == 4U, "xlsx shifted footer row to index 4");
+
+        var d3 = rows[2].Elements<Spreadsheet.Cell>().First(c => c.CellReference == "D3");
+        Assert(d3.CellFormula?.Text == "B3*2", $"expected cloned formula B3*2, got {d3.CellFormula?.Text}");
+
+        var merges = wsOut.Worksheet.GetFirstChild<Spreadsheet.MergeCells>()!.Elements<Spreadsheet.MergeCell>()
+            .Select(m => m.Reference?.Value).ToList();
+        Assert(merges.Contains("B2:C2") && merges.Contains("B3:C3") && merges.Contains("A4:B4"),
+            $"unexpected merges: {string.Join(",", merges)}");
+
+        var printArea = wbOut.Workbook!.DefinedNames!.Elements<Spreadsheet.DefinedName>().First().Text;
+        Assert(printArea == "Report!$A$1:$D$4", $"unexpected Print_Area: {printArea}");
+
+        Assert(wsOut.DrawingsPart is not null && wsOut.DrawingsPart.ImageParts.Count() == 1, "xlsx embedded image");
+    }
+
+    var (validateExit, validateJson) = RunValidate(helperBin, output);
+    Assert(validateExit == 0, "xlsx validate exited non-zero");
+    Assert(validateJson.RootElement.GetProperty("valid").GetBoolean(), "xlsx validate valid=true");
 }
 
 static void TestPptx(string helperBin, string dir)
@@ -304,7 +432,103 @@ static void TestPptx(string helperBin, string dir)
     {
         var presPart = doc.AddPresentationPart();
         presPart.Presentation = new Presentation.Presentation();
+
+        var slideMasterPart = presPart.AddNewPart<SlideMasterPart>();
+        var slideLayoutPart = slideMasterPart.AddNewPart<SlideLayoutPart>();
+        var themePart = slideMasterPart.AddNewPart<ThemePart>();
         var slidePart = presPart.AddNewPart<SlidePart>();
+
+        themePart.Theme = new Drawing.Theme(
+            new Drawing.ThemeElements(
+                new Drawing.ColorScheme(
+                    new Drawing.Dark1Color(new Drawing.RgbColorModelHex { Val = "000000" }),
+                    new Drawing.Light1Color(new Drawing.RgbColorModelHex { Val = "FFFFFF" }),
+                    new Drawing.Dark2Color(new Drawing.RgbColorModelHex { Val = "1F497D" }),
+                    new Drawing.Light2Color(new Drawing.RgbColorModelHex { Val = "EEECE1" }),
+                    new Drawing.Accent1Color(new Drawing.RgbColorModelHex { Val = "4F81BD" }),
+                    new Drawing.Accent2Color(new Drawing.RgbColorModelHex { Val = "C0504D" }),
+                    new Drawing.Accent3Color(new Drawing.RgbColorModelHex { Val = "9BBB59" }),
+                    new Drawing.Accent4Color(new Drawing.RgbColorModelHex { Val = "8064A2" }),
+                    new Drawing.Accent5Color(new Drawing.RgbColorModelHex { Val = "4BACC6" }),
+                    new Drawing.Accent6Color(new Drawing.RgbColorModelHex { Val = "F79646" }),
+                    new Drawing.Hyperlink(new Drawing.RgbColorModelHex { Val = "0000FF" }),
+                    new Drawing.FollowedHyperlinkColor(new Drawing.RgbColorModelHex { Val = "800080" }))
+                { Name = "Office" },
+                new Drawing.FontScheme(
+                    new Drawing.MajorFont(
+                        new Drawing.LatinFont { Typeface = "Calibri" },
+                        new Drawing.EastAsianFont { Typeface = "" },
+                        new Drawing.ComplexScriptFont { Typeface = "" }),
+                    new Drawing.MinorFont(
+                        new Drawing.LatinFont { Typeface = "Calibri" },
+                        new Drawing.EastAsianFont { Typeface = "" },
+                        new Drawing.ComplexScriptFont { Typeface = "" }))
+                { Name = "Office" },
+                new Drawing.FormatScheme(
+                    new Drawing.FillStyleList(
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })),
+                    new Drawing.LineStyleList(
+                        new Drawing.Outline(new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })) { Width = 9525 },
+                        new Drawing.Outline(new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })) { Width = 25400 },
+                        new Drawing.Outline(new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })) { Width = 38100 }),
+                    new Drawing.EffectStyleList(
+                        new Drawing.EffectStyle(new Drawing.EffectList()),
+                        new Drawing.EffectStyle(new Drawing.EffectList()),
+                        new Drawing.EffectStyle(new Drawing.EffectList())),
+                    new Drawing.BackgroundFillStyleList(
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })))
+                { Name = "Office" }))
+        { Name = "Office Theme" };
+        themePart.Theme.Save();
+
+        slideLayoutPart.SlideLayout = new Presentation.SlideLayout(
+            new Presentation.CommonSlideData(
+                new Presentation.ShapeTree(
+                    new Presentation.NonVisualGroupShapeProperties(
+                        new Presentation.NonVisualDrawingProperties { Id = 1U, Name = "" },
+                        new Presentation.NonVisualGroupShapeDrawingProperties(),
+                        new Presentation.ApplicationNonVisualDrawingProperties()),
+                    new Presentation.GroupShapeProperties())))
+        {
+            Type = Presentation.SlideLayoutValues.Blank,
+        };
+        slideLayoutPart.AddPart(slideMasterPart);
+        slideLayoutPart.SlideLayout.Save();
+
+        slideMasterPart.SlideMaster = new Presentation.SlideMaster(
+            new Presentation.CommonSlideData(
+                new Presentation.ShapeTree(
+                    new Presentation.NonVisualGroupShapeProperties(
+                        new Presentation.NonVisualDrawingProperties { Id = 1U, Name = "" },
+                        new Presentation.NonVisualGroupShapeDrawingProperties(),
+                        new Presentation.ApplicationNonVisualDrawingProperties()),
+                    new Presentation.GroupShapeProperties())),
+            new Presentation.ColorMap
+            {
+                Background1 = Drawing.ColorSchemeIndexValues.Light1,
+                Text1 = Drawing.ColorSchemeIndexValues.Dark1,
+                Background2 = Drawing.ColorSchemeIndexValues.Light2,
+                Text2 = Drawing.ColorSchemeIndexValues.Dark2,
+                Accent1 = Drawing.ColorSchemeIndexValues.Accent1,
+                Accent2 = Drawing.ColorSchemeIndexValues.Accent2,
+                Accent3 = Drawing.ColorSchemeIndexValues.Accent3,
+                Accent4 = Drawing.ColorSchemeIndexValues.Accent4,
+                Accent5 = Drawing.ColorSchemeIndexValues.Accent5,
+                Accent6 = Drawing.ColorSchemeIndexValues.Accent6,
+                Hyperlink = Drawing.ColorSchemeIndexValues.Hyperlink,
+                FollowedHyperlink = Drawing.ColorSchemeIndexValues.FollowedHyperlink,
+            },
+            new Presentation.SlideLayoutIdList(
+                new Presentation.SlideLayoutId
+                {
+                    Id = 2147483649U,
+                    RelationshipId = slideMasterPart.GetIdOfPart(slideLayoutPart),
+                }));
+        slideMasterPart.SlideMaster.Save();
 
         var shape = new Presentation.Shape(
             new Presentation.NonVisualShapeProperties(
@@ -357,12 +581,26 @@ static void TestPptx(string helperBin, string dir)
                     new Presentation.GroupShapeProperties(),
                     shape,
                     graphicFrame)));
+        slidePart.AddPart(slideLayoutPart);
+        slidePart.Slide.Save();
 
+        presPart.Presentation.AppendChild(new Presentation.SlideMasterIdList(
+            new Presentation.SlideMasterId
+            {
+                Id = 2147483648U,
+                RelationshipId = presPart.GetIdOfPart(slideMasterPart),
+            }));
         var slideIdList = presPart.Presentation.AppendChild(new Presentation.SlideIdList());
         slideIdList.Append(new Presentation.SlideId
         {
             Id = 256U,
             RelationshipId = presPart.GetIdOfPart(slidePart),
+        });
+        presPart.Presentation.AppendChild(new Presentation.SlideSize
+        {
+            Cx = 9144000,
+            Cy = 6858000,
+            Type = Presentation.SlideSizeValues.Screen4x3,
         });
         presPart.Presentation.AppendChild(new Presentation.NotesSize { Cx = 6858000L, Cy = 9144000L });
         presPart.Presentation.Save();
@@ -388,13 +626,28 @@ static void TestPptx(string helperBin, string dir)
 
     RunHelper(helperBin, input, spec, output);
 
-    using var outDoc = PresentationDocument.Open(output, false);
-    AssertValidOoxml(outDoc, "pptx");
+    using (var outDoc = PresentationDocument.Open(output, false))
+    {
+        AssertValidOoxml(outDoc, "pptx");
 
-    var slideOut = outDoc.PresentationPart!.SlideParts.First().Slide!;
-    Assert(slideOut.InnerText.Contains("SupaCloud Deck", StringComparison.Ordinal), "pptx split-run replacement");
-    var tblRows = slideOut.Descendants<Drawing.Table>().First().Elements<Drawing.TableRow>().ToList();
-    Assert(tblRows.Count == 2, $"expected 2 pptx table rows, got {tblRows.Count}");
-    Assert(tblRows[0].InnerText == "99.9% SLA", $"unexpected pptx row 0: {tblRows[0].InnerText}");
-    Assert(tblRows[1].InnerText == "Zero Runtime", $"unexpected pptx row 1: {tblRows[1].InnerText}");
+        var slideOut = outDoc.PresentationPart!.SlideParts.First().Slide!;
+        Assert(slideOut.InnerText.Contains("SupaCloud Deck", StringComparison.Ordinal), "pptx split-run replacement");
+        var tblRows = slideOut.Descendants<Drawing.Table>().First().Elements<Drawing.TableRow>().ToList();
+        Assert(tblRows.Count == 2, $"expected 2 pptx table rows, got {tblRows.Count}");
+        Assert(tblRows[0].InnerText == "99.9% SLA", $"unexpected pptx row 0: {tblRows[0].InnerText}");
+        Assert(tblRows[1].InnerText == "Zero Runtime", $"unexpected pptx row 1: {tblRows[1].InnerText}");
+    }
+
+    var (validateExit, validateJson) = RunValidate(helperBin, output);
+    Assert(validateExit == 0, "pptx validate exited non-zero");
+    Assert(validateJson.RootElement.GetProperty("valid").GetBoolean(), "pptx validate valid=true");
+}
+
+static void TestValidateInvalid(string helperBin, string dir)
+{
+    var broken = Path.Combine(dir, "broken.docx");
+    File.WriteAllBytes(broken, [0x50, 0x4B, 0x03, 0x04, 0x00, 0x01]);
+    var (validateExit, validateJson) = RunValidate(helperBin, broken);
+    Assert(validateExit == 1, $"expected validate exit 1 for corrupt docx, got {validateExit}");
+    Assert(!validateJson.RootElement.GetProperty("valid").GetBoolean(), "corrupt docx must report valid=false");
 }
