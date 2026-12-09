@@ -20,20 +20,21 @@ if (hasFfmpeg) {
     const generated = Bun.spawnSync([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10:duration=2",
-        "-c:v", "mpeg4", "-q:v", "2", "-movflags", "+faststart", videoPath,
+        "-c:v", "mpeg4", "-q:v", "2", videoPath,
     ], { stdout: "pipe", stderr: "pipe" });
     if (generated.exitCode !== 0) {
         throw new Error(`ffmpeg fixture failed: ${generated.stderr.toString()}`);
     }
 }
 
-function configure(): void {
+function configure(overrides: Record<string, string> = {}): void {
     for (const key of Object.keys(process.env)) {
         if (key.startsWith("IMGPROXY_")) delete process.env[key];
     }
     process.env["IMGPROXY_KEY"] = TEST_KEY;
     process.env["IMGPROXY_SALT"] = TEST_SALT;
     process.env["IMGPROXY_LOCAL_FILESYSTEM_ROOT"] = directory;
+    Object.assign(process.env, overrides);
     resetImgproxyConfigCache();
 }
 
@@ -105,6 +106,19 @@ describe.skipIf(!hasFfmpeg)("video cover frames", () => {
         const bytes = new Uint8Array(await response.arrayBuffer());
         expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(16)).toBe(80);
         expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(20)).toBe(60);
+    });
+
+    test("returns 422 instead of 500 when ffmpeg is unavailable", async () => {
+        configure({ IMGPROXY_FFMPEG_PATH: "/nonexistent/ffmpeg" });
+        const response = await call(signed("/f:png/plain/local://cover.mp4"));
+        expect(response.status).toBe(422);
+
+        const body = new Uint8Array(await Bun.file(videoPath).arrayBuffer());
+        const post = await createImageServiceHandler()(new Request(
+            "http://image.local/80x60/filters:format(png)",
+            { method: "POST", headers: { "content-type": "video/mp4" }, body },
+        ));
+        expect(post.status).toBe(422);
     });
 
     test("reports video metadata through /info", async () => {
