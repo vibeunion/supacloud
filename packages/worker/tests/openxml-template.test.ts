@@ -460,3 +460,83 @@ test("supports docxCells, images specs and validate subcommand", async () => {
   expect(validated.valid).toBe(false);
   expect(validated.errorCount).toBe(1);
 });
+
+test("supports sanitize, extract and exportXlsx in worker adapter", async () => {
+  const instance = createOpenXmlTemplateProcessor({
+    enabled: true,
+    projectRef,
+    renderProfile,
+    sanitizeRunner: async (_inPath, _specPath, outPath) => {
+      await writeFile(outPath, outputZip);
+      return {
+        format: "docx",
+        commentsRemoved: 1,
+        revisionsAccepted: 2,
+        hiddenSheetsFound: [],
+        hiddenSheetsRemoved: [],
+        hiddenRowsRemoved: 0,
+        hiddenColumnsRemoved: 0,
+        metadataScrubbed: true,
+        macrosFound: false,
+        macrosRemoved: false,
+        externalLinksFound: [],
+        externalLinksRemoved: 0,
+      };
+    },
+    extractRunner: async () => ({
+      format: "xlsx",
+      truncated: false,
+      text: "col1\tcol2",
+      tables: [],
+      sheets: [{ name: "Data", hidden: false, rows: [["col1", "col2"]] }],
+      slides: [],
+      metadata: {
+        creator: "",
+        lastModifiedBy: "",
+        title: "",
+        subject: "",
+        hasMacros: false,
+        externalLinks: [],
+      },
+    }),
+    exportXlsxRunner: async (_specPath, outPath) => {
+      await writeFile(outPath, outputZip);
+      return { sheetCount: 1, rowCount: 2 };
+    },
+  });
+
+  const sanitized = await instance.sanitize({
+    projectRef,
+    renderProfile,
+    filename: formats.docx.filename,
+    mimeType: formats.docx.mimeType,
+    sha256: sourceSha256,
+    bytes: source,
+  });
+  expect(sanitized.report.commentsRemoved).toBe(1);
+
+  const extracted = await instance.extract({
+    projectRef,
+    renderProfile,
+    filename: formats.xlsx.filename,
+    mimeType: formats.xlsx.mimeType,
+    sha256: sourceSha256,
+    bytes: source,
+  });
+  expect(extracted.sheets).toHaveLength(1);
+
+  const exported = await instance.exportXlsx({
+    projectRef,
+    renderProfile,
+    filename: "report.xlsx",
+    spec: {
+      sheets: [{
+        name: "Summary",
+        columns: [{ header: "Item", width: 20 }],
+        rows: [[{ value: "OK", type: "string" }]],
+      }],
+    },
+  });
+  expect(exported.engine).toBe("spreadcheetah");
+  expect(exported.rowCount).toBe(2);
+});

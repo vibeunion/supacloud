@@ -31,6 +31,9 @@ try
     TestXlsx(helperBin, tempDir.FullName);
     TestPptx(helperBin, tempDir.FullName);
     TestValidateInvalid(helperBin, tempDir.FullName);
+    TestSanitizeDocxAndXlsx(helperBin, tempDir.FullName);
+    TestExtractDocxXlsxPptx(helperBin, tempDir.FullName);
+    TestExportXlsx(helperBin, tempDir.FullName);
     Console.WriteLine("All Native AOT OpenXML smoke tests passed.");
     return 0;
 }
@@ -69,15 +72,21 @@ static void RunHelper(string helperBin, string input, string spec, string output
 
 static (int ExitCode, JsonDocument Json) RunValidate(string helperBin, string input)
 {
+    return RunJsonCommand(helperBin, ["validate", "--input", input]);
+}
+
+static (int ExitCode, JsonDocument Json) RunJsonCommand(string helperBin, string[] arguments)
+{
     var psi = new ProcessStartInfo(helperBin)
     {
         RedirectStandardOutput = true,
         RedirectStandardError = true,
         UseShellExecute = false,
     };
-    psi.ArgumentList.Add("validate");
-    psi.ArgumentList.Add("--input");
-    psi.ArgumentList.Add(input);
+    foreach (var arg in arguments)
+    {
+        psi.ArgumentList.Add(arg);
+    }
 
     using var proc = Process.Start(psi)
         ?? throw new InvalidOperationException("failed to start helper binary");
@@ -86,7 +95,7 @@ static (int ExitCode, JsonDocument Json) RunValidate(string helperBin, string in
     proc.WaitForExit();
     if (string.IsNullOrWhiteSpace(stdout))
     {
-        throw new InvalidOperationException($"validate produced empty stdout (exit={proc.ExitCode}, stderr={stderr})");
+        throw new InvalidOperationException($"{arguments[0]} produced empty stdout (exit={proc.ExitCode}, stderr={stderr})");
     }
     return (proc.ExitCode, JsonDocument.Parse(stdout));
 }
@@ -650,4 +659,156 @@ static void TestValidateInvalid(string helperBin, string dir)
     var (validateExit, validateJson) = RunValidate(helperBin, broken);
     Assert(validateExit == 1, $"expected validate exit 1 for corrupt docx, got {validateExit}");
     Assert(!validateJson.RootElement.GetProperty("valid").GetBoolean(), "corrupt docx must report valid=false");
+}
+
+static void TestSanitizeDocxAndXlsx(string helperBin, string dir)
+{
+    var dirtyDocx = Path.Combine(dir, "dirty.docx");
+    var cleanDocx = Path.Combine(dir, "clean.docx");
+    using (var doc = WordprocessingDocument.Create(dirtyDocx, WordprocessingDocumentType.Document))
+    {
+        doc.PackageProperties.Creator = "Internal Reviewer";
+        doc.PackageProperties.Title = "Secret Draft";
+        var main = doc.AddMainDocumentPart();
+        var commentsPart = main.AddNewPart<WordprocessingCommentsPart>();
+        commentsPart.Comments = new Word.Comments(
+            new Word.Comment(new Word.Paragraph(new Word.Run(new Word.Text("Fix clause 2"))))
+            {
+                Id = "1",
+                Author = "Reviewer",
+            });
+        var settingsPart = main.AddNewPart<DocumentSettingsPart>();
+        settingsPart.Settings = new Word.Settings(new Word.TrackRevisions());
+
+        main.Document = new Word.Document(
+            new Word.Body(
+                new Word.Paragraph(
+                    new Word.CommentRangeStart { Id = "1" },
+                    new Word.Run(new Word.Text("Base ")),
+                    new Word.InsertedRun(new Word.Run(new Word.Text("Accepted"))),
+                    new Word.DeletedRun(new Word.Run(new Word.DeletedText("Removed"))),
+                    new Word.CommentRangeEnd { Id = "1" },
+                    new Word.Run(new Word.CommentReference { Id = "1" })
+                )));
+        main.Document.Save();
+    }
+
+    var (sanDocxCode, sanDocxJson) = RunJsonCommand(helperBin, ["sanitize", "--input", dirtyDocx, "--output", cleanDocx]);
+    Assert(sanDocxCode == 0, "sanitize docx exited non-zero");
+    Assert(sanDocxJson.RootElement.GetProperty("commentsRemoved").GetInt32() >= 1, "docx commentsRemoved >= 1");
+    Assert(sanDocxJson.RootElement.GetProperty("revisionsAccepted").GetInt32() >= 2, "docx revisionsAccepted >= 2");
+    Assert(sanDocxJson.RootElement.GetProperty("metadataScrubbed").GetBoolean(), "docx metadataScrubbed");
+
+    using (var verified = WordprocessingDocument.Open(cleanDocx, false))
+    {
+        AssertValidOoxml(verified, "sanitized-docx");
+        Assert(verified.MainDocumentPart!.WordprocessingCommentsPart is null, "docx comments part deleted");
+        Assert(string.IsNullOrEmpty(verified.PackageProperties.Creator), "docx creator cleared");
+        var text = verified.MainDocumentPart.Document!.Body!.InnerText;
+        Assert(text == "Base Accepted", $"expected 'Base Accepted', got '{text}'");
+    }
+
+    var dirtyXlsx = Path.Combine(dir, "dirty.xlsx");
+    var cleanXlsx = Path.Combine(dir, "clean.xlsx");
+    using (var doc = SpreadsheetDocument.Create(dirtyXlsx, SpreadsheetDocumentType.Workbook))
+    {
+        doc.PackageProperties.Creator = "Finance Analyst";
+        var wbPart = doc.AddWorkbookPart();
+        wbPart.Workbook = new Spreadsheet.Workbook();
+        var visibleWs = wbPart.AddNewPart<WorksheetPart>();
+        visibleWs.Worksheet = new Spreadsheet.Worksheet(
+            new Spreadsheet.SheetData(
+                new Spreadsheet.Row(
+                    new Spreadsheet.Cell
+                    {
+                        CellReference = "A1",
+                        DataType = Spreadsheet.CellValues.InlineString,
+                        InlineString = new Spreadsheet.InlineString(new Spreadsheet.Text("Public")),
+                    })
+                { RowIndex = 1U }));
+        var hiddenWs = wbPart.AddNewPart<WorksheetPart>();
+        hiddenWs.Worksheet = new Spreadsheet.Worksheet(
+            new Spreadsheet.SheetData(
+                new Spreadsheet.Row(
+                    new Spreadsheet.Cell
+                    {
+                        CellReference = "A1",
+                        DataType = Spreadsheet.CellValues.InlineString,
+                        InlineString = new Spreadsheet.InlineString(new Spreadsheet.Text("Secret")),
+                    })
+                { RowIndex = 1U }));
+        var sheets = wbPart.Workbook.AppendChild(new Spreadsheet.Sheets());
+        sheets.Append(
+            new Spreadsheet.Sheet { Id = wbPart.GetIdOfPart(visibleWs), SheetId = 1U, Name = "Summary" },
+            new Spreadsheet.Sheet { Id = wbPart.GetIdOfPart(hiddenWs), SheetId = 2U, Name = "HiddenCost", State = Spreadsheet.SheetStateValues.Hidden });
+        wbPart.Workbook.Save();
+    }
+
+    var (sanXlsxCode, sanXlsxJson) = RunJsonCommand(helperBin, ["sanitize", "--input", dirtyXlsx, "--output", cleanXlsx]);
+    Assert(sanXlsxCode == 0, "sanitize xlsx exited non-zero");
+    Assert(sanXlsxJson.RootElement.GetProperty("hiddenSheetsRemoved").GetArrayLength() == 1, "xlsx hidden sheet removed");
+    using (var verified = SpreadsheetDocument.Open(cleanXlsx, false))
+    {
+        AssertValidOoxml(verified, "sanitized-xlsx");
+        Assert(verified.WorkbookPart!.WorksheetParts.Count() == 1, "xlsx only visible sheet remains");
+    }
+}
+
+static void TestExtractDocxXlsxPptx(string helperBin, string dir)
+{
+    var (docxCode, docxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Combine(dir, "out.docx")]);
+    Assert(docxCode == 0, "extract docx exited non-zero");
+    Assert(docxJson.RootElement.GetProperty("text").GetString()!.Contains("SupaCloud 科技", StringComparison.Ordinal), "extract docx text");
+    Assert(docxJson.RootElement.GetProperty("tables").GetArrayLength() == 1, "extract docx tables");
+
+    var (xlsxCode, xlsxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Combine(dir, "out.xlsx")]);
+    Assert(xlsxCode == 0, "extract xlsx exited non-zero");
+    Assert(xlsxJson.RootElement.GetProperty("sheets").GetArrayLength() == 1, "extract xlsx sheets");
+
+    var (pptxCode, pptxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Combine(dir, "out.pptx")]);
+    Assert(pptxCode == 0, "extract pptx exited non-zero");
+    Assert(pptxJson.RootElement.GetProperty("slides").GetArrayLength() == 1, "extract pptx slides");
+}
+
+static void TestExportXlsx(string helperBin, string dir)
+{
+    var specPath = Path.Combine(dir, "export-spec.json");
+    var outputPath = Path.Combine(dir, "exported.xlsx");
+    var specObj = new
+    {
+        sheets = new[]
+        {
+            new
+            {
+                name = "Ledger",
+                freezeHeader = true,
+                columns = new[]
+                {
+                    new { header = "Account", width = 24.0 },
+                    new { header = "Amount", width = 16.0 },
+                    new { header = "Approved", width = 12.0 },
+                },
+                rows = new[]
+                {
+                    new object[]
+                    {
+                        new { value = "主营业务收入", type = "string" },
+                        new { value = "12345.67", type = "number" },
+                        new { value = "true", type = "boolean" },
+                    },
+                },
+            },
+        },
+    };
+    File.WriteAllText(specPath, JsonSerializer.Serialize(specObj));
+
+    var (expCode, expJson) = RunJsonCommand(helperBin, ["export-xlsx", "--spec", specPath, "--output", outputPath]);
+    Assert(expCode == 0, "export-xlsx exited non-zero");
+    Assert(expJson.RootElement.GetProperty("sheetCount").GetInt32() == 1, "export-xlsx sheetCount=1");
+    Assert(expJson.RootElement.GetProperty("rowCount").GetInt32() == 2, "export-xlsx rowCount=2");
+
+    using var outDoc = SpreadsheetDocument.Open(outputPath, false);
+    AssertValidOoxml(outDoc, "exported-xlsx");
+    var (vCode, vJson) = RunValidate(helperBin, outputPath);
+    Assert(vCode == 0 && vJson.RootElement.GetProperty("valid").GetBoolean(), "export-xlsx validates cleanly");
 }
