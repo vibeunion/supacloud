@@ -22,6 +22,7 @@ import {
 } from "./runtime-sandbox";
 import {
   createEdgeOutboundFetch,
+  trustedOriginsFromEnv,
   type EdgeProjectEgressPolicy,
 } from "./outbound-egress-policy";
 import { installEdgeFetchTlsPolicy, resolveEdgeFetchTlsPolicy } from "./fetch-tls-policy";
@@ -385,6 +386,7 @@ async function assertTenantModuleGraphSafe(
 }
 
 const originalProcessEnv = process.env;
+const hostProcessEnv: Record<string, string | undefined> = { ...process.env };
 const bunRuntime = (globalThis as unknown as { Bun?: { env: Record<string, string | undefined> } }).Bun;
 const originalBunEnv = bunRuntime ? { ...bunRuntime.env } : null;
 let envSnapshotActive: boolean = false;
@@ -399,7 +401,7 @@ async function resolveMessageTlsPolicy(
 ): Promise<EdgeFetchTlsPolicy> {
   return tlsPolicy ?? await resolveEdgeFetchTlsPolicy(
     currentInjectedEnv,
-    originalProcessEnv,
+    hostProcessEnv,
     (caFile) => runtimeBunFile(caFile).text(),
   );
 }
@@ -735,27 +737,13 @@ function postToParent(message: unknown, transferList: (ArrayBuffer | import("nod
   parentPort!.postMessage(message, transferList);
 }
 
-function trustedOriginsFromEnv(env: Record<string, string>): string[] {
-  const origins: string[] = [];
-  for (const key of ["SUPABASE_URL", "API_EXTERNAL_URL"]) {
-    const value = env[key];
-    if (!value) continue;
-    try {
-      origins.push(new URL(value).origin);
-    } catch {
-      // Ignore malformed env URLs
-    }
-  }
-  return origins;
-}
-
 function installOutboundHostPolicy(
   allowedHosts: string[] | undefined,
   env: Record<string, string>,
   egressPolicy?: EdgeProjectEgressPolicy,
 ): () => void {
   const originalFetch = globalThis.fetch;
-  const envAllowPrivate = process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS === "true"
+  const envAllowPrivate = hostProcessEnv.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS === "true"
     || env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS === "true";
   const activePolicy = egressPolicy?.enabled ? egressPolicy : undefined;
   const allowPrivate = envAllowPrivate || Boolean(activePolicy?.allow_private_addresses);
