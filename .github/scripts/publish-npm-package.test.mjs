@@ -207,4 +207,34 @@ describe('retry-safe npm publishing', () => {
     assert.equal((await publishNpmPackage({ ...admin, runNpm: runnerFor(admin) })).status, 'published');
     assert.deepEqual(publishedSpecs, new Set(['@supacloud/cli@0.14.4', '@supacloud/admin@0.7.2']));
   });
+
+  test('does not misclassify prepublishOnly failures with nested E404 as Trusted Publisher errors', async () => {
+    const lifecycleError = Object.assign(new Error('Command failed: npm publish'), {
+      stderr: [
+        'error: Starter dependency is not confirmed in npm: @supacloud/db-zenstack@^0.5.1. Publish the compatible package set before the CLI; do not substitute workspace packages.',
+        'npm error code E404',
+        'npm error 404 No match found for version ^0.5.1',
+        'npm error code 1',
+        'npm error command failed',
+        'npm error command sh -c bun run build && bun run check:release-bundle',
+      ].join('\n'),
+    });
+    const runner = recordingRunner([
+      npmNotFoundError('@supacloud/cli@0.134.0'),
+      lifecycleError,
+    ]);
+
+    await assert.rejects(
+      publishNpmPackage({
+        name: '@supacloud/cli',
+        version: '0.134.0',
+        runNpm: runner.runNpm,
+      }),
+      (error) => error === lifecycleError,
+    );
+    assert.deepEqual(runner.calls, [
+      viewArgs('@supacloud/cli@0.134.0'),
+      publishArgs,
+    ]);
+  });
 });

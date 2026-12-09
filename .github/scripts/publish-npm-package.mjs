@@ -4,10 +4,21 @@ import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { isNpmNotFoundError, NPM_REGISTRY, viewRegistryVersion, waitForRegistryVersion } from './npm-registry-visibility.mjs';
+import { isRecord } from './package-validation.mjs';
 
 const execFileAsync = promisify(execFile);
 const PUBLISH_ARGUMENTS = ['publish', '--provenance', '--access', 'public', `--registry=${NPM_REGISTRY}`];
 const MAX_NPM_OUTPUT_BYTES = 16 * 1024 * 1024;
+const NPM_LIFECYCLE_FAILURE_PATTERN = /(?:^|\n)npm (?:error|ERR!) (?:command failed|code ELIFECYCLE)(?:\s|$)/i;
+
+/** @param {unknown} error */
+function isNpmLifecycleScriptFailure(error) {
+  const record = isRecord(error) ? error : {};
+  const text = [record['stderr'], error instanceof Error ? error.message : error]
+    .filter((value) => typeof value === 'string')
+    .join('\n');
+  return NPM_LIFECYCLE_FAILURE_PATTERN.test(text);
+}
 
 /** @param {boolean} ignoreScripts */
 function publishArguments(ignoreScripts) {
@@ -62,7 +73,7 @@ export async function publishNpmPackage(options) {
   try {
     published = await runNpm(publishArguments(options.ignoreScripts === true));
   } catch (error) {
-    if (isNpmNotFoundError(error)) {
+    if (isNpmNotFoundError(error) && !isNpmLifecycleScriptFailure(error)) {
       throw new Error(
         `npm rejected publication of ${packageSpec} with E404; this is not registry propagation delay. `
         + `Check the npm Trusted Publisher configured for ${name}: GitHub owner/repository, `
