@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.73.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.72.0...compiler-v0.73.0) (2026-12-09)
+
+
+### Features
+
+* **compiler,cli:** anti-spaghetti governance ratchet + vibecoding extended eval ([#3012](https://github.com/vibeunion/supacloud/issues/3012)) ([fb1e24c](https://github.com/vibeunion/supacloud/commit/fb1e24c1aec823d109e07067db62ece44a815794))
+
 ## [0.72.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.71.0...compiler-v0.72.0) (2026-12-09)
 
 

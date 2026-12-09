@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.151.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.151.0...management-api-v0.151.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sdk:** include bound transform params in scoped PDF/video meta signed URLs ([#3010](https://github.com/vibeunion/supacloud/issues/3010)) ([fc2780a](https://github.com/vibeunion/supacloud/commit/fc2780ad976c4e3bc5d9e22243fc812a7c760347))
+
 ## [0.151.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.150.1...management-api-v0.151.0) (2026-12-09)
 
 

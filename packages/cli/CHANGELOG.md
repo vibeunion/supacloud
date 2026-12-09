@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.136.0](https://github.com/vibeunion/supacloud/compare/cli-v0.135.0...cli-v0.136.0) (2026-12-09)
+
+
+### Features
+
+* **compiler,cli:** anti-spaghetti governance ratchet + vibecoding extended eval ([#3012](https://github.com/vibeunion/supacloud/issues/3012)) ([fb1e24c](https://github.com/vibeunion/supacloud/commit/fb1e24c1aec823d109e07067db62ece44a815794))
+
 ## [0.135.0](https://github.com/vibeunion/supacloud/compare/cli-v0.134.0...cli-v0.135.0) (2026-12-09)
 
 
