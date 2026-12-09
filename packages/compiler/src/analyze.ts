@@ -2373,17 +2373,21 @@ async function parseController(
             };
           } else if (dName === "Query") {
             hasBindingDecorator = true;
-            const parsed = parseBindingOptions(dArgs, pName);
-            queryBindings.push(parsed.name);
-            if (parsed.transform) queryTransforms[parsed.name] = parsed.transform;
-            if (parsed.default !== undefined) queryDefaults[parsed.name] = parsed.default;
-            paramNode = {
-              name: pName,
-              kind: "query",
-              bindingName: parsed.name,
-              ...(parsed.transform ? { transform: parsed.transform } : {}),
-              default: parsed.default,
-            };
+            if (dArgs.length === 0) {
+              paramNode = { name: pName, kind: "query" };
+            } else {
+              const parsed = parseBindingOptions(dArgs, pName);
+              queryBindings.push(parsed.name);
+              if (parsed.transform) queryTransforms[parsed.name] = parsed.transform;
+              if (parsed.default !== undefined) queryDefaults[parsed.name] = parsed.default;
+              paramNode = {
+                name: pName,
+                kind: "query",
+                bindingName: parsed.name,
+                ...(parsed.transform ? { transform: parsed.transform } : {}),
+                default: parsed.default,
+              };
+            }
           } else if (dName === "Body") {
             hasBindingDecorator = true;
             hasBodyBinding = true;

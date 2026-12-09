@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  analyzeProject,
   checkProject,
   compileDataCatalog,
   compileProject,
@@ -12,6 +13,8 @@ import {
   generateSlicesRegistryFromGraph,
   generateTypedCommandTxFromCatalog,
   loadSupacloudConfig,
+  renderApplication,
+  renderOpenApi,
   type ApplicationGraph,
 } from "./index";
 
@@ -558,4 +561,49 @@ test("generateSlicesRegistryFromGraph emits empty no-op and slice registry witho
   expect(extendedCode).toContain("command: ExecuteCheckout");
   expect(extendedCode).toContain('"members": "members.port"');
   expect(extendedCode).toContain('"checkout": "checkout.port"');
+});
+
+test("@Query() whole-object binding passes full req.query without emitting queryBindings for wrapper name", async () => {
+  const root = await mkdtemp(join(tmpdir(), "compiler-whole-query-"));
+  tempDirs.push(root);
+  const srcDir = join(root, "src");
+  await mkdir(srcDir, { recursive: true });
+  await writeFile(join(srcDir, "search.module.ts"), `import { Controller, Get, Module, Query } from "@supacloud/app/core";
+
+@Controller("/search")
+export class SearchController {
+  @Get("/all")
+  queryAll(@Query() query: { q?: string; sortDir?: "asc" | "desc" }) {
+    return query;
+  }
+
+  @Get("/single")
+  querySingle(@Query("q") q?: string) {
+    return q ?? "";
+  }
+}
+
+@Module({
+  name: "search",
+  controllers: [SearchController],
+})
+export class SearchModule {}
+`, "utf8");
+
+  const graph = await analyzeProject(srcDir);
+  const ctrl = graph.modules[0]?.controllers[0];
+  const allRoute = ctrl?.routes.find((r) => r.handler === "queryAll");
+  const singleRoute = ctrl?.routes.find((r) => r.handler === "querySingle");
+  expect(allRoute?.queryBindings).toBeUndefined();
+  expect(allRoute?.handlerParams).toEqual([{ name: "query", kind: "query" }]);
+  expect(singleRoute?.queryBindings).toEqual(["q"]);
+
+  const rendered = renderApplication(graph, { rootDir: srcDir, outDir: join(root, "generated") });
+  expect(rendered.applicationCode).toContain("handler.call(ctrl, (req.query ?? {}))");
+  expect(rendered.applicationCode).toContain('req.query?.["q"]');
+
+  const openapiCode = renderOpenApi(graph, { rootDir: srcDir, outDir: join(root, "generated") });
+  expect(openapiCode).toContain('"queryParams": []');
+  expect(openapiCode).toContain('"queryParams": [\n      "q"\n    ]');
+  expect(openapiCode).not.toContain('"queryParams": [\n      "query"\n    ]');
 });

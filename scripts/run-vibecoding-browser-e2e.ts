@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as ts from "../packages/compiler/src/typescript";
 import {
@@ -40,6 +40,7 @@ interface PlaywrightPage {
   waitForFunction(fn: () => boolean, arg?: unknown, options?: { timeout?: number }): Promise<unknown>;
   textContent(selector: string): Promise<string | null>;
   inputValue(selector: string): Promise<string>;
+  selectOption(selector: string, value: string): Promise<string[]>;
   setInputFiles(selector: string, files: { name: string; mimeType: string; buffer: Buffer }): Promise<void>;
   getAttribute(selector: string, name: string): Promise<string | null>;
 }
@@ -512,6 +513,57 @@ async function runFrameworkPlaywrightE2e(
       undefined,
       { timeout: 15_000 },
     );
+
+    // Server-side search (?q=Zeta) and sort (?sortBy=title&sortDir=desc) via @Get("/query")
+    await page.fill('[data-testid="slice-create-form"] input[placeholder*="title"]', "Zeta Search Target");
+    await page.click('[data-testid="slice-create-submit"]');
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="slice-row"]').length === 2,
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.fill('[data-testid="slice-search-input"]', "Zeta");
+    try {
+      await page.waitForFunction(
+        () => {
+          const rows = document.querySelectorAll('[data-testid="slice-row"]');
+          return rows.length === 1 && (rows[0]?.textContent ?? "").includes("Zeta Search Target");
+        },
+        undefined,
+        { timeout: 15_000 },
+      );
+    } catch (err) {
+      const rowTexts = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('[data-testid="slice-row"]')).map((el) => el.textContent ?? ""),
+      ).catch(() => []);
+      throw new Error(
+        `[${framework}] Search q=Zeta failed (${err instanceof Error ? err.message : String(err)}); rows=${JSON.stringify(rowTexts)}; failedResponses=${JSON.stringify(failedResponses)}; pageErrors=${JSON.stringify(pageErrors)}; console=${JSON.stringify(consoleErrors)}`,
+      );
+    }
+    await page.fill('[data-testid="slice-search-input"]', "");
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="slice-row"]').length === 2,
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.selectOption('[data-testid="slice-sort-by"]', "title");
+    await page.selectOption('[data-testid="slice-sort-dir"]', "desc");
+    await page.waitForFunction(
+      () => {
+        const rows = document.querySelectorAll('[data-testid="slice-row"]');
+        return rows.length === 2 && (rows[0]?.textContent ?? "").includes("Zeta Search Target");
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    steps.push("verified_server_search_and_sort");
+
+    await page.click('[data-testid="slice-delete-btn"]');
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="slice-row"]').length === 1,
+      undefined,
+      { timeout: 10_000 },
+    );
     await page.click('[data-testid="slice-delete-btn"]');
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="slice-row"]').length === 0,
@@ -557,6 +609,16 @@ async function runFrameworkPlaywrightE2e(
     steps.push("verified_members_cross_tenant_isolation");
 
     assertOk(pageErrors.length === 0, `[${framework}] Uncaught browser page errors: ${pageErrors.join("; ")}`);
+
+    const uiTestsProc = Bun.spawnSync(
+      [process.execPath, "test", "web/src/features/orders/OrdersPanel.test.ts", "web/src/features/members/MembersPanel.test.ts"],
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
+    );
+    assertOk(
+      uiTestsProc.exitCode === 0,
+      `[${framework}] Generated UI panel tests failed:\n${uiTestsProc.stdout.toString()}\n${uiTestsProc.stderr.toString()}`,
+    );
+    steps.push("ran_generated_panel_tests");
 
     return {
       ok: true,
@@ -641,6 +703,7 @@ async function verifyVue3Templates(): Promise<BrowserE2eReport["vue3SfcCheck"]> 
   const root = await mkdtemp(join(tmpdir(), "supacloud-browser-e2e-vue-"));
   try {
     await initializeAppProject({ root, name: "vue-e2e", template: "minimal", frontend: "vue" });
+    await linkAppDeps(root);
     await writeFile(join(root, "zenstack/schema.zmodel"), ORDER_ZMODEL, "utf8");
     const genOrder = await runAppTool({
       action: "generate",
@@ -657,6 +720,11 @@ async function verifyVue3Templates(): Promise<BrowserE2eReport["vue3SfcCheck"]> 
     assertOk(!genOrder.isError, `Vue Order slice failed: ${genOrder.content[0]?.text ?? ""}`);
 
     const members = buildMembersScaffold({ root, frontend: "vue" });
+    for (const f of members.files) {
+      const targetPath = join(root, f.path);
+      await mkdir(dirname(targetPath), { recursive: true });
+      await writeFile(targetPath, f.content, "utf8");
+    }
     const membersPanelFile = members.files.find((f) => f.path.endsWith("MembersPanel.vue"));
     assertOk(membersPanelFile, "Expected MembersPanel.vue");
 
@@ -682,12 +750,25 @@ async function verifyVue3Templates(): Promise<BrowserE2eReport["vue3SfcCheck"]> 
       vueFiles[2]![1].includes("relation-select-customerId")
         && vueFiles[2]![1].includes("slice-upload-input")
         && vueFiles[2]![1].includes("slice-edit-notes")
-        && vueFiles[2]![1].includes("slice-edit-amount"),
-      "OrdersPanel.vue missing FK selector, multi-field edit, or storage upload input",
+        && vueFiles[2]![1].includes("slice-edit-amount")
+        && vueFiles[2]![1].includes("slice-search-input")
+        && vueFiles[2]![1].includes("slice-sort-by")
+        && vueFiles[2]![1].includes("slice-sort-dir")
+        && vueFiles[2]![1].includes("slice-page-next"),
+      "OrdersPanel.vue missing FK selector, multi-field edit, storage upload, or search/sort/pagination controls",
     );
     assertOk(
       vueFiles[3]![1].includes("members-invite-email") && vueFiles[3]![1].includes("members-toggle-admin"),
       "MembersPanel.vue missing Members RBAC test hooks",
+    );
+
+    const vueUiTestsProc = Bun.spawnSync(
+      [process.execPath, "test", "web/src/features/orders/OrdersPanel.test.ts", "web/src/features/members/MembersPanel.test.ts"],
+      { cwd: root, stdout: "pipe", stderr: "pipe" },
+    );
+    assertOk(
+      vueUiTestsProc.exitCode === 0,
+      `[vue] Generated UI panel tests failed:\n${vueUiTestsProc.stdout.toString()}\n${vueUiTestsProc.stderr.toString()}`,
     );
 
     return {

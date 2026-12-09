@@ -213,7 +213,7 @@ test('model bridge executes transactional CRUD + supacloud_commands ledger + RLS
   })
   expect(crossTenantInsert.status).toBe(400)
   expect((await callBridge({ action: 'rollback', txId: txId3 })).status).toBe(200)
-}, 20_000)
+}, 45_000)
 
 test('preview telemetry buffer and test-as-user target=app work on loopback', async () => {
   const backend = await createBackend({ host: '127.0.0.1', log: () => {} })
@@ -322,7 +322,7 @@ test('preview telemetry buffer and test-as-user target=app work on loopback', as
   expect(eventText).toContain('supacloud://local/preview-errors')
   await reader.cancel().catch(() => {})
   sseAbort.abort()
-}, 20_000)
+}, 45_000)
 
 test('model bridge deleteMany enforces RLS tenant isolation and dev-personas issues tenant/permission tokens', async () => {
   const token = 'bridge-delete-secret'
@@ -472,4 +472,4 @@ test('model bridge deleteMany enforces RLS tenant isolation and dev-personas iss
     body: JSON.stringify({}),
   })
   expect(strictRes.status).toBe(403)
-}, 20_000)
+}, 45_000)

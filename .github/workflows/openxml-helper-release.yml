@@ -1,0 +1,99 @@
+name: OpenXML Native Helper Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - tools/openxml-helper/**
+      - scripts/build_supacloud_openxml.sh
+      - scripts/install_supacloud_openxml.sh
+      - .github/workflows/openxml-helper-release.yml
+  workflow_dispatch:
+    inputs:
+      upload_release_tag:
+        description: Existing GitHub Release tag to attach Native AOT artifacts; leave blank for artifact-only validation
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openxml-helper-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-native-helper:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+          - os: macos-14
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10 SDK (CI only)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install Native AOT linker dependencies on Linux
+        if: ${{ runner.os == 'Linux' }}
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Build Native AOT helper
+        env:
+          RID: ${{ matrix.rid }}
+          OUT_DIR: ${{ github.workspace }}/dist/openxml-${{ matrix.rid }}
+        run: bash scripts/build_supacloud_openxml.sh
+
+      - name: Run OpenXML SmokeTest against Native AOT binary
+        run: |
+          dotnet run --project tools/openxml-helper/SmokeTest/SupaCloud.OpenXmlHelper.SmokeTest.csproj -- \
+            "${{ github.workspace }}/dist/openxml-${{ matrix.rid }}/supacloud-openxml-helper"
+
+      - name: Prepare release asset and checksum
+        run: |
+          mkdir -p release-assets
+          cp "${{ github.workspace }}/dist/openxml-${{ matrix.rid }}/supacloud-openxml-helper" \
+            "release-assets/supacloud-openxml-helper-${{ matrix.rid }}"
+          (cd release-assets && (sha256sum "supacloud-openxml-helper-${{ matrix.rid }}" 2>/dev/null || shasum -a 256 "supacloud-openxml-helper-${{ matrix.rid }}") > "supacloud-openxml-helper-${{ matrix.rid }}.sha256")
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supacloud-openxml-helper-${{ matrix.rid }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish-release-assets:
+    needs: build-native-helper
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.upload_release_tag != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: supacloud-openxml-helper-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Upload to existing GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.upload_release_tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber

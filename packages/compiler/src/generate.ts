@@ -1228,7 +1228,10 @@ class ModuleGenerator {
             return `(${accessor} !== undefined ? ${accessor} : ${fallback})`;
           }
           if (hp.kind === "query") {
-            const accessor = `req.query?.[${JSON.stringify(hp.bindingName ?? hp.name)}]`;
+            if (hp.bindingName === undefined) {
+              return "(req.query ?? {})";
+            }
+            const accessor = `req.query?.[${JSON.stringify(hp.bindingName)}]`;
             const fallback = hp.default !== undefined ? JSON.stringify(hp.default) : "undefined";
             if (hp.transform === "number") {
               return `(${accessor} !== undefined ? Number(${accessor}) : ${fallback})`;
@@ -2588,8 +2591,10 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
         const queryParams = [...new Set([
           ...(route.queryBindings ?? []),
           ...(route.handlerParams ?? [])
-            .filter((param) => param.kind === "query")
-            .map((param) => param.bindingName ?? param.name),
+            .filter((param): param is typeof param & { bindingName: string } =>
+              param.kind === "query" && param.bindingName !== undefined,
+            )
+            .map((param) => param.bindingName),
         ])];
         const operationBase = pascalName(`${module.name}_${controller.className}_${route.handler}`);
         const operationId = uniqueName(operationBase, operationIds);
