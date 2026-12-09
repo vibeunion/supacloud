@@ -66,6 +66,7 @@ build_static_ffmpeg_native() {
     build-base \
     pkgconf \
     coreutils \
+    diffutils \
     git \
     curl \
     tar \
