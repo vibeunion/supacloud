@@ -19,8 +19,8 @@ use crate::imgproxy::handler::{handle_imgproxy_request, GatewayState};
 use crate::media::{
     detect_media_kind, inspect_pdf, inspect_video, parse_pdf_pages_spec, parse_video_seconds_spec,
     probe_media_environment, render_pdf_page_with_meta, render_pdf_page_with_options,
-    render_pdf_pages, render_video_frame_with_meta, render_video_frames, MediaKind,
-    VideoMetadata, MAX_BATCH_PDF_PAGES, MAX_BATCH_VIDEO_FRAMES, MAX_MEDIA_OUTPUT_BYTES,
+    render_pdf_pages, render_video_frame_with_meta, render_video_frames, MediaKind, VideoMetadata,
+    MAX_BATCH_PDF_PAGES, MAX_BATCH_VIDEO_FRAMES, MAX_MEDIA_OUTPUT_BYTES,
 };
 use crate::parser::parse_path;
 use crate::types::TargetFormat;

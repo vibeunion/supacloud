@@ -1739,7 +1739,7 @@ async function renderPdfPageLocal(
     const inputPath = join(dir, 'input.pdf')
     const outPrefix = join(dir, 'page')
     await writeFile(inputPath, bytes)
-    let totalPages = 1
+    let totalPages: number
     try {
       const { stdout } = await execFileAsync('pdfinfo', [inputPath], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
       const match = stdout.match(/^Pages:\s+(\d+)/m)

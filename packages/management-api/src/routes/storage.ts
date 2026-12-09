@@ -44,7 +44,7 @@ import {
 } from "../services/image-transform.service";
 import { matchesIfNoneMatch, transformResultCache } from "../services/transform-cache.service";
 import { storagePostprocessService } from "../services/storage-postprocess.service";
-import { hasTransformQuery, resolveDownloadContentType } from "./storage-compat.helpers";
+import { resolveDownloadContentType } from "./storage-compat.helpers";
 
 const ErrorResponse = t.Object({ message: t.String() });
 const SuccessResponse = t.Object({ success: t.Boolean(), message: t.String() });

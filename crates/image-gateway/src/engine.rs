@@ -2373,8 +2373,10 @@ mod tests {
         PngEncoder::new(&mut png)
             .write_image(&[255, 0, 0, 255], 1, 1, ExtendedColorType::Rgba8)
             .expect("encode png");
-        let mut options = TransformOptions::default();
-        options.format = Some(TargetFormat::Gif);
+        let options = TransformOptions {
+            format: Some(TargetFormat::Gif),
+            ..Default::default()
+        };
         let out = process_image(&png, &options, None).expect("encode gif");
         assert_eq!(out.content_type, "image/gif");
         assert!(out.bytes.starts_with(b"GIF8"));

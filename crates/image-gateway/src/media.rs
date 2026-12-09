@@ -233,7 +233,9 @@ pub async fn render_pdf_page_with_options(
 pub fn parse_pdf_pages_spec(spec: &str, max_pages: usize) -> Result<Vec<u32>, GatewayError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
-        return Err(GatewayError::bad_request("pages query parameter is required"));
+        return Err(GatewayError::bad_request(
+            "pages query parameter is required",
+        ));
     }
 
     let mut result = Vec::new();
@@ -273,9 +275,7 @@ pub fn parse_pdf_pages_spec(spec: &str, max_pages: usize) -> Result<Vec<u32>, Ga
                 GatewayError::bad_request(format!("Invalid PDF page number: {part}"))
             })?;
             if page < 1 {
-                return Err(GatewayError::bad_request(
-                    "PDF page numbers must be >= 1",
-                ));
+                return Err(GatewayError::bad_request("PDF page numbers must be >= 1"));
             }
             if seen.insert(page) {
                 if result.len() >= max_pages {
@@ -305,7 +305,9 @@ pub async fn render_pdf_pages(
         return Err(GatewayError::bad_request("Empty PDF payload"));
     }
     if pages.is_empty() {
-        return Err(GatewayError::bad_request("PDF pages list must not be empty"));
+        return Err(GatewayError::bad_request(
+            "PDF pages list must not be empty",
+        ));
     }
     if pages.len() > MAX_BATCH_PDF_PAGES {
         return Err(GatewayError::bad_request(format!(
@@ -314,9 +316,7 @@ pub async fn render_pdf_pages(
     }
     for &p in pages {
         if p < 1 {
-            return Err(GatewayError::bad_request(
-                "PDF page numbers must be >= 1",
-            ));
+            return Err(GatewayError::bad_request("PDF page numbers must be >= 1"));
         }
     }
     let safe_dpi = if (36..=600).contains(&dpi) { dpi } else { 150 };
@@ -448,7 +448,10 @@ pub async fn render_pdf_pages(
     {
         let file_name = entry.file_name();
         let name = file_name.to_string_lossy();
-        if let Some(middle) = name.strip_prefix("page-").and_then(|s| s.strip_suffix(".png")) {
+        if let Some(middle) = name
+            .strip_prefix("page-")
+            .and_then(|s| s.strip_suffix(".png"))
+        {
             if let Ok(page_num) = middle.parse::<u32>() {
                 if sorted_unique.binary_search(&page_num).is_ok() {
                     let bytes = tokio::fs::read(entry.path()).await.map_err(|_| {
@@ -563,9 +566,9 @@ pub fn parse_video_seconds_spec(spec: &str, max_frames: usize) -> Result<Vec<f64
                 "seconds query parameter contains an empty segment",
             ));
         }
-        let value = part.parse::<f64>().map_err(|_| {
-            GatewayError::bad_request(format!("Invalid video timestamp: {part}"))
-        })?;
+        let value = part
+            .parse::<f64>()
+            .map_err(|_| GatewayError::bad_request(format!("Invalid video timestamp: {part}")))?;
         if !value.is_finite() || value < 0.0 {
             return Err(GatewayError::bad_request(format!(
                 "Video timestamp must be a non-negative finite number: {part}"
@@ -1404,7 +1407,9 @@ fn detect_cjk_fonts() -> bool {
                 .args([":lang=zh", "family"])
                 .output()
             {
-                if output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+                if output.status.success()
+                    && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+                {
                     return true;
                 }
             }
@@ -1414,7 +1419,8 @@ fn detect_cjk_fonts() -> bool {
 }
 
 pub fn probe_media_environment(config: &ImgproxyConfig) -> serde_json::Value {
-    let lib_path = (!config.pdfium_library_path.is_empty()).then_some(config.pdfium_library_path.as_str());
+    let lib_path =
+        (!config.pdfium_library_path.is_empty()).then_some(config.pdfium_library_path.as_str());
     serde_json::json!({
         "pdfium_available": supacloud_image_core::pdf::is_pdfium_available(lib_path),
         "pdftocairo_available": command_in_path(&config.pdf_renderer_path),
@@ -1637,7 +1643,10 @@ mod tests {
             "PDF_PASSWORD_REQUIRED: PDF document is password-protected"
         );
         assert_eq!(
-            classify_pdf_stderr("Syntax Error: Couldn't find trailer dictionary", "PDF failed"),
+            classify_pdf_stderr(
+                "Syntax Error: Couldn't find trailer dictionary",
+                "PDF failed"
+            ),
             "Syntax Error: Couldn't find trailer dictionary"
         );
     }
