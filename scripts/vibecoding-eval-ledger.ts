@@ -1,7 +1,23 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { ExtendedMultiTurnReport } from "./run-vibecoding-extended-eval";
+import type { ExtendedMultiTurnEvaluation } from "./vibecoding-eval";
+
+/**
+ * Plain serialized shape of an extended eval run. Lives in the ledger module
+ * (rather than the heavy eval driver) so the workspace tooling typecheck does
+ * not pull the lite runtime and cli internals into its graph.
+ */
+export interface ExtendedMultiTurnReport {
+  readonly version: 4;
+  readonly provenance: "scripted-reference-baseline-not-live-llm" | "external-agent-command";
+  readonly bareBaselineSource?: "measured-local-bare-project";
+  readonly frontend: "react" | "vue" | "svelte";
+  readonly ok: boolean;
+  readonly elapsedMs: number;
+  readonly evaluation: ExtendedMultiTurnEvaluation;
+  readonly notes: readonly string[];
+}
 
 export interface ExtendedEvalLedgerEntry {
   readonly schemaVersion: 1;

@@ -45,6 +45,7 @@
     "scripts/run-vibecoding-browser-e2e.ts",
     "scripts/run-vibecoding-e2e-benchmark.ts",
     "scripts/run-vibecoding-multiturn-eval.ts",
+    "scripts/run-vibecoding-extended-eval.ts",
     "scripts/vibecoding-eval.test.ts"
   ]
 }

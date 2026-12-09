@@ -25,6 +25,7 @@ import {
   findLatestBaselineEntry,
   formatEvalLedgerMarkdown,
   readEvalLedger,
+  type ExtendedMultiTurnReport,
 } from "./vibecoding-eval-ledger";
 import { type FrontendFramework } from "../packages/cli/src/shared/tools/app-frontend-templates";
 import { computeZModelSchemaDiff } from "../packages/cli/src/shared/tools/app-schema-diff";
@@ -146,16 +147,6 @@ model Invoice {
 
 export type ExtendedEvalFrontendFramework = Exclude<FrontendFramework, "none">;
 
-export interface ExtendedMultiTurnReport {
-  readonly version: 4;
-  readonly provenance: "scripted-reference-baseline-not-live-llm" | "external-agent-command";
-  readonly bareBaselineSource?: "measured-local-bare-project";
-  readonly frontend: ExtendedEvalFrontendFramework;
-  readonly ok: boolean;
-  readonly elapsedMs: number;
-  readonly evaluation: ExtendedMultiTurnEvaluation;
-  readonly notes: readonly string[];
-}
 
 interface ExternalExtendedAgentBrief {
   readonly stage: ExtendedMultiTurnStage;
