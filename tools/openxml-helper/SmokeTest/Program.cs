@@ -432,7 +432,103 @@ static void TestPptx(string helperBin, string dir)
     {
         var presPart = doc.AddPresentationPart();
         presPart.Presentation = new Presentation.Presentation();
+
+        var slideMasterPart = presPart.AddNewPart<SlideMasterPart>();
+        var slideLayoutPart = slideMasterPart.AddNewPart<SlideLayoutPart>();
+        var themePart = slideMasterPart.AddNewPart<ThemePart>();
         var slidePart = presPart.AddNewPart<SlidePart>();
+
+        themePart.Theme = new Drawing.Theme(
+            new Drawing.ThemeElements(
+                new Drawing.ColorScheme(
+                    new Drawing.Dark1Color(new Drawing.RgbColorModelHex { Val = "000000" }),
+                    new Drawing.Light1Color(new Drawing.RgbColorModelHex { Val = "FFFFFF" }),
+                    new Drawing.Dark2Color(new Drawing.RgbColorModelHex { Val = "1F497D" }),
+                    new Drawing.Light2Color(new Drawing.RgbColorModelHex { Val = "EEECE1" }),
+                    new Drawing.Accent1Color(new Drawing.RgbColorModelHex { Val = "4F81BD" }),
+                    new Drawing.Accent2Color(new Drawing.RgbColorModelHex { Val = "C0504D" }),
+                    new Drawing.Accent3Color(new Drawing.RgbColorModelHex { Val = "9BBB59" }),
+                    new Drawing.Accent4Color(new Drawing.RgbColorModelHex { Val = "8064A2" }),
+                    new Drawing.Accent5Color(new Drawing.RgbColorModelHex { Val = "4BACC6" }),
+                    new Drawing.Accent6Color(new Drawing.RgbColorModelHex { Val = "F79646" }),
+                    new Drawing.Hyperlink(new Drawing.RgbColorModelHex { Val = "0000FF" }),
+                    new Drawing.FollowedHyperlinkColor(new Drawing.RgbColorModelHex { Val = "800080" }))
+                { Name = "Office" },
+                new Drawing.FontScheme(
+                    new Drawing.MajorFont(
+                        new Drawing.LatinFont { Typeface = "Calibri" },
+                        new Drawing.EastAsianFont { Typeface = "" },
+                        new Drawing.ComplexScriptFont { Typeface = "" }),
+                    new Drawing.MinorFont(
+                        new Drawing.LatinFont { Typeface = "Calibri" },
+                        new Drawing.EastAsianFont { Typeface = "" },
+                        new Drawing.ComplexScriptFont { Typeface = "" }))
+                { Name = "Office" },
+                new Drawing.FormatScheme(
+                    new Drawing.FillStyleList(
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })),
+                    new Drawing.LineStyleList(
+                        new Drawing.Outline(new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })) { Width = 9525 },
+                        new Drawing.Outline(new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })) { Width = 25400 },
+                        new Drawing.Outline(new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })) { Width = 38100 }),
+                    new Drawing.EffectStyleList(
+                        new Drawing.EffectStyle(new Drawing.EffectList()),
+                        new Drawing.EffectStyle(new Drawing.EffectList()),
+                        new Drawing.EffectStyle(new Drawing.EffectList())),
+                    new Drawing.BackgroundFillStyleList(
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor }),
+                        new Drawing.SolidFill(new Drawing.SchemeColor { Val = Drawing.SchemeColorValues.PhColor })))
+                { Name = "Office" }))
+        { Name = "Office Theme" };
+        themePart.Theme.Save();
+
+        slideLayoutPart.SlideLayout = new Presentation.SlideLayout(
+            new Presentation.CommonSlideData(
+                new Presentation.ShapeTree(
+                    new Presentation.NonVisualGroupShapeProperties(
+                        new Presentation.NonVisualDrawingProperties { Id = 1U, Name = "" },
+                        new Presentation.NonVisualGroupShapeDrawingProperties(),
+                        new Presentation.ApplicationNonVisualDrawingProperties()),
+                    new Presentation.GroupShapeProperties())))
+        {
+            Type = Presentation.SlideLayoutValues.Blank,
+        };
+        slideLayoutPart.AddPart(slideMasterPart);
+        slideLayoutPart.SlideLayout.Save();
+
+        slideMasterPart.SlideMaster = new Presentation.SlideMaster(
+            new Presentation.CommonSlideData(
+                new Presentation.ShapeTree(
+                    new Presentation.NonVisualGroupShapeProperties(
+                        new Presentation.NonVisualDrawingProperties { Id = 1U, Name = "" },
+                        new Presentation.NonVisualGroupShapeDrawingProperties(),
+                        new Presentation.ApplicationNonVisualDrawingProperties()),
+                    new Presentation.GroupShapeProperties())),
+            new Presentation.ColorMap
+            {
+                Background1 = Drawing.ColorSchemeIndexValues.Light1,
+                Text1 = Drawing.ColorSchemeIndexValues.Dark1,
+                Background2 = Drawing.ColorSchemeIndexValues.Light2,
+                Text2 = Drawing.ColorSchemeIndexValues.Dark2,
+                Accent1 = Drawing.ColorSchemeIndexValues.Accent1,
+                Accent2 = Drawing.ColorSchemeIndexValues.Accent2,
+                Accent3 = Drawing.ColorSchemeIndexValues.Accent3,
+                Accent4 = Drawing.ColorSchemeIndexValues.Accent4,
+                Accent5 = Drawing.ColorSchemeIndexValues.Accent5,
+                Accent6 = Drawing.ColorSchemeIndexValues.Accent6,
+                Hyperlink = Drawing.ColorSchemeIndexValues.Hyperlink,
+                FollowedHyperlink = Drawing.ColorSchemeIndexValues.FollowedHyperlink,
+            },
+            new Presentation.SlideLayoutIdList(
+                new Presentation.SlideLayoutId
+                {
+                    Id = 2147483649U,
+                    RelationshipId = slideMasterPart.GetIdOfPart(slideLayoutPart),
+                }));
+        slideMasterPart.SlideMaster.Save();
 
         var shape = new Presentation.Shape(
             new Presentation.NonVisualShapeProperties(
@@ -485,12 +581,26 @@ static void TestPptx(string helperBin, string dir)
                     new Presentation.GroupShapeProperties(),
                     shape,
                     graphicFrame)));
+        slidePart.AddPart(slideLayoutPart);
+        slidePart.Slide.Save();
 
+        presPart.Presentation.AppendChild(new Presentation.SlideMasterIdList(
+            new Presentation.SlideMasterId
+            {
+                Id = 2147483648U,
+                RelationshipId = presPart.GetIdOfPart(slideMasterPart),
+            }));
         var slideIdList = presPart.Presentation.AppendChild(new Presentation.SlideIdList());
         slideIdList.Append(new Presentation.SlideId
         {
             Id = 256U,
             RelationshipId = presPart.GetIdOfPart(slidePart),
+        });
+        presPart.Presentation.AppendChild(new Presentation.SlideSize
+        {
+            Cx = 9144000,
+            Cy = 6858000,
+            Type = Presentation.SlideSizeValues.Screen4x3,
         });
         presPart.Presentation.AppendChild(new Presentation.NotesSize { Cx = 6858000L, Cy = 9144000L });
         presPart.Presentation.Save();
