@@ -100,7 +100,13 @@ const TRUSTED_ORIGIN_ENV_KEYS = [
   "SUPABASE_URL",
   "API_EXTERNAL_URL",
   "SUPACLOUD_INTERNAL_REST_URL",
+  "FA_S3_ENDPOINT",
 ] as const;
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = normalizeHost(hostname);
+  return normalized === "localhost" || normalized === "::1" || /^127\./.test(normalized);
+}
 
 /** Extract trusted HTTP(S) origins from Supabase/SupaCloud environment URLs. */
 export function trustedOriginsFromEnv(env: Record<string, string | undefined>): string[] {
@@ -110,6 +116,10 @@ export function trustedOriginsFromEnv(env: Record<string, string | undefined>): 
     if (!value) continue;
     try {
       const parsed = new URL(value);
+      if (key === "FA_S3_ENDPOINT"
+        && (parsed.protocol !== "http:" || !isLoopbackHostname(parsed.hostname))) {
+        continue;
+      }
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
         origins.add(parsed.origin);
       }

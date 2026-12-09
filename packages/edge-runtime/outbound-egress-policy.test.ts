@@ -87,23 +87,52 @@ describe("edge-runtime outbound egress policy", () => {
     await expect(safeFetch("https://api.openai.com:8443/v1/chat")).rejects.toThrow("port is blocked");
   });
 
-  test("trustedOriginsFromEnv extracts SUPABASE_URL, API_EXTERNAL_URL, and SUPACLOUD_INTERNAL_REST_URL", () => {
+  test("trustedOriginsFromEnv extracts platform origins and loopback FA S3 endpoint", () => {
     expect(trustedOriginsFromEnv({
       SUPABASE_URL: "https://proj.example.com/auth",
       API_EXTERNAL_URL: "https://proj.example.com/rest",
       SUPACLOUD_INTERNAL_REST_URL: "http://127.0.0.1:3272/rest/v1",
+      FA_S3_ENDPOINT: "http://127.0.0.1:9000",
       MALFORMED_URL: "not-a-url",
       FTP_URL: "ftp://files.example.com",
     })).toEqual([
       "https://proj.example.com",
       "http://127.0.0.1:3272",
+      "http://127.0.0.1:9000",
     ]);
 
     expect(trustedOriginsFromEnv({
       SUPABASE_URL: "not-a-url",
       API_EXTERNAL_URL: "ftp://files.example.com",
       SUPACLOUD_INTERNAL_REST_URL: "http://127.0.0.1:54321",
+      FA_S3_ENDPOINT: "https://objects.example.com",
     })).toEqual(["http://127.0.0.1:54321"]);
+  });
+
+  test("allows the configured loopback FA S3 endpoint without allowing other private origins", async () => {
+    const s3 = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response("s3-ok", { status: 200 });
+      },
+    });
+    try {
+      const endpoint = `http://127.0.0.1:${s3.port}`;
+      const fetcher = createEdgeOutboundFetch(globalThis.fetch, {
+        mode: "allowlist",
+        policyAllowedHosts: ["api.example.com"],
+        allowedPorts: [80, 443],
+        trustedOrigins: trustedOriginsFromEnv({ FA_S3_ENDPOINT: endpoint }),
+        allowPrivate: false,
+      });
+      const response = await fetcher(`${endpoint}/fa-evidence/object`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("s3-ok");
+      await expect(fetcher("http://127.0.0.1:1/private")).rejects.toThrow("egress policy");
+    } finally {
+      s3.stop(true);
+    }
   });
 
   test("honors host SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS across repeated worker dispatches", async () => {
