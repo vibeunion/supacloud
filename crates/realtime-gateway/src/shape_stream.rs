@@ -243,7 +243,11 @@ impl ShapeStreamHub {
         tenant_id: &str,
         shape_key: &str,
         since_offset: u64,
-    ) -> (u64, Vec<ShapeChangeEvent>, broadcast::Receiver<ShapeChangeEvent>) {
+    ) -> (
+        u64,
+        Vec<ShapeChangeEvent>,
+        broadcast::Receiver<ShapeChangeEvent>,
+    ) {
         let mut shapes = self.shapes.write();
         let slot = shapes
             .entry((tenant_id.to_string(), shape_key.to_string()))
@@ -424,7 +428,9 @@ async fn handle_shape_socket(
     since_offset: u64,
 ) {
     let (next_offset, backlog, mut rx) =
-        state.shape_hub.subscribe(&tenant_id, &shape_key, since_offset);
+        state
+            .shape_hub
+            .subscribe(&tenant_id, &shape_key, since_offset);
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
     for ev in backlog {

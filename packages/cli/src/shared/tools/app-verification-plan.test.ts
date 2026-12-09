@@ -40,7 +40,7 @@ test("verification selects one module's local tests and never executes or broade
     executed: false,
     commands: [
       ["supacloud", "db", "module_check", "--module_file", "db/modules.ts"],
-      ["supacloud-lite", "complete", "--project-dir", ".", "--module-file", "supabase/db/modules.ts"],
+      ["supacloud-lite", "complete", "--project-dir", ".", "--module-file", "db/modules.ts"],
     ],
   });
   expect(plan.releaseOnly).not.toContain("database/RLS and authenticated integration");

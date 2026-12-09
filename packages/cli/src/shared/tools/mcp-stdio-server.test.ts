@@ -514,4 +514,74 @@ test("MCP server advertises and reads live resources with subscribe/unsubscribe 
     errorCount = 3;
     expect(await handler.pollSubscribedResources()).toEqual([]);
     expect(notifications.length).toBe(1);
+    handler.dispose();
 });
+
+test("MCP server pushes event-driven updates via live Lite SSE and fs.watch without polling", async () => {
+    const { createBackend } = await import("../../../../supacloud-lite/src/runtime/index");
+    const projectDir = await makeTempProject();
+    const backend = await createBackend({ host: "127.0.0.1", log: () => {} });
+    const liteHttpServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (req) => backend.fetch(req),
+    });
+    servers.push(liteHttpServer);
+
+    const notifications: Array<Record<string, unknown>> = [];
+    const handler = createLocalMcpHandler({
+        projectDir,
+        liteUrl: liteHttpServer.url.origin,
+        onNotification: (note) => notifications.push(note),
+    });
+
+    try {
+        await handler.handleJsonRpcMessage({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "resources/subscribe",
+            params: { uri: "supacloud://local/preview-errors" },
+        });
+        await handler.handleJsonRpcMessage({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "resources/subscribe",
+            params: { uri: "supacloud://local/doctor" },
+        });
+
+        // Wait briefly so SSE + fs.watch handles settle, then trigger real runtime + filesystem events
+        await new Promise((r) => setTimeout(r, 80));
+
+        await backend.fetch("http://127.0.0.1/_supacloud/debug/preview-telemetry", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ event: { kind: "runtime_exception", message: "Push telemetry error" } }),
+        });
+
+        await writeFile(
+            join(projectDir, "src/lib/push-env.ts"),
+            "export const pushedFlag = process.env.PUSH_ENV_FLAG;\n",
+            "utf8",
+        );
+
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline) {
+            const seenUris = new Set(
+                notifications
+                    .filter((n) => n.method === "notifications/resources/updated")
+                    .map((n) => (n.params as { uri?: string } | undefined)?.uri),
+            );
+            if (seenUris.has("supacloud://local/preview-errors") && seenUris.has("supacloud://local/doctor")) {
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 40));
+        }
+
+        const pushedUris = notifications.map((n) => (n.params as { uri?: string } | undefined)?.uri);
+        expect(pushedUris).toContain("supacloud://local/preview-errors");
+        expect(pushedUris).toContain("supacloud://local/doctor");
+    } finally {
+        handler.dispose();
+        await backend.close();
+    }
+}, 20_000);

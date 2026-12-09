@@ -401,6 +401,7 @@ export async function buildTxCommandScaffold(input: TxCommandGeneratorInput): Pr
         `} from "./${slug}.contracts";`,
         "",
         `export const ${portToken} = new InjectionToken<${className}Port>(${JSON.stringify(`${slug}.port`)});`,
+        `export const ${portToken}_PORT = ${portToken};`,
         "",
         `@Injectable({ scope: "request" })`,
         `@Controller(${JSON.stringify(`/${slug}`)})`,

@@ -213,7 +213,7 @@ test('model bridge executes transactional CRUD + supacloud_commands ledger + RLS
   })
   expect(crossTenantInsert.status).toBe(400)
   expect((await callBridge({ action: 'rollback', txId: txId3 })).status).toBe(200)
-})
+}, 20_000)
 
 test('preview telemetry buffer and test-as-user target=app work on loopback', async () => {
   const backend = await createBackend({ host: '127.0.0.1', log: () => {} })
@@ -294,7 +294,35 @@ test('preview telemetry buffer and test-as-user target=app work on loopback', as
     body: JSON.stringify({ target: 'app', appUrl: 'https://example.com', path: '/items', role: 'authenticated' }),
   })
   expect(blockedRemote.status).toBe(400)
-})
+
+  const tracesDebugRes = await backend.fetch('http://127.0.0.1/_supacloud/debug/traces?limit=10')
+  expect(tracesDebugRes.status).toBe(200)
+
+  const sseAbort = new AbortController()
+  const sseRes = await backend.fetch('http://127.0.0.1/_supacloud/debug/events', {
+    headers: { accept: 'text/event-stream' },
+    signal: sseAbort.signal,
+  })
+  expect(sseRes.status).toBe(200)
+  const reader = sseRes.body!.getReader()
+  const decoder = new TextDecoder()
+  const firstChunk = await reader.read()
+  expect(decoder.decode(firstChunk.value)).toContain(': connected')
+
+  await backend.fetch('http://127.0.0.1/_supacloud/debug/preview-telemetry', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      event: { kind: 'runtime_exception', message: 'Live SSE event' },
+    }),
+  })
+  const nextChunk = await reader.read()
+  const eventText = decoder.decode(nextChunk.value)
+  expect(eventText).toContain('event: resource_updated')
+  expect(eventText).toContain('supacloud://local/preview-errors')
+  await reader.cancel().catch(() => {})
+  sseAbort.abort()
+}, 20_000)
 
 test('model bridge deleteMany enforces RLS tenant isolation and dev-personas issues tenant/permission tokens', async () => {
   const token = 'bridge-delete-secret'

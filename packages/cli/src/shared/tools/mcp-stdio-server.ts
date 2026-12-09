@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, watch, type FSWatcher } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -1323,6 +1323,166 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
     }
 
     const subscribedResourceSnapshots = new Map<string, string>();
+    const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const doctorWatchers: FSWatcher[] = [];
+    let sseController: AbortController | null = null;
+    let disposed = false;
+
+    const RUNTIME_EVENT_URIS = new Set([
+        "supacloud://local/preview-errors",
+        "supacloud://local/traces",
+    ]);
+
+    function stopDoctorWatchers(): void {
+        while (doctorWatchers.length > 0) {
+            const w = doctorWatchers.pop();
+            try {
+                w?.close();
+            } catch {
+                // ignore watcher close errors
+            }
+        }
+    }
+
+    function stopRuntimeEventsStream(): void {
+        if (sseController) {
+            try {
+                sseController.abort();
+            } catch {
+                // ignore abort errors
+            }
+            sseController = null;
+        }
+    }
+
+    function clearDebounceTimers(): void {
+        for (const timer of debounceTimers.values()) {
+            clearTimeout(timer);
+        }
+        debounceTimers.clear();
+    }
+
+    async function notifyResourceIfChanged(uri: string): Promise<boolean> {
+        if (disposed || !subscribedResourceSnapshots.has(uri)) return false;
+        const previous = subscribedResourceSnapshots.get(uri);
+        const current = await readResourcePayload(uri);
+        if (disposed || !subscribedResourceSnapshots.has(uri)) return false;
+        if (current !== previous) {
+            subscribedResourceSnapshots.set(uri, current);
+            options.onNotification?.({
+                jsonrpc: "2.0",
+                method: "notifications/resources/updated",
+                params: { uri },
+            });
+            return true;
+        }
+        return false;
+    }
+
+    function scheduleResourceRefresh(uri: string, delayMs = 40): void {
+        if (disposed || !subscribedResourceSnapshots.has(uri)) return;
+        const existing = debounceTimers.get(uri);
+        if (existing) clearTimeout(existing);
+        const timer = setTimeout(() => {
+            debounceTimers.delete(uri);
+            void notifyResourceIfChanged(uri).catch(() => {});
+        }, delayMs);
+        timer.unref?.();
+        debounceTimers.set(uri, timer);
+    }
+
+    function ensureRuntimeEventsStream(): void {
+        if (disposed || sseController) return;
+        const hasRuntimeSub = [...RUNTIME_EVENT_URIS].some((uri) => subscribedResourceSnapshots.has(uri));
+        if (!hasRuntimeSub) return;
+
+        const controller = new AbortController();
+        sseController = controller;
+        void (async () => {
+            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+            try {
+                const res = await fetchFn(`${liteUrl}/_supacloud/debug/events`, {
+                    headers: { accept: "text/event-stream" },
+                    signal: controller.signal,
+                });
+                if (!res.ok || !res.body) return;
+                reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = "";
+                while (!disposed && !controller.signal.aborted) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    let newlineIdx = buffer.indexOf("\n");
+                    while (newlineIdx >= 0) {
+                        const rawLine = buffer.slice(0, newlineIdx).trim();
+                        buffer = buffer.slice(newlineIdx + 1);
+                        if (rawLine.startsWith("data:")) {
+                            const jsonText = rawLine.slice(5).trim();
+                            try {
+                                const parsed = JSON.parse(jsonText) as { uri?: unknown };
+                                const targetUri = typeof parsed.uri === "string" ? parsed.uri : undefined;
+                                if (targetUri && subscribedResourceSnapshots.has(targetUri)) {
+                                    scheduleResourceRefresh(targetUri, 30);
+                                }
+                            } catch {
+                                // ignore malformed SSE data lines
+                            }
+                        }
+                        newlineIdx = buffer.indexOf("\n");
+                    }
+                }
+            } catch {
+                // fallback polling remains active if SSE stream closes or is unavailable
+            } finally {
+                if (reader) {
+                    await reader.cancel().catch(() => {});
+                }
+                if (sseController === controller) {
+                    sseController = null;
+                }
+            }
+        })();
+    }
+
+    function ensureDoctorWatchers(): void {
+        if (disposed || doctorWatchers.length > 0 || !subscribedResourceSnapshots.has("supacloud://local/doctor")) {
+            return;
+        }
+        const candidates = ["src", "zenstack", "web/src", "generated"]
+            .map((rel) => join(projectDir, rel))
+            .filter((dir) => existsSync(dir));
+        const targets = candidates.length > 0 ? candidates : [projectDir];
+        for (const targetDir of targets) {
+            try {
+                const watcher = watch(targetDir, { recursive: true }, (_eventType, filename) => {
+                    const rel = typeof filename === "string" ? filename : "";
+                    if (rel.includes("node_modules") || rel.includes(".git")) return;
+                    scheduleResourceRefresh("supacloud://local/doctor", 60);
+                });
+                watcher.unref?.();
+                doctorWatchers.push(watcher);
+            } catch {
+                try {
+                    const shallow = watch(targetDir, {}, () => {
+                        scheduleResourceRefresh("supacloud://local/doctor", 60);
+                    });
+                    shallow.unref?.();
+                    doctorWatchers.push(shallow);
+                } catch {
+                    // ignore environments where fs.watch cannot attach
+                }
+            }
+        }
+    }
+
+    function dispose(): void {
+        disposed = true;
+        clearDebounceTimers();
+        stopRuntimeEventsStream();
+        stopDoctorWatchers();
+        subscribedResourceSnapshots.clear();
+    }
 
     async function readResourcePayload(uri: string): Promise<string> {
         switch (uri) {
@@ -1359,16 +1519,9 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
 
     async function pollSubscribedResources(): Promise<string[]> {
         const updated: string[] = [];
-        for (const [uri, previous] of [...subscribedResourceSnapshots.entries()]) {
-            const current = await readResourcePayload(uri);
-            if (current !== previous) {
-                subscribedResourceSnapshots.set(uri, current);
+        for (const uri of [...subscribedResourceSnapshots.keys()]) {
+            if (await notifyResourceIfChanged(uri)) {
                 updated.push(uri);
-                options.onNotification?.({
-                    jsonrpc: "2.0",
-                    method: "notifications/resources/updated",
-                    params: { uri },
-                });
             }
         }
         return updated;
@@ -1451,6 +1604,11 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                     }
                     const initial = await readResourcePayload(uri);
                     subscribedResourceSnapshots.set(uri, initial);
+                    if (RUNTIME_EVENT_URIS.has(uri)) {
+                        ensureRuntimeEventsStream();
+                    } else if (uri === "supacloud://local/doctor") {
+                        ensureDoctorWatchers();
+                    }
                     return { jsonrpc: "2.0", id, result: {} };
                 }
                 case "resources/unsubscribe": {
@@ -1463,6 +1621,17 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                         };
                     }
                     subscribedResourceSnapshots.delete(uri);
+                    const timer = debounceTimers.get(uri);
+                    if (timer) {
+                        clearTimeout(timer);
+                        debounceTimers.delete(uri);
+                    }
+                    if (![...RUNTIME_EVENT_URIS].some((u) => subscribedResourceSnapshots.has(u))) {
+                        stopRuntimeEventsStream();
+                    }
+                    if (!subscribedResourceSnapshots.has("supacloud://local/doctor")) {
+                        stopDoctorWatchers();
+                    }
                     return { jsonrpc: "2.0", id, result: {} };
                 }
                 case "tools/call": {
@@ -1520,6 +1689,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
         pollSubscribedResources,
         callTool,
         handleJsonRpcMessage,
+        dispose,
     };
 }
 
@@ -1571,5 +1741,6 @@ export async function runLocalMcpStdioServer(options: {
         }
     } finally {
         clearInterval(pollTimer);
+        handler.dispose();
     }
 }

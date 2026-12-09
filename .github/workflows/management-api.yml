@@ -242,6 +242,7 @@ jobs:
               bun run ../../scripts/build-command-dependencies.ts cli
               bun install --frozen-lockfile
               (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build)
+              (cd ../supacloud-lite && bun install --frozen-lockfile)
               mkdir -p node_modules/@supacloud
               ln -sfn ../../../db-zenstack node_modules/@supacloud/db-zenstack
             typecheck_script: |
@@ -866,6 +867,17 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Install the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust image-gateway build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/image-gateway
+
+      - name: Build Rust image gateway for unit tests
+        run: cargo build --manifest-path crates/image-gateway/Cargo.toml
 
       - name: Run unit tests
         working-directory: packages/management-api

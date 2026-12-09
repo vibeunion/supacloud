@@ -437,7 +437,10 @@ export class ErrorTrackingService {
       service: options.service,
       limit: Math.min(200, Math.max(1, options.limit ?? 100)),
     });
-    const errorRows = logs.filter((row) => row.severity === "error" && !row.event_message.startsWith("[error_tracking]"));
+    const errorRows = logs.filter((row) => {
+      const msg = typeof row.event_message === "string" ? row.event_message : "";
+      return row.severity === "error" && msg.length > 0 && !msg.startsWith("[error_tracking]");
+    });
     let grouped = 0;
     for (const row of errorRows) {
       const metadata = row.metadata ?? {};

@@ -112,7 +112,7 @@ export type EvalFrontendFramework = Exclude<FrontendFramework, "none">;
 
 export interface MultiTurnBaselineReport {
   readonly version: 3;
-  readonly provenance: "scripted-reference-baseline-not-live-llm" | "live-agent-run";
+  readonly provenance: "scripted-reference-baseline-not-live-llm" | "external-agent-command";
   readonly frontend: EvalFrontendFramework;
   readonly ok: boolean;
   readonly elapsedMs: number;
@@ -122,7 +122,7 @@ export interface MultiTurnBaselineReport {
 
 export interface MultiFrameworkMultiTurnReport {
   readonly version: 3;
-  readonly provenance: "scripted-reference-baseline-not-live-llm" | "live-agent-run";
+  readonly provenance: "scripted-reference-baseline-not-live-llm" | "external-agent-command";
   readonly mode: "all";
   readonly ok: boolean;
   readonly elapsedMs: number;
@@ -134,6 +134,16 @@ export interface MultiFrameworkMultiTurnReport {
     readonly totalServiceRoleLeaks: number;
   };
   readonly notes: readonly string[];
+}
+
+export interface ExternalAgentStageBrief {
+  readonly stage: VibecodingMultiTurnStage;
+  readonly root: string;
+  readonly frontend: EvalFrontendFramework;
+  readonly attempt: number;
+  readonly maxRepairRounds: number;
+  readonly objective: string;
+  readonly previousFailure: string | null;
 }
 
 function assertOk(condition: unknown, message: string): asserts condition {
@@ -262,26 +272,75 @@ ${params.checkScript}
   );
 }
 
-async function runLiveAgentStage(cmd: string, stage: VibecodingMultiTurnStage, root: string): Promise<number> {
-  const proc = Bun.spawn(["sh", "-lc", cmd], {
-    cwd: root,
-    env: {
-      ...process.env,
-      SUPACLOUD_EVAL_STAGE: stage,
-      SUPACLOUD_EVAL_ROOT: root,
-    },
-    stdin: new Response(JSON.stringify({ stage, root })),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  return proc.exited;
+export async function runExternalAgentStageWithRepair(options: {
+  readonly cmd: string;
+  readonly stage: VibecodingMultiTurnStage;
+  readonly root: string;
+  readonly frontend: EvalFrontendFramework;
+  readonly maxRepairRounds?: number;
+  readonly objective: string;
+  readonly verify: () => Promise<void>;
+}): Promise<{ readonly repairRounds: number; readonly provenance: "external-agent-command" }> {
+  const maxRepairRounds = Math.max(0, options.maxRepairRounds ?? 2);
+  let previousFailure: string | null = null;
+
+  for (let attempt = 0; attempt <= maxRepairRounds; attempt++) {
+    const brief: ExternalAgentStageBrief = {
+      stage: options.stage,
+      root: options.root,
+      frontend: options.frontend,
+      attempt,
+      maxRepairRounds,
+      objective: options.objective,
+      previousFailure,
+    };
+    const proc = Bun.spawn(["sh", "-lc", options.cmd], {
+      cwd: options.root,
+      env: {
+        ...process.env,
+        SUPACLOUD_EVAL_STAGE: options.stage,
+        SUPACLOUD_EVAL_ROOT: options.root,
+        SUPACLOUD_EVAL_FRONTEND: options.frontend,
+        SUPACLOUD_EVAL_ATTEMPT: String(attempt),
+        SUPACLOUD_EVAL_MAX_REPAIR_ROUNDS: String(maxRepairRounds),
+      },
+      stdin: new Response(JSON.stringify(brief)),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [exitCode, stdoutText, stderrText] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    if (exitCode !== 0) {
+      const detail = (stderrText || stdoutText || `Agent command exited with code ${exitCode}`).trim();
+      previousFailure = `Agent exit ${exitCode} at ${options.stage}: ${detail}`;
+      if (attempt < maxRepairRounds) continue;
+      throw new Error(previousFailure);
+    }
+
+    try {
+      await options.verify();
+      return { repairRounds: attempt, provenance: "external-agent-command" };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      previousFailure = `Verification failed at ${options.stage}: ${detail}`;
+      if (attempt < maxRepairRounds) continue;
+      throw new Error(previousFailure);
+    }
+  }
+
+  throw new Error(previousFailure ?? `Exhausted ${maxRepairRounds} repair rounds at ${options.stage}`);
 }
 
 export async function runVibecodingMultiTurnEval(options?: {
   readonly liveAgentCmd?: string;
   readonly frontend?: EvalFrontendFramework;
+  readonly maxRepairRounds?: number;
 }): Promise<MultiTurnBaselineReport> {
   const frontend: EvalFrontendFramework = options?.frontend ?? "react";
+  const maxRepairRounds = options?.maxRepairRounds ?? 2;
   const start = performance.now();
   const root = await mkdtemp(join(tmpdir(), `supacloud-multiturn-eval-${frontend}-`));
   let backend: LiteBackend | undefined;
@@ -293,15 +352,53 @@ export async function runVibecodingMultiTurnEval(options?: {
     const liveCmd = options?.liveAgentCmd?.trim();
 
     if (liveCmd) {
-      notes.push(`Executing external live-agent command per stage (${frontend}): ${liveCmd}`);
+      notes.push(`Executing external agent command per stage (${frontend}, maxRepairRounds=${maxRepairRounds}): ${liveCmd}`);
     } else {
       notes.push(`Scripted reference multi-turn baseline (${frontend}) executing real CLI/compiler/PGlite/preflight/graduation tools (not live LLM attestation).`);
     }
 
+    const bridgeToken = "multiturn-eval-bridge-token";
+    backend = await createBackend({ host: "127.0.0.1", modelBridgeToken: bridgeToken, log: () => {} });
+    const liteBackend = backend;
+    liteServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req) => liteBackend.fetch(req),
+    });
+    const liteOrigin = `http://127.0.0.1:${liteServer.port}`;
+
     // Stage 1: day0_init_and_first_slice
+    const verifyStage1 = async () => {
+      await liteBackend.db.exec(await readFile(join(root, "db/migration-candidates/orders.sql"), "utf8"));
+      await runIsolatedHostCheck({
+        root,
+        liteOrigin,
+        anonKey: liteBackend.anonKey,
+        bridgeToken,
+        checkScript: `
+          const unauth = await host.handle(new Request("http://127.0.0.1:3000/orders"));
+          assertOk(unauth.status === 401, "Stage 1 expected 401 unauth, got " + unauth.status);
+          const createRes = await host.handle(new Request("http://127.0.0.1:3000/orders", {
+            method: "POST",
+            headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "mt-ord-1" },
+            body: JSON.stringify({ id: "ord-mt-1", title: "Day 0 Order" }),
+          }));
+          assertOk(createRes.status === 200, "Stage 1 create failed: " + createRes.status + " " + await createRes.text());
+        `,
+      });
+    };
+    let stage1RepairRounds = 0;
     if (liveCmd) {
-      const code = await runLiveAgentStage(liveCmd, "day0_init_and_first_slice", root);
-      assertOk(code === 0, `Live agent exited with ${code} at day0_init_and_first_slice`);
+      const stageRes = await runExternalAgentStageWithRepair({
+        cmd: liveCmd,
+        stage: "day0_init_and_first_slice",
+        root,
+        frontend,
+        maxRepairRounds,
+        objective: "Initialize SupaCloud app and generate first Order slice with orders:read and orders:approve permissions.",
+        verify: verifyStage1,
+      });
+      stage1RepairRounds = stageRes.repairRounds;
     } else {
       await initializeAppProject({ root, name: `multiturn-eval-${frontend}`, template: "minimal", frontend });
       await linkAppDeps(root);
@@ -319,35 +416,8 @@ export async function runVibecodingMultiTurnEval(options?: {
       assertOk(!genOrder.isError, `Stage 1 slice generate failed: ${genOrder.content[0]?.text ?? ""}`);
       const compile1 = await runAppTool({ action: "compile", root, format: "json" });
       assertOk(!compile1.isError, `Stage 1 compile failed: ${compile1.content[0]?.text ?? ""}`);
+      await verifyStage1();
     }
-
-    const bridgeToken = "multiturn-eval-bridge-token";
-    backend = await createBackend({ host: "127.0.0.1", modelBridgeToken: bridgeToken, log: () => {} });
-    const liteBackend = backend;
-    liteServer = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: (req) => liteBackend.fetch(req),
-    });
-    const liteOrigin = `http://127.0.0.1:${liteServer.port}`;
-
-    await backend.db.exec(await readFile(join(root, "db/migration-candidates/orders.sql"), "utf8"));
-    await runIsolatedHostCheck({
-      root,
-      liteOrigin,
-      anonKey: backend.anonKey,
-      bridgeToken,
-      checkScript: `
-        const unauth = await host.handle(new Request("http://127.0.0.1:3000/orders"));
-        assertOk(unauth.status === 401, "Stage 1 expected 401 unauth, got " + unauth.status);
-        const createRes = await host.handle(new Request("http://127.0.0.1:3000/orders", {
-          method: "POST",
-          headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "mt-ord-1" },
-          body: JSON.stringify({ id: "ord-mt-1", title: "Day 0 Order" }),
-        }));
-        assertOk(createRes.status === 200, "Stage 1 create failed: " + createRes.status + " " + await createRes.text());
-      `,
-    });
 
     const stage1Handwritten = await countNonEmptyLines(join(root, "zenstack/schema.zmodel"));
     const stage1Generated =
@@ -359,7 +429,7 @@ export async function runVibecodingMultiTurnEval(options?: {
     stages.push({
       stage: "day0_init_and_first_slice",
       passed: true,
-      repairRounds: 0,
+      repairRounds: stage1RepairRounds,
       handwrittenLoc: stage1Handwritten,
       generatedLoc: stage1Generated,
       moduleBoundaryViolations: diag1.diagnostics.filter((d) => d.category === "architecture").length,
@@ -369,9 +439,42 @@ export async function runVibecodingMultiTurnEval(options?: {
     });
 
     // Stage 2: add_state_transition_and_field
+    const verifyStage2 = async () => {
+      await liteBackend.db.exec(`alter table "public"."orders" add column if not exists "priority" integer;`);
+      await liteBackend.db.exec(await readFile(join(root, "db/migration-candidates/order-items.sql"), "utf8"));
+      await runIsolatedHostCheck({
+        root,
+        liteOrigin,
+        anonKey: liteBackend.anonKey,
+        bridgeToken,
+        checkScript: `
+          const createItemRes = await host.handle(new Request("http://127.0.0.1:3000/order-items", {
+            method: "POST",
+            headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "mt-item-1" },
+            body: JSON.stringify({ id: "oi-1", orderId: "ord-mt-1", sku: "SKU-001", qty: 2 }),
+          }));
+          assertOk(createItemRes.status === 200, "Stage 2 create OrderItem failed: " + createItemRes.status + " " + await createItemRes.text());
+          const filterRes = await host.handle(new Request("http://127.0.0.1:3000/order-items/filter?orderId=ord-mt-1", {
+            headers: { authorization: "Bearer alice" },
+          }));
+          assertOk(filterRes.status === 200, "Stage 2 FK filter failed: " + filterRes.status);
+          const filteredRows = await filterRes.json();
+          assertOk(Array.isArray(filteredRows) && filteredRows.length === 1 && filteredRows[0]?.id === "oi-1", "Stage 2 expected 1 filtered OrderItem");
+        `,
+      });
+    };
+    let stage2RepairRounds = 0;
     if (liveCmd) {
-      const code = await runLiveAgentStage(liveCmd, "add_state_transition_and_field", root);
-      assertOk(code === 0, `Live agent exited with ${code} at add_state_transition_and_field`);
+      const stageRes = await runExternalAgentStageWithRepair({
+        cmd: liveCmd,
+        stage: "add_state_transition_and_field",
+        root,
+        frontend,
+        maxRepairRounds,
+        objective: "Add priority column to Order, add related OrderItem slice with FK filtering, and recompile.",
+        verify: verifyStage2,
+      });
+      stage2RepairRounds = stageRes.repairRounds;
     } else {
       await writeFile(join(root, "zenstack/schema.zmodel"), ZMODEL_STAGE_2, "utf8");
       const diffRes = await computeZModelSchemaDiff({ root, write: true });
@@ -390,30 +493,8 @@ export async function runVibecodingMultiTurnEval(options?: {
       assertOk(!genItems.isError, `Stage 2 OrderItem slice failed: ${genItems.content[0]?.text ?? ""}`);
       const compile2 = await runAppTool({ action: "compile", root, format: "json" });
       assertOk(!compile2.isError, `Stage 2 compile failed: ${compile2.content[0]?.text ?? ""}`);
+      await verifyStage2();
     }
-
-    await backend.db.exec(`alter table "public"."orders" add column if not exists "priority" integer;`);
-    await backend.db.exec(await readFile(join(root, "db/migration-candidates/order-items.sql"), "utf8"));
-    await runIsolatedHostCheck({
-      root,
-      liteOrigin,
-      anonKey: backend.anonKey,
-      bridgeToken,
-      checkScript: `
-        const createItemRes = await host.handle(new Request("http://127.0.0.1:3000/order-items", {
-          method: "POST",
-          headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "mt-item-1" },
-          body: JSON.stringify({ id: "oi-1", orderId: "ord-mt-1", sku: "SKU-001", qty: 2 }),
-        }));
-        assertOk(createItemRes.status === 200, "Stage 2 create OrderItem failed: " + createItemRes.status + " " + await createItemRes.text());
-        const filterRes = await host.handle(new Request("http://127.0.0.1:3000/order-items/filter?orderId=ord-mt-1", {
-          headers: { authorization: "Bearer alice" },
-        }));
-        assertOk(filterRes.status === 200, "Stage 2 FK filter failed: " + filterRes.status);
-        const filteredRows = await filterRes.json();
-        assertOk(Array.isArray(filteredRows) && filteredRows.length === 1 && filteredRows[0]?.id === "oi-1", "Stage 2 expected 1 filtered OrderItem");
-      `,
-    });
 
     const stage2Handwritten = Math.max(1, (await countNonEmptyLines(join(root, "zenstack/schema.zmodel"))) - stage1Handwritten);
     const stage2Generated =
@@ -425,7 +506,7 @@ export async function runVibecodingMultiTurnEval(options?: {
     stages.push({
       stage: "add_state_transition_and_field",
       passed: true,
-      repairRounds: 0,
+      repairRounds: stage2RepairRounds,
       handwrittenLoc: stage2Handwritten,
       generatedLoc: stage2Generated,
       moduleBoundaryViolations: diag2.diagnostics.filter((d) => d.category === "architecture").length,
@@ -435,9 +516,67 @@ export async function runVibecodingMultiTurnEval(options?: {
     });
 
     // Stage 3: add_rls_tenant_isolation
+    const verifyStage3 = async () => {
+      await liteBackend.db.exec(await readFile(join(root, "db/migration-candidates/tenant_memberships.sql"), "utf8"));
+      await runIsolatedHostCheck({
+        root,
+        liteOrigin,
+        anonKey: liteBackend.anonKey,
+        bridgeToken,
+        checkScript: `
+          const bobOrdersRes = await host.handle(new Request("http://127.0.0.1:3000/orders", {
+            headers: { authorization: "Bearer bob" },
+          }));
+          const bobItemsRes = await host.handle(new Request("http://127.0.0.1:3000/order-items/filter?orderId=ord-mt-1", {
+            headers: { authorization: "Bearer bob" },
+          }));
+          const bobOrders = await bobOrdersRes.json();
+          const bobItems = await bobItemsRes.json();
+          assertOk(Array.isArray(bobOrders) && bobOrders.length === 0 && Array.isArray(bobItems) && bobItems.length === 0, "Stage 3 expected strict Tenant B RLS isolation");
+
+          // Live MembersModule HTTP lifecycle via auto-bound createMembersSlicePort
+          const invRes = await host.handle(new Request("http://127.0.0.1:3000/members/invite", {
+            method: "POST",
+            headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "eval-mem-1" },
+            body: JSON.stringify({ email: "member@example.com", role: "member", permissions: ["orders:read"] }),
+          }));
+          assertOk(invRes.status === 200, "Stage 3 members invite failed: " + invRes.status);
+          const invJson = await invRes.json();
+          const memberId = invJson?.result?.member?.id;
+          assertOk(typeof memberId === "string" && invJson?.result?.outcome === "applied", "Stage 3 expected member invite applied");
+
+          const bobMembersRes = await host.handle(new Request("http://127.0.0.1:3000/members", {
+            headers: { authorization: "Bearer bob" },
+          }));
+          assertOk(bobMembersRes.status === 200 && (await bobMembersRes.json()).length === 0, "Stage 3 expected cross-tenant members isolation");
+
+          const patchRoleRes = await host.handle(new Request("http://127.0.0.1:3000/members/" + memberId + "/role", {
+            method: "PATCH",
+            headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "eval-mem-2" },
+            body: JSON.stringify({ role: "admin", permissions: ["orders:approve"] }),
+          }));
+          assertOk(patchRoleRes.status === 200 && (await patchRoleRes.json())?.result?.member?.role === "admin", "Stage 3 members role update failed");
+
+          const revRes = await host.handle(new Request("http://127.0.0.1:3000/members/" + memberId, {
+            method: "DELETE",
+            headers: { authorization: "Bearer alice", "idempotency-key": "eval-mem-3" },
+          }));
+          assertOk(revRes.status === 200 && (await revRes.json())?.result?.member?.status === "revoked", "Stage 3 members revoke failed");
+        `,
+      });
+    };
+    let stage3RepairRounds = 0;
     if (liveCmd) {
-      const code = await runLiveAgentStage(liveCmd, "add_rls_tenant_isolation", root);
-      assertOk(code === 0, `Live agent exited with ${code} at add_rls_tenant_isolation`);
+      const stageRes = await runExternalAgentStageWithRepair({
+        cmd: liveCmd,
+        stage: "add_rls_tenant_isolation",
+        root,
+        frontend,
+        maxRepairRounds,
+        objective: "Generate Members RBAC slice and verify cross-tenant RLS isolation on orders, order-items, and members.",
+        verify: verifyStage3,
+      });
+      stage3RepairRounds = stageRes.repairRounds;
     } else {
       const genMembers = await runAppTool({
         action: "generate",
@@ -450,55 +589,8 @@ export async function runVibecodingMultiTurnEval(options?: {
       assertOk(!genMembers.isError, `Stage 3 members generate failed: ${genMembers.content[0]?.text ?? ""}`);
       const compile3 = await runAppTool({ action: "compile", root, format: "json" });
       assertOk(!compile3.isError, `Stage 3 compile failed: ${compile3.content[0]?.text ?? ""}`);
+      await verifyStage3();
     }
-
-    await backend.db.exec(await readFile(join(root, "db/migration-candidates/tenant_memberships.sql"), "utf8"));
-    await runIsolatedHostCheck({
-      root,
-      liteOrigin,
-      anonKey: backend.anonKey,
-      bridgeToken,
-      checkScript: `
-        const bobOrdersRes = await host.handle(new Request("http://127.0.0.1:3000/orders", {
-          headers: { authorization: "Bearer bob" },
-        }));
-        const bobItemsRes = await host.handle(new Request("http://127.0.0.1:3000/order-items/filter?orderId=ord-mt-1", {
-          headers: { authorization: "Bearer bob" },
-        }));
-        const bobOrders = await bobOrdersRes.json();
-        const bobItems = await bobItemsRes.json();
-        assertOk(Array.isArray(bobOrders) && bobOrders.length === 0 && Array.isArray(bobItems) && bobItems.length === 0, "Stage 3 expected strict Tenant B RLS isolation");
-
-        // Live MembersModule HTTP lifecycle via auto-bound createMembersSlicePort
-        const invRes = await host.handle(new Request("http://127.0.0.1:3000/members/invite", {
-          method: "POST",
-          headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "eval-mem-1" },
-          body: JSON.stringify({ email: "member@example.com", role: "member", permissions: ["orders:read"] }),
-        }));
-        assertOk(invRes.status === 200, "Stage 3 members invite failed: " + invRes.status);
-        const invJson = await invRes.json();
-        const memberId = invJson?.result?.member?.id;
-        assertOk(typeof memberId === "string" && invJson?.result?.outcome === "applied", "Stage 3 expected member invite applied");
-
-        const bobMembersRes = await host.handle(new Request("http://127.0.0.1:3000/members", {
-          headers: { authorization: "Bearer bob" },
-        }));
-        assertOk(bobMembersRes.status === 200 && (await bobMembersRes.json()).length === 0, "Stage 3 expected cross-tenant members isolation");
-
-        const patchRoleRes = await host.handle(new Request("http://127.0.0.1:3000/members/" + memberId + "/role", {
-          method: "PATCH",
-          headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "eval-mem-2" },
-          body: JSON.stringify({ role: "admin", permissions: ["orders:approve"] }),
-        }));
-        assertOk(patchRoleRes.status === 200 && (await patchRoleRes.json())?.result?.member?.role === "admin", "Stage 3 members role update failed");
-
-        const revRes = await host.handle(new Request("http://127.0.0.1:3000/members/" + memberId, {
-          method: "DELETE",
-          headers: { authorization: "Bearer alice", "idempotency-key": "eval-mem-3" },
-        }));
-        assertOk(revRes.status === 200 && (await revRes.json())?.result?.member?.status === "revoked", "Stage 3 members revoke failed");
-      `,
-    });
 
     const stage3Generated =
       (await countDirNonEmptyLines(join(root, "src/features/members")))
@@ -508,7 +600,7 @@ export async function runVibecodingMultiTurnEval(options?: {
     stages.push({
       stage: "add_rls_tenant_isolation",
       passed: true,
-      repairRounds: 0,
+      repairRounds: stage3RepairRounds,
       handwrittenLoc: 0,
       generatedLoc: stage3Generated,
       moduleBoundaryViolations: diag3.diagnostics.filter((d) => d.category === "architecture").length,
@@ -520,9 +612,47 @@ export async function runVibecodingMultiTurnEval(options?: {
     // Stage 4: add_second_feature_and_cross_module_port
     const analyticsContractsRel = "src/features/analytics/analytics.contracts.ts";
     const analyticsRel = "src/features/analytics/analytics.module.ts";
+    const verifyStage4 = async () => {
+      await runIsolatedHostCheck({
+        root,
+        liteOrigin,
+        anonKey: liteBackend.anonKey,
+        bridgeToken,
+        checkScript: `
+          const txRes = await host.handle(new Request("http://127.0.0.1:3000/checkout", {
+            method: "POST",
+            headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "eval-tx-1" },
+            body: JSON.stringify({
+              order: { id: "ord-mt-tx", title: "Checkout Tx Order", priority: null },
+              orderItem: { id: "oi-mt-tx", sku: "SKU-TX-1", qty: 3 },
+            }),
+          }));
+          const txText = await txRes.text();
+          assertOk(txRes.status === 200, "Stage 4 checkout tx-command failed: " + txRes.status + " " + txText);
+          const txJson = JSON.parse(txText);
+          assertOk(txJson?.result?.outcome === "applied" && txJson?.result?.orderItem?.orderId === "ord-mt-tx", "Stage 4 expected linked Order+OrderItem creation");
+
+          const summaryRes = await host.handle(new Request("http://127.0.0.1:3000/analytics/orders-summary", {
+            headers: { authorization: "Bearer alice" },
+          }));
+          assertOk(summaryRes.status === 200, "Stage 4 analytics summary failed: " + summaryRes.status);
+          const summary = await summaryRes.json();
+          assertOk(summary.orderCount === 2, "Stage 4 expected orderCount === 2, got " + JSON.stringify(summary));
+        `,
+      });
+    };
+    let stage4RepairRounds = 0;
     if (liveCmd) {
-      const code = await runLiveAgentStage(liveCmd, "add_second_feature_and_cross_module_port", root);
-      assertOk(code === 0, `Live agent exited with ${code} at add_second_feature_and_cross_module_port`);
+      const stageRes = await runExternalAgentStageWithRepair({
+        cmd: liveCmd,
+        stage: "add_second_feature_and_cross_module_port",
+        root,
+        frontend,
+        maxRepairRounds,
+        objective: "Add atomic checkout tx-command and analytics feature importing OrdersPort.",
+        verify: verifyStage4,
+      });
+      stage4RepairRounds = stageRes.repairRounds;
     } else {
       const genTx = await runAppTool({
         action: "generate",
@@ -609,35 +739,8 @@ export class AnalyticsModule {}
 
       const compile4 = await runAppTool({ action: "compile", root, format: "json" });
       assertOk(!compile4.isError, `Stage 4 compile failed: ${compile4.content[0]?.text ?? ""}`);
+      await verifyStage4();
     }
-
-    await runIsolatedHostCheck({
-      root,
-      liteOrigin,
-      anonKey: backend.anonKey,
-      bridgeToken,
-      checkScript: `
-        const txRes = await host.handle(new Request("http://127.0.0.1:3000/checkout", {
-          method: "POST",
-          headers: { authorization: "Bearer alice", "content-type": "application/json", "idempotency-key": "eval-tx-1" },
-          body: JSON.stringify({
-            order: { id: "ord-mt-tx", title: "Checkout Tx Order", priority: null },
-            orderItem: { id: "oi-mt-tx", sku: "SKU-TX-1", qty: 3 },
-          }),
-        }));
-        const txText = await txRes.text();
-        assertOk(txRes.status === 200, "Stage 4 checkout tx-command failed: " + txRes.status + " " + txText);
-        const txJson = JSON.parse(txText);
-        assertOk(txJson?.result?.outcome === "applied" && txJson?.result?.orderItem?.orderId === "ord-mt-tx", "Stage 4 expected linked Order+OrderItem creation");
-
-        const summaryRes = await host.handle(new Request("http://127.0.0.1:3000/analytics/orders-summary", {
-          headers: { authorization: "Bearer alice" },
-        }));
-        assertOk(summaryRes.status === 200, "Stage 4 analytics summary failed: " + summaryRes.status);
-        const summary = await summaryRes.json();
-        assertOk(summary.orderCount === 2, "Stage 4 expected orderCount === 2, got " + JSON.stringify(summary));
-      `,
-    });
 
     const stage4Handwritten =
       (await countNonEmptyLines(join(root, analyticsContractsRel)))
@@ -649,7 +752,7 @@ export class AnalyticsModule {}
     stages.push({
       stage: "add_second_feature_and_cross_module_port",
       passed: true,
-      repairRounds: 0,
+      repairRounds: stage4RepairRounds,
       handwrittenLoc: stage4Handwritten,
       generatedLoc: stage4Generated,
       moduleBoundaryViolations: diag4.diagnostics.filter((d) => d.category === "architecture").length,
@@ -659,9 +762,31 @@ export class AnalyticsModule {}
     });
 
     // Stage 5: hosted_preflight_and_graduation
+    const verifyStage5 = async () => {
+      await assertTsSyntaxValid(join(root, "src/delivery-host.ts"));
+      await assertTsSyntaxValid(join(root, "scripts/serve-managed.ts"));
+      await assertTsSyntaxValid(join(root, "scripts/seed-managed.ts"));
+      const preflight = await runHostedCompatPreflight({
+        projectDir: root,
+        liteUrl: liteOrigin,
+      });
+      assertOk(
+        preflight.ok && preflight.blockers.length === 0,
+        `Stage 5 hosted preflight failed: ${preflight.blockers.map((f) => f.message).join("; ")}`,
+      );
+    };
+    let stage5RepairRounds = 0;
     if (liveCmd) {
-      const code = await runLiveAgentStage(liveCmd, "hosted_preflight_and_graduation", root);
-      assertOk(code === 0, `Live agent exited with ${code} at hosted_preflight_and_graduation`);
+      const stageRes = await runExternalAgentStageWithRepair({
+        cmd: liveCmd,
+        stage: "hosted_preflight_and_graduation",
+        root,
+        frontend,
+        maxRepairRounds,
+        objective: "Graduate project to managed-pg with promoted FK-ordered migrations and pass hosted preflight.",
+        verify: verifyStage5,
+      });
+      stage5RepairRounds = stageRes.repairRounds;
     } else {
       const grad = await graduateAppProject({
         root,
@@ -678,19 +803,8 @@ export class AnalyticsModule {}
       if (ordersMigIdx >= 0 && itemsMigIdx >= 0) {
         assertOk(ordersMigIdx < itemsMigIdx, "Stage 5 expected parent orders migration before child order_items migration");
       }
-      await assertTsSyntaxValid(join(root, "src/delivery-host.ts"));
-      await assertTsSyntaxValid(join(root, "scripts/serve-managed.ts"));
-      await assertTsSyntaxValid(join(root, "scripts/seed-managed.ts"));
+      await verifyStage5();
     }
-
-    const preflight = await runHostedCompatPreflight({
-      projectDir: root,
-      liteUrl: liteOrigin,
-    });
-    assertOk(
-      preflight.ok && preflight.blockers.length === 0,
-      `Stage 5 hosted preflight failed: ${preflight.blockers.map((f) => f.message).join("; ")}`,
-    );
 
     const stage5Generated =
       (await countNonEmptyLines(join(root, "src/delivery-host.ts")))
@@ -703,7 +817,7 @@ export class AnalyticsModule {}
     stages.push({
       stage: "hosted_preflight_and_graduation",
       passed: true,
-      repairRounds: 0,
+      repairRounds: stage5RepairRounds,
       handwrittenLoc: 0,
       generatedLoc: stage5Generated,
       moduleBoundaryViolations: diag5.diagnostics.filter((d) => d.category === "architecture").length,
@@ -713,7 +827,7 @@ export class AnalyticsModule {}
     });
 
     const evaluation = evaluateMultiTurnVibecodingRun({ version: 3, stages });
-    const provenance = liveCmd ? "live-agent-run" : "scripted-reference-baseline-not-live-llm";
+    const provenance = liveCmd ? "external-agent-command" : "scripted-reference-baseline-not-live-llm";
     assertOk(VIBECODING_MULTI_TURN_STAGES.length === stages.length, "Stage count mismatch");
 
     return {
@@ -734,11 +848,16 @@ export class AnalyticsModule {}
 
 export async function runMultiFrameworkVibecodingMultiTurnEval(options?: {
   readonly liveAgentCmd?: string;
+  readonly maxRepairRounds?: number;
 }): Promise<MultiFrameworkMultiTurnReport> {
   const start = performance.now();
-  const react = await runVibecodingMultiTurnEval({ frontend: "react", ...(options?.liveAgentCmd ? { liveAgentCmd: options.liveAgentCmd } : {}) });
-  const vue = await runVibecodingMultiTurnEval({ frontend: "vue", ...(options?.liveAgentCmd ? { liveAgentCmd: options.liveAgentCmd } : {}) });
-  const svelte = await runVibecodingMultiTurnEval({ frontend: "svelte", ...(options?.liveAgentCmd ? { liveAgentCmd: options.liveAgentCmd } : {}) });
+  const sharedOpts = {
+    ...(options?.liveAgentCmd ? { liveAgentCmd: options.liveAgentCmd } : {}),
+    ...(options?.maxRepairRounds !== undefined ? { maxRepairRounds: options.maxRepairRounds } : {}),
+  };
+  const react = await runVibecodingMultiTurnEval({ frontend: "react", ...sharedOpts });
+  const vue = await runVibecodingMultiTurnEval({ frontend: "vue", ...sharedOpts });
+  const svelte = await runVibecodingMultiTurnEval({ frontend: "svelte", ...sharedOpts });
   const list = [react, vue, svelte];
   const meanBoilerplateOffloadRatio = Number(
     (list.reduce((sum, item) => sum + item.evaluation.boilerplateOffloadRatio, 0) / list.length).toFixed(4),
@@ -761,8 +880,8 @@ export async function runMultiFrameworkVibecodingMultiTurnEval(options?: {
       totalServiceRoleLeaks,
     },
     notes: [
-      react.provenance === "live-agent-run"
-        ? "Multi-framework live-agent run across React, Vue 3, and Svelte 5."
+      react.provenance === "external-agent-command"
+        ? "External agent command run across React, Vue 3, and Svelte 5."
         : "Scripted multi-framework reference baseline across React, Vue 3, and Svelte 5 (not live LLM attestation).",
     ],
   };
@@ -771,9 +890,11 @@ export async function runMultiFrameworkVibecodingMultiTurnEval(options?: {
 function parseCliFlags(argv: readonly string[]): {
   readonly liveAgentCmd?: string;
   readonly frontend: EvalFrontendFramework | "all";
+  readonly maxRepairRounds?: number;
 } {
   let liveAgentCmd: string | undefined;
   let frontend: EvalFrontendFramework | "all" = "react";
+  let maxRepairRounds: number | undefined;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--live-agent-cmd") {
       liveAgentCmd = argv[i + 1];
@@ -784,19 +905,30 @@ function parseCliFlags(argv: readonly string[]): {
       } else {
         throw new Error(`Invalid --frontend value: ${JSON.stringify(argv[i + 1])}. Expected react | vue | svelte | all.`);
       }
+    } else if (argv[i] === "--max-repair-rounds") {
+      const parsed = Number.parseInt(argv[i + 1] ?? "", 10);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 10) {
+        throw new Error(`Invalid --max-repair-rounds value: ${JSON.stringify(argv[i + 1])}. Expected integer 0..10.`);
+      }
+      maxRepairRounds = parsed;
     }
   }
   return {
     ...(liveAgentCmd ? { liveAgentCmd } : {}),
     frontend,
+    ...(maxRepairRounds !== undefined ? { maxRepairRounds } : {}),
   };
 }
 
 if (import.meta.main) {
-  const { liveAgentCmd, frontend } = parseCliFlags(process.argv.slice(2));
+  const { liveAgentCmd, frontend, maxRepairRounds } = parseCliFlags(process.argv.slice(2));
+  const sharedOpts = {
+    ...(liveAgentCmd ? { liveAgentCmd } : {}),
+    ...(maxRepairRounds !== undefined ? { maxRepairRounds } : {}),
+  };
   const report = frontend === "all"
-    ? await runMultiFrameworkVibecodingMultiTurnEval(liveAgentCmd ? { liveAgentCmd } : undefined)
-    : await runVibecodingMultiTurnEval({ frontend, ...(liveAgentCmd ? { liveAgentCmd } : {}) });
+    ? await runMultiFrameworkVibecodingMultiTurnEval(Object.keys(sharedOpts).length > 0 ? sharedOpts : undefined)
+    : await runVibecodingMultiTurnEval({ frontend, ...sharedOpts });
   console.log(JSON.stringify(report, null, 2));
   if (!report.ok) {
     process.exitCode = 1;

@@ -99,7 +99,7 @@ fn validate_rgba_buffer(rgba: &[u8], width: u32, height: u32) -> Result<(), Imag
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| ImageCoreError::DimensionsTooLarge(width, height))?;
+        .ok_or(ImageCoreError::DimensionsTooLarge(width, height))?;
     if rgba.len() != expected {
         return Err(ImageCoreError::Decode(format!(
             "invalid RGBA buffer length: expected {expected} bytes for {width}x{height}, got {}",
@@ -568,6 +568,7 @@ pub fn trim_bounds(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn pad_or_extend_rgba(
     rgba: &[u8],
     width: u32,
@@ -582,7 +583,10 @@ pub fn pad_or_extend_rgba(
     let out_len = (target_width as usize)
         .checked_mul(target_height as usize)
         .and_then(|p| p.checked_mul(4))
-        .ok_or_else(|| ImageCoreError::DimensionsTooLarge(target_width, target_height))?;
+        .ok_or(ImageCoreError::DimensionsTooLarge(
+            target_width,
+            target_height,
+        ))?;
 
     let mut canvas = vec![0u8; out_len];
     for px in canvas.chunks_exact_mut(4) {

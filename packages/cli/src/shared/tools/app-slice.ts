@@ -14,6 +14,7 @@ import {
     type SliceOutgoingRelationSpec,
     type SliceUiFieldSpec,
     buildSliceUiFile,
+    buildSliceUiTestFile,
     detectProjectFrontendFramework,
     resolveFrontendFramework,
 } from "./app-frontend-templates";
@@ -850,23 +851,24 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     ];
 
     if (hasList) {
+        const filterPropLines = outgoingRelations.map(
+            (rel) => `  ${rel.fieldName}: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),`,
+        );
         contractLines.push(
             "",
             `export const ${className}ListResponse = Type.Array(${modelDef.name}Summary);`,
             `export type ${className}ListResponse = Static<typeof ${className}ListResponse>;`,
+            "",
+            `export const ${className}ListQuery = Type.Object({`,
+            `  q: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),`,
+            `  sortBy: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),`,
+            `  sortDir: Type.Optional(Type.Union([Type.Literal("asc"), Type.Literal("desc")])),`,
+            `  limit: Type.Optional(Type.String({ pattern: "^[1-9][0-9]{0,2}$" })),`,
+            `  offset: Type.Optional(Type.String({ pattern: "^[0-9]{1,7}$" })),`,
+            ...filterPropLines,
+            `}, { additionalProperties: false });`,
+            `export type ${className}ListQuery = Static<typeof ${className}ListQuery>;`,
         );
-        if (outgoingRelations.length > 0) {
-            const filterPropLines = outgoingRelations.map(
-                (rel) => `  ${rel.fieldName}: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),`,
-            );
-            contractLines.push(
-                "",
-                `export const ${className}ListQuery = Type.Object({`,
-                ...filterPropLines,
-                `}, { additionalProperties: false });`,
-                `export type ${className}ListQuery = Static<typeof ${className}ListQuery>;`,
-            );
-        }
     }
     if (hasDetail) {
         contractLines.push(
@@ -960,9 +962,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     const portMethods: string[] = [];
     if (hasList) {
         portMethods.push(
-            outgoingRelations.length > 0
-                ? `  list(context: unknown, filter?: ${className}ListQuery): Promise<${className}ListResponse>;`
-                : `  list(context: unknown): Promise<${className}ListResponse>;`,
+            `  list(context: unknown, filter?: ${className}ListQuery): Promise<${className}ListResponse>;`,
         );
     }
     if (hasDetail) portMethods.push(`  detail(context: unknown, id: ${idIsInt ? "number" : "string"}): Promise<${className}DetailResponse>;`);
@@ -1253,7 +1253,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         "type StandardGovernanceError",
     ]);
     if (hasList || hasDetail) appCoreImports.add("Get");
-    if (hasList && outgoingRelations.length > 0) appCoreImports.add("Query");
+    if (hasList) appCoreImports.add("Query");
     if (hasDetail || hasUpdate || hasDelete || hasApprove) appCoreImports.add("Param");
     if (hasCreate || hasApprove) appCoreImports.add("Post");
     if (hasUpdate) appCoreImports.add("Patch");
@@ -1263,8 +1263,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
 
     const moduleContractImports: string[] = [`type ${className}Port`];
     if (hasList) {
-        moduleContractImports.push(`${className}ListResponse`);
-        if (outgoingRelations.length > 0) moduleContractImports.push(`${className}ListQuery`);
+        moduleContractImports.push(`${className}ListResponse`, `${className}ListQuery`);
     }
     if (hasDetail) moduleContractImports.push(`${className}Params`, `${className}DetailResponse`);
     if ((hasUpdate || hasDelete || hasApprove) && !moduleContractImports.includes(`${className}Params`)) {
@@ -1288,6 +1287,17 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `  })`,
             `  list(): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
             `    return Effect.tryPromise({ try: () => this.port.list(this.context), catch: mapGovernanceError });`,
+            `  }`,
+            "",
+            `  @Get("/query", {`,
+            ...readPermLine,
+            `    tags: [${JSON.stringify(`${slug}.list`)}],`,
+            `    query: ${className}ListQuery,`,
+            `    responses: { 200: ${className}ListResponse },`,
+            `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+            `  })`,
+            `  query(@Query() query: ${className}ListQuery): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
+            `    return Effect.tryPromise({ try: () => this.port.list(this.context, query), catch: mapGovernanceError });`,
             `  }`,
         );
         if (outgoingRelations.length > 0) {
@@ -1431,6 +1441,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         `import { ${moduleContractImports.join(", ")} } from "./${slug}.contracts";`,
         "",
         `export const ${portToken} = new InjectionToken<${className}Port>(${JSON.stringify(`${slug}.port`)});`,
+        `export const ${portToken}_PORT = ${portToken};`,
         "",
         `@Injectable({ scope: "request" })`,
         `@Controller(${JSON.stringify(`/${slug}`)})`,
@@ -1680,7 +1691,10 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         };
         const uiCreateFields: SliceUiFieldSpec[] = createPickFields.map(toUiFieldSpec);
         const uiEditFields: SliceUiFieldSpec[] = updatePickFields.map(toUiFieldSpec);
-        const uiFile = buildSliceUiFile({
+        const sortableFields = scalarFields
+            .filter((f) => !f.array && f.typeName !== "Json" && f.typeName !== "Bytes")
+            .map((f) => f.name);
+        const uiSpec = {
             framework: resolvedFrontend,
             slug,
             controllerKey: camelCase(className),
@@ -1691,6 +1705,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             ops,
             createFields: uiCreateFields,
             ...(uiEditFields.length > 0 ? { editableFields: uiEditFields } : {}),
+            ...(sortableFields.length > 0 ? { sortableFields } : {}),
             hasVersion,
             idIsInt,
             ...(storageBucket ? { storageBucket } : {}),
@@ -1702,12 +1717,20 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
                     },
                 }
                 : {}),
-        });
+        };
+        const uiFile = buildSliceUiFile(uiSpec);
+        const uiTestFile = buildSliceUiTestFile(uiSpec);
         frontendPanelPath = uiFile.path;
-        files.push({
-            path: uiFile.path,
-            content: uiFile.content,
-        });
+        files.push(
+            {
+                path: uiFile.path,
+                content: uiFile.content,
+            },
+            {
+                path: uiTestFile.path,
+                content: uiTestFile.content,
+            },
+        );
     }
 
     return {

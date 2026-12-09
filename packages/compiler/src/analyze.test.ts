@@ -171,6 +171,7 @@ describe("analyzeProject：command 与 externalTokens", () => {
     expect(commands).toEqual([
       {
         className: "AcceptCaseCommand",
+        file: "src/features/case/accept-case.command.ts",
         name: "case.accept",
         permission: "case.accept",
         transaction: "required",

@@ -114,10 +114,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/tenants/{id}/shapes/{shape}/ingest",
             post(api_ingest_shape),
         )
-        .route(
-            "/api/tenants/{id}/shapes/{shape}/pull",
-            get(api_pull_shape),
-        )
+        .route("/api/tenants/{id}/shapes/{shape}/pull", get(api_pull_shape))
         .route("/api/broadcast", post(api_broadcast))
         .route_layer(from_fn_with_state(state.clone(), require_control_token));
 
@@ -130,7 +127,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/socket/websocket", get(ws_handler))
         .route("/realtime/v1/websocket", get(ws_handler))
         .route("/realtime/v1/crdt/{tenant}/{room}", get(crdt_ws_handler))
-        .route("/realtime/v1/shapes/{tenant}/{shape}", get(shape_ws_handler))
+        .route(
+            "/realtime/v1/shapes/{tenant}/{shape}",
+            get(shape_ws_handler),
+        )
         .merge(control)
         .layer(cors)
         .layer(TraceLayer::new_for_http())

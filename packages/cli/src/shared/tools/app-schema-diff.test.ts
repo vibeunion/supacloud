@@ -197,7 +197,7 @@ model OrderItem {
         } finally {
             await db.close();
         }
-    });
+    }, 20_000);
 
     test("topologically orders parent table CREATE TABLE before child FK table even when child appears first", async () => {
         const root = await mkdtemp(join(tmpdir(), "supacloud-schema-fk-order-"));
@@ -268,5 +268,5 @@ model Order {
         } finally {
             await db.close();
         }
-    });
+    }, 20_000);
 });

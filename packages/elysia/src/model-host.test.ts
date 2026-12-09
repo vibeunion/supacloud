@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { CommandError, type CommandIdentity, type DurableCommandReceipt } from "@supacloud/contracts";
-import { createLiteDevHost, createLiteModelBridge, createModelHost, createModelSlicePort, isApplicationHost, assertApplicationHost, type ModelHostPrincipal } from "./index";
+import { createLiteDevHost, createLiteModelBridge, createModelHost, createModelSlicePort, isApplicationHost, assertApplicationHost, type CompiledRouteRegistrar, type ModelHostPrincipal } from "./index";
 
 test("createModelHost verifies actor, re-resolves principal on bind, handles worker, and disposes", async () => {
   let disposed = false;
@@ -122,7 +122,7 @@ test("createLiteDevHost fails closed by default and allows explicit GET publicPa
         other: () => ({ ok: true }),
       },
     }),
-    registerRoutes(register: (controller: unknown, route: unknown, fullPath: string) => void) {
+    registerRoutes(register: CompiledRouteRegistrar) {
       const ctrl = this.controllers[0]!;
       register(ctrl, ctrl.routes[0]!, "/health");
       register(ctrl, ctrl.routes[1]!, "/private");
@@ -133,8 +133,8 @@ test("createLiteDevHost fails closed by default and allows explicit GET publicPa
         serviceKey: "controller",
         scope: "application" as const,
         routes: [
-          { method: "GET" as const, path: "/health", handler: "health", effect: false as const },
-          { method: "GET" as const, path: "/private", handler: "other", effect: false as const },
+          { method: "GET" as const, path: "/health", handler: "health" },
+          { method: "GET" as const, path: "/private", handler: "other" },
         ],
       },
     ],
@@ -454,7 +454,7 @@ test("createLiteDevHost expands wildcard * permissions in local dev only", async
         },
       };
     },
-    registerRoutes(register: (controller: unknown, route: unknown, fullPath: string) => void) {
+    registerRoutes(register: CompiledRouteRegistrar) {
       const ctrl = this.controllers[0]!;
       register(ctrl, ctrl.routes[0]!, "/orders");
     },
@@ -466,7 +466,6 @@ test("createLiteDevHost expands wildcard * permissions in local dev only", async
         method: "GET" as const,
         path: "/",
         handler: "ping",
-        effect: false as const,
       }],
     }],
     commands: [

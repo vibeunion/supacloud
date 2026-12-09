@@ -328,12 +328,14 @@ async function executeRateLimitOperation(
         cost: body.cost,
       });
     case "token_bucket_consume":
-      return await ratelimit.tokenBucketConsume(body.key, {
-        capacity: body.capacity,
-        refillTokens: body.refillTokens,
-        refillIntervalMs: body.refillIntervalMs,
-        cost: body.cost,
-      });
+      return {
+        ...(await ratelimit.tokenBucketConsume(body.key, {
+          capacity: body.capacity,
+          refillTokens: body.refillTokens,
+          refillIntervalMs: body.refillIntervalMs,
+          cost: body.cost,
+        })),
+      };
     case "counter_get":
       return { value: await ratelimit.counterGet(body.key) };
     case "counter_set":

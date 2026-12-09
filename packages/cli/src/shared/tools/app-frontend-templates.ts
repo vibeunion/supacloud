@@ -2573,7 +2573,7 @@ ${hasList ? `
     expect(typeof createClient).toBe("function");
     const seenUrls: string[] = [];
     const client = createClient!({
-      baseUrl: "http://127.0.0.1:3000",
+      baseUrl: "http://127.0.0.1:3000/api",
       fetch: (async (url: string | URL | Request) => {
         seenUrls.push(typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url);
         return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });

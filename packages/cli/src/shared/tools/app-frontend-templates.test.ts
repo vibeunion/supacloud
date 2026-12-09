@@ -193,11 +193,33 @@ describe("multi-framework frontend templates (React, Vue 3, Svelte 5, none)", ()
             expect(panelFile!.content).toContain('data-testid="slice-edit-notes"');
             expect(panelFile!.content).toContain('data-testid="slice-edit-amount"');
             expect(panelFile!.content).toContain("interface EditFormState");
+            expect(panelFile!.content).toContain('data-testid="slice-search-input"');
+            expect(panelFile!.content).toContain('data-testid="slice-sort-by"');
+            expect(panelFile!.content).toContain('data-testid="slice-sort-dir"');
+            expect(panelFile!.content).toContain('data-testid="slice-page-prev"');
+            expect(panelFile!.content).toContain('data-testid="slice-page-indicator"');
+            expect(panelFile!.content).toContain('data-testid="slice-page-next"');
+            expect(panelFile!.content).toContain(".query.queryOptions");
             expect(panelFile!.content.toLowerCase()).not.toContain("service_role");
+
+            const ordersModuleFile = slice.files.find((f) => f.path === slice.modulePath);
+            expect(ordersModuleFile).toBeDefined();
+            expect(ordersModuleFile!.content).toContain('@Get("/query"');
+            expect(ordersModuleFile!.content).toContain("export const ORDERS_PORT = ORDERS;");
+            const ordersContractsFile = slice.files.find((f) => f.path.endsWith("orders.contracts.ts"));
+            expect(ordersContractsFile).toBeDefined();
+            expect(ordersContractsFile!.content).toContain("export const OrdersListQuery = Type.Object(");
+
+            const panelTestFile = slice.files.find((f) => f.path === "web/src/features/orders/OrdersPanel.test.ts");
+            expect(panelTestFile).toBeDefined();
+            expect(panelTestFile!.content).toContain("slice-search-input");
 
             const members = buildMembersScaffold({ root, frontend: fw });
             const membersPanel = members.files.find((f) => f.path === `web/src/features/members/MembersPanel.${ext}`);
             expect(membersPanel).toBeDefined();
+            const membersPanelTest = members.files.find((f) => f.path === "web/src/features/members/MembersPanel.test.ts");
+            expect(membersPanelTest).toBeDefined();
+            expect(membersPanelTest!.content).toContain("members-invite-submit");
             for (const tid of [
                 "members-invite-email",
                 "members-invite-role",

@@ -54,7 +54,7 @@ describe("performance regressions", () => {
 
   test("one-shot CLI commands do not initialize Caddy gateway routes", async () => {
     const indexSource = await read("../../src/index.ts");
-    const serverBranch = indexSource.indexOf('args.length === 0 || args.includes("--server")');
+    const serverBranch = indexSource.indexOf("else if (isServerStartupInvocation(args))");
     const gatewayReadyCall = indexSource.indexOf("await waitForGatewayBeforeServe();");
     const frontendRecoveryCall = indexSource.indexOf("await recoverFrontendReleasesBeforeServe();");
     const gatewayReconcileCall = indexSource.indexOf("await reconcileGatewayBeforeServe();");

@@ -108,7 +108,9 @@ impl CrdtRoomHub {
             .entry((tenant_id.to_string(), room_id.to_string()))
             .or_insert_with(|| RoomSlot::new(room_id.to_string(), CrdtMode::LwwJson));
         if slot.state.mode != CrdtMode::LwwJson {
-            return Err(format!("CRDT room '{room_id}' is locked to binary_base64 mode"));
+            return Err(format!(
+                "CRDT room '{room_id}' is locked to binary_base64 mode"
+            ));
         }
         let frame = slot.state.apply_lww_ops(client_id, clock_ms, ops);
         let snapshot = slot.state.snapshot(frame.seq.saturating_sub(1));
@@ -131,7 +133,9 @@ impl CrdtRoomHub {
         if slot.state.mode != CrdtMode::BinaryBase64 {
             return Err(format!("CRDT room '{room_id}' is locked to lww_json mode"));
         }
-        let frame = slot.state.append_binary_update(client_id, clock_ms, update_base64);
+        let frame = slot
+            .state
+            .append_binary_update(client_id, clock_ms, update_base64);
         let snapshot = slot.state.snapshot(frame.seq.saturating_sub(1));
         let receivers = slot.tx.send(frame.clone()).unwrap_or(0);
         Ok((frame, snapshot, receivers))
@@ -190,7 +194,11 @@ pub async fn api_get_room(
     Path((tenant_id, room_id)): Path<(String, String)>,
     Query(query): Query<RoomQuery>,
 ) -> impl IntoResponse {
-    Json(state.crdt_hub.get_room_snapshot(&tenant_id, &room_id, query.since_seq))
+    Json(
+        state
+            .crdt_hub
+            .get_room_snapshot(&tenant_id, &room_id, query.since_seq),
+    )
 }
 
 pub async fn api_apply_update(
@@ -226,13 +234,10 @@ pub async fn api_apply_update(
                 )
                     .into_response();
             };
-            match state.crdt_hub.apply_binary_update(
-                &tenant_id,
-                &room_id,
-                &client_id,
-                base_clock,
-                chunk,
-            ) {
+            match state
+                .crdt_hub
+                .apply_binary_update(&tenant_id, &room_id, &client_id, base_clock, chunk)
+            {
                 Ok((frame, snapshot, fanout)) => Json(json!({
                     "seq": frame.seq,
                     "fanout_subscribers": fanout,
@@ -247,7 +252,9 @@ pub async fn api_apply_update(
             if ops_input.is_empty() {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "operations array must not be empty for lww_json mode" })),
+                    Json(
+                        json!({ "error": "operations array must not be empty for lww_json mode" }),
+                    ),
                 )
                     .into_response();
             }
@@ -390,9 +397,10 @@ async fn handle_crdt_socket(
                             .unwrap_or(0);
                         let clock = parsed.clock_ms.unwrap_or(now_ms);
                         if let Some(chunk) = parsed.update_base64 {
-                            if let Err(err) = state.crdt_hub.apply_binary_update(
-                                &tenant_id, &room_id, &client_id, clock, chunk,
-                            ) {
+                            if let Err(err) = state
+                                .crdt_hub
+                                .apply_binary_update(&tenant_id, &room_id, &client_id, clock, chunk)
+                            {
                                 warn!(room = %room_id, error = %err, "Failed CRDT binary WS push");
                             }
                         } else if let Some(ops) = parsed.operations {

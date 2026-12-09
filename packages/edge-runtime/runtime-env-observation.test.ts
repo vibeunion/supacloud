@@ -22,7 +22,7 @@ describe("runtime env observation ordering", () => {
   });
 
   test("advances observation only after module load and cancellation checks", () => {
-    const dispatchStart = workerSource.indexOf("const { functionId, functionPath");
+    const dispatchStart = workerSource.search(/const\s*\{\s*functionId,\s*functionPath/);
     const dispatch = workerSource.slice(dispatchStart);
     const tlsPolicyIndex = dispatch.indexOf("restoreFetchTlsPolicy = installEdgeFetchTlsPolicy");
     const loadIndex = dispatch.indexOf("const moduleLoad = await loadModule");

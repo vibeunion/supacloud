@@ -211,7 +211,7 @@ describe("Lightweight Error Tracking", () => {
         queryProjectLogs: async () => [
           {
             timestamp: "2026-12-08T12:00:00.000Z",
-            message: "Unhandled promise rejection in worker",
+            event_message: "Unhandled promise rejection in worker",
             service: "functions",
             severity: "error",
             project_ref: "proj_x",
@@ -220,7 +220,7 @@ describe("Lightweight Error Tracking", () => {
           },
           {
             timestamp: "2026-12-08T12:01:00.000Z",
-            message: "Health check ok",
+            event_message: "Health check ok",
             service: "postrust",
             severity: "info",
             project_ref: "proj_x",

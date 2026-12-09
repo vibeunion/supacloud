@@ -1076,6 +1076,8 @@ grant select, insert, update, delete on "public"."tenant_memberships" to authent
 
     let frontendPanelPath: string | undefined;
     if (resolvedFrontend !== "none") {
+        const panelExt = resolvedFrontend === "react" ? "tsx" : resolvedFrontend;
+        const panelFileName = `MembersPanel.${panelExt}`;
         if (resolvedFrontend === "react") {
             frontendPanelPath = "web/src/features/members/MembersPanel.tsx";
             files.push({ path: frontendPanelPath, content: buildMembersPanelReact() });
@@ -1086,6 +1088,52 @@ grant select, insert, update, delete on "public"."tenant_memberships" to authent
             frontendPanelPath = "web/src/features/members/MembersPanel.svelte";
             files.push({ path: frontendPanelPath, content: buildMembersPanelSvelte() });
         }
+        files.push({
+            path: "web/src/features/members/MembersPanel.test.ts",
+            content: `import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, test } from "bun:test";
+
+describe("MembersPanel", () => {
+  const panelSource = readFileSync(resolve(import.meta.dir, ${JSON.stringify(panelFileName)}), "utf8");
+
+  test("declares members UI testids and query/mutation bindings", () => {
+    expect(panelSource).toContain('data-testid="members-panel"');
+    expect(panelSource).toContain('data-testid="members-invite-form"');
+    expect(panelSource).toContain('data-testid="members-invite-submit"');
+    expect(panelSource).toContain('data-testid="members-row"');
+    expect(panelSource).toContain('data-testid="members-invite-role"');
+    expect(panelSource).toContain('data-testid="members-toggle-admin"');
+    expect(panelSource).toContain('data-testid="members-revoke-btn"');
+    expect(panelSource).toContain("api.members.list.queryOptions");
+  });
+
+  test("wires generated /members route URL when compiled client exists", async () => {
+    const clientPath = resolve(import.meta.dir, "../../../generated/client.ts");
+    if (!existsSync(clientPath)) return;
+    const clientMod: unknown = await import(clientPath);
+    const createClient = Reflect.get(clientMod as object, "createApiClient") as
+      | ((opts: { baseUrl: string; fetch: typeof fetch }) => Record<string, unknown>)
+      | undefined;
+    expect(typeof createClient).toBe("function");
+    const seenUrls: string[] = [];
+    const client = createClient!({
+      baseUrl: "http://127.0.0.1:3000/api",
+      fetch: (async (url: string | URL | Request) => {
+        seenUrls.push(typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url);
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }) as typeof fetch,
+    });
+    const controller = client["members"] as
+      | { list?: (args?: Record<string, unknown>) => Promise<unknown> }
+      | undefined;
+    expect(typeof controller?.list).toBe("function");
+    await controller!.list!({});
+    expect(seenUrls[0]).toContain("/api/members/");
+  });
+});
+`,
+        });
     }
 
     return {

@@ -1122,7 +1122,10 @@ test("app verify-plan and app verify --changed include slice contracts file (sch
     expect(planPayload.files).toContain("src/features/items/items.contracts.ts");
     expect(planPayload.files).toContain("src/features/items/items.commands.ts");
     expect(planPayload.files).toContain("src/features/items/items.module.ts");
-    expect(planPayload.tests).toEqual(["src/features/items/items.test.ts"]);
+    expect(planPayload.tests).toEqual([
+        "src/features/items/items.test.ts",
+        "web/src/features/items/ItemsPanel.test.ts",
+    ]);
 
     const gitRun = (gitArgs: string[]) => {
         const proc = Bun.spawnSync(["git", "-C", root, ...gitArgs], { stdout: "pipe", stderr: "pipe" });
@@ -1150,6 +1153,7 @@ test("app verify-plan and app verify --changed include slice contracts file (sch
     expect(verifyPayload.ok).toBe(true);
     expect(verifyPayload.affectedModules).toContain("items");
     expect(verifyPayload.tests).toContain("src/features/items/items.test.ts");
+    expect(verifyPayload.tests).toContain("web/src/features/items/ItemsPanel.test.ts");
     expect(verifyPayload.checks.focusedTests.executed).toBe(true);
     expect(verifyPayload.checks.focusedTests.ok).toBe(true);
 }, 60_000);
@@ -1386,6 +1390,9 @@ export const SLICE_PANELS: readonly SlicePanelRegistration[] = [];
     const slicesTs = await readFile(join(root, "generated/slices.ts"), "utf8");
     expect(slicesTs).toContain('"membersPort": createMembersSlicePort');
     expect(slicesTs).toContain('"checkout": createTxCommandPort');
+    expect(existsSync(join(root, "web/src/features/orders/OrdersPanel.test.ts"))).toBe(true);
+    expect(existsSync(join(root, "web/src/features/members/MembersPanel.test.ts"))).toBe(true);
+
     assertStrictTsc(root);
 
     const testProc = Bun.spawnSync([
@@ -1394,6 +1401,8 @@ export const SLICE_PANELS: readonly SlicePanelRegistration[] = [];
         "src/features/order-items/order-items.test.ts",
         "src/features/members/members.test.ts",
         "src/features/checkout/checkout.test.ts",
+        "web/src/features/orders/OrdersPanel.test.ts",
+        "web/src/features/members/MembersPanel.test.ts",
     ], {
         cwd: root,
         stdout: "pipe",

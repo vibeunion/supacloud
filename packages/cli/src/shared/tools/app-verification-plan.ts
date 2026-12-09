@@ -93,6 +93,24 @@ export async function createVerificationPlan(root: string, graph: ApplicationGra
     coverage.push({ directory: path, tests: local.sort(), basis: "colocated-not-proven" });
     if (!local.length) manual.push(`No colocated tests for source directory: ${path}`);
   }
+  const webFeatureDir = resolve(project, "web/src/features", owner.name);
+  if (existsSync(webFeatureDir) && !directories.includes(webFeatureDir)) {
+    const resolvedWebDir = await realpath(webFeatureDir);
+    if (inside(project, resolvedWebDir) && (await stat(resolvedWebDir)).isDirectory()) {
+      const webLocal: string[] = [];
+      for (const entry of await readdir(resolvedWebDir, { withFileTypes: true })) {
+        if (entry.isFile() && /\.(test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) {
+          const file = relative(project, resolve(resolvedWebDir, entry.name)).replaceAll("\\", "/");
+          tests.add(file);
+          webLocal.push(file);
+        }
+      }
+      if (webLocal.length > 0) {
+        const webRel = relative(project, resolvedWebDir).replaceAll("\\", "/") || ".";
+        coverage.push({ directory: webRel, tests: webLocal.sort(), basis: "colocated-not-proven" });
+      }
+    }
+  }
   const selected = [...tests].sort();
   if (!selected.length) manual.push("No colocated tests found; declare a focused test before changing this module");
   if (selected.length > 32) manual.push("More than 32 local tests; narrow module ownership before execution");

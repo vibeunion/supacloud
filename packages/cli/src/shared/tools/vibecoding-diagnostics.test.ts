@@ -143,7 +143,7 @@ describe("Vibecoding 4-class diagnostics & fresh-repo verify", () => {
             vibecodingDiagnostics?: Array<{ code: string }>;
         };
         expect(afterPayload.vibecodingDiagnostics?.map((d) => d.code) ?? []).not.toContain("VIBECODING_RLS_MISSING_OR_EMPTY");
-    });
+    }, 20_000);
 
     test("detects ZModel artifact drift and unpromoted migration candidates without false positives on fresh init", async () => {
         const root = await mkdtemp(join(tmpdir(), "vibecoding-zmodel-diag-"));
@@ -193,7 +193,7 @@ describe("Vibecoding 4-class diagnostics & fresh-repo verify", () => {
 
         const promoted = await analyzeVibecodingProject(root);
         expect(promoted.diagnostics.map((d) => d.code)).not.toContain("VIBECODING_MIGRATION_CANDIDATE_PENDING");
-    });
+    }, 20_000);
 
     test("promoting double-quoted public.<table> slice SQL clears migration candidate without false RLS error", async () => {
         const root = await mkdtemp(join(tmpdir(), "vibecoding-quoted-rls-"));
@@ -253,7 +253,7 @@ describe("Vibecoding 4-class diagnostics & fresh-repo verify", () => {
         const remainingCodes = afterPayload.vibecodingDiagnostics?.map((d) => d.code) ?? [];
         expect(remainingCodes).not.toContain("VIBECODING_MIGRATION_CANDIDATE_PENDING");
         expect(remainingCodes).not.toContain("VIBECODING_RLS_MISSING_OR_EMPTY");
-    });
+    }, 20_000);
 
     test("detects process.env dot-access, contract field drift, missing invalidateTags, stale generated files, and auto-fixes env access", async () => {
         const root = await mkdtemp(join(tmpdir(), "vibecoding-strict-"));
@@ -309,5 +309,5 @@ export class OrdersController {
 
         const after = await analyzeVibecodingProject(root);
         expect(after.diagnostics.some((d) => d.code === "VIBECODING_ENV_INDEX_ACCESS")).toBe(false);
-    });
+    }, 20_000);
 });

@@ -217,6 +217,19 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
   const logs = new LogBuffer()
   const traces = new TraceBuffer(500)
   const rlsDiagnostics = new RlsDiagnosticBuffer(200)
+  const debugEventSubscribers = new Set<(event: { type: string; uri: string; timestamp: string }) => void>()
+  const closeDebugEventStreams = new Set<() => void>()
+  const emitDebugEvent = (type: 'preview_error' | 'trace' | 'rls_diagnostic', uri: string) => {
+    if (debugEventSubscribers.size === 0) return
+    const payload = { type, uri, timestamp: new Date().toISOString() }
+    for (const subscriber of [...debugEventSubscribers]) {
+      try {
+        subscriber(payload)
+      } catch {
+        debugEventSubscribers.delete(subscriber)
+      }
+    }
+  }
   const previewErrors: Array<{
     kind: string
     message: string
@@ -664,7 +677,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
     }
 
     if (!isNetworkExposed(config.host)) {
-      if (path === '/_supacloud/traces' && req.method === 'GET') {
+      if ((path === '/_supacloud/traces' || path === '/_supacloud/debug/traces') && req.method === 'GET') {
         const traceId = url.searchParams.get('trace_id') ?? undefined
         const limitRaw = url.searchParams.get('limit')
         const limit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined
@@ -676,7 +689,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           })
         )
       }
-      if (path === '/_supacloud/traces' && req.method === 'DELETE') {
+      if ((path === '/_supacloud/traces' || path === '/_supacloud/debug/traces') && req.method === 'DELETE') {
         traces.clear()
         return withCors(
           new Response(JSON.stringify({ cleared: true }), {
@@ -700,6 +713,56 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             JSON.stringify({ error: 'Local debug endpoints are disabled when listening on a network-exposed host' }),
             { status: 403, headers: { 'content-type': 'application/json' } }
           )
+        )
+      }
+      if (path === '/_supacloud/debug/events' && req.method === 'GET') {
+        const encoder = new TextEncoder()
+        let cleanup: (() => void) | null = null
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let closed = false
+            const closeStream = () => {
+              if (closed) return
+              closed = true
+              if (cleanup) {
+                debugEventSubscribers.delete(onEvent)
+                closeDebugEventStreams.delete(closeStream)
+                req.signal.removeEventListener('abort', closeStream)
+                cleanup = null
+              }
+              try {
+                controller.close()
+              } catch {
+                // already closed
+              }
+            }
+            const onEvent = (event: { type: string; uri: string; timestamp: string }) => {
+              if (closed) return
+              try {
+                controller.enqueue(encoder.encode(`event: resource_updated\ndata: ${JSON.stringify(event)}\n\n`))
+              } catch {
+                closeStream()
+              }
+            }
+            cleanup = closeStream
+            debugEventSubscribers.add(onEvent)
+            closeDebugEventStreams.add(closeStream)
+            req.signal.addEventListener('abort', closeStream, { once: true })
+            controller.enqueue(encoder.encode(': connected\n\n'))
+          },
+          cancel() {
+            cleanup?.()
+          },
+        })
+        return withCors(
+          new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream; charset=utf-8',
+              'cache-control': 'no-cache',
+              connection: 'keep-alive',
+            },
+          })
         )
       }
       if (path === '/_supacloud/debug/rls' && req.method === 'GET') {
@@ -814,6 +877,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           timestamp: typeof ev['timestamp'] === 'string' ? ev['timestamp'] : new Date().toISOString(),
         })
         if (previewErrors.length > 100) previewErrors.shift()
+        emitDebugEvent('preview_error', 'supacloud://local/preview-errors')
         return withCors(
           new Response(JSON.stringify({ recorded: true, total: previewErrors.length }), {
             status: 200,
@@ -1351,6 +1415,10 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
           endTimeMs: endMs,
           durationMs,
         })
+        emitDebugEvent('trace', 'supacloud://local/traces')
+        if (level === 'error' || level === 'warn') {
+          emitDebugEvent('trace', 'supacloud://local/preview-errors')
+        }
         const layer = detectLiteLayer(p)
         let rlsDiagnostic: RlsDiagnostic | undefined
         if (!isNetworkExposed(config.host) && p.startsWith('/rest/v1')) {
@@ -1477,6 +1545,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
                 explanation,
               }
               rlsDiagnostics.push(rlsDiagnostic)
+              emitDebugEvent('rls_diagnostic', 'supacloud://local/preview-errors')
             }
           } catch {
             // never let RLS diagnostics break a response
@@ -1497,6 +1566,7 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             durationMs: Math.max(0.05, durationMs * 0.9),
             ...(rlsDiagnostic !== undefined ? { rlsDiagnostic } : {}),
           })
+          emitDebugEvent('trace', 'supacloud://local/traces')
         }
       }
     } catch {
@@ -1566,6 +1636,9 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
             firstError ??= error
           }
         }
+        await stop(() => {
+          for (const closeStream of [...closeDebugEventStreams]) closeStream()
+        })
         await stop(() => modelBridge?.dispose())
         await stop(() => appHostHandle?.stopAll())
         await stop(() => auth.stop())

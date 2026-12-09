@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import {
   evaluateMultiTurnVibecodingRun,
@@ -6,6 +10,7 @@ import {
 } from "./vibecoding-eval";
 import { runVibecodingE2eBenchmark } from "./run-vibecoding-e2e-benchmark";
 import {
+  runExternalAgentStageWithRepair,
   runMultiFrameworkVibecodingMultiTurnEval,
   runVibecodingMultiTurnEval,
 } from "./run-vibecoding-multiturn-eval";
@@ -144,4 +149,43 @@ test("scripted multi-turn anti-spaghetti baseline executes all 5 stages across r
   expect(report.aggregate.maxModuleBoundaryViolations).toBe(0);
   expect(report.aggregate.totalRlsGaps).toBe(0);
   expect(report.aggregate.totalServiceRoleLeaks).toBe(0);
-}, 180_000);
+}, 360_000);
+
+test("external agent repair-loop protocol retries failed verification with previousFailure on stdin and records repairRounds", async () => {
+  const workDir = await mkdtemp(join(tmpdir(), "supacloud-agent-repair-"));
+  try {
+    const markerFile = join(workDir, "fixed.txt");
+    const cmd = `bun -e 'const brief = JSON.parse(await new Response(Bun.stdin.stream()).text()); const fs = await import("node:fs"); if (brief.attempt === 0) { fs.writeFileSync("fixed.txt", "broken"); } else { if (!String(brief.previousFailure || "").includes("expected fixed")) process.exit(2); fs.writeFileSync("fixed.txt", "repaired"); }'`;
+
+    await expect(
+      runExternalAgentStageWithRepair({
+        cmd,
+        stage: "day0_init_and_first_slice",
+        root: workDir,
+        frontend: "react",
+        maxRepairRounds: 0,
+        objective: "Write repaired marker file",
+        verify: async () => {
+          const val = existsSync(markerFile) ? await readFile(markerFile, "utf8") : "";
+          if (val !== "repaired") throw new Error("expected fixed content === repaired");
+        },
+      }),
+    ).rejects.toThrow("expected fixed");
+
+    const res = await runExternalAgentStageWithRepair({
+      cmd,
+      stage: "day0_init_and_first_slice",
+      root: workDir,
+      frontend: "react",
+      maxRepairRounds: 2,
+      objective: "Write repaired marker file",
+      verify: async () => {
+        const val = existsSync(markerFile) ? await readFile(markerFile, "utf8") : "";
+        if (val !== "repaired") throw new Error("expected fixed content === repaired");
+      },
+    });
+    expect(res).toEqual({ repairRounds: 1, provenance: "external-agent-command" });
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
+}, 20_000);

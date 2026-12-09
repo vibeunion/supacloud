@@ -25,6 +25,30 @@ const SVELTE_COMPILER_ENTRY = join(
   "packages/web-console/node_modules/svelte/compiler/index.js",
 );
 
+interface PlaywrightPage {
+  on(event: "pageerror", listener: (err: unknown) => void): void;
+  on(
+    event: "response",
+    listener: (res: { url: () => string; status: () => number; text: () => Promise<string> }) => void | Promise<void>,
+  ): void;
+  on(event: "console", listener: (msg: { type: () => string; text: () => string }) => void): void;
+  goto(url: string, options?: { waitUntil?: string }): Promise<unknown>;
+  waitForSelector(selector: string, options?: { timeout?: number }): Promise<unknown>;
+  evaluate<T>(fn: () => T): Promise<T>;
+  click(selector: string): Promise<void>;
+  fill(selector: string, value: string): Promise<void>;
+  waitForFunction(fn: () => boolean, arg?: unknown, options?: { timeout?: number }): Promise<unknown>;
+  textContent(selector: string): Promise<string | null>;
+  inputValue(selector: string): Promise<string>;
+  setInputFiles(selector: string, files: { name: string; mimeType: string; buffer: Buffer }): Promise<void>;
+  getAttribute(selector: string, name: string): Promise<string | null>;
+}
+
+interface PlaywrightBrowser {
+  close: () => Promise<void>;
+  newPage: () => Promise<PlaywrightPage>;
+}
+
 const ORDER_ZMODEL = `datasource db {
   provider = "postgresql"
   url = env("DATABASE_URL")
@@ -176,7 +200,7 @@ async function runFrameworkPlaywrightE2e(
   let host: ReturnType<typeof createLiteDevHost> | undefined;
   let liteServer: ReturnType<typeof Bun.serve> | undefined;
   let webServer: ReturnType<typeof Bun.serve> | undefined;
-  let browser: { close: () => Promise<void>; newPage: () => Promise<any> } | undefined;
+  let browser: PlaywrightBrowser | undefined;
 
   try {
     await initializeAppProject({ root, name: `browser-e2e-${framework}`, template: "minimal", frontend: framework });
@@ -366,7 +390,7 @@ async function runFrameworkPlaywrightE2e(
     const webOrigin = `http://127.0.0.1:${webServer.port}`;
 
     const pwMod = (await import(PLAYWRIGHT_ENTRY)) as {
-      chromium: { launch: (opts: { headless: boolean; executablePath: string }) => Promise<any> };
+      chromium: { launch: (opts: { headless: boolean; executablePath: string }) => Promise<PlaywrightBrowser> };
     };
     browser = await pwMod.chromium.launch({
       headless: true,
