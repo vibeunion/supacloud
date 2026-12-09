@@ -8,13 +8,29 @@ const TRANSFORM_QUERY_KEYS = new Set([
     "flip", "flip_h", "flip_v", "upscale", "no_upscale", "stretch", "grayscale", "invert", "blur", "sigma",
     "sharpen", "pixelate", "rotate", "round_corner", "trim", "trim_side", "trim_tolerance", "strip_metadata",
     "strip_icc", "strip_exif", "lossless", "palette", "bitdepth", "max_bytes", "fallback_format", "compression",
-    "max_frames", "page", "dpi", "pdf_dpi", "maxWidth", "max_width", "orient", "brightness", "contrast", "modulate", "hue", "saturation", "rgb",
-    "video_thumbnail_second", "vts",
+    "max_frames", "page", "pages", "dpi", "pdf_dpi", "maxWidth", "max_width", "orient", "brightness", "contrast", "modulate", "hue", "saturation", "rgb",
+    "video_thumbnail_second", "vts", "second",
     "to_colorspace", "focal", "crop", "redact", "redact_oval", "draw_detections", "avgcolor", "blurhash",
     "thumbhash", "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y", "text_width",
     "text_align", "text_justify", "text_wrap", "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
     "wm_gravity", "wm_dx", "wm_dy", "wm_width", "wm_height",
 ]);
+
+export type SignedUrlScope = "pdf" | "video";
+
+export function stripScopedParams(
+    scope: SignedUrlScope,
+    query?: Record<string, unknown>,
+): Record<string, unknown> {
+    if (!query) return {};
+    const stripped: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(query)) {
+        if (scope === "pdf" && (key === "page" || key === "pages")) continue;
+        if (scope === "video" && (key === "second" || key === "vts" || key === "video_thumbnail_second")) continue;
+        stripped[key] = value;
+    }
+    return stripped;
+}
 
 export function extractTransformQueryParams(
     query?: Record<string, unknown>,
@@ -50,9 +66,11 @@ export function signedUrlPayload(
     expiresAt: number,
     versionId?: string,
     transform?: Record<string, unknown>,
+    scope?: SignedUrlScope,
 ): string {
-    const canonical = canonicalizeTransformParams(transform);
-    return `${ref}:${bucket}/${path}:${expiresAt}${versionId ? `:version:${versionId}` : ""}${canonical ? `:transform:${canonical}` : ""}`;
+    const effectiveTransform = scope ? stripScopedParams(scope, transform) : transform;
+    const canonical = canonicalizeTransformParams(effectiveTransform);
+    return `${ref}:${bucket}/${path}:${expiresAt}${versionId ? `:version:${versionId}` : ""}${scope ? `:scope:${scope}` : ""}${canonical ? `:transform:${canonical}` : ""}`;
 }
 
 export function verifyLegacySignedToken(
@@ -65,11 +83,12 @@ export function verifyLegacySignedToken(
     nowSeconds = Math.floor(Date.now() / 1000),
     versionId?: string,
     transform?: Record<string, unknown>,
+    scope?: SignedUrlScope,
 ): boolean {
     if (!expiresAt || expiresAt < nowSeconds || !/^[0-9a-f]{64}$/i.test(token)) return false;
 
     const expectedToken = createHmac("sha256", secret)
-        .update(signedUrlPayload(ref, bucket, path, expiresAt, versionId, transform))
+        .update(signedUrlPayload(ref, bucket, path, expiresAt, versionId, transform, scope))
         .digest("hex");
     const tokenBuffer = Buffer.from(token, "hex");
     const expectedBuffer = Buffer.from(expectedToken, "hex");
@@ -192,10 +211,12 @@ export function buildSignedPath(
     transform?: Record<string, unknown>,
     download?: boolean | string,
     versionId?: string,
+    scope?: SignedUrlScope,
 ): string {
     const search = new URLSearchParams({ token, expiresAt: String(expiresAt) });
     if (download) search.set("download", typeof download === "string" ? download : "");
     if (versionId) search.set("versionId", versionId);
+    if (scope) search.set("scope", scope);
 
     for (const [key, value] of Object.entries(transform || {})) {
         if (value === undefined || value === null) continue;

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +16,15 @@ import { readManagedControlSecret } from "./project-control-secrets.service";
 import { StorageService } from "./storage.service";
 import { AppError, NotFoundError, ValidationError } from "../utils/errors";
 import { normalizeProjectConfig } from "../utils/project-config";
+
+function resolveMediaBinary(envVar: string, fallbackName: string, bundledRel: string): string {
+  const explicit = process.env[envVar]?.trim();
+  if (explicit) return explicit;
+  const bundleDir = (process.env.SUPACLOUD_MEDIA_TOOLS_DIR?.trim() || "/opt/supacloud/media-tools").replace(/\/+$/, "");
+  const bundledPath = join(bundleDir, bundledRel);
+  if (existsSync(bundledPath)) return bundledPath;
+  return fallbackName;
+}
 
 export const MEDIA_PIPELINE_OPERATIONS = [
   "scan",
@@ -95,7 +105,11 @@ export interface MediaPipelineJobRecord {
   completed_at: string | null;
 }
 
-const DEFAULT_MAX_ZIP_EXPANDED_BYTES = 100 * 1024 * 1024;
+const configuredMaxZipBytes = Number(process.env.SUPACLOUD_MEDIA_MAX_ZIP_EXPANDED_BYTES);
+const DEFAULT_MAX_ZIP_EXPANDED_BYTES =
+  Number.isSafeInteger(configuredMaxZipBytes) && configuredMaxZipBytes >= 1024 * 1024
+    ? configuredMaxZipBytes
+    : 2 * 1024 * 1024 * 1024;
 const EXECUTABLE_MIMES = new Set([
   "application/x-elf",
   "application/x-msdownload",
@@ -150,6 +164,21 @@ export function detectMagicMime(bytes: Uint8Array): string {
   return "application/octet-stream";
 }
 
+function findZipEocdOffset(bytes: Uint8Array): number {
+  const minOffset = Math.max(0, bytes.byteLength - 65_557);
+  for (let i = bytes.byteLength - 22; i >= minOffset; i -= 1) {
+    if (
+      bytes[i] === 0x50
+      && bytes[i + 1] === 0x4b
+      && bytes[i + 2] === 0x05
+      && bytes[i + 3] === 0x06
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function inspectZipBomb(
   bytes: Uint8Array,
   maxExpandedBytes = DEFAULT_MAX_ZIP_EXPANDED_BYTES,
@@ -160,14 +189,46 @@ export function inspectZipBomb(
   let totalCompressed = 0;
   let entryCount = 0;
 
-  // Scan Central Directory records (PK\x01\x02) first, then fall back to local headers
-  for (let i = 0; i <= bytes.byteLength - 46; i += 1) {
-    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x01 && bytes[i + 3] === 0x02) {
-      const compressed = view.getUint32(i + 20, true);
-      const uncompressed = view.getUint32(i + 24, true);
-      totalCompressed += compressed;
-      totalUncompressed += uncompressed;
-      entryCount += 1;
+  // Prefer End-of-Central-Directory (EOCD) jump so huge archives don't false-match PK\x01\x02 inside media payloads.
+  const eocdOffset = findZipEocdOffset(bytes);
+  if (eocdOffset >= 0 && eocdOffset + 22 <= bytes.byteLength) {
+    const cdSize = view.getUint32(eocdOffset + 12, true);
+    const cdOffset = view.getUint32(eocdOffset + 16, true);
+    if (cdOffset + cdSize <= eocdOffset) {
+      let cursor = cdOffset;
+      const cdEnd = cdOffset + cdSize;
+      while (cursor + 46 <= cdEnd) {
+        if (
+          bytes[cursor] !== 0x50
+          || bytes[cursor + 1] !== 0x4b
+          || bytes[cursor + 2] !== 0x01
+          || bytes[cursor + 3] !== 0x02
+        ) {
+          break;
+        }
+        const compressed = view.getUint32(cursor + 20, true);
+        const uncompressed = view.getUint32(cursor + 24, true);
+        const nameLen = view.getUint16(cursor + 28, true);
+        const extraLen = view.getUint16(cursor + 30, true);
+        const commentLen = view.getUint16(cursor + 32, true);
+        totalCompressed += compressed;
+        totalUncompressed += uncompressed;
+        entryCount += 1;
+        cursor += 46 + nameLen + extraLen + commentLen;
+      }
+    }
+  }
+
+  if (entryCount === 0) {
+    // Fallback for truncated buffers / test fixtures without EOCD
+    for (let i = 0; i <= bytes.byteLength - 46; i += 1) {
+      if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x01 && bytes[i + 3] === 0x02) {
+        const compressed = view.getUint32(i + 20, true);
+        const uncompressed = view.getUint32(i + 24, true);
+        totalCompressed += compressed;
+        totalUncompressed += uncompressed;
+        entryCount += 1;
+      }
     }
   }
 
@@ -191,11 +252,15 @@ export function inspectZipBomb(
     });
   }
   const effectiveCompressed = Math.max(totalCompressed, bytes.byteLength);
-  if (totalUncompressed > 1024 * 1024 && effectiveCompressed > 0 && totalUncompressed / effectiveCompressed > 100) {
+  const ratio = effectiveCompressed > 0 ? totalUncompressed / effectiveCompressed : 0;
+  if (
+    (totalUncompressed > 1024 * 1024 && ratio > 100)
+    || (totalUncompressed > 100 * 1024 * 1024 && ratio > 20)
+  ) {
     findings.push({
       rule: "zip_bomb_ratio",
       severity: "critical",
-      detail: `Archive compression ratio ${Math.round(totalUncompressed / effectiveCompressed)}:1 exceeds 100:1 limit`,
+      detail: `Archive compression ratio ${Math.round(ratio)}:1 exceeds safe limit`,
     });
   }
   return findings;
@@ -1057,7 +1122,7 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "video_poster" || op.type === "video_transcode") {
           const ffmpegRunner = this.deps.ffmpegRunner ?? runFfmpegOperation;
-          const ffmpegBin = process.env.SUPACLOUD_FFMPEG_BIN?.trim() || "ffmpeg";
+          const ffmpegBin = resolveMediaBinary("SUPACLOUD_FFMPEG_BIN", "ffmpeg", "bin/ffmpeg");
           const rendered = await ffmpegRunner({
             sourceBytes: downloaded.bytes,
             operation: op,
@@ -1082,7 +1147,7 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "media_probe") {
           const ffprobeRunner = this.deps.ffprobeRunner ?? runFfprobeOperation;
-          const ffprobeBin = process.env.SUPACLOUD_FFPROBE_BIN?.trim() || "ffprobe";
+          const ffprobeBin = resolveMediaBinary("SUPACLOUD_FFPROBE_BIN", "ffprobe", "bin/ffprobe");
           const probe = await ffprobeRunner({ sourceBytes: downloaded.bytes, ffprobeBin });
           outputs.push({
             operation: "media_probe",
@@ -1094,7 +1159,7 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "audio_transcode") {
           const audioRunner = this.deps.audioTranscodeRunner ?? runAudioTranscodeOperation;
-          const ffmpegBin = process.env.SUPACLOUD_FFMPEG_BIN?.trim() || "ffmpeg";
+          const ffmpegBin = resolveMediaBinary("SUPACLOUD_FFMPEG_BIN", "ffmpeg", "bin/ffmpeg");
           const rendered = await audioRunner({
             sourceBytes: downloaded.bytes,
             operation: op,
@@ -1116,7 +1181,7 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "video_hls") {
           const hlsRunner = this.deps.hlsRunner ?? runVideoHlsOperation;
-          const ffmpegBin = process.env.SUPACLOUD_FFMPEG_BIN?.trim() || "ffmpeg";
+          const ffmpegBin = resolveMediaBinary("SUPACLOUD_FFMPEG_BIN", "ffmpeg", "bin/ffmpeg");
           const packaged = await hlsRunner({
             sourceBytes: downloaded.bytes,
             operation: op,

@@ -299,4 +299,30 @@ describe("media security & async pipeline service", () => {
     });
     expect(ffmpegCalls[0]).toEqual({ format: undefined, width: 640, height: undefined });
   });
+
+  test("inspectZipBomb allows legitimate large low-ratio EOCD archives while catching high-ratio bombs", () => {
+    // Build minimal Central Directory + EOCD buffer claiming 150 MiB uncompressed / 145 MiB compressed (1.03:1)
+    const buildCdEocd = (compressed: number, uncompressed: number) => {
+      const cd = Buffer.alloc(46 + 10);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt32LE(compressed >>> 0, 20);
+      cd.writeUInt32LE(uncompressed >>> 0, 24);
+      cd.writeUInt16LE(10, 28);
+      Buffer.from("asset.webp").copy(cd, 46);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(1, 8);
+      eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(cd.length, 12);
+      eocd.writeUInt32LE(0, 16);
+      return new Uint8Array(Buffer.concat([cd, eocd]));
+    };
+
+    const legitLarge = buildCdEocd(145 * 1024 * 1024, 150 * 1024 * 1024);
+    expect(mediaPipelineInternals.inspectZipBomb(legitLarge)).toEqual([]);
+
+    const bomb = buildCdEocd(1024 * 1024, 250 * 1024 * 1024);
+    const bombFindings = mediaPipelineInternals.inspectZipBomb(bomb);
+    expect(bombFindings.some((f) => f.rule === "zip_bomb_ratio")).toBe(true);
+  });
 });

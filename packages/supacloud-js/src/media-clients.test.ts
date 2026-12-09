@@ -232,4 +232,46 @@ describe("SupaCloudImagesClient & SupaCloudVideoClient", () => {
       }),
     ).rejects.toThrow(SupaCloudApiError);
   });
+
+  test("creates signed URLs for images, single video frames, and scoped multi-second video scrubbing", async () => {
+    const imageClient = new SupaCloudImagesClient({
+      managementApiUrl: "https://api.example.com",
+      storageBaseUrl: "https://proj1.api.example.com",
+      projectRef: "proj1",
+      getAccessToken: () => "jwt-img",
+      transport: async () =>
+        new Response(JSON.stringify({
+          signedURL: "/render/image/sign/photos/a.png?token=img_tok&expiresAt=1900000300&maxWidth=800&format=webp",
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    });
+    const imgSigned = await imageClient.createSignedRenderUrl("photos", "a.png", 60, {
+      maxWidth: 800,
+      format: "webp",
+    });
+    expect(imgSigned.signedUrl).toBe(
+      "https://proj1.api.example.com/storage/v1/render/image/sign/photos/a.png?token=img_tok&expiresAt=1900000300&maxWidth=800&format=webp",
+    );
+
+    const videoClient = new SupaCloudVideoClient({
+      managementApiUrl: "https://api.example.com",
+      storageBaseUrl: "https://proj1.api.example.com",
+      projectRef: "proj1",
+      getAccessToken: () => "jwt-vid",
+      transport: async () =>
+        new Response(JSON.stringify({
+          signedURL: "/render/video/frame/sign/videos/clip.mp4?token=vid_tok&expiresAt=1900000400&scope=video&format=webp&maxWidth=640",
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    });
+    const scoped = await videoClient.createSignedVideoUrls("videos", "clip.mp4", 120, {
+      format: "webp",
+      maxWidth: 640,
+    });
+    expect(scoped.token).toBe("vid_tok");
+    expect(scoped.getFrameUrl(4.5)).toBe(
+      "https://proj1.api.example.com/storage/v1/render/video/frame/sign/videos/clip.mp4?second=4.5&format=webp&maxWidth=640&token=vid_tok&expiresAt=1900000400&scope=video",
+    );
+    expect(scoped.getMetaUrl()).toBe(
+      "https://proj1.api.example.com/storage/v1/render/video/meta/sign/videos/clip.mp4?token=vid_tok&expiresAt=1900000400&scope=video",
+    );
+  });
 });

@@ -104,6 +104,13 @@ mod imp {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            if let Ok(bundle_dir) = std::env::var("SUPACLOUD_MEDIA_TOOLS_DIR") {
+                let trimmed = bundle_dir.trim().trim_end_matches('/');
+                if !trimmed.is_empty() {
+                    paths.push(format!("{trimmed}/lib/libpdfium.so"));
+                }
+            }
+            paths.push("/opt/supacloud/media-tools/lib/libpdfium.so".to_string());
             paths.push("libpdfium.so".to_string());
             paths.push("/usr/lib/libpdfium.so".to_string());
             paths.push("/usr/local/lib/libpdfium.so".to_string());

@@ -501,4 +501,115 @@ export class SupaCloudPdfClient {
       })),
     };
   }
+
+  async createSignedPageUrl(
+    bucket: string,
+    path: string,
+    expiresIn: number,
+    options: SupaCloudPdfRenderOptions & SupaCloudPdfRequestOptions = {},
+  ): Promise<{ signedUrl: string; expiresAt: number }> {
+    const signal = options.signal;
+    signal?.throwIfAborted();
+    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    const headers = await this.resolveAuthHeaders(true);
+    headers["content-type"] = "application/json";
+    const { signal: _s, transport: _t, ...renderOptions } = options;
+
+    const response = await transport(
+      `${this.storageBaseUrl}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${encodeObjectPath(path)}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          expiresIn,
+          renderType: "pdf",
+          transform: Object.fromEntries(buildPdfRenderQuery(renderOptions).entries()),
+        }),
+        ...(signal ? { signal } : {}),
+      },
+    );
+    if (!response.ok) {
+      await this.throwResponseError(response, "Signed PDF URL creation failed");
+    }
+    const payload = (await response.json()) as { signedURL: string };
+    const signedUrl = payload.signedURL.startsWith("http")
+      ? payload.signedURL
+      : `${this.storageBaseUrl}/storage/v1${payload.signedURL}`;
+    const parsed = new URL(signedUrl);
+    return {
+      signedUrl,
+      expiresAt: Number(parsed.searchParams.get("expiresAt") ?? Math.floor(Date.now() / 1000) + expiresIn),
+    };
+  }
+
+  async createSignedDocumentUrls(
+    bucket: string,
+    path: string,
+    expiresIn: number,
+    options: Omit<SupaCloudPdfRenderOptions, "page"> & SupaCloudPdfRequestOptions = {},
+  ): Promise<{
+    token: string;
+    expiresAt: number;
+    getPageUrl: (page: number) => string;
+    getPagesUrl: (pages: string | readonly number[]) => string;
+    getMetaUrl: () => string;
+  }> {
+    const signal = options.signal;
+    signal?.throwIfAborted();
+    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    const headers = await this.resolveAuthHeaders(true);
+    headers["content-type"] = "application/json";
+    const { signal: _s, transport: _t, ...renderOptions } = options;
+
+    const response = await transport(
+      `${this.storageBaseUrl}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${encodeObjectPath(path)}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          expiresIn,
+          renderType: "pdf",
+          scope: "pdf",
+          transform: Object.fromEntries(buildPdfRenderQuery(renderOptions).entries()),
+        }),
+        ...(signal ? { signal } : {}),
+      },
+    );
+    if (!response.ok) {
+      await this.throwResponseError(response, "Scoped PDF signed URL creation failed");
+    }
+    const payload = (await response.json()) as { signedURL: string };
+    const signedUrl = payload.signedURL.startsWith("http")
+      ? payload.signedURL
+      : `${this.storageBaseUrl}/storage/v1${payload.signedURL}`;
+    const parsed = new URL(signedUrl);
+    const token = parsed.searchParams.get("token") ?? "";
+    const expiresAt = Number(parsed.searchParams.get("expiresAt") ?? Math.floor(Date.now() / 1000) + expiresIn);
+    const encodedBucket = encodeURIComponent(bucket);
+    const encodedPath = encodeObjectPath(path);
+
+    return {
+      token,
+      expiresAt,
+      getPageUrl: (page: number) => {
+        const params = buildPdfRenderQuery({ ...renderOptions, page });
+        params.set("token", token);
+        params.set("expiresAt", String(expiresAt));
+        params.set("scope", "pdf");
+        return `${this.storageBaseUrl}/storage/v1/render/pdf/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
+      },
+      getPagesUrl: (pages: string | readonly number[]) => {
+        const params = buildPdfRenderQuery({ ...renderOptions, page: undefined });
+        params.set("pages", Array.isArray(pages) ? pages.join(",") : String(pages));
+        params.set("token", token);
+        params.set("expiresAt", String(expiresAt));
+        params.set("scope", "pdf");
+        return `${this.storageBaseUrl}/storage/v1/render/pdf/pages/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
+      },
+      getMetaUrl: () => {
+        const params = new URLSearchParams({ token, expiresAt: String(expiresAt), scope: "pdf" });
+        return `${this.storageBaseUrl}/storage/v1/render/pdf/meta/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
+      },
+    };
+  }
 }

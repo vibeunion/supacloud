@@ -191,7 +191,7 @@ export function normalizeStoragePostprocessPolicy(raw: unknown): StoragePostproc
   const rawQuality = typeof rec.sidecar_quality === "number" ? rec.sidecar_quality : DEFAULT_STORAGE_POSTPROCESS_POLICY.sidecar_quality;
   const sidecarQuality = Math.min(100, Math.max(10, Math.round(Number.isFinite(rawQuality) ? rawQuality : 80)));
   const rawMaxBytes = typeof rec.max_file_bytes === "number" ? rec.max_file_bytes : DEFAULT_STORAGE_POSTPROCESS_POLICY.max_file_bytes;
-  const maxFileBytes = Math.max(1024, Math.min(500 * 1024 * 1024, Math.round(Number.isFinite(rawMaxBytes) ? rawMaxBytes : DEFAULT_STORAGE_POSTPROCESS_POLICY.max_file_bytes)));
+  const maxFileBytes = Math.max(1024, Math.min(2 * 1024 * 1024 * 1024, Math.round(Number.isFinite(rawMaxBytes) ? rawMaxBytes : DEFAULT_STORAGE_POSTPROCESS_POLICY.max_file_bytes)));
   const autoIngestCollection = typeof rec.auto_ingest_search_collection === "string" && rec.auto_ingest_search_collection.trim()
     ? rec.auto_ingest_search_collection.trim()
     : null;

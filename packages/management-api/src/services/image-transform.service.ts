@@ -25,6 +25,8 @@ export class ImageTransformRequestError extends Error {
 }
 
 export const DEFAULT_IMAGE_TRANSFORM_MAX_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_IMAGE_TRANSFORM_URL_MAX_BYTES = 256 * 1024 * 1024;
+export const MAX_IMAGE_TRANSFORM_URL_BYTES = 2 * 1024 * 1024 * 1024;
 
 export const PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL =
     "public, max-age=3600, stale-while-revalidate=86400";
@@ -118,6 +120,48 @@ export function resolveImageTransformMaxBytes(
     return Number.isSafeInteger(configured) && configured > 0 && configured <= DEFAULT_IMAGE_TRANSFORM_MAX_BYTES
         ? configured
         : DEFAULT_IMAGE_TRANSFORM_MAX_BYTES;
+}
+
+export function resolveImageTransformUrlMaxBytes(
+    value = process.env.SUPACLOUD_IMAGE_TRANSFORM_URL_MAX_BYTES,
+): number {
+    const configured = Number(value);
+    return Number.isSafeInteger(configured) && configured > 0 && configured <= MAX_IMAGE_TRANSFORM_URL_BYTES
+        ? configured
+        : DEFAULT_IMAGE_TRANSFORM_URL_MAX_BYTES;
+}
+
+export function resolveTransformSnapBuckets(
+    raw = process.env.SUPACLOUD_IMAGE_TRANSFORM_SNAP_WIDTHS,
+): number[] {
+    if (!raw || !raw.trim()) return [];
+    const parsed = raw
+        .split(",")
+        .map((item) => Number(item.trim()))
+        .filter((n) => Number.isSafeInteger(n) && n >= 1 && n <= 10000);
+    return Array.from(new Set(parsed)).sort((a, b) => a - b);
+}
+
+export function snapDimension(value: number, buckets = resolveTransformSnapBuckets()): number {
+    if (!Number.isFinite(value) || value <= 0 || buckets.length === 0) return value;
+    for (const bucket of buckets) {
+        if (bucket >= value) return bucket;
+    }
+    return buckets[buckets.length - 1]!;
+}
+
+function combineAbortSignal(callerSignal?: AbortSignal): AbortSignal {
+    const timeoutSignal = AbortSignal.timeout(resolveImageTransformTimeoutMs());
+    if (!callerSignal) return timeoutSignal;
+    if (typeof AbortSignal.any === "function") {
+        return AbortSignal.any([callerSignal, timeoutSignal]);
+    }
+    if (callerSignal.aborted) return callerSignal;
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    callerSignal.addEventListener("abort", onAbort, { once: true });
+    timeoutSignal.addEventListener("abort", onAbort, { once: true });
+    return controller.signal;
 }
 
 const DEFAULT_IMAGE_TRANSFORM_TIMEOUT_MS = 60_000;
@@ -319,10 +363,17 @@ export function buildImageTransformRequest(
     if (operation === "info") parts.push("meta");
     if (useSmartcrop) parts.push("smart");
 
-    const maxWidth = positiveInteger(query, "maxWidth") ?? positiveInteger(query, "max_width");
-    const [rawWidth, height] = normalizeDimensions(query, operation);
-    const width = rawWidth ?? maxWidth;
-    const usedMaxWidth = rawWidth === undefined && maxWidth !== undefined;
+    const snapBuckets = resolveTransformSnapBuckets();
+    const rawMaxWidth = positiveInteger(query, "maxWidth") ?? positiveInteger(query, "max_width");
+    const maxWidth = rawMaxWidth !== undefined && snapBuckets.length > 0
+        ? snapDimension(rawMaxWidth, snapBuckets)
+        : rawMaxWidth;
+    const [normalizedWidth, height] = normalizeDimensions(query, operation);
+    const snappedWidth = normalizedWidth !== undefined && snapBuckets.length > 0
+        ? snapDimension(normalizedWidth, snapBuckets)
+        : normalizedWidth;
+    const width = snappedWidth ?? maxWidth;
+    const usedMaxWidth = snappedWidth === undefined && maxWidth !== undefined;
     const resize = queryString(query, "resize")?.toLowerCase()
         || (operation === "thumbnail" || usedMaxWidth ? "contain" : "cover");
     const fitIn = enabled(query, "fit_in") || resize === "contain" || resize === "embed";
@@ -503,7 +554,7 @@ export async function runImageTransformWithRequest(
     query: ImageTransformQuery,
     source: ImageTransformSource,
     operation: ImageTransformOperation = "standard",
-    options: { accept?: string; watermarkImage?: Uint8Array; skipPdfPageCount?: boolean } = {},
+    options: { accept?: string; watermarkImage?: Uint8Array; skipPdfPageCount?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ request: ImageTransformRequest; response: Response }> {
     const request = buildImageTransformRequest(query, operation, options.accept);
     const watermarkImage = options.watermarkImage ?? await resolveWatermarkImage(query);
@@ -517,7 +568,31 @@ export async function runImageTransformWithRequest(
             ...(watermarkImage ? { "X-SupaCloud-Watermark-Image": Buffer.from(watermarkImage).toString("base64") } : {}),
         },
         body: source.bytes,
-        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+        signal: combineAbortSignal(options.signal),
+    });
+    return { request, response };
+}
+
+export async function runImageTransformFromUrl(
+    query: ImageTransformQuery,
+    sourceUrl: string,
+    contentType: string,
+    operation: ImageTransformOperation = "standard",
+    options: { accept?: string; watermarkImage?: Uint8Array; skipPdfPageCount?: boolean; signal?: AbortSignal } = {},
+): Promise<{ request: ImageTransformRequest; response: Response }> {
+    const request = buildImageTransformRequest(query, operation, options.accept);
+    const watermarkImage = options.watermarkImage ?? await resolveWatermarkImage(query);
+    const acceptHeader = !request.preserveOriginFormat && options.accept ? options.accept : undefined;
+    const response = await fetch(`${IMAGE_TRANSFORM_URL}${request.path}`, {
+        method: "POST",
+        headers: {
+            "Content-Type": contentType,
+            "X-SupaCloud-Source-Url": sourceUrl,
+            ...(acceptHeader ? { Accept: acceptHeader } : {}),
+            ...(options.skipPdfPageCount ? { "X-SupaCloud-Skip-Pdf-Page-Count": "1" } : {}),
+            ...(watermarkImage ? { "X-SupaCloud-Watermark-Image": Buffer.from(watermarkImage).toString("base64") } : {}),
+        },
+        signal: combineAbortSignal(options.signal),
     });
     return { request, response };
 }
@@ -526,8 +601,9 @@ export async function runImageTransform(
     query: ImageTransformQuery,
     source: ImageTransformSource,
     operation: ImageTransformOperation = "standard",
+    signal?: AbortSignal,
 ): Promise<Response> {
-    return (await runImageTransformWithRequest(query, source, operation)).response;
+    return (await runImageTransformWithRequest(query, source, operation, { signal })).response;
 }
 
 export async function checkImageTransformHealth(): Promise<Response> {
@@ -536,12 +612,23 @@ export async function checkImageTransformHealth(): Promise<Response> {
     });
 }
 
-export async function runPdfMetaTransform(bytes: Uint8Array): Promise<Response> {
+export async function runPdfMetaTransform(bytes: Uint8Array, signal?: AbortSignal): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/meta`, {
         method: "POST",
         headers: { "Content-Type": "application/pdf" },
         body: bytes as unknown as BodyInit,
-        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+        signal: combineAbortSignal(signal),
+    });
+}
+
+export async function runPdfMetaFromUrl(sourceUrl: string, signal?: AbortSignal): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/meta`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/pdf",
+            "X-SupaCloud-Source-Url": sourceUrl,
+        },
+        signal: combineAbortSignal(signal),
     });
 }
 
@@ -610,6 +697,7 @@ export async function runPdfPageTransform(
     dpi: number,
     transformRequest?: ImageTransformRequest,
     accept?: string,
+    signal?: AbortSignal,
 ): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/page/${page}?dpi=${dpi}`, {
         method: "POST",
@@ -619,7 +707,27 @@ export async function runPdfPageTransform(
             ...(accept ? { Accept: accept } : {}),
         },
         body: bytes as unknown as BodyInit,
-        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+        signal: combineAbortSignal(signal),
+    });
+}
+
+export async function runPdfPageFromUrl(
+    sourceUrl: string,
+    page: number,
+    dpi: number,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
+    signal?: AbortSignal,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/page/${page}?dpi=${dpi}`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/pdf",
+            "X-SupaCloud-Source-Url": sourceUrl,
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
+        signal: combineAbortSignal(signal),
     });
 }
 
@@ -629,6 +737,7 @@ export async function runPdfPagesTransform(
     dpi: number,
     transformRequest?: ImageTransformRequest,
     accept?: string,
+    signal?: AbortSignal,
 ): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/pages?pages=${encodeURIComponent(pagesSpec)}&dpi=${dpi}`, {
         method: "POST",
@@ -638,19 +747,51 @@ export async function runPdfPagesTransform(
             ...(accept ? { Accept: accept } : {}),
         },
         body: bytes as unknown as BodyInit,
-        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+        signal: combineAbortSignal(signal),
+    });
+}
+
+export async function runPdfPagesFromUrl(
+    sourceUrl: string,
+    pagesSpec: string,
+    dpi: number,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
+    signal?: AbortSignal,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/pdf/pages?pages=${encodeURIComponent(pagesSpec)}&dpi=${dpi}`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/pdf",
+            "X-SupaCloud-Source-Url": sourceUrl,
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
+        signal: combineAbortSignal(signal),
     });
 }
 
 export async function runVideoMetaTransform(
     bytes: Uint8Array,
     contentType = "video/mp4",
+    signal?: AbortSignal,
 ): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/meta`, {
         method: "POST",
         headers: { "Content-Type": contentType },
         body: bytes as unknown as BodyInit,
-        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+        signal: combineAbortSignal(signal),
+    });
+}
+
+export async function runVideoMetaFromUrl(
+    sourceUrl: string,
+    signal?: AbortSignal,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/meta`, {
+        method: "POST",
+        headers: { "X-SupaCloud-Source-Url": sourceUrl },
+        signal: combineAbortSignal(signal),
     });
 }
 
@@ -660,6 +801,7 @@ export async function runVideoFrameTransform(
     second: number,
     transformRequest?: ImageTransformRequest,
     accept?: string,
+    signal?: AbortSignal,
 ): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/frame?second=${encodeURIComponent(String(second))}`, {
         method: "POST",
@@ -669,7 +811,25 @@ export async function runVideoFrameTransform(
             ...(accept ? { Accept: accept } : {}),
         },
         body: bytes as unknown as BodyInit,
-        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+        signal: combineAbortSignal(signal),
+    });
+}
+
+export async function runVideoFrameFromUrl(
+    sourceUrl: string,
+    second: number,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
+    signal?: AbortSignal,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/frame?second=${encodeURIComponent(String(second))}`, {
+        method: "POST",
+        headers: {
+            "X-SupaCloud-Source-Url": sourceUrl,
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
+        signal: combineAbortSignal(signal),
     });
 }
 
@@ -707,6 +867,7 @@ export async function runVideoFramesTransform(
     secondsSpec: string,
     transformRequest?: ImageTransformRequest,
     accept?: string,
+    signal?: AbortSignal,
 ): Promise<Response> {
     return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/frames?seconds=${encodeURIComponent(secondsSpec)}`, {
         method: "POST",
@@ -716,7 +877,25 @@ export async function runVideoFramesTransform(
             ...(accept ? { Accept: accept } : {}),
         },
         body: bytes as unknown as BodyInit,
-        signal: AbortSignal.timeout(resolveImageTransformTimeoutMs()),
+        signal: combineAbortSignal(signal),
+    });
+}
+
+export async function runVideoFramesFromUrl(
+    sourceUrl: string,
+    secondsSpec: string,
+    transformRequest?: ImageTransformRequest,
+    accept?: string,
+    signal?: AbortSignal,
+): Promise<Response> {
+    return await fetch(`${IMAGE_TRANSFORM_URL}/media/video/frames?seconds=${encodeURIComponent(secondsSpec)}`, {
+        method: "POST",
+        headers: {
+            "X-SupaCloud-Source-Url": sourceUrl,
+            ...(transformRequest ? { "X-SupaCloud-Transform-Path": transformRequest.path } : {}),
+            ...(accept ? { Accept: accept } : {}),
+        },
+        signal: combineAbortSignal(signal),
     });
 }
 

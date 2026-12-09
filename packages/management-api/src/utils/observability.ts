@@ -2,6 +2,10 @@ import { randomBytes } from "node:crypto";
 import { parseTaskTraceparent } from "./task-trace";
 import { renderBackgroundMetrics } from "./background-observability";
 import { getManagementOtlpStats, recordManagementOtlpSpan } from "./otlp-exporter";
+import {
+  renderMediaTransformMetrics,
+  resetMediaTransformMetricsForTests,
+} from "../services/transform-cache.service";
 
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -170,7 +174,7 @@ export function renderRequestMetrics(): string {
     "# TYPE supacloud_otlp_spans_failed_total counter",
     `supacloud_otlp_spans_failed_total ${otlpStats.failed}`,
   );
-  return `${lines.join("\n")}\n${renderBackgroundMetrics()}`;
+  return `${lines.join("\n")}\n${renderBackgroundMetrics()}\n${renderMediaTransformMetrics()}`;
 }
 
 export function resetRequestMetricsForTests(): void {
@@ -179,4 +183,5 @@ export function resetRequestMetricsForTests(): void {
   metricState.durationBuckets.fill(0);
   metricState.durationSum = 0;
   metricState.status.clear();
+  resetMediaTransformMetricsForTests();
 }

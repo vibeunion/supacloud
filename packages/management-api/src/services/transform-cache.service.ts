@@ -303,6 +303,199 @@ export class TransformResultCache {
 
 export const transformResultCache = new TransformResultCache();
 
+export type MediaTransformKind = "image" | "pdf" | "video";
+export type MediaTransformOutcome = "hit" | "l2_hit" | "miss" | "304" | "error";
+
+const MEDIA_DURATION_BUCKETS_MS = [10, 50, 100, 250, 500, 1000, 5000] as const;
+
+interface MediaTransformMetricBucket {
+    requests: number;
+    errors: number;
+    durationSumMs: number;
+    buckets: number[];
+    outcomes: Record<MediaTransformOutcome, number>;
+    statuses: Map<number, number>;
+}
+
+const mediaMetricState: Record<MediaTransformKind, MediaTransformMetricBucket> = {
+    image: {
+        requests: 0,
+        errors: 0,
+        durationSumMs: 0,
+        buckets: MEDIA_DURATION_BUCKETS_MS.map(() => 0),
+        outcomes: { hit: 0, l2_hit: 0, miss: 0, "304": 0, error: 0 },
+        statuses: new Map(),
+    },
+    pdf: {
+        requests: 0,
+        errors: 0,
+        durationSumMs: 0,
+        buckets: MEDIA_DURATION_BUCKETS_MS.map(() => 0),
+        outcomes: { hit: 0, l2_hit: 0, miss: 0, "304": 0, error: 0 },
+        statuses: new Map(),
+    },
+    video: {
+        requests: 0,
+        errors: 0,
+        durationSumMs: 0,
+        buckets: MEDIA_DURATION_BUCKETS_MS.map(() => 0),
+        outcomes: { hit: 0, l2_hit: 0, miss: 0, "304": 0, error: 0 },
+        statuses: new Map(),
+    },
+};
+
+export function recordMediaTransformMetric(input: {
+    kind: MediaTransformKind;
+    outcome: MediaTransformOutcome;
+    status: number;
+    durationMs: number;
+}): void {
+    const state = mediaMetricState[input.kind];
+    state.requests += 1;
+    state.outcomes[input.outcome] += 1;
+    if (input.status >= 400 || input.outcome === "error") {
+        state.errors += 1;
+    }
+    state.statuses.set(input.status, (state.statuses.get(input.status) ?? 0) + 1);
+    const safeDuration = Number.isFinite(input.durationMs) && input.durationMs >= 0 ? input.durationMs : 0;
+    state.durationSumMs += safeDuration;
+    for (const [idx, bound] of MEDIA_DURATION_BUCKETS_MS.entries()) {
+        if (safeDuration <= bound) {
+            state.buckets[idx]! += 1;
+        }
+    }
+}
+
+export function renderMediaTransformMetrics(): string {
+    const lines: string[] = [
+        "# HELP supacloud_media_transform_requests_total Total media transform requests by kind and cache outcome.",
+        "# TYPE supacloud_media_transform_requests_total counter",
+    ];
+    for (const kind of ["image", "pdf", "video"] as const) {
+        const s = mediaMetricState[kind];
+        for (const outcome of ["hit", "l2_hit", "miss", "304", "error"] as const) {
+            const count = s.outcomes[outcome];
+            if (count > 0 || s.requests > 0) {
+                lines.push(`supacloud_media_transform_requests_total{kind="${kind}",outcome="${outcome}"} ${count}`);
+            }
+        }
+    }
+    lines.push(
+        "# HELP supacloud_media_transform_errors_total Total media transform error responses by kind and HTTP status.",
+        "# TYPE supacloud_media_transform_errors_total counter",
+    );
+    for (const kind of ["image", "pdf", "video"] as const) {
+        for (const [status, count] of mediaMetricState[kind].statuses) {
+            if (status >= 400) {
+                lines.push(`supacloud_media_transform_errors_total{kind="${kind}",status="${status}"} ${count}`);
+            }
+        }
+    }
+    lines.push(
+        "# HELP supacloud_media_transform_duration_ms Media transform latency distribution in milliseconds.",
+        "# TYPE supacloud_media_transform_duration_ms histogram",
+    );
+    for (const kind of ["image", "pdf", "video"] as const) {
+        const s = mediaMetricState[kind];
+        if (s.requests === 0) continue;
+        for (const [idx, bound] of MEDIA_DURATION_BUCKETS_MS.entries()) {
+            lines.push(`supacloud_media_transform_duration_ms_bucket{kind="${kind}",le="${bound}"} ${s.buckets[idx]}`);
+        }
+        lines.push(`supacloud_media_transform_duration_ms_bucket{kind="${kind}",le="+Inf"} ${s.requests}`);
+        lines.push(`supacloud_media_transform_duration_ms_sum{kind="${kind}"} ${s.durationSumMs.toFixed(3)}`);
+        lines.push(`supacloud_media_transform_duration_ms_count{kind="${kind}"} ${s.requests}`);
+    }
+    return lines.join("\n");
+}
+
+export function resetMediaTransformMetricsForTests(): void {
+    for (const kind of ["image", "pdf", "video"] as const) {
+        const s = mediaMetricState[kind];
+        s.requests = 0;
+        s.errors = 0;
+        s.durationSumMs = 0;
+        s.buckets.fill(0);
+        s.outcomes = { hit: 0, l2_hit: 0, miss: 0, "304": 0, error: 0 };
+        s.statuses.clear();
+    }
+}
+
+export function isTransformL2CacheEnabled(): boolean {
+    return process.env.SUPACLOUD_TRANSFORM_L2_CACHE_ENABLED === "true";
+}
+
+export interface L2CacheMetadata {
+    contentType: string;
+    etag: string;
+    vary?: string;
+    pdfPageCount?: string;
+    videoDuration?: string;
+    videoWidth?: string;
+    videoHeight?: string;
+    imageEngine: string;
+}
+
+export async function loadTransformL2Entry(
+    cacheKey: string,
+    downloadObject: (objectPath: string) => Promise<Response | null>,
+): Promise<Omit<CachedTransformEntry, "expiresAt"> | null> {
+    if (!isTransformL2CacheEnabled()) return null;
+    try {
+        const [metaRes, binRes] = await Promise.all([
+            downloadObject(`_transform_cache/${cacheKey}.meta.json`),
+            downloadObject(`_transform_cache/${cacheKey}.bin`),
+        ]);
+        if (!metaRes?.ok || !binRes?.ok) {
+            await metaRes?.body?.cancel();
+            await binRes?.body?.cancel();
+            return null;
+        }
+        const meta = (await metaRes.json()) as L2CacheMetadata;
+        const bytes = new Uint8Array(await binRes.arrayBuffer());
+        if (!meta?.contentType || !meta?.etag || bytes.byteLength === 0) return null;
+        return {
+            bytes,
+            contentType: meta.contentType,
+            etag: meta.etag,
+            ...(meta.vary ? { vary: meta.vary } : {}),
+            ...(meta.pdfPageCount ? { pdfPageCount: meta.pdfPageCount } : {}),
+            ...(meta.videoDuration ? { videoDuration: meta.videoDuration } : {}),
+            ...(meta.videoWidth ? { videoWidth: meta.videoWidth } : {}),
+            ...(meta.videoHeight ? { videoHeight: meta.videoHeight } : {}),
+            imageEngine: meta.imageEngine || "supacloud-image/rust",
+        };
+    } catch {
+        return null;
+    }
+}
+
+export async function saveTransformL2Entry(
+    cacheKey: string,
+    entry: Omit<CachedTransformEntry, "expiresAt">,
+    uploadObject: (objectPath: string, data: Uint8Array, contentType: string) => Promise<boolean>,
+): Promise<void> {
+    if (!isTransformL2CacheEnabled()) return;
+    if (entry.bytes.byteLength === 0 || entry.bytes.byteLength > DEFAULT_MAX_SINGLE_ENTRY_BYTES) return;
+    try {
+        const meta: L2CacheMetadata = {
+            contentType: entry.contentType,
+            etag: entry.etag,
+            imageEngine: entry.imageEngine,
+            ...(entry.vary ? { vary: entry.vary } : {}),
+            ...(entry.pdfPageCount ? { pdfPageCount: entry.pdfPageCount } : {}),
+            ...(entry.videoDuration ? { videoDuration: entry.videoDuration } : {}),
+            ...(entry.videoWidth ? { videoWidth: entry.videoWidth } : {}),
+            ...(entry.videoHeight ? { videoHeight: entry.videoHeight } : {}),
+        };
+        await Promise.all([
+            uploadObject(`_transform_cache/${cacheKey}.meta.json`, new TextEncoder().encode(JSON.stringify(meta)), "application/json"),
+            uploadObject(`_transform_cache/${cacheKey}.bin`, entry.bytes, entry.contentType),
+        ]);
+    } catch {
+        // L2 object-storage cache writes are strictly best-effort.
+    }
+}
+
 function normalizeEtagToken(token: string): string {
     const trimmed = token.trim();
     return trimmed.startsWith("W/") ? trimmed.slice(2).trim() : trimmed;

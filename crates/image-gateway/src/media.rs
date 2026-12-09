@@ -5,13 +5,14 @@ use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use serde::Serialize;
 use supacloud_image_core::pixels::CropRect;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::animation::{encode_animated_webp, AnimationFrame};
 use crate::config::ImgproxyConfig;
@@ -50,6 +51,88 @@ pub struct VideoMetadata {
 }
 
 pub const MAX_BATCH_VIDEO_FRAMES: usize = 20;
+
+async fn acquire_media_permit<'a>(
+    semaphore: &'a Arc<Semaphore>,
+    config: &ImgproxyConfig,
+) -> Result<SemaphorePermit<'a>, GatewayError> {
+    let wait = Duration::from_millis(config.media_queue_timeout_ms.max(100));
+    match tokio::time::timeout(wait, semaphore.acquire()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) => Err(GatewayError::unprocessable("Media worker pool unavailable")),
+        Err(_) => Err(GatewayError::service_unavailable(
+            "Media processing queue saturated; retry later",
+        )
+        .with_retry_after(2)),
+    }
+}
+
+pub fn validate_internal_media_url(raw: &str) -> Result<String, GatewayError> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err(GatewayError::bad_request(
+            "Internal source URL must start with http:// or https://",
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(GatewayError::bad_request(
+            "Internal source URL contains invalid whitespace or control characters",
+        ));
+    }
+    url::Url::parse(trimmed)
+        .map_err(|_| GatewayError::bad_request("Internal source URL is malformed"))?;
+    Ok(trimmed.to_string())
+}
+
+pub async fn fetch_internal_source_bytes(
+    source_url: &str,
+    max_bytes: usize,
+    timeout_ms: u64,
+) -> Result<(Vec<u8>, Option<String>), GatewayError> {
+    let validated = validate_internal_media_url(source_url)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms.max(5_000)))
+        .build()
+        .map_err(|err| GatewayError::internal(format!("Failed to build HTTP client: {err}")))?;
+    let response =
+        client.get(&validated).send().await.map_err(|err| {
+            GatewayError::unprocessable(format!("Failed to fetch source URL: {err}"))
+        })?;
+    if !response.status().is_success() {
+        return Err(GatewayError::unprocessable(format!(
+            "Internal source URL returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    if let Some(len) = response.content_length() {
+        if len as usize > max_bytes {
+            return Err(GatewayError::payload_too_large(format!(
+                "Source object exceeds internal transform limit ({max_bytes} bytes)"
+            )));
+        }
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string());
+
+    let mut out = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|err| {
+            GatewayError::unprocessable(format!("Failed while streaming source URL: {err}"))
+        })?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(GatewayError::payload_too_large(format!(
+                "Source object exceeds internal transform limit ({max_bytes} bytes)"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok((out, content_type))
+}
 
 #[derive(Debug, Clone)]
 pub struct RenderedVideoFrame {
@@ -162,10 +245,7 @@ pub async fn render_pdf_page_with_options(
 ) -> Result<RenderedPdfPage, GatewayError> {
     let safe_page = if page > 0 { page } else { 1 };
     let safe_dpi = if (36..=600).contains(&dpi) { dpi } else { 150 };
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
 
     if config.pdf_renderer_path == "pdftocairo" {
         let lib_path =
@@ -320,10 +400,7 @@ pub async fn render_pdf_pages(
         }
     }
     let safe_dpi = if (36..=600).contains(&dpi) { dpi } else { 150 };
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
 
     if config.pdf_renderer_path == "pdftocairo" {
         let lib_path =
@@ -543,10 +620,7 @@ pub async fn inspect_pdf(
     config: &ImgproxyConfig,
     semaphore: &Arc<Semaphore>,
 ) -> Result<PdfMetadata, GatewayError> {
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
     inspect_pdf_unlocked(&input, config).await
 }
 
@@ -590,12 +664,12 @@ pub fn parse_video_seconds_spec(spec: &str, max_frames: usize) -> Result<Vec<f64
     Ok(seconds)
 }
 
-async fn extract_staged_video_frame(
-    input_path: &Path,
+fn build_ffmpeg_frame_args(
+    input_arg: &str,
     second: f64,
     keyframes: bool,
-    config: &ImgproxyConfig,
-) -> Result<Vec<u8>, GatewayError> {
+    is_http_url: bool,
+) -> Vec<String> {
     let safe_second = if second.is_finite() && second >= 0.0 {
         second
     } else {
@@ -606,6 +680,10 @@ async fn extract_staged_video_frame(
         "-loglevel".to_string(),
         "error".to_string(),
     ];
+    if is_http_url {
+        args.push("-protocol_whitelist".to_string());
+        args.push("http,https,tcp,tls,crypto".to_string());
+    }
     if safe_second > 0.0 {
         args.push("-ss".to_string());
         args.push(safe_second.to_string());
@@ -616,7 +694,7 @@ async fn extract_staged_video_frame(
     }
     args.extend([
         "-i".to_string(),
-        input_path.to_string_lossy().into_owned(),
+        input_arg.to_string(),
         "-map".to_string(),
         "0:v:0".to_string(),
         "-an".to_string(),
@@ -624,13 +702,25 @@ async fn extract_staged_video_frame(
         "-dn".to_string(),
         "-frames:v".to_string(),
         "1".to_string(),
+        "-pix_fmt".to_string(),
+        "rgb24".to_string(),
         "-f".to_string(),
         "image2pipe".to_string(),
         "-vcodec".to_string(),
         "png".to_string(),
         "pipe:1".to_string(),
     ]);
+    args
+}
 
+async fn extract_staged_video_frame(
+    input_path: &Path,
+    second: f64,
+    keyframes: bool,
+    config: &ImgproxyConfig,
+) -> Result<Vec<u8>, GatewayError> {
+    let input_arg = input_path.to_string_lossy().into_owned();
+    let args = build_ffmpeg_frame_args(&input_arg, second, keyframes, false);
     run_media_file_command(
         &config.ffmpeg_path,
         &args,
@@ -639,6 +729,74 @@ async fn extract_staged_video_frame(
         "Video did not yield a decodable frame at the requested offset",
     )
     .await
+}
+
+async fn extract_url_video_frame(
+    source_url: &str,
+    second: f64,
+    config: &ImgproxyConfig,
+) -> Result<Vec<u8>, GatewayError> {
+    let args = build_ffmpeg_frame_args(source_url, second, false, true);
+    run_media_file_command(
+        &config.ffmpeg_path,
+        &args,
+        config.media_process_timeout_ms,
+        "Video thumbnails require ffmpeg",
+        "Video did not yield a decodable frame at the requested offset",
+    )
+    .await
+}
+
+pub async fn render_video_frame_from_url(
+    source_url: &str,
+    second: f64,
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<RenderedVideoFrame, GatewayError> {
+    let validated = validate_internal_media_url(source_url)?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
+    let png = extract_url_video_frame(&validated, second, config).await?;
+    let meta = inspect_video_url_unlocked(&validated, config).await.ok();
+    Ok(RenderedVideoFrame { png, meta })
+}
+
+pub async fn render_video_frames_from_url(
+    source_url: &str,
+    seconds: &[f64],
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<RenderedVideoBatch, GatewayError> {
+    let validated = validate_internal_media_url(source_url)?;
+    if seconds.is_empty() {
+        return Err(GatewayError::bad_request("seconds list must not be empty"));
+    }
+    if seconds.len() > MAX_BATCH_VIDEO_FRAMES {
+        return Err(GatewayError::bad_request(format!(
+            "At most {MAX_BATCH_VIDEO_FRAMES} video frames can be extracted per batch request"
+        )));
+    }
+    for &sec in seconds {
+        if !sec.is_finite() || sec < 0.0 {
+            return Err(GatewayError::bad_request(
+                "seconds values must be non-negative finite numbers",
+            ));
+        }
+    }
+    let _permit = acquire_media_permit(semaphore, config).await?;
+    let meta = inspect_video_url_unlocked(&validated, config).await.ok();
+    let mut frames = Vec::with_capacity(seconds.len());
+    let mut total_bytes = 0usize;
+    for &sec in seconds {
+        let png = extract_url_video_frame(&validated, sec, config).await?;
+        total_bytes = total_bytes.saturating_add(png.len());
+        if total_bytes > MAX_MEDIA_OUTPUT_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Batch video output exceeds the 64 MiB limit",
+            ));
+        }
+        frames.push((sec, png));
+    }
+    Ok(RenderedVideoBatch { meta, frames })
 }
 
 pub async fn render_video_frame(
@@ -659,10 +817,7 @@ pub async fn render_video_frame_with_meta(
     if input.is_empty() {
         return Err(GatewayError::unprocessable("Video input is empty"));
     }
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
 
     let dir = tempfile::Builder::new()
         .prefix("supacloud-video-")
@@ -703,10 +858,7 @@ pub async fn render_video_frames(
         }
     }
 
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
 
     let dir = tempfile::Builder::new()
         .prefix("supacloud-video-batch-")
@@ -745,10 +897,7 @@ pub async fn render_video_frame_with_keyframes(
     if input.is_empty() {
         return Err(GatewayError::unprocessable("Video input is empty"));
     }
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
 
     let dir = tempfile::Builder::new()
         .prefix("supacloud-video-")
@@ -806,10 +955,7 @@ async fn extract_video_frames(
         0.0
     };
     let target_count = count.clamp(1, 128);
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
 
     let dir = tempfile::Builder::new()
         .prefix("supacloud-video-frames-")
@@ -1174,32 +1320,8 @@ pub async fn render_video_animation(
     .map_err(|_| GatewayError::internal("Video animation task panicked"))?
 }
 
-async fn inspect_video_staged(
-    input_path: &Path,
-    config: &ImgproxyConfig,
-) -> Result<VideoMetadata, GatewayError> {
-    let args = vec![
-        "-v".to_string(),
-        "error".to_string(),
-        "-select_streams".to_string(),
-        "v:0".to_string(),
-        "-show_entries".to_string(),
-        "stream=width,height,codec_name,duration:format=duration,format_name".to_string(),
-        "-of".to_string(),
-        "json".to_string(),
-        input_path.to_string_lossy().into_owned(),
-    ];
-
-    let output = run_media_file_command(
-        &config.ffprobe_path,
-        &args,
-        config.media_process_timeout_ms,
-        "Video metadata requires ffprobe",
-        "Video metadata could not be inspected",
-    )
-    .await?;
-
-    let parsed: serde_json::Value = serde_json::from_slice(&output)
+fn parse_ffprobe_metadata(output: &[u8]) -> Result<VideoMetadata, GatewayError> {
+    let parsed: serde_json::Value = serde_json::from_slice(output)
         .map_err(|_| GatewayError::unprocessable("Video metadata returned invalid JSON"))?;
 
     let stream = parsed
@@ -1272,6 +1394,74 @@ async fn inspect_video_staged(
     })
 }
 
+async fn inspect_video_staged(
+    input_path: &Path,
+    config: &ImgproxyConfig,
+) -> Result<VideoMetadata, GatewayError> {
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-select_streams".to_string(),
+        "v:0".to_string(),
+        "-show_entries".to_string(),
+        "stream=width,height,codec_name,duration:format=duration,format_name".to_string(),
+        "-of".to_string(),
+        "json".to_string(),
+        input_path.to_string_lossy().into_owned(),
+    ];
+
+    let output = run_media_file_command(
+        &config.ffprobe_path,
+        &args,
+        config.media_process_timeout_ms,
+        "Video metadata requires ffprobe",
+        "Video metadata could not be inspected",
+    )
+    .await?;
+
+    parse_ffprobe_metadata(&output)
+}
+
+async fn inspect_video_url_unlocked(
+    source_url: &str,
+    config: &ImgproxyConfig,
+) -> Result<VideoMetadata, GatewayError> {
+    let args = vec![
+        "-protocol_whitelist".to_string(),
+        "http,https,tcp,tls,crypto".to_string(),
+        "-v".to_string(),
+        "error".to_string(),
+        "-select_streams".to_string(),
+        "v:0".to_string(),
+        "-show_entries".to_string(),
+        "stream=width,height,codec_name,duration:format=duration,format_name".to_string(),
+        "-of".to_string(),
+        "json".to_string(),
+        source_url.to_string(),
+    ];
+
+    let output = run_media_file_command(
+        &config.ffprobe_path,
+        &args,
+        config.media_process_timeout_ms,
+        "Video metadata requires ffprobe",
+        "Video metadata could not be inspected",
+    )
+    .await?;
+
+    parse_ffprobe_metadata(&output)
+}
+
+pub async fn inspect_video_url(
+    source_url: &str,
+    config: &ImgproxyConfig,
+    semaphore: &Arc<Semaphore>,
+) -> Result<VideoMetadata, GatewayError> {
+    let validated = validate_internal_media_url(source_url)?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
+    inspect_video_url_unlocked(&validated, config).await
+}
+
 pub async fn inspect_video(
     input: &[u8],
     config: &ImgproxyConfig,
@@ -1280,10 +1470,7 @@ pub async fn inspect_video(
     if input.is_empty() {
         return Err(GatewayError::unprocessable("Video input is empty"));
     }
-    let _permit = semaphore
-        .acquire()
-        .await
-        .map_err(|_| GatewayError::unprocessable("Media worker pool unavailable"))?;
+    let _permit = acquire_media_permit(semaphore, config).await?;
 
     let dir = tempfile::Builder::new()
         .prefix("supacloud-video-")
@@ -1392,6 +1579,8 @@ fn detect_cjk_fonts() -> bool {
     static CJK_FONTS_DETECTED: OnceLock<bool> = OnceLock::new();
     *CJK_FONTS_DETECTED.get_or_init(|| {
         const KNOWN_PATHS: &[&str] = &[
+            "/opt/supacloud/media-tools/fonts",
+            "/usr/local/share/fonts/supacloud",
             "/usr/share/fonts/opentype/noto",
             "/usr/share/fonts/truetype/noto",
             "/usr/share/fonts/noto-cjk",
@@ -1399,6 +1588,12 @@ fn detect_cjk_fonts() -> bool {
             "/System/Library/Fonts/PingFang.ttc",
             "/System/Library/Fonts/STHeiti Light.ttc",
         ];
+        if let Ok(bundle_dir) = std::env::var("SUPACLOUD_MEDIA_TOOLS_DIR") {
+            let trimmed = bundle_dir.trim().trim_end_matches('/');
+            if !trimmed.is_empty() && Path::new(&format!("{trimmed}/fonts")).exists() {
+                return true;
+            }
+        }
         if KNOWN_PATHS.iter().any(|p| Path::new(p).exists()) {
             return true;
         }
@@ -1662,5 +1857,29 @@ mod tests {
         assert!(parse_video_seconds_spec("1,,2", MAX_BATCH_VIDEO_FRAMES).is_err());
         let too_many = (0..21).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
         assert!(parse_video_seconds_spec(&too_many, MAX_BATCH_VIDEO_FRAMES).is_err());
+    }
+
+    #[test]
+    fn rejects_non_http_video_source_urls() {
+        assert!(validate_internal_media_url("https://internal.s3.local/video.mp4?X-Amz=1").is_ok());
+        assert!(validate_internal_media_url("http://127.0.0.1:9000/bucket/obj").is_ok());
+        assert!(validate_internal_media_url("file:///etc/passwd").is_err());
+        assert!(validate_internal_media_url("concat:/a|/b").is_err());
+        assert!(validate_internal_media_url("https://bad.host/a b").is_err());
+    }
+
+    #[tokio::test]
+    async fn media_permit_times_out_with_503_and_retry_after() {
+        let config = ImgproxyConfig {
+            media_queue_timeout_ms: 100,
+            ..ImgproxyConfig::default()
+        };
+        let sem = Arc::new(Semaphore::new(1));
+        let _held = sem.acquire().await.expect("hold sole permit");
+        let err = inspect_video(&[0x00, 0x00, 0x00, 0x18], &config, &sem)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status.as_u16(), 503);
+        assert_eq!(err.retry_after_secs, Some(2));
     }
 }

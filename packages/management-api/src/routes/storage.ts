@@ -42,7 +42,7 @@ import {
     runVideoFrameTransform,
     runVideoMetaTransform,
 } from "../services/image-transform.service";
-import { matchesIfNoneMatch, transformResultCache } from "../services/transform-cache.service";
+import { matchesIfNoneMatch, recordMediaTransformMetric, transformResultCache } from "../services/transform-cache.service";
 import { storagePostprocessService } from "../services/storage-postprocess.service";
 import { resolveDownloadContentType } from "./storage-compat.helpers";
 
@@ -307,8 +307,19 @@ async function serveNativeImageTransform(
                 query,
                 source,
                 operation,
-                { accept },
+                { accept, signal: request.signal },
             );
+            if (res.status === 503) {
+                const retryAfter = res.headers.get("retry-after") || "2";
+                const message = await res.text();
+                return {
+                    ok: false as const,
+                    statusCode: 503,
+                    message: message || "Media processing queue saturated",
+                    code: "503",
+                    retryAfter,
+                };
+            }
             if (!res.ok) {
                 const errText = await res.text();
                 logger.error("Image transform failed:", { status: res.status, error: errText });
@@ -369,7 +380,10 @@ async function serveNativeImageTransform(
         });
 
         if (!outcome.ok) {
-            return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502, {
+            if ("retryAfter" in outcome && outcome.retryAfter) {
+                set.headers["Retry-After"] = outcome.retryAfter;
+            }
+            return status(outcome.statusCode as 400 | 404 | 413 | 415 | 422 | 502 | 503, {
                 message: outcome.message,
                 code: outcome.code,
             });
@@ -877,9 +891,16 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         try {
             const accept = request.headers.get("accept") || undefined;
             const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
-            const res = await runPdfPageTransform(body, page, dpi, transformRequest, accept);
+            const res = await runPdfPageTransform(body, page, dpi, transformRequest, accept, request.signal);
+            if (res.status === 503) {
+                set.headers["Retry-After"] = res.headers.get("retry-after") || "2";
+                const message = await res.text();
+                recordMediaTransformMetric({ kind: "pdf", outcome: "error", status: 503, durationMs: 0 });
+                return status(503, { message: message || "Media processing queue saturated", code: "503" });
+            }
             if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
                 const message = await res.text();
+                recordMediaTransformMetric({ kind: "pdf", outcome: "error", status: res.status, durationMs: 0 });
                 return status(res.status, {
                     message: message || "PDF processing error",
                     code: classifyPdfProcessingErrorCode(message, res.status),
@@ -934,9 +955,16 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         try {
             const accept = request.headers.get("accept") || undefined;
             const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
-            const res = await runPdfPagesTransform(body, pagesSpec, dpi, transformRequest, accept);
+            const res = await runPdfPagesTransform(body, pagesSpec, dpi, transformRequest, accept, request.signal);
+            if (res.status === 503) {
+                set.headers["Retry-After"] = res.headers.get("retry-after") || "2";
+                const message = await res.text();
+                recordMediaTransformMetric({ kind: "pdf", outcome: "error", status: 503, durationMs: 0 });
+                return status(503, { message: message || "Media processing queue saturated", code: "503" });
+            }
             if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
                 const message = await res.text();
+                recordMediaTransformMetric({ kind: "pdf", outcome: "error", status: res.status, durationMs: 0 });
                 return status(res.status, {
                     message: message || "PDF processing error",
                     code: classifyPdfProcessingErrorCode(message, res.status),
@@ -968,9 +996,16 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         if (!(body instanceof Uint8Array)) return body;
         try {
             const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "video/mp4";
-            const res = await runVideoMetaTransform(body, sourceContentType);
+            const res = await runVideoMetaTransform(body, sourceContentType, request.signal);
+            if (res.status === 503) {
+                set.headers["Retry-After"] = res.headers.get("retry-after") || "2";
+                const message = await res.text();
+                recordMediaTransformMetric({ kind: "video", outcome: "error", status: 503, durationMs: 0 });
+                return status(503, { message: message || "Media processing queue saturated", code: "503" });
+            }
             if (res.status === 400 || res.status === 422) {
                 const message = await res.text();
+                recordMediaTransformMetric({ kind: "video", outcome: "error", status: res.status, durationMs: 0 });
                 return status(res.status, { message: message || "Video processing error", code: String(res.status) });
             }
             if (!res.ok) {
@@ -1013,9 +1048,16 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
             const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "video/mp4";
             const accept = request.headers.get("accept") || undefined;
             const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
-            const res = await runVideoFrameTransform(body, sourceContentType, second, transformRequest, accept);
+            const res = await runVideoFrameTransform(body, sourceContentType, second, transformRequest, accept, request.signal);
+            if (res.status === 503) {
+                set.headers["Retry-After"] = res.headers.get("retry-after") || "2";
+                const message = await res.text();
+                recordMediaTransformMetric({ kind: "video", outcome: "error", status: 503, durationMs: 0 });
+                return status(503, { message: message || "Media processing queue saturated", code: "503" });
+            }
             if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
                 const message = await res.text();
+                recordMediaTransformMetric({ kind: "video", outcome: "error", status: res.status, durationMs: 0 });
                 return status(res.status, { message: message || "Video processing error", code: String(res.status) });
             }
             if (!res.ok) {
@@ -1063,9 +1105,16 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
             const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "video/mp4";
             const accept = request.headers.get("accept") || undefined;
             const transformRequest = buildImageTransformRequest(imageQuery, "standard", accept);
-            const res = await runVideoFramesTransform(body, sourceContentType, secondsSpec, transformRequest, accept);
+            const res = await runVideoFramesTransform(body, sourceContentType, secondsSpec, transformRequest, accept, request.signal);
+            if (res.status === 503) {
+                set.headers["Retry-After"] = res.headers.get("retry-after") || "2";
+                const message = await res.text();
+                recordMediaTransformMetric({ kind: "video", outcome: "error", status: 503, durationMs: 0 });
+                return status(503, { message: message || "Media processing queue saturated", code: "503" });
+            }
             if (res.status === 400 || res.status === 413 || res.status === 415 || res.status === 422) {
                 const message = await res.text();
+                recordMediaTransformMetric({ kind: "video", outcome: "error", status: res.status, durationMs: 0 });
                 return status(res.status, { message: message || "Video processing error", code: String(res.status) });
             }
             if (!res.ok) {

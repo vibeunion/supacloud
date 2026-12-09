@@ -1,0 +1,132 @@
+name: Media Tools Optional Bundle Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/build_supacloud_media_tools.sh
+      - scripts/install_supacloud_media_tools.sh
+      - .github/workflows/media-tools-release.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/build_supacloud_media_tools.sh
+      - scripts/install_supacloud_media_tools.sh
+      - .github/workflows/media-tools-release.yml
+  workflow_dispatch:
+    inputs:
+      upload_release_tag:
+        description: Existing GitHub Release tag to attach optional media-tools bundles; leave blank for artifact-only validation
+        required: false
+        default: ""
+        type: string
+      ffmpeg_version:
+        description: FFmpeg source version for static binary build
+        required: false
+        default: "7.1.1"
+        type: string
+      pdfium_tag:
+        description: bblanchon/pdfium-binaries release tag (or 'latest')
+        required: false
+        default: "latest"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-tools-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-media-tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build static supacloud-media-tools bundle
+        env:
+          OUT_DIR: ${{ github.workspace }}/release-assets
+          TARGET_ARCH: ${{ matrix.arch }}
+          FFMPEG_VERSION: ${{ inputs.ffmpeg_version || '7.1.1' }}
+          PDFIUM_TAG: ${{ inputs.pdfium_tag || 'latest' }}
+        run: bash scripts/build_supacloud_media_tools.sh
+
+      - name: Verify installed media-tools bundle and smoke test binaries
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          BUNDLE="${{ github.workspace }}/release-assets/supacloud-media-tools-linux-${ARCH}.tar.gz"
+          EXPECTED="$(awk '{print $1}' "${BUNDLE}.sha256" | head -n1)"
+          SMOKE_DIR="/tmp/supacloud-media-tools-smoke"
+          rm -rf "$SMOKE_DIR"
+
+          PREBUILT_BUNDLE="$BUNDLE" \
+          EXPECTED_SHA256="$EXPECTED" \
+          SUPACLOUD_MEDIA_TOOLS_DIR="$SMOKE_DIR" \
+          LINK_USR_LOCAL_BIN=false \
+          INSTALL_FONT_LINK=false \
+          CONFIGURE_SYSTEMD_ENV=false \
+            bash scripts/install_supacloud_media_tools.sh
+
+          for bin in "${SMOKE_DIR}/bin/ffmpeg" "${SMOKE_DIR}/bin/ffprobe"; do
+            if readelf -l "$bin" | grep -q INTERP; then
+              echo "ERROR: ${bin} is not statically linked" >&2
+              exit 1
+            fi
+          done
+
+          "${SMOKE_DIR}/bin/ffmpeg" -protocols | grep -qw https
+          "${SMOKE_DIR}/bin/ffmpeg" -y -f lavfi -i color=c=blue:s=32x32:d=1 -f lavfi -i sine=frequency=440:duration=1 \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac /tmp/smoke.mp4
+          "${SMOKE_DIR}/bin/ffprobe" -v quiet -print_format json -show_format -show_streams /tmp/smoke.mp4 | grep -q '"codec_name": "h264"'
+          "${SMOKE_DIR}/bin/ffmpeg" -y -i /tmp/smoke.mp4 -vframes 1 /tmp/smoke.webp
+          "${SMOKE_DIR}/bin/ffmpeg" -y -i /tmp/smoke.mp4 -vn -c:a libmp3lame /tmp/smoke.mp3
+          "${SMOKE_DIR}/bin/ffmpeg" -y -i /tmp/smoke.mp4 -vn -c:a libopus /tmp/smoke.ogg
+          test -s /tmp/smoke.webp
+          test -s /tmp/smoke.mp3
+          test -s /tmp/smoke.ogg
+
+          python3 -c 'import ctypes; lib = ctypes.CDLL("/tmp/supacloud-media-tools-smoke/lib/libpdfium.so"); lib.FPDF_InitLibrary(); print("pdfium loaded cleanly")'
+          test -s "${SMOKE_DIR}/fonts/NotoSansCJKsc-Regular.otf"
+          cat "${SMOKE_DIR}/MANIFEST.json"
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supacloud-media-tools-linux-${{ matrix.arch }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish-release-assets:
+    needs: build-media-tools
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.upload_release_tag != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: supacloud-media-tools-linux-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Upload to existing GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.upload_release_tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber

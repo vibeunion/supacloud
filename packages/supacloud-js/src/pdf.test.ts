@@ -280,4 +280,49 @@ describe("SupaCloudPdfClient", () => {
 
     await expect(failing.getObjectMeta("private", "a.pdf")).rejects.toBeInstanceOf(SupaCloudApiError);
   });
+
+  test("creates single-page and document-scoped signed PDF URLs", async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const client = new SupaCloudPdfClient({
+      managementApiUrl: "https://api.example.com",
+      storageBaseUrl: "https://proj1.api.example.com",
+      projectRef: "proj1",
+      getAccessToken: () => "jwt-sign",
+      transport: async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        requests.push({ url: String(input), body });
+        if (body.scope === "pdf") {
+          return new Response(JSON.stringify({
+            signedURL: "/render/pdf/sign/private-docs/book.pdf?token=doc_tok&expiresAt=1900000200&scope=pdf&dpi=150&format=webp&maxWidth=1024",
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({
+          signedURL: "/render/pdf/sign/private-docs/book.pdf?token=page_tok&expiresAt=1900000100&page=2&format=webp",
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+    });
+
+    const single = await client.createSignedPageUrl("private-docs", "book.pdf", 60, { page: 2, format: "webp" });
+    expect(single.signedUrl).toBe(
+      "https://proj1.api.example.com/storage/v1/render/pdf/sign/private-docs/book.pdf?token=page_tok&expiresAt=1900000100&page=2&format=webp",
+    );
+    expect(single.expiresAt).toBe(1900000100);
+    expect(requests[0]?.body.renderType).toBe("pdf");
+
+    const doc = await client.createSignedDocumentUrls("private-docs", "book.pdf", 120, {
+      dpi: 150,
+      format: "webp",
+      maxWidth: 1024,
+    });
+    expect(doc.token).toBe("doc_tok");
+    expect(doc.getPageUrl(5)).toBe(
+      "https://proj1.api.example.com/storage/v1/render/pdf/sign/private-docs/book.pdf?page=5&dpi=150&format=webp&maxWidth=1024&token=doc_tok&expiresAt=1900000200&scope=pdf",
+    );
+    expect(doc.getPagesUrl("1-4")).toBe(
+      "https://proj1.api.example.com/storage/v1/render/pdf/pages/sign/private-docs/book.pdf?dpi=150&format=webp&maxWidth=1024&pages=1-4&token=doc_tok&expiresAt=1900000200&scope=pdf",
+    );
+    expect(doc.getMetaUrl()).toBe(
+      "https://proj1.api.example.com/storage/v1/render/pdf/meta/sign/private-docs/book.pdf?token=doc_tok&expiresAt=1900000200&scope=pdf",
+    );
+  });
 });

@@ -17,9 +17,11 @@ use crate::engine::{process_image, MAX_PAYLOAD_BYTES};
 use crate::error::{engine_headers, GatewayError, ENGINE_NAME, ENGINE_VERSION};
 use crate::imgproxy::handler::{handle_imgproxy_request, GatewayState};
 use crate::media::{
-    detect_media_kind, inspect_pdf, inspect_video, parse_pdf_pages_spec, parse_video_seconds_spec,
-    probe_media_environment, render_pdf_page_with_meta, render_pdf_page_with_options,
-    render_pdf_pages, render_video_frame_with_meta, render_video_frames, MediaKind, VideoMetadata,
+    detect_media_kind, fetch_internal_source_bytes, inspect_pdf, inspect_video, inspect_video_url,
+    parse_pdf_pages_spec, parse_video_seconds_spec, probe_media_environment,
+    render_pdf_page_with_meta, render_pdf_page_with_options, render_pdf_pages,
+    render_video_frame_from_url, render_video_frame_with_meta, render_video_frames,
+    render_video_frames_from_url, validate_internal_media_url, MediaKind, VideoMetadata,
     MAX_BATCH_PDF_PAGES, MAX_BATCH_VIDEO_FRAMES, MAX_MEDIA_OUTPUT_BYTES,
 };
 use crate::parser::parse_path;
@@ -158,19 +160,49 @@ async fn maybe_transform_rendered_frame(
     Ok((processed.bytes, processed.content_type, negotiated))
 }
 
+fn extract_source_url_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-supacloud-source-url")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+async fn resolve_pdf_source_bytes(
+    state: &GatewayState,
+    req_headers: &HeaderMap,
+    body: Bytes,
+) -> Result<Vec<u8>, GatewayError> {
+    if !body.is_empty() {
+        if body.len() > MAX_PAYLOAD_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Payload exceeds 64 MiB limit",
+            ));
+        }
+        return Ok(body.to_vec());
+    }
+    if let Some(source_url) = extract_source_url_header(req_headers) {
+        let (fetched, _) = fetch_internal_source_bytes(
+            source_url,
+            state.config.internal_source_max_bytes,
+            state.config.media_process_timeout_ms,
+        )
+        .await?;
+        if fetched.is_empty() {
+            return Err(GatewayError::bad_request("Empty PDF payload"));
+        }
+        return Ok(fetched);
+    }
+    Err(GatewayError::bad_request("Empty PDF payload"))
+}
+
 async fn media_pdf_meta_handler(
     State(state): State<Arc<GatewayState>>,
+    req_headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, GatewayError> {
-    if body.is_empty() {
-        return Err(GatewayError::bad_request("Empty PDF payload"));
-    }
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(GatewayError::payload_too_large(
-            "Payload exceeds 64 MiB limit",
-        ));
-    }
-    let meta = inspect_pdf(body.to_vec(), &state.config, &state.media_semaphore).await?;
+    let pdf_bytes = resolve_pdf_source_bytes(&state, &req_headers, body).await?;
+    let meta = inspect_pdf(pdf_bytes, &state.config, &state.media_semaphore).await?;
     let json = serde_json::to_vec(&meta).map_err(|err| GatewayError::internal(err.to_string()))?;
     let mut headers = engine_headers();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -194,16 +226,9 @@ async fn media_pdf_page_handler(
             "PDF page and dpi must be valid positive integers",
         ));
     }
-    if body.is_empty() {
-        return Err(GatewayError::bad_request("Empty PDF payload"));
-    }
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(GatewayError::payload_too_large(
-            "Payload exceeds 64 MiB limit",
-        ));
-    }
+    let pdf_bytes = resolve_pdf_source_bytes(&state, &req_headers, body).await?;
     let rendered = render_pdf_page_with_meta(
-        body.to_vec(),
+        pdf_bytes,
         page as u32,
         dpi as u32,
         &state.config,
@@ -242,17 +267,10 @@ async fn media_pdf_pages_handler(
         ));
     }
     let pages = parse_pdf_pages_spec(&query.pages, MAX_BATCH_PDF_PAGES)?;
-    if body.is_empty() {
-        return Err(GatewayError::bad_request("Empty PDF payload"));
-    }
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(GatewayError::payload_too_large(
-            "Payload exceeds 64 MiB limit",
-        ));
-    }
+    let pdf_bytes = resolve_pdf_source_bytes(&state, &req_headers, body).await?;
 
     let rendered = render_pdf_pages(
-        body.to_vec(),
+        pdf_bytes,
         &pages,
         dpi as u32,
         &state.config,
@@ -317,17 +335,21 @@ fn attach_video_meta_headers(headers: &mut HeaderMap, meta: Option<&VideoMetadat
 
 async fn media_video_meta_handler(
     State(state): State<Arc<GatewayState>>,
+    req_headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, GatewayError> {
-    if body.is_empty() {
+    let meta = if !body.is_empty() {
+        if body.len() > MAX_PAYLOAD_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Payload exceeds 64 MiB limit",
+            ));
+        }
+        inspect_video(&body, &state.config, &state.media_semaphore).await?
+    } else if let Some(source_url) = extract_source_url_header(&req_headers) {
+        inspect_video_url(source_url, &state.config, &state.media_semaphore).await?
+    } else {
         return Err(GatewayError::bad_request("Empty video payload"));
-    }
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(GatewayError::payload_too_large(
-            "Payload exceeds 64 MiB limit",
-        ));
-    }
-    let meta = inspect_video(&body, &state.config, &state.media_semaphore).await?;
+    };
     let json = serde_json::to_vec(&meta).map_err(|err| GatewayError::internal(err.to_string()))?;
     let mut headers = engine_headers();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -348,16 +370,19 @@ async fn media_video_frame_handler(
             "second must be a non-negative number",
         ));
     }
-    if body.is_empty() {
+    let rendered = if !body.is_empty() {
+        if body.len() > MAX_PAYLOAD_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Payload exceeds 64 MiB limit",
+            ));
+        }
+        render_video_frame_with_meta(&body, second, &state.config, &state.media_semaphore).await?
+    } else if let Some(source_url) = extract_source_url_header(&req_headers) {
+        render_video_frame_from_url(source_url, second, &state.config, &state.media_semaphore)
+            .await?
+    } else {
         return Err(GatewayError::bad_request("Empty video payload"));
-    }
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(GatewayError::payload_too_large(
-            "Payload exceeds 64 MiB limit",
-        ));
-    }
-    let rendered =
-        render_video_frame_with_meta(&body, second, &state.config, &state.media_semaphore).await?;
+    };
     let (bytes, content_type, negotiated) =
         maybe_transform_rendered_frame(rendered.png, &req_headers, &state).await?;
 
@@ -381,17 +406,19 @@ async fn media_video_frames_handler(
     body: Bytes,
 ) -> Result<Response, GatewayError> {
     let seconds = parse_video_seconds_spec(&query.seconds, MAX_BATCH_VIDEO_FRAMES)?;
-    if body.is_empty() {
+    let rendered = if !body.is_empty() {
+        if body.len() > MAX_PAYLOAD_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Payload exceeds 64 MiB limit",
+            ));
+        }
+        render_video_frames(&body, &seconds, &state.config, &state.media_semaphore).await?
+    } else if let Some(source_url) = extract_source_url_header(&req_headers) {
+        render_video_frames_from_url(source_url, &seconds, &state.config, &state.media_semaphore)
+            .await?
+    } else {
         return Err(GatewayError::bad_request("Empty video payload"));
-    }
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(GatewayError::payload_too_large(
-            "Payload exceeds 64 MiB limit",
-        ));
-    }
-
-    let rendered =
-        render_video_frames(&body, &seconds, &state.config, &state.media_semaphore).await?;
+    };
 
     let mut total_bytes = 0usize;
     let mut batch_content_type = "image/png";
@@ -456,15 +483,6 @@ async fn handle_thumbor_post(
     req_headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, GatewayError> {
-    if body.is_empty() {
-        return Err(GatewayError::bad_request("Empty image payload"));
-    }
-    if body.len() > MAX_PAYLOAD_BYTES {
-        return Err(GatewayError::payload_too_large(
-            "Payload exceeds 64 MiB limit",
-        ));
-    }
-
     let mut options = parse_path(path);
     let negotiated_format = options.format.is_none();
     if negotiated_format {
@@ -504,37 +522,105 @@ async fn handle_thumbor_post(
         None
     };
 
-    let content_type = req_headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
-    let media_kind = detect_media_kind(&body, None, content_type);
+    let mut content_type = req_headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let source_url_header = extract_source_url_header(&req_headers).map(str::to_string);
+
+    let (source_bytes, media_kind, from_video_url) = if !body.is_empty() {
+        if body.len() > MAX_PAYLOAD_BYTES {
+            return Err(GatewayError::payload_too_large(
+                "Payload exceeds 64 MiB limit",
+            ));
+        }
+        let kind = detect_media_kind(&body, None, content_type.as_deref());
+        (Some(body.to_vec()), kind, None)
+    } else if let Some(source_url) = source_url_header {
+        let validated = validate_internal_media_url(&source_url)?;
+        if content_type
+            .as_deref()
+            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("video/"))
+        {
+            (None, Some(MediaKind::Video), Some(validated))
+        } else {
+            let (fetched, upstream_ct) = fetch_internal_source_bytes(
+                &validated,
+                state.config.internal_source_max_bytes,
+                state.config.media_process_timeout_ms,
+            )
+            .await?;
+            if fetched.is_empty() {
+                return Err(GatewayError::bad_request("Empty image payload"));
+            }
+            if content_type.is_none() {
+                content_type = upstream_ct;
+            }
+            let kind = detect_media_kind(&fetched, None, content_type.as_deref());
+            (Some(fetched), kind, None)
+        }
+    } else {
+        return Err(GatewayError::bad_request("Empty image payload"));
+    };
+
     let mut pdf_page_count: Option<u32> = None;
     let mut video_meta: Option<VideoMetadata> = None;
 
     let raw = if media_kind == Some(MediaKind::Video) {
-        if options.is_meta {
-            let meta = inspect_video(&body, &state.config, &state.media_semaphore).await?;
-            let json = serde_json::to_vec_pretty(&meta)
-                .map_err(|err| GatewayError::internal(err.to_string()))?;
-            let mut headers = engine_headers();
-            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            headers.insert(
-                CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
-            );
-            attach_video_meta_headers(&mut headers, Some(&meta));
-            return Ok((StatusCode::OK, headers, json).into_response());
+        if let Some(video_url) = from_video_url {
+            if options.is_meta {
+                let meta =
+                    inspect_video_url(&video_url, &state.config, &state.media_semaphore).await?;
+                let json = serde_json::to_vec_pretty(&meta)
+                    .map_err(|err| GatewayError::internal(err.to_string()))?;
+                let mut headers = engine_headers();
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                headers.insert(
+                    CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
+                );
+                attach_video_meta_headers(&mut headers, Some(&meta));
+                return Ok((StatusCode::OK, headers, json).into_response());
+            }
+            let rendered = render_video_frame_from_url(
+                &video_url,
+                options.video_second.unwrap_or(0.0),
+                &state.config,
+                &state.media_semaphore,
+            )
+            .await?;
+            video_meta = rendered.meta;
+            rendered.png
+        } else {
+            let body_bytes = source_bytes.unwrap_or_default();
+            if options.is_meta {
+                let meta =
+                    inspect_video(&body_bytes, &state.config, &state.media_semaphore).await?;
+                let json = serde_json::to_vec_pretty(&meta)
+                    .map_err(|err| GatewayError::internal(err.to_string()))?;
+                let mut headers = engine_headers();
+                headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                headers.insert(
+                    CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=3600, stale-while-revalidate=86400"),
+                );
+                attach_video_meta_headers(&mut headers, Some(&meta));
+                return Ok((StatusCode::OK, headers, json).into_response());
+            }
+            let rendered = render_video_frame_with_meta(
+                &body_bytes,
+                options.video_second.unwrap_or(0.0),
+                &state.config,
+                &state.media_semaphore,
+            )
+            .await?;
+            video_meta = rendered.meta;
+            rendered.png
         }
-        let rendered = render_video_frame_with_meta(
-            &body,
-            options.video_second.unwrap_or(0.0),
-            &state.config,
-            &state.media_semaphore,
-        )
-        .await?;
-        video_meta = rendered.meta;
-        rendered.png
     } else if media_kind == Some(MediaKind::Pdf) {
+        let body_bytes = source_bytes.unwrap_or_default();
         if options.is_meta {
-            let meta = inspect_pdf(body.to_vec(), &state.config, &state.media_semaphore).await?;
+            let meta = inspect_pdf(body_bytes, &state.config, &state.media_semaphore).await?;
             let json = serde_json::to_vec_pretty(&serde_json::json!({
                 "format": "pdf",
                 "mime_type": "application/pdf",
@@ -557,7 +643,7 @@ async fn handle_thumbor_post(
             .and_then(|v| v.to_str().ok())
             == Some("1");
         let rendered = render_pdf_page_with_options(
-            body.to_vec(),
+            body_bytes,
             options.page.saturating_add(1),
             options.pdf_dpi.unwrap_or(150),
             !skip_page_count,
@@ -569,7 +655,7 @@ async fn handle_thumbor_post(
         options.page = 0;
         rendered.png
     } else {
-        body.to_vec()
+        source_bytes.unwrap_or_default()
     };
 
     let processed = tokio::task::spawn_blocking(move || {
@@ -670,5 +756,26 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(over_limit.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn media_handlers_reject_non_http_source_url() {
+        let state = Arc::new(GatewayState::from_config(ImgproxyConfig::default()).expect("state"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-supacloud-source-url"),
+            HeaderValue::from_static("file:///etc/passwd"),
+        );
+
+        let err_video =
+            media_video_meta_handler(State(state.clone()), headers.clone(), Bytes::new())
+                .await
+                .unwrap_err();
+        assert_eq!(err_video.status, StatusCode::BAD_REQUEST);
+
+        let err_thumbor = handle_thumbor_post(state, "/fit-in/320x0/", headers, Bytes::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err_thumbor.status, StatusCode::BAD_REQUEST);
     }
 }

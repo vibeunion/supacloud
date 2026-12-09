@@ -1690,12 +1690,30 @@ export class CaddyGatewayProvider implements GatewayProvider {
                             "/render/image/info/public/*",
                             "/storage/v1/render/pdf/public/*",
                             "/render/pdf/public/*",
+                            "/storage/v1/render/pdf/meta/public/*",
+                            "/render/pdf/meta/public/*",
                             "/storage/v1/render/video/frame/public/*",
                             "/render/video/frame/public/*",
+                            "/storage/v1/render/video/meta/public/*",
+                            "/render/video/meta/public/*",
                         ] }],
                         handle: [this.makePublicImageCacheHandler(), cachedProxy],
                         terminal: true,
                     },
+                    ...(opts.rateLimit ? [{
+                        match: [{ path: [
+                            "/storage/v1/render/pdf/*",
+                            "/render/pdf/*",
+                            "/storage/v1/render/video/*",
+                            "/render/video/*",
+                        ] }],
+                        handle: [this.makeRateLimitHandler(opts.projectRef, {
+                            second: Math.min(opts.rateLimit.second, 20),
+                            minute: Math.min(opts.rateLimit.minute, 300),
+                            hour: Math.min(opts.rateLimit.hour, 5000),
+                        }, "media_heavy"), proxy],
+                        terminal: true,
+                    }] : []),
                 ],
             });
         }

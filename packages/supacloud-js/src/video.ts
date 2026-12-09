@@ -396,4 +396,102 @@ export class SupaCloudVideoClient {
       })),
     };
   }
+
+  async createSignedFrameUrl(
+    bucket: string,
+    path: string,
+    expiresIn: number,
+    options: SupaCloudVideoFrameOptions & SupaCloudVideoRequestOptions = {},
+  ): Promise<{ signedUrl: string; expiresAt: number }> {
+    options.signal?.throwIfAborted();
+    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    const headers = await this.resolveAuthHeaders(true);
+    headers["content-type"] = "application/json";
+    const { signal, transport: _t, ...frameOptions } = options;
+    const response = await transport(
+      `${this.storageBaseUrl}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${encodeObjectPath(path)}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          expiresIn,
+          renderType: "video_frame",
+          transform: Object.fromEntries(buildVideoFrameQuery(frameOptions).entries()),
+        }),
+        signal,
+      },
+    );
+    if (!response.ok) {
+      await this.throwResponseError(response, "Signed video frame URL creation failed");
+    }
+    const payload = (await response.json()) as { signedURL: string };
+    const signedUrl = payload.signedURL.startsWith("http")
+      ? payload.signedURL
+      : `${this.storageBaseUrl}/storage/v1${payload.signedURL}`;
+    const parsed = new URL(signedUrl);
+    return {
+      signedUrl,
+      expiresAt: Number(parsed.searchParams.get("expiresAt") ?? Math.floor(Date.now() / 1000) + expiresIn),
+    };
+  }
+
+  async createSignedVideoUrls(
+    bucket: string,
+    path: string,
+    expiresIn: number,
+    options: Omit<SupaCloudVideoFrameOptions, "second"> & SupaCloudVideoRequestOptions = {},
+  ): Promise<{
+    token: string;
+    expiresAt: number;
+    getFrameUrl: (second: number) => string;
+    getMetaUrl: () => string;
+  }> {
+    options.signal?.throwIfAborted();
+    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    const headers = await this.resolveAuthHeaders(true);
+    headers["content-type"] = "application/json";
+    const { signal, transport: _t, ...frameOptions } = options;
+    const response = await transport(
+      `${this.storageBaseUrl}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${encodeObjectPath(path)}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          expiresIn,
+          renderType: "video_frame",
+          scope: "video",
+          transform: Object.fromEntries(buildVideoFrameQuery(frameOptions).entries()),
+        }),
+        signal,
+      },
+    );
+    if (!response.ok) {
+      await this.throwResponseError(response, "Scoped video signed URL creation failed");
+    }
+    const payload = (await response.json()) as { signedURL: string };
+    const signedUrl = payload.signedURL.startsWith("http")
+      ? payload.signedURL
+      : `${this.storageBaseUrl}/storage/v1${payload.signedURL}`;
+    const parsed = new URL(signedUrl);
+    const token = parsed.searchParams.get("token") ?? "";
+    const expiresAt = Number(parsed.searchParams.get("expiresAt") ?? Math.floor(Date.now() / 1000) + expiresIn);
+    const encodedBucket = encodeURIComponent(bucket);
+    const encodedPath = encodeObjectPath(path);
+
+    return {
+      token,
+      expiresAt,
+      getFrameUrl: (second: number) => {
+        const params = buildVideoFrameQuery({ ...frameOptions, second });
+        params.set("token", token);
+        params.set("expiresAt", String(expiresAt));
+        params.set("scope", "video");
+        return `${this.storageBaseUrl}/storage/v1/render/video/frame/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
+      },
+      getMetaUrl: () => {
+        const params = new URLSearchParams({ token, expiresAt: String(expiresAt), scope: "video" });
+        return `${this.storageBaseUrl}/storage/v1/render/video/meta/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
+      },
+    };
+  }
 }

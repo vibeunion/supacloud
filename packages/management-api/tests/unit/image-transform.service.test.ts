@@ -1,10 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
     assertSupportedImageTransform,
     buildImageTransformRequest,
     classifyPdfProcessingErrorCode,
     ImageTransformRequestError,
     parsePdfPagesSpec,
+    resolveImageTransformUrlMaxBytes,
+    resolveTransformSnapBuckets,
+    runImageTransformFromUrl,
+    runVideoFrameFromUrl,
+    snapDimension,
 } from "../../src/services/image-transform.service";
 
 describe("image transform request", () => {
@@ -150,5 +155,72 @@ describe("image transform request", () => {
         expect(() => parsePdfPagesSpec("", 20)).toThrow(/required/i);
         expect(() => parsePdfPagesSpec("4-2", 20)).toThrow(/invalid pdf page range/i);
         expect(() => parsePdfPagesSpec("1-21", 20)).toThrow(/at most 20/i);
+    });
+
+    test("snaps widths when SUPACLOUD_IMAGE_TRANSFORM_SNAP_WIDTHS is set and accepts configurable > 64 MiB limit", () => {
+        expect(resolveTransformSnapBuckets("320, 640, 1024")).toEqual([320, 640, 1024]);
+        expect(snapDimension(400, [320, 640, 1024])).toBe(640);
+        expect(snapDimension(2000, [320, 640, 1024])).toBe(1024);
+
+        const prevSnap = process.env.SUPACLOUD_IMAGE_TRANSFORM_SNAP_WIDTHS;
+        try {
+            process.env.SUPACLOUD_IMAGE_TRANSFORM_SNAP_WIDTHS = "320,640,1024";
+            const snapped = buildImageTransformRequest({ maxWidth: 480, format: "webp" });
+            expect(snapped.path).toContain("/fit-in/640x0/");
+        } finally {
+            if (prevSnap === undefined) delete process.env.SUPACLOUD_IMAGE_TRANSFORM_SNAP_WIDTHS;
+            else process.env.SUPACLOUD_IMAGE_TRANSFORM_SNAP_WIDTHS = prevSnap;
+        }
+
+        expect(resolveImageTransformUrlMaxBytes(String(512 * 1024 * 1024))).toBe(512 * 1024 * 1024);
+        expect(resolveImageTransformUrlMaxBytes(String(3 * 1024 * 1024 * 1024))).toBe(256 * 1024 * 1024);
+    });
+
+    test("URL-backed media transform helpers send X-SupaCloud-Source-Url and respect AbortSignal", async () => {
+        const calls: Array<{ url: string; headers: Headers; hasBody: boolean }> = [];
+        const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+            calls.push({
+                url: String(input),
+                headers: new Headers(init?.headers),
+                hasBody: init?.body !== undefined,
+            });
+            return new Response(new Uint8Array([1, 2, 3]), {
+                status: 200,
+                headers: { "Content-Type": "image/webp" },
+            });
+        });
+        try {
+            const imgRes = await runImageTransformFromUrl(
+                { maxWidth: 800, format: "webp" },
+                "https://internal.s3.local/big-photo.jpg?sig=1",
+                "image/jpeg",
+            );
+            expect(imgRes.response.status).toBe(200);
+            expect(calls[0]?.headers.get("x-supacloud-source-url")).toBe("https://internal.s3.local/big-photo.jpg?sig=1");
+            expect(calls[0]?.hasBody).toBe(false);
+
+            const req = buildImageTransformRequest({ format: "webp" });
+            const vidRes = await runVideoFrameFromUrl(
+                "https://internal.s3.local/movie.mp4?sig=2",
+                3.5,
+                req,
+                "image/webp",
+            );
+            expect(vidRes.status).toBe(200);
+            expect(calls[1]?.url).toContain("/media/video/frame?second=3.5");
+            expect(calls[1]?.headers.get("x-supacloud-source-url")).toBe("https://internal.s3.local/movie.mp4?sig=2");
+
+            const aborted = new AbortController();
+            aborted.abort();
+            fetchSpy.mockImplementationOnce(async (_input, init) => {
+                if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+                return new Response("ok");
+            });
+            await expect(
+                runVideoFrameFromUrl("https://internal.s3.local/movie.mp4", 0, req, "image/webp", aborted.signal),
+            ).rejects.toThrow();
+        } finally {
+            fetchSpy.mockRestore();
+        }
     });
 });

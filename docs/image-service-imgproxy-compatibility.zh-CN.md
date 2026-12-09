@@ -404,9 +404,18 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
   - `POST /v1/storage/:ref/transform/video/frame?second=1.5&format=webp`（非兼容原生路由默认输出 `webp`，显式支持 `format=png|jpeg|avif`）
   - `POST /v1/storage/:ref/transform/video/frames?seconds=0,1.5,3&maxWidth=640&format=webp`（单次解析视频批量截取最多 20 帧，底层对应 `image-gateway` `POST /media/video/frames`）
 - **SDK 封装**：`@supacloud/js` 提供强类型：
-  - `client.pdf`（`SupaCloudPdfClient`，含 `getPublicPageUrl` / `getAuthenticatedPageUrl` / `getSignedPageUrl` / `renderObjectPage` / `renderObjectPages` / `getObjectMeta` / `inspectBytes` / `renderBytesPage` / `renderBytesPages`）
-  - `client.images`（`SupaCloudImagesClient`，含 `getObjectRenderUrl` / `getObjectInfoUrl` / `getSignedRenderUrl` / `getObjectInfo` / `renderObject` / `transformBytes`）
-  - `client.video`（`SupaCloudVideoClient`，含 `getObjectMetaUrl` / `getObjectFrameUrl` / `getSignedFrameUrl` / `getObjectMeta` / `renderObjectFrame` / `inspectBytes` / `extractBytesFrame` / `extractBytesFrames`）
+  - `client.pdf`（`SupaCloudPdfClient`，含 `getPublicPageUrl` / `getAuthenticatedPageUrl` / `getSignedPageUrl` / `createSignedPageUrl` / `createSignedDocumentUrls` / `renderObjectPage` / `renderObjectPages` / `getObjectMeta` / `inspectBytes` / `renderBytesPage` / `renderBytesPages`）
+  - `client.images`（`SupaCloudImagesClient`，含 `getObjectRenderUrl` / `getObjectInfoUrl` / `getSignedRenderUrl` / `createSignedRenderUrl` / `getObjectInfo` / `renderObject` / `transformBytes`）
+  - `client.video`（`SupaCloudVideoClient`，含 `getObjectMetaUrl` / `getObjectFrameUrl` / `getSignedFrameUrl` / `createSignedFrameUrl` / `createSignedVideoUrls` / `getObjectMeta` / `renderObjectFrame` / `inspectBytes` / `extractBytesFrame` / `extractBytesFrames`）
+- **生产级强化特性（大文件、签名作用域、背压、缓存与可观测性）**：
+  - **Scoped & Multi-type Signed URLs**：`POST /object/sign/:bucket/*` 与批量签发 `POST /object/sign/:bucket` 支持 `renderType`（`image` / `pdf` / `pdf_pages` / `pdf_meta` / `video_frame` / `video_meta`）与 `scope`（`pdf` / `video`），私有 PDF/视频浏览器 `<img src>` 一次签发即可翻页/切换时间点，且批量签发同样拦截隔离态（quarantine）对象；配套 `HEAD /render/{pdf,video}/*`。
+  - **超过 64 MiB 大文件直通**：对超过直传阈值的大视频、大图片与大 PDF，Management API 通过内网短时预签名 `X-SupaCloud-Source-Url` 交由 Rust `image-gateway` 拉流或以 `ffmpeg`/`ffprobe` HTTP Range 按需读取，避免 413 与 OOM；视频默认 `-pix_fmt rgb24` 归一化避免 HDR 10-bit 偏灰。
+  - **超大 DOCX/PPTX 与压缩包支持**：`document-ingest.service` 优先读取 ZIP End-of-Central-Directory (EOCD) 并支持对超限 `.docx`/`.pptx` 使用 HTTP Range 按需提取 XML 文本（跳过超大内置媒体目录，并兼容 Word/PowerPoint Data Descriptor）；`inspectZipBomb` 优先按 EOCD 精确解析并将默认上限提高到 2 GiB，同时保留高低压缩比炸弹检测。
+  - **排队背压与请求取消**：`image-gateway` 获取媒体信号量支持 `IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS`（默认 5000ms），饱和时返回 `503 Service Unavailable` + `Retry-After`；Management API 透传 `request.signal` 并在公共缓存路由补齐 `/render/{pdf,video}/meta/public/*` 与独立限流；可选 `SUPACLOUD_IMAGE_TRANSFORM_SNAP_WIDTHS`（档位吸附）与 `SUPACLOUD_TRANSFORM_L2_CACHE_ENABLED`（对象存储二级缓存），并将 `supacloud_media_transform_*` 指标接入 Prometheus `/metrics`。
+  - **宿主机验收自检**：`scripts/verify_platform_multirole_host.sh` 新增 `ffprobe` / `pdftocairo` / `pdfinfo`、中文字体 `fc-list :lang=zh`（及 `/opt/supacloud/media-tools` 可选运行时包）与 `/healthcheck` `media` 探针校验。
+- **可选免配置媒体运行时包（CI 构建）**：
+  - 支持两种宿主机依赖方案：① `install.sh` 通过发行版包管理器自动安装 `poppler-utils`、`fonts-noto-cjk` 与 `ffmpeg`；② 由 GitHub Actions 工作流 `.github/workflows/media-tools-release.yml`（调用 `scripts/build_supacloud_media_tools.sh`）构建独立的 `supacloud-media-tools-linux-{amd64,arm64}.tar.gz`（内含 Alpine musl 全静态 `ffmpeg` / `ffprobe`、`libpdfium.so` 与 `NotoSansCJKsc-Regular.otf`，无系统动态库依赖）。
+  - 可通过 `scripts/install_supacloud_media_tools.sh` 安装到 `/opt/supacloud/media-tools`（或将 tarball 置于 `dist/` 由 `install.sh` 自动安装）；`supacloud-image`（`crates/image-core` / `crates/image-gateway`）与 `media-security-pipeline.service` 会按“显式环境变量 > `SUPACLOUD_MEDIA_TOOLS_DIR` / `/opt/supacloud/media-tools` > 系统 PATH”自动发现，无需重复手配。
 - **`supacloud-lite` 本地对齐**：本地开发运行时同样提供 `/storage/v1/render/pdf/*`、`/storage/v1/render/video/*` 与 `maxWidth`（不放大原图）变换支持（调用本机 `pdfinfo`/`pdftocairo`/`ffprobe`/`ffmpeg`）。
 
 ## 已知差距

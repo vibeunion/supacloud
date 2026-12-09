@@ -301,4 +301,42 @@ export class SupaCloudImagesClient {
       notModified: false,
     };
   }
+
+  async createSignedRenderUrl(
+    bucket: string,
+    path: string,
+    expiresIn: number,
+    options: Omit<SupaCloudImageTransformOptions, "signal"> & SupaCloudImageRequestOptions = {},
+  ): Promise<{ signedUrl: string; expiresAt: number }> {
+    options.signal?.throwIfAborted();
+    const transport = options.transport ?? this.options.transport ?? globalThis.fetch.bind(globalThis);
+    const headers = await this.resolveAuthHeaders(true);
+    headers["content-type"] = "application/json";
+    const { signal, transport: _t, ...transformOptions } = options;
+    const response = await transport(
+      `${this.storageBaseUrl}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${encodeObjectPath(path)}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          expiresIn,
+          renderType: "image",
+          transform: Object.fromEntries(buildImageTransformQuery(transformOptions).entries()),
+        }),
+        signal,
+      },
+    );
+    if (!response.ok) {
+      await this.throwResponseError(response, "Signed image URL creation failed");
+    }
+    const payload = (await response.json()) as { signedURL: string };
+    const signedUrl = payload.signedURL.startsWith("http")
+      ? payload.signedURL
+      : `${this.storageBaseUrl}/storage/v1${payload.signedURL}`;
+    const parsed = new URL(signedUrl);
+    return {
+      signedUrl,
+      expiresAt: Number(parsed.searchParams.get("expiresAt") ?? Math.floor(Date.now() / 1000) + expiresIn),
+    };
+  }
 }
