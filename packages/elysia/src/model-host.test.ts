@@ -828,6 +828,7 @@ test("createJobSlicePort binds background_job_runs lifecycle with tenant isolati
     enqueueRun: (t: string, a: string, i: { jobName: string; payload: Record<string, unknown> }) => Promise<unknown>;
     advanceRun: (t: string, a: string, i: { id: string; status: "completed"; progress: number; result: Record<string, unknown> }) => Promise<unknown>;
     cancelRun: (t: string, a: string, i: { id: string }) => Promise<unknown>;
+    replayRun?: (t: string, a: string, i: { id: string }) => Promise<unknown>;
   }, i: TInput, tenantId: string, actorId: string) => Promise<unknown>) =>
     class {
       constructor(
@@ -941,14 +942,23 @@ test("createJobSlicePort supports exponential backoff retries, DLQ replay, pgmq 
     },
   });
   const makeJobCmd = <TInput,>(fn: (tx: {
-    enqueueRun: (t: string, a: string, i: never) => Promise<unknown>;
-    advanceRun: (t: string, a: string, i: never) => Promise<unknown>;
-    cancelRun: (t: string, a: string, i: never) => Promise<unknown>;
-    replayRun?: (t: string, a: string, i: never) => Promise<unknown>;
+    enqueueRun: (t: string, a: string, i: TInput) => Promise<unknown>;
+    advanceRun: (t: string, a: string, i: TInput) => Promise<unknown>;
+    cancelRun: (t: string, a: string, i: TInput) => Promise<unknown>;
+    replayRun?: (t: string, a: string, i: TInput) => Promise<unknown>;
   }, i: TInput, t: string, a: string) => Promise<unknown>) =>
     class {
       constructor(
-        private readonly store: { transaction: (run: (s: { transaction: never }) => Promise<unknown>) => Promise<unknown> },
+        private readonly store: {
+          transaction: (run: (s: {
+            transaction: {
+              enqueueRun: (t: string, a: string, i: TInput) => Promise<unknown>;
+              advanceRun: (t: string, a: string, i: TInput) => Promise<unknown>;
+              cancelRun: (t: string, a: string, i: TInput) => Promise<unknown>;
+              replayRun?: (t: string, a: string, i: TInput) => Promise<unknown>;
+            };
+          }) => Promise<unknown>) => Promise<unknown>;
+        },
         private readonly principal: ModelHostPrincipal,
       ) {}
       async execute(identity: CommandIdentity, idempotencyKey: string, input: TInput) {
@@ -980,10 +990,10 @@ test("createJobSlicePort supports exponential backoff retries, DLQ replay, pgmq 
       return `pgmq-${pgmqDispatches.length}`;
     },
     commands: {
-      enqueue: makeJobCmd((tx, i, t, a) => tx.enqueueRun(t, a, i)) as never,
-      advance: makeJobCmd((tx, i, t, a) => tx.advanceRun(t, a, i)) as never,
-      cancel: makeJobCmd((tx, i, t, a) => tx.cancelRun(t, a, i)) as never,
-      replay: makeJobCmd((tx, i, t, a) => tx.replayRun!(t, a, i)) as never,
+      enqueue: makeJobCmd<{ jobName: string; payload: Record<string, unknown> }>((tx, i, t, a) => tx.enqueueRun(t, a, i)) as never,
+      advance: makeJobCmd<{ id: string; status: "completed"; progress: number; result: Record<string, unknown> }>((tx, i, t, a) => tx.advanceRun(t, a, i)) as never,
+      cancel: makeJobCmd<{ id: string }>((tx, i, t, a) => tx.cancelRun(t, a, i)) as never,
+      replay: makeJobCmd<{ id: string }>((tx, i, t, a) => tx.replayRun!(t, a, i)) as never,
     },
   });
 

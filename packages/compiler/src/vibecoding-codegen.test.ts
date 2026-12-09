@@ -545,6 +545,7 @@ test("generateSlicesRegistryFromGraph emits empty no-op and slice registry witho
       },
       {
         name: "reports",
+        className: "ReportsModule",
         file: "features/reports/reports.module.ts",
         line: 1,
         imports: [],
@@ -552,6 +553,7 @@ test("generateSlicesRegistryFromGraph emits empty no-op and slice registry witho
         providers: [],
         controllers: [{
           className: "ReportsController",
+          importPath: "features/reports/reports.module",
           path: "/reports",
           file: "features/reports/reports.module.ts",
           scope: "request",
@@ -595,6 +597,7 @@ test("generateSlicesRegistryFromGraph emits empty no-op and slice registry witho
         jobs: [{
           className: "ReportsJobWorker",
           name: "reports.worker",
+          serviceKey: "reports.worker",
           scope: "job",
         }],
         queries: [],
