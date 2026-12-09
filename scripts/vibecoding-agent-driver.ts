@@ -17,11 +17,27 @@ export interface AdapterCommandSpec {
   readonly shellCmd?: string;
 }
 
+const EXTENDED_STAGE_GUIDANCE: Readonly<Record<string, string>> = {
+  stage01_starter_init: "Initialize project with `governance: \"starter\"` via `app init` and define the initial `Order` ZModel.",
+  stage02_first_slice: "Generate `Order` slice (`app generate --kind slice`); rely on `DecoratedModelCommand` and starter `simpleReads` (`effect: false`) without duplicating decorator metadata.",
+  stage03_day2_schema_diff: "Evolve `zenstack/schema.zmodel` additively and run `app schema-diff --write` (also syncing `SAMPLE_DEFAULTS` in slice tests).",
+  stage04_rls_isolation: "Verify cross-tenant PostgreSQL RLS isolation against embedded Lite HTTP host routes.",
+  stage05_cross_table_tx: "Add `OrderItem` slice and cross-model atomic `tx-command` (`checkout`) rather than writing across feature boundaries.",
+  stage06_storage_callback: "Keep storage callback providers inside the owning feature module; never leak DB/network IO into `src/shared/` (`SC4204`).",
+  stage07_second_feature_import: "Add `Invoice` feature module cleanly and cross-reference other features only via explicit exported ports/contracts.",
+  stage08_async_job_slice: "Scaffold async background worker via `app generate --kind job-slice` and compile cleanly.",
+  stage09_dead_command_prune: "Remove any unregistered/unbound `@Command` classes surfaced by `SC4222` (`app doctor` / `app fix`).",
+  stage10_upgrade_standard_governance: "Upgrade `supacloud.config.ts` from `governance: \"starter\"` to `governance: \"standard\"` and keep `app check` clean.",
+  stage11_default_aspects_and_skip: "Configure built-in/custom `defaultAspects` (`@supacloud/app/aspects`) and explicit audited `skipAspects` (`{ name, reason }`); inspect via `app explain --aspects`.",
+  stage12_hosted_preflight_and_ratchet: "Pass `hosted-compat-preflight`, `SC4207`–`SC4209` architecture boundaries, `SC4214`/`SC4215` client-ZModel RLS/PII safety, Git governance ratchet (`SC4230`–`SC4233`), and strict `tsc --noEmit`.",
+};
+
 /**
  * Generates an actionable, constraint-guarded stage prompt telling an external
  * coding agent which SupaCloud MCP/CLI tools to invoke and which invariants apply.
  */
 export function buildStageAgentPrompt(ctx: StagePromptContext): string {
+  const stageHint = EXTENDED_STAGE_GUIDANCE[ctx.stage];
   const sections: string[] = [
     `# SupaCloud Vibecoding Benchmark Stage: ${ctx.stage}`,
     `Workspace Root: ${ctx.root}`,
@@ -30,11 +46,12 @@ export function buildStageAgentPrompt(ctx: StagePromptContext): string {
     "",
     "## Stage Objective",
     ctx.objective,
+    ...(stageHint ? ["", "## Stage Guidance", `- ${stageHint}`] : []),
     "",
     "## Mandatory Platform Constraints",
     "- Prefer native SupaCloud CLI (`supacloud app ...` / `supacloud mcp`) and MCP tools (`app_generate_slice`, `app_generate_tx_command`, `app_schema_diff`, `app_heal`, `hosted_smoke_check`, `app_graduate`, `preview_check`, `preview_snapshot`) instead of hand-writing boilerplate.",
-    "- Keep TypeBox contracts, ZenStack ZModel RLS policies (`@@allow`), and Effects cleanly separated by feature under `src/features/<name>/`.",
-    "- NEVER expose `SUPABASE_SERVICE_ROLE_KEY` or service_role JWTs to client/browser bundles or `web/` code.",
+    "- Keep TypeBox contracts, ZenStack ZModel RLS policies (`@@allow`), and Effects cleanly separated by feature under `src/features/<name>/`; never cross-import internal feature files (`SC4208`) or skip `@Command` on mutation routes (`SC4209`).",
+    "- NEVER expose `SUPABASE_SERVICE_ROLE_KEY`, read ZModel tables lacking `@@allow(\"read\")`, directly mutate Command-governed tables from browser code (`SC4214`), or `.select(\"*\")` sensitive/PII columns (`SC4215`).",
     "- Do NOT weaken governance checks (`requirePersistentAdapters`, permission checks, idempotency, transaction boundaries) or introduce `any` / `@ts-ignore`.",
     "- After edits, verify with `supacloud app compile`, `supacloud app heal --write`, and relevant tests before finishing.",
   ];

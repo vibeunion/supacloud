@@ -4,10 +4,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import {
+  classifyDiagnosticFriction,
+  evaluateExtendedMultiTurnRun,
   evaluateMultiTurnVibecodingRun,
   evaluateVibecodingRuns,
+  EXTENDED_MULTI_TURN_STAGES,
   VIBECODING_MULTI_TURN_STAGES,
 } from "./vibecoding-eval";
+import {
+  formatExtendedMultiTurnMarkdownReport,
+  runExtendedVibecodingEval,
+} from "./run-vibecoding-extended-eval";
 import { runVibecodingE2eBenchmark } from "./run-vibecoding-e2e-benchmark";
 import {
   compareMultiTurnReports,
@@ -427,5 +434,181 @@ test("runExternalAgentStageWithRepair drives vibecoding-agent-driver --adapter c
     expect(repairedPrompt).toContain("missing repaired.txt after attempt");
   } finally {
     await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("classifyDiagnosticFriction and evaluateExtendedMultiTurnRun track 12 stages and bare baseline comparison", () => {
+  expect(classifyDiagnosticFriction("SC4204")).toBe("good");
+  expect(classifyDiagnosticFriction("SC4230")).toBe("good");
+  expect(classifyDiagnosticFriction("SC4101")).toBe("bad");
+  expect(classifyDiagnosticFriction("UNKNOWN_INFO")).toBe("neutral");
+
+  const stages = EXTENDED_MULTI_TURN_STAGES.map((stage, idx) => ({
+    stage,
+    passed: true,
+    repairRounds: idx === 0 ? 1 : 0,
+    handwrittenLoc: 20,
+    generatedLoc: 80,
+    durationMs: 12,
+    diagnosticCodes: idx === 1 ? ["SC4204", "SC4101", "MISC"] : ["SC4222"],
+  }));
+
+  const evalResult = evaluateExtendedMultiTurnRun({
+    version: 4,
+    stages,
+    bareBaseline: {
+      totalHandwrittenLoc: 300,
+      moduleBoundaryViolations: 3,
+      rlsGaps: 2,
+      serviceRoleLeaks: 1,
+      unauthorizedEdits: 0,
+      ratchetViolations: 1,
+      hygieneViolations: 2,
+    },
+  });
+
+  expect(evalResult.version).toBe(4);
+  expect(evalResult.antiSpaghettiPassed).toBe(true);
+  expect(evalResult.missingStages).toEqual([]);
+  expect(evalResult.goodFrictionTotal).toBe(12);
+  expect(evalResult.badFrictionTotal).toBe(1);
+  expect(evalResult.neutralFrictionTotal).toBe(1);
+  expect(evalResult.goodFrictionRatio).toBeCloseTo(12 / 13, 5);
+  expect(evalResult.bareBaselineComparison).toMatchObject({
+    supacloudViolationsBlocked: 9,
+    bareViolationsPresent: 9,
+    netGovernanceAdvantage: 9,
+  });
+
+  const failedRatchet = evaluateExtendedMultiTurnRun({
+    version: 4,
+    stages,
+    ratchetViolations: 1,
+  });
+  expect(failedRatchet.antiSpaghettiPassed).toBe(false);
+});
+
+test("vibecoding-agent-driver builds 12-stage guidance for extended governance stages", () => {
+  const s11Prompt = buildStageAgentPrompt({
+    stage: "stage11_default_aspects_and_skip",
+    objective: "Configure defaultAspects",
+    root: "/tmp/demo",
+    frontend: "react",
+    round: 0,
+  });
+  expect(s11Prompt).toContain("@supacloud/app/aspects");
+  expect(s11Prompt).toContain("app explain --aspects");
+
+  const s12Prompt = buildStageAgentPrompt({
+    stage: "stage12_hosted_preflight_and_ratchet",
+    objective: "Run preflight and ratchet",
+    root: "/tmp/demo",
+    frontend: "react",
+    round: 0,
+  });
+  expect(s12Prompt).toContain("SC4207");
+  expect(s12Prompt).toContain("SC4230");
+});
+
+test("runExtendedVibecodingEval passes all 12 stages and renders markdown report", async () => {
+  const report = await runExtendedVibecodingEval({ compareBare: true });
+  expect(report.version).toBe(4);
+  expect(report.provenance).toBe("scripted-reference-baseline-not-live-llm");
+  expect(report.bareBaselineSource).toBe("measured-local-bare-project");
+  expect(report.ok).toBe(true);
+  expect(report.evaluation.missingStages).toEqual([]);
+  expect(report.evaluation.stages).toHaveLength(12);
+  expect(report.evaluation.antiSpaghettiPassed).toBe(true);
+  expect(report.evaluation.badFrictionTotal).toBe(0);
+  expect(report.evaluation.goodFrictionTotal).toBeGreaterThanOrEqual(3);
+  const s12 = report.evaluation.stages.find((s) => s.stage === "stage12_hosted_preflight_and_ratchet");
+  expect(s12?.diagnosticCodes).toEqual(expect.arrayContaining(["SC4207", "SC4208", "SC4209", "SC4214", "SC4215", "SC4230", "SC4233"]));
+  expect(report.evaluation.bareBaselineComparison).not.toBeNull();
+  expect(report.evaluation.bareBaselineComparison!.bareViolationsPresent).toBeGreaterThan(0);
+  expect(report.evaluation.bareBaselineComparison!.supacloudViolationsBlocked).toBe(
+    report.evaluation.bareBaselineComparison!.bareViolationsPresent,
+  );
+
+  const md = formatExtendedMultiTurnMarkdownReport(report);
+  expect(md).toContain("SupaCloud Extended 12-Stage Vibecoding Eval Report");
+  expect(md).toContain("stage12_hosted_preflight_and_ratchet");
+}, 120_000);
+
+test("vibecoding-eval-ledger tracks multi-model JSONL runs, enforces provenance matching, and detects regressions", async () => {
+  const {
+    appendEvalLedgerEntry,
+    compareEvalAgainstBaseline,
+    createEvalLedgerEntry,
+    findLatestBaselineEntry,
+    formatEvalLedgerMarkdown,
+    readEvalLedger,
+  } = await import("./vibecoding-eval-ledger");
+  const dir = await mkdtemp(join(tmpdir(), "supacloud-eval-ledger-"));
+  try {
+    const ledgerPath = join(dir, "eval.jsonl");
+    const baseEval = evaluateExtendedMultiTurnRun({
+      version: 4,
+      stages: EXTENDED_MULTI_TURN_STAGES.map((stage) => ({
+        stage,
+        passed: true,
+        repairRounds: 0,
+        handwrittenLoc: 15,
+        generatedLoc: 3000,
+        durationMs: 10,
+        provenance: "external-agent-command",
+        moduleBoundaryViolations: 0,
+        rlsGaps: 0,
+        serviceRoleLeaks: 0,
+        unauthorizedEdits: 0,
+        diagnosticCodes: [],
+      })),
+    });
+    const baselineEntry = createEvalLedgerEntry(
+      {
+        version: 4,
+        provenance: "external-agent-command",
+        bareBaselineSource: "measured-local-bare-project",
+        frontend: "react",
+        ok: true,
+        elapsedMs: 1000,
+        evaluation: baseEval,
+        notes: [],
+      },
+      { modelLabel: "claude-opus-eval", gitCommit: "abc1234", timestamp: "2026-12-09T10:00:00.000Z" },
+    );
+    await appendEvalLedgerEntry(ledgerPath, baselineEntry);
+    const readBack = await readEvalLedger(ledgerPath);
+    expect(readBack).toHaveLength(1);
+    expect(findLatestBaselineEntry(readBack, "external-agent-command")?.modelLabel).toBe("claude-opus-eval");
+    expect(findLatestBaselineEntry(readBack, "scripted-reference-baseline-not-live-llm")).toBeUndefined();
+
+    const cleanCheck = compareEvalAgainstBaseline(baselineEntry, { ...baselineEntry, modelLabel: "gpt-codex-eval" });
+    expect(cleanCheck.regressed).toBe(false);
+    expect(cleanCheck.provenanceMismatch).toBe(false);
+
+    const regressedCandidate = {
+      ...baselineEntry,
+      modelLabel: "weak-model",
+      totalViolations: 2,
+      badFrictionTotal: 1,
+      firstPassRate: 0.75,
+    };
+    const regCheck = compareEvalAgainstBaseline(baselineEntry, regressedCandidate);
+    expect(regCheck.regressed).toBe(true);
+    expect(regCheck.reasons.length).toBeGreaterThanOrEqual(3);
+
+    const mismatchCheck = compareEvalAgainstBaseline(baselineEntry, {
+      ...baselineEntry,
+      provenance: "scripted-reference-baseline-not-live-llm",
+    });
+    expect(mismatchCheck.provenanceMismatch).toBe(true);
+    expect(mismatchCheck.regressed).toBe(true);
+
+    const md = formatEvalLedgerMarkdown([...readBack, regressedCandidate], regCheck);
+    expect(md).toContain("Live External LLM Runs");
+    expect(md).toContain("claude-opus-eval");
+    expect(md).toContain("Regressed: `true`");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

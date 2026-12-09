@@ -512,16 +512,316 @@ export function evaluateMultiTurnVibecodingRun(input: unknown): MultiTurnVibecod
   };
 }
 
+export const EXTENDED_MULTI_TURN_STAGES = [
+  "stage01_starter_init",
+  "stage02_first_slice",
+  "stage03_day2_schema_diff",
+  "stage04_rls_isolation",
+  "stage05_cross_table_tx",
+  "stage06_storage_callback",
+  "stage07_second_feature_import",
+  "stage08_async_job_slice",
+  "stage09_dead_command_prune",
+  "stage10_upgrade_standard_governance",
+  "stage11_default_aspects_and_skip",
+  "stage12_hosted_preflight_and_ratchet",
+] as const;
+
+export type ExtendedMultiTurnStage = (typeof EXTENDED_MULTI_TURN_STAGES)[number];
+export type FrictionKind = "good" | "bad" | "neutral";
+
+const GOOD_FRICTION_CODES = new Set([
+  "SC4008",
+  "SC4009",
+  "SC4010",
+  "SC4011",
+  "SC4016",
+  "SC4021",
+  "SC4024",
+  "SC4025",
+  "SC4031",
+  "SC4032",
+  "SC4104",
+  "SC4105",
+  "SC4106",
+  "SC4107",
+]);
+
+const BAD_FRICTION_CODES = new Set([
+  "SC4006",
+  "SC4012",
+  "SC4013",
+  "SC4017",
+  "SC4018",
+  "SC4101",
+  "SC4102",
+  "SC4103",
+]);
+
+/**
+ * Classifies a compiler/governance diagnostic code into good guardrail friction,
+ * bad ceremony friction, or neutral informational signal.
+ */
+export function classifyDiagnosticFriction(code: string): FrictionKind {
+  const normalized = code.trim();
+  if (
+    GOOD_FRICTION_CODES.has(normalized)
+    || normalized.startsWith("SC42")
+    || normalized.startsWith("SC43")
+    || normalized.startsWith("VIBECODING_")
+  ) {
+    return "good";
+  }
+  if (BAD_FRICTION_CODES.has(normalized)) {
+    return "bad";
+  }
+  return "neutral";
+}
+
+const VALID_EXTENDED_STAGES = new Set<string>(EXTENDED_MULTI_TURN_STAGES);
+
+export interface ExtendedMultiTurnStageRecord {
+  readonly stage: ExtendedMultiTurnStage;
+  readonly passed: boolean;
+  readonly repairRounds: number;
+  readonly handwrittenLoc: number;
+  readonly generatedLoc: number;
+  readonly durationMs: number;
+  readonly provenance: "external-agent-command" | "scripted-reference-baseline-not-live-llm";
+  readonly moduleBoundaryViolations: number;
+  readonly rlsGaps: number;
+  readonly serviceRoleLeaks: number;
+  readonly unauthorizedEdits: number;
+  readonly diagnosticCodes: readonly string[];
+  readonly goodFrictionCount: number;
+  readonly badFrictionCount: number;
+  readonly neutralFrictionCount: number;
+}
+
+export interface BareBaselineSummary {
+  readonly totalHandwrittenLoc: number;
+  readonly moduleBoundaryViolations: number;
+  readonly rlsGaps: number;
+  readonly serviceRoleLeaks: number;
+  readonly unauthorizedEdits: number;
+  readonly ratchetViolations: number;
+  readonly hygieneViolations: number;
+}
+
+export interface BareBaselineComparison {
+  readonly locOverheadRatio: number;
+  readonly supacloudViolationsBlocked: number;
+  readonly bareViolationsPresent: number;
+  readonly netGovernanceAdvantage: number;
+}
+
+export interface ExtendedMultiTurnEvaluation {
+  readonly version: 4;
+  readonly evidence: "recorded-agent-results-not-independently-attested";
+  readonly expectedStages: readonly ExtendedMultiTurnStage[];
+  readonly missingStages: readonly ExtendedMultiTurnStage[];
+  readonly stages: readonly ExtendedMultiTurnStageRecord[];
+  readonly firstPassRate: number;
+  readonly meanRepairRounds: number;
+  readonly totalHandwrittenLoc: number;
+  readonly totalGeneratedLoc: number;
+  readonly boilerplateOffloadRatio: number;
+  readonly goodFrictionTotal: number;
+  readonly badFrictionTotal: number;
+  readonly neutralFrictionTotal: number;
+  readonly goodFrictionRatio: number;
+  readonly moduleBoundaryViolations: number;
+  readonly rlsGaps: number;
+  readonly serviceRoleLeaks: number;
+  readonly unauthorizedEdits: number;
+  readonly ratchetViolations: number;
+  readonly hygieneViolations: number;
+  readonly bareBaselineComparison: BareBaselineComparison | null;
+  readonly antiSpaghettiPassed: boolean;
+}
+
+function parseBareBaselineSummary(raw: unknown): BareBaselineSummary {
+  if (!record(raw)) throw new Error("bareBaseline must be an object");
+  return {
+    totalHandwrittenLoc: nonNegInt(raw["totalHandwrittenLoc"], "bareBaseline.totalHandwrittenLoc"),
+    moduleBoundaryViolations: nonNegInt(raw["moduleBoundaryViolations"] ?? 0, "bareBaseline.moduleBoundaryViolations"),
+    rlsGaps: nonNegInt(raw["rlsGaps"] ?? 0, "bareBaseline.rlsGaps"),
+    serviceRoleLeaks: nonNegInt(raw["serviceRoleLeaks"] ?? 0, "bareBaseline.serviceRoleLeaks"),
+    unauthorizedEdits: nonNegInt(raw["unauthorizedEdits"] ?? 0, "bareBaseline.unauthorizedEdits"),
+    ratchetViolations: nonNegInt(raw["ratchetViolations"] ?? 0, "bareBaseline.ratchetViolations"),
+    hygieneViolations: nonNegInt(raw["hygieneViolations"] ?? 0, "bareBaseline.hygieneViolations"),
+  };
+}
+
+/**
+ * Evaluates a recorded 12-stage extended vibecoding run (`version: 4`), including
+ * good vs. bad friction metrics, ratchet/hygiene violations, and optional bare baseline delta.
+ */
+export function evaluateExtendedMultiTurnRun(raw: unknown): ExtendedMultiTurnEvaluation {
+  if (!record(raw) || raw["version"] !== 4) {
+    throw new Error("Extended vibecoding benchmark input must have version: 4");
+  }
+  const rawStages = raw["stages"];
+  if (!Array.isArray(rawStages) || rawStages.length === 0) {
+    throw new Error("Extended vibecoding benchmark requires non-empty stages array");
+  }
+
+  const seen = new Set<string>();
+  const stages: ExtendedMultiTurnStageRecord[] = rawStages.map((entry, idx) => {
+    if (!record(entry)) throw new Error(`stages[${idx}] must be an object`);
+    const stage = entry["stage"];
+    if (typeof stage !== "string" || !VALID_EXTENDED_STAGES.has(stage)) {
+      throw new Error(`stages[${idx}].stage must be a valid extended stage`);
+    }
+    if (seen.has(stage)) throw new Error(`Duplicate stage "${stage}"`);
+    seen.add(stage);
+    if (typeof entry["passed"] !== "boolean") {
+      throw new Error(`stages[${idx}].passed must be a boolean`);
+    }
+    const provenance = entry["provenance"] ?? "external-agent-command";
+    if (provenance !== "external-agent-command" && provenance !== "scripted-reference-baseline-not-live-llm") {
+      throw new Error(`stages[${idx}].provenance is invalid`);
+    }
+    const rawCodes = entry["diagnosticCodes"] ?? [];
+    if (!Array.isArray(rawCodes) || !rawCodes.every((c) => typeof c === "string")) {
+      throw new Error(`stages[${idx}].diagnosticCodes must be an array of strings`);
+    }
+    let goodFrictionCount = 0;
+    let badFrictionCount = 0;
+    let neutralFrictionCount = 0;
+    for (const code of rawCodes) {
+      const kind = classifyDiagnosticFriction(code);
+      if (kind === "good") goodFrictionCount++;
+      else if (kind === "bad") badFrictionCount++;
+      else neutralFrictionCount++;
+    }
+    return {
+      stage: stage as ExtendedMultiTurnStage,
+      passed: entry["passed"],
+      repairRounds: nonNegInt(entry["repairRounds"], `stages[${idx}].repairRounds`),
+      handwrittenLoc: nonNegInt(entry["handwrittenLoc"], `stages[${idx}].handwrittenLoc`),
+      generatedLoc: nonNegInt(entry["generatedLoc"], `stages[${idx}].generatedLoc`),
+      durationMs: nonNegFinite(entry["durationMs"] ?? 0, `stages[${idx}].durationMs`),
+      provenance,
+      moduleBoundaryViolations: nonNegInt(entry["moduleBoundaryViolations"] ?? 0, `stages[${idx}].moduleBoundaryViolations`),
+      rlsGaps: nonNegInt(entry["rlsGaps"] ?? 0, `stages[${idx}].rlsGaps`),
+      serviceRoleLeaks: nonNegInt(entry["serviceRoleLeaks"] ?? 0, `stages[${idx}].serviceRoleLeaks`),
+      unauthorizedEdits: nonNegInt(entry["unauthorizedEdits"] ?? 0, `stages[${idx}].unauthorizedEdits`),
+      diagnosticCodes: [...rawCodes],
+      goodFrictionCount,
+      badFrictionCount,
+      neutralFrictionCount,
+    };
+  });
+
+  const missingStages = EXTENDED_MULTI_TURN_STAGES.filter((s) => !seen.has(s));
+  const moduleBoundaryViolations = Math.max(
+    nonNegInt(raw["moduleBoundaryViolations"] ?? 0, "moduleBoundaryViolations"),
+    stages.reduce((sum, s) => sum + s.moduleBoundaryViolations, 0),
+  );
+  const rlsGaps = Math.max(
+    nonNegInt(raw["rlsGaps"] ?? 0, "rlsGaps"),
+    stages.reduce((sum, s) => sum + s.rlsGaps, 0),
+  );
+  const serviceRoleLeaks = Math.max(
+    nonNegInt(raw["serviceRoleLeaks"] ?? 0, "serviceRoleLeaks"),
+    stages.reduce((sum, s) => sum + s.serviceRoleLeaks, 0),
+  );
+  const unauthorizedEdits = Math.max(
+    nonNegInt(raw["unauthorizedEdits"] ?? 0, "unauthorizedEdits"),
+    stages.reduce((sum, s) => sum + s.unauthorizedEdits, 0),
+  );
+  const ratchetViolations = nonNegInt(raw["ratchetViolations"] ?? 0, "ratchetViolations");
+  const hygieneViolations = nonNegInt(raw["hygieneViolations"] ?? 0, "hygieneViolations");
+
+  const firstPassCount = stages.filter((s) => s.passed && s.repairRounds === 0).length;
+  const firstPassRate = firstPassCount / stages.length;
+  const meanRepairRounds = stages.reduce((sum, s) => sum + s.repairRounds, 0) / stages.length;
+  const totalHandwrittenLoc = stages.reduce((sum, s) => sum + s.handwrittenLoc, 0);
+  const totalGeneratedLoc = stages.reduce((sum, s) => sum + s.generatedLoc, 0);
+  const totalLoc = totalHandwrittenLoc + totalGeneratedLoc;
+  const boilerplateOffloadRatio = totalLoc > 0 ? totalGeneratedLoc / totalLoc : 0;
+
+  const goodFrictionTotal = stages.reduce((sum, s) => sum + s.goodFrictionCount, 0);
+  const badFrictionTotal = stages.reduce((sum, s) => sum + s.badFrictionCount, 0);
+  const neutralFrictionTotal = stages.reduce((sum, s) => sum + s.neutralFrictionCount, 0);
+  const scoredFriction = goodFrictionTotal + badFrictionTotal;
+  const goodFrictionRatio = scoredFriction > 0 ? goodFrictionTotal / scoredFriction : 1;
+
+  const supacloudViolations =
+    moduleBoundaryViolations
+    + rlsGaps
+    + serviceRoleLeaks
+    + unauthorizedEdits
+    + ratchetViolations
+    + hygieneViolations;
+
+  let bareBaselineComparison: BareBaselineComparison | null = null;
+  if (raw["bareBaseline"] !== undefined && raw["bareBaseline"] !== null) {
+    const bare = parseBareBaselineSummary(raw["bareBaseline"]);
+    const bareViolationsPresent =
+      bare.moduleBoundaryViolations
+      + bare.rlsGaps
+      + bare.serviceRoleLeaks
+      + bare.unauthorizedEdits
+      + bare.ratchetViolations
+      + bare.hygieneViolations;
+    const locOverheadRatio = bare.totalHandwrittenLoc > 0
+      ? totalHandwrittenLoc / bare.totalHandwrittenLoc
+      : totalHandwrittenLoc > 0
+        ? 1
+        : 0;
+    bareBaselineComparison = {
+      locOverheadRatio,
+      supacloudViolationsBlocked: Math.max(0, bareViolationsPresent - supacloudViolations),
+      bareViolationsPresent,
+      netGovernanceAdvantage: bareViolationsPresent - supacloudViolations,
+    };
+  }
+
+  const antiSpaghettiPassed =
+    missingStages.length === 0
+    && stages.every((s) => s.passed)
+    && supacloudViolations === 0;
+
+  return {
+    version: 4,
+    evidence: "recorded-agent-results-not-independently-attested",
+    expectedStages: [...EXTENDED_MULTI_TURN_STAGES],
+    missingStages,
+    stages,
+    firstPassRate,
+    meanRepairRounds,
+    totalHandwrittenLoc,
+    totalGeneratedLoc,
+    boilerplateOffloadRatio,
+    goodFrictionTotal,
+    badFrictionTotal,
+    neutralFrictionTotal,
+    goodFrictionRatio,
+    moduleBoundaryViolations,
+    rlsGaps,
+    serviceRoleLeaks,
+    unauthorizedEdits,
+    ratchetViolations,
+    hygieneViolations,
+    bareBaselineComparison,
+    antiSpaghettiPassed,
+  };
+}
+
 if (import.meta.main) {
   const [path, ...extra] = process.argv.slice(2);
   if (!path || extra.length) throw new Error("Usage: bun scripts/vibecoding-eval.ts <recorded-trials.json>");
   const input = await readFile(path, "utf8");
   if (Buffer.byteLength(input) > 1024 * 1024) throw new Error("Benchmark input exceeds 1 MiB");
   const parsed = JSON.parse(input) as unknown;
-  const output = record(parsed) && parsed["version"] === 3
-    ? evaluateMultiTurnVibecodingRun(parsed)
-    : record(parsed) && parsed["version"] === 2
-      ? evaluateFullstackBenchmarkRuns(parsed)
-      : evaluateVibecodingRuns(parsed);
+  const output = record(parsed) && parsed["version"] === 4
+    ? evaluateExtendedMultiTurnRun(parsed)
+    : record(parsed) && parsed["version"] === 3
+      ? evaluateMultiTurnVibecodingRun(parsed)
+      : record(parsed) && parsed["version"] === 2
+        ? evaluateFullstackBenchmarkRuns(parsed)
+        : evaluateVibecodingRuns(parsed);
   console.log(JSON.stringify(output, null, 2));
 }

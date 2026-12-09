@@ -231,6 +231,44 @@ database action="export_svadmin_schema" table="orders" format="json"
 
 schema 和 table 必须是未加引号的 PostgreSQL 标识符。没有主键约束时，名为 `id` 的列会被标记为主键；没有外键约束时，以 `_id` 结尾的列会被标记为外键。
 
+## 渐进式治理与防屎山护栏（P0–P2）
+
+SupaCloud 应用框架的目标不是只给大项目增加仪式感，而是用一套从 Day-0 即可平滑演进的静态 AOP/DI 体系，防止 AI Vibecoding 在迭代中把小项目写成不可维护的屎山：
+
+1. **三档渐进式治理等级（`governance: "starter" | "standard" | "enterprise"`）**
+   - 小项目与原型可直接以 `app init --governance starter` 起步，自动启用轻量读路由（`simpleReads`，`effect: false`），保留跨模块边界、禁止客户端写旁路与共享 I/O 护栏；当团队/代码规模增长时，只需在 `supacloud.config.ts` 中将 `governance` 升级为 `standard` 或 `enterprise`，无需重写业务代码即可逐步开启严格门禁与数据库源码契约校验。
+   - 默认仍保持 `"standard"`，既有项目不配置 `governance` 时保持原有行为不变。
+
+2. **统一编译期门禁与内置防屎山规则（`app compile` / `app check` / `app verify`）**
+   - `compileProject` 与 `checkProject` 共用同一条深层治理检查管线：不再只在部分 CLI 子命令检查架构，任何编译或检查都会统一运行切面检查、Effect 错误穷尽检查、环境契约检查、RLS 索引检查、SQL 目录对齐、架构边界规则、Slice 体积卫生检查与 Git 治理棘轮：
+     - `SC4204` (`forbid-shared-business-io`)：禁止 `src/shared/`、`src/lib/`、`src/utils/` 等共享工具层直接导入数据库/网络 I/O（如 `supabase-js`、`@supacloud/db`、`node:http`、`fetch`），迫使 IO 收敛到所属 Feature 与 Adapter。
+     - `SC4205` (`forbid-unowned-src-files`)：禁止 `src/` 下出现未归属到任何编译期 `@Module` 的孤儿文件（除 `shared/`、`aspects/`、`host/`、`app.module.ts` 等声明白名单外）。
+     - `SC4206` (`forbid-client-write-bypass`)：禁止前端/客户端文件直接持有 `service_role` 或绕过治理写库。
+     - `SC4220`–`SC4222` (`lintSliceHygiene`)：AST 级检查单文件/单方法行数预算与孤儿未引用 `@Command`，及早清理废弃 Slice。
+     - `SC4230`–`SC4233` (`runGitGovernanceRatchet`)：`app verify` 与 `app doctor` 通过 Git 棘轮阻止 AI 通过降低 `governance` 等级、关闭 TypeScript `strict`、篡改已跟踪迁移文件或追加 `@ts-ignore` 来“骗过”门禁。
+
+3. **减仪式不减安全（`DecoratedModelCommand` 与 `simpleReads`）**
+   - 写路径默认生成继承自 `DecoratedModelCommand`（`@supacloud/commands`）的命令类，直接从类上的 `@Command(...)` 元数据读取 `name`、`auditEvent`、`permission`，消除重复样板字段；写路径依旧保留完整 Effect 组合、权限校验证书、幂等回放与事务审计。
+   - 读路径在 `governance: "starter"` 或 `requireRouteEffects: false` 下自动开启 `simpleReads`（`@Get(..., { effect: false })` 与 `Promise` 返回），减少简单查询的 Effect 包装复杂度。
+
+4. **编译期默认切面与显式豁免审计（`defaultAspects` + `skipAspects`）**
+   - 可在 `supacloud.config.ts` 声明 `defaultAspects: { route, command, job }`，由编译器在校验文件存在性与导出签名（`SC4011`）后直接静默织入 `generated/application.ts` 最外层，零运行时代理、零反射。
+   - `@supacloud/app/aspects` 内置零配置标准切面预设（`defaultTimingAspect`、`defaultStructuredLogAspect`、`defaultRateLimitAspect`、`defaultTimeoutAspect` 及 `STANDARD_DEFAULT_ASPECTS_PRESET`），小项目无需手写自定义 Aspect。
+   - 个别端点/命令/任务可通过 `skipAspects: [{ name, reason }]` 显式豁免，原因不可为空（`SC4031`/`SC4032`）；所有生效切面洋葱顺序与豁免理由可通过 `supacloud app explain --aspects`、`app context` 与 PR 摘要 `supacloud app verify --changed --markdown` 查看。
+
+## 大小项目一体化闭环与数据边界（P4–P8）
+
+- **小项目单文件起步与平滑拆分**：在 `governance: "starter"` 下，`app init` 的默认 `health` 路由直接采用 `simpleReads`（`effect: false`），并支持 `supacloud app generate --kind slice --compact` 将命令/控制器/模块合并为单一 `<slug>.feature.ts`（契约仍独立于 `<slug>.contracts.ts` 以保留前端零运行时边界），代码膨胀时使用 `supacloud app split --target <slug>` 无损拆分为标准的 `commands.ts + module.ts`。
+- **渐进式升级预检与棘轮阻断（`app upgrade --governance`）**：`assessGovernanceUpgrade` 在写入前模拟目标档位（`starter -> standard -> enterprise`）检查，输出阻断清单、可自愈项数量与待拆分 `--compact` 切片建议；通过 `supacloud app upgrade --governance <tier> --write` 一键持久化配置并重编译，同时拒绝任何降级行为（`SC4230`）。
+- **Day-2 演进与自动化防线**：`supacloud app schema-diff --write` 生成增量 SQL 的同时自动同步对应 `<slug>.test.ts` 中的 `SAMPLE_DEFAULTS`；`app init` 同步生成 `.githooks/pre-commit` 与 `hooks:install` 脚本强制提交前执行 `supacloud app verify --changed`。
+- **深度跨模块边界与非受控写路由拦截（`SC4207`–`SC4209`）**：
+  - `SC4207` (`forbid-cross-feature-table-write`)：禁止 Feature A 的非事务模块直接修改 Feature B 拥有的 ZModel 表，跨表原子写走显式 `app generate --kind tx-command`（标记 `type:tx-command`）。
+  - `SC4208` (`forbid-cross-feature-deep-import`)：禁止 Feature 间直接跨目录深层导入内部 Service/Command/Repository 实现，允许通过 `*.contracts.ts`、`@Module`、`import type`、共享层及 `type:tx-command` 事务模块协作。
+  - `SC4209` (`forbid-unguarded-mutation-route`)：审计未绑定 `@Command` 的写方法 HTTP 路由（`POST`/`PUT`/`PATCH`/`DELETE`，排除 auth/webhook/search 等白名单），防止写请求绕过权限、事务、幂等与审计 AOP。
+- **Autofix-First 编译器诊断自愈、PR 评分卡与 `app heal --write` 收敛**：为常见静态治理违规直接提供可执行修复载荷（`SC1005` 孤儿模块 / `SC4205` 未归属含 `@Module` 源码 -> `add_module_import`；`SC4032` 未知豁免 -> `remove_obsolete_skip_aspect`；`SC4222` 孤儿 `@Command` -> `remove_unused_command`；`SC4206` 客户端 `SUPABASE_SERVICE_ROLE_KEY` 暴露 -> `replace_client_service_role_env`；`SC4215` 含敏感/PII 字段的通配符 `.select("*")` -> `narrow_client_select_columns`；`SC4233` 新增逃生舱注释 -> `remove_escape_hatch_comment`）。`runAppHeal` 统一归一化路径并在多轮内收敛；`app verify --changed --markdown` 输出含静态 AOP 覆盖率、边界/卫生/棘轮分类与可自愈项提示的 PR 评分卡。
+- **客户端-ZModel 查询与 RLS/PII 静态对齐（`SC4214`、`SC4215`）**：编译期交叉检查 `web/src` 及 `.client.ts`/`.tsx`/`.svelte`/`.vue` 中的 `.from("<table>")` 调用与 ZModel 模型：读缺少 `@@allow("read", ...)` 的表或直接在客户端 `insert`/`update`/`upsert`/`delete` Command 治理表均触发 `SC4214`；通配符或显式读取 `@password`/`@omit`/`@pii`/密钥字段触发 `SC4215` 并尽量给出精确安全列收缩方案。
+- **零配置 PR 评分卡与工作区门禁流水线（P9）**：`app init` 默认生成 `.github/workflows/supacloud-governance.yml`（全量拉取 Git 历史以支持棘轮检查，运行 `supacloud app verify --changed --markdown` 并写入 `$GITHUB_STEP_SUMMARY`）；仓库自身通过 `.github/workflows/app-governance-check.yml` 接入 PR 治理测试与 `scripts/vibecoding-eval-ledger.ts` 多模型历史账本回退比对。
+
 ## 不建议做的事
 
 - 不照搬 Angular 的 NgModule 与装饰器体系。
