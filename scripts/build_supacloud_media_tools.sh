@@ -229,7 +229,7 @@ export LIBVPX_VERSION="${LIBVPX_VERSION}"
 export TARGET_ARCH="${ARCH}"
 export BUILD_IN_ALPINE=0
 EOF
-  awk '/# --- BEGIN ALPINE FFMPEG BUILD ---/,/# --- END ALPINE FFMPEG BUILD ---/' "$0" >> "$INNER_SCRIPT"
+  awk '/^# --- BEGIN ALPINE FFMPEG BUILD ---$/,/^# --- END ALPINE FFMPEG BUILD ---$/' "$0" >> "$INNER_SCRIPT"
   cat >> "$INNER_SCRIPT" <<'EOF'
 build_static_ffmpeg_native /out
 chmod 0755 /out/bin/ffmpeg /out/bin/ffprobe

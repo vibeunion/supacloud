@@ -1634,6 +1634,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
         encodeMigrationInventory?: boolean;
         encodeResponses?: boolean;
         cachePublicImages?: boolean;
+        rateLimit?: { second: number; minute: number; hour: number };
     }): CaddyRoute {
         const requestHeaders: Record<string, CaddyHeaderValue> = {
             "Host": "{http.request.host}",
@@ -1679,6 +1680,8 @@ export class CaddyGatewayProvider implements GatewayProvider {
         if (opts.cachePublicImages) {
             const cachedProxy = makeReverseProxy(opts.upstream, requestHeaders, opts.readTimeout, opts.preserveUpstreamCors, opts.streaming, opts.upstreamTls, opts.upstreamTlsInsecureSkipVerify);
             attachControlPlaneFailover(cachedProxy, opts.failoverUpstream);
+            const projectRateLimit = this.rateLimits.get(opts.projectRef);
+            const effectiveRateLimit = opts.rateLimit ?? (projectRateLimit?.enabled ? projectRateLimit : undefined);
             handle.push({
                 handler: "subroute",
                 routes: [
@@ -1700,7 +1703,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
                         handle: [this.makePublicImageCacheHandler(), cachedProxy],
                         terminal: true,
                     },
-                    ...(opts.rateLimit ? [{
+                    ...(effectiveRateLimit ? [{
                         match: [{ path: [
                             "/storage/v1/render/pdf/*",
                             "/render/pdf/*",
@@ -1708,9 +1711,9 @@ export class CaddyGatewayProvider implements GatewayProvider {
                             "/render/video/*",
                         ] }],
                         handle: [this.makeRateLimitHandler(opts.projectRef, {
-                            second: Math.min(opts.rateLimit.second, 20),
-                            minute: Math.min(opts.rateLimit.minute, 300),
-                            hour: Math.min(opts.rateLimit.hour, 5000),
+                            second: Math.min(effectiveRateLimit.second, 20),
+                            minute: Math.min(effectiveRateLimit.minute, 300),
+                            hour: Math.min(effectiveRateLimit.hour, 5000),
                         }, "media_heavy"), proxy],
                         terminal: true,
                     }] : []),
