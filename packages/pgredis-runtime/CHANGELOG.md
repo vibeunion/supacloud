@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0](https://github.com/vibeunion/supacloud/compare/pgredis-runtime-v0.16.1...pgredis-runtime-v0.17.0) (2026-12-09)
+
+
+### Features
+
+* add postgres major-upgrade provider and vibecoding workbench ([#2986](https://github.com/vibeunion/supacloud/issues/2986)) ([f59ad4f](https://github.com/vibeunion/supacloud/commit/f59ad4fbe85b1bd7ebf6fc15fbfb453bb8405b35))
+
+
+### Miscellaneous Chores
+
+* **deps:** upgrade TypeScript to 7.1.1-rc ([#2992](https://github.com/vibeunion/supacloud/issues/2992)) ([e2ec0db](https://github.com/vibeunion/supacloud/commit/e2ec0dbe3c2999cffccfd497ff64cb535d51906b))
+
 ## [0.16.1](https://github.com/vibeunion/supacloud/compare/pgredis-runtime-v0.16.0...pgredis-runtime-v0.16.1) (2026-12-05)
 
 

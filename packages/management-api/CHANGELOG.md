@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.150.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.149.0...management-api-v0.150.0) (2026-12-09)
+
+
+### Features
+
+* add postgres major-upgrade provider and vibecoding workbench ([#2986](https://github.com/vibeunion/supacloud/issues/2986)) ([f59ad4f](https://github.com/vibeunion/supacloud/commit/f59ad4fbe85b1bd7ebf6fc15fbfb453bb8405b35))
+* close the Realtime/PDF compatibility gaps and drop dead image surfaces ([#2993](https://github.com/vibeunion/supacloud/issues/2993)) ([e0ae6fa](https://github.com/vibeunion/supacloud/commit/e0ae6fa579613bdfe28d173f0b2fbfa6b7187a2d))
+* **image:** implement hue rotation, modulate and PNG bit depth reduction ([#2994](https://github.com/vibeunion/supacloud/issues/2994)) ([d0ed47b](https://github.com/vibeunion/supacloud/commit/d0ed47b3bcf62754b4de362e10294a707e801dcc))
+* **image:** S3 sources, video covers, golden pixel tests ([#2995](https://github.com/vibeunion/supacloud/issues/2995)) ([3cbeecb](https://github.com/vibeunion/supacloud/commit/3cbeecbf03acf0adada84106503484c7604a5977))
+* **storage:** extend imgproxy compatibility across the transform surface ([#2991](https://github.com/vibeunion/supacloud/issues/2991)) ([ed6ae14](https://github.com/vibeunion/supacloud/commit/ed6ae1443cf18f2261d37f40065f6857dacac250))
+
+
+### Bug Fixes
+
+* bind agent sandbox workspaces and fail closed on upgrade restore ([#2987](https://github.com/vibeunion/supacloud/issues/2987)) ([d13ccee](https://github.com/vibeunion/supacloud/commit/d13ccee6646724bc7dd027b9b93914358391aeda))
+* **image:** seek video sources and map media failures to 422 ([#2997](https://github.com/vibeunion/supacloud/issues/2997)) ([fccc030](https://github.com/vibeunion/supacloud/commit/fccc030980dbe8f6be94a6e2bfc27522dcfbcb14))
+* **storage:** implement imgproxy-compatible image transform parameters ([#2990](https://github.com/vibeunion/supacloud/issues/2990)) ([5ae8fb4](https://github.com/vibeunion/supacloud/commit/5ae8fb435400b0efd0d3208fb568684eaba47380))
+
+
+### Miscellaneous Chores
+
+* **deps:** upgrade TypeScript to 7.1.1-rc ([#2992](https://github.com/vibeunion/supacloud/issues/2992)) ([e2ec0db](https://github.com/vibeunion/supacloud/commit/e2ec0dbe3c2999cffccfd497ff64cb535d51906b))
+
 ## [0.149.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.148.0...management-api-v0.149.0) (2026-12-06)
 
 

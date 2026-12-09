@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.1.2...model-tooling-v0.1.3) (2026-12-09)
+
+
+### Miscellaneous Chores
+
+* **deps:** upgrade TypeScript to 7.1.1-rc ([#2992](https://github.com/vibeunion/supacloud/issues/2992)) ([e2ec0db](https://github.com/vibeunion/supacloud/commit/e2ec0dbe3c2999cffccfd497ff64cb535d51906b))
+
 ## [0.1.2](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.1.1...model-tooling-v0.1.2) (2026-11-20)
 
 

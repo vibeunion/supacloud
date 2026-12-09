@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.64.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.63.0...web-console-v0.64.0) (2026-12-09)
+
+
+### Features
+
+* add postgres major-upgrade provider and vibecoding workbench ([#2986](https://github.com/vibeunion/supacloud/issues/2986)) ([f59ad4f](https://github.com/vibeunion/supacloud/commit/f59ad4fbe85b1bd7ebf6fc15fbfb453bb8405b35))
+* **web-console:** upgrade and migrate [@svadmin](https://github.com/svadmin) packages to 0.142.0 / 0.85.0 ([#2984](https://github.com/vibeunion/supacloud/issues/2984)) ([ffd207b](https://github.com/vibeunion/supacloud/commit/ffd207ba4d04ff4eee0136b99023e9c4c2cd83d1))
+
+
+### Miscellaneous Chores
+
+* **deps:** upgrade TypeScript to 7.1.1-rc ([#2992](https://github.com/vibeunion/supacloud/issues/2992)) ([e2ec0db](https://github.com/vibeunion/supacloud/commit/e2ec0dbe3c2999cffccfd497ff64cb535d51906b))
+
 ## [0.63.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.62.0...web-console-v0.63.0) (2026-12-06)
 
 

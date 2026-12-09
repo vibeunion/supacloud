@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/vibeunion/supacloud/compare/testing-v0.12.0...testing-v0.12.1) (2026-12-09)
+
+
+### Miscellaneous Chores
+
+* **deps:** upgrade TypeScript to 7.1.1-rc ([#2992](https://github.com/vibeunion/supacloud/issues/2992)) ([e2ec0db](https://github.com/vibeunion/supacloud/commit/e2ec0dbe3c2999cffccfd497ff64cb535d51906b))
+
 ## [0.12.0](https://github.com/vibeunion/supacloud/compare/testing-v0.11.0...testing-v0.12.0) (2026-12-06)
 
 
