@@ -33,8 +33,8 @@
     "directory": "packages/supacloud"
   },
   "dependencies": {
-    "@supacloud/cli": "^0.132.1",
-    "@supacloud/admin": "^0.35.2"
+    "@supacloud/cli": "^0.134.0",
+    "@supacloud/admin": "^0.36.0"
   },
   "overrides": {
     "deepmerge-ts": "8.0.2",
