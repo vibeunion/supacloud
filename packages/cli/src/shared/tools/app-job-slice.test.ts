@@ -43,8 +43,8 @@ async function linkAppDeps(root: string): Promise<void> {
 }
 
 describe("app generate --kind job-slice", () => {
-    test("scaffolds @Job worker, durable commands, controller, SQL, and React/Vue/Svelte panels that strictly compile and pass tests", async () => {
-        for (const fw of ["react", "vue", "svelte"] as const) {
+    for (const fw of ["react", "vue", "svelte"] as const) {
+        test(`scaffolds @Job worker, durable commands, controller, SQL, and ${fw} panel that strictly compile and pass tests`, async () => {
             const root = await makeTempDir(`supacloud-job-slice-${fw}-`);
             await initializeAppProject({ root, name: `job-demo-${fw}`, template: "minimal", frontend: fw });
             await linkAppDeps(root);
@@ -111,6 +111,6 @@ describe("app generate --kind job-slice", () => {
                     await db.close();
                 }
             }
-        }
-    }, 60_000);
+        }, 60_000);
+    }
 });
