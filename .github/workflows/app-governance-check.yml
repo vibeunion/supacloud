@@ -41,7 +41,7 @@ jobs:
 
       - name: Build @supacloud/compiler and verify public API / diagnostic docs
         run: |
-          (cd packages/compiler && bun x --no-install tsc -p tsconfig.json --noEmit && bun x --no-install tsc -p tsconfig.test.json --noEmit && bun test --timeout 15000 src/anti-spaghetti-governance.test.ts src/config.test.ts src/architecture-governance.test.ts src/inspect.test.ts src/validate.test.ts && bun run build:js && bun run build:types)
+          (cd packages/compiler && bun install --frozen-lockfile && bun x --no-install tsc -p tsconfig.json --noEmit && bun x --no-install tsc -p tsconfig.test.json --noEmit && bun test --timeout 15000 src/anti-spaghetti-governance.test.ts src/config.test.ts src/architecture-governance.test.ts src/inspect.test.ts src/validate.test.ts && bun run build:js && bun run build:types)
           bun run check:public-api
           bun run check:diagnostic-docs
           bun install --cwd packages/cli --force --frozen-lockfile

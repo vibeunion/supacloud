@@ -1,4 +1,3 @@
-import type { GovernanceProfileName } from "@supacloud/compiler";
 import starterMetadata from "./starter-metadata.json" with { type: "json" };
 import { STARTER_REACTIVE_GUIDE, STARTER_REACTIVE_TEST, STARTER_REACTIVE_AGENTS } from "./app-starter-reactive";
 import { lstat, mkdir, readdir, writeFile } from "node:fs/promises";
@@ -10,6 +9,7 @@ import {
     resolveStarterTemplate,
     type StarterTemplate,
     type StarterTemplateInput,
+    type GovernanceProfileName,
 } from "./app-starter-templates";
 import { modelCommandTemplateFiles } from "./app-model-command-starter";
 import { fullstackTemplateFiles } from "./app-fullstack-starter";

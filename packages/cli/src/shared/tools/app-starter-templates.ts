@@ -1,4 +1,9 @@
-import type { GovernanceProfileName } from "@supacloud/compiler";
+/**
+ * Governance profiles mirrored from `@supacloud/compiler` (`types.ts`).
+ * Kept local because cross-package typecheck lanes resolve the compiler only
+ * through its built dist types, which are not guaranteed to exist there.
+ */
+export type GovernanceProfileName = "starter" | "standard" | "enterprise";
 import starterMetadata from "./starter-metadata.json" with { type: "json" };
 import { STARTER_ENVIRONMENT, STARTER_ENVIRONMENT_TEST } from "./app-starter-environment";
 import { webDirectoryFiles, type FrontendFramework } from "./app-frontend-templates";
