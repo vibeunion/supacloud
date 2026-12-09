@@ -49,7 +49,7 @@ const SUPPORTED_QUERY_KEYS = new Set([
     "min_width", "min_height", "auto_rotate",
     "video_thumbnail_second",
     "adjust", "gamma", "monochrome", "duotone", "colorize",
-    "unsharp_masking",
+    "unsharp_masking", "hue", "modulate", "bitdepth",
     "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y",
     "text_width", "text_align", "text_justify", "text_wrap",
     "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",
@@ -329,7 +329,7 @@ export function buildImageTransformRequest(
     for (const key of ["extend", "extend_aspect_ratio", "auto_rotate"] as const) {
         if (query[key] !== undefined) filters.push(filter(key, [query[key] === true || query[key] === "true" || query[key] === "1" ? "1" : "0"]));
     }
-    for (const key of ["monochrome", "duotone", "colorize", "unsharp_masking"] as const) {
+    for (const key of ["monochrome", "duotone", "colorize", "unsharp_masking", "hue", "modulate", "bitdepth"] as const) {
         const value = queryString(query, key);
         if (value !== undefined) filters.push(filter(key, [value]));
     }
