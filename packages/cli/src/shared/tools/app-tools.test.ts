@@ -1,10 +1,10 @@
 import { requireValue } from "../../test-helpers";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { executionMode } from "../execution-policy";
-import { __internal, registerAppAliases, registerAppTools, type AppToolArguments } from "./app-tools";
+import { __internal, registerAppAliases, registerAppTools, runAppTool, type AppToolArguments } from "./app-tools";
 
 type AppCallback = (args: Partial<AppToolArguments>) => Promise<{
     isError: boolean;
@@ -1038,5 +1038,470 @@ test("case fixture", () => expect(true).toBe(true));
             id: "orders-app",
             environment_id: "staging",
         });
+    });
+
+    test("unified app check catches SC4204/SC4206, app context reports governance, and app verify --changed enforces governance ratchet", async () => {
+        const isolatedRoot = mkdtempSync(join(tmpdir(), "supacloud-app-tools-gov-"));
+        try {
+            await writeFixtureProject(isolatedRoot);
+            writeFileSync(join(isolatedRoot, "supacloud.config.ts"), `import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  governance: "standard",
+  strict: true,
+  typeSafety: { exclude: ["runtime.ts", "effect.ts", "elysia.ts"] },
+  defaultAspects: {
+    route: [{ name: "traceAspect", from: "./src/aspects/trace.ts" }],
+  },
+  architectureRules: [
+    { id: "no-controller-write-sql", kind: "forbid-controller-write-sql", severity: "error" },
+    { id: "no-shared-business-io", kind: "forbid-shared-business-io", severity: "error" },
+    { id: "no-client-write-bypass", kind: "forbid-client-write-bypass", severity: "error" },
+  ],
+});
+`, "utf8");
+            mkdirSync(join(isolatedRoot, "src/aspects"), { recursive: true });
+            writeFileSync(join(isolatedRoot, "src/aspects/trace.ts"), `export async function traceAspect(_ctx: unknown, next: () => Promise<unknown>) { return await next(); }\n`, "utf8");
+
+            const compiled = await runAppTool({ action: "compile", root: isolatedRoot, format: "json" });
+            expect(compiled.isError).not.toBe(true);
+
+            const ctxRes = await runAppTool({ action: "context", root: isolatedRoot, target: "case", format: "json" });
+            expect(ctxRes.isError).not.toBe(true);
+            const ctxJson = JSON.parse(ctxRes.content[0]!.text ?? "{}") as {
+                governance?: { profile?: string; effectiveDefaultAspects?: { route?: string[] } };
+            };
+            expect(ctxJson.governance?.profile).toBe("standard");
+            expect(ctxJson.governance?.effectiveDefaultAspects?.route).toEqual(["traceAspect"]);
+
+            // Add shared IO violation (SC4204) + client bypass (SC4206) -> app check must catch them directly
+            mkdirSync(join(isolatedRoot, "src/shared"), { recursive: true });
+            writeFileSync(join(isolatedRoot, "src/shared/leak.ts"), `import { createBunSqlHost } from "@supacloud/db/bun";\nexport const h = createBunSqlHost;\n`, "utf8");
+            mkdirSync(join(isolatedRoot, "web/src"), { recursive: true });
+            writeFileSync(join(isolatedRoot, "web/src/bypass.ts"), `export const endpoint = "/_supacloud/control/model-tx";\n`, "utf8");
+
+            const checkRes = await runAppTool({ action: "check", root: isolatedRoot, format: "json" });
+            expect(checkRes.isError).toBe(true);
+            const checkJson = JSON.parse(checkRes.content[0]!.text ?? "{}") as { diagnostics: Array<{ errorCode?: string }> };
+            const checkCodes = new Set(checkJson.diagnostics.map((d) => d.errorCode));
+            expect(checkCodes.has("SC4204")).toBe(true);
+            expect(checkCodes.has("SC4206")).toBe(true);
+
+            // Clean violations, initialize git repo, then downgrade supacloud.config.ts -> app verify --changed must fail SC4230
+            rmSync(join(isolatedRoot, "src/shared"), { recursive: true, force: true });
+            rmSync(join(isolatedRoot, "web"), { recursive: true, force: true });
+            await runAppTool({ action: "compile", root: isolatedRoot, format: "json" });
+            runGit(isolatedRoot, ["init"]);
+            runGit(isolatedRoot, ["config", "user.email", "ci@supacloud.test"]);
+            runGit(isolatedRoot, ["config", "user.name", "CI"]);
+            runGit(isolatedRoot, ["add", "."]);
+            runGit(isolatedRoot, ["commit", "-m", "baseline"]);
+
+            writeFileSync(join(isolatedRoot, "supacloud.config.ts"), `import { defineSupacloudConfig } from "@supacloud/compiler";
+export default defineSupacloudConfig({ governance: "starter", strict: false });
+`, "utf8");
+            const verifyRes = await runAppTool({ action: "verify", root: isolatedRoot, changed: true, format: "json" });
+            expect(verifyRes.isError).toBe(true);
+            const verifyJson = JSON.parse(verifyRes.content[0]!.text ?? "{}") as {
+                ok: boolean;
+                checks: { governanceRatchet?: { ok: boolean } };
+                diagnostics: Array<{ errorCode?: string }>;
+            };
+            expect(verifyJson.ok).toBe(false);
+            expect(verifyJson.checks.governanceRatchet?.ok).toBe(false);
+            expect(verifyJson.diagnostics.some((d) => d.errorCode === "SC4230")).toBe(true);
+        } finally {
+            rmSync(isolatedRoot, { recursive: true, force: true });
+        }
+    });
+
+    test("P4/P5 init installs .githooks/pre-commit, explain --aspects inspects onion order, and verify --markdown renders scorecard", async () => {
+        const p4Root = mkdtempSync(join(tmpdir(), "supacloud-app-p4-p5-"));
+        try {
+            const initRes = await app({ action: "init", root: p4Root, name: "p4-demo", governance: "standard" });
+            expect(initRes.isError).toBe(false);
+            expect(existsSync(join(p4Root, ".githooks/pre-commit"))).toBe(true);
+            const preCommit = readFileSync(join(p4Root, ".githooks/pre-commit"), "utf8");
+            expect(preCommit).toContain("supacloud app verify --changed");
+            expect(existsSync(join(p4Root, ".github/workflows/supacloud-governance.yml"))).toBe(true);
+            const ciWorkflow = readFileSync(join(p4Root, ".github/workflows/supacloud-governance.yml"), "utf8");
+            expect(ciWorkflow).toContain("fetch-depth: 0");
+            expect(ciWorkflow).toContain("supacloud app verify --changed --markdown");
+            expect(ciWorkflow).toContain("GITHUB_STEP_SUMMARY");
+            const pkg = JSON.parse(readFileSync(join(p4Root, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+            expect(pkg.scripts?.["hooks:install"]).toBe("git config core.hooksPath .githooks");
+            const agentsMd = readFileSync(join(p4Root, "AGENTS.md"), "utf8");
+            expect(agentsMd).toContain("--compact");
+            expect(agentsMd).toContain("SC4207");
+
+            expect(executionMode("app", "split", {})).toBe("local");
+
+            // Add defaultAspects to initialized project and inspect via explain --aspects + verify --markdown
+            mkdirSync(join(p4Root, "src/aspects"), { recursive: true });
+            writeFileSync(
+                join(p4Root, "src/aspects/audit-aspect.ts"),
+                `export async function auditAspect(_ctx: unknown, next: () => unknown | Promise<unknown>) { return await next(); }\n`,
+                "utf8",
+            );
+            const cfgPath = join(p4Root, "supacloud.config.ts");
+            const origCfg = readFileSync(cfgPath, "utf8");
+            writeFileSync(
+                cfgPath,
+                origCfg.replace(
+                    'governance: "standard",',
+                    'governance: "standard",\n  defaultAspects: { route: [{ name: "auditAspect", from: "./src/aspects/audit-aspect.ts" }] },',
+                ),
+                "utf8",
+            );
+
+            const explainText = await app({ action: "explain", root: p4Root, aspects: true });
+            expect(explainText.isError).toBe(false);
+            expect(requireValue(explainText.content[0]).text).toContain("route.aspect[0]:auditAspect");
+
+            const explainJson = await app({ action: "explain", root: p4Root, aspects: true, format: "json" });
+            const parsedExplain = JSON.parse(requireValue(explainJson.content[0]).text) as {
+                operations: Array<{ defaultAspects: string[] }>;
+            };
+            expect(parsedExplain.operations.some((op) => op.defaultAspects.includes("auditAspect"))).toBe(true);
+
+            await app({ action: "compile", root: p4Root, format: "json" });
+            for (const gitArgs of [
+                ["init"],
+                ["config", "user.email", "ci@supacloud.test"],
+                ["config", "user.name", "CI"],
+                ["add", "."],
+                ["commit", "-m", "init"],
+            ]) {
+                Bun.spawnSync(["git", ...gitArgs], { cwd: p4Root, stdout: "pipe", stderr: "pipe" });
+            }
+            const mdVerify = await app({ action: "verify", root: p4Root, changed: true, markdown: true });
+            expect(requireValue(mdVerify.content[0]).text).toContain("## SupaCloud Governance Scorecard");
+            expect(requireValue(mdVerify.content[0]).text).toContain("auditAspect");
+        } finally {
+            rmSync(p4Root, { recursive: true, force: true });
+        }
+    });
+
+    test("Autofix-First app heal --write automatically resolves SC1005, SC4032, SC4222, SC4206, and SC4233 cleanly", async () => {
+        const healRoot = mkdtempSync(join(tmpdir(), "supacloud-app-heal-autofix-"));
+        try {
+            await writeFixtureProject(healRoot);
+            writeFileSync(
+                join(healRoot, "src/app.module.ts"),
+                `import { Module } from "./runtime";
+import { CaseModule } from "./features/case/case.module";
+
+@Module({ name: "app", tags: ["type:app"], imports: [CaseModule] })
+export class AppModule {}
+`,
+                "utf8",
+            );
+            mkdirSync(join(healRoot, "src/aspects"), { recursive: true });
+            writeFileSync(
+                join(healRoot, "src/aspects/trace.ts"),
+                `export async function traceAspect(_ctx: unknown, next: () => unknown | Promise<unknown>) { return await next(); }\n`,
+                "utf8",
+            );
+            mkdirSync(join(healRoot, "src/features/notes"), { recursive: true });
+            writeFileSync(
+                join(healRoot, "src/features/notes/notes.module.ts"),
+                `import { Controller, Get, Module } from "../../runtime";
+const NoteOk = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } as const;
+
+@Controller("/notes")
+export class NotesController {
+  @Get("/", {
+    response: NoteOk,
+    effect: false,
+    skipAspects: [{ name: "obsoleteAspect", reason: "stale skip" }],
+  })
+  async list() { return { ok: true }; }
+}
+
+@Module({ name: "notes", tags: ["type:feature"], controllers: [NotesController] })
+export class NotesModule {}
+`,
+                "utf8",
+            );
+            writeFileSync(
+                join(healRoot, "src/features/notes/orphan.command.ts"),
+                `import { Command } from "../../runtime";
+@Command({ name: "notes.orphan", permission: "notes:write", transaction: "required", idempotency: "required" })
+export class OrphanNoteCommand {
+  async run() { return { ok: true }; }
+}
+export const NOTES_HELPER = true;
+`,
+                "utf8",
+            );
+            writeFileSync(
+                join(healRoot, "supacloud.config.ts"),
+                `import { defineSupacloudConfig } from "@supacloud/compiler";
+export default defineSupacloudConfig({
+  governance: "standard",
+  strict: false,
+  typeSafety: { exclude: ["runtime.ts", "effect.ts", "elysia.ts"] },
+  defaultAspects: { route: [{ name: "traceAspect", from: "./src/aspects/trace.ts" }] },
+  architectureRules: [
+    { id: "no-controller-write-sql", kind: "forbid-controller-write-sql", severity: "error" },
+    { id: "no-shared-business-io", kind: "forbid-shared-business-io", severity: "error" },
+    { id: "no-unowned-src-files", kind: "forbid-unowned-src-files", allowPaths: ["app.module.ts", "runtime.ts", "effect.ts", "elysia.ts", "aspects/", "features/shared/"], severity: "error" },
+    { id: "no-client-write-bypass", kind: "forbid-client-write-bypass", severity: "error" },
+  ],
+  hygiene: { enabled: true, severity: "warn", detectDeadCommands: true },
+});
+`,
+                "utf8",
+            );
+
+            for (const gitArgs of [
+                ["init"],
+                ["config", "user.email", "ci@supacloud.test"],
+                ["config", "user.name", "CI"],
+                ["add", "."],
+                ["commit", "-m", "baseline"],
+            ]) {
+                Bun.spawnSync(["git", ...gitArgs], { cwd: healRoot, stdout: "pipe", stderr: "pipe" });
+            }
+
+            // Inject live client leak (SC4206) and escape hatch comment (SC4233) after baseline commit
+            mkdirSync(join(healRoot, "web/src"), { recursive: true });
+            writeFileSync(
+                join(healRoot, "web/src/leak.ts"),
+                `export const apiKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];\n`,
+                "utf8",
+            );
+            writeFileSync(
+                join(healRoot, "src/features/notes/orphan.command.ts"),
+                `// @ts-ignore quick bypass
+import { Command } from "../../runtime";
+@Command({ name: "notes.orphan", permission: "notes:write", transaction: "required", idempotency: "required" })
+export class OrphanNoteCommand {
+  async run() { return { ok: true }; }
+}
+export const NOTES_HELPER = true;
+`,
+                "utf8",
+            );
+
+            const healRes = await app({ action: "heal", root: healRoot, write: true, format: "json" });
+            const healJson = JSON.parse(requireValue(healRes.content[0]).text) as {
+                ok: boolean;
+                remainingErrorCount: number;
+                rounds: Array<{ appliedFixes: Array<{ type: string; changed: boolean }> }>;
+            };
+            expect(healRes.isError).toBe(false);
+            expect(healJson.ok).toBe(true);
+            expect(healJson.remainingErrorCount).toBe(0);
+
+            const appliedTypes = new Set(healJson.rounds.flatMap((r) => r.appliedFixes.filter((f) => f.changed).map((f) => f.type)));
+            expect(appliedTypes.has("add_module_import")).toBe(true);
+            expect(appliedTypes.has("remove_obsolete_skip_aspect")).toBe(true);
+            expect(appliedTypes.has("remove_unused_command")).toBe(true);
+            expect(appliedTypes.has("replace_client_service_role_env")).toBe(true);
+            expect(appliedTypes.has("remove_escape_hatch_comment")).toBe(true);
+
+            const recheck = await app({ action: "check", root: healRoot, format: "json" });
+            const recheckJson = JSON.parse(requireValue(recheck.content[0]).text) as {
+                ok: boolean;
+                diagnostics: Array<{ errorCode?: string }>;
+            };
+            expect(recheckJson.ok).toBe(true);
+            expect(recheckJson.diagnostics.some((d) => ["SC1005", "SC4032", "SC4222", "SC4206"].includes(d.errorCode ?? ""))).toBe(false);
+            expect(readFileSync(join(healRoot, "web/src/leak.ts"), "utf8")).toContain("SUPABASE_ANON_KEY");
+            expect(readFileSync(join(healRoot, "src/features/notes/orphan.command.ts"), "utf8")).not.toContain("@ts-ignore");
+        } finally {
+            rmSync(healRoot, { recursive: true, force: true });
+        }
+    });
+
+    test("app upgrade --governance guides starter -> standard graduation, rejects downgrades (SC4230), and app check catches SC4208/SC4209", async () => {
+        const upgRoot = mkdtempSync(join(tmpdir(), "supacloud-app-upgrade-gov-"));
+        try {
+            const initRes = await app({ action: "init", root: upgRoot, name: "upg-demo", governance: "starter", frontend: "none" });
+            expect(initRes.isError).toBe(false);
+            const repoRoot = resolve(import.meta.dir, "../../../../..");
+            const cliNm = join(repoRoot, "packages/cli/node_modules");
+            const nm = join(upgRoot, "node_modules");
+            mkdirSync(join(nm, "@supacloud"), { recursive: true });
+            const { symlinkSync } = await import("node:fs");
+            for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "query"]) {
+                symlinkSync(join(repoRoot, "packages", pkg), join(nm, "@supacloud", pkg));
+            }
+            symlinkSync(join(repoRoot, "packages/sdk"), join(nm, "@supacloud/js"));
+            for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+                symlinkSync(join(cliNm, pkg), join(nm, pkg));
+            }
+
+            // Starter health should use simpleReads (effect: false) cleanly
+            expect(readFileSync(join(upgRoot, "src/features/health/health.ts"), "utf8")).toContain("effect: false");
+
+            // Preview upgrade starter -> standard
+            const previewRes = await app({ action: "upgrade", root: upgRoot, governance: "standard", format: "json" });
+            expect(previewRes.isError).toBe(false);
+            const previewJson = JSON.parse(requireValue(previewRes.content[0]).text) as {
+                ready: boolean;
+                wroteConfig: boolean;
+                currentGovernance: string;
+                targetGovernance: string;
+            };
+            expect(previewJson.ready).toBe(true);
+            expect(previewJson.wroteConfig).toBe(false);
+            expect(previewJson.currentGovernance).toBe("starter");
+            expect(previewJson.targetGovernance).toBe("standard");
+
+            // Write upgrade starter -> standard
+            const writeRes = await app({ action: "upgrade", root: upgRoot, governance: "standard", write: true, format: "json" });
+            expect(writeRes.isError).toBe(false);
+            const writeJson = JSON.parse(requireValue(writeRes.content[0]).text) as {
+                ok: boolean;
+                wroteConfig: boolean;
+                compiledAfterUpgrade: boolean;
+            };
+            expect(writeJson.ok).toBe(true);
+            expect(writeJson.wroteConfig).toBe(true);
+            expect(writeJson.compiledAfterUpgrade).toBe(true);
+            expect(readFileSync(join(upgRoot, "supacloud.config.ts"), "utf8")).toContain('governance: "standard"');
+
+            // Downgrade standard -> starter must be blocked by SC4230
+            const downgradeRes = await app({ action: "upgrade", root: upgRoot, governance: "starter", write: true, format: "json" });
+            expect(downgradeRes.isError).toBe(true);
+            const downgradeJson = JSON.parse(requireValue(downgradeRes.content[0]).text) as {
+                isDowngrade: boolean;
+                blockers: Array<{ errorCode?: string }>;
+            };
+            expect(downgradeJson.isDowngrade).toBe(true);
+            expect(downgradeJson.blockers.some((b) => b.errorCode === "SC4230")).toBe(true);
+
+            // Inject cross-feature deep import (SC4208) and unguarded mutation route (SC4209)
+            mkdirSync(join(upgRoot, "src/features/orders"), { recursive: true });
+            mkdirSync(join(upgRoot, "src/features/billing"), { recursive: true });
+            writeFileSync(join(upgRoot, "src/features/orders/orders.internal.ts"), `export const SECRET_MARGIN = 42;\n`, "utf8");
+            writeFileSync(
+                join(upgRoot, "src/features/orders/orders.module.ts"),
+                `import { Module } from "@supacloud/app/core";\n@Module({ name: "orders", tags: ["type:feature"] })\nexport class OrdersModule {}\n`,
+                "utf8",
+            );
+            writeFileSync(
+                join(upgRoot, "src/features/billing/billing.module.ts"),
+                `import { Controller, Module, Post } from "@supacloud/app/core";
+import { t } from "elysia";
+import { Effect } from "effect";
+import { SECRET_MARGIN } from "../orders/orders.internal";
+const Ok = t.Object({ margin: t.Number() });
+
+@Controller("/billing")
+export class BillingController {
+  @Post("/adjust", { responses: { 200: Ok }, effect: { required: true, dependencies: [], errors: [], retry: "none" } })
+  adjust(): Effect.Effect<{ margin: number }, never, never> {
+    return Effect.succeed({ margin: SECRET_MARGIN });
+  }
+}
+
+@Module({ name: "billing", tags: ["type:feature"], imports: [], controllers: [BillingController] })
+export class BillingModule {}
+`,
+                "utf8",
+            );
+            const appModPath = join(upgRoot, "src/app.module.ts");
+            const appModRaw = readFileSync(appModPath, "utf8");
+            writeFileSync(
+                appModPath,
+                `import { OrdersModule } from "./features/orders/orders.module";\nimport { BillingModule } from "./features/billing/billing.module";\n${appModRaw}`.replace(
+                    "imports: [HealthModule]",
+                    "imports: [HealthModule, OrdersModule, BillingModule]",
+                ),
+                "utf8",
+            );
+
+            const checkRes = await app({ action: "check", root: upgRoot, format: "json" });
+            expect(checkRes.isError).toBe(true);
+            const checkJson = JSON.parse(requireValue(checkRes.content[0]).text) as {
+                diagnostics: Array<{ errorCode?: string; severity: string }>;
+            };
+            expect(checkJson.diagnostics.some((d) => d.errorCode === "SC4208" && d.severity === "error")).toBe(true);
+            expect(checkJson.diagnostics.some((d) => d.errorCode === "SC4209")).toBe(true);
+        } finally {
+            rmSync(upgRoot, { recursive: true, force: true });
+        }
+    });
+
+    test("app heal --write automatically narrows client wildcard selects exposing ZModel PII columns (SC4215)", async () => {
+        const clientHealRoot = mkdtempSync(join(tmpdir(), "supacloud-app-heal-client-select-"));
+        try {
+            await writeFixtureProject(clientHealRoot);
+            writeFileSync(
+                join(clientHealRoot, "src/app.module.ts"),
+                `import { Module } from "./runtime";
+import { CaseModule } from "./features/case/case.module";
+
+@Module({ name: "app", tags: ["type:app"], imports: [CaseModule] })
+export class AppModule {}
+`,
+                "utf8",
+            );
+            mkdirSync(join(clientHealRoot, "zenstack"), { recursive: true });
+            writeFileSync(
+                join(clientHealRoot, "zenstack/schema.zmodel"),
+                `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+model User {
+  id String @id
+  email String
+  passwordHash String @map("password_hash") @password
+  @@map("users")
+  @@allow("read", auth() != null && id == auth().id)
+}
+`,
+                "utf8",
+            );
+            mkdirSync(join(clientHealRoot, "web/src"), { recursive: true });
+            writeFileSync(
+                join(clientHealRoot, "web/src/users-panel.ts"),
+                `interface QueryResult { data: unknown[] | null; }
+interface QueryClient { from: (t: string) => { select: (cols?: string) => Promise<QueryResult> }; }
+export async function loadUsers(supabase: QueryClient) {
+  return supabase.from("users").select("*");
+}
+`,
+                "utf8",
+            );
+            writeFileSync(
+                join(clientHealRoot, "supacloud.config.ts"),
+                `import { defineSupacloudConfig } from "@supacloud/compiler";
+export default defineSupacloudConfig({
+  governance: "standard",
+  strict: false,
+  zmodel: "zenstack/schema.zmodel",
+  typeSafety: { exclude: ["runtime.ts", "effect.ts", "elysia.ts"] },
+  architectureRules: [
+    { id: "no-controller-write-sql", kind: "forbid-controller-write-sql", severity: "error" },
+    { id: "no-shared-business-io", kind: "forbid-shared-business-io", severity: "error" },
+    { id: "no-unowned-src-files", kind: "forbid-unowned-src-files", allowPaths: ["app.module.ts", "runtime.ts", "effect.ts", "elysia.ts", "features/shared/"], severity: "error" },
+    { id: "no-client-write-bypass", kind: "forbid-client-write-bypass", severity: "error" },
+  ],
+});
+`,
+                "utf8",
+            );
+
+            const healRes = await app({ action: "heal", root: clientHealRoot, write: true, format: "json" });
+            expect(healRes.isError).toBe(false);
+            const healJson = JSON.parse(requireValue(healRes.content[0]).text) as {
+                ok: boolean;
+                remainingErrorCount: number;
+                rounds: Array<{ appliedFixes: Array<{ type: string; changed: boolean }> }>;
+            };
+            expect(healJson.ok).toBe(true);
+            expect(healJson.remainingErrorCount).toBe(0);
+            const appliedTypes = new Set(healJson.rounds.flatMap((r) => r.appliedFixes.filter((f) => f.changed).map((f) => f.type)));
+            expect(appliedTypes.has("narrow_client_select_columns")).toBe(true);
+            expect(readFileSync(join(clientHealRoot, "web/src/users-panel.ts"), "utf8")).toContain('.select("id, email")');
+        } finally {
+            rmSync(clientHealRoot, { recursive: true, force: true });
+        }
     });
 });

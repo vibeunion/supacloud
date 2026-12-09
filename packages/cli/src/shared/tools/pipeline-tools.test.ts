@@ -80,3 +80,26 @@ test("pipeline connect reads build settings from supacloud.jsonc", async () => {
         detected: { build_command: "vite build", output_directory: "build" },
     });
 });
+
+test("pipeline connect emits single-secret GitHub workflow when supacloud.json already links api_url and project_ref", async () => {
+    const root = await mkdtemp(join(tmpdir(), "supacloud-pipeline-linked-"));
+    roots.push(root);
+    await writeFile(join(root, "supacloud.jsonc"), `{
+      // Linked project metadata
+      "context": {
+        "default_environment": "test",
+        "environments": {
+          "test": { "api_url": "https://studio.example.com", "project_ref": "proj_linked" }
+        }
+      },
+      "frontend": { "outputDirectory": "dist" }
+    }\n`);
+    const result = await connectPipeline({ root, provider: "github", write: true, format: "json" });
+    expect(JSON.parse(result.content[0].text)).toMatchObject({
+        secrets: ["SUPACLOUD_DEPLOY_TOKEN"],
+    });
+    const workflow = await readFile(join(root, ".github/workflows/supacloud-deploy.yml"), "utf8");
+    expect(workflow).toContain("secrets.SUPACLOUD_DEPLOY_TOKEN");
+    expect(workflow).not.toContain("SUPACLOUD_API_URL");
+    expect(workflow).not.toContain("SUPACLOUD_PROJECT_REF");
+});

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { executionMode, validateExecutionPolicyCoverage } from "../execution-policy";
 import {
-    collectGitChanges, createWorkspacePlan, formatWorkspacePlan, runWorkspacePlan, workspaceToolSchema,
+    collectGitChanges, createWorkspacePlan, formatWorkspacePlan, registerWorkspaceTools, runWorkspacePlan, workspaceToolSchema,
     type WorkspacePlan,
 } from "./workspace-plan";
 
@@ -462,4 +462,22 @@ test("git change collection does not run core.fsmonitor", async () => {
     expect(collected.fallback).toBeNull();
     expect(collected.files).toContain("apps/storefront/src/page.ts");
     await expect(readFile(sentinel, "utf8")).rejects.toThrow();
+});
+
+test("workspace plan inherits context environment when --environment is omitted", async () => {
+    const root = await fixture();
+    let callback: ((args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ type: string; text: string }> }>) | undefined;
+    registerWorkspaceTools({
+        tool(_name, _desc, _schema, fn) { callback = fn as typeof callback; },
+    }, { cwd: root, context: { projectRef: "", environment: "staging", environmentVariables: {} } });
+
+    const res = await callback!({ action: "plan", changed: "apps/storefront/src/page.ts", format: "json" }).catch(() => null);
+    // Use an actual file inside workspace so createWorkspacePlan succeeds cleanly:
+    await writeFile(join(root, "changed.txt"), "apps/storefront/src/page.ts\n");
+    const inherited = await callback!({ action: "plan", changed: "changed.txt", format: "json" });
+    expect(inherited.isError).not.toBe(true);
+    const plan = JSON.parse(inherited.content[0]!.text) as WorkspacePlan;
+    expect(plan.environment).toBe("staging");
+    expect(plan.status).toBe("ready");
+    void res;
 });

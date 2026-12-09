@@ -13,6 +13,15 @@ import {
   createReadCacheAspect,
   createRedactionAspect,
   createTimeoutAspect,
+  defaultRateLimitAspect,
+  defaultStructuredLogAspect,
+  defaultTimeoutAspect,
+  defaultTimingAspect,
+  getDefaultTimingSnapshot,
+  resetDefaultTimingSnapshot,
+  setDefaultAspectLogSink,
+  STANDARD_DEFAULT_ASPECTS_PRESET,
+  type DefaultAspectLogRecord,
   type OtelAspectSpanRecord,
 } from "./aspects";
 
@@ -307,4 +316,43 @@ test("createCompiledRedactorAspect applies zero-reflection redactor functions wh
     token: "secret-abc",
   }))) as Record<string, unknown>;
   expect(gotRoute).toEqual({ ok: true, token: "[REDACTED]" });
+});
+
+test("zero-config preset aspects record timing/logs, preserve command return identity, and expose STANDARD_DEFAULT_ASPECTS_PRESET", async () => {
+  resetDefaultTimingSnapshot();
+  const logs: DefaultAspectLogRecord[] = [];
+  setDefaultAspectLogSink((rec) => {
+    logs.push(rec);
+  });
+  try {
+    const cmdOut = Object.freeze({ outcome: "applied", id: "ord-1" });
+    const timedResult = await invokeAspect({ kind: "command", name: "orders.create", input: {} }, defaultTimingAspect, async () => cmdOut);
+    expect(timedResult).toBe(cmdOut);
+
+    const loggedResult = await invokeAspect({ kind: "route", name: "GET /orders", input: {} }, defaultStructuredLogAspect, async () => ({ ok: true }));
+    expect(loggedResult).toEqual({ ok: true });
+
+    const snap = getDefaultTimingSnapshot();
+    expect(snap).toHaveLength(1);
+    expect(snap[0]).toMatchObject({ kind: "command", name: "orders.create", status: "ok" });
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({ kind: "route", name: "GET /orders", status: "ok" });
+
+    expect(typeof defaultRateLimitAspect).toBe("function");
+    expect(typeof defaultTimeoutAspect).toBe("function");
+    expect(await invokeAspect({ kind: "route", name: "GET /ok", input: {} }, defaultRateLimitAspect, async () => "rl-ok")).toBe("rl-ok");
+    expect(await invokeAspect({ kind: "job", name: "sync", input: {} }, defaultTimeoutAspect, async () => "to-ok")).toBe("to-ok");
+    expect(STANDARD_DEFAULT_ASPECTS_PRESET.route.map((a) => a.name)).toEqual([
+      "defaultStructuredLogAspect",
+      "defaultTimingAspect",
+    ]);
+    expect(STANDARD_DEFAULT_ASPECTS_PRESET.command.map((a) => a.name)).toEqual(["defaultTimingAspect"]);
+    expect(STANDARD_DEFAULT_ASPECTS_PRESET.job.map((a) => a.name)).toEqual([
+      "defaultStructuredLogAspect",
+      "defaultTimingAspect",
+    ]);
+  } finally {
+    setDefaultAspectLogSink(undefined);
+    resetDefaultTimingSnapshot();
+  }
 });

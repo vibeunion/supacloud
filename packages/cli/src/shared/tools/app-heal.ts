@@ -8,6 +8,7 @@ import {
     createDiagnosticRepairPlan,
     loadSupacloudConfig,
     resolveSupacloudConfig,
+    runGitGovernanceRatchet,
 } from "@supacloud/compiler";
 import { computeZModelSchemaDiff } from "./app-schema-diff";
 import {
@@ -115,7 +116,9 @@ function normalizeMaxRounds(raw: number | undefined): number {
     return Math.min(5, Math.max(1, truncated));
 }
 
-async function compileIfConfigured(root: string): Promise<Awaited<ReturnType<typeof compileProject>> | null> {
+async function compileIfConfigured(
+    root: string,
+): Promise<{ readonly result: Awaited<ReturnType<typeof compileProject>>; readonly sourceDir: string } | null> {
     if (!existsSync(resolve(root, "supacloud.config.ts"))) {
         return null;
     }
@@ -125,7 +128,32 @@ async function compileIfConfigured(root: string): Promise<Awaited<ReturnType<typ
         ...loadedConfig,
         outDir: defaults.outDir,
     }, root);
-    return compileProject({ ...compileOptions, writeOnError: false });
+    const result = await compileProject({ ...compileOptions, writeOnError: false });
+    return { result, sourceDir: compileOptions.rootDir };
+}
+
+function normalizeFixTargetFile(root: string, sourceDir: string | undefined, targetFile: string): string {
+    if (existsSync(resolve(root, targetFile))) {
+        return targetFile;
+    }
+    if (sourceDir) {
+        const fromSource = resolve(sourceDir, targetFile);
+        if (existsSync(fromSource)) {
+            return relative(root, fromSource).replaceAll("\\", "/");
+        }
+    }
+    return targetFile;
+}
+
+function normalizeFixPayload(
+    root: string,
+    sourceDir: string | undefined,
+    fix: Parameters<typeof applyDiagnosticFix>[0],
+): Parameters<typeof applyDiagnosticFix>[0] {
+    const normalizedTarget = normalizeFixTargetFile(root, sourceDir, fix.targetFile);
+    return normalizedTarget === fix.targetFile
+        ? fix
+        : { ...fix, targetFile: normalizedTarget };
 }
 
 function diagnosticMatchesTarget(filePath: string | undefined, target: string | undefined): boolean {
@@ -147,10 +175,18 @@ async function collectProjectState(
         diagnosticMatchesTarget(r.targetFile, target),
     );
 
-    const compileResult = await compileIfConfigured(root);
-    const compilerDiagnostics = (compileResult?.diagnostics ?? []).filter((d) =>
-        diagnosticMatchesTarget(d.file, target),
-    );
+    const compileState = await compileIfConfigured(root);
+    const ratchet = await runGitGovernanceRatchet(root);
+    const rawCompilerDiagnostics = [
+        ...(compileState?.result.diagnostics ?? []),
+        ...ratchet.diagnostics,
+    ];
+    const compilerDiagnostics = rawCompilerDiagnostics
+        .filter((d) => diagnosticMatchesTarget(d.file, target))
+        .map((d) => ({
+            ...d,
+            ...(d.fix ? { fix: normalizeFixPayload(root, compileState?.sourceDir, d.fix) } : {}),
+        }));
     const compilerPlan = createDiagnosticRepairPlan(compilerDiagnostics);
     const compilerRepairs = compilerPlan
         .filter((item): item is typeof item & { fix: NonNullable<typeof item.fix> } =>
@@ -513,7 +549,11 @@ export async function runAppHeal(options: AppHealOptions): Promise<AppHealReport
             break;
         }
         const postRound = await collectProjectState(root, target);
-        if (postRound.errorCount === 0) {
+        if (
+            postRound.errorCount === 0
+            && postRound.compilerRepairs.length === 0
+            && postRound.vibecodingRepairs.length === 0
+        ) {
             break;
         }
     }

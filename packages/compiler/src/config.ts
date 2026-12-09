@@ -7,12 +7,15 @@ import { pathToFileURL } from "node:url";
 import { assertGraphqlOptions } from "./graphql-options";
 import { assertDatabaseGovernance } from "./database-governance";
 import { parseDeliveryOptions, type DeliveryOptions } from "./delivery-schema";
-import type { ArchitectureRule, EnvSchemaConfig } from "./architecture-governance";
+import { antiSpaghettiRulesForGovernance, type ArchitectureRule, type EnvSchemaConfig } from "./architecture-governance";
 import type {
   CommandExecutionCapabilities,
   CompileOptions,
+  DefaultAspectsConfig,
+  GovernanceProfileName,
   GraphqlOptions,
   ModuleBoundaryPresetName,
+  SliceHygieneOptions,
 } from "./types";
 
 export interface SupaCloudConfig {
@@ -41,15 +44,19 @@ export interface SupaCloudConfig {
   effect?: NonNullable<CompileOptions["effect"]>;
   commandCapabilities?: CommandExecutionCapabilities;
   treeShakeUnusedProviders?: boolean;
+  /** Progressive governance tier (`starter` | `standard` | `enterprise`). */
+  governance?: GovernanceProfileName;
   architectureRules?: ArchitectureRule[];
   envSchema?: EnvSchemaConfig;
+  hygiene?: SliceHygieneOptions;
+  defaultAspects?: DefaultAspectsConfig;
 }
 
 export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   SupaCloudConfig,
   "include" | "moduleBoundaryPreset" | "moduleBoundaries" | "typeSafety" | "delivery"
   | "allowRouteCommandBindings" | "openApi" | "effect" | "architectureRules" | "envSchema"
-  | "zmodel" | "generateFeatureManifest"
+  | "zmodel" | "generateFeatureManifest" | "governance" | "hygiene" | "defaultAspects"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -90,19 +97,106 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   },
 };
 
+export interface GovernanceProfileDefaults {
+  readonly strict: boolean;
+  readonly moduleBoundaryPreset: ModuleBoundaryPresetName;
+  readonly effect: NonNullable<CompileOptions["effect"]>;
+  readonly databaseGovernance?: NonNullable<CompileOptions["databaseGovernance"]>;
+  readonly architectureRules: ArchitectureRule[];
+  readonly hygiene: Required<SliceHygieneOptions>;
+}
+
+export const GOVERNANCE_PROFILES: Readonly<Record<GovernanceProfileName, GovernanceProfileDefaults>> = {
+  starter: {
+    strict: true,
+    moduleBoundaryPreset: "modular-monolith",
+    effect: {
+      ...DEFAULT_SUPACLOUD_CONFIG.effect,
+      requireRouteEffects: false,
+    },
+    architectureRules: antiSpaghettiRulesForGovernance("starter"),
+    hygiene: {
+      enabled: true,
+      severity: "warn",
+      maxFileLines: 450,
+      maxMethodLines: 120,
+      detectDeadCommands: true,
+    },
+  },
+  standard: {
+    strict: true,
+    moduleBoundaryPreset: "modular-monolith",
+    effect: { ...DEFAULT_SUPACLOUD_CONFIG.effect },
+    architectureRules: antiSpaghettiRulesForGovernance("standard"),
+    hygiene: {
+      enabled: true,
+      severity: "warn",
+      maxFileLines: 400,
+      maxMethodLines: 100,
+      detectDeadCommands: true,
+    },
+  },
+  enterprise: {
+    strict: true,
+    moduleBoundaryPreset: "modular-monolith",
+    databaseGovernance: { mode: "check", ownership: "enforce" },
+    effect: { ...DEFAULT_SUPACLOUD_CONFIG.effect },
+    architectureRules: antiSpaghettiRulesForGovernance("enterprise"),
+    hygiene: {
+      enabled: true,
+      severity: "error",
+      maxFileLines: 350,
+      maxMethodLines: 80,
+      detectDeadCommands: true,
+    },
+  },
+};
+
+export function resolveGovernanceProfile(profile: GovernanceProfileName): GovernanceProfileDefaults {
+  const entry = GOVERNANCE_PROFILES[profile];
+  if (!entry) {
+    throw new Error(`Unsupported governance profile: ${String(profile)}. Expected starter | standard | enterprise.`);
+  }
+  return {
+    ...entry,
+    effect: { ...entry.effect },
+    ...(entry.databaseGovernance ? { databaseGovernance: { ...entry.databaseGovernance } } : {}),
+    architectureRules: entry.architectureRules.map((rule) => ({ ...rule })),
+    hygiene: { ...entry.hygiene },
+  };
+}
+
 export function defineSupacloudConfig(config: SupaCloudConfig = {}): SupaCloudConfig {
   if (config.databaseGovernance !== undefined) assertDatabaseGovernance(config.databaseGovernance);
   if (config.delivery !== undefined) parseDeliveryOptions(config.delivery);
   if (config.graphql !== undefined && config.graphql !== false) assertGraphqlOptions(config.graphql);
   validateGovernanceConfig(config);
+  const profileDefaults = config.governance === undefined
+    ? undefined
+    : resolveGovernanceProfile(config.governance);
+  const mergedEffect = {
+    ...DEFAULT_SUPACLOUD_CONFIG.effect,
+    ...(profileDefaults?.effect ?? {}),
+    ...(config.effect ?? {}),
+  };
+  const mergedHygiene = config.hygiene === undefined
+    ? profileDefaults?.hygiene
+    : { ...(profileDefaults?.hygiene ?? {}), ...config.hygiene };
+  const mergedArchRules = config.architectureRules ?? profileDefaults?.architectureRules;
+  const mergedDbGov = config.databaseGovernance ?? profileDefaults?.databaseGovernance ?? DEFAULT_SUPACLOUD_CONFIG.databaseGovernance;
   return {
     ...DEFAULT_SUPACLOUD_CONFIG,
+    ...(profileDefaults ? {
+      strict: profileDefaults.strict,
+      moduleBoundaryPreset: profileDefaults.moduleBoundaryPreset,
+    } : {}),
     ...config,
+    databaseGovernance: mergedDbGov,
     include: config.include ?? [...DEFAULT_SUPACLOUD_CONFIG.include],
     graphql: config.graphql ?? DEFAULT_SUPACLOUD_CONFIG.graphql,
-    effect: config.effect === undefined
-      ? { ...DEFAULT_SUPACLOUD_CONFIG.effect }
-      : { ...DEFAULT_SUPACLOUD_CONFIG.effect, ...config.effect },
+    effect: mergedEffect,
+    ...(mergedArchRules !== undefined ? { architectureRules: mergedArchRules } : {}),
+    ...(mergedHygiene !== undefined ? { hygiene: mergedHygiene } : {}),
   };
 }
 
@@ -115,8 +209,11 @@ function validateGovernanceConfig(config: {
   disallowControllerDirectDb?: unknown;
   detectOrphanModules?: unknown;
   effect?: unknown;
+  governance?: unknown;
   architectureRules?: unknown;
   envSchema?: unknown;
+  hygiene?: unknown;
+  defaultAspects?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
 }): void {
@@ -219,6 +316,11 @@ function validateGovernanceConfig(config: {
       );
     }
   }
+  if (config.governance !== undefined) {
+    if (config.governance !== "starter" && config.governance !== "standard" && config.governance !== "enterprise") {
+      throw new Error(`Unsupported governance profile: ${String(config.governance)}. Expected starter | standard | enterprise.`);
+    }
+  }
   if (config.architectureRules !== undefined) {
     if (!Array.isArray(config.architectureRules)) {
       throw new Error("architectureRules must be an array.");
@@ -227,8 +329,62 @@ function validateGovernanceConfig(config: {
       if (!isRecord(rule) || typeof rule["id"] !== "string" || typeof rule["kind"] !== "string") {
         throw new Error("Each architectureRules entry requires string id and kind.");
       }
-      if (!["forbid-import", "require-command-governance", "forbid-controller-write-sql"].includes(rule["kind"])) {
+      if (![
+        "forbid-import",
+        "require-command-governance",
+        "forbid-controller-write-sql",
+        "forbid-shared-business-io",
+        "forbid-unowned-src-files",
+        "forbid-client-write-bypass",
+        "forbid-cross-feature-table-write",
+        "forbid-cross-feature-deep-import",
+        "forbid-unguarded-mutation-route",
+      ].includes(rule["kind"])) {
         throw new Error(`Unsupported architectureRules kind: ${rule["kind"]}`);
+      }
+    }
+  }
+  if (config.hygiene !== undefined) {
+    if (!isRecord(config.hygiene) || Object.keys(config.hygiene).some((key) =>
+      !["enabled", "severity", "maxFileLines", "maxMethodLines", "detectDeadCommands"].includes(key))) {
+      throw new Error("hygiene contains unsupported option.");
+    }
+    if (config.hygiene["enabled"] !== undefined && typeof config.hygiene["enabled"] !== "boolean") {
+      throw new Error("hygiene.enabled must be boolean.");
+    }
+    if (config.hygiene["detectDeadCommands"] !== undefined && typeof config.hygiene["detectDeadCommands"] !== "boolean") {
+      throw new Error("hygiene.detectDeadCommands must be boolean.");
+    }
+    if (config.hygiene["severity"] !== undefined && config.hygiene["severity"] !== "warn" && config.hygiene["severity"] !== "error") {
+      throw new Error("hygiene.severity must be warn or error.");
+    }
+    for (const key of ["maxFileLines", "maxMethodLines"] as const) {
+      const v = config.hygiene[key];
+      if (v !== undefined && (typeof v !== "number" || !Number.isInteger(v) || v < 1)) {
+        throw new Error(`hygiene.${key} must be a positive integer.`);
+      }
+    }
+  }
+  if (config.defaultAspects !== undefined) {
+    if (!isRecord(config.defaultAspects) || Object.keys(config.defaultAspects).some((key) =>
+      !["route", "command", "job"].includes(key))) {
+      throw new Error("defaultAspects only supports route, command, and job.");
+    }
+    for (const boundary of ["route", "command", "job"] as const) {
+      const list = config.defaultAspects[boundary];
+      if (list === undefined) continue;
+      if (!Array.isArray(list)) {
+        throw new Error(`defaultAspects.${boundary} must be an array.`);
+      }
+      for (const item of list as unknown[]) {
+        if (
+          !isRecord(item)
+          || typeof item["name"] !== "string" || !item["name"].trim()
+          || typeof item["from"] !== "string" || !item["from"].trim()
+          || Object.keys(item).some((k) => k !== "name" && k !== "from")
+        ) {
+          throw new Error(`Each defaultAspects.${boundary} entry requires non-empty string name and from.`);
+        }
       }
     }
   }
@@ -270,8 +426,11 @@ export function resolveSupacloudConfig(
   effect?: NonNullable<CompileOptions["effect"]>;
   treeShakeUnusedProviders: boolean;
   graphql?: GraphqlOptions;
+  governance?: GovernanceProfileName;
   architectureRules?: ArchitectureRule[];
   envSchema?: EnvSchemaConfig;
+  hygiene?: SliceHygieneOptions;
+  defaultAspects?: DefaultAspectsConfig;
 } {
   const resolved = defineSupacloudConfig(config);
   return {
@@ -303,8 +462,11 @@ export function resolveSupacloudConfig(
       ? { ...DEFAULT_SUPACLOUD_CONFIG.effect }
       : { ...DEFAULT_SUPACLOUD_CONFIG.effect, ...resolved.effect },
     treeShakeUnusedProviders: resolved.treeShakeUnusedProviders ?? DEFAULT_SUPACLOUD_CONFIG.treeShakeUnusedProviders,
+    ...(resolved.governance ? { governance: resolved.governance } : {}),
     ...(resolved.architectureRules ? { architectureRules: resolved.architectureRules } : {}),
     ...(resolved.envSchema ? { envSchema: resolved.envSchema } : {}),
+    ...(resolved.hygiene ? { hygiene: resolved.hygiene } : {}),
+    ...(resolved.defaultAspects ? { defaultAspects: resolved.defaultAspects } : {}),
     ...(resolved.graphql === undefined || resolved.graphql === false ? {} : { graphql: {
       ...resolved.graphql,
       schema: resolve(cwd, resolved.graphql.schema),

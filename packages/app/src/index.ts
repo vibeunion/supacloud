@@ -122,6 +122,7 @@ export {
   DEFAULT_EFFECT_ROUTE_POLICY,
 } from "./decorators";
 export type {
+  AspectSkipDeclaration,
   CanActivateFn,
   CanDeactivateFn,
   CanMatchFn,

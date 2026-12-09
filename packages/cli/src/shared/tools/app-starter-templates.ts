@@ -1,3 +1,4 @@
+import type { GovernanceProfileName } from "@supacloud/compiler";
 import starterMetadata from "./starter-metadata.json" with { type: "json" };
 import { STARTER_ENVIRONMENT, STARTER_ENVIRONMENT_TEST } from "./app-starter-environment";
 import { webDirectoryFiles, type FrontendFramework } from "./app-frontend-templates";
@@ -252,6 +253,7 @@ export function baseTemplateFiles(
   name: string,
   sdkDependencies: StarterSdkDependencies,
   frontend: FrontendFramework = "react",
+  governance: GovernanceProfileName = "standard",
 ): Record<string, string> {
   const includeWeb = frontend !== "none";
   return {
@@ -281,6 +283,7 @@ export function baseTemplateFiles(
         "env:test": "bun --no-env-file scripts/environment.ts test",
         "env:staging": "bun --no-env-file scripts/environment.ts staging",
         "env:production": "bun --no-env-file scripts/environment.ts production",
+        "hooks:install": "git config core.hooksPath .githooks",
       },
       dependencies: {
         "@supacloud/app": `^${appMetadata.version}`,
@@ -327,6 +330,7 @@ export function baseTemplateFiles(
     "supacloud.config.ts": `import { defineSupacloudConfig } from "@supacloud/compiler";
 
 export default defineSupacloudConfig({
+  governance: ${JSON.stringify(governance)},
   zmodel: "zenstack/schema.zmodel",
   generateFeatureManifest: true,
   envSchema: {
@@ -345,6 +349,52 @@ export default defineSupacloudConfig({
     "tests/environment.test.ts": STARTER_ENVIRONMENT_TEST,
     "scripts/dev.ts": DEV_SCRIPT,
     "scripts/serve.ts": SERVE_SCRIPT,
+    ".githooks/pre-commit": `#!/usr/bin/env sh
+set -eu
+if command -v supacloud >/dev/null 2>&1; then
+  exec supacloud app verify --changed
+fi
+exec bun run check
+`,
+    ".github/workflows/supacloud-governance.yml": `name: SupaCloud Governance Gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  governance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with full git history (for Governance Ratchet SC4230-SC4233)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run SupaCloud changed-scope verification & PR scorecard
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS=0
+          if command -v supacloud >/dev/null 2>&1; then
+            supacloud app verify --changed --markdown > governance-scorecard.md || STATUS=$?
+            cat governance-scorecard.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            bun run check || STATUS=$?
+            echo "Installed CLI not found; ran workspace 'bun run check' (status=$STATUS)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $STATUS
+`,
   };
 }
 
@@ -471,14 +521,25 @@ function appFrameworkTemplate(
   name: string,
   sdkDependencies: StarterSdkDependencies,
   frontend: FrontendFramework = "react",
+  governance: GovernanceProfileName = "standard",
 ): Record<string, string> {
-  return {
-    ...baseTemplateFiles(name, sdkDependencies, frontend),
-    ...(frontend === "none" ? {} : webDirectoryFiles(name, frontend, sdkDependencies)),
-    "src/features/health/contracts.ts": `import { t } from "elysia";
-export const HealthResult = t.Object({ ok: t.Boolean() });
-`,
-    "src/features/health/health.ts": `import { Effect } from "effect";
+  const isStarter = governance === "starter";
+  const healthControllerSource = isStarter
+    ? `import { Controller, Get, Module } from "@supacloud/app/core";
+import { HealthResult } from "./contracts";
+@Controller("/health")
+export class HealthController {
+  @Get("/", {
+    responses: { 200: HealthResult },
+    effect: false,
+  })
+  async health(): Promise<{ ok: boolean }> { return { ok: true }; }
+}
+
+@Module({ name: "health", tags: ["type:feature"], controllers: [HealthController] })
+export class HealthModule {}
+`
+    : `import { Effect } from "effect";
 import { Controller, Get, Module } from "@supacloud/app/core";
 import { HealthResult } from "./contracts";
 @Controller("/health")
@@ -492,15 +553,31 @@ export class HealthController {
 
 @Module({ name: "health", tags: ["type:feature"], controllers: [HealthController] })
 export class HealthModule {}
-`,
-    "src/features/health/health.test.ts": `import { Effect } from "effect";
+`;
+  const healthTestSource = isStarter
+    ? `import { expect, test } from "bun:test";
+import { HealthController } from "./health";
+
+test("health is a public, side-effect-free operation", async () => {
+  expect(await new HealthController().health()).toEqual({ ok: true });
+});
+`
+    : `import { Effect } from "effect";
 import { expect, test } from "bun:test";
 import { HealthController } from "./health";
 
 test("health is a public, side-effect-free operation", async () => {
   expect(await Effect.runPromise(new HealthController().health())).toEqual({ ok: true });
 });
+`;
+  return {
+    ...baseTemplateFiles(name, sdkDependencies, frontend, governance),
+    ...(frontend === "none" ? {} : webDirectoryFiles(name, frontend, sdkDependencies)),
+    "src/features/health/contracts.ts": `import { t } from "elysia";
+export const HealthResult = t.Object({ ok: t.Boolean() });
 `,
+    "src/features/health/health.ts": healthControllerSource,
+    "src/features/health/health.test.ts": healthTestSource,
     "src/app.module.ts": `import { Module } from "@supacloud/app/core";
 import { HealthModule } from "./features/health/health";
 
@@ -581,7 +658,10 @@ model Item {
 - Business code and its tests belong in src/features/<feature>.
 - Define domain tables and RLS policies once in \`zenstack/schema.zmodel\`, then scaffold 3+1 model-backed slices with \`supacloud app generate --kind slice --model <Model> --permission <perm> [--ops list,detail,create,update,delete,approve] [--storage-bucket <bucket>]\`.
 - Generated slice UI panels auto-register in \`web/src/features/registry.ts\` and mount in \`web/src/App.(tsx|vue|svelte)\` (React, Vue 3, or Svelte 5).
-- Reuse \`STANDARD_GOVERNANCE_ERRORS\` and \`mapGovernanceError\` from \`@supacloud/app/core\`, plus \`ModelCommand\` from \`@supacloud/commands\` and \`generated/models.schema.ts\` / \`generated/tx.ts\`.
+- Reuse \`STANDARD_GOVERNANCE_ERRORS\` and \`mapGovernanceError\` from \`@supacloud/app/core\`, plus \`DecoratedModelCommand\` / \`ModelCommand\` from \`@supacloud/commands\` and \`generated/models.schema.ts\` / \`generated/tx.ts\`.
+- Progressive \`governance\` profiles in \`supacloud.config.ts\`: start small projects with \`governance: "starter"\` (\`simpleReads\` \`effect: false\` on read routes, optional \`--compact\` single-file slice + \`supacloud app split --target <slug>\`), and graduate to \`"standard"\` or \`"enterprise"\` without rewriting business logic.
+- Static zero-proxy \`defaultAspects\` (\`@supacloud/app/aspects\`: \`defaultStructuredLogAspect\`, \`defaultTimingAspect\`, \`defaultRateLimitAspect\`, \`defaultTimeoutAspect\`) with audited \`skipAspects: [{ name, reason }]\` (\`SC4031\`/\`SC4032\`), inspectable via \`supacloud app explain --aspects\`.
+- Anti-spaghetti & ratchet rules (\`SC4204\`–\`SC4209\`, \`SC4214\`–\`SC4215\`, \`SC4220\`–\`SC4222\`, \`SC4230\`–\`SC4233\`): never place DB/network I/O in \`src/shared/\`, never cross-import another feature's internal implementation (\`SC4208\` — use \`<feature>.contracts.ts\` or exported module ports), never cross-write another feature's ZModel table (\`SC4207\` — use exported ports or \`--kind tx-command\`), always bind a Durable \`@Command\` on mutation routes (\`SC4209\`), never query unprotected/PII columns via client \`.select("*")\` or directly write Command-governed tables from browser code (\`SC4214\`/\`SC4215\`), never leave dead files/commands, install local pre-commit enforcement via \`bun run hooks:install\`, and keep \`.github/workflows/supacloud-governance.yml\` passing PR Scorecard gates.
 - Use @supacloud/app/core for metadata; keep UI in the selected frontend framework.
 - Reuse @supacloud/js and the existing Supabase session for platform access.
 - Ordinary reads use the RLS-protected Supabase client. GraphQL is opt-in.
@@ -592,7 +672,7 @@ model Item {
   1. Understand state first via \`app_context\` / \`inspect_schema\`, never guess generated schemas.
   2. Mutate features via \`app_generate_slice\` and \`app_schema_diff\`; after ZModel edits, promote reviewed forward SQL into \`supabase/migrations/\`.
   3. Verify via \`app_verify\`, \`preview_check\` (live UI + API + preview errors), \`run_rls_matrix\`, and \`test_request_as_user\` (\`target: "lite" | "app"\`).
-  4. Diagnose & repair compiler/strictness issues via \`app_doctor\` -> \`app_fix\` (never weaken compiler governance).
+  4. Heal & graduate progressively via \`app_heal --write\` (Autofix-First) or \`app_doctor\` -> \`app_fix\`, and graduate tiers via \`supacloud app upgrade --governance standard|enterprise\` (never weaken compiler governance).
 - Graduate to managed PostgreSQL with \`supacloud app generate --kind delivery-host\`.
 - Run the directly related single test file and \`git diff --check\` for daily changes.
 - Do not introduce another workflow engine, DI container or session store.
@@ -772,12 +852,13 @@ export function appTemplateFiles(
   template: "minimal" | "client",
   sdkDependencies: StarterSdkDependencies,
   frontend: FrontendFramework = "react",
+  governance: GovernanceProfileName = "standard",
 ): Record<string, string> {
   switch (template) {
     case "client":
       return supabaseClientTemplate(name, sdkDependencies);
     case "minimal":
-      return appFrameworkTemplate(name, sdkDependencies, frontend);
+      return appFrameworkTemplate(name, sdkDependencies, frontend, governance);
     default:
       return assertNeverTemplate(template);
   }

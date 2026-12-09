@@ -430,7 +430,7 @@ export async function buildTxCommandScaffold(input: TxCommandGeneratorInput): Pr
         "",
         `@Module({`,
         `  name: ${JSON.stringify(slug)},`,
-        `  tags: ["type:feature"],`,
+        `  tags: ["type:feature", "type:tx-command"],`,
         `  controllers: [${className}Controller],`,
         `  commands: [${className}TxCommand],`,
         `})`,

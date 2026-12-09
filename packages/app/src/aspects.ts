@@ -594,3 +594,147 @@ export function createTimeoutAspect(options: TimeoutAspectOptions): Aspect {
     }
   };
 }
+
+export interface DefaultTimingRecord {
+  readonly kind: AspectKind;
+  readonly name: string;
+  readonly durationMs: number;
+  readonly status: "ok" | "error";
+  readonly recordedAtMs: number;
+}
+
+const DEFAULT_TIMING_CAPACITY = 256;
+const defaultTimingBuffer: DefaultTimingRecord[] = [];
+
+function monotonicNowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function recordTimingEntry(entry: DefaultTimingRecord): void {
+  if (defaultTimingBuffer.length >= DEFAULT_TIMING_CAPACITY) {
+    defaultTimingBuffer.shift();
+  }
+  defaultTimingBuffer.push(Object.freeze(entry));
+}
+
+/** Returns a snapshot of recent `defaultTimingAspect` observations (bounded to 256 records). */
+export function getDefaultTimingSnapshot(): readonly DefaultTimingRecord[] {
+  return [...defaultTimingBuffer];
+}
+
+/** Clears the in-process `defaultTimingAspect` ring buffer (useful in deterministic tests). */
+export function resetDefaultTimingSnapshot(): void {
+  defaultTimingBuffer.length = 0;
+}
+
+/**
+ * Zero-config static timing aspect suitable for `defaultAspects` in `supacloud.config.ts`.
+ * Records duration into a bounded ring buffer while preserving exact return identity and errors.
+ */
+export const defaultTimingAspect: Aspect = async (context, next) => {
+  const started = monotonicNowMs();
+  try {
+    const result = await next();
+    recordTimingEntry({
+      kind: context.kind,
+      name: context.name,
+      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+      status: "ok",
+      recordedAtMs: Date.now(),
+    });
+    return result;
+  } catch (error) {
+    recordTimingEntry({
+      kind: context.kind,
+      name: context.name,
+      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+      status: "error",
+      recordedAtMs: Date.now(),
+    });
+    throw error;
+  }
+};
+
+export interface DefaultAspectLogRecord {
+  readonly kind: AspectKind;
+  readonly name: string;
+  readonly durationMs: number;
+  readonly status: "ok" | "error";
+  readonly errorName?: string;
+  readonly recordedAtMs: number;
+}
+
+let customDefaultAspectLogSink: ((record: DefaultAspectLogRecord) => void) | undefined;
+
+/** Overrides or resets the structured log sink used by `defaultStructuredLogAspect`. */
+export function setDefaultAspectLogSink(sink?: (record: DefaultAspectLogRecord) => void): void {
+  customDefaultAspectLogSink = sink;
+}
+
+function emitDefaultAspectLog(record: DefaultAspectLogRecord): void {
+  if (customDefaultAspectLogSink) {
+    customDefaultAspectLogSink(record);
+    return;
+  }
+  if (typeof process !== "undefined" && process.env["SUPACLOUD_ASPECT_LOG"] === "silent") {
+    return;
+  }
+  const line = JSON.stringify({ event: "supacloud.aspect", ...record });
+  if (record.status === "error") {
+    console.error(line);
+  } else {
+    console.info(line);
+  }
+}
+
+/**
+ * Zero-config structured operation logging aspect suitable for `defaultAspects`.
+ * Emits `{ kind, name, durationMs, status }` without mutating inputs, return identity, or thrown errors.
+ */
+export const defaultStructuredLogAspect: Aspect = async (context, next) => {
+  const started = monotonicNowMs();
+  try {
+    const result = await next();
+    emitDefaultAspectLog({
+      kind: context.kind,
+      name: context.name,
+      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+      status: "ok",
+      recordedAtMs: Date.now(),
+    });
+    return result;
+  } catch (error) {
+    emitDefaultAspectLog({
+      kind: context.kind,
+      name: context.name,
+      durationMs: Math.max(0, Number((monotonicNowMs() - started).toFixed(3))),
+      status: "error",
+      errorName: error instanceof Error ? error.name : "Error",
+      recordedAtMs: Date.now(),
+    });
+    throw error;
+  }
+};
+
+/** Zero-config fixed-window rate limiter preset (120 calls / 60s per operation). */
+export const defaultRateLimitAspect: Aspect = createRateLimitAspect({ limit: 120, windowMs: 60_000 });
+
+/** Zero-config execution timeout budget preset (30s). */
+export const defaultTimeoutAspect: Aspect = createTimeoutAspect({ timeoutMs: 30_000 });
+
+/** Recommended static `defaultAspects` preset ready to reference in `supacloud.config.ts`. */
+export const STANDARD_DEFAULT_ASPECTS_PRESET = {
+  route: [
+    { name: "defaultStructuredLogAspect", from: "@supacloud/app/aspects" },
+    { name: "defaultTimingAspect", from: "@supacloud/app/aspects" },
+  ],
+  command: [
+    { name: "defaultTimingAspect", from: "@supacloud/app/aspects" },
+  ],
+  job: [
+    { name: "defaultStructuredLogAspect", from: "@supacloud/app/aspects" },
+    { name: "defaultTimingAspect", from: "@supacloud/app/aspects" },
+  ],
+} as const;

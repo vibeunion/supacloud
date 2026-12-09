@@ -1,3 +1,4 @@
+import type { GovernanceProfileName } from "@supacloud/compiler";
 import starterMetadata from "./starter-metadata.json" with { type: "json" };
 import { STARTER_REACTIVE_GUIDE, STARTER_REACTIVE_TEST, STARTER_REACTIVE_AGENTS } from "./app-starter-reactive";
 import { lstat, mkdir, readdir, writeFile } from "node:fs/promises";
@@ -1011,6 +1012,7 @@ export async function initializeAppProject(options: {
     name?: string;
     template?: StarterTemplateInput;
     frontend?: FrontendFramework | string;
+    governance?: GovernanceProfileName;
 }): Promise<{
     root: string; name: string; files: string[]; template: StarterTemplate; frontend: FrontendFramework;
 }> {
@@ -1046,7 +1048,7 @@ export async function initializeAppProject(options: {
                 return fullstackTemplateFiles(name, sdk, frontend as "react" | "vue" | "svelte");
             case "minimal":
             case "client":
-                return appTemplateFiles(name, template, sdk, frontend);
+                return appTemplateFiles(name, template, sdk, frontend, options.governance ?? "standard");
             default: {
                 const exhausted: never = template;
                 throw new Error(`Unknown app init template: ${String(exhausted)}`);

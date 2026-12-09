@@ -14,6 +14,11 @@
       "signature": "export declare const ANGULAR_ENTERPRISE_RULES: ModuleBoundaryRule[];"
     },
     {
+      "name": "antiSpaghettiRulesForGovernance",
+      "kind": "value",
+      "signature": "export declare function antiSpaghettiRulesForGovernance(profile: GovernanceProfileName): ArchitectureRule[];"
+    },
+    {
       "name": "APPLICATION_DEVELOPMENT_ARCHIVE_MAX_BYTES",
       "kind": "value",
       "signature": "export declare const APPLICATION_DEVELOPMENT_ARCHIVE_MAX_BYTES = 524288;"
@@ -106,12 +111,32 @@
     {
       "name": "ArchitectureRule",
       "kind": "type",
-      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
+      "signature": "export type ArchitectureRule = {\n    readonly id: string;\n    readonly kind: \"forbid-import\";\n    readonly fromModules?: readonly string[];\n    readonly forbidPattern: string;\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"require-command-governance\";\n    readonly modules?: readonly string[];\n    readonly requirePermission?: boolean;\n    readonly requireAudit?: boolean;\n    readonly requireIdempotency?: boolean;\n    readonly requireAspects?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-controller-write-sql\";\n    readonly modules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-shared-business-io\";\n    readonly sharedPaths?: readonly string[];\n    readonly forbidPatterns?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unowned-src-files\";\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-client-write-bypass\";\n    readonly clientPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-table-write\";\n    readonly tableOwnership?: Readonly<Record<string, string>>;\n    readonly allowModules?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-cross-feature-deep-import\";\n    readonly allowModules?: readonly string[];\n    readonly allowPublicFiles?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n} | {\n    readonly id: string;\n    readonly kind: \"forbid-unguarded-mutation-route\";\n    readonly allowModules?: readonly string[];\n    readonly allowPaths?: readonly string[];\n    readonly severity?: \"error\" | \"warn\";\n    readonly message?: string;\n};"
+    },
+    {
+      "name": "AspectInspectionReport",
+      "kind": "type",
+      "signature": "export interface AspectInspectionReport {\n    readonly profile?: GovernanceProfileName;\n    readonly defaultAspects: {\n        readonly route: ReadonlyArray<{\n            readonly name: string;\n            readonly from: string;\n        }>;\n        readonly command: ReadonlyArray<{\n            readonly name: string;\n            readonly from: string;\n        }>;\n        readonly job: ReadonlyArray<{\n            readonly name: string;\n            readonly from: string;\n        }>;\n    };\n    readonly operations: readonly AspectOperationInspection[];\n    readonly totalSkippedCount: number;\n}"
+    },
+    {
+      "name": "AspectOperationInspection",
+      "kind": "type",
+      "signature": "export interface AspectOperationInspection {\n    readonly module: string;\n    readonly kind: \"route\" | \"command\" | \"job\";\n    readonly operation: string;\n    readonly defaultAspects: readonly string[];\n    readonly explicitAspects: readonly string[];\n    readonly effectiveStages: readonly string[];\n    readonly skippedAspects: ReadonlyArray<{\n        readonly name: string;\n        readonly reason: string;\n    }>;\n}"
     },
     {
       "name": "AspectRefNode",
       "kind": "type",
       "signature": "export interface AspectRefNode {\n    operation?: {\n        kind: \"route\" | \"command\" | \"job\";\n        name: string;\n    };\n    file?: string;\n    name: string;\n    expression: string;\n    importPath?: string;\n    importModule?: string;\n}"
+    },
+    {
+      "name": "AspectSkipNode",
+      "kind": "type",
+      "signature": "export interface AspectSkipNode {\n    name: string;\n    reason: string;\n    file?: string;\n    line?: number;\n}"
+    },
+    {
+      "name": "assessGovernanceUpgrade",
+      "kind": "value",
+      "signature": "export declare function assessGovernanceUpgrade(input: {\n    readonly projectDir: string;\n    readonly config: SupaCloudConfig;\n    readonly targetGovernance: GovernanceProfileName;\n}): Promise<GovernanceUpgradeAssessment>;"
     },
     {
       "name": "assessMigration",
@@ -179,6 +204,11 @@
       "signature": "export declare function camelName(token: string): string;"
     },
     {
+      "name": "checkGovernanceRatchet",
+      "kind": "value",
+      "signature": "export declare function checkGovernanceRatchet(input: GovernanceRatchetInput): GovernanceRatchetResult;"
+    },
+    {
       "name": "checkGraphqlCompatibility",
       "kind": "value",
       "signature": "export declare function checkGraphqlCompatibility(schema: GraphQLSchema, documents: readonly {\n    source: string;\n    path?: string;\n}[], policy?: GraphqlGovernancePolicy): Omit<GraphqlCompatibilityReport, \"schema\">;"
@@ -199,6 +229,11 @@
       "signature": "export declare const CLEAN_ARCHITECTURE_RULES: ModuleBoundaryRule[];"
     },
     {
+      "name": "CLIENT_QUERY_DIAGNOSTIC_CODES",
+      "kind": "value",
+      "signature": "export declare const CLIENT_QUERY_DIAGNOSTIC_CODES: {\n    readonly \"client-unprotected-table-access\": {\n        readonly code: \"SC4214\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC4214\";\n    };\n    readonly \"client-sensitive-column-exposure\": {\n        readonly code: \"SC4215\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC4215\";\n    };\n};"
+    },
+    {
       "name": "CLUSTER_LOGIN_ROLES",
       "kind": "value",
       "signature": "export declare const CLUSTER_LOGIN_ROLES: [\"supabase_auth_admin\", \"supabase_admin\"];"
@@ -211,7 +246,7 @@
     {
       "name": "CommandNode",
       "kind": "type",
-      "signature": "export interface CommandNode {\n    rpc?: string;\n    branches?: CommandBranchNode[];\n    branchesFallback?: \"reject\" | \"command\";\n    className: string;\n    name: string;\n    file?: string;\n    permission?: string;\n    transaction: \"required\" | \"none\";\n    audit?: string;\n    idempotency: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    standalone?: boolean;\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n}"
+      "signature": "export interface CommandNode {\n    rpc?: string;\n    branches?: CommandBranchNode[];\n    branchesFallback?: \"reject\" | \"command\";\n    className: string;\n    name: string;\n    file?: string;\n    permission?: string;\n    transaction: \"required\" | \"none\";\n    audit?: string;\n    idempotency: \"required\" | \"none\";\n    tenantScope?: \"required\" | \"none\";\n    standalone?: boolean;\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n    skipAspects?: AspectSkipNode[];\n}"
     },
     {
       "name": "compileDataCatalog",
@@ -236,7 +271,7 @@
     {
       "name": "CompileOptions",
       "kind": "type",
-      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    rootDir: string;\n    include?: string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n}"
+      "signature": "export interface CompileOptions {\n    databaseGovernance?: DatabaseGovernanceOptions;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    envSchema?: EnvSchemaConfig;\n    graphql?: GraphqlOptions;\n    requireRouteContracts?: boolean;\n    rootDir: string;\n    include?: string[];\n    outDir: string;\n    strict?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: ModuleBoundaryRule[];\n    allowRouteCommandBindings?: boolean;\n    commandCapabilities?: CommandExecutionCapabilities;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    writeOnError?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: OpenApiOptions;\n    generatePermissions?: boolean;\n    generateHealth?: boolean;\n    piiRedactors?: readonly PiiRedactorSpec[];\n    treeShakeUnusedProviders?: boolean;\n    cache?: DependencyGraphCache;\n    changedPaths?: string[];\n    typeSafety?: TypeSafetyOptions;\n    effect?: EffectCompilerOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n}"
     },
     {
       "name": "compileOptionsFromConfig",
@@ -274,9 +309,24 @@
       "signature": "export declare function compileTraits(program: ts.Program, previous: TraitCompilation | undefined, changedFiles: Set<string>): TraitCompilation;"
     },
     {
+      "name": "ContextGovernanceSkippedAspect",
+      "kind": "type",
+      "signature": "export interface ContextGovernanceSkippedAspect {\n    kind: \"route\" | \"command\" | \"job\";\n    operation: string;\n    aspect: string;\n    reason: string;\n}"
+    },
+    {
+      "name": "ContextGovernanceSummary",
+      "kind": "type",
+      "signature": "export interface ContextGovernanceSummary {\n    profile?: GovernanceProfileName;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    effectiveDefaultAspects: {\n        route: string[];\n        command: string[];\n        job: string[];\n    };\n    skippedAspects: ContextGovernanceSkippedAspect[];\n    activeArchitectureRules: string[];\n    hygiene?: {\n        enabled: boolean;\n        severity: \"warn\" | \"error\";\n        maxFileLines: number;\n        maxMethodLines: number;\n    };\n}"
+    },
+    {
       "name": "ContextPack",
       "kind": "type",
-      "signature": "export interface ContextPack {\n    version: 1;\n    subject: string;\n    modules: ModuleNode[];\n    files: string[];\n    externalTokens: string[];\n    executionPlans: ExecutionPlan[];\n    routeContracts: ReturnType<typeof inspectRouteContracts>;\n    diagnostics: Diagnostic[];\n    conventions: {\n        singleResult: \"async-await\";\n        eventComposition: \"rxjs\";\n        angularHost: \"@supacloud/app/angular\";\n        cancellation: \"explicit-owner-signal\";\n        readTransport: \"postrust-supabase-js\";\n        writeTransport: {\n            ordinaryCrud: \"postrust-supabase-js\";\n            compilerLane: \"model-command\";\n            governedSql: \"governed-sql\";\n            legacyRpc: \"legacy-rpc\";\n        };\n        writeRetry: \"disabled\";\n        externalOutcome: \"receipt-reconcile\";\n        databaseSource: \"zmodel-append-only\";\n    };\n    relatedModules: {\n        importedBy: string[];\n        imports: string[];\n    };\n    semantic: {\n        version: 1;\n        hash: string;\n        nodes: Array<{\n            id: string;\n            kind: string;\n            hash: string;\n        }>;\n    };\n    graphql?: ApplicationGraph[\"graphql\"];\n}"
+      "signature": "export interface ContextPack {\n    version: 1;\n    subject: string;\n    modules: ModuleNode[];\n    files: string[];\n    externalTokens: string[];\n    executionPlans: ExecutionPlan[];\n    routeContracts: ReturnType<typeof inspectRouteContracts>;\n    diagnostics: Diagnostic[];\n    conventions: {\n        singleResult: \"async-await\";\n        eventComposition: \"rxjs\";\n        angularHost: \"@supacloud/app/angular\";\n        cancellation: \"explicit-owner-signal\";\n        readTransport: \"postrust-supabase-js\";\n        writeTransport: {\n            ordinaryCrud: \"postrust-supabase-js\";\n            compilerLane: \"model-command\";\n            governedSql: \"governed-sql\";\n            legacyRpc: \"legacy-rpc\";\n        };\n        writeRetry: \"disabled\";\n        externalOutcome: \"receipt-reconcile\";\n        databaseSource: \"zmodel-append-only\";\n    };\n    relatedModules: {\n        importedBy: string[];\n        imports: string[];\n    };\n    semantic: {\n        version: 1;\n        hash: string;\n        nodes: Array<{\n            id: string;\n            kind: string;\n            hash: string;\n        }>;\n    };\n    governance?: ContextGovernanceSummary;\n    graphql?: ApplicationGraph[\"graphql\"];\n}"
+    },
+    {
+      "name": "ContextPackGovernanceOptions",
+      "kind": "type",
+      "signature": "export interface ContextPackGovernanceOptions {\n    profile?: GovernanceProfileName;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    defaultAspects?: DefaultAspectsConfig;\n    architectureRules?: readonly ArchitectureRule[];\n    hygiene?: SliceHygieneOptions;\n}"
     },
     {
       "name": "ContractDiffChange",
@@ -311,7 +361,7 @@
     {
       "name": "createContextPack",
       "kind": "value",
-      "signature": "export declare function createContextPack(graph: ApplicationGraph, subject: string, snapshot?: SemanticSnapshot): ContextPack;"
+      "signature": "export declare function createContextPack(graph: ApplicationGraph, subject: string, snapshot?: SemanticSnapshot, governanceOptions?: ContextPackGovernanceOptions): ContextPack;"
     },
     {
       "name": "createDeliveryPlan",
@@ -429,9 +479,19 @@
       "signature": "export type DataCatalogGap = (typeof DATA_CATALOG_GAPS)[number];"
     },
     {
+      "name": "DEFAULT_ANTI_SPAGHETTI_RULES",
+      "kind": "value",
+      "signature": "export declare const DEFAULT_ANTI_SPAGHETTI_RULES: readonly ArchitectureRule[];"
+    },
+    {
       "name": "DEFAULT_SUPACLOUD_CONFIG",
       "kind": "value",
-      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\" | \"zmodel\" | \"generateFeatureManifest\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
+      "signature": "export declare const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<SupaCloudConfig, \"include\" | \"moduleBoundaryPreset\" | \"moduleBoundaries\" | \"typeSafety\" | \"delivery\" | \"allowRouteCommandBindings\" | \"openApi\" | \"effect\" | \"architectureRules\" | \"envSchema\" | \"zmodel\" | \"generateFeatureManifest\" | \"governance\" | \"hygiene\" | \"defaultAspects\">> & {\n    include: string[];\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    effect: NonNullable<CompileOptions[\"effect\"]>;\n};"
+    },
+    {
+      "name": "DefaultAspectsConfig",
+      "kind": "type",
+      "signature": "export interface DefaultAspectsConfig {\n    readonly route?: readonly StaticAspectRefSpec[];\n    readonly command?: readonly StaticAspectRefSpec[];\n    readonly job?: readonly StaticAspectRefSpec[];\n}"
     },
     {
       "name": "defineSupacloudConfig",
@@ -571,7 +631,7 @@
     {
       "name": "DiagnosticFix",
       "kind": "type",
-      "signature": "export type DiagnosticFix = {\n    type: \"set_command_mode\";\n    targetFile: string;\n    command: string;\n    property: \"transaction\" | \"idempotency\";\n    expectedExpression: string;\n    value?: \"required\" | \"none\";\n} | {\n    type: \"add_module_import\";\n    targetFile: string;\n    module: string;\n    provider?: string;\n    importPath?: string;\n    symbol?: string;\n    targetModule?: string;\n} | {\n    type: \"add_provider\";\n    targetFile: string;\n    token: string;\n    module: string;\n} | {\n    type: \"mark_optional_dependency\";\n    targetFile: string;\n    owner: string;\n    token: string;\n} | {\n    type: \"change_provider_scope\";\n    targetFile: string;\n    provider: string;\n    from: Scope;\n    to: Scope;\n} | {\n    type: \"add_command_permission\";\n    targetFile: string;\n    command: string;\n    module: string;\n    permission?: string;\n} | {\n    type: \"add_route_parameter_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n    parameter: string;\n    binding: \"param\" | \"query\";\n} | {\n    type: \"remove_route_body_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n};"
+      "signature": "export type DiagnosticFix = {\n    type: \"set_command_mode\";\n    targetFile: string;\n    command: string;\n    property: \"transaction\" | \"idempotency\";\n    expectedExpression: string;\n    value?: \"required\" | \"none\";\n} | {\n    type: \"add_module_import\";\n    targetFile: string;\n    module: string;\n    provider?: string;\n    importPath?: string;\n    symbol?: string;\n    targetModule?: string;\n} | {\n    type: \"add_provider\";\n    targetFile: string;\n    token: string;\n    module: string;\n} | {\n    type: \"mark_optional_dependency\";\n    targetFile: string;\n    owner: string;\n    token: string;\n} | {\n    type: \"change_provider_scope\";\n    targetFile: string;\n    provider: string;\n    from: Scope;\n    to: Scope;\n} | {\n    type: \"add_command_permission\";\n    targetFile: string;\n    command: string;\n    module: string;\n    permission?: string;\n} | {\n    type: \"add_route_parameter_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n    parameter: string;\n    binding: \"param\" | \"query\";\n} | {\n    type: \"remove_route_body_binding\";\n    targetFile: string;\n    controller: string;\n    route: string;\n} | {\n    type: \"remove_unused_command\";\n    targetFile: string;\n    command: string;\n} | {\n    type: \"remove_obsolete_skip_aspect\";\n    targetFile: string;\n    aspect: string;\n} | {\n    type: \"replace_client_service_role_env\";\n    targetFile: string;\n} | {\n    type: \"remove_escape_hatch_comment\";\n    targetFile: string;\n    suppression: string;\n} | {\n    type: \"narrow_client_select_columns\";\n    targetFile: string;\n    table: string;\n    columns: string[];\n};"
     },
     {
       "name": "DiagnosticRepair",
@@ -864,6 +924,11 @@
       "signature": "export declare function formatApplicationDevelopmentContext(context: ApplicationDevelopmentContext): string;"
     },
     {
+      "name": "formatAspectInspectionText",
+      "kind": "value",
+      "signature": "export declare function formatAspectInspectionText(report: AspectInspectionReport): string;"
+    },
+    {
       "name": "formatAsyncApiDiff",
       "kind": "value",
       "signature": "export declare function formatAsyncApiDiff(diff: AsyncApiDiffResult): string;"
@@ -887,6 +952,11 @@
       "name": "formatEnvironmentBindings",
       "kind": "value",
       "signature": "export declare function formatEnvironmentBindings(result: EnvironmentBindingsResult): string;"
+    },
+    {
+      "name": "formatGovernancePrSummaryMarkdown",
+      "kind": "value",
+      "signature": "export declare function formatGovernancePrSummaryMarkdown(input: {\n    readonly ok: boolean;\n    readonly profile?: GovernanceProfileName;\n    readonly changedFiles?: readonly string[];\n    readonly affectedModules?: readonly string[];\n    readonly diagnostics: readonly Diagnostic[];\n    readonly ratchetOk: boolean;\n    readonly ratchetSkipped?: boolean;\n    readonly aspectReport?: AspectInspectionReport;\n}): string;"
     },
     {
       "name": "formatGraph",
@@ -1004,6 +1074,36 @@
       "signature": "export declare function getModuleBoundaryProfile(name: ModuleBoundaryPresetName): ModuleBoundaryProfile;"
     },
     {
+      "name": "GOVERNANCE_PROFILES",
+      "kind": "value",
+      "signature": "export declare const GOVERNANCE_PROFILES: Readonly<Record<GovernanceProfileName, GovernanceProfileDefaults>>;"
+    },
+    {
+      "name": "GovernanceProfileDefaults",
+      "kind": "type",
+      "signature": "export interface GovernanceProfileDefaults {\n    readonly strict: boolean;\n    readonly moduleBoundaryPreset: ModuleBoundaryPresetName;\n    readonly effect: NonNullable<CompileOptions[\"effect\"]>;\n    readonly databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    readonly architectureRules: ArchitectureRule[];\n    readonly hygiene: Required<SliceHygieneOptions>;\n}"
+    },
+    {
+      "name": "GovernanceProfileName",
+      "kind": "type",
+      "signature": "export type GovernanceProfileName = \"starter\" | \"standard\" | \"enterprise\";"
+    },
+    {
+      "name": "GovernanceRatchetInput",
+      "kind": "type",
+      "signature": "export interface GovernanceRatchetInput {\n    readonly baseConfigSource?: string;\n    readonly currentConfigSource?: string;\n    readonly baseTsconfigSource?: string;\n    readonly currentTsconfigSource?: string;\n    readonly changedFiles?: readonly string[];\n    readonly deletedFiles?: readonly string[];\n    readonly diffAddedLinesByFile?: Readonly<Record<string, readonly string[]>>;\n}"
+    },
+    {
+      "name": "GovernanceRatchetResult",
+      "kind": "type",
+      "signature": "export interface GovernanceRatchetResult {\n    readonly ok: boolean;\n    readonly skipped?: boolean;\n    readonly diagnostics: readonly Diagnostic[];\n}"
+    },
+    {
+      "name": "GovernanceUpgradeAssessment",
+      "kind": "type",
+      "signature": "export interface GovernanceUpgradeAssessment {\n    readonly currentGovernance: GovernanceProfileName;\n    readonly targetGovernance: GovernanceProfileName;\n    readonly ready: boolean;\n    readonly isDowngrade: boolean;\n    readonly blockers: readonly Diagnostic[];\n    readonly warnings: readonly Diagnostic[];\n    readonly autofixableBlockerCount: number;\n    readonly compactSliceTargets: readonly string[];\n    readonly nextSteps: readonly string[];\n}"
+    },
+    {
       "name": "GRAPHQL_SURFACE_POLICY",
       "kind": "value",
       "signature": "export declare const GRAPHQL_SURFACE_POLICY: {\n    readonly readOnly: true;\n    readonly writes: \"durable-command-or-postrust-rest\";\n    readonly subscriptions: \"realtime-websocket\";\n    readonly gatewayErrorCode: \"GRAPHQL_MUTATION_DISABLED\";\n    readonly adr: \"docs/architecture/graphql-mutation-boundary.md\";\n};"
@@ -1114,6 +1214,11 @@
       "signature": "export type InferenceReadiness = \"safe\" | \"confirm\" | \"never\";"
     },
     {
+      "name": "inspectApplicationAspects",
+      "kind": "value",
+      "signature": "export declare function inspectApplicationAspects(graph: ApplicationGraph, governanceOptions?: ContextPackGovernanceOptions, filterTarget?: string): AspectInspectionReport;"
+    },
+    {
       "name": "inspectRouteContracts",
       "kind": "value",
       "signature": "export declare function inspectRouteContracts(graph: ApplicationGraph): any;"
@@ -1126,7 +1231,7 @@
     {
       "name": "JobNode",
       "kind": "type",
-      "signature": "export interface JobNode {\n    className: string;\n    name: string;\n    serviceKey: string;\n    scope: Scope;\n    input?: string;\n    output?: string;\n    schemaKinds?: Partial<Record<\"input\" | \"output\", JobSchemaKind>>;\n    schemaImports?: Record<string, string>;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    tenantScope?: \"required\" | \"none\";\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n}"
+      "signature": "export interface JobNode {\n    className: string;\n    name: string;\n    serviceKey: string;\n    scope: Scope;\n    input?: string;\n    output?: string;\n    schemaKinds?: Partial<Record<\"input\" | \"output\", JobSchemaKind>>;\n    schemaImports?: Record<string, string>;\n    mode?: JobMode;\n    timeoutSec?: number;\n    maxAttempts?: number;\n    idempotency?: JobIdempotency;\n    tenantScope?: \"required\" | \"none\";\n    uses?: InfraResourceUseRef[];\n    aspects?: AspectRefNode[];\n    skipAspects?: AspectSkipNode[];\n}"
     },
     {
       "name": "JsonRpcNotification",
@@ -1146,12 +1251,22 @@
     {
       "name": "lintArchitectureRules",
       "kind": "value",
-      "signature": "export declare function lintArchitectureRules(input: {\n    readonly graph: ApplicationGraph;\n    readonly rules: readonly ArchitectureRule[];\n    readonly sourceFiles?: readonly SourceTextFile[];\n}): Diagnostic[];"
+      "signature": "export declare function lintArchitectureRules(input: {\n    readonly graph: ApplicationGraph;\n    readonly rules: readonly ArchitectureRule[];\n    readonly sourceFiles?: readonly SourceTextFile[];\n    readonly catalog?: DataCatalogDocument;\n}): Diagnostic[];"
     },
     {
       "name": "lintAspectUsage",
       "kind": "value",
       "signature": "export declare function lintAspectUsage(graph: ApplicationGraph): Diagnostic[];"
+    },
+    {
+      "name": "lintClientDataQueries",
+      "kind": "value",
+      "signature": "export declare function lintClientDataQueries(input: LintClientDataQueriesInput): Diagnostic[];"
+    },
+    {
+      "name": "LintClientDataQueriesInput",
+      "kind": "type",
+      "signature": "export interface LintClientDataQueriesInput {\n    readonly clientFiles: readonly SourceTextFile[];\n    readonly catalog?: DataCatalogDocument;\n    readonly zmodelText?: string;\n    readonly governedTables?: readonly string[];\n    readonly governance?: GovernanceProfileName;\n}"
     },
     {
       "name": "lintEffectErrorExhaustiveness",
@@ -1172,6 +1287,11 @@
       "name": "LintRlsIndexesInput",
       "kind": "type",
       "signature": "export interface LintRlsIndexesInput {\n    readonly file?: string;\n    readonly zmodelText?: string;\n    readonly indexSql?: string;\n    readonly policySql?: string;\n    readonly policies?: readonly RlsIndexLintPolicyInput[];\n    readonly indexes?: readonly RlsIndexLintIndexInput[];\n    readonly models?: readonly RlsIndexLintCatalogModelLike[];\n}"
+    },
+    {
+      "name": "lintSliceHygiene",
+      "kind": "value",
+      "signature": "export declare function lintSliceHygiene(input: {\n    readonly graph: ApplicationGraph;\n    readonly sourceFiles: readonly SourceTextFile[];\n    readonly options?: SliceHygieneOptions;\n}): Promise<Diagnostic[]>;"
     },
     {
       "name": "lintSqlAgainstCatalog",
@@ -1569,9 +1689,19 @@
       "signature": "export declare function renderPiiRedactorsModule(specs: readonly {\n    readonly name: string;\n    readonly fields: readonly PiiFieldRule[];\n    readonly knownPaths?: readonly string[];\n    readonly replacement?: string;\n}[]): {\n    readonly code: string;\n    readonly diagnostics: Diagnostic[];\n};"
     },
     {
+      "name": "resolveDefaultAspects",
+      "kind": "value",
+      "signature": "export declare function resolveDefaultAspects(graph: ApplicationGraph, defaultAspects: DefaultAspectsConfig | undefined, rootDir: string): Promise<{\n    graph: ApplicationGraph;\n    diagnostics: Diagnostic[];\n}>;"
+    },
+    {
       "name": "resolveEnvironmentBindings",
       "kind": "value",
       "signature": "export declare function resolveEnvironmentBindings(graph: ApplicationGraph, document: EnvironmentBindingsDocument, environment: string): EnvironmentBindingsResult;"
+    },
+    {
+      "name": "resolveGovernanceProfile",
+      "kind": "value",
+      "signature": "export declare function resolveGovernanceProfile(profile: GovernanceProfileName): GovernanceProfileDefaults;"
     },
     {
       "name": "resolveModuleBoundaries",
@@ -1586,7 +1716,7 @@
     {
       "name": "resolveSupacloudConfig",
       "kind": "value",
-      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n};"
+      "signature": "export declare function resolveSupacloudConfig(config?: SupaCloudConfig, cwd?: any): {\n    rootDir: string;\n    outDir: string;\n    include: string[];\n    strict: boolean;\n    requireRouteContracts: boolean;\n    generateClient: boolean;\n    generateOpenApi: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions: boolean;\n    moduleBoundaryPreset: ModuleBoundaryPresetName;\n    commandCapabilities?: CommandExecutionCapabilities;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb: boolean;\n    detectOrphanModules: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    treeShakeUnusedProviders: boolean;\n    graphql?: GraphqlOptions;\n    governance?: GovernanceProfileName;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n};"
     },
     {
       "name": "REST_EXECUTION_SURFACES",
@@ -1621,12 +1751,22 @@
     {
       "name": "RouteNode",
       "kind": "type",
-      "signature": "export interface RouteNode {\n    permission?: string;\n    idempotency?: \"required\" | \"none\";\n    tags?: string[];\n    invalidateTags?: string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    body?: string;\n    params?: string;\n    query?: string;\n    headers?: string;\n    cookie?: string;\n    response?: string;\n    responses?: Record<string, string>;\n    effect?: EffectRouteNode;\n    effectMode?: \"simple\";\n    command?: string;\n    guards?: string[];\n    canMatch?: string[];\n    canDeactivate?: string[];\n    resolvers?: Record<string, string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    pathParams?: string[];\n    paramBindings?: string[];\n    queryBindings?: string[];\n    hasBodyBinding?: boolean;\n    paramTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    paramDefaults?: Record<string, unknown>;\n    queryTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    queryDefaults?: Record<string, unknown>;\n    title?: string;\n    data?: Record<string, unknown>;\n    handlerParams?: HandlerParamNode[];\n    aspects?: AspectRefNode[];\n}"
+      "signature": "export interface RouteNode {\n    permission?: string;\n    idempotency?: \"required\" | \"none\";\n    tags?: string[];\n    invalidateTags?: string[];\n    parse?: \"none\";\n    allowDeleteBody?: true;\n    contract?: {\n        body?: \"framework\" | \"domain\";\n        response?: \"framework\" | \"native-json\" | \"binary\" | \"stream\";\n        evidence?: string;\n    };\n    schemaKinds?: Partial<Record<\"body\" | \"params\" | \"query\" | \"headers\" | \"cookie\" | \"response\", \"opaque\" | \"declared\">>;\n    nativeResponse?: boolean;\n    method: \"GET\" | \"POST\" | \"PUT\" | \"PATCH\" | \"DELETE\" | \"HEAD\" | \"OPTIONS\";\n    path: string;\n    handler: string;\n    body?: string;\n    params?: string;\n    query?: string;\n    headers?: string;\n    cookie?: string;\n    response?: string;\n    responses?: Record<string, string>;\n    effect?: EffectRouteNode;\n    effectMode?: \"simple\";\n    command?: string;\n    guards?: string[];\n    canMatch?: string[];\n    canDeactivate?: string[];\n    resolvers?: Record<string, string>;\n    redirectTo?: string;\n    pathMatch?: \"full\" | \"prefix\";\n    pathParams?: string[];\n    paramBindings?: string[];\n    queryBindings?: string[];\n    hasBodyBinding?: boolean;\n    paramTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    paramDefaults?: Record<string, unknown>;\n    queryTransforms?: Record<string, \"number\" | \"boolean\" | \"string\">;\n    queryDefaults?: Record<string, unknown>;\n    title?: string;\n    data?: Record<string, unknown>;\n    handlerParams?: HandlerParamNode[];\n    aspects?: AspectRefNode[];\n    skipAspects?: AspectSkipNode[];\n}"
     },
     {
       "name": "runDatabaseContractsFile",
       "kind": "value",
       "signature": "export declare function runDatabaseContractsFile(path: string, check?: boolean): unknown;"
+    },
+    {
+      "name": "runDeepGovernanceChecks",
+      "kind": "value",
+      "signature": "export declare function runDeepGovernanceChecks(input: {\n    readonly graph: ApplicationGraph;\n    readonly options: CompileOptions;\n    readonly catalog?: DataCatalogDocument;\n}): Promise<Diagnostic[]>;"
+    },
+    {
+      "name": "runGitGovernanceRatchet",
+      "kind": "value",
+      "signature": "export declare function runGitGovernanceRatchet(projectRoot: string): Promise<GovernanceRatchetResult>;"
     },
     {
       "name": "RUNTIME_BINDINGS_SCHEMA",
@@ -1744,6 +1884,16 @@
       "signature": "export declare function serializeOpenApiJson(document: unknown, space?: number): string;"
     },
     {
+      "name": "SLICE_HYGIENE_DIAGNOSTIC_CODES",
+      "kind": "value",
+      "signature": "export declare const SLICE_HYGIENE_DIAGNOSTIC_CODES: {\n    readonly \"hygiene-file-too-large\": {\n        readonly code: \"SC4220\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC4220\";\n    };\n    readonly \"hygiene-method-too-large\": {\n        readonly code: \"SC4221\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC4221\";\n    };\n    readonly \"hygiene-dead-command\": {\n        readonly code: \"SC4222\";\n        readonly docsUrl: \"https://supacloud.dev/errors/SC4222\";\n    };\n};"
+    },
+    {
+      "name": "SliceHygieneOptions",
+      "kind": "type",
+      "signature": "export interface SliceHygieneOptions {\n    readonly enabled?: boolean;\n    readonly severity?: \"warn\" | \"error\";\n    readonly maxFileLines?: number;\n    readonly maxMethodLines?: number;\n    readonly detectDeadCommands?: boolean;\n}"
+    },
+    {
       "name": "SourceMigrationIssue",
       "kind": "type",
       "signature": "export interface SourceMigrationIssue {\n    code: string;\n    message: string;\n    file: string;\n    line?: number;\n}"
@@ -1809,6 +1959,11 @@
       "signature": "export declare function startStdioLanguageServer(options?: SupaCloudLanguageServerOptions): void;"
     },
     {
+      "name": "StaticAspectRefSpec",
+      "kind": "type",
+      "signature": "export interface StaticAspectRefSpec {\n    readonly name: string;\n    readonly from: string;\n}"
+    },
+    {
       "name": "SUPACLOUD_MIGRATIONS",
       "kind": "value",
       "signature": "export declare const SUPACLOUD_MIGRATIONS: SupaCloudMigration[];"
@@ -1816,7 +1971,7 @@
     {
       "name": "SupaCloudConfig",
       "kind": "type",
-      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n}"
+      "signature": "export interface SupaCloudConfig {\n    delivery?: DeliveryOptions;\n    graphql?: GraphqlOptions | false;\n    root?: string;\n    outDir?: string;\n    include?: string[];\n    strict?: boolean;\n    requireRouteContracts?: boolean;\n    generateClient?: boolean;\n    generateOpenApi?: boolean;\n    openApi?: NonNullable<CompileOptions[\"openApi\"]>;\n    generatePermissions?: boolean;\n    moduleBoundaryPreset?: ModuleBoundaryPresetName;\n    moduleBoundaries?: NonNullable<CompileOptions[\"moduleBoundaries\"]>;\n    typeSafety?: NonNullable<CompileOptions[\"typeSafety\"]>;\n    databaseGovernance?: NonNullable<CompileOptions[\"databaseGovernance\"]>;\n    zmodel?: string;\n    generateFeatureManifest?: boolean;\n    allowRouteCommandBindings?: boolean;\n    disallowControllerDirectDb?: boolean;\n    detectOrphanModules?: boolean;\n    effect?: NonNullable<CompileOptions[\"effect\"]>;\n    commandCapabilities?: CommandExecutionCapabilities;\n    treeShakeUnusedProviders?: boolean;\n    governance?: GovernanceProfileName;\n    architectureRules?: ArchitectureRule[];\n    envSchema?: EnvSchemaConfig;\n    hygiene?: SliceHygieneOptions;\n    defaultAspects?: DefaultAspectsConfig;\n}"
     },
     {
       "name": "SupaCloudLanguageServer",

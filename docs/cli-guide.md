@@ -138,12 +138,7 @@ supacloud pipeline connect --provider github --preview
 supacloud pipeline connect --provider github --preview --write
 ```
 
-The generated workflow references provider-managed secrets and reuses the
-existing `deploy` and application Preview contracts. It does not create a
-provider webhook or copy secrets automatically. A repository with
-`supacloud.workspace.json` is the exception: `pipeline connect` writes a
-plan-only `workspace plan` workflow and does not emit `deploy`. See
-[Monorepo workspace plan](./workspace-monorepo.md).
+The generated workflow references provider-managed secrets (only `SUPACLOUD_DEPLOY_TOKEN` when `supacloud.json` already binds `api_url` and `project_ref`) and reuses the existing `deploy` and application Preview contracts. It does not create a provider webhook or copy secrets automatically. A repository with `supacloud.workspace.json` is the exception: `pipeline connect` writes a plan-only `workspace plan` workflow and does not emit `deploy` (`workspace plan` inherits `default_environment` when `--environment` is omitted). See [Monorepo workspace plan](./workspace-monorepo.md).
 
 ```bash
 supacloud workspace plan --environment staging --base <commit> --format json

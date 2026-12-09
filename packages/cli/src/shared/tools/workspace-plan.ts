@@ -1073,7 +1073,16 @@ export function registerWorkspaceTools(server: ToolServer, options: {
         "Plan or explicitly deliver monorepo releases. Plan never builds or deploys. Publish targets one static frontend; executable applications use execute or promote.",
         workspaceToolSchema,
         async args => {
-            if (args.action === "plan") return runWorkspacePlan(args as Record<string, unknown>, options.cwd ?? process.cwd());
+            if (args.action === "plan") {
+                const rawArgs = args as Record<string, unknown>;
+                const environment = typeof rawArgs.environment === "string" && rawArgs.environment.length > 0
+                    ? rawArgs.environment
+                    : (options.context?.environment || "");
+                return runWorkspacePlan(
+                    environment ? { ...rawArgs, environment } : rawArgs,
+                    options.cwd ?? process.cwd(),
+                );
+            }
             const http = options.getHttp?.() ?? null;
             if (args.action === "publish") {
                 const { runWorkspacePublish } = await import("./workspace-publish");

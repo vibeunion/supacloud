@@ -187,3 +187,41 @@ test("generated integration entry typechecks as a module with top-level await", 
   ]);
   expect({ code, errors: code ? stdout + stderr : "" }).toEqual({ code: 0, errors: "" });
 });
+
+test("initializeAppProject persists progressive governance tiers (starter, standard, enterprise) and compiles cleanly", async () => {
+  const { compileOptionsFromConfig, compileProject, loadSupacloudConfig } = await import("@supacloud/compiler");
+  const repo = resolve(import.meta.dir, "../../../../..");
+  for (const governance of ["starter", "standard", "enterprise"] as const) {
+    const root = await mkdtemp(join(tmpdir(), `gov-${governance}-`));
+    roots.push(root);
+    await initializeAppProject({ root, name: `app-${governance}`, governance, frontend: "none" });
+    const cfgRaw = await readFile(join(root, "supacloud.config.ts"), "utf8");
+    expect(cfgRaw).toContain(`governance: ${JSON.stringify(governance)}`);
+    const healthSource = await readFile(join(root, "src/features/health/health.ts"), "utf8");
+    if (governance === "starter") {
+      expect(healthSource).toContain("effect: false");
+      expect(healthSource).not.toContain('from "effect"');
+    } else {
+      expect(healthSource).toContain('from "effect"');
+    }
+
+    const nm = join(root, "node_modules");
+    await mkdir(join(nm, "@supacloud"), { recursive: true });
+    for (const pkg of ["app", "commands", "compiler", "contracts", "db", "elysia", "query"]) {
+      await symlink(join(repo, "packages", pkg), join(nm, "@supacloud", pkg));
+    }
+    await symlink(join(repo, "node_modules/@supabase"), join(nm, "@supabase"));
+    await symlink(join(repo, "packages/sdk"), join(nm, "@supacloud/js"));
+    for (const pkg of ["typebox", "effect", "elysia", "@types"]) {
+      await symlink(join(repo, "packages/cli/node_modules", pkg), join(nm, pkg));
+    }
+    const cfg = compileOptionsFromConfig(await loadSupacloudConfig(root), root);
+    const compiled = await compileProject(cfg);
+    if (governance === "enterprise") {
+      expect(cfg.databaseGovernance).toMatchObject({ mode: "check", ownership: "enforce" });
+      expect(compiled.diagnostics.some((d) => d.code === "database-source-contract")).toBe(true);
+    } else {
+      expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    }
+  }
+});

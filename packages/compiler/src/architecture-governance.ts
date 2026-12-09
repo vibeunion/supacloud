@@ -1,4 +1,7 @@
-import type { ApplicationGraph, Diagnostic } from "./types";
+import { basename, posix } from "node:path";
+import type { DataCatalogDocument } from "./data-catalog";
+import { featureTransitionForRoute } from "./feature";
+import type { ApplicationGraph, Diagnostic, GovernanceProfileName } from "./types";
 
 export type ArchitectureRule =
   | {
@@ -23,6 +26,52 @@ export type ArchitectureRule =
       readonly id: string;
       readonly kind: "forbid-controller-write-sql";
       readonly modules?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-shared-business-io";
+      readonly sharedPaths?: readonly string[];
+      readonly forbidPatterns?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-unowned-src-files";
+      readonly allowPaths?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-client-write-bypass";
+      readonly clientPaths?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-cross-feature-table-write";
+      readonly tableOwnership?: Readonly<Record<string, string>>;
+      readonly allowModules?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-cross-feature-deep-import";
+      readonly allowModules?: readonly string[];
+      readonly allowPublicFiles?: readonly string[];
+      readonly severity?: "error" | "warn";
+      readonly message?: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "forbid-unguarded-mutation-route";
+      readonly allowModules?: readonly string[];
+      readonly allowPaths?: readonly string[];
       readonly severity?: "error" | "warn";
       readonly message?: string;
     };
@@ -50,6 +99,7 @@ export function lintArchitectureRules(input: {
   readonly graph: ApplicationGraph;
   readonly rules: readonly ArchitectureRule[];
   readonly sourceFiles?: readonly SourceTextFile[];
+  readonly catalog?: DataCatalogDocument;
 }): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const sourceByFile = new Map<string, string>();
@@ -188,10 +238,515 @@ export function lintArchitectureRules(input: {
           });
         }
       }
+      continue;
+    }
+
+    if (rule.kind === "forbid-shared-business-io") {
+      const sharedPrefixes = (rule.sharedPaths ?? ["shared/", "common/", "lib/", "utils/"])
+        .map((entry) => entry.replaceAll("\\", "/").replace(/^\.\//, ""));
+      const forbiddenTokens = rule.forbidPatterns ?? [
+        "@supacloud/db",
+        "@supacloud/db-zenstack",
+        "@supacloud/commands",
+        "generated/tx",
+        "createZenStackDatabase",
+        "createBunSqlHost",
+        "createTypeBoxTransactionalCommand",
+        "ModelCommand",
+        "DecoratedModelCommand",
+      ];
+      const importRegex = /^\s*import\s+[^;]*?from\s+["']([^"']+)["']/gm;
+      for (const source of input.sourceFiles ?? []) {
+        const normalized = source.file.replaceAll("\\", "/").replace(/^\.\//, "");
+        if (/(?:^|\/)(?:web|client|browser|frontend)\//.test(normalized)) {
+          continue;
+        }
+        if (!sharedPrefixes.some((prefix) => normalized.startsWith(prefix) || normalized.includes(`/${prefix}`))) {
+          continue;
+        }
+        let reported = false;
+        importRegex.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = importRegex.exec(source.content)) !== null) {
+          const specifier = match[1] ?? "";
+          const hitsFeature = /(?:^|\/)features\//.test(specifier);
+          const hitsForbidden = forbiddenTokens.some((token) => specifier === token || specifier.startsWith(`${token}/`) || specifier.endsWith(`/${token}`));
+          if (!hitsFeature && !hitsForbidden) continue;
+          const line = source.content.slice(0, match.index).split(/\r?\n/).length;
+          diagnostics.push({
+            severity,
+            code: `arch-rule-${rule.id}`,
+            errorCode: "SC4204",
+            file: source.file,
+            line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": shared utility "${normalized}" must not import "${specifier}" (database, command ledger, or feature slice).`,
+            suggestion: "Keep src/shared/ pure (contracts, tokens, pure helpers); place persistence and business rules in src/features/<feature>/ or src/host/.",
+          });
+          reported = true;
+        }
+        if (!reported) {
+          for (const token of forbiddenTokens) {
+            const idx = source.content.indexOf(token);
+            if (idx === -1) continue;
+            const line = source.content.slice(0, idx).split(/\r?\n/).length;
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4204",
+              file: source.file,
+              line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": shared utility "${normalized}" references business/IO primitive "${token}".`,
+              suggestion: "Move persistence and command orchestration into the owning feature slice or src/host/.",
+            });
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "forbid-unowned-src-files") {
+      const allowPaths = (rule.allowPaths ?? [
+        "app.module.ts",
+        "application.ts",
+        "index.ts",
+        "main.ts",
+        "host/",
+        "shared/",
+        "aspects/",
+        "delivery-host.ts",
+        "worker-host.ts",
+      ]).map((entry) => entry.replaceAll("\\", "/").replace(/^\.\//, ""));
+      const ownedFiles = new Set<string>();
+      const ownedDirs = new Set<string>();
+      const registerOwnedFile = (raw: string | undefined) => {
+        if (!raw) return;
+        const norm = raw.replaceAll("\\", "/").replace(/^\.\//, "");
+        ownedFiles.add(norm);
+      };
+      for (const mod of input.graph.modules) {
+        const normModFile = mod.file.replaceAll("\\", "/").replace(/^\.\//, "");
+        ownedFiles.add(normModFile);
+        const lastSlash = normModFile.lastIndexOf("/");
+        if (lastSlash > 0) {
+          ownedDirs.add(normModFile.slice(0, lastSlash + 1));
+        }
+        registerOwnedFile(mod.featureSpec?.file);
+        for (const p of mod.providers) registerOwnedFile(p.file);
+        for (const c of mod.controllers) registerOwnedFile(c.file);
+        for (const cmd of mod.commands) registerOwnedFile(cmd.file);
+        for (const asp of mod.aspects ?? []) registerOwnedFile(asp.file);
+        for (const cmd of mod.commands) {
+          for (const asp of cmd.aspects ?? []) registerOwnedFile(asp.file);
+        }
+        for (const ctrl of mod.controllers) {
+          for (const route of ctrl.routes) {
+            for (const asp of route.aspects ?? []) registerOwnedFile(asp.file);
+          }
+        }
+        for (const job of mod.jobs ?? []) {
+          for (const asp of job.aspects ?? []) registerOwnedFile(asp.file);
+        }
+        for (const handlerFile of input.graph.moduleHandlerFiles?.[mod.name] ?? []) {
+          registerOwnedFile(handlerFile);
+        }
+      }
+      for (const source of input.sourceFiles ?? []) {
+        const norm = source.file.replaceAll("\\", "/").replace(/^\.\//, "");
+        if (
+          /(?:^|\/)(?:web|client|browser|frontend|generated|dist|node_modules)\//.test(norm)
+          || /\.(?:test|spec|d)\.(?:ts|mts|cts|tsx)$/.test(norm)
+          || /\.(?:svelte|vue)$/.test(norm)
+        ) {
+          continue;
+        }
+        const isAllowed = allowPaths.some((allowed) =>
+          allowed.endsWith("/") ? norm.startsWith(allowed) : norm === allowed,
+        );
+        const isOwned =
+          ownedFiles.has(norm)
+          || [...ownedDirs].some((dir) => norm.startsWith(dir));
+        if (!isAllowed && !isOwned) {
+          const rootAppMod = input.graph.modules.find((m) =>
+            (m.tags ?? []).includes("type:app") || m.name === "app" || m.name === "application-root");
+          const modMatch = /@Module\s*\(\s*\{[\s\S]*?\}\s*\)[\s\S]*?\bexport\s+class\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(source.content);
+          let sc4205Fix: Diagnostic["fix"] | undefined;
+          if (rootAppMod && modMatch?.[1]) {
+            const rootDir = posix.dirname(rootAppMod.file.replaceAll("\\", "/").replace(/^\.\//, ""));
+            const relImport = posix.relative(rootDir === "." ? "" : rootDir, norm).replace(/\.(?:ts|mts|cts)$/, "");
+            const importPath = relImport.startsWith(".") ? relImport : `./${relImport}`;
+            sc4205Fix = {
+              type: "add_module_import",
+              targetFile: rootAppMod.file,
+              module: rootAppMod.name,
+              importPath,
+              symbol: modMatch[1],
+              targetModule: rootAppMod.name,
+            };
+          }
+          diagnostics.push({
+            severity,
+            code: `arch-rule-${rule.id}`,
+            errorCode: "SC4205",
+            file: source.file,
+            line: 1,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": source file "${norm}" is not owned by any declared @Module feature slice or allowed host entry.`,
+            suggestion: "Move feature logic under src/features/<feature>/ or declare it inside a @Module, or place pure helpers under src/shared/.",
+            ...(sc4205Fix ? { fix: sc4205Fix } : {}),
+          });
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "forbid-client-write-bypass") {
+      const clientPrefixes = (rule.clientPaths ?? ["web/", "client/", "browser/", "frontend/"])
+        .map((entry) => entry.replaceAll("\\", "/").replace(/^\.\//, ""));
+      const bypassMatchers: ReadonlyArray<{ readonly label: string; readonly regex: RegExp }> = [
+        { label: "SUPABASE_SERVICE_ROLE_KEY", regex: /\bSUPABASE_SERVICE_ROLE_KEY\b/ },
+        { label: "service_role", regex: /\bservice_role\b/ },
+        { label: "/_supacloud/control/", regex: /\/_supacloud\/control\// },
+        { label: "createBunSqlHost", regex: /\bcreateBunSqlHost\b/ },
+        { label: "@supacloud/db-zenstack", regex: /["']@supacloud\/db-zenstack(?:\/[^"']*)?["']/ },
+        { label: "@supacloud/commands", regex: /["']@supacloud\/commands(?:\/[^"']*)?["']/ },
+      ];
+      for (const source of input.sourceFiles ?? []) {
+        const norm = source.file.replaceAll("\\", "/").replace(/^\.\//, "");
+        const isClient =
+          clientPrefixes.some((prefix) => norm.startsWith(prefix) || norm.includes(`/${prefix}`))
+          || /\.(?:client\.(?:ts|js)|tsx|vue|svelte)$/.test(norm);
+        if (!isClient) continue;
+        for (const matcher of bypassMatchers) {
+          const match = matcher.regex.exec(source.content);
+          if (!match) continue;
+          const line = source.content.slice(0, match.index).split(/\r?\n/).length;
+          if (matcher.label === "service_role") {
+            const lineText = source.content.split(/\r?\n/)[line - 1] ?? "";
+            if (/claims\.role\s*===\s*["']service_role["']/.test(lineText)) {
+              continue;
+            }
+          }
+          diagnostics.push({
+            severity,
+            code: `arch-rule-${rule.id}`,
+            errorCode: "SC4206",
+            file: source.file,
+            line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": client/frontend file "${norm}" references "${matcher.label}", bypassing server command governance or leaking privileged credentials.`,
+            suggestion: "Use @supacloud/js or generated/slices.ts with an authenticated session; never expose service_role or server DB/command primitives to client code.",
+            ...(matcher.label === "SUPABASE_SERVICE_ROLE_KEY"
+              ? {
+                  fix: {
+                    type: "replace_client_service_role_env" as const,
+                    targetFile: source.file,
+                  },
+                }
+              : {}),
+          });
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "forbid-cross-feature-table-write") {
+      const normalizeIdent = (raw: string): string => raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const singularizeKey = (norm: string): string => {
+        if (norm.endsWith("ies") && norm.length > 3) return `${norm.slice(0, -3)}y`;
+        if ((norm.endsWith("ses") || norm.endsWith("xes") || norm.endsWith("zes")) && norm.length > 3) return norm.slice(0, -2);
+        if (norm.endsWith("s") && !norm.endsWith("ss") && norm.length > 1) return norm.slice(0, -1);
+        return norm;
+      };
+      const registerOwnerKeys = (map: Map<string, string>, key: string, ownerModule: string) => {
+        const norm = normalizeIdent(key);
+        if (!norm) return;
+        const sing = singularizeKey(norm);
+        map.set(norm, ownerModule);
+        map.set(sing, ownerModule);
+        map.set(`${sing}s`, ownerModule);
+      };
+
+      const ownerByKey = new Map<string, string>();
+      const allowModules = new Set(rule.allowModules ?? []);
+      const modDirEntries: Array<{ readonly dir: string; readonly moduleName: string; readonly skip: boolean }> = [];
+
+      for (const mod of input.graph.modules) {
+        const normModFile = mod.file.replaceAll("\\", "/").replace(/^\.\//, "");
+        const lastSlash = normModFile.lastIndexOf("/");
+        const modDir = lastSlash > 0 ? normModFile.slice(0, lastSlash + 1) : "";
+        const isRootApp = mod.name === "app" || (mod.tags ?? []).includes("type:app") || modDir === "";
+        const isTxModule =
+          (mod.tags ?? []).includes("type:tx-command")
+          || allowModules.has(mod.name)
+          || mod.commands.some((cmd) => cmd.className.endsWith("TxCommand"));
+
+        if (modDir !== "" && !isRootApp) {
+          modDirEntries.push({ dir: modDir, moduleName: mod.name, skip: isTxModule });
+        }
+        if (!isRootApp && !isTxModule) {
+          registerOwnerKeys(ownerByKey, mod.name, mod.name);
+        }
+      }
+
+      if (input.catalog) {
+        const moduleNameByKey = new Map<string, string>(ownerByKey);
+        for (const model of input.catalog.models) {
+          if (model.ignored) continue;
+          const byModel = moduleNameByKey.get(normalizeIdent(model.name)) ?? moduleNameByKey.get(singularizeKey(normalizeIdent(model.name)));
+          const byTable = moduleNameByKey.get(normalizeIdent(model.table)) ?? moduleNameByKey.get(singularizeKey(normalizeIdent(model.table)));
+          const resolvedOwner = byTable ?? byModel;
+          if (resolvedOwner) {
+            registerOwnerKeys(ownerByKey, model.name, resolvedOwner);
+            registerOwnerKeys(ownerByKey, model.table, resolvedOwner);
+          }
+        }
+      }
+
+      if (rule.tableOwnership) {
+        for (const [tableOrModel, ownerMod] of Object.entries(rule.tableOwnership)) {
+          registerOwnerKeys(ownerByKey, tableOrModel, ownerMod);
+        }
+      }
+
+      const dbWriteRegex = /(?:\.db|\btx)\.([A-Za-z_][A-Za-z0-9_]*)\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(/g;
+      const sqlWriteRegex = /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:"?public"?\.)?"?([a-zA-Z_][a-zA-Z0-9_]*)"?/gi;
+
+      for (const source of input.sourceFiles ?? []) {
+        const norm = source.file.replaceAll("\\", "/").replace(/^\.\//, "");
+        if (/\.(?:test|spec|d)\.(?:ts|mts|cts|tsx)$/.test(norm)) continue;
+        if (/^(?:web|client|browser|frontend)\//.test(norm)) continue;
+        const ownerEntry = modDirEntries.find((entry) => norm.startsWith(entry.dir));
+        if (!ownerEntry || ownerEntry.skip) continue;
+
+        let matchedTarget: { readonly label: string; readonly owner: string; readonly line: number } | undefined;
+        for (const regex of [dbWriteRegex, sqlWriteRegex]) {
+          regex.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = regex.exec(source.content)) !== null) {
+            const rawTarget = m[1];
+            if (!rawTarget) continue;
+            const normTarget = normalizeIdent(rawTarget);
+            const targetOwner = ownerByKey.get(normTarget) ?? ownerByKey.get(singularizeKey(normTarget));
+            if (targetOwner && targetOwner !== ownerEntry.moduleName) {
+              const line = source.content.slice(0, m.index).split(/\r?\n/).length;
+              matchedTarget = { label: rawTarget, owner: targetOwner, line };
+              break;
+            }
+          }
+          if (matchedTarget) break;
+        }
+
+        if (matchedTarget) {
+          diagnostics.push({
+            severity,
+            code: `arch-rule-${rule.id}`,
+            errorCode: "SC4207",
+            file: source.file,
+            line: matchedTarget.line,
+            message:
+              rule.message
+              ?? `Architecture rule "${rule.id}": module "${ownerEntry.moduleName}" writes table/model "${matchedTarget.label}" owned by module "${matchedTarget.owner}".`,
+            suggestion: `Delegate mutations to an exported Port/Command of module "${matchedTarget.owner}", or use \`supacloud app generate --kind tx-command\` for cross-model atomic transactions.`,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "forbid-cross-feature-deep-import") {
+      const stripExt = (p: string): string => p.replace(/\.(?:ts|mts|cts|js|mjs)$/, "");
+      const normFeaturePath = (p: string): string =>
+        p.replaceAll("\\", "/").replace(/^\.\//, "").replace(/^src\//, "");
+
+      const moduleFiles = new Set<string>();
+      const txCommandFeatures = new Set<string>();
+      const allowedModuleSet = new Set(rule.allowModules ?? []);
+      const allowedPublicSet = new Set(
+        (rule.allowPublicFiles ?? []).map((entry) => stripExt(normFeaturePath(entry))),
+      );
+
+      for (const mod of input.graph.modules) {
+        const modNorm = normFeaturePath(mod.file);
+        moduleFiles.add(stripExt(modNorm));
+        const modMatch = /^features\/([^/]+)\//.exec(modNorm);
+        const modFeature = modMatch?.[1];
+        if (
+          modFeature
+          && ((mod.tags ?? []).includes("type:tx-command") || allowedModuleSet.has(mod.name))
+        ) {
+          txCommandFeatures.add(modFeature);
+        }
+      }
+
+      const publicBaseRegex = /^(?:index|module|contracts|tokens|ports|types)$|\.(?:contracts|schema|ports|tokens|types|module)$/;
+      const staticImportRegex = /^\s*import\s+(?!type\b)(?:[^"'\n]*?\bfrom\s+)?["'](\.[^"']+)["']/gm;
+      const sharedFeatureNames = new Set(["shared", "common", "lib", "utils"]);
+
+      for (const source of input.sourceFiles ?? []) {
+        const norm = normFeaturePath(source.file);
+        if (/\.(?:test|spec|d)\.(?:ts|mts|cts|tsx)$/.test(norm)) continue;
+        const ownerMatch = /^features\/([^/]+)\//.exec(norm);
+        if (!ownerMatch?.[1]) continue;
+        const ownerFeature = ownerMatch[1];
+        if (sharedFeatureNames.has(ownerFeature) || txCommandFeatures.has(ownerFeature) || allowedModuleSet.has(ownerFeature)) {
+          continue;
+        }
+
+        staticImportRegex.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = staticImportRegex.exec(source.content)) !== null) {
+          const specifier = match[1];
+          if (!specifier) continue;
+          const resolved = stripExt(posix.normalize(posix.join(posix.dirname(norm), specifier)));
+          const targetMatch = /^features\/([^/]+)\/(.+)$/.exec(resolved);
+          if (!targetMatch?.[1] || !targetMatch[2]) continue;
+          const targetFeature = targetMatch[1];
+          const targetRest = targetMatch[2];
+          if (targetFeature === ownerFeature || sharedFeatureNames.has(targetFeature)) {
+            continue;
+          }
+
+          const baseName = basename(targetRest);
+          const isPublic =
+            moduleFiles.has(resolved)
+            || allowedPublicSet.has(resolved)
+            || publicBaseRegex.test(baseName)
+            || targetRest === `${targetFeature}.module`;
+
+          if (!isPublic) {
+            const line = source.content.slice(0, match.index).split(/\r?\n/).length;
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4208",
+              file: source.file,
+              line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": feature "${ownerFeature}" deeply imports internal file "${specifier}" from feature "${targetFeature}".`,
+              suggestion: `Import shared contracts from "../${targetFeature}/${targetFeature}.contracts" or depend on an exported port via @Module({ imports: [...] }).`,
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rule.kind === "forbid-unguarded-mutation-route") {
+      const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+      const allowPaths = rule.allowPaths ?? [
+        "/auth",
+        "/login",
+        "/logout",
+        "/webhook",
+        "/webhooks",
+        "/health",
+        "/search",
+        "/query",
+        "/graphql",
+      ];
+      for (const mod of input.graph.modules) {
+        if (rule.allowModules?.includes(mod.name)) continue;
+        for (const ctrl of mod.controllers) {
+          const content = sourceByFile.get(ctrl.file.replaceAll("\\", "/"))
+            ?? sourceByFile.get(ctrl.file.replaceAll("\\", "/").replace(/^\.\//, ""));
+          for (const route of ctrl.routes) {
+            const method = route.method.toUpperCase();
+            if (!MUTATING_METHODS.has(method)) continue;
+            const hasGovernedCommand =
+              Boolean(route.command)
+              || Boolean(featureTransitionForRoute(mod, ctrl, route)?.command)
+              || (Boolean(route.permission) && route.idempotency === "required");
+            if (hasGovernedCommand) continue;
+            const fullPath = `${ctrl.path.replace(/\/$/, "")}/${route.path.replace(/^\//, "")}`.replace(/\/+/g, "/") || "/";
+            const normalizedPath = fullPath.toLowerCase();
+            const isAllowed = allowPaths.some((allowed) => {
+              const normAllowed = allowed.toLowerCase();
+              return normalizedPath === normAllowed
+                || normalizedPath.startsWith(`${normAllowed}/`)
+                || normalizedPath.includes(`${normAllowed}/`)
+                || normalizedPath.endsWith(normAllowed);
+            });
+            if (isAllowed) continue;
+            let line = 1;
+            if (content) {
+              const dec = `@${method[0]}${method.slice(1).toLowerCase()}(`;
+              const decIdx = content.indexOf(dec);
+              if (decIdx >= 0) {
+                line = content.slice(0, decIdx).split(/\r?\n/).length;
+              }
+            }
+            diagnostics.push({
+              severity,
+              code: `arch-rule-${rule.id}`,
+              errorCode: "SC4209",
+              file: ctrl.file,
+              line,
+              message:
+                rule.message
+                ?? `Architecture rule "${rule.id}": Mutating route ${method} ${fullPath} on "${ctrl.className}" has no bound @Command, bypassing permission/transaction/idempotency/audit AOP.`,
+              suggestion: `Bind a Durable @Command on ${method} ${fullPath} (command: YourCommand), or allow-list non-mutating/auth/webhook paths via allowPaths.`,
+            });
+          }
+        }
+      }
+      continue;
     }
   }
 
   return diagnostics;
+}
+
+export const DEFAULT_ANTI_SPAGHETTI_RULES: readonly ArchitectureRule[] = [
+  { id: "no-controller-write-sql", kind: "forbid-controller-write-sql", severity: "error" },
+  { id: "no-shared-business-io", kind: "forbid-shared-business-io", severity: "error" },
+  { id: "no-client-write-bypass", kind: "forbid-client-write-bypass", severity: "error" },
+  { id: "no-unowned-src-files", kind: "forbid-unowned-src-files", severity: "error" },
+  { id: "no-cross-feature-table-write", kind: "forbid-cross-feature-table-write", severity: "warn" },
+  { id: "no-cross-feature-deep-import", kind: "forbid-cross-feature-deep-import", severity: "error" },
+  { id: "no-unguarded-mutation-route", kind: "forbid-unguarded-mutation-route", severity: "warn" },
+];
+
+/** Returns built-in anti-spaghetti architecture rules tuned for a progressive governance profile. */
+export function antiSpaghettiRulesForGovernance(profile: GovernanceProfileName): ArchitectureRule[] {
+  if (profile === "starter") {
+    return [
+      { id: "no-controller-write-sql", kind: "forbid-controller-write-sql", severity: "error" },
+      { id: "no-shared-business-io", kind: "forbid-shared-business-io", severity: "error" },
+      { id: "no-client-write-bypass", kind: "forbid-client-write-bypass", severity: "error" },
+      { id: "no-unowned-src-files", kind: "forbid-unowned-src-files", severity: "warn" },
+      { id: "no-cross-feature-deep-import", kind: "forbid-cross-feature-deep-import", severity: "warn" },
+      { id: "no-unguarded-mutation-route", kind: "forbid-unguarded-mutation-route", severity: "warn" },
+    ];
+  }
+  if (profile === "enterprise") {
+    return [
+      { id: "no-controller-write-sql", kind: "forbid-controller-write-sql", severity: "error" },
+      { id: "no-shared-business-io", kind: "forbid-shared-business-io", severity: "error" },
+      { id: "no-client-write-bypass", kind: "forbid-client-write-bypass", severity: "error" },
+      { id: "no-unowned-src-files", kind: "forbid-unowned-src-files", severity: "error" },
+      { id: "no-cross-feature-table-write", kind: "forbid-cross-feature-table-write", severity: "error" },
+      { id: "no-cross-feature-deep-import", kind: "forbid-cross-feature-deep-import", severity: "error" },
+      { id: "no-unguarded-mutation-route", kind: "forbid-unguarded-mutation-route", severity: "error" },
+      {
+        id: "require-command-governance",
+        kind: "require-command-governance",
+        requirePermission: true,
+        requireAudit: true,
+        requireIdempotency: true,
+        severity: "error",
+      },
+    ];
+  }
+  return DEFAULT_ANTI_SPAGHETTI_RULES.map((rule) => ({ ...rule }));
 }
 
 const ENV_ACCESS_REGEX =
@@ -217,9 +772,9 @@ export function lintEnvContract(input: {
 }): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const clientPatterns = input.clientPathPatterns ?? [
-    /(?:^|\/)(?:client|browser|frontend)\//i,
+    /(?:^|\/)(?:web|client|browser|frontend)\//i,
     /\.client\.(?:ts|js)$/i,
-    /\.svelte$/i,
+    /\.(?:tsx|vue|svelte)$/i,
   ];
 
   for (const source of input.sourceFiles) {

@@ -1,0 +1,185 @@
+import { existsSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
+import { lintArchitectureRules, lintEnvContract, type SourceTextFile } from "./architecture-governance";
+import { lintClientDataQueries } from "./client-query-lint";
+import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
+import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
+import { lintRlsIndexes } from "./rls-index-lint";
+import { lintSliceHygiene } from "./slice-hygiene";
+import type { ApplicationGraph, CompileOptions, Diagnostic } from "./types";
+
+async function collectDirectoryFiles(
+  baseDir: string,
+  relPrefix: string,
+  skipDirNames: ReadonlySet<string>,
+  extensions: RegExp,
+): Promise<SourceTextFile[]> {
+  if (!existsSync(baseDir)) return [];
+  const out: SourceTextFile[] = [];
+  const walk = async (current: string) => {
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipDirNames.has(entry.name)) await walk(full);
+        continue;
+      }
+      if (!entry.isFile() || !extensions.test(entry.name) || entry.name.endsWith(".d.ts")) {
+        continue;
+      }
+      const rel = relative(baseDir, full).replaceAll("\\", "/");
+      const file = relPrefix ? `${relPrefix}/${rel}` : rel;
+      out.push({
+        file,
+        content: await readFile(full, "utf8"),
+      });
+    }
+  };
+  await walk(baseDir);
+  return out;
+}
+
+/**
+ * Unified compiler deep-governance checks shared across `compileProject`,
+ * `checkProject`, `supacloud-compiler check`, and `app check`.
+ */
+export async function runDeepGovernanceChecks(input: {
+  readonly graph: ApplicationGraph;
+  readonly options: CompileOptions;
+  readonly catalog?: DataCatalogDocument;
+}): Promise<Diagnostic[]> {
+  const { graph, options } = input;
+  const projectRoot = dirname(options.rootDir);
+  const outDirName = basename(options.outDir);
+  const serverSkipDirs = new Set(["node_modules", ".git", "dist", outDirName]);
+  const clientSkipDirs = new Set(["node_modules", ".git", "dist"]);
+
+  const serverFiles = await collectDirectoryFiles(
+    options.rootDir,
+    "",
+    serverSkipDirs,
+    /\.(?:ts|mts|cts|tsx|svelte|vue)$/,
+  );
+  const webSrcDir = join(projectRoot, "web", "src");
+  const webFiles = webSrcDir === options.rootDir
+    ? []
+    : await collectDirectoryFiles(webSrcDir, "web/src", clientSkipDirs, /\.(?:ts|mts|tsx|js|jsx|svelte|vue)$/);
+  const sourceFiles = [...serverFiles, ...webFiles];
+
+  const catalog = input.catalog ?? await loadCatalogIfPresent(options.outDir, projectRoot);
+
+  const diagnostics: Diagnostic[] = [
+    ...lintAspectUsage(graph),
+    ...lintEffectErrorExhaustiveness(graph),
+  ];
+
+  if (options.architectureRules && options.architectureRules.length > 0) {
+    diagnostics.push(...lintArchitectureRules({
+      graph,
+      rules: options.architectureRules,
+      sourceFiles,
+      ...(catalog ? { catalog } : {}),
+    }));
+  }
+
+  if (options.envSchema) {
+    diagnostics.push(...lintEnvContract({
+      envSchema: options.envSchema,
+      sourceFiles,
+    }));
+  }
+
+  if (options.hygiene?.enabled) {
+    diagnostics.push(...(await lintSliceHygiene({
+      graph,
+      sourceFiles: serverFiles,
+      options: options.hygiene,
+    })));
+  }
+
+  if (catalog) {
+    for (const src of serverFiles) {
+      diagnostics.push(...lintSqlAgainstCatalog({
+        sourceText: src.content,
+        file: src.file,
+        catalog,
+      }));
+    }
+  }
+
+  let zmodelText: string | undefined;
+  const zmodelPath = resolveZModelPath(options.zmodel, projectRoot);
+  if (zmodelPath) {
+    try {
+      zmodelText = await readFile(zmodelPath, "utf8");
+      const relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
+      diagnostics.push(...lintRlsIndexes({
+        file: relZmodel,
+        zmodelText,
+      }));
+    } catch {
+      // Missing/unreadable zmodel is handled by loadCatalogFromZModel when explicitly configured.
+    }
+  }
+
+  const clientFiles = [
+    ...webFiles,
+    ...serverFiles.filter((src) => /\.(?:client\.(?:ts|js)|tsx|vue|svelte)$/i.test(src.file)),
+  ];
+  if (clientFiles.length > 0 && (zmodelText !== undefined || catalog !== undefined)) {
+    const governedTables = new Set<string>();
+    const catalogTables = (catalog?.models ?? []).map((m) => m.table);
+    for (const mod of graph.modules) {
+      if (mod.featureSpec?.database?.table) {
+        governedTables.add(mod.featureSpec.database.table);
+      }
+      if (mod.commands.length > 0) {
+        const modSlug = mod.name.toLowerCase();
+        for (const table of catalogTables) {
+          const lowerTable = table.toLowerCase();
+          if (lowerTable === modSlug || lowerTable === `${modSlug}s` || `${lowerTable}s` === modSlug) {
+            governedTables.add(table);
+          }
+        }
+      }
+    }
+    diagnostics.push(...lintClientDataQueries({
+      clientFiles,
+      ...(catalog ? { catalog } : {}),
+      ...(zmodelText !== undefined ? { zmodelText } : {}),
+      governedTables: [...governedTables],
+      ...(options.governance ? { governance: options.governance } : {}),
+    }));
+  }
+
+  return diagnostics;
+}
+
+function resolveZModelPath(configured: string | undefined, projectRoot: string): string | undefined {
+  if (configured) {
+    const abs = configured.startsWith("/") ? configured : join(projectRoot, configured);
+    return existsSync(abs) ? abs : undefined;
+  }
+  const candidates = [
+    join(projectRoot, "zenstack", "schema.zmodel"),
+    join(projectRoot, "prisma", "schema.zmodel"),
+    join(projectRoot, "schema.zmodel"),
+  ];
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
+async function loadCatalogIfPresent(outDir: string, projectRoot: string): Promise<DataCatalogDocument | undefined> {
+  const candidates = [
+    join(outDir, "data-catalog.json"),
+    join(projectRoot, "data-catalog.json"),
+    join(projectRoot, "generated", "data-catalog.json"),
+  ];
+  const path = candidates.find((candidate) => existsSync(candidate));
+  if (!path) return undefined;
+  try {
+    return parseDataCatalogDocument(JSON.parse(await readFile(path, "utf8")));
+  } catch {
+    return undefined;
+  }
+}

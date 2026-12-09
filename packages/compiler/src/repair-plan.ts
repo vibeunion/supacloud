@@ -52,6 +52,19 @@ function classifyFix(fix: DiagnosticFix): Pick<DiagnosticRepair, "readiness" | "
       break;
     case "add_route_parameter_binding":
       break;
+    case "remove_unused_command":
+      break;
+    case "remove_obsolete_skip_aspect":
+      break;
+    case "replace_client_service_role_env":
+      break;
+    case "remove_escape_hatch_comment":
+      break;
+    case "narrow_client_select_columns":
+      if (!fix.table?.trim() || !Array.isArray(fix.columns) || fix.columns.length === 0) {
+        return { readiness: "input-required", reason: "Supply the target table and explicit safe column list before previewing." };
+      }
+      break;
     default:
       return { readiness: "manual", reason: "The semantic fix executor does not implement this suggestion; edit and verify it manually." };
   }

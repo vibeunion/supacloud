@@ -9,6 +9,7 @@ import type { ToolSchema } from "../schema";
 import type { ToolInvocation, ToolServer } from "../tool-server";
 import { initializeAppProject } from "./app-starter";
 import { registerAppTools } from "./app-tools";
+import { computeZModelSchemaDiff } from "./app-schema-diff";
 import { syncSliceRpcCapability, syncSliceSupacloudConfig } from "./app-slice";
 
 const tempDirs: string[] = [];
@@ -293,7 +294,8 @@ test("app generate --kind slice emits 3+1 files, aligns receipt & readPermission
     expect(moduleText).toContain('permission: "orders:read"');
 
     const commandsText = await readFile(join(root, "src/features/orders/orders.commands.ts"), "utf8");
-    expect(commandsText).toContain("extends ModelCommand<");
+    expect(commandsText).toContain("extends DecoratedModelCommand<");
+    expect(commandsText).not.toContain("readonly auditEvent =");
     expect(commandsText).not.toContain("rawTx");
 
     const compiled = await compileProject({
@@ -1445,4 +1447,179 @@ export const SLICE_PANELS: readonly SlicePanelRegistration[] = [];
         throw new Error(`Relational/Members tests failed:\n${testProc.stdout.toString()}\n${testProc.stderr.toString()}`);
     }
     expect(testProc.exitCode).toBe(0);
+}, 60_000);
+
+test("app generate --kind slice in governance starter auto-enables simpleReads and emits DecoratedModelCommand", async () => {
+    const root = await createSliceTestWorkspace();
+    await writeFile(join(root, "supacloud.config.ts"), `import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  governance: "starter",
+  commandCapabilities: {
+    requirePersistentAdapters: true,
+    permission: true,
+    rpc: {
+      existingRpc: { boundary: "database", transaction: true, idempotency: true, audit: true },
+    },
+  },
+});
+`, "utf8");
+
+    const run = createRunner();
+    const res = await run({
+        action: "generate",
+        kind: "slice",
+        model: "Order",
+        permission: "orders:write",
+        register_in: "src/app.module.ts",
+        root,
+        format: "json",
+    });
+    if (res.isError) throw new Error(`starter slice failed: ${res.content[0]?.text}`);
+
+    const commandsTs = await readFile(join(root, "src/features/orders/orders.commands.ts"), "utf8");
+    expect(commandsTs).toContain("DecoratedModelCommand");
+    expect(commandsTs).not.toContain("override readonly name =");
+    expect(commandsTs).not.toContain("override readonly auditEvent =");
+
+    const moduleTs = await readFile(join(root, "src/features/orders/orders.module.ts"), "utf8");
+    expect(moduleTs).toContain("effect: false");
+    expect(moduleTs).toContain("Promise<");
+    expect(moduleTs).toContain("STANDARD_GOVERNANCE_ERRORS");
+
+    const loaded = await loadSupacloudConfig(root);
+    const compiled = await compileProject(compileOptionsFromConfig(loaded, root));
+    expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    assertStrictTsc(root);
+}, 60_000);
+
+test("app generate --kind slice --compact merges server slice into .feature.ts and app split graduates it cleanly", async () => {
+    const root = await createSliceTestWorkspace();
+    await writeFile(join(root, "supacloud.config.ts"), `import { defineSupacloudConfig } from "@supacloud/compiler";
+
+export default defineSupacloudConfig({
+  governance: "starter",
+  commandCapabilities: {
+    requirePersistentAdapters: true,
+    permission: true,
+    rpc: {
+      existingRpc: { boundary: "database", transaction: true, idempotency: true, audit: true },
+    },
+  },
+});
+`, "utf8");
+
+    const run = createRunner();
+    const res = await run({
+        action: "generate",
+        kind: "slice",
+        model: "Order",
+        permission: "orders:write",
+        compact: true,
+        register_in: "src/app.module.ts",
+        root,
+        format: "json",
+    });
+    if (res.isError) throw new Error(`compact slice failed: ${res.content[0]?.text}`);
+
+    expect(existsSync(join(root, "src/features/orders/orders.feature.ts"))).toBe(true);
+    expect(existsSync(join(root, "src/features/orders/orders.commands.ts"))).toBe(false);
+    expect(existsSync(join(root, "src/features/orders/orders.module.ts"))).toBe(false);
+
+    const appModBefore = await readFile(join(root, "src/app.module.ts"), "utf8");
+    expect(appModBefore).toContain("./features/orders/orders.feature");
+
+    const loaded = await loadSupacloudConfig(root);
+    const compactCompiled = await compileProject(compileOptionsFromConfig(loaded, root));
+    expect(compactCompiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    assertStrictTsc(root);
+
+    const compactTestProc = Bun.spawnSync([process.execPath, "test", "src/features/orders/orders.test.ts"], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    expect(compactTestProc.exitCode).toBe(0);
+
+    const splitRes = await run({
+        action: "split",
+        target: "orders",
+        root,
+        format: "json",
+    });
+    if (splitRes.isError) throw new Error(`app split failed: ${splitRes.content[0]?.text}`);
+    const splitJson = JSON.parse(splitRes.content[0]!.text) as { ok: boolean; created: string[]; removed: string[] };
+    expect(splitJson.ok).toBe(true);
+    expect(existsSync(join(root, "src/features/orders/orders.feature.ts"))).toBe(false);
+    expect(existsSync(join(root, "src/features/orders/orders.commands.ts"))).toBe(true);
+    expect(existsSync(join(root, "src/features/orders/orders.module.ts"))).toBe(true);
+
+    const splitCompiled = await compileProject(compileOptionsFromConfig(loaded, root));
+    expect(splitCompiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    assertStrictTsc(root);
+
+    const splitTestProc = Bun.spawnSync([process.execPath, "test", "src/features/orders/orders.test.ts"], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    expect(splitTestProc.exitCode).toBe(0);
+}, 60_000);
+
+test("Day-2 computeZModelSchemaDiff syncs SAMPLE_DEFAULTS in matching slice test and job-slice passes strict tsc", async () => {
+    const root = await createSliceTestWorkspace();
+    const run = createRunner();
+    const sliceRes = await run({
+        action: "generate",
+        kind: "slice",
+        model: "Order",
+        permission: "orders:write",
+        register_in: "src/app.module.ts",
+        root,
+        format: "json",
+    });
+    if (sliceRes.isError) throw new Error(`slice failed: ${sliceRes.content[0]?.text}`);
+
+    await mkdir(join(root, "supabase/migrations"), { recursive: true });
+    await writeFile(
+        join(root, "supabase/migrations/0001_orders.sql"),
+        await readFile(join(root, "db/migration-candidates/orders.sql"), "utf8"),
+        "utf8",
+    );
+    const evolvedZmodel = SAMPLE_ZMODEL.replace("  title String", "  title String\n  priority Int?");
+    await writeFile(join(root, "zenstack/schema.zmodel"), evolvedZmodel, "utf8");
+
+    const diffRes = await computeZModelSchemaDiff({
+        root,
+        zmodelPath: "zenstack/schema.zmodel",
+        migrationsDir: "supabase/migrations",
+        write: true,
+    });
+    expect(diffRes.ok).toBe(true);
+    expect(diffRes.syncedTestFiles).toEqual(["src/features/orders/orders.test.ts"]);
+    const updatedOrderTest = await readFile(join(root, "src/features/orders/orders.test.ts"), "utf8");
+    expect(updatedOrderTest).toContain('"priority": null');
+
+    const jobRes = await run({
+        action: "generate",
+        kind: "job-slice",
+        name: "nightly-rollup",
+        permission: "orders:write",
+        register_in: "src/app.module.ts",
+        root,
+        format: "json",
+    });
+    if (jobRes.isError) throw new Error(`job-slice failed: ${jobRes.content[0]?.text}`);
+
+    const loaded = await loadSupacloudConfig(root);
+    const compiled = await compileProject(compileOptionsFromConfig(loaded, root));
+    expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    assertStrictTsc(root);
+
+    const jobTestProc = Bun.spawnSync([process.execPath, "test", "src/features/nightly-rollup/nightly-rollup.test.ts"], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    expect(jobTestProc.exitCode).toBe(0);
 }, 60_000);

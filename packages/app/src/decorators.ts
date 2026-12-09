@@ -110,6 +110,13 @@ export interface ModuleMeta extends Required<Omit<ModuleOptions, "exports" | "ta
   exports: Token[];
 }
 
+export interface AspectSkipDeclaration {
+  /** Static identifier name of the configured default aspect to skip. */
+  readonly name: string;
+  /** Mandatory audit justification (e.g. "liveness probe"). */
+  readonly reason: string;
+}
+
 export interface CommandOptions {
   name: string;
   /** Named RPC adapter owns declared persistence; application still owns permission timing. */
@@ -133,6 +140,8 @@ export interface CommandOptions {
   uses?: InfraResourceUse[];
   /** Explicit static aspects applied around this command invocation. */
   aspects?: Aspect[];
+  /** Explicit audit-justified skips for configured project default aspects. */
+  skipAspects?: readonly AspectSkipDeclaration[];
 }
 
 export interface CommandBranchOptions {
@@ -178,6 +187,8 @@ export interface JobOptions<
   tenantScope?: "required" | "none";
   /** Explicit static aspects applied around this job invocation. */
   aspects?: Aspect[];
+  /** Explicit audit-justified skips for configured project default aspects. */
+  skipAspects?: readonly AspectSkipDeclaration[];
   /** Infrastructure resources this job uses, with the operations it performs. */
   uses?: InfraResourceUse[];
 }
@@ -281,6 +292,8 @@ export interface RouteOptions<Schemas extends RouteContractSchemas = RouteContra
   data?: Record<string, unknown>;
   /** Explicit static aspects applied around this route invocation. */
   aspects?: Aspect[];
+  /** Explicit audit-justified skips for configured project default aspects. */
+  skipAspects?: readonly AspectSkipDeclaration[];
 }
 
 export type EffectRetryPolicy = "none" | "explicit";

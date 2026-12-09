@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import type { CommandStore, OperationReference, StoredCommand } from "./store";
 import {
   createInMemoryModelCommandStore,
+  DecoratedModelCommand,
   defineModelCommand,
   ModelCommand,
   type ModelCommandExecutionContext,
@@ -198,4 +199,68 @@ test("createInMemoryModelCommandStore supports increment, skipDuplicates, replay
   const dup = await cmd.execute(identity, "op-2", { id: "i-1", failAfterWrite: false });
   expect(dup).toMatchObject({ status: "confirmed", result: { outcome: "duplicate" } });
   expect(mem.rows()).toHaveLength(1);
+});
+
+test("DecoratedModelCommand derives name, auditEvent, and permission from supacloud:command metadata and fails closed when missing", async () => {
+  const { store, stats } = createFixture();
+  const LocalInput = Type.Object({ id: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+  const LocalResult = Type.Object({ id: Type.String(), state: Type.Literal("approved") }, { additionalProperties: false });
+
+  class ApproveSlim extends DecoratedModelCommand<typeof LocalInput, typeof LocalResult, OrderDb> {
+    readonly input = LocalInput;
+    readonly result = LocalResult;
+
+    async run(ctx: ModelCommandExecutionContext<OrderDb>, input: { id: string }) {
+      return ctx.db.orders.approve(input.id);
+    }
+  }
+  Object.defineProperty(ApproveSlim, "supacloud:command", {
+    value: {
+      name: "orders.approve.slim",
+      permission: "orders:approve",
+      audit: "orders.approved.slim",
+      transaction: "required",
+      idempotency: "required",
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  const denied = new ApproveSlim(store, { id: "u1", tenantId: "t1", permissions: ["orders:read"] });
+  await expect(denied.execute({ tenantId: "t1", actorId: "u1" }, "op-slim-deny", { id: "o-1" }))
+    .rejects.toMatchObject({ code: "COMMAND_REJECTED" });
+  expect(stats().approveCalls).toBe(0);
+
+  const allowed = new ApproveSlim(store, { id: "u1", tenantId: "t1", permissions: ["orders:approve"] });
+  expect(allowed.name).toBe("orders.approve.slim");
+  expect(allowed.auditEvent).toBe("orders.approved.slim");
+  expect(allowed.permission).toBe("orders:approve");
+
+  const receipt = await allowed.execute({ tenantId: "t1", actorId: "u1" }, "op-slim-ok", { id: "o-1" });
+  expect(receipt).toMatchObject({ status: "confirmed", result: { id: "o-1", state: "approved" } });
+  expect(stats().audits).toEqual([{ event: "orders.approved.slim", details: {} }]);
+
+  class UndecoratedCmd extends DecoratedModelCommand<typeof LocalInput, typeof LocalResult, OrderDb> {
+    readonly input = LocalInput;
+    readonly result = LocalResult;
+    async run(ctx: ModelCommandExecutionContext<OrderDb>, input: { id: string }) {
+      return ctx.db.orders.approve(input.id);
+    }
+  }
+  const broken = new UndecoratedCmd(store, { id: "u1", tenantId: "t1", permissions: ["orders:approve"] });
+  expect(() => broken.name).toThrow("missing @Command");
+
+  class MissingAuditCmd extends DecoratedModelCommand<typeof LocalInput, typeof LocalResult, OrderDb> {
+    readonly input = LocalInput;
+    readonly result = LocalResult;
+    async run(ctx: ModelCommandExecutionContext<OrderDb>, input: { id: string }) {
+      return ctx.db.orders.approve(input.id);
+    }
+  }
+  Object.defineProperty(MissingAuditCmd, "supacloud:command", {
+    value: { name: "orders.missing_audit", permission: "orders:approve" },
+    configurable: true,
+  });
+  const missingAudit = new MissingAuditCmd(store, { id: "u1", tenantId: "t1", permissions: ["orders:approve"] });
+  expect(() => missingAudit.auditEvent).toThrow("non-empty audit event");
 });

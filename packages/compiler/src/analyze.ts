@@ -5,6 +5,7 @@ import { acquireIncrementalProgramSession, retainTypeServers } from "./program";
 import type {
   ApplicationGraph,
   AspectRefNode,
+  AspectSkipNode,
   CachedModuleEntry,
   CommandNode,
   CommandBranchNode,
@@ -946,6 +947,11 @@ async function parseModule(
           ctx,
           `command ${cls.name?.text ?? "<anonymous>"}`,
         ));
+        const skipAspects = parseSkipAspects(
+          getProp(meta, "skipAspects"),
+          ctx,
+          `command ${cls.name?.text ?? "<anonymous>"}`,
+        );
         const permission = stringLiteralProp(meta, "permission");
         const rpc = checkedRpc(meta, ctx);
         const branches = checkedBranches(meta, ctx);
@@ -976,6 +982,7 @@ async function parseModule(
           ...(booleanProp(meta, "standalone") ? { standalone: true } : {}),
           ...(uses.length > 0 ? { uses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
+          ...(skipAspects.length > 0 ? { skipAspects } : {}),
         });
       }
     }
@@ -1006,6 +1013,11 @@ async function parseModule(
           ctx,
           `job ${className}`,
         ));
+        const skipAspects = parseSkipAspects(
+          getProp(meta, "skipAspects"),
+          ctx,
+          `job ${className}`,
+        );
         const contract = (await parseJobOptions(meta, className, ctx));
         const jobUses = (await parseInfraResourceUseRefs(
           infraResourceProp(meta, "uses", ctx),
@@ -1025,6 +1037,7 @@ async function parseModule(
           ...(tenantScope === undefined ? {} : { tenantScope }),
           ...(jobUses.length > 0 ? { uses: jobUses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
+          ...(skipAspects.length > 0 ? { skipAspects } : {}),
         });
       }
     }
@@ -2911,6 +2924,12 @@ async function parseController(
           `route ${httpMethod} ${routePath}`,
         ));
         if (aspects.length > 0) route.aspects = aspects;
+        const skipAspects = parseSkipAspects(
+          getProp(optionsObject, "skipAspects"),
+          ctx,
+          `route ${httpMethod} ${routePath}`,
+        );
+        if (skipAspects.length > 0) route.skipAspects = skipAspects;
       }
       if (routeGuards.length > 0) {
         route.guards = routeGuards;
@@ -3689,6 +3708,66 @@ async function parseAspectRefs(
     });
   }
   return refs;
+}
+
+function parseSkipAspects(
+  expression: Expression | undefined,
+  ctx: AnalysisContext,
+  owner: string,
+): AspectSkipNode[] {
+  if (!expression) return [];
+  if (!ts.isArrayLiteralExpression(expression)) {
+    ctx.diagnostics.push({
+      severity: "error",
+      code: "invalid-skip-aspect",
+      errorCode: "SC4031",
+      docsUrl: "https://supacloud.dev/errors/SC4031",
+      file: sourcePath(ctx.rootDir, expression.getSourceFile().fileName),
+      line: lineOf(expression),
+      message: `${owner} 的 skipAspects 必须是静态数组字面量，每项必须包含字面量 name 和非空 reason`,
+      suggestion: '使用 skipAspects: [{ name: "rateLimitAspect", reason: "liveness probe" }]。',
+    });
+    return [];
+  }
+
+  const skips: AspectSkipNode[] = [];
+  for (const element of expression.elements) {
+    if (ts.isSpreadElement(element) || !ts.isObjectLiteralExpression(element)) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-skip-aspect",
+        errorCode: "SC4031",
+        docsUrl: "https://supacloud.dev/errors/SC4031",
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        message: `${owner} 的 skipAspects 只能包含静态对象字面量 { name, reason }`,
+        suggestion: '写明字面量 { name: "aspectName", reason: "explicit justification" }。',
+      });
+      continue;
+    }
+    const name = stringLiteralProp(element, "name")?.trim();
+    const reason = stringLiteralProp(element, "reason")?.trim();
+    if (!name || !reason) {
+      ctx.diagnostics.push({
+        severity: "error",
+        code: "invalid-skip-aspect",
+        errorCode: "SC4031",
+        docsUrl: "https://supacloud.dev/errors/SC4031",
+        file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+        line: lineOf(element),
+        message: `${owner} 的 skipAspects 条目必须提供非空字面量 name 和 reason（禁止无理由跳过默认切面）`,
+        suggestion: '补充非空字符串 reason，例如 reason: "healthcheck probe"。',
+      });
+      continue;
+    }
+    skips.push({
+      name,
+      reason,
+      file: sourcePath(ctx.rootDir, element.getSourceFile().fileName),
+      line: lineOf(element),
+    });
+  }
+  return skips;
 }
 
 function booleanProp(obj: ObjectLiteralExpression, name: string): boolean | undefined {

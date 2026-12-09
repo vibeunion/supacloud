@@ -78,8 +78,37 @@ function workspacePlanWorkflow(provider: string): string {
     ].join("\n");
 }
 
-function workflow(provider: string, preview: boolean): string {
+function nonEmptyText(value: unknown): string {
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : "";
+}
+
+function hasLinkedProjectContext(config: Record<string, unknown>): boolean {
+    const context = record(config.context);
+    const environments = context ? record(context.environments) : null;
+    const defaultEnvName = nonEmptyText(config.default_environment) || nonEmptyText(context?.default_environment);
+    const envNames = environments ? Object.keys(environments) : [];
+    const selectedEnv = defaultEnvName && environments
+        ? record(environments[defaultEnvName])
+        : (envNames.length === 1 && environments ? record(environments[envNames[0]!]) : null);
+
+    const apiUrl = nonEmptyText(selectedEnv?.api_url)
+        || nonEmptyText(context?.api_url)
+        || nonEmptyText(config.api_url);
+    const projectRef = nonEmptyText(selectedEnv?.project_ref)
+        || nonEmptyText(context?.project_ref)
+        || nonEmptyText(config.project_ref);
+    return Boolean(apiUrl && projectRef);
+}
+
+function workflow(provider: string, preview: boolean, linkedConfig: boolean): string {
     if (provider !== "github") {
+        const variables = linkedConfig
+            ? ["    SUPACLOUD_API_TOKEN: $SUPACLOUD_DEPLOY_TOKEN"]
+            : [
+                "    SUPACLOUD_API_URL: $SUPACLOUD_API_URL",
+                "    SUPACLOUD_API_TOKEN: $SUPACLOUD_DEPLOY_TOKEN",
+                "    SUPACLOUD_PROJECT_REF: $SUPACLOUD_PROJECT_REF",
+            ];
         return [
             "stages:",
             "  - deploy",
@@ -90,32 +119,59 @@ function workflow(provider: string, preview: boolean): string {
             "  rules:",
             "    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'",
             "  variables:",
-            "    SUPACLOUD_API_URL: $SUPACLOUD_API_URL",
-            "    SUPACLOUD_API_TOKEN: $SUPACLOUD_DEPLOY_TOKEN",
-            "    SUPACLOUD_PROJECT_REF: $SUPACLOUD_PROJECT_REF",
+            ...variables,
             "  script:",
             "    - npx @supacloud/cli deploy",
             "",
         ].join("\n");
     }
     const events = preview ? "  push:\n    branches: [main]\n  pull_request:\n    types: [opened, synchronize, reopened, closed]" : "  push:\n    branches: [main]";
+    const envLines = linkedConfig
+        ? ["          SUPACLOUD_API_TOKEN: ${{ secrets.SUPACLOUD_DEPLOY_TOKEN }}"]
+        : [
+            "          SUPACLOUD_API_URL: ${{ secrets.SUPACLOUD_API_URL }}",
+            "          SUPACLOUD_API_TOKEN: ${{ secrets.SUPACLOUD_DEPLOY_TOKEN }}",
+            "          SUPACLOUD_PROJECT_REF: ${{ secrets.SUPACLOUD_PROJECT_REF }}",
+        ];
+    const previewEnvLines = linkedConfig
+        ? ["          SUPACLOUD_API_TOKEN: ${{ secrets.SUPACLOUD_DEPLOY_TOKEN }}"]
+        : [
+            "          SUPACLOUD_API_TOKEN: ${{ secrets.SUPACLOUD_DEPLOY_TOKEN }}",
+            "          SUPACLOUD_API_URL: ${{ secrets.SUPACLOUD_API_URL }}",
+            "          SUPACLOUD_PROJECT_REF: ${{ secrets.SUPACLOUD_PROJECT_REF }}",
+        ];
     const previewSteps = preview ? [
         "      - name: Provision or reclaim PR Preview",
-        "        if: \${{ github.event_name == 'pull_request' }}",
+        "        if: ${{ github.event_name == 'pull_request' }}",
         "        env:",
-        "          SUPACLOUD_API_TOKEN: \${{ secrets.SUPACLOUD_DEPLOY_TOKEN }}",
-        "          SUPACLOUD_API_URL: \${{ secrets.SUPACLOUD_API_URL }}",
-        "          SUPACLOUD_PROJECT_REF: \${{ secrets.SUPACLOUD_PROJECT_REF }}",
+        ...previewEnvLines,
         "        run: >-",
         "          npx @supacloud/cli --env test app preview-pr",
-        "          --id \${{ vars.SUPACLOUD_APPLICATION_ID }}",
-        "          --environment_id \${{ vars.SUPACLOUD_ENVIRONMENT_ID }}",
-        "          --pull_request_action \${{ github.event.action == 'closed' && 'closed' || 'opened' }}",
-        "          --repository \${{ github.repository }}",
-        "          --pull_request_number \${{ github.event.pull_request.number }}",
-        "          --release_id \${{ vars.SUPACLOUD_RELEASE_ID }}",
+        "          --id ${{ vars.SUPACLOUD_APPLICATION_ID }}",
+        "          --environment_id ${{ vars.SUPACLOUD_ENVIRONMENT_ID }}",
+        "          --pull_request_action ${{ github.event.action == 'closed' && 'closed' || 'opened' }}",
+        "          --repository ${{ github.repository }}",
+        "          --pull_request_number ${{ github.event.pull_request.number }}",
+        "          --release_id ${{ vars.SUPACLOUD_RELEASE_ID }}",
     ].join("\n") : "";
-    return `name: SupaCloud deploy\n\non:\n${events}\n\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - name: Deploy to SupaCloud\n        if: \${{ github.event_name == 'push' || github.event.action == '' }}\n        env:\n          SUPACLOUD_API_URL: \${{ secrets.SUPACLOUD_API_URL }}\n          SUPACLOUD_API_TOKEN: \${{ secrets.SUPACLOUD_DEPLOY_TOKEN }}\n          SUPACLOUD_PROJECT_REF: \${{ secrets.SUPACLOUD_PROJECT_REF }}\n        run: npx @supacloud/cli deploy\n${previewSteps}`;
+    return [
+        "name: SupaCloud deploy",
+        "",
+        "on:",
+        events,
+        "",
+        "jobs:",
+        "  deploy:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - uses: actions/checkout@v4",
+        "      - name: Deploy to SupaCloud",
+        "        if: ${{ github.event_name == 'push' || github.event.action == '' }}",
+        "        env:",
+        ...envLines,
+        "        run: npx @supacloud/cli deploy",
+        ...(previewSteps ? [previewSteps] : []),
+    ].join("\n");
 }
 
 async function workspaceManifest(root: string): Promise<"absent" | "plan" | "unsafe"> {
@@ -139,6 +195,7 @@ export async function connectPipeline(args: Record<string, unknown>, options: Pi
     }
     const workspacePlanOnly = manifest === "plan";
     const config = await readJsoncObject(findProjectConfigFile(root) ?? join(root, "supacloud.json"));
+    const linkedConfig = !workspacePlanOnly && hasLinkedProjectContext(config);
     const frontend = record(config.frontend);
     const packageJson = await readJson(join(root, "package.json"));
     const scripts = record(packageJson.scripts);
@@ -155,7 +212,7 @@ export async function connectPipeline(args: Record<string, unknown>, options: Pi
         root,
         detected: { build_command: buildCommand, output_directory: outputDirectory },
         workflow: workflowPath,
-        secrets: workspacePlanOnly ? [] : ["SUPACLOUD_DEPLOY_TOKEN", "SUPACLOUD_API_URL", "SUPACLOUD_PROJECT_REF"],
+        secrets: workspacePlanOnly ? [] : (linkedConfig ? ["SUPACLOUD_DEPLOY_TOKEN"] : ["SUPACLOUD_DEPLOY_TOKEN", "SUPACLOUD_API_URL", "SUPACLOUD_PROJECT_REF"]),
         variables: workspacePlanOnly
             ? ["SUPACLOUD_WORKSPACE_ENVIRONMENT"]
             : args.preview === true
@@ -182,7 +239,7 @@ export async function connectPipeline(args: Record<string, unknown>, options: Pi
         throw new Error(retained);
     }
     await mkdir(resolve(workflowPath, ".."), { recursive: true });
-    const body = workspacePlanOnly ? workspacePlanWorkflow(provider) : workflow(provider, args.preview === true);
+    const body = workspacePlanOnly ? workspacePlanWorkflow(provider) : workflow(provider, args.preview === true, linkedConfig);
     await writeFile(workflowPath, body, { encoding: "utf8", mode: 0o644 });
     return jsonResult({ ...result, written: true });
 }
