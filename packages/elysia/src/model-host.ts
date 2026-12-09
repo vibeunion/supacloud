@@ -1355,6 +1355,642 @@ export function createMembersSlicePort<
   };
 }
 
+export type JobSliceStatus =
+  | "queued"
+  | "running"
+  | "retrying"
+  | "completed"
+  | "failed"
+  | "dead_letter"
+  | "cancelled";
+
+export interface JobSliceRunRow {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly jobName: string;
+  readonly status: JobSliceStatus;
+  readonly progress: number;
+  readonly payload: Record<string, unknown>;
+  readonly result: Record<string, unknown> | null;
+  readonly errorMessage: string | null;
+  readonly attempts: number;
+  readonly maxAttempts: number;
+  readonly nextRunAt: string | null;
+  readonly pgmqMsgId: string | null;
+  readonly logs: readonly string[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface JobSliceStoreTx {
+  enqueueRun(
+    tenantId: string,
+    actorId: string,
+    input: {
+      readonly jobName: string;
+      readonly payload: Record<string, unknown>;
+      readonly maxAttempts?: number;
+      readonly pgmqMsgId?: string | null;
+    },
+  ): Promise<JobSliceRunRow>;
+  advanceRun(
+    tenantId: string,
+    actorId: string,
+    input: {
+      readonly id: string;
+      readonly status: JobSliceStatus;
+      readonly progress: number;
+      readonly result?: Record<string, unknown> | null;
+      readonly errorMessage?: string | null;
+      readonly logEntry?: string;
+      readonly retryable?: boolean;
+      readonly baseBackoffMs?: number;
+    },
+  ): Promise<JobSliceRunRow | null>;
+  cancelRun(
+    tenantId: string,
+    actorId: string,
+    input: { readonly id: string },
+  ): Promise<JobSliceRunRow | null>;
+  replayRun?(
+    tenantId: string,
+    actorId: string,
+    input: { readonly id: string },
+  ): Promise<JobSliceRunRow | null>;
+}
+
+export type JobSliceCommandConstructor<
+  TInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+> = ModelSliceCommandConstructor<TInput, TDecision, TPrincipal>;
+
+export interface JobSlicePortOptions<
+  TEnqueueInput = unknown,
+  TAdvanceInput = unknown,
+  TCancelInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+  TReplayInput = { readonly id: string },
+> {
+  readonly bind: (context: unknown) => Promise<ModelHostContextBinding<TPrincipal>>;
+  readonly model?: string;
+  readonly jobName?: string;
+  readonly queueName?: string;
+  readonly onEnqueuePgmq?: (input: {
+    readonly queueName: string;
+    readonly payload: Record<string, unknown>;
+    readonly idempotencyKey: string;
+  }) => Promise<string | null>;
+  readonly commands?: {
+    readonly enqueue?: JobSliceCommandConstructor<TEnqueueInput, TDecision, TPrincipal>;
+    readonly advance?: JobSliceCommandConstructor<TAdvanceInput, TDecision, TPrincipal>;
+    readonly cancel?: JobSliceCommandConstructor<TCancelInput, TDecision, TPrincipal>;
+    readonly replay?: JobSliceCommandConstructor<TReplayInput, TDecision, TPrincipal>;
+  };
+  readonly delegateOverride?: ModelSliceReadDelegate<unknown>;
+}
+
+export interface JobSliceProcessDueResult {
+  readonly processed: number;
+  readonly completed: number;
+  readonly retrying: number;
+  readonly deadLettered: number;
+}
+
+export interface JobSlicePort<
+  TEnqueueInput = unknown,
+  TAdvanceInput = unknown,
+  TCancelInput = unknown,
+  TDecision = unknown,
+  TReplayInput = { readonly id: string },
+> {
+  listRuns(context: unknown, jobName?: string): Promise<JobSliceRunRow[]>;
+  enqueue(context: unknown, idempotencyKey: string, input: TEnqueueInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  advance(context: unknown, idempotencyKey: string, input: TAdvanceInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  cancel(context: unknown, idempotencyKey: string, input: TCancelInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  replay(context: unknown, idempotencyKey: string, input: TReplayInput): Promise<ModelSliceConfirmedReceipt<TDecision>>;
+  processDueRuns(
+    context: unknown,
+    executor: (run: JobSliceRunRow) => Promise<Record<string, unknown>>,
+    options?: { readonly now?: Date; readonly limit?: number; readonly baseBackoffMs?: number },
+  ): Promise<JobSliceProcessDueResult>;
+}
+
+export interface JobWorkerLoopHandle {
+  stop(): void;
+  tick(): Promise<number>;
+}
+
+/**
+ * Computes capped exponential retry backoff delay in milliseconds.
+ */
+export function computeJobBackoffMs(attempts: number, baseDelayMs = 1_000, maxDelayMs = 60_000): number {
+  const safeAttempt = Math.max(1, Math.trunc(attempts));
+  const safeBase = Math.max(10, Math.trunc(baseDelayMs));
+  const safeMax = Math.max(safeBase, Math.trunc(maxDelayMs));
+  return Math.min(safeMax, Math.trunc(safeBase * (2 ** (safeAttempt - 1))));
+}
+
+/**
+ * Starts a bounded non-overlapping background worker polling loop for job slices.
+ */
+export function startJobSliceWorkerLoop(options: {
+  readonly intervalMs: number;
+  readonly runOnce: () => Promise<number>;
+  readonly onError?: (err: unknown) => void;
+}): JobWorkerLoopHandle {
+  const safeInterval = Math.max(50, Math.trunc(options.intervalMs));
+  let inFlight = false;
+  let stopped = false;
+
+  const tick = async (): Promise<number> => {
+    if (stopped || inFlight) return 0;
+    inFlight = true;
+    try {
+      return await options.runOnce();
+    } catch (err) {
+      options.onError?.(err);
+      return 0;
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const timer = setInterval(() => {
+    void tick();
+  }, safeInterval);
+
+  return {
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+    },
+    tick,
+  };
+}
+
+function normalizeJobSliceStatus(value: unknown): JobSliceStatus {
+  return value === "running"
+    || value === "retrying"
+    || value === "completed"
+    || value === "failed"
+    || value === "dead_letter"
+    || value === "cancelled"
+    ? value
+    : "queued";
+}
+
+function normalizeStringLogs(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string");
+  }
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string");
+      }
+    } catch {
+      return [value];
+    }
+  }
+  return [];
+}
+
+function normalizeJsonObject(value: unknown): Record<string, unknown> {
+  if (isRecord(value)) return { ...value };
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (isRecord(parsed)) return { ...parsed };
+    } catch {
+      return { raw: value };
+    }
+  }
+  return {};
+}
+
+function normalizeNullableJsonObject(value: unknown): Record<string, unknown> | null {
+  if (value === null || value === undefined) return null;
+  if (isRecord(value)) return { ...value };
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (isRecord(parsed)) return { ...parsed };
+    } catch {
+      return { raw: value };
+    }
+  }
+  return null;
+}
+
+function normalizeJobRunRow(raw: unknown): JobSliceRunRow {
+  if (!isRecord(raw)) {
+    throw new CommandError("COMMAND_UNAVAILABLE");
+  }
+  const id = typeof raw["id"] === "string" ? raw["id"] : "";
+  const tenantId = typeof raw["tenantId"] === "string"
+    ? raw["tenantId"]
+    : (typeof raw["tenant_id"] === "string" ? raw["tenant_id"] : "");
+  const jobName = typeof raw["jobName"] === "string"
+    ? raw["jobName"]
+    : (typeof raw["job_name"] === "string" ? raw["job_name"] : "");
+  if (!id || !tenantId || !jobName) {
+    throw new CommandError("COMMAND_UNAVAILABLE");
+  }
+  const progressRaw = typeof raw["progress"] === "number" ? raw["progress"] : 0;
+  const attemptsRaw = typeof raw["attempts"] === "number" ? raw["attempts"] : 0;
+  const maxAttemptsRaw = raw["maxAttempts"] ?? raw["max_attempts"];
+  const maxAttempts = typeof maxAttemptsRaw === "number" && Number.isFinite(maxAttemptsRaw)
+    ? Math.max(1, Math.trunc(maxAttemptsRaw))
+    : 3;
+  const errorRaw = raw["errorMessage"] ?? raw["error_message"];
+  const nextRunRaw = raw["nextRunAt"] ?? raw["next_run_at"];
+  const pgmqRaw = raw["pgmqMsgId"] ?? raw["pgmq_msg_id"];
+  const createdRaw = raw["createdAt"] ?? raw["created_at"];
+  const updatedRaw = raw["updatedAt"] ?? raw["updated_at"];
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    tenantId,
+    jobName,
+    status: normalizeJobSliceStatus(raw["status"]),
+    progress: Math.min(100, Math.max(0, Math.trunc(progressRaw))),
+    payload: normalizeJsonObject(raw["payload"]),
+    result: normalizeNullableJsonObject(raw["result"]),
+    errorMessage: typeof errorRaw === "string" ? errorRaw : null,
+    attempts: Math.max(0, Math.trunc(attemptsRaw)),
+    maxAttempts,
+    nextRunAt: typeof nextRunRaw === "string" ? nextRunRaw : null,
+    pgmqMsgId: typeof pgmqRaw === "string" ? pgmqRaw : null,
+    logs: normalizeStringLogs(raw["logs"]),
+    createdAt: typeof createdRaw === "string" ? createdRaw : nowIso,
+    updatedAt: typeof updatedRaw === "string" ? updatedRaw : nowIso,
+  };
+}
+
+/**
+ * Binds a generated background job slice module (`JobModule`) onto `public.background_job_runs`
+ * reads and durable transactional lifecycle commands (`enqueue`, `advance`, `cancel`, `replay`),
+ * plus exponential backoff retries, DLQ semantics, optional `pgmq` dispatch hook, and `processDueRuns`.
+ */
+export function createJobSlicePort<
+  TEnqueueInput = unknown,
+  TAdvanceInput = unknown,
+  TCancelInput = unknown,
+  TDecision = unknown,
+  TPrincipal extends ModelHostPrincipal = ModelHostPrincipal,
+  TReplayInput = { readonly id: string },
+>(
+  options: JobSlicePortOptions<TEnqueueInput, TAdvanceInput, TCancelInput, TDecision, TPrincipal, TReplayInput>,
+): JobSlicePort<TEnqueueInput, TAdvanceInput, TCancelInput, TDecision, TReplayInput> {
+  const modelKey = options.model ?? "backgroundJobRun";
+
+  const createJobStore = (
+    binding: ModelHostContextBinding<TPrincipal>,
+  ): CommandStore<JobSliceStoreTx> => ({
+    async transaction<T>(run: (session: CommandStoreSession<JobSliceStoreTx>) => Promise<T>): Promise<T> {
+      const baseStore = binding.scoped.commandStore as CommandStore<unknown>;
+      if (!isRecord(baseStore) || typeof baseStore.transaction !== "function") {
+        throw new CommandError("COMMAND_UNAVAILABLE");
+      }
+      return baseStore.transaction(async (baseSession) => {
+        const delegate = resolveTxMemberDelegate(baseSession.transaction, modelKey);
+        const tx: JobSliceStoreTx = {
+          async enqueueRun(tenantId, _actorId, input) {
+            const id = crypto.randomUUID();
+            const resolvedJobName = input.jobName || options.jobName || "default.worker";
+            const maxAttempts = Math.min(20, Math.max(1, Math.trunc(input.maxAttempts ?? 3)));
+            const pgmqMsgId = typeof input.pgmqMsgId === "string" && input.pgmqMsgId.trim() ? input.pgmqMsgId.trim() : null;
+            const nowIso = new Date().toISOString();
+            const logs = [pgmqMsgId ? `enqueued (pgmq:${pgmqMsgId})` : "enqueued"];
+            await delegate.createMany({
+              data: [
+                {
+                  id,
+                  tenantId,
+                  jobName: resolvedJobName,
+                  status: "queued",
+                  progress: 0,
+                  payload: input.payload,
+                  result: null,
+                  errorMessage: null,
+                  attempts: 0,
+                  maxAttempts,
+                  nextRunAt: null,
+                  pgmqMsgId,
+                  logs,
+                },
+              ],
+            });
+            return {
+              id,
+              tenantId,
+              jobName: resolvedJobName,
+              status: "queued",
+              progress: 0,
+              payload: { ...input.payload },
+              result: null,
+              errorMessage: null,
+              attempts: 0,
+              maxAttempts,
+              nextRunAt: null,
+              pgmqMsgId,
+              logs,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+          },
+          async advanceRun(tenantId, _actorId, input) {
+            const existingRaw = await delegate.findFirst({
+              where: { tenantId, id: input.id },
+            });
+            if (!existingRaw) return null;
+            const existing = normalizeJobRunRow(existingRaw);
+            const nowMs = Date.now();
+            const nowIso = new Date(nowMs).toISOString();
+            const requestedStatus = normalizeJobSliceStatus(input.status);
+            const nextProgress = Math.min(100, Math.max(0, Math.trunc(input.progress)));
+            const nextResult = input.result !== undefined ? input.result : existing.result;
+            const nextError = input.errorMessage !== undefined ? input.errorMessage : existing.errorMessage;
+
+            let nextStatus: JobSliceStatus = requestedStatus;
+            let nextAttempts = existing.attempts;
+            let nextRunAt: string | null = null;
+
+            if (requestedStatus === "failed" || requestedStatus === "dead_letter") {
+              nextAttempts = existing.attempts + 1;
+              if (requestedStatus === "failed" && input.retryable !== false && nextAttempts < existing.maxAttempts) {
+                nextStatus = "retrying";
+                const delayMs = computeJobBackoffMs(nextAttempts, input.baseBackoffMs);
+                nextRunAt = new Date(nowMs + delayMs).toISOString();
+              } else {
+                nextStatus = "dead_letter";
+                nextRunAt = null;
+              }
+            } else if (requestedStatus === "completed") {
+              nextAttempts = Math.max(1, existing.attempts + (existing.status === "running" ? 0 : 1));
+            }
+
+            const defaultLog = nextStatus === "retrying"
+              ? `retrying (${nextAttempts}/${existing.maxAttempts}): ${nextError ?? "error"}`
+              : nextStatus === "dead_letter"
+                ? `dead_letter (${nextAttempts}/${existing.maxAttempts}): ${nextError ?? "max attempts exceeded"}`
+                : `${nextStatus} (${nextProgress}%)`;
+            const logLine = input.logEntry?.trim() || defaultLog;
+            const nextLogs = [...existing.logs, logLine].slice(-50);
+
+            const res = await delegate.updateMany({
+              where: { tenantId, id: existing.id },
+              data: {
+                status: nextStatus,
+                progress: nextProgress,
+                result: nextResult,
+                errorMessage: nextError,
+                attempts: nextAttempts,
+                nextRunAt,
+                logs: nextLogs,
+                updatedAt: nowIso,
+              },
+            });
+            if (res.count !== 1) return null;
+            return {
+              id: existing.id,
+              tenantId,
+              jobName: existing.jobName,
+              status: nextStatus,
+              progress: nextProgress,
+              payload: existing.payload,
+              result: nextResult ?? null,
+              errorMessage: nextError ?? null,
+              attempts: nextAttempts,
+              maxAttempts: existing.maxAttempts,
+              nextRunAt,
+              pgmqMsgId: existing.pgmqMsgId,
+              logs: nextLogs,
+              createdAt: existing.createdAt,
+              updatedAt: nowIso,
+            };
+          },
+          async cancelRun(tenantId, _actorId, input) {
+            const existingRaw = await delegate.findFirst({
+              where: { tenantId, id: input.id },
+            });
+            if (!existingRaw) return null;
+            const existing = normalizeJobRunRow(existingRaw);
+            if (existing.status === "completed" || existing.status === "dead_letter" || existing.status === "cancelled") {
+              return null;
+            }
+            const nowIso = new Date().toISOString();
+            const nextLogs = [...existing.logs, "cancelled"].slice(-50);
+            const res = await delegate.updateMany({
+              where: { tenantId, id: existing.id },
+              data: { status: "cancelled", nextRunAt: null, logs: nextLogs, updatedAt: nowIso },
+            });
+            if (res.count !== 1) return null;
+            return {
+              ...existing,
+              status: "cancelled",
+              nextRunAt: null,
+              logs: nextLogs,
+              updatedAt: nowIso,
+            };
+          },
+          async replayRun(tenantId, _actorId, input) {
+            const existingRaw = await delegate.findFirst({
+              where: { tenantId, id: input.id },
+            });
+            if (!existingRaw) return null;
+            const existing = normalizeJobRunRow(existingRaw);
+            if (existing.status !== "failed" && existing.status !== "dead_letter") {
+              return null;
+            }
+            const nowIso = new Date().toISOString();
+            const nextLogs = [...existing.logs, "replayed from dlq"].slice(-50);
+            const res = await delegate.updateMany({
+              where: { tenantId, id: existing.id },
+              data: {
+                status: "queued",
+                progress: 0,
+                attempts: 0,
+                errorMessage: null,
+                nextRunAt: null,
+                logs: nextLogs,
+                updatedAt: nowIso,
+              },
+            });
+            if (res.count !== 1) return null;
+            return {
+              ...existing,
+              status: "queued",
+              progress: 0,
+              attempts: 0,
+              errorMessage: null,
+              nextRunAt: null,
+              logs: nextLogs,
+              updatedAt: nowIso,
+            };
+          },
+        };
+
+        return run({
+          transaction: tx,
+          lock: (ref) => baseSession.lock(ref),
+          read: (ref) => baseSession.read(ref),
+          insert: (record) => baseSession.insert(record),
+          confirm: (ref, result) => baseSession.confirm(ref, result),
+          markUnknown: (ref) => baseSession.markUnknown(ref),
+          ...(baseSession.reject ? { reject: (ref: OperationReference) => baseSession.reject!(ref) } : {}),
+          audit: (ref, event, details) => baseSession.audit(ref, event, details),
+          completeAudit: (ref) => baseSession.completeAudit(ref),
+        });
+      });
+    },
+  });
+
+  const runJobCommand = async <TInput>(
+    Ctor: JobSliceCommandConstructor<TInput, TDecision, TPrincipal> | undefined,
+    context: unknown,
+    idempotencyKey: string,
+    input: TInput,
+  ): Promise<ModelSliceConfirmedReceipt<TDecision>> => {
+    if (!Ctor) throw new CommandError("COMMAND_UNAVAILABLE");
+    const binding = await options.bind(context);
+    const store = createJobStore(binding);
+    const cmd = new Ctor(store as never, binding.principal);
+    const receipt = await cmd.execute(binding.identity, idempotencyKey, input, binding.signal);
+    return assertConfirmedReceipt(receipt);
+  };
+
+  const listRuns = async (context: unknown, jobName?: string): Promise<JobSliceRunRow[]> => {
+    const binding = await options.bind(context);
+    const delegate = resolveSliceReadDelegate<unknown>(binding.scoped, modelKey, options.delegateOverride);
+    const filterJob = jobName?.trim() || options.jobName;
+    const rows = await delegate.findMany({
+      where: {
+        tenantId: binding.principal.tenantId,
+        ...(filterJob ? { jobName: filterJob } : {}),
+      },
+    });
+    return rows.map(normalizeJobRunRow).reverse();
+  };
+
+  return {
+    listRuns,
+
+    async enqueue(
+      context: unknown,
+      idempotencyKey: string,
+      input: TEnqueueInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      let preparedInput = input;
+      if (options.onEnqueuePgmq && isRecord(input) && input["pgmqMsgId"] === undefined) {
+        const msgId = await options.onEnqueuePgmq({
+          queueName: options.queueName ?? "supacloud_jobs",
+          payload: isRecord(input["payload"]) ? input["payload"] : {},
+          idempotencyKey,
+        });
+        if (msgId) {
+          preparedInput = { ...input, pgmqMsgId: msgId } as TEnqueueInput;
+        }
+      }
+      return runJobCommand(options.commands?.enqueue, context, idempotencyKey, preparedInput);
+    },
+
+    advance(
+      context: unknown,
+      idempotencyKey: string,
+      input: TAdvanceInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runJobCommand(options.commands?.advance, context, idempotencyKey, input);
+    },
+
+    cancel(
+      context: unknown,
+      idempotencyKey: string,
+      input: TCancelInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runJobCommand(options.commands?.cancel, context, idempotencyKey, input);
+    },
+
+    replay(
+      context: unknown,
+      idempotencyKey: string,
+      input: TReplayInput,
+    ): Promise<ModelSliceConfirmedReceipt<TDecision>> {
+      return runJobCommand(options.commands?.replay, context, idempotencyKey, input);
+    },
+
+    async processDueRuns(
+      context: unknown,
+      executor: (run: JobSliceRunRow) => Promise<Record<string, unknown>>,
+      processOpts?: { readonly now?: Date; readonly limit?: number; readonly baseBackoffMs?: number },
+    ): Promise<JobSliceProcessDueResult> {
+      const nowMs = (processOpts?.now ?? new Date()).getTime();
+      const limit = Math.max(1, Math.min(100, Math.trunc(processOpts?.limit ?? 10)));
+      const allRuns = await listRuns(context);
+      const due = allRuns
+        .filter((run) => {
+          if (run.status !== "queued" && run.status !== "retrying") return false;
+          if (!run.nextRunAt) return true;
+          const nextMs = Date.parse(run.nextRunAt);
+          return !Number.isFinite(nextMs) || nextMs <= nowMs;
+        })
+        .slice(0, limit);
+
+      let completed = 0;
+      let retrying = 0;
+      let deadLettered = 0;
+
+      for (const run of due) {
+        try {
+          const result = await executor(run);
+          await runJobCommand(
+            options.commands?.advance,
+            context,
+            `due:${run.id}:ok:${run.attempts}`,
+            {
+              id: run.id,
+              status: "completed",
+              progress: 100,
+              result,
+              errorMessage: null,
+            } as unknown as TAdvanceInput,
+          );
+          completed += 1;
+        } catch (err) {
+          const errorMessage = err instanceof Error ? err.message : String(err);
+          const nextAttempts = run.attempts + 1;
+          const willRetry = nextAttempts < run.maxAttempts;
+          await runJobCommand(
+            options.commands?.advance,
+            context,
+            `due:${run.id}:fail:${run.attempts}`,
+            {
+              id: run.id,
+              status: "failed",
+              progress: 0,
+              errorMessage,
+              retryable: true,
+              ...(processOpts?.baseBackoffMs !== undefined ? { baseBackoffMs: processOpts.baseBackoffMs } : {}),
+            } as unknown as TAdvanceInput,
+          );
+          if (willRetry) retrying += 1;
+          else deadLettered += 1;
+        }
+      }
+
+      return {
+        processed: due.length,
+        completed,
+        retrying,
+        deadLettered,
+      };
+    },
+  };
+}
+
 export interface TxCommandSlicePortOptions<
   TInput = unknown,
   TDecision = unknown,

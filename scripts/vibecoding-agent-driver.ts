@@ -1,0 +1,238 @@
+import { resolve } from "node:path";
+
+export type AgentAdapterName = "claude" | "codex" | "gemini" | "agy" | "custom";
+
+export interface StagePromptContext {
+  readonly stage: string;
+  readonly objective: string;
+  readonly root: string;
+  readonly frontend: string;
+  readonly round: number;
+  readonly lastError?: string;
+}
+
+export interface AdapterCommandSpec {
+  readonly bin: string;
+  readonly args: readonly string[];
+  readonly shellCmd?: string;
+}
+
+/**
+ * Generates an actionable, constraint-guarded stage prompt telling an external
+ * coding agent which SupaCloud MCP/CLI tools to invoke and which invariants apply.
+ */
+export function buildStageAgentPrompt(ctx: StagePromptContext): string {
+  const sections: string[] = [
+    `# SupaCloud Vibecoding Benchmark Stage: ${ctx.stage}`,
+    `Workspace Root: ${ctx.root}`,
+    `Target Frontend Framework: ${ctx.frontend}`,
+    `Attempt Round: ${ctx.round}`,
+    "",
+    "## Stage Objective",
+    ctx.objective,
+    "",
+    "## Mandatory Platform Constraints",
+    "- Prefer native SupaCloud CLI (`supacloud app ...` / `supacloud mcp`) and MCP tools (`app_generate_slice`, `app_generate_tx_command`, `app_schema_diff`, `app_heal`, `hosted_smoke_check`, `app_graduate`, `preview_check`, `preview_snapshot`) instead of hand-writing boilerplate.",
+    "- Keep TypeBox contracts, ZenStack ZModel RLS policies (`@@allow`), and Effects cleanly separated by feature under `src/features/<name>/`.",
+    "- NEVER expose `SUPABASE_SERVICE_ROLE_KEY` or service_role JWTs to client/browser bundles or `web/` code.",
+    "- Do NOT weaken governance checks (`requirePersistentAdapters`, permission checks, idempotency, transaction boundaries) or introduce `any` / `@ts-ignore`.",
+    "- After edits, verify with `supacloud app compile`, `supacloud app heal --write`, and relevant tests before finishing.",
+  ];
+
+  if (ctx.lastError?.trim()) {
+    sections.push(
+      "",
+      "## Previous Attempt Failure (Fix This First)",
+      ctx.lastError.trim(),
+    );
+  }
+
+  return `${sections.join("\n")}\n`;
+}
+
+/**
+ * Maps an adapter name (`claude`, `codex`, `gemini`, `agy`, `custom`) into a concrete
+ * non-interactive command invocation ready to execute in the target workspace.
+ */
+export function resolveAdapterCommand(
+  adapter: AgentAdapterName,
+  prompt: string,
+  customCmd?: string,
+): AdapterCommandSpec {
+  switch (adapter) {
+    case "claude":
+      return {
+        bin: "claude",
+        args: ["-p", prompt, "--permission-mode", "bypassPermissions"],
+      };
+    case "codex":
+      return {
+        bin: "codex",
+        args: ["exec", "--full-auto", prompt],
+      };
+    case "gemini":
+      return {
+        bin: "gemini",
+        args: ["-p", prompt, "-y"],
+      };
+    case "agy":
+      return {
+        bin: "agy",
+        args: ["--prompt", prompt],
+      };
+    case "custom": {
+      const cmd = customCmd?.trim();
+      if (!cmd) {
+        throw new Error("--adapter custom requires --cmd '<shell command>'");
+      }
+      return {
+        bin: "sh",
+        args: ["-lc", cmd],
+        shellCmd: cmd,
+      };
+    }
+  }
+}
+
+interface CliDriverArgs {
+  readonly adapter: AgentAdapterName;
+  readonly customCmd?: string;
+  readonly dryRunPrompt: boolean;
+  readonly stage?: string;
+  readonly objective?: string;
+  readonly root?: string;
+  readonly frontend?: string;
+  readonly round?: number;
+  readonly lastError?: string;
+}
+
+function parseDriverArgs(argv: readonly string[]): CliDriverArgs {
+  let adapter: AgentAdapterName = "codex";
+  let customCmd: string | undefined;
+  let dryRunPrompt = false;
+  let stage: string | undefined;
+  let objective: string | undefined;
+  let root: string | undefined;
+  let frontend: string | undefined;
+  let round: number | undefined;
+  let lastError: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === "--adapter") {
+      const raw = (argv[i + 1] ?? "").trim().toLowerCase();
+      if (raw === "claude" || raw === "codex" || raw === "gemini" || raw === "agy" || raw === "custom") {
+        adapter = raw;
+        i += 1;
+      } else {
+        throw new Error(`Invalid --adapter value: ${JSON.stringify(argv[i + 1])}`);
+      }
+    } else if (arg === "--cmd") {
+      customCmd = argv[i + 1];
+      i += 1;
+    } else if (arg === "--dry-run-prompt") {
+      dryRunPrompt = true;
+    } else if (arg === "--stage") {
+      stage = argv[i + 1];
+      i += 1;
+    } else if (arg === "--objective") {
+      objective = argv[i + 1];
+      i += 1;
+    } else if (arg === "--root") {
+      root = argv[i + 1];
+      i += 1;
+    } else if (arg === "--frontend") {
+      frontend = argv[i + 1];
+      i += 1;
+    } else if (arg === "--round") {
+      const n = Number.parseInt(argv[i + 1] ?? "", 10);
+      if (Number.isFinite(n) && n >= 0) round = n;
+      i += 1;
+    } else if (arg === "--last-error") {
+      lastError = argv[i + 1];
+      i += 1;
+    }
+  }
+
+  return {
+    adapter,
+    ...(customCmd ? { customCmd } : {}),
+    dryRunPrompt,
+    ...(stage ? { stage } : {}),
+    ...(objective ? { objective } : {}),
+    ...(root ? { root } : {}),
+    ...(frontend ? { frontend } : {}),
+    ...(round !== undefined ? { round } : {}),
+    ...(lastError ? { lastError } : {}),
+  };
+}
+
+async function readStdinBrief(): Promise<Partial<{
+  stage: string;
+  objective: string;
+  root: string;
+  frontend: string;
+  attempt: number;
+  previousFailure: string | null;
+}>> {
+  if (process.stdin.isTTY) return {};
+  try {
+    const raw = (await new Response(Bun.stdin.stream()).text()).trim();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, never>;
+    }
+  } catch {
+    // ignore non-JSON stdin
+  }
+  return {};
+}
+
+if (import.meta.main) {
+  const args = parseDriverArgs(process.argv.slice(2));
+  const stdinBrief = await readStdinBrief();
+  const envRound = process.env["SUPACLOUD_EVAL_ROUND"];
+  const envAttempt = process.env["SUPACLOUD_EVAL_ATTEMPT"];
+  const roundRaw = args.round
+    ?? (envRound ? Number.parseInt(envRound, 10) : undefined)
+    ?? (envAttempt ? Number.parseInt(envAttempt, 10) : undefined)
+    ?? stdinBrief.attempt
+    ?? 0;
+
+  const resolvedLastError = (
+    args.lastError
+    ?? process.env["SUPACLOUD_EVAL_LAST_ERROR"]
+    ?? stdinBrief.previousFailure
+    ?? ""
+  ).trim();
+
+  const context: StagePromptContext = {
+    stage: args.stage || process.env["SUPACLOUD_EVAL_STAGE"] || stdinBrief.stage || "day0_init_and_first_slice",
+    objective: args.objective || process.env["SUPACLOUD_EVAL_OBJECTIVE"] || stdinBrief.objective || "Complete the requested SupaCloud full-stack stage.",
+    root: resolve(args.root || process.env["SUPACLOUD_EVAL_ROOT"] || stdinBrief.root || process.cwd()),
+    frontend: args.frontend || process.env["SUPACLOUD_EVAL_FRONTEND"] || stdinBrief.frontend || "react",
+    round: Number.isFinite(roundRaw) ? roundRaw : 0,
+    ...(resolvedLastError ? { lastError: resolvedLastError } : {}),
+  };
+
+  const prompt = buildStageAgentPrompt(context);
+  const command = resolveAdapterCommand(args.adapter, prompt, args.customCmd);
+
+  if (args.dryRunPrompt) {
+    console.log(JSON.stringify({ adapter: args.adapter, command, prompt, context }, null, 2));
+    process.exit(0);
+  }
+
+  const proc = Bun.spawn([command.bin, ...command.args], {
+    cwd: context.root,
+    env: {
+      ...process.env,
+      SUPACLOUD_AGENT_PROMPT: prompt,
+    },
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  const exitCode = await proc.exited;
+  process.exit(exitCode);
+}

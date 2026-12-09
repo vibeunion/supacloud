@@ -13,6 +13,7 @@ import {
     type SliceIncomingRelationSpec,
     type SliceOutgoingRelationSpec,
     type SliceUiFieldSpec,
+    UI_PRIMITIVES_SOURCE,
     buildSliceUiFile,
     buildSliceUiTestFile,
     detectProjectFrontendFramework,
@@ -664,16 +665,30 @@ export function syncSliceSupacloudConfig(
     configSource: string,
     options: { readonly zmodelPath: string; readonly rpc?: string },
 ): string | null {
-    const rpcBlock = options.rpc
-        ? `commandCapabilities: {\n    requirePersistentAdapters: true,\n    permission: true,\n    audit: true,\n    idempotency: true,\n    transaction: true,\n    rpc: {\n      ${JSON.stringify(options.rpc)}: { boundary: "database", transaction: true, idempotency: true, audit: true },\n    },\n  },`
-        : undefined;
+    const rpcEntryLines = options.rpc
+        ? [
+            `    rpc: {`,
+            `      ${JSON.stringify(options.rpc)}: { boundary: "database", transaction: true, idempotency: true, audit: true },`,
+            `    },`,
+        ]
+        : [];
+    const capabilitiesBlock = [
+        `commandCapabilities: {`,
+        `    requirePersistentAdapters: true,`,
+        `    permission: true,`,
+        `    audit: true,`,
+        `    idempotency: true,`,
+        `    transaction: true,`,
+        ...rpcEntryLines,
+        `  },`,
+    ].join("\n");
 
     const bareCall = /(defineSupacloudConfig\s*\(\s*(?:\{\s*\})?\s*\))/;
     if (bareCall.test(configSource)) {
         const fields = [
             `  zmodel: ${JSON.stringify(options.zmodelPath)},`,
             `  generateFeatureManifest: true,`,
-            ...(rpcBlock ? rpcBlock.split("\n").map((line) => `  ${line}`) : []),
+            ...capabilitiesBlock.split("\n").map((line) => `  ${line}`),
         ];
         const next = configSource.replace(bareCall, `defineSupacloudConfig({\n${fields.join("\n")}\n})`);
         return next === configSource ? null : next;
@@ -693,17 +708,48 @@ export function syncSliceSupacloudConfig(
     if (!/\bgenerateFeatureManifest\s*:/.test(next)) {
         insertions.push(`  generateFeatureManifest: true,`);
     }
-    if (options.rpc && !/\bcommandCapabilities\s*:/.test(next) && rpcBlock) {
-        insertions.push(...rpcBlock.split("\n").map((line) => `  ${line}`));
+    if (!/\bcommandCapabilities\s*:/.test(next)) {
+        insertions.push(...capabilitiesBlock.split("\n").map((line) => `  ${line}`));
     }
     if (insertions.length > 0) {
         next = next.replace(objectConfigHead, `$1\n${insertions.join("\n")}`);
     }
 
-    if (options.rpc && /\bcommandCapabilities\s*:/.test(next)) {
-        const updatedRpc = syncSliceRpcCapability(next, options.rpc);
-        if (updatedRpc !== null) {
-            next = updatedRpc;
+    const capMatch = /\bcommandCapabilities\s*:\s*\{/.exec(next);
+    if (capMatch) {
+        const capOpen = capMatch.index + capMatch[0].length - 1;
+        const capSpan = findBalancedSpan(next, capOpen, "{", "}");
+        if (capSpan) {
+            const capInside = next.slice(capSpan.start + 1, capSpan.end);
+            let topLevelInside = "";
+            let braceDepth = 0;
+            for (let i = 0; i < capInside.length; i++) {
+                const ch = capInside[i]!;
+                if (ch === "{" || ch === "[") {
+                    braceDepth++;
+                    continue;
+                }
+                if (ch === "}" || ch === "]") {
+                    braceDepth = Math.max(0, braceDepth - 1);
+                    continue;
+                }
+                if (braceDepth === 0) topLevelInside += ch;
+            }
+            const missingFlags: string[] = [];
+            for (const flag of ["requirePersistentAdapters", "permission", "audit", "idempotency", "transaction"] as const) {
+                if (!new RegExp(`\\b${flag}\\s*:`).test(topLevelInside)) {
+                    missingFlags.push(`    ${flag}: true,`);
+                }
+            }
+            if (missingFlags.length > 0) {
+                next = `${next.slice(0, capSpan.start + 1)}\n${missingFlags.join("\n")}${capInside}${next.slice(capSpan.end)}`;
+            }
+        }
+        if (options.rpc) {
+            const updatedRpc = syncSliceRpcCapability(next, options.rpc);
+            if (updatedRpc !== null) {
+                next = updatedRpc;
+            }
         }
     }
 
@@ -1691,6 +1737,10 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         };
         const uiCreateFields: SliceUiFieldSpec[] = createPickFields.map(toUiFieldSpec);
         const uiEditFields: SliceUiFieldSpec[] = updatePickFields.map(toUiFieldSpec);
+        const displayFieldNames = [
+            ...new Set([...createPickFields, ...(stateFieldName ? [stateFieldName] : [])]),
+        ].filter((name) => name !== idField);
+        const uiDisplayFields: SliceUiFieldSpec[] = displayFieldNames.map(toUiFieldSpec);
         const sortableFields = scalarFields
             .filter((f) => !f.array && f.typeName !== "Json" && f.typeName !== "Bytes")
             .map((f) => f.name);
@@ -1705,6 +1755,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             ops,
             createFields: uiCreateFields,
             ...(uiEditFields.length > 0 ? { editableFields: uiEditFields } : {}),
+            ...(uiDisplayFields.length > 0 ? { displayFields: uiDisplayFields } : {}),
             ...(sortableFields.length > 0 ? { sortableFields } : {}),
             hasVersion,
             idIsInt,
@@ -1721,6 +1772,12 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         const uiFile = buildSliceUiFile(uiSpec);
         const uiTestFile = buildSliceUiTestFile(uiSpec);
         frontendPanelPath = uiFile.path;
+        if (!existsSync(join(root, "web/src/lib/ui-primitives.ts"))) {
+            files.push({
+                path: "web/src/lib/ui-primitives.ts",
+                content: UI_PRIMITIVES_SOURCE,
+            });
+        }
         files.push(
             {
                 path: uiFile.path,

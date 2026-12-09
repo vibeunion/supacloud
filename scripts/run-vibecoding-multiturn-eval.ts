@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import * as ts from "../packages/compiler/src/typescript";
 import { createBackend, type LiteBackend } from "../packages/supacloud-lite/src/runtime/index";
 import { initializeAppProject } from "../packages/cli/src/shared/tools/app-starter";
@@ -887,21 +887,254 @@ export async function runMultiFrameworkVibecodingMultiTurnEval(options?: {
   };
 }
 
+export interface MultiTurnRegressionComparison {
+  readonly version: 1;
+  readonly regressed: boolean;
+  readonly regressions: readonly string[];
+  readonly metrics: {
+    readonly boilerplateOffloadRatioDelta: number;
+    readonly firstPassRateDelta: number;
+    readonly totalRepairRoundsDelta: number;
+    readonly moduleBoundaryViolationsDelta: number;
+    readonly rlsGapsDelta: number;
+    readonly serviceRoleLeaksDelta: number;
+    readonly elapsedMsDelta: number;
+  };
+}
+
+interface NormalizedReportMetrics {
+  readonly ok: boolean;
+  readonly boilerplateOffloadRatio: number;
+  readonly firstPassRate: number;
+  readonly totalRepairRounds: number;
+  readonly moduleBoundaryViolations: number;
+  readonly rlsGaps: number;
+  readonly serviceRoleLeaks: number;
+  readonly elapsedMs: number;
+}
+
+function normalizeReportMetrics(
+  report: MultiTurnBaselineReport | MultiFrameworkMultiTurnReport,
+): NormalizedReportMetrics {
+  if ("mode" in report && report.mode === "all") {
+    const items = [report.frameworks.react, report.frameworks.vue, report.frameworks.svelte];
+    const meanFirstPassRate = items.reduce((acc, item) => acc + item.evaluation.firstPassRate, 0) / items.length;
+    const totalRepairRounds = items.reduce(
+      (acc, item) => acc + item.evaluation.stages.reduce((s, st) => s + st.repairRounds, 0),
+      0,
+    );
+    return {
+      ok: report.ok,
+      boilerplateOffloadRatio: report.aggregate.meanBoilerplateOffloadRatio,
+      firstPassRate: meanFirstPassRate,
+      totalRepairRounds,
+      moduleBoundaryViolations: report.aggregate.maxModuleBoundaryViolations,
+      rlsGaps: report.aggregate.totalRlsGaps,
+      serviceRoleLeaks: report.aggregate.totalServiceRoleLeaks,
+      elapsedMs: report.elapsedMs,
+    };
+  }
+  const single = report as MultiTurnBaselineReport;
+  return {
+    ok: single.ok,
+    boilerplateOffloadRatio: single.evaluation.boilerplateOffloadRatio,
+    firstPassRate: single.evaluation.firstPassRate,
+    totalRepairRounds: single.evaluation.stages.reduce((acc, st) => acc + st.repairRounds, 0),
+    moduleBoundaryViolations: single.evaluation.moduleBoundaryViolations,
+    rlsGaps: single.evaluation.rlsGaps,
+    serviceRoleLeaks: single.evaluation.serviceRoleLeaks,
+    elapsedMs: single.elapsedMs,
+  };
+}
+
+/**
+ * Compares two version-3 multi-turn evaluation reports (single-framework or `--frontend all`)
+ * and flags regressions in pass status, security/boundary invariants, offload ratio, or first-pass rate.
+ */
+export function compareMultiTurnReports(
+  baseline: MultiTurnBaselineReport | MultiFrameworkMultiTurnReport,
+  current: MultiTurnBaselineReport | MultiFrameworkMultiTurnReport,
+): MultiTurnRegressionComparison {
+  const b = normalizeReportMetrics(baseline);
+  const c = normalizeReportMetrics(current);
+  const metrics = {
+    boilerplateOffloadRatioDelta: Number((c.boilerplateOffloadRatio - b.boilerplateOffloadRatio).toFixed(4)),
+    firstPassRateDelta: Number((c.firstPassRate - b.firstPassRate).toFixed(4)),
+    totalRepairRoundsDelta: c.totalRepairRounds - b.totalRepairRounds,
+    moduleBoundaryViolationsDelta: c.moduleBoundaryViolations - b.moduleBoundaryViolations,
+    rlsGapsDelta: c.rlsGaps - b.rlsGaps,
+    serviceRoleLeaksDelta: c.serviceRoleLeaks - b.serviceRoleLeaks,
+    elapsedMsDelta: c.elapsedMs - b.elapsedMs,
+  };
+
+  const regressions: string[] = [];
+  if (b.ok && !c.ok) {
+    regressions.push("Overall evaluation status regressed from pass to fail");
+  }
+  if (metrics.moduleBoundaryViolationsDelta > 0) {
+    regressions.push(`Module boundary violations increased by ${metrics.moduleBoundaryViolationsDelta}`);
+  }
+  if (metrics.rlsGapsDelta > 0) {
+    regressions.push(`RLS gaps increased by ${metrics.rlsGapsDelta}`);
+  }
+  if (metrics.serviceRoleLeaksDelta > 0) {
+    regressions.push(`service_role leaks increased by ${metrics.serviceRoleLeaksDelta}`);
+  }
+  if (metrics.boilerplateOffloadRatioDelta < -0.05) {
+    regressions.push(`Boilerplate offload ratio dropped by ${Math.abs(metrics.boilerplateOffloadRatioDelta)}`);
+  }
+  if (metrics.firstPassRateDelta < -0.05) {
+    regressions.push(`First-pass rate dropped by ${Math.abs(metrics.firstPassRateDelta)}`);
+  }
+
+  return {
+    version: 1,
+    regressed: regressions.length > 0,
+    regressions,
+    metrics,
+  };
+}
+
+function markdownEscape(value: string): string {
+  return value.replaceAll("|", "\\|").replaceAll("\n", " ");
+}
+
+/**
+ * Formats a version-3 multi-turn evaluation report (and optional baseline comparison)
+ * as a concise GitHub-Flavored Markdown scorecard suitable for CI job summaries and docs.
+ */
+export function formatMultiTurnMarkdownReport(
+  report: MultiTurnBaselineReport | MultiFrameworkMultiTurnReport,
+  comparison?: MultiTurnRegressionComparison,
+): string {
+  const lines: string[] = [
+    "# SupaCloud Vibecoding Multi-Turn Scorecard",
+    "",
+    `- **Status**: ${report.ok ? "PASS" : "FAIL"}`,
+    `- **Provenance**: \`${report.provenance}\``,
+    `- **Elapsed**: ${report.elapsedMs} ms`,
+    "",
+  ];
+
+  if ("mode" in report && report.mode === "all") {
+    lines.push(
+      "## Aggregate Metrics",
+      "",
+      "| Metric | Value |",
+      "| --- | ---: |",
+      `| Mean Boilerplate Offload Ratio | ${report.aggregate.meanBoilerplateOffloadRatio.toFixed(4)} |`,
+      `| Max Module Boundary Violations | ${report.aggregate.maxModuleBoundaryViolations} |`,
+      `| Total RLS Gaps | ${report.aggregate.totalRlsGaps} |`,
+      `| Total service_role Leaks | ${report.aggregate.totalServiceRoleLeaks} |`,
+      "",
+      "## Framework Breakdown",
+      "",
+      "| Framework | Status | First-Pass Rate | Offload Ratio | Handwritten LOC | Generated LOC | Elapsed (ms) |",
+      "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    );
+    for (const fw of ["react", "vue", "svelte"] as const) {
+      const entry = report.frameworks[fw];
+      const ev = entry.evaluation;
+      lines.push(
+        `| \`${fw}\` | ${entry.ok ? "PASS" : "FAIL"} | ${(ev.firstPassRate * 100).toFixed(1)}% | ${ev.boilerplateOffloadRatio.toFixed(4)} | ${ev.totalHandwrittenLoc} | ${ev.totalGeneratedLoc} | ${entry.elapsedMs} |`,
+      );
+    }
+    lines.push(
+      "",
+      "## Stage Breakdown",
+      "",
+      "| Stage | React | Vue 3 | Svelte 5 |",
+      "| --- | --- | --- | --- |",
+    );
+    for (const stage of VIBECODING_MULTI_TURN_STAGES) {
+      const cell = (fw: EvalFrontendFramework): string => {
+        const st = report.frameworks[fw].evaluation.stages.find((s) => s.stage === stage);
+        if (!st) return "MISSING";
+        return `${st.passed ? "PASS" : "FAIL"} (repairs=${st.repairRounds})`;
+      };
+      lines.push(`| \`${stage}\` | ${cell("react")} | ${cell("vue")} | ${cell("svelte")} |`);
+    }
+  } else {
+    const single = report as MultiTurnBaselineReport;
+    const ev = single.evaluation;
+    lines.push(
+      "## Summary Metrics",
+      "",
+      "| Metric | Value |",
+      "| --- | ---: |",
+      `| Frontend | \`${single.frontend}\` |`,
+      `| Anti-Spaghetti Passed | ${ev.antiSpaghettiPassed ? "YES" : "NO"} |`,
+      `| First-Pass Rate | ${(ev.firstPassRate * 100).toFixed(1)}% |`,
+      `| Boilerplate Offload Ratio | ${ev.boilerplateOffloadRatio.toFixed(4)} |`,
+      `| Total Handwritten LOC | ${ev.totalHandwrittenLoc} |`,
+      `| Total Generated LOC | ${ev.totalGeneratedLoc} |`,
+      `| Module Boundary Violations | ${ev.moduleBoundaryViolations} |`,
+      `| RLS Gaps | ${ev.rlsGaps} |`,
+      `| service_role Leaks | ${ev.serviceRoleLeaks} |`,
+      "",
+      "## Stage Breakdown",
+      "",
+      "| Stage | Passed | Repair Rounds | Handwritten LOC | Generated LOC | RLS Gaps | Boundary Violations |",
+      "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    );
+    for (const st of ev.stages) {
+      lines.push(
+        `| \`${st.stage}\` | ${st.passed ? "PASS" : "FAIL"} | ${st.repairRounds} | ${st.handwrittenLoc} | ${st.generatedLoc} | ${st.rlsGaps} | ${st.moduleBoundaryViolations} |`,
+      );
+    }
+  }
+
+  if (comparison) {
+    lines.push(
+      "",
+      "## Regression Comparison",
+      "",
+      `- **Regressed**: ${comparison.regressed ? "YES" : "NO"}`,
+      ...(comparison.regressions.length > 0
+        ? comparison.regressions.map((r) => `- Regression: ${markdownEscape(r)}`)
+        : ["- No regressions detected against baseline."]),
+      "",
+      "| Metric Delta | Value |",
+      "| --- | ---: |",
+      `| Boilerplate Offload Ratio Delta | ${comparison.metrics.boilerplateOffloadRatioDelta} |`,
+      `| First-Pass Rate Delta | ${comparison.metrics.firstPassRateDelta} |`,
+      `| Total Repair Rounds Delta | ${comparison.metrics.totalRepairRoundsDelta} |`,
+      `| Module Boundary Violations Delta | ${comparison.metrics.moduleBoundaryViolationsDelta} |`,
+      `| RLS Gaps Delta | ${comparison.metrics.rlsGapsDelta} |`,
+      `| service_role Leaks Delta | ${comparison.metrics.serviceRoleLeaksDelta} |`,
+    );
+  }
+
+  if (report.notes.length > 0) {
+    lines.push("", "## Notes", "", ...report.notes.map((n) => `- ${markdownEscape(n)}`));
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
 function parseCliFlags(argv: readonly string[]): {
   readonly liveAgentCmd?: string;
   readonly frontend: EvalFrontendFramework | "all";
   readonly maxRepairRounds?: number;
+  readonly outPath?: string;
+  readonly comparePath?: string;
+  readonly markdownOutPath?: string;
 } {
   let liveAgentCmd: string | undefined;
   let frontend: EvalFrontendFramework | "all" = "react";
   let maxRepairRounds: number | undefined;
+  let outPath: string | undefined;
+  let comparePath: string | undefined;
+  let markdownOutPath: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--live-agent-cmd") {
       liveAgentCmd = argv[i + 1];
+      i += 1;
     } else if (argv[i] === "--frontend") {
       const raw = (argv[i + 1] ?? "").trim().toLowerCase();
       if (raw === "react" || raw === "vue" || raw === "svelte" || raw === "all") {
         frontend = raw;
+        i += 1;
       } else {
         throw new Error(`Invalid --frontend value: ${JSON.stringify(argv[i + 1])}. Expected react | vue | svelte | all.`);
       }
@@ -911,17 +1144,36 @@ function parseCliFlags(argv: readonly string[]): {
         throw new Error(`Invalid --max-repair-rounds value: ${JSON.stringify(argv[i + 1])}. Expected integer 0..10.`);
       }
       maxRepairRounds = parsed;
+      i += 1;
+    } else if (argv[i] === "--out") {
+      const candidate = argv[i + 1]?.trim();
+      if (!candidate) throw new Error("--out requires a file path");
+      outPath = candidate;
+      i += 1;
+    } else if (argv[i] === "--compare") {
+      const candidate = argv[i + 1]?.trim();
+      if (!candidate) throw new Error("--compare requires a baseline JSON file path");
+      comparePath = candidate;
+      i += 1;
+    } else if (argv[i] === "--markdown-out") {
+      const candidate = argv[i + 1]?.trim();
+      if (!candidate) throw new Error("--markdown-out requires a file path");
+      markdownOutPath = candidate;
+      i += 1;
     }
   }
   return {
     ...(liveAgentCmd ? { liveAgentCmd } : {}),
     frontend,
     ...(maxRepairRounds !== undefined ? { maxRepairRounds } : {}),
+    ...(outPath ? { outPath } : {}),
+    ...(comparePath ? { comparePath } : {}),
+    ...(markdownOutPath ? { markdownOutPath } : {}),
   };
 }
 
 if (import.meta.main) {
-  const { liveAgentCmd, frontend, maxRepairRounds } = parseCliFlags(process.argv.slice(2));
+  const { liveAgentCmd, frontend, maxRepairRounds, outPath, comparePath, markdownOutPath } = parseCliFlags(process.argv.slice(2));
   const sharedOpts = {
     ...(liveAgentCmd ? { liveAgentCmd } : {}),
     ...(maxRepairRounds !== undefined ? { maxRepairRounds } : {}),
@@ -929,8 +1181,26 @@ if (import.meta.main) {
   const report = frontend === "all"
     ? await runMultiFrameworkVibecodingMultiTurnEval(Object.keys(sharedOpts).length > 0 ? sharedOpts : undefined)
     : await runVibecodingMultiTurnEval({ frontend, ...sharedOpts });
-  console.log(JSON.stringify(report, null, 2));
-  if (!report.ok) {
+  let comparison: MultiTurnRegressionComparison | undefined;
+  if (comparePath) {
+    const baselineRaw = await readFile(resolve(process.cwd(), comparePath), "utf8");
+    const baseline = JSON.parse(baselineRaw) as MultiTurnBaselineReport | MultiFrameworkMultiTurnReport;
+    comparison = compareMultiTurnReports(baseline, report);
+  }
+  const outputPayload = comparison ? { ...report, comparison } : report;
+  const serialized = `${JSON.stringify(outputPayload, null, 2)}\n`;
+  if (outPath) {
+    const outAbs = resolve(process.cwd(), outPath);
+    await mkdir(dirname(outAbs), { recursive: true });
+    await writeFile(outAbs, serialized, "utf8");
+  }
+  if (markdownOutPath) {
+    const mdAbs = resolve(process.cwd(), markdownOutPath);
+    await mkdir(dirname(mdAbs), { recursive: true });
+    await writeFile(mdAbs, formatMultiTurnMarkdownReport(report, comparison), "utf8");
+  }
+  console.log(serialized.trimEnd());
+  if (!report.ok || comparison?.regressed) {
     process.exitCode = 1;
   }
 }

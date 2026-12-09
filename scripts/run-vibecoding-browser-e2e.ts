@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -16,6 +18,8 @@ import {
 import { initializeAppProject } from "../packages/cli/src/shared/tools/app-starter";
 import { runAppTool } from "../packages/cli/src/shared/tools/app-tools";
 import { buildMembersScaffold } from "../packages/cli/src/shared/tools/app-members";
+import { buildJobSliceScaffold } from "../packages/cli/src/shared/tools/app-job-slice";
+import { runTargetSmokeGate } from "../packages/cli/src/shared/tools/app-smoke";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const PLAYWRIGHT_ENTRY = "/opt/homebrew/lib/node_modules/playwright/index.mjs";
@@ -23,6 +27,10 @@ const CHROME_EXECUTABLE = "/Applications/Google Chrome.app/Contents/MacOS/Google
 const SVELTE_COMPILER_ENTRY = join(
   REPO_ROOT,
   "packages/web-console/node_modules/svelte/compiler/index.js",
+);
+const VUE_SFC_COMPILER_ENTRY = join(
+  REPO_ROOT,
+  "packages/web-console/node_modules/@vue/compiler-sfc/dist/compiler-sfc.cjs.js",
 );
 
 interface PlaywrightPage {
@@ -43,6 +51,7 @@ interface PlaywrightPage {
   selectOption(selector: string, value: string): Promise<string[]>;
   setInputFiles(selector: string, files: { name: string; mimeType: string; buffer: Buffer }): Promise<void>;
   getAttribute(selector: string, name: string): Promise<string | null>;
+  readonly keyboard: { press(key: string): Promise<void> };
 }
 
 interface PlaywrightBrowser {
@@ -114,6 +123,7 @@ export interface BrowserE2eReport {
   readonly ok: boolean;
   readonly elapsedMs: number;
   readonly reactBrowserE2e: FrameworkBrowserE2eResult;
+  readonly vue3BrowserE2e: FrameworkBrowserE2eResult;
   readonly svelte5BrowserE2e: FrameworkBrowserE2eResult;
   readonly svelte5CompileCheck: {
     readonly ok: boolean;
@@ -123,6 +133,7 @@ export interface BrowserE2eReport {
   readonly vue3SfcCheck: {
     readonly ok: boolean;
     readonly parsedFiles: readonly string[];
+    readonly compiledFiles: readonly string[];
   };
 }
 
@@ -154,6 +165,8 @@ async function linkAppDeps(root: string): Promise<void> {
     join(nm, "react-dom"),
   );
   await symlink(join(REPO_ROOT, "packages/web-console/node_modules/svelte"), join(nm, "svelte"));
+  await symlink(join(REPO_ROOT, "packages/web-console/node_modules/vue"), join(nm, "vue"));
+  await symlink(join(REPO_ROOT, "packages/web-console/node_modules/@vue"), join(nm, "@vue"));
   await symlink(join(REPO_ROOT, "packages/web-console/node_modules/clsx"), join(nm, "clsx"));
   await symlink(join(REPO_ROOT, "packages/web-console/node_modules/esm-env"), join(nm, "esm-env"));
   await symlink(nm, join(root, "web/node_modules"));
@@ -193,8 +206,33 @@ function assertTsAstClean(source: string, filename: string): void {
   );
 }
 
+async function compileVueSfcToTs(source: string, filename: string): Promise<string> {
+  const sfcCompiler = (await import(VUE_SFC_COMPILER_ENTRY)) as {
+    parse: (src: string, opts: { filename: string }) => {
+      descriptor: unknown;
+      errors: Array<Error | { message?: string }>;
+    };
+    compileScript: (
+      descriptor: unknown,
+      opts: { id: string; inlineTemplate: boolean; templateOptions: { id: string; filename: string } },
+    ) => { content: string };
+  };
+  const { descriptor, errors } = sfcCompiler.parse(source, { filename });
+  assertOk(
+    errors.length === 0,
+    `Vue SFC parse errors in ${filename}: ${errors.map((e) => (e instanceof Error ? e.message : String(e))).join("; ")}`,
+  );
+  const scopeId = createHash("sha256").update(filename).digest("hex").slice(0, 8);
+  const compiled = sfcCompiler.compileScript(descriptor, {
+    id: scopeId,
+    inlineTemplate: true,
+    templateOptions: { id: scopeId, filename },
+  });
+  return compiled.content;
+}
+
 async function runFrameworkPlaywrightE2e(
-  framework: "react" | "svelte",
+  framework: "react" | "vue" | "svelte",
 ): Promise<FrameworkBrowserE2eResult> {
   const root = await mkdtemp(join(tmpdir(), `supacloud-browser-e2e-${framework}-`));
   let backend: LiteBackend | undefined;
@@ -245,6 +283,18 @@ async function runFrameworkPlaywrightE2e(
     });
     assertOk(!genMembers.isError, `Members slice (${framework}) failed: ${genMembers.content[0]?.text ?? ""}`);
 
+    const genReports = await runAppTool({
+      action: "generate",
+      kind: "job-slice",
+      name: "reports",
+      permission: "reports:run",
+      read_permission: "reports:read",
+      frontend: framework,
+      root,
+      format: "json",
+    });
+    assertOk(!genReports.isError, `Reports job-slice (${framework}) failed: ${genReports.content[0]?.text ?? ""}`);
+
     const compileRes = await runAppTool({ action: "compile", root, format: "json" });
     assertOk(!compileRes.isError, `Compile (${framework}) failed: ${compileRes.content[0]?.text ?? ""}`);
 
@@ -252,16 +302,26 @@ async function runFrameworkPlaywrightE2e(
     backend = await createBackend({
       host: "127.0.0.1",
       modelBridgeToken: bridgeToken,
-      devPersonaPermissions: ["customers:read", "customers:write", "orders:read", "orders:write", "members:manage"],
+      devPersonaPermissions: [
+        "customers:read",
+        "customers:write",
+        "orders:read",
+        "orders:write",
+        "members:manage",
+        "reports:read",
+        "reports:run",
+      ],
       log: () => {},
     });
 
     const customersSql = await readFile(join(root, "db/migration-candidates/customers.sql"), "utf8");
     const ordersSql = await readFile(join(root, "db/migration-candidates/orders.sql"), "utf8");
     const membersSql = await readFile(join(root, "db/migration-candidates/tenant_memberships.sql"), "utf8");
+    const jobsSql = await readFile(join(root, "db/migration-candidates/background_job_runs.sql"), "utf8");
     await backend.db.exec(customersSql);
     await backend.db.exec(ordersSql);
     await backend.db.exec(membersSql);
+    await backend.db.exec(jobsSql);
 
     const liteBackend = backend;
     liteServer = Bun.serve({
@@ -304,6 +364,22 @@ async function runFrameworkPlaywrightE2e(
       },
     };
 
+    const vuePlugin = {
+      name: "compile-vue",
+      setup(build: {
+        onLoad: (
+          filter: { filter: RegExp },
+          cb: (args: { path: string }) => Promise<{ contents: string; loader: "ts" }>,
+        ) => void;
+      }) {
+        build.onLoad({ filter: /\.vue$/ }, async (args) => {
+          const source = await readFile(args.path, "utf8");
+          const contents = await compileVueSfcToTs(source, args.path);
+          return { contents, loader: "ts" };
+        });
+      },
+    };
+
     const entrypoint = framework === "react" ? "web/src/main.tsx" : "web/src/main.ts";
     const bundled = await Bun.build({
       entrypoints: [join(root, entrypoint)],
@@ -312,8 +388,19 @@ async function runFrameworkPlaywrightE2e(
       format: "esm",
       splitting: false,
       sourcemap: "inline",
-      plugins: framework === "svelte" ? [cssStubPlugin, sveltePlugin] : [cssStubPlugin],
+      plugins: framework === "svelte"
+        ? [cssStubPlugin, sveltePlugin]
+        : framework === "vue"
+          ? [cssStubPlugin, vuePlugin]
+          : [cssStubPlugin],
       define: {
+        ...(framework === "vue"
+          ? {
+              __VUE_OPTIONS_API__: "true",
+              __VUE_PROD_DEVTOOLS__: "false",
+              __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false",
+            }
+          : {}),
         "import.meta.env": JSON.stringify({
           VITE_SUPABASE_URL: liteOrigin,
           VITE_SUPABASE_ANON_KEY: backend.anonKey,
@@ -437,6 +524,13 @@ async function runFrameworkPlaywrightE2e(
     await page.waitForSelector('[data-testid="slice-panel"]', { timeout: 15_000 });
     steps.push("navigated_to_orders_panel");
 
+    // Inline field validation on empty submit
+    await page.click('[data-testid="slice-create-submit"]');
+    await page.waitForSelector('[data-testid="slice-field-error-title"]', { timeout: 10_000 });
+    const emptyRowCount = await page.evaluate(() => document.querySelectorAll('[data-testid="slice-row"]').length);
+    assertOk(emptyRowCount === 0, `[${framework}] Expected 0 rows after invalid empty submit, got ${emptyRowCount}`);
+    steps.push("verified_inline_field_validation");
+
     await page.fill('[data-testid="slice-create-form"] input[placeholder*="title"]', "Browser E2E Order");
     await page.click('[data-testid="slice-create-submit"]');
     try {
@@ -481,6 +575,40 @@ async function runFrameworkPlaywrightE2e(
       { timeout: 15_000 },
     );
     steps.push("approved_order_row");
+
+    await page.waitForFunction(
+      () => {
+        const badge = document.querySelector('[data-testid="slice-row-status"]')?.textContent ?? "";
+        const meta = document.querySelector('[data-testid="slice-row-meta"]')?.textContent ?? "";
+        return badge.includes("approved") && meta.includes("multi-field note") && meta.includes("42");
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.click('[data-testid="slice-detail-btn"]');
+    await page.waitForFunction(
+      () => {
+        const drawer = document.querySelector('[data-testid="slice-detail-drawer"]')?.textContent ?? "";
+        return drawer.includes("Browser E2E Order Updated")
+          && drawer.includes("multi-field note")
+          && drawer.includes("42");
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    const detailHash = await page.evaluate(() => window.location.hash);
+    assertOk(
+      /^#\/slice\/orders\/.+/.test(detailHash),
+      `[${framework}] Expected deep-link hash #/slice/orders/<id>, got ${JSON.stringify(detailHash)}`,
+    );
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="slice-detail-drawer"]') === null
+        && window.location.hash === "#/slice/orders",
+      undefined,
+      { timeout: 10_000 },
+    );
+    steps.push("verified_typed_row_deeplink_and_escape_dismiss");
 
     await page.setInputFiles('[data-testid="slice-upload-input"]', {
       name: "receipt.txt",
@@ -558,19 +686,29 @@ async function runFrameworkPlaywrightE2e(
     );
     steps.push("verified_server_search_and_sort");
 
+    // Table view toggle + column sort + bulk selection bar + confirm delete dialog + empty state
+    await page.click('[data-testid="slice-view-table"]');
+    await page.waitForSelector('[data-testid="slice-table"]', { timeout: 10_000 });
+    await page.click('[data-testid="slice-col-sort-title"]');
+    await page.click('[data-testid="slice-select-row"]');
+    await page.waitForSelector('[data-testid="slice-bulk-bar"]', { timeout: 10_000 });
+    await page.click('[data-testid="slice-view-list"]');
+    await page.waitForSelector('[data-testid="slice-row"]', { timeout: 10_000 });
+    steps.push("verified_table_sort_and_bulk_bar");
+
     await page.click('[data-testid="slice-delete-btn"]');
+    await page.waitForSelector('[data-testid="slice-confirm-dialog"]', { timeout: 10_000 });
+    await page.click('[data-testid="slice-confirm-ok"]');
     await page.waitForFunction(
       () => document.querySelectorAll('[data-testid="slice-row"]').length === 1,
       undefined,
       { timeout: 10_000 },
     );
     await page.click('[data-testid="slice-delete-btn"]');
-    await page.waitForFunction(
-      () => document.querySelectorAll('[data-testid="slice-row"]').length === 0,
-      undefined,
-      { timeout: 10_000 },
-    );
-    steps.push("deleted_order_row_as_owner");
+    await page.waitForSelector('[data-testid="slice-confirm-dialog"]', { timeout: 10_000 });
+    await page.click('[data-testid="slice-confirm-ok"]');
+    await page.waitForSelector('[data-testid="slice-empty-state"]', { timeout: 10_000 });
+    steps.push("deleted_order_rows_via_confirm_dialog_and_verified_empty_state");
 
     // Live Members & RBAC workflow via auto-bound createMembersSlicePort
     await page.click('[data-testid="nav-slice-members"]');
@@ -608,10 +746,66 @@ async function runFrameworkPlaywrightE2e(
     );
     steps.push("verified_members_cross_tenant_isolation");
 
+    // Live Async Job-Slice workflow via auto-bound createJobSlicePort
+    await page.click('[data-testid="dev-persona-userA"]');
+    await page.click('[data-testid="nav-slice-reports"]');
+    await page.waitForSelector('[data-testid="job-panel"]', { timeout: 15_000 });
+    await page.waitForSelector('[data-testid="job-empty-state"]', { timeout: 10_000 });
+    await page.fill('[data-testid="job-payload-input"]', "monthly-export");
+    await page.click('[data-testid="job-enqueue-submit"]');
+    await page.waitForFunction(
+      () => {
+        const row = document.querySelector('[data-testid="job-row"]')?.textContent ?? "";
+        return row.includes("queued") && row.includes("monthly-export");
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.click('[data-testid="job-run-btn"]');
+    await page.waitForFunction(
+      () => {
+        const status = document.querySelector('[data-testid="job-row-status"]')?.textContent ?? "";
+        const row = document.querySelector('[data-testid="job-row"]')?.textContent ?? "";
+        const logs = document.querySelector('[data-testid="job-row-logs"]')?.textContent ?? "";
+        return status.includes("completed") && row.includes("100%") && logs.includes("completed");
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.fill('[data-testid="job-payload-input"]', "due-batch");
+    await page.click('[data-testid="job-enqueue-submit"]');
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="job-row"]').length === 2,
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.click('[data-testid="job-process-due-btn"]');
+    await page.waitForFunction(
+      () => {
+        const statuses = Array.from(document.querySelectorAll('[data-testid="job-row-status"]')).map((el) => el.textContent ?? "");
+        return statuses.length === 2 && statuses.every((s) => s.includes("completed"));
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    await page.click('[data-testid="dev-persona-userB"]');
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid="job-row"]').length === 0,
+      undefined,
+      { timeout: 15_000 },
+    );
+    steps.push("verified_live_job_slice_enqueue_run_process_due_logs_and_rls");
+
     assertOk(pageErrors.length === 0, `[${framework}] Uncaught browser page errors: ${pageErrors.join("; ")}`);
 
     const uiTestsProc = Bun.spawnSync(
-      [process.execPath, "test", "web/src/features/orders/OrdersPanel.test.ts", "web/src/features/members/MembersPanel.test.ts"],
+      [
+        process.execPath,
+        "test",
+        "web/src/features/orders/OrdersPanel.test.ts",
+        "web/src/features/members/MembersPanel.test.ts",
+        "web/src/features/reports/ReportsPanel.test.ts",
+      ],
       { cwd: root, stdout: "pipe", stderr: "pipe" },
     );
     assertOk(
@@ -619,6 +813,20 @@ async function runFrameworkPlaywrightE2e(
       `[${framework}] Generated UI panel tests failed:\n${uiTestsProc.stdout.toString()}\n${uiTestsProc.stderr.toString()}`,
     );
     steps.push("ran_generated_panel_tests");
+
+    const smoke = await runTargetSmokeGate({
+      root,
+      apiUrl: `${webOrigin}/api`,
+      liteUrl: liteOrigin,
+    });
+    assertOk(
+      smoke.ok
+        && smoke.targetKind === "local-lite"
+        && smoke.leakedDistFiles.length === 0
+        && smoke.checks.some((c) => c.name === "invalid_token_rejected" && c.ok),
+      `[${framework}] Live TargetSmokeGate failed: ${JSON.stringify(smoke)}`,
+    );
+    steps.push("passed_live_target_smoke_gate");
 
     return {
       ok: true,
@@ -661,6 +869,19 @@ async function verifySvelte5Templates(): Promise<BrowserE2eReport["svelte5Compil
     const membersPanelFile = members.files.find((f) => f.path.endsWith("MembersPanel.svelte"));
     assertOk(membersPanelFile, "Expected MembersPanel.svelte");
 
+    const reports = buildJobSliceScaffold({
+      root,
+      name: "reports",
+      permission: "reports:run",
+      readPermission: "reports:read",
+      frontend: "svelte",
+    });
+    const reportsPanelFile = reports.files.find((f) => f.path.endsWith("ReportsPanel.svelte"));
+    assertOk(reportsPanelFile, "Expected ReportsPanel.svelte");
+
+    assertOk(existsSync(join(root, "web/src/styles/tokens.css")), "Expected web/src/styles/tokens.css for Svelte");
+    assertOk(existsSync(join(root, "web/src/lib/ui-primitives.ts")), "Expected web/src/lib/ui-primitives.ts for Svelte");
+
     const svelteCompiler = (await import(SVELTE_COMPILER_ENTRY)) as {
       VERSION: string;
       compile: (source: string, opts: { generate: "client"; filename: string }) => { js: { code: string } };
@@ -671,6 +892,7 @@ async function verifySvelte5Templates(): Promise<BrowserE2eReport["svelte5Compil
       ["web/src/components/AuthShell.svelte", await readFile(join(root, "web/src/components/AuthShell.svelte"), "utf8")],
       ["web/src/features/orders/OrdersPanel.svelte", await readFile(join(root, "web/src/features/orders/OrdersPanel.svelte"), "utf8")],
       [membersPanelFile.path, membersPanelFile.content],
+      [reportsPanelFile.path, reportsPanelFile.content],
     ];
 
     const compiledFiles: string[] = [];
@@ -685,8 +907,20 @@ async function verifySvelte5Templates(): Promise<BrowserE2eReport["svelte5Compil
       "AuthShell.svelte missing reset password or OAuth hooks",
     );
     assertOk(
-      svelteFiles[2]![1].includes("relation-select-customerId") && svelteFiles[2]![1].includes("slice-upload-input"),
-      "OrdersPanel.svelte missing FK selector or storage upload input",
+      svelteFiles[2]![1].includes("relation-select-customerId")
+        && svelteFiles[2]![1].includes("slice-upload-input")
+        && svelteFiles[2]![1].includes("slice-row-status")
+        && svelteFiles[2]![1].includes("slice-row-meta")
+        && svelteFiles[2]![1].includes("slice-detail-btn")
+        && svelteFiles[2]![1].includes("slice-detail-drawer")
+        && svelteFiles[2]![1].includes("slice-view-table")
+        && svelteFiles[2]![1].includes("slice-table")
+        && svelteFiles[2]![1].includes("slice-bulk-bar")
+        && svelteFiles[2]![1].includes("slice-confirm-dialog")
+        && svelteFiles[2]![1].includes("slice-empty-state")
+        && svelteFiles[2]![1].includes("formatFieldValue")
+        && svelteFiles[2]![1].includes("statusBadgeClass"),
+      "OrdersPanel.svelte missing Wave 7 FK selector, storage upload, table/bulk/confirm/empty UI, or detail drawer",
     );
 
     return {
@@ -728,18 +962,41 @@ async function verifyVue3Templates(): Promise<BrowserE2eReport["vue3SfcCheck"]> 
     const membersPanelFile = members.files.find((f) => f.path.endsWith("MembersPanel.vue"));
     assertOk(membersPanelFile, "Expected MembersPanel.vue");
 
+    const reports = buildJobSliceScaffold({
+      root,
+      name: "reports",
+      permission: "reports:run",
+      readPermission: "reports:read",
+      frontend: "vue",
+    });
+    for (const f of reports.files) {
+      const targetPath = join(root, f.path);
+      await mkdir(dirname(targetPath), { recursive: true });
+      await writeFile(targetPath, f.content, "utf8");
+    }
+    const reportsPanelFile = reports.files.find((f) => f.path.endsWith("ReportsPanel.vue"));
+    assertOk(reportsPanelFile, "Expected ReportsPanel.vue");
+
+    assertOk(existsSync(join(root, "web/src/styles/tokens.css")), "Expected web/src/styles/tokens.css for Vue");
+    assertOk(existsSync(join(root, "web/src/lib/ui-primitives.ts")), "Expected web/src/lib/ui-primitives.ts for Vue");
+
     const vueFiles: readonly [string, string][] = [
       ["web/src/App.vue", await readFile(join(root, "web/src/App.vue"), "utf8")],
       ["web/src/components/AuthShell.vue", await readFile(join(root, "web/src/components/AuthShell.vue"), "utf8")],
       ["web/src/features/orders/OrdersPanel.vue", await readFile(join(root, "web/src/features/orders/OrdersPanel.vue"), "utf8")],
       [membersPanelFile.path, membersPanelFile.content],
+      [reportsPanelFile.path, reportsPanelFile.content],
     ];
 
     const parsedFiles: string[] = [];
+    const compiledFiles: string[] = [];
     for (const [relPath, source] of vueFiles) {
       const script = extractVueScriptSetup(source, relPath);
       assertTsAstClean(script, `${relPath}.ts`);
       parsedFiles.push(relPath);
+      const compiled = await compileVueSfcToTs(source, relPath);
+      assertOk(compiled.trim().length > 0, `Empty Vue SFC compiled output for ${relPath}`);
+      compiledFiles.push(relPath);
     }
 
     assertOk(
@@ -754,16 +1011,37 @@ async function verifyVue3Templates(): Promise<BrowserE2eReport["vue3SfcCheck"]> 
         && vueFiles[2]![1].includes("slice-search-input")
         && vueFiles[2]![1].includes("slice-sort-by")
         && vueFiles[2]![1].includes("slice-sort-dir")
-        && vueFiles[2]![1].includes("slice-page-next"),
-      "OrdersPanel.vue missing FK selector, multi-field edit, storage upload, or search/sort/pagination controls",
+        && vueFiles[2]![1].includes("slice-page-next")
+        && vueFiles[2]![1].includes("slice-row-status")
+        && vueFiles[2]![1].includes("slice-row-meta")
+        && vueFiles[2]![1].includes("slice-detail-btn")
+        && vueFiles[2]![1].includes("slice-detail-drawer")
+        && vueFiles[2]![1].includes("slice-view-table")
+        && vueFiles[2]![1].includes("slice-table")
+        && vueFiles[2]![1].includes("slice-bulk-bar")
+        && vueFiles[2]![1].includes("slice-confirm-dialog")
+        && vueFiles[2]![1].includes("slice-empty-state")
+        && vueFiles[2]![1].includes("formatFieldValue")
+        && vueFiles[2]![1].includes("statusBadgeClass"),
+      "OrdersPanel.vue missing Wave 7 FK selector, multi-field edit, storage upload, table/bulk/confirm/empty UI, or detail drawer",
     );
     assertOk(
       vueFiles[3]![1].includes("members-invite-email") && vueFiles[3]![1].includes("members-toggle-admin"),
       "MembersPanel.vue missing Members RBAC test hooks",
     );
+    assertOk(
+      vueFiles[4]![1].includes("job-panel") && vueFiles[4]![1].includes("job-enqueue-submit"),
+      "ReportsPanel.vue missing Job-Slice test hooks",
+    );
 
     const vueUiTestsProc = Bun.spawnSync(
-      [process.execPath, "test", "web/src/features/orders/OrdersPanel.test.ts", "web/src/features/members/MembersPanel.test.ts"],
+      [
+        process.execPath,
+        "test",
+        "web/src/features/orders/OrdersPanel.test.ts",
+        "web/src/features/members/MembersPanel.test.ts",
+        "web/src/features/reports/ReportsPanel.test.ts",
+      ],
       { cwd: root, stdout: "pipe", stderr: "pipe" },
     );
     assertOk(
@@ -774,6 +1052,7 @@ async function verifyVue3Templates(): Promise<BrowserE2eReport["vue3SfcCheck"]> 
     return {
       ok: true,
       parsedFiles,
+      compiledFiles,
     };
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -782,17 +1061,19 @@ async function verifyVue3Templates(): Promise<BrowserE2eReport["vue3SfcCheck"]> 
 
 export async function runVibecodingBrowserE2e(): Promise<BrowserE2eReport> {
   const start = performance.now();
-  const [reactBrowserE2e, svelte5BrowserE2e, svelte5CompileCheck, vue3SfcCheck] = await Promise.all([
+  const [reactBrowserE2e, vue3BrowserE2e, svelte5BrowserE2e, svelte5CompileCheck, vue3SfcCheck] = await Promise.all([
     runFrameworkPlaywrightE2e("react"),
+    runFrameworkPlaywrightE2e("vue"),
     runFrameworkPlaywrightE2e("svelte"),
     verifySvelte5Templates(),
     verifyVue3Templates(),
   ]);
   return {
     version: 2,
-    ok: reactBrowserE2e.ok && svelte5BrowserE2e.ok && svelte5CompileCheck.ok && vue3SfcCheck.ok,
+    ok: reactBrowserE2e.ok && vue3BrowserE2e.ok && svelte5BrowserE2e.ok && svelte5CompileCheck.ok && vue3SfcCheck.ok,
     elapsedMs: Math.round(performance.now() - start),
     reactBrowserE2e,
+    vue3BrowserE2e,
     svelte5BrowserE2e,
     svelte5CompileCheck,
     vue3SfcCheck,

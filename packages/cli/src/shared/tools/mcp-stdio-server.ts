@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +9,17 @@ import { resolveLiteCommand } from "./lite-cli-command";
 import { runHostedCompatPreflight } from "./hosted-compat-preflight";
 import { runAppTool } from "./app-tools";
 import { graduateAppProject } from "./app-graduate";
+import { runAppHeal } from "./app-heal";
+import { runTargetSmokeGate } from "./app-smoke";
 import { FRONTEND_FRAMEWORKS, type FrontendFramework } from "./app-frontend-templates";
+import {
+    comparePreviewSnapshots,
+    detectBlankOrCrashedScreen,
+    diffPngBuffers,
+    readPngDimensions,
+    type PreviewSnapshotComparison,
+    type PreviewSnapshotMetadata,
+} from "./preview-snapshot-diff";
 
 export const LOCAL_MCP_PROTOCOL_VERSION = "2025-06-18";
 export const LOCAL_MCP_SERVER_NAME = "supacloud-local";
@@ -63,12 +74,37 @@ export interface LiteCliExecOutput {
     stderr: string;
 }
 
+export interface PreviewSnapshotCapture {
+    readonly ok: boolean;
+    readonly title: string;
+    readonly bodyTextSnippet: string;
+    readonly consoleErrors: readonly string[];
+    readonly pageErrors: readonly string[];
+    readonly screenshotPath: string;
+    readonly available?: boolean;
+    readonly reason?: string;
+    readonly hint?: string;
+    readonly testIds?: readonly string[];
+    readonly hasViteErrorOverlay?: boolean;
+    readonly screenshotBytes?: number;
+    readonly screenshotSha256?: string;
+    readonly width?: number;
+    readonly height?: number;
+}
+
 export interface LocalMcpHandlerOptions {
     projectDir: string;
     liteUrl?: string;
     fetchFn?: typeof fetch;
     runLiteCli?: (input: LiteCliExecInput) => Promise<LiteCliExecOutput>;
     runBunTest?: (input: { testFile: string; cwd: string }) => Promise<LiteCliExecOutput>;
+    capturePreviewSnapshot?: (input: {
+        url: string;
+        screenshotPath: string;
+        selector?: string;
+        waitMs: number;
+        fullPage: boolean;
+    }) => Promise<PreviewSnapshotCapture>;
     onNotification?: (notification: Record<string, unknown>) => void;
 }
 
@@ -469,6 +505,22 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
         },
     },
     {
+        name: "app_generate_job_slice",
+        description: "Generate a full-stack background job vertical slice (--kind job-slice) with @Job worker, durable enqueue/advance/cancel commands, controller, tenant-RLS SQL, and UI panel.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                name: { type: "string", description: "Job slice slug (e.g. reports)" },
+                permission: { type: "string", description: "Explicit enqueue/execute permission (required; never inferred)" },
+                read_permission: { type: "string", description: "Optional explicit read/list permission" },
+                frontend: { type: "string", enum: [...FRONTEND_FRAMEWORKS], description: "Frontend framework override (react | vue | svelte | none)" },
+                dry_run: { type: "boolean", description: "Preview generated files without writing to disk" },
+            },
+            required: ["name", "permission"],
+            additionalProperties: false,
+        },
+    },
+    {
         name: "app_graduate",
         description: "Prepare a local Lite / minimal project for managed PostgreSQL deployment by generating `src/delivery-host.ts`, `scripts/serve-managed.ts`, `scripts/seed-managed.ts`, optionally promoting candidates, and updating `package.json`.",
         inputSchema: {
@@ -482,7 +534,300 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
             additionalProperties: false,
         },
     },
+    {
+        name: "app_heal",
+        description: "Run bounded multi-round self-heal across preview-ready Vibecoding, compiler, optional runtime Lite RLS/preview signals, post-heal test verification, and additive ZModel schema-diff fixes (preview by default; pass write=true to apply).",
+        inputSchema: {
+            type: "object",
+            properties: {
+                write: { type: "boolean", description: "Apply preview-ready fixes and recompile (default: false preview)" },
+                max_rounds: { type: "number", description: "Maximum heal rounds (1..5, default: 3)" },
+                apply_schema_diff: { type: "boolean", description: "Emit forward ZModel schema-diff migration when drift exists" },
+                lite_url: { type: "string", description: "Optional SupaCloud Lite URL for live missing-RLS and preview-error probes" },
+                verify_tests: { type: "boolean", description: "Run matching feature/slice unit tests after applying fixes" },
+                target: { type: "string", description: "Optional file/module substring scope filter" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "hosted_smoke_check",
+        description: "Run target-aware smoke checks across hosted compatibility preflight, built web/dist secret scan, live API /health + unauth fail-closed check, Auth health/token rejection, Edge Functions CORS preflight, Lite RLS coverage, and optional PostgreSQL connectivity.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                api_url: { type: "string", description: "Target API base URL" },
+                lite_url: { type: "string", description: "Optional SupaCloud Lite URL" },
+                auth_url: { type: "string", description: "Optional GoTrue Auth base URL" },
+                functions_url: { type: "string", description: "Optional Edge Functions base URL" },
+                database_url: { type: "string", description: "Optional PostgreSQL connection URL (checked via Bun.SQL; credentials redacted)" },
+                timeout_ms: { type: "number", description: "Per-request timeout in ms (default: 5000)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "preview_snapshot",
+        description: "Capture a headless Chrome/Playwright DOM summary, blank-screen/overlay check, console/page errors, PNG screenshot, and optional baseline regression diff under `.supacloud/preview-snapshots/` for a loopback `http://` preview URL.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                url: { type: "string", description: "Loopback http:// URL to capture (defaults to supacloud.apphost.json web service url)" },
+                selector: { type: "string", description: "Optional CSS selector to wait for and inspect" },
+                wait_ms: { type: "number", description: "Post-load settle delay in ms (default: 400, max: 5000)" },
+                full_page: { type: "boolean", description: "Capture full-page screenshot (default: false)" },
+                name: { type: "string", description: "Optional snapshot filename label" },
+                baseline: { type: "string", description: "Optional baseline name to compare against (.supacloud/preview-snapshots/baselines/<name>.json)" },
+                save_baseline: { type: "boolean", description: "Save this snapshot metadata and PNG as the visual/DOM baseline when healthy (default: false)" },
+                max_pixel_diff_ratio: { type: "number", description: "Allowed pixel difference ratio (0..1, default: 0.02 = 2%) before flagging visual regression" },
+            },
+            additionalProperties: false,
+        },
+    },
 ];
+
+async function readConfiguredAppHostUrls(projectDir: string): Promise<{
+    webUrl?: string;
+    apiUrl?: string;
+}> {
+    const apphostPath = join(projectDir, "supacloud.apphost.json");
+    if (!existsSync(apphostPath)) return {};
+    let webUrl: string | undefined;
+    let apiUrl: string | undefined;
+    try {
+        const rawAppHost = JSON.parse(await readFile(apphostPath, "utf8")) as {
+            services?: Array<{ name?: unknown; url?: unknown }>;
+        };
+        for (const svc of rawAppHost.services ?? []) {
+            if (svc?.name === "web" && typeof svc.url === "string" && svc.url.trim()) {
+                webUrl = assertSafeLoopbackLiteUrl(svc.url.trim());
+            }
+            if (svc?.name === "api" && typeof svc.url === "string" && svc.url.trim()) {
+                apiUrl = assertSafeLoopbackLiteUrl(svc.url.trim());
+            }
+        }
+    } catch {
+        // ignore invalid apphost file
+    }
+    return {
+        ...(webUrl ? { webUrl } : {}),
+        ...(apiUrl ? { apiUrl } : {}),
+    };
+}
+
+const PLAYWRIGHT_SNAPSHOT_MARKER = "__SUPACLOUD_PREVIEW_SNAPSHOT__:";
+
+const PLAYWRIGHT_SNAPSHOT_RUNNER = `
+import { pathToFileURL } from "node:url";
+
+const MARKER = ${JSON.stringify(PLAYWRIGHT_SNAPSHOT_MARKER)};
+const raw = process.env.SUPACLOUD_PREVIEW_SNAPSHOT_INPUT ?? "{}";
+const payload = JSON.parse(raw);
+
+let chromium;
+try {
+    const mod = payload.playwrightPath
+        ? await import(pathToFileURL(payload.playwrightPath).href)
+        : await import("playwright-core");
+    chromium = mod?.chromium;
+} catch {
+    chromium = null;
+}
+
+if (!chromium || typeof chromium.launch !== "function") {
+    console.log(MARKER + JSON.stringify({
+        available: false,
+        reason: "playwright-core package is not installed in workspace",
+    }));
+    process.exit(0);
+}
+
+const consoleErrors = [];
+const pageErrors = [];
+const browser = await chromium.launch({ executablePath: payload.chromePath, headless: true });
+try {
+    const page = await browser.newPage();
+    page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => {
+        pageErrors.push(err instanceof Error ? err.message : String(err));
+    });
+    await page.goto(payload.url, { waitUntil: "domcontentloaded", timeout: 15_000 });
+    if (payload.selector) {
+        await page.waitForSelector(payload.selector, { timeout: 10_000 });
+    }
+    if (payload.waitMs > 0) {
+        await page.waitForTimeout(payload.waitMs);
+    }
+    const title = await page.title();
+    const domSummary = await page.evaluate(() => {
+        const rawText = String(document.body?.innerText ?? "");
+        const seen = new Set();
+        const nodes = document.querySelectorAll("[data-testid]");
+        for (let i = 0; i < nodes.length && seen.size < 100; i += 1) {
+            const val = nodes[i]?.getAttribute("data-testid");
+            if (typeof val === "string" && val.trim()) {
+                seen.add(val.trim());
+            }
+        }
+        return {
+            bodyTextSnippet: rawText.trim().slice(0, 1200),
+            testIds: [...seen].sort(),
+            hasViteErrorOverlay: Boolean(document.querySelector("vite-error-overlay")),
+        };
+    });
+    await page.screenshot({ path: payload.screenshotPath, fullPage: Boolean(payload.fullPage) });
+    console.log(MARKER + JSON.stringify({
+        available: true,
+        title,
+        bodyTextSnippet: domSummary.bodyTextSnippet,
+        testIds: domSummary.testIds,
+        hasViteErrorOverlay: domSummary.hasViteErrorOverlay,
+        consoleErrors,
+        pageErrors,
+    }));
+} finally {
+    await browser.close().catch(() => {});
+}
+`;
+
+function resolvePlaywrightModulePath(): string | null {
+    const candidates = [
+        resolve(process.cwd(), "node_modules/playwright-core/index.mjs"),
+        resolve(import.meta.dir, "../../../../..", "node_modules/playwright-core/index.mjs"),
+    ];
+    return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
+
+function findChromeExecutable(): string | null {
+    const candidates = [
+        process.env.CHROME_PATH?.trim() || "",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ].filter(Boolean);
+    return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+interface PlaywrightSubprocessPayload {
+    readonly available?: boolean;
+    readonly reason?: string;
+    readonly title?: string;
+    readonly bodyTextSnippet?: string;
+    readonly testIds?: readonly string[];
+    readonly hasViteErrorOverlay?: boolean;
+    readonly consoleErrors?: readonly string[];
+    readonly pageErrors?: readonly string[];
+}
+
+async function runPlaywrightPreviewSnapshot(input: {
+    url: string;
+    screenshotPath: string;
+    selector?: string;
+    waitMs: number;
+    fullPage: boolean;
+}): Promise<PreviewSnapshotCapture> {
+    const chromePath = findChromeExecutable();
+    if (!chromePath) {
+        return {
+            ok: false,
+            available: false,
+            title: "",
+            bodyTextSnippet: "",
+            consoleErrors: [],
+            pageErrors: [],
+            screenshotPath: input.screenshotPath,
+            reason: "Chrome/Chromium binary not found (set CHROME_PATH or install Chrome)",
+            hint: "Use preview_check for HTTP/DOM overlay probing when headless Chrome is unavailable.",
+        };
+    }
+
+    await mkdir(dirname(input.screenshotPath), { recursive: true });
+    const playwrightPath = resolvePlaywrightModulePath();
+    const child = Bun.spawn([process.execPath, "-e", PLAYWRIGHT_SNAPSHOT_RUNNER], {
+        env: {
+            ...process.env,
+            SUPACLOUD_PREVIEW_SNAPSHOT_INPUT: JSON.stringify({
+                url: input.url,
+                screenshotPath: input.screenshotPath,
+                selector: input.selector,
+                waitMs: input.waitMs,
+                fullPage: input.fullPage,
+                chromePath,
+                playwrightPath,
+            }),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+    }, 25_000);
+
+    try {
+        const [stdoutText, stderrText, exitCode] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+        ]);
+        if (timedOut) {
+            throw new Error("preview_snapshot timed out after 25000ms while launching headless Chrome");
+        }
+        const markerLine = stdoutText
+            .split("\n")
+            .reverse()
+            .find((line) => line.startsWith(PLAYWRIGHT_SNAPSHOT_MARKER));
+        if (!markerLine) {
+            throw new Error(
+                `preview_snapshot runner exited with status ${exitCode}: ${stderrText.trim() || stdoutText.trim() || "no output"}`,
+            );
+        }
+        const parsed = JSON.parse(
+            markerLine.slice(PLAYWRIGHT_SNAPSHOT_MARKER.length),
+        ) as PlaywrightSubprocessPayload;
+        if (!parsed.available) {
+            return {
+                ok: false,
+                available: false,
+                title: "",
+                bodyTextSnippet: "",
+                consoleErrors: [],
+                pageErrors: [],
+                screenshotPath: input.screenshotPath,
+                reason: parsed.reason ?? "playwright-core package is not installed in workspace",
+                hint: "Use preview_check for HTTP/DOM overlay probing when headless Chrome is unavailable.",
+            };
+        }
+
+        const consoleErrors = [...(parsed.consoleErrors ?? [])];
+        const pageErrors = [...(parsed.pageErrors ?? [])];
+        const hasViteErrorOverlay = Boolean(parsed.hasViteErrorOverlay);
+        const pngBuf = new Uint8Array(await readFile(input.screenshotPath));
+        const dims = readPngDimensions(pngBuf);
+        const screenshotSha256 = createHash("sha256").update(pngBuf).digest("hex");
+        return {
+            ok: consoleErrors.length === 0 && pageErrors.length === 0 && !hasViteErrorOverlay,
+            available: true,
+            title: parsed.title ?? "",
+            bodyTextSnippet: parsed.bodyTextSnippet ?? "",
+            consoleErrors,
+            pageErrors,
+            screenshotPath: input.screenshotPath,
+            testIds: [...(parsed.testIds ?? [])],
+            hasViteErrorOverlay,
+            screenshotBytes: pngBuf.byteLength,
+            screenshotSha256,
+            ...(dims ? { width: dims.width, height: dims.height } : {}),
+        };
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 interface LocalCheckpointRecord {
     id: string;
@@ -1170,32 +1515,13 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                 const limit = typeof args.limit === "number" && Number.isFinite(args.limit) && args.limit > 0
                     ? Math.min(Math.floor(args.limit), 100)
                     : 20;
-                let configuredWebUrl: string | undefined;
-                let configuredApiUrl: string | undefined;
-                const apphostPath = join(projectDir, "supacloud.apphost.json");
-                if (existsSync(apphostPath)) {
-                    try {
-                        const rawAppHost = JSON.parse(await readFile(apphostPath, "utf8")) as {
-                            services?: Array<{ name?: unknown; url?: unknown }>;
-                        };
-                        for (const svc of rawAppHost.services ?? []) {
-                            if (svc?.name === "web" && typeof svc.url === "string" && svc.url.trim()) {
-                                configuredWebUrl = assertSafeLoopbackLiteUrl(svc.url.trim());
-                            }
-                            if (svc?.name === "api" && typeof svc.url === "string" && svc.url.trim()) {
-                                configuredApiUrl = assertSafeLoopbackLiteUrl(svc.url.trim());
-                            }
-                        }
-                    } catch {
-                        // ignore invalid apphost file
-                    }
-                }
+                const configured = await readConfiguredAppHostUrls(projectDir);
                 const webUrl = typeof args.web_url === "string" && args.web_url.trim()
                     ? assertSafeLoopbackLiteUrl(args.web_url.trim())
-                    : configuredWebUrl;
+                    : configured.webUrl;
                 const apiUrl = typeof args.api_url === "string" && args.api_url.trim()
                     ? assertSafeLoopbackLiteUrl(args.api_url.trim())
-                    : configuredApiUrl;
+                    : configured.apiUrl;
 
                 const debugRes = await fetchJsonWithTimeout(
                     fetchFn,
@@ -1303,6 +1629,32 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                 return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
             }
 
+            case "app_generate_job_slice": {
+                const slugName = typeof args.name === "string" ? args.name.trim() : "";
+                const permission = typeof args.permission === "string" ? args.permission.trim() : "";
+                if (!slugName || !permission) {
+                    return jsonResult({ error: "'name' and 'permission' are required" }, true);
+                }
+                const frontendRaw = typeof args.frontend === "string" ? args.frontend.trim() : undefined;
+                if (frontendRaw && !(FRONTEND_FRAMEWORKS as readonly string[]).includes(frontendRaw)) {
+                    return jsonResult({ error: `Invalid frontend '${frontendRaw}'` }, true);
+                }
+                const res = await runAppTool({
+                    action: "generate",
+                    kind: "job-slice",
+                    root: projectDir,
+                    name: slugName,
+                    permission,
+                    ...(typeof args.read_permission === "string" && args.read_permission.trim() ? { read_permission: args.read_permission.trim() } : {}),
+                    ...(frontendRaw ? { frontend: frontendRaw as FrontendFramework } : {}),
+                    ...(args.dry_run === true ? { dry_run: true } : {}),
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
             case "app_graduate": {
                 const target = typeof args.target === "string" && args.target.trim() ? args.target.trim() : "managed-pg";
                 const result = await graduateAppProject({
@@ -1315,6 +1667,202 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                 const text = JSON.stringify(result, null, 2);
                 assertNoServiceRoleLeak(text);
                 return { content: [{ type: "text", text }] };
+            }
+
+            case "app_heal": {
+                const result = await runAppHeal({
+                    root: projectDir,
+                    write: args.write === true,
+                    ...(typeof args.max_rounds === "number" ? { maxRounds: args.max_rounds } : {}),
+                    ...(typeof args.apply_schema_diff === "boolean" ? { applySchemaDiff: args.apply_schema_diff } : {}),
+                    ...(typeof args.lite_url === "string" && args.lite_url.trim() ? { liteUrl: args.lite_url.trim() } : {}),
+                    ...(typeof args.verify_tests === "boolean" ? { verifyTests: args.verify_tests } : {}),
+                    ...(typeof args.target === "string" && args.target.trim() ? { target: args.target.trim() } : {}),
+                    fetchFn,
+                });
+                const text = JSON.stringify(result, null, 2);
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(!result.ok ? { isError: true } : {}) };
+            }
+
+            case "hosted_smoke_check": {
+                const configured = await readConfiguredAppHostUrls(projectDir);
+                const result = await runTargetSmokeGate({
+                    root: projectDir,
+                    ...(typeof args.api_url === "string" && args.api_url.trim()
+                        ? { apiUrl: args.api_url.trim() }
+                        : configured.apiUrl
+                            ? { apiUrl: configured.apiUrl }
+                            : {}),
+                    ...(typeof args.lite_url === "string" && args.lite_url.trim() ? { liteUrl: args.lite_url.trim() } : {}),
+                    ...(typeof args.auth_url === "string" && args.auth_url.trim() ? { authUrl: args.auth_url.trim() } : {}),
+                    ...(typeof args.functions_url === "string" && args.functions_url.trim() ? { functionsUrl: args.functions_url.trim() } : {}),
+                    ...(typeof args.database_url === "string" && args.database_url.trim() ? { databaseUrl: args.database_url.trim() } : {}),
+                    ...(typeof args.timeout_ms === "number" ? { timeoutMs: args.timeout_ms } : {}),
+                    fetchFn,
+                });
+                const text = JSON.stringify(result, null, 2);
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(!result.ok ? { isError: true } : {}) };
+            }
+
+            case "preview_snapshot": {
+                const configured = await readConfiguredAppHostUrls(projectDir);
+                const rawUrl = typeof args.url === "string" && args.url.trim()
+                    ? args.url.trim()
+                    : configured.webUrl;
+                if (!rawUrl) {
+                    return jsonResult({
+                        ok: false,
+                        error: "preview_snapshot requires 'url' or a configured loopback web service in supacloud.apphost.json",
+                    }, true);
+                }
+                const targetUrl = assertSafeLoopbackLiteUrl(rawUrl);
+                const labelRaw = typeof args.name === "string" && args.name.trim() ? args.name.trim() : "snapshot";
+                const safeLabel = labelRaw.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "snapshot";
+                const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+                const relSnapshotPath = `.supacloud/preview-snapshots/${safeLabel}-${stamp}.png`;
+                const absSnapshotPath = resolveInsideProjectDir(projectDir, relSnapshotPath);
+                const waitMs = typeof args.wait_ms === "number" && Number.isFinite(args.wait_ms)
+                    ? Math.min(5_000, Math.max(0, Math.trunc(args.wait_ms)))
+                    : 400;
+                const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
+                const fullPage = args.full_page === true;
+                const captureFn = options.capturePreviewSnapshot ?? runPlaywrightPreviewSnapshot;
+                const capture = await captureFn({
+                    url: targetUrl,
+                    screenshotPath: absSnapshotPath,
+                    ...(selector ? { selector } : {}),
+                    waitMs,
+                    fullPage,
+                });
+
+                let screenshotBytes = capture.screenshotBytes ?? 0;
+                let screenshotSha256 = capture.screenshotSha256 ?? "";
+                let width = capture.width;
+                let height = capture.height;
+                let currentPngBuf: Uint8Array | null = null;
+                if (capture.screenshotPath && existsSync(capture.screenshotPath)) {
+                    currentPngBuf = new Uint8Array(await readFile(capture.screenshotPath));
+                    screenshotBytes = screenshotBytes || currentPngBuf.byteLength;
+                    screenshotSha256 = screenshotSha256 || createHash("sha256").update(currentPngBuf).digest("hex");
+                    if (width === undefined || height === undefined) {
+                        const dims = readPngDimensions(currentPngBuf);
+                        if (dims) {
+                            width = width ?? dims.width;
+                            height = height ?? dims.height;
+                        }
+                    }
+                }
+
+                const testIds = [...(capture.testIds ?? [])];
+                const hasViteErrorOverlay = capture.hasViteErrorOverlay === true;
+                const screenHealth = detectBlankOrCrashedScreen({
+                    bodyTextSnippet: capture.bodyTextSnippet,
+                    testIds,
+                    consoleErrors: capture.consoleErrors,
+                    pageErrors: capture.pageErrors,
+                    hasViteErrorOverlay,
+                    ...(width !== undefined ? { width } : {}),
+                });
+
+                const rawBaseline = typeof args.baseline === "string" && args.baseline.trim() ? args.baseline.trim() : undefined;
+                const safeBaselineName = (rawBaseline ?? safeLabel)
+                    .replace(/[^a-zA-Z0-9_-]+/g, "-")
+                    .replace(/^-+|-+$/g, "")
+                    .slice(0, 48) || "snapshot";
+                const relBaselinePath = `.supacloud/preview-snapshots/baselines/${safeBaselineName}.json`;
+                const relBaselinePngPath = `.supacloud/preview-snapshots/baselines/${safeBaselineName}.png`;
+                const absBaselinePath = resolveInsideProjectDir(projectDir, relBaselinePath);
+                const absBaselinePngPath = resolveInsideProjectDir(projectDir, relBaselinePngPath);
+
+                const saveBaseline = args.save_baseline === true;
+                const canSaveBaselinePng = saveBaseline && capture.ok && !screenHealth.isBlank && !screenHealth.isCrashed && currentPngBuf !== null;
+
+                const metadata: PreviewSnapshotMetadata = {
+                    name: safeLabel,
+                    capturedAt: new Date().toISOString(),
+                    title: capture.title,
+                    bodyTextLength: capture.bodyTextSnippet.trim().length,
+                    testIds,
+                    consoleErrorCount: capture.consoleErrors.length,
+                    pageErrorCount: capture.pageErrors.length,
+                    hasViteErrorOverlay,
+                    screenshotBytes,
+                    screenshotSha256,
+                    ...(width !== undefined ? { width } : {}),
+                    ...(height !== undefined ? { height } : {}),
+                    ...(canSaveBaselinePng ? { baselinePngPath: relBaselinePngPath } : {}),
+                };
+
+                const maxPixelDiffRatio = typeof args.max_pixel_diff_ratio === "number" && Number.isFinite(args.max_pixel_diff_ratio)
+                    ? Math.min(1, Math.max(0, args.max_pixel_diff_ratio))
+                    : 0.02;
+
+                let savedBaselinePath: string | undefined;
+                let comparison: PreviewSnapshotComparison | undefined;
+
+                if (saveBaseline && capture.ok && !screenHealth.isBlank && !screenHealth.isCrashed) {
+                    await mkdir(dirname(absBaselinePath), { recursive: true });
+                    if (currentPngBuf !== null) {
+                        await writeFile(absBaselinePngPath, currentPngBuf);
+                    }
+                    await writeFile(absBaselinePath, `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
+                    savedBaselinePath = relBaselinePath;
+                } else if (rawBaseline || existsSync(absBaselinePath)) {
+                    if (existsSync(absBaselinePath)) {
+                        const baselineMeta = JSON.parse(await readFile(absBaselinePath, "utf8")) as PreviewSnapshotMetadata;
+                        const candidateRelPng = baselineMeta.baselinePngPath ?? relBaselinePngPath;
+                        const absCandidatePng = resolveInsideProjectDir(projectDir, candidateRelPng);
+                        let pixelDiffArg: Parameters<typeof comparePreviewSnapshots>[3];
+                        if (currentPngBuf !== null && existsSync(absCandidatePng)) {
+                            const baselinePngBuf = new Uint8Array(await readFile(absCandidatePng));
+                            const diffResult = diffPngBuffers(baselinePngBuf, currentPngBuf, { maxDiffRatio: maxPixelDiffRatio });
+                            let relDiffPath: string | undefined;
+                            if (diffResult.diffPng) {
+                                relDiffPath = `.supacloud/preview-snapshots/diffs/${safeLabel}-${stamp}-diff.png`;
+                                const absDiffPath = resolveInsideProjectDir(projectDir, relDiffPath);
+                                await mkdir(dirname(absDiffPath), { recursive: true });
+                                await writeFile(absDiffPath, diffResult.diffPng);
+                            }
+                            pixelDiffArg = {
+                                result: diffResult,
+                                maxPixelDiffRatio,
+                                ...(relDiffPath ? { diffImagePath: relDiffPath } : {}),
+                            };
+                        }
+                        comparison = comparePreviewSnapshots(baselineMeta, metadata, relBaselinePath, pixelDiffArg);
+                    } else {
+                        comparison = {
+                            baselineFound: false,
+                            baselinePath: relBaselinePath,
+                            regressed: false,
+                            pixelHashChanged: false,
+                            missingTestIds: [],
+                            addedTestIds: [],
+                            newErrorCountDelta: 0,
+                            bodyTextLengthRatio: 1,
+                            reasons: [`Baseline file not found: ${relBaselinePath}`],
+                        };
+                    }
+                }
+
+                const overallOk = capture.ok
+                    && !screenHealth.isBlank
+                    && !screenHealth.isCrashed
+                    && !(comparison?.regressed === true);
+                const payload = {
+                    ...capture,
+                    ok: overallOk,
+                    url: targetUrl,
+                    relativeScreenshotPath: relative(resolve(projectDir), capture.screenshotPath).replaceAll("\\", "/"),
+                    metadata,
+                    screenHealth,
+                    ...(savedBaselinePath ? { savedBaselinePath } : {}),
+                    ...(comparison ? { comparison } : {}),
+                };
+                assertNoServiceRoleLeak(JSON.stringify(payload));
+                return jsonResult(payload, !overallOk);
             }
 
             default:

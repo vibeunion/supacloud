@@ -23,6 +23,7 @@
     "@types/node": "^26.6.11",
     "@types/papaparse": "^5.5.2",
     "@typescript/native": "npm:typescript@7.1.1-rc",
+    "@vue/compiler-sfc": "^3.5.47",
     "autoprefixer": "^10.6.2",
     "bits-ui": "^2.21.0",
     "clsx": "^2.1.1",
@@ -41,7 +42,8 @@
     "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
     "vaul-svelte": "^0.3.2",
-    "vite": "8.4.1"
+    "vite": "8.4.1",
+    "vue": "^3.5.47"
   },
   "dependencies": {
     "@supacloud/delivery": "file:../delivery",

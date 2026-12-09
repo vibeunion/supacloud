@@ -9,7 +9,7 @@ import type { ToolSchema } from "../schema";
 import type { ToolInvocation, ToolServer } from "../tool-server";
 import { initializeAppProject } from "./app-starter";
 import { registerAppTools } from "./app-tools";
-import { syncSliceRpcCapability } from "./app-slice";
+import { syncSliceRpcCapability, syncSliceSupacloudConfig } from "./app-slice";
 
 const tempDirs: string[] = [];
 
@@ -200,6 +200,22 @@ test("syncSliceRpcCapability inserts rpc block into commandCapabilities when rpc
     expect(second).not.toBeNull();
     expect(second!).toContain('"modelOrders"');
     expect(second!).toContain('"modelInvoices"');
+
+    const bareConfig = `import { defineSupacloudConfig } from "@supacloud/compiler";\nexport default defineSupacloudConfig({});\n`;
+    const synced = syncSliceSupacloudConfig(bareConfig, { zmodelPath: "zenstack/schema.zmodel" });
+    expect(synced).not.toBeNull();
+    expect(synced!).toContain("commandCapabilities: {");
+    expect(synced!).toContain("requirePersistentAdapters: true");
+    expect(synced!).toContain("transaction: true");
+    expect(syncSliceSupacloudConfig(synced!, { zmodelPath: "zenstack/schema.zmodel" })).toBeNull();
+
+    const partialCap = `export default defineSupacloudConfig({\n  commandCapabilities: { transaction: false, rpc: { existingRpc: { boundary: "database", transaction: true, idempotency: true, audit: true } } },\n});\n`;
+    const mergedPartial = syncSliceSupacloudConfig(partialCap, { zmodelPath: "zenstack/schema.zmodel" });
+    expect(mergedPartial).not.toBeNull();
+    expect(mergedPartial!).toContain("transaction: false");
+    expect(mergedPartial!).toContain("permission: true");
+    expect(mergedPartial!).toContain("audit: true");
+    expect(mergedPartial!).toContain("idempotency: true");
 });
 
 test("app generate --kind slice fails closed when permission or unknown model is missing/invalid", async () => {
@@ -1392,6 +1408,23 @@ export const SLICE_PANELS: readonly SlicePanelRegistration[] = [];
     expect(slicesTs).toContain('"checkout": createTxCommandPort');
     expect(existsSync(join(root, "web/src/features/orders/OrdersPanel.test.ts"))).toBe(true);
     expect(existsSync(join(root, "web/src/features/members/MembersPanel.test.ts"))).toBe(true);
+
+    for (const target of ["orders", "members", "checkout"] as const) {
+        const planRes = await run({
+            action: "verify-plan",
+            target,
+            root,
+            format: "json",
+        });
+        if (planRes.isError) throw new Error(`verify-plan (${target}) failed: ${planRes.content[0]?.text}`);
+        const planJson = JSON.parse(planRes.content[0]!.text ?? "{}") as { ready: boolean; tests: string[] };
+        expect(planJson.ready).toBe(true);
+        if (target === "orders") {
+            expect(planJson.tests).toContain("web/src/features/orders/OrdersPanel.test.ts");
+        } else if (target === "members") {
+            expect(planJson.tests).toContain("web/src/features/members/MembersPanel.test.ts");
+        }
+    }
 
     assertStrictTsc(root);
 

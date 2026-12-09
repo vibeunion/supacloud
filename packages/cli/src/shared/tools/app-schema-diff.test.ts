@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { computeZModelSchemaDiff } from "./app-schema-diff";
 import { runAppTool } from "./app-tools";
+import { loadLiteDatabase } from "./test-lite-helper.test-fixtures";
 
 const tempDirs: string[] = [];
 
@@ -156,16 +156,7 @@ model OrderItem {
         expect(warningDiff.sql).not.toMatch(/drop\s+column/i);
 
         // Apply migration 1 + migration 2 + migration 3 onto real embedded PostgreSQL (PGlite)
-        const liteDbPath = resolve(import.meta.dir, "../../../../supacloud-lite/src/runtime/db/database.ts");
-        const { Database } = (await import(pathToFileURL(liteDbPath).href)) as {
-            Database: {
-                create(dataDir: string): Promise<{
-                    exec(sql: string): Promise<void>;
-                    query<T>(sql: string): Promise<{ rows: T[] }>;
-                    close(): Promise<void>;
-                }>;
-            };
-        };
+        const Database = await loadLiteDatabase();
         const db = await Database.create("memory://");
         try {
             const m1 = await readFile(join(root, firstDiff.writtenFile!), "utf8");
@@ -248,16 +239,7 @@ model Order {
         expect(parentPos).toBeGreaterThan(-1);
         expect(childPos).toBeGreaterThan(parentPos);
 
-        const liteDbPath = resolve(import.meta.dir, "../../../../supacloud-lite/src/runtime/db/database.ts");
-        const { Database } = (await import(pathToFileURL(liteDbPath).href)) as {
-            Database: {
-                create(dataDir: string): Promise<{
-                    exec(sql: string): Promise<void>;
-                    query<T>(sql: string): Promise<{ rows: T[] }>;
-                    close(): Promise<void>;
-                }>;
-            };
-        };
+        const Database = await loadLiteDatabase();
         const db = await Database.create("memory://");
         try {
             await db.exec(diff.sql);
