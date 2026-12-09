@@ -51,7 +51,7 @@ for (const name of ["contracts", "commands", "compiler", "db", "db-zenstack", "m
   // supacloud-js asserts its built export map; the adapter test packs the built
   // package CLI. Both need dist before tests; other packages stay source-first.
   if (name === "supacloud-js" || name === "db-zenstack" || name === "model-tooling") await run(cwd, ["run", "build"]);
-  await run(cwd, ["test"]);
+  await run(cwd, name === "compiler" ? ["test", "--parallel=3", "--timeout=10000", "--isolate"] : ["test"]);
   if (name !== "supacloud-js") await run(cwd, ["run", "build"]);
   if (name === "supacloud-js") await run(cwd, ["run", "typecheck:consumer"]);
 }

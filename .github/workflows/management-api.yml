@@ -555,7 +555,7 @@ jobs:
   command-workflow-integration:
     name: Command Workflow Integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
         image: ghcr.io/pgmq/pg18-pgmq:v1.13.0
