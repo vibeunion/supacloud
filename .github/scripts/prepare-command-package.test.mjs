@@ -365,9 +365,11 @@ function notFoundError(spec) {
   return error;
 }
 
-test('just-published sibling 404s are retried until npm view succeeds', async () => {
+test('just-published sibling 404s are retried until npm view and tarball pack succeed', async () => {
   /** @type {number[]} */
   const views = [];
+  /** @type {string[]} */
+  const packs = [];
   /** @type {number[]} */
   const sleeps = [];
   await assertPublishedDependencies(['@supacloud/app@0.14.0'], {
@@ -375,14 +377,53 @@ test('just-published sibling 404s are retried until npm view succeeds', async ()
     sleep: async (/** @type {number} */ ms) => {
       sleeps.push(ms);
     },
-    runNpm: async () => {
-      views.push(views.length);
-      if (views.length < 3) throw notFoundError('@supacloud/app@0.14.0');
-      return { stdout: '"0.14.0"\n' };
+    runNpm: async (args) => {
+      if (args[0] === 'view') {
+        views.push(views.length);
+        if (views.length < 3) throw notFoundError('@supacloud/app@0.14.0');
+        return { stdout: '"0.14.0"\n' };
+      }
+      if (args[0] === 'pack') {
+        packs.push(args[1] ?? '');
+        return {};
+      }
+      throw new Error(`unexpected npm ${args.join(' ')}`);
     },
   });
   assert.deepEqual(views, [0, 1, 2]);
+  assert.deepEqual(packs, ['@supacloud/app@0.14.0']);
   assert.deepEqual(sleeps, [1, 1]);
+});
+
+test('assertPublishedDependencies waits for the tarball after version metadata is visible', async () => {
+  let views = 0;
+  let packs = 0;
+  /** @type {number[]} */
+  const sleeps = [];
+  const tarball404 = Object.assign(new Error('npm pack failed'), {
+    stderr: 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@supacloud/db/-/db-0.30.0.tgz',
+  });
+  await assertPublishedDependencies(['@supacloud/db@0.30.0'], {
+    delays: [2, 4],
+    sleep: async (/** @type {number} */ ms) => {
+      sleeps.push(ms);
+    },
+    runNpm: async (args) => {
+      if (args[0] === 'view') {
+        views += 1;
+        return { stdout: '"0.30.0"\n' };
+      }
+      if (args[0] === 'pack') {
+        packs += 1;
+        if (packs === 1) throw tarball404;
+        return {};
+      }
+      throw new Error(`unexpected npm ${args.join(' ')}`);
+    },
+  });
+  assert.equal(views, 1);
+  assert.equal(packs, 2);
+  assert.deepEqual(sleeps, [2]);
 });
 
 test('persistent registry 404s still fail after retries', async () => {
@@ -620,4 +661,10 @@ test('Lite publishes a current exact database dependency after database publicat
   const script = readFileSync(new URL('./prepare-command-package.mjs', import.meta.url), 'utf8');
   assert.match(script, /'supacloud-lite'/);
   assert.match(script, /'@supacloud\/lite'/);
+});
+
+test('Realtime core download for Lite npm publication uses !cancelled() so earlier failures do not skip it', () => {
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  const download = workflow.split('- name: Download Realtime cores for the npm package\n')[1]?.split('\n      - name:')[0] ?? '';
+  assert.match(download, /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*needs\.stage-supacloud-lite-realtime-cores\.result == 'success'/);
 });
