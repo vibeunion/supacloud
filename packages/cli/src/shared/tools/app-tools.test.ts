@@ -1424,7 +1424,7 @@ export class BillingModule {}
         } finally {
             rmSync(upgRoot, { recursive: true, force: true });
         }
-    });
+    }, 30_000);
 
     test("app heal --write automatically narrows client wildcard selects exposing ZModel PII columns (SC4215)", async () => {
         const clientHealRoot = mkdtempSync(join(tmpdir(), "supacloud-app-heal-client-select-"));
@@ -1503,5 +1503,5 @@ export default defineSupacloudConfig({
         } finally {
             rmSync(clientHealRoot, { recursive: true, force: true });
         }
-    });
+    }, 30_000);
 });

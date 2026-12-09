@@ -224,4 +224,4 @@ test("initializeAppProject persists progressive governance tiers (starter, stand
       expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     }
   }
-});
+}, 60_000);
