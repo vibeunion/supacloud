@@ -607,7 +607,10 @@ export class SupaCloudPdfClient {
         return `${this.storageBaseUrl}/storage/v1/render/pdf/pages/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
       },
       getMetaUrl: () => {
-        const params = new URLSearchParams({ token, expiresAt: String(expiresAt), scope: "pdf" });
+        const params = buildPdfRenderQuery({ ...renderOptions, page: undefined });
+        params.set("token", token);
+        params.set("expiresAt", String(expiresAt));
+        params.set("scope", "pdf");
         return `${this.storageBaseUrl}/storage/v1/render/pdf/meta/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
       },
     };

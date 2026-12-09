@@ -489,7 +489,10 @@ export class SupaCloudVideoClient {
         return `${this.storageBaseUrl}/storage/v1/render/video/frame/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
       },
       getMetaUrl: () => {
-        const params = new URLSearchParams({ token, expiresAt: String(expiresAt), scope: "video" });
+        const params = buildVideoFrameQuery({ ...frameOptions, second: undefined });
+        params.set("token", token);
+        params.set("expiresAt", String(expiresAt));
+        params.set("scope", "video");
         return `${this.storageBaseUrl}/storage/v1/render/video/meta/sign/${encodedBucket}/${encodedPath}?${params.toString()}`;
       },
     };

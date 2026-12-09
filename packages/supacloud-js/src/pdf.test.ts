@@ -322,7 +322,7 @@ describe("SupaCloudPdfClient", () => {
       "https://proj1.api.example.com/storage/v1/render/pdf/pages/sign/private-docs/book.pdf?dpi=150&format=webp&maxWidth=1024&pages=1-4&token=doc_tok&expiresAt=1900000200&scope=pdf",
     );
     expect(doc.getMetaUrl()).toBe(
-      "https://proj1.api.example.com/storage/v1/render/pdf/meta/sign/private-docs/book.pdf?token=doc_tok&expiresAt=1900000200&scope=pdf",
+      "https://proj1.api.example.com/storage/v1/render/pdf/meta/sign/private-docs/book.pdf?dpi=150&format=webp&maxWidth=1024&token=doc_tok&expiresAt=1900000200&scope=pdf",
     );
   });
 });
