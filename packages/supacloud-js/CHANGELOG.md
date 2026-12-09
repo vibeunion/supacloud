@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.51.1](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.51.0...supacloud-js-v0.51.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **sdk:** include bound transform params in scoped PDF/video meta signed URLs ([#3010](https://github.com/vibeunion/supacloud/issues/3010)) ([fc2780a](https://github.com/vibeunion/supacloud/commit/fc2780ad976c4e3bc5d9e22243fc812a7c760347))
+
 ## [0.51.0](https://github.com/vibeunion/supacloud/compare/supacloud-js-v0.50.1...supacloud-js-v0.51.0) (2026-12-09)
 
 
