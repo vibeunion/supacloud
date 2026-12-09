@@ -1,0 +1,98 @@
+name: PDF Helper Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - crates/pdf-helper/**
+      - scripts/build_supacloud_pdf.sh
+      - scripts/install_supacloud_pdf.sh
+      - .github/workflows/pdf-helper-release.yml
+  workflow_dispatch:
+    inputs:
+      upload_release_tag:
+        description: Existing GitHub Release tag to attach prebuilt supacloud-pdf-helper binaries; leave blank for artifact-only validation
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdf-helper-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-pdf-helper:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+          - os: macos-15
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check formatting, clippy, and tests
+        working-directory: crates/pdf-helper
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
+      - name: Build supacloud-pdf-helper
+        env:
+          OUT_DIR: ${{ github.workspace }}/dist/pdf-${{ matrix.rid }}
+        run: bash scripts/build_supacloud_pdf.sh
+
+      - name: Smoke test pdf helper CLI
+        run: |
+          "${{ github.workspace }}/dist/pdf-${{ matrix.rid }}/supacloud-pdf-helper" --help | grep -q "supacloud-pdf-helper"
+
+      - name: Prepare release asset and checksum
+        run: |
+          mkdir -p release-assets
+          cp "${{ github.workspace }}/dist/pdf-${{ matrix.rid }}/supacloud-pdf-helper" \
+            "release-assets/supacloud-pdf-helper-${{ matrix.rid }}"
+          (cd release-assets && (sha256sum "supacloud-pdf-helper-${{ matrix.rid }}" 2>/dev/null || shasum -a 256 "supacloud-pdf-helper-${{ matrix.rid }}") > "supacloud-pdf-helper-${{ matrix.rid }}.sha256")
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supacloud-pdf-helper-${{ matrix.rid }}
+          path: release-assets/
+          if-no-files-found: error
+
+  publish-release-assets:
+    needs: build-pdf-helper
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.upload_release_tag != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: supacloud-pdf-helper-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Upload to existing GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.upload_release_tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber

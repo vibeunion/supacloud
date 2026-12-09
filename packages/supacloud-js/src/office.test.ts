@@ -1,18 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   DocumentConversionError,
   OfficeConversionError,
   OpenXmlTemplateError,
+  PdfHelperError,
   createCollaboraDocumentConverter,
   createOfficeConversionHttpHandler,
   createOfficeConverterFromEnvironment,
   createOfficeOxideConverter,
   createOpenXmlTemplateProcessor,
   createOpenXmlTemplateProcessorFromEnvironment,
+  createPdfHelper,
+  createPdfHelperFromEnvironment,
   type OpenXmlTemplateSpec,
 } from "./office.js";
 
@@ -219,4 +223,262 @@ describe("@supacloud/js/office", () => {
       bytes: OOXML_ZIP,
     })).rejects.toBeInstanceOf(DocumentConversionError);
   });
+
+  test("OpenXML processor supports sanitize, extract, and SpreadCheetah exportXlsx", async () => {
+    const disabled = createOpenXmlTemplateProcessorFromEnvironment({});
+    await expect(disabled.exportXlsx({
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      filename: "ledger.xlsx",
+      spec: { sheets: [{ name: "Sheet1", rows: [[{ value: "ok", type: "string" }]] }] },
+    })).rejects.toMatchObject({ code: "OPENXML_TEMPLATE_DISABLED" });
+
+    let capturedExportSpec = "";
+    const processor = createOpenXmlTemplateProcessor({
+      enabled: true,
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      sanitizeRunner: async (_inPath, _specPath, outPath) => {
+        await writeFile(outPath, OOXML_ZIP);
+        return {
+          format: "xlsx",
+          commentsRemoved: 2,
+          revisionsAccepted: 1,
+          hiddenSheetsFound: ["InternalCost"],
+          hiddenSheetsRemoved: ["InternalCost"],
+          hiddenRowsRemoved: 0,
+          hiddenColumnsRemoved: 0,
+          metadataScrubbed: true,
+          macrosFound: true,
+          macrosRemoved: true,
+          externalLinksFound: [],
+          externalLinksRemoved: 0,
+        };
+      },
+      extractRunner: async () => ({
+        format: "docx",
+        truncated: false,
+        text: "正文内容",
+        tables: [{ name: "table-0", rows: [["A", "B"]] }],
+        sheets: [],
+        slides: [],
+        metadata: {
+          creator: "author",
+          lastModifiedBy: "",
+          title: "报告",
+          subject: "",
+          hasMacros: false,
+          externalLinks: [],
+        },
+      }),
+      exportXlsxRunner: async (specPath, outPath) => {
+        capturedExportSpec = await readFile(specPath, "utf8");
+        await writeFile(outPath, OOXML_ZIP);
+        return { sheetCount: 1, rowCount: 2 };
+      },
+    });
+
+    const sanitized = await processor.sanitize({
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      filename: "macro-book.xlsm",
+      mimeType: "application/vnd.ms-excel.sheet.macroEnabled.12",
+      sha256: OOXML_SHA256,
+      bytes: OOXML_ZIP,
+      spec: { removeMacros: true, removeHiddenSheets: true },
+    });
+    expect(sanitized.filename).toBe("macro-book.xlsx");
+    expect(sanitized.format).toBe("xlsx");
+    expect(sanitized.report.macrosRemoved).toBe(true);
+
+    const extracted = await processor.extract({
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      filename: "report.docx",
+      mimeType: DOCX_MIME,
+      sha256: OOXML_SHA256,
+      bytes: OOXML_ZIP,
+      maxChars: 5000,
+    });
+    expect(extracted.text).toBe("正文内容");
+    expect(extracted.tables).toHaveLength(1);
+
+    const exported = await processor.exportXlsx({
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      filename: "ledger.xlsx",
+      spec: {
+        sheets: [{
+          name: "Ledger",
+          freezeHeader: true,
+          columns: [{ header: "Name", width: 20 }, { header: "Amount", width: 12 }],
+          rows: [[{ value: "Storage", type: "string" }, { value: "42.5", type: "number" }]],
+        }],
+      },
+    });
+    expect(exported.engine).toBe("spreadcheetah");
+    expect(exported.sheetCount).toBe(1);
+    expect(exported.rowCount).toBe(2);
+    expect(JSON.parse(capturedExportSpec)).toMatchObject({ sheets: [{ name: "Ledger", freezeHeader: true }] });
+
+    await expect(processor.exportXlsx({
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      filename: "bad.xlsx",
+      spec: { sheets: [{ name: "Bad:Sheet", rows: [] }] },
+    })).rejects.toMatchObject({ code: "OPENXML_TEMPLATE_SPEC_INVALID" });
+  });
+
+  test("PdfHelper enforces defaults, validates PDFs/PNGs, and cleans up temp files", async () => {
+    const disabled = createPdfHelperFromEnvironment({});
+    expect(disabled.enabled).toBe(false);
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
+    const pdfSha = createHash("sha256").update(pdfBytes).digest("hex");
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+    const pdfInput = {
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      filename: "report.pdf",
+      mimeType: "application/pdf",
+      sha256: pdfSha,
+      bytes: pdfBytes,
+    };
+
+    await expect(disabled.info(pdfInput)).rejects.toMatchObject({ code: "PDF_HELPER_DISABLED" });
+
+    const tempRoot = await mkdtemp(join(tmpdir(), "supacloud-js-pdf-test-"));
+    try {
+      const helper = createPdfHelper({
+        enabled: true,
+        projectRef: PROJECT_REF,
+        renderProfile: PROFILE,
+        tempRoot,
+        runner: async (args) => {
+          const cmd = args[0];
+          const outIdx = args.indexOf("--output");
+          if (cmd === "info") {
+            return JSON.stringify({
+              pageCount: 2,
+              version: "1.5",
+              encrypted: false,
+              hasXmpMetadata: true,
+              infoKeys: ["Author"],
+            });
+          }
+          if (cmd === "merge" && outIdx !== -1) {
+            await writeFile(args[outIdx + 1]!, pdfBytes);
+            return JSON.stringify({ inputCount: 2, pageCount: 4 });
+          }
+          if (cmd === "split" && outIdx !== -1) {
+            await writeFile(args[outIdx + 1]!, pdfBytes);
+            return JSON.stringify({ sourcePageCount: 4, pageCount: 2, pages: [1, 3] });
+          }
+          if (cmd === "watermark" && outIdx !== -1) {
+            await writeFile(args[outIdx + 1]!, pdfBytes);
+            return JSON.stringify({ pageCount: 2, mode: "vector-ascii", tiled: true });
+          }
+          if (cmd === "scrub" && outIdx !== -1) {
+            await writeFile(args[outIdx + 1]!, pdfBytes);
+            return JSON.stringify({
+              pageCount: 2,
+              infoKeysRemoved: ["Author"],
+              xmpRemoved: true,
+              annotationsRemoved: 1,
+            });
+          }
+          if (cmd === "extract") {
+            return JSON.stringify({
+              pageCount: 2,
+              truncated: false,
+              pages: [{ page: 1, text: "Hello PDF" }],
+              text: "Hello PDF",
+            });
+          }
+          if (cmd === "thumbnail" && outIdx !== -1) {
+            await writeFile(args[outIdx + 1]!, pngBytes);
+            return JSON.stringify({ page: 1, width: 400, height: 566, engine: "hayro" });
+          }
+          throw new Error(`unexpected cmd: ${cmd}`);
+        },
+      });
+
+      expect((await helper.info(pdfInput)).pageCount).toBe(2);
+      expect((await helper.merge({
+        projectRef: PROJECT_REF,
+        renderProfile: PROFILE,
+        outputFilename: "bundle.pdf",
+        inputs: [pdfInput, pdfInput],
+      })).pageCount).toBe(4);
+      expect((await helper.split({ ...pdfInput, pages: "1,3" })).pages).toEqual([1, 3]);
+      expect((await helper.watermark({ ...pdfInput, text: "DRAFT", tile: true })).tiled).toBe(true);
+      expect((await helper.scrub({ ...pdfInput, removeAnnotations: true })).report.xmpRemoved).toBe(true);
+      expect((await helper.extract({ ...pdfInput, maxChars: 1000 })).text).toBe("Hello PDF");
+      const thumb = await helper.thumbnail({ ...pdfInput, page: 1, dpi: 150, maxWidth: 400 });
+      expect(thumb.mimeType).toBe("image/png");
+      expect(thumb.renderEngine).toBe("hayro");
+      expect(await readdir(tempRoot)).toEqual([]);
+
+      await expect(helper.watermark({ ...pdfInput, text: "中文水印" }))
+        .rejects.toBeInstanceOf(PdfHelperError);
+      await expect(helper.split({ ...pdfInput, pages: "0-2" }))
+        .rejects.toMatchObject({ code: "PDF_HELPER_SPEC_INVALID" });
+    } finally {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("PdfHelper executes real compiled supacloud-pdf-helper binary when present", async () => {
+    const binPath = resolve(import.meta.dir, "../../../dist/supacloud-pdf-helper");
+    if (!existsSync(binPath)) return;
+
+    const samplePdf = buildMinimalSinglePagePdf("SupaCloud Binary Test");
+    const sampleSha = createHash("sha256").update(samplePdf).digest("hex");
+    const helper = createPdfHelperFromEnvironment({
+      SUPACLOUD_PDF_HELPER_ENABLED: "true",
+      SUPACLOUD_PDF_HELPER_ENGINE: "pdf-helper",
+      SUPACLOUD_PROJECT_REF: PROJECT_REF,
+      SUPACLOUD_PDF_HELPER_RENDER_PROFILE: PROFILE,
+      SUPACLOUD_PDF_HELPER_BIN: binPath,
+    });
+    const baseInput = {
+      projectRef: PROJECT_REF,
+      renderProfile: PROFILE,
+      filename: "sample.pdf",
+      mimeType: "application/pdf",
+      sha256: sampleSha,
+      bytes: samplePdf,
+    };
+
+    const info = await helper.info(baseInput);
+    expect(info.pageCount).toBe(1);
+    const extracted = await helper.extract(baseInput);
+    expect(extracted.text).toContain("SupaCloud Binary Test");
+    const thumb = await helper.thumbnail({ ...baseInput, page: 1, maxWidth: 300 });
+    expect(thumb.width).toBeLessThanOrEqual(300);
+    expect(thumb.bytes.slice(0, 8)).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  });
 });
+
+function buildMinimalSinglePagePdf(text: string): Uint8Array {
+  const stream = `BT /F1 18 Tf 72 720 Td (${text}) Tj ET\n`;
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+    "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    `5 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}endstream\nendobj\n`,
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(body.length);
+    body += obj;
+  }
+  const xrefStart = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    body += `${String(offsets[i]!).padStart(10, "0")} 00000 n \n`;
+  }
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+  return new TextEncoder().encode(body);
+}

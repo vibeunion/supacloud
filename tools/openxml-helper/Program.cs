@@ -154,6 +154,18 @@ internal sealed class ValidateOutput
 [JsonSerializable(typeof(ImageSpec))]
 [JsonSerializable(typeof(ValidateOutput))]
 [JsonSerializable(typeof(ValidateErrorItem))]
+[JsonSerializable(typeof(SanitizeSpec))]
+[JsonSerializable(typeof(SanitizeOutput))]
+[JsonSerializable(typeof(ExtractOutput))]
+[JsonSerializable(typeof(ExtractedTable))]
+[JsonSerializable(typeof(ExtractedSheet))]
+[JsonSerializable(typeof(ExtractedSlide))]
+[JsonSerializable(typeof(ExtractedMetadata))]
+[JsonSerializable(typeof(ExportXlsxSpec))]
+[JsonSerializable(typeof(ExportSheetSpec))]
+[JsonSerializable(typeof(ExportColumnSpec))]
+[JsonSerializable(typeof(ExportCellSpec))]
+[JsonSerializable(typeof(ExportXlsxOutput))]
 internal sealed partial class SpecJsonContext : JsonSerializerContext
 {
 }
@@ -161,7 +173,7 @@ internal sealed partial class SpecJsonContext : JsonSerializerContext
 internal static partial class Program
 {
     private const string UsageText =
-        "usage: supacloud-openxml-helper <fill --input PATH --spec PATH --output PATH | validate --input PATH>";
+        "usage: supacloud-openxml-helper <fill --input PATH --spec PATH --output PATH | validate --input PATH | sanitize --input PATH --output PATH [--spec PATH] | extract --input PATH [--max-chars N] | export-xlsx --spec PATH --output PATH>";
     private const int MaxImageBytes = 16 * 1024 * 1024;
     private const int MaxValidateErrors = 50;
     private const long EmusPerPixel = 9525L;
@@ -172,7 +184,7 @@ internal static partial class Program
     [GeneratedRegex(@"^(\$?[A-Z]{1,3})(\$?)([1-9][0-9]{0,6})$", RegexOptions.CultureInvariant)]
     private static partial Regex FormulaCellRefRegex();
 
-    public static int Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
         if (args.Any(arg => arg is "--help" or "-h"))
         {
@@ -188,6 +200,66 @@ internal static partial class Program
                 return 2;
             }
             return ExecuteValidate(validateInputPath);
+        }
+
+        if (args.Length > 0 && args[0] == "sanitize")
+        {
+            if (!Sanitizer.TryParseArgs(args, out var sanInput, out var sanOutput, out var sanSpec))
+            {
+                Console.Error.WriteLine(UsageText);
+                return 2;
+            }
+            try
+            {
+                var report = Sanitizer.Execute(sanInput, sanOutput, sanSpec);
+                Console.WriteLine(JsonSerializer.Serialize(report, SpecJsonContext.Default.SanitizeOutput));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"sanitize failed: {ex.Message}");
+                return 1;
+            }
+        }
+
+        if (args.Length > 0 && args[0] == "extract")
+        {
+            if (!Extractor.TryParseArgs(args, out var extInput, out var maxChars))
+            {
+                Console.Error.WriteLine(UsageText);
+                return 2;
+            }
+            try
+            {
+                var extracted = Extractor.Execute(extInput, maxChars);
+                Console.WriteLine(JsonSerializer.Serialize(extracted, SpecJsonContext.Default.ExtractOutput));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"extract failed: {ex.Message}");
+                return 1;
+            }
+        }
+
+        if (args.Length > 0 && args[0] == "export-xlsx")
+        {
+            if (!XlsxExporter.TryParseArgs(args, out var expSpec, out var expOutput))
+            {
+                Console.Error.WriteLine(UsageText);
+                return 2;
+            }
+            try
+            {
+                var exported = await XlsxExporter.ExecuteAsync(expSpec, expOutput);
+                Console.WriteLine(JsonSerializer.Serialize(exported, SpecJsonContext.Default.ExportXlsxOutput));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"export-xlsx failed: {ex.Message}");
+                return 1;
+            }
         }
 
         if (!TryParseFillArgs(args, out var inputPath, out var specPath, out var outputPath))

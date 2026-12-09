@@ -3,14 +3,18 @@
 ## Scope
 
 SupaCloud can optionally perform high-fidelity OOXML template filling,
-structured editing, and schema validation on modern Office files using the
-official .NET Open XML SDK:
+structured editing, outbound sanitization, content extraction, streaming `.xlsx`
+export, and schema validation on modern Office files using the official .NET
+Open XML SDK (`DocumentFormat.OpenXml` 3.5.1) and `SpreadCheetah` 1.29.0:
 
-| Format | Capabilities |
+| Format / Command | Capabilities |
 | --- | --- |
-| `.docx` | Cross-run placeholder replacement (body, headers, footers, footnotes, endnotes), table template row cloning while preserving run/cell styling, indexed `docxCells` replace/append with multiline `<w:br/>` line breaks, PNG/JPEG embedding (`docx-anchor` & `docx-cell`), `OpenXmlValidator` schema check (`validate`) |
-| `.xlsx` | Shared-string & inline-string placeholder replacement, table row expansion with row/cell reference shifting, `MergeCells`, relative `CellFormula` & `_xlnm.Print_Area` updates, typed cell updates (`string`, `number`, `boolean`) preserving `StyleIndex`, PNG/JPEG embedding (`xlsx-cell`), `OpenXmlValidator` schema check (`validate`) |
-| `.pptx` | Cross-run placeholder replacement across slides & notes slides, table template row cloning, `OpenXmlValidator` schema check (`validate`) |
+| `.docx` (`fill`, `validate`) | Cross-run placeholder replacement (body, headers, footers, footnotes, endnotes), table template row cloning while preserving run/cell styling, indexed `docxCells` replace/append with multiline `<w:br/>` line breaks, PNG/JPEG embedding (`docx-anchor` & `docx-cell`), `OpenXmlValidator` schema check (`validate`) |
+| `.xlsx` (`fill`, `validate`) | Shared-string & inline-string placeholder replacement, table row expansion with row/cell reference shifting, `MergeCells`, relative `CellFormula` & `_xlnm.Print_Area` updates, typed cell updates (`string`, `number`, `boolean`) preserving `StyleIndex`, PNG/JPEG embedding (`xlsx-cell`), `OpenXmlValidator` schema check (`validate`) |
+| `.pptx` (`fill`, `validate`) | Cross-run placeholder replacement across slides & notes slides, table template row cloning, `OpenXmlValidator` schema check (`validate`) |
+| `sanitize` (`.docx`/`.docm`, `.xlsx`/`.xlsm`, `.pptx`/`.pptm`) | Outbound compliance scrubbing: remove comments & threaded comments, accept tracked revisions & clear revision metadata, remove hidden/very-hidden sheets (and optionally hidden rows/columns), scrub `PackageProperties` / `ExtendedProperties` / `CustomFileProperties` / thumbnails, detect & strip VBA macros (converting `.docm`/`.xlsm`/`.pptm` to `.docx`/`.xlsx`/`.pptx`), inspect/strip external links |
+| `extract` (`.docx`/`.docm`, `.xlsx`/`.xlsm`, `.pptx`/`.pptm`) | Structured full-text, table, worksheet, slide/notes, macro, and external-link extraction bounded by `--max-chars` |
+| `export-xlsx` (`.xlsx`) | Low-memory Native AOT streaming `.xlsx` export powered by `SpreadCheetah` with bold header rows, frozen header row, column widths, and typed (`string`, `number`, `boolean`, `null`) cells |
 
 The public Node 24+ / Bun SDK adapter lives at `@supacloud/js/office`, and the
 private worker mirror lives at `@supacloud/worker/openxml-template`. Both are
@@ -114,6 +118,46 @@ temporary directory and invokes:
 ```sh
 supacloud-openxml-helper fill --input source.docx --spec spec.json --output result.docx
 supacloud-openxml-helper validate --input result.docx
+supacloud-openxml-helper sanitize --input draft.xlsm --spec sanitize.json --output clean.xlsx
+supacloud-openxml-helper extract --input report.docx --max-chars 2000000
+supacloud-openxml-helper export-xlsx --spec export.json --output ledger.xlsx
+```
+
+Example `sanitize.json` (all fields optional; defaults shown):
+
+```json
+{
+  "removeComments": true,
+  "acceptRevisions": true,
+  "removeHiddenSheets": true,
+  "removeHiddenRowsAndColumns": false,
+  "scrubMetadata": true,
+  "removeMacros": true,
+  "removeExternalLinks": false
+}
+```
+
+Example `export.json` (`export-xlsx`):
+
+```json
+{
+  "sheets": [
+    {
+      "name": "Ledger",
+      "freezeHeader": true,
+      "columns": [
+        { "header": "Account", "width": 24 },
+        { "header": "Amount", "width": 16 }
+      ],
+      "rows": [
+        [
+          { "value": "主营业务收入", "type": "string" },
+          { "value": "12345.67", "type": "number" }
+        ]
+      ]
+    }
+  ]
+}
 ```
 
 Example `spec.json`:
