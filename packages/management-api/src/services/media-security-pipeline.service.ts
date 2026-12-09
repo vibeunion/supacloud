@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import type { SQL } from "bun";
 import { sql, type Project } from "../db";
 import { projectRepository } from "../repositories/project.repository";
 import { countPdfPages, sanitizeStorageTarget } from "./document-render.service";
+import { buildImageTransformRequest, imageTransformOutputContentType, runPdfPageTransform } from "./image-transform.service";
 import { egressProxyService, EgressPolicyError } from "./egress-proxy.service";
 import { hybridSearchService } from "./hybrid-search.service";
 import { normalizeProjectAiGatewayConfig } from "./project-ai-gateway.service";
@@ -14,6 +16,15 @@ import { readManagedControlSecret } from "./project-control-secrets.service";
 import { StorageService } from "./storage.service";
 import { AppError, NotFoundError, ValidationError } from "../utils/errors";
 import { normalizeProjectConfig } from "../utils/project-config";
+
+function resolveMediaBinary(envVar: string, fallbackName: string, bundledRel: string): string {
+  const explicit = process.env[envVar]?.trim();
+  if (explicit) return explicit;
+  const bundleDir = (process.env.SUPACLOUD_MEDIA_TOOLS_DIR?.trim() || "/opt/supacloud/media-tools").replace(/\/+$/, "");
+  const bundledPath = join(bundleDir, bundledRel);
+  if (existsSync(bundledPath)) return bundledPath;
+  return fallbackName;
+}
 
 export const MEDIA_PIPELINE_OPERATIONS = [
   "scan",
@@ -53,6 +64,8 @@ export interface MediaPipelineOperation {
   target_path?: string;
   page?: number;
   dpi?: number;
+  width?: number;
+  height?: number;
   timestamp_sec?: number;
   format?: "mp4" | "webm" | "webp" | "png" | "jpg";
   audio_format?: "mp3" | "aac" | "opus" | "wav";
@@ -92,7 +105,11 @@ export interface MediaPipelineJobRecord {
   completed_at: string | null;
 }
 
-const DEFAULT_MAX_ZIP_EXPANDED_BYTES = 100 * 1024 * 1024;
+const configuredMaxZipBytes = Number(process.env.SUPACLOUD_MEDIA_MAX_ZIP_EXPANDED_BYTES);
+const DEFAULT_MAX_ZIP_EXPANDED_BYTES =
+  Number.isSafeInteger(configuredMaxZipBytes) && configuredMaxZipBytes >= 1024 * 1024
+    ? configuredMaxZipBytes
+    : 2 * 1024 * 1024 * 1024;
 const EXECUTABLE_MIMES = new Set([
   "application/x-elf",
   "application/x-msdownload",
@@ -147,6 +164,21 @@ export function detectMagicMime(bytes: Uint8Array): string {
   return "application/octet-stream";
 }
 
+function findZipEocdOffset(bytes: Uint8Array): number {
+  const minOffset = Math.max(0, bytes.byteLength - 65_557);
+  for (let i = bytes.byteLength - 22; i >= minOffset; i -= 1) {
+    if (
+      bytes[i] === 0x50
+      && bytes[i + 1] === 0x4b
+      && bytes[i + 2] === 0x05
+      && bytes[i + 3] === 0x06
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 export function inspectZipBomb(
   bytes: Uint8Array,
   maxExpandedBytes = DEFAULT_MAX_ZIP_EXPANDED_BYTES,
@@ -157,14 +189,46 @@ export function inspectZipBomb(
   let totalCompressed = 0;
   let entryCount = 0;
 
-  // Scan Central Directory records (PK\x01\x02) first, then fall back to local headers
-  for (let i = 0; i <= bytes.byteLength - 46; i += 1) {
-    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x01 && bytes[i + 3] === 0x02) {
-      const compressed = view.getUint32(i + 20, true);
-      const uncompressed = view.getUint32(i + 24, true);
-      totalCompressed += compressed;
-      totalUncompressed += uncompressed;
-      entryCount += 1;
+  // Prefer End-of-Central-Directory (EOCD) jump so huge archives don't false-match PK\x01\x02 inside media payloads.
+  const eocdOffset = findZipEocdOffset(bytes);
+  if (eocdOffset >= 0 && eocdOffset + 22 <= bytes.byteLength) {
+    const cdSize = view.getUint32(eocdOffset + 12, true);
+    const cdOffset = view.getUint32(eocdOffset + 16, true);
+    if (cdOffset + cdSize <= eocdOffset) {
+      let cursor = cdOffset;
+      const cdEnd = cdOffset + cdSize;
+      while (cursor + 46 <= cdEnd) {
+        if (
+          bytes[cursor] !== 0x50
+          || bytes[cursor + 1] !== 0x4b
+          || bytes[cursor + 2] !== 0x01
+          || bytes[cursor + 3] !== 0x02
+        ) {
+          break;
+        }
+        const compressed = view.getUint32(cursor + 20, true);
+        const uncompressed = view.getUint32(cursor + 24, true);
+        const nameLen = view.getUint16(cursor + 28, true);
+        const extraLen = view.getUint16(cursor + 30, true);
+        const commentLen = view.getUint16(cursor + 32, true);
+        totalCompressed += compressed;
+        totalUncompressed += uncompressed;
+        entryCount += 1;
+        cursor += 46 + nameLen + extraLen + commentLen;
+      }
+    }
+  }
+
+  if (entryCount === 0) {
+    // Fallback for truncated buffers / test fixtures without EOCD
+    for (let i = 0; i <= bytes.byteLength - 46; i += 1) {
+      if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x01 && bytes[i + 3] === 0x02) {
+        const compressed = view.getUint32(i + 20, true);
+        const uncompressed = view.getUint32(i + 24, true);
+        totalCompressed += compressed;
+        totalUncompressed += uncompressed;
+        entryCount += 1;
+      }
     }
   }
 
@@ -188,11 +252,15 @@ export function inspectZipBomb(
     });
   }
   const effectiveCompressed = Math.max(totalCompressed, bytes.byteLength);
-  if (totalUncompressed > 1024 * 1024 && effectiveCompressed > 0 && totalUncompressed / effectiveCompressed > 100) {
+  const ratio = effectiveCompressed > 0 ? totalUncompressed / effectiveCompressed : 0;
+  if (
+    (totalUncompressed > 1024 * 1024 && ratio > 100)
+    || (totalUncompressed > 100 * 1024 * 1024 && ratio > 20)
+  ) {
     findings.push({
       rule: "zip_bomb_ratio",
       severity: "critical",
-      detail: `Archive compression ratio ${Math.round(totalUncompressed / effectiveCompressed)}:1 exceeds 100:1 limit`,
+      detail: `Archive compression ratio ${Math.round(ratio)}:1 exceeds safe limit`,
     });
   }
   return findings;
@@ -433,10 +501,22 @@ async function runFfmpegOperation(input: {
   try {
     const inPath = join(workDir, "input.bin");
     const targetExt = input.operation.type === "video_poster"
-      ? (input.operation.format === "jpg" || input.operation.format === "webp" ? input.operation.format : "png")
+      ? (input.operation.format === "png" || input.operation.format === "jpg" || input.operation.format === "webp"
+          ? input.operation.format
+          : "webp")
       : (input.operation.format === "webm" ? "webm" : "mp4");
     const outPath = join(workDir, `output.${targetExt}`);
     await writeFile(inPath, input.sourceBytes);
+
+    const scaleWidth = typeof input.operation.width === "number" && input.operation.width > 0
+      ? Math.trunc(input.operation.width)
+      : null;
+    const scaleHeight = typeof input.operation.height === "number" && input.operation.height > 0
+      ? Math.trunc(input.operation.height)
+      : null;
+    const posterScaleArgs = scaleWidth || scaleHeight
+      ? ["-vf", `scale=${scaleWidth ?? -1}:${scaleHeight ?? -1}:force_original_aspect_ratio=decrease`]
+      : [];
 
     const args = input.operation.type === "video_poster"
       ? [
@@ -448,6 +528,7 @@ async function runFfmpegOperation(input: {
           inPath,
           "-vframes",
           "1",
+          ...posterScaleArgs,
           outPath,
         ]
       : [
@@ -627,6 +708,44 @@ export interface MediaSttResult {
   model: string;
 }
 
+export interface PdfPreviewResult {
+  bytes: Uint8Array;
+  contentType: string;
+  totalPages?: number;
+}
+
+export async function runPdfPreviewOperation(input: {
+  bytes: Uint8Array;
+  page: number;
+  dpi: number;
+  format: "png" | "webp" | "jpg";
+  width?: number;
+  height?: number;
+}): Promise<PdfPreviewResult> {
+  const normalizedFormat = input.format === "jpg" ? "jpeg" : input.format;
+  const transformRequest = buildImageTransformRequest({
+    format: normalizedFormat,
+    ...(input.width !== undefined ? { width: input.width } : {}),
+    ...(input.height !== undefined ? { height: input.height } : {}),
+    ...(input.width !== undefined || input.height !== undefined ? { resize: "contain" } : {}),
+  });
+  const res = await runPdfPageTransform(input.bytes, input.page, input.dpi, transformRequest);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new AppError(
+      `PDF preview rendering failed: ${errText || `status ${res.status}`}`,
+      res.status >= 400 && res.status < 500 ? res.status : 502,
+      "MEDIA_PDF_PREVIEW_FAILED",
+    );
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const rawPageCount = Number(res.headers.get("x-pdf-page-count") || "");
+  const totalPages = Number.isInteger(rawPageCount) && rawPageCount >= 1 ? rawPageCount : undefined;
+  const contentType = imageTransformOutputContentType(res, transformRequest, `image/${normalizedFormat}`)
+    || `image/${normalizedFormat}`;
+  return { bytes, contentType, totalPages };
+}
+
 export interface MediaSecurityPipelineDependencies {
   db?: SQL;
   findProject?: (ref: string) => Promise<Project | null>;
@@ -637,6 +756,14 @@ export interface MediaSecurityPipelineDependencies {
   ffprobeRunner?: typeof runFfprobeOperation;
   audioTranscodeRunner?: typeof runAudioTranscodeOperation;
   hlsRunner?: typeof runVideoHlsOperation;
+  pdfPreviewRunner?: (input: {
+    bytes: Uint8Array;
+    page: number;
+    dpi: number;
+    format: "png" | "webp" | "jpg";
+    width?: number;
+    height?: number;
+  }) => Promise<PdfPreviewResult>;
   sttRunner?: (input: {
     projectRef: string;
     bytes: Uint8Array;
@@ -960,12 +1087,34 @@ export class MediaSecurityPipelineService {
         }
 
         if (op.type === "pdf_preview") {
-          const pages = countPdfPages(downloaded.bytes);
+          const page = Math.max(1, Math.trunc(op.page ?? 1));
+          const dpi = Math.min(600, Math.max(36, Math.trunc(op.dpi ?? 150)));
+          const format: "png" | "webp" | "jpg" =
+            op.format === "png" || op.format === "jpg" || op.format === "webp"
+              ? op.format
+              : "webp";
+          const pdfRunner = this.deps.pdfPreviewRunner ?? runPdfPreviewOperation;
+          const rendered = await pdfRunner({
+            bytes: downloaded.bytes,
+            page,
+            dpi,
+            format,
+            width: op.width,
+            height: op.height,
+          });
+          const destBucket = op.target_bucket ?? job.source_bucket;
+          const destPath = op.target_path ?? `${job.source_path}.page-${page}.${format}`;
+          const target = sanitizeStorageTarget(destBucket, destPath);
+          await this.uploadObject(projectRef, target.bucket, target.path, rendered.bytes, rendered.contentType);
           outputs.push({
             operation: "pdf_preview",
-            pages,
-            page: op.page ?? 1,
-            dpi: op.dpi ?? 150,
+            bucket: target.bucket,
+            path: target.path,
+            content_type: rendered.contentType,
+            size_bytes: rendered.bytes.byteLength,
+            pages: rendered.totalPages ?? countPdfPages(downloaded.bytes),
+            page,
+            dpi,
             detected_mime: detectMagicMime(downloaded.bytes),
           });
           continue;
@@ -973,14 +1122,16 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "video_poster" || op.type === "video_transcode") {
           const ffmpegRunner = this.deps.ffmpegRunner ?? runFfmpegOperation;
-          const ffmpegBin = process.env.SUPACLOUD_FFMPEG_BIN?.trim() || "ffmpeg";
+          const ffmpegBin = resolveMediaBinary("SUPACLOUD_FFMPEG_BIN", "ffmpeg", "bin/ffmpeg");
           const rendered = await ffmpegRunner({
             sourceBytes: downloaded.bytes,
             operation: op,
             ffmpegBin,
           });
           const destBucket = op.target_bucket ?? job.source_bucket;
-          const defaultSuffix = op.type === "video_poster" ? ".poster.png" : ".transcoded.mp4";
+          const posterExt = op.format === "png" || op.format === "jpg" || op.format === "webp" ? op.format : "webp";
+          const videoExt = op.format === "webm" ? "webm" : "mp4";
+          const defaultSuffix = op.type === "video_poster" ? `.poster.${posterExt}` : `.transcoded.${videoExt}`;
           const destPath = op.target_path ?? `${job.source_path}${defaultSuffix}`;
           const target = sanitizeStorageTarget(destBucket, destPath);
           await this.uploadObject(projectRef, target.bucket, target.path, rendered.bytes, rendered.contentType);
@@ -996,7 +1147,7 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "media_probe") {
           const ffprobeRunner = this.deps.ffprobeRunner ?? runFfprobeOperation;
-          const ffprobeBin = process.env.SUPACLOUD_FFPROBE_BIN?.trim() || "ffprobe";
+          const ffprobeBin = resolveMediaBinary("SUPACLOUD_FFPROBE_BIN", "ffprobe", "bin/ffprobe");
           const probe = await ffprobeRunner({ sourceBytes: downloaded.bytes, ffprobeBin });
           outputs.push({
             operation: "media_probe",
@@ -1008,7 +1159,7 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "audio_transcode") {
           const audioRunner = this.deps.audioTranscodeRunner ?? runAudioTranscodeOperation;
-          const ffmpegBin = process.env.SUPACLOUD_FFMPEG_BIN?.trim() || "ffmpeg";
+          const ffmpegBin = resolveMediaBinary("SUPACLOUD_FFMPEG_BIN", "ffmpeg", "bin/ffmpeg");
           const rendered = await audioRunner({
             sourceBytes: downloaded.bytes,
             operation: op,
@@ -1030,7 +1181,7 @@ export class MediaSecurityPipelineService {
 
         if (op.type === "video_hls") {
           const hlsRunner = this.deps.hlsRunner ?? runVideoHlsOperation;
-          const ffmpegBin = process.env.SUPACLOUD_FFMPEG_BIN?.trim() || "ffmpeg";
+          const ffmpegBin = resolveMediaBinary("SUPACLOUD_FFMPEG_BIN", "ffmpeg", "bin/ffmpeg");
           const packaged = await hlsRunner({
             sourceBytes: downloaded.bytes,
             operation: op,

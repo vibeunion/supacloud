@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import {
     buildOfficialSupabaseArgs,
     createOfficialSupabaseEnvironment,
@@ -371,5 +373,40 @@ describe("official Supabase CLI adapter", () => {
         expect(response.isError).toBe(true);
         expect(response.content[0].text).toContain("read-only");
         expect(pushCalls).toBe(0);
+    });
+
+    test("auto-discovers local DATABASE_URL from .dev.vars for db_dump/db_pull when --db_url is omitted", async () => {
+        const workdir = mkdtempSync(join(tmpdir(), "supacloud-sb-dburl-"));
+        try {
+            const secretUrl = "postgresql://postgres:auto-secret-pass@127.0.0.1:54322/postgres";
+            writeFileSync(join(workdir, ".dev.vars"), `DATABASE_URL=${secretUrl}\n`);
+            const seenRequests: SupabaseCliArgs[] = [];
+            let invoke: (args: SupabaseCliArgs) => Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> = async () => {
+                throw new Error("not registered");
+            };
+            registerSupabaseCliTools({
+                tool(_name, _desc, _schema, callback) {
+                    invoke = callback as typeof invoke;
+                },
+            }, {
+                environment: {},
+                currentWorkingDirectory: workdir,
+                executeOfficialCli: async (req) => {
+                    seenRequests.push(req);
+                    return {
+                        exitCode: 0,
+                        stdout: "",
+                        stderr: `Dumping using ${req.db_url}`,
+                    };
+                },
+            });
+
+            const res = await invoke({ action: "db_dump", file: "dump.sql" });
+            expect(res.isError).not.toBe(true);
+            expect(seenRequests[0]?.db_url).toBe(secretUrl);
+            expect(res.content[0].text).not.toContain("auto-secret-pass");
+        } finally {
+            rmSync(workdir, { recursive: true, force: true });
+        }
     });
 });

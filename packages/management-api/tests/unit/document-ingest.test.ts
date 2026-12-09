@@ -259,4 +259,114 @@ describe("document ingest & multi-modal parsing", () => {
       skipped_chunks: 0,
     });
   });
+
+  test("DocumentIngestService populates accurate metadata.pages via pdfMetaInspector while preserving pages_estimate", async () => {
+    const streamBody = Buffer.from("BT /F1 12 Tf (Multi Page Contract) Tj ET");
+    const deflated = deflateSync(streamBody);
+    const pdfBuffer = Buffer.concat([
+      Buffer.from("%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Filter /FlateDecode /Length "),
+      Buffer.from(String(deflated.byteLength)),
+      Buffer.from(" >>\nstream\n"),
+      deflated,
+      Buffer.from("\nendstream\nendobj\n%%EOF"),
+    ]);
+
+    const service = new DocumentIngestService({
+      findProject: async (ref) => makeProject(ref),
+      pdfMetaInspector: async () => ({ pages: 7 }),
+    });
+    const parsed = await service.parse("proj-doc-ingest", {
+      filename: "contract.pdf",
+      content_base64: pdfBuffer.toString("base64"),
+    });
+    expect(parsed.format).toBe("pdf");
+    expect(parsed.metadata["pages_estimate"]).toBe(1);
+    expect(parsed.metadata["pages"]).toBe(7);
+  });
+
+  test("DocumentIngestService handles ZIP flags&0x08 data descriptors and Range fallback for oversized DOCX", async () => {
+    // Construct a proper ZIP with flags=0x08 (local compressedSize=0) + Central Directory + EOCD
+    const xmlData = Buffer.from("<w:document><w:body><w:p><w:r><w:t>Large Contract via Range</w:t></w:r></w:p></w:body></w:document>");
+    const compressedXml = deflateRawSync(xmlData);
+    const mediaPlaceholder = Buffer.alloc(64, 0xaa);
+
+    const buildEntry = (name: string, payload: Uint8Array, method: number, dataDescFlag: boolean) => {
+      const nameBuf = Buffer.from(name, "utf8");
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0);
+      lh.writeUInt16LE(20, 4);
+      lh.writeUInt16LE(dataDescFlag ? 0x08 : 0, 6);
+      lh.writeUInt16LE(method, 8);
+      lh.writeUInt32LE(dataDescFlag ? 0 : payload.byteLength, 18);
+      lh.writeUInt32LE(dataDescFlag ? 0 : xmlData.byteLength, 22);
+      lh.writeUInt16LE(nameBuf.byteLength, 26);
+      return Buffer.concat([lh, nameBuf, Buffer.from(payload)]);
+    };
+
+    const e1 = buildEntry("word/document.xml", compressedXml, 8, true);
+    const e2 = buildEntry("word/media/huge.png", mediaPlaceholder, 0, false);
+
+    const makeCd = (name: string, method: number, compLen: number, uncompLen: number, offset: number) => {
+      const nameBuf = Buffer.from(name, "utf8");
+      const cd = Buffer.alloc(46 + nameBuf.byteLength);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(method, 10);
+      cd.writeUInt32LE(compLen, 20);
+      cd.writeUInt32LE(uncompLen, 24);
+      cd.writeUInt16LE(nameBuf.byteLength, 28);
+      cd.writeUInt32LE(offset, 42);
+      nameBuf.copy(cd, 46);
+      return cd;
+    };
+
+    const cdOffset = e1.byteLength + e2.byteLength;
+    const cd1 = makeCd("word/document.xml", 8, compressedXml.byteLength, xmlData.byteLength, 0);
+    const cd2 = makeCd("word/media/huge.png", 0, mediaPlaceholder.byteLength, mediaPlaceholder.byteLength, e1.byteLength);
+    const cdAll = Buffer.concat([cd1, cd2]);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(2, 8);
+    eocd.writeUInt16LE(2, 10);
+    eocd.writeUInt32LE(cdAll.byteLength, 12);
+    eocd.writeUInt32LE(cdOffset, 16);
+    const archive = new Uint8Array(Buffer.concat([e1, e2, cdAll, eocd]));
+
+    const directEntries = documentIngestInternals.extractZipEntries(archive, (n) => n === "word/document.xml");
+    expect(directEntries.length).toBe(1);
+    expect(Buffer.from(directEntries[0]!.data).toString("utf8")).toContain("Large Contract via Range");
+
+    let rangeRequests = 0;
+    const rangeService = new DocumentIngestService({
+      findProject: async (ref) => makeProject(ref),
+      maxDocBytes: 120,
+      downloadObject: async () => ({
+        bytes: archive,
+        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      }),
+      getInternalSourceUrl: async () => "https://internal.s3.local/docs/huge.docx",
+      fetchRange: async (_input, init) => {
+        if (init?.method === "HEAD") {
+          return new Response(null, { status: 200, headers: { "Content-Length": String(archive.byteLength) } });
+        }
+        rangeRequests += 1;
+        const rangeHeader = new Headers(init?.headers).get("range") || "";
+        const match = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+        const start = Number(match?.[1] ?? 0);
+        const end = Math.min(archive.byteLength - 1, Number(match?.[2] ?? archive.byteLength - 1));
+        return new Response(archive.subarray(start, end + 1), {
+          status: 206,
+          headers: { "Content-Range": `bytes ${start}-${end}/${archive.byteLength}` },
+        });
+      },
+    });
+
+    const parsedRange = await rangeService.parse("proj-doc-ingest", {
+      bucket: "docs",
+      path: "huge.docx",
+    });
+    expect(parsedRange.format).toBe("docx");
+    expect(parsedRange.text).toBe("Large Contract via Range");
+    expect(parsedRange.metadata["extraction_mode"]).toBe("zip_range_cd");
+    expect(rangeRequests).toBe(2); // tail (with EOCD + CD) + word/document.xml only
+  });
 });

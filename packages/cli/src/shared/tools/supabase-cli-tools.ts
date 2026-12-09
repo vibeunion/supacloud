@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { optional, stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolInvocation, type ToolServer } from "../tool-server";
+import { resolveLocalDatabaseUrl } from "../local-vars";
 
 export type SupabaseCliAction =
     | "version"
@@ -531,15 +532,21 @@ async function executeOfficialAction(request: SupabaseCliArgs, runtime: Supabase
     if (request.action === "config_pull" && request.ref && runtime.projectRef && request.ref !== runtime.projectRef) {
         throw new Error("config_pull cannot target a project outside the authorized context");
     }
-    const normalizedRequest = {
+    const needsDbUrl = request.action === "db_pull" || request.action === "db_dump";
+    const resolvedDbUrl = needsDbUrl && !request.db_url
+        ? (runtime.environment.DATABASE_URL?.trim()
+            || resolveLocalDatabaseUrl(workdir, ["DATABASE_URL", "SUPACLOUD_DEV_DATABASE_URL"]))
+        : undefined;
+    const normalizedRequest: SupabaseCliArgs = {
         ...request, workdir,
+        ...(resolvedDbUrl ? { db_url: resolvedDbUrl } : {}),
         ...(request.action === "config_pull" ? { ref: request.ref ?? runtime.projectRef } : {}),
     };
     // Validate even with an injected executor so alternate transports keep the same boundary.
     buildOfficialSupabaseArgs(normalizedRequest);
     const outputPath = actionOutputPath(normalizedRequest, workdir);
     if (outputPath) mkdirSync(dirname(outputPath), { recursive: true });
-    const secrets = sensitiveValues(runtime.environment, request.db_url);
+    const secrets = sensitiveValues(runtime.environment, normalizedRequest.db_url);
     const execution = await runtime.executeOfficialCli(normalizedRequest);
 
     if (execution.exitCode === 0 && request.action === "gen_types" && outputPath) {

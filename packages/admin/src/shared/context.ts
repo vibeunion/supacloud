@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { findStoredAdminCredential, type StoredAdminProfile } from "./auth-store";
+import { findStoredAdminHost } from "./host-store";
 import { normalizeEnvironmentName } from "./global-options";
 
 export type ContextSourceKind =
@@ -333,28 +334,41 @@ function explicitEnvironmentSource(cwd: string, envFile: string): ContextSource 
 function legacyEnvironmentSource(env: NodeJS.ProcessEnv, cwd: string): ContextSource {
     const path = resolve(cwd, ".env");
     const environment = readEnvFile(path, false);
-    if (Object.keys(environment).length > 0) assertAdminFileContext(environment, path);
     const environmentName = environment.SUPACLOUD_ENV
         ? normalizeEnvironmentName(environment.SUPACLOUD_ENV)
         : "";
 
+    const rawExplicitUrl = managementApiUrlCandidate(environment);
+    const safeApiUrl = normalizeUrl(rawExplicitUrl);
     const hasExplicitDotenvManagement = Boolean(
-        normalizeUrl(managementApiUrlCandidate(environment)) && environment.SUPACLOUD_API_TOKEN?.trim(),
+        safeApiUrl && environment.SUPACLOUD_API_TOKEN?.trim(),
     );
-    if (!hasExplicitDotenvManagement) {
+    if (!hasExplicitDotenvManagement && (!rawExplicitUrl || safeApiUrl)) {
         const stored = findStoredAdminCredential(env, {
             environment: environmentName || undefined,
+            apiUrl: safeApiUrl || undefined,
             allowDefaultFallback: true,
         });
         if (stored) {
+            const safeDotenv = Object.fromEntries(
+                Object.entries(environment).filter(([key]) =>
+                    !["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY"].includes(key),
+                ),
+            );
             return {
-                environment: { ...environment, ...storedToEnv(stored.profile) },
+                environment: {
+                    ...safeDotenv,
+                    ...storedToEnv(stored.profile),
+                    ...(safeApiUrl ? { SUPACLOUD_API_URL: safeApiUrl } : {}),
+                },
                 kind: "auth_store",
                 path: stored.path,
-                environmentName,
+                environmentName: environmentName || stored.profile.environment || "",
             };
         }
     }
+
+    if (Object.keys(environment).length > 0) assertAdminFileContext(environment, path);
 
     return {
         environment,
@@ -378,6 +392,31 @@ function ambientContextSource(
         return namedEnvironmentSource(env, cwd, env.SUPACLOUD_ENV, allowMissingEnvironment);
     }
     if (hasProcessContext(env)) {
+        const rawExplicitUrl = managementApiUrlCandidate(environment);
+        const safeApiUrl = normalizeUrl(rawExplicitUrl);
+        if (
+            !environment.SUPACLOUD_API_TOKEN?.trim()
+            && !environment.SUPABASE_SERVICE_ROLE_KEY?.trim()
+            && (!rawExplicitUrl || safeApiUrl)
+        ) {
+            const stored = findStoredAdminCredential(env, {
+                apiUrl: safeApiUrl || undefined,
+                allowDefaultFallback: true,
+            });
+            if (stored) {
+                return {
+                    environment: {
+                        ...storedToEnv(stored.profile),
+                        ...environment,
+                        SUPACLOUD_API_TOKEN: stored.profile.apiToken,
+                        SUPACLOUD_API_URL: safeApiUrl || stored.profile.apiUrl,
+                    },
+                    kind: "auth_store",
+                    path: stored.path,
+                    environmentName: stored.profile.environment || "",
+                };
+            }
+        }
         return processContextSource(environment, "");
     }
     return legacyEnvironmentSource(env, cwd);
@@ -428,21 +467,49 @@ export function resolveSupaCloudContext(
 ): ResolvedContext {
     const source = contextSource(env, cwd, selection);
     const adminCore = sourceAdminCore(source.environment);
-    const host = source.environment.SUPACLOUD_HOST || hostFromUrl(adminCore.apiUrl || adminCore.supabaseUrl);
+    let host = source.environment.SUPACLOUD_HOST || hostFromUrl(adminCore.apiUrl || adminCore.supabaseUrl);
+    let ssh = resolvedSshContext(source.environment);
+    let resolvedKind = source.kind;
+    let resolvedPath = source.path;
+    let resolvedEnvironment = source.environmentName;
+
+    if (!selection.envFile && !source.environment.SUPACLOUD_HOST && !ssh.sshHostFingerprint) {
+        const storedHost = findStoredAdminHost(env, {
+            environment: resolvedEnvironment || selection.environmentName || undefined,
+            allowDefaultFallback: true,
+        });
+        if (storedHost) {
+            host = storedHost.profile.host;
+            ssh = {
+                sshUser: storedHost.profile.sshUser,
+                sshPort: storedHost.profile.sshPort,
+                sshKey: storedHost.profile.sshKey || ssh.sshKey,
+                sshPass: ssh.sshPass,
+                sshHostFingerprint: storedHost.profile.sshHostFingerprint,
+            };
+            if (!resolvedEnvironment && storedHost.profile.environment) {
+                resolvedEnvironment = storedHost.profile.environment;
+            }
+            if (resolvedKind === "none") {
+                resolvedKind = "auth_store";
+                resolvedPath = storedHost.path;
+            }
+        }
+    }
 
     return {
         host,
-        ...resolvedSshContext(source.environment),
+        ...ssh,
         apiUrl: adminCore.apiUrl,
         apiToken: adminCore.apiToken,
         projectRef: adminCore.projectRef,
         readOnly: env.SUPACLOUD_READ_ONLY === "true"
             || source.environment.SUPACLOUD_READ_ONLY === "true",
-        environment: source.environmentName,
-        production: source.environmentName === "production",
+        environment: resolvedEnvironment,
+        production: resolvedEnvironment === "production",
         inferredSupabaseUrl: adminCore.supabaseUrl,
         inferredServiceRoleKey: source.environment.SUPABASE_SERVICE_ROLE_KEY || "",
-        source: source.kind,
-        sourcePath: source.path,
+        source: resolvedKind,
+        sourcePath: resolvedPath,
     };
 }

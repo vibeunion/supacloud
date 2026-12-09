@@ -5,17 +5,17 @@
  * refuses the connection, uses this process. It is not a child of the Management
  * API and it is not a standby database. PostgreSQL remains the metadata store.
  */
-import { Elysia } from "elysia";
+import { Elysia, type AnyElysia } from "elysia";
 import { config } from "./config";
 import { storageCompatRoutes } from "./routes/storage-compat";
 
 const hostname = process.env.STORAGE_DATA_PLANE_HOST || "127.0.0.1";
 
-export function createStorageDataPlaneApp() {
+export function createStorageDataPlaneApp(): AnyElysia {
     return new Elysia()
         .get("/health", () => ({ status: "ok", role: "storage-data-plane" }))
         .use(storageCompatRoutes)
-        .group("/storage/v1", (group) => group.use(storageCompatRoutes));
+        .group("/storage/v1", (group) => group.use(storageCompatRoutes)) as unknown as AnyElysia;
 }
 
 export function startStorageDataPlane(): void {

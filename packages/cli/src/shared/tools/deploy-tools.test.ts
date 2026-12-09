@@ -662,4 +662,151 @@ describe("current deployment only", () => {
         expect(api.requests).toContain("GET /v1/projects/test-ref/endpoint/projection");
         expect(api.requests).toContain("GET /v1/projects/test-ref/api-keys");
     });
+
+    test("--create-site creates a frontend deployment automatically when none exists", async () => {
+        const directory = await workspace({
+            frontend: { root: ".", outputDirectory: "dist" },
+        });
+        await writeFile(join(directory, "package.json"), JSON.stringify({ name: "starter-web" }));
+        const archive = await createFrontendArchive(join(directory, "dist"));
+        const releaseSpec = {
+            schema: "supacloud.frontend-release.v2",
+            project_ref: "test-ref",
+            deployment_id: "web",
+            release_id: archive.sha256,
+            sha256: archive.sha256,
+            tree_sha256: archive.treeSha256,
+            size_bytes: archive.archiveBytes,
+            file_count: archive.fileCount,
+            created_at: "2026-10-14T00:00:00.000Z",
+            kind: "prebuilt_static",
+            archive_format: "tar.zst",
+        };
+        await archive.cleanup();
+
+        let createdSite = false;
+        let activated = false;
+        let activationId = "";
+        const api = server((request) => {
+            const path = new URL(request.url).pathname;
+            const base = "/v1/projects/test-ref/frontend/deployments/web";
+            if (path.endsWith("/protocol")) return Response.json(protocol);
+            if (request.method === "GET" && path === "/v1/projects/test-ref/frontend/deployments") {
+                return Response.json(createdSite ? [{ id: "web", name: "starter-web", framework: "static", output_dir: "dist" }] : []);
+            }
+            if (request.method === "POST" && path === "/v1/projects/test-ref/frontend/deployments") {
+                createdSite = true;
+                return Response.json({ id: "web", name: "starter-web", framework: "static", output_dir: "dist" }, { status: 201 });
+            }
+            if (request.method === "GET" && path === `${base}/active-release`) {
+                return Response.json({
+                    project_ref: "test-ref",
+                    deployment_id: "web",
+                    active_release_id: activated ? releaseSpec.release_id : null,
+                    active_activation_id: activated ? activationId : null,
+                    releases: activated ? [releaseSpec] : [],
+                    next_cursor: null,
+                });
+            }
+            if (path === `${base}/releases` && request.method === "POST") {
+                return Response.json({ project_ref: "test-ref", deployment_id: "web", release: releaseSpec }, { status: 201 });
+            }
+            if (path === `${base}/releases/${releaseSpec.release_id}` && request.method === "GET") {
+                return Response.json({ project_ref: "test-ref", deployment_id: "web", release: releaseSpec });
+            }
+            if (path === `${base}/releases/${releaseSpec.release_id}/activate` && request.method === "POST") {
+                const body = request.json().then((payload) => {
+                    const parsed = payload as { mutation_id: string };
+                    activated = true;
+                    activationId = parsed.mutation_id;
+                    return {
+                        project_ref: "test-ref",
+                        deployment_id: "web",
+                        active_release_id: releaseSpec.release_id,
+                        activation_id: parsed.mutation_id,
+                        release: releaseSpec,
+                        mutation: { mutation_id: parsed.mutation_id, status: "succeeded", replayed: false },
+                    };
+                });
+                return body.then((res) => Response.json(res));
+            }
+            return Response.json({ code: "UNEXPECTED_REQUEST" }, { status: 404 });
+        });
+
+        await expect(deploy(api.http, directory).run({ skip_build: true })).rejects.toThrow("--create-site");
+        const createdRes = await deploy(api.http, directory).run({ skip_build: true, create_site: true });
+        expect(createdRes.isError).not.toBe(true);
+        expect(api.requests).toContain("POST /v1/projects/test-ref/frontend/deployments");
+    });
+
+    test("defaults frontend deploy environment to test when no default_environment or --env is set", async () => {
+        const directory = await workspace({
+            frontend: { root: ".", outputDirectory: "dist" },
+        });
+        const archive = await createFrontendArchive(join(directory, "dist"));
+        const releaseSpec = {
+            schema: "supacloud.frontend-release.v2",
+            project_ref: "test-ref",
+            deployment_id: "web",
+            release_id: archive.sha256,
+            sha256: archive.sha256,
+            tree_sha256: archive.treeSha256,
+            size_bytes: archive.archiveBytes,
+            file_count: archive.fileCount,
+            created_at: "2026-10-14T00:00:00.000Z",
+            kind: "prebuilt_static",
+            archive_format: "tar.zst",
+        };
+        await archive.cleanup();
+
+        let activated = false;
+        let activationId = "";
+        const base = "/v1/projects/test-ref/frontend/deployments/web";
+        const api = server(async (request) => {
+            const path = new URL(request.url).pathname;
+            if (path.endsWith("/protocol")) return Response.json(protocol);
+            if (request.method === "GET" && path === "/v1/projects/test-ref/frontend/deployments") {
+                return Response.json([{ id: "web", name: "web", framework: "static", output_dir: "dist" }]);
+            }
+            if (request.method === "GET" && path === `${base}/active-release`) {
+                return Response.json({
+                    project_ref: "test-ref",
+                    deployment_id: "web",
+                    active_release_id: activated ? releaseSpec.release_id : null,
+                    active_activation_id: activated ? activationId : null,
+                    releases: activated ? [releaseSpec] : [],
+                    next_cursor: null,
+                });
+            }
+            if (path === `${base}/releases` && request.method === "POST") {
+                return Response.json({ project_ref: "test-ref", deployment_id: "web", release: releaseSpec }, { status: 201 });
+            }
+            if (path === `${base}/releases/${releaseSpec.release_id}` && request.method === "GET") {
+                return Response.json({ project_ref: "test-ref", deployment_id: "web", release: releaseSpec });
+            }
+            if (path === `${base}/releases/${releaseSpec.release_id}/activate` && request.method === "POST") {
+                const body = await request.json() as { mutation_id: string };
+                activated = true;
+                activationId = body.mutation_id;
+                return Response.json({
+                    project_ref: "test-ref",
+                    deployment_id: "web",
+                    active_release_id: releaseSpec.release_id,
+                    activation_id: body.mutation_id,
+                    release: releaseSpec,
+                    mutation: { mutation_id: body.mutation_id, status: "succeeded", replayed: false },
+                });
+            }
+            return Response.json({ code: "UNEXPECTED_REQUEST" }, { status: 404 });
+        });
+
+        let callback: ToolInvocation | undefined;
+        registerDeployTools({
+            tool(_name, _description, _shape, handler) { callback = handler; },
+        }, api.http, { cwd: directory, projectRef: "test-ref", environment: "" });
+
+        const res = await callback!({ skip_build: true });
+        expect(res.isError).not.toBe(true);
+        expect(api.requests).toContain("GET /v1/projects/test-ref/environments/test/deployments/protocol");
+    });
 });

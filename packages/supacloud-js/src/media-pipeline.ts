@@ -18,6 +18,8 @@ export interface SupaCloudMediaPipelineOperation {
   target_path?: string;
   page?: number;
   dpi?: number;
+  width?: number;
+  height?: number;
   timestamp_sec?: number;
   format?: "mp4" | "webm" | "webp" | "png" | "jpg";
   audio_format?: "mp3" | "aac" | "opus" | "wav";

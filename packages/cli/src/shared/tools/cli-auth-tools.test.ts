@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAuthStore } from "../auth-store";
+import { readAuthStore, saveAuthProfile } from "../auth-store";
 import { resolveSupaCloudContext } from "../context";
 import type { ToolSchema } from "../schema";
-import { registerCliAuthTools, type CliAuthToolOptions } from "./cli-auth-tools";
+import { normalizeLoginUrlInput, registerCliAuthTools, type CliAuthToolOptions } from "./cli-auth-tools";
 
 const servers: Array<{ stop(closeActiveConnections?: boolean): void }> = [];
 const tempDirs: string[] = [];
@@ -395,5 +395,131 @@ describe("cli auth tools (login, logout, whoami, link)", () => {
             section: "logs",
             opened: false,
         });
+    });
+
+    test("normalizes URL inputs, falls back to token prompt on 404, auto-links on confirm, and keeps JSONC comments", async () => {
+        expect(normalizeLoginUrlInput("studio.example.com")).toBe("https://studio.example.com");
+        expect(normalizeLoginUrlInput("https://studio.example.com/project/abc123?tab=sql")).toBe("https://studio.example.com");
+        expect(normalizeLoginUrlInput("127.0.0.1:9090/dashboard")).toBe("http://127.0.0.1:9090");
+        expect(normalizeLoginUrlInput("https://user:pass@studio.example.com")).toBe("");
+        expect(normalizeLoginUrlInput("http://studio.example.com")).toBe("");
+
+        const workspace = tempDir("supacloud-fallback-ws-");
+        const configDir = tempDir("supacloud-fallback-cfg-");
+        writeFileSync(join(workspace, "package.json"), "{}\n");
+        const jsoncPath = join(workspace, "supacloud.jsonc");
+        writeFileSync(jsoncPath, "{\n  // Keep this JSONC team header\n  \"vars\": { \"VITE_APP\": \"demo\" },\n}\n");
+
+        const server = Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            async fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === "/health") return Response.json({ status: "ok" });
+                if (url.pathname === "/auth/cli/device") return new Response("Not Found", { status: 404 });
+                if (url.pathname === "/auth/cli/session") {
+                    const auth = request.headers.get("authorization");
+                    if (auth === "Bearer fallback-admin-token") {
+                        return Response.json({
+                            authenticated: true,
+                            kind: "api_token",
+                            username: "ops",
+                            scope: "admin",
+                            project_ref: null,
+                        });
+                    }
+                    return Response.json({ authenticated: false }, { status: 401 });
+                }
+                if (url.pathname === "/v1/projects") {
+                    return Response.json([{ ref: "proj_autolink", name: "Auto App" }]);
+                }
+                if (url.pathname === "/v1/projects/proj_autolink/health") {
+                    return Response.json({ status: "healthy" });
+                }
+                return new Response("Not found", { status: 404 });
+            },
+        });
+        servers.push(server);
+
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+        const prompts: string[] = [];
+        const confirms: string[] = [];
+        const tools = captureAuthTools({
+            cwd: workspace,
+            env,
+            activeContext: resolveSupaCloudContext(env, workspace),
+            promptText: async (q) => {
+                prompts.push(q);
+                return "fallback-admin-token\n";
+            },
+            confirmPrompt: async (q) => {
+                confirms.push(q);
+                return true;
+            },
+        });
+
+        const res = await tools.get("login")!({ url: `127.0.0.1:${server.port}/projects`, device: true });
+        expect(res.isError).not.toBe(true);
+        expect(prompts.length).toBe(1);
+        expect(confirms.length).toBe(1);
+        expect(res.content[0].text).toContain("Linked project config");
+        const jsoncAfter = readFileSync(jsoncPath, "utf8");
+        expect(jsoncAfter).toContain("// Keep this JSONC team header");
+        expect(jsoncAfter).toContain("proj_autolink");
+        expect(readAuthStore(env).profiles.default?.apiToken).toBe("fallback-admin-token");
+    });
+
+    test("link --pull-env pulls non-secret public variables into .env.local without leaking service role keys", async () => {
+        const workspace = tempDir("supacloud-auth-link-pull-");
+        const configDir = tempDir("supacloud-auth-link-cfg-");
+        writeFileSync(join(workspace, "package.json"), JSON.stringify({
+            name: "web-client",
+            dependencies: { vite: "^7.0.0" },
+        }));
+
+        const server = Bun.serve({
+            port: 0,
+            fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === "/v1/projects/proj_pull/health") {
+                    return Response.json({ status: "healthy" });
+                }
+                if (url.pathname === "/v1/projects/proj_pull/endpoint/projection") {
+                    return Response.json({ endpoints: { api: { origin: "https://proj_pull.api.example.com" } } });
+                }
+                if (url.pathname === "/v1/projects/proj_pull/api-keys") {
+                    return Response.json([
+                        { name: "anon", api_key: "anon-public-from-link" },
+                        { name: "service_role", api_key: "super-secret-do-not-write" },
+                    ]);
+                }
+                return new Response("Not found", { status: 404 });
+            },
+        });
+        servers.push(server);
+
+        const apiUrl = `http://127.0.0.1:${server.port}`;
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+        saveAuthProfile("default", {
+            apiUrl,
+            apiToken: "sc_cli_link_token",
+            scope: "project",
+            projectRef: "proj_pull",
+            updatedAt: new Date().toISOString(),
+        }, env);
+
+        const tools = captureAuthTools({
+            cwd: workspace,
+            env,
+            activeContext: resolveSupaCloudContext(env, workspace),
+        });
+        const res = await tools.get("link")!({ ref: "proj_pull", url: apiUrl, pull_env: true });
+        expect(res.isError).not.toBe(true);
+        const envLocal = readFileSync(join(workspace, ".env.local"), "utf8");
+        expect(envLocal).toContain("SUPABASE_URL=https://proj_pull.api.example.com");
+        expect(envLocal).toContain("VITE_SUPABASE_URL=https://proj_pull.api.example.com");
+        expect(envLocal).toContain("VITE_SUPABASE_ANON_KEY=anon-public-from-link");
+        expect(envLocal).not.toContain("super-secret-do-not-write");
+        expect(envLocal).not.toContain("sc_cli_link_token");
     });
 });

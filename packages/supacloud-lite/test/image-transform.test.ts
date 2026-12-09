@@ -280,6 +280,56 @@ describe('storage image transforms', () => {
     }))
     expect(result.ok).toBe(true)
   })
+
+  test('supports maxWidth without upscaling smaller images and validates PDF/video render routes', async () => {
+    const downscaled = await transformImage(sourcePng, parseOptions('maxWidth=2&format=webp'))
+    expectSuccess(downscaled, 'image/webp')
+    expect((await new Bun.Image(downscaled.bytes).metadata()).width).toBe(2)
+
+    const notUpscaled = await transformImage(sourcePng, parseOptions('maxWidth=100&format=png'))
+    expectSuccess(notUpscaled, 'image/png')
+    expect((await new Bun.Image(notUpscaled.bytes).metadata()).width).toBe(4)
+
+    const backend = await createLiteBackend({
+      jwtSecret: 'x'.repeat(64),
+      vaultKey: 'y'.repeat(64),
+      buckets: [{ id: 'pub', public: true, fileSizeLimit: null, allowedMimeTypes: null }],
+    })
+    try {
+      const supabase = createClient('http://local', backend.serviceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+        global: { fetch: backend.fetch },
+      })
+      await supabase.storage.from('pub').upload('pixel.png', sourcePng, {
+        contentType: 'image/png',
+      })
+
+      const wrongPdf = await backend.fetch(new Request('http://local/storage/v1/render/pdf/public/pub/pixel.png?page=1'))
+      expect(wrongPdf.status).toBe(400)
+
+      const wrongVideo = await backend.fetch(new Request('http://local/storage/v1/render/video/meta/public/pub/pixel.png'))
+      expect(wrongVideo.status).toBe(400)
+
+      const fakePdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34])
+      await supabase.storage.from('pub').upload('doc.pdf', new Blob([fakePdf], { type: 'application/pdf' }), {
+        contentType: 'application/pdf',
+      })
+      const pdfMetaRes = await backend.fetch(new Request('http://local/storage/v1/render/pdf/meta/public/pub/doc.pdf'))
+      expect([200, 422]).toContain(pdfMetaRes.status)
+
+      const badPage = await backend.fetch(new Request('http://local/storage/v1/render/pdf/public/pub/doc.pdf?page=0'))
+      expect(badPage.status).toBe(400)
+
+      const fakeVideo = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+      await supabase.storage.from('pub').upload('clip.mp4', new Blob([fakeVideo], { type: 'video/mp4' }), {
+        contentType: 'video/mp4',
+      })
+      const badSecond = await backend.fetch(new Request('http://local/storage/v1/render/video/frame/public/pub/clip.mp4?second=-1'))
+      expect(badSecond.status).toBe(400)
+    } finally {
+      await backend.close()
+    }
+  })
 })
 
 class CountingBlobDriver implements StorageDriver {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { Socket } from "node:net";
 import {
@@ -363,5 +363,155 @@ describe("StoragePostprocessService", () => {
 
     const afterRelease = await service.isObjectQuarantined("proj-1", "uploads", "fake.png");
     expect(afterRelease.quarantined).toBe(false);
+  });
+
+  it("blocks stale sidecars when the latest job is pending, quarantined, or version-mismatched", async () => {
+    expect(sidecarObjectPath("avatars", "user-1.png", "webp", "v2/rc1")).toBe("avatars/user-1.png.v2_rc1.webp");
+
+    let latestRow: Record<string, unknown> = {
+      sidecars: [{ format: "webp", bucket_id: SIDECAR_BUCKET, path: "avatars/user-1.png.v1.webp", content_type: "image/webp", size_bytes: 12 }],
+      object_version: "v1",
+      status: "completed",
+      security_status: "clean",
+    };
+
+    const mockDb = ((strings: TemplateStringsArray) => {
+      const q = strings.join(" ");
+      if (q.includes("SELECT sidecars")) {
+        return Promise.resolve([latestRow]);
+      }
+      return Promise.resolve([]);
+    }) as unknown as import("bun").SQL;
+
+    const service = new StoragePostprocessService({
+      db: mockDb,
+      getProjectConfig: async () => ({
+        storage_postprocess: { enabled: true, generate_sidecars: ["webp"] },
+      }),
+    });
+
+    const hit = await service.resolveReadySidecar("proj-1", "avatars", "user-1.png", "image/webp", "v1");
+    expect(hit?.sidecarPath).toBe("avatars/user-1.png.v1.webp");
+
+    const mismatched = await service.resolveReadySidecar("proj-1", "avatars", "user-1.png", "image/webp", "v2");
+    expect(mismatched).toBeNull();
+
+    latestRow = { ...latestRow, status: "pending", security_status: "pending" };
+    expect(await service.resolveReadySidecar("proj-1", "avatars", "user-1.png", "image/webp", "v1")).toBeNull();
+
+    latestRow = { ...latestRow, status: "quarantined", security_status: "quarantined" };
+    expect(await service.resolveReadySidecar("proj-1", "avatars", "user-1.png", "image/webp", "v1")).toBeNull();
+  });
+
+  it("extracts PDF page count and cover.webp sidecar in a single transform hop", async () => {
+    const pdfBytes = new Uint8Array(Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n"));
+    const webpCover = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x0c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const uploads: Array<{ bucket: string; path: string; contentType: string; bytes: Uint8Array }> = [];
+    const fetchCalls: string[] = [];
+
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      fetchCalls.push(url);
+      return new Response(webpCover, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/webp",
+          "X-PDF-Page-Count": "9",
+        },
+      });
+    });
+
+    const mockDb = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const q = strings.join("?");
+      if (q.includes("UPDATE storage_postprocess_jobs")) {
+        return Promise.resolve([{
+          id: "job-pdf-1",
+          project_ref: "proj-pdf",
+          bucket_id: "docs",
+          object_path: "manual.pdf",
+          object_version: "v-pdf-1",
+          status: "completed",
+          security_status: "clean",
+          declared_mime: "application/pdf",
+          detected_mime: values[0],
+          sha256: values[1],
+          size_bytes: values[2],
+          scan_result: JSON.parse(String(values[3])),
+          sidecars: JSON.parse(String(values[4])),
+          media_metadata: JSON.parse(String(values[5])),
+          artifact_ids: JSON.parse(String(values[6])),
+          attempts: 1,
+          max_attempts: 3,
+          last_error: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+          completed_at: "2026-01-01T00:00:00Z",
+        }]);
+      }
+      return Promise.resolve([]);
+    }) as unknown as import("bun").SQL;
+
+    try {
+      const service = new StoragePostprocessService({
+        db: mockDb,
+        getProjectConfig: async () => ({
+          storage_postprocess: {
+            enabled: true,
+            extract_media_metadata: true,
+            extract_pdf_cover: true,
+            generate_sidecars: [],
+          },
+        }),
+        downloadObject: async () => pdfBytes,
+        uploadObject: async (_ref, bucket, path, data, contentType) => {
+          uploads.push({ bucket, path, contentType, bytes: data });
+          return true;
+        },
+        processImage: async () => {
+          throw new Error("Should not re-encode already WebP cover sidecar");
+        },
+      });
+
+      const result = await service.processJob({
+        id: "job-pdf-1",
+        project_ref: "proj-pdf",
+        bucket_id: "docs",
+        object_path: "manual.pdf",
+        object_version: "v-pdf-1",
+        status: "processing",
+        security_status: "pending",
+        declared_mime: "application/pdf",
+        detected_mime: null,
+        sha256: null,
+        size_bytes: null,
+        scan_result: {},
+        sidecars: [],
+        media_metadata: {},
+        artifact_ids: [],
+        attempts: 1,
+        max_attempts: 3,
+        last_error: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+        completed_at: null,
+      });
+
+      expect(fetchCalls.length).toBe(1);
+      expect(fetchCalls[0]).toContain("/media/pdf/page/1");
+      expect(result.media_metadata).toEqual({ kind: "pdf", pages: 9 });
+      expect(uploads.length).toBe(1);
+      expect(uploads[0]).toMatchObject({
+        bucket: SIDECAR_BUCKET,
+        path: "docs/manual.pdf.v-pdf-1.cover.webp",
+        contentType: "image/webp",
+      });
+      expect(result.sidecars[0]).toMatchObject({
+        format: "cover.webp",
+        content_type: "image/webp",
+        size_bytes: webpCover.byteLength,
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

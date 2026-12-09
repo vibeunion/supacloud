@@ -107,6 +107,7 @@ export const deployToolSchema = {
     skip_build: optional(Type.Boolean(), "Use an existing output directory without building"),
     assets_only: optional(Type.Boolean(), "Publish only configured static assets; leave backend Functions, schedules and migrations unchanged"),
     backend: optional(Type.Boolean(), "Publish the application backend independently; do not build or activate frontend assets"),
+    create_site: optional(Type.Boolean(), "Automatically create a frontend deployment if none exists for the project"),
     status: optional(Type.String({ format: "uuid" }), "Read a backend deployment status without publishing"),
     format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
 };
@@ -367,7 +368,7 @@ function selectDeployment(
     }
     const ids = deployments.map((deployment) => deployment.id).sort().join(", ");
     throw new Error(deployments.length === 0
-        ? "No frontend deployments exist for this project"
+        ? "No frontend deployments exist for this project. Re-run with --create-site (or create one in Studio)."
         : `Multiple frontend deployments found (${ids}). Set frontend.id in supacloud.json or pass --id`);
 }
 
@@ -633,6 +634,7 @@ async function publishConfiguredFrontend(
     skipBuild: boolean,
     json: boolean,
     environmentVariables?: Readonly<Record<string, string>>,
+    createSite = false,
 ): Promise<ToolResponse> {
     const projectDirectory = target.root;
     const targetState = await lstat(projectDirectory).catch(() => null);
@@ -642,9 +644,23 @@ async function publishConfiguredFrontend(
     const requestedId = target.config.id;
     const listResponse = await http.get(`/v1/projects/${encodeURIComponent(projectRef)}/frontend/deployments`);
     if (!listResponse.ok) throw new Error(`Failed to list frontend deployments (HTTP ${listResponse.status})`);
-    const selected = selectDeployment(
-        deploymentList(listResponse.data), requestedId, await packageName(projectDirectory), target.config.name,
-    );
+    const deployments = deploymentList(listResponse.data);
+    const pkgName = await packageName(projectDirectory);
+    let selected: FrontendDeployment;
+    if (deployments.length === 0 && createSite && !requestedId) {
+        const created = await http.post(`/v1/projects/${encodeURIComponent(projectRef)}/frontend/deployments`, {
+            name: target.config.name || pkgName || basename(projectDirectory) || "web",
+            framework: target.config.framework || "static",
+            ...(target.config.buildCommand ? { build_command: target.config.buildCommand } : {}),
+            ...(target.config.outputDirectory ? { output_dir: target.config.outputDirectory } : {}),
+        });
+        if (!created.ok) {
+            throw new Error(`Failed to create frontend deployment (HTTP ${created.status})`);
+        }
+        selected = frontendDeployment(created.data);
+    } else {
+        selected = selectDeployment(deployments, requestedId, pkgName, target.config.name);
+    }
     const configuredBuildCommand = String(target.config.buildCommand || selected.buildCommand || "").trim();
     const buildCommand = configuredBuildCommand || (skipBuild ? "" : await defaultBuildCommand(projectDirectory, configRoot));
     const configuredOutput = String(target.config.outputDirectory || "").trim();
@@ -829,8 +845,7 @@ export function registerDeployTools(
             if (args.assets_only === true && args.backend === true) throw new Error("Choose either frontend assets or backend deployment");
             if (typeof args.status === "string") {
                 if (args.assets_only === true || args.backend === true) throw new Error("Status cannot be combined with publishing options");
-                const environmentId = options.environment?.trim() || options.application?.environmentId?.trim();
-                if (!environmentId) throw new Error("Deployment status requires --env <name> (or default_environment in supacloud.json)");
+                const environmentId = options.environment?.trim() || options.application?.environmentId?.trim() || "test";
                 return readProjectDeploymentStatus(http, projectRef, environmentId, args.status);
             }
             const configRoot = await findDeployConfigRoot(invocationDirectory, options.environment ?? undefined);
@@ -848,14 +863,15 @@ export function registerDeployTools(
                 if (!target) {
                     throw new Error("Static asset deployment requires a frontend configuration in supacloud.json");
                 }
-                const environmentId = options.environment?.trim() || application?.environmentId?.trim();
-                if (!environmentId || !Value.Check(ApplicationIdSchema, environmentId)) {
+                const environmentId = options.environment?.trim() || application?.environmentId?.trim() || "test";
+                if (!Value.Check(ApplicationIdSchema, environmentId)) {
                     throw new Error("Static asset deployment requires --env <name> (or default_environment in supacloud.json)");
                 }
                 await requireProjectDeploymentProtocol(http, projectRef, environmentId);
                 return publishConfiguredFrontend(
                     http, projectRef, configRoot, target,
                     args.skip_build === true, args.format === "json", options.environmentVariables,
+                    args.create_site === true,
                 );
             }
             if (legacyManifest) {

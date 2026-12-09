@@ -11,6 +11,7 @@ import {
   hybridSearchService,
   type IndexSearchDocumentInput,
 } from "./hybrid-search.service";
+import { runPdfMetaTransform } from "./image-transform.service";
 import { detectMagicMime } from "./media-security-pipeline.service";
 import { StorageService } from "./storage.service";
 import { AppError, NotFoundError, ValidationError } from "../utils/errors";
@@ -64,8 +65,16 @@ export interface IngestDocumentResult extends ParsedDocumentResult {
   skipped_chunks: number;
 }
 
-const DEFAULT_MAX_DOC_BYTES = 32 * 1024 * 1024;
-const DEFAULT_MAX_ZIP_EXPANDED_BYTES = 20 * 1024 * 1024;
+const configuredMaxDocBytes = Number(process.env.SUPACLOUD_DOCUMENT_INGEST_MAX_BYTES);
+const DEFAULT_MAX_DOC_BYTES =
+  Number.isSafeInteger(configuredMaxDocBytes) && configuredMaxDocBytes >= 1024 * 1024
+    ? Math.min(512 * 1024 * 1024, configuredMaxDocBytes)
+    : 128 * 1024 * 1024;
+const configuredMaxExpandedZipBytes = Number(process.env.SUPACLOUD_DOCUMENT_INGEST_MAX_EXPANDED_BYTES);
+const DEFAULT_MAX_ZIP_EXPANDED_BYTES =
+  Number.isSafeInteger(configuredMaxExpandedZipBytes) && configuredMaxExpandedZipBytes >= 1024 * 1024
+    ? Math.min(256 * 1024 * 1024, configuredMaxExpandedZipBytes)
+    : 64 * 1024 * 1024;
 
 function decodeXmlEntities(text: string): string {
   return text
@@ -102,15 +111,144 @@ interface ZipArchiveEntry {
   data: Uint8Array;
 }
 
+interface ZipCentralDirectoryEntry {
+  name: string;
+  method: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localHeaderOffset: number;
+}
+
+function findZipEocdOffset(zipBytes: Uint8Array): number {
+  const minOffset = Math.max(0, zipBytes.byteLength - 65_557);
+  for (let i = zipBytes.byteLength - 22; i >= minOffset; i -= 1) {
+    if (
+      zipBytes[i] === 0x50
+      && zipBytes[i + 1] === 0x4b
+      && zipBytes[i + 2] === 0x05
+      && zipBytes[i + 3] === 0x06
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function parseZipCentralDirectoryEntries(
+  cdBytes: Uint8Array,
+  cdOffsetBase = 0,
+): ZipCentralDirectoryEntry[] {
+  const entries: ZipCentralDirectoryEntry[] = [];
+  let cursor = 0;
+  while (cursor + 46 <= cdBytes.byteLength) {
+    if (
+      cdBytes[cursor] !== 0x50
+      || cdBytes[cursor + 1] !== 0x4b
+      || cdBytes[cursor + 2] !== 0x01
+      || cdBytes[cursor + 3] !== 0x02
+    ) {
+      break;
+    }
+    const method = readZipUint16LE(cdBytes, cursor + 10);
+    const compressedSize = readZipUint32LE(cdBytes, cursor + 20);
+    const uncompressedSize = readZipUint32LE(cdBytes, cursor + 24);
+    const nameLen = readZipUint16LE(cdBytes, cursor + 28);
+    const extraLen = readZipUint16LE(cdBytes, cursor + 30);
+    const commentLen = readZipUint16LE(cdBytes, cursor + 32);
+    const localHeaderOffset = readZipUint32LE(cdBytes, cursor + 42);
+    const nameStart = cursor + 46;
+    const nextCursor = nameStart + nameLen + extraLen + commentLen;
+    if (nextCursor > cdBytes.byteLength) break;
+    const name = Buffer.from(cdBytes.subarray(nameStart, nameStart + nameLen)).toString("utf8");
+    if (localHeaderOffset >= cdOffsetBase || cdOffsetBase === 0) {
+      entries.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
+    }
+    cursor = nextCursor;
+  }
+  return entries;
+}
+
+function inflateZipSlice(
+  entryName: string,
+  method: number,
+  rawSlice: Uint8Array,
+  remainingBudget: number,
+): Uint8Array {
+  if (method === 0) return rawSlice;
+  if (method === 8) {
+    try {
+      return new Uint8Array(inflateRawSync(rawSlice, { maxOutputLength: remainingBudget }));
+    } catch (err: unknown) {
+      throw new AppError(
+        `Failed to inflate OOXML entry '${entryName}': ${err instanceof Error ? err.message : String(err)}`,
+        422,
+        "DOCUMENT_ARCHIVE_CORRUPT",
+      );
+    }
+  }
+  return new Uint8Array();
+}
+
 export function extractZipEntries(
   zipBytes: Uint8Array,
   pathFilter: (entryName: string) => boolean,
   maxExpandedBytes = DEFAULT_MAX_ZIP_EXPANDED_BYTES,
 ): ZipArchiveEntry[] {
   const entries: ZipArchiveEntry[] = [];
-  let cursor = 0;
   let totalExpanded = 0;
 
+  // Prefer Central Directory via EOCD so Word/PowerPoint flags&0x08 data descriptors work accurately and large embedded media is skipped in O(1).
+  const eocdOffset = findZipEocdOffset(zipBytes);
+  if (eocdOffset >= 0 && eocdOffset + 22 <= zipBytes.byteLength) {
+    const cdSize = readZipUint32LE(zipBytes, eocdOffset + 12);
+    const cdOffset = readZipUint32LE(zipBytes, eocdOffset + 16);
+    if (cdOffset + cdSize <= eocdOffset) {
+      const cdEntries = parseZipCentralDirectoryEntries(zipBytes.subarray(cdOffset, cdOffset + cdSize));
+      for (const cd of cdEntries) {
+        if (!pathFilter(cd.name)) continue;
+        if (cd.uncompressedSize > maxExpandedBytes || totalExpanded + cd.uncompressedSize > maxExpandedBytes) {
+          throw new AppError(
+            `Document ZIP expansion exceeds limit (${maxExpandedBytes} bytes)`,
+            422,
+            "DOCUMENT_ZIP_BOMB_DETECTED",
+          );
+        }
+        const lh = cd.localHeaderOffset;
+        if (lh + 30 > zipBytes.byteLength) continue;
+        if (
+          zipBytes[lh] !== 0x50
+          || zipBytes[lh + 1] !== 0x4b
+          || zipBytes[lh + 2] !== 0x03
+          || zipBytes[lh + 3] !== 0x04
+        ) {
+          continue;
+        }
+        const nameLen = readZipUint16LE(zipBytes, lh + 26);
+        const extraLen = readZipUint16LE(zipBytes, lh + 28);
+        const dataStart = lh + 30 + nameLen + extraLen;
+        const dataEnd = dataStart + cd.compressedSize;
+        if (dataEnd > zipBytes.byteLength) continue;
+        const inflated = inflateZipSlice(
+          cd.name,
+          cd.method,
+          zipBytes.subarray(dataStart, dataEnd),
+          maxExpandedBytes - totalExpanded,
+        );
+        totalExpanded += inflated.byteLength;
+        if (totalExpanded > maxExpandedBytes) {
+          throw new AppError(
+            `Document ZIP expansion exceeds limit (${maxExpandedBytes} bytes)`,
+            422,
+            "DOCUMENT_ZIP_BOMB_DETECTED",
+          );
+        }
+        entries.push({ name: cd.name, data: inflated });
+      }
+      return entries;
+    }
+  }
+
+  let cursor = 0;
   while (cursor + 30 <= zipBytes.byteLength) {
     if (
       zipBytes[cursor] !== 0x50
@@ -164,22 +302,12 @@ export function extractZipEntries(
       }
 
       const rawSlice = zipBytes.subarray(dataStart, dataEnd);
-      let inflated: Uint8Array;
-      if (method === 0) {
-        inflated = rawSlice;
-      } else if (method === 8) {
-        try {
-          inflated = new Uint8Array(inflateRawSync(rawSlice, { maxOutputLength: maxExpandedBytes - totalExpanded }));
-        } catch (err: unknown) {
-          throw new AppError(
-            `Failed to inflate OOXML entry '${entryName}': ${err instanceof Error ? err.message : String(err)}`,
-            422,
-            "DOCUMENT_ARCHIVE_CORRUPT",
-          );
-        }
-      } else {
-        inflated = new Uint8Array();
-      }
+      const inflated = inflateZipSlice(
+        entryName,
+        method,
+        rawSlice,
+        maxExpandedBytes - totalExpanded,
+      );
 
       totalExpanded += inflated.byteLength;
       if (totalExpanded > maxExpandedBytes) {
@@ -196,6 +324,104 @@ export function extractZipEntries(
     if (hasDataDescriptor && cursor + 16 <= zipBytes.byteLength && readZipUint32LE(zipBytes, cursor) === 0x08074b50) {
       cursor += 16;
     }
+  }
+
+  return entries;
+}
+
+export async function extractZipEntriesFromRangeUrl(
+  sourceUrl: string,
+  pathFilter: (entryName: string) => boolean,
+  maxExpandedBytes = DEFAULT_MAX_ZIP_EXPANDED_BYTES,
+  fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+): Promise<ZipArchiveEntry[] | null> {
+  const headRes = await fetchImpl(sourceUrl, {
+    method: "HEAD",
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => null);
+  const contentLengthHeader = headRes?.ok ? headRes.headers.get("content-length") : null;
+  const totalSize = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+  if (!Number.isFinite(totalSize) || totalSize < 22) return null;
+
+  const fetchRange = async (start: number, endInclusive: number): Promise<Uint8Array | null> => {
+    const res = await fetchImpl(sourceUrl, {
+      method: "GET",
+      headers: { Range: `bytes=${start}-${endInclusive}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status !== 206 && res.status !== 200) {
+      await res.body?.cancel();
+      return null;
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  };
+
+  const tailLen = Math.min(totalSize, 65_557);
+  const tailStart = totalSize - tailLen;
+  const tailBytes = await fetchRange(tailStart, totalSize - 1);
+  if (!tailBytes) return null;
+
+  const relEocd = findZipEocdOffset(tailBytes);
+  if (relEocd < 0 || relEocd + 22 > tailBytes.byteLength) return null;
+  const cdSize = readZipUint32LE(tailBytes, relEocd + 12);
+  const cdOffset = readZipUint32LE(tailBytes, relEocd + 16);
+  const absEocd = tailStart + relEocd;
+  if (cdOffset + cdSize > absEocd || cdSize > maxExpandedBytes) return null;
+
+  let cdBytes: Uint8Array;
+  if (cdOffset >= tailStart) {
+    const relStart = cdOffset - tailStart;
+    cdBytes = tailBytes.subarray(relStart, relStart + cdSize);
+  } else {
+    const fetchedCd = await fetchRange(cdOffset, cdOffset + cdSize - 1);
+    if (!fetchedCd) return null;
+    cdBytes = fetchedCd;
+  }
+
+  const cdEntries = parseZipCentralDirectoryEntries(cdBytes);
+  const matching = cdEntries.filter((cd) => pathFilter(cd.name));
+  const entries: ZipArchiveEntry[] = [];
+  let totalExpanded = 0;
+
+  for (const cd of matching) {
+    if (cd.uncompressedSize > maxExpandedBytes || totalExpanded + cd.uncompressedSize > maxExpandedBytes) {
+      throw new AppError(
+        `Document ZIP expansion exceeds limit (${maxExpandedBytes} bytes)`,
+        422,
+        "DOCUMENT_ZIP_BOMB_DETECTED",
+      );
+    }
+    const maxSpanEnd = Math.min(totalSize - 1, cd.localHeaderOffset + 30 + 1024 + cd.compressedSize + 64);
+    const localSlice = await fetchRange(cd.localHeaderOffset, maxSpanEnd);
+    if (!localSlice || localSlice.byteLength < 30) continue;
+    if (
+      localSlice[0] !== 0x50
+      || localSlice[1] !== 0x4b
+      || localSlice[2] !== 0x03
+      || localSlice[3] !== 0x04
+    ) {
+      continue;
+    }
+    const nameLen = readZipUint16LE(localSlice, 26);
+    const extraLen = readZipUint16LE(localSlice, 28);
+    const dataStart = 30 + nameLen + extraLen;
+    const dataEnd = dataStart + cd.compressedSize;
+    if (dataEnd > localSlice.byteLength) continue;
+    const inflated = inflateZipSlice(
+      cd.name,
+      cd.method,
+      localSlice.subarray(dataStart, dataEnd),
+      maxExpandedBytes - totalExpanded,
+    );
+    totalExpanded += inflated.byteLength;
+    if (totalExpanded > maxExpandedBytes) {
+      throw new AppError(
+        `Document ZIP expansion exceeds limit (${maxExpandedBytes} bytes)`,
+        422,
+        "DOCUMENT_ZIP_BOMB_DETECTED",
+      );
+    }
+    entries.push({ name: cd.name, data: inflated });
   }
 
   return entries;
@@ -379,6 +605,9 @@ export interface DocumentIngestDependencies {
     path: string,
   ) => Promise<{ bytes: Uint8Array; contentType?: string }>;
   pdftotextRunner?: (pdfBytes: Uint8Array) => Promise<string | null>;
+  pdfMetaInspector?: (pdfBytes: Uint8Array) => Promise<{ pages: number } | null>;
+  getInternalSourceUrl?: (projectRef: string, bucket: string, path: string) => Promise<string | undefined>;
+  fetchRange?: typeof fetch;
   ocrExtractor?: (input: {
     projectRef: string;
     bytes: Uint8Array;
@@ -400,6 +629,28 @@ export class DocumentIngestService {
     this.deps = deps;
   }
 
+  private async inspectPdfPages(bytes: Uint8Array): Promise<number | null> {
+    if (this.deps.pdfMetaInspector) {
+      const inspected = await this.deps.pdfMetaInspector(bytes).catch(() => null);
+      return inspected && Number.isInteger(inspected.pages) && inspected.pages >= 1
+        ? inspected.pages
+        : null;
+    }
+    try {
+      const res = await runPdfMetaTransform(bytes);
+      if (!res.ok) {
+        await res.body?.cancel();
+        return null;
+      }
+      const data = (await res.json()) as { pages?: unknown };
+      return typeof data.pages === "number" && Number.isInteger(data.pages) && data.pages >= 1
+        ? data.pages
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async getProjectOrThrow(projectRef: string): Promise<Project> {
     const project = this.deps.findProject
       ? await this.deps.findProject(projectRef)
@@ -411,18 +662,43 @@ export class DocumentIngestService {
   private async resolveInputBytes(
     projectRef: string,
     input: ParseDocumentInput,
-  ): Promise<{ bytes: Uint8Array; filename: string | null; contentType?: string }> {
+  ): Promise<
+    | { mode: "bytes"; bytes: Uint8Array; filename: string | null; contentType?: string }
+    | { mode: "range"; sourceUrl: string; format: "docx" | "pptx"; filename: string; contentType?: string; byteLength?: number }
+  > {
     const maxBytes = this.deps.maxDocBytes ?? DEFAULT_MAX_DOC_BYTES;
     if (input.bucket && input.path) {
       const target = sanitizeStorageTarget(input.bucket, input.path);
+      const effectiveName = input.filename ?? target.path;
+      const ext = extname(effectiveName).toLowerCase();
+      const isOoxmlRangeCandidate = ext === ".docx" || ext === ".pptx";
+
+      const tryRangeFallback = async (byteLength?: number, contentType?: string) => {
+        if (!isOoxmlRangeCandidate) return null;
+        const resolver = this.deps.getInternalSourceUrl ?? StorageService.getInternalSourceUrl;
+        const sourceUrl = await resolver(projectRef, target.bucket, target.path).catch(() => undefined);
+        if (!sourceUrl) return null;
+        return {
+          mode: "range" as const,
+          sourceUrl,
+          format: (ext === ".pptx" ? "pptx" : "docx") as "docx" | "pptx",
+          filename: effectiveName,
+          contentType,
+          byteLength,
+        };
+      };
+
       if (this.deps.downloadObject) {
         const res = await this.deps.downloadObject(projectRef, target.bucket, target.path);
         if (res.bytes.byteLength > maxBytes) {
+          const rangeFallback = await tryRangeFallback(res.bytes.byteLength, input.content_type ?? res.contentType);
+          if (rangeFallback) return rangeFallback;
           throw new ValidationError(`Document exceeds max size (${maxBytes} bytes)`);
         }
         return {
+          mode: "bytes",
           bytes: res.bytes,
-          filename: input.filename ?? target.path,
+          filename: effectiveName,
           contentType: input.content_type ?? res.contentType,
         };
       }
@@ -430,13 +706,29 @@ export class DocumentIngestService {
       if (!downloaded || !downloaded.ok) {
         throw new NotFoundError("Storage object", `${target.bucket}/${target.path}`);
       }
+      const declaredSize = Number(downloaded.headers.get("content-length"));
+      if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
+        const rangeFallback = await tryRangeFallback(
+          declaredSize,
+          input.content_type ?? downloaded.headers.get("content-type") ?? undefined,
+        );
+        await downloaded.body?.cancel();
+        if (rangeFallback) return rangeFallback;
+        throw new ValidationError(`Document exceeds max size (${maxBytes} bytes)`);
+      }
       const bytes = new Uint8Array(await downloaded.arrayBuffer());
       if (bytes.byteLength > maxBytes) {
+        const rangeFallback = await tryRangeFallback(
+          bytes.byteLength,
+          input.content_type ?? downloaded.headers.get("content-type") ?? undefined,
+        );
+        if (rangeFallback) return rangeFallback;
         throw new ValidationError(`Document exceeds max size (${maxBytes} bytes)`);
       }
       return {
+        mode: "bytes",
         bytes,
-        filename: input.filename ?? target.path,
+        filename: effectiveName,
         contentType: input.content_type ?? downloaded.headers.get("content-type") ?? undefined,
       };
     }
@@ -450,6 +742,7 @@ export class DocumentIngestService {
         throw new ValidationError(`Document exceeds max size (${maxBytes} bytes)`);
       }
       return {
+        mode: "bytes",
         bytes,
         filename: input.filename ?? null,
         contentType: input.content_type,
@@ -461,11 +754,83 @@ export class DocumentIngestService {
 
   async parse(projectRef: string, input: ParseDocumentInput): Promise<ParsedDocumentResult> {
     await this.getProjectOrThrow(projectRef);
-    const { bytes, filename, contentType } = await this.resolveInputBytes(projectRef, input);
+    const resolved = await this.resolveInputBytes(projectRef, input);
+    const ocrMode: DocumentOcrMode = input.ocr_mode ?? "auto";
+
+    if (resolved.mode === "range") {
+      const filter = resolved.format === "docx"
+        ? (name: string) => /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$/i.test(name)
+        : (name: string) => /^ppt\/slides\/slide\d+\.xml$/i.test(name);
+      const entries = await extractZipEntriesFromRangeUrl(
+        resolved.sourceUrl,
+        filter,
+        DEFAULT_MAX_ZIP_EXPANDED_BYTES,
+        this.deps.fetchRange,
+      );
+      if (!entries || entries.length === 0) {
+        throw new AppError(
+          resolved.format === "docx"
+            ? "DOCX archive does not contain word/document.xml"
+            : "PPTX archive does not contain slide XML entries",
+          422,
+          resolved.format === "docx" ? "DOCUMENT_INVALID_DOCX" : "DOCUMENT_INVALID_PPTX",
+        );
+      }
+      let text = "";
+      const metadata: Record<string, unknown> = {
+        byte_length: resolved.byteLength ?? 0,
+        ocr_mode: ocrMode,
+        extraction_mode: "zip_range_cd",
+      };
+      if (resolved.format === "docx") {
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        text = entries
+          .map((e) => extractTextFromXmlMarkup(Buffer.from(e.data).toString("utf8")))
+          .filter(Boolean)
+          .join("\n\n");
+        metadata["docx_parts"] = entries.length;
+      } else {
+        const slideNum = (name: string): number => {
+          const m = /slide(\d+)\.xml$/i.exec(name);
+          return m?.[1] ? Number.parseInt(m[1], 10) : 0;
+        };
+        entries.sort((a, b) => slideNum(a.name) - slideNum(b.name));
+        text = entries
+          .map((e, idx) => {
+            const content = extractTextFromXmlMarkup(Buffer.from(e.data).toString("utf8"));
+            return content ? `## Slide ${slideNum(e.name) || idx + 1}\n${content}` : "";
+          })
+          .filter(Boolean)
+          .join("\n\n");
+        metadata["pptx_slides"] = entries.length;
+      }
+      if (resolved.contentType) {
+        metadata["declared_mime"] = resolved.contentType;
+      }
+      const chunks = chunkDocumentText(text, {
+        chunkSize: input.chunk_size,
+        chunkOverlap: input.chunk_overlap,
+      });
+      const wordCount = text ? text.split(/\s+/).filter(Boolean).length : 0;
+      const sha256 = createHash("sha256").update(text).digest("hex");
+      return {
+        project_ref: projectRef,
+        filename: resolved.filename,
+        detected_mime: "application/zip",
+        format: resolved.format,
+        text,
+        chunks,
+        word_count: wordCount,
+        char_count: text.length,
+        sha256,
+        metadata,
+      };
+    }
+
+    const { bytes, filename, contentType } = resolved;
     const detectedMime = detectMagicMime(bytes);
     const format = inferFormat(filename, detectedMime, contentType);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const ocrMode: DocumentOcrMode = input.ocr_mode ?? "auto";
 
     let text = "";
     const metadata: Record<string, unknown> = {
@@ -482,9 +847,13 @@ export class DocumentIngestService {
       text = extracted.text;
       metadata["pptx_slides"] = extracted.slides;
     } else if (format === "pdf") {
-      const nativePdf = extractTextFromPdfBytes(bytes);
+      const [nativePdf, inspectedPages] = await Promise.all([
+        Promise.resolve(extractTextFromPdfBytes(bytes)),
+        this.inspectPdfPages(bytes),
+      ]);
       text = nativePdf.text;
       metadata["pages_estimate"] = nativePdf.pagesEstimate;
+      metadata["pages"] = inspectedPages ?? nativePdf.pagesEstimate;
       if (!text) {
         const pdftotext = this.deps.pdftotextRunner ?? runDefaultPdftotext;
         const fallback = await pdftotext(bytes);

@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 
+import { existsSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Type } from "typebox";
-import { stringEnum, validateToolArguments } from "./shared/schema";
-import { cliToolResultIsError, runCli } from "./shared/cli";
+import { optional, stringEnum, validateToolArguments } from "./shared/schema";
+import { cliToolResultIsError, parseCliToolArgs, runCli } from "./shared/cli";
 import {
     findProjectRoot,
     resolveSupaCloudContext,
@@ -11,7 +13,11 @@ import {
     type ResolvedContext,
 } from "./shared/context";
 import { parseGlobalOptions } from "./shared/global-options";
-import { authorizeExecution, validateExecutionPolicyCoverage } from "./shared/execution-policy";
+import {
+    authorizeExecution,
+    resolveProductionConfirmationTarget,
+    validateExecutionPolicyCoverage,
+} from "./shared/execution-policy";
 import { HttpTransport } from "./shared/transports/http";
 import { registerDatabaseTools } from "./shared/tools/database-tools";
 import { registerAuthTools } from "./shared/tools/auth-tools";
@@ -235,6 +241,15 @@ function projectStatusIsHealthy(checks: ProjectStatusChecks): boolean {
 async function createProjectStatusResult(context: ResolvedContext) {
     const checks = await collectProjectStatusChecks(context);
     const statusApiUrl = projectStatusApiUrl(context);
+    const next: string[] = [];
+    if (!checks.configuration.ok) {
+        if (context.credentialScope !== "project_application" && (!context.apiUrl || !context.apiToken)) {
+            next.push("Run `supacloud login` to authenticate");
+        }
+        if (!context.projectRef) {
+            next.push("Run `supacloud link` inside this project directory");
+        }
+    }
     const statusPayload = {
         mode: "project",
         credentialScope: context.credentialScope,
@@ -249,6 +264,7 @@ async function createProjectStatusResult(context: ResolvedContext) {
             ? Boolean(context.inferredServiceRoleKey)
             : Boolean(context.apiToken),
         checks,
+        ...(next.length > 0 ? { next } : {}),
     } as const;
     return {
         isError: !projectStatusIsHealthy(checks),
@@ -294,11 +310,13 @@ USAGE
   ${preferredCommand} link [<project-ref>] [--ref <project-ref>]
   ${preferredCommand} open [section] [--print]
   ${preferredCommand} dev [--project-dir <dir>] [--port <n>] [--studio] [--apphost]
-  ${preferredCommand} [global flags] deploy [--flags]
+  ${preferredCommand} [global flags] deploy [--create-site] [--flags]
   ${preferredCommand} [global flags] preview [up|preflight|list|down] [--flags]
   ${preferredCommand} [global flags] ship [deploy|preflight] [--flags]
   ${preferredCommand} [global flags] logs [type] [--follow|-f] [-n <limit>]
+  ${preferredCommand} [global flags] tail [type] [-n <limit>]   (alias for logs --follow)
   ${preferredCommand} [global flags] <module> <action> [--flags]
+  ${preferredCommand} init [--root <directory>]
   ${preferredCommand} app init [--root <directory>] [--name <name>]
   ${preferredCommand} deploy init [--root <directory>]
   ${preferredCommand} onboard [--profile solo] [--domain <domain>] [--write]
@@ -359,11 +377,16 @@ EXAMPLES
   ${preferredCommand} link
   ${preferredCommand} whoami --all
   ${preferredCommand} open sql
+  ${preferredCommand} init
   ${preferredCommand} logs database --follow
+  ${preferredCommand} tail database
   ${preferredCommand} env pull
   ${preferredCommand} env use staging
+  ${preferredCommand} secret list                                # alias for secrets
   ${preferredCommand} secrets put OPENAI_API_KEY
   ${preferredCommand} secrets bulk .dev.vars
+  ${preferredCommand} edge_functions deploy --slug hello --code "..." --auto-cas
+  ${preferredCommand} deploy --create-site
   ${preferredCommand} completion zsh
   ${preferredCommand} deploy init
   ${preferredCommand} onboard
@@ -582,6 +605,47 @@ function createCliTools(
         apiUrl: context.apiUrl || undefined,
         runDatabase: () => tools.database?.callback,
     })));
+    tools.init = {
+        schema: {
+            action: optional(stringEnum(["init"]), "Initialize project configuration (default: init)"),
+            root: optional(Type.String(), "Project directory to initialize (default: current directory)"),
+            name: optional(Type.String(), "Application name (for compiler/Effect app scaffold)"),
+            template: optional(
+                stringEnum(["frontend", "minimal", "client", "command", "model-command"]),
+                "Scaffold template ('frontend' deploy config or compiler app template)",
+            ),
+            format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
+        },
+        callback: async (rawArgs) => {
+            const input = rawArgs && typeof rawArgs === "object" ? rawArgs as Record<string, unknown> : {};
+            const targetRoot = typeof input.root === "string" && input.root.trim() ? resolve(input.root.trim()) : contextDirectory;
+            const template = typeof input.template === "string" ? input.template : undefined;
+            const hasPackageJson = existsSync(join(targetRoot, "package.json"));
+            if ((template && template !== "frontend") || (!template && !hasPackageJson)) {
+                const appTool = tools.app;
+                if (appTool) {
+                    const derivedName = typeof input.name === "string" && input.name.trim()
+                        ? input.name.trim()
+                        : basename(targetRoot)
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, "-")
+                            .replace(/^-+|-+$/g, "")
+                            .slice(0, 100) || "my-app";
+                    return appTool.callback({
+                        action: "init",
+                        root: targetRoot,
+                        name: derivedName,
+                        ...(template ? { template } : {}),
+                        ...(input.format === "json" ? { format: "json" } : {}),
+                    });
+                }
+            }
+            return initializeProject({
+                root: targetRoot,
+                ...(input.format === "json" ? { format: "json" } : {}),
+            }, { cwd: targetRoot });
+        },
+    };
     const registerContextAwareHelp = () => {
         tools.project = {
             schema: { action: projectActionSchema },
@@ -783,6 +847,8 @@ function createCliTools(
         onDevProgress: writeDevProgress,
         projectRef,
         environment: context.environment,
+        applicationId: context.applicationId || undefined,
+        applicationEnvironmentId: context.applicationEnvironmentId || undefined,
         projectDeployment: args => runProjectDeployment(http, args),
     })));
     assign(captureTools((server) => registerDeployTools(server, http, {
@@ -831,6 +897,7 @@ function createCliTools(
 }
 
 const MANAGEMENT_INTERACTIVE_COMMANDS = new Set([
+    "open",
     "project",
     "logs",
     "database",
@@ -851,6 +918,15 @@ const MANAGEMENT_INTERACTIVE_COMMANDS = new Set([
     "remote-dev",
 ]);
 
+const REMOTE_APP_INTERACTIVE_ACTIONS = new Set([
+    "release", "upload", "configure", "transfer-plan", "transfer",
+    "promote-plan", "promote", "promote-status", "promote-reconcile",
+    "deploy", "deploy-plan", "diff", "status", "evidence",
+    "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
+    "preview-plan", "preview", "previews", "preview-list", "preview-create",
+    "preview-status", "preview-cleanup", "preview-pr", "preview-reconcile",
+]);
+
 function requestsJsonOutput(args: string[]): boolean {
     if (args.some((arg) => arg === "--format=json" || arg === "--json")) return true;
     const idx = args.indexOf("--format");
@@ -865,6 +941,9 @@ function commandRequiresManagementContext(args: string[]): boolean {
     if (command === "preview" || command === "ship") return action !== "preflight";
     if (command === "env") return action === "pull";
     if (command === "db") return args.includes("--remote");
+    if (command === "supabase") return action === "push";
+    if (command === "mcp") return args.includes("--remote") || args.includes("--stdio");
+    if (command === "app") return REMOTE_APP_INTERACTIVE_ACTIONS.has(action);
     return MANAGEMENT_INTERACTIVE_COMMANDS.has(command);
 }
 
@@ -873,6 +952,7 @@ function commandRequiresProjectLink(args: string[]): boolean {
     const action = args[1] ?? "";
     if (!commandRequiresManagementContext(args)) return false;
     if (args.some((arg) => arg === "--ref" || arg.startsWith("--ref="))) return false;
+    if (command === "open" && (!action || action.startsWith("-"))) return false;
     if (command === "project" && action === "list") return false;
     if (command === "edge_functions" && (action === "check" || action === "scaffold")) return false;
     if (command === "storage" && action === "status") return false;
@@ -897,6 +977,37 @@ export function canPromptInteractively(input: {
     return commandRequiresManagementContext(input.args);
 }
 
+export function canPromptProductionConfirm(input: {
+    args: string[];
+    isTty: boolean;
+    env: NodeJS.ProcessEnv;
+    context: ResolvedContext;
+    confirmProduction?: string;
+}): boolean {
+    if (!input.isTty) return false;
+    if (input.env.CI?.trim()) return false;
+    if (!input.context.production || input.context.readOnly) return false;
+    if (input.confirmProduction) return false;
+    if (input.args.length === 0) return false;
+    if (input.args.includes("--help") || input.args.includes("-h") || input.args.includes("--version")) {
+        return false;
+    }
+    if (requestsJsonOutput(input.args)) return false;
+    return true;
+}
+
+async function promptStderrLine(question: string): Promise<string> {
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+        const answer = await new Promise<string>((resolvePrompt) => {
+            rl.question(question, (value) => resolvePrompt(value));
+        });
+        return answer.trim();
+    } finally {
+        rl.close();
+    }
+}
+
 async function confirmStderrPrompt(question: string): Promise<boolean> {
     const rl = createInterface({ input: process.stdin, output: process.stderr });
     try {
@@ -918,13 +1029,18 @@ async function main() {
     }
     const globalOptions = parseGlobalOptions(rawArgs);
     const args = globalOptions.args;
+    if (args[0] === "secret") {
+        args[0] = "secrets";
+    } else if (args[0] === "tail") {
+        args.splice(0, 1, "logs", "--follow");
+    }
     const contextDirectory = ["deploy", "preview", "ship"].includes(args[0] ?? "")
         ? await findDeployConfigRoot(process.cwd(), globalOptions.environmentName)
         : findProjectRoot(process.cwd(), globalOptions.environmentName);
     let context = resolveSupaCloudContext(process.env, contextDirectory, {
         environmentName: globalOptions.environmentName,
         envFile: globalOptions.envFile,
-        allowMissingEnvironment: ["login", "logout", "link"].includes(args[0] ?? ""),
+        allowMissingEnvironment: ["login", "logout", "link", "init"].includes(args[0] ?? ""),
     });
     if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
         printHelp(context);
@@ -982,14 +1098,50 @@ async function main() {
         }
     }
 
-    const cliTools = createCliTools(
+    let confirmProduction = globalOptions.confirmProduction;
+    let cliTools = createCliTools(
         context,
         contextDirectory,
         globalOptions.environmentName,
-        globalOptions.confirmProduction,
+        confirmProduction,
     );
+    if (canPromptProductionConfirm({
+        args,
+        isTty: Boolean(process.stdin.isTTY && process.stderr.isTTY),
+        env: process.env,
+        context,
+        confirmProduction,
+    })) {
+        const targetTool = cliTools[args[0] ?? ""];
+        if (targetTool) {
+            let parsedArgs: Record<string, unknown> = {};
+            try {
+                parsedArgs = parseCliToolArgs(args[0]!, targetTool, args);
+            } catch {
+                parsedArgs = {};
+            }
+            const expectedTarget = resolveProductionConfirmationTarget(args[0]!, parsedArgs, context);
+            if (expectedTarget) {
+                const actionLabel = typeof parsedArgs.action === "string" && parsedArgs.action
+                    ? `${args[0]}.${parsedArgs.action}`
+                    : args[0];
+                const typed = await promptStderrLine(
+                    `Production write (${actionLabel}) targets project '${expectedTarget}'.\nType '${expectedTarget}' to confirm (or press Enter to cancel): `,
+                );
+                if (typed === expectedTarget) {
+                    confirmProduction = typed;
+                    cliTools = createCliTools(
+                        context,
+                        contextDirectory,
+                        globalOptions.environmentName,
+                        confirmProduction,
+                    );
+                }
+            }
+        }
+    }
     if (args.length === 1 && !["ai", "supabase", "lite", "app", "db", "env", "workspace", "completion"].includes(args[0]) && cliTools[args[0]]) {
-        if ("action" in cliTools[args[0]].schema && !["deploy", "dev", "preview", "ship"].includes(args[0])) {
+        if ("action" in cliTools[args[0]].schema && !["deploy", "dev", "preview", "ship", "init"].includes(args[0])) {
             if (context.credentialScope !== "management" || !context.apiUrl || !context.apiToken) {
                 console.error(`This command requires Management API context. Run \`${preferredCommand} login\` (or \`${preferredCommand} status\` to inspect current detection).`);
                 process.exitCode = 1;

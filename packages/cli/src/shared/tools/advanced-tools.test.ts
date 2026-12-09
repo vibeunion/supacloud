@@ -192,6 +192,84 @@ describe("edge_functions CLI tool", () => {
         expect(calls).toBe(0);
     });
 
+    test("--auto-cas resolves current version/activation ID automatically and rejects mixed explicit CAS flags", async () => {
+        const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+        const activationId = "11111111-1111-4111-8111-111111111111";
+        const nextActivationId = "22222222-2222-4222-8222-222222222222";
+        const { callback } = captureEdgeFunctionsTool({
+            get: async (path: string) => {
+                requests.push({ method: "GET", path });
+                if (path.endsWith("/new-fn/config")) {
+                    return { ok: false, status: 404, data: {} };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    data: { active_version: 3, activation_id: activationId },
+                };
+            },
+            post: async (path: string, body: unknown) => {
+                requests.push({ method: "POST", path, body });
+                return {
+                    ok: true,
+                    status: 200,
+                    data: {
+                        success: true,
+                        project_ref: "proj",
+                        slug: path.includes("new-fn") ? "new-fn" : "hello",
+                        previous_active_version: path.includes("new-fn") ? "absent" : "3",
+                        expected_activation_id: path.includes("new-fn") ? "legacy" : activationId,
+                        activation_id: nextActivationId,
+                        active_version: path.includes("new-fn") ? "1" : "4",
+                        version: path.includes("new-fn") ? "1" : "4",
+                        config: {
+                            version: path.includes("new-fn") ? "1" : "4",
+                            verify_jwt: false,
+                            framework: "fetch",
+                            activation_id: nextActivationId,
+                        },
+                    },
+                };
+            },
+        });
+
+        await expect(callback({
+            action: "deploy",
+            ref: "proj",
+            slug: "hello",
+            code: "export default { fetch: () => new Response('ok') }",
+            "auto-cas": true,
+            "expected-active-version": "3",
+        })).rejects.toThrow("cannot be combined");
+
+        const existingRes = await callback({
+            action: "deploy",
+            ref: "proj",
+            slug: "hello",
+            code: "export default { fetch: () => new Response('ok') }",
+            "auto-cas": true,
+        });
+        expect(existingRes.isError).not.toBe(true);
+        expect(requests[0]).toEqual({ method: "GET", path: "/v1/projects/proj/functions/hello/config" });
+        expect(requests[1]?.body).toMatchObject({
+            expected_active_version: "3",
+            expected_activation_id: activationId,
+        });
+
+        const newRes = await callback({
+            action: "deploy",
+            ref: "proj",
+            slug: "new-fn",
+            code: "export default { fetch: () => new Response('ok') }",
+            "auto-cas": true,
+        });
+        expect(newRes.isError).not.toBe(true);
+        expect(requests[3]?.body).toMatchObject({
+            expected_active_version: "absent",
+            expected_activation_id: "legacy",
+        });
+    });
+
     test("rejects a disconnected AOT app entry instead of uploading a plain bundle", async () => {
         const directory = mkdtempSync(join(tmpdir(), "supacloud-disconnected-aot-"));
         try {
@@ -951,7 +1029,9 @@ describe("edge_functions CLI tool", () => {
                     ? { action, ref: "proj", slug: "hook", files: { "index.ts": "export default {}" } }
                     : { action, ref: "proj", slug: "hook", version: "2" };
 
-            await expect(callback(actionInput)).rejects.toThrow("--expected-active-version");
+            await expect(callback(actionInput)).rejects.toThrow(
+                ["deploy", "deploy_bundle"].includes(action) ? "--auto-cas" : "--expected-active-version",
+            );
             expect(requestCount).toBe(0);
         },
     );

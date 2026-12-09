@@ -71,6 +71,8 @@ export const DEFAULT_CORS_EXPOSED = [
     "Content-Profile", "accept-profile", "Range", "Range-Unit",
     "X-Relay-Error", "link", "x-total-count", "Content-Disposition", "Retry-After",
     "x-request-id", "x-supacloud-trace-id", "x-supacloud-correlation-id", "traceparent",
+    "X-PDF-Page-Count", "X-Image-Engine", "X-SupaCloud-Transform-Cache",
+    "X-Video-Duration", "X-Video-Width", "X-Video-Height",
 ];
 
 export const DEFAULT_CORS_ORIGINS = [

@@ -9,6 +9,7 @@ export interface StoredAdminProfile {
     username?: string;
     scope: "admin";
     authKind?: "browser" | "token";
+    environment?: string;
     expiresAt?: string;
     updatedAt: string;
 }
@@ -80,12 +81,21 @@ export function readAdminAuthStore(env: NodeJS.ProcessEnv = process.env): AdminA
         const profiles: Record<string, StoredAdminProfile> = {};
         for (const [name, value] of Object.entries(rawProfiles)) {
             if (!isValidAdminProfile(value)) continue;
+            let environment: string | undefined;
+            if (typeof value.environment === "string" && value.environment.trim()) {
+                try {
+                    environment = normalizeEnvironmentName(value.environment);
+                } catch {
+                    environment = undefined;
+                }
+            }
             profiles[name] = {
                 apiUrl: normalizeOrigin(value.apiUrl),
                 apiToken: value.apiToken.trim(),
                 scope: "admin",
                 ...(typeof value.username === "string" && value.username.trim() ? { username: value.username.trim() } : {}),
                 ...(value.authKind === "browser" || value.authKind === "token" ? { authKind: value.authKind } : {}),
+                ...(environment ? { environment } : {}),
                 ...(typeof value.expiresAt === "string" && value.expiresAt.trim() ? { expiresAt: value.expiresAt.trim() } : {}),
                 updatedAt: typeof value.updatedAt === "string" && value.updatedAt.trim()
                     ? value.updatedAt.trim()

@@ -877,6 +877,29 @@ export class S3Driver implements StorageDriver {
       return null;
     }
   }
+
+  async getInternalSourceUrl(
+    projectRef: string,
+    bucket: string,
+    key: string,
+  ): Promise<string | undefined> {
+    const creds = await this.getCreds(projectRef);
+    if (!creds?.accessKey || !creds?.secretKey) return undefined;
+    try {
+      const s3 = this.getClient(
+        creds as {
+          accessKey: string;
+          secretKey: string;
+          endpoint: string;
+          bucket: string;
+        },
+      );
+      const cleanFileName = normalizeObjectKey(key);
+      return s3.file(`${bucket}/${cleanFileName}`).presign({ method: "GET", expiresIn: 60 });
+    } catch {
+      return undefined;
+    }
+  }
 }
 
 let legacyDriver: StorageDriver | null = null;

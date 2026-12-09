@@ -15,8 +15,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { canPromptAdminInteractively, createAdminTools } from "./index";
+import {
+    canPromptAdminEnvironmentSelect,
+    canPromptAdminInteractively,
+    canPromptAdminProductionConfirm,
+    createAdminTools,
+} from "./index";
 import { cliToolResultIsError, formatCliError } from "./shared/cli";
+import { resolveSupaCloudContext } from "./shared/context";
+import { resolveProductionConfirmationTarget } from "./shared/execution-policy";
 import { schemaEnumValues } from "./shared/schema";
 import packageMetadata from "../package.json" with { type: "json" };
 
@@ -1696,5 +1703,174 @@ describe("supacloud-admin process contract", () => {
         expect(canPromptAdminInteractively({ args: ["project", "list", "--format", "json"], isTty: true, env: {} })).toBe(false);
         expect(canPromptAdminInteractively({ args: ["ssh", "ping"], isTty: true, env: {} })).toBe(false);
         expect(canPromptAdminInteractively({ args: ["login"], isTty: true, env: {} })).toBe(false);
+    });
+
+    test("interactive TTY production confirmation gates out non-prod/CI/JSON/readOnly and resolves exact targets", () => {
+        const prodContext = resolveSupaCloudContext({
+            SUPACLOUD_ENV: "production",
+            SUPACLOUD_HOST: "198.51.100.10",
+            SUPACLOUD_SSH_PORT: "2222",
+            SUPACLOUD_SSH_USER: "root",
+            SUPACLOUD_SSH_HOST_FINGERPRINT: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_API_TOKEN: "sc_cli_admin_0123456789abcdef",
+        }, "/nonexistent");
+
+        expect(canPromptAdminProductionConfirm({
+            args: ["project", "pause", "proj-1"],
+            isTty: true,
+            env: {},
+            context: prodContext,
+        })).toBe(true);
+        expect(canPromptAdminProductionConfirm({
+            args: ["project", "pause", "proj-1"],
+            isTty: true,
+            env: {},
+            context: { ...prodContext, production: false },
+        })).toBe(false);
+        expect(canPromptAdminProductionConfirm({
+            args: ["project", "pause", "proj-1"],
+            isTty: true,
+            env: {},
+            context: { ...prodContext, readOnly: true },
+        })).toBe(false);
+        expect(canPromptAdminProductionConfirm({
+            args: ["project", "pause", "proj-1"],
+            isTty: true,
+            env: { CI: "1" },
+            context: prodContext,
+        })).toBe(false);
+        expect(canPromptAdminProductionConfirm({
+            args: ["project", "pause", "proj-1", "--format", "json"],
+            isTty: true,
+            env: {},
+            context: prodContext,
+        })).toBe(false);
+        expect(canPromptAdminProductionConfirm({
+            args: ["project", "pause", "proj-1"],
+            isTty: true,
+            env: {},
+            context: prodContext,
+            confirmProduction: "proj-1",
+        })).toBe(false);
+
+        expect(resolveProductionConfirmationTarget("project", { action: "pause", ref: "proj-1" }, prodContext)).toBe("proj-1");
+        expect(resolveProductionConfirmationTarget("project", { action: "get", ref: "proj-1" }, prodContext)).toBeNull();
+        expect(resolveProductionConfirmationTarget("ssh", { action: "install" }, prodContext)).toBe("host:198.51.100.10:2222");
+        expect(resolveProductionConfirmationTarget("project", { action: "create" }, prodContext)).toBe("platform:studio.example.com");
+    });
+
+    test("supports persistent supacloud-admin host add/list/use/remove CLI workflow", async () => {
+        const sandbox = mkdtempSync(join(tmpdir(), "supacloud-admin-host-cli-"));
+        const configDir = join(sandbox, "config");
+        const envOverrides = { SUPACLOUD_CONFIG_DIR: configDir };
+        const fingerprint = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+        try {
+            const addRes = await runAdminCli([
+                "host",
+                "add",
+                "prod-edge",
+                "--host",
+                "198.51.100.77",
+                "--user",
+                "ubuntu",
+                "--port",
+                "2222",
+                "--fingerprint",
+                fingerprint,
+                "--format",
+                "json",
+            ], envOverrides, sandbox);
+            expect(addRes.exitCode).toBe(0);
+            expect(JSON.parse(addRes.output)).toMatchObject({
+                ok: true,
+                name: "prod-edge",
+                host: "198.51.100.77",
+                sshUser: "ubuntu",
+                sshPort: 2222,
+            });
+
+            const listRes = await runAdminCli(["host", "list", "--format", "json"], envOverrides, sandbox);
+            expect(listRes.exitCode).toBe(0);
+            expect(JSON.parse(listRes.output)).toMatchObject({
+                defaultHost: "prod-edge",
+                hosts: [{ name: "prod-edge", host: "198.51.100.77", sshUser: "ubuntu", sshPort: 2222 }],
+            });
+
+            const addSecond = await runAdminCli([
+                "host",
+                "add",
+                "staging-edge",
+                "--host",
+                "198.51.100.88",
+                "--fingerprint",
+                fingerprint,
+                "--format",
+                "json",
+            ], envOverrides, sandbox);
+            expect(addSecond.exitCode).toBe(0);
+
+            const useRes = await runAdminCli(["host", "use", "staging-edge", "--format", "json"], envOverrides, sandbox);
+            expect(useRes.exitCode).toBe(0);
+            expect(JSON.parse(useRes.output)).toMatchObject({ ok: true, defaultHost: "staging-edge" });
+
+            const removeRes = await runAdminCli(["host", "remove", "staging-edge", "--format", "json"], envOverrides, sandbox);
+            expect(removeRes.exitCode).toBe(0);
+            expect(JSON.parse(removeRes.output)).toMatchObject({ ok: true, removed: true });
+        } finally {
+            rmSync(sandbox, { recursive: true, force: true });
+        }
+    });
+
+    test("interactive TTY environment selector gates out process_env, already-bound env, CI, JSON, and readOnly", () => {
+        const unboundAuthContext = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: isolatedConfigDir,
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_API_TOKEN: "sc_cli_admin_0123456789abcdef",
+        }, "/nonexistent");
+
+        const authStoreContext = {
+            ...unboundAuthContext,
+            source: "auth_store" as const,
+            environment: "",
+            readOnly: false,
+        };
+
+        expect(canPromptAdminEnvironmentSelect({
+            args: ["project", "create"],
+            isTty: true,
+            env: {},
+            context: authStoreContext,
+        })).toBe(true);
+        expect(canPromptAdminEnvironmentSelect({
+            args: ["project", "create"],
+            isTty: true,
+            env: {},
+            context: unboundAuthContext, // process_env stays excluded
+        })).toBe(false);
+        expect(canPromptAdminEnvironmentSelect({
+            args: ["project", "create"],
+            isTty: true,
+            env: {},
+            context: { ...authStoreContext, environment: "test" },
+        })).toBe(false);
+        expect(canPromptAdminEnvironmentSelect({
+            args: ["project", "create"],
+            isTty: true,
+            env: { CI: "true" },
+            context: authStoreContext,
+        })).toBe(false);
+        expect(canPromptAdminEnvironmentSelect({
+            args: ["project", "create", "--format", "json"],
+            isTty: true,
+            env: {},
+            context: authStoreContext,
+        })).toBe(false);
+        expect(canPromptAdminEnvironmentSelect({
+            args: ["project", "create"],
+            isTty: true,
+            env: {},
+            context: { ...authStoreContext, readOnly: true },
+        })).toBe(false);
     });
 });

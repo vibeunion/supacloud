@@ -1009,4 +1009,34 @@ test("case fixture", () => expect(true).toBe(true));
             expect(executionMode("app", action, {})).toBe("local");
         }
     });
+
+    test("remote app actions inherit projectRef, applicationId, and applicationEnvironmentId from CLI context", async () => {
+        const forwarded: Record<string, unknown>[] = [];
+        let callback: AppCallback | undefined;
+        registerAppTools({
+            tool(_name, _description, _schema, registered) {
+                callback = registered as AppCallback;
+            },
+        }, {
+            projectRef: "proj-ctx",
+            applicationId: "orders-app",
+            applicationEnvironmentId: "staging",
+            getApplications: () => async (args) => {
+                forwarded.push(args);
+                return {
+                    isError: false,
+                    content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
+                };
+            },
+        });
+
+        const res = await callback!({ action: "status", format: "json" });
+        expect(res.isError).not.toBe(true);
+        expect(forwarded[0]).toMatchObject({
+            action: "get_runtime",
+            ref: "proj-ctx",
+            id: "orders-app",
+            environment_id: "staging",
+        });
+    });
 });

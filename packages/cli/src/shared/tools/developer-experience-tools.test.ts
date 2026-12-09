@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { readAuthStore } from "../auth-store";
+import { readAuthStore, saveAuthProfile } from "../auth-store";
 import { resolveSupaCloudContext } from "../context";
 import { initializeProject, registerDeveloperExperienceTools } from "./developer-experience-tools";
 
@@ -81,6 +81,19 @@ describe("developer experience tools", () => {
             frontend: { root: ".", outputDirectory: "dist" },
         });
         await expect(initializeProject({ root })).rejects.toThrow("never overwrites");
+    });
+
+    test("deployment init preserves JSONC comments when adding frontend defaults to linked supacloud.jsonc", async () => {
+        const root = await workspace();
+        const jsoncPath = join(root, "supacloud.jsonc");
+        await writeFile(jsoncPath, "{\n  // Keep JSONC comment\n  \"context\": {\n    \"default_environment\": \"test\",\n    \"environments\": { \"test\": { \"project_ref\": \"proj_1\" } }\n  }\n}\n");
+
+        const response = await initializeProject({ root });
+        expect(response.isError).not.toBe(true);
+        const content = await readFile(jsoncPath, "utf8");
+        expect(content).toContain("// Keep JSONC comment");
+        expect(content).toContain("\"frontend\"");
+        expect(content).toContain("\"proj_1\"");
     });
 
     test("env list does not expose profile values", async () => {
@@ -213,5 +226,46 @@ describe("developer experience tools", () => {
         expect(JSON.stringify(projectJson)).not.toContain("do-not-copy");
         expect(readAuthStore(env).profiles.test?.apiToken).toBe("secret-migrate-token");
         expect(readAuthStore(env).profiles.test?.projectRef).toBe("proj_migrated");
+    });
+
+    test("env list and check recognize top-level supacloud.json and auth_store without .env.supacloud files", async () => {
+        const root = await workspace();
+        const configDir = await workspace();
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+
+        saveAuthProfile("default", {
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_stored_token",
+            scope: "admin",
+            projectRef: "proj_top",
+            updatedAt: new Date().toISOString(),
+        }, env);
+
+        await writeFile(join(root, "supacloud.json"), JSON.stringify({
+            api_url: "https://studio.example.com",
+            project_ref: "proj_top",
+            frontend: { root: ".", outputDirectory: "dist" },
+        }, null, 2));
+
+        const topTools = register({ cwd: root, env, activeContext: resolveSupaCloudContext(env, root) });
+        const listTop = await topTools.get("env")!({ action: "list", root, format: "json" });
+        expect(JSON.parse(listTop.content[0].text)).toMatchObject({
+            ok: true,
+            environments: [{ name: "test", source: "project_config" }],
+        });
+        const checkTop = await topTools.get("env")!({ action: "check", root, format: "json" });
+        expect(JSON.parse(checkTop.content[0].text)).toMatchObject({
+            ok: true,
+            environments: [{ name: "test", statusReady: true, deployReady: true, projectRef: "proj_top" }],
+        });
+
+        const pureAuthRoot = await workspace();
+        const authOnlyContext = resolveSupaCloudContext(env, pureAuthRoot);
+        const authTools = register({ cwd: pureAuthRoot, env, activeContext: authOnlyContext });
+        const checkAuthOnly = await authTools.get("env")!({ action: "check", root: pureAuthRoot, format: "json" });
+        expect(JSON.parse(checkAuthOnly.content[0].text)).toMatchObject({
+            ok: true,
+            environments: [{ statusReady: true, projectRef: "proj_top", source: "auth_store" }],
+        });
     });
 });

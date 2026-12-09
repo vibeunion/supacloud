@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveAdminAuthProfile } from "./auth-store";
 import { findAdminProjectRoot, resolveSupaCloudContext } from "./context";
+import { saveAdminHostProfile } from "./host-store";
 
 const temporaryDirectories: string[] = [];
 
@@ -306,5 +307,125 @@ describe("resolveSupaCloudContext", () => {
         });
 
         expect(realpathSync(findAdminProjectRoot(nested, "test"))).toBe(realpathSync(workspace));
+    });
+
+    test("preserves stored admin session when shell exports SUPACLOUD_HOST or repo .env has project app vars", () => {
+        const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+
+        saveAdminAuthProfile("default", {
+            apiUrl: "https://studio.admin.example.com",
+            apiToken: "sc_cli_admin_stored_0123456789abcdef",
+            scope: "admin",
+            authKind: "browser",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+        }, env);
+
+        const withHostEnv = resolveSupaCloudContext({
+            ...env,
+            SUPACLOUD_HOST: "10.0.0.5",
+        }, workspace);
+        expect(withHostEnv).toMatchObject({
+            source: "auth_store",
+            host: "10.0.0.5",
+            apiUrl: "https://studio.admin.example.com",
+            apiToken: "sc_cli_admin_stored_0123456789abcdef",
+        });
+
+        writeEnvironment(workspace, ".env", {
+            SUPABASE_URL: "https://proj.api.example.com",
+            SUPABASE_SERVICE_ROLE_KEY: "project-service-role-should-not-block-admin-store",
+        });
+        const insideProjectDir = resolveSupaCloudContext(env, workspace);
+        expect(insideProjectDir).toMatchObject({
+            source: "auth_store",
+            apiUrl: "https://studio.admin.example.com",
+            apiToken: "sc_cli_admin_stored_0123456789abcdef",
+        });
+        expect(insideProjectDir.inferredServiceRoleKey).toBe("");
+    });
+
+    test("applies saved admin host profile from host-store and lets explicit SUPACLOUD_HOST override it", () => {
+        const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+
+        saveAdminHostProfile("prod-edge", {
+            host: "198.51.100.42",
+            sshUser: "deploy",
+            sshPort: 2222,
+            sshKey: "/tmp/id_ed25519",
+            sshHostFingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+        }, env);
+
+        const resolvedFromHostStore = resolveSupaCloudContext(env, workspace);
+        expect(resolvedFromHostStore).toMatchObject({
+            host: "198.51.100.42",
+            sshUser: "deploy",
+            sshPort: 2222,
+            sshKey: "/tmp/id_ed25519",
+            sshHostFingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+        });
+
+        const overridden = resolveSupaCloudContext({
+            ...env,
+            SUPACLOUD_HOST: "198.51.100.99",
+        }, workspace);
+        expect(overridden.host).toBe("198.51.100.99");
+        expect(overridden.sshPort).toBe(22);
+    });
+
+    test("inherits bound environment from stored admin profile or host profile without classifying unclassified process env", () => {
+        const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+
+        saveAdminAuthProfile("default", {
+            apiUrl: "https://studio.admin.example.com",
+            apiToken: "sc_cli_admin_stored_0123456789abcdef",
+            scope: "admin",
+            authKind: "browser",
+            environment: "production",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+        }, env);
+
+        const fromProfile = resolveSupaCloudContext(env, workspace);
+        expect(fromProfile).toMatchObject({
+            source: "auth_store",
+            environment: "production",
+            production: true,
+        });
+
+        saveAdminAuthProfile("default", {
+            apiUrl: "https://studio.admin.example.com",
+            apiToken: "sc_cli_admin_stored_0123456789abcdef",
+            scope: "admin",
+            authKind: "browser",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+        }, env);
+        saveAdminHostProfile("staging-edge", {
+            host: "198.51.100.55",
+            sshUser: "root",
+            sshPort: 22,
+            sshHostFingerprint: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+            environment: "staging",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+        }, env);
+
+        const fromHost = resolveSupaCloudContext(env, workspace);
+        expect(fromHost).toMatchObject({
+            source: "auth_store",
+            environment: "staging",
+            production: false,
+        });
+
+        const unclassifiedProcess = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: temporaryWorkspace(),
+            SUPACLOUD_API_URL: "https://studio.admin.example.com",
+            SUPACLOUD_API_TOKEN: "explicit-process-token",
+        }, workspace);
+        expect(unclassifiedProcess.environment).toBe("");
     });
 });

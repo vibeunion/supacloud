@@ -324,6 +324,10 @@ export class StorageService {
   static async getDownloadResponse(projectRef: string, bucketName: string, fileName: string): Promise<Response | null> {
     return await getStorageDriver().getDownloadResponse(projectRef, bucketName, fileName);
   }
+
+  static async getInternalSourceUrl(projectRef: string, bucketName: string, fileName: string): Promise<string | undefined> {
+    return await getStorageDriver().getInternalSourceUrl?.(projectRef, bucketName, fileName);
+  }
 }
 
 function formatBytes(bytes: number): string {

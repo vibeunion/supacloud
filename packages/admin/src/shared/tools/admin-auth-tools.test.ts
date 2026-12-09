@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ToolServer } from "@supacloud/cli/tool-runtime";
 import { readAdminAuthStore, saveAdminAuthProfile } from "../auth-store";
 import { resolveSupaCloudContext } from "../context";
-import { registerAdminAuthTools, type AdminAuthToolOptions } from "./admin-auth-tools";
+import { normalizeAdminLoginUrlInput, registerAdminAuthTools, type AdminAuthToolOptions } from "./admin-auth-tools";
 
 const tempDirs: string[] = [];
 const servers: Array<{ stop(closeActiveConnections?: boolean): void }> = [];
@@ -205,5 +205,44 @@ describe("admin auth tools", () => {
         expect(parsed.profiles).toEqual([
             expect.objectContaining({ name: "production", username: "root-op" }),
         ]);
+    });
+
+    test("normalizes admin login URLs and falls back to masked token prompt on 404", async () => {
+        expect(normalizeAdminLoginUrlInput("studio.admin.example.com/platform")).toBe("https://studio.admin.example.com");
+        expect(normalizeAdminLoginUrlInput("127.0.0.1:9090/cli-login")).toBe("http://127.0.0.1:9090");
+        expect(normalizeAdminLoginUrlInput("http://studio.admin.example.com")).toBe("");
+
+        const configDir = await setupConfigDir();
+        const server = Bun.serve({
+            port: 0,
+            hostname: "127.0.0.1",
+            fetch(request) {
+                const url = new URL(request.url);
+                if (url.pathname === "/health") return Response.json({ status: "ok" });
+                if (url.pathname === "/auth/cli/device") return new Response("Not Found", { status: 404 });
+                if (url.pathname === "/auth/cli/session") {
+                    return Response.json({
+                        authenticated: true,
+                        kind: "api_token",
+                        username: "ops-fallback",
+                        scope: "admin",
+                    });
+                }
+                return new Response("Not found", { status: 404 });
+            },
+        });
+        servers.push(server);
+
+        const env: NodeJS.ProcessEnv = { SUPACLOUD_CONFIG_DIR: configDir };
+        const tools = captureTools({
+            env,
+            activeContext: resolveSupaCloudContext(env, configDir),
+            promptText: async () => "legacy-admin-fallback-token",
+        });
+
+        const res = await tools.get("login")!({ url: `127.0.0.1:${server.port}/admin`, device: true });
+        expect(res.isError).not.toBe(true);
+        expect(res.content[0].text).toContain("ops-fallback");
+        expect(readAdminAuthStore(env).profiles.default?.apiToken).toBe("legacy-admin-fallback-token");
     });
 });

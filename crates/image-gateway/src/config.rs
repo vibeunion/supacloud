@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{0}")]
@@ -45,7 +45,9 @@ pub struct ImgproxyConfig {
     pub ffmpeg_path: String,
     pub ffprobe_path: String,
     pub media_process_timeout_ms: u64,
+    pub media_queue_timeout_ms: u64,
     pub media_max_concurrency: usize,
+    pub internal_source_max_bytes: usize,
     pub object_detection_model_path: String,
     pub classification_model_path: String,
     pub onnx_threads: usize,
@@ -93,7 +95,9 @@ impl Default for ImgproxyConfig {
             ffmpeg_path: "ffmpeg".to_string(),
             ffprobe_path: "ffprobe".to_string(),
             media_process_timeout_ms: 30_000,
+            media_queue_timeout_ms: 5_000,
             media_max_concurrency: 4,
+            internal_source_max_bytes: 256 * 1024 * 1024,
             object_detection_model_path: String::new(),
             classification_model_path: String::new(),
             onnx_threads: 1,
@@ -102,6 +106,36 @@ impl Default for ImgproxyConfig {
             watermark_font_path: None,
         }
     }
+}
+
+fn media_tools_bundle_dir() -> String {
+    env::var("SUPACLOUD_MEDIA_TOOLS_DIR")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/opt/supacloud/media-tools".to_string())
+}
+
+fn resolve_media_tool_path_with_dir(
+    explicit: Option<&str>,
+    fallback_cmd: &str,
+    bundle_dir: &str,
+    bundled_rel: &str,
+) -> String {
+    if let Some(val) = explicit.map(str::trim).filter(|v| !v.is_empty()) {
+        return val.to_string();
+    }
+    let candidate = Path::new(bundle_dir).join(bundled_rel);
+    if candidate.is_file() {
+        return candidate.to_string_lossy().to_string();
+    }
+    fallback_cmd.to_string()
+}
+
+fn resolve_media_tool_path(env_name: &str, fallback_cmd: &str, bundled_rel: &str) -> String {
+    let explicit = env::var(env_name).ok();
+    let bundle_dir = media_tools_bundle_dir();
+    resolve_media_tool_path_with_dir(explicit.as_deref(), fallback_cmd, &bundle_dir, bundled_rel)
 }
 
 fn env_str(name: &str, fallback: &str) -> String {
@@ -251,10 +285,17 @@ impl ImgproxyConfig {
         let mut presets = HashMap::new();
         parse_presets(&mut presets)?;
 
+        let bundle_dir = media_tools_bundle_dir();
         let watermark_font_path = env::var("IMAGE_WATERMARK_FONT_PATH")
             .ok()
             .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                let candidate = Path::new(&bundle_dir).join("fonts/NotoSansCJKsc-Regular.otf");
+                candidate
+                    .is_file()
+                    .then(|| candidate.to_string_lossy().to_string())
+            });
 
         Ok(Self {
             keys,
@@ -323,11 +364,23 @@ impl ImgproxyConfig {
             pdf_renderer_path: env_str("IMGPROXY_PDF_RENDERER_PATH", "pdftocairo"),
             pdf_info_path: env_str("IMGPROXY_PDF_INFO_PATH", "pdfinfo"),
             pdfium_library_path: env_str("IMGPROXY_PDFIUM_LIBRARY_PATH", ""),
-            ffmpeg_path: env_str("IMGPROXY_FFMPEG_PATH", "ffmpeg"),
-            ffprobe_path: env_str("IMGPROXY_FFPROBE_PATH", "ffprobe"),
+            ffmpeg_path: resolve_media_tool_path("IMGPROXY_FFMPEG_PATH", "ffmpeg", "bin/ffmpeg"),
+            ffprobe_path: resolve_media_tool_path(
+                "IMGPROXY_FFPROBE_PATH",
+                "ffprobe",
+                "bin/ffprobe",
+            ),
             media_process_timeout_ms: (int_env("IMGPROXY_MEDIA_PROCESS_TIMEOUT", 30).max(1) as u64)
                 * 1000,
+            media_queue_timeout_ms: (int_env("IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS", 5_000).max(100)
+                as u64),
             media_max_concurrency: int_env("IMGPROXY_MEDIA_MAX_CONCURRENCY", 4).max(1) as usize,
+            internal_source_max_bytes: {
+                let configured = int_env("IMGPROXY_INTERNAL_SOURCE_MAX_BYTES", 256 * 1024 * 1024)
+                    .max(1024 * 1024) as usize;
+                let max_src = int_env("IMGPROXY_MAX_SRC_FILE_SIZE", 0).max(0) as usize;
+                configured.max(max_src)
+            },
             object_detection_model_path: env_str("IMGPROXY_OBJECT_DETECTION_MODEL", ""),
             classification_model_path: env_str("IMGPROXY_CLASSIFICATION_MODEL", ""),
             onnx_threads: int_env("IMGPROXY_ONNX_THREADS", 1).max(1) as usize,
@@ -337,5 +390,38 @@ impl ImgproxyConfig {
             keep_c2pa: bool_env("IMGPROXY_KEEP_C2PA", false),
             watermark_font_path,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_media_tool_path_with_dir;
+
+    #[test]
+    fn resolves_bundled_media_tool_unless_explicit_override_is_set() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("create bin dir");
+        let bundled_ffmpeg = bin_dir.join("ffmpeg");
+        std::fs::write(&bundled_ffmpeg, b"stub").expect("write stub ffmpeg");
+
+        let bundle_str = dir.path().to_string_lossy().to_string();
+        assert_eq!(
+            resolve_media_tool_path_with_dir(None, "ffmpeg", &bundle_str, "bin/ffmpeg"),
+            bundled_ffmpeg.to_string_lossy()
+        );
+        assert_eq!(
+            resolve_media_tool_path_with_dir(
+                Some("/custom/bin/ffmpeg"),
+                "ffmpeg",
+                &bundle_str,
+                "bin/ffmpeg"
+            ),
+            "/custom/bin/ffmpeg"
+        );
+        assert_eq!(
+            resolve_media_tool_path_with_dir(None, "ffprobe", &bundle_str, "bin/ffprobe"),
+            "ffprobe"
+        );
     }
 }

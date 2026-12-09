@@ -15,6 +15,7 @@ import {
     type StoredAdminProfile,
 } from "../auth-store";
 import { canonicalAdminApiOrigin, type ResolvedContext } from "../context";
+import { normalizeEnvironmentName } from "../global-options";
 
 export interface AdminAuthToolOptions {
     env?: NodeJS.ProcessEnv;
@@ -40,6 +41,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export const adminLoginToolSchema: ToolSchema = {
     url: optional(Type.String(), "Management / Studio URL (e.g. https://studio.example.com)"),
     profile: optional(Type.String(), "Admin credential profile name (defaults to --env or 'default')"),
+    environment: optional(Type.String(), "Default environment to bind to this saved admin profile (test, staging, production)"),
     device: optional(Type.Boolean(), "Use headless device code authorization (ideal for SSH / servers)"),
     token_stdin: optional(Type.Boolean(), "Read an admin API token from stdin instead of opening a browser"),
     token_prompt: optional(Type.Boolean(), "Prompt interactively for an admin API token (masked input)"),
@@ -176,8 +178,26 @@ async function defaultPromptText(question: string, secret = false): Promise<stri
     });
 }
 
+export function normalizeAdminLoginUrlInput(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    let candidate = trimmed;
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+        const hostOnly = candidate.split("/")[0]?.split("?")[0]?.split("#")[0] ?? "";
+        const isLoopback = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(hostOnly);
+        candidate = `${isLoopback ? "http" : "https"}://${candidate}`;
+    }
+    try {
+        const parsed = new URL(candidate);
+        if (parsed.username || parsed.password) return "";
+        return canonicalAdminApiOrigin(parsed.origin);
+    } catch {
+        return "";
+    }
+}
+
 function validateApiUrl(rawUrl: string): string {
-    const canonical = canonicalAdminApiOrigin(rawUrl);
+    const canonical = normalizeAdminLoginUrlInput(rawUrl);
     if (!canonical) {
         throw new Error(
             "Invalid Management URL. Use an exact origin such as https://studio.example.com (or http://127.0.0.1:9090).",
@@ -589,10 +609,42 @@ async function runDeviceAdminLoginFlow(input: {
     throw new Error(`Timed out waiting for device authorization after ${input.timeoutSeconds}s`);
 }
 
+async function verifyManualAdminTokenLogin(
+    apiUrl: string,
+    rawToken: string,
+): Promise<{ verifiedKind: string; profileToSave: StoredAdminProfile }> {
+    const token = rawToken.trim();
+    if (!token || /[\r\n]/.test(token)) {
+        throw new Error("A single-line non-empty API token is required");
+    }
+    const verified = await verifyAdminBearerSession(apiUrl, token);
+    if (!verified.ok) {
+        throw new Error(verified.message);
+    }
+    if (verified.session.scope !== "admin") {
+        throw new Error("Admin CLI requires an admin-scoped session; project-scoped credentials are not accepted");
+    }
+    return {
+        verifiedKind: verified.session.kind,
+        profileToSave: {
+            apiUrl,
+            apiToken: token,
+            scope: "admin",
+            authKind: "token",
+            ...(verified.session.username ? { username: verified.session.username } : {}),
+            ...(verified.session.expiresAt ? { expiresAt: verified.session.expiresAt } : {}),
+            updatedAt: new Date().toISOString(),
+        },
+    };
+}
+
 async function runAdminLogin(args: Record<string, unknown>, options: AdminAuthToolOptions) {
     const env = options.env ?? process.env;
     const rawProfile = typeof args.profile === "string" ? args.profile : options.selectedEnvironment;
     const profileName = normalizedAdminProfileName(rawProfile);
+    const boundEnvironment = typeof args.environment === "string" && args.environment.trim()
+        ? normalizeEnvironmentName(args.environment)
+        : (options.selectedEnvironment ? normalizeEnvironmentName(options.selectedEnvironment) : undefined);
     const promptText = options.promptText ?? defaultPromptText;
     const readStdin = options.readStdin ?? defaultReadStdin;
     const openBrowser = options.openBrowser ?? openSystemBrowser;
@@ -618,71 +670,76 @@ async function runAdminLogin(args: Record<string, unknown>, options: AdminAuthTo
 
     let profileToSave: StoredAdminProfile;
     let verifiedKind: string;
+    const canFallbackToTokenPrompt = args.format !== "json"
+        && (options.promptText !== undefined || (process.stdin.isTTY && process.stderr.isTTY && !env.CI?.trim()));
 
     if (tokenStdin || tokenPrompt) {
         const rawToken = tokenStdin
             ? await readStdin()
             : await promptText("Admin Management API token: ", true);
-        const token = rawToken.trim();
-        if (!token || /[\r\n]/.test(token)) {
-            throw new Error("A single-line non-empty API token is required");
-        }
-        const verified = await verifyAdminBearerSession(apiUrl, token);
-        if (!verified.ok) {
-            throw new Error(verified.message);
-        }
-        if (verified.session.scope !== "admin") {
-            throw new Error("Admin CLI requires an admin-scoped session; project-scoped credentials are not accepted");
-        }
-        verifiedKind = verified.session.kind;
-        profileToSave = {
-            apiUrl,
-            apiToken: token,
-            scope: "admin",
-            authKind: "token",
-            ...(verified.session.username ? { username: verified.session.username } : {}),
-            ...(verified.session.expiresAt ? { expiresAt: verified.session.expiresAt } : {}),
-            updatedAt: new Date().toISOString(),
-        };
+        ({ verifiedKind, profileToSave } = await verifyManualAdminTokenLogin(apiUrl, rawToken));
     } else if (deviceFlow) {
         const timeoutSeconds = typeof args.timeout_seconds === "number"
             ? args.timeout_seconds
             : DEFAULT_LOGIN_TIMEOUT_SECONDS;
         const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolveSleep) => setTimeout(resolveSleep, ms)));
-        const completed = await runDeviceAdminLoginFlow({ apiUrl, timeoutSeconds, sleep });
-        verifiedKind = "cli_session";
-        profileToSave = {
-            apiUrl,
-            apiToken: completed.accessToken,
-            scope: "admin",
-            authKind: "browser",
-            ...(completed.username ? { username: completed.username } : {}),
-            ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
-            updatedAt: new Date().toISOString(),
-        };
+        try {
+            const completed = await runDeviceAdminLoginFlow({ apiUrl, timeoutSeconds, sleep });
+            verifiedKind = "cli_session";
+            profileToSave = {
+                apiUrl,
+                apiToken: completed.accessToken,
+                scope: "admin",
+                authKind: "browser",
+                ...(completed.username ? { username: completed.username } : {}),
+                ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
+                updatedAt: new Date().toISOString(),
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!canFallbackToTokenPrompt || !/(?:\b404\b|does not support (?:browser|device) login)/i.test(message)) {
+                throw error;
+            }
+            process.stderr.write(`Server at ${apiUrl} does not support device login yet. Falling back to API token login.\n`);
+            const rawToken = await promptText("Admin Management API token: ", true);
+            ({ verifiedKind, profileToSave } = await verifyManualAdminTokenLogin(apiUrl, rawToken));
+        }
     } else {
         const noBrowser = args.no_browser === true || env.SUPACLOUD_NO_BROWSER === "1";
         const timeoutSeconds = typeof args.timeout_seconds === "number"
             ? args.timeout_seconds
             : DEFAULT_LOGIN_TIMEOUT_SECONDS;
-        const completed = await runBrowserAdminLoginFlow({
-            apiUrl,
-            noBrowser,
-            timeoutSeconds,
-            openBrowser,
-        });
-        verifiedKind = "cli_session";
-        profileToSave = {
-            apiUrl,
-            apiToken: completed.accessToken,
-            scope: "admin",
-            authKind: "browser",
-            ...(completed.username ? { username: completed.username } : {}),
-            ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
-            updatedAt: new Date().toISOString(),
-        };
+        try {
+            const completed = await runBrowserAdminLoginFlow({
+                apiUrl,
+                noBrowser,
+                timeoutSeconds,
+                openBrowser,
+            });
+            verifiedKind = "cli_session";
+            profileToSave = {
+                apiUrl,
+                apiToken: completed.accessToken,
+                scope: "admin",
+                authKind: "browser",
+                ...(completed.username ? { username: completed.username } : {}),
+                ...(completed.expiresAt ? { expiresAt: completed.expiresAt } : {}),
+                updatedAt: new Date().toISOString(),
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!canFallbackToTokenPrompt || !/(?:\b404\b|does not support (?:browser|device) login)/i.test(message)) {
+                throw error;
+            }
+            process.stderr.write(`Server at ${apiUrl} does not support browser login yet. Falling back to API token login.\n`);
+            const rawToken = await promptText("Admin Management API token: ", true);
+            ({ verifiedKind, profileToSave } = await verifyManualAdminTokenLogin(apiUrl, rawToken));
+        }
     }
 
+    if (boundEnvironment) {
+        profileToSave = { ...profileToSave, environment: boundEnvironment };
+    }
     const saved = saveAdminAuthProfile(profileName, profileToSave, env);
     const payload = {
         ok: true,
@@ -692,6 +749,7 @@ async function runAdminLogin(args: Record<string, unknown>, options: AdminAuthTo
         apiUrl,
         kind: verifiedKind,
         scope: "admin",
+        environment: profileToSave.environment ?? null,
         username: profileToSave.username ?? null,
         expiresAt: profileToSave.expiresAt ?? null,
     };
@@ -758,6 +816,7 @@ async function runAdminWhoami(args: Record<string, unknown>, options: AdminAuthT
                     apiUrl: profile.apiUrl,
                     username: profile.username ?? null,
                     scope: profile.scope,
+                    environment: profile.environment ?? null,
                     authKind: profile.authKind ?? "token",
                     expiresAt: profile.expiresAt ?? null,
                     expired,

@@ -4,8 +4,10 @@ import type { SQL } from "bun";
 import { getProjectDb, resolveDbName, sql } from "../db";
 import { documentIngestService } from "./document-ingest.service";
 import {
+  buildImageTransformRequest,
   runImageTransform,
   runPdfMetaTransform,
+  runPdfPageTransform,
   runVideoFrameTransform,
   runVideoMetaTransform,
 } from "./image-transform.service";
@@ -41,6 +43,7 @@ export interface StoragePostprocessPolicy {
   clamav_enabled: boolean;
   extract_media_metadata: boolean;
   extract_video_cover: boolean;
+  extract_pdf_cover: boolean;
   register_artifacts: boolean;
   max_file_bytes: number;
   auto_ingest_search_collection: string | null;
@@ -67,6 +70,7 @@ export const DEFAULT_STORAGE_POSTPROCESS_POLICY: StoragePostprocessPolicy = {
   clamav_enabled: false,
   extract_media_metadata: true,
   extract_video_cover: false,
+  extract_pdf_cover: false,
   register_artifacts: false,
   max_file_bytes: 50 * 1024 * 1024,
   auto_ingest_search_collection: null,
@@ -187,7 +191,7 @@ export function normalizeStoragePostprocessPolicy(raw: unknown): StoragePostproc
   const rawQuality = typeof rec.sidecar_quality === "number" ? rec.sidecar_quality : DEFAULT_STORAGE_POSTPROCESS_POLICY.sidecar_quality;
   const sidecarQuality = Math.min(100, Math.max(10, Math.round(Number.isFinite(rawQuality) ? rawQuality : 80)));
   const rawMaxBytes = typeof rec.max_file_bytes === "number" ? rec.max_file_bytes : DEFAULT_STORAGE_POSTPROCESS_POLICY.max_file_bytes;
-  const maxFileBytes = Math.max(1024, Math.min(500 * 1024 * 1024, Math.round(Number.isFinite(rawMaxBytes) ? rawMaxBytes : DEFAULT_STORAGE_POSTPROCESS_POLICY.max_file_bytes)));
+  const maxFileBytes = Math.max(1024, Math.min(2 * 1024 * 1024 * 1024, Math.round(Number.isFinite(rawMaxBytes) ? rawMaxBytes : DEFAULT_STORAGE_POSTPROCESS_POLICY.max_file_bytes)));
   const autoIngestCollection = typeof rec.auto_ingest_search_collection === "string" && rec.auto_ingest_search_collection.trim()
     ? rec.auto_ingest_search_collection.trim()
     : null;
@@ -220,6 +224,9 @@ export function normalizeStoragePostprocessPolicy(raw: unknown): StoragePostproc
     extract_video_cover: typeof rec.extract_video_cover === "boolean"
       ? rec.extract_video_cover
       : DEFAULT_STORAGE_POSTPROCESS_POLICY.extract_video_cover,
+    extract_pdf_cover: typeof rec.extract_pdf_cover === "boolean"
+      ? rec.extract_pdf_cover
+      : DEFAULT_STORAGE_POSTPROCESS_POLICY.extract_pdf_cover,
     register_artifacts: typeof rec.register_artifacts === "boolean"
       ? rec.register_artifacts
       : DEFAULT_STORAGE_POSTPROCESS_POLICY.register_artifacts,
@@ -233,10 +240,16 @@ export function sidecarObjectPath(
   bucket: string,
   objectPath: string,
   format: "webp" | "avif" | "cover.webp",
+  version?: string | null,
 ): string {
   const cleanBucket = bucket.replace(/^\/+|\/+$/g, "");
   const cleanPath = objectPath.replace(/^\/+/, "");
-  return `${cleanBucket}/${cleanPath}.${format}`;
+  const safeVersion = typeof version === "string"
+    ? version.trim().replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64)
+    : "";
+  return safeVersion
+    ? `${cleanBucket}/${cleanPath}.${safeVersion}.${format}`
+    : `${cleanBucket}/${cleanPath}.${format}`;
 }
 
 function parseJsonObject(val: unknown): Record<string, unknown> {
@@ -510,6 +523,7 @@ export class StoragePostprocessService {
     bucket: string,
     objectPath: string,
     acceptHeader?: string,
+    expectedVersion?: string | null,
   ): Promise<{
     sidecarBucket: typeof SIDECAR_BUCKET;
     sidecarPath: string;
@@ -541,17 +555,24 @@ export class StoragePostprocessService {
 
     try {
       const [row] = await this.db`
-        SELECT sidecars
+        SELECT sidecars, object_version, status, security_status
         FROM storage_postprocess_jobs
         WHERE project_ref = ${projectRef}
           AND bucket_id = ${bucket}
           AND object_path = ${objectPath}
-          AND status = 'completed'
-          AND security_status = 'clean'
         ORDER BY created_at DESC
         LIMIT 1
       `;
       if (!row) return null;
+      if (row.status != null && row.status !== "completed") return null;
+      if (row.security_status != null && row.security_status !== "clean") return null;
+      if (
+        expectedVersion
+        && row.object_version != null
+        && String(row.object_version) !== String(expectedVersion)
+      ) {
+        return null;
+      }
       const sidecars = parseSidecars(row.sidecars);
       const preferredOrder: SidecarFormat[] = [];
       if (acceptsAvif) preferredOrder.push("avif");
@@ -729,16 +750,59 @@ export class StoragePostprocessService {
     bytes: Uint8Array,
     detectedMime: string | null,
     detectedExt: string | null,
-  ): Promise<{ metadata: Record<string, unknown>; coverPng: Uint8Array | null }> {
+    options: {
+      extractMediaMetadata?: boolean;
+      extractVideoCover?: boolean;
+      extractPdfCover?: boolean;
+      sidecarQuality?: number;
+    } = {},
+  ): Promise<{ metadata: Record<string, unknown>; cover: ProcessedImage | null }> {
     const metadata: Record<string, unknown> = {};
-    let coverPng: Uint8Array | null = null;
+    let cover: ProcessedImage | null = null;
+    const kind = StoragePostprocessService.detectMediaKindFromUpload(bytes, detectedMime, detectedExt);
+    const extractCover =
+      (kind === "video" && Boolean(options.extractVideoCover)) ||
+      (kind === "pdf" && Boolean(options.extractPdfCover));
+    const coverTransform = buildImageTransformRequest({
+      format: "webp",
+      maxWidth: 640,
+      quality: options.sidecarQuality ?? DEFAULT_STORAGE_POSTPROCESS_POLICY.sidecar_quality,
+    });
 
     if (this.deps.inspectMedia) {
       const inspected = await this.deps.inspectMedia(bytes, detectedMime ?? undefined, detectedExt ?? undefined);
       if (inspected) Object.assign(metadata, inspected);
-    } else {
-      const kind = StoragePostprocessService.detectMediaKindFromUpload(bytes, detectedMime, detectedExt);
-      if (kind === "pdf") {
+    }
+
+    if (extractCover && this.deps.renderCover) {
+      const rendered = await this.deps.renderCover(bytes).catch(() => null);
+      if (rendered) {
+        cover = { bytes: rendered, contentType: "image/png" };
+      }
+    }
+
+    if (kind === "pdf") {
+      if (!metadata.kind) metadata.kind = "pdf";
+      if (extractCover && !cover) {
+        try {
+          const res = await runPdfPageTransform(bytes, 1, 150, coverTransform);
+          if (res.ok) {
+            const pageCountHeader = Number(res.headers.get("x-pdf-page-count"));
+            if (Number.isInteger(pageCountHeader) && pageCountHeader >= 1 && typeof metadata.pages !== "number") {
+              metadata.pages = pageCountHeader;
+            }
+            cover = {
+              bytes: new Uint8Array(await res.arrayBuffer()),
+              contentType: res.headers.get("content-type")?.split(";")[0]?.trim() || "image/webp",
+            };
+          } else {
+            await res.body?.cancel();
+          }
+        } catch {
+          // image-gateway or pdfium unavailable in host environment
+        }
+      }
+      if (!this.deps.inspectMedia && (options.extractMediaMetadata ?? true) && typeof metadata.pages !== "number") {
         try {
           const res = await runPdfMetaTransform(bytes);
           if (res.ok) {
@@ -751,7 +815,10 @@ export class StoragePostprocessService {
         } catch {
           // image-gateway or pdfinfo/pdfium unavailable in host environment
         }
-      } else if (kind === "video") {
+      }
+    } else if (kind === "video") {
+      if (!metadata.kind) metadata.kind = "video";
+      if (!this.deps.inspectMedia && (options.extractMediaMetadata ?? true)) {
         try {
           const res = await runVideoMetaTransform(bytes, detectedMime ?? "video/mp4");
           if (res.ok) {
@@ -765,24 +832,36 @@ export class StoragePostprocessService {
           // image-gateway or ffprobe unavailable in host environment
         }
       }
-    }
-
-    if (this.deps.renderCover) {
-      coverPng = await this.deps.renderCover(bytes).catch(() => null);
-    } else if (metadata.kind === "video" || detectedMime?.startsWith("video/")) {
-      try {
-        const res = await runVideoFrameTransform(bytes, detectedMime ?? "video/mp4", 1);
-        if (res.ok) {
-          coverPng = new Uint8Array(await res.arrayBuffer());
-        } else {
-          await res.body?.cancel();
+      if (extractCover && !cover) {
+        try {
+          const res = await runVideoFrameTransform(bytes, detectedMime ?? "video/mp4", 1, coverTransform);
+          if (res.ok) {
+            const durationHeader = Number(res.headers.get("x-video-duration"));
+            const widthHeader = Number(res.headers.get("x-video-width"));
+            const heightHeader = Number(res.headers.get("x-video-height"));
+            if (Number.isFinite(durationHeader) && durationHeader >= 0 && metadata.duration === undefined) {
+              metadata.duration = durationHeader;
+            }
+            if (Number.isInteger(widthHeader) && widthHeader > 0 && metadata.width === undefined) {
+              metadata.width = widthHeader;
+            }
+            if (Number.isInteger(heightHeader) && heightHeader > 0 && metadata.height === undefined) {
+              metadata.height = heightHeader;
+            }
+            cover = {
+              bytes: new Uint8Array(await res.arrayBuffer()),
+              contentType: res.headers.get("content-type")?.split(";")[0]?.trim() || "image/webp",
+            };
+          } else {
+            await res.body?.cancel();
+          }
+        } catch {
+          cover = null;
         }
-      } catch {
-        coverPng = null;
       }
     }
 
-    return { metadata, coverPng };
+    return { metadata, cover };
   }
 
   async processJob(job: StoragePostprocessJobRow): Promise<StoragePostprocessJobRow> {
@@ -866,7 +945,7 @@ export class StoragePostprocessService {
         for (const fmt of policy.generate_sidecars) {
           try {
             const processed = await this.encodeImageSidecar(bytes, fmt, policy.sidecar_quality);
-            const targetPath = sidecarObjectPath(job.bucket_id, job.object_path, fmt);
+            const targetPath = sidecarObjectPath(job.bucket_id, job.object_path, fmt, job.object_version);
             const uploaded = await this.uploadBytes(
               job.project_ref,
               SIDECAR_BUCKET,
@@ -896,15 +975,26 @@ export class StoragePostprocessService {
 
       let mediaMetadata: Record<string, unknown> = {};
       if (
-        (policy.extract_media_metadata || policy.extract_video_cover)
+        (policy.extract_media_metadata || policy.extract_video_cover || policy.extract_pdf_cover)
         && (detectedMime.startsWith("video/") || detectedMime === "application/pdf")
       ) {
-        const extracted = await this.extractMediaInfo(bytes, detectedMime, detectedExt);
+        const extracted = await this.extractMediaInfo(bytes, detectedMime, detectedExt, {
+          extractMediaMetadata: policy.extract_media_metadata,
+          extractVideoCover: policy.extract_video_cover,
+          extractPdfCover: policy.extract_pdf_cover,
+          sidecarQuality: policy.sidecar_quality,
+        });
         mediaMetadata = extracted.metadata;
-        if (policy.extract_video_cover && extracted.coverPng) {
+        const shouldSaveCover =
+          (detectedMime.startsWith("video/") && policy.extract_video_cover)
+          || (detectedMime === "application/pdf" && policy.extract_pdf_cover);
+        if (shouldSaveCover && extracted.cover) {
           try {
-            const coverProcessed = await this.encodeImageSidecar(extracted.coverPng, "webp", policy.sidecar_quality);
-            const coverPath = sidecarObjectPath(job.bucket_id, job.object_path, "cover.webp");
+            const coverProcessed =
+              extracted.cover.contentType === "image/webp"
+                ? extracted.cover
+                : await this.encodeImageSidecar(extracted.cover.bytes, "webp", policy.sidecar_quality);
+            const coverPath = sidecarObjectPath(job.bucket_id, job.object_path, "cover.webp", job.object_version);
             const uploaded = await this.uploadBytes(
               job.project_ref,
               SIDECAR_BUCKET,
@@ -922,7 +1012,7 @@ export class StoragePostprocessService {
               });
             }
           } catch {
-            // Optional video cover encoding failed cleanly
+            // Optional media cover encoding failed cleanly
           }
         }
       }

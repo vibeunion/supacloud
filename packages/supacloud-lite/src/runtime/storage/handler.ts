@@ -3,6 +3,11 @@
  * StorageClient. Object metadata lives in storage.objects (RLS enforced
  * through the request role); bytes live behind a StorageDriver.
  */
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import type { Database } from '../db/database.js'
 import { signJwt, verifyJwt } from '../jwt.js'
 import {
@@ -257,6 +262,44 @@ export class StorageHandler {
           return await this.transformImageResponse(source, url, false)
         }
         return storageError(404, 'not_found', `unknown render endpoint: ${rest}`)
+      }
+
+      // ── PDF transforms: /render/pdf/meta/{authenticated,public,sign}/:bucket/:path & /render/pdf/{authenticated,public,sign}/:bucket/:path ──
+      if (parts[0] === 'render' && parts[1] === 'pdf' && parts.length >= 5) {
+        if (parts[2] === 'meta' && parts.length >= 6) {
+          const kind = parts[3]
+          const bucket = parts[4]
+          const key = parts.slice(5).join('/')
+          const source = await this.resolveRenderObject(ctx, url, kind, bucket, key, method)
+          if (source instanceof Response) return source
+          if (!source) return storageError(404, 'not_found', `unknown render endpoint: ${rest}`)
+          return await this.renderPdfMetaResponse(source, method === 'HEAD')
+        }
+        const kind = parts[2]
+        const bucket = parts[3]
+        const key = parts.slice(4).join('/')
+        const source = await this.resolveRenderObject(ctx, url, kind, bucket, key, method)
+        if (source instanceof Response) return source
+        if (!source) return storageError(404, 'not_found', `unknown render endpoint: ${rest}`)
+        return await this.renderPdfPageResponse(source, url, method === 'HEAD')
+      }
+
+      // ── video transforms: /render/video/{meta,frame}/{authenticated,public,sign}/:bucket/:path ──
+      if (parts[0] === 'render' && parts[1] === 'video' && parts.length >= 6) {
+        const subRoute = parts[2]
+        const kind = parts[3]
+        const bucket = parts[4]
+        const key = parts.slice(5).join('/')
+        if (subRoute !== 'meta' && subRoute !== 'frame') {
+          return storageError(404, 'not_found', `unknown render endpoint: ${rest}`)
+        }
+        const source = await this.resolveRenderObject(ctx, url, kind, bucket, key, method)
+        if (source instanceof Response) return source
+        if (!source) return storageError(404, 'not_found', `unknown render endpoint: ${rest}`)
+        if (subRoute === 'meta') {
+          return await this.renderVideoMetaResponse(source, method === 'HEAD')
+        }
+        return await this.renderVideoFrameResponse(source, url, method === 'HEAD')
       }
 
       if (parts[0] !== 'object') return storageError(404, 'not_found', `unknown storage endpoint: ${rest}`)
@@ -559,6 +602,141 @@ export class StorageHandler {
     headers.delete('etag')
     headers.set('content-type', result.contentType)
     return new Response(head ? null : (result.bytes as BodyInit), { status: 200, headers })
+  }
+
+  private async resolveRenderObject(
+    ctx: RequestContext,
+    url: URL,
+    kind: string,
+    bucket: string,
+    key: string,
+    method: string,
+  ): Promise<ObjectRow | Response | null> {
+    if (kind === 'public' && (method === 'GET' || method === 'HEAD')) {
+      return await this.loadPublicObject(bucket, key)
+    }
+    if (kind === 'authenticated' && (method === 'GET' || method === 'HEAD')) {
+      return await this.loadAuthenticatedObject(ctx, bucket, key)
+    }
+    if (kind === 'sign' && method === 'GET') {
+      return await this.loadSignedObject(url, bucket, key)
+    }
+    return null
+  }
+
+  private async renderPdfMetaResponse(row: ObjectRow, head: boolean): Promise<Response> {
+    if (!looksLikePdfObject(row)) {
+      return storageError(400, 'InvalidRequest', 'Source object is not a PDF document')
+    }
+    const bytes = await this.readObjectBytes(row)
+    if (!bytes) return storageError(404, 'not_found', 'Object not found')
+    const inspected = await inspectPdfLocal(bytes)
+    if (!inspected.ok) return storageError(inspected.status, inspected.error, inspected.message)
+
+    const payload = JSON.stringify({ pages: inspected.pages, format: 'pdf', mime_type: 'application/pdf' })
+    const headers = objectHeaders(row, payload.length)
+    headers.delete('content-disposition')
+    headers.delete('etag')
+    headers.set('content-type', 'application/json')
+    headers.set('x-pdf-page-count', String(inspected.pages))
+    return new Response(head ? null : payload, { status: 200, headers })
+  }
+
+  private async renderPdfPageResponse(row: ObjectRow, url: URL, head: boolean): Promise<Response> {
+    if (!looksLikePdfObject(row)) {
+      return storageError(400, 'InvalidRequest', 'Source object is not a PDF document')
+    }
+    const pageRaw = url.searchParams.get('page')
+    const page = pageRaw === null ? 1 : Number(pageRaw)
+    if (!Number.isInteger(page) || page < 1 || page > 10000) {
+      return storageError(400, 'InvalidRequest', 'page must be a positive integer')
+    }
+    const dpiRaw = url.searchParams.get('dpi') ?? url.searchParams.get('pdf_dpi')
+    const dpi = dpiRaw === null ? 150 : Number(dpiRaw)
+    if (!Number.isInteger(dpi) || dpi < 36 || dpi > 600) {
+      return storageError(400, 'InvalidRequest', 'dpi must be an integer between 36 and 600')
+    }
+
+    const effectiveQuery = new URLSearchParams(url.searchParams)
+    if (!effectiveQuery.has('format')) {
+      effectiveQuery.set('format', 'webp')
+    }
+    const parsed = parseImageTransform(effectiveQuery)
+    if (!parsed.ok) return storageError(parsed.status, parsed.error, parsed.message)
+
+    const bytes = await this.readObjectBytes(row)
+    if (!bytes) return storageError(404, 'not_found', 'Object not found')
+
+    const rendered = await renderPdfPageLocal(bytes, page, dpi)
+    if (!rendered.ok) return storageError(rendered.status, rendered.error, rendered.message)
+
+    const transformed = await transformImage(rendered.pngBytes, parsed.value, rendered.pngBytes.byteLength, this.transformLimits)
+    if (!transformed.ok) return storageError(transformed.status, transformed.error, transformed.message)
+
+    const headers = objectHeaders(row, transformed.bytes.length)
+    headers.delete('content-disposition')
+    headers.delete('etag')
+    headers.set('content-type', transformed.contentType)
+    headers.set('x-pdf-page-count', String(rendered.totalPages))
+    return new Response(head ? null : (transformed.bytes as BodyInit), { status: 200, headers })
+  }
+
+  private async renderVideoMetaResponse(row: ObjectRow, head: boolean): Promise<Response> {
+    if (!looksLikeVideoObject(row)) {
+      return storageError(400, 'InvalidRequest', 'Source object is not a video file')
+    }
+    const bytes = await this.readObjectBytes(row)
+    if (!bytes) return storageError(404, 'not_found', 'Object not found')
+    const inspected = await inspectVideoLocal(bytes)
+    if (!inspected.ok) return storageError(inspected.status, inspected.error, inspected.message)
+
+    const payload = JSON.stringify(inspected.meta)
+    const headers = objectHeaders(row, payload.length)
+    headers.delete('content-disposition')
+    headers.delete('etag')
+    headers.set('content-type', 'application/json')
+    headers.set('x-video-width', String(inspected.meta.width))
+    headers.set('x-video-height', String(inspected.meta.height))
+    headers.set('x-video-duration', String(inspected.meta.duration))
+    return new Response(head ? null : payload, { status: 200, headers })
+  }
+
+  private async renderVideoFrameResponse(row: ObjectRow, url: URL, head: boolean): Promise<Response> {
+    if (!looksLikeVideoObject(row)) {
+      return storageError(400, 'InvalidRequest', 'Source object is not a video file')
+    }
+    const secondRaw = url.searchParams.get('second') ?? url.searchParams.get('vts') ?? url.searchParams.get('video_thumbnail_second')
+    const second = secondRaw === null ? 0 : Number(secondRaw)
+    if (!Number.isFinite(second) || second < 0) {
+      return storageError(400, 'InvalidRequest', 'second must be a non-negative number')
+    }
+
+    const effectiveQuery = new URLSearchParams(url.searchParams)
+    if (!effectiveQuery.has('format')) {
+      effectiveQuery.set('format', 'webp')
+    }
+    const parsed = parseImageTransform(effectiveQuery)
+    if (!parsed.ok) return storageError(parsed.status, parsed.error, parsed.message)
+
+    const bytes = await this.readObjectBytes(row)
+    if (!bytes) return storageError(404, 'not_found', 'Object not found')
+
+    const extracted = await extractVideoFrameLocal(bytes, second)
+    if (!extracted.ok) return storageError(extracted.status, extracted.error, extracted.message)
+
+    const transformed = await transformImage(extracted.pngBytes, parsed.value, extracted.pngBytes.byteLength, this.transformLimits)
+    if (!transformed.ok) return storageError(transformed.status, transformed.error, transformed.message)
+
+    const headers = objectHeaders(row, transformed.bytes.length)
+    headers.delete('content-disposition')
+    headers.delete('etag')
+    headers.set('content-type', transformed.contentType)
+    if (extracted.meta) {
+      headers.set('x-video-width', String(extracted.meta.width))
+      headers.set('x-video-height', String(extracted.meta.height))
+      headers.set('x-video-duration', String(extracted.meta.duration))
+    }
+    return new Response(head ? null : (transformed.bytes as BodyInit), { status: 200, headers })
   }
 
   /** Write immutable bytes first, then atomically switch the metadata pointer. */
@@ -1504,4 +1682,170 @@ function parseTusMetadata(header: string | null): Record<string, string> {
     out[k] = v === '' ? '' : new TextDecoder().decode(Uint8Array.from(atob(v), (c) => c.charCodeAt(0)))
   }
   return out
+}
+
+const execFileAsync = promisify(execFile)
+
+function looksLikePdfObject(row: ObjectRow): boolean {
+  const mime = String(row.metadata?.mimetype ?? '').toLowerCase()
+  if (mime === 'application/pdf') return true
+  if (mime === 'application/octet-stream' && row.name.toLowerCase().endsWith('.pdf')) return true
+  return false
+}
+
+function looksLikeVideoObject(row: ObjectRow): boolean {
+  const mime = String(row.metadata?.mimetype ?? '').toLowerCase()
+  if (mime.startsWith('video/')) return true
+  if (mime === 'application/octet-stream' && /\.(mp4|webm|mov|mkv|avi)$/i.test(row.name)) return true
+  return false
+}
+
+type LocalMediaFailure = { ok: false; status: 400 | 422; error: string; message: string }
+
+async function withTempMediaDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'supacloud-lite-media-'))
+  try {
+    return await fn(dir)
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+async function inspectPdfLocal(bytes: Uint8Array): Promise<{ ok: true; pages: number } | LocalMediaFailure> {
+  return await withTempMediaDir(async (dir) => {
+    const inputPath = join(dir, 'input.pdf')
+    await writeFile(inputPath, bytes)
+    try {
+      const { stdout } = await execFileAsync('pdfinfo', [inputPath], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+      const match = stdout.match(/^Pages:\s+(\d+)/m)
+      const pages = match ? Number(match[1]) : 0
+      if (!Number.isInteger(pages) || pages < 1) {
+        return { ok: false, status: 422, error: 'TransformationNotSupported', message: 'Failed to determine PDF page count' }
+      }
+      return { ok: true, pages }
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error)
+      return { ok: false, status: 422, error: 'TransformationNotSupported', message: `PDF inspection unavailable: ${msg}` }
+    }
+  })
+}
+
+async function renderPdfPageLocal(
+  bytes: Uint8Array,
+  page: number,
+  dpi: number,
+): Promise<{ ok: true; totalPages: number; pngBytes: Uint8Array } | LocalMediaFailure> {
+  return await withTempMediaDir(async (dir) => {
+    const inputPath = join(dir, 'input.pdf')
+    const outPrefix = join(dir, 'page')
+    await writeFile(inputPath, bytes)
+    let totalPages: number
+    try {
+      const { stdout } = await execFileAsync('pdfinfo', [inputPath], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+      const match = stdout.match(/^Pages:\s+(\d+)/m)
+      totalPages = match ? Number(match[1]) : 0
+      if (!Number.isInteger(totalPages) || totalPages < 1) {
+        return { ok: false, status: 422, error: 'TransformationNotSupported', message: 'Failed to determine PDF page count' }
+      }
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error)
+      return { ok: false, status: 422, error: 'TransformationNotSupported', message: `PDF inspection unavailable: ${msg}` }
+    }
+    if (page > totalPages) {
+      return { ok: false, status: 400, error: 'InvalidRequest', message: `Requested page ${page} exceeds total pages (${totalPages})` }
+    }
+    try {
+      await execFileAsync('pdftocairo', ['-png', '-singlefile', '-r', String(dpi), '-f', String(page), '-l', String(page), inputPath, outPrefix])
+      const pngBytes = new Uint8Array(await readFile(`${outPrefix}.png`))
+      return { ok: true, totalPages, pngBytes }
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error)
+      return { ok: false, status: 422, error: 'TransformationNotSupported', message: `PDF rendering unavailable: ${msg}` }
+    }
+  })
+}
+
+async function inspectVideoLocal(
+  bytes: Uint8Array,
+): Promise<{ ok: true; meta: { width: number; height: number; duration: number; codec?: string; format?: string } } | LocalMediaFailure> {
+  return await withTempMediaDir(async (dir) => {
+    const inputPath = join(dir, 'input.bin')
+    await writeFile(inputPath, bytes)
+    try {
+      const { stdout } = await execFileAsync('ffprobe', [
+        '-v', 'quiet',
+        '-print_format', 'json',
+        '-show_format',
+        '-show_streams',
+        inputPath,
+      ], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+      const parsed = JSON.parse(stdout) as {
+        streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }>
+        format?: { duration?: string; format_name?: string }
+      }
+      const videoStream = parsed.streams?.find((s) => s.codec_type === 'video')
+      const duration = Number(parsed.format?.duration ?? 0)
+      return {
+        ok: true,
+        meta: {
+          width: Number(videoStream?.width ?? 0),
+          height: Number(videoStream?.height ?? 0),
+          duration: Number.isFinite(duration) ? duration : 0,
+          ...(videoStream?.codec_name ? { codec: videoStream.codec_name } : {}),
+          ...(parsed.format?.format_name ? { format: parsed.format.format_name.split(',')[0] } : {}),
+        },
+      }
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error)
+      return { ok: false, status: 422, error: 'TransformationNotSupported', message: `Video inspection unavailable: ${msg}` }
+    }
+  })
+}
+
+async function extractVideoFrameLocal(
+  bytes: Uint8Array,
+  second: number,
+): Promise<{ ok: true; pngBytes: Uint8Array; meta: { width: number; height: number; duration: number } | null } | LocalMediaFailure> {
+  return await withTempMediaDir(async (dir) => {
+    const inputPath = join(dir, 'input.bin')
+    await writeFile(inputPath, bytes)
+    let meta: { width: number; height: number; duration: number } | null = null
+    try {
+      const { stdout } = await execFileAsync('ffprobe', [
+        '-v', 'quiet',
+        '-print_format', 'json',
+        '-show_format',
+        '-show_streams',
+        inputPath,
+      ], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+      const parsed = JSON.parse(stdout) as {
+        streams?: Array<{ codec_type?: string; width?: number; height?: number }>
+        format?: { duration?: string }
+      }
+      const videoStream = parsed.streams?.find((s) => s.codec_type === 'video')
+      const duration = Number(parsed.format?.duration ?? 0)
+      meta = {
+        width: Number(videoStream?.width ?? 0),
+        height: Number(videoStream?.height ?? 0),
+        duration: Number.isFinite(duration) ? duration : 0,
+      }
+    } catch {
+      meta = null
+    }
+    try {
+      const { stdout } = await execFileAsync('ffmpeg', [
+        '-y',
+        '-ss', String(second),
+        '-i', inputPath,
+        '-frames:v', '1',
+        '-f', 'image2pipe',
+        '-vcodec', 'png',
+        'pipe:1',
+      ], { encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 })
+      return { ok: true, pngBytes: new Uint8Array(stdout), meta }
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : String(error)
+      return { ok: false, status: 422, error: 'TransformationNotSupported', message: `Video frame extraction unavailable: ${msg}` }
+    }
+  })
 }

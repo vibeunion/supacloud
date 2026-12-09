@@ -665,4 +665,66 @@ describe("resolveSupaCloudContext", () => {
         });
         expect(context.environmentVariables.PUBLIC_BASE_URL).toBe("https://api.jsonc.example.com");
     });
+
+    test("preserves stored credentials when shell or .env exports partial URL/ref variables without a token", () => {
+        const workspace = temporaryWorkspace();
+        const configDir = temporaryWorkspace();
+        saveAuthProfile("default", {
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_auth_fallback_token",
+            scope: "admin",
+            authKind: "browser",
+            projectRef: "proj_default",
+            updatedAt: new Date().toISOString(),
+        }, { SUPACLOUD_CONFIG_DIR: configDir });
+
+        const withSupabaseUrl = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: configDir,
+            SUPABASE_URL: "https://proj_override.api.example.com",
+        }, workspace);
+        expect(withSupabaseUrl).toMatchObject({
+            source: "auth_store",
+            credentialScope: "management",
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_auth_fallback_token",
+            projectRef: "proj_default",
+            inferredSupabaseUrl: "https://proj_override.api.example.com",
+        });
+
+        const withMatchingApiUrl = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: configDir,
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_PROJECT_REF: "proj_explicit",
+        }, workspace);
+        expect(withMatchingApiUrl).toMatchObject({
+            source: "auth_store",
+            credentialScope: "management",
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_auth_fallback_token",
+            projectRef: "proj_explicit",
+        });
+
+        writeEnvironment(workspace, ".env", {
+            SUPACLOUD_API_URL: "https://studio.example.com",
+            SUPACLOUD_PROJECT_REF: "proj_dotenv",
+        });
+        const withPartialDotenv = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: configDir,
+        }, workspace);
+        expect(withPartialDotenv).toMatchObject({
+            source: "auth_store",
+            credentialScope: "management",
+            apiUrl: "https://studio.example.com",
+            apiToken: "sc_cli_auth_fallback_token",
+            projectRef: "proj_dotenv",
+        });
+
+        // Explicit service_role without API token still stays project_application
+        const explicitApp = resolveSupaCloudContext({
+            SUPACLOUD_CONFIG_DIR: configDir,
+            SUPABASE_URL: "https://abc123.api.example.com",
+            SUPABASE_SERVICE_ROLE_KEY: "service-role-key",
+        }, workspace);
+        expect(explicitApp.credentialScope).toBe("project_application");
+    });
 });

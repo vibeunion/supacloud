@@ -13,7 +13,7 @@ import {
     type ResolvedContext,
 } from "../context";
 import { normalizeEnvironmentName } from "../global-options";
-import { findProjectConfigFile, parseJsonc, updateTopLevelJsoncStringField } from "../jsonc";
+import { findProjectConfigFile, parseJsonc, updateTopLevelJsoncStringField, upsertTopLevelJsoncObjectField } from "../jsonc";
 import { parseDotEnv } from "../local-vars";
 import { optional, stringEnum } from "../schema";
 import type { ToolSchema } from "../schema";
@@ -57,6 +57,7 @@ interface EnvironmentProfile {
     name: string;
     path: string;
     source: "named_env_file" | "project_config";
+    topLevel?: boolean;
 }
 
 interface EnvironmentReport {
@@ -235,11 +236,17 @@ export async function initializeProject(request: InitRequest, options: Developer
         if (!canAddFrontendToLinkedContext || !parsedExisting) {
             throw new Error(`${existingConfig} already exists in ${root}; init never overwrites project configuration`);
         }
-        await writeFile(
-            existingConfig,
-            `${JSON.stringify({ ...parsedExisting, frontend: frontendDefaults }, null, 2)}\n`,
-            { encoding: "utf8", mode: 0o644 },
-        );
+        if (existingConfig.endsWith(".jsonc")) {
+            const currentContent = await readFile(existingConfig, "utf8");
+            const nextContent = upsertTopLevelJsoncObjectField(currentContent, "frontend", frontendDefaults);
+            await writeFile(existingConfig, nextContent, { encoding: "utf8", mode: 0o644 });
+        } else {
+            await writeFile(
+                existingConfig,
+                `${JSON.stringify({ ...parsedExisting, frontend: frontendDefaults }, null, 2)}\n`,
+                { encoding: "utf8", mode: 0o644 },
+            );
+        }
         created.push(basename(existingConfig));
     } else {
         const configPath = join(root, "supacloud.json");
@@ -278,10 +285,10 @@ export async function initializeProject(request: InitRequest, options: Developer
         },
         next: [
             "supacloud login && supacloud link",
-            "cp .env.supacloud.test.example .env.supacloud.test",
             "Configure frontend assets; set SUPACLOUD_APPLICATION_ID only for executable application delivery.",
             "supacloud env check",
-            "supacloud --env test deploy",
+            "supacloud deploy",
+            "(Optional CI/override) cp .env.supacloud.test.example .env.supacloud.test",
         ],
     };
     if (request.format === "json") return jsonResult(result);
@@ -339,6 +346,19 @@ async function environmentProfiles(root: string): Promise<EnvironmentProfile[]> 
             }
         }
     }
+    if (configPath && byName.size === 0 && (typeof config.api_url === "string" || typeof config.project_ref === "string")) {
+        const fallbackEnv = typeof config.default_environment === "string" && config.default_environment.trim()
+            ? normalizeEnvironmentName(config.default_environment)
+            : (typeof context?.default_environment === "string" && context.default_environment.trim()
+                ? normalizeEnvironmentName(context.default_environment)
+                : "test");
+        byName.set(fallbackEnv.toLowerCase(), {
+            name: fallbackEnv,
+            path: configPath,
+            source: "project_config",
+            topLevel: true,
+        });
+    }
 
     return [...byName.values()].sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -374,7 +394,8 @@ function deployMissing(context: ResolvedContext, application?: Record<string, un
         && !Value.Check(ApplicationIdSchema, context.applicationId || application?.id)) {
         missing.push("valid SUPACLOUD_APPLICATION_ID or supacloud.json application.id");
     }
-    if (!Value.Check(ApplicationIdSchema, context.applicationEnvironmentId || application?.environmentId)) {
+    if (!(hasFrontend && !context.applicationId && !application)
+        && !Value.Check(ApplicationIdSchema, context.applicationEnvironmentId || application?.environmentId)) {
         missing.push("valid SUPACLOUD_APPLICATION_ENVIRONMENT_ID or SUPACLOUD_ENV");
     }
     return missing;
@@ -382,9 +403,9 @@ function deployMissing(context: ResolvedContext, application?: Record<string, un
 
 async function inspectProfile(profile: EnvironmentProfile, root: string, env: NodeJS.ProcessEnv): Promise<EnvironmentReport> {
     try {
-        const context = resolveSupaCloudContext(env, root, {
-            environmentName: profile.name,
-        });
+        const context = profile.topLevel
+            ? resolveSupaCloudContext(env, root)
+            : resolveSupaCloudContext(env, root, { environmentName: profile.name });
         const status = statusMissing(context);
         const { config } = await readProjectConfigRecord(root);
         const hasFrontend = record(config.frontend) !== null
@@ -433,20 +454,32 @@ async function inspectEnvironment(request: EnvironmentRequest, options: Develope
 
     if (request.action === "list") {
         const active = options.activeContext?.environment || null;
+        const listed = profiles.length > 0
+            ? profiles.map((profile) => ({
+                name: profile.name,
+                path: profile.path,
+                source: profile.source,
+                active: profile.name.toLowerCase() === active?.toLowerCase(),
+            }))
+            : (options.activeContext?.credentialScope === "management"
+                && options.activeContext.apiUrl
+                && options.activeContext.apiToken
+                ? [{
+                    name: active || "default",
+                    path: options.activeContext.sourcePath || "auth_store",
+                    source: options.activeContext.source,
+                    active: true,
+                }]
+                : []);
         const result = {
             schema: "supacloud.developer-experience.environments.v1",
             ok: true,
             root,
             active,
-            environments: profiles.map((profile) => ({
-                name: profile.name,
-                path: profile.path,
-                source: profile.source,
-                active: profile.name.toLowerCase() === active?.toLowerCase(),
-            })),
+            environments: listed,
         };
         if (request.format === "json") return jsonResult(result);
-        if (profiles.length === 0) {
+        if (listed.length === 0) {
             return textResult(
                 `No SupaCloud environments or .env.supacloud.<name> profiles found in ${root}.\n`
                 + "Run `supacloud link` to bind a project in supacloud.json, or `supacloud deploy init` to create examples.",
@@ -458,7 +491,32 @@ async function inspectEnvironment(request: EnvironmentRequest, options: Develope
         ].join("\n"));
     }
 
-    const reports = await Promise.all(profiles.map((profile) => inspectProfile(profile, root, inspectionEnv)));
+    const reports = profiles.length > 0
+        ? await Promise.all(profiles.map((profile) => inspectProfile(profile, root, inspectionEnv)))
+        : (options.activeContext?.credentialScope === "management"
+            && options.activeContext.apiUrl
+            && options.activeContext.apiToken
+            ? [(() => {
+                const ctx = options.activeContext!;
+                const status = statusMissing(ctx);
+                return {
+                    name: ctx.environment || "default",
+                    path: ctx.sourcePath || "auth_store",
+                    environment: ctx.environment || null,
+                    production: ctx.production,
+                    source: ctx.source,
+                    credentialScope: ctx.credentialScope,
+                    projectRef: ctx.projectRef || null,
+                    statusReady: status.length === 0,
+                    statusMissing: status,
+                    deployReady: status.length === 0,
+                    deployMissing: status,
+                    hasApiToken: Boolean(ctx.apiToken),
+                    hasServiceRoleKey: Boolean(ctx.inferredServiceRoleKey),
+                    error: null,
+                } satisfies EnvironmentReport;
+            })()]
+            : []);
     const result = {
         schema: "supacloud.developer-experience.environment-check.v1",
         ok: reports.length > 0 && reports.every((report) => report.statusReady),
@@ -506,13 +564,23 @@ function mergeEnvLines(existing: string, updates: Record<string, string>): strin
     return `${nextLines.join("\n")}\n`;
 }
 
-async function pullEnvironment(request: EnvironmentRequest, options: DeveloperExperienceOptions): Promise<ToolResult> {
-    const root = resolve(request.root || options.cwd || process.cwd());
-    const http = options.http ?? options.getHttp?.();
-    if (!http) {
-        throw new Error("env pull requires Management API credentials. Run `supacloud login` first.");
-    }
-    const ref = request.ref?.trim() || options.activeContext?.projectRef || "";
+export interface PullEnvironmentVariablesResult {
+    projectRef: string;
+    file: string;
+    variables: string[];
+    gitignoreUpdated: boolean;
+}
+
+export async function pullEnvironmentVariables(input: {
+    root: string;
+    http: HttpTransport;
+    projectRef: string;
+    devVars?: boolean;
+    output?: string;
+    prefix?: string;
+}): Promise<PullEnvironmentVariablesResult> {
+    const root = resolve(input.root);
+    const ref = input.projectRef.trim();
     if (!ref) {
         throw new Error("env pull requires a project ref. Run `supacloud link` or pass --ref <project-ref>.");
     }
@@ -520,7 +588,7 @@ async function pullEnvironment(request: EnvironmentRequest, options: DeveloperEx
         throw new Error(`Invalid project ref '${ref}'`);
     }
 
-    const endpointRes = await http.get(`/v1/projects/${encodeURIComponent(ref)}/endpoint/projection`);
+    const endpointRes = await input.http.get(`/v1/projects/${encodeURIComponent(ref)}/endpoint/projection`);
     if (!endpointRes.ok) {
         throw new Error(`Failed to fetch project endpoint for '${ref}' (HTTP ${endpointRes.status})`);
     }
@@ -532,7 +600,7 @@ async function pullEnvironment(request: EnvironmentRequest, options: DeveloperEx
         throw new Error(`Project '${ref}' endpoint projection did not include an API origin`);
     }
 
-    const keysRes = await http.get(`/v1/projects/${encodeURIComponent(ref)}/api-keys`);
+    const keysRes = await input.http.get(`/v1/projects/${encodeURIComponent(ref)}/api-keys`);
     if (!keysRes.ok) {
         throw new Error(`Failed to fetch public API keys for '${ref}' (HTTP ${keysRes.status})`);
     }
@@ -551,7 +619,7 @@ async function pullEnvironment(request: EnvironmentRequest, options: DeveloperEx
     }
 
     const manifest = await readPackageManifest(root);
-    const extraPrefix = request.prefix?.trim() || detectPublicEnvPrefix(manifest);
+    const extraPrefix = input.prefix?.trim() || detectPublicEnvPrefix(manifest);
     const vars: Record<string, string> = {
         SUPABASE_URL: apiOrigin,
         ...(anonKey ? { SUPABASE_ANON_KEY: anonKey } : {}),
@@ -566,28 +634,50 @@ async function pullEnvironment(request: EnvironmentRequest, options: DeveloperEx
         if (publishableKey) vars[`${extraPrefix}SUPABASE_PUBLISHABLE_KEY`] = publishableKey;
     }
 
-    const targetFilename = request.output?.trim()
-        ? request.output.trim()
-        : (request.dev_vars === true ? ".dev.vars" : ".env.local");
+    const targetFilename = input.output?.trim()
+        ? input.output.trim()
+        : (input.devVars === true ? ".dev.vars" : ".env.local");
     const targetPath = resolve(root, targetFilename);
     const existing = existsSync(targetPath) ? await readFile(targetPath, "utf8") : "";
     await writeFile(targetPath, mergeEnvLines(existing, vars), { encoding: "utf8", mode: 0o600 });
     const gitignoreUpdated = await ensureGitignore(root);
 
-    const writtenKeys = Object.keys(vars);
+    return {
+        projectRef: ref,
+        file: targetPath,
+        variables: Object.keys(vars),
+        gitignoreUpdated,
+    };
+}
+
+async function pullEnvironment(request: EnvironmentRequest, options: DeveloperExperienceOptions): Promise<ToolResult> {
+    const root = resolve(request.root || options.cwd || process.cwd());
+    const http = options.http ?? options.getHttp?.();
+    if (!http) {
+        throw new Error("env pull requires Management API credentials. Run `supacloud login` first.");
+    }
+    const ref = request.ref?.trim() || options.activeContext?.projectRef || "";
+    const pulled = await pullEnvironmentVariables({
+        root,
+        http,
+        projectRef: ref,
+        devVars: request.dev_vars === true,
+        output: request.output,
+        prefix: request.prefix,
+    });
     const result = {
         schema: "supacloud.developer-experience.env-pull.v1",
         ok: true,
-        projectRef: ref,
-        file: targetPath,
-        variables: writtenKeys,
-        gitignoreUpdated,
+        projectRef: pulled.projectRef,
+        file: pulled.file,
+        variables: pulled.variables,
+        gitignoreUpdated: pulled.gitignoreUpdated,
     };
     if (request.format === "json") return jsonResult(result);
     return textResult([
-        `✅ Pulled public environment variables for '${ref}' into ${targetPath}`,
-        `   Variables written: ${writtenKeys.join(", ")}`,
-        ...(gitignoreUpdated ? ["   Updated .gitignore to ignore .dev.vars and .env.local"] : []),
+        `✅ Pulled public environment variables for '${pulled.projectRef}' into ${pulled.file}`,
+        `   Variables written: ${pulled.variables.join(", ")}`,
+        ...(pulled.gitignoreUpdated ? ["   Updated .gitignore to ignore .dev.vars and .env.local"] : []),
     ].join("\n"));
 }
 

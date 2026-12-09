@@ -63,12 +63,16 @@ fn looks_like_svg(input: &[u8]) -> bool {
     head.contains("<svg") || (head.contains("<?xml") && head.contains("<svg"))
 }
 
-fn looks_like_avif(input: &[u8]) -> bool {
+fn detect_heif_or_avif_format(input: &[u8]) -> Option<&'static str> {
     if input.len() < 12 || &input[4..8] != b"ftyp" {
-        return false;
+        return None;
     }
-    let brand = &input[8..12];
-    matches!(brand, b"avif" | b"avis" | b"mif1" | b"msf1")
+    match &input[8..12] {
+        b"avif" | b"avis" => Some("avif"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" => Some("heic"),
+        b"mif1" | b"mif2" | b"msf1" => Some("heif"),
+        _ => None,
+    }
 }
 
 fn looks_like_jxl(input: &[u8]) -> bool {
@@ -269,12 +273,20 @@ pub fn decode_image(
         });
     }
 
-    if looks_like_avif(input) {
+    if let Some(fmt) = detect_heif_or_avif_format(input) {
+        let pixel_limit = if max_source_pixels > 0 {
+            MAX_IMAGE_PIXELS.min(max_source_pixels)
+        } else {
+            MAX_IMAGE_PIXELS
+        };
         let opts = heifer::Options::default()
-            .with_max_pixels(MAX_IMAGE_PIXELS)
+            .with_max_pixels(pixel_limit)
             .with_max_memory_bytes(256 * 1024 * 1024);
         let decoded = heifer::decode_srgb_rgba8(input, &opts).map_err(|err| {
-            GatewayError::unsupported_media_type(format!("Failed to decode AVIF image: {err}"))
+            GatewayError::unsupported_media_type(format!(
+                "Failed to decode {} image: {err}",
+                fmt.to_ascii_uppercase()
+            ))
         })?;
         validate_dimensions(decoded.width, decoded.height, max_source_pixels)?;
         let (orientation, exif) = extract_exif_metadata(input);
@@ -282,7 +294,7 @@ pub fn decode_image(
             rgba: decoded.data,
             width: decoded.width,
             height: decoded.height,
-            format: "avif".to_string(),
+            format: fmt.to_string(),
             has_alpha: decoded.has_alpha,
             orientation,
             exif,
@@ -381,11 +393,26 @@ pub fn decode_image(
         }
     }
 
-    let reader = ImageReader::new(Cursor::new(input))
+    let probe = ImageReader::new(Cursor::new(input))
         .with_guessed_format()
         .map_err(|err| {
             GatewayError::unsupported_media_type(format!("Failed to decode image: {err}"))
         })?;
+    if let Ok((probe_w, probe_h)) = probe.into_dimensions() {
+        validate_dimensions(probe_w, probe_h, max_source_pixels)?;
+    }
+
+    let mut reader = ImageReader::new(Cursor::new(input))
+        .with_guessed_format()
+        .map_err(|err| {
+            GatewayError::unsupported_media_type(format!("Failed to decode image: {err}"))
+        })?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_WIDTH);
+    limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+
     let detected_fmt = reader.format();
     let dyn_img = reader.decode().map_err(|err| {
         GatewayError::unsupported_media_type(format!("Failed to decode image: {err}"))
@@ -2295,5 +2322,63 @@ pub fn parse_rgba_color(value: Option<&str>, fallback: &str) -> RgbaColor {
         g: 255,
         b: 255,
         a: 255,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+
+    fn make_png_bomb_header(width: u32, height: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&[255, 0, 0, 255], 1, 1, ExtendedColorType::Rgba8)
+            .expect("encode base png");
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        let crc = crc32fast::hash(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn rejects_png_decompression_bomb_before_allocating() {
+        let bomb = make_png_bomb_header(50_000, 50_000);
+        let err = decode_image(&bomb, None, 0).unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn detects_heic_heif_and_avif_ftyp_brands() {
+        assert_eq!(
+            detect_heif_or_avif_format(b"\0\0\0\x18ftypavif"),
+            Some("avif")
+        );
+        assert_eq!(
+            detect_heif_or_avif_format(b"\0\0\0\x18ftypheic"),
+            Some("heic")
+        );
+        assert_eq!(
+            detect_heif_or_avif_format(b"\0\0\0\x18ftypmif1"),
+            Some("heif")
+        );
+        assert_eq!(detect_heif_or_avif_format(b"\x89PNG\r\n\x1a\n"), None);
+    }
+
+    #[test]
+    fn encodes_static_gif_output() {
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&[255, 0, 0, 255], 1, 1, ExtendedColorType::Rgba8)
+            .expect("encode png");
+        let options = TransformOptions {
+            format: Some(TargetFormat::Gif),
+            ..Default::default()
+        };
+        let out = process_image(&png, &options, None).expect("encode gif");
+        assert_eq!(out.content_type, "image/gif");
+        assert!(out.bytes.starts_with(b"GIF8"));
     }
 }

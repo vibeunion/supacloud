@@ -4,6 +4,7 @@ export type ImageTransformFormat = 'origin' | 'jpeg' | 'png' | 'webp' | 'avif'
 export interface ImageTransformOptions {
   width?: number
   height?: number
+  maxWidth?: number
   resize: ImageTransformResize
   quality?: number
   format: ImageTransformFormat
@@ -12,6 +13,7 @@ export interface ImageTransformOptions {
 export interface ImageTransformRequestOptions {
   width?: number
   height?: number
+  maxWidth?: number
   resize?: ImageTransformResize | 'cover'
   quality?: number
   format?: ImageTransformFormat
@@ -105,6 +107,8 @@ export function parseImageTransform(query: URLSearchParams): ImageTransformParse
   if (typeof width !== 'number' && width !== undefined) return width
   const height = parsePositiveInteger(query.get('height'), 'height')
   if (typeof height !== 'number' && height !== undefined) return height
+  const maxWidth = parsePositiveInteger(query.get('maxWidth') ?? query.get('max_width'), 'maxWidth')
+  if (typeof maxWidth !== 'number' && maxWidth !== undefined) return maxWidth
 
   const resizeValue = query.get('resize')
   if (resizeValue === 'cover') return unsupported('resize=cover is not supported by Bun.Image in this runtime')
@@ -135,6 +139,7 @@ export function parseImageTransform(query: URLSearchParams): ImageTransformParse
       format,
       ...(width === undefined ? {} : { width }),
       ...(height === undefined ? {} : { height }),
+      ...(maxWidth === undefined ? {} : { maxWidth }),
       ...(quality === undefined ? {} : { quality }),
     },
   }
@@ -146,6 +151,7 @@ export function imageTransformToSearchParams(options?: ImageTransformRequestOpti
   if (!options) return query
   if (options.width !== undefined) query.set('width', String(options.width))
   if (options.height !== undefined) query.set('height', String(options.height))
+  if (options.maxWidth !== undefined) query.set('maxWidth', String(options.maxWidth))
   if (options.resize !== undefined) query.set('resize', options.resize)
   if (options.quality !== undefined) query.set('quality', String(options.quality))
   if (options.format !== undefined) query.set('format', options.format)
@@ -193,7 +199,12 @@ function mapImageError(error: unknown): ImageTransformError {
 }
 
 function applyResize(image: Bun.Image, metadata: Bun.Image.Metadata, options: ImageTransformOptions): void {
-  if (options.width === undefined && options.height === undefined) return
+  if (options.width === undefined && options.height === undefined) {
+    if (options.maxWidth !== undefined && metadata.width > options.maxWidth) {
+      image.resize(options.maxWidth)
+    }
+    return
+  }
   if (options.width !== undefined && options.height !== undefined) {
     image.resize(options.width, options.height, { fit: options.resize === 'contain' ? 'inside' : 'fill' })
     return
@@ -205,7 +216,7 @@ function applyResize(image: Bun.Image, metadata: Bun.Image.Metadata, options: Im
   const height = options.height
   if (height === undefined) return
   const proportionalWidth = Math.max(1, Math.round((metadata.width * height) / metadata.height))
-  image.resize(proportionalWidth)
+  image.resize(options.maxWidth !== undefined ? Math.min(proportionalWidth, options.maxWidth) : proportionalWidth)
 }
 
 /** Decode, resize, and encode an image using the Bun.Image-compatible subset. */

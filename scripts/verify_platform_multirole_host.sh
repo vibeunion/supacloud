@@ -121,13 +121,39 @@ else
 fi
 
 # 5. Host media/browser/antivirus binary readiness
-for bin in ffmpeg python3 node; do
+MEDIA_TOOLS_DIR="${SUPACLOUD_MEDIA_TOOLS_DIR:-/opt/supacloud/media-tools}"
+for bin in ffmpeg ffprobe pdftocairo pdfinfo python3 node; do
   if command -v "$bin" >/dev/null 2>&1; then
     log_pass "Host binary present: $bin ($(command -v "$bin"))"
+  elif [[ "$bin" == "ffmpeg" || "$bin" == "ffprobe" ]] && [[ -x "${MEDIA_TOOLS_DIR}/bin/${bin}" ]]; then
+    log_pass "Bundled media-tools binary present: $bin (${MEDIA_TOOLS_DIR}/bin/${bin})"
+  elif [[ "$bin" == "pdftocairo" || "$bin" == "pdfinfo" ]] && [[ -f "${MEDIA_TOOLS_DIR}/lib/libpdfium.so" ]]; then
+    log_pass "Bundled PDFium runtime satisfies $bin (${MEDIA_TOOLS_DIR}/lib/libpdfium.so)"
   else
     log_warn "Host binary missing: $bin"
   fi
 done
+
+if [[ -f "${MEDIA_TOOLS_DIR}/fonts/NotoSansCJKsc-Regular.otf" ]]; then
+  log_pass "Bundled CJK font present (${MEDIA_TOOLS_DIR}/fonts/NotoSansCJKsc-Regular.otf)"
+elif command -v fc-list >/dev/null 2>&1; then
+  cjk_count="$(fc-list :lang=zh 2>/dev/null | wc -l | tr -d ' ')"
+  if [[ "${cjk_count:-0}" -gt 0 ]]; then
+    log_pass "CJK system fonts available (${cjk_count} matches)"
+  else
+    log_warn "No CJK fonts matched fc-list :lang=zh (install fonts-noto-cjk or supacloud-media-tools for PDF Chinese text rendering)"
+  fi
+else
+  log_warn "fontconfig (fc-list) missing and no bundled Noto CJK font detected"
+fi
+
+if [[ -n "${IMAGE_TRANSFORM_URL:-}" ]]; then
+  if curl -fsS --max-time 5 "${IMAGE_TRANSFORM_URL%/}/healthcheck" | grep -q '"media"'; then
+    log_pass "Image Gateway media health probe responded cleanly"
+  else
+    log_warn "Image Gateway healthcheck missing or unreachable at ${IMAGE_TRANSFORM_URL%/}/healthcheck"
+  fi
+fi
 
 if command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1 || command -v google-chrome >/dev/null 2>&1; then
   log_pass "Headless Chromium/Chrome binary available for Browser Pool"

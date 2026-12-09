@@ -182,6 +182,55 @@ describe("media security & async pipeline service", () => {
     expect(quarantinedJob.scan_verdict).toBe("infected");
     expect(quarantinedJob.outputs.length).toBe(0);
 
+    const pdfBytes = new Uint8Array(Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n/Type /Page\n%%EOF\n"));
+    storage.set("uploads/clean-doc.pdf", { bytes: pdfBytes, contentType: "application/pdf" });
+    const previewService = new MediaSecurityPipelineService({
+      db,
+      findProject: async () => makeProject(),
+      downloadFromStorage: async (_ref, bucket, path) => {
+        const hit = storage.get(`${bucket}/${path}`);
+        if (!hit) throw new Error(`missing ${bucket}/${path}`);
+        return hit;
+      },
+      uploadToStorage: async (_ref, bucket, path, data, contentType) => {
+        storage.set(`${bucket}/${path}`, { bytes: data, contentType });
+        return true;
+      },
+      clamdScanner: async () => ({ clean: true }),
+      pdfPreviewRunner: async (input) => {
+        expect(input.page).toBe(2);
+        expect(input.dpi).toBe(150);
+        expect(input.format).toBe("webp");
+        expect(input.width).toBe(640);
+        return {
+          bytes: new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+          contentType: "image/webp",
+          totalPages: 4,
+        };
+      },
+    });
+    const pdfJob = await previewService.submitJob("tenant-media", {
+      bucket: "uploads",
+      path: "clean-doc.pdf",
+      process_immediately: true,
+      operations: [
+        { type: "scan" },
+        { type: "pdf_preview", page: 2, dpi: 150, format: "webp", width: 640 },
+      ],
+    });
+    expect(pdfJob.status).toBe("succeeded");
+    expect(storage.has("uploads/clean-doc.pdf.page-2.webp")).toBe(true);
+    expect(pdfJob.outputs[1]).toMatchObject({
+      operation: "pdf_preview",
+      bucket: "uploads",
+      path: "clean-doc.pdf.page-2.webp",
+      content_type: "image/webp",
+      size_bytes: 4,
+      pages: 4,
+      page: 2,
+      dpi: 150,
+    });
+
     const routes = createProjectMediaPipelineRoutes({
       service,
       capabilitySecret: "media-cap-secret",
@@ -203,5 +252,77 @@ describe("media security & async pipeline service", () => {
     }));
     expect(scanRes.status).toBe(200);
     expect((await scanRes.json() as { verdict: string }).verdict).toBe("clean");
+
+    storage.set("uploads/clip.mp4", { bytes: new Uint8Array([0x00, 0x00, 0x00, 0x18]), contentType: "video/mp4" });
+    const ffmpegCalls: Array<{ format?: string; width?: number; height?: number }> = [];
+    const videoService = new MediaSecurityPipelineService({
+      db,
+      findProject: async () => makeProject(),
+      downloadFromStorage: async (_ref, bucket, path) => storage.get(`${bucket}/${path}`)!,
+      uploadToStorage: async (_ref, bucket, path, data, contentType) => {
+        storage.set(`${bucket}/${path}`, { bytes: data, contentType });
+        return true;
+      },
+      ffmpegRunner: async ({ operation }) => {
+        ffmpegCalls.push({ format: operation.format, width: operation.width, height: operation.height });
+        if (operation.type === "video_transcode") {
+          return {
+            bytes: new Uint8Array([9, 9]),
+            contentType: operation.format === "webm" ? "video/webm" : "video/mp4",
+          };
+        }
+        const fmt = operation.format ?? "webp";
+        return {
+          bytes: new Uint8Array([7, 8]),
+          contentType: fmt === "png" ? "image/png" : fmt === "jpg" ? "image/jpeg" : "image/webp",
+        };
+      },
+    });
+    const videoJob = await videoService.submitJob("tenant-media", {
+      bucket: "uploads",
+      path: "clip.mp4",
+      process_immediately: true,
+      operations: [
+        { type: "video_poster", width: 640 },
+        { type: "video_poster", format: "jpg", target_path: "clip.custom.jpg" },
+        { type: "video_transcode", format: "webm" },
+      ],
+    });
+    expect(videoJob.status).toBe("succeeded");
+    expect(storage.has("uploads/clip.mp4.poster.webp")).toBe(true);
+    expect(storage.has("uploads/clip.custom.jpg")).toBe(true);
+    expect(storage.has("uploads/clip.mp4.transcoded.webm")).toBe(true);
+    expect(videoJob.outputs[0]).toMatchObject({
+      operation: "video_poster",
+      path: "clip.mp4.poster.webp",
+      content_type: "image/webp",
+    });
+    expect(ffmpegCalls[0]).toEqual({ format: undefined, width: 640, height: undefined });
+  });
+
+  test("inspectZipBomb allows legitimate large low-ratio EOCD archives while catching high-ratio bombs", () => {
+    // Build minimal Central Directory + EOCD buffer claiming 150 MiB uncompressed / 145 MiB compressed (1.03:1)
+    const buildCdEocd = (compressed: number, uncompressed: number) => {
+      const cd = Buffer.alloc(46 + 10);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt32LE(compressed >>> 0, 20);
+      cd.writeUInt32LE(uncompressed >>> 0, 24);
+      cd.writeUInt16LE(10, 28);
+      Buffer.from("asset.webp").copy(cd, 46);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(1, 8);
+      eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(cd.length, 12);
+      eocd.writeUInt32LE(0, 16);
+      return new Uint8Array(Buffer.concat([cd, eocd]));
+    };
+
+    const legitLarge = buildCdEocd(145 * 1024 * 1024, 150 * 1024 * 1024);
+    expect(mediaPipelineInternals.inspectZipBomb(legitLarge)).toEqual([]);
+
+    const bomb = buildCdEocd(1024 * 1024, 250 * 1024 * 1024);
+    const bombFindings = mediaPipelineInternals.inspectZipBomb(bomb);
+    expect(bombFindings.some((f) => f.rule === "zip_bomb_ratio")).toBe(true);
   });
 });

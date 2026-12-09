@@ -230,6 +230,38 @@ function parseCliFlags(
     return parsedFlags;
 }
 
+export function parseCliToolArgs(
+    toolName: string,
+    tool: { schema: ToolSchema },
+    args: string[],
+): Record<string, unknown> {
+    const hasActionField = Object.hasOwn(schemaProperties(tool.schema), "action");
+    let startIdx = 1;
+    let nestedAction: string | undefined;
+
+    if (hasActionField && args.length > 1 && !args[1].startsWith("-")) {
+        startIdx = 2;
+        if (toolName === "db" && args[1] === "operation-ownership"
+            && args[2] !== undefined && !args[2].startsWith("--")) {
+            nestedAction = args[2];
+            startIdx = 3;
+        }
+    }
+
+    const positionalField = hasActionField
+        ? (startIdx === 2 ? ACTION_POSITIONAL_FIELD[toolName]?.[args[1]] : undefined)
+        : ACTIONLESS_POSITIONAL_FIELD[toolName];
+
+    const parsedArgs = parseCliFlags(args, startIdx, tool.schema, positionalField);
+    if (nestedAction !== undefined) {
+        parsedArgs.action = args[1];
+        parsedArgs.operation_action = nestedAction;
+    } else if (startIdx === 2) {
+        parsedArgs.action = args[1];
+    }
+    return parsedArgs;
+}
+
 export async function runCli(
     cliTools: Record<string, { schema: ToolSchema; callback: ToolInvocation }>,
     args: string[],

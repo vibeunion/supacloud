@@ -44,7 +44,7 @@ percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["avif", "bmp", "gif", "ico", "jpeg", "png", "tiff", "webp", "rayon"] }
 fast_image_resize = { version = "6", default-features = false, features = ["std", "image"] }
 webp = { version = "0.3", default-features = false }
-heifer = { version = "1.2", default-features = false, features = ["avif"] }
+heifer = { version = "1.2", default-features = false, features = ["avif", "heic"] }
 jxl-oxide = "0.12"
 resvg = "0.51"
 kamadak-exif = "0.6"

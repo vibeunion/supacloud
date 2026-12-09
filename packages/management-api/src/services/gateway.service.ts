@@ -1634,6 +1634,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
         encodeMigrationInventory?: boolean;
         encodeResponses?: boolean;
         cachePublicImages?: boolean;
+        rateLimit?: { second: number; minute: number; hour: number };
     }): CaddyRoute {
         const requestHeaders: Record<string, CaddyHeaderValue> = {
             "Host": "{http.request.host}",
@@ -1679,14 +1680,43 @@ export class CaddyGatewayProvider implements GatewayProvider {
         if (opts.cachePublicImages) {
             const cachedProxy = makeReverseProxy(opts.upstream, requestHeaders, opts.readTimeout, opts.preserveUpstreamCors, opts.streaming, opts.upstreamTls, opts.upstreamTlsInsecureSkipVerify);
             attachControlPlaneFailover(cachedProxy, opts.failoverUpstream);
+            const projectRateLimit = this.rateLimits.get(opts.projectRef);
+            const effectiveRateLimit = opts.rateLimit ?? (projectRateLimit?.enabled ? projectRateLimit : undefined);
             handle.push({
                 handler: "subroute",
                 routes: [
                     {
-                        match: [{ path: ["/storage/v1/render/image/public/*", "/render/image/public/*"] }],
+                        match: [{ path: [
+                            "/storage/v1/render/image/public/*",
+                            "/render/image/public/*",
+                            "/storage/v1/render/image/info/public/*",
+                            "/render/image/info/public/*",
+                            "/storage/v1/render/pdf/public/*",
+                            "/render/pdf/public/*",
+                            "/storage/v1/render/pdf/meta/public/*",
+                            "/render/pdf/meta/public/*",
+                            "/storage/v1/render/video/frame/public/*",
+                            "/render/video/frame/public/*",
+                            "/storage/v1/render/video/meta/public/*",
+                            "/render/video/meta/public/*",
+                        ] }],
                         handle: [this.makePublicImageCacheHandler(), cachedProxy],
                         terminal: true,
                     },
+                    ...(effectiveRateLimit ? [{
+                        match: [{ path: [
+                            "/storage/v1/render/pdf/*",
+                            "/render/pdf/*",
+                            "/storage/v1/render/video/*",
+                            "/render/video/*",
+                        ] }],
+                        handle: [this.makeRateLimitHandler(opts.projectRef, {
+                            second: Math.min(effectiveRateLimit.second, 20),
+                            minute: Math.min(effectiveRateLimit.minute, 300),
+                            hour: Math.min(effectiveRateLimit.hour, 5000),
+                        }, "media_heavy"), proxy],
+                        terminal: true,
+                    }] : []),
                 ],
             });
         }

@@ -953,6 +953,10 @@ install_base_dependencies() {
         ! command -v cwebp &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES libwebp-tools"
         ! command -v avifenc &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES libavif-tools"
         ! command -v ffmpeg &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES ffmpeg"
+        ! command -v pdftocairo &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES poppler-utils"
+        if ! fc-list :lang=zh 2>/dev/null | grep -q .; then
+            OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES google-noto-sans-cjk-ttc-fonts"
+        fi
         if [[ -n "$OPTIONAL_OPTIMIZER_PACKAGES" ]]; then
             log_info "Installing optional media/optimizer packages:$OPTIONAL_OPTIMIZER_PACKAGES"
             dnf install -y $OPTIONAL_OPTIMIZER_PACKAGES || log_warn "Some optional frontend optimizer packages could not be installed; deployments will skip unavailable formats."
@@ -986,6 +990,10 @@ install_base_dependencies() {
         ! command -v cwebp &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES webp"
         ! command -v avifenc &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES libavif-bin"
         ! command -v ffmpeg &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES ffmpeg"
+        ! command -v pdftocairo &> /dev/null && OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES poppler-utils"
+        if ! fc-list :lang=zh 2>/dev/null | grep -q .; then
+            OPTIONAL_OPTIMIZER_PACKAGES="$OPTIONAL_OPTIMIZER_PACKAGES fonts-noto-cjk"
+        fi
         if [[ -n "$OPTIONAL_OPTIMIZER_PACKAGES" ]]; then
             log_info "Installing optional media/optimizer packages:$OPTIONAL_OPTIMIZER_PACKAGES"
             apt-get update
@@ -5254,12 +5262,30 @@ deploy_image_service() {
         return 1
     }
 
+    local arch=""
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+    esac
+    local media_bundle="${SUPACLOUD_MEDIA_TOOLS_BUNDLE:-}"
+    if [[ -z "$media_bundle" && -n "$arch" && -f "${SCRIPT_DIR}/dist/supacloud-media-tools-linux-${arch}.tar.gz" ]]; then
+        media_bundle="${SCRIPT_DIR}/dist/supacloud-media-tools-linux-${arch}.tar.gz"
+    fi
+    if [[ -n "$media_bundle" && -f "$media_bundle" && -f "${SCRIPT_DIR}/scripts/install_supacloud_media_tools.sh" ]]; then
+        log_info "Installing optional supacloud-media-tools bundle from $media_bundle..."
+        PREBUILT_BUNDLE="$media_bundle" CONFIGURE_SYSTEMD_ENV=false \
+            bash "${SCRIPT_DIR}/scripts/install_supacloud_media_tools.sh" \
+            || log_warn "Optional supacloud-media-tools bundle installation failed; continuing with system binaries"
+    fi
+
+    local media_tools_dir="${SUPACLOUD_MEDIA_TOOLS_DIR:-/opt/supacloud/media-tools}"
     local font_path=""
     local candidate
     for candidate in \
         /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
         /usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc \
-        /usr/share/fonts/truetype/wqy/wqy-microhei.ttc; do
+        /usr/share/fonts/truetype/wqy/wqy-microhei.ttc \
+        "${media_tools_dir}/fonts/NotoSansCJKsc-Regular.otf"; do
         if [[ -f "$candidate" ]]; then
             font_path="$candidate"
             break
@@ -5268,6 +5294,18 @@ deploy_image_service() {
     if [[ -n "$font_path" ]]; then
         supacloud_write_service_env_pairs /etc/supabase/image-service.env \
             IMAGE_WATERMARK_FONT_PATH "$font_path" || true
+    fi
+    if [[ -f "${media_tools_dir}/lib/libpdfium.so" ]]; then
+        supacloud_write_service_env_pairs /etc/supabase/image-service.env \
+            IMGPROXY_PDFIUM_LIBRARY_PATH "${media_tools_dir}/lib/libpdfium.so" || true
+    fi
+    if [[ -x "${media_tools_dir}/bin/ffmpeg" ]]; then
+        supacloud_write_service_env_pairs /etc/supabase/image-service.env \
+            IMGPROXY_FFMPEG_PATH "${media_tools_dir}/bin/ffmpeg" || true
+    fi
+    if [[ -x "${media_tools_dir}/bin/ffprobe" ]]; then
+        supacloud_write_service_env_pairs /etc/supabase/image-service.env \
+            IMGPROXY_FFPROBE_PATH "${media_tools_dir}/bin/ffprobe" || true
     fi
     supacloud_write_service_env_pairs /etc/supabase/image-service.env \
         IMGPROXY_KEY "$IMGPROXY_KEY" \

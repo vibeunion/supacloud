@@ -10,6 +10,7 @@ pub struct GatewayError {
     pub status: StatusCode,
     pub message: String,
     pub cors_headers: HeaderMap,
+    pub retry_after_secs: Option<u64>,
 }
 
 impl GatewayError {
@@ -18,6 +19,7 @@ impl GatewayError {
             status,
             message: message.into(),
             cors_headers: HeaderMap::new(),
+            retry_after_secs: None,
         }
     }
 
@@ -53,6 +55,15 @@ impl GatewayError {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
     }
 
+    pub fn service_unavailable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
+    }
+
+    pub fn with_retry_after(mut self, secs: u64) -> Self {
+        self.retry_after_secs = Some(secs);
+        self
+    }
+
     pub fn with_cors(mut self, headers: HeaderMap) -> Self {
         self.cors_headers = headers;
         self
@@ -81,6 +92,11 @@ impl IntoResponse for GatewayError {
             HeaderValue::from_static("text/plain; charset=utf-8"),
         );
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Some(secs) = self.retry_after_secs {
+            if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+                headers.insert(header::RETRY_AFTER, value);
+            }
+        }
         (self.status, headers, self.message).into_response()
     }
 }
