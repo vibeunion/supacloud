@@ -48,7 +48,12 @@ jobs:
           (cd packages/supacloud-js && bun install --frozen-lockfile && bun run build)
           bun run check:public-api
           bun run check:diagnostic-docs
+          bun run scripts/build-command-dependencies.ts cli
           bun install --cwd packages/cli --force --frozen-lockfile
+          (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build)
+          (cd packages/supacloud-lite && bun install --frozen-lockfile)
+          mkdir -p packages/cli/node_modules/@supacloud
+          ln -sfn ../../../db-zenstack packages/cli/node_modules/@supacloud/db-zenstack
 
       - name: Verify @supacloud/cli anti-spaghetti, starter, heal, upgrade, and slice suites
         run: |
