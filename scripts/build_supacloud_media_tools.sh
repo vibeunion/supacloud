@@ -42,9 +42,18 @@ BUNDLE_NAME="supacloud-media-tools-linux-${ARCH}.tar.gz"
 BUNDLE_PATH="${OUT_DIR}/${BUNDLE_NAME}"
 CHECKSUM_PATH="${BUNDLE_PATH}.sha256"
 
+DOWNLOAD_RETRY=(--retry 5 --retry-delay 3 --retry-all-errors)
+
 WORK_DIR="$(mktemp -d)"
 cleanup() {
-  rm -rf "$WORK_DIR"
+  [[ -d "$WORK_DIR" ]] || return 0
+  if [[ "$(id -u)" -eq 0 ]]; then
+    rm -rf "$WORK_DIR"
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+    sudo rm -rf "$WORK_DIR"
+  else
+    rm -rf "$WORK_DIR" || true
+  fi
 }
 trap cleanup EXIT
 
@@ -261,7 +270,7 @@ else
 fi
 PDFIUM_EXTRACT="${WORK_DIR}/pdfium"
 mkdir -p "$PDFIUM_EXTRACT"
-curl -fsSL "$PDFIUM_URL" -o "${WORK_DIR}/pdfium.tgz"
+curl -fsSL "${DOWNLOAD_RETRY[@]}" "$PDFIUM_URL" -o "${WORK_DIR}/pdfium.tgz"
 tar -xzf "${WORK_DIR}/pdfium.tgz" -C "$PDFIUM_EXTRACT"
 if [[ ! -f "${PDFIUM_EXTRACT}/lib/libpdfium.so" ]]; then
   echo "ERROR: lib/libpdfium.so missing in PDFium archive (${PDFIUM_URL})" >&2
@@ -274,10 +283,10 @@ if [[ -f "${PDFIUM_EXTRACT}/LICENSE" ]]; then
 fi
 
 echo "=> Downloading Noto Sans CJK SC font (${NOTO_CJK_TAG})..."
-curl -fsSL \
+curl -fsSL "${DOWNLOAD_RETRY[@]}" \
   "https://raw.githubusercontent.com/notofonts/noto-cjk/${NOTO_CJK_TAG}/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf" \
   -o "${STAGE_DIR}/fonts/NotoSansCJKsc-Regular.otf"
-curl -fsSL \
+curl -fsSL "${DOWNLOAD_RETRY[@]}" \
   "https://raw.githubusercontent.com/notofonts/noto-cjk/${NOTO_CJK_TAG}/Sans/LICENSE" \
   -o "${STAGE_DIR}/licenses/NOTO-CJK-OFL.txt"
 chmod 0644 "${STAGE_DIR}/fonts/NotoSansCJKsc-Regular.otf" "${STAGE_DIR}/licenses/NOTO-CJK-OFL.txt"
