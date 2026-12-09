@@ -236,6 +236,10 @@ download_binaries() {
         exit 1
     fi
 
+    if [[ "${SUPACLOUD_IMAGE_VARIANT:-standard}" == "onnx" ]]; then
+        IMAGE_BIN_NAME="${IMAGE_BIN_NAME/supacloud-image-/supacloud-image-onnx-}"
+    fi
+
     mkdir -p dist
 
     case "$artifact_mode" in

@@ -10,7 +10,18 @@ import { recordProjectWrite, resolveProjectReadTarget } from "../services/replic
 import { backgroundTaskService } from "../services/background-task.service";
 import { edgeFunctionService } from "../services/edge-function.service";
 import { projectService } from "../services/project.service";
-import { matchProjectRefFromHost, resolveProjectApiHost, resolveTenantPorts } from "../utils/project-routing";
+import {
+    matchProjectRefFromHost,
+    resolveProjectApiHost,
+    resolveTenantDataPlaneRouting,
+    resolveTenantPorts,
+} from "../utils/project-routing";
+import {
+    dispatchReadOnlyShadowComparison,
+    parseDataPlaneShadowConfig,
+    type DataPlaneShadowConfig,
+} from "../services/dataplane-shadow.service";
+import { parse as parseGraphqlDocument } from "graphql";
 import {
     resolveProjectApiKey,
     resolveProjectRefFromApiKey,
@@ -710,6 +721,14 @@ type ProxyInterceptors = {
     coldWoken?: boolean;
     dbRoute?: string;
     fallbackPrimaryUrl?: string;
+    shadow?: {
+        surface: "rest" | "graphql";
+        dataplanePort: number;
+        shadowConfig: DataPlaneShadowConfig;
+        pathWithSearch: string;
+        requestBodyText?: string;
+        graphqlOperationType?: string | null;
+    };
 };
 
 function requestActorKey(request: Request): string | undefined {
@@ -859,6 +878,37 @@ async function executeProxy(request: Request, targetUrl: string, interceptors: P
             proxyHeaders.set("x-supacloud-db-route", resolvedRoute);
         }
 
+        if (interceptors.shadow) {
+            const shadowTarget = interceptors.shadow;
+            const clonedForShadow = response.clone();
+            const methodUpper = request.method.toUpperCase();
+            void (async () => {
+                const primaryBody = methodUpper === "HEAD"
+                    ? ""
+                    : await clonedForShadow.text().catch(() => "");
+                await dispatchReadOnlyShadowComparison({
+                    projectRef: interceptors.ref || "",
+                    surface: shadowTarget.surface,
+                    dataplanePort: shadowTarget.dataplanePort,
+                    shadowConfig: shadowTarget.shadowConfig,
+                    method: methodUpper,
+                    targetPathWithSearch: shadowTarget.pathWithSearch,
+                    requestHeaders: reqHeaders,
+                    ...(shadowTarget.requestBodyText !== undefined ? { requestBodyText: shadowTarget.requestBodyText } : {}),
+                    ...(shadowTarget.graphqlOperationType !== undefined ? { graphqlOperationType: shadowTarget.graphqlOperationType } : {}),
+                    primarySnapshot: {
+                        status: response.status,
+                        contentType: response.headers.get("content-type"),
+                        contentRange: response.headers.get("content-range"),
+                        contentProfile: response.headers.get("content-profile"),
+                        bodyText: primaryBody,
+                    },
+                    primaryDurationMs: duration,
+                    fetcher: sdkProxyFetch,
+                });
+            })();
+        }
+
         return new Response(response.body, {
             status: response.status,
             headers: proxyHeaders
@@ -961,14 +1011,31 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
             if (columns !== null) {
                 url.searchParams.set("columns", normalizePostrustColumnsParam(columns));
             }
+            const dpRouting = resolveTenantDataPlaneRouting(ports.rawConfig);
+            const useDataPlane = dpRouting.activeDataPlane === "dataplane" && dpRouting.dataplanePort !== undefined;
+            const upstreamPort = useDataPlane ? dpRouting.dataplanePort! : ports.pgrstPort;
+            const upstreamPath = useDataPlane
+                ? `/rest/v1${targetPath === "/" ? "/" : targetPath}`
+                : targetPath;
+
             const actorKey = requestActorKey(request);
-            const primaryUrl = `http://127.0.0.1:${ports.pgrstPort}${targetPath}${url.search}`;
+            const primaryUrl = `http://127.0.0.1:${upstreamPort}${upstreamPath}${url.search}`;
             const linkOrigin = `${url.protocol}//${url.host}/rest/v1`;
             const isReadMethod = request.method === "GET" || request.method === "HEAD";
+            const shadowConfig = parseDataPlaneShadowConfig(ports.rawConfig);
+            const restShadow = !useDataPlane && isReadMethod && dpRouting.dataplanePort !== undefined && shadowConfig.enabled
+                ? {
+                    surface: "rest" as const,
+                    dataplanePort: dpRouting.dataplanePort,
+                    shadowConfig,
+                    pathWithSearch: `/rest/v1${targetPath === "/" ? "/" : targetPath}${url.search}`,
+                }
+                : undefined;
+
             if (isReadMethod) {
                 const decision = await resolveProjectReadTarget(ref, ports.rawConfig, request, actorKey);
                 const targetUrl = decision.target === "replica"
-                    ? `http://${decision.host}:${ports.pgrstPort}${targetPath}${url.search}`
+                    ? `http://${decision.host}:${upstreamPort}${upstreamPath}${url.search}`
                     : primaryUrl;
                 return executeProxy(request, targetUrl, {
                     linkOrigin,
@@ -980,6 +1047,7 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
                         ? `replica:${decision.region || "local"}; host=${decision.host}`
                         : `primary; reason=${decision.reason}`,
                     ...(decision.target === "replica" ? { fallbackPrimaryUrl: primaryUrl } : {}),
+                    ...(restShadow ? { shadow: restShadow } : {}),
                 });
             }
 
@@ -1000,6 +1068,27 @@ const sdkProxyRoutesBase = new Elysia({ prefix: "" })
                   .get("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).post("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).put("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).patch("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).delete("", { detail: { tags: ["sdk-proxy"], summary: "Proxy REST request" } }, handler).options("", handler);
     });
 
+function detectGraphqlPostOperationType(
+    bodyText: string,
+    governance: { sha256: string; operationType: string },
+): string | null {
+    if (governance.sha256 !== "") return governance.operationType;
+    try {
+        const parsed = JSON.parse(bodyText) as { query?: unknown; operationName?: unknown };
+        if (typeof parsed.query !== "string" || !parsed.query.trim()) return null;
+        const doc = parseGraphqlDocument(parsed.query);
+        const defs = doc.definitions.filter(
+            (d): d is Extract<typeof d, { kind: "OperationDefinition" }> => d.kind === "OperationDefinition",
+        );
+        if (defs.length === 0) return null;
+        const opName = typeof parsed.operationName === "string" ? parsed.operationName : null;
+        const op = opName ? defs.find((d) => d.name?.value === opName) : defs.length === 1 ? defs[0] : undefined;
+        return op?.operation ?? null;
+    } catch {
+        return null;
+    }
+}
+
 const graphqlHandler = async ({ request }: { request: Request }) => {
     const ref = await getProjectRef(request);
     if (!ref) return new Response(JSON.stringify({ message: 'Missing tenant reference' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
@@ -1016,16 +1105,47 @@ const graphqlHandler = async ({ request }: { request: Request }) => {
     const ports = await ensureTenantAwakeAndPorts(ref);
     if (!ports) return new Response(JSON.stringify({ message: 'Tenant backend not active' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
     if ("sleepingResponse" in ports) return ports.sleepingResponse;
-    
+
     const url = new URL(request.url);
-    const primaryUrl = `http://127.0.0.1:${ports.pgrstPort}${POSTRUST_GRAPHQL_UPSTREAM_URI}${url.search}`;
+    const dpRouting = resolveTenantDataPlaneRouting(ports.rawConfig);
+    const useDataPlane = dpRouting.activeDataPlane === "dataplane" && dpRouting.dataplanePort !== undefined;
+    const upstreamPort = useDataPlane ? dpRouting.dataplanePort! : ports.pgrstPort;
+    const upstreamPath = useDataPlane ? "/graphql/v1" : POSTRUST_GRAPHQL_UPSTREAM_URI;
+    const primaryUrl = `http://127.0.0.1:${upstreamPort}${upstreamPath}${url.search}`;
     const actorKey = requestActorKey(request);
     const isReadOnlyQuery = request.method === "GET"
         || (governance.sha256 !== "" && governance.operationType === "query");
+    const shadowConfig = parseDataPlaneShadowConfig(ports.rawConfig);
+    let graphqlShadow: ProxyInterceptors["shadow"] | undefined;
+    if (!useDataPlane && dpRouting.dataplanePort !== undefined && shadowConfig.enabled) {
+        if (request.method === "GET") {
+            graphqlShadow = {
+                surface: "graphql",
+                dataplanePort: dpRouting.dataplanePort,
+                shadowConfig,
+                pathWithSearch: `/graphql/v1${url.search}`,
+                graphqlOperationType: "query",
+            };
+        } else if (request.method === "POST") {
+            const bodyText = await request.clone().text().catch(() => "");
+            const opType = detectGraphqlPostOperationType(bodyText, governance);
+            if (opType === "query") {
+                graphqlShadow = {
+                    surface: "graphql",
+                    dataplanePort: dpRouting.dataplanePort,
+                    shadowConfig,
+                    pathWithSearch: `/graphql/v1${url.search}`,
+                    requestBodyText: bodyText,
+                    graphqlOperationType: "query",
+                };
+            }
+        }
+    }
+
     if (isReadOnlyQuery) {
         const decision = await resolveProjectReadTarget(ref, ports.rawConfig, request, actorKey);
         const targetUrl = decision.target === "replica"
-            ? `http://${decision.host}:${ports.pgrstPort}${POSTRUST_GRAPHQL_UPSTREAM_URI}${url.search}`
+            ? `http://${decision.host}:${upstreamPort}${upstreamPath}${url.search}`
             : primaryUrl;
         return executeProxy(request, targetUrl, {
             ref,
@@ -1036,6 +1156,7 @@ const graphqlHandler = async ({ request }: { request: Request }) => {
                 ? `replica:${decision.region || "local"}; host=${decision.host}`
                 : `primary; reason=${decision.reason}`,
             ...(decision.target === "replica" ? { fallbackPrimaryUrl: primaryUrl } : {}),
+            ...(graphqlShadow ? { shadow: graphqlShadow } : {}),
         });
     }
 
@@ -1045,6 +1166,7 @@ const graphqlHandler = async ({ request }: { request: Request }) => {
         timeoutMs: config.restProxyTimeoutMs,
         coldWoken: ports.coldWoken,
         dbRoute: governance.operationType === "mutation" ? "primary; reason=write" : "primary",
+        ...(graphqlShadow ? { shadow: graphqlShadow } : {}),
     });
     if (governance.operationType === "mutation" && response.status < 500) {
         recordProjectWrite(ref, actorKey);

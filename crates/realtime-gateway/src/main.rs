@@ -1,7 +1,8 @@
 use std::env;
 use std::net::SocketAddr;
 use supacloud_realtime_gateway::{
-    create_router, AppState, ChannelHub, PostgresListenerManager, TenantRegistry,
+    create_router, AppState, ChannelHub, CrdtRoomHub, PostgresListenerManager, ShapeStreamHub,
+    TenantRegistry,
 };
 use supacloud_runtime_core::{init_tracing, resolve_socket_addr, shutdown_signal};
 use tracing::info;
@@ -30,6 +31,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hub = ChannelHub::new();
     let registry = TenantRegistry::new(global_jwt_secret);
     let pg_manager = PostgresListenerManager::new(hub.clone());
+    let crdt_hub = CrdtRoomHub::new();
+    let shape_hub = ShapeStreamHub::new();
 
     let control_token = env::var("REALTIME_CONTROL_TOKEN").unwrap_or_default();
     if control_token.is_empty() {
@@ -42,6 +45,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         registry,
         hub,
         pg_manager,
+        crdt_hub,
+        shape_hub,
         control_token,
     };
 

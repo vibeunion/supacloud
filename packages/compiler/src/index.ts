@@ -270,6 +270,7 @@ export {
   generateGraphqlSdlFromCatalog,
   generateModelSchemasFromCatalog,
   generateRestTypesFromCatalog,
+  generateSlicesRegistryFromGraph,
   generateTypedCommandTxFromCatalog,
   verifyGeneratedModelMatchesZModel,
 } from "./data-catalog-generators";

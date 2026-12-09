@@ -2625,72 +2625,6 @@ install_victorialogs_binary() {
     tar -xOzf "$archive_file" "$member" > "$candidate" || return 1
     supacloud_atomic_install_binary "$candidate" "victoria-logs-linux-${asset_arch}" "$VICTORIALOGS_BINARY_FILE"
 }
- 
-install_vector_binary() {
-    local version="${VECTOR_VERSION:-0.45.0}"
-    local asset_arch
-    case "$(uname -m)" in
-        x86_64|amd64) asset_arch="x86_64" ;;
-        aarch64|arm64) asset_arch="aarch64" ;;
-        *)
-            log_error "Vector has no supported native release for architecture: $(uname -m)"
-            return 1
-            ;;
-    esac
-
-    local target="/usr/local/bin/vector"
-    if [[ -x "$target" ]]; then
-        log_info "Vector binary already installed: $($target --version 2>/dev/null | head -1 || echo installed)"
-        return 0
-    fi
-
-    local asset_name="vector-${version}-${asset_arch}-unknown-linux-gnu.tar.gz"
-    local archive_url="https://github.com/vectordotdev/vector/releases/download/v${version}/${asset_name}"
-    local temp_dir
-    temp_dir=$(mktemp -d)
-    trap 'rm -rf "${temp_dir:-}"' RETURN
-    local archive_file="${temp_dir}/${asset_name}"
-
-    log_info "Downloading Vector ${version} native binary..."
-    supacloud_download_url "$archive_url" "$archive_file" || {
-        log_error "Failed to download Vector release archive"
-        return 1
-    }
-
-    tar -xzf "$archive_file" -C "$temp_dir" || return 1
-    local candidate
-    candidate=$(find "$temp_dir" -name "vector" -type f -perm -111 2>/dev/null | head -1)
-    [[ -n "$candidate" && -f "$candidate" ]] || {
-        log_error "Could not find vector binary in unpacked archive"
-        return 1
-    }
-
-    supacloud_atomic_install_binary "$candidate" "vector-${asset_arch}" "$target"
-}
-
-install_vector_collector() {
-    install_vector_binary || return 1
-    mkdir -p /etc/supabase /var/lib/supacloud/vector
-    chmod 750 /var/lib/supacloud/vector
-
-    local vector_cfg_src="${SCRIPT_DIR}/infrastructure/vector/vector.toml"
-    local vector_unit_src="${SCRIPT_DIR}/infrastructure/systemd/supacloud-vector.service"
-
-    [[ -f "$vector_cfg_src" ]] || {
-        log_error "Missing Vector configuration template at $vector_cfg_src"
-        return 1
-    }
-    [[ -f "$vector_unit_src" ]] || {
-        log_error "Missing Vector systemd unit at $vector_unit_src"
-        return 1
-    }
-
-    install -m 640 "$vector_cfg_src" /etc/supabase/vector.toml
-    install -m 644 "$vector_unit_src" /etc/systemd/system/supacloud-vector.service
-    systemctl daemon-reload
-    systemctl enable --now supacloud-vector
-    log_info "Vector log collector running as native systemd service supacloud-vector"
-}
 
 install_observability() {
     log_step "Installing independent log storage (VictoriaLogs)..."
@@ -2698,6 +2632,7 @@ install_observability() {
     if [[ "${SUPACLOUD_LOGS_ENABLED:-true}" != "true" ]]; then
         log_info "Independent log collection is disabled by SUPACLOUD_LOGS_ENABLED=false"
         systemctl disable --now supacloud-victorialogs 2>/dev/null || true
+        systemctl disable --now supacloud-vector 2>/dev/null || true
         rm -f /etc/systemd/system/supacloud-vector.service /etc/supabase/vector.toml
         return 0
     fi
@@ -2726,18 +2661,13 @@ install_observability() {
 
     install -m 644 "$victorialogs_src" "$SUPACLOUD_VICTORIALOGS_UNIT_FILE"
 
-    local collector_engine="${SUPACLOUD_LOG_COLLECTOR_ENGINE:-internal}"
-    if [[ "$collector_engine" == "vector" ]]; then
-        install_vector_collector || return 1
-    else
-        systemctl disable --now supacloud-vector 2>/dev/null || true
-        rm -f /etc/systemd/system/supacloud-vector.service /etc/supabase/vector.toml
-        log_info "VictoriaLogs runs as one native systemd service on 127.0.0.1:9428; SupaCloud performs internal log collection."
-    fi
+    # Legacy host upgrade cleanup: remove deprecated supacloud-vector service if present.
+    systemctl disable --now supacloud-vector 2>/dev/null || true
+    rm -f /etc/systemd/system/supacloud-vector.service /etc/supabase/vector.toml
 
     systemctl daemon-reload
     systemctl enable --now supacloud-victorialogs
-    log_info "VictoriaLogs runs as one native systemd service on 127.0.0.1:9428; SupaCloud performs log collection."
+    log_info "VictoriaLogs runs as one native systemd service on 127.0.0.1:9428; SupaCloud performs internal log collection."
 }
 
 install_supabase_pipelines() {
@@ -5240,12 +5170,22 @@ start_realtime_container() {
 # ========== Deploy Service Containers (Image + Realtime) ==========
 install_image_service_binary() {
     local target="/usr/local/bin/supacloud-image"
+    local variant="${SUPACLOUD_IMAGE_VARIANT:-standard}"
     supacloud_resolve_artifact_policy || return 1
+    local prefix="supacloud-image"
+    local banner_re='supacloud-image .* \(rust(\+onnx)?\)'
+    local -a build_flags=()
+    if [[ "$variant" == "onnx" ]]; then
+        prefix="supacloud-image-onnx"
+        banner_re='supacloud-image .* \(rust\+onnx\)'
+        build_flags=(--onnx --outfile supacloud-image-onnx)
+    fi
+
     local release_candidate=""
     if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
         case "$(uname -m)" in
-            x86_64|amd64) release_candidate="${SCRIPT_DIR}/dist/supacloud-image-linux-amd64" ;;
-            aarch64|arm64) release_candidate="${SCRIPT_DIR}/dist/supacloud-image-linux-arm64" ;;
+            x86_64|amd64) release_candidate="${SCRIPT_DIR}/dist/${prefix}-linux-amd64" ;;
+            aarch64|arm64) release_candidate="${SCRIPT_DIR}/dist/${prefix}-linux-arm64" ;;
             *)
                 log_error "Unsupported architecture for image service: $(uname -m)"
                 return 1
@@ -5256,12 +5196,12 @@ install_image_service_binary() {
             return 1
         }
         install -m 0755 "$release_candidate" "$target"
-        log_info "Installed supacloud-image from $release_candidate"
+        log_info "Installed supacloud-image (${variant}) from $release_candidate"
         return 0
     fi
-    # Older Rust builds do not implement --version and would start a server, so
-    # bound the probe and replace anything that is not the napi-rs engine.
-    if [[ -x "$target" ]] && timeout 5 "$target" --version 2>/dev/null | grep -q 'napi-rs'; then
+    # Older builds do not support the current Rust image gateway banner, so
+    # bound the probe and replace anything that does not match the requested variant.
+    if [[ -x "$target" ]] && timeout 5 "$target" --version 2>/dev/null | grep -qE "$banner_re"; then
         log_info "supacloud-image already installed: $(timeout 5 "$target" --version 2>/dev/null || echo installed)"
         return 0
     fi
@@ -5277,29 +5217,33 @@ install_image_service_binary() {
     esac
 
     local candidate=""
-    if [[ -f "${SCRIPT_DIR}/dist/supacloud-image-linux-${arch}" ]]; then
-        candidate="${SCRIPT_DIR}/dist/supacloud-image-linux-${arch}"
-    elif [[ -f "${SCRIPT_DIR}/dist/supacloud-image" ]]; then
-        candidate="${SCRIPT_DIR}/dist/supacloud-image"
+    if [[ -f "${SCRIPT_DIR}/dist/${prefix}-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/${prefix}-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/${prefix}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/${prefix}"
+    elif [[ "$variant" == "standard" && -f "${SCRIPT_DIR}/crates/image-gateway/target/release/supacloud-image" ]]; then
+        candidate="${SCRIPT_DIR}/crates/image-gateway/target/release/supacloud-image"
     fi
 
     if [[ -n "$candidate" ]]; then
         install -m 0755 "$candidate" "$target"
-        log_info "Installed supacloud-image from $candidate"
+        log_info "Installed supacloud-image (${variant}) from $candidate"
         return 0
     fi
 
-    if ! command -v bun >/dev/null 2>&1; then
-        ensure_bun_version || return 1
+    if command -v cargo >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/scripts/build_supacloud_image.sh" ]]; then
+        log_info "Building supacloud-image (${variant}) locally with cargo..."
+        local temp_out
+        temp_out=$(mktemp -d)
+        trap 'rm -rf "${temp_out:-}"' RETURN
+        OUT_DIR="$temp_out" "${SCRIPT_DIR}/scripts/build_supacloud_image.sh" ${build_flags[@]+"${build_flags[@]}"} || return 1
+        install -m 0755 "${temp_out}/${prefix}" "$target"
+        log_info "Installed supacloud-image (${variant}) to $target"
+        return 0
     fi
 
-    log_info "Building supacloud-image with Bun..."
-    local temp_out
-    temp_out=$(mktemp -d)
-    trap 'rm -rf "${temp_out:-}"' RETURN
-    OUT_DIR="$temp_out" "${SCRIPT_DIR}/scripts/build_supacloud_image.sh" || return 1
-    install -m 0755 "${temp_out}/supacloud-image" "$target"
-    log_info "Installed supacloud-image to $target"
+    log_warn "Neither prebuilt supacloud-image binary nor cargo build toolchain found"
+    return 1
 }
 
 deploy_image_service() {
@@ -5331,13 +5275,7 @@ deploy_image_service() {
         IMGPROXY_ALLOWED_SOURCES "$IMGPROXY_ALLOWED_SOURCES" \
         IMGPROXY_LOCAL_FILESYSTEM_ROOT "$IMGPROXY_LOCAL_FILESYSTEM_ROOT" \
         IMGPROXY_SOURCE_URL_ENCRYPTION_KEY "$IMGPROXY_SOURCE_URL_ENCRYPTION_KEY" \
-        IMGPROXY_SECRET "$IMGPROXY_SECRET" \
-        S3_ENDPOINT "${S3_ENDPOINT:-}" \
-        S3_REGION "${S3_REGION:-us-east-1}" \
-        S3_ACCESS_KEY "${S3_ACCESS_KEY:-}" \
-        S3_SECRET_KEY "${S3_SECRET_KEY:-}" \
-        S3_FORCE_PATH_STYLE "${S3_FORCE_PATH_STYLE:-true}" \
-        IMGPROXY_S3_ALLOWED_BUCKETS "${IMGPROXY_S3_ALLOWED_BUCKETS:-*}" || true
+        IMGPROXY_SECRET "$IMGPROXY_SECRET" || true
 
     install -m 644 "$unit_src" /etc/systemd/system/supacloud-image.service
     systemctl daemon-reload

@@ -86,3 +86,102 @@ test("grouped procedures preserve main runtime hooks, metadata and required exec
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("required idempotency procedures omit idempotency-key from required input.headers while keeping other required headers", async () => {
+  const headerGraph: ApplicationGraph = {
+    externalTokens: [],
+    modules: [{
+      name: "orders", className: "OrdersModule", file: "orders.ts", line: 1,
+      imports: [], providers: [], queries: [], exports: [],
+      commands: [
+        { className: "CreateOrder", name: "orders.create", permission: "orders.create", transaction: "required", idempotency: "required" },
+        { className: "ApproveOrder", name: "orders.approve", permission: "orders.approve", transaction: "required", idempotency: "required" },
+      ],
+      controllers: [{
+        className: "OrdersController", path: "/orders", scope: "request",
+        deps: [], file: "orders.ts", importPath: "./orders",
+        schemaImports: {
+          Body: "./schemas",
+          IdemHeaders: "./schemas",
+          TenantHeaders: "./schemas",
+          Result: "./schemas",
+        },
+        routes: [
+          {
+            method: "POST",
+            path: "/",
+            handler: "create",
+            command: "CreateOrder",
+            body: "Body",
+            headers: "IdemHeaders",
+            response: "Result",
+          },
+          {
+            method: "POST",
+            path: "/approve",
+            handler: "approve",
+            command: "ApproveOrder",
+            body: "Body",
+            headers: "TenantHeaders",
+            response: "Result",
+          },
+        ],
+      }],
+    }],
+  };
+
+  const root = await mkdtemp(join(tmpdir(), "supacloud-procedure-headers-"));
+  try {
+    await writeFixtureProject(root, {
+      "client.ts": renderClient(headerGraph, { rootDir: root, outDir: root }),
+      "schemas.ts": [
+        'export const Body = { type: "object", properties: { title: { type: "string" } }, required: ["title"] } as const;',
+        'export const IdemHeaders = { type: "object", properties: { "idempotency-key": { type: "string" } }, required: ["idempotency-key"] } as const;',
+        'export const TenantHeaders = { type: "object", properties: { "idempotency-key": { type: "string" }, "x-tenant": { type: "string" } }, required: ["idempotency-key", "x-tenant"] } as const;',
+        'export const Result = { type: "object", properties: { id: { type: "string" } }, required: ["id"] } as const;',
+      ].join("\n"),
+      "consumer.ts": [
+        'import { createApiClient, type ProcedureInput } from "./client";',
+        "const client = createApiClient();",
+        '// Procedure call omits redundant headers: { "idempotency-key": ... }',
+        'const okCreate: Promise<{ id: string }> = client.orders.create.mutate({ body: { title: "A" } }, { idempotencyKey: "k-1" });',
+        "// @ts-expect-error Raw route call still requires headers.",
+        'client.orders.create({ body: { title: "A" } });',
+        '// Other required headers stay mandatory even when idempotency-key is omitted.',
+        'const okApprove: Promise<{ id: string }> = client.orders.approve.mutate({ body: { title: "B" }, headers: { "x-tenant": "t1" } }, { idempotencyKey: "k-2" });',
+        "// @ts-expect-error Missing x-tenant header.",
+        'client.orders.approve.mutate({ body: { title: "B" } }, { idempotencyKey: "k-3" });',
+        "type CreateInferred = ProcedureInput<{ body: { title: string }; headers: { \"idempotency-key\": string } }, \"required\">;",
+        'const checkInferred: CreateInferred = { body: { title: "C" } };',
+        "void okCreate; void okApprove; void checkInferred;",
+      ].join("\n"),
+    });
+    await using program = (await ts.createProgram([join(root, "consumer.ts")], {
+      strict: true,
+      exactOptionalPropertyTypes: true,
+      noEmit: true,
+      skipLibCheck: true,
+      types: [],
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      paths: { typebox: [join(import.meta.dir, "../node_modules/typebox")] },
+    }));
+    expect((await ts.getPreEmitDiagnostics(program)).map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))).toEqual([]);
+
+    const generated = await import(pathToFileURL(join(root, "client.ts")).href);
+    const seenHeaders: Array<string | null> = [];
+    const client = generated.createApiClient({
+      baseUrl: "https://example.test",
+      fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seenHeaders.push(new Headers(init?.headers).get("idempotency-key"));
+        return Response.json({ id: "ord-1" });
+      },
+    });
+    const res = await client.orders.create.mutate({ body: { title: "Order 1" } }, { idempotencyKey: "idem-99" });
+    expect(res).toEqual({ id: "ord-1" });
+    expect(seenHeaders).toEqual(["idem-99"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

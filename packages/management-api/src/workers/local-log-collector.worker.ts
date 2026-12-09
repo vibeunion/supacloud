@@ -2,6 +2,7 @@ import { lstat, mkdir, open, readFile, readdir, rename, writeFile } from "node:f
 import path from "node:path";
 import { config } from "../config";
 import { type VictoriaLogWrite, victoriaLogsService } from "../services/victorialogs.service";
+import { errorTrackingService } from "../services/error-tracking.service";
 import { logger } from "../utils/logger";
 
 const JOURNAL_UNITS = [
@@ -228,6 +229,13 @@ export class LocalLogCollector {
 
   private async write(events: readonly VictoriaLogWrite[]): Promise<void> {
     await (this.options.write || ((input) => victoriaLogsService.ingest(input)))(events);
+    if (!this.options.write) {
+      for (const event of events) {
+        if (event.severity === "error" && event.projectRef) {
+          void errorTrackingService.ingestFromCollectorEvent(event).catch(() => undefined);
+        }
+      }
+    }
   }
 
   async start(): Promise<void> {
@@ -399,10 +407,6 @@ export function localLogCollectorRunning(): boolean {
 
 export function startLocalLogCollector(): void {
   if (!config.logsEnabled) return;
-  if (config.logCollectorEngine === "vector") {
-    logger.info("[LocalLogCollector] logCollectorEngine is 'vector'; skipping internal log collector worker");
-    return;
-  }
   if (collector) return;
   collector = new LocalLogCollector();
   void collector.start().catch((error: unknown) => {

@@ -15,6 +15,8 @@ export interface AppHostServiceSpec {
   readonly cwd?: string
   readonly env?: Readonly<Record<string, string>>
   readonly autoRestart?: boolean
+  readonly url?: string
+  readonly exposeBridge?: boolean
 }
 
 export interface AppHostManifest {
@@ -26,6 +28,7 @@ export interface AppHostOrchestratorOptions {
   readonly projectDir: string
   readonly apiUrl: string
   readonly anonKey: string
+  readonly modelBridgeToken?: string
   readonly maxLogLines?: number
 }
 
@@ -91,6 +94,10 @@ export class AppHostOrchestrator implements AppHostRuntimeHandle {
     entry.stopping = false
     entry.status = 'starting'
     entry.exitCode = null
+    const allowBridge =
+      Boolean(this.options.modelBridgeToken) &&
+      entry.spec.name !== 'web' &&
+      entry.spec.exposeBridge !== false
     const child = spawn(entry.spec.command, [...(entry.spec.args ?? [])], {
       cwd: entry.cwd,
       env: {
@@ -106,6 +113,9 @@ export class AppHostOrchestrator implements AppHostRuntimeHandle {
         PUBLIC_SUPABASE_ANON_KEY: this.options.anonKey,
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${this.options.apiUrl.replace(/\/+$/, '')}/_supacloud/v1/traces`,
         OTEL_SERVICE_NAME: entry.spec.name,
+        ...(allowBridge && this.options.modelBridgeToken
+          ? { SUPACLOUD_LITE_MODEL_BRIDGE_TOKEN: this.options.modelBridgeToken }
+          : {}),
         ...(entry.spec.env ?? {}),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -181,6 +191,15 @@ export class AppHostOrchestrator implements AppHostRuntimeHandle {
     await Promise.all([...this.entries.keys()].map((name) => this.stopService(name)))
   }
 
+  serviceUrl(name: string): string | null {
+    const entry = this.entries.get(name)
+    if (!entry) return null
+    if (entry.spec.url?.trim()) return entry.spec.url.trim().replace(/\/+$/, '')
+    const portRaw = entry.spec.env?.['PORT']
+    const port = portRaw && /^\d+$/.test(portRaw) ? portRaw : (name === 'web' ? '5173' : '3000')
+    return `http://127.0.0.1:${port}`
+  }
+
   snapshot(): AppHostServiceSnapshotLike[] {
     return [...this.entries.values()].map((entry) => ({
       name: entry.spec.name,
@@ -220,6 +239,8 @@ export async function loadAppHostManifest(projectDir: string, explicitPath?: str
       ...(Array.isArray(rec['args']) ? { args: rec['args'].filter((a): a is string => typeof a === 'string') } : {}),
       ...(typeof rec['cwd'] === 'string' ? { cwd: rec['cwd'] } : {}),
       ...(rec['env'] && typeof rec['env'] === 'object' ? { env: rec['env'] as Record<string, string> } : {}),
+      ...(typeof rec['url'] === 'string' ? { url: rec['url'] } : {}),
+      ...(typeof rec['exposeBridge'] === 'boolean' ? { exposeBridge: rec['exposeBridge'] } : {}),
     })
   }
   return { services }
@@ -253,7 +274,9 @@ export interface AppHostTestHarness {
 export async function createAppHostTestHarness(
   options: AppHostTestHarnessOptions = {},
 ): Promise<AppHostTestHarness> {
-  const backend = await createBackend({ host: '127.0.0.1', log: () => {} })
+  const modelBridgeBytes = crypto.getRandomValues(new Uint8Array(32))
+  const modelBridgeToken = Array.from(modelBridgeBytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  const backend = await createBackend({ host: '127.0.0.1', log: () => {}, modelBridgeToken })
   const server = await serveBun(backend, { host: '127.0.0.1', port: 0 })
 
   const projectDir = options.projectDir ?? process.cwd()
@@ -262,6 +285,7 @@ export async function createAppHostTestHarness(
     projectDir,
     apiUrl: server.url,
     anonKey: backend.anonKey,
+    modelBridgeToken,
   })
 
   try {

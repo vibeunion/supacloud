@@ -1,0 +1,64 @@
+[package]
+name = "supacloud-image-gateway"
+version = "0.3.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Standalone Rust image transformation and imgproxy-compatible gateway for SupaCloud"
+
+[lib]
+name = "supacloud_image_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "supacloud-image"
+path = "src/main.rs"
+
+[features]
+default = []
+onnx = ["supacloud-image-core/onnx"]
+
+[dependencies]
+supacloud-image-core = { path = "../image-core", features = ["icc", "pdf", "c2pa"] }
+supacloud-runtime-core = { path = "../runtime-core" }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "query"] }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["trace"] }
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+hmac = "0.12"
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+subtle = "2"
+base64 = "0.22"
+hex = "0.4"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+url = "2"
+percent-encoding = "2"
+image = { version = "0.25", default-features = false, features = ["avif", "bmp", "gif", "ico", "jpeg", "png", "tiff", "webp", "rayon"] }
+fast_image_resize = { version = "6", default-features = false, features = ["std", "image"] }
+webp = { version = "0.3", default-features = false }
+heifer = { version = "1.2", default-features = false, features = ["avif"] }
+jxl-oxide = "0.12"
+resvg = "0.51"
+kamadak-exif = "0.6"
+exoquant = "0.2"
+png = "0.17"
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+tempfile = "3"
+tiff = "0.11"
+flate2 = "1"
+crc32fast = "1.5"
+moxcms = "0.8"
+jpeg-encoder = "0.7"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

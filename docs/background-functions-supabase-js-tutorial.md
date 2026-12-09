@@ -194,23 +194,26 @@ await queue.send(
   {
     to: "user@example.com",
     template: "welcome",
-  },
-  {
-    idempotencyKey: "welcome-user-123",
-    delayMs: 10_000,
-    maxAttempts: 5,
-    traceId: "trace-123",
+    operationId: "email-job-123",
     correlationId: "signup-123",
-    businessTaskId: "email-job-123",
     metadata: {
       source: "signup",
       billing_subject: "user-123",
     },
   },
+  {
+    sleepSeconds: 10,
+  },
 );
 ```
 
-Consumer:
+PGMQ messages are plain JSON payloads. Put operation, trace, correlation and
+business identifiers inside the payload or in the application's command/outbox
+records. Use `sendIdempotent` only when enqueue deduplication itself is needed;
+it does not make the email side effect exactly-once.
+
+Low-level consumer, useful when an application intentionally customizes its poll
+loop:
 
 ```ts
 const message = await queue.receive({ visibilityTimeoutSec: 60 });
@@ -218,7 +221,7 @@ const message = await queue.receive({ visibilityTimeoutSec: 60 });
 if (message) {
   try {
     await sendEmail(message.payload);
-    await queue.ack(message.id, { delivered: true });
+    await queue.ack(message.id);
   } catch (error) {
     await queue.release(message.id, {
       delayMs: 30_000,
@@ -228,13 +231,55 @@ if (message) {
 }
 ```
 
-Dead-letter handling:
+Archived/dead-letter inspection:
 
 ```ts
 const failed = await queue.listFailed(100);
-await queue.retry(failed[0].id);
 await queue.delete(failed[0].id);
 ```
+
+`listFailed()` is a diagnostic alias for archived PGMQ messages; it is not a
+separate failure state with retry metadata. Replaying archived messages is an
+operator action through the management DLQ replay API, not the deprecated
+`queue.retry()` compatibility method.
+The optional release error string is request diagnostics only; PGMQ retains the
+original message and visibility time, not the error as message state.
+
+For compiled Jobs, prefer the governed worker path instead of hand-rolling retry
+and concurrency. It reads queue settings once at worker creation, applies the
+default receive visibility timeout, releases early failures for retry, archives
+terminal failures, and paces delivery inside that worker process:
+
+```ts
+import { createGovernedQueueWorker } from "@supacloud/elysia";
+
+const composed = await createGovernedQueueWorker({
+  queue,
+  modules,
+  decodeClaim: message => {
+    const payload = message.payload as { jobName: string; input: unknown };
+    return {
+      id: String(message.msg_id),
+      job: payload.jobName,
+      payload: payload.input,
+      attempt: message.read_ct ?? 1,
+    };
+  },
+  messageId: claim => claim.id,
+  mapClaim: claim => ({
+    id: claim.id,
+    jobName: claim.job,
+    input: claim.payload,
+    attempt: claim.attempt,
+  }),
+});
+
+await composed.worker.start();
+```
+
+This is still an application-hosted worker. SupaCloud does not turn the queue
+settings into a managed platform worker service, a distributed producer quota,
+or an exact cross-process in-flight lock.
 
 Queue settings are available for operators:
 
@@ -248,6 +293,14 @@ The documented queue fields are:
 - `default_visibility_timeout_sec`
 - `max_attempts`
 - `rate_limit_per_minute`
+
+`max_in_flight`, `max_attempts` and `rate_limit_per_minute` are consumption
+governance values. SupaCloud governed workers consume them as process-local
+concurrency, retry budget and pacing, and also apply
+`default_visibility_timeout_sec` as the receive lease default. The Management API uses
+`max_in_flight` as the maximum batch count for one receive call. They do not
+change PGMQ itself and are not a distributed producer-side quota or exact
+cross-process in-flight lock.
 
 ## Full Tutorial Flow
 

@@ -1,8 +1,14 @@
-import { isValidScheduledFunctionCron } from "./scheduled-function-cron";
+import {
+  DEFAULT_SCHEDULE_TIMEZONE,
+  isValidScheduleTimezone,
+  isValidScheduledFunctionCron,
+  listScheduledRunsBetween,
+} from "./scheduled-function-cron";
 import { normalizedScheduledFunctionHeaders } from "./scheduled-function-headers";
 import { normalizeProjectConfig } from "./project-config";
 
 export type ScheduledFunctionMethod = "GET" | "POST";
+export type ScheduledMisfirePolicy = "skip" | "fire_once" | "catch_up";
 
 export interface ScheduledFunctionConfig {
   id: string;
@@ -13,6 +19,10 @@ export interface ScheduledFunctionConfig {
   body?: Record<string, unknown>;
   headers?: Record<string, string>;
   enabled: boolean;
+  timezone?: string;
+  misfire_policy?: ScheduledMisfirePolicy;
+  misfire_grace_seconds?: number;
+  max_catch_up?: number;
   created_at: string;
   updated_at: string;
 }
@@ -24,6 +34,10 @@ export interface PublicScheduledFunction {
   cron: string;
   method: ScheduledFunctionMethod;
   enabled: boolean;
+  timezone: string;
+  misfire_policy: ScheduledMisfirePolicy;
+  misfire_grace_seconds: number;
+  max_catch_up: number;
   body_empty: boolean;
   header_names: string[];
   created_at: string;
@@ -133,6 +147,64 @@ function publicHeaderNames(schedule: PublicScheduleCandidate): string[] {
   return normalizedHeaders ? Object.keys(normalizedHeaders).sort() : [];
 }
 
+export function normalizeScheduleTimezone(candidate: unknown): string {
+  return isValidScheduleTimezone(candidate) ? candidate.trim() : DEFAULT_SCHEDULE_TIMEZONE;
+}
+
+export function normalizeMisfirePolicy(candidate: unknown): ScheduledMisfirePolicy {
+  if (candidate === "skip" || candidate === "catch_up" || candidate === "fire_once") {
+    return candidate;
+  }
+  return "fire_once";
+}
+
+export function normalizeMisfireGraceSeconds(candidate: unknown): number {
+  if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 10 && candidate <= 86_400) {
+    return candidate;
+  }
+  return 300;
+}
+
+export function normalizeMaxCatchUp(candidate: unknown): number {
+  if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 1 && candidate <= 50) {
+    return candidate;
+  }
+  return 5;
+}
+
+export function resolveMisfireOccurrences(input: {
+  scheduledFor: Date;
+  now: Date;
+  cron: string;
+  timezone: string;
+  misfirePolicy: ScheduledMisfirePolicy;
+  graceSeconds: number;
+  maxCatchUp: number;
+}): { enqueue: Date[]; skip: Date[]; misfireDelayMs: number } {
+  const delayMs = Math.max(0, input.now.getTime() - input.scheduledFor.getTime());
+  if (delayMs <= input.graceSeconds * 1_000) {
+    return { enqueue: [input.scheduledFor], skip: [], misfireDelayMs: delayMs };
+  }
+  if (input.misfirePolicy === "skip") {
+    return { enqueue: [], skip: [input.scheduledFor], misfireDelayMs: delayMs };
+  }
+  if (input.misfirePolicy === "catch_up") {
+    const due = listScheduledRunsBetween(
+      input.cron,
+      input.scheduledFor,
+      input.now,
+      input.timezone,
+      input.maxCatchUp,
+    );
+    return {
+      enqueue: due.length > 0 ? due : [input.scheduledFor],
+      skip: [],
+      misfireDelayMs: delayMs,
+    };
+  }
+  return { enqueue: [input.scheduledFor], skip: [], misfireDelayMs: delayMs };
+}
+
 export function publicScheduledFunction(schedule: PublicScheduleCandidate): PublicScheduledFunction {
   return {
     id: schedule.id,
@@ -141,6 +213,10 @@ export function publicScheduledFunction(schedule: PublicScheduleCandidate): Publ
     cron: schedule.cron,
     method: schedule.method,
     enabled: schedule.enabled,
+    timezone: normalizeScheduleTimezone(schedule.timezone),
+    misfire_policy: normalizeMisfirePolicy(schedule.misfire_policy),
+    misfire_grace_seconds: normalizeMisfireGraceSeconds(schedule.misfire_grace_seconds),
+    max_catch_up: normalizeMaxCatchUp(schedule.max_catch_up),
     body_empty: publicBodyEmpty(schedule),
     header_names: publicHeaderNames(schedule),
     created_at: schedule.created_at,

@@ -1,0 +1,1120 @@
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::http::header::{
+    ACCEPT, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL,
+    CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ORIGIN, VARY,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use subtle::ConstantTimeEq;
+use tokio::sync::Semaphore;
+
+use crate::config::ImgproxyConfig;
+use crate::engine::{default_output_format, process_image, MAX_IMAGE_PIXELS, MAX_PAYLOAD_BYTES};
+use crate::error::{engine_headers, GatewayError, ENGINE_NAME};
+use crate::imgproxy::info::build_info_json;
+use crate::imgproxy::options::{create_info_request, parse_info_options, parse_processing_options};
+use crate::imgproxy::signature::verify_signature;
+use crate::imgproxy::source::{
+    fetch_fallback_image, fetch_raw_stream, fetch_source, fetch_watermark, FetchedSource,
+    RawSourceStream,
+};
+use crate::imgproxy::url::parse_imgproxy_path;
+use crate::media::{
+    detect_media_kind, inspect_pdf, inspect_video, render_pdf_page, render_video_animation,
+    render_video_frame_with_keyframes, render_video_tile, MediaKind,
+};
+use crate::types::{ImgproxyRequest, ProcessedImage, ResizeType, TargetFormat, TransformOptions};
+
+const ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+#[derive(Clone)]
+pub struct GatewayState {
+    pub config: ImgproxyConfig,
+    pub http_client: reqwest::Client,
+    pub media_semaphore: Arc<Semaphore>,
+}
+
+impl GatewayState {
+    pub fn from_config(config: ImgproxyConfig) -> Result<Self, GatewayError> {
+        let http_client = crate::imgproxy::source::build_http_client(&config)?;
+        let media_semaphore = Arc::new(Semaphore::new(config.media_max_concurrency.max(1)));
+        Ok(Self {
+            config,
+            http_client,
+            media_semaphore,
+        })
+    }
+}
+
+pub fn cors_headers(config: &ImgproxyConfig, request_headers: &HeaderMap) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let allow = config.allow_origin.trim();
+    if allow.is_empty() {
+        return headers;
+    }
+
+    let origin_value = if allow == "*" {
+        "*".to_string()
+    } else if let Some(req_origin) = request_headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        let candidates: Vec<&str> = allow
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if candidates.contains(&req_origin) {
+            req_origin.to_string()
+        } else {
+            candidates.first().copied().unwrap_or(allow).to_string()
+        }
+    } else {
+        allow
+            .split(',')
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("*")
+            .to_string()
+    };
+
+    if let Ok(val) = HeaderValue::from_str(&origin_value) {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    }
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, HEAD, OPTIONS"),
+    );
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Authorization, Accept, Content-Type"),
+    );
+    headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
+    headers
+}
+
+fn verify_bearer_auth(config: &ImgproxyConfig, headers: &HeaderMap) -> bool {
+    if config.secret.is_empty() {
+        return true;
+    }
+    let Some(auth) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let expected = format!("Bearer {}", config.secret);
+    auth.len() == expected.len() && bool::from(auth.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn accepted_formats(headers: &HeaderMap) -> Vec<TargetFormat> {
+    let accept = headers
+        .get(ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut formats = Vec::new();
+    if accept.contains("image/avif") {
+        formats.push(TargetFormat::Avif);
+    }
+    if accept.contains("image/webp") {
+        formats.push(TargetFormat::Webp);
+    }
+    if accept.contains("image/jpeg") || accept.contains("image/jpg") {
+        formats.push(TargetFormat::Jpeg);
+    }
+    if accept.contains("image/png") {
+        formats.push(TargetFormat::Png);
+    }
+    formats
+}
+
+fn detect_format_from_magic(
+    bytes: &[u8],
+    extension: Option<&str>,
+    content_type: Option<&str>,
+) -> String {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(brand, b"avif" | b"avis" | b"mif1" | b"msf1") {
+            return "avif".to_string();
+        }
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0x0a {
+        return "jxl".to_string();
+    }
+    if bytes.len() >= 12
+        && bytes[..12]
+            == [
+                0x00, 0x00, 0x00, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+            ]
+    {
+        return "jxl".to_string();
+    }
+    if let Ok(fmt) = image::guess_format(bytes) {
+        return match fmt {
+            image::ImageFormat::Jpeg => "jpeg",
+            image::ImageFormat::Png => "png",
+            image::ImageFormat::WebP => "webp",
+            image::ImageFormat::Avif => "avif",
+            image::ImageFormat::Gif => "gif",
+            image::ImageFormat::Bmp => "bmp",
+            image::ImageFormat::Tiff => "tiff",
+            image::ImageFormat::Ico => "ico",
+            other => other.extensions_str().first().copied().unwrap_or("unknown"),
+        }
+        .to_string();
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).to_ascii_lowercase();
+    if head.contains("<svg") || (head.contains("<?xml") && head.contains("<svg")) {
+        return "svg".to_string();
+    }
+    if let Some(ext) = extension {
+        return match ext.to_ascii_lowercase().as_str() {
+            "jpg" => "jpeg".to_string(),
+            "tif" => "tiff".to_string(),
+            other => other.to_string(),
+        };
+    }
+    if let Some(ct) = content_type {
+        let mime = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if let Some(sub) = mime.strip_prefix("image/") {
+            return match sub {
+                "svg+xml" => "svg".to_string(),
+                "x-icon" | "vnd.microsoft.icon" => "ico".to_string(),
+                "jpg" => "jpeg".to_string(),
+                other => other.to_string(),
+            };
+        }
+    }
+    "unknown".to_string()
+}
+
+fn content_type_for_format_name(format: &str) -> &'static str {
+    match format {
+        "jpeg" | "jpg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "tiff" | "tif" => "image/tiff",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        "jxl" => "image/jxl",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '"' | '\r' | '\n' => '_',
+            _ => c,
+        })
+        .filter(|c| !matches!(c, '/' | '\\' | '\0'))
+        .collect();
+    if cleaned.is_empty() {
+        "image".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn content_disposition_value(req: &ImgproxyRequest, content_type: &str) -> Option<String> {
+    if !req.return_attachment && req.filename.is_none() {
+        return None;
+    }
+    let disposition = if req.return_attachment {
+        "attachment"
+    } else {
+        "inline"
+    };
+    let raw_name = match req.filename {
+        Some(ref name) => name.as_str(),
+        None if content_type.contains("json") => "info.json",
+        None => "image",
+    };
+    let safe = sanitize_filename(raw_name);
+    let encoded = utf8_percent_encode(&safe, ENCODE_URI_COMPONENT).to_string();
+    Some(format!(
+        "{disposition}; filename=\"{safe}\"; filename*=UTF-8''{encoded}"
+    ))
+}
+
+fn build_success_headers(
+    req: &ImgproxyRequest,
+    config: &ImgproxyConfig,
+    req_headers: &HeaderMap,
+    content_type: &str,
+    best_format_used: bool,
+) -> HeaderMap {
+    let mut headers = engine_headers();
+    for (k, v) in cors_headers(config, req_headers) {
+        if let Some(name) = k {
+            headers.insert(name, v);
+        }
+    }
+    if let Ok(ct) = HeaderValue::from_str(content_type) {
+        headers.insert(CONTENT_TYPE, ct);
+    }
+    if !config.cache_control.is_empty() {
+        if let Ok(cc) = HeaderValue::from_str(&config.cache_control) {
+            headers.insert(CACHE_CONTROL, cc);
+        }
+    }
+    if best_format_used {
+        headers.insert(VARY, HeaderValue::from_static("Accept"));
+    }
+    if let Some(cd) = content_disposition_value(req, content_type) {
+        if let Ok(val) = HeaderValue::from_str(&cd) {
+            headers.insert(CONTENT_DISPOSITION, val);
+        }
+    }
+    headers
+}
+
+fn finalize_bytes_response(
+    method: &Method,
+    status: StatusCode,
+    mut headers: HeaderMap,
+    bytes: Vec<u8>,
+) -> Response {
+    if let Ok(len) = HeaderValue::from_str(&bytes.len().to_string()) {
+        headers.insert(CONTENT_LENGTH, len);
+    }
+    if *method == Method::HEAD {
+        (status, headers, Body::empty()).into_response()
+    } else {
+        (status, headers, bytes).into_response()
+    }
+}
+
+fn has_transform_options(options: &TransformOptions) -> bool {
+    options.width.is_some()
+        || options.height.is_some()
+        || options.fit_in
+        || options.stretch
+        || options.smart
+        || options.resize_type.is_some_and(|rt| rt != ResizeType::Fit)
+        || options.enlarge.unwrap_or(false)
+        || options.extend
+        || options.extend_aspect_ratio
+        || options.gravity.is_some()
+        || options.crop.is_some()
+        || options.trim.is_some()
+        || options.padding.is_some()
+        || options.background.is_some()
+        || options.blur_sigma.is_some()
+        || options.sharpen_sigma.is_some()
+        || options.contrast.is_some()
+        || options.brightness.is_some()
+        || options.saturation.is_some()
+        || options
+            .hue_rotate_deg
+            .is_some_and(|deg| (deg % 360.0) != 0.0)
+        || options.png_bit_depth.is_some_and(|bd| bd < 8)
+        || options.gamma.is_some()
+        || options.unsharp_masking.is_some()
+        || options.pixelate_size.is_some()
+        || options.monochrome.is_some()
+        || options.duotone.is_some()
+        || options.colorize.is_some()
+        || options.gradient.is_some()
+        || !options.blur_areas.is_empty()
+        || options.progressive_blur.is_some()
+        || options.rotate_deg.is_some()
+        || options.flip_horizontal
+        || options.flip_vertical
+        || options.grayscale
+        || options.invert
+        || options.watermark_text.is_some()
+        || options.watermark_image.is_some()
+        || options.zoom.is_some()
+        || options.dpr.is_some()
+        || options.min_width.is_some()
+        || options.min_height.is_some()
+        || options.auto_quality.is_some()
+        || options.max_bytes.is_some()
+        || !options.format_quality.is_empty()
+        || options.page > 0
+        || options.pages.is_some()
+        || options.disable_animation
+        || options.keep_copyright
+        || options.strip_metadata == Some(false)
+        || options.strip_color_profile == Some(false)
+        || options.color_profile.is_some()
+        || options.jpeg_options.is_some()
+        || options.png_options.is_some()
+        || options.webp_options.is_some()
+        || options.blur_detections.is_some()
+        || options.draw_detections.as_ref().is_some_and(|d| d.enabled)
+}
+
+fn should_skip_processing(
+    req: &ImgproxyRequest,
+    config: &ImgproxyConfig,
+    source_fmt: &str,
+) -> bool {
+    if req.watermark_url.is_some() || has_transform_options(&req.transform) {
+        return false;
+    }
+    let Some(norm) = TargetFormat::from_str_normalized(source_fmt) else {
+        return false;
+    };
+    let in_skip = req.skip_processing.contains(&norm)
+        || config.skip_processing_formats.contains(norm.as_str())
+        || config.skip_processing_formats.contains(source_fmt);
+    if !in_skip {
+        return false;
+    }
+    req.transform.format.is_none() || req.transform.format == Some(norm)
+}
+
+async fn fallback_or_error_response(
+    err: GatewayError,
+    state: &GatewayState,
+    method: &Method,
+    req_headers: &HeaderMap,
+    cors: HeaderMap,
+    fallback_url: Option<&str>,
+    max_file_size: usize,
+) -> Response {
+    if matches!(err.status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return err.with_cors(cors).into_response();
+    }
+    if let Some(fb_url) = fallback_url {
+        if let Ok(fb) =
+            fetch_fallback_image(fb_url, &state.config, &state.http_client, max_file_size).await
+        {
+            let fmt = detect_format_from_magic(
+                &fb.bytes,
+                fb.extension.as_deref(),
+                fb.content_type.as_deref(),
+            );
+            let ct = fb
+                .content_type
+                .as_deref()
+                .unwrap_or_else(|| content_type_for_format_name(&fmt));
+            let mut headers = engine_headers();
+            for (k, v) in cors {
+                if let Some(name) = k {
+                    headers.insert(name, v);
+                }
+            }
+            for (k, v) in cors_headers(&state.config, req_headers) {
+                if let Some(name) = k {
+                    headers.insert(name, v);
+                }
+            }
+            if let Ok(ct_val) = HeaderValue::from_str(ct) {
+                headers.insert(CONTENT_TYPE, ct_val);
+            }
+            if !state.config.cache_control.is_empty() {
+                if let Ok(cc) = HeaderValue::from_str(&state.config.cache_control) {
+                    headers.insert(CACHE_CONTROL, cc);
+                }
+            }
+            return finalize_bytes_response(method, StatusCode::OK, headers, fb.bytes);
+        }
+    }
+    err.with_cors(cors).into_response()
+}
+
+pub async fn handle_imgproxy_request(
+    state: Arc<GatewayState>,
+    method: Method,
+    uri: Uri,
+    req_headers: HeaderMap,
+) -> Response {
+    let cors = cors_headers(&state.config, &req_headers);
+
+    if method == Method::OPTIONS {
+        let mut headers = engine_headers();
+        for (k, v) in cors {
+            if let Some(name) = k {
+                headers.insert(name, v);
+            }
+        }
+        return (StatusCode::NO_CONTENT, headers, Body::empty()).into_response();
+    }
+
+    if !verify_bearer_auth(&state.config, &req_headers) {
+        return GatewayError::unauthorized("Unauthorized")
+            .with_cors(cors)
+            .into_response();
+    }
+
+    if method != Method::GET && method != Method::HEAD {
+        return GatewayError::new(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")
+            .with_cors(cors)
+            .into_response();
+    }
+
+    let parsed = match parse_imgproxy_path(uri.path()) {
+        Ok(p) => p,
+        Err(err) => return err.with_cors(cors).into_response(),
+    };
+
+    if !verify_signature(&parsed.signature, &parsed.signed_path, &state.config) {
+        return GatewayError::forbidden("Invalid signature")
+            .with_cors(cors)
+            .into_response();
+    }
+
+    let req = if parsed.info {
+        let mut r = create_info_request(parsed.source.clone(), &state.config);
+        match parse_info_options(&parsed.options, &state.config) {
+            Ok(info_opts) => r.info_options = info_opts,
+            Err(err) => return err.with_cors(cors).into_response(),
+        }
+        r
+    } else {
+        match parse_processing_options(&parsed.options, parsed.source.clone(), &state.config) {
+            Ok(r) => r,
+            Err(err) => return err.with_cors(cors).into_response(),
+        }
+    };
+
+    let effective_max_size = if req.max_src_file_size > 0 {
+        req.max_src_file_size
+    } else {
+        MAX_PAYLOAD_BYTES
+    };
+    let fallback_url = req.fallback_image_url.clone();
+
+    if let Some(expires) = req.expires {
+        if expires > 0 && now_unix_secs() > expires {
+            return fallback_or_error_response(
+                GatewayError::not_found("Expired URL"),
+                &state,
+                &method,
+                &req_headers,
+                cors,
+                fallback_url.as_deref(),
+                effective_max_size,
+            )
+            .await;
+        }
+    }
+
+    if req.raw && !req.info {
+        match fetch_raw_stream(
+            &req.source,
+            &state.config,
+            &state.http_client,
+            effective_max_size,
+            req.hashsum.as_ref(),
+        )
+        .await
+        {
+            Ok(RawSourceStream::Buffered(fetched)) => {
+                let fmt = detect_format_from_magic(
+                    &fetched.bytes,
+                    fetched.extension.as_deref(),
+                    fetched.content_type.as_deref(),
+                );
+                let ct = fetched
+                    .content_type
+                    .as_deref()
+                    .unwrap_or_else(|| content_type_for_format_name(&fmt));
+                let headers = build_success_headers(&req, &state.config, &req_headers, ct, false);
+                return finalize_bytes_response(&method, StatusCode::OK, headers, fetched.bytes);
+            }
+            Ok(RawSourceStream::Stream {
+                stream,
+                content_type,
+                content_length,
+                extension,
+            }) => {
+                let ext = extension.unwrap_or_else(|| "bin".to_string());
+                let ct = content_type
+                    .as_deref()
+                    .unwrap_or_else(|| content_type_for_format_name(&ext));
+                let mut headers =
+                    build_success_headers(&req, &state.config, &req_headers, ct, false);
+                if let Some(len) = content_length {
+                    if let Ok(val) = HeaderValue::from_str(&len.to_string()) {
+                        headers.insert(CONTENT_LENGTH, val);
+                    }
+                }
+                if method == Method::HEAD {
+                    return (StatusCode::OK, headers, Body::empty()).into_response();
+                }
+                return (StatusCode::OK, headers, Body::from_stream(stream)).into_response();
+            }
+            Err(err) => {
+                return fallback_or_error_response(
+                    err,
+                    &state,
+                    &method,
+                    &req_headers,
+                    cors,
+                    fallback_url.as_deref(),
+                    effective_max_size,
+                )
+                .await;
+            }
+        }
+    }
+
+    let fetched: FetchedSource = match fetch_source(
+        &req.source,
+        &state.config,
+        &state.http_client,
+        effective_max_size,
+        req.hashsum.as_ref(),
+    )
+    .await
+    {
+        Ok(src) => src,
+        Err(err) => {
+            return fallback_or_error_response(
+                err,
+                &state,
+                &method,
+                &req_headers,
+                cors,
+                fallback_url.as_deref(),
+                effective_max_size,
+            )
+            .await;
+        }
+    };
+
+    let media_kind = detect_media_kind(
+        &fetched.bytes,
+        fetched.extension.as_deref().or(req.extension.as_deref()),
+        fetched.content_type.as_deref(),
+    );
+
+    if media_kind == Some(MediaKind::Video) && req.page > 0 {
+        return fallback_or_error_response(
+            GatewayError::unprocessable(
+                "page is only supported for PDF, TIFF, GIF, or WebP sources",
+            ),
+            &state,
+            &method,
+            &req_headers,
+            cors,
+            fallback_url.as_deref(),
+            effective_max_size,
+        )
+        .await;
+    }
+    if media_kind != Some(MediaKind::Video)
+        && (req.video_thumbnail_second.is_some()
+            || req.video_thumbnail_keyframes
+            || req.video_thumbnail_tile.is_some()
+            || req.video_thumbnail_animation.is_some())
+    {
+        return fallback_or_error_response(
+            GatewayError::unprocessable(
+                "video_thumbnail_* options are only supported for video sources",
+            ),
+            &state,
+            &method,
+            &req_headers,
+            cors,
+            fallback_url.as_deref(),
+            effective_max_size,
+        )
+        .await;
+    }
+
+    if let Some(kind) = media_kind {
+        match kind {
+            MediaKind::Pdf => {
+                if req.info {
+                    match inspect_pdf(fetched.bytes.clone(), &state.config, &state.media_semaphore)
+                        .await
+                    {
+                        Ok(meta) => {
+                            let json = serde_json::json!({
+                                "size": fetched.size,
+                                "format": "pdf",
+                                "mime_type": "application/pdf",
+                                "pages": meta.pages,
+                            });
+                            let body = serde_json::to_vec_pretty(&json).unwrap_or_default();
+                            let headers = build_success_headers(
+                                &req,
+                                &state.config,
+                                &req_headers,
+                                "application/json; charset=utf-8",
+                                false,
+                            );
+                            return finalize_bytes_response(&method, StatusCode::OK, headers, body);
+                        }
+                        Err(err) => {
+                            return fallback_or_error_response(
+                                err,
+                                &state,
+                                &method,
+                                &req_headers,
+                                cors,
+                                fallback_url.as_deref(),
+                                effective_max_size,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                let png_bytes = match render_pdf_page(
+                    fetched.bytes,
+                    req.page.saturating_add(1),
+                    req.pdf_dpi,
+                    &state.config,
+                    &state.media_semaphore,
+                )
+                .await
+                {
+                    Ok(b) => b,
+                    Err(err) => {
+                        return fallback_or_error_response(
+                            err,
+                            &state,
+                            &method,
+                            &req_headers,
+                            cors,
+                            fallback_url.as_deref(),
+                            effective_max_size,
+                        )
+                        .await;
+                    }
+                };
+                return process_raster_payload(
+                    state,
+                    method,
+                    req,
+                    req_headers,
+                    cors,
+                    png_bytes,
+                    "png".to_string(),
+                    Some("image/png"),
+                    effective_max_size,
+                )
+                .await;
+            }
+            MediaKind::Video => {
+                if req.info {
+                    match inspect_video(&fetched.bytes, &state.config, &state.media_semaphore).await
+                    {
+                        Ok(meta) => {
+                            let mime = fetched
+                                .content_type
+                                .as_deref()
+                                .and_then(|s| s.split(';').next())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("video/mp4");
+                            let mut obj = serde_json::Map::new();
+                            obj.insert("size".to_string(), serde_json::json!(fetched.size));
+                            obj.insert("format".to_string(), serde_json::json!(meta.format));
+                            obj.insert("mime_type".to_string(), serde_json::json!(mime));
+                            obj.insert("width".to_string(), serde_json::json!(meta.width));
+                            obj.insert("height".to_string(), serde_json::json!(meta.height));
+                            if let Some(dur) = meta.duration {
+                                obj.insert("duration".to_string(), serde_json::json!(dur));
+                            }
+                            if req.info_options.video_meta {
+                                let mut vm = serde_json::Map::new();
+                                if let Some(ref codec) = meta.codec {
+                                    vm.insert("codec".to_string(), serde_json::json!(codec));
+                                }
+                                if let Some(dur) = meta.duration {
+                                    vm.insert("duration".to_string(), serde_json::json!(dur));
+                                }
+                                obj.insert("video_meta".to_string(), serde_json::Value::Object(vm));
+                            }
+                            let body = serde_json::to_vec_pretty(&serde_json::Value::Object(obj))
+                                .unwrap_or_default();
+                            let headers = build_success_headers(
+                                &req,
+                                &state.config,
+                                &req_headers,
+                                "application/json; charset=utf-8",
+                                false,
+                            );
+                            return finalize_bytes_response(&method, StatusCode::OK, headers, body);
+                        }
+                        Err(err) => {
+                            return fallback_or_error_response(
+                                err,
+                                &state,
+                                &method,
+                                &req_headers,
+                                cors,
+                                fallback_url.as_deref(),
+                                effective_max_size,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                if let Some(vta) = req.video_thumbnail_animation {
+                    let webp_bytes = match render_video_animation(
+                        &fetched.bytes,
+                        req.video_thumbnail_second.unwrap_or(0.0),
+                        vta,
+                        req.video_thumbnail_keyframes,
+                        req.max_animation_frames,
+                        &state.config,
+                        &state.media_semaphore,
+                    )
+                    .await
+                    {
+                        Ok(b) => b,
+                        Err(err) => {
+                            return fallback_or_error_response(
+                                err,
+                                &state,
+                                &method,
+                                &req_headers,
+                                cors,
+                                fallback_url.as_deref(),
+                                effective_max_size,
+                            )
+                            .await;
+                        }
+                    };
+                    return process_raster_payload(
+                        state,
+                        method,
+                        req,
+                        req_headers,
+                        cors,
+                        webp_bytes,
+                        "webp".to_string(),
+                        Some("image/webp"),
+                        effective_max_size,
+                    )
+                    .await;
+                }
+                if let Some(vtt) = req.video_thumbnail_tile {
+                    let png_bytes = match render_video_tile(
+                        &fetched.bytes,
+                        req.video_thumbnail_second.unwrap_or(0.0),
+                        vtt,
+                        req.video_thumbnail_keyframes,
+                        req.transform.background.as_deref(),
+                        &state.config,
+                        &state.media_semaphore,
+                    )
+                    .await
+                    {
+                        Ok(b) => b,
+                        Err(err) => {
+                            return fallback_or_error_response(
+                                err,
+                                &state,
+                                &method,
+                                &req_headers,
+                                cors,
+                                fallback_url.as_deref(),
+                                effective_max_size,
+                            )
+                            .await;
+                        }
+                    };
+                    return process_raster_payload(
+                        state,
+                        method,
+                        req,
+                        req_headers,
+                        cors,
+                        png_bytes,
+                        "png".to_string(),
+                        Some("image/png"),
+                        effective_max_size,
+                    )
+                    .await;
+                }
+                let png_bytes = match render_video_frame_with_keyframes(
+                    &fetched.bytes,
+                    req.video_thumbnail_second.unwrap_or(0.0),
+                    req.video_thumbnail_keyframes,
+                    &state.config,
+                    &state.media_semaphore,
+                )
+                .await
+                {
+                    Ok(b) => b,
+                    Err(err) => {
+                        return fallback_or_error_response(
+                            err,
+                            &state,
+                            &method,
+                            &req_headers,
+                            cors,
+                            fallback_url.as_deref(),
+                            effective_max_size,
+                        )
+                        .await;
+                    }
+                };
+                return process_raster_payload(
+                    state,
+                    method,
+                    req,
+                    req_headers,
+                    cors,
+                    png_bytes,
+                    "png".to_string(),
+                    Some("image/png"),
+                    effective_max_size,
+                )
+                .await;
+            }
+        }
+    }
+
+    let source_fmt = detect_format_from_magic(
+        &fetched.bytes,
+        fetched.extension.as_deref().or(req.extension.as_deref()),
+        fetched.content_type.as_deref(),
+    );
+
+    if req.page > 0 && !matches!(source_fmt.as_str(), "tiff" | "gif" | "webp") {
+        return fallback_or_error_response(
+            GatewayError::unprocessable(
+                "page is only supported for PDF, TIFF, GIF, or WebP sources",
+            ),
+            &state,
+            &method,
+            &req_headers,
+            cors,
+            fallback_url.as_deref(),
+            effective_max_size,
+        )
+        .await;
+    }
+
+    if req.info {
+        let max_src_pixels = req
+            .transform
+            .max_source_pixels
+            .unwrap_or(MAX_IMAGE_PIXELS)
+            .min(MAX_IMAGE_PIXELS);
+        let state_clone = state.clone();
+        let bytes = fetched.bytes;
+        let size = fetched.size;
+        let info_opts = req.info_options.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            build_info_json(
+                &bytes,
+                Some(size),
+                &info_opts,
+                max_src_pixels,
+                &state_clone.config,
+            )
+        })
+        .await;
+        return match res {
+            Ok(Ok(json_str)) => {
+                let mut headers = build_success_headers(
+                    &req,
+                    &state.config,
+                    &req_headers,
+                    "application/json; charset=utf-8",
+                    false,
+                );
+                headers.insert(
+                    HeaderName::from_static("x-image-engine"),
+                    HeaderValue::from_static(ENGINE_NAME),
+                );
+                finalize_bytes_response(&method, StatusCode::OK, headers, json_str.into_bytes())
+            }
+            Ok(Err(err)) => {
+                fallback_or_error_response(
+                    err,
+                    &state,
+                    &method,
+                    &req_headers,
+                    cors,
+                    fallback_url.as_deref(),
+                    effective_max_size,
+                )
+                .await
+            }
+            Err(_) => {
+                fallback_or_error_response(
+                    GatewayError::internal("Image info task panicked"),
+                    &state,
+                    &method,
+                    &req_headers,
+                    cors,
+                    fallback_url.as_deref(),
+                    effective_max_size,
+                )
+                .await
+            }
+        };
+    }
+
+    if should_skip_processing(&req, &state.config, &source_fmt) {
+        let ct = fetched
+            .content_type
+            .as_deref()
+            .unwrap_or_else(|| content_type_for_format_name(&source_fmt));
+        let headers = build_success_headers(&req, &state.config, &req_headers, ct, false);
+        return finalize_bytes_response(&method, StatusCode::OK, headers, fetched.bytes);
+    }
+
+    let source_ct = fetched.content_type.clone();
+    process_raster_payload(
+        state,
+        method,
+        req,
+        req_headers,
+        cors,
+        fetched.bytes,
+        source_fmt,
+        source_ct.as_deref(),
+        effective_max_size,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_raster_payload(
+    state: Arc<GatewayState>,
+    method: Method,
+    req: ImgproxyRequest,
+    req_headers: HeaderMap,
+    cors: HeaderMap,
+    input_bytes: Vec<u8>,
+    source_fmt: String,
+    source_content_type: Option<&str>,
+    effective_max_size: usize,
+) -> Response {
+    let fallback_url = req.fallback_image_url.clone();
+
+    let watermark_bytes = if let Some(ref wm_url) = req.watermark_url {
+        match fetch_watermark(wm_url, &state.config, &state.http_client).await {
+            Ok(b) => Some(b),
+            Err(err) => {
+                return fallback_or_error_response(
+                    err,
+                    &state,
+                    &method,
+                    &req_headers,
+                    cors,
+                    fallback_url.as_deref(),
+                    effective_max_size,
+                )
+                .await;
+            }
+        }
+    } else {
+        None
+    };
+
+    let accepted = accepted_formats(&req_headers);
+    let mut transform = req.transform.clone();
+    let best_format = req.best_format;
+    transform.best_format = false;
+    let src_fmt_owned = source_fmt.clone();
+    let is_svg =
+        source_fmt == "svg" || source_content_type.is_some_and(|ct| ct.contains("image/svg+xml"));
+
+    let res: Result<(ProcessedImage, bool), GatewayError> =
+        tokio::task::spawn_blocking(move || {
+            if best_format {
+                let candidates: Vec<TargetFormat> = if accepted.is_empty() {
+                    vec![TargetFormat::Avif, TargetFormat::Webp, TargetFormat::Jpeg]
+                } else {
+                    accepted.into_iter().take(3).collect()
+                };
+                let mut best: Option<ProcessedImage> = None;
+                let mut last_err: Option<GatewayError> = None;
+                for fmt in candidates {
+                    let mut candidate_opts = transform.clone();
+                    candidate_opts.format = Some(fmt);
+                    match process_image(&input_bytes, &candidate_opts, watermark_bytes.as_deref()) {
+                        Ok(out) => {
+                            let take = best
+                                .as_ref()
+                                .is_none_or(|b| out.bytes.len() < b.bytes.len());
+                            if take {
+                                best = Some(out);
+                            }
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                if let Some(winner) = best {
+                    return Ok((winner, true));
+                }
+                return Err(last_err.unwrap_or_else(|| {
+                    GatewayError::unprocessable("No supported output format available")
+                }));
+            }
+
+            let mut vary_accept = false;
+            if transform.format.is_none() {
+                if let Some(norm) = TargetFormat::from_str_normalized(&src_fmt_owned) {
+                    transform.format = Some(norm);
+                } else if is_svg {
+                    transform.format = Some(TargetFormat::Jpeg);
+                } else if let Some(&first) = accepted.first() {
+                    transform.format = Some(first);
+                    vary_accept = true;
+                } else {
+                    transform.format = Some(default_output_format(&src_fmt_owned));
+                }
+            }
+            let processed = process_image(&input_bytes, &transform, watermark_bytes.as_deref())?;
+            Ok((processed, vary_accept))
+        })
+        .await
+        .map_err(|_| GatewayError::internal("Image processing task panicked"))
+        .and_then(|inner| inner);
+
+    match res {
+        Ok((processed, vary_accept)) => {
+            let headers = build_success_headers(
+                &req,
+                &state.config,
+                &req_headers,
+                processed.content_type,
+                vary_accept,
+            );
+            finalize_bytes_response(&method, StatusCode::OK, headers, processed.bytes)
+        }
+        Err(err) => {
+            fallback_or_error_response(
+                err,
+                &state,
+                &method,
+                &req_headers,
+                cors,
+                fallback_url.as_deref(),
+                effective_max_size,
+            )
+            .await
+        }
+    }
+}

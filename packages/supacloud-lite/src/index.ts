@@ -10,6 +10,7 @@ export {
   runLocalRlsMatrix,
   signJwt,
   verifyJwt,
+  verifyJwtWithKeys,
 } from './runtime/index.js'
 export type {
   BackendConfig as SupaCloudLiteConfig,
@@ -169,3 +170,9 @@ export {
   type AppHostTestHarness,
   type AppHostTestHarnessOptions,
 } from './apphost.js'
+export {
+  createLiteModelBridgeHandler,
+  type LiteModelBridgeHandler,
+  type LiteModelBridgeIdentity,
+  type LiteModelBridgeOptions,
+} from './model-bridge.js'

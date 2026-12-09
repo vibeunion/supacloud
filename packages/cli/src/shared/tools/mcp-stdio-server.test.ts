@@ -10,6 +10,7 @@ import {
     runLocalMcpStdioServer,
 } from "./mcp-stdio-server";
 import { localMcpConfiguration } from "./mcp-tools";
+import { runAppTool } from "./app-tools";
 
 const dirs: string[] = [];
 const servers: Array<ReturnType<typeof Bun.serve>> = [];
@@ -70,11 +71,18 @@ function startMockLiteServer() {
                     appHostServices: [{ name: "web", status: "running", stderrLines: ["[stderr] warning"] }],
                 });
             }
+            if (url.pathname === "/_supacloud/debug/traces") {
+                return Response.json({
+                    traces: [{ traceId: "trace-1", method: "POST", path: "/api/orders", status: 200 }],
+                });
+            }
             if (url.pathname === "/_supacloud/debug/test-as-user" && req.method === "POST") {
-                const body = (await req.json()) as { role: string; userId?: string; path: string };
+                const body = (await req.json()) as { role: string; userId?: string; path: string; target?: string; appUrl?: string };
                 return Response.json({
                     status: 200,
                     ok: true,
+                    target: body.target ?? "lite",
+                    appUrl: body.appUrl ?? null,
                     role: body.role,
                     userId: body.userId ?? null,
                     body: [],
@@ -115,7 +123,9 @@ test("localMcpConfiguration emits stdio config without Management API context", 
         safety: { service_role_exposed: false, loopback_only: true },
     });
     expect(Array.isArray(config.tools)).toBe(true);
-    expect((config.tools as string[]).length).toBe(10);
+    expect((config.tools as string[]).length).toBe(19);
+    expect(config.tools).toContain("app_generate_tx_command");
+    expect(config.tools).toContain("app_graduate");
 });
 
 test("rejects non-loopback lite URLs and service_role JWT leaks", () => {
@@ -169,6 +179,15 @@ test("JSON-RPC stdio server exposes all 7 tools and executes workflows safely", 
         "checkpoint_create",
         "checkpoint_list",
         "checkpoint_rollback",
+        "app_context",
+        "app_generate_slice",
+        "app_doctor",
+        "app_fix",
+        "app_verify",
+        "app_schema_diff",
+        "preview_check",
+        "app_generate_tx_command",
+        "app_graduate",
     ]);
 
     const schemaResult = JSON.parse(((lines[2]!.result!.content as Array<{ text: string }>)[0]!).text) as { schema: string; missingRlsTables: string[] };
@@ -267,4 +286,232 @@ test("checkpoint_create, checkpoint_list, and checkpoint_rollback revert Git cod
     expect(rolled.restoredRows).toBe(1);
     expect(rolled.safetyCheckpoint?.label).toBe(`pre-rollback:${cp.id}`);
     expect(await readFile(join(projectDir, "src", "App.tsx"), "utf8")).toBe("export const v = 1;\n");
+});
+
+test("MCP exposes app_context, app_generate_slice, app_doctor, app_fix, app_verify, app_schema_diff and test_request_as_user app target", async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), "supacloud-mcp-app-"));
+    dirs.push(projectDir);
+    await runAppTool({ action: "init", root: projectDir, name: "mcp-demo" });
+    await mkdir(join(projectDir, "zenstack"), { recursive: true });
+    await writeFile(join(projectDir, "zenstack/schema.zmodel"), `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+plugin policy {
+  provider = "@zenstackhq/plugin-policy"
+}
+type Principal {
+  id String
+  tenantId String
+  @@auth()
+}
+model Order {
+  id String @id
+  tenantId String @map("tenant_id")
+  ownerId String @map("owner_id")
+  title String
+  @@map("orders")
+  @@allow("read", auth() != null && tenantId == auth().tenantId)
+}
+`);
+    await writeFile(join(projectDir, "src/env-sample.ts"), "export const flag = process.env.DEMO_FLAG;\n");
+
+    const liteUrl = startMockLiteServer();
+    const handler = createLocalMcpHandler({ projectDir, liteUrl });
+
+    const reqAsUserRes = await handler.callTool("test_request_as_user", {
+        path: "/orders",
+        target: "app",
+        app_url: "http://127.0.0.1:3000",
+        role: "authenticated",
+        user_id: "user-1",
+    });
+    expect(reqAsUserRes.isError).toBeUndefined();
+    expect(JSON.parse(reqAsUserRes.content[0]!.text)).toMatchObject({
+        ok: true,
+        target: "app",
+        appUrl: "http://127.0.0.1:3000",
+        role: "authenticated",
+        userId: "user-1",
+    });
+
+    const ctxRes = await handler.callTool("app_context", {});
+    expect(ctxRes.isError).toBeUndefined();
+    const ctxPayload = JSON.parse(ctxRes.content[0]!.text) as { modules?: unknown };
+    expect(ctxPayload.modules).toBeDefined();
+
+    const diffRes = await handler.callTool("app_schema_diff", { write: false });
+    expect(diffRes.isError).toBeUndefined();
+    expect(JSON.parse(diffRes.content[0]!.text)).toMatchObject({
+        ok: true,
+        hasChanges: true,
+        addedTables: ["public.orders"],
+    });
+
+    const sliceRes = await handler.callTool("app_generate_slice", {
+        model: "Order",
+        permission: "orders:approve",
+        ops: "list,detail,create,update,delete,approve",
+        storage_bucket: "order-files",
+        dry_run: true,
+    });
+    expect(sliceRes.isError).toBeUndefined();
+    const slicePayload = JSON.parse(sliceRes.content[0]!.text) as { changes: Array<{ path: string; content: string }> };
+    expect(slicePayload.changes.some((c) => c.path === "web/src/features/orders/OrdersPanel.tsx")).toBe(true);
+    expect(slicePayload.changes.some((c) => c.path === "web/src/features/registry.ts")).toBe(true);
+    const panelChange = slicePayload.changes.find((c) => c.path === "web/src/features/orders/OrdersPanel.tsx")!;
+    expect(panelChange.content).toContain("api.orders");
+    expect(panelChange.content).toContain("order-files");
+
+    // preview_check verifies running loopback web HTML + api /health + Lite debug diagnostics
+    const webServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch() {
+            return new Response('<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>', {
+                headers: { "content-type": "text/html" },
+            });
+        },
+    });
+    servers.push(webServer);
+    const apiServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            return new URL(req.url).pathname === "/health"
+                ? Response.json({ ok: true })
+                : Response.json({ error: "not found" }, { status: 404 });
+        },
+    });
+    servers.push(apiServer);
+
+    const previewOkRes = await handler.callTool("preview_check", {
+        web_url: webServer.url.origin,
+        api_url: apiServer.url.origin,
+        limit: 10,
+    });
+    expect(previewOkRes.isError).toBeUndefined();
+    const previewOk = JSON.parse(previewOkRes.content[0]!.text) as {
+        ok: boolean;
+        liteReachable: boolean;
+        web: { ok: boolean; status: number; hasViteErrorOverlay: boolean; hasRootMount: boolean };
+        api: { ok: boolean; status: number };
+    };
+    expect(previewOk.ok).toBe(true);
+    expect(previewOk.liteReachable).toBe(true);
+    expect(previewOk.web.ok).toBe(true);
+    expect(previewOk.web.hasRootMount).toBe(true);
+    expect(previewOk.web.hasViteErrorOverlay).toBe(false);
+    expect(previewOk.api.ok).toBe(true);
+
+    // Reject non-loopback preview_check targets
+    await expect(handler.callTool("preview_check", { web_url: "https://remote.example.com" })).rejects.toThrow(/loopback/);
+
+    const doctorRes = await handler.callTool("app_doctor", {});
+    const doctorPayload = JSON.parse(doctorRes.content[0]!.text) as { fixPlan: Array<{ code: string }> };
+    const envFixIdx = doctorPayload.fixPlan.findIndex((f) => f.code === "VIBECODING_ENV_INDEX_ACCESS");
+    expect(envFixIdx).toBeGreaterThanOrEqual(0);
+
+    const fixPreview = await handler.callTool("app_fix", { fix_index: envFixIdx, write: false });
+    expect(fixPreview.isError).toBeUndefined();
+    const fixPreviewJson = JSON.parse(fixPreview.content[0]!.text) as { written: boolean; preview: string; changed: boolean };
+    expect(fixPreviewJson.written).toBe(false);
+    expect(fixPreviewJson.changed).toBe(true);
+    expect(fixPreviewJson.preview).toContain('process.env["DEMO_FLAG"]');
+    expect(await readFile(join(projectDir, "src/env-sample.ts"), "utf8")).toContain("process.env.DEMO_FLAG");
+
+    const graduatePreview = await handler.callTool("app_graduate", { target: "managed-pg", dry_run: true });
+    expect(graduatePreview.isError).toBeUndefined();
+    const graduatePayload = JSON.parse(graduatePreview.content[0]!.text) as { ok: boolean; dryRun: boolean; written: string[] };
+    expect(graduatePayload.ok).toBe(true);
+    expect(graduatePayload.dryRun).toBe(true);
+    expect(graduatePayload.written).toContain("scripts/serve-managed.ts");
+    expect(graduatePayload.written).toContain("scripts/seed-managed.ts");
+});
+
+test("MCP server advertises and reads live resources with subscribe/unsubscribe change notifications", async () => {
+    const projectDir = await makeTempProject();
+    let errorCount = 1;
+    const notifications: Array<Record<string, unknown>> = [];
+    const customFetch = (async (input: RequestInfo | URL) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+        if (url.pathname === "/_supacloud/debug/errors") {
+            return Response.json({
+                previewErrors: errorCount > 0 ? [{ kind: "runtime", message: `err-${errorCount}` }] : [],
+                failedTraces: [],
+                rlsDiagnostics: [],
+                appHostServices: [],
+            });
+        }
+        if (url.pathname === "/_supacloud/debug/traces") {
+            return Response.json({ traces: [{ id: "tr-1", status: 200 }] });
+        }
+        return Response.json({ error: "not found" }, { status: 404 });
+    }) as typeof fetch;
+
+    const handler = createLocalMcpHandler({
+        projectDir,
+        liteUrl: "http://127.0.0.1:54321",
+        fetchFn: customFetch,
+        onNotification: (note) => notifications.push(note),
+    });
+
+    const initRes = await handler.handleJsonRpcMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    expect((initRes?.result as { capabilities?: { resources?: { subscribe?: boolean } } })?.capabilities?.resources?.subscribe).toBe(true);
+
+    const listRes = await handler.handleJsonRpcMessage({ jsonrpc: "2.0", id: 2, method: "resources/list", params: {} });
+    const resources = (listRes?.result as { resources: Array<{ uri: string }> }).resources;
+    expect(resources.map((r) => r.uri)).toEqual([
+        "supacloud://local/preview-errors",
+        "supacloud://local/traces",
+        "supacloud://local/doctor",
+    ]);
+
+    for (const uri of ["supacloud://local/preview-errors", "supacloud://local/traces", "supacloud://local/doctor"]) {
+        const readRes = await handler.handleJsonRpcMessage({ jsonrpc: "2.0", id: 3, method: "resources/read", params: { uri } });
+        const contents = (readRes?.result as { contents: Array<{ uri: string; text: string }> }).contents;
+        expect(contents[0]?.uri).toBe(uri);
+        expect(contents[0]?.text.length).toBeGreaterThan(2);
+    }
+
+    const unknownRead = await handler.handleJsonRpcMessage({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "resources/read",
+        params: { uri: "supacloud://local/unknown" },
+    });
+    expect((unknownRead?.error as { code?: number })?.code).toBe(-32602);
+
+    const subRes = await handler.handleJsonRpcMessage({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "resources/subscribe",
+        params: { uri: "supacloud://local/preview-errors" },
+    });
+    expect(subRes?.error).toBeUndefined();
+    expect(handler.subscribedResources()).toEqual(["supacloud://local/preview-errors"]);
+
+    // Unchanged payload emits no notification
+    expect(await handler.pollSubscribedResources()).toEqual([]);
+    expect(notifications).toEqual([]);
+
+    // Mutate error payload -> poll detects change and emits notifications/resources/updated
+    errorCount = 2;
+    expect(await handler.pollSubscribedResources()).toEqual(["supacloud://local/preview-errors"]);
+    expect(notifications).toEqual([{
+        jsonrpc: "2.0",
+        method: "notifications/resources/updated",
+        params: { uri: "supacloud://local/preview-errors" },
+    }]);
+
+    await handler.handleJsonRpcMessage({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "resources/unsubscribe",
+        params: { uri: "supacloud://local/preview-errors" },
+    });
+    expect(handler.subscribedResources()).toEqual([]);
+    errorCount = 3;
+    expect(await handler.pollSubscribedResources()).toEqual([]);
+    expect(notifications.length).toBe(1);
 });

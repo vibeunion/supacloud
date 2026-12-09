@@ -11,10 +11,10 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = []
 napi = ["dep:napi", "dep:napi-derive"]
-pdf = []
+pdf = ["dep:libc"]
 onnx = ["dep:ndarray", "dep:ort"]
-c2pa = []
-icc = []
+c2pa = ["dep:crc32fast"]
+icc = ["dep:moxcms", "dep:flate2"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["avif", "bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
@@ -25,6 +25,13 @@ napi = { version = "3", default-features = false, features = ["napi4"], optional
 napi-derive = { version = "3", optional = true }
 ndarray = { version = "0.17", optional = true }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "download-binaries", "tls-rustls"], optional = true }
+moxcms = { version = "0.8", optional = true }
+flate2 = { version = "1", optional = true }
+libc = { version = "0.2", optional = true }
+crc32fast = { version = "1.5", optional = true }
+
+[build-dependencies]
+napi-build = "2"
 
 [package.metadata.napi]
 name = "supacloud-image-core"

@@ -3,7 +3,10 @@
  * Handles: settings, API keys, auth config, config CRUD factory, pgbouncer, types
  */
 import { Elysia, t, status } from "elysia";
+import { config } from "../config";
 import { projectService } from "../services";
+import { dataPlaneRuntimeService } from "../services/dataplane-runtime.service";
+import { resolveDataPlanePort } from "../utils/project-routing";
 import {
   type CustomGatewayRouteConfig,
   MAX_CUSTOM_GATEWAY_HOSTS,
@@ -421,6 +424,9 @@ async function applyPostrustSchemaConfig(
     const runtime = runtimeApplied
       ? await tenantRuntimeService.restartPostrust(context.projectRef)
       : context.runtimeBefore;
+    if (config.dataPlaneEnabled && resolveDataPlanePort(context.settings) !== undefined) {
+      await dataPlaneRuntimeService.syncConfigIfProvisioned(context.projectRef);
+    }
     return {
       ...context.schemaState,
       idempotent: false,

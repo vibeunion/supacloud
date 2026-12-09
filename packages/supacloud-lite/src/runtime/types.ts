@@ -153,6 +153,10 @@ export interface BackendConfig {
   startRuntimeServices?: boolean
   /** Optional local multi-process AppHost handle surfaced in Studio and stopped on close(). */
   appHost?: AppHostRuntimeHandle
+  /** Loopback-only bearer token protecting POST /_supacloud/control/model-tx. */
+  modelBridgeToken?: string
+  /** Project slice permissions attached to local dev personas (`/_supacloud/debug/dev-personas`). */
+  devPersonaPermissions?: readonly string[] | (() => readonly string[])
 }
 
 export interface AppHostServiceSnapshotLike {
@@ -171,6 +175,7 @@ export interface AppHostRuntimeHandle {
   snapshot(): AppHostServiceSnapshotLike[]
   restartService(name: string): Promise<boolean>
   stopAll(): Promise<void>
+  serviceUrl?(name: string): string | null
 }
 
 /** A rendered outbound email (OTP code, magic link, recovery, etc.). */

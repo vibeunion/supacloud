@@ -85,6 +85,7 @@ export interface ContractManifest {
     permission?: string;
     idempotency?: "required" | "none";
     tags?: string[];
+    invalidateTags?: string[];
     requestSchemas: Partial<Record<"body" | "params" | "query" | "headers" | "cookie", string>>;
     responseSchema?: string;
     /** Status-aware response schemas; legacy responseSchema remains for compatibility. */
@@ -247,6 +248,7 @@ export function buildContractManifest(
           ...(permission === undefined ? {} : { permission }),
           ...(idempotency === undefined ? {} : { idempotency }),
           ...(route.tags === undefined ? {} : { tags: [...route.tags] }),
+          ...(route.invalidateTags === undefined ? {} : { invalidateTags: [...route.invalidateTags] }),
           requestSchemas: Object.fromEntries(
             (["body", "params", "query", "headers", "cookie"] as const)
               .flatMap((key) => route[key] === undefined ? [] : [[key, route[key]] as const]),

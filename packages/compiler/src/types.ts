@@ -283,6 +283,8 @@ export interface RouteNode {
   idempotency?: "required" | "none";
   /** Explicit query cache tags exposed to generated clients. */
   tags?: string[];
+  /** Explicit query cache tags invalidated after this HTTP mutation succeeds. */
+  invalidateTags?: string[];
   parse?: "none";
   allowDeleteBody?: true;
   contract?: {
@@ -380,6 +382,7 @@ export interface CommandNode {
   branchesFallback?: "reject" | "command";
   className: string;
   name: string;
+  file?: string;
   permission?: string;
   transaction: "required" | "none";
   audit?: string;

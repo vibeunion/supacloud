@@ -6,7 +6,7 @@
 | --- | --- |
 | 决议标识 | ADR-2026-11-24-DATA-PLANE |
 | 决议状态 | Approved |
-| 实施状态 | 第一阶段已实施（可运行的数据面进程 + 契约测试）；控制面切换未开始 |
+| 实施状态 | 第一阶段与第二阶段控制面代码及契约测试已实施；真实主机 7 天影子比对与回滚演练待执行 |
 | 范围 | `packages/supacloud-lite` 数据面、Management API 项目运行时、Caddy 路由、systemd 单元 |
 | 取代 | 部分取代 [ADR-2026-11-23-RUST](2026-11-23-rust-platform-adoption.md) 第 4 节“当前不替换 PostgREST” |
 | 保持 | 该决议的其余部分（Rust 服务基线、控制面协调、编译器增强）不变 |
@@ -126,21 +126,21 @@ verified JWT → role ∈ {anon, authenticated, service_role}
       `infrastructure/systemd/supacloud-dataplane@.service`：每项目一个单元，
       `SIGTERM` + `TimeoutStopSec=30`，不依赖 PostgREST。
 
-### 第二阶段：控制面切换（未开始）
+### 第二阶段：控制面切换（控制面与单元测试已实施；真实主机门禁待验收）
 
-前置：`start` 目前恒失败（`DATA_PLANE_DISABLED` / `DATA_PLANE_NOT_PROVISIONED`），
-因为生成配置、分配并持久化端口、以及 Caddy 原子接管都还不存在。这是刻意的门，
-不是遗漏。
-
-
-- [ ] Management API 生成 `supacloud-dataplane@<ref>` 单元，`postgrest-config`
-      revision 改名并保留旧 revision 的读取兼容。
-- [ ] Caddy 动态路由指向新端口，保留原子切换与 in-flight 排空。
-- [ ] 项目状态增加 `dataplane_desired` / `dataplane_actual` /
-      `dataplane_health`，与现有 `postgrest_*` 并存一个发布周期。
-- [ ] 只读影子比对：同一请求同时发给 PostgREST 与新数据面，只比较、不返回。
-      写请求**不得**影子双打（会产生重复副作用）。
-- [ ] 真实主机证据：连接池上限、并发、未知提交结果、回滚后旧单元健康。
+- [x] Management API 生成 `supacloud-dataplane@<ref>` 环境配置与端口分配持久化
+      （`dataPlaneRuntimeService.provision/start/restart/stop`，`authenticator_<ref>` 角色、
+      连接池上限 `DATA_PLANE_DB_POOL`、JWKS 校验、`exposed_schemas` 同步、只读 Hasura GraphQL
+      `/graphql/v1` 统一入口）。
+- [x] Caddy 动态路由与 `sdk-proxy` 指向新端口，支持原子切换与回滚
+      （`POST /v1/projects/:ref/services/dataplane/{provision,cutover,rollback}`，
+      切换后保留 Postrust 实例用于零停机回滚）。
+- [x] 项目状态 `dataplane_desired` / `dataplane_actual` / `dataplane_health` 接入
+      `getProjectServiceStatuses`（启用或已配置时展示，与现有 `postrust_*` 并存）。
+- [x] 只读影子比对：`dataplane-shadow.service.ts` 与 `sdk-proxy` 仅对只读 REST
+      (`GET`/`HEAD`) 与只读 GraphQL (`GET` / `query`) 执行采样对比并输出脱敏摘要
+      （`GET/PUT /v1/projects/:ref/services/dataplane/shadow`）。写请求严格不双打。
+- [ ] 真实主机证据：7 天只读影子比对差异为 0、连接池上限、并发、未知提交结果、回滚后旧单元健康。
 
 ### 第三阶段：拆除（未开始）
 
@@ -172,21 +172,23 @@ verified JWT → role ∈ {anon, authenticated, service_role}
 | CSV 输出、`application/vnd.pgrst.plan` | 已实现 |
 | 结构化 `PGRST` / `PT` 异常、自定义 status/headers | 已实现 |
 
-第一阶段已补齐（原“需要新增”缺口）：
+第一阶段与第二阶段控制面补齐：
 
 | 能力 | 实现 |
 | --- | --- |
 | schema cache 跨进程失效 | `LISTEN pgrst` / `LISTEN supacloud_schema_reload` → `invalidateSchemaCache()`，`/health` 暴露 `schema_reload` |
 | OpenAPI 根文档 | `GET /rest/v1/` 按 profile 返回 OpenAPI 3.0.3 |
-| 每项目单元状态字段 | `dataplane_desired/actual/health/port/last_error/updated_at` |
+| 只读 Hasura GraphQL | `POST/GET /graphql/v1` 与 `/v1/graphql` 在同一进程复用 `GraphqlHandler` + `allowlist` + JWKS |
+| 每项目单元状态字段与服务列表 | `dataplane_desired/actual/health/port/last_error/updated_at`，接入 `getProjectServiceStatuses` |
+| 配置生成、端口持久化与 Caddy 切换 | `provision` / `start` / `restart` / `cutover` / `rollback` 与 `sdk-proxy` 路由 |
+| 只读影子比对 | `GET/PUT /v1/projects/:ref/services/dataplane/shadow` |
 
-仍然缺失（切换前必须补）：
+上线前仍需真实验收门禁：
 
-| 缺口 | 为什么必须补 |
+| 门禁 | 说明 |
 | --- | --- |
-| 配置生成 + 端口分配持久化 | 没有它们 `start` 只能失败；当前由 `409 DATA_PLANE_DISABLED` 表达 |
-| `getProjectServiceStatuses` 列表项 | Studio 服务面板目前只列 PostgREST/GoTrue；数据面只在专用 status 路由可见 |
-| Caddy 动态路由接管与 in-flight 排空 | 切换必须原子且可回滚 |
+| 真实主机 7 天只读影子比对 | 生产项目只读 REST/GraphQL 连续 7 天差异为 0 |
+| 真实主机回滚与连接池演练 | 验证并发、连接上限与回滚后 Postrust 单元健康 |
 
 明确**不做**（由其他进程负责，数据面必须显式 404）：
 

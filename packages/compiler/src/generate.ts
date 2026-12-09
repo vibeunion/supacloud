@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { access, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
@@ -28,6 +29,7 @@ import {
   generateEnvModule,
   generateFeatureManifestFromGraph,
   generateModelSchemasFromCatalog,
+  generateSlicesRegistryFromGraph,
   generateTypedCommandTxFromCatalog,
 } from "./data-catalog-generators";
 import { createSemanticSnapshot } from "./semantic";
@@ -483,6 +485,7 @@ export interface RenderedArtifacts {
   txCode?: string;
   envCode?: string;
   featureManifestCode?: string;
+  slicesCode?: string;
 }
 
 /** Render application.ts and app.manifest.json content without file I/O. */
@@ -778,6 +781,24 @@ export function renderApplication(
     options.generateFeatureManifest === true
     || (options.catalog !== undefined && options.generateFeatureManifest !== false)
   ) ? generateFeatureManifestFromGraph(graph) : undefined;
+  const hasSliceCandidate = options.catalog !== undefined
+    || existsSync(join(options.outDir, "slices.ts"))
+    || graph.modules.some((mod) =>
+      mod.commands.some((cmd) =>
+        cmd.name.endsWith(".create")
+        || cmd.name.endsWith(".approve")
+        || cmd.name === "members.invite"
+        || cmd.name.endsWith(".execute"),
+      )
+        && mod.controllers.some((ctrl) => ctrl.deps.some((dep) => graph.externalTokens.includes(dep))),
+    );
+  const slicesCode = hasSliceCandidate
+    ? generateSlicesRegistryFromGraph(graph, {
+        rootDir: options.rootDir,
+        outDir: options.outDir,
+        ...(options.catalog ? { catalog: options.catalog } : {}),
+      })
+    : undefined;
   const contractsManifest: ContractManifest = buildContractManifest(graph, {
     client: clientCode !== undefined,
     openapi: openApiCode !== undefined,
@@ -798,6 +819,7 @@ export function renderApplication(
     ...(txCode === undefined ? {} : { txCode }),
     ...(envCode === undefined ? {} : { envCode }),
     ...(featureManifestCode === undefined ? {} : { featureManifestCode }),
+    ...(slicesCode === undefined ? {} : { slicesCode }),
   };
 }
 
@@ -852,6 +874,9 @@ export async function writeRenderedApplication(
   }
   if (rendered.featureManifestCode) {
     writeCandidates.push({ path: join(options.outDir, "feature-manifest.ts"), content: rendered.featureManifestCode });
+  }
+  if (rendered.slicesCode) {
+    writeCandidates.push({ path: join(options.outDir, "slices.ts"), content: rendered.slicesCode });
   }
   const results = await Promise.all(
     writeCandidates.map(async (candidate) => {
@@ -1763,7 +1788,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
           ?? featureTransition?.idempotency
           ?? "none";
         const transitionRoute = `${route.method} ${fullPath}`;
-        const invalidationTags = featureInvalidationTags.get(`${module.name}:${transitionRoute}`);
+        const invalidationTags = route.invalidateTags ?? featureInvalidationTags.get(`${module.name}:${transitionRoute}`);
         const routeFields = [
           `method: ${JSON.stringify(route.method)}`,
           `path: ${JSON.stringify(fullPath)}`,
@@ -1918,14 +1943,26 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
     "",
     "type ProcedureResult<Result> = [Result] extends [never] ? unknown : Result;",
     "",
+    "type ProcedureHeadersWithoutIdempotency<Headers> = Omit<Headers, \"idempotency-key\" | \"Idempotency-Key\">;",
+    "",
+    "type StripIdempotencyHeader<Options> =",
+    "  Options extends { headers: infer Headers }",
+    "    ? keyof ProcedureHeadersWithoutIdempotency<Headers> extends never",
+    "      ? Omit<Options, \"headers\"> & { headers?: { \"idempotency-key\"?: string } }",
+    "      : Omit<Options, \"headers\"> & { headers: ProcedureHeadersWithoutIdempotency<Headers> & { \"idempotency-key\"?: string } }",
+    "    : Options;",
+    "",
+    "export type ProcedureInput<Options extends ClientRequestOptions, Idempotency extends IdempotencyMode> =",
+    "  Idempotency extends \"required\" ? StripIdempotencyHeader<Options> : Options;",
+    "",
     "type ProcedureArgs<Options extends ClientRequestOptions, Idempotency extends IdempotencyMode> =",
     "  Idempotency extends \"required\"",
-    "    ? {} extends Options",
-    "      ? [execution: RequiredProcedureExecutionOptions] | [input: Options, execution: RequiredProcedureExecutionOptions]",
-    "      : [input: Options, execution: RequiredProcedureExecutionOptions]",
-    "    : {} extends Options",
-    "      ? [input?: Options, execution?: ProcedureExecutionOptions]",
-    "      : [input: Options, execution?: ProcedureExecutionOptions];",
+    "    ? {} extends ProcedureInput<Options, Idempotency>",
+    "      ? [execution: RequiredProcedureExecutionOptions] | [input: ProcedureInput<Options, Idempotency>, execution: RequiredProcedureExecutionOptions]",
+    "      : [input: ProcedureInput<Options, Idempotency>, execution: RequiredProcedureExecutionOptions]",
+    "    : {} extends ProcedureInput<Options, Idempotency>",
+    "      ? [input?: ProcedureInput<Options, Idempotency>, execution?: ProcedureExecutionOptions]",
+    "      : [input: ProcedureInput<Options, Idempotency>, execution?: ProcedureExecutionOptions];",
     "",
     "export type ProcedureCall<",
     "  Options extends ClientRequestOptions = ClientRequestOptions,",
@@ -1940,7 +1977,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
     "  Kind extends ProcedureKind,",
     "> = ProcedureCall<Options, Result, Idempotency> & {",
     "  readonly __supacloudProcedure: ProcedureMetadata<Kind, Idempotency>;",
-    "  readonly __supacloudInput?: Options;",
+    "  readonly __supacloudInput?: ProcedureInput<Options, Idempotency>;",
     "};",
     "",
     "export type ProcedureMember<",
@@ -2320,7 +2357,7 @@ export function renderClient(graph: ApplicationGraph, options?: GenerateOptions)
     "    const url = `${baseUrl}${buildRouteUrl(path, options.params, options.query)}`;",
     '    const customHeaders = typeof config.headers === "function" ? await config.headers() : config.headers;',
     "    const headers: Record<string, string> = {",
-    '      ...(raw ? {} : { "content-type": "application/json" }),',
+    '      ...(raw || options.body === undefined ? {} : { "content-type": "application/json" }),',
     "      ...customHeaders,",
     "      ...options.headers,",
     "    };",

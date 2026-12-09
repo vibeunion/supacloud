@@ -165,8 +165,8 @@ describe("signed release manifest", () => {
     expect(releaseAssetNames("management-api")).toEqual(expect.arrayContaining([
       "supacloud-image-linux-amd64",
       "supacloud-image-linux-arm64",
-      "supacloud-image-macos-amd64",
-      "supacloud-image-macos-arm64",
+      "supacloud-image-onnx-linux-amd64",
+      "supacloud-image-onnx-linux-arm64",
       "supacloud-realtime-gateway-linux-amd64",
       "supacloud-realtime-gateway-linux-arm64",
     ]));

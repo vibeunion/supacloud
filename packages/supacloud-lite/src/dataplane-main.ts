@@ -29,7 +29,7 @@ export interface DataPlaneServer {
 export async function serveDataPlane(config: DataPlaneConfig): Promise<DataPlaneServer> {
   const pool = new SQL({
     url: config.databaseUrl,
-    max: 10,
+    max: config.dbPoolMax,
     idleTimeout: 30,
     maxLifetime: 3_600,
     connectionTimeout: 10,
@@ -46,8 +46,17 @@ export async function serveDataPlane(config: DataPlaneConfig): Promise<DataPlane
   const plane: DataPlane = await createDataPlane({
     engine,
     jwtSecret: config.jwtSecret,
+    ...(config.jwtJwks ? { jwtJwks: config.jwtJwks } : {}),
     exposedSchemas: config.exposedSchemas,
     projectRef: config.projectRef,
+    schemaReloadChannels: config.schemaReloadChannels,
+    graphql: config.graphqlEnabled
+      ? {
+          allowlist: config.graphqlAllowlistMode,
+          ...(config.graphqlAllowedOperations ? { allowedOperations: config.graphqlAllowedOperations } : {}),
+          ...(config.dbPreRequest ? { dbPreRequest: config.dbPreRequest } : {}),
+        }
+      : false,
     ...(config.maxRows === undefined ? {} : { maxRows: config.maxRows }),
   })
 

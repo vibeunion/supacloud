@@ -334,6 +334,7 @@ export async function inspectSchemaRlsSummary(
 
   const sortedNames = [...info.tables.keys()].sort()
   for (const tableName of sortedNames) {
+    if (schema === 'public' && tableName === 'supacloud_pgredis_kv') continue
     const tableInfo = info.tables.get(tableName)
     if (!tableInfo) continue
     const flags = flagsMap.get(tableName) ?? { rlsEnabled: false, rlsForced: false }

@@ -1,0 +1,2598 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { StarterSdkDependencies } from "./app-starter-templates";
+
+export const FRONTEND_FRAMEWORKS = ["react", "vue", "svelte", "none"] as const;
+export type FrontendFramework = (typeof FRONTEND_FRAMEWORKS)[number];
+
+export interface SliceUiFieldSpec {
+  readonly name: string;
+  readonly typeName: string;
+  readonly optional?: boolean;
+  readonly array?: boolean;
+  readonly enumOptions?: readonly string[];
+}
+
+export interface SliceOutgoingRelationSpec {
+  readonly fieldName: string;
+  readonly columnName: string;
+  readonly targetModel: string;
+  readonly targetTable: string;
+  readonly targetSchema: string;
+  readonly targetColumn: string;
+  readonly labelField: string;
+}
+
+export interface SliceIncomingRelationSpec {
+  readonly childModel: string;
+  readonly childTable: string;
+  readonly childSchema: string;
+  readonly fkColumn: string;
+  readonly fkFieldName: string;
+  readonly labelField: string;
+}
+
+export interface SliceUiScaffoldInput {
+  readonly framework: Exclude<FrontendFramework, "none">;
+  readonly slug: string;
+  readonly controllerKey: string;
+  readonly className: string;
+  readonly modelName: string;
+  readonly modelSchema?: string;
+  readonly modelTable?: string;
+  readonly ops: readonly string[];
+  readonly createFields: readonly SliceUiFieldSpec[];
+  readonly editableFields?: readonly SliceUiFieldSpec[];
+  readonly sortableFields?: readonly string[];
+  readonly hasVersion: boolean;
+  readonly idIsInt: boolean;
+  readonly storageBucket?: string;
+  readonly relations?: {
+    readonly outgoing: readonly SliceOutgoingRelationSpec[];
+    readonly incoming: readonly SliceIncomingRelationSpec[];
+  };
+}
+
+export interface SliceRegistryEntryInput {
+  readonly slug: string;
+  readonly className: string;
+  readonly title: string;
+  readonly framework: Exclude<FrontendFramework, "none">;
+}
+
+/**
+ * Registers `<ClassName>Panel` in `web/src/features/registry.ts` so generated
+ * slice panels auto-mount into App.(tsx|vue|svelte) without fragile JSX/SFC AST edits.
+ */
+export function syncSliceFrontendRegistry(
+  existingSource: string,
+  entry: SliceRegistryEntryInput,
+): string | null {
+  if (existingSource.includes(`slug: ${JSON.stringify(entry.slug)}`)) {
+    return null;
+  }
+  const extSuffix = entry.framework === "react" ? "" : `.${entry.framework}`;
+  const importLine = entry.framework === "react"
+    ? `import { ${entry.className}Panel } from "./${entry.slug}/${entry.className}Panel";`
+    : `import ${entry.className}Panel from "./${entry.slug}/${entry.className}Panel${extSuffix}";`;
+  const panelEntry = `  { slug: ${JSON.stringify(entry.slug)}, title: ${JSON.stringify(entry.title)}, component: ${entry.className}Panel },`;
+
+  let next = existingSource;
+  if (!next.includes(importLine)) {
+    const marker = "export interface SlicePanelRegistration";
+    const markerIdx = next.indexOf(marker);
+    if (markerIdx >= 0) {
+      next = `${next.slice(0, markerIdx)}${importLine}\n${next.slice(markerIdx)}`;
+    } else {
+      next = `${importLine}\n${next}`;
+    }
+  }
+  const arrayClose = /\n\];/.exec(next);
+  if (arrayClose && arrayClose.index !== undefined) {
+    next = `${next.slice(0, arrayClose.index)}\n${panelEntry}${next.slice(arrayClose.index)}`;
+  } else {
+    const emptyArray = /=\s*\[\s*\];/.exec(next);
+    if (!emptyArray || emptyArray.index === undefined) return null;
+    next = `${next.slice(0, emptyArray.index)}= [\n${panelEntry}\n];${next.slice(emptyArray.index + emptyArray[0].length)}`;
+  }
+  return next === existingSource ? null : next;
+}
+
+const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+
+export function resolveFrontendFramework(
+  raw?: string,
+  fallback: FrontendFramework = "react",
+): FrontendFramework {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if ((FRONTEND_FRAMEWORKS as readonly string[]).includes(normalized)) {
+    return normalized as FrontendFramework;
+  }
+  throw new Error(
+    `Unknown frontend framework ${JSON.stringify(raw)}; expected one of: ${FRONTEND_FRAMEWORKS.join(", ")}`,
+  );
+}
+
+export function detectProjectFrontendFramework(root: string): FrontendFramework {
+  if (existsSync(join(root, "web", "src", "App.vue")) || existsSync(join(root, "src", "App.vue"))) {
+    return "vue";
+  }
+  if (existsSync(join(root, "web", "src", "App.svelte")) || existsSync(join(root, "src", "App.svelte"))) {
+    return "svelte";
+  }
+  if (existsSync(join(root, "web", "src", "App.tsx")) || existsSync(join(root, "src", "App.tsx"))) {
+    return "react";
+  }
+  return "none";
+}
+
+export const PREVIEW_TELEMETRY_SOURCE = `export function installPreviewTelemetryBridge(): void {
+  if (!import.meta.env.DEV || typeof window === "undefined") {
+    return;
+  }
+  const FLAG = "__supacloudPreviewBridgeInstalled";
+  const winRecord = window as unknown as Record<string, unknown>;
+  if (winRecord[FLAG]) {
+    return;
+  }
+  winRecord[FLAG] = true;
+
+  const sessionId = new URLSearchParams(window.location.search).get("_sc_sid");
+  const rawLiteUrl = import.meta.env["VITE_SUPABASE_URL"];
+  const liteOrigin = (() => {
+    if (typeof rawLiteUrl !== "string" || !rawLiteUrl.trim()) return null;
+    try {
+      const parsed = new URL(rawLiteUrl.trim());
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol === "http:" && (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]")) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed VITE_SUPABASE_URL
+    }
+    return null;
+  })();
+
+  const origFetch = window.fetch.bind(window);
+  const post = (ev: Record<string, unknown>) => {
+    if (window.parent !== window && sessionId) {
+      try {
+        window.parent.postMessage(
+          { type: "supacloud:preview-telemetry:v1", sessionId, event: ev },
+          "*",
+        );
+      } catch {
+        // Ignore cross-origin postMessage errors in dev
+      }
+    }
+    if (liteOrigin) {
+      void origFetch(\`\${liteOrigin}/_supacloud/debug/preview-telemetry\`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ event: ev }),
+      }).catch(() => {});
+    }
+  };
+
+  const formatArgs = (args: unknown[]): string =>
+    args
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item instanceof Error) return item.stack ? \`\${item.message}\\n\${item.stack}\` : item.message;
+        try {
+          return JSON.stringify(item);
+        } catch {
+          return String(item);
+        }
+      })
+      .join(" ");
+
+  const origError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    post({ kind: "console_error", message: formatArgs(args), timestamp: new Date().toISOString() });
+    origError(...args);
+  };
+
+  const origWarn = console.warn.bind(console);
+  console.warn = (...args: unknown[]) => {
+    post({ kind: "console_warn", message: formatArgs(args), timestamp: new Date().toISOString() });
+    origWarn(...args);
+  };
+
+  window.addEventListener("error", (event) => {
+    post({
+      kind: "runtime_exception",
+      message: event.message || "Uncaught runtime error",
+      stack: event.error instanceof Error ? event.error.stack : undefined,
+      url: event.filename || undefined,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    post({
+      kind: "unhandled_rejection",
+      message: reason instanceof Error ? reason.message : String(reason ?? "Unhandled promise rejection"),
+      stack: reason instanceof Error ? reason.stack : undefined,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (reqUrl.includes("/_supacloud/debug/preview-telemetry")) {
+      return origFetch(input, init);
+    }
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    try {
+      const response = await origFetch(input, init);
+      if (response.status >= 400) {
+        const traceId = response.headers.get("x-supacloud-trace-id") ?? undefined;
+        post({
+          kind: "network_error",
+          method,
+          status: response.status,
+          url: reqUrl,
+          message: \`\${method} \${reqUrl} -> HTTP \${response.status}\`,
+          traceId,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      return response;
+    } catch (err) {
+      post({
+        kind: "network_error",
+        method,
+        url: reqUrl,
+        message: \`\${method} \${reqUrl} failed: \${err instanceof Error ? err.message : String(err)}\`,
+        timestamp: new Date().toISOString(),
+      });
+      throw err;
+    }
+  };
+}
+`;
+
+export const BROWSER_SUPABASE_CLIENT_SOURCE = `import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+function readPublicEnv(key: "VITE_SUPABASE_URL" | "VITE_SUPABASE_ANON_KEY"): string {
+  const value = import.meta.env[key];
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(\`Missing public environment variable: \${key}\`);
+  }
+  return value.trim();
+}
+
+function assertNotPrivilegedJwt(token: string): void {
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return;
+  try {
+    const decoded = atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"));
+    const claims = JSON.parse(decoded) as { role?: unknown };
+    if (claims.role === "service_role") {
+      throw new Error("Frontend client must never use a privileged admin key");
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("privileged")) throw err;
+  }
+}
+
+const supabaseUrl = readPublicEnv("VITE_SUPABASE_URL");
+const supabaseAnonKey = readPublicEnv("VITE_SUPABASE_ANON_KEY");
+assertNotPrivilegedJwt(supabaseAnonKey);
+
+export const SUPABASE_PUBLIC_URL = supabaseUrl;
+export const supabase: SupabaseClient = createClient(supabaseUrl, supabaseAnonKey);
+
+export interface DevPersonaItem {
+  readonly label: string;
+  readonly tenant_id: string;
+  readonly permissions: readonly string[];
+  readonly access_token: string;
+  readonly refresh_token: string;
+}
+
+export async function loadDevPersonas(): Promise<DevPersonaItem[]> {
+  if (!import.meta.env.DEV) return [];
+  try {
+    const res = await fetch(\`\${SUPABASE_PUBLIC_URL.replace(/\\/+$/, "")}/_supacloud/debug/dev-personas\`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { ok?: unknown; personas?: unknown };
+    if (data.ok !== true || !Array.isArray(data.personas)) return [];
+    return data.personas.filter((item): item is DevPersonaItem =>
+      item !== null
+      && typeof item === "object"
+      && typeof (item as { access_token?: unknown }).access_token === "string"
+      && typeof (item as { refresh_token?: unknown }).refresh_token === "string"
+      && typeof (item as { label?: unknown }).label === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function switchDevPersona(persona: DevPersonaItem): Promise<void> {
+  const { error } = await supabase.auth.setSession({
+    access_token: persona.access_token,
+    refresh_token: persona.refresh_token,
+  });
+  if (error) throw new Error(error.message);
+}
+
+const SUPPORTED_OAUTH_PROVIDERS = {
+  github: "github",
+  google: "google",
+  gitlab: "gitlab",
+  bitbucket: "bitbucket",
+  discord: "discord",
+  azure: "azure",
+  apple: "apple",
+} as const;
+
+export type SupportedOAuthProvider = (typeof SUPPORTED_OAUTH_PROVIDERS)[keyof typeof SUPPORTED_OAUTH_PROVIDERS];
+
+export function getConfiguredOAuthProviders(): readonly SupportedOAuthProvider[] {
+  const raw = import.meta.env["VITE_OAUTH_PROVIDERS"];
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  const seen = new Set<SupportedOAuthProvider>();
+  for (const part of raw.split(",")) {
+    const normalized = part.trim().toLowerCase();
+    if (Object.hasOwn(SUPPORTED_OAUTH_PROVIDERS, normalized)) {
+      seen.add(SUPPORTED_OAUTH_PROVIDERS[normalized as keyof typeof SUPPORTED_OAUTH_PROVIDERS]);
+    }
+  }
+  return [...seen];
+}
+`;
+
+function apiClientBridgeSource(): string {
+  return `import { QueryClient } from "@tanstack/query-core";
+import {
+  bindRealtimeInvalidation,
+  createQueryAdapter,
+  type RealtimeChannelLike,
+  type RealtimeClientLike,
+  type RealtimeInvalidationBridge,
+} from "@supacloud/query";
+import { createApiClient } from "../../../generated/client";
+import { supabase } from "./supabase";
+
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5_000,
+      retry: 1,
+    },
+  },
+});
+
+export const apiClient = createApiClient({
+  baseUrl: "/api",
+  async fetch(input, init) {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    const headers = new Headers(init?.headers);
+    if (token && !headers.has("authorization")) {
+      headers.set("authorization", \`Bearer \${token}\`);
+    }
+    return fetch(input, { ...init, headers });
+  },
+});
+
+export function createUserApi(userKey = "anonymous") {
+  return createQueryAdapter(apiClient, {
+    keyPrefix: ["app", userKey],
+    queryClient,
+  });
+}
+
+const realtimeBridgeClient: RealtimeClientLike = {
+  channel(topic: string): RealtimeChannelLike {
+    const ch = supabase.channel(topic);
+    const wrapped: RealtimeChannelLike = {
+      on(type, filter, callback) {
+        ch.on(
+          type,
+          filter,
+          (payload) => callback({
+            schema: payload.schema,
+            table: payload.table,
+            eventType: payload.eventType,
+            new: payload.new,
+            old: payload.old,
+          }),
+        );
+        return wrapped;
+      },
+      subscribe(callback) {
+        ch.subscribe((status, err) => callback?.(status, err));
+        return wrapped;
+      },
+      unsubscribe() {
+        return ch.unsubscribe();
+      },
+    };
+    return wrapped;
+  },
+};
+
+export function bindSliceRealtime(options: {
+  readonly userKey: string;
+  readonly schema: string;
+  readonly table: string;
+  readonly tags: readonly string[];
+}): RealtimeInvalidationBridge {
+  return bindRealtimeInvalidation({
+    realtime: realtimeBridgeClient,
+    queryClient,
+    keyPrefix: ["app", options.userKey],
+    bindings: [
+      {
+        schema: options.schema,
+        table: options.table,
+        event: "*",
+        tags: options.tags,
+      },
+    ],
+  });
+}
+
+export function formatApiError(err: unknown): string {
+  if (err && typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    const code = typeof rec["code"] === "string" ? rec["code"] : undefined;
+    if (code === "AUTHENTICATION_REQUIRED") return "Authentication required — sign in first.";
+    if (code === "PERMISSION_DENIED" || code === "COMMAND_REJECTED") return "Permission denied for this operation.";
+    if (code === "CONFLICT" || code === "COMMAND_IDEMPOTENCY_CONFLICT") return "Version or idempotency conflict — refresh and retry.";
+    if (typeof rec["message"] === "string" && rec["message"]) return rec["message"];
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+`;
+}
+
+function viteConfigSource(framework: Exclude<FrontendFramework, "none">): string {
+  const pluginImport = framework === "react"
+    ? 'import react from "@vitejs/plugin-react";'
+    : framework === "vue"
+      ? 'import vue from "@vitejs/plugin-vue";'
+      : 'import { svelte } from "@sveltejs/vite-plugin-svelte";';
+  const pluginCall = framework === "react" ? "react()" : framework === "vue" ? "vue()" : "svelte()";
+  return `import { defineConfig } from "vite";
+${pluginImport}
+import tailwindcss from "@tailwindcss/vite";
+
+export default defineConfig({
+  plugins: [${pluginCall}, tailwindcss()],
+  server: {
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:3000",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\\/api/, "") || "/",
+      },
+    },
+  },
+});
+`;
+}
+
+export function webDirectoryFiles(
+  name: string,
+  framework: Exclude<FrontendFramework, "none">,
+  sdkDependencies: StarterSdkDependencies,
+): Record<string, string> {
+  const frameworkDeps: Record<string, string> = framework === "react"
+    ? { react: "^19.0.0", "react-dom": "^19.0.0" }
+    : framework === "vue"
+      ? { vue: "^3.5.13" }
+      : {};
+  const frameworkDevDeps: Record<string, string> = framework === "react"
+    ? {
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "@vitejs/plugin-react": "^4.3.4",
+      }
+    : framework === "vue"
+      ? {
+          "@vitejs/plugin-vue": "^5.2.1",
+          "vue-tsc": "^2.2.0",
+        }
+      : {
+          "@sveltejs/vite-plugin-svelte": "^5.0.3",
+          svelte: "^5.19.0",
+          "svelte-check": "^4.1.4",
+        };
+  const typecheckCmd = framework === "react"
+    ? "tsc --noEmit"
+    : framework === "vue"
+      ? "vue-tsc --noEmit"
+      : "svelte-check --tsconfig ./tsconfig.json";
+
+  const shared: Record<string, string> = {
+    "web/package.json": json({
+      name: `${name}-web`,
+      version: "0.0.0",
+      private: true,
+      type: "module",
+      scripts: {
+        dev: "vite",
+        build: "vite build",
+        preview: "vite preview",
+        typecheck: typecheckCmd,
+      },
+      dependencies: {
+        "@supabase/supabase-js": sdkDependencies["@supabase/supabase-js"],
+        "@supacloud/query": "^0.8.0",
+        "@tanstack/query-core": "^5.104.2",
+        ...frameworkDeps,
+      },
+      devDependencies: {
+        "@tailwindcss/vite": "^4.0.0",
+        tailwindcss: "^4.0.0",
+        typescript: "7.1.1-rc",
+        vite: "^6.0.0",
+        ...frameworkDevDeps,
+      },
+    }),
+    "web/tsconfig.json": json({
+      compilerOptions: {
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "bundler",
+        ...(framework === "react" ? { jsx: "react-jsx" } : {}),
+        strict: true,
+        skipLibCheck: true,
+        noUncheckedIndexedAccess: true,
+        exactOptionalPropertyTypes: true,
+        noImplicitOverride: true,
+        noPropertyAccessFromIndexSignature: true,
+        useUnknownInCatchVariables: true,
+        noEmit: true,
+      },
+      include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "src/**/*.svelte", "../generated/client.ts"],
+    }),
+    "web/vite.config.ts": viteConfigSource(framework),
+    ...(framework === "svelte"
+      ? {
+          "web/svelte.config.js": `import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";\n\nexport default {\n  preprocess: vitePreprocess(),\n};\n`,
+        }
+      : {}),
+    "web/index.html": `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${name}</title>
+  </head>
+  <body class="bg-slate-950 text-slate-100 antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/${framework === "react" ? "main.tsx" : "main.ts"}"></script>
+  </body>
+</html>
+`,
+    "web/src/index.css": `@import "tailwindcss";\n`,
+    "web/src/lib/preview-telemetry.ts": PREVIEW_TELEMETRY_SOURCE,
+    "web/src/lib/supabase.ts": BROWSER_SUPABASE_CLIENT_SOURCE,
+    "web/src/lib/api.ts": apiClientBridgeSource(),
+    "web/src/features/registry.ts": framework === "react"
+      ? `import type { ComponentType } from "react";
+
+export interface SlicePanelRegistration {
+  readonly slug: string;
+  readonly title: string;
+  readonly component: ComponentType<{ readonly userKey: string }>;
+}
+
+export const SLICE_PANELS: readonly SlicePanelRegistration[] = [
+];
+`
+      : `import type { Component } from ${JSON.stringify(framework)};
+
+export interface SlicePanelRegistration {
+  readonly slug: string;
+  readonly title: string;
+  readonly component: Component<{ readonly userKey: string }>;
+}
+
+export const SLICE_PANELS: readonly SlicePanelRegistration[] = [
+];
+`,
+  };
+
+  if (framework === "react") {
+    return {
+      ...shared,
+      "web/src/main.tsx": `import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import "./index.css";
+import { App } from "./App";
+import { installPreviewTelemetryBridge } from "./lib/preview-telemetry";
+
+installPreviewTelemetryBridge();
+
+const rootEl = document.getElementById("root");
+if (!rootEl) throw new Error("Missing #root mount element");
+
+createRoot(rootEl).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
+`,
+      "web/src/components/AuthShell.tsx": `import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import type { Session } from "@supabase/supabase-js";
+import {
+  getConfiguredOAuthProviders,
+  loadDevPersonas,
+  supabase,
+  switchDevPersona,
+  type DevPersonaItem,
+  type SupportedOAuthProvider,
+} from "../lib/supabase";
+
+const OAUTH_PROVIDERS = getConfiguredOAuthProviders();
+
+export function AuthShell({ children }: { children: (session: Session) => ReactNode }) {
+  const [session, setSession] = useState<Session | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [mode, setMode] = useState<"signin" | "signup" | "reset">("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [personas, setPersonas] = useState<DevPersonaItem[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      setSession(data.session ?? null);
+      setLoading(false);
+    });
+    if (import.meta.env.DEV) {
+      void loadDevPersonas().then((list) => {
+        if (active) setPersonas(list);
+      });
+    }
+    const { data } = supabase.auth.onAuthStateChange((_ev, next) => {
+      setSession(next);
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+      data.subscription.unsubscribe();
+    };
+  }, []);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setInfo(null);
+    setSubmitting(true);
+    try {
+      if (mode === "reset") {
+        const res = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+        if (res.error) setError(res.error.message);
+        else setInfo("Password reset instructions sent if this email exists.");
+        return;
+      }
+      const res = mode === "signin"
+        ? await supabase.auth.signInWithPassword({ email, password })
+        : await supabase.auth.signUp({ email, password });
+      if (res.error) setError(res.error.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleOAuthSignIn(provider: SupportedOAuthProvider) {
+    setError(null);
+    setInfo(null);
+    const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: window.location.origin },
+    });
+    if (oauthErr) setError(oauthErr.message);
+  }
+
+  async function handleSwitchPersona(persona: DevPersonaItem) {
+    setError(null);
+    setInfo(null);
+    try {
+      await switchDevPersona(persona);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const personaBar = import.meta.env.DEV && personas.length > 0 ? (
+    <div className="flex flex-wrap items-center gap-1.5" data-testid="dev-persona-switcher">
+      <span className="text-[11px] uppercase tracking-wide text-amber-300/80">Dev Persona:</span>
+      {personas.map((persona) => (
+        <button
+          key={persona.label}
+          type="button"
+          data-testid={\`dev-persona-\${persona.label}\`}
+          onClick={() => void handleSwitchPersona(persona)}
+          className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/20"
+        >
+          {persona.label} ({persona.tenant_id})
+        </button>
+      ))}
+    </div>
+  ) : null;
+
+  if (loading) return <div className="min-h-screen flex items-center justify-center text-slate-400">Loading...</div>;
+  if (!session) {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl space-y-4">
+          <h1 className="text-xl font-semibold text-white">
+            {mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Reset password"}
+          </h1>
+          {personaBar}
+          <form onSubmit={(e) => void onSubmit(e)} className="space-y-3">
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+            {mode !== "reset" && (
+              <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+            )}
+            {error && <p className="text-xs text-rose-300">{error}</p>}
+            {info && <p className="text-xs text-emerald-300">{info}</p>}
+            <button type="submit" disabled={submitting} className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950">
+              {submitting ? "Working..." : mode === "signin" ? "Sign in" : mode === "signup" ? "Sign up" : "Send reset link"}
+            </button>
+          </form>
+          {OAUTH_PROVIDERS.length > 0 && (
+            <div className="space-y-2 border-t border-slate-800 pt-3" data-testid="oauth-providers">
+              <div className="flex flex-wrap gap-2">
+                {OAUTH_PROVIDERS.map((provider) => (
+                  <button
+                    key={provider}
+                    type="button"
+                    onClick={() => void handleOAuthSignIn(provider)}
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                  >
+                    Continue with {provider}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <button type="button" onClick={() => setMode(mode === "signin" ? "signup" : "signin")}>
+              {mode === "signin" ? "Need an account? Sign up" : "Back to sign in"}
+            </button>
+            <button type="button" onClick={() => setMode(mode === "reset" ? "signin" : "reset")}>
+              {mode === "reset" ? "Cancel reset" : "Forgot password?"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-slate-800 bg-slate-900/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 max-w-5xl mx-auto">
+        <span className="text-sm font-semibold text-white">${name}</span>
+        {personaBar}
+        <button type="button" onClick={() => void supabase.auth.signOut()} className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-200">
+          Sign out ({session.user.email})
+        </button>
+      </header>
+      <main className="mx-auto max-w-5xl px-4 py-6">{children(session)}</main>
+    </div>
+  );
+}
+`,
+      "web/src/App.tsx": `import { useEffect, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { AuthShell } from "./components/AuthShell";
+import { SLICE_PANELS } from "./features/registry";
+import { apiClient } from "./lib/api";
+
+function readSlugFromHash(): string {
+  const match = /^#\\/slice\\/([A-Za-z0-9_-]+)/.exec(window.location.hash);
+  return match?.[1] ?? (SLICE_PANELS[0]?.slug ?? "");
+}
+
+function Workspace({ session }: { session: Session }) {
+  const [health, setHealth] = useState<string>("checking...");
+  const [activeSlug, setActiveSlug] = useState<string>(() => readSlugFromHash());
+
+  useEffect(() => {
+    let active = true;
+    void apiClient.health.health.query({}).then((res) => {
+      if (active) setHealth(res.ok ? "API healthy" : "API degraded");
+    }).catch(() => {
+      if (active) setHealth("API offline");
+    });
+    const onHash = () => setActiveSlug(readSlugFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => {
+      active = false;
+      window.removeEventListener("hashchange", onHash);
+    };
+  }, []);
+
+  const activePanel = SLICE_PANELS.find((entry) => entry.slug === activeSlug) ?? SLICE_PANELS[0];
+  const ActiveComponent = activePanel?.component;
+
+  function selectPanel(slug: string) {
+    setActiveSlug(slug);
+    window.location.hash = \`#/slice/\${slug}\`;
+  }
+
+  return (
+    <section className="space-y-4">
+      <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 flex items-center justify-between">
+        <div>
+          <h2 className="text-base font-semibold text-white">SupaCloud Full-Stack Workspace</h2>
+          <p className="text-xs text-slate-400">User: {session.user.email} · Strict Command Ledger + RLS</p>
+        </div>
+        <span data-testid="api-health-badge" className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs text-emerald-300">{health}</span>
+      </div>
+      {SLICE_PANELS.length > 0 ? (
+        <div className="grid gap-4 md:grid-cols-[200px_1fr]">
+          <aside data-testid="workspace-sidebar" className="flex md:flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-2 h-fit">
+            {SLICE_PANELS.map((panel) => (
+              <button
+                key={panel.slug}
+                type="button"
+                data-testid={\`nav-slice-\${panel.slug}\`}
+                onClick={() => selectPanel(panel.slug)}
+                className={\`rounded-lg border px-3 py-2 text-left text-xs font-medium \${
+                  panel.slug === activePanel?.slug
+                    ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                    : "border-transparent text-slate-300 hover:bg-slate-800/70"
+                }\`}
+              >
+                {panel.title}
+              </button>
+            ))}
+          </aside>
+          <div className="min-w-0">
+            {ActiveComponent && activePanel && (
+              <ActiveComponent key={\`\${activePanel.slug}:\${session.user.id}\`} userKey={session.user.id} />
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-xs text-slate-400">
+          Generate a ZModel slice with <code>supacloud app generate --kind slice --model Item --permission items:write --register-in src/app.module.ts</code> to auto-mount panels here.
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function App() {
+  return <AuthShell>{(session) => <Workspace session={session} />}</AuthShell>;
+}
+`,
+    };
+  }
+
+  if (framework === "vue") {
+    return {
+      ...shared,
+      "web/src/main.ts": `import { createApp } from "vue";
+import "./index.css";
+import App from "./App.vue";
+import { installPreviewTelemetryBridge } from "./lib/preview-telemetry";
+
+installPreviewTelemetryBridge();
+createApp(App).mount("#root");
+`,
+      "web/src/components/AuthShell.vue": `<script setup lang="ts">
+import { onMounted, onUnmounted, ref } from "vue";
+import type { Session } from "@supabase/supabase-js";
+import {
+  getConfiguredOAuthProviders,
+  loadDevPersonas,
+  supabase,
+  switchDevPersona,
+  type DevPersonaItem,
+  type SupportedOAuthProvider,
+} from "../lib/supabase";
+
+const isDev = import.meta.env.DEV;
+const oauthProviders = getConfiguredOAuthProviders();
+const session = ref<Session | null>(null);
+const loading = ref(true);
+const mode = ref<"signin" | "signup" | "reset">("signin");
+const email = ref("");
+const password = ref("");
+const error = ref<string | null>(null);
+const info = ref<string | null>(null);
+const submitting = ref(false);
+const personas = ref<DevPersonaItem[]>([]);
+let unsubscribeAuth: (() => void) | null = null;
+
+onMounted(async () => {
+  const { data } = await supabase.auth.getSession();
+  session.value = data.session ?? null;
+  loading.value = false;
+  if (isDev) {
+    personas.value = await loadDevPersonas();
+  }
+  const { data: listener } = supabase.auth.onAuthStateChange((_ev, next) => {
+    session.value = next;
+    loading.value = false;
+  });
+  unsubscribeAuth = () => listener.subscription.unsubscribe();
+});
+
+onUnmounted(() => {
+  unsubscribeAuth?.();
+});
+
+async function onSubmit() {
+  error.value = null;
+  info.value = null;
+  submitting.value = true;
+  try {
+    if (mode.value === "reset") {
+      const res = await supabase.auth.resetPasswordForEmail(email.value, { redirectTo: window.location.origin });
+      if (res.error) error.value = res.error.message;
+      else info.value = "Password reset instructions sent if this email exists.";
+      return;
+    }
+    const res = mode.value === "signin"
+      ? await supabase.auth.signInWithPassword({ email: email.value, password: password.value })
+      : await supabase.auth.signUp({ email: email.value, password: password.value });
+    if (res.error) error.value = res.error.message;
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function handleOAuthSignIn(provider: SupportedOAuthProvider) {
+  error.value = null;
+  info.value = null;
+  const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+    provider,
+    options: { redirectTo: window.location.origin },
+  });
+  if (oauthErr) error.value = oauthErr.message;
+}
+
+async function handleSwitchPersona(persona: DevPersonaItem) {
+  error.value = null;
+  info.value = null;
+  try {
+    await switchDevPersona(persona);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err);
+  }
+}
+</script>
+
+<template>
+  <div v-if="loading" class="min-h-screen flex items-center justify-center text-slate-400">Loading...</div>
+  <div v-else-if="!session" class="min-h-screen flex items-center justify-center px-4">
+    <div class="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl space-y-4">
+      <h1 class="text-xl font-semibold text-white">{{ mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Reset password" }}</h1>
+      <div v-if="isDev && personas.length > 0" class="flex flex-wrap items-center gap-1.5" data-testid="dev-persona-switcher">
+        <span class="text-[11px] uppercase tracking-wide text-amber-300/80">Dev Persona:</span>
+        <button
+          v-for="persona in personas"
+          :key="persona.label"
+          type="button"
+          :data-testid="'dev-persona-' + persona.label"
+          @click="handleSwitchPersona(persona)"
+          class="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/20"
+        >
+          {{ persona.label }} ({{ persona.tenant_id }})
+        </button>
+      </div>
+      <form @submit.prevent="onSubmit" class="space-y-3">
+        <input v-model="email" type="email" required placeholder="you@example.com" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+        <input v-if="mode !== 'reset'" v-model="password" type="password" required minlength="6" placeholder="Password" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+        <p v-if="error" class="text-xs text-rose-300">{{ error }}</p>
+        <p v-if="info" class="text-xs text-emerald-300">{{ info }}</p>
+        <button type="submit" :disabled="submitting" class="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950">
+          {{ submitting ? "Working..." : mode === "signin" ? "Sign in" : mode === "signup" ? "Sign up" : "Send reset link" }}
+        </button>
+      </form>
+      <div v-if="oauthProviders.length > 0" class="space-y-2 border-t border-slate-800 pt-3" data-testid="oauth-providers">
+        <div class="flex flex-wrap gap-2">
+          <button
+            v-for="provider in oauthProviders"
+            :key="provider"
+            type="button"
+            @click="handleOAuthSignIn(provider)"
+            class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+          >
+            Continue with {{ provider }}
+          </button>
+        </div>
+      </div>
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <button type="button" @click="mode = mode === 'signin' ? 'signup' : 'signin'">
+          {{ mode === "signin" ? "Need an account? Sign up" : "Back to sign in" }}
+        </button>
+        <button type="button" @click="mode = mode === 'reset' ? 'signin' : 'reset'">
+          {{ mode === "reset" ? "Cancel reset" : "Forgot password?" }}
+        </button>
+      </div>
+    </div>
+  </div>
+  <div v-else class="min-h-screen">
+    <header class="border-b border-slate-800 bg-slate-900/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 max-w-5xl mx-auto">
+      <span class="text-sm font-semibold text-white">${name}</span>
+      <div v-if="isDev && personas.length > 0" class="flex flex-wrap items-center gap-1.5" data-testid="dev-persona-switcher">
+        <span class="text-[11px] uppercase tracking-wide text-amber-300/80">Dev Persona:</span>
+        <button
+          v-for="persona in personas"
+          :key="persona.label"
+          type="button"
+          :data-testid="'dev-persona-' + persona.label"
+          @click="handleSwitchPersona(persona)"
+          class="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/20"
+        >
+          {{ persona.label }} ({{ persona.tenant_id }})
+        </button>
+      </div>
+      <button type="button" @click="supabase.auth.signOut()" class="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-200">
+        Sign out ({{ session.user.email }})
+      </button>
+    </header>
+    <main class="mx-auto max-w-5xl px-4 py-6">
+      <slot :session="session" />
+    </main>
+  </div>
+</template>
+`,
+      "web/src/App.vue": `<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import AuthShell from "./components/AuthShell.vue";
+import { SLICE_PANELS } from "./features/registry";
+import { apiClient } from "./lib/api";
+
+function readSlugFromHash(): string {
+  const match = /^#\\/slice\\/([A-Za-z0-9_-]+)/.exec(window.location.hash);
+  return match?.[1] ?? (SLICE_PANELS[0]?.slug ?? "");
+}
+
+const health = ref("checking...");
+const activeSlug = ref(readSlugFromHash());
+const activePanel = computed(() => SLICE_PANELS.find((entry) => entry.slug === activeSlug.value) ?? SLICE_PANELS[0]);
+
+function selectPanel(slug: string) {
+  activeSlug.value = slug;
+  window.location.hash = \`#/slice/\${slug}\`;
+}
+
+function onHashChange() {
+  activeSlug.value = readSlugFromHash();
+}
+
+onMounted(async () => {
+  window.addEventListener("hashchange", onHashChange);
+  try {
+    const res = await apiClient.health.health.query({});
+    health.value = res.ok ? "API healthy" : "API degraded";
+  } catch {
+    health.value = "API offline";
+  }
+});
+
+onUnmounted(() => {
+  window.removeEventListener("hashchange", onHashChange);
+});
+</script>
+
+<template>
+  <AuthShell v-slot="{ session }">
+    <section class="space-y-4">
+      <div class="rounded-xl border border-slate-800 bg-slate-900 p-4 flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-white">SupaCloud Full-Stack Workspace (Vue)</h2>
+          <p class="text-xs text-slate-400">User: {{ session.user.email }} · Strict Command Ledger + RLS</p>
+        </div>
+        <span data-testid="api-health-badge" class="rounded-full bg-emerald-500/15 px-3 py-1 text-xs text-emerald-300">{{ health }}</span>
+      </div>
+      <div v-if="SLICE_PANELS.length > 0" class="grid gap-4 md:grid-cols-[200px_1fr]">
+        <aside data-testid="workspace-sidebar" class="flex md:flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-2 h-fit">
+          <button
+            v-for="panel in SLICE_PANELS"
+            :key="panel.slug"
+            type="button"
+            :data-testid="'nav-slice-' + panel.slug"
+            @click="selectPanel(panel.slug)"
+            :class="[
+              'rounded-lg border px-3 py-2 text-left text-xs font-medium',
+              panel.slug === activePanel?.slug
+                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                : 'border-transparent text-slate-300 hover:bg-slate-800/70',
+            ]"
+          >
+            {{ panel.title }}
+          </button>
+        </aside>
+        <div class="min-w-0">
+          <component v-if="activePanel" :is="activePanel.component" :key="activePanel.slug + ':' + session.user.id" :userKey="session.user.id" />
+        </div>
+      </div>
+      <div v-else class="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-xs text-slate-400">
+        Generate a ZModel slice with <code>supacloud app generate --kind slice --model Item --permission items:write --register-in src/app.module.ts</code> to auto-mount panels here.
+      </div>
+    </section>
+  </AuthShell>
+</template>
+`,
+    };
+  }
+
+  // Svelte 5
+  return {
+    ...shared,
+    "web/src/main.ts": `import { mount } from "svelte";
+import "./index.css";
+import App from "./App.svelte";
+import { installPreviewTelemetryBridge } from "./lib/preview-telemetry";
+
+installPreviewTelemetryBridge();
+
+const target = document.getElementById("root");
+if (!target) throw new Error("Missing #root mount element");
+
+mount(App, { target });
+`,
+    "web/src/components/AuthShell.svelte": `<script lang="ts">
+import { onMount, type Snippet } from "svelte";
+import type { Session } from "@supabase/supabase-js";
+import {
+  getConfiguredOAuthProviders,
+  loadDevPersonas,
+  supabase,
+  switchDevPersona,
+  type DevPersonaItem,
+  type SupportedOAuthProvider,
+} from "../lib/supabase";
+
+const isDev = import.meta.env.DEV;
+const oauthProviders = getConfiguredOAuthProviders();
+let { children }: { children: Snippet<[Session]> } = $props();
+let session = $state<Session | null>(null);
+let loading = $state(true);
+let mode = $state<"signin" | "signup" | "reset">("signin");
+let email = $state("");
+let password = $state("");
+let error = $state<string | null>(null);
+let info = $state<string | null>(null);
+let submitting = $state(false);
+let personas = $state<DevPersonaItem[]>([]);
+
+onMount(() => {
+  let active = true;
+  void supabase.auth.getSession().then(({ data }) => {
+    if (!active) return;
+    session = data.session ?? null;
+    loading = false;
+  });
+  if (isDev) {
+    void loadDevPersonas().then((list) => {
+      if (active) personas = list;
+    });
+  }
+  const { data: listener } = supabase.auth.onAuthStateChange((_ev, next) => {
+    session = next;
+    loading = false;
+  });
+  return () => {
+    active = false;
+    listener.subscription.unsubscribe();
+  };
+});
+
+async function onSubmit(event: SubmitEvent) {
+  event.preventDefault();
+  error = null;
+  info = null;
+  submitting = true;
+  try {
+    if (mode === "reset") {
+      const res = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+      if (res.error) error = res.error.message;
+      else info = "Password reset instructions sent if this email exists.";
+      return;
+    }
+    const res = mode === "signin"
+      ? await supabase.auth.signInWithPassword({ email, password })
+      : await supabase.auth.signUp({ email, password });
+    if (res.error) error = res.error.message;
+  } finally {
+    submitting = false;
+  }
+}
+
+async function handleOAuthSignIn(provider: SupportedOAuthProvider) {
+  error = null;
+  info = null;
+  const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+    provider,
+    options: { redirectTo: window.location.origin },
+  });
+  if (oauthErr) error = oauthErr.message;
+}
+
+async function handleSwitchPersona(persona: DevPersonaItem) {
+  error = null;
+  info = null;
+  try {
+    await switchDevPersona(persona);
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+}
+</script>
+
+{#if loading}
+  <div class="min-h-screen flex items-center justify-center text-slate-400">Loading...</div>
+{:else if !session}
+  <div class="min-h-screen flex items-center justify-center px-4">
+    <div class="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl space-y-4">
+      <h1 class="text-xl font-semibold text-white">{mode === "signin" ? "Sign in" : mode === "signup" ? "Create account" : "Reset password"}</h1>
+      {#if isDev && personas.length > 0}
+        <div class="flex flex-wrap items-center gap-1.5" data-testid="dev-persona-switcher">
+          <span class="text-[11px] uppercase tracking-wide text-amber-300/80">Dev Persona:</span>
+          {#each personas as persona (persona.label)}
+            <button type="button" data-testid={"dev-persona-" + persona.label} onclick={() => void handleSwitchPersona(persona)} class="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/20">
+              {persona.label} ({persona.tenant_id})
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <form onsubmit={onSubmit} class="space-y-3">
+        <input bind:value={email} type="email" required placeholder="you@example.com" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+        {#if mode !== "reset"}
+          <input bind:value={password} type="password" required minlength={6} placeholder="Password" class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+        {/if}
+        {#if error}<p class="text-xs text-rose-300">{error}</p>{/if}
+        {#if info}<p class="text-xs text-emerald-300">{info}</p>{/if}
+        <button type="submit" disabled={submitting} class="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950">
+          {submitting ? "Working..." : mode === "signin" ? "Sign in" : mode === "signup" ? "Sign up" : "Send reset link"}
+        </button>
+      </form>
+      {#if oauthProviders.length > 0}
+        <div class="space-y-2 border-t border-slate-800 pt-3" data-testid="oauth-providers">
+          <div class="flex flex-wrap gap-2">
+            {#each oauthProviders as provider (provider)}
+              <button type="button" onclick={() => void handleOAuthSignIn(provider)} class="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800">
+                Continue with {provider}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <button type="button" onclick={() => { mode = mode === "signin" ? "signup" : "signin"; }}>
+          {mode === "signin" ? "Need an account? Sign up" : "Back to sign in"}
+        </button>
+        <button type="button" onclick={() => { mode = mode === "reset" ? "signin" : "reset"; }}>
+          {mode === "reset" ? "Cancel reset" : "Forgot password?"}
+        </button>
+      </div>
+    </div>
+  </div>
+{:else}
+  <div class="min-h-screen">
+    <header class="border-b border-slate-800 bg-slate-900/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 max-w-5xl mx-auto">
+      <span class="text-sm font-semibold text-white">${name}</span>
+      {#if isDev && personas.length > 0}
+        <div class="flex flex-wrap items-center gap-1.5" data-testid="dev-persona-switcher">
+          <span class="text-[11px] uppercase tracking-wide text-amber-300/80">Dev Persona:</span>
+          {#each personas as persona (persona.label)}
+            <button type="button" data-testid={"dev-persona-" + persona.label} onclick={() => void handleSwitchPersona(persona)} class="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-500/20">
+              {persona.label} ({persona.tenant_id})
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <button type="button" onclick={() => void supabase.auth.signOut()} class="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-200">
+        Sign out ({session.user.email})
+      </button>
+    </header>
+    <main class="mx-auto max-w-5xl px-4 py-6">
+      {@render children(session)}
+    </main>
+  </div>
+{/if}
+`,
+    "web/src/App.svelte": `<script lang="ts">
+import { onMount } from "svelte";
+import AuthShell from "./components/AuthShell.svelte";
+import { SLICE_PANELS } from "./features/registry";
+import { apiClient } from "./lib/api";
+
+function readSlugFromHash(): string {
+  const match = /^#\\/slice\\/([A-Za-z0-9_-]+)/.exec(window.location.hash);
+  return match?.[1] ?? (SLICE_PANELS[0]?.slug ?? "");
+}
+
+let health = $state("checking...");
+let activeSlug = $state(readSlugFromHash());
+let activePanel = $derived(SLICE_PANELS.find((entry) => entry.slug === activeSlug) ?? SLICE_PANELS[0]);
+
+function selectPanel(slug: string) {
+  activeSlug = slug;
+  window.location.hash = \`#/slice/\${slug}\`;
+}
+
+onMount(() => {
+  let active = true;
+  void apiClient.health.health.query({}).then((res) => {
+    if (active) health = res.ok ? "API healthy" : "API degraded";
+  }).catch(() => {
+    if (active) health = "API offline";
+  });
+  const onHash = () => { activeSlug = readSlugFromHash(); };
+  window.addEventListener("hashchange", onHash);
+  return () => {
+    active = false;
+    window.removeEventListener("hashchange", onHash);
+  };
+});
+</script>
+
+<AuthShell>
+  {#snippet children(session)}
+    <section class="space-y-4">
+      <div class="rounded-xl border border-slate-800 bg-slate-900 p-4 flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-white">SupaCloud Full-Stack Workspace (Svelte)</h2>
+          <p class="text-xs text-slate-400">User: {session.user.email} · Strict Command Ledger + RLS</p>
+        </div>
+        <span data-testid="api-health-badge" class="rounded-full bg-emerald-500/15 px-3 py-1 text-xs text-emerald-300">{health}</span>
+      </div>
+      {#if SLICE_PANELS.length > 0}
+        <div class="grid gap-4 md:grid-cols-[200px_1fr]">
+          <aside data-testid="workspace-sidebar" class="flex md:flex-col gap-1.5 rounded-xl border border-slate-800 bg-slate-900/60 p-2 h-fit">
+            {#each SLICE_PANELS as panel (panel.slug)}
+              <button
+                type="button"
+                data-testid={"nav-slice-" + panel.slug}
+                onclick={() => selectPanel(panel.slug)}
+                class={\`rounded-lg border px-3 py-2 text-left text-xs font-medium \${
+                  panel.slug === activePanel?.slug
+                    ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                    : "border-transparent text-slate-300 hover:bg-slate-800/70"
+                }\`}
+              >
+                {panel.title}
+              </button>
+            {/each}
+          </aside>
+          <div class="min-w-0">
+            {#if activePanel}
+              {#key activePanel.slug + ":" + session.user.id}
+                {@const ActivePanel = activePanel.component}
+                <ActivePanel userKey={session.user.id} />
+              {/key}
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <div class="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-xs text-slate-400">
+          Generate a ZModel slice with <code>supacloud app generate --kind slice --model Item --permission items:write --register-in src/app.module.ts</code> to auto-mount panels here.
+        </div>
+      {/if}
+    </section>
+  {/snippet}
+</AuthShell>
+`,
+  };
+}
+
+function uiFieldTsType(field: SliceUiFieldSpec): string {
+  if (field.enumOptions && field.enumOptions.length > 0) {
+    return field.enumOptions.map((val) => JSON.stringify(val)).join(" | ");
+  }
+  if (!field.array && (field.typeName === "Int" || field.typeName === "Float")) {
+    return "number";
+  }
+  if (!field.array && field.typeName === "Boolean") {
+    return "boolean";
+  }
+  return "string";
+}
+
+function uiFieldDefaultExpr(field: SliceUiFieldSpec): string {
+  if (field.enumOptions && field.enumOptions.length > 0) {
+    return JSON.stringify(field.enumOptions[0] ?? "draft");
+  }
+  if (!field.array && (field.typeName === "Int" || field.typeName === "Float")) {
+    return "0";
+  }
+  if (!field.array && field.typeName === "Boolean") {
+    return "true";
+  }
+  if (!field.array && field.typeName === "Decimal") {
+    return JSON.stringify("100.00");
+  }
+  if (!field.array && field.typeName === "BigInt") {
+    return JSON.stringify("1");
+  }
+  if (!field.array && field.typeName === "Json") {
+    return JSON.stringify("{}");
+  }
+  return '""';
+}
+
+function uiFieldSubmitExpr(field: SliceUiFieldSpec, formVar: string, idIsInt: boolean): string {
+  if (field.name === "id") {
+    return idIsInt ? "Date.now() % 1_000_000" : "crypto.randomUUID()";
+  }
+  const ref = `${formVar}.${field.name}`;
+  if (field.array) {
+    return `${ref}.split(",").map((part) => part.trim()).filter(Boolean)`;
+  }
+  if (field.typeName === "Json") {
+    return `(() => { try { return JSON.parse(${ref} || "{}"); } catch { return {}; } })()`;
+  }
+  if (field.typeName === "DateTime") {
+    return `(${ref} ? new Date(${ref}).toISOString() : new Date().toISOString())`;
+  }
+  if (field.typeName === "Int") {
+    return `Math.trunc(Number(${ref}) || 0)`;
+  }
+  if (field.typeName === "Float") {
+    return `Number(${ref}) || 0`;
+  }
+  if (field.typeName === "Boolean") {
+    return `Boolean(${ref})`;
+  }
+  if (field.enumOptions && field.enumOptions.length > 0) {
+    return ref;
+  }
+  return `${ref}.trim()`;
+}
+
+function uiFieldSubmitEntry(field: SliceUiFieldSpec, formVar: string, idIsInt: boolean): string {
+  if (field.name === "id") {
+    return `id: ${idIsInt ? "Date.now() % 1_000_000" : "crypto.randomUUID()"}`;
+  }
+  const key = JSON.stringify(field.name);
+  const ref = `${formVar}.${field.name}`;
+  if (
+    field.optional
+    && !field.array
+    && field.typeName === "String"
+    && !(field.enumOptions && field.enumOptions.length > 0)
+  ) {
+    return `${key}: ${ref}.trim() || null`;
+  }
+  if (field.optional && !field.array && field.typeName === "DateTime") {
+    return `${key}: (${ref} ? new Date(${ref}).toISOString() : null)`;
+  }
+  return `${key}: ${uiFieldSubmitExpr(field, formVar, idIsInt)}`;
+}
+
+export function buildSliceUiFile(input: SliceUiScaffoldInput): { path: string; content: string } {
+  const ext = input.framework === "react" ? "tsx" : input.framework;
+  const path = `web/src/features/${input.slug}/${input.className}Panel.${ext}`;
+  const hasList = input.ops.includes("list");
+  const hasCreate = input.ops.includes("create");
+  const hasUpdate = input.ops.includes("update");
+  const hasDelete = input.ops.includes("delete");
+  const hasApprove = input.ops.includes("approve");
+  const modelSchema = input.modelSchema ?? "public";
+  const modelTable = input.modelTable ?? input.slug;
+  const storageBucket = input.storageBucket?.trim() || undefined;
+  const outgoingRels = input.relations?.outgoing ?? [];
+  const incomingRels = input.relations?.incoming ?? [];
+  const outgoingByField = new Map(outgoingRels.map((rel) => [rel.fieldName, rel]));
+  const needsSupabaseImport = Boolean(storageBucket || outgoingRels.length > 0 || incomingRels.length > 0);
+  const relationTypeBlock = (outgoingRels.length > 0 || incomingRels.length > 0)
+    ? `interface RelationOption {
+  readonly id: string;
+  readonly label: string;
+}
+function extractRelationOptions(rows: readonly unknown[], idCol: string, labelCol: string): RelationOption[] {
+  const options: RelationOption[] = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) continue;
+    const rawId = Reflect.get(row, idCol);
+    if (typeof rawId !== "string" && typeof rawId !== "number") continue;
+    const rawLabel = Reflect.get(row, labelCol) ?? rawId;
+    options.push({ id: String(rawId), label: String(rawLabel) });
+  }
+  return options;
+}\n`
+    : "";
+
+  const formFields = input.createFields.filter((f) => f.name !== "id");
+  const editFields = (input.editableFields ?? formFields).filter((f) => f.name !== "id");
+  const effectiveEditFields = editFields.length > 0 ? editFields : formFields;
+  const nonFkFormFields = formFields.filter((f) => !outgoingByField.has(f.name));
+  const firstLabelField =
+    nonFkFormFields.find((f) => f.typeName === "String" && /^(title|name|label|subject|summary|sku)$/i.test(f.name))?.name
+    ?? nonFkFormFields.find((f) => f.typeName === "String" && !f.optional)?.name
+    ?? nonFkFormFields.find((f) => f.typeName === "String")?.name
+    ?? formFields.find((f) => f.typeName === "String")?.name
+    ?? formFields[0]?.name
+    ?? "title";
+  const sortableFields = input.sortableFields && input.sortableFields.length > 0
+    ? [...input.sortableFields]
+    : [...new Set([firstLabelField, ...formFields.map((f) => f.name), "id"].filter(Boolean))];
+  const defaultSortField = sortableFields.includes(firstLabelField)
+    ? firstLabelField
+    : (sortableFields[0] ?? "id");
+  const sortOptionTags = sortableFields
+    .map((fieldName) => `<option value=${JSON.stringify(fieldName)}>${fieldName}</option>`)
+    .join("");
+  const createInputExpr = input.createFields
+    .map((f) => uiFieldSubmitEntry(f, "form", input.idIsInt))
+    .join(", ");
+  const editInputExpr = effectiveEditFields
+    .map((f) => uiFieldSubmitEntry(f, "editForm", input.idIsInt))
+    .join(", ");
+  const formInterfaceFields = formFields
+    .map((f) => `  ${f.name}: ${uiFieldTsType(f)};`)
+    .join("\n");
+  const formDefaultsExpr = formFields
+    .map((f) => `${f.name}: ${uiFieldDefaultExpr(f)}`)
+    .join(", ");
+  const editInterfaceFields = effectiveEditFields
+    .map((f) => `  ${f.name}: ${uiFieldTsType(f)};`)
+    .join("\n");
+  const editDefaultsExpr = effectiveEditFields
+    .map((f) => `${f.name}: ${uiFieldDefaultExpr(f)}`)
+    .join(", ");
+  const uiFieldInitFromRowExpr = (f: SliceUiFieldSpec): string => {
+    const rowRef = `row[${JSON.stringify(f.name)}]`;
+    if (f.array) {
+      return `Array.isArray(${rowRef}) ? (${rowRef} as unknown[]).join(", ") : String(${rowRef} ?? "")`;
+    }
+    if (f.typeName === "Boolean") {
+      return `Boolean(${rowRef})`;
+    }
+    if (f.typeName === "Int" || f.typeName === "Float") {
+      return `Number(${rowRef} ?? 0)`;
+    }
+    if (f.enumOptions && f.enumOptions.length > 0) {
+      const optsList = f.enumOptions.map((o) => JSON.stringify(o)).join(", ");
+      const fallback = JSON.stringify(f.enumOptions[0] ?? "draft");
+      return `(() => { const raw = ${rowRef}; return ([${optsList}] as const).find((v) => v === raw) ?? ${fallback}; })()`;
+    }
+    if (f.typeName === "Json") {
+      return `(() => { const raw = ${rowRef}; return typeof raw === "string" ? raw : JSON.stringify(raw ?? {}); })()`;
+    }
+    if (f.typeName === "DateTime") {
+      return `(() => { const raw = String(${rowRef} ?? ""); return raw.length >= 16 && raw.includes("T") ? raw.slice(0, 16) : raw; })()`;
+    }
+    return `String(${rowRef} ?? "")`;
+  };
+  const editInitFromRowExpr = effectiveEditFields
+    .map((f) => `${f.name}: ${uiFieldInitFromRowExpr(f)}`)
+    .join(", ");
+  const firstEditFieldSpec = effectiveEditFields.find((f) => f.name === firstLabelField);
+  const needsEditFirstFieldTrimGuard = Boolean(
+    firstEditFieldSpec
+    && !firstEditFieldSpec.optional
+    && !firstEditFieldSpec.array
+    && firstEditFieldSpec.typeName === "String"
+    && !(firstEditFieldSpec.enumOptions && firstEditFieldSpec.enumOptions.length > 0),
+  );
+  const editTestIdAttr = (f: SliceUiFieldSpec): string =>
+    `data-testid=${JSON.stringify(f.name === firstLabelField ? "slice-edit-input" : `slice-edit-${f.name}`)}`;
+
+  const approvePayload = input.hasVersion ? "{ body: { expectedVersion: row.version ?? 1 } }" : "{ body: {} }";
+  const updateVersionExpr = input.hasVersion ? ", ...(row.version !== undefined ? { expectedVersion: row.version } : {})" : "";
+  const rowType = `{ readonly id: string | number; readonly [key: string]: unknown; readonly state?: string; readonly status?: string; readonly version?: number }`;
+
+  const renderReactField = (f: SliceUiFieldSpec, mode: "create" | "edit" = "create"): string => {
+    const stateVar = mode === "edit" ? "editForm" : "form";
+    const setter = mode === "edit" ? "setEditForm" : "setForm";
+    const editTid = mode === "edit" ? ` ${editTestIdAttr(f)}` : "";
+    const ariaPrefix = mode === "edit" ? "edit-" : "";
+    const rel = outgoingByField.get(f.name);
+    if (rel) {
+      const valueAssign = !f.array && (f.typeName === "Int" || f.typeName === "Float")
+        ? "Number(e.target.value)"
+        : "e.target.value";
+      const selectTid = mode === "edit" ? `slice-edit-relation-${f.name}` : `relation-select-${f.name}`;
+      const inputTid = mode === "edit" ? `slice-edit-${f.name}` : `field-${f.name}`;
+      return `<div className="flex items-center gap-1"><select data-testid=${JSON.stringify(selectTid)} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}-select`)} value={String(${stateVar}.${f.name})} onChange={(e) => ${setter}((prev) => ({ ...prev, ${f.name}: ${valueAssign} }))} className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-white"><option value="">Select ${rel.targetModel}...</option>{(relationOptions[${JSON.stringify(f.name)}] ?? []).map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}</select><input value={${stateVar}.${f.name}} onChange={(e) => ${setter}((prev) => ({ ...prev, ${f.name}: ${valueAssign} }))} placeholder=${JSON.stringify(f.name)} data-testid=${JSON.stringify(inputTid)} className="w-32 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-white" /></div>`;
+    }
+    if (f.enumOptions && f.enumOptions.length > 0) {
+      const opts = f.enumOptions.map((o) => `<option key=${JSON.stringify(o)} value=${JSON.stringify(o)}>${o}</option>`).join("");
+      const fallback = JSON.stringify(f.enumOptions[0] ?? "draft");
+      return `<select${editTid} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} value={${stateVar}.${f.name}} onChange={(e) => { const next = e.target.value; ${setter}((prev) => ({ ...prev, ${f.name}: ([${f.enumOptions.map((o) => JSON.stringify(o)).join(", ")}] as const).find((v) => v === next) ?? ${fallback} })); }} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white">${opts}</select>`;
+    }
+    if (!f.array && f.typeName === "Boolean") {
+      return `<label className="flex items-center gap-2 text-xs text-slate-300"><input${editTid} type="checkbox" checked={${stateVar}.${f.name}} onChange={(e) => ${setter}((prev) => ({ ...prev, ${f.name}: e.target.checked }))} /> ${f.name}</label>`;
+    }
+    if (!f.array && (f.typeName === "Int" || f.typeName === "Float")) {
+      return `<input${editTid} type="number" step=${f.typeName === "Int" ? '"1"' : '"any"'} value={${stateVar}.${f.name}} onChange={(e) => ${setter}((prev) => ({ ...prev, ${f.name}: Number(e.target.value) }))} placeholder=${JSON.stringify(f.name)} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+    }
+    if (!f.array && f.typeName === "DateTime") {
+      return `<input${editTid} type="datetime-local" value={${stateVar}.${f.name}} onChange={(e) => ${setter}((prev) => ({ ...prev, ${f.name}: e.target.value }))} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+    }
+    const req = mode === "create" && f.name === firstLabelField && !f.optional ? " required" : "";
+    return `<input${req}${editTid} value={${stateVar}.${f.name}} onChange={(e) => ${setter}((prev) => ({ ...prev, ${f.name}: e.target.value }))} placeholder=${JSON.stringify(f.name)} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} className="min-w-28 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+  };
+
+  const renderVueField = (f: SliceUiFieldSpec, mode: "create" | "edit" = "create"): string => {
+    const stateVar = mode === "edit" ? "editForm" : "form";
+    const editTid = mode === "edit" ? ` ${editTestIdAttr(f)}` : "";
+    const ariaPrefix = mode === "edit" ? "edit-" : "";
+    const rel = outgoingByField.get(f.name);
+    if (rel) {
+      const selectTid = mode === "edit" ? `slice-edit-relation-${f.name}` : `relation-select-${f.name}`;
+      const inputTid = mode === "edit" ? `slice-edit-${f.name}` : `field-${f.name}`;
+      return `<div class="flex items-center gap-1"><select data-testid=${JSON.stringify(selectTid)} v-model="${stateVar}.${f.name}" aria-label=${JSON.stringify(`${ariaPrefix}${f.name}-select`)} class="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-white"><option value="">Select ${rel.targetModel}...</option><option v-for="opt in (relationOptions[${JSON.stringify(f.name)}] ?? [])" :key="opt.id" :value="opt.id">{{ opt.label }}</option></select><input v-model="${stateVar}.${f.name}" placeholder=${JSON.stringify(f.name)} data-testid=${JSON.stringify(inputTid)} class="w-32 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-white" /></div>`;
+    }
+    if (f.enumOptions && f.enumOptions.length > 0) {
+      const opts = f.enumOptions.map((o) => `<option value=${JSON.stringify(o)}>${o}</option>`).join("");
+      return `<select${editTid} v-model="${stateVar}.${f.name}" aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white">${opts}</select>`;
+    }
+    if (!f.array && f.typeName === "Boolean") {
+      return `<label class="flex items-center gap-2 text-xs text-slate-300"><input${editTid} type="checkbox" v-model="${stateVar}.${f.name}" /> ${f.name}</label>`;
+    }
+    if (!f.array && (f.typeName === "Int" || f.typeName === "Float")) {
+      return `<input${editTid} type="number" v-model.number="${stateVar}.${f.name}" placeholder=${JSON.stringify(f.name)} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="w-28 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+    }
+    if (!f.array && f.typeName === "DateTime") {
+      return `<input${editTid} type="datetime-local" v-model="${stateVar}.${f.name}" aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+    }
+    return `<input${editTid} v-model="${stateVar}.${f.name}" placeholder=${JSON.stringify(f.name)} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="min-w-28 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+  };
+
+  const renderSvelteField = (f: SliceUiFieldSpec, mode: "create" | "edit" = "create"): string => {
+    const stateVar = mode === "edit" ? "editForm" : "form";
+    const editTid = mode === "edit" ? ` ${editTestIdAttr(f)}` : "";
+    const ariaPrefix = mode === "edit" ? "edit-" : "";
+    const rel = outgoingByField.get(f.name);
+    if (rel) {
+      const selectTid = mode === "edit" ? `slice-edit-relation-${f.name}` : `relation-select-${f.name}`;
+      const inputTid = mode === "edit" ? `slice-edit-${f.name}` : `field-${f.name}`;
+      return `<div class="flex items-center gap-1"><select data-testid=${JSON.stringify(selectTid)} bind:value={${stateVar}.${f.name}} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}-select`)} class="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-white"><option value="">Select ${rel.targetModel}...</option>{#each (relationOptions[${JSON.stringify(f.name)}] ?? []) as opt (opt.id)}<option value={opt.id}>{opt.label}</option>{/each}</select><input bind:value={${stateVar}.${f.name}} placeholder=${JSON.stringify(f.name)} data-testid=${JSON.stringify(inputTid)} class="w-32 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-sm text-white" /></div>`;
+    }
+    if (f.enumOptions && f.enumOptions.length > 0) {
+      const opts = f.enumOptions.map((o) => `<option value=${JSON.stringify(o)}>${o}</option>`).join("");
+      return `<select${editTid} bind:value={${stateVar}.${f.name}} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white">${opts}</select>`;
+    }
+    if (!f.array && f.typeName === "Boolean") {
+      return `<label class="flex items-center gap-2 text-xs text-slate-300"><input${editTid} type="checkbox" bind:checked={${stateVar}.${f.name}} /> ${f.name}</label>`;
+    }
+    if (!f.array && (f.typeName === "Int" || f.typeName === "Float")) {
+      return `<input${editTid} type="number" bind:value={${stateVar}.${f.name}} placeholder=${JSON.stringify(f.name)} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="w-28 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+    }
+    if (!f.array && f.typeName === "DateTime") {
+      return `<input${editTid} type="datetime-local" bind:value={${stateVar}.${f.name}} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+    }
+    return `<input${editTid} bind:value={${stateVar}.${f.name}} placeholder=${JSON.stringify(f.name)} aria-label=${JSON.stringify(`${ariaPrefix}${f.name}`)} class="min-w-28 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />`;
+  };
+
+  if (input.framework === "react") {
+    return {
+      path,
+      content: `import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { createProcedureMutationController, createProcedureQuerySubscription, type ProcedureQuerySnapshot } from "@supacloud/query";
+import { bindSliceRealtime, createUserApi, formatApiError, queryClient } from "../../lib/api";
+${needsSupabaseImport ? 'import { supabase } from "../../lib/supabase";\n' : ""}${relationTypeBlock}
+interface CreateFormState {
+${formInterfaceFields || "  title: string;"}
+}
+
+const INITIAL_FORM: CreateFormState = { ${formDefaultsExpr || 'title: ""'} };
+
+interface EditFormState {
+${editInterfaceFields || "  title: string;"}
+}
+
+const INITIAL_EDIT_FORM: EditFormState = { ${editDefaultsExpr || 'title: ""'} };
+
+export function ${input.className}Panel({ userKey }: { userKey: string }) {
+  const api = useMemo(() => createUserApi(userKey), [userKey]);
+  const [form, setForm] = useState<CreateFormState>(INITIAL_FORM);
+  const [actionError, setActionError] = useState<string | null>(null);
+  ${hasUpdate ? "const [editingId, setEditingId] = useState<string | null>(null);\n  const [editForm, setEditForm] = useState<EditFormState>(INITIAL_EDIT_FORM);" : ""}
+  ${storageBucket ? 'const [uploadedSignedUrl, setUploadedSignedUrl] = useState<string | null>(null);' : ""}
+  ${outgoingRels.length > 0 ? 'const [relationOptions, setRelationOptions] = useState<Record<string, readonly RelationOption[]>>({});' : ""}
+  ${incomingRels.length > 0 ? 'const [expandedRowId, setExpandedRowId] = useState<string | null>(null);\n  const [relatedRows, setRelatedRows] = useState<Record<string, readonly { readonly label: string }[]>>({});' : ""}
+  ${outgoingRels.length > 0 ? `useEffect(() => {
+    let active = true;
+    const loadRelations = async () => {
+      const next: Record<string, readonly RelationOption[]> = {};
+      ${outgoingRels.map((rel) => `{
+        const res = await supabase.from(${JSON.stringify(rel.targetTable)}).select(${JSON.stringify(`${rel.targetColumn}, ${rel.labelField}`)});
+        if (!res.error && Array.isArray(res.data)) {
+          next[${JSON.stringify(rel.fieldName)}] = extractRelationOptions(res.data, ${JSON.stringify(rel.targetColumn)}, ${JSON.stringify(rel.labelField)});
+        }
+      }`).join("\n      ")}
+      if (active) setRelationOptions(next);
+    };
+    void loadRelations();
+    return () => { active = false; };
+  }, [userKey]);` : ""}
+  ${hasList ? `const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<string>(${JSON.stringify(defaultSortField)});
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [pageOffset, setPageOffset] = useState(0);
+  const PAGE_SIZE = 20;
+  const [listState, setListState] = useState<ProcedureQuerySnapshot<unknown>>({
+    data: undefined,
+    error: null,
+    status: "pending",
+    isPending: true,
+    isFetching: true,
+    isError: false,
+    isSuccess: false,
+  });
+  useEffect(() => {
+    const rt = bindSliceRealtime({
+      userKey,
+      schema: ${JSON.stringify(modelSchema)},
+      table: ${JSON.stringify(modelTable)},
+      tags: [${JSON.stringify(`${input.slug}.list`)}, ${JSON.stringify(`${input.slug}.detail`)}],
+    });
+    return () => {
+      void rt.unsubscribe();
+    };
+  }, [userKey]);
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const listSub = createProcedureQuerySubscription(
+      queryClient,
+      api.${input.controllerKey}.query.queryOptions({
+        query: {
+          ...(trimmed ? { q: trimmed } : {}),
+          sortBy,
+          sortDir,
+          limit: String(PAGE_SIZE),
+          offset: String(pageOffset),
+        },
+      }),
+    );
+    const unsub = listSub.subscribe(setListState);
+    return () => {
+      unsub();
+      listSub.destroy();
+    };
+  }, [api, searchQuery, sortBy, sortDir, pageOffset]);` : ""}
+  ${hasCreate ? `const makeCreateCtrl = () => createProcedureMutationController(queryClient, api.${input.controllerKey}.create.mutationOptions({ queryClient }));
+  const createCtrlRef = useRef<ReturnType<typeof makeCreateCtrl> | null>(null);
+  useEffect(() => {
+    const ctrl = makeCreateCtrl();
+    createCtrlRef.current = ctrl;
+    return () => {
+      ctrl.destroy();
+      if (createCtrlRef.current === ctrl) createCtrlRef.current = null;
+    };
+  }, [api]);` : ""}
+  ${hasUpdate ? `const makeUpdateCtrl = () => createProcedureMutationController(queryClient, api.${input.controllerKey}.update.mutationOptions({ queryClient }));
+  const updateCtrlRef = useRef<ReturnType<typeof makeUpdateCtrl> | null>(null);
+  useEffect(() => {
+    const ctrl = makeUpdateCtrl();
+    updateCtrlRef.current = ctrl;
+    return () => {
+      ctrl.destroy();
+      if (updateCtrlRef.current === ctrl) updateCtrlRef.current = null;
+    };
+  }, [api]);` : ""}
+  ${hasDelete ? `const makeDeleteCtrl = () => createProcedureMutationController(queryClient, api.${input.controllerKey}.remove.mutationOptions({ queryClient }));
+  const deleteCtrlRef = useRef<ReturnType<typeof makeDeleteCtrl> | null>(null);
+  useEffect(() => {
+    const ctrl = makeDeleteCtrl();
+    deleteCtrlRef.current = ctrl;
+    return () => {
+      ctrl.destroy();
+      if (deleteCtrlRef.current === ctrl) deleteCtrlRef.current = null;
+    };
+  }, [api]);` : ""}
+  ${hasApprove ? `const makeApproveCtrl = () => createProcedureMutationController(queryClient, api.${input.controllerKey}.approve.mutationOptions({ queryClient }));
+  const approveCtrlRef = useRef<ReturnType<typeof makeApproveCtrl> | null>(null);
+  useEffect(() => {
+    const ctrl = makeApproveCtrl();
+    approveCtrlRef.current = ctrl;
+    return () => {
+      ctrl.destroy();
+      if (approveCtrlRef.current === ctrl) approveCtrlRef.current = null;
+    };
+  }, [api]);` : ""}
+
+  ${hasCreate ? `async function handleCreate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const ctrl = createCtrlRef.current;
+    if (!ctrl) return;
+    setActionError(null);
+    try {
+      await ctrl.mutateAsync({ input: { body: { ${createInputExpr} } }, execution: { idempotencyKey: crypto.randomUUID() } });
+      setForm(INITIAL_FORM);
+    } catch (err) {
+      setActionError(formatApiError(err));
+    }
+  }` : ""}
+
+  ${hasUpdate ? `function startEditing(row: ${rowType}) {
+    setEditingId(String(row.id));
+    setEditForm({ ${editInitFromRowExpr} });
+  }
+
+  async function handleSaveUpdate(row: ${rowType}) {
+    const ctrl = updateCtrlRef.current;
+    if (!ctrl${needsEditFirstFieldTrimGuard ? ` || !String(editForm.${firstLabelField} ?? "").trim()` : ""}) return;
+    setActionError(null);
+    try {
+      await ctrl.mutateAsync({
+        input: { params: { id: String(row.id) }, body: { ${editInputExpr}${updateVersionExpr} } },
+        execution: { idempotencyKey: crypto.randomUUID() },
+      });
+      setEditingId(null);
+      setEditForm(INITIAL_EDIT_FORM);
+    } catch (err) {
+      setActionError(formatApiError(err));
+    }
+  }` : ""}
+
+  ${hasDelete ? `async function handleDelete(row: ${rowType}) {
+    const ctrl = deleteCtrlRef.current;
+    if (!ctrl) return;
+    setActionError(null);
+    try {
+      await ctrl.mutateAsync({
+        input: { params: { id: String(row.id) } },
+        execution: { idempotencyKey: crypto.randomUUID() },
+      });
+    } catch (err) {
+      setActionError(formatApiError(err));
+    }
+  }` : ""}
+
+  ${hasApprove ? `async function handleApprove(row: ${rowType}) {
+    const ctrl = approveCtrlRef.current;
+    if (!ctrl) return;
+    setActionError(null);
+    try {
+      await ctrl.mutateAsync({
+        input: { params: { id: String(row.id) }, ...(${approvePayload}) },
+        execution: { idempotencyKey: crypto.randomUUID() },
+      });
+    } catch (err) {
+      setActionError(formatApiError(err));
+    }
+  }` : ""}
+
+  ${incomingRels.length > 0 ? `async function handleToggleRelated(row: ${rowType}) {
+    const key = String(row.id);
+    if (expandedRowId === key) {
+      setExpandedRowId(null);
+      return;
+    }
+    setExpandedRowId(key);
+    const loaded: { readonly label: string }[] = [];
+    ${incomingRels.map((rel) => `{
+      const res = await supabase.from(${JSON.stringify(rel.childTable)}).select("*").eq(${JSON.stringify(rel.fkColumn)}, row.id);
+      if (!res.error && Array.isArray(res.data)) {
+        for (const item of extractRelationOptions(res.data, "id", ${JSON.stringify(rel.labelField)})) {
+          loaded.push({ label: \`${rel.childModel}: \${item.label}\` });
+        }
+      }
+    }`).join("\n    ")}
+    setRelatedRows((prev) => ({ ...prev, [key]: loaded }));
+  }` : ""}
+
+  ${storageBucket ? `async function handleFileUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setActionError(null);
+    const { data: sessData } = await supabase.auth.getSession();
+    const tenantFolder = String(sessData.session?.user.app_metadata?.["tenant_id"] ?? userKey);
+    const objectPath = \`\${tenantFolder}/\${crypto.randomUUID()}-\${file.name}\`;
+    const up = await supabase.storage.from(${JSON.stringify(storageBucket)}).upload(objectPath, file);
+    if (up.error) {
+      setActionError(up.error.message);
+      return;
+    }
+    const signed = await supabase.storage.from(${JSON.stringify(storageBucket)}).createSignedUrl(objectPath, 3600);
+    if (signed.error) {
+      setActionError(signed.error.message);
+      return;
+    }
+    setUploadedSignedUrl(signed.data.signedUrl);
+  }` : ""}
+
+  ${hasList ? `const rows = Array.isArray(listState.data) ? (listState.data as ${rowType}[]) : [];` : `const rows: ${rowType}[] = [];`}
+
+  return (
+    <div data-testid="slice-panel" className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-white">${input.className}</h3>
+        ${storageBucket ? `<label className="cursor-pointer rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800">
+          Upload to ${storageBucket}
+          <input data-testid="slice-upload-input" type="file" className="hidden" onChange={(e) => void handleFileUpload(e)} />
+        </label>` : ""}
+      </div>
+      ${storageBucket ? `{uploadedSignedUrl && <div data-testid="slice-signed-url" className="text-xs text-emerald-300 truncate">Signed URL: <a href={uploadedSignedUrl} target="_blank" rel="noreferrer" className="underline">{uploadedSignedUrl}</a></div>}` : ""}
+      ${hasCreate ? `<form data-testid="slice-create-form" onSubmit={(e) => void handleCreate(e)} className="flex flex-wrap items-center gap-2">
+        ${formFields.map((f) => renderReactField(f, "create")).join("\n        ")}
+        <button data-testid="slice-create-submit" type="submit" className="rounded-lg bg-emerald-500 px-3 py-1.5 text-sm font-medium text-slate-950">Create</button>
+      </form>` : ""}
+      {actionError && <div data-testid="slice-error" className="rounded border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{actionError}</div>}
+      ${hasList ? `<div className="flex flex-wrap items-center gap-2">
+        <input
+          data-testid="slice-search-input"
+          type="search"
+          value={searchQuery}
+          onChange={(e) => { setSearchQuery(e.target.value); setPageOffset(0); }}
+          placeholder=${JSON.stringify(`Search ${input.className}...`)}
+          aria-label="search"
+          className="min-w-36 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+        />
+        <select
+          data-testid="slice-sort-by"
+          value={sortBy}
+          onChange={(e) => { setSortBy(e.target.value); setPageOffset(0); }}
+          aria-label="sort-by"
+          className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+        >
+          ${sortOptionTags}
+        </select>
+        <select
+          data-testid="slice-sort-dir"
+          value={sortDir}
+          onChange={(e) => { setSortDir(e.target.value === "desc" ? "desc" : "asc"); setPageOffset(0); }}
+          aria-label="sort-dir"
+          className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+        >
+          <option value="asc">asc</option>
+          <option value="desc">desc</option>
+        </select>
+      </div>` : ""}
+      <ul className="space-y-2">
+        {rows.map((row) => (
+          <li key={String(row.id)} data-testid="slice-row" className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              ${hasUpdate ? `{editingId === String(row.id) ? (
+                <div data-testid="slice-edit-form" className="flex flex-wrap flex-1 items-center gap-2">
+                  ${effectiveEditFields.map((f) => renderReactField(f, "edit")).join("\n                  ")}
+                  <button data-testid="slice-save-btn" type="button" onClick={() => void handleSaveUpdate(row)} className="rounded border border-emerald-500/40 px-2 py-1 text-xs text-emerald-300">Save</button>
+                  <button type="button" onClick={() => setEditingId(null)} className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">Cancel</button>
+                </div>
+              ) : (
+                <span>{String(row[${JSON.stringify(firstLabelField)}] ?? row.id)} <span className="text-xs text-slate-400">({String(row.state ?? row.status ?? "")})</span></span>
+              )}` : `<span>{String(row[${JSON.stringify(firstLabelField)}] ?? row.id)} <span className="text-xs text-slate-400">({String(row.state ?? row.status ?? "")})</span></span>`}
+              <div className="flex items-center gap-1.5">
+                ${incomingRels.length > 0 ? `<button data-testid="slice-related-btn" type="button" onClick={() => void handleToggleRelated(row)} className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">Related</button>` : ""}
+                ${hasUpdate ? `<button data-testid="slice-edit-btn" type="button" onClick={() => startEditing(row)} className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-200">Edit</button>` : ""}
+                ${hasApprove ? `<button data-testid="slice-approve-btn" type="button" onClick={() => void handleApprove(row)} className="rounded border border-emerald-500/40 px-2.5 py-1 text-xs text-emerald-300">Approve</button>` : ""}
+                ${hasDelete ? `<button data-testid="slice-delete-btn" type="button" onClick={() => void handleDelete(row)} className="rounded border border-rose-500/40 px-2 py-1 text-xs text-rose-300">Delete</button>` : ""}
+              </div>
+            </div>
+            ${incomingRels.length > 0 ? `{expandedRowId === String(row.id) && (
+              <div data-testid="slice-related-list" className="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-300 space-y-1">
+                {(relatedRows[String(row.id)] ?? []).length === 0 ? <div>No related items.</div> : (relatedRows[String(row.id)] ?? []).map((item, idx) => <div key={idx}>{item.label}</div>)}
+              </div>
+            )}` : ""}
+          </li>
+        ))}
+      </ul>
+      ${hasList ? `<div className="flex items-center justify-between text-xs text-slate-400">
+        <button data-testid="slice-page-prev" type="button" disabled={pageOffset === 0} onClick={() => setPageOffset((prev) => Math.max(0, prev - PAGE_SIZE))} className="rounded border border-slate-700 px-2 py-1 text-slate-200 disabled:opacity-40">Prev</button>
+        <span data-testid="slice-page-indicator">Page {Math.floor(pageOffset / PAGE_SIZE) + 1}</span>
+        <button data-testid="slice-page-next" type="button" disabled={rows.length < PAGE_SIZE} onClick={() => setPageOffset((prev) => prev + PAGE_SIZE)} className="rounded border border-slate-700 px-2 py-1 text-slate-200 disabled:opacity-40">Next</button>
+      </div>` : ""}
+    </div>
+  );
+}
+`,
+    };
+  }
+
+  if (input.framework === "vue") {
+    return {
+      path,
+      content: `<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { createProcedureMutationController, createProcedureQuerySubscription, type ProcedureQuerySnapshot } from "@supacloud/query";
+import { bindSliceRealtime, createUserApi, formatApiError, queryClient } from "../../lib/api";
+${needsSupabaseImport ? 'import { supabase } from "../../lib/supabase";\n' : ""}${relationTypeBlock}
+interface CreateFormState {
+${formInterfaceFields || "  title: string;"}
+}
+
+interface EditFormState {
+${editInterfaceFields || "  title: string;"}
+}
+
+const props = defineProps<{ userKey: string }>();
+const api = createUserApi(props.userKey);
+const form = reactive<CreateFormState>({ ${formDefaultsExpr || 'title: ""'} });
+const actionError = ref<string | null>(null);
+${hasUpdate ? `const editingId = ref<string | null>(null);\nconst editForm = reactive<EditFormState>({ ${editDefaultsExpr || 'title: ""'} });` : ""}
+${storageBucket ? 'const uploadedSignedUrl = ref<string | null>(null);' : ""}
+${outgoingRels.length > 0 ? 'const relationOptions = ref<Record<string, readonly RelationOption[]>>({});' : ""}
+${incomingRels.length > 0 ? 'const expandedRowId = ref<string | null>(null);\nconst relatedRows = ref<Record<string, readonly { readonly label: string }[]>>({});' : ""}
+${outgoingRels.length > 0 ? `onMounted(async () => {
+  const next: Record<string, readonly RelationOption[]> = {};
+  ${outgoingRels.map((rel) => `{
+    const res = await supabase.from(${JSON.stringify(rel.targetTable)}).select(${JSON.stringify(`${rel.targetColumn}, ${rel.labelField}`)});
+    if (!res.error && Array.isArray(res.data)) {
+      next[${JSON.stringify(rel.fieldName)}] = extractRelationOptions(res.data, ${JSON.stringify(rel.targetColumn)}, ${JSON.stringify(rel.labelField)});
+    }
+  }`).join("\n  ")}
+  relationOptions.value = next;
+});` : ""}
+${hasList ? `const searchQuery = ref("");
+const sortBy = ref<string>(${JSON.stringify(defaultSortField)});
+const sortDir = ref<"asc" | "desc">("asc");
+const pageOffset = ref(0);
+const PAGE_SIZE = 20;
+function buildListOptions() {
+  const trimmed = searchQuery.value.trim();
+  return api.${input.controllerKey}.query.queryOptions({
+    query: {
+      ...(trimmed ? { q: trimmed } : {}),
+      sortBy: sortBy.value,
+      sortDir: sortDir.value,
+      limit: String(PAGE_SIZE),
+      offset: String(pageOffset.value),
+    },
+  });
+}
+let listSub = createProcedureQuerySubscription(queryClient, buildListOptions());
+const listState = ref(listSub.getSnapshot());
+let unsubList = listSub.subscribe((snap) => { listState.value = snap; });
+watch([searchQuery, sortBy, sortDir, pageOffset], () => {
+  unsubList();
+  listSub.destroy();
+  listSub = createProcedureQuerySubscription(queryClient, buildListOptions());
+  listState.value = listSub.getSnapshot();
+  unsubList = listSub.subscribe((snap) => { listState.value = snap; });
+});
+const rt = bindSliceRealtime({
+  userKey: props.userKey,
+  schema: ${JSON.stringify(modelSchema)},
+  table: ${JSON.stringify(modelTable)},
+  tags: [${JSON.stringify(`${input.slug}.list`)}, ${JSON.stringify(`${input.slug}.detail`)}],
+});` : ""}
+${hasCreate ? `const createCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.create.mutationOptions({ queryClient }));` : ""}
+${hasUpdate ? `const updateCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.update.mutationOptions({ queryClient }));` : ""}
+${hasDelete ? `const deleteCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.remove.mutationOptions({ queryClient }));` : ""}
+${hasApprove ? `const approveCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.approve.mutationOptions({ queryClient }));` : ""}
+
+onUnmounted(() => {
+  ${hasList ? "unsubList();\n  listSub.destroy();\n  void rt.unsubscribe();" : ""}
+  ${hasCreate ? "createCtrl.destroy();" : ""}
+  ${hasUpdate ? "updateCtrl.destroy();" : ""}
+  ${hasDelete ? "deleteCtrl.destroy();" : ""}
+  ${hasApprove ? "approveCtrl.destroy();" : ""}
+});
+
+type RowItem = ${rowType};
+const rows = computed<RowItem[]>(() => {
+  ${hasList ? `return Array.isArray(listState.value.data) ? (listState.value.data as RowItem[]) : [];` : "return [];"}
+});
+
+${hasCreate ? `async function handleCreate() {
+  actionError.value = null;
+  try {
+    await createCtrl.mutateAsync({ input: { body: { ${createInputExpr} } }, execution: { idempotencyKey: crypto.randomUUID() } });
+    Object.assign(form, { ${formDefaultsExpr || 'title: ""'} });
+  } catch (err) {
+    actionError.value = formatApiError(err);
+  }
+}` : ""}
+
+${hasUpdate ? `function startEditing(row: RowItem) {
+  editingId.value = String(row.id);
+  Object.assign(editForm, { ${editInitFromRowExpr} });
+}
+
+async function handleSaveUpdate(row: RowItem) {
+  ${needsEditFirstFieldTrimGuard ? `if (!String(editForm.${firstLabelField} ?? "").trim()) return;` : ""}
+  actionError.value = null;
+  try {
+    await updateCtrl.mutateAsync({
+      input: { params: { id: String(row.id) }, body: { ${editInputExpr}${updateVersionExpr} } },
+      execution: { idempotencyKey: crypto.randomUUID() },
+    });
+    editingId.value = null;
+    Object.assign(editForm, { ${editDefaultsExpr || 'title: ""'} });
+  } catch (err) {
+    actionError.value = formatApiError(err);
+  }
+}` : ""}
+
+${hasDelete ? `async function handleDelete(row: RowItem) {
+  actionError.value = null;
+  try {
+    await deleteCtrl.mutateAsync({
+      input: { params: { id: String(row.id) } },
+      execution: { idempotencyKey: crypto.randomUUID() },
+    });
+  } catch (err) {
+    actionError.value = formatApiError(err);
+  }
+}` : ""}
+
+${hasApprove ? `async function handleApprove(row: RowItem) {
+  actionError.value = null;
+  try {
+    await approveCtrl.mutateAsync({
+      input: { params: { id: String(row.id) }, ...(${approvePayload}) },
+      execution: { idempotencyKey: crypto.randomUUID() },
+    });
+  } catch (err) {
+    actionError.value = formatApiError(err);
+  }
+}` : ""}
+
+${incomingRels.length > 0 ? `async function handleToggleRelated(row: RowItem) {
+  const key = String(row.id);
+  if (expandedRowId.value === key) {
+    expandedRowId.value = null;
+    return;
+  }
+  expandedRowId.value = key;
+  const loaded: { readonly label: string }[] = [];
+  ${incomingRels.map((rel) => `{
+    const res = await supabase.from(${JSON.stringify(rel.childTable)}).select("*").eq(${JSON.stringify(rel.fkColumn)}, row.id);
+    if (!res.error && Array.isArray(res.data)) {
+      for (const item of extractRelationOptions(res.data, "id", ${JSON.stringify(rel.labelField)})) {
+        loaded.push({ label: \`${rel.childModel}: \${item.label}\` });
+      }
+    }
+  }`).join("\n  ")}
+  relatedRows.value = { ...relatedRows.value, [key]: loaded };
+}` : ""}
+
+${storageBucket ? `async function handleFileUpload(event: Event) {
+  const inputEl = event.target as HTMLInputElement | null;
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  actionError.value = null;
+  const { data: sessData } = await supabase.auth.getSession();
+  const tenantFolder = String(sessData.session?.user.app_metadata?.["tenant_id"] ?? props.userKey);
+  const objectPath = \`\${tenantFolder}/\${crypto.randomUUID()}-\${file.name}\`;
+  const up = await supabase.storage.from(${JSON.stringify(storageBucket)}).upload(objectPath, file);
+  if (up.error) {
+    actionError.value = up.error.message;
+    return;
+  }
+  const signed = await supabase.storage.from(${JSON.stringify(storageBucket)}).createSignedUrl(objectPath, 3600);
+  if (signed.error) {
+    actionError.value = signed.error.message;
+    return;
+  }
+  uploadedSignedUrl.value = signed.data.signedUrl;
+}` : ""}
+</script>
+
+<template>
+  <div data-testid="slice-panel" class="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-4">
+    <div class="flex items-center justify-between gap-2">
+      <h3 class="text-sm font-semibold text-white">${input.className}</h3>
+      ${storageBucket ? `<label class="cursor-pointer rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800">
+        Upload to ${storageBucket}
+        <input data-testid="slice-upload-input" type="file" class="hidden" @change="handleFileUpload" />
+      </label>` : ""}
+    </div>
+    ${storageBucket ? `<div v-if="uploadedSignedUrl" data-testid="slice-signed-url" class="text-xs text-emerald-300 truncate">Signed URL: <a :href="uploadedSignedUrl" target="_blank" rel="noreferrer" class="underline">{{ uploadedSignedUrl }}</a></div>` : ""}
+    ${hasCreate ? `<form data-testid="slice-create-form" @submit.prevent="handleCreate" class="flex flex-wrap items-center gap-2">
+      ${formFields.map((f) => renderVueField(f, "create")).join("\n      ")}
+      <button data-testid="slice-create-submit" type="submit" class="rounded-lg bg-emerald-500 px-3 py-1.5 text-sm font-medium text-slate-950">Create</button>
+    </form>` : ""}
+    <div v-if="actionError" data-testid="slice-error" class="rounded border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{{ actionError }}</div>
+    ${hasList ? `<div class="flex flex-wrap items-center gap-2">
+      <input
+        data-testid="slice-search-input"
+        type="search"
+        v-model="searchQuery"
+        @input="pageOffset = 0"
+        placeholder=${JSON.stringify(`Search ${input.className}...`)}
+        aria-label="search"
+        class="min-w-36 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+      />
+      <select
+        data-testid="slice-sort-by"
+        v-model="sortBy"
+        @change="pageOffset = 0"
+        aria-label="sort-by"
+        class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+      >
+        ${sortOptionTags}
+      </select>
+      <select
+        data-testid="slice-sort-dir"
+        v-model="sortDir"
+        @change="pageOffset = 0"
+        aria-label="sort-dir"
+        class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+      >
+        <option value="asc">asc</option>
+        <option value="desc">desc</option>
+      </select>
+    </div>` : ""}
+    <ul class="space-y-2">
+      <li v-for="row in rows" :key="String(row.id)" data-testid="slice-row" class="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          ${hasUpdate ? `<div v-if="editingId === String(row.id)" data-testid="slice-edit-form" class="flex flex-wrap flex-1 items-center gap-2">
+            ${effectiveEditFields.map((f) => renderVueField(f, "edit")).join("\n            ")}
+            <button data-testid="slice-save-btn" type="button" @click="handleSaveUpdate(row)" class="rounded border border-emerald-500/40 px-2 py-1 text-xs text-emerald-300">Save</button>
+            <button type="button" @click="editingId = null" class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">Cancel</button>
+          </div>
+          <span v-else>{{ String(row[${JSON.stringify(firstLabelField)}] ?? row.id) }} <span class="text-xs text-slate-400">({{ String(row.state ?? row.status ?? "") }})</span></span>` : `<span>{{ String(row[${JSON.stringify(firstLabelField)}] ?? row.id) }} <span class="text-xs text-slate-400">({{ String(row.state ?? row.status ?? "") }})</span></span>`}
+          <div class="flex items-center gap-1.5">
+            ${incomingRels.length > 0 ? `<button data-testid="slice-related-btn" type="button" @click="handleToggleRelated(row)" class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">Related</button>` : ""}
+            ${hasUpdate ? `<button data-testid="slice-edit-btn" type="button" @click="startEditing(row)" class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-200">Edit</button>` : ""}
+            ${hasApprove ? `<button data-testid="slice-approve-btn" type="button" @click="handleApprove(row)" class="rounded border border-emerald-500/40 px-2.5 py-1 text-xs text-emerald-300">Approve</button>` : ""}
+            ${hasDelete ? `<button data-testid="slice-delete-btn" type="button" @click="handleDelete(row)" class="rounded border border-rose-500/40 px-2 py-1 text-xs text-rose-300">Delete</button>` : ""}
+          </div>
+        </div>
+        ${incomingRels.length > 0 ? `<div v-if="expandedRowId === String(row.id)" data-testid="slice-related-list" class="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-300 space-y-1">
+          <div v-if="(relatedRows[String(row.id)] ?? []).length === 0">No related items.</div>
+          <div v-for="(item, idx) in (relatedRows[String(row.id)] ?? [])" :key="idx">{{ item.label }}</div>
+        </div>` : ""}
+      </li>
+    </ul>
+    ${hasList ? `<div class="flex items-center justify-between text-xs text-slate-400">
+      <button data-testid="slice-page-prev" type="button" :disabled="pageOffset === 0" @click="pageOffset = Math.max(0, pageOffset - PAGE_SIZE)" class="rounded border border-slate-700 px-2 py-1 text-slate-200 disabled:opacity-40">Prev</button>
+      <span data-testid="slice-page-indicator">Page {{ Math.floor(pageOffset / PAGE_SIZE) + 1 }}</span>
+      <button data-testid="slice-page-next" type="button" :disabled="rows.length < PAGE_SIZE" @click="pageOffset += PAGE_SIZE" class="rounded border border-slate-700 px-2 py-1 text-slate-200 disabled:opacity-40">Next</button>
+    </div>` : ""}
+  </div>
+</template>
+`,
+    };
+  }
+
+  // Svelte 5 (store-compatible subscription)
+  return {
+    path,
+    content: `<script lang="ts">
+import { onDestroy, onMount } from "svelte";
+import { createProcedureMutationController, createProcedureQuerySubscription, type ProcedureQuerySnapshot } from "@supacloud/query";
+import { bindSliceRealtime, createUserApi, formatApiError, queryClient } from "../../lib/api";
+${needsSupabaseImport ? 'import { supabase } from "../../lib/supabase";\n' : ""}${relationTypeBlock}
+interface CreateFormState {
+${formInterfaceFields || "  title: string;"}
+}
+
+interface EditFormState {
+${editInterfaceFields || "  title: string;"}
+}
+
+type RowItem = ${rowType};
+let { userKey }: { userKey: string } = $props();
+const api = createUserApi(userKey);
+let form = $state<CreateFormState>({ ${formDefaultsExpr || 'title: ""'} });
+let actionError = $state<string | null>(null);
+${hasUpdate ? `let editingId = $state<string | null>(null);\nlet editForm = $state<EditFormState>({ ${editDefaultsExpr || 'title: ""'} });` : ""}
+${storageBucket ? 'let uploadedSignedUrl = $state<string | null>(null);' : ""}
+${outgoingRels.length > 0 ? 'let relationOptions = $state<Record<string, readonly RelationOption[]>>({});' : ""}
+${incomingRels.length > 0 ? 'let expandedRowId = $state<string | null>(null);\nlet relatedRows = $state<Record<string, readonly { readonly label: string }[]>>({});' : ""}
+${outgoingRels.length > 0 ? `onMount(() => {
+  let active = true;
+  void (async () => {
+    const next: Record<string, readonly RelationOption[]> = {};
+    ${outgoingRels.map((rel) => `{
+      const res = await supabase.from(${JSON.stringify(rel.targetTable)}).select(${JSON.stringify(`${rel.targetColumn}, ${rel.labelField}`)});
+      if (!res.error && Array.isArray(res.data)) {
+        next[${JSON.stringify(rel.fieldName)}] = extractRelationOptions(res.data, ${JSON.stringify(rel.targetColumn)}, ${JSON.stringify(rel.labelField)});
+      }
+    }`).join("\n    ")}
+    if (active) relationOptions = next;
+  })();
+  return () => { active = false; };
+});` : ""}
+${hasList ? `let searchQuery = $state("");
+let sortBy = $state<string>(${JSON.stringify(defaultSortField)});
+let sortDir = $state<"asc" | "desc">("asc");
+let pageOffset = $state(0);
+const PAGE_SIZE = 20;
+let listState = $state<ProcedureQuerySnapshot<unknown>>({
+  data: undefined,
+  error: null,
+  status: "pending",
+  isPending: true,
+  isFetching: true,
+  isError: false,
+  isSuccess: false,
+});
+$effect(() => {
+  const trimmed = searchQuery.trim();
+  const listSub = createProcedureQuerySubscription(
+    queryClient,
+    api.${input.controllerKey}.query.queryOptions({
+      query: {
+        ...(trimmed ? { q: trimmed } : {}),
+        sortBy,
+        sortDir,
+        limit: String(PAGE_SIZE),
+        offset: String(pageOffset),
+      },
+    }),
+  );
+  const unsub = listSub.subscribe((snap) => { listState = snap; });
+  return () => {
+    unsub();
+    listSub.destroy();
+  };
+});
+const rt = bindSliceRealtime({
+  userKey,
+  schema: ${JSON.stringify(modelSchema)},
+  table: ${JSON.stringify(modelTable)},
+  tags: [${JSON.stringify(`${input.slug}.list`)}, ${JSON.stringify(`${input.slug}.detail`)}],
+});` : ""}
+${hasCreate ? `const createCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.create.mutationOptions({ queryClient }));` : ""}
+${hasUpdate ? `const updateCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.update.mutationOptions({ queryClient }));` : ""}
+${hasDelete ? `const deleteCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.remove.mutationOptions({ queryClient }));` : ""}
+${hasApprove ? `const approveCtrl = createProcedureMutationController(queryClient, api.${input.controllerKey}.approve.mutationOptions({ queryClient }));` : ""}
+
+onDestroy(() => {
+  ${hasList ? "void rt.unsubscribe();" : ""}
+  ${hasCreate ? "createCtrl.destroy();" : ""}
+  ${hasUpdate ? "updateCtrl.destroy();" : ""}
+  ${hasDelete ? "deleteCtrl.destroy();" : ""}
+  ${hasApprove ? "approveCtrl.destroy();" : ""}
+});
+
+${hasCreate ? `async function handleCreate(event: SubmitEvent) {
+  event.preventDefault();
+  actionError = null;
+  try {
+    await createCtrl.mutateAsync({ input: { body: { ${createInputExpr} } }, execution: { idempotencyKey: crypto.randomUUID() } });
+    form = { ${formDefaultsExpr || 'title: ""'} };
+  } catch (err) {
+    actionError = formatApiError(err);
+  }
+}` : ""}
+
+${hasUpdate ? `function startEditing(row: RowItem) {
+  editingId = String(row.id);
+  editForm = { ${editInitFromRowExpr} };
+}
+
+async function handleSaveUpdate(row: RowItem) {
+  ${needsEditFirstFieldTrimGuard ? `if (!String(editForm.${firstLabelField} ?? "").trim()) return;` : ""}
+  actionError = null;
+  try {
+    await updateCtrl.mutateAsync({
+      input: { params: { id: String(row.id) }, body: { ${editInputExpr}${updateVersionExpr} } },
+      execution: { idempotencyKey: crypto.randomUUID() },
+    });
+    editingId = null;
+    editForm = { ${editDefaultsExpr || 'title: ""'} };
+  } catch (err) {
+    actionError = formatApiError(err);
+  }
+}` : ""}
+
+${hasDelete ? `async function handleDelete(row: RowItem) {
+  actionError = null;
+  try {
+    await deleteCtrl.mutateAsync({
+      input: { params: { id: String(row.id) } },
+      execution: { idempotencyKey: crypto.randomUUID() },
+    });
+  } catch (err) {
+    actionError = formatApiError(err);
+  }
+}` : ""}
+
+${hasApprove ? `async function handleApprove(row: RowItem) {
+  actionError = null;
+  try {
+    await approveCtrl.mutateAsync({
+      input: { params: { id: String(row.id) }, ...(${approvePayload}) },
+      execution: { idempotencyKey: crypto.randomUUID() },
+    });
+  } catch (err) {
+    actionError = formatApiError(err);
+  }
+}` : ""}
+
+${incomingRels.length > 0 ? `async function handleToggleRelated(row: RowItem) {
+  const key = String(row.id);
+  if (expandedRowId === key) {
+    expandedRowId = null;
+    return;
+  }
+  expandedRowId = key;
+  const loaded: { readonly label: string }[] = [];
+  ${incomingRels.map((rel) => `{
+    const res = await supabase.from(${JSON.stringify(rel.childTable)}).select("*").eq(${JSON.stringify(rel.fkColumn)}, row.id);
+    if (!res.error && Array.isArray(res.data)) {
+      for (const item of extractRelationOptions(res.data, "id", ${JSON.stringify(rel.labelField)})) {
+        loaded.push({ label: \`${rel.childModel}: \${item.label}\` });
+      }
+    }
+  }`).join("\n  ")}
+  relatedRows = { ...relatedRows, [key]: loaded };
+}` : ""}
+
+${storageBucket ? `async function handleFileUpload(event: Event) {
+  const inputEl = event.currentTarget as HTMLInputElement | null;
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  actionError = null;
+  const { data: sessData } = await supabase.auth.getSession();
+  const tenantFolder = String(sessData.session?.user.app_metadata?.["tenant_id"] ?? userKey);
+  const objectPath = \`\${tenantFolder}/\${crypto.randomUUID()}-\${file.name}\`;
+  const up = await supabase.storage.from(${JSON.stringify(storageBucket)}).upload(objectPath, file);
+  if (up.error) {
+    actionError = up.error.message;
+    return;
+  }
+  const signed = await supabase.storage.from(${JSON.stringify(storageBucket)}).createSignedUrl(objectPath, 3600);
+  if (signed.error) {
+    actionError = signed.error.message;
+    return;
+  }
+  uploadedSignedUrl = signed.data.signedUrl;
+}` : ""}
+
+${hasList ? `let rows = $derived(Array.isArray(listState.data) ? (listState.data as RowItem[]) : []);` : `const rows: RowItem[] = [];`}
+</script>
+
+<div data-testid="slice-panel" class="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-4">
+  <div class="flex items-center justify-between gap-2">
+    <h3 class="text-sm font-semibold text-white">${input.className}</h3>
+    ${storageBucket ? `<label class="cursor-pointer rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800">
+      Upload to ${storageBucket}
+      <input data-testid="slice-upload-input" type="file" class="hidden" onchange={handleFileUpload} />
+    </label>` : ""}
+  </div>
+  ${storageBucket ? `{#if uploadedSignedUrl}<div data-testid="slice-signed-url" class="text-xs text-emerald-300 truncate">Signed URL: <a href={uploadedSignedUrl} target="_blank" rel="noreferrer" class="underline">{uploadedSignedUrl}</a></div>{/if}` : ""}
+  ${hasCreate ? `<form data-testid="slice-create-form" onsubmit={handleCreate} class="flex flex-wrap items-center gap-2">
+    ${formFields.map((f) => renderSvelteField(f, "create")).join("\n    ")}
+    <button data-testid="slice-create-submit" type="submit" class="rounded-lg bg-emerald-500 px-3 py-1.5 text-sm font-medium text-slate-950">Create</button>
+  </form>` : ""}
+  {#if actionError}
+    <div data-testid="slice-error" class="rounded border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">{actionError}</div>
+  {/if}
+  ${hasList ? `<div class="flex flex-wrap items-center gap-2">
+    <input
+      data-testid="slice-search-input"
+      type="search"
+      bind:value={searchQuery}
+      oninput={() => { pageOffset = 0; }}
+      placeholder=${JSON.stringify(`Search ${input.className}...`)}
+      aria-label="search"
+      class="min-w-36 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+    />
+    <select
+      data-testid="slice-sort-by"
+      bind:value={sortBy}
+      onchange={() => { pageOffset = 0; }}
+      aria-label="sort-by"
+      class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+    >
+      ${sortOptionTags}
+    </select>
+    <select
+      data-testid="slice-sort-dir"
+      bind:value={sortDir}
+      onchange={() => { pageOffset = 0; }}
+      aria-label="sort-dir"
+      class="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+    >
+      <option value="asc">asc</option>
+      <option value="desc">desc</option>
+    </select>
+  </div>` : ""}
+  <ul class="space-y-2">
+    {#each rows as row (String(row.id))}
+      <li data-testid="slice-row" class="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          ${hasUpdate ? `{#if editingId === String(row.id)}
+            <div data-testid="slice-edit-form" class="flex flex-wrap flex-1 items-center gap-2">
+              ${effectiveEditFields.map((f) => renderSvelteField(f, "edit")).join("\n              ")}
+              <button data-testid="slice-save-btn" type="button" onclick={() => void handleSaveUpdate(row)} class="rounded border border-emerald-500/40 px-2 py-1 text-xs text-emerald-300">Save</button>
+              <button type="button" onclick={() => { editingId = null; }} class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">Cancel</button>
+            </div>
+          {:else}
+            <span>{String(row[${JSON.stringify(firstLabelField)}] ?? row.id)} <span class="text-xs text-slate-400">({String(row.state ?? row.status ?? "")})</span></span>
+          {/if}` : `<span>{String(row[${JSON.stringify(firstLabelField)}] ?? row.id)} <span class="text-xs text-slate-400">({String(row.state ?? row.status ?? "")})</span></span>`}
+          <div class="flex items-center gap-1.5">
+            ${incomingRels.length > 0 ? `<button data-testid="slice-related-btn" type="button" onclick={() => void handleToggleRelated(row)} class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">Related</button>` : ""}
+            ${hasUpdate ? `<button data-testid="slice-edit-btn" type="button" onclick={() => startEditing(row)} class="rounded border border-slate-700 px-2 py-1 text-xs text-slate-200">Edit</button>` : ""}
+            ${hasApprove ? `<button data-testid="slice-approve-btn" type="button" onclick={() => void handleApprove(row)} class="rounded border border-emerald-500/40 px-2.5 py-1 text-xs text-emerald-300">Approve</button>` : ""}
+            ${hasDelete ? `<button data-testid="slice-delete-btn" type="button" onclick={() => void handleDelete(row)} class="rounded border border-rose-500/40 px-2 py-1 text-xs text-rose-300">Delete</button>` : ""}
+          </div>
+        </div>
+        ${incomingRels.length > 0 ? `{#if expandedRowId === String(row.id)}
+          <div data-testid="slice-related-list" class="rounded border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-300 space-y-1">
+            {#if (relatedRows[String(row.id)] ?? []).length === 0}
+              <div>No related items.</div>
+            {:else}
+              {#each (relatedRows[String(row.id)] ?? []) as item, idx (idx)}
+                <div>{item.label}</div>
+              {/each}
+            {/if}
+          </div>
+        {/if}` : ""}
+      </li>
+    {/each}
+  </ul>
+  ${hasList ? `<div class="flex items-center justify-between text-xs text-slate-400">
+    <button data-testid="slice-page-prev" type="button" disabled={pageOffset === 0} onclick={() => { pageOffset = Math.max(0, pageOffset - PAGE_SIZE); }} class="rounded border border-slate-700 px-2 py-1 text-slate-200 disabled:opacity-40">Prev</button>
+    <span data-testid="slice-page-indicator">Page {Math.floor(pageOffset / PAGE_SIZE) + 1}</span>
+    <button data-testid="slice-page-next" type="button" disabled={rows.length < PAGE_SIZE} onclick={() => { pageOffset += PAGE_SIZE; }} class="rounded border border-slate-700 px-2 py-1 text-slate-200 disabled:opacity-40">Next</button>
+  </div>` : ""}
+</div>
+`,
+  };
+}
+
+export function buildSliceUiTestFile(input: SliceUiScaffoldInput): { path: string; content: string } {
+  const ext = input.framework === "react" ? "tsx" : input.framework;
+  const panelFile = `${input.className}Panel.${ext}`;
+  const path = `web/src/features/${input.slug}/${input.className}Panel.test.ts`;
+  const hasList = input.ops.includes("list");
+  const hasCreate = input.ops.includes("create");
+  const hasUpdate = input.ops.includes("update");
+  const hasDelete = input.ops.includes("delete");
+  const hasApprove = input.ops.includes("approve");
+  const defaultSortField = (input.sortableFields && input.sortableFields[0]) ? input.sortableFields[0] : "id";
+
+  const content = `import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, test } from "bun:test";
+
+describe(${JSON.stringify(`${input.className}Panel`)}, () => {
+  const panelSource = readFileSync(resolve(import.meta.dir, ${JSON.stringify(panelFile)}), "utf8");
+
+  test("declares expected UI testids and query/mutation bindings", () => {
+    expect(panelSource).toContain('data-testid="slice-panel"');
+${hasList ? `    expect(panelSource).toContain('data-testid="slice-search-input"');
+    expect(panelSource).toContain('data-testid="slice-sort-by"');
+    expect(panelSource).toContain('data-testid="slice-sort-dir"');
+    expect(panelSource).toContain('data-testid="slice-page-prev"');
+    expect(panelSource).toContain('data-testid="slice-page-indicator"');
+    expect(panelSource).toContain('data-testid="slice-page-next"');
+    expect(panelSource).toContain(".query.queryOptions");` : ""}
+${hasCreate ? `    expect(panelSource).toContain('data-testid="slice-create-form"');
+    expect(panelSource).toContain('data-testid="slice-create-submit"');` : ""}
+${hasUpdate ? `    expect(panelSource).toContain('data-testid="slice-edit-form"');
+    expect(panelSource).toContain('data-testid="slice-save-btn"');` : ""}
+${hasDelete ? `    expect(panelSource).toContain('data-testid="slice-delete-btn"');` : ""}
+${hasApprove ? `    expect(panelSource).toContain('data-testid="slice-approve-btn"');` : ""}
+  });
+${hasList ? `
+  test("wires generated /query route URL and query parameters when compiled client exists", async () => {
+    const clientPath = resolve(import.meta.dir, "../../../generated/client.ts");
+    if (!existsSync(clientPath)) return;
+    const clientMod: unknown = await import(clientPath);
+    const createClient = Reflect.get(clientMod as object, "createApiClient") as
+      | ((opts: { baseUrl: string; fetch: typeof fetch }) => Record<string, unknown>)
+      | undefined;
+    expect(typeof createClient).toBe("function");
+    const seenUrls: string[] = [];
+    const client = createClient!({
+      baseUrl: "http://127.0.0.1:3000",
+      fetch: (async (url: string | URL | Request) => {
+        seenUrls.push(typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url);
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }) as typeof fetch,
+    });
+    const controller = client[${JSON.stringify(input.controllerKey)}] as
+      | { query?: (args: { query?: Record<string, string> }) => Promise<unknown> }
+      | undefined;
+    expect(typeof controller?.query).toBe("function");
+    await controller!.query!({
+      query: { q: "Beta", sortBy: ${JSON.stringify(defaultSortField)}, sortDir: "desc", limit: "20", offset: "20" },
+    });
+    expect(seenUrls[0]).toContain(${JSON.stringify(`/api/${input.slug}/query`)});
+    expect(seenUrls[0]).toContain("q=Beta");
+    expect(seenUrls[0]).toContain("sortDir=desc");
+    expect(seenUrls[0]).toContain("limit=20");
+    expect(seenUrls[0]).toContain("offset=20");
+  });` : ""}
+});
+`;
+  return { path, content };
+}

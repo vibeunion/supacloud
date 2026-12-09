@@ -164,3 +164,9 @@ authorization, idempotency, state transitions, audit or outbox behavior.
 3. Record xigu-fa before/after counts with `scripts/feature-slice-metrics.ts`.
    Do not claim an improvement ratio until the same real acceptance and counting
    rules have been applied to both snapshots.
+
+## Local Vibecoding End-to-End Update (2026-12-08)
+
+- Added framework-agnostic `@supacloud/query` subscriptions (`createProcedureQuerySubscription` / `createProcedureMutationController`), ZModel `generated/slices.ts` compiler emission, SupaCloud Lite Model Bridge (`POST /_supacloud/control/model-tx`) + `createLiteDevHost` + `createPostgresModelDatabase`, Day-2 `app schema-diff`, React/Vue 3/Svelte 5 multi-framework `minimal` + slice UI templates, and 16 local MCP tools (`supacloud mcp serve`).
+- Verified locally via `bun run scripts/run-vibecoding-e2e-benchmark.ts` and `scripts/vibecoding-eval.test.ts`: real HTTP requests against compiled `OrdersController` + `createGeneratedSliceDeps` + SupaCloud Lite PGlite Model Bridge enforced PostgreSQL RLS (`tenantARows: 1`, `tenantBRows: 0`), replayed idempotency receipts, detected stale-version conflicts, persisted `3` `execution_receipts` / `execution_audit` rows, and applied Day-2 `schema-diff` DDL onto live PGlite.
+- Local verification only: hosted production deployment, npm publication, and customer adoption remain separate gates.

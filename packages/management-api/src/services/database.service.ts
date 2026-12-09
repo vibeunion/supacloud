@@ -492,6 +492,7 @@ export class DatabaseService {
       const ecosystemExts = [
         "pg_cron",
         "vector",
+        "pg_trgm",
         "postgis",
         "pg_stat_statements",
         "pgaudit",

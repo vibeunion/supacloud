@@ -1,7 +1,7 @@
 // @supacloud-test-isolate
 import { describe, expect, spyOn, test } from "bun:test";
 import { Elysia } from "elysia";
-import * as media from "../../src/image-service/media";
+import { encodePng } from "../helpers/imgproxy-golden";
 import { projectStorageRoutes, storageRoutes } from "../../src/routes/storage";
 import { StorageService } from "../../src/services/storage.service";
 import { mockBuckets, StorageRLS } from "../../src/services/storage-rls";
@@ -717,9 +717,34 @@ describe("storage management routes", () => {
     expect(response.status).toBe(415);
   });
 
-  test("native PDF metadata and page routes use project auth and the media adapter", async () => {
-    const inspectSpy = spyOn(media, "inspectPdf").mockResolvedValue({ pages: 2 });
-    const renderSpy = spyOn(media, "renderPdfPage").mockResolvedValue(new Uint8Array([137, 80, 78, 71]));
+  test("native PDF metadata and page routes proxy through the image service", async () => {
+    const samplePng = encodePng({
+      width: 2,
+      height: 2,
+      data: new Uint8ClampedArray([255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]),
+    });
+    const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/media/pdf/meta")) {
+        return new Response(JSON.stringify({ pages: 2 }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Image-Engine": "supacloud-image/rust",
+          },
+        });
+      }
+      if (url.includes("/media/pdf/page/2?dpi=120")) {
+        return new Response(samplePng as unknown as BodyInit, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "X-Image-Engine": "supacloud-image/rust",
+          },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
     try {
       const headers = { Authorization: "Bearer dev-master-token", "Content-Type": "application/pdf" };
       const metadata = await request("/v1/storage/proj_1/transform/pdf/meta", {
@@ -728,8 +753,8 @@ describe("storage management routes", () => {
         body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
       });
       expect(metadata.status).toBe(200);
+      expect(metadata.headers.get("x-image-engine")).toBe("supacloud-image/rust");
       expect(await metadata.json()).toEqual({ pages: 2 });
-      expect(inspectSpy).toHaveBeenCalled();
 
       const page = await request("/v1/storage/proj_1/transform/pdf/page/2?dpi=120", {
         method: "POST",
@@ -738,11 +763,10 @@ describe("storage management routes", () => {
       });
       expect(page.status).toBe(200);
       expect(page.headers.get("content-type")).toBe("image/png");
-      expect(new Uint8Array(await page.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]));
-      expect(renderSpy).toHaveBeenCalled();
+      expect(page.headers.get("x-image-engine")).toBe("supacloud-image/rust");
+      expect(new Uint8Array(await page.arrayBuffer())).toEqual(samplePng);
     } finally {
-      inspectSpy.mockRestore();
-      renderSpy.mockRestore();
+      fetcher.mockRestore();
     }
   });
 
@@ -760,6 +784,129 @@ describe("storage management routes", () => {
       body: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
     });
     expect(invalidPage.status).toBe(400);
+  });
+
+  test("native video metadata and first-frame cover routes proxy through the image service", async () => {
+    const samplePng = encodePng({
+      width: 2,
+      height: 2,
+      data: new Uint8ClampedArray([255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255]),
+    });
+    const sampleWebp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x0c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const reqHeaders = new Headers(init?.headers);
+      calls.push({ url, headers: reqHeaders });
+      if (url.endsWith("/media/video/meta")) {
+        return new Response(
+          JSON.stringify({ width: 320, height: 180, duration: 4.5, codec: "h264", format: "mp4" }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Image-Engine": "supacloud-image/rust",
+            },
+          },
+        );
+      }
+      if (url.includes("/media/video/frame")) {
+        const transformPath = reqHeaders.get("x-supacloud-transform-path");
+        if (transformPath?.includes("format(webp)")) {
+          return new Response(sampleWebp as unknown as BodyInit, {
+            status: 200,
+            headers: {
+              "Content-Type": "image/webp",
+              "X-Image-Engine": "supacloud-image/rust",
+            },
+          });
+        }
+        return new Response(samplePng as unknown as BodyInit, {
+          status: 200,
+          headers: {
+            "Content-Type": "image/png",
+            "X-Image-Engine": "supacloud-image/rust",
+          },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+    try {
+      const headers = { Authorization: "Bearer dev-master-token", "Content-Type": "video/mp4" };
+      const metadata = await request("/v1/storage/proj_1/transform/video/meta", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x00, 0x00, 0x00, 0x18]),
+      });
+      expect(metadata.status).toBe(200);
+      expect(metadata.headers.get("x-image-engine")).toBe("supacloud-image/rust");
+      expect(await metadata.json()).toEqual({
+        width: 320,
+        height: 180,
+        duration: 4.5,
+        codec: "h264",
+        format: "mp4",
+      });
+
+      const firstFrame = await request("/v1/storage/proj_1/transform/video/frame", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x00, 0x00, 0x00, 0x18]),
+      });
+      expect(firstFrame.status).toBe(200);
+      expect(firstFrame.headers.get("content-type")).toBe("image/png");
+      expect(new Uint8Array(await firstFrame.arrayBuffer())).toEqual(samplePng);
+      expect(calls.some((c) => c.url.endsWith("/media/video/frame?second=0"))).toBe(true);
+
+      const webpCover = await request("/v1/storage/proj_1/transform/video/frame?second=1.5&width=4&format=webp", {
+        method: "POST",
+        headers,
+        body: new Uint8Array([0x00, 0x00, 0x00, 0x18]),
+      });
+      expect(webpCover.status).toBe(200);
+      expect(webpCover.headers.get("content-type")).toBe("image/webp");
+      const secondCall = calls.find((c) => c.url.includes("second=1.5"));
+      expect(secondCall?.headers.get("x-supacloud-transform-path")).toContain("/4x0/");
+    } finally {
+      fetcher.mockRestore();
+    }
+  });
+
+  test("native video routes reject anonymous, non-video, negative second, and unavailable ffmpeg", async () => {
+    const anonymous = await request("/v1/storage/proj_1/transform/video/meta", {
+      method: "POST",
+      headers: { "Content-Type": "video/mp4" },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(anonymous.status).toBe(401);
+
+    const nonVideo = await request("/v1/storage/proj_1/transform/video/frame", {
+      method: "POST",
+      headers: { Authorization: "Bearer dev-master-token", "Content-Type": "image/png" },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(nonVideo.status).toBe(415);
+
+    const negativeSecond = await request("/v1/storage/proj_1/transform/video/frame?second=-1", {
+      method: "POST",
+      headers: { Authorization: "Bearer dev-master-token", "Content-Type": "video/mp4" },
+      body: new Uint8Array([1, 2, 3]),
+    });
+    expect(negativeSecond.status).toBe(400);
+
+    const fetcher = spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response("Video thumbnails require ffmpeg", { status: 422 });
+    });
+    try {
+      const missingFfmpeg = await request("/v1/storage/proj_1/transform/video/frame", {
+        method: "POST",
+        headers: { Authorization: "Bearer dev-master-token", "Content-Type": "video/mp4" },
+        body: new Uint8Array([1, 2, 3]),
+      });
+      expect(missingFfmpeg.status).toBe(422);
+    } finally {
+      fetcher.mockRestore();
+    }
   });
 
   test("image transforms report a missing source object as 404 and oversized sources as 413", async () => {

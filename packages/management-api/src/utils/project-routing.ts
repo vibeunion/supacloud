@@ -16,8 +16,13 @@ export interface ProjectRoutingConfig {
   postrust_port?: unknown;
   /** Legacy key written before the Postrust rename; kept for upgraded projects. */
   postgrest_port?: unknown;
+  dataplane_port?: unknown;
+  active_data_plane?: unknown;
+  dataplane_shadow?: unknown;
   gotrue_port?: unknown;
 }
+
+export type ActiveDataPlane = "postrust" | "dataplane";
 
 export interface TenantPorts {
   pgrstPort: number;
@@ -68,6 +73,32 @@ export function resolvePostrustPort(
   projectConfig: ProjectRoutingConfig | string | null | undefined,
 ): number | undefined {
   return resolvePostrustPortFromConfig(normalizeProjectRoutingConfig(projectConfig));
+}
+
+export function resolveDataPlanePort(
+  projectConfig: unknown,
+): number | undefined {
+  return pickPort(normalizeProjectRoutingConfig(projectConfig)?.dataplane_port);
+}
+
+export function resolveActiveDataPlane(
+  projectConfig: unknown,
+): ActiveDataPlane {
+  const normalizedConfig = normalizeProjectRoutingConfig(projectConfig);
+  if (normalizedConfig?.active_data_plane === "dataplane" && resolveDataPlanePort(normalizedConfig) !== undefined) {
+    return "dataplane";
+  }
+  return "postrust";
+}
+
+export function resolveTenantDataPlaneRouting(
+  projectConfig: unknown,
+): { activeDataPlane: ActiveDataPlane; dataplanePort?: number } {
+  const dataplanePort = resolveDataPlanePort(projectConfig);
+  const activeDataPlane = resolveActiveDataPlane(projectConfig);
+  return dataplanePort === undefined
+    ? { activeDataPlane }
+    : { activeDataPlane, dataplanePort };
 }
 
 function pickUrlScheme(value: unknown): "http" | "https" | undefined {

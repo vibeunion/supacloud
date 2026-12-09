@@ -54,6 +54,13 @@ export interface WorkerQueueFailureOptions {
   deadLetter?: boolean;
 }
 
+export interface WorkerQueueReleaseOptions {
+  sleepSeconds?: number;
+  sleep_seconds?: number;
+  delayMs?: number;
+  error?: string;
+}
+
 /** Minimal AMQP 0-9-1 channel shape; keeps RabbitMQ optional at package level. */
 export interface RabbitMqChannel {
   prefetch(count: number): Promise<void> | void;
@@ -185,6 +192,14 @@ export interface WorkerQueuePort<
   fail(messageId: string | number, options?: WorkerQueueFailureOptions): TReceipt | Promise<TReceipt>;
 }
 
+export interface GovernedWorkerQueuePort<
+  TMessage extends WorkerQueueMessage = WorkerQueueMessage,
+  TReceipt = unknown,
+> extends WorkerQueuePort<TMessage, TReceipt> {
+  release(messageId: string | number, options?: WorkerQueueReleaseOptions): unknown;
+  getSettings(): Promise<QueueWorkerSettingsLike> | QueueWorkerSettingsLike;
+}
+
 export interface QueueWorkerTransportOptions<
   TMessage extends WorkerQueueMessage,
   TClaim,
@@ -194,6 +209,150 @@ export interface QueueWorkerTransportOptions<
   decodeClaim: (message: TMessage) => TClaim;
   messageId: (claim: TClaim) => string | number;
   receive?: WorkerQueueReceiveOptions;
+  retry?: QueueWorkerRetryPolicy | QueueWorkerRetryPolicySource;
+  governance?: QueueWorkerGovernanceOptions;
+}
+
+export interface QueueWorkerGovernanceOptions {
+  /** Process-local delivery pacing. This is consumer governance, not a distributed producer quota. */
+  rateLimitPerMinute?: number;
+}
+
+export interface QueueWorkerGovernance {
+  readonly retry: GovernedQueueWorkerRetryPolicy;
+  readonly concurrency: number;
+  readonly visibilityTimeoutSec?: number;
+  readonly rateLimitPerMinute?: number;
+}
+
+export interface QueueWorkerSettingsLike {
+  readonly max_attempts?: number;
+  readonly max_in_flight?: number;
+  readonly default_visibility_timeout_sec?: number;
+  readonly rate_limit_per_minute?: number;
+}
+
+export interface QueueWorkerRetryPolicy {
+  /** Total delivery attempts, including the first delivery. */
+  maxAttempts?: number;
+  /** Delay before a retry becomes visible again. Defaults to exponential backoff capped at five minutes. */
+  delaySeconds?: number | ((attempt: number) => number);
+  /** Terminal failures are archived/dead-lettered through the queue's fail operation. */
+  deadLetter?: boolean;
+}
+
+export interface GovernedQueueWorkerRetryPolicy extends QueueWorkerRetryPolicy {
+  readonly maxAttempts: number;
+}
+
+/** Settlement returned when the transport releases a claim for a later retry. */
+export interface QueueWorkerRetrySettlement {
+  readonly outcome: "retry";
+  readonly messageId: string;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly delaySeconds: number;
+  readonly error: string;
+}
+
+export type QueueWorkerSettlement<TReceipt> = TReceipt | QueueWorkerRetrySettlement;
+
+export function isQueueWorkerRetrySettlement(value: unknown): value is QueueWorkerRetrySettlement {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    && (value as { outcome?: unknown }).outcome === "retry";
+}
+
+export type QueueWorkerRetryPolicySource = () =>
+  | QueueWorkerRetryPolicy
+  | { max_attempts?: number; maxAttempts?: number }
+  | Promise<QueueWorkerRetryPolicy | { max_attempts?: number; maxAttempts?: number }>;
+
+type QueuePortWithRelease<TMessage extends WorkerQueueMessage, TReceipt> =
+  WorkerQueuePort<TMessage, TReceipt> & {
+    release?: (messageId: string | number, options?: WorkerQueueReleaseOptions) => unknown;
+    getSettings?: () => Promise<QueueWorkerSettingsLike> | QueueWorkerSettingsLike;
+  };
+
+function governedInteger(value: unknown, min: number, max: number): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max
+    ? value
+    : undefined;
+}
+
+function strictGovernedInteger(value: unknown, min: number, max: number, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  const result = governedInteger(value, min, max);
+  if (result === undefined) throw new TypeError(`Queue worker governance ${name} is invalid`);
+  return result;
+}
+
+/** Converts SupaCloud queue settings into the process-local worker governance contract. */
+export function createQueueWorkerGovernance(settings: QueueWorkerSettingsLike): QueueWorkerGovernance {
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    throw new TypeError("Queue worker governance settings are invalid");
+  }
+  const maxAttempts = strictGovernedInteger(settings.max_attempts, 1, 100, 1, "max_attempts");
+  const concurrency = strictGovernedInteger(settings.max_in_flight, 1, 1000, 1, "max_in_flight");
+  const visibilityTimeoutSec = settings.default_visibility_timeout_sec === undefined
+    ? undefined
+    : strictGovernedInteger(settings.default_visibility_timeout_sec, 1, 1800, 1, "default_visibility_timeout_sec");
+  const rateLimitPerMinute = settings.rate_limit_per_minute === undefined
+    ? undefined
+    : strictGovernedInteger(settings.rate_limit_per_minute, 1, 1_000_000, 1, "rate_limit_per_minute");
+  return Object.freeze({
+    retry: Object.freeze({ maxAttempts, deadLetter: true }),
+    concurrency,
+    ...(visibilityTimeoutSec === undefined ? {} : { visibilityTimeoutSec }),
+    ...(rateLimitPerMinute === undefined ? {} : { rateLimitPerMinute }),
+  });
+}
+
+function retryPolicyValue(value: unknown, key: "maxAttempts" | "max_attempts"): number | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !(key in value)) return undefined;
+  const number = (value as Record<string, unknown>)[key];
+  return typeof number === "number" && Number.isSafeInteger(number) && number >= 1 && number <= 100
+    ? number
+    : undefined;
+}
+
+function retryDelaySeconds(policy: QueueWorkerRetryPolicy, attempt: number): number {
+  const configured = typeof policy.delaySeconds === "function"
+    ? policy.delaySeconds(attempt)
+    : policy.delaySeconds;
+  const fallback = Math.min(300, 2 ** Math.max(0, attempt - 1));
+  const value = configured ?? fallback;
+  if (!Number.isSafeInteger(value) || value < 0 || value > 86_400) {
+    throw new TypeError("Queue worker retry delaySeconds is invalid");
+  }
+  return value;
+}
+
+function retryPolicySourceValue(value: unknown): QueueWorkerRetryPolicy {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("Queue worker retry policy is invalid");
+  }
+  const source = value as QueueWorkerRetryPolicy & { max_attempts?: unknown };
+  const hasCamel = Object.hasOwn(source, "maxAttempts");
+  const hasSnake = Object.hasOwn(source, "max_attempts");
+  const maxAttempts = retryPolicyValue(source, "maxAttempts") ?? retryPolicyValue(source, "max_attempts");
+  if ((hasCamel || hasSnake) && maxAttempts === undefined) {
+    throw new TypeError("Queue worker retry maxAttempts is invalid");
+  }
+  if (Object.hasOwn(source, "delaySeconds")) {
+    const delay = source.delaySeconds;
+    if (typeof delay === "number") retryDelaySeconds({ delaySeconds: delay }, 1);
+    else if (typeof delay !== "function" && delay !== undefined) {
+      throw new TypeError("Queue worker retry delaySeconds is invalid");
+    }
+  }
+  if (Object.hasOwn(source, "deadLetter") && typeof source.deadLetter !== "boolean") {
+    throw new TypeError("Queue worker retry deadLetter is invalid");
+  }
+  return Object.freeze({
+    ...(maxAttempts === undefined ? {} : { maxAttempts }),
+    ...(Object.hasOwn(source, "delaySeconds") ? { delaySeconds: source.delaySeconds } : {}),
+    ...(Object.hasOwn(source, "deadLetter") ? { deadLetter: source.deadLetter } : {}),
+  });
 }
 
 function workerFailureMessage(error: unknown): string {
@@ -204,59 +363,168 @@ function workerFailureMessage(error: unknown): string {
   return (normalized || "Worker job failed").slice(0, 4096);
 }
 
+function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
+  if (milliseconds <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      callback();
+    };
+    const onAbort = () => finish(() => reject(signal.reason ?? new DOMException("Aborted", "AbortError")));
+    const timer = setTimeout(() => finish(resolve), milliseconds);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+}
+
+function createMinuteRateLimiter(
+  rateLimitPerMinute: number | undefined,
+): ((signal: AbortSignal) => Promise<void>) | undefined {
+  if (rateLimitPerMinute === undefined) return undefined;
+  if (!Number.isSafeInteger(rateLimitPerMinute) || rateLimitPerMinute < 1 || rateLimitPerMinute > 1_000_000) {
+    throw new TypeError("Queue worker rateLimitPerMinute is invalid");
+  }
+  const intervalMs = 60_000 / rateLimitPerMinute;
+  let chain: Promise<void> = Promise.resolve();
+  let nextAt = 0;
+  return (signal) => {
+    const turn = chain.then(async () => {
+      signal.throwIfAborted();
+      const waitMs = Math.max(0, nextAt - Date.now());
+      if (waitMs > 0) await abortableDelay(waitMs, signal);
+      signal.throwIfAborted();
+      nextAt = Math.max(Date.now(), nextAt) + intervalMs;
+    });
+    chain = turn.catch(() => undefined);
+    return turn;
+  };
+}
+
 /**
  * Adapts the existing SupaCloud queue client to the worker transport contract.
- * Queue leasing and retry policy remain owned by the queue implementation.
+ * Acknowledgement and terminal failure retain the queue's platform receipt;
+ * retry release is reported as explicit governance evidence instead.
  */
 export function createQueueWorkerTransport<
   TMessage extends WorkerQueueMessage,
   TClaim,
   TReceipt,
->(options: QueueWorkerTransportOptions<TMessage, TClaim, TReceipt>): WorkerTransport<TClaim, TReceipt> {
+>(options: QueueWorkerTransportOptions<TMessage, TClaim, TReceipt>):
+  WorkerTransport<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>> {
   if (!options.queue || typeof options.queue.receive !== "function"
     || typeof options.queue.ack !== "function" || typeof options.queue.fail !== "function"
     || typeof options.decodeClaim !== "function" || typeof options.messageId !== "function") {
     throw new TypeError("Queue worker transport requires queue, decodeClaim and messageId");
   }
   const receiveOptions = options.receive === undefined ? undefined : { ...options.receive };
-  return {
+  const queue = options.queue as QueuePortWithRelease<TMessage, TReceipt>;
+  const messagesById = new Map<string, TMessage>();
+  const throttle = createMinuteRateLimiter(options.governance?.rateLimitPerMinute);
+  let policyPromise: Promise<GovernedQueueWorkerRetryPolicy> | undefined;
+  const resolvePolicy = (): Promise<GovernedQueueWorkerRetryPolicy> => {
+    policyPromise ??= (async () => {
+      const supplied = typeof options.retry === "function" ? await options.retry() : options.retry;
+      const fromSettings = supplied === undefined && typeof queue.getSettings === "function"
+        ? await queue.getSettings()
+        : undefined;
+      const base = fromSettings === undefined ? {} : retryPolicySourceValue(fromSettings);
+      const override = supplied === undefined ? {} : retryPolicySourceValue(supplied);
+      const merged: QueueWorkerRetryPolicy = { ...base, ...override };
+      return Object.freeze({
+        ...merged,
+        maxAttempts: merged.maxAttempts ?? 1,
+      });
+    })();
+    return policyPromise;
+  };
+  const transport: WorkerTransport<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>> = {
     claim: async (signal) => {
+      signal.throwIfAborted();
+      if (throttle) await throttle(signal);
       signal.throwIfAborted();
       const message = await options.queue.receive(receiveOptions);
       signal.throwIfAborted();
-      return message === null ? null : options.decodeClaim(message);
+      if (message === null) return null;
+      const claim = options.decodeClaim(message);
+      messagesById.set(String(options.messageId(claim)), message);
+      return claim;
     },
-    ack: (claim) => options.queue.ack(options.messageId(claim)),
-    fail: (claim, error) => options.queue.fail(options.messageId(claim), {
-      error: workerFailureMessage(error),
-    }),
+    ack: (claim) => {
+      const id = options.messageId(claim);
+      messagesById.delete(String(id));
+      return options.queue.ack(id);
+    },
+    fail: async (claim, error) => {
+      const id = options.messageId(claim);
+      const sourceMessage = messagesById.get(String(id));
+      messagesById.delete(String(id));
+      const policy = await resolvePolicy();
+      const rawAttempt = typeof claim === "object" && claim !== null && "attempt" in claim
+        ? (claim as { attempt?: unknown }).attempt
+        : sourceMessage && typeof sourceMessage === "object" && "read_ct" in sourceMessage
+          ? (sourceMessage as { read_ct?: unknown }).read_ct
+          : undefined;
+      const attempt = typeof rawAttempt === "number" && Number.isSafeInteger(rawAttempt) && rawAttempt >= 1
+        ? rawAttempt
+        : 1;
+      const failure = workerFailureMessage(error);
+      const maxAttempts = policy.maxAttempts;
+      if (attempt < maxAttempts) {
+        if (typeof queue.release !== "function") {
+          throw new TypeError("Queue worker retry requires queue release support");
+        }
+        const delaySeconds = retryDelaySeconds(policy, attempt);
+        await queue.release(id, {
+          sleepSeconds: delaySeconds,
+          error: failure,
+        });
+        return {
+          outcome: "retry",
+          messageId: String(id),
+          attempt,
+          maxAttempts,
+          delaySeconds,
+          error: failure,
+        } satisfies QueueWorkerRetrySettlement;
+      }
+      return options.queue.fail(id, {
+        error: failure,
+        deadLetter: policy.deadLetter ?? true,
+      });
+    },
   };
+  return transport;
 }
 
 /**
  * Queue/task ownership stays in the host adapter. The worker never interprets
- * a receipt and therefore supports platform-specific receipt types unchanged.
+ * an acknowledgement receipt and therefore supports platform-specific receipt
+ * types unchanged. Failure settlements may additionally describe a scheduled retry.
  */
-export interface WorkerTransport<TClaim = WorkerClaim, TReceipt = unknown> {
+export interface WorkerTransport<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt> {
   claim(signal: AbortSignal): Promise<TClaim | null>;
   /** Preferred spelling. */
   ack?: WorkerAcknowledge<TClaim, TReceipt>;
   /** Compatibility spelling for adapters that use the full verb. */
   acknowledge?: WorkerAcknowledge<TClaim, TReceipt>;
-  fail: WorkerFail<TClaim, TReceipt>;
+  fail: WorkerFail<TClaim, TFailure>;
 }
 
-export interface WorkerRunResult<TReceipt> {
+export interface WorkerRunResult<TReceipt, TFailure = TReceipt> {
   claimId: string;
   jobName: string;
   status: "acknowledged" | "failed";
-  receipt: TReceipt;
+  receipt: TReceipt | TFailure;
 }
 
-export interface WorkerOptions<TClaim = WorkerClaim, TReceipt = unknown> {
+export interface WorkerOptions<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt> {
   modules?: readonly CompiledModule[];
   deps?: Record<string, unknown>;
-  transport: WorkerTransport<TClaim, TReceipt>;
+  transport: WorkerTransport<TClaim, TReceipt, TFailure>;
   /** Convert a platform claim into the framework's stable execution shape. */
   mapClaim?: (claim: TClaim) => WorkerClaim;
   /** Build a request-like context for the Job. */
@@ -277,6 +545,26 @@ export interface WorkerOptions<TClaim = WorkerClaim, TReceipt = unknown> {
     services: Record<string, unknown>,
     imported: Record<string, Record<string, unknown>>,
   ) => void | Promise<void>;
+}
+
+export interface GovernedQueueWorkerOptions<
+  TMessage extends WorkerQueueMessage,
+  TClaim,
+  TReceipt,
+> extends Omit<WorkerOptions<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>, "transport" | "concurrency"> {
+  queue: GovernedWorkerQueuePort<TMessage, TReceipt>;
+  decodeClaim: (message: TMessage) => TClaim;
+  messageId: (claim: TClaim) => string | number;
+  receive?: WorkerQueueReceiveOptions;
+  retry?: QueueWorkerRetryPolicy;
+  /** Explicit escape hatch; defaults to the governed queue settings. */
+  concurrency?: number;
+}
+
+export interface GovernedQueueWorker<TClaim, TReceipt> {
+  readonly worker: SupaCloudWorker<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>;
+  readonly transport: WorkerTransport<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>;
+  readonly governance: QueueWorkerGovernance;
 }
 
 export class WorkerRegistrationError extends Error {
@@ -404,14 +692,14 @@ async function destroyServiceValues(services: Record<string, unknown>): Promise<
  * transport. It deliberately does not implement queue leasing, retries, or
  * DLQ policy; those are properties of the platform adapter.
  */
-export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown> {
+export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt> {
   private readonly registry = new Map<string, { module: CompiledModule; job: CompiledJob }>();
   private readonly modules: CompiledModule[] = [];
   private readonly moduleServices = new Map<string, Record<string, unknown>>();
   private readonly deps: Record<string, unknown>;
-  private readonly transport: WorkerTransport<TClaim, TReceipt>;
+  private readonly transport: WorkerTransport<TClaim, TReceipt, TFailure>;
   private readonly mapClaim: (claim: TClaim) => WorkerClaim;
-  private readonly requestContextFactory: NonNullable<WorkerOptions<TClaim, TReceipt>["requestContext"]>;
+  private readonly requestContextFactory: NonNullable<WorkerOptions<TClaim, TReceipt, TFailure>["requestContext"]>;
   private readonly workerId: string;
   private readonly concurrency: number;
   private readonly pollIntervalMs: number;
@@ -421,7 +709,7 @@ export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown> {
   private readonly executor: JobExecutor | undefined;
   private readonly observer: ExecutionObserver | undefined;
   private readonly onError: ((error: unknown) => void | Promise<void>) | undefined;
-  private readonly destroyServices: WorkerOptions<TClaim, TReceipt>["destroyServices"] | undefined;
+  private readonly destroyServices: WorkerOptions<TClaim, TReceipt, TFailure>["destroyServices"] | undefined;
   private stateValue: WorkerState = "idle";
   private claimController: AbortController | undefined;
   private loopPromise: Promise<void> | undefined;
@@ -432,7 +720,7 @@ export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown> {
   private services: Record<string, unknown> = {};
   private imported: Record<string, Record<string, unknown>> = {};
 
-  constructor(options: WorkerOptions<TClaim, TReceipt>) {
+  constructor(options: WorkerOptions<TClaim, TReceipt, TFailure>) {
     if (!options.transport || typeof options.transport.claim !== "function"
       || typeof options.transport.fail !== "function"
       || (typeof options.transport.ack !== "function" && typeof options.transport.acknowledge !== "function")) {
@@ -571,7 +859,7 @@ export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown> {
   }
 
   /** Claim and process one item, primarily useful for deterministic hosts/tests. */
-  async runOnce(): Promise<WorkerRunResult<TReceipt> | null> {
+  async runOnce(): Promise<WorkerRunResult<TReceipt, TFailure> | null> {
     if (this.stateValue !== "running") {
       throw new WorkerRegistrationError("WORKER_NOT_STARTED", "Worker must be started before runOnce");
     }
@@ -585,11 +873,11 @@ export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown> {
   }
 
   /** Process a host-provided claim without performing another claim operation. */
-  async processClaim(rawClaim: TClaim): Promise<WorkerRunResult<TReceipt>> {
+  async processClaim(rawClaim: TClaim): Promise<WorkerRunResult<TReceipt, TFailure>> {
     return this.work.run({ name: "worker.job", kind: "job" }, signal => this.executeClaim(rawClaim, signal));
   }
 
-  private async executeClaim(rawClaim: TClaim, signal: AbortSignal): Promise<WorkerRunResult<TReceipt>> {
+  private async executeClaim(rawClaim: TClaim, signal: AbortSignal): Promise<WorkerRunResult<TReceipt, TFailure>> {
     const claim = safeClaim(this.mapClaim(rawClaim));
     const entry = this.registry.get(claim.jobName);
     const context: WorkerReceiptContext = Object.freeze({
@@ -644,7 +932,7 @@ export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown> {
     claim: WorkerClaim,
     error: unknown,
     context: WorkerReceiptContext,
-  ): Promise<TReceipt> {
+  ): Promise<TFailure> {
     try {
       return await this.transport.fail(rawClaim, error, context);
     } catch {
@@ -729,8 +1017,63 @@ export class SupaCloudWorker<TClaim = WorkerClaim, TReceipt = unknown> {
   }
 }
 
-export function createWorker<TClaim = WorkerClaim, TReceipt = unknown>(
-  options: WorkerOptions<TClaim, TReceipt>,
-): SupaCloudWorker<TClaim, TReceipt> {
+export function createWorker<TClaim = WorkerClaim, TReceipt = unknown, TFailure = TReceipt>(
+  options: WorkerOptions<TClaim, TReceipt, TFailure>,
+): SupaCloudWorker<TClaim, TReceipt, TFailure> {
   return new SupaCloudWorker(options);
+}
+
+/**
+ * Composes the documented SupaCloud queue worker path: management queue settings
+ * become process-local retry, pacing and concurrency governance. This does not
+ * start polling and is not a managed platform worker service.
+ */
+export async function createGovernedQueueWorker<
+  TMessage extends WorkerQueueMessage,
+  TClaim,
+  TReceipt,
+>(options: GovernedQueueWorkerOptions<TMessage, TClaim, TReceipt>):
+  Promise<GovernedQueueWorker<TClaim, TReceipt>> {
+  if (!options.queue || typeof options.queue.release !== "function" || typeof options.queue.getSettings !== "function") {
+    throw new TypeError("Governed queue worker requires queue release and settings support");
+  }
+  const settings = await options.queue.getSettings();
+  const governance = createQueueWorkerGovernance(settings);
+  const retry = options.retry === undefined
+    ? governance.retry
+    : Object.freeze({ ...governance.retry, ...retryPolicySourceValue(options.retry) });
+  const concurrency = options.concurrency ?? governance.concurrency;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 1000) {
+    throw new TypeError("Governed queue worker concurrency is invalid");
+  }
+  const transport = createQueueWorkerTransport<TMessage, TClaim, TReceipt>({
+    queue: options.queue,
+    decodeClaim: options.decodeClaim,
+    messageId: options.messageId,
+    receive: {
+      ...(governance.visibilityTimeoutSec === undefined
+        ? {}
+        : { visibilityTimeoutSec: governance.visibilityTimeoutSec }),
+      ...options.receive,
+    },
+    retry,
+    ...(governance.rateLimitPerMinute === undefined
+      ? {}
+      : { governance: { rateLimitPerMinute: governance.rateLimitPerMinute } }),
+  });
+  const {
+    queue: _queue,
+    decodeClaim: _decodeClaim,
+    messageId: _messageId,
+    receive: _receive,
+    retry: _retry,
+    concurrency: _concurrency,
+    ...workerOptions
+  } = options;
+  const worker = createWorker<TClaim, TReceipt, QueueWorkerSettlement<TReceipt>>({
+    ...workerOptions,
+    concurrency,
+    transport,
+  });
+  return Object.freeze({ worker, transport, governance });
 }

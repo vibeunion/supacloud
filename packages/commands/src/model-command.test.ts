@@ -1,7 +1,13 @@
 import { Type } from "typebox";
 import { expect, test } from "bun:test";
 import type { CommandStore, OperationReference, StoredCommand } from "./store";
-import { defineModelCommand, ModelCommand, type ModelCommandPrincipal } from "./model-command";
+import {
+  createInMemoryModelCommandStore,
+  defineModelCommand,
+  ModelCommand,
+  type ModelCommandExecutionContext,
+  type ModelCommandPrincipal,
+} from "./model-command";
 
 interface OrderDb {
   orders: {
@@ -127,4 +133,69 @@ test("ModelCommand runs aspect pipeline and defineModelCommand provides function
 
   await expect(command.executeUnknown({ tenantId: "t1", actorId: "u1" }, "op-3", { id: "" }))
     .rejects.toMatchObject({ code: "COMMAND_INPUT_INVALID" });
+});
+
+test("createInMemoryModelCommandStore supports increment, skipDuplicates, replay, and atomic rollback", async () => {
+  interface ItemRow extends Record<string, unknown> {
+    readonly id: string;
+    readonly title: string;
+    readonly version: number;
+  }
+  interface ItemDb {
+    readonly item: {
+      createMany(args: { readonly data: readonly Record<string, unknown>[]; readonly skipDuplicates?: boolean }): Promise<{ readonly count: number }>;
+      updateMany(args: { readonly where: Record<string, unknown>; readonly data: Record<string, unknown> }): Promise<{ readonly count: number }>;
+    };
+  }
+  interface ItemTx {
+    readonly db: ItemDb;
+  }
+
+  const CreateOrFailSchema = Type.Object({ id: Type.String({ minLength: 1 }), failAfterWrite: Type.Boolean() }, { additionalProperties: false });
+  const OutSchema = Type.Object({ outcome: Type.Union([Type.Literal("applied"), Type.Literal("duplicate")]) }, { additionalProperties: false });
+
+  class CreateItemCmd extends ModelCommand<typeof CreateOrFailSchema, typeof OutSchema, ItemDb, ModelCommandPrincipal, ItemTx> {
+    readonly name = "items.create";
+    readonly input = CreateOrFailSchema;
+    readonly result = OutSchema;
+    readonly auditEvent = "items.created";
+    override readonly permission = "items:write";
+
+    async run(ctx: ModelCommandExecutionContext<ItemDb, ModelCommandPrincipal>, input: { id: string; failAfterWrite: boolean }) {
+      const inserted = await ctx.db.item.createMany({
+        data: [{ id: input.id, title: "Item " + input.id }],
+        skipDuplicates: true,
+      });
+      if (inserted.count === 0) return { outcome: "duplicate" as const };
+      await ctx.db.item.updateMany({ where: { id: input.id }, data: { version: { increment: 1 } } });
+      if (input.failAfterWrite) {
+        throw new Error("boom inside tx");
+      }
+      return { outcome: "applied" as const };
+    }
+  }
+
+  const mem = createInMemoryModelCommandStore<ItemTx, ItemRow>({
+    model: "item",
+    defaults: { id: "default", title: "", version: 1 },
+  });
+  const cmd = new CreateItemCmd(mem.store, { id: "u1", tenantId: "t1", permissions: ["items:write"] });
+  const identity = { tenantId: "t1", actorId: "u1" };
+
+  // Failed transaction must roll back BOTH row insertion and command receipt
+  await expect(cmd.execute(identity, "op-fail", { id: "i-rollback", failAfterWrite: true }))
+    .rejects.toMatchObject({ code: "COMMAND_OUTCOME_UNKNOWN" });
+  expect(mem.rows()).toEqual([]);
+
+  const ok = await cmd.execute(identity, "op-1", { id: "i-1", failAfterWrite: false });
+  expect(ok.status).toBe("confirmed");
+  expect(mem.rows()).toEqual([{ id: "i-1", title: "Item i-1", version: 2 }]);
+
+  // Replay with same operationId returns stored receipt
+  expect(await cmd.execute(identity, "op-1", { id: "i-1", failAfterWrite: false })).toEqual(ok);
+
+  // skipDuplicates avoids overwriting existing row
+  const dup = await cmd.execute(identity, "op-2", { id: "i-1", failAfterWrite: false });
+  expect(dup).toMatchObject({ status: "confirmed", result: { outcome: "duplicate" } });
+  expect(mem.rows()).toHaveLength(1);
 });

@@ -1,4 +1,12 @@
-export type UnifiedEventKind = "database" | "cron" | "webhook" | "queue" | "workflow";
+export type UnifiedEventKind =
+  | "database"
+  | "cron"
+  | "webhook"
+  | "queue"
+  | "workflow"
+  | "notification"
+  | "media"
+  | "inbound_webhook";
 export type UnifiedEventStatus =
   | "pending"
   | "running"
@@ -132,5 +140,110 @@ export function buildWebhookEventEnvelope(input: {
     },
     audit: { action: "webhook.delivery", actor: null, request_id: null },
     data: input.payload,
+  };
+}
+
+export function buildNotificationEventEnvelope(input: {
+  notificationId: string;
+  projectRef: string;
+  channel: "email" | "sms" | "push";
+  provider: string;
+  status: "succeeded" | "failed" | "queued" | "cancelled";
+  occurredAt: string;
+  attempt?: number;
+  maxAttempts?: number | null;
+  idempotencyKey?: string | null;
+  lastError?: string | null;
+  data: Record<string, unknown>;
+}): UnifiedEventEnvelope {
+  return {
+    schema: "supacloud.event.v1",
+    event_id: input.notificationId,
+    project_ref: input.projectRef,
+    kind: "notification",
+    type: `notification.${input.channel}.${input.status}`,
+    status: input.status,
+    occurred_at: input.occurredAt,
+    source_id: input.notificationId,
+    correlation_id: null,
+    idempotency_key: input.idempotencyKey ?? null,
+    retry: {
+      attempt: input.attempt ?? 1,
+      max_attempts: input.maxAttempts ?? 1,
+      next_attempt_at: null,
+      dead_lettered: false,
+      last_error: input.lastError ?? null,
+    },
+    signature: { version: null, timestamp: null, secret_version: null },
+    audit: { action: `notification.${input.channel}`, actor: input.provider, request_id: input.notificationId },
+    data: { source: `supacloud:notifications:${input.channel}`, ...input.data },
+  };
+}
+
+export function buildMediaEventEnvelope(input: {
+  jobId: string;
+  projectRef: string;
+  status: string;
+  occurredAt: string;
+  attempt?: number;
+  lastError?: string | null;
+  data: Record<string, unknown>;
+}): UnifiedEventEnvelope {
+  return {
+    schema: "supacloud.event.v1",
+    event_id: `media:${input.jobId}`,
+    project_ref: input.projectRef,
+    kind: "media",
+    type: `media.pipeline.${input.status}`,
+    status: input.status,
+    occurred_at: input.occurredAt,
+    source_id: input.jobId,
+    correlation_id: null,
+    idempotency_key: null,
+    retry: {
+      attempt: input.attempt ?? 1,
+      max_attempts: 3,
+      next_attempt_at: null,
+      dead_lettered: false,
+      last_error: input.lastError ?? null,
+    },
+    signature: { version: null, timestamp: null, secret_version: null },
+    audit: { action: "media.pipeline", actor: null, request_id: input.jobId },
+    data: input.data,
+  };
+}
+
+export function buildInboundWebhookEventEnvelope(input: {
+  eventId: string;
+  projectRef: string;
+  provider: string;
+  eventType: string;
+  status: string;
+  occurredAt: string;
+  idempotencyKey?: string | null;
+  lastError?: string | null;
+  data: Record<string, unknown>;
+}): UnifiedEventEnvelope {
+  return {
+    schema: "supacloud.event.v1",
+    event_id: `inbound_webhook:${input.eventId}`,
+    project_ref: input.projectRef,
+    kind: "inbound_webhook",
+    type: `inbound_webhook.${input.provider}.${input.eventType}`,
+    status: input.status,
+    occurred_at: input.occurredAt,
+    source_id: input.eventId,
+    correlation_id: null,
+    idempotency_key: input.idempotencyKey ?? null,
+    retry: {
+      attempt: 1,
+      max_attempts: 1,
+      next_attempt_at: null,
+      dead_lettered: false,
+      last_error: input.lastError ?? null,
+    },
+    signature: { version: "verified", timestamp: null, secret_version: null },
+    audit: { action: `inbound_webhook.${input.provider}`, actor: input.provider, request_id: input.eventId },
+    data: input.data,
   };
 }

@@ -1,14 +1,23 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { PROJECT_REF_PATTERN } from "./tenant-config";
 
+export type PgredisCapabilityScope = "cache" | "ratelimit" | "all";
+
 interface CapabilityClaims {
   v: 1;
   aud: "pgredis-runtime";
-  scope: "cache";
+  scope: PgredisCapabilityScope;
   projectRef: string;
   sub: string;
   iat: number;
   exp: number;
+}
+
+export function hasCapabilityScope(
+  claims: CapabilityClaims,
+  required: "cache" | "ratelimit",
+): boolean {
+  return claims.scope === "all" || claims.scope === required;
 }
 
 export class InvalidCapabilityError extends Error {
@@ -52,10 +61,12 @@ export function verifyPgredisCapability(
   }
   const value = record(claims);
   const now = options.now ?? Date.now();
+  const scope = value.scope;
+  const validScope = scope === "cache" || scope === "ratelimit" || scope === "all";
   if (
     value.v !== 1
     || value.aud !== "pgredis-runtime"
-    || value.scope !== "cache"
+    || !validScope
     || typeof value.projectRef !== "string"
     || !PROJECT_REF_PATTERN.test(value.projectRef)
     || typeof value.sub !== "string"
@@ -72,7 +83,7 @@ export function verifyPgredisCapability(
   return {
     v: 1,
     aud: "pgredis-runtime",
-    scope: "cache",
+    scope,
     projectRef: value.projectRef,
     sub: value.sub,
     iat: value.iat,

@@ -5,6 +5,8 @@ import { sql } from "../db";
 import {
     type ProjectRoutingConfig,
     normalizeProjectRoutingConfig,
+    resolveActiveDataPlane,
+    resolveDataPlanePort,
     resolvePostrustPort,
     resolveProjectApiHosts,
     resolveProjectAuthHost,
@@ -2085,6 +2087,10 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 corsOrigins,
             });
 
+            const activeDataPlane = resolveActiveDataPlane(projectConfig);
+            const dataplanePort = resolveDataPlanePort(projectConfig);
+            const useDataPlane = activeDataPlane === "dataplane" && dataplanePort !== undefined;
+
             const routes = [
                 adminUserDeleteRoute,
                 // Legacy API keys need the same OIDC credential translation as
@@ -2103,8 +2109,12 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 // Loopback only. The tenant process binds 127.0.0.1, and Caddy
                 // on this host is the public gateway. hostIp may be a bridge
                 // address, which would publish the listener again.
-                this.makeRoute({ id: caddyRouteId(projectRef, "rest"), hosts, path: "/rest/v1*", upstream: `127.0.0.1:${pgrstPort}`, projectRef, stripPrefix: "/rest/v1", rewriteColumns: true, corsOrigins, encodeResponses: true }),
-                this.makeRoute({ id: caddyRouteId(projectRef, "graphql"), hosts, path: "/graphql/v1*", upstream: `127.0.0.1:${pgrstPort}`, projectRef, rewriteUri: POSTRUST_GRAPHQL_UPSTREAM_URI, corsOrigins, encodeResponses: true }),
+                useDataPlane
+                    ? this.makeRoute({ id: caddyRouteId(projectRef, "rest"), hosts, path: "/rest/v1*", upstream: `127.0.0.1:${dataplanePort}`, projectRef, corsOrigins, encodeResponses: true })
+                    : this.makeRoute({ id: caddyRouteId(projectRef, "rest"), hosts, path: "/rest/v1*", upstream: `127.0.0.1:${pgrstPort}`, projectRef, stripPrefix: "/rest/v1", rewriteColumns: true, corsOrigins, encodeResponses: true }),
+                useDataPlane
+                    ? this.makeRoute({ id: caddyRouteId(projectRef, "graphql"), hosts, path: "/graphql/v1*", upstream: `127.0.0.1:${dataplanePort}`, projectRef, corsOrigins, encodeResponses: true })
+                    : this.makeRoute({ id: caddyRouteId(projectRef, "graphql"), hosts, path: "/graphql/v1*", upstream: `127.0.0.1:${pgrstPort}`, projectRef, rewriteUri: POSTRUST_GRAPHQL_UPSTREAM_URI, corsOrigins, encodeResponses: true }),
                 this.makeRoute({
                     id: caddyRouteId(projectRef, "auth"),
                     hosts,

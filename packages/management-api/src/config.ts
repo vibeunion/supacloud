@@ -116,7 +116,7 @@ export interface Config {
   edgeFunctionsDir: string;
   logsEnabled: boolean;
   logCollectorJournalEnabled: boolean;
-  logCollectorEngine: "internal" | "vector";
+  logCollectorEngine: "internal";
   victoriaLogsUrl: string;
   logCollectorStateDir: string;
   homePath: string;
@@ -152,6 +152,12 @@ export interface Config {
   pgrstPortBase: number;
   dataPlaneEnabled: boolean;
   dataPlaneRuntimeDir: string;
+  dataPlanePortBase: number;
+  dataPlaneDbPool: number;
+  dataPlaneMemoryMax: string;
+  dataPlaneCpuWeight: number;
+  dataPlaneEntrypoint: string;
+  dataPlaneBunBin: string;
   gotruePortBase: number;
   /** Optional project ref that exclusively owns the local GoTrue runtime. */
   authRuntimeOwnerRef: string;
@@ -197,6 +203,11 @@ export interface Config {
   restProxyTimeoutMs: number;
   secretsEncryptionKey: string;
   legacySecretsEncryptionKey: string;
+  kmsProvider: "local" | "external-http";
+  kmsEndpoint: string;
+  kmsToken: string;
+  kmsKeyId: string;
+  kmsAllowPrivateEndpoint: boolean;
   supaoauthBffSigningSecret: string;
   caddyTlsBlockedDomains: string[];
   /** TLS certificate issuer for on-demand Caddy certificates. */
@@ -204,6 +215,7 @@ export interface Config {
   hostedAuthPageEnabled: boolean;
   hostedAuthPageHost: string;
   hostedAuthPageRoot: string;
+  platformCapabilitySecret: string;
 }
 
 function getEnv(key: string, defaultValue = ""): string {
@@ -361,7 +373,7 @@ export const config: Config = {
   edgeFunctionsDir: getEnv("EDGE_FUNCTIONS_DIR", "/opt/supacloud/functions"),
   logsEnabled: getEnv("SUPACLOUD_LOGS_ENABLED", "true") === "true",
   logCollectorJournalEnabled: getEnv("SUPACLOUD_LOG_COLLECTOR_JOURNAL_ENABLED", "true") === "true",
-  logCollectorEngine: (getEnv("SUPACLOUD_LOG_COLLECTOR_ENGINE", "internal") === "vector" ? "vector" : "internal") as "internal" | "vector",
+  logCollectorEngine: "internal" as const,
   victoriaLogsUrl: getEnv("VICTORIALOGS_URL", "http://127.0.0.1:9428"),
   logCollectorStateDir: getEnv("SUPACLOUD_LOG_COLLECTOR_STATE_DIR", "/var/lib/supacloud/log-collector"),
   homePath: getEnv("HOME", "/root"),
@@ -403,6 +415,12 @@ export const config: Config = {
   pgrstPortBase: Number(getEnv("PGRST_PORT_BASE", "3100")),
   dataPlaneEnabled: getEnv("DATA_PLANE_ENABLED", "false").trim().toLowerCase() === "true",
   dataPlaneRuntimeDir: getEnv("DATA_PLANE_RUNTIME_DIR", "/etc/supacloud/dataplane"),
+  dataPlanePortBase: Number(getEnv("DATA_PLANE_PORT_BASE", "3400")),
+  dataPlaneDbPool: Number(getEnv("DATA_PLANE_DB_POOL", String(Number(getPostrustEnv("POSTRUST_DB_POOL", "3"))))),
+  dataPlaneMemoryMax: getEnv("DATA_PLANE_MEMORY_MAX", "512M"),
+  dataPlaneCpuWeight: Number(getEnv("DATA_PLANE_CPU_WEIGHT", "40")),
+  dataPlaneEntrypoint: getEnv("DATA_PLANE_ENTRYPOINT", "/usr/local/libexec/supacloud/dataplane-main.js"),
+  dataPlaneBunBin: getEnv("DATA_PLANE_BUN_BIN", "/usr/local/bin/bun"),
   gotruePortBase: Number(getEnv("GOTRUE_PORT_BASE", "3200")),
   authRuntimeOwnerRef: getEnv("SUPACLOUD_AUTH_RUNTIME_OWNER_REF", "").trim(),
   portRange: getEnv("PORT_RANGE", "3100-3299"),
@@ -461,6 +479,11 @@ export const config: Config = {
       : "",
   ),
   legacySecretsEncryptionKey: getEnv("LEGACY_SECRETS_ENCRYPTION_KEY"),
+  kmsProvider: (getEnv("SUPACLOUD_KMS_PROVIDER", "local").trim() === "external-http" ? "external-http" : "local") as "local" | "external-http",
+  kmsEndpoint: getEnv("SUPACLOUD_KMS_ENDPOINT", "").trim(),
+  kmsToken: getEnv("SUPACLOUD_KMS_TOKEN", ""),
+  kmsKeyId: getEnv("SUPACLOUD_KMS_KEY_ID", "supacloud-master-v1").trim() || "supacloud-master-v1",
+  kmsAllowPrivateEndpoint: getEnv("SUPACLOUD_KMS_ALLOW_PRIVATE", "false") === "true",
   supaoauthBffSigningSecret: getEnv(
     "SUPAOAUTH_BFF_SIGNING_SECRET",
     process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
@@ -476,6 +499,21 @@ export const config: Config = {
   hostedAuthPageEnabled: getEnv("HOSTED_AUTH_PAGE_ENABLED", getEnv("SUPAUTH_HOSTED_LOGIN_ENABLED", "false")) === "true",
   hostedAuthPageHost: getEnv("HOSTED_AUTH_PAGE_HOST", getEnv("SUPAUTH_HOSTED_LOGIN_HOST", "")),
   hostedAuthPageRoot: getEnv("HOSTED_AUTH_PAGE_ROOT", getEnv("SUPAUTH_HOSTED_LOGIN_PAGE_ROOT", "")),
+  platformCapabilitySecret: getEnv(
+    "SUPACLOUD_PLATFORM_CAPABILITY_SECRET",
+    getEnv(
+      "PLATFORM_CAPABILITY_SECRET",
+      getEnv(
+        "EDGE_RUNTIME_MASTER_KEY",
+        getEnv(
+          "MASTER_TOKEN",
+          process.env.NODE_ENV === "test" || process.env["BUN_ENV"] === "test"
+            ? "dev-master-token"
+            : "",
+        ),
+      ),
+    ),
+  ),
 };
 
 function validateConfig() {

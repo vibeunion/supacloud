@@ -86,8 +86,28 @@ type WorkerQueuePortShape<TMessage, TReceipt> = {
     deadLetter?: boolean;
   }): TReceipt | Promise<TReceipt>;
 };
+type GovernedWorkerQueuePortShape<TMessage, TReceipt> = WorkerQueuePortShape<TMessage, TReceipt> & {
+  release(messageId: string | number, options?: {
+    sleepSeconds?: number;
+    sleep_seconds?: number;
+    delayMs?: number;
+    error?: string;
+  }): unknown;
+  getSettings(): Promise<{
+    max_attempts: number;
+    max_in_flight: number;
+    default_visibility_timeout_sec: number;
+    rate_limit_per_minute: number;
+  }>;
+};
 type QueueWorkerPortContract = Assert<
   ReturnType<typeof client.queue> extends WorkerQueuePortShape<
+    SupaCloudQueueMessage,
+    SupaCloudQueueMutationResult
+  > ? true : false
+>;
+type GovernedQueueWorkerPortContract = Assert<
+  ReturnType<typeof client.queue> extends GovernedWorkerQueuePortShape<
     SupaCloudQueueMessage,
     SupaCloudQueueMutationResult
   > ? true : false

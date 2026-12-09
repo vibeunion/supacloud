@@ -217,3 +217,34 @@ export async function handleEmbeddingRequest(
     },
   };
 }
+
+export async function generateEmbeddingsForTexts(
+  texts: string[],
+  settings: EmbeddingSettings,
+  fetchImpl: typeof safeOutboundFetch = safeOutboundFetch,
+): Promise<{ ok: true; embeddings: number[][]; model: string } | { ok: false; error: string; status: number }> {
+  if (texts.length === 0) {
+    return { ok: true, embeddings: [], model: settings.embeddingModel.trim() };
+  }
+  const embeddings: number[][] = [];
+  for (let offset = 0; offset < texts.length; offset += MAX_EMBEDDING_INPUTS) {
+    const batch = texts.slice(offset, offset + MAX_EMBEDDING_INPUTS);
+    const result = await handleEmbeddingRequest(
+      settings,
+      { input: batch, model: settings.embeddingModel.trim() },
+      fetchImpl,
+    );
+    if (result.status !== 200) {
+      const errBody = result.body as { error?: { message?: string } };
+      return {
+        ok: false,
+        status: result.status,
+        error: errBody?.error?.message ?? "Embedding generation failed",
+      };
+    }
+    const payload = result.body as { data?: Array<{ embedding: number[] }> };
+    const batchEmbeddings = Array.isArray(payload.data) ? payload.data.map((item) => item.embedding) : [];
+    embeddings.push(...batchEmbeddings);
+  }
+  return { ok: true, embeddings, model: settings.embeddingModel.trim() };
+}

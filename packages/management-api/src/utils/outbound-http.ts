@@ -59,7 +59,19 @@ export function isBlockedOutboundAddress(address: string): boolean {
   return true;
 }
 
-export function validateOutboundHttpUrl(urlValue: string): { ok: true; url: string } | { ok: false; error: string } {
+function isAlternateNumericHostLiteral(hostname: string): boolean {
+  if (!hostname || hostname.includes(":")) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return false;
+  if (hostname.startsWith("0x") && /^0x[0-9a-f]+$/.test(hostname)) return true;
+  if (/^\d+$/.test(hostname)) return true;
+  if (/^0[0-7]*(\.0?[0-7]+){1,3}$/.test(hostname)) return true;
+  return false;
+}
+
+export function validateOutboundHttpUrl(
+  urlValue: string,
+  options: { allowPrivateAddresses?: boolean } = {},
+): { ok: true; url: string } | { ok: false; error: string } {
   let url: URL;
   try {
     url = new URL(urlValue.trim());
@@ -68,30 +80,50 @@ export function validateOutboundHttpUrl(urlValue: string): { ok: true; url: stri
   }
   if (!["http:", "https:"].includes(url.protocol)) return { ok: false, error: "url must be a valid HTTP(S) URL" };
   const hostname = normalizedHostname(url.hostname).toLowerCase();
-  if (!hostname || BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost")) {
+  if (!hostname || isAlternateNumericHostLiteral(hostname)) {
     return { ok: false, error: "url host is not allowed" };
   }
-  if (isIP(hostname) && isBlockedOutboundAddress(hostname)) {
-    return { ok: false, error: "url host must not resolve to a private or local address" };
+  if (!options.allowPrivateAddresses) {
+    if (BLOCKED_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost")) {
+      return { ok: false, error: "url host is not allowed" };
+    }
+    if (isIP(hostname) && isBlockedOutboundAddress(hostname)) {
+      return { ok: false, error: "url host must not resolve to a private or local address" };
+    }
   }
   return { ok: true, url: url.toString() };
 }
 
-async function resolveTarget(urlValue: string): Promise<ResolvedTarget> {
-  const validated = validateOutboundHttpUrl(urlValue);
+export type OutboundTargetCheck = (
+  url: URL,
+  addresses: Array<{ address: string; family: 4 | 6 }>,
+) => void;
+
+async function resolveTarget(
+  urlValue: string,
+  options: { allowPrivateAddresses?: boolean; policyCheck?: OutboundTargetCheck } = {},
+): Promise<ResolvedTarget> {
+  const validated = validateOutboundHttpUrl(urlValue, { allowPrivateAddresses: options.allowPrivateAddresses });
   if (!validated.ok) throw new Error(validated.error);
   const url = new URL(validated.url);
   const hostname = normalizedHostname(url.hostname);
   const literalFamily = isIP(hostname);
   const candidates = literalFamily
-    ? [{ address: hostname, family: literalFamily }]
-    : await lookup(hostname, { all: true, verbatim: true });
-  if (candidates.length === 0 || candidates.some(({ address }) => isBlockedOutboundAddress(address))) {
+    ? [{ address: hostname, family: literalFamily as 4 | 6 }]
+    : (await lookup(hostname, { all: true, verbatim: true })).map((entry) => ({
+      address: entry.address,
+      family: entry.family as 4 | 6,
+    }));
+  if (
+    candidates.length === 0
+    || (!options.allowPrivateAddresses && candidates.some(({ address }) => isBlockedOutboundAddress(address)))
+  ) {
     throw new Error("url host must not resolve to a private or local address");
   }
+  options.policyCheck?.(url, candidates);
   const selected = candidates[0];
   if (selected === undefined) throw new Error("url host resolution returned no address");
-  return { url, hostname, address: selected.address, family: selected.family as 4 | 6 };
+  return { url, hostname, address: selected.address, family: selected.family };
 }
 
 function responseHeaders(headers: Record<string, string | string[] | undefined>): Headers {
@@ -183,13 +215,20 @@ function outboundBody(body: BodyInit | null | undefined): string | Uint8Array | 
   throw new TypeError("safeOutboundFetch supports string or Uint8Array request bodies");
 }
 
-export async function safeOutboundFetch(
-  urlValue: string,
-  init: RequestInit = {},
-  options: { maxResponseBytes?: number } = {},
+export type SafeOutboundFetchOptions = {
+  maxResponseBytes?: number;
+  maxRedirects?: number;
+  timeoutMs?: number;
+  allowPrivateAddresses?: boolean;
+  policyCheck?: OutboundTargetCheck;
+};
+
+function sendPinnedRequest(
+  target: ResolvedTarget,
+  init: RequestInit,
+  maxResponseBytes: number,
+  signal: AbortSignal | undefined,
 ): Promise<Response> {
-  const maxResponseBytes = options.maxResponseBytes ?? MAX_OUTBOUND_RESPONSE_BYTES;
-  const target = await resolveTarget(urlValue);
   const request = target.url.protocol === "https:" ? httpsRequest : httpRequest;
   const body = outboundBody(init.body);
   return new Promise<Response>((resolve, reject) => {
@@ -197,10 +236,45 @@ export async function safeOutboundFetch(
       responseFromIncoming(incoming, maxResponseBytes).then(resolve, reject);
     });
     outbound.on("error", reject);
-    init.signal?.addEventListener("abort", () => outbound.destroy(init.signal?.reason), { once: true });
+    signal?.addEventListener("abort", () => outbound.destroy(signal.reason), { once: true });
     if (body !== undefined) outbound.write(body);
     outbound.end();
   });
+}
+
+export async function safeOutboundFetch(
+  urlValue: string,
+  init: RequestInit = {},
+  options: SafeOutboundFetchOptions = {},
+): Promise<Response> {
+  const maxResponseBytes = options.maxResponseBytes ?? MAX_OUTBOUND_RESPONSE_BYTES;
+  const maxRedirects = init.redirect === "manual" ? 0 : (options.maxRedirects ?? 0);
+  const signal = options.timeoutMs !== undefined
+    ? (init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(options.timeoutMs)]) : AbortSignal.timeout(options.timeoutMs))
+    : init.signal ?? undefined;
+
+  let currentUrl = urlValue;
+  let currentInit = init;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const target = await resolveTarget(currentUrl, {
+      allowPrivateAddresses: options.allowPrivateAddresses,
+      policyCheck: options.policyCheck,
+    });
+    const response = await sendPinnedRequest(target, currentInit, maxResponseBytes, signal);
+    if (hop < maxRedirects && response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) {
+        return response;
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      if (response.status === 303 && currentInit.method && currentInit.method.toUpperCase() !== "HEAD") {
+        currentInit = { ...currentInit, method: "GET", body: undefined };
+      }
+      continue;
+    }
+    return response;
+  }
+  throw new Error(`outbound request exceeded ${maxRedirects} redirects`);
 }
 
 export async function isOutboundUrlSafe(urlValue: string): Promise<boolean> {

@@ -1,0 +1,23 @@
+pub mod animation;
+pub mod config;
+pub mod detections;
+pub mod engine;
+pub mod error;
+pub mod imgproxy;
+pub mod info_meta;
+pub mod media;
+pub mod metadata;
+pub mod parser;
+pub mod server;
+pub mod types;
+pub mod watermark;
+
+#[cfg(feature = "onnx")]
+pub const VERSION_BANNER: &str = concat!(
+    "supacloud-image ",
+    env!("CARGO_PKG_VERSION"),
+    " (rust+onnx)"
+);
+
+#[cfg(not(feature = "onnx"))]
+pub const VERSION_BANNER: &str = concat!("supacloud-image ", env!("CARGO_PKG_VERSION"), " (rust)");

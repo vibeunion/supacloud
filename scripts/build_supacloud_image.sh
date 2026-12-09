@@ -2,125 +2,110 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-API_DIR="${SCRIPT_DIR}/packages/management-api"
+CRATE_DIR="${SCRIPT_DIR}/crates/image-gateway"
 OUT_DIR="${OUT_DIR:-${SCRIPT_DIR}/dist}"
 
 mkdir -p "$OUT_DIR"
 
-if ! command -v bun >/dev/null 2>&1; then
-    echo "bun is required to build supacloud-image. Install it from https://bun.sh" >&2
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "cargo is required to build supacloud-image. Install Rust from https://rustup.rs" >&2
     exit 1
 fi
 
 TARGET="${SUPACLOUD_IMAGE_TARGET:-}"
-OUTFILE="${SUPACLOUD_IMAGE_OUTFILE:-supacloud-image}"
+EXPLICIT_OUTFILE="${SUPACLOUD_IMAGE_OUTFILE:-}"
+BUILD_ONNX=false
+BUILD_ALL=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --target=*) TARGET="${1#*=}" ;;
         --target)
             [[ $# -ge 2 ]] || {
-                echo "--target requires a Bun target such as bun-linux-x64" >&2
+                echo "--target requires a Rust target triple (or legacy bun-* target)" >&2
                 exit 2
             }
             TARGET="$2"
             shift
             ;;
-        --outfile=*) OUTFILE="${1#*=}" ;;
+        --outfile=*) EXPLICIT_OUTFILE="${1#*=}" ;;
         --outfile)
             [[ $# -ge 2 ]] || {
                 echo "--outfile requires a file name" >&2
                 exit 2
             }
-            OUTFILE="$2"
+            EXPLICIT_OUTFILE="$2"
             shift
             ;;
+        --onnx)
+            BUILD_ONNX=true
+            ;;
+        --all)
+            BUILD_ALL=true
+            ;;
         *)
-            echo "Usage: $0 [--target bun-linux-x64] [--outfile supacloud-image]" >&2
+            echo "Usage: $0 [--target <triple>] [--outfile supacloud-image] [--onnx|--all]" >&2
             exit 2
             ;;
     esac
     shift
 done
 
-if [[ -z "$TARGET" ]]; then
-    case "$(uname -s)/$(uname -m)" in
-        Linux/x86_64|Linux/amd64) TARGET="bun-linux-x64" ;;
-        Linux/aarch64|Linux/arm64) TARGET="bun-linux-arm64" ;;
-        Darwin/arm64) TARGET="bun-darwin-arm64" ;;
-        Darwin/x86_64) TARGET="bun-darwin-x64" ;;
-        *)
-            echo "Unsupported build host: $(uname -s)/$(uname -m). Pass --target explicitly." >&2
-            exit 1
-            ;;
-    esac
-fi
-
 case "$TARGET" in
-    bun-linux-x64)
-        INSTALL_OS="linux"
-        INSTALL_CPU="x64"
-        INSTALL_LIBC="glibc"
-        NATIVE_PACKAGE="@napi-rs/image-linux-x64-gnu"
-        CANVAS_PACKAGE="@napi-rs/canvas-linux-x64-gnu"
-        ;;
-    bun-linux-arm64)
-        INSTALL_OS="linux"
-        INSTALL_CPU="arm64"
-        INSTALL_LIBC="glibc"
-        NATIVE_PACKAGE="@napi-rs/image-linux-arm64-gnu"
-        CANVAS_PACKAGE="@napi-rs/canvas-linux-arm64-gnu"
-        ;;
-    bun-linux-x64-musl)
-        INSTALL_OS="linux"
-        INSTALL_CPU="x64"
-        INSTALL_LIBC="musl"
-        NATIVE_PACKAGE="@napi-rs/image-linux-x64-musl"
-        CANVAS_PACKAGE="@napi-rs/canvas-linux-x64-musl"
-        ;;
-    bun-linux-arm64-musl)
-        INSTALL_OS="linux"
-        INSTALL_CPU="arm64"
-        INSTALL_LIBC="musl"
-        NATIVE_PACKAGE="@napi-rs/image-linux-arm64-musl"
-        CANVAS_PACKAGE="@napi-rs/canvas-linux-arm64-musl"
-        ;;
-    bun-darwin-x64)
-        INSTALL_OS="darwin"
-        INSTALL_CPU="x64"
-        INSTALL_LIBC=""
-        NATIVE_PACKAGE="@napi-rs/image-darwin-x64"
-        CANVAS_PACKAGE="@napi-rs/canvas-darwin-x64"
-        ;;
-    bun-darwin-arm64)
-        INSTALL_OS="darwin"
-        INSTALL_CPU="arm64"
-        INSTALL_LIBC=""
-        NATIVE_PACKAGE="@napi-rs/image-darwin-arm64"
-        CANVAS_PACKAGE="@napi-rs/canvas-darwin-arm64"
-        ;;
-    *)
-        echo "Unsupported image target: $TARGET" >&2
-        exit 1
-        ;;
+    bun-linux-x64) TARGET="x86_64-unknown-linux-gnu" ;;
+    bun-linux-arm64) TARGET="aarch64-unknown-linux-gnu" ;;
+    bun-linux-x64-musl) TARGET="x86_64-unknown-linux-musl" ;;
+    bun-linux-arm64-musl) TARGET="aarch64-unknown-linux-musl" ;;
+    bun-darwin-x64) TARGET="x86_64-apple-darwin" ;;
+    bun-darwin-arm64) TARGET="aarch64-apple-darwin" ;;
 esac
 
-if [[ ! -d "${API_DIR}/node_modules/${NATIVE_PACKAGE}" ||
-      ! -d "${API_DIR}/node_modules/${CANVAS_PACKAGE}" ]]; then
-    install_args=(install --frozen-lockfile --os "$INSTALL_OS" --cpu "$INSTALL_CPU")
-    if [[ -n "$INSTALL_LIBC" ]]; then
-        install_args+=(--libc "$INSTALL_LIBC")
+build_variant() {
+    local variant="$1"
+    local outfile="$2"
+    local -a extra_args=()
+    if [[ "$variant" == "onnx" ]]; then
+        extra_args+=(--features onnx)
     fi
-    (cd "$API_DIR" && bun "${install_args[@]}" 2>/dev/null) ||
-        (cd "$API_DIR" && bun "${install_args[@]}")
+
+    echo "=> Building ${outfile} (release, variant=${variant})..."
+    local target_bin
+    if [[ -n "$TARGET" ]]; then
+        cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --target "$TARGET" ${extra_args[@]+"${extra_args[@]}"}
+        target_bin="${CRATE_DIR}/target/${TARGET}/release/supacloud-image"
+    else
+        cargo build --release --locked --manifest-path "${CRATE_DIR}/Cargo.toml" ${extra_args[@]+"${extra_args[@]}"}
+        target_bin="${CRATE_DIR}/target/release/supacloud-image"
+    fi
+
+    if [[ ! -f "$target_bin" ]]; then
+        echo "Build output not found at ${target_bin}" >&2
+        exit 1
+    fi
+
+    local dest_bin="${OUT_DIR}/${outfile}"
+    install -m 0755 "$target_bin" "$dest_bin"
+    echo "=> Successfully built: ${dest_bin}"
+    BUILT_FILES+=("$outfile")
+}
+
+BUILT_FILES=()
+if [[ "$BUILD_ALL" == true ]]; then
+    std_out="${EXPLICIT_OUTFILE:-supacloud-image}"
+    onnx_out="${std_out/supacloud-image/supacloud-image-onnx}"
+    if [[ "$onnx_out" == "$std_out" ]]; then
+        onnx_out="${std_out}-onnx"
+    fi
+    build_variant "standard" "$std_out"
+    build_variant "onnx" "$onnx_out"
+elif [[ "$BUILD_ONNX" == true ]]; then
+    build_variant "onnx" "${EXPLICIT_OUTFILE:-supacloud-image-onnx}"
+else
+    build_variant "standard" "${EXPLICIT_OUTFILE:-supacloud-image}"
 fi
 
-echo "=> Building supacloud-image (${TARGET})..."
-(cd "$API_DIR" && bun build src/image-service/main.ts --compile --target="$TARGET" --outfile="${OUT_DIR}/${OUTFILE}")
-
-DEST_BIN="${OUT_DIR}/${OUTFILE}"
-if [[ ! -x "$DEST_BIN" ]]; then
-    echo "Build output not found at ${DEST_BIN}" >&2
-    exit 1
+if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$OUT_DIR" && sha256sum "${BUILT_FILES[@]}" > SHA256SUMS.image)
+elif command -v shasum >/dev/null 2>&1; then
+    (cd "$OUT_DIR" && shasum -a 256 "${BUILT_FILES[@]}" > SHA256SUMS.image)
 fi
-echo "=> Successfully built: ${DEST_BIN}"

@@ -9,6 +9,7 @@ BEGIN
     'pg_cron',
     'pgaudit',
     'vector',
+    'pg_trgm',
     'postgis',
     'hypopg',
     'index_advisor',

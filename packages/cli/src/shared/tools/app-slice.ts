@@ -8,9 +8,26 @@ import {
     generateTypedCommandTxFromCatalog,
     type DataCatalogDocument,
 } from "@supacloud/compiler";
+import {
+    type FrontendFramework,
+    type SliceIncomingRelationSpec,
+    type SliceOutgoingRelationSpec,
+    type SliceUiFieldSpec,
+    buildSliceUiFile,
+    detectProjectFrontendFramework,
+    resolveFrontendFramework,
+} from "./app-frontend-templates";
 
-export const SLICE_OPERATIONS = ["list", "detail", "create", "approve"] as const;
+export const DEFAULT_SLICE_OPERATIONS = ["list", "detail", "create", "approve"] as const;
+export const SLICE_OPERATIONS = ["list", "detail", "create", "update", "delete", "approve"] as const;
 export type SliceOperation = (typeof SLICE_OPERATIONS)[number];
+
+export interface ModelForeignKeySpec {
+    readonly columns: readonly string[];
+    readonly refSchema: string;
+    readonly refTable: string;
+    readonly refColumns: readonly string[];
+}
 
 export interface SliceGeneratorInput {
     readonly root: string;
@@ -23,6 +40,9 @@ export interface SliceGeneratorInput {
     readonly readPermission?: string;
     readonly rpc?: string;
     readonly ops?: readonly SliceOperation[];
+    readonly frontend?: FrontendFramework;
+    readonly storageBucket?: string;
+    readonly withRelations?: boolean;
 }
 
 export interface SliceScaffoldWrite {
@@ -33,19 +53,24 @@ export interface SliceScaffoldWrite {
 
 export interface SliceScaffoldResult {
     readonly slug: string;
+    readonly className: string;
     readonly modelName: string;
+    readonly modelSchema: string;
+    readonly modelTable: string;
     readonly modulePath: string;
     readonly moduleSymbol: string;
     readonly files: readonly SliceScaffoldWrite[];
     readonly migrationCandidatePath: string;
+    readonly frontendPanelPath?: string;
     readonly ops: readonly SliceOperation[];
     readonly modelFields: readonly string[];
+    readonly storageBucket?: string;
 }
 
 type CatalogModel = DataCatalogDocument["models"][number];
 type CatalogField = CatalogModel["fields"][number];
 
-const SYSTEM_CREATE_EXCLUDED = new Set([
+export const SYSTEM_CREATE_EXCLUDED = new Set([
     "tenantId",
     "tenant_id",
     "ownerId",
@@ -61,7 +86,7 @@ const SYSTEM_CREATE_EXCLUDED = new Set([
     "deleted_at",
 ]);
 
-function pascalCase(value: string): string {
+export function pascalCase(value: string): string {
     return value
         .split(/[^A-Za-z0-9]+/)
         .filter(Boolean)
@@ -69,12 +94,12 @@ function pascalCase(value: string): string {
         .join("");
 }
 
-function camelCase(value: string): string {
+export function camelCase(value: string): string {
     const p = pascalCase(value);
     return p ? p.charAt(0).toLowerCase() + p.slice(1) : "";
 }
 
-function upperSnake(value: string): string {
+export function upperSnake(value: string): string {
     return value
         .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
         .replace(/[^A-Za-z0-9]+/g, "_")
@@ -100,7 +125,7 @@ export function pluralizeModelSlug(modelName: string): string {
 
 export function parseSliceOperations(raw?: string): SliceOperation[] {
     if (raw === undefined || raw.trim() === "") {
-        return [...SLICE_OPERATIONS];
+        return [...DEFAULT_SLICE_OPERATIONS];
     }
     const allowed = new Set<string>(SLICE_OPERATIONS);
     const parsed: SliceOperation[] = [];
@@ -121,7 +146,7 @@ export function parseSliceOperations(raw?: string): SliceOperation[] {
     return parsed;
 }
 
-function safeRelativeInsideRoot(root: string, relPath: string, label: string): { abs: string; rel: string } {
+export function safeRelativeInsideRoot(root: string, relPath: string, label: string): { abs: string; rel: string } {
     const normalizedRoot = resolve(root);
     const abs = resolve(normalizedRoot, relPath);
     const rel = relative(normalizedRoot, abs).replaceAll("\\", "/");
@@ -131,7 +156,7 @@ function safeRelativeInsideRoot(root: string, relPath: string, label: string): {
     return { abs, rel };
 }
 
-function sqlTypeForField(field: CatalogField): string {
+export function sqlTypeForField(field: CatalogField): string {
     if (field.kind === "enum") return "text";
     switch (field.typeName) {
         case "Int":
@@ -155,7 +180,7 @@ function sqlTypeForField(field: CatalogField): string {
     }
 }
 
-function defaultLiteralForField(field: CatalogField, enumValues: ReadonlyMap<string, readonly string[]>): string {
+export function defaultLiteralForField(field: CatalogField, enumValues: ReadonlyMap<string, readonly string[]>): string {
     if (field.optional) return "null";
     if (field.array) return "[]";
     if (field.kind === "enum") {
@@ -170,36 +195,397 @@ function defaultLiteralForField(field: CatalogField, enumValues: ReadonlyMap<str
             return "false";
         case "Json":
             return "{}";
+        case "DateTime":
+            return JSON.stringify("2026-01-01T00:00:00.000Z");
+        case "Decimal":
+            return JSON.stringify("100.00");
+        case "BigInt":
+            return JSON.stringify("1");
+        case "Bytes":
+            return JSON.stringify("AQID");
         default:
             return JSON.stringify(`sample-${field.name}`);
     }
 }
 
-function buildMigrationCandidateSql(model: CatalogModel, grantsSql: string): string {
+export function extractCompoundIdFields(zmodelSource: string, modelName: string): readonly string[] {
+    const escaped = modelName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(?:^|\\n)\\s*model\\s+${escaped}\\s*\\{`).exec(zmodelSource);
+    if (!match) return [];
+    const openIdx = match.index + match[0].length - 1;
+    const span = findBalancedSpan(zmodelSource, openIdx, "{", "}");
+    if (!span) return [];
+    const body = zmodelSource.slice(span.start + 1, span.end);
+    const idMatch = /@@id\s*\(\s*\[([^\]]+)\]/.exec(body);
+    if (!idMatch?.[1]) return [];
+    return idMatch[1]
+        .split(",")
+        .map((entry) => entry.trim().replace(/[:\s].*$/, ""))
+        .filter((entry) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(entry));
+}
+
+export function defaultSqlExprForField(field: CatalogField, enumValues: ReadonlyMap<string, readonly string[]>): string {
+    if (field.optional) return "";
+    if (field.name === "createdAt" || field.name === "created_at" || field.name === "updatedAt" || field.name === "updated_at") {
+        if (field.typeName === "DateTime" && !field.array) return " default now()";
+    }
+    if (field.name === "version" && field.typeName === "Int" && !field.array) {
+        return " default 1";
+    }
+    if ((field.name === "state" || field.name === "status") && !field.array) {
+        const draft = field.kind === "enum"
+            ? (enumValues.get(field.typeName)?.[0] ?? "draft")
+            : "draft";
+        return ` default '${draft.replaceAll("'", "''")}'`;
+    }
+    return "";
+}
+
+export function extractModelForeignKeys(
+    zmodelSource: string,
+    catalog: DataCatalogDocument,
+    modelName: string,
+): readonly ModelForeignKeySpec[] {
+    const model = catalog.models.find((m) => !m.ignored && m.name === modelName);
+    if (!model) return [];
+    const escaped = modelName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(?:^|\\n)\\s*model\\s+${escaped}\\s*\\{`).exec(zmodelSource);
+    if (!match) return [];
+    const openIdx = match.index + match[0].length - 1;
+    const span = findBalancedSpan(zmodelSource, openIdx, "{", "}");
+    if (!span) return [];
+    const body = zmodelSource.slice(span.start + 1, span.end);
+
+    const modelByName = new Map(catalog.models.filter((m) => !m.ignored).map((m) => [m.name, m]));
+    const ownColByField = new Map(
+        model.fields.filter((f) => !f.ignored && f.kind !== "relation").map((f) => [f.name, f.column]),
+    );
+
+    const results: ModelForeignKeySpec[] = [];
+    const seen = new Set<string>();
+    const relLineRegex = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)[^\n]*@relation\s*\(([^)]*)\)/gm;
+    for (const lineMatch of body.matchAll(relLineRegex)) {
+        const targetModelName = lineMatch[2]!;
+        const args = lineMatch[3] ?? "";
+        const targetModel = modelByName.get(targetModelName);
+        if (!targetModel) continue;
+        const fieldsMatch = /\bfields\s*:\s*\[([^\]]+)\]/.exec(args);
+        const refsMatch = /\breferences\s*:\s*\[([^\]]+)\]/.exec(args);
+        if (!fieldsMatch?.[1] || !refsMatch?.[1]) continue;
+
+        const targetColByField = new Map(
+            targetModel.fields.filter((f) => !f.ignored && f.kind !== "relation").map((f) => [f.name, f.column]),
+        );
+        const fkCols = fieldsMatch[1]
+            .split(",")
+            .map((entry) => ownColByField.get(entry.trim()))
+            .filter((col): col is string => Boolean(col));
+        const refCols = refsMatch[1]
+            .split(",")
+            .map((entry) => targetColByField.get(entry.trim()))
+            .filter((col): col is string => Boolean(col));
+        if (fkCols.length === 0 || fkCols.length !== refCols.length) continue;
+
+        const refSchema = targetModel.schema || "public";
+        const key = `${fkCols.join(",")}->${refSchema}.${targetModel.table}(${refCols.join(",")})`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push({
+            columns: fkCols,
+            refSchema,
+            refTable: targetModel.table,
+            refColumns: refCols,
+        });
+    }
+    return results;
+}
+
+export interface SliceModelRelations {
+    readonly outgoing: readonly (SliceOutgoingRelationSpec & { readonly fieldTypeName: string })[];
+    readonly incoming: readonly SliceIncomingRelationSpec[];
+}
+
+function pickModelLabelField(model: DataCatalogDocument["models"][number]): string {
+    const scalarFields = model.fields.filter((f) => !f.ignored && f.kind !== "relation");
+    const preferred = scalarFields.find(
+        (f) => f.typeName === "String" && !f.id && !["id", "tenantId", "ownerId"].includes(f.name),
+    );
+    if (preferred) return preferred.column;
+    const idField = scalarFields.find((f) => f.id) ?? scalarFields.find((f) => f.name === "id") ?? scalarFields[0];
+    return idField?.column ?? "id";
+}
+
+function extractRawFkPairs(
+    zmodelSource: string,
+    catalog: DataCatalogDocument,
+    modelName: string,
+): Array<{
+    readonly fkFieldName: string;
+    readonly fkColumn: string;
+    readonly fkFieldTypeName: string;
+    readonly targetModel: DataCatalogDocument["models"][number];
+    readonly refColumn: string;
+}> {
+    const model = catalog.models.find((m) => !m.ignored && m.name === modelName);
+    if (!model) return [];
+    const escaped = modelName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(`(?:^|\\n)\\s*model\\s+${escaped}\\s*\\{`).exec(zmodelSource);
+    if (!match) return [];
+    const openIdx = match.index + match[0].length - 1;
+    const span = findBalancedSpan(zmodelSource, openIdx, "{", "}");
+    if (!span) return [];
+    const body = zmodelSource.slice(span.start + 1, span.end);
+
+    const modelByName = new Map(catalog.models.filter((m) => !m.ignored).map((m) => [m.name, m]));
+    const ownFieldByName = new Map(
+        model.fields.filter((f) => !f.ignored && f.kind !== "relation").map((f) => [f.name, f]),
+    );
+
+    const pairs: Array<{
+        readonly fkFieldName: string;
+        readonly fkColumn: string;
+        readonly fkFieldTypeName: string;
+        readonly targetModel: DataCatalogDocument["models"][number];
+        readonly refColumn: string;
+    }> = [];
+    const relLineRegex = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)[^\n]*@relation\s*\(([^)]*)\)/gm;
+    for (const lineMatch of body.matchAll(relLineRegex)) {
+        const targetModelName = lineMatch[2]!;
+        const args = lineMatch[3] ?? "";
+        const targetModel = modelByName.get(targetModelName);
+        if (!targetModel) continue;
+        const fieldsMatch = /\bfields\s*:\s*\[([^\]]+)\]/.exec(args);
+        const refsMatch = /\breferences\s*:\s*\[([^\]]+)\]/.exec(args);
+        if (!fieldsMatch?.[1] || !refsMatch?.[1]) continue;
+
+        const ownParts = fieldsMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
+        const refParts = refsMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
+        if (ownParts.length !== 1 || refParts.length !== 1) continue;
+
+        const ownField = ownFieldByName.get(ownParts[0]!);
+        const targetField = targetModel.fields.find((f) => !f.ignored && f.kind !== "relation" && f.name === refParts[0]);
+        if (!ownField || !targetField) continue;
+
+        pairs.push({
+            fkFieldName: ownField.name,
+            fkColumn: ownField.column,
+            fkFieldTypeName: ownField.typeName,
+            targetModel,
+            refColumn: targetField.column,
+        });
+    }
+    return pairs;
+}
+
+export function extractModelRelations(
+    zmodelSource: string,
+    catalog: DataCatalogDocument,
+    modelName: string,
+): SliceModelRelations {
+    const outgoingRaw = extractRawFkPairs(zmodelSource, catalog, modelName);
+    const outgoing: Array<SliceOutgoingRelationSpec & { readonly fieldTypeName: string }> = outgoingRaw.map((pair) => ({
+        fieldName: pair.fkFieldName,
+        columnName: pair.fkColumn,
+        fieldTypeName: pair.fkFieldTypeName,
+        targetModel: pair.targetModel.name,
+        targetTable: pair.targetModel.table,
+        targetSchema: pair.targetModel.schema || "public",
+        targetColumn: pair.refColumn,
+        labelField: pickModelLabelField(pair.targetModel),
+    }));
+
+    const incoming: SliceIncomingRelationSpec[] = [];
+    for (const other of catalog.models) {
+        if (other.ignored || other.name === modelName) continue;
+        for (const pair of extractRawFkPairs(zmodelSource, catalog, other.name)) {
+            if (pair.targetModel.name !== modelName) continue;
+            incoming.push({
+                childModel: other.name,
+                childTable: other.table,
+                childSchema: other.schema || "public",
+                fkColumn: pair.fkColumn,
+                fkFieldName: pair.fkFieldName,
+                labelField: pickModelLabelField(other),
+            });
+        }
+    }
+
+    return { outgoing, incoming };
+}
+
+export function buildStorageBucketRlsSql(bucketName: string): string {
+    const safeLiteral = bucketName.replaceAll("'", "''");
+    return [
+        `-- Private Storage bucket (${bucketName}) with tenant/owner folder RLS`,
+        `insert into storage.buckets (id, name, public)`,
+        `values ('${safeLiteral}', '${safeLiteral}', false)`,
+        `on conflict (id) do update set public = false;`,
+        `alter table storage.objects enable row level security;`,
+        `drop policy if exists "${bucketName}_tenant_select" on storage.objects;`,
+        `create policy "${bucketName}_tenant_select" on storage.objects for select to authenticated using (`,
+        `  bucket_id = '${safeLiteral}'`,
+        `  and (storage.foldername(name))[1] = coalesce(auth.jwt() ->> 'tenant_id', auth.jwt() -> 'app_metadata' ->> 'tenant_id', auth.uid()::text)`,
+        `);`,
+        `drop policy if exists "${bucketName}_tenant_insert" on storage.objects;`,
+        `create policy "${bucketName}_tenant_insert" on storage.objects for insert to authenticated with check (`,
+        `  bucket_id = '${safeLiteral}'`,
+        `  and (storage.foldername(name))[1] = coalesce(auth.jwt() ->> 'tenant_id', auth.jwt() -> 'app_metadata' ->> 'tenant_id', auth.uid()::text)`,
+        `);`,
+        `drop policy if exists "${bucketName}_tenant_delete" on storage.objects;`,
+        `create policy "${bucketName}_tenant_delete" on storage.objects for delete to authenticated using (`,
+        `  bucket_id = '${safeLiteral}'`,
+        `  and (storage.foldername(name))[1] = coalesce(auth.jwt() ->> 'tenant_id', auth.jwt() -> 'app_metadata' ->> 'tenant_id', auth.uid()::text)`,
+        `);`,
+    ].join("\n");
+}
+
+export function buildMigrationCandidateSql(
+    model: CatalogModel,
+    grantsStatements: readonly string[],
+    compoundIdFields: readonly string[],
+    enumValues: ReadonlyMap<string, readonly string[]>,
+    options?: {
+        readonly foreignKeys?: readonly ModelForeignKeySpec[];
+        readonly storageBucket?: string;
+    },
+): string {
     const schema = model.schema || "public";
     const table = model.table;
     const scalarFields = model.fields.filter((f) => !f.ignored && f.kind !== "relation");
+    const colByField = new Map(scalarFields.map((f) => [f.name, f.column]));
+    const compoundIdColumns = compoundIdFields
+        .map((f) => colByField.get(f))
+        .filter((col): col is string => Boolean(col));
+
     const colLines = scalarFields.map((field) => {
         const baseSql = sqlTypeForField(field);
         const sqlType = field.array ? `${baseSql}[]` : baseSql;
         const nullable = field.optional ? "" : " not null";
-        const pk = field.name === "id" ? " primary key" : "";
-        return `  "${field.column}" ${sqlType}${nullable}${pk}`;
+        const defaultClause = defaultSqlExprForField(field, enumValues);
+        const pk = compoundIdColumns.length === 0
+            && (field.id || (model.identity === "none" && field.name === "id"))
+            ? " primary key"
+            : "";
+        return `  "${field.column}" ${sqlType}${nullable}${defaultClause}${pk}`;
     });
-    const header = [
+    if (compoundIdColumns.length > 0) {
+        colLines.push(`  primary key (${compoundIdColumns.map((col) => `"${col}"`).join(", ")})`);
+    }
+    for (const fk of options?.foreignKeys ?? []) {
+        const fkCols = fk.columns.map((c) => `"${c}"`).join(", ");
+        const refCols = fk.refColumns.map((c) => `"${c}"`).join(", ");
+        colLines.push(`  foreign key (${fkCols}) references "${fk.refSchema}"."${fk.refTable}" (${refCols})`);
+    }
+
+    const qualifiedTarget = `"${schema}"."${table}"`;
+    const scopedGrants = grantsStatements.filter((stmt) => stmt.includes(qualifiedTarget));
+    const hasEnableRls = scopedGrants.some((stmt) => /\benable\s+row\s+level\s+security\b/i.test(stmt));
+    const hasForceRls = scopedGrants.some((stmt) => /\bforce\s+row\s+level\s+security\b/i.test(stmt));
+    const hasTenantCol = scalarFields.some((f) => f.column === "tenant_id");
+
+    const headerLines: string[] = [
         `-- REVIEW REQUIRED: verify DDL and RLS policies, then move into supabase/migrations/ before applying.`,
         `-- Derived from ZenStack model ${model.name} (${schema}.${table}).`,
         "",
-        `create table if not exists "${schema}"."${table}" (`,
+        `create table if not exists ${qualifiedTarget} (`,
         colLines.join(",\n"),
         `);`,
         "",
-        `alter table "${schema}"."${table}" enable row level security;`,
-        `alter table "${schema}"."${table}" force row level security;`,
-        "",
-    ].join("\n");
-    const trimmedGrants = grantsSql.trim();
-    return trimmedGrants ? `${header}${trimmedGrants}\n` : header;
+    ];
+    if (hasTenantCol) {
+        headerLines.push(`create index if not exists "idx_${table}_tenant_id" on ${qualifiedTarget} ("tenant_id");`, "");
+    }
+    if (!hasEnableRls) headerLines.push(`alter table ${qualifiedTarget} enable row level security;`);
+    if (!hasForceRls) headerLines.push(`alter table ${qualifiedTarget} force row level security;`);
+    if (scopedGrants.length > 0) {
+        headerLines.push("", ...scopedGrants);
+    } else {
+        headerLines.push("", "-- No @@allow policies declared on this model; table remains fail-closed until policies are added.");
+    }
+    if (options?.storageBucket) {
+        headerLines.push("", buildStorageBucketRlsSql(options.storageBucket));
+    }
+    return `${headerLines.join("\n")}\n`;
+}
+
+function findBalancedSpan(
+    source: string,
+    openIndex: number,
+    openChar: "{" | "[",
+    closeChar: "}" | "]",
+): { readonly start: number; readonly end: number } | null {
+    if (source[openIndex] !== openChar) return null;
+    let depth = 0;
+    let quote: "'" | '"' | "`" | null = null;
+    let lineComment = false;
+    let blockComment = false;
+    for (let i = openIndex; i < source.length; i += 1) {
+        const ch = source[i]!;
+        const next = source[i + 1];
+        if (lineComment) {
+            if (ch === "\n") lineComment = false;
+            continue;
+        }
+        if (blockComment) {
+            if (ch === "*" && next === "/") {
+                blockComment = false;
+                i += 1;
+            }
+            continue;
+        }
+        if (quote) {
+            if (ch === "\\") {
+                i += 1;
+                continue;
+            }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "/" && next === "/") {
+            lineComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === "/" && next === "*") {
+            blockComment = true;
+            i += 1;
+            continue;
+        }
+        if (ch === "'" || ch === '"' || ch === "`") {
+            quote = ch;
+            continue;
+        }
+        if (ch === openChar) depth += 1;
+        else if (ch === closeChar) {
+            depth -= 1;
+            if (depth === 0) return { start: openIndex, end: i };
+        }
+    }
+    return null;
+}
+
+function skipWhitespaceAndComments(source: string, start: number): number {
+    let i = start;
+    while (i < source.length) {
+        const ch = source[i]!;
+        const next = source[i + 1];
+        if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+            i += 1;
+            continue;
+        }
+        if (ch === "/" && next === "/") {
+            const nl = source.indexOf("\n", i + 2);
+            i = nl === -1 ? source.length : nl + 1;
+            continue;
+        }
+        if (ch === "/" && next === "*") {
+            const end = source.indexOf("*/", i + 2);
+            i = end === -1 ? source.length : end + 2;
+            continue;
+        }
+        break;
+    }
+    return i;
 }
 
 /**
@@ -208,13 +594,45 @@ function buildMigrationCandidateSql(model: CatalogModel, grantsSql: string): str
  * Returns null if the capability is already registered or the config is dynamic.
  */
 export function syncSliceRpcCapability(configSource: string, rpc: string): string | null {
+    const capMatch = /\bcommandCapabilities\s*:\s*\{/.exec(configSource);
+    if (!capMatch) return null;
+    const capOpen = capMatch.index + capMatch[0].length - 1;
+    const capSpan = findBalancedSpan(configSource, capOpen, "{", "}");
+    if (!capSpan) return null;
+
+    const capInnerStart = capSpan.start + 1;
+    const capBody = configSource.slice(capInnerStart, capSpan.end);
+    const rpcKeyPattern = /\brpc\s*:/g;
+    let containerStart = -1;
+    let containerOpenChar: "{" | "[" | null = null;
+    for (const match of capBody.matchAll(rpcKeyPattern)) {
+        const absAfterColon = capInnerStart + (match.index ?? 0) + match[0].length;
+        const valIdx = skipWhitespaceAndComments(configSource, absAfterColon);
+        const ch = configSource[valIdx];
+        if (ch === "{" || ch === "[") {
+            containerStart = valIdx;
+            containerOpenChar = ch;
+            break;
+        }
+    }
+    if (containerStart === -1 || !containerOpenChar) {
+        const capInside = configSource.slice(capSpan.start + 1, capSpan.end);
+        const trimmedCap = capInside.trimEnd();
+        const comma = trimmedCap.trim().length > 0 && !trimmedCap.endsWith(",") ? "," : "";
+        const inserted = `\n    rpc: {\n      ${JSON.stringify(rpc)}: { boundary: "database", transaction: true, idempotency: true, audit: true },\n    },\n  `;
+        return configSource.slice(0, capSpan.start + 1)
+            + (trimmedCap.trim().length === 0 ? inserted : `${trimmedCap}${comma}${inserted}`)
+            + configSource.slice(capSpan.end);
+    }
+
+    const closeChar = containerOpenChar === "{" ? "}" : "]";
+    const rpcSpan = findBalancedSpan(configSource, containerStart, containerOpenChar, closeChar);
+    if (!rpcSpan) return null;
+
+    const inside = configSource.slice(rpcSpan.start + 1, rpcSpan.end);
     const escaped = rpc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const objPattern = /(commandCapabilities\s*:\s*\{[\s\S]*?\brpc\s*:\s*\{)([\s\S]*?)(\})/;
-    const objMatch = objPattern.exec(configSource);
-    if (objMatch) {
-        const prefix = objMatch[1] ?? "";
-        const inside = objMatch[2] ?? "";
-        const suffix = objMatch[3] ?? "";
+
+    if (containerOpenChar === "{") {
         if (new RegExp(`(?:^|[,{\\s])(?:["']${escaped}["']|${escaped})\\s*:`).test(inside)) {
             return null;
         }
@@ -223,15 +641,9 @@ export function syncSliceRpcCapability(configSource: string, rpc: string): strin
         const updatedInside = trimmed.length === 0
             ? ` ${entry} `
             : `\n      ${trimmed.replace(/,\s*$/, "")},\n      ${entry},\n    `;
-        return configSource.replace(objPattern, `${prefix}${updatedInside}${suffix}`);
+        return configSource.slice(0, rpcSpan.start + 1) + updatedInside + configSource.slice(rpcSpan.end);
     }
 
-    const arrPattern = /(commandCapabilities\s*:\s*\{[\s\S]*?\brpc\s*:\s*\[)([\s\S]*?)(\])/;
-    const arrMatch = arrPattern.exec(configSource);
-    if (!arrMatch) return null;
-    const prefix = arrMatch[1] ?? "";
-    const inside = arrMatch[2] ?? "";
-    const suffix = arrMatch[3] ?? "";
     if (new RegExp(`["']${escaped}["']`).test(inside)) {
         return null;
     }
@@ -239,7 +651,7 @@ export function syncSliceRpcCapability(configSource: string, rpc: string): strin
     const updatedInside = trimmed.length === 0
         ? JSON.stringify(rpc)
         : `${trimmed.replace(/,\s*$/, "")}, ${JSON.stringify(rpc)}`;
-    return configSource.replace(arrPattern, `${prefix}${updatedInside}${suffix}`);
+    return configSource.slice(0, rpcSpan.start + 1) + updatedInside + configSource.slice(rpcSpan.end);
 }
 
 /**
@@ -297,6 +709,27 @@ export function syncSliceSupacloudConfig(
     return next === configSource ? null : next;
 }
 
+/**
+ * Adds `<schema>.<table>` to `supabase/db/modules.ts` `owns.tables` array
+ * if not already registered. Returns null when already present or unrecognized.
+ */
+export function syncSliceDbModulesContent(source: string, schema: string, table: string): string | null {
+    const qualified = `${schema || "public"}.${table}`;
+    const literal = JSON.stringify(qualified);
+    const match = /(\btables\s*:\s*)\[([^\]]*)\](\s+as\s+string\[\])?/.exec(source);
+    if (!match) return null;
+    const rawItems = match[2] ?? "";
+    const existing = rawItems
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .map((item) => item.replace(/^["'`]|["'`]$/g, ""));
+    if (existing.includes(qualified)) return null;
+    const nextItems = [...rawItems.split(",").map((item) => item.trim()).filter(Boolean), literal];
+    const replacement = `${match[1]}[${nextItems.join(", ")}]`;
+    return `${source.slice(0, match.index)}${replacement}${source.slice(match.index + match[0].length)}`;
+}
+
 export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<SliceScaffoldResult> {
     const root = resolve(input.root);
     const modelName = input.model.trim();
@@ -322,7 +755,11 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
 
     const ops: readonly SliceOperation[] = input.ops && input.ops.length > 0
         ? [...new Set(input.ops)]
-        : [...SLICE_OPERATIONS];
+        : [...DEFAULT_SLICE_OPERATIONS];
+    const storageBucket = input.storageBucket?.trim() || undefined;
+    if (storageBucket && !/^[a-z0-9][a-z0-9_-]{1,62}$/.test(storageBucket)) {
+        throw new Error(`Invalid --storage-bucket name: ${JSON.stringify(input.storageBucket)}`);
+    }
 
     const source = await readFile(zmodel.abs, "utf8");
     const catalog = await compileDataCatalog({
@@ -339,6 +776,12 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     }
 
     const grants = await emitCatalogGrants(source, { role: "authenticated", forceRls: true });
+    const compoundIdFields = extractCompoundIdFields(source, modelDef.name);
+    const foreignKeys = extractModelForeignKeys(source, catalog, modelDef.name);
+    const relations = extractModelRelations(source, catalog, modelDef.name);
+    const outgoingRelations = relations.outgoing.filter(
+        (rel) => !SYSTEM_CREATE_EXCLUDED.has(rel.fieldName),
+    );
     const enumValues = new Map<string, readonly string[]>(
         catalog.enums.map((e) => [e.name, e.values.map((v) => v.value)]),
     );
@@ -350,12 +793,16 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
 
     const fieldNames = scalarFields.map((f) => f.name);
     const hasField = (name: string) => fieldNames.includes(name);
-    const hasId = hasField("id");
     const hasTenantId = hasField("tenantId");
     const hasOwnerId = hasField("ownerId");
-    const hasState = hasField("state");
+    const stateField = scalarFields.find((f) => f.name === "state")
+        ?? scalarFields.find((f) => f.name === "status");
+    const stateFieldName = stateField?.name;
+    const hasState = stateField !== undefined;
     const hasVersion = hasField("version");
-    const idField = hasId ? "id" : fieldNames[0]!;
+    const idFieldDef = scalarFields.find((f) => f.id) ?? scalarFields.find((f) => f.name === "id") ?? scalarFields[0]!;
+    const idField = idFieldDef.name;
+    const idIsInt = idFieldDef.typeName === "Int";
 
     const createPickFields = scalarFields
         .filter((f) => !SYSTEM_CREATE_EXCLUDED.has(f.name))
@@ -363,10 +810,11 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     if (createPickFields.length === 0) {
         createPickFields.push(idField);
     }
+    const updatePickFields = createPickFields.filter((name) => name !== idField);
 
     const className = pascalCase(slug);
     const modelCamel = camelCase(modelDef.name);
-    const portToken = `${upperSnake(slug)}_PORT`;
+    const portToken = upperSnake(slug);
 
     const sliceDirAbs = resolve(root, dir, slug);
     const generatedDirAbs = resolve(root, outDir);
@@ -374,10 +822,12 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     if (!genImportBase.startsWith(".")) genImportBase = `./${genImportBase}`;
 
     const hasCreate = ops.includes("create");
+    const hasUpdate = ops.includes("update");
+    const hasDelete = ops.includes("delete");
     const hasApprove = ops.includes("approve");
     const hasList = ops.includes("list");
     const hasDetail = ops.includes("detail");
-    const hasMutations = hasCreate || hasApprove;
+    const hasMutations = hasCreate || hasUpdate || hasDelete || hasApprove;
 
     // 1. <slug>.contracts.ts
     const contractLines: string[] = [
@@ -392,7 +842,9 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         `export type ${modelDef.name}Summary = Static<typeof ${modelDef.name}Summary>;`,
         "",
         `export const ${className}Params = Type.Object({`,
-        `  id: Type.String({ minLength: 1, maxLength: 128 }),`,
+        idIsInt
+            ? `  id: Type.String({ minLength: 1, maxLength: 32, pattern: "^[1-9][0-9]*$" }),`
+            : `  id: Type.String({ minLength: 1, maxLength: 128 }),`,
         `}, { additionalProperties: false });`,
         `export type ${className}Params = Static<typeof ${className}Params>;`,
     ];
@@ -403,6 +855,18 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `export const ${className}ListResponse = Type.Array(${modelDef.name}Summary);`,
             `export type ${className}ListResponse = Static<typeof ${className}ListResponse>;`,
         );
+        if (outgoingRelations.length > 0) {
+            const filterPropLines = outgoingRelations.map(
+                (rel) => `  ${rel.fieldName}: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),`,
+            );
+            contractLines.push(
+                "",
+                `export const ${className}ListQuery = Type.Object({`,
+                ...filterPropLines,
+                `}, { additionalProperties: false });`,
+                `export type ${className}ListQuery = Static<typeof ${className}ListQuery>;`,
+            );
+        }
     }
     if (hasDetail) {
         contractLines.push(
@@ -422,6 +886,36 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `export type ${modelDef.name}CreateInput = Static<typeof ${modelDef.name}CreateInput>;`,
         );
     }
+    if (hasUpdate) {
+        const updatePropLines = updatePickFields.map(
+            (name) => `  ${name}: Type.Optional(${modelDef.name}Schema.properties.${name}),`,
+        );
+        const versionPropLines = hasVersion ? [`  expectedVersion: Type.Optional(Type.Integer({ minimum: 1 })),`] : [];
+        contractLines.push(
+            "",
+            `export const ${modelDef.name}UpdateBody = Type.Object({`,
+            ...updatePropLines,
+            ...versionPropLines,
+            `}, { additionalProperties: false });`,
+            `export type ${modelDef.name}UpdateBody = Static<typeof ${modelDef.name}UpdateBody>;`,
+            "",
+            `export const ${modelDef.name}UpdateInput = Type.Object({`,
+            idIsInt ? `  id: Type.Integer({ minimum: 1 }),` : `  id: Type.String({ minLength: 1, maxLength: 128 }),`,
+            ...updatePropLines,
+            ...versionPropLines,
+            `}, { additionalProperties: false });`,
+            `export type ${modelDef.name}UpdateInput = Static<typeof ${modelDef.name}UpdateInput>;`,
+        );
+    }
+    if (hasDelete) {
+        contractLines.push(
+            "",
+            `export const ${modelDef.name}DeleteInput = Type.Object({`,
+            idIsInt ? `  id: Type.Integer({ minimum: 1 }),` : `  id: Type.String({ minLength: 1, maxLength: 128 }),`,
+            `}, { additionalProperties: false });`,
+            `export type ${modelDef.name}DeleteInput = Static<typeof ${modelDef.name}DeleteInput>;`,
+        );
+    }
     if (hasApprove) {
         const versionFieldLine = hasVersion ? `\n  expectedVersion: Type.Integer({ minimum: 1 }),` : "";
         contractLines.push(
@@ -431,7 +925,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `export type ${modelDef.name}ApproveBody = Static<typeof ${modelDef.name}ApproveBody>;`,
             "",
             `export const ${modelDef.name}ApproveInput = Type.Object({`,
-            `  id: Type.String({ minLength: 1, maxLength: 128 }),${versionFieldLine}`,
+            idIsInt ? `  id: Type.Integer({ minimum: 1 }),${versionFieldLine}` : `  id: Type.String({ minLength: 1, maxLength: 128 }),${versionFieldLine}`,
             `}, { additionalProperties: false });`,
             `export type ${modelDef.name}ApproveInput = Static<typeof ${modelDef.name}ApproveInput>;`,
         );
@@ -464,9 +958,17 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     }
 
     const portMethods: string[] = [];
-    if (hasList) portMethods.push(`  list(context: unknown): Promise<${className}ListResponse>;`);
-    if (hasDetail) portMethods.push(`  detail(context: unknown, id: string): Promise<${className}DetailResponse>;`);
+    if (hasList) {
+        portMethods.push(
+            outgoingRelations.length > 0
+                ? `  list(context: unknown, filter?: ${className}ListQuery): Promise<${className}ListResponse>;`
+                : `  list(context: unknown): Promise<${className}ListResponse>;`,
+        );
+    }
+    if (hasDetail) portMethods.push(`  detail(context: unknown, id: ${idIsInt ? "number" : "string"}): Promise<${className}DetailResponse>;`);
     if (hasCreate) portMethods.push(`  create(context: unknown, idempotencyKey: string, input: ${modelDef.name}CreateInput): Promise<${modelDef.name}Receipt>;`);
+    if (hasUpdate) portMethods.push(`  update(context: unknown, idempotencyKey: string, input: ${modelDef.name}UpdateInput): Promise<${modelDef.name}Receipt>;`);
+    if (hasDelete) portMethods.push(`  remove(context: unknown, idempotencyKey: string, input: ${modelDef.name}DeleteInput): Promise<${modelDef.name}Receipt>;`);
     if (hasApprove) portMethods.push(`  approve(context: unknown, idempotencyKey: string, input: ${modelDef.name}ApproveInput): Promise<${modelDef.name}Receipt>;`);
 
     contractLines.push(
@@ -483,6 +985,8 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     if (hasMutations) {
         const contractImports: string[] = [`${modelDef.name}Decision`];
         if (hasCreate) contractImports.push(`${modelDef.name}CreateInput`);
+        if (hasUpdate) contractImports.push(`${modelDef.name}UpdateInput`);
+        if (hasDelete) contractImports.push(`${modelDef.name}DeleteInput`);
         if (hasApprove) contractImports.push(`${modelDef.name}ApproveInput`);
 
         commandLines.push(
@@ -500,12 +1004,11 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             const dataFields: string[] = ["...input"];
             if (hasTenantId) dataFields.push("tenantId: ctx.principal.tenantId");
             if (hasOwnerId) dataFields.push("ownerId: ctx.principal.id");
-            if (hasState) {
-                const stateField = scalarFields.find((f) => f.name === "state");
-                const draftLiteral = stateField?.kind === "enum"
+            if (stateField && stateFieldName) {
+                const draftLiteral = stateField.kind === "enum"
                     ? JSON.stringify(enumValues.get(stateField.typeName)?.[0] ?? "draft")
                     : JSON.stringify("draft");
-                dataFields.push(`state: ${draftLiteral}`);
+                dataFields.push(`${stateFieldName}: ${draftLiteral}`);
             }
             if (hasVersion) dataFields.push("version: 1");
 
@@ -555,28 +1058,135 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             );
         }
 
+        if (hasUpdate) {
+            commandClassNames.push(`Update${modelDef.name}`);
+            const whereParts: string[] = [];
+            if (hasTenantId) whereParts.push("tenantId: ctx.principal.tenantId");
+            whereParts.push(`${idField}: input.id`);
+            if (hasVersion) whereParts.push(`...(expectedVersion !== undefined ? { version: expectedVersion } : {})`);
+
+            const findWhere = hasTenantId
+                ? `{ tenantId: ctx.principal.tenantId, ${idField}: input.id }`
+                : `{ ${idField}: input.id }`;
+            const destructureExpr = hasVersion
+                ? `const { id: _id, expectedVersion, ...fields } = input;`
+                : `const { id: _id, ...fields } = input;`;
+            const dataExpr = hasVersion
+                ? `const updateData = { ...definedFields, version: { increment: 1 } };`
+                : `const updateData = { ...definedFields };`;
+
+            commandLines.push(
+                `@Command({`,
+                `  name: ${JSON.stringify(`${slug}.update`)},`,
+                `  permission: ${JSON.stringify(permission)},${rpcOption}`,
+                `  transaction: "required",`,
+                `  idempotency: "required",`,
+                `  audit: ${JSON.stringify(`${slug}.update.decided`)},`,
+                `})`,
+                `export class Update${modelDef.name} extends ModelCommand<`,
+                `  typeof ${modelDef.name}UpdateInput,`,
+                `  typeof ${modelDef.name}Decision,`,
+                `  GeneratedModelDb,`,
+                `  ModelCommandPrincipal,`,
+                `  GeneratedCommandTx`,
+                `> {`,
+                `  readonly name = ${JSON.stringify(`${slug}.update`)};`,
+                `  readonly input = ${modelDef.name}UpdateInput;`,
+                `  readonly result = ${modelDef.name}Decision;`,
+                `  readonly auditEvent = ${JSON.stringify(`${slug}.update.decided`)};`,
+                `  override readonly permission = ${JSON.stringify(permission)};`,
+                "",
+                `  protected override auditDetails(input: ${modelDef.name}UpdateInput, result: ${modelDef.name}Decision) {`,
+                `    return { id: input.id, outcome: result.outcome };`,
+                `  }`,
+                "",
+                `  async run(`,
+                `    ctx: ModelCommandExecutionContext<GeneratedModelDb, ModelCommandPrincipal>,`,
+                `    input: ${modelDef.name}UpdateInput,`,
+                `  ): Promise<${modelDef.name}Decision> {`,
+                `    ${destructureExpr}`,
+                `    const definedFields = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));`,
+                `    if (Object.keys(definedFields).length === 0) return { outcome: "conflict", item: null };`,
+                `    ${dataExpr}`,
+                `    const updated = await ctx.db.${modelCamel}.updateMany({`,
+                `      where: { ${whereParts.join(", ")} },`,
+                `      data: updateData,`,
+                `    });`,
+                `    if (updated.count !== 1) return { outcome: "conflict", item: null };`,
+                `    const item = await ctx.db.${modelCamel}.findFirst({ where: ${findWhere} });`,
+                `    return item ? { outcome: "applied", item } : { outcome: "conflict", item: null };`,
+                `  }`,
+                `}`,
+                "",
+            );
+        }
+
+        if (hasDelete) {
+            commandClassNames.push(`Delete${modelDef.name}`);
+            const whereClause = hasTenantId
+                ? `{ tenantId: ctx.principal.tenantId, ${idField}: input.id }`
+                : `{ ${idField}: input.id }`;
+
+            commandLines.push(
+                `@Command({`,
+                `  name: ${JSON.stringify(`${slug}.delete`)},`,
+                `  permission: ${JSON.stringify(permission)},${rpcOption}`,
+                `  transaction: "required",`,
+                `  idempotency: "required",`,
+                `  audit: ${JSON.stringify(`${slug}.delete.decided`)},`,
+                `})`,
+                `export class Delete${modelDef.name} extends ModelCommand<`,
+                `  typeof ${modelDef.name}DeleteInput,`,
+                `  typeof ${modelDef.name}Decision,`,
+                `  GeneratedModelDb,`,
+                `  ModelCommandPrincipal,`,
+                `  GeneratedCommandTx`,
+                `> {`,
+                `  readonly name = ${JSON.stringify(`${slug}.delete`)};`,
+                `  readonly input = ${modelDef.name}DeleteInput;`,
+                `  readonly result = ${modelDef.name}Decision;`,
+                `  readonly auditEvent = ${JSON.stringify(`${slug}.delete.decided`)};`,
+                `  override readonly permission = ${JSON.stringify(permission)};`,
+                "",
+                `  protected override auditDetails(input: ${modelDef.name}DeleteInput, result: ${modelDef.name}Decision) {`,
+                `    return { id: input.id, outcome: result.outcome };`,
+                `  }`,
+                "",
+                `  async run(`,
+                `    ctx: ModelCommandExecutionContext<GeneratedModelDb, ModelCommandPrincipal>,`,
+                `    input: ${modelDef.name}DeleteInput,`,
+                `  ): Promise<${modelDef.name}Decision> {`,
+                `    const existing = await ctx.db.${modelCamel}.findFirst({ where: ${whereClause} });`,
+                `    if (!existing) return { outcome: "conflict", item: null };`,
+                `    const deleted = await ctx.db.${modelCamel}.deleteMany({ where: ${whereClause} });`,
+                `    if (deleted.count !== 1) return { outcome: "conflict", item: null };`,
+                `    return { outcome: "applied", item: existing };`,
+                `  }`,
+                `}`,
+                "",
+            );
+        }
+
         if (hasApprove) {
             commandClassNames.push(`Approve${modelDef.name}`);
             const whereParts: string[] = [];
             if (hasTenantId) whereParts.push("tenantId: ctx.principal.tenantId");
             whereParts.push(`${idField}: input.id`);
-            if (hasState) {
-                const stateField = scalarFields.find((f) => f.name === "state");
-                const draftLiteral = stateField?.kind === "enum"
+            if (stateField && stateFieldName) {
+                const draftLiteral = stateField.kind === "enum"
                     ? JSON.stringify(enumValues.get(stateField.typeName)?.[0] ?? "draft")
                     : JSON.stringify("draft");
-                whereParts.push(`state: ${draftLiteral}`);
+                whereParts.push(`${stateFieldName}: ${draftLiteral}`);
             }
             if (hasVersion) whereParts.push("version: input.expectedVersion");
 
             const updateParts: string[] = [];
-            if (hasState) {
-                const stateField = scalarFields.find((f) => f.name === "state");
-                const enumList = stateField?.kind === "enum" ? enumValues.get(stateField.typeName) : undefined;
+            if (stateField && stateFieldName) {
+                const enumList = stateField.kind === "enum" ? enumValues.get(stateField.typeName) : undefined;
                 const approvedLiteral = enumList
                     ? JSON.stringify(enumList.find((v) => v === "approved") ?? enumList[1] ?? enumList[0] ?? "approved")
                     : JSON.stringify("approved");
-                updateParts.push(`state: ${approvedLiteral}`);
+                updateParts.push(`${stateFieldName}: ${approvedLiteral}`);
             }
             if (hasVersion) updateParts.push("version: { increment: 1 }");
             if (updateParts.length === 0) updateParts.push(`${idField}: input.id`);
@@ -643,20 +1253,25 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         "type StandardGovernanceError",
     ]);
     if (hasList || hasDetail) appCoreImports.add("Get");
-    if (hasDetail || hasApprove) appCoreImports.add("Param");
-    if (hasCreate || hasApprove) {
-        appCoreImports.add("Post");
-        appCoreImports.add("Body");
-        appCoreImports.add("Headers");
-    }
+    if (hasList && outgoingRelations.length > 0) appCoreImports.add("Query");
+    if (hasDetail || hasUpdate || hasDelete || hasApprove) appCoreImports.add("Param");
+    if (hasCreate || hasApprove) appCoreImports.add("Post");
+    if (hasUpdate) appCoreImports.add("Patch");
+    if (hasDelete) appCoreImports.add("Delete");
+    if (hasCreate || hasUpdate || hasApprove) appCoreImports.add("Body");
+    if (hasMutations) appCoreImports.add("Headers");
 
     const moduleContractImports: string[] = [`type ${className}Port`];
-    if (hasList) moduleContractImports.push(`${className}ListResponse`);
+    if (hasList) {
+        moduleContractImports.push(`${className}ListResponse`);
+        if (outgoingRelations.length > 0) moduleContractImports.push(`${className}ListQuery`);
+    }
     if (hasDetail) moduleContractImports.push(`${className}Params`, `${className}DetailResponse`);
-    if (hasApprove && !moduleContractImports.includes(`${className}Params`)) {
+    if ((hasUpdate || hasDelete || hasApprove) && !moduleContractImports.includes(`${className}Params`)) {
         moduleContractImports.push(`${className}Params`);
     }
     if (hasCreate) moduleContractImports.push(`${modelDef.name}CreateInput`);
+    if (hasUpdate) moduleContractImports.push(`${modelDef.name}UpdateBody`);
     if (hasApprove) moduleContractImports.push(`${modelDef.name}ApproveBody`);
     if (hasMutations) moduleContractImports.push(`${className}KeyHeaders`, `${modelDef.name}Receipt`);
 
@@ -675,9 +1290,25 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `    return Effect.tryPromise({ try: () => this.port.list(this.context), catch: mapGovernanceError });`,
             `  }`,
         );
+        if (outgoingRelations.length > 0) {
+            routeMethods.push(
+                "",
+                `  @Get("/filter", {`,
+                ...readPermLine,
+                `    tags: [${JSON.stringify(`${slug}.list`)}],`,
+                `    query: ${className}ListQuery,`,
+                `    responses: { 200: ${className}ListResponse },`,
+                `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+                `  })`,
+                `  filter(@Query() query: ${className}ListQuery): Effect.Effect<${className}ListResponse, StandardGovernanceError, never> {`,
+                `    return Effect.tryPromise({ try: () => this.port.list(this.context, query), catch: mapGovernanceError });`,
+                `  }`,
+            );
+        }
     }
     if (hasDetail) {
         if (routeMethods.length > 0) routeMethods.push("");
+        const detailArg = idIsInt ? "Number(id)" : "id";
         routeMethods.push(
             `  @Get("/:id", {`,
             ...readPermLine,
@@ -687,7 +1318,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
             `  })`,
             `  detail(@Param("id") id: string): Effect.Effect<${className}DetailResponse, StandardGovernanceError, never> {`,
-            `    return Effect.tryPromise({ try: () => this.port.detail(this.context, id), catch: mapGovernanceError });`,
+            `    return Effect.tryPromise({ try: () => this.port.detail(this.context, ${detailArg}), catch: mapGovernanceError });`,
             `  }`,
         );
     }
@@ -699,7 +1330,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `    body: ${modelDef.name}CreateInput,`,
             `    headers: ${className}KeyHeaders,`,
             `    idempotency: "required",`,
-            `    tags: [${JSON.stringify(`${slug}.list`)}, ${JSON.stringify(`${slug}.detail`)}],`,
+            `    invalidateTags: [${JSON.stringify(`${slug}.list`)}, ${JSON.stringify(`${slug}.detail`)}],`,
             `    responses: { 200: ${modelDef.name}Receipt },`,
             `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
             `  })`,
@@ -711,9 +1342,60 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `  }`,
         );
     }
+    if (hasUpdate) {
+        if (routeMethods.length > 0) routeMethods.push("");
+        const idAssignExpr = idIsInt ? "id: Number(id)" : "id";
+        routeMethods.push(
+            `  @Patch("/:id", {`,
+            `    permission: ${JSON.stringify(permission)},`,
+            `    params: ${className}Params,`,
+            `    body: ${modelDef.name}UpdateBody,`,
+            `    headers: ${className}KeyHeaders,`,
+            `    idempotency: "required",`,
+            `    invalidateTags: [${JSON.stringify(`${slug}.list`)}, ${JSON.stringify(`${slug}.detail`)}],`,
+            `    responses: { 200: ${modelDef.name}Receipt },`,
+            `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+            `  })`,
+            `  update(`,
+            `    @Param("id") id: string,`,
+            `    @Body() body: ${modelDef.name}UpdateBody,`,
+            `    @Headers("idempotency-key") key: string,`,
+            `  ): Effect.Effect<${modelDef.name}Receipt, StandardGovernanceError, never> {`,
+            `    return Effect.tryPromise({`,
+            `      try: () => this.port.update(this.context, key, { ...body, ${idAssignExpr} }),`,
+            `      catch: mapGovernanceError,`,
+            `    });`,
+            `  }`,
+        );
+    }
+    if (hasDelete) {
+        if (routeMethods.length > 0) routeMethods.push("");
+        const idExpr = idIsInt ? "{ id: Number(id) }" : "{ id }";
+        routeMethods.push(
+            `  @Delete("/:id", {`,
+            `    permission: ${JSON.stringify(permission)},`,
+            `    params: ${className}Params,`,
+            `    headers: ${className}KeyHeaders,`,
+            `    idempotency: "required",`,
+            `    invalidateTags: [${JSON.stringify(`${slug}.list`)}, ${JSON.stringify(`${slug}.detail`)}],`,
+            `    responses: { 200: ${modelDef.name}Receipt },`,
+            `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
+            `  })`,
+            `  remove(`,
+            `    @Param("id") id: string,`,
+            `    @Headers("idempotency-key") key: string,`,
+            `  ): Effect.Effect<${modelDef.name}Receipt, StandardGovernanceError, never> {`,
+            `    return Effect.tryPromise({`,
+            `      try: () => this.port.remove(this.context, key, ${idExpr}),`,
+            `      catch: mapGovernanceError,`,
+            `    });`,
+            `  }`,
+        );
+    }
     if (hasApprove) {
         if (routeMethods.length > 0) routeMethods.push("");
-        const approveArg = hasVersion ? `{ id, expectedVersion: body.expectedVersion }` : `{ id }`;
+        const idExpr = idIsInt ? "id: Number(id)" : "id";
+        const approveArg = hasVersion ? `{ ${idExpr}, expectedVersion: body.expectedVersion }` : `{ ${idExpr} }`;
         routeMethods.push(
             `  @Post("/:id/approve", {`,
             `    permission: ${JSON.stringify(permission)},`,
@@ -721,7 +1403,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             `    body: ${modelDef.name}ApproveBody,`,
             `    headers: ${className}KeyHeaders,`,
             `    idempotency: "required",`,
-            `    tags: [${JSON.stringify(`${slug}.list`)}, ${JSON.stringify(`${slug}.detail`)}],`,
+            `    invalidateTags: [${JSON.stringify(`${slug}.list`)}, ${JSON.stringify(`${slug}.detail`)}],`,
             `    responses: { 200: ${modelDef.name}Receipt },`,
             `    effect: { required: true, dependencies: [], errors: STANDARD_GOVERNANCE_ERRORS, retry: "none" },`,
             `  })`,
@@ -772,15 +1454,16 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
     ];
 
     // 4. <slug>.test.ts
+    const sampleIdLiteral = idIsInt ? "1" : JSON.stringify("item-1");
     const sampleRowEntries = scalarFields.map((field) => {
-        if (field.name === idField) return `${JSON.stringify(field.name)}: "item-1"`;
+        if (field.name === idField) return `${JSON.stringify(field.name)}: ${sampleIdLiteral}`;
         if (field.name === "tenantId") return `"tenantId": "tenant-1"`;
         if (field.name === "ownerId") return `"ownerId": "user-1"`;
-        if (field.name === "state") {
+        if (stateFieldName && field.name === stateFieldName) {
             const draft = field.kind === "enum"
                 ? JSON.stringify(enumValues.get(field.typeName)?.[0] ?? "draft")
                 : JSON.stringify("draft");
-            return `"state": ${draft}`;
+            return `${JSON.stringify(stateFieldName)}: ${draft}`;
         }
         if (field.name === "version") return `"version": 1`;
         return `${JSON.stringify(field.name)}: ${defaultLiteralForField(field, enumValues)}`;
@@ -788,123 +1471,23 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
 
     const sampleCreateInputEntries = createPickFields.map((name) => {
         const field = scalarFields.find((f) => f.name === name)!;
-        if (name === idField) return `${JSON.stringify(name)}: "item-1"`;
+        if (name === idField) return `${JSON.stringify(name)}: ${sampleIdLiteral}`;
         return `${JSON.stringify(name)}: ${defaultLiteralForField(field, enumValues)}`;
     });
 
     const testLines: string[] = [
-        `// Swap createMemoryTestStore() for createLiteDevHost() from @supacloud/elysia to run against live Lite PostgreSQL.`,
+        `// Swap createInMemoryModelCommandStore() for createLiteDevHost() from @supacloud/elysia to run against live Lite PostgreSQL.`,
         `import { describe, expect, test } from "bun:test";`,
         `import { mapGovernanceError, type ModelCommandPrincipal } from "@supacloud/app/core";`,
     ];
 
     if (hasMutations) {
         testLines.push(
-            `import type { CommandStore, OperationReference, StoredCommand } from "@supacloud/contracts";`,
+            `import { createInMemoryModelCommandStore } from "@supacloud/commands";`,
             `import type { GeneratedCommandTx, ${modelDef.name}Row } from "${genImportBase}/tx";`,
             `import { ${commandClassNames.join(", ")} } from "./${slug}.commands";`,
             "",
-            `function createMemoryTestStore(initialRows: ${modelDef.name}Row[] = []) {`,
-            `  let records = new Map<string, StoredCommand>();`,
-            `  let rows = [...initialRows];`,
-            `  const refKey = (ref: OperationReference) => JSON.stringify([ref.tenantId, ref.actorId, ref.command, ref.operationId]);`,
-            `  const matches = (row: Record<string, unknown>, where?: Record<string, unknown>) =>`,
-            `    !where || Object.entries(where).every(([k, v]) => row[k] === v);`,
-            `  const delegate = {`,
-            `    async findUnique({ where }: { readonly where: Record<string, unknown> }) {`,
-            `      return rows.find((r) => matches(r as unknown as Record<string, unknown>, where)) ?? null;`,
-            `    },`,
-            `    async findUniqueOrThrow({ where }: { readonly where: Record<string, unknown> }) {`,
-            `      const found = rows.find((r) => matches(r as unknown as Record<string, unknown>, where));`,
-            `      if (!found) throw new Error("Not found");`,
-            `      return found;`,
-            `    },`,
-            `    async findFirst(args?: { readonly where?: Record<string, unknown> }) {`,
-            `      return rows.find((r) => matches(r as unknown as Record<string, unknown>, args?.where)) ?? null;`,
-            `    },`,
-            `    async findMany(args?: { readonly where?: Record<string, unknown> }) {`,
-            `      return rows.filter((r) => matches(r as unknown as Record<string, unknown>, args?.where));`,
-            `    },`,
-            `    async count(args?: { readonly where?: Record<string, unknown> }) {`,
-            `      return rows.filter((r) => matches(r as unknown as Record<string, unknown>, args?.where)).length;`,
-            `    },`,
-            `    async create({ data }: { readonly data: Record<string, unknown> }) {`,
-            `      const next = { ${sampleRowEntries.join(", ")}, ...data } as unknown as ${modelDef.name}Row;`,
-            `      rows.push(next);`,
-            `      return next;`,
-            `    },`,
-            `    async createMany({ data, skipDuplicates }: { readonly data: readonly Record<string, unknown>[]; readonly skipDuplicates?: boolean }) {`,
-            `      let count = 0;`,
-            `      for (const entry of data) {`,
-            `        const exists = rows.some((r) => (r as unknown as Record<string, unknown>)[${JSON.stringify(idField)}] === entry[${JSON.stringify(idField)}]);`,
-            `        if (exists && skipDuplicates) continue;`,
-            `        rows.push({ ${sampleRowEntries.join(", ")}, ...entry } as unknown as ${modelDef.name}Row);`,
-            `        count++;`,
-            `      }`,
-            `      return { count };`,
-            `    },`,
-            `    async update({ where, data }: { readonly where: Record<string, unknown>; readonly data: Record<string, unknown> }) {`,
-            `      const idx = rows.findIndex((r) => matches(r as unknown as Record<string, unknown>, where));`,
-            `      if (idx === -1) throw new Error("Not found");`,
-            `      const current = rows[idx]! as unknown as Record<string, unknown>;`,
-            `      const next: Record<string, unknown> = { ...current };`,
-            `      for (const [k, v] of Object.entries(data)) {`,
-            `        next[k] = typeof v === "object" && v !== null && "increment" in v ? Number(current[k] ?? 0) + Number((v as { increment: number }).increment) : v;`,
-            `      }`,
-            `      rows[idx] = next as unknown as ${modelDef.name}Row;`,
-            `      return rows[idx]!;`,
-            `    },`,
-            `    async updateMany({ where, data }: { readonly where: Record<string, unknown>; readonly data: Record<string, unknown> }) {`,
-            `      let count = 0;`,
-            `      rows = rows.map((row) => {`,
-            `        const current = row as unknown as Record<string, unknown>;`,
-            `        if (!matches(current, where)) return row;`,
-            `        count++;`,
-            `        const next: Record<string, unknown> = { ...current };`,
-            `        for (const [k, v] of Object.entries(data)) {`,
-            `          next[k] = typeof v === "object" && v !== null && "increment" in v ? Number(current[k] ?? 0) + Number((v as { increment: number }).increment) : v;`,
-            `        }`,
-            `        return next as unknown as ${modelDef.name}Row;`,
-            `      });`,
-            `      return { count };`,
-            `    },`,
-            `    async delete({ where }: { readonly where: Record<string, unknown> }) {`,
-            `      const idx = rows.findIndex((r) => matches(r as unknown as Record<string, unknown>, where));`,
-            `      if (idx === -1) throw new Error("Not found");`,
-            `      return rows.splice(idx, 1)[0]!;`,
-            `    },`,
-            `    async deleteMany(args?: { readonly where?: Record<string, unknown> }) {`,
-            `      const before = rows.length;`,
-            `      rows = rows.filter((r) => !matches(r as unknown as Record<string, unknown>, args?.where));`,
-            `      return { count: before - rows.length };`,
-            `    },`,
-            `  };`,
-            `  const store: CommandStore<GeneratedCommandTx> = {`,
-            `    async transaction(run) {`,
-            `      const pending = structuredClone(records);`,
-            `      const tx = {`,
-            `        db: { ${modelCamel}: delegate },`,
-            `        lock: async () => {},`,
-            `        readFunction: async () => null,`,
-            `        readFunctionByRow: async () => null,`,
-            `        callFunction: async () => null,`,
-            `      } as unknown as GeneratedCommandTx;`,
-            `      const value = await run({`,
-            `        transaction: tx,`,
-            `        lock: async () => {},`,
-            `        read: async (ref) => pending.get(refKey(ref)) ?? null,`,
-            `        insert: async (record) => { pending.set(refKey(record.receipt), record); },`,
-            `        confirm: async () => { throw new Error("Not transactional"); },`,
-            `        markUnknown: async () => { throw new Error("Not transactional"); },`,
-            `        audit: async () => {},`,
-            `        completeAudit: async () => { throw new Error("Not transactional"); },`,
-            `      });`,
-            `      records = pending;`,
-            `      return value;`,
-            `    },`,
-            `  };`,
-            `  return { store };`,
-            `}`,
+            `const SAMPLE_DEFAULTS: ${modelDef.name}Row = { ${sampleRowEntries.join(", ")} };`,
             "",
             `describe(${JSON.stringify(`${slug} slice`)}, () => {`,
             `  const identity = { tenantId: "tenant-1", actorId: "user-1" };`,
@@ -916,7 +1499,11 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             testLines.push(
                 "",
                 `  test("Create${modelDef.name} enforces permissions and idempotent replay", async () => {`,
-                `    const { store } = createMemoryTestStore();`,
+                `    const { store } = createInMemoryModelCommandStore<GeneratedCommandTx, ${modelDef.name}Row>({`,
+                `      model: ${JSON.stringify(modelCamel)},`,
+                `      defaults: SAMPLE_DEFAULTS,`,
+                `      idField: ${JSON.stringify(idField)},`,
+                `    });`,
                 `    const cmd = new Create${modelDef.name}(store, allowed);`,
                 `    const first = await cmd.execute(identity, "create-1", { ${sampleCreateInputEntries.join(", ")} });`,
                 `    expect(first.status).toBe("confirmed");`,
@@ -930,14 +1517,70 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             );
         }
 
+        if (hasUpdate && updatePickFields.length > 0) {
+            const firstUpdateField = updatePickFields[0]!;
+            const firstFieldDef = scalarFields.find((f) => f.name === firstUpdateField)!;
+            const patchLiteral = `${JSON.stringify(firstUpdateField)}: ${defaultLiteralForField(firstFieldDef, enumValues)}`;
+            const updateInputExpr = hasVersion
+                ? `{ id: ${sampleIdLiteral}, ${patchLiteral}, expectedVersion: 1 }`
+                : `{ id: ${sampleIdLiteral}, ${patchLiteral} }`;
+            testLines.push(
+                "",
+                `  test("Update${modelDef.name} updates fields and handles version/missing conflict", async () => {`,
+                `    const { store } = createInMemoryModelCommandStore<GeneratedCommandTx, ${modelDef.name}Row>({`,
+                `      model: ${JSON.stringify(modelCamel)},`,
+                `      defaults: SAMPLE_DEFAULTS,`,
+                `      initialRows: [SAMPLE_DEFAULTS],`,
+                `      idField: ${JSON.stringify(idField)},`,
+                `    });`,
+                `    const cmd = new Update${modelDef.name}(store, allowed);`,
+                `    const receipt = await cmd.execute(identity, "update-1", ${updateInputExpr});`,
+                `    expect(receipt.status).toBe("confirmed");`,
+                `    if (receipt.status !== "confirmed") throw new Error("Expected confirmed receipt");`,
+                `    expect(receipt.result.outcome).toBe("applied");`,
+                `    const unauth = new Update${modelDef.name}(store, denied);`,
+                `    await expect(unauth.execute(identity, "update-2", ${updateInputExpr})).rejects.toMatchObject({ code: "COMMAND_REJECTED" });`,
+                `  });`,
+            );
+        }
+
+        if (hasDelete) {
+            const deleteInputExpr = `{ id: ${sampleIdLiteral} }`;
+            testLines.push(
+                "",
+                `  test("Delete${modelDef.name} removes existing row and detects missing row", async () => {`,
+                `    const { store } = createInMemoryModelCommandStore<GeneratedCommandTx, ${modelDef.name}Row>({`,
+                `      model: ${JSON.stringify(modelCamel)},`,
+                `      defaults: SAMPLE_DEFAULTS,`,
+                `      initialRows: [SAMPLE_DEFAULTS],`,
+                `      idField: ${JSON.stringify(idField)},`,
+                `    });`,
+                `    const cmd = new Delete${modelDef.name}(store, allowed);`,
+                `    const receipt = await cmd.execute(identity, "delete-1", ${deleteInputExpr});`,
+                `    expect(receipt.status).toBe("confirmed");`,
+                `    if (receipt.status !== "confirmed") throw new Error("Expected confirmed receipt");`,
+                `    expect(receipt.result.outcome).toBe("applied");`,
+                `    const missing = await cmd.execute(identity, "delete-2", ${deleteInputExpr});`,
+                `    expect(missing.status).toBe("confirmed");`,
+                `    if (missing.status !== "confirmed") throw new Error("Expected confirmed receipt");`,
+                `    expect(missing.result.outcome).toBe("conflict");`,
+                `  });`,
+            );
+        }
+
         if (hasApprove) {
-            const approveInputExpr = hasVersion ? `{ id: "item-1", expectedVersion: 1 }` : `{ id: "item-1" }`;
-            const staleApproveExpr = hasVersion ? `{ id: "item-1", expectedVersion: 1 }` : `{ id: "item-1" }`;
+            const approveInputExpr = hasVersion
+                ? `{ id: ${sampleIdLiteral}, expectedVersion: 1 }`
+                : `{ id: ${sampleIdLiteral} }`;
             testLines.push(
                 "",
                 `  test("Approve${modelDef.name} applies transition and detects conflict", async () => {`,
-                `    const seed: ${modelDef.name}Row = { ${sampleRowEntries.join(", ")} };`,
-                `    const { store } = createMemoryTestStore([seed]);`,
+                `    const { store } = createInMemoryModelCommandStore<GeneratedCommandTx, ${modelDef.name}Row>({`,
+                `      model: ${JSON.stringify(modelCamel)},`,
+                `      defaults: SAMPLE_DEFAULTS,`,
+                `      initialRows: [SAMPLE_DEFAULTS],`,
+                `      idField: ${JSON.stringify(idField)},`,
+                `    });`,
                 `    const cmd = new Approve${modelDef.name}(store, allowed);`,
                 `    const receipt = await cmd.execute(identity, "approve-1", ${approveInputExpr});`,
                 `    expect(receipt.status).toBe("confirmed");`,
@@ -945,7 +1588,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
                 `    expect(receipt.result.outcome).toBe("applied");`,
                 ...(hasVersion || hasState
                     ? [
-                        `    const conflict = await cmd.execute(identity, "approve-2", ${staleApproveExpr});`,
+                        `    const conflict = await cmd.execute(identity, "approve-2", ${approveInputExpr});`,
                         `    expect(conflict.status).toBe("confirmed");`,
                         `    if (conflict.status !== "confirmed") throw new Error("Expected confirmed receipt");`,
                         `    expect(conflict.result.outcome).toBe("conflict");`,
@@ -1012,18 +1655,74 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
         },
         {
             path: migrationCandidatePath,
-            content: buildMigrationCandidateSql(modelDef, grants.sql),
+            content: buildMigrationCandidateSql(modelDef, grants.statements, compoundIdFields, enumValues, {
+                foreignKeys,
+                ...(storageBucket ? { storageBucket } : {}),
+            }),
         },
     ];
 
+    const resolvedFrontend = input.frontend !== undefined
+        ? resolveFrontendFramework(input.frontend)
+        : detectProjectFrontendFramework(root);
+    let frontendPanelPath: string | undefined;
+    if (resolvedFrontend !== "none") {
+        const toUiFieldSpec = (name: string): SliceUiFieldSpec => {
+            const field = scalarFields.find((f) => f.name === name)!;
+            const enumOptions = field.kind === "enum" ? enumValues.get(field.typeName) : undefined;
+            return {
+                name: field.name,
+                typeName: field.typeName,
+                optional: field.optional,
+                array: field.array,
+                ...(enumOptions ? { enumOptions } : {}),
+            };
+        };
+        const uiCreateFields: SliceUiFieldSpec[] = createPickFields.map(toUiFieldSpec);
+        const uiEditFields: SliceUiFieldSpec[] = updatePickFields.map(toUiFieldSpec);
+        const uiFile = buildSliceUiFile({
+            framework: resolvedFrontend,
+            slug,
+            controllerKey: camelCase(className),
+            className,
+            modelName: modelDef.name,
+            modelSchema: modelDef.schema || "public",
+            modelTable: modelDef.table,
+            ops,
+            createFields: uiCreateFields,
+            ...(uiEditFields.length > 0 ? { editableFields: uiEditFields } : {}),
+            hasVersion,
+            idIsInt,
+            ...(storageBucket ? { storageBucket } : {}),
+            ...(outgoingRelations.length > 0 || (input.withRelations && relations.incoming.length > 0)
+                ? {
+                    relations: {
+                        outgoing: outgoingRelations.map(({ fieldTypeName: _ft, ...rest }) => rest),
+                        incoming: input.withRelations ? relations.incoming : [],
+                    },
+                }
+                : {}),
+        });
+        frontendPanelPath = uiFile.path;
+        files.push({
+            path: uiFile.path,
+            content: uiFile.content,
+        });
+    }
+
     return {
         slug,
+        className,
         modelName: modelDef.name,
+        modelSchema: modelDef.schema || "public",
+        modelTable: modelDef.table,
         modulePath,
         moduleSymbol,
         files,
         migrationCandidatePath,
+        ...(frontendPanelPath ? { frontendPanelPath } : {}),
         ops,
         modelFields: fieldNames,
+        ...(storageBucket ? { storageBucket } : {}),
     };
 }

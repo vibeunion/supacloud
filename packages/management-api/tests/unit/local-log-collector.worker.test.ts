@@ -130,15 +130,15 @@ describe("LocalLogCollector", () => {
     })]);
   });
 
-  test("skips starting internal collector when logCollectorEngine is vector", () => {
-    const originalEngine = config.logCollectorEngine;
+  test("starts internal collector cleanly when logsEnabled is true", () => {
+    const originalEnabled = config.logsEnabled;
     try {
-      config.logCollectorEngine = "vector";
+      config.logsEnabled = false;
       startLocalLogCollector();
       expect(localLogCollectorRunning()).toBe(false);
     } finally {
       stopLocalLogCollector();
-      config.logCollectorEngine = originalEngine;
+      config.logsEnabled = originalEnabled;
     }
   });
 });

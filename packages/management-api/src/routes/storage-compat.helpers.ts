@@ -9,6 +9,7 @@ const TRANSFORM_QUERY_KEYS = new Set([
     "sharpen", "pixelate", "rotate", "round_corner", "trim", "trim_side", "trim_tolerance", "strip_metadata",
     "strip_icc", "strip_exif", "lossless", "palette", "bitdepth", "max_bytes", "fallback_format", "compression",
     "max_frames", "page", "dpi", "orient", "brightness", "contrast", "modulate", "hue", "saturation", "rgb",
+    "video_thumbnail_second", "vts",
     "to_colorspace", "focal", "crop", "redact", "redact_oval", "draw_detections", "avgcolor", "blurhash",
     "thumbhash", "watermark", "text", "font", "opacity", "text_color", "text_x", "text_y", "text_width",
     "text_align", "text_justify", "text_wrap", "image", "gravity", "wm", "wm_text", "wm_image", "wm_opacity",

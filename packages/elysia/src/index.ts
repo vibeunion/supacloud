@@ -76,12 +76,23 @@ export {
 export type { CompiledEffectDescriptor, CompiledEffectError, SupaCloudEffectRuntime } from "./effect";
 export {
   createLiteDevHost,
+  createLiteModelBridge,
+  createMembersSlicePort,
   createModelHost,
   createModelSlicePort,
+  createTxCommandPort,
   verifyModelHostRole,
 } from "./model-host";
 export type {
   LiteDevHostOptions,
+  LiteModelBridgeOptions,
+  MembersSliceCommandConstructor,
+  MembersSlicePort,
+  MembersSlicePortOptions,
+  MembersSliceRole,
+  MembersSliceRow,
+  MembersSliceStatus,
+  MembersSliceStoreTx,
   ModelHostActor,
   ModelHostContextBinding,
   ModelHostDatabaseFacade,
@@ -97,6 +108,8 @@ export type {
   ModelSlicePort,
   ModelSlicePortOptions,
   ModelSliceReadDelegate,
+  TxCommandSlicePort,
+  TxCommandSlicePortOptions,
 } from "./model-host";
 export { createZenStackReadPlugin } from "./zenstack-read";
 export type {
@@ -2015,6 +2028,36 @@ export function createApplication<const Http extends AnyElysia = Elysia>(
   return app as typeof app & ApplicationLifecycle;
 }
 
+/** Structural runtime host shape returned by `createApplication`. */
+export interface CreatedApplicationHost {
+  readonly handle: (request: Request) => Promise<Response>;
+  readonly initialize: () => Promise<void>;
+  readonly destroy: () => Promise<void>;
+  readonly waitForIdle: (options?: { timeoutMs?: number }) => Promise<void>;
+  readonly initialized: boolean;
+  readonly destroyed: boolean;
+}
+
+/** Type guard verifying an arbitrary value matches the compiled Elysia application host contract. */
+export function isApplicationHost(value: unknown): value is CreatedApplicationHost {
+  return value !== null
+    && typeof value === "object"
+    && "handle" in value && typeof value.handle === "function"
+    && "initialize" in value && typeof value.initialize === "function"
+    && "destroy" in value && typeof value.destroy === "function"
+    && "waitForIdle" in value && typeof value.waitForIdle === "function"
+    && "initialized" in value && typeof value.initialized === "boolean"
+    && "destroyed" in value && typeof value.destroyed === "boolean";
+}
+
+/** Asserts that `value` conforms to `CreatedApplicationHost` or throws a descriptive TypeError. */
+export function assertApplicationHost(value: unknown): CreatedApplicationHost {
+  if (!isApplicationHost(value)) {
+    throw new TypeError("Application host is invalid");
+  }
+  return value;
+}
+
 /** Semantic alias of createApplication for readable tests. */
 export function createTestApp<const Http extends AnyElysia = Elysia>(options: ApplicationOptions<Http>) {
   return createApplication(options);
@@ -2034,9 +2077,12 @@ export type {
 export { createMemoryPolicy } from "./memory_policy";
 export type { MemoryPolicy } from "./memory_policy";
 export {
+  createGovernedQueueWorker,
+  createQueueWorkerGovernance,
   createQueueWorkerTransport,
   createRabbitMqQueuePort,
   createWorker,
+  isQueueWorkerRetrySettlement,
   SupaCloudWorker,
   WorkerRegistrationError,
   WorkerReceiptUnconfirmedError,
@@ -2045,12 +2091,24 @@ export type {
   WorkerAcknowledge,
   WorkerClaim,
   WorkerFail,
+  GovernedQueueWorker,
+  GovernedQueueWorkerOptions,
+  GovernedWorkerQueuePort,
   WorkerOptions,
   QueueWorkerTransportOptions,
+  GovernedQueueWorkerRetryPolicy,
+  QueueWorkerGovernance,
+  QueueWorkerGovernanceOptions,
+  QueueWorkerRetryPolicy,
+  QueueWorkerRetryPolicySource,
+  QueueWorkerRetrySettlement,
+  QueueWorkerSettingsLike,
+  QueueWorkerSettlement,
   WorkerQueueFailureOptions,
   WorkerQueueMessage,
   WorkerQueuePort,
   WorkerQueueReceiveOptions,
+  WorkerQueueReleaseOptions,
   RabbitMqChannel,
   RabbitMqMessage,
   RabbitMqQueuePortOptions,

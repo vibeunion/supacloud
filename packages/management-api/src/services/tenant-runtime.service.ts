@@ -9,11 +9,15 @@ import type { OAuthProvider, OAuthProviderConfig } from "../types/oauth";
 import { OAUTH_ENV_MAPPINGS } from "../types/oauth";
 import { tenantOAuthService } from "./tenant-oauth.service";
 import {
+    resolveActiveDataPlane,
+    resolveDataPlanePort,
     resolvePostrustPort,
     resolveProjectApiUrl,
     resolveProjectAuthUrl,
     resolveProjectStudioUrl,
+    type ActiveDataPlane,
 } from "../utils/project-routing";
+import { dataPlaneRuntimeService } from "./dataplane-runtime.service";
 import {
     normalizeOAuthServerConfig,
     normalizeProjectConfig,
@@ -325,7 +329,7 @@ export interface ProjectServiceStatus {
     status: string;
     healthy: boolean;
     service_host_ids: string[];
-    component?: "postrust";
+    component?: "postrust" | "dataplane";
     desired_state?: RuntimeDesiredState;
     actual_state?: RuntimeStatus["status"];
     health?: PostrustRuntimeStatus["health"];
@@ -337,6 +341,7 @@ export interface ProjectServiceStatus {
     runtime_mode?: AuthRuntimeMode | "external";
     managed_by_ref?: string;
     local_runtime_enabled?: boolean;
+    active_data_plane?: ActiveDataPlane;
 }
 
 type AuthServiceRuntimeDescriptor = Pick<
@@ -2902,10 +2907,17 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 },
             ];
 
-        const [postrust, dbHealth, storageHealth, ...otherSystemResults] = await Promise.allSettled([
+        const includeDataPlane = config.dataPlaneEnabled
+            || resolveDataPlanePort(projectConfig) !== undefined
+            || resolveActiveDataPlane(projectConfig) === "dataplane";
+
+        const [postrust, dbHealth, storageHealth, dataplaneResult, ...otherSystemResults] = await Promise.allSettled([
             this.readPostrustRuntimeStatus(ref),
             this.checkDbHealth(ref),
             this.checkStorageHealth(),
+            includeDataPlane
+                ? dataPlaneRuntimeService.status(ref, { persistObservation: false })
+                : Promise.resolve(null),
             ...serviceDefs.filter(s => s.id !== "db" && s.id !== "storage" && s.id !== "postgresql")
                 .map(async (service) => {
                     const systemdStatus = await this.checkSystemService(service.unit);
@@ -2945,12 +2957,51 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         const rawAuth = rawAuthCandidate ?? this.unhealthyService(ref, authId, authName);
         const authEntry = projectAuthServiceEntry(rawAuth, authRuntime, projectConfig);
 
+        const dataplaneEntry: ProjectServiceStatus | null = (() => {
+            if (!includeDataPlane) return null;
+            const dpId = "dataplane";
+            const dpName = mode === "studio" ? "dataplane" : "Data Plane";
+            if (dataplaneResult.status !== "fulfilled" || !dataplaneResult.value) {
+                return {
+                    ...this.unhealthyService(ref, dpId, dpName),
+                    component: "dataplane",
+                };
+            }
+            const dp = dataplaneResult.value;
+            const healthy = dp.actual === "running" && dp.health === "healthy";
+            const mappedStatus = healthy
+                ? "ACTIVE_HEALTHY"
+                : dp.actual === "starting"
+                    ? "COMING_UP"
+                    : dp.actual === "error" || (dp.actual === "running" && dp.health === "unhealthy")
+                        ? "UNHEALTHY"
+                        : "INACTIVE";
+            return {
+                id: dpId,
+                name: dpName,
+                status: mappedStatus,
+                healthy,
+                service_host_ids: [`${ref}-${dpId}`],
+                component: "dataplane",
+                desired_state: dp.desired,
+                actual_state: dp.actual,
+                health: dp.health,
+                ...(dp.port !== null ? { port: dp.port } : {}),
+                unit: dp.unit,
+                last_error: dp.last_error,
+                updated_at: dp.updated_at,
+                active_data_plane: dp.active_data_plane,
+            };
+        })();
+
         if (mode === "studio") {
             const db = this.systemServiceEntry(ref, "db", "db", dbStatus);
             const storage = this.systemServiceEntry(ref, "storage", "storage", storageStatus);
             const [realtime] = remainingEntries;
             if (realtime === undefined) throw new Error("Realtime service status is missing");
-            return [db, postrustEntry, authEntry, realtime, storage];
+            return dataplaneEntry
+                ? [db, postrustEntry, authEntry, realtime, storage, dataplaneEntry]
+                : [db, postrustEntry, authEntry, realtime, storage];
         }
 
         const postgresql = this.systemServiceEntry(ref, "postgresql", "PostgreSQL", dbStatus);
@@ -2959,7 +3010,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         if (realtime === undefined || gateway === undefined) {
             throw new Error("Runtime service status is missing");
         }
-        return [postgresql, postrustEntry, authEntry, realtime, storage, gateway];
+        return dataplaneEntry
+            ? [postgresql, postrustEntry, authEntry, realtime, storage, gateway, dataplaneEntry]
+            : [postgresql, postrustEntry, authEntry, realtime, storage, gateway];
     }
 
     public async restartRuntime(ref: string): Promise<RuntimeStatus> {

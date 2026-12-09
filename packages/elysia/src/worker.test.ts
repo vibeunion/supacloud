@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
+  createGovernedQueueWorker,
+  createQueueWorkerGovernance,
   createQueueWorkerTransport,
   createRabbitMqQueuePort,
   createWorker,
+  isQueueWorkerRetrySettlement,
   WorkerRegistrationError,
   WorkerReceiptUnconfirmedError,
   type CompiledModule,
+  type QueueWorkerSettlement,
   type RabbitMqChannel,
   type RabbitMqMessage,
   type WorkerClaim,
@@ -45,6 +49,36 @@ function mapClaim(claim: Claim): WorkerClaim {
 }
 
 describe("SupaCloud worker", () => {
+  test("maps queue settings into process-local worker governance with strict validation", () => {
+    expect(createQueueWorkerGovernance({
+      max_attempts: 4,
+      max_in_flight: 7,
+      default_visibility_timeout_sec: 90,
+      rate_limit_per_minute: 120,
+    })).toEqual({
+      retry: { maxAttempts: 4, deadLetter: true },
+      concurrency: 7,
+      visibilityTimeoutSec: 90,
+      rateLimitPerMinute: 120,
+    });
+    expect(createQueueWorkerGovernance({})).toEqual({
+      retry: { maxAttempts: 1, deadLetter: true },
+      concurrency: 1,
+    });
+    for (const settings of [
+      null,
+      [],
+      { max_attempts: 0 },
+      { max_attempts: 1.5 },
+      { max_in_flight: 0 },
+      { default_visibility_timeout_sec: 0 },
+      { default_visibility_timeout_sec: 1801 },
+      { rate_limit_per_minute: 0 },
+    ]) {
+      expect(() => createQueueWorkerGovernance(settings as never)).toThrow(TypeError);
+    }
+  });
+
   test("adapts RabbitMQ manual ack/nack without making AMQP a dependency", async () => {
     const messages: Array<{ content: Uint8Array; fields: { deliveryTag: number } }> = [
       { content: new TextEncoder().encode(JSON.stringify({ operationId: "op-1" })), fields: { deliveryTag: 7 } },
@@ -224,7 +258,7 @@ describe("SupaCloud worker", () => {
     });
     const claim = await platformTransport.claim(new AbortController().signal);
     if (claim === null) throw new Error("Expected a queue claim");
-    const worker = createWorker<Claim, Receipt>({
+    const worker = createWorker<Claim, Receipt, QueueWorkerSettlement<Receipt>>({
       modules: [moduleWithJobs("reports", ["reports.run"])],
       transport: platformTransport,
       mapClaim,
@@ -236,6 +270,282 @@ describe("SupaCloud worker", () => {
       expect(receipts).toEqual(["ack:message-1"]);
     } finally {
       await worker.stop();
+    }
+  });
+
+  test("governed queue transport releases early failures with an explicit retry settlement", async () => {
+    type QueueMessage = { id: string; payload: unknown; read_ct: number };
+    const releases: Array<{ id: string | number; sleepSeconds?: number; error?: string }> = [];
+    const failures: Array<{ id: string | number; deadLetter?: boolean }> = [];
+    const queue: WorkerQueuePort<QueueMessage, Receipt> & {
+      release: (messageId: string | number, options?: { sleepSeconds?: number; error?: string }) => Promise<void>;
+      getSettings: () => Promise<{ max_attempts: number }>;
+    } = {
+      receive: async () => ({ id: "message-retry", payload: {}, read_ct: 1 }),
+      ack: async messageId => ({ kind: "ack", value: messageId }),
+      fail: async (messageId, options) => {
+        failures.push({ id: messageId, deadLetter: options?.deadLetter });
+        return { kind: "fail", value: messageId };
+      },
+      release: async (messageId, options) => {
+        releases.push({ id: messageId, sleepSeconds: options?.sleepSeconds, error: options?.error });
+      },
+      getSettings: async () => ({ max_attempts: 3 }),
+    };
+    const governed = createQueueWorkerTransport<QueueMessage, Claim, Receipt>({
+      queue,
+      decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload, attempt: message.read_ct }),
+      messageId: claim => claim.id,
+    });
+    const claim = await governed.claim(new AbortController().signal);
+    if (!claim) throw new Error("Expected a queue claim");
+    const settlement = await governed.fail(claim, new Error("transient failure"), {
+      jobId: claim.id, jobName: claim.job, attempt: 1, signal: new AbortController().signal,
+    });
+    expect(settlement).toEqual({
+      outcome: "retry",
+      messageId: "message-retry",
+      attempt: 1,
+      maxAttempts: 3,
+      delaySeconds: 1,
+      error: "transient failure",
+    });
+    expect(isQueueWorkerRetrySettlement(settlement)).toBe(true);
+    expect(releases).toEqual([{ id: "message-retry", sleepSeconds: 1, error: "transient failure" }]);
+    expect(failures).toEqual([]);
+  });
+
+  test("governed queue transport dead-letters terminal attempts and honors explicit policy overrides", async () => {
+    type QueueMessage = { id: string; payload: unknown; read_ct: number };
+    const releases: unknown[] = [];
+    const failures: Array<{ id: string | number; error?: string; deadLetter?: boolean }> = [];
+    const queue: WorkerQueuePort<QueueMessage, Receipt> & {
+      release: (messageId: string | number, options?: { sleepSeconds?: number; error?: string }) => Promise<void>;
+      getSettings: () => Promise<{ max_attempts: number }>;
+    } = {
+      receive: async () => ({ id: "message-terminal", payload: {}, read_ct: 2 }),
+      ack: async messageId => ({ kind: "ack", value: messageId }),
+      fail: async (messageId, options) => {
+        failures.push({ id: messageId, error: options?.error, deadLetter: options?.deadLetter });
+        return { kind: "fail", value: messageId };
+      },
+      release: async (messageId, options) => {
+        releases.push([messageId, options]);
+      },
+      getSettings: async () => ({ max_attempts: 3 }),
+    };
+    const governed = createQueueWorkerTransport<QueueMessage, Claim, Receipt>({
+      queue,
+      retry: { maxAttempts: 2, delaySeconds: 7, deadLetter: true },
+      decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload, attempt: message.read_ct }),
+      messageId: claim => claim.id,
+    });
+    const claim = await governed.claim(new AbortController().signal);
+    if (!claim) throw new Error("Expected a queue claim");
+    const settlement = await governed.fail(claim, new Error("permanent failure"), {
+      jobId: claim.id, jobName: claim.job, attempt: 2, signal: new AbortController().signal,
+    });
+    expect(settlement).toEqual({ kind: "fail", value: "message-terminal" });
+    expect(releases).toEqual([]);
+    expect(failures).toEqual([{ id: "message-terminal", error: "permanent failure", deadLetter: true }]);
+  });
+
+  test("governed queue transport fails closed when retry is configured without release support", async () => {
+    type QueueMessage = { id: string; payload: unknown; read_ct: number };
+    const failures: unknown[] = [];
+    const queue: WorkerQueuePort<QueueMessage, Receipt> & {
+      getSettings: () => Promise<{ max_attempts: number }>;
+    } = {
+      receive: async () => ({ id: "message-no-release", payload: {}, read_ct: 1 }),
+      ack: async messageId => ({ kind: "ack", value: messageId }),
+      fail: async (messageId, options) => {
+        failures.push([messageId, options]);
+        return { kind: "fail", value: messageId };
+      },
+      getSettings: async () => ({ max_attempts: 3 }),
+    };
+    const governed = createQueueWorkerTransport<QueueMessage, Claim, Receipt>({
+      queue,
+      decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload, attempt: message.read_ct }),
+      messageId: claim => claim.id,
+    });
+    const claim = await governed.claim(new AbortController().signal);
+    if (!claim) throw new Error("Expected a queue claim");
+    await expect(governed.fail(claim, new Error("transient failure"), {
+      jobId: claim.id, jobName: claim.job, attempt: 1, signal: new AbortController().signal,
+    })).rejects.toThrow("Queue worker retry requires queue release support");
+    expect(failures).toEqual([]);
+  });
+
+  test("governed queue transport composes with createWorker using a settlement failure type", async () => {
+    type QueueMessage = { id: string; payload: unknown; read_ct: number };
+    let delivered = false;
+    const queue: WorkerQueuePort<QueueMessage, Receipt> & {
+      release: (messageId: string | number, options?: { sleepSeconds?: number; error?: string }) => Promise<void>;
+      getSettings: () => Promise<{ max_attempts: number }>;
+    } = {
+      receive: async () => {
+        if (delivered) return null;
+        delivered = true;
+        return { id: "message-worker", payload: { jobName: "reports.run", input: { value: 3 } }, read_ct: 1 };
+      },
+      ack: async messageId => ({ kind: "ack", value: messageId }),
+      fail: async messageId => ({ kind: "fail", value: messageId }),
+      release: async () => {},
+      getSettings: async () => ({ max_attempts: 3 }),
+    };
+    const transportWithGovernance = createQueueWorkerTransport<QueueMessage, Claim, Receipt>({
+      queue,
+      decodeClaim: message => {
+        const payload = message.payload as { jobName: string; input: unknown };
+        return { id: message.id, job: payload.jobName, payload: payload.input, attempt: message.read_ct };
+      },
+      messageId: claim => claim.id,
+    });
+    const worker = createWorker<Claim, Receipt, QueueWorkerSettlement<Receipt>>({
+      modules: [moduleWithJobs("reports", ["reports.run"])],
+      transport: transportWithGovernance,
+      mapClaim,
+    });
+    const claim = await transportWithGovernance.claim(new AbortController().signal);
+    if (!claim) throw new Error("Expected a queue claim");
+    await worker.start();
+    try {
+      const result = await worker.processClaim(claim);
+      expect(result).toMatchObject({ status: "acknowledged", receipt: { kind: "ack", value: "message-worker" } });
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  test("createGovernedQueueWorker assembles settings, transport and worker without starting polling", async () => {
+    type QueueMessage = { id: string; payload: unknown; read_ct: number };
+    const releases: Array<{ id: string | number; sleepSeconds?: number; error?: string }> = [];
+    const receiveOptions: unknown[] = [];
+    const queue = {
+      receive: async (options?: unknown) => {
+        receiveOptions.push(options);
+        return { id: "message-factory", payload: { jobName: "reports.run", input: { value: 4 } }, read_ct: 1 };
+      },
+      ack: async (messageId: string | number) => ({ kind: "ack" as const, value: messageId }),
+      fail: async (messageId: string | number) => ({ kind: "fail" as const, value: messageId }),
+      release: async (messageId: string | number, options?: { sleepSeconds?: number; error?: string }) => {
+        releases.push({ id: messageId, sleepSeconds: options?.sleepSeconds, error: options?.error });
+      },
+      getSettings: async () => ({
+        max_attempts: 3,
+        max_in_flight: 2,
+        default_visibility_timeout_sec: 90,
+        rate_limit_per_minute: 6000,
+      }),
+    };
+    const composed = await createGovernedQueueWorker<QueueMessage, Claim, Receipt>({
+      queue,
+      modules: [moduleWithJobs("reports", ["reports.run"], () => { throw new Error("report backend unavailable"); })],
+      decodeClaim: message => {
+        const payload = message.payload as { jobName: string; input: unknown };
+        return { id: message.id, job: payload.jobName, payload: payload.input, attempt: message.read_ct };
+      },
+      messageId: claim => claim.id,
+      mapClaim,
+    });
+    expect(composed.governance).toEqual({
+      retry: { maxAttempts: 3, deadLetter: true },
+      concurrency: 2,
+      visibilityTimeoutSec: 90,
+      rateLimitPerMinute: 6000,
+    });
+    expect(composed.worker.state).toBe("idle");
+    const claim = await composed.transport.claim(new AbortController().signal);
+    if (!claim) throw new Error("Expected a queue claim");
+    expect(receiveOptions).toEqual([{ visibilityTimeoutSec: 90 }]);
+    await composed.worker.start();
+    try {
+      const result = await composed.worker.processClaim(claim);
+      expect(result.status).toBe("failed");
+      expect(result.receipt).toEqual({
+        outcome: "retry",
+        messageId: "message-factory",
+        attempt: 1,
+        maxAttempts: 3,
+        delaySeconds: 1,
+        error: "report backend unavailable",
+      });
+      expect(releases).toEqual([{ id: "message-factory", sleepSeconds: 1, error: "report backend unavailable" }]);
+    } finally {
+      await composed.worker.stop();
+    }
+  });
+
+  test("createGovernedQueueWorker lets explicit receive options override the queue default visibility timeout", async () => {
+    type QueueMessage = { id: string; payload: unknown; read_ct: number };
+    const receiveOptions: unknown[] = [];
+    const queue = {
+      receive: async (options?: unknown) => {
+        receiveOptions.push(options);
+        return { id: "message-override", payload: {}, read_ct: 1 };
+      },
+      ack: async (messageId: string | number) => ({ kind: "ack" as const, value: messageId }),
+      fail: async (messageId: string | number) => ({ kind: "fail" as const, value: messageId }),
+      release: async () => {},
+      getSettings: async () => ({ max_attempts: 1, max_in_flight: 1, default_visibility_timeout_sec: 90 }),
+    };
+    const composed = await createGovernedQueueWorker<QueueMessage, Claim, Receipt>({
+      queue,
+      modules: [moduleWithJobs("reports", ["reports.run"])],
+      receive: { visibilityTimeoutSec: 15 },
+      decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload, attempt: message.read_ct }),
+      messageId: claim => claim.id,
+      mapClaim,
+    });
+    const claim = await composed.transport.claim(new AbortController().signal);
+    expect(claim?.id).toBe("message-override");
+    expect(receiveOptions).toEqual([{ visibilityTimeoutSec: 15 }]);
+  });
+
+  test("governed queue transport rate-limits claims inside the worker process and aborts waits", async () => {
+    type QueueMessage = { id: string; payload: unknown };
+    const receivedAt: number[] = [];
+    let index = 0;
+    const queue: WorkerQueuePort<QueueMessage, unknown> = {
+      receive: async () => {
+        receivedAt.push(Date.now());
+        index += 1;
+        return { id: `rate-${index}`, payload: {} };
+      },
+      ack: async () => undefined,
+      fail: async () => undefined,
+    };
+    const governed = createQueueWorkerTransport<QueueMessage, Claim, unknown>({
+      queue,
+      governance: { rateLimitPerMinute: 6000 },
+      decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload }),
+      messageId: claim => claim.id,
+    });
+    const first = await governed.claim(new AbortController().signal);
+    const second = await governed.claim(new AbortController().signal);
+    expect(first?.id).toBe("rate-1");
+    expect(second?.id).toBe("rate-2");
+    expect(receivedAt).toHaveLength(2);
+    expect((receivedAt[1] ?? 0) - (receivedAt[0] ?? 0)).toBeGreaterThanOrEqual(8);
+    const slow = createQueueWorkerTransport<QueueMessage, Claim, unknown>({
+      queue,
+      governance: { rateLimitPerMinute: 1 },
+      decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload }),
+      messageId: claim => claim.id,
+    });
+    await slow.claim(new AbortController().signal);
+    const abort = new AbortController();
+    const pending = slow.claim(abort.signal);
+    abort.abort(new DOMException("stop", "AbortError"));
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    for (const governance of [{ rateLimitPerMinute: 0 }, { rateLimitPerMinute: 1.5 }]) {
+      expect(() => createQueueWorkerTransport<QueueMessage, Claim, unknown>({
+        queue,
+        governance,
+        decodeClaim: message => ({ id: message.id, job: "reports.run", payload: message.payload }),
+        messageId: claim => claim.id,
+      })).toThrow(TypeError);
     }
   });
 

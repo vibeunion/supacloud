@@ -95,6 +95,26 @@ test("runHostedCompatPreflight catches missing RLS, frontend service_role leaks,
     expect(report.discovered.requiredSecrets).toEqual(["RESEND_API_KEY"]);
 });
 
+test("runHostedCompatPreflight detects web/package.json frontendRoot and blocks web/ service_role leaks", async () => {
+    const dir = await makeTempDir("preflight-web-");
+    await mkdir(join(dir, "web", "src"), { recursive: true });
+    await writeFile(
+        join(dir, "web", "package.json"),
+        JSON.stringify({ name: "demo-web", dependencies: { react: "^19.0.0" }, devDependencies: { vite: "^6.0.0" } }),
+    );
+    await writeFile(join(dir, "web", "src", "main.tsx"), "export const ok = true;\n");
+
+    const clean = await runHostedCompatPreflight({ projectDir: dir });
+    expect(clean.ok).toBe(true);
+    expect(clean.discovered.hasFrontend).toBe(true);
+    expect(clean.discovered.frontendRoot).toBe("web");
+
+    await writeFile(join(dir, "web", ".env.local"), "VITE_SUPABASE_SERVICE_ROLE_KEY=secret\n");
+    const dirty = await runHostedCompatPreflight({ projectDir: dir });
+    expect(dirty.ok).toBe(false);
+    expect(dirty.blockers.some((b) => b.code === "service_role_exposed_to_frontend" && b.file === "web/.env.local")).toBe(true);
+});
+
 test("preview up orchestrates preflight, CoW branch creation, migrations, functions, frontend publish, and smoke check", async () => {
     const dir = await makeTempDir();
     await mkdir(join(dir, "supabase", "migrations"), { recursive: true });

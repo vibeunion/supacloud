@@ -1,13 +1,18 @@
 // @supacloud-test-isolate
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { config } from "../../src/config";
 import {
   DataPlaneUnavailableError,
+  allocateDataPlanePort,
   composeDataPlaneRuntimeStatus,
+  dataPlaneConfigRevision,
   dataPlaneDesiredState,
-  dataPlaneUnit,
+  dataPlaneEnvPath,
+  dataPlaneRuntimeInternals,
   dataPlaneRuntimeService,
+  dataPlaneUnit,
   mapSystemdUnitState,
+  renderDataPlaneEnv,
   type ProjectDataPlaneRow,
 } from "../../src/services/dataplane-runtime.service";
 import { renderDataPlaneSystemdTemplate } from "../../src/services/dataplane-systemd-template";
@@ -150,5 +155,190 @@ describe("data plane start gate", () => {
     } finally {
       config.dataPlaneEnabled = previous;
     }
+  });
+});
+
+describe("data plane port allocation and env rendering", () => {
+  test("allocates a deterministic port in [3400, 3599] skipping occupied and reserved ports", () => {
+    const first = allocateDataPlanePort("proj_alpha", [], 3400, 200);
+    expect(first).toBeGreaterThanOrEqual(3400);
+    expect(first).toBeLessThan(3600);
+    expect(allocateDataPlanePort("proj_alpha", [], 3400, 200)).toBe(first);
+
+    const collided = allocateDataPlanePort("proj_alpha", [first], 3400, 200);
+    expect(collided).not.toBe(first);
+    expect(collided).toBeGreaterThanOrEqual(3400);
+    expect(collided).toBeLessThan(3600);
+
+    // Never returns reserved platform ports even when base overlaps
+    const avoidingReserved = allocateDataPlanePort("proj_res", [4001], 4000, 5);
+    expect(avoidingReserved).not.toBe(4000);
+  });
+
+  test("renders env with authenticator_<ref> DB role, pool cap, JWKS, reload channels and GraphQL allowlist", () => {
+    const env = renderDataPlaneEnv({
+      projectRef: "proj_env",
+      port: 3412,
+      databaseUri: "postgres://authenticator_proj_env:pw@127.0.0.1:5432/supa_proj_env",
+      jwtSecret: "super-secret",
+      jwtJwks: '{"keys":[{"kty":"EC","crv":"P-256"}]}',
+      schemas: ["public", "storage", "pgmq_public"],
+      dbPoolMax: 4,
+      graphqlEnabled: true,
+      graphqlAllowlistMode: "enforce",
+      graphqlAllowedOperations: [{ name: "GetOrders", sha256: "a".repeat(64) }],
+    });
+    expect(env).toContain('DATA_PLANE_PROJECT_REF="proj_env"');
+    expect(env).toContain("DATA_PLANE_PORT=3412");
+    expect(env).toContain("authenticator_proj_env");
+    expect(env).not.toContain("postgres://postgres:");
+    expect(env).toContain("DATA_PLANE_DB_POOL=4");
+    expect(env).toContain('DATA_PLANE_JWT_JWKS="{\\"keys\\":[{\\"kty\\":\\"EC\\",\\"crv\\":\\"P-256\\"}]}"');
+    expect(env).toContain('DATA_PLANE_SCHEMA_RELOAD_CHANNELS="pgrst_proj_env,pgrst,supacloud_schema_reload"');
+    expect(env).toContain("DATA_PLANE_GRAPHQL_ENABLED=true");
+    expect(env).toContain('DATA_PLANE_GRAPHQL_ALLOWLIST_MODE="enforce"');
+    expect(env).toContain("DATA_PLANE_GRAPHQL_ALLOWED_OPERATIONS=");
+  });
+
+  test("rejects invalid project references in dataPlaneEnvPath", () => {
+    expect(() => dataPlaneEnvPath("../etc/passwd")).toThrow("Invalid project reference");
+  });
+});
+
+describe("data plane phase 2 lifecycle, cutover, and rollback", () => {
+  const originalInternals = { ...dataPlaneRuntimeInternals };
+  const originalEnabled = config.dataPlaneEnabled;
+
+  afterEach(() => {
+    Object.assign(dataPlaneRuntimeInternals, originalInternals);
+    config.dataPlaneEnabled = originalEnabled;
+  });
+
+  test("provision writes env with authenticator_<ref>, installs template, and persists port/revision", async () => {
+    config.dataPlaneEnabled = true;
+    let writtenContent = "";
+    let persistedPort = 0;
+    let persistedRevision = "";
+    let templateInstalled = false;
+
+    dataPlaneRuntimeInternals.loadProjectProvisionMaterial = async () => ({
+      ref: "proj_p2",
+      dbName: "supa_proj_p2",
+      dbPassword: "db-pw",
+      jwtSecret: "jwt-sec",
+      jwtJwks: null,
+      customSchemas: ["app"],
+      includePgmqPublic: true,
+      graphqlAllowlistMode: "off",
+      graphqlAllowedOperations: [],
+      existingPort: null,
+      postrustPort: 3110,
+      gotruePort: 3210,
+      config: { postrust_port: 3110, gotrue_port: 3210 },
+    });
+    dataPlaneRuntimeInternals.listOccupiedPorts = async () => [3110, 3210];
+    dataPlaneRuntimeInternals.writeEnvFile = async (ref, content) => {
+      writtenContent = content;
+      return `/tmp/dp/${ref}.env`;
+    };
+    dataPlaneRuntimeInternals.installSystemdTemplate = async () => {
+      templateInstalled = true;
+    };
+    dataPlaneRuntimeInternals.persistProvisionState = async (_ref, port, revision) => {
+      persistedPort = port;
+      persistedRevision = revision;
+    };
+
+    const result = await dataPlaneRuntimeService.provision("proj_p2");
+    expect(templateInstalled).toBe(true);
+    expect(persistedPort).toBe(result.port);
+    expect(persistedRevision).toBe(dataPlaneConfigRevision("proj_p2", writtenContent));
+    expect(writtenContent).toContain("authenticator_proj_p2");
+    expect(result.schemas).toEqual(["public", "storage", "pgmq_public", "app"]);
+  });
+
+  test("start, cutover, stop guard, and rollback obey safety invariants", async () => {
+    config.dataPlaneEnabled = true;
+    dataPlaneRuntimeInternals.healthPollAttempts = 1;
+    dataPlaneRuntimeInternals.healthPollIntervalMs = 0;
+
+    let currentConfig: Record<string, unknown> = {
+      postrust_port: 3110,
+      gotrue_port: 3210,
+      dataplane_port: 3455,
+    };
+    let currentDesired: "running" | "stopped" = "stopped";
+    let unitRunning = false;
+    let gatewayActivePlane = "postrust";
+    let gatewayCallShouldFail = false;
+    const systemdCalls: string[][] = [];
+
+    dataPlaneRuntimeInternals.hasEnvFile = async () => true;
+    dataPlaneRuntimeInternals.readRow = async () => ({
+      status: "active",
+      dataplane_desired: currentDesired,
+      dataplane_actual: unitRunning ? "running" : "stopped",
+      dataplane_health: unitRunning ? "healthy" : "unknown",
+      dataplane_port: 3455,
+      dataplane_last_error: null,
+      dataplane_updated_at: "2026-12-08T00:00:00.000Z",
+      config: currentConfig,
+    });
+    dataPlaneRuntimeInternals.setDesiredState = async (_ref, desired) => {
+      currentDesired = desired;
+    };
+    dataPlaneRuntimeInternals.runSystemctl = async (args) => {
+      systemdCalls.push([...args]);
+      if (args[0] === "start" || args[0] === "restart") unitRunning = true;
+      if (args[0] === "stop") unitRunning = false;
+      return { exitCode: 0, stdout: unitRunning ? "active" : "inactive", stderr: "" };
+    };
+    dataPlaneRuntimeInternals.observeUnit = async () => (unitRunning ? "running" : "stopped");
+    dataPlaneRuntimeInternals.probeHealth = async () => (unitRunning ? "healthy" : "unknown");
+    dataPlaneRuntimeInternals.persistObservation = async () => {};
+    dataPlaneRuntimeInternals.persistActiveDataPlane = async (_ref, active, meta) => {
+      currentConfig = { ...currentConfig, active_data_plane: active, ...meta };
+      return currentConfig;
+    };
+    dataPlaneRuntimeInternals.setupGatewayUpstream = async (_ref, _pgrst, _gotrue, cfg) => {
+      if (gatewayCallShouldFail) return { success: false, error: "Caddy unreachable" };
+      gatewayActivePlane = String(cfg["active_data_plane"] ?? "postrust");
+      return { success: true };
+    };
+
+    // Cutover before start fails with DATA_PLANE_UNHEALTHY
+    await expect(dataPlaneRuntimeService.cutover("proj_p2")).rejects.toMatchObject({
+      code: "DATA_PLANE_UNHEALTHY",
+    });
+
+    // Start succeeds and transitions unit to running/healthy
+    const started = await dataPlaneRuntimeService.start("proj_p2");
+    expect(started.actual).toBe("running");
+    expect(started.health).toBe("healthy");
+    expect(systemdCalls.some((c) => c[0] === "start" && c[1] === "supacloud-dataplane@proj_p2")).toBe(true);
+
+    // Gateway failure during cutover reverts active_data_plane to postrust
+    gatewayCallShouldFail = true;
+    await expect(dataPlaneRuntimeService.cutover("proj_p2")).rejects.toThrow("reverted active_data_plane to postrust");
+    expect(currentConfig["active_data_plane"]).toBe("postrust");
+
+    // Successful cutover switches gateway without stopping Postrust
+    gatewayCallShouldFail = false;
+    const cutoverRes = await dataPlaneRuntimeService.cutover("proj_p2");
+    expect(cutoverRes.active_data_plane).toBe("dataplane");
+    expect(cutoverRes.rollback_available).toBe(true);
+    expect(gatewayActivePlane).toBe("dataplane");
+
+    // Stopping dataplane while active_data_plane === "dataplane" is blocked
+    await expect(dataPlaneRuntimeService.stop("proj_p2")).rejects.toMatchObject({
+      code: "DATA_PLANE_ACTIVE_TRAFFIC",
+    });
+
+    // Rollback switches gateway back to postrust and optionally stops dataplane
+    const rollbackRes = await dataPlaneRuntimeService.rollback("proj_p2", { stopDataPlane: true });
+    expect(rollbackRes.active_data_plane).toBe("postrust");
+    expect(rollbackRes.dataplane_stopped).toBe(true);
+    expect(gatewayActivePlane).toBe("postrust");
+    expect(unitRunning).toBe(false);
   });
 });

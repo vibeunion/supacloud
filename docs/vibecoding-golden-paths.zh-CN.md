@@ -17,10 +17,11 @@ SupaCloud 借鉴 Angular 的**工程体验**——单一入口、强约定、生
 ## 快速开始
 
 ```bash
-supacloud app init --root ./orders-api --name orders-api   # 默认编译器/Effect 栈
-cd orders-api && bun install && bun run check
+supacloud app init --root ./orders-app --name orders-app --frontend react   # 默认全栈 starter（支持 react|vue|svelte|none）
+cd orders-app && bun install && bun run check
 
 supacloud app init --template client --root ./orders-client --name orders-client  # 显式仅客户端
+supacloud app schema-diff --root . --format json     # ZModel 前向增量 DDL 与 RLS 差量 preview
 
 supacloud app context --format json > context.json   # AI 读取已编译的项目图
 supacloud app infer --format json > inference.json   # 只读结构推断与明确输入
@@ -62,10 +63,14 @@ supacloud deploy              # 交付
 src/
   application.ts # host factory
   app.module.ts  # application composition
-  features/   # 业务切片与同目录测试
-  shared/     # token、跨模块契约与工具
-generated/    # 编译器产物（不要手改；会做漂移校验）
+  features/      # 业务切片与同目录测试
+  shared/        # token、跨模块契约与工具
+web/             # 隔离的 Vite 前端工作区（支持 React、Vue 3、Svelte 5；--frontend none 时不生成）
+  src/features/registry.ts  # slice 生成器自动注册的 SLICE_PANELS，由 App.(tsx|vue|svelte) 自动挂载
+generated/       # 编译器产物，含 slices.ts 与 client.ts（不要手改；会做漂移校验）
+supabase/db/modules.ts # RLS 所有权清单（slice 生成器自动同步）
 supacloud.config.ts
+.mcp.json        # 本地工作区 MCP 配置（`supacloud mcp serve --project-dir .`，18 个工具）
 ```
 
 最小 starter 和生成器使用 `src/features/`。显式兼容模板保留 `src/review/`、
@@ -78,6 +83,11 @@ supacloud.config.ts
 常见任务都有稳定、可重复的生成器，产物可读、可改、可重复生成，不是黑盒：
 
 ```bash
+supacloud app generate --kind slice    --model Order --permission orders:approve --ops list,detail,create,update,delete,approve --storage-bucket attachments --with-relations
+supacloud app generate --kind tx-command --name checkout --models Order,OrderItem --permission orders:write
+supacloud app generate --kind members  --permission members:manage --register-in src/app.module.ts
+supacloud app generate --kind delivery-host --name orders-app
+supacloud app graduate --target managed-pg --promote-candidates
 supacloud app generate --kind module   --name orders
 supacloud app generate --kind controller --module orders  # 唯一顶层模块时可省略 --module
 supacloud app generate --kind command  --module orders --name accept
@@ -154,6 +164,8 @@ supacloud db operation-ownership adopt --module cases --write
 不修改权限策略。
 
 ## 三条黄金路径
+
+默认 `minimal` 路径先稳定交付（不再让开发者手动拼接全套基础设施）；选择前端框架（默认 `react`，也支持 `vue` / `svelte` / `none`）后，自动串联 Vite `/api` 代理、`@supacloud/query` 无框架响应式订阅（`createProcedureQuerySubscription` / `createProcedureMutationController`）、`generated/slices.ts` 与 SupaCloud Lite Model Bridge（`POST /_supacloud/control/model-tx`），直接运行真实 PGlite + PostgreSQL RLS + `supacloud_commands` 收据/审计账本。本地 `supacloud mcp serve` 提供 16 个工具（含 `test_request_as_user` 的 `target: "lite" | "app"` 与 6 个 `app_*` 工具：`app_context`、`app_generate_slice`、`app_doctor`、`app_fix`、`app_verify`、`app_schema_diff`）。
 
 先保证少数几条路径稳定，每条都有模板、生成器、示例、测试与部署流程：
 

@@ -6,7 +6,7 @@ import type {
 } from "@supacloud/contracts";
 import { CommandError } from "@supacloud/contracts";
 import { plaintextCommandInput, type CommandInputCodec } from "./context";
-import type { CommandStore } from "./store";
+import type { CommandStore, OperationReference, StoredCommand } from "./store";
 import { createTypeBoxTransactionalCommand } from "./typebox";
 
 export interface ModelCommandPrincipal {
@@ -344,6 +344,210 @@ export function defineModelCommand<
       return raw as Static<TResultSchema>;
     },
   });
+}
+
+export interface InMemoryModelDelegate<TRow extends object> {
+  findUnique(args: { readonly where: Record<string, unknown> }): Promise<TRow | null>;
+  findUniqueOrThrow(args: { readonly where: Record<string, unknown> }): Promise<TRow>;
+  findFirst(args?: { readonly where?: Record<string, unknown> }): Promise<TRow | null>;
+  findMany(args?: { readonly where?: Record<string, unknown> }): Promise<TRow[]>;
+  count(args?: { readonly where?: Record<string, unknown> }): Promise<number>;
+  create(args: { readonly data: Record<string, unknown> }): Promise<TRow>;
+  createMany(args: { readonly data: readonly Record<string, unknown>[]; readonly skipDuplicates?: boolean }): Promise<{ readonly count: number }>;
+  update(args: { readonly where: Record<string, unknown>; readonly data: Record<string, unknown> }): Promise<TRow>;
+  updateMany(args: { readonly where: Record<string, unknown>; readonly data: Record<string, unknown> }): Promise<{ readonly count: number }>;
+  delete(args: { readonly where: Record<string, unknown> }): Promise<TRow>;
+  deleteMany(args?: { readonly where?: Record<string, unknown> }): Promise<{ readonly count: number }>;
+}
+
+export interface InMemoryModelCommandStoreOptions<TRow extends object> {
+  readonly model: string;
+  readonly defaults: Readonly<TRow>;
+  readonly initialRows?: readonly TRow[];
+  readonly idField?: string;
+}
+
+export interface InMemoryModelCommandStore<TTx, TRow extends object> {
+  readonly store: CommandStore<TTx>;
+  readonly delegate: InMemoryModelDelegate<TRow>;
+  readonly rows: () => readonly TRow[];
+  readonly reset: (nextRows?: readonly TRow[]) => void;
+}
+
+const FORBIDDEN_MODEL_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function asObjectRecord(value: object): Record<string, unknown> {
+  return value as Record<string, unknown>;
+}
+
+function matchesWhere(row: object, where?: Record<string, unknown>): boolean {
+  if (!where) return true;
+  const record = asObjectRecord(row);
+  return Object.entries(where).every(([key, value]) => Object.hasOwn(record, key) && record[key] === value);
+}
+
+function applyRowUpdate<TRow extends object>(
+  current: TRow,
+  data: Record<string, unknown>,
+): TRow {
+  const currentRecord = asObjectRecord(current);
+  const next: Record<string, unknown> = { ...currentRecord };
+  for (const [key, value] of Object.entries(data)) {
+    if (FORBIDDEN_MODEL_KEYS.has(key)) continue;
+    if (isRecord(value) && Object.hasOwn(value, "increment")) {
+      next[key] = Number(currentRecord[key] ?? 0) + Number(value["increment"]);
+    } else {
+      next[key] = value;
+    }
+  }
+  return next as TRow;
+}
+
+function makeInMemoryModelDelegate<TRow extends object>(
+  getRows: () => TRow[],
+  setRows: (next: TRow[]) => void,
+  defaults: Readonly<TRow>,
+  idField: string,
+): InMemoryModelDelegate<TRow> {
+  return {
+    async findUnique({ where }) {
+      return getRows().find((row) => matchesWhere(row, where)) ?? null;
+    },
+    async findUniqueOrThrow({ where }) {
+      const found = getRows().find((row) => matchesWhere(row, where));
+      if (!found) throw new Error("Not found");
+      return found;
+    },
+    async findFirst(args) {
+      return getRows().find((row) => matchesWhere(row, args?.where)) ?? null;
+    },
+    async findMany(args) {
+      return getRows().filter((row) => matchesWhere(row, args?.where));
+    },
+    async count(args) {
+      return getRows().filter((row) => matchesWhere(row, args?.where)).length;
+    },
+    async create({ data }) {
+      const next = { ...structuredClone(defaults), ...structuredClone(data) } as TRow;
+      setRows([...getRows(), next]);
+      return next;
+    },
+    async createMany({ data, skipDuplicates }) {
+      const current = [...getRows()];
+      let count = 0;
+      for (const entry of data) {
+        const exists = current.some((row) => {
+          const rec = asObjectRecord(row);
+          return Object.hasOwn(rec, idField) && rec[idField] === entry[idField];
+        });
+        if (exists && skipDuplicates) continue;
+        current.push({ ...structuredClone(defaults), ...structuredClone(entry) } as TRow);
+        count += 1;
+      }
+      setRows(current);
+      return { count };
+    },
+    async update({ where, data }) {
+      const current = [...getRows()];
+      const idx = current.findIndex((row) => matchesWhere(row, where));
+      if (idx === -1) throw new Error("Not found");
+      const updated = applyRowUpdate(current[idx]!, data);
+      current[idx] = updated;
+      setRows(current);
+      return updated;
+    },
+    async updateMany({ where, data }) {
+      let count = 0;
+      const updated = getRows().map((row) => {
+        if (!matchesWhere(row, where)) return row;
+        count += 1;
+        return applyRowUpdate(row, data);
+      });
+      setRows(updated);
+      return { count };
+    },
+    async delete({ where }) {
+      const current = [...getRows()];
+      const idx = current.findIndex((row) => matchesWhere(row, where));
+      if (idx === -1) throw new Error("Not found");
+      const [removed] = current.splice(idx, 1);
+      setRows(current);
+      return removed!;
+    },
+    async deleteMany(args) {
+      const current = getRows();
+      const remaining = current.filter((row) => !matchesWhere(row, args?.where));
+      setRows(remaining);
+      return { count: current.length - remaining.length };
+    },
+  };
+}
+
+/**
+ * Creates a deterministic in-memory `CommandStore` + model delegate pair for unit tests,
+ * rolling back both command receipts and model rows atomically if a transaction fails.
+ */
+export function createInMemoryModelCommandStore<TTx, TRow extends object>(
+  options: InMemoryModelCommandStoreOptions<TRow>,
+): InMemoryModelCommandStore<TTx, TRow> {
+  const modelKey = options.model.trim();
+  if (!modelKey || FORBIDDEN_MODEL_KEYS.has(modelKey)) {
+    throw new Error(`Invalid model key for createInMemoryModelCommandStore: ${JSON.stringify(options.model)}`);
+  }
+  const idField = options.idField ?? "id";
+  let records = new Map<string, StoredCommand>();
+  let rowStore: TRow[] = structuredClone([...(options.initialRows ?? [])]);
+  const refKey = (ref: OperationReference) =>
+    JSON.stringify([ref.tenantId, ref.actorId, ref.command, ref.operationId]);
+
+  const store: CommandStore<TTx> = {
+    async transaction(run) {
+      const pendingRecords = structuredClone(records);
+      let pendingRows = structuredClone(rowStore);
+      const db = Object.create(null) as Record<string, InMemoryModelDelegate<TRow>>;
+      db[modelKey] = makeInMemoryModelDelegate(
+        () => pendingRows,
+        (next) => { pendingRows = next; },
+        options.defaults,
+        idField,
+      );
+      const tx = {
+        db,
+        lock: async () => {},
+        readFunction: async () => null,
+        readFunctionByRow: async () => null,
+        callFunction: async () => null,
+      } as unknown as TTx;
+      const value = await run({
+        transaction: tx,
+        lock: async () => {},
+        read: async (ref) => pendingRecords.get(refKey(ref)) ?? null,
+        insert: async (record) => { pendingRecords.set(refKey(record.receipt), record); },
+        confirm: async () => { throw new Error("Not transactional"); },
+        markUnknown: async () => { throw new Error("Not transactional"); },
+        audit: async () => {},
+        completeAudit: async () => { throw new Error("Not transactional"); },
+      });
+      records = pendingRecords;
+      rowStore = pendingRows;
+      return value;
+    },
+  };
+
+  return {
+    store,
+    delegate: makeInMemoryModelDelegate(
+      () => rowStore,
+      (next) => { rowStore = next; },
+      options.defaults,
+      idField,
+    ),
+    rows: () => structuredClone(rowStore),
+    reset(nextRows = []) {
+      records.clear();
+      rowStore = structuredClone([...nextRows]);
+    },
+  };
 }
 
 export { CommandError };

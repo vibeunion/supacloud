@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 
 const PREFIX = "enc:v1:";
+export const ENVELOPE_PREFIX = "enc:v2:";
 
 function keyMaterial(encryptionKey: string): Buffer {
   if (encryptionKey.length < 32) throw new Error("Secret encryption keys must contain at least 32 characters");
@@ -13,7 +14,7 @@ export function secretEncryptionKeyFingerprint(encryptionKey: string): string {
 }
 
 export function isEncryptedSecret(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.startsWith(PREFIX);
+  return typeof value === "string" && (value.startsWith(PREFIX) || value.startsWith(ENVELOPE_PREFIX));
 }
 
 export function encryptSecretWithKey(value: string, encryptionKey: string): string {

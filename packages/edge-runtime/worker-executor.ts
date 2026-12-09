@@ -20,12 +20,20 @@ import {
   SUBPROCESS_DISABLED_MESSAGE,
   tenantBuiltinSpecifier,
 } from "./runtime-sandbox";
+import {
+  createEdgeOutboundFetch,
+  type EdgeProjectEgressPolicy,
+} from "./outbound-egress-policy";
 import { installEdgeFetchTlsPolicy, resolveEdgeFetchTlsPolicy } from "./fetch-tls-policy";
 import { createFunctionTrace, installFunctionTracingFetch, runFunctionTrace, setTraceSpanSink, traceHeaders } from "./tracing";
 
 installFunctionTracingFetch();
 import type { EdgeFetchTlsPolicy } from "./fetch-tls-policy";
-import { runWithPgredisBinding } from "./internal-bindings";
+import {
+  runWithPlatformBindings,
+  type PgredisRuntimeBindingConfig,
+  type PlatformRuntimeBindingConfig,
+} from "./internal-bindings";
 import {
   isCanonicalArtifactSha256,
   isEdgeRuntimePreheatIdentity,
@@ -33,7 +41,6 @@ import {
 } from "./preheat-attestation";
 
 const { parentPort } = require("node:worker_threads") as typeof import("node:worker_threads");
-import type { PgredisRuntimeBindingConfig } from "./internal-bindings";
 import {
   assertTrustedFunctionArtifact,
   withTrustedFunctionArtifact,
@@ -98,6 +105,8 @@ type ExecuteMessage = Omit<PreheatMessage, "type"> & {
   headers: Record<string, string | string[]>;
   body?: ArrayBuffer | null;
   internalBindings?: Omit<PgredisRuntimeBindingConfig, "signal">;
+  platformBindings?: Omit<PlatformRuntimeBindingConfig, "signal">;
+  egressPolicy?: EdgeProjectEgressPolicy;
   framework?: "fetch" | "elysia" | "hono" | "sveltekit-function";
   capabilities?: {
     secrets?: string[];
@@ -676,13 +685,36 @@ function isExecuteMessage(candidate: Record<string, unknown>): boolean {
     && typeof candidate.method === "string"
     && isHeaderRecord(candidate.headers)
     && (candidate.body == null || candidate.body instanceof ArrayBuffer)
-    && (candidate.internalBindings === undefined || isInternalBindings(candidate.internalBindings));
+    && (candidate.internalBindings === undefined || isInternalBindings(candidate.internalBindings))
+    && (candidate.platformBindings === undefined || isPlatformBindings(candidate.platformBindings))
+    && (candidate.egressPolicy === undefined || isEgressPolicy(candidate.egressPolicy));
+}
+
+function isEgressPolicy(candidate: unknown): candidate is EdgeProjectEgressPolicy {
+  if (!candidate || typeof candidate !== "object") return false;
+  const value = candidate as Record<string, unknown>;
+  return typeof value.enabled === "boolean"
+    && (value.mode === "allowlist" || value.mode === "denylist_private_only")
+    && Array.isArray(value.allowed_domains)
+    && Array.isArray(value.denied_domains)
+    && Array.isArray(value.allowed_ports)
+    && typeof value.allow_private_addresses === "boolean"
+    && typeof value.max_redirects === "number";
 }
 
 function isInternalBindings(candidate: unknown): candidate is Omit<PgredisRuntimeBindingConfig, "signal"> {
   if (!candidate || typeof candidate !== "object") return false;
   const value = candidate as Record<string, unknown>;
   return typeof value.baseUrl === "string"
+    && typeof value.capabilityToken === "string"
+    && typeof value.timeoutMs === "number";
+}
+
+function isPlatformBindings(candidate: unknown): candidate is Omit<PlatformRuntimeBindingConfig, "signal"> {
+  if (!candidate || typeof candidate !== "object") return false;
+  const value = candidate as Record<string, unknown>;
+  return typeof value.managementApiUrl === "string"
+    && typeof value.projectRef === "string"
     && typeof value.capabilityToken === "string"
     && typeof value.timeoutMs === "number";
 }
@@ -703,17 +735,44 @@ function postToParent(message: unknown, transferList: (ArrayBuffer | import("nod
   parentPort!.postMessage(message, transferList);
 }
 
-function installOutboundHostPolicy(allowedHosts: string[] | undefined): () => void {
-  if (allowedHosts === undefined) return () => {};
-  const originalFetch = globalThis.fetch;
-  const allowed = new Set(allowedHosts.map((host) => host.toLowerCase()));
-  globalThis.fetch = ((input, init) => {
-    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    if (!allowed.has(url.hostname.toLowerCase())) {
-      throw new Error(`Outbound host is not allowed by Function capability policy: ${url.hostname}`);
+function trustedOriginsFromEnv(env: Record<string, string>): string[] {
+  const origins: string[] = [];
+  for (const key of ["SUPABASE_URL", "API_EXTERNAL_URL"]) {
+    const value = env[key];
+    if (!value) continue;
+    try {
+      origins.push(new URL(value).origin);
+    } catch {
+      // Ignore malformed env URLs
     }
-    return originalFetch(input, init);
-  }) as typeof globalThis.fetch;
+  }
+  return origins;
+}
+
+function installOutboundHostPolicy(
+  allowedHosts: string[] | undefined,
+  env: Record<string, string>,
+  egressPolicy?: EdgeProjectEgressPolicy,
+): () => void {
+  const originalFetch = globalThis.fetch;
+  const envAllowPrivate = process.env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS === "true"
+    || env.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS === "true";
+  const activePolicy = egressPolicy?.enabled ? egressPolicy : undefined;
+  const allowPrivate = envAllowPrivate || Boolean(activePolicy?.allow_private_addresses);
+  globalThis.fetch = createEdgeOutboundFetch(originalFetch, {
+    allowedHosts,
+    ...(activePolicy
+      ? {
+          mode: activePolicy.mode,
+          policyAllowedHosts: activePolicy.allowed_domains,
+          deniedHosts: activePolicy.denied_domains,
+          allowedPorts: activePolicy.allowed_ports,
+          maxRedirects: activePolicy.max_redirects,
+        }
+      : {}),
+    trustedOrigins: trustedOriginsFromEnv(env),
+    allowPrivate,
+  });
   return () => {
     globalThis.fetch = originalFetch;
   };
@@ -813,7 +872,19 @@ async function onParentMessage(msg: unknown): Promise<void> {
     return;
   }
 
-  const { functionId, functionPath, projectRoot, env, tlsPolicy, url, method, headers, body, internalBindings } = msg;
+  const {
+    functionId,
+    functionPath,
+    projectRoot,
+    env,
+    tlsPolicy,
+    url,
+    method,
+    headers,
+    body,
+    internalBindings,
+    platformBindings,
+  } = msg;
 
   const projectRef = msg.projectRef;
   const requestAbortController = new AbortController();
@@ -822,9 +893,14 @@ async function onParentMessage(msg: unknown): Promise<void> {
   let restoreFetchTlsPolicy = () => {};
   let restoreOutboundHostPolicy = () => {};
 
-  await runWithPgredisBinding(internalBindings
-    ? { ...internalBindings, signal: requestAbortController.signal }
-    : undefined, async () => {
+  await runWithPlatformBindings({
+    pgredis: internalBindings
+      ? { ...internalBindings, signal: requestAbortController.signal }
+      : undefined,
+    platform: platformBindings
+      ? { ...platformBindings, signal: requestAbortController.signal }
+      : undefined,
+  }, async () => {
     try {
       setProjectRoot(projectRoot || path.dirname(functionPath));
       injectEnv(env);
@@ -833,7 +909,11 @@ async function onParentMessage(msg: unknown): Promise<void> {
       restoreFetchTlsPolicy = installEdgeFetchTlsPolicy(
         await resolveMessageTlsPolicy(tlsPolicy),
       );
-      restoreOutboundHostPolicy = installOutboundHostPolicy(msg.capabilities?.outbound_hosts);
+      restoreOutboundHostPolicy = installOutboundHostPolicy(
+        msg.capabilities?.outbound_hosts,
+        env,
+        msg.egressPolicy,
+      );
       const moduleLoad = await loadModule({
         functionId,
         functionPath,

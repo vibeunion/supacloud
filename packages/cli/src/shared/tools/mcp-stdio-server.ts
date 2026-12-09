@@ -6,6 +6,9 @@ import { createInterface } from "node:readline";
 import packageMetadata from "../../../package.json" with { type: "json" };
 import { resolveLiteCommand } from "./lite-cli-command";
 import { runHostedCompatPreflight } from "./hosted-compat-preflight";
+import { runAppTool } from "./app-tools";
+import { graduateAppProject } from "./app-graduate";
+import { FRONTEND_FRAMEWORKS, type FrontendFramework } from "./app-frontend-templates";
 
 export const LOCAL_MCP_PROTOCOL_VERSION = "2025-06-18";
 export const LOCAL_MCP_SERVER_NAME = "supacloud-local";
@@ -20,6 +23,34 @@ export interface LocalMcpToolResult {
     content: Array<{ type: "text"; text: string }>;
     isError?: boolean;
 }
+
+export interface LocalMcpResourceDefinition {
+    readonly uri: string;
+    readonly name: string;
+    readonly description: string;
+    readonly mimeType: string;
+}
+
+export const LOCAL_MCP_RESOURCES: readonly LocalMcpResourceDefinition[] = [
+    {
+        uri: "supacloud://local/preview-errors",
+        name: "Local Preview & Runtime Errors",
+        description: "Live Vite overlay check, browser console/runtime errors, failed HTTP traces, and RLS diagnostics from supacloud dev.",
+        mimeType: "application/json",
+    },
+    {
+        uri: "supacloud://local/traces",
+        name: "Local Request Traces",
+        description: "Recent HTTP and SQL trace spans captured by SupaCloud Lite.",
+        mimeType: "application/json",
+    },
+    {
+        uri: "supacloud://local/doctor",
+        name: "Project Doctor Diagnostics",
+        description: "Latest offline architecture, strict-TS, RLS, migration-drift, and contract diagnostics (`app doctor`).",
+        mimeType: "application/json",
+    },
+];
 
 export interface LiteCliExecInput {
     args: string[];
@@ -38,6 +69,7 @@ export interface LocalMcpHandlerOptions {
     fetchFn?: typeof fetch;
     runLiteCli?: (input: LiteCliExecInput) => Promise<LiteCliExecOutput>;
     runBunTest?: (input: { testFile: string; cwd: string }) => Promise<LiteCliExecOutput>;
+    onNotification?: (notification: Record<string, unknown>) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -251,11 +283,13 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
     },
     {
         name: "test_request_as_user",
-        description: "Execute a local HTTP request as anon or a specified authenticated user (sub/claims) and return status, body, spans, and RLS explanation. Refuses service_role.",
+        description: "Execute a local HTTP request against SupaCloud Lite or your running App backend as anon or an authenticated user (sub/claims) and return status, body, spans, and RLS explanation. Refuses service_role.",
         inputSchema: {
             type: "object",
             properties: {
-                path: { type: "string", description: "Relative request path starting with /rest/v1, /functions/v1, /graphql/v1, or /storage/v1" },
+                path: { type: "string", description: "Relative request path (e.g. /rest/v1/..., /functions/v1/..., or app route /orders)" },
+                target: { type: "string", enum: ["lite", "app"], description: "Target runtime: 'lite' (default) for Data API / Edge Functions, or 'app' for Elysia App server" },
+                app_url: { type: "string", description: "Optional explicit loopback http:// URL for target='app' (otherwise auto-detected from running AppHost 'api' service)" },
                 method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"], description: "HTTP method (default: GET)" },
                 role: { type: "string", enum: ["anon", "authenticated"], description: "Caller role (default: anon; service_role is forbidden)" },
                 user_id: { type: "string", description: "UUID sub claim when role is authenticated" },
@@ -322,6 +356,129 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
                 create_safety_checkpoint: { type: "boolean", description: "Capture a pre-rollback checkpoint first (default: true)" },
             },
             required: ["checkpoint_id"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_context",
+        description: "Return bounded project architecture & semantic context (modules, routes, commands, models) for LLM planning without scanning the whole repo.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                target: { type: "string", description: "Optional module, provider, command, job, or controller target" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_generate_slice",
+        description: "Generate a complete end-to-end ZModel vertical slice (TypeBox contracts, durable ModelCommand, Controller/Module, test, DDL+RLS candidate, and React/Vue/Svelte UI panel).",
+        inputSchema: {
+            type: "object",
+            properties: {
+                model: { type: "string", description: "ZModel model name from zenstack/schema.zmodel" },
+                permission: { type: "string", description: "Explicit approval/write permission (required; never inferred)" },
+                read_permission: { type: "string", description: "Optional read permission" },
+                name: { type: "string", description: "Optional feature slug override" },
+                ops: { type: "string", description: "Comma-separated operations: list,detail,create,update,delete,approve" },
+                zmodel: { type: "string", description: "Project-relative ZModel path (default: zenstack/schema.zmodel)" },
+                frontend: { type: "string", enum: [...FRONTEND_FRAMEWORKS], description: "Frontend panel framework override (react | vue | svelte | none)" },
+                storage_bucket: { type: "string", description: "Optional private Storage bucket name with tenant/owner RLS + signed upload UI" },
+                with_relations: { type: "boolean", description: "Include outgoing FK dropdowns and incoming related child rows UI" },
+                dry_run: { type: "boolean", description: "Preview generated files without writing to disk" },
+            },
+            required: ["model", "permission"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_doctor",
+        description: "Run offline architecture, strict-TS, RLS, migration-drift, Edge Function, and contract diagnostics with a machine-readable repair plan.",
+        inputSchema: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_fix",
+        description: "Preview or apply one diagnostic repair from `app_doctor` fixPlan by zero-based index (dry-run by default; set write=true to apply).",
+        inputSchema: {
+            type: "object",
+            properties: {
+                fix_index: { type: "number", description: "Zero-based index in `app_doctor` fixPlan (default: 0)" },
+                from_doctor: { type: "string", description: "Optional relative path to saved `doctor --format json` output" },
+                write: { type: "boolean", description: "Write the fix to disk (default: false preview only)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_verify",
+        description: "Run focused verification checks (`bun test`) on a single target module or Git-changed files instead of a full suite.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                target: { type: "string", description: "Module or symbol target to verify" },
+                changed: { type: "boolean", description: "Select affected files from Git diff (default: true when target omitted)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_schema_diff",
+        description: "Compute forward-only additive PostgreSQL DDL and RLS delta between `zenstack/schema.zmodel` and `supabase/migrations/` (never auto-drops tables or columns).",
+        inputSchema: {
+            type: "object",
+            properties: {
+                zmodel: { type: "string", description: "Project-relative ZModel path (default: zenstack/schema.zmodel)" },
+                migrations_dir: { type: "string", description: "Migrations directory (default: supabase/migrations)" },
+                write: { type: "boolean", description: "Write a timestamped forward migration file under supabase/migrations/ (default: false preview)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "preview_check",
+        description: "Smoke-check running loopback Vite frontend HTML/errors, Elysia API /health, Lite debug errors/traces/RLS diagnostics in one call without browser binaries.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                web_url: { type: "string", description: "Optional explicit loopback http:// Vite web URL (defaults to supacloud.apphost.json web url)" },
+                api_url: { type: "string", description: "Optional explicit loopback http:// API URL (defaults to supacloud.apphost.json api url)" },
+                limit: { type: "number", description: "Maximum recent debug items per bucket (default: 20)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_generate_tx_command",
+        description: "Generate an atomic cross-model ModelCommand module (--kind tx-command) persisting 2+ ZModel entities in one database transaction.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                name: { type: "string", description: "Feature/command slug (e.g. checkout)" },
+                models: { type: "string", description: "Comma-separated participating ZModel names (e.g. Order,OrderItem)" },
+                permission: { type: "string", description: "Explicit approval/write permission (required; never inferred)" },
+                rpc: { type: "string", description: "Optional explicit durable RPC capability" },
+                zmodel: { type: "string", description: "Project-relative ZModel path (default: zenstack/schema.zmodel)" },
+                dry_run: { type: "boolean", description: "Preview generated files without writing to disk" },
+            },
+            required: ["name", "models", "permission"],
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_graduate",
+        description: "Prepare a local Lite / minimal project for managed PostgreSQL deployment by generating `src/delivery-host.ts`, `scripts/serve-managed.ts`, `scripts/seed-managed.ts`, optionally promoting candidates, and updating `package.json`.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                target: { type: "string", enum: ["managed-pg"], description: "Graduation target (default: managed-pg)" },
+                promote_candidates: { type: "boolean", description: "Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order" },
+                dry_run: { type: "boolean", description: "Preview changes without writing to disk" },
+                force: { type: "boolean", description: "Overwrite existing graduation entrypoints" },
+            },
             additionalProperties: false,
         },
     },
@@ -674,6 +831,13 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                         error: "role must be 'anon' or 'authenticated' (service_role is strictly forbidden)",
                     }, true);
                 }
+                const target = typeof args.target === "string" && args.target.trim() ? args.target.trim() : "lite";
+                if (target !== "lite" && target !== "app") {
+                    return jsonResult({ error: "target must be 'lite' or 'app'" }, true);
+                }
+                const appUrl = typeof args.app_url === "string" && args.app_url.trim()
+                    ? assertSafeLoopbackLiteUrl(args.app_url.trim())
+                    : undefined;
                 const res = await fetchJsonWithTimeout(
                     fetchFn,
                     `${liteUrl}/_supacloud/debug/test-as-user`,
@@ -682,6 +846,8 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                         headers: { "content-type": "application/json" },
                         body: JSON.stringify({
                             path,
+                            target,
+                            ...(appUrl ? { appUrl } : {}),
                             method: typeof args.method === "string" ? args.method : "GET",
                             role,
                             ...(typeof args.user_id === "string" ? { userId: args.user_id } : {}),
@@ -879,9 +1045,333 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                 });
             }
 
+            case "app_context": {
+                const res = await runAppTool({
+                    action: "context",
+                    root: projectDir,
+                    ...(typeof args.target === "string" && args.target.trim() ? { target: args.target.trim() } : {}),
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "app_generate_slice": {
+                const model = typeof args.model === "string" ? args.model.trim() : "";
+                const permission = typeof args.permission === "string" ? args.permission.trim() : "";
+                if (!model || !permission) {
+                    return jsonResult({ error: "'model' and 'permission' are required" }, true);
+                }
+                const rawFrontend = typeof args.frontend === "string" ? args.frontend.trim() : undefined;
+                if (rawFrontend !== undefined && !(FRONTEND_FRAMEWORKS as readonly string[]).includes(rawFrontend)) {
+                    return jsonResult({ error: `Invalid frontend framework: ${rawFrontend}` }, true);
+                }
+                const res = await runAppTool({
+                    action: "generate",
+                    kind: "slice",
+                    root: projectDir,
+                    model,
+                    permission,
+                    ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
+                    ...(typeof args.read_permission === "string" && args.read_permission.trim() ? { read_permission: args.read_permission.trim() } : {}),
+                    ...(typeof args.ops === "string" && args.ops.trim() ? { ops: args.ops.trim() } : {}),
+                    ...(typeof args.zmodel === "string" && args.zmodel.trim() ? { zmodel: args.zmodel.trim() } : {}),
+                    ...(rawFrontend ? { frontend: rawFrontend as FrontendFramework } : {}),
+                    ...(typeof args.storage_bucket === "string" && args.storage_bucket.trim() ? { storage_bucket: args.storage_bucket.trim() } : {}),
+                    ...(args.with_relations === true ? { with_relations: true } : {}),
+                    ...(args.dry_run === true ? { dry_run: true } : {}),
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "app_doctor": {
+                const res = await runAppTool({
+                    action: "doctor",
+                    root: projectDir,
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "app_fix": {
+                const fixIndex = typeof args.fix_index === "number" && Number.isInteger(args.fix_index) && args.fix_index >= 0
+                    ? args.fix_index
+                    : 0;
+                const writeFlag = args.write === true;
+                let fromDoctor = typeof args.from_doctor === "string" && args.from_doctor.trim()
+                    ? args.from_doctor.trim()
+                    : undefined;
+                let tmpRelPath: string | undefined;
+                try {
+                    if (!fromDoctor) {
+                        const docRes = await runAppTool({ action: "doctor", root: projectDir, format: "json" });
+                        const docText = docRes.content.map((c) => c.text).join("\n");
+                        const tmpRel = `.supacloud-lite/tmp-doctor-${crypto.randomUUID()}.json`;
+                        const tmpAbs = resolveInsideProjectDir(projectDir, tmpRel);
+                        await mkdir(dirname(tmpAbs), { recursive: true });
+                        await writeFile(tmpAbs, docText, "utf8");
+                        fromDoctor = tmpRel;
+                        tmpRelPath = tmpAbs;
+                    }
+                    const res = await runAppTool({
+                        action: "fix",
+                        root: projectDir,
+                        from_doctor: fromDoctor,
+                        fix_index: fixIndex,
+                        write: writeFlag,
+                        format: "json",
+                    });
+                    const text = res.content.map((c) => c.text).join("\n");
+                    assertNoServiceRoleLeak(text);
+                    return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+                } finally {
+                    if (tmpRelPath) {
+                        await unlink(tmpRelPath).catch(() => {});
+                    }
+                }
+            }
+
+            case "app_verify": {
+                const target = typeof args.target === "string" && args.target.trim() ? args.target.trim() : undefined;
+                const changed = target === undefined ? args.changed !== false : args.changed === true;
+                const res = await runAppTool({
+                    action: "verify",
+                    root: projectDir,
+                    ...(target ? { target } : {}),
+                    changed,
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "app_schema_diff": {
+                const res = await runAppTool({
+                    action: "schema-diff",
+                    root: projectDir,
+                    ...(typeof args.zmodel === "string" && args.zmodel.trim() ? { zmodel: args.zmodel.trim() } : {}),
+                    ...(typeof args.migrations_dir === "string" && args.migrations_dir.trim() ? { migrations_dir: args.migrations_dir.trim() } : {}),
+                    write: args.write === true,
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "preview_check": {
+                const limit = typeof args.limit === "number" && Number.isFinite(args.limit) && args.limit > 0
+                    ? Math.min(Math.floor(args.limit), 100)
+                    : 20;
+                let configuredWebUrl: string | undefined;
+                let configuredApiUrl: string | undefined;
+                const apphostPath = join(projectDir, "supacloud.apphost.json");
+                if (existsSync(apphostPath)) {
+                    try {
+                        const rawAppHost = JSON.parse(await readFile(apphostPath, "utf8")) as {
+                            services?: Array<{ name?: unknown; url?: unknown }>;
+                        };
+                        for (const svc of rawAppHost.services ?? []) {
+                            if (svc?.name === "web" && typeof svc.url === "string" && svc.url.trim()) {
+                                configuredWebUrl = assertSafeLoopbackLiteUrl(svc.url.trim());
+                            }
+                            if (svc?.name === "api" && typeof svc.url === "string" && svc.url.trim()) {
+                                configuredApiUrl = assertSafeLoopbackLiteUrl(svc.url.trim());
+                            }
+                        }
+                    } catch {
+                        // ignore invalid apphost file
+                    }
+                }
+                const webUrl = typeof args.web_url === "string" && args.web_url.trim()
+                    ? assertSafeLoopbackLiteUrl(args.web_url.trim())
+                    : configuredWebUrl;
+                const apiUrl = typeof args.api_url === "string" && args.api_url.trim()
+                    ? assertSafeLoopbackLiteUrl(args.api_url.trim())
+                    : configuredApiUrl;
+
+                const debugRes = await fetchJsonWithTimeout(
+                    fetchFn,
+                    `${liteUrl}/_supacloud/debug/errors?limit=${limit}`,
+                    { method: "GET" },
+                    5_000,
+                ).catch((err) => ({ ok: false, status: 0, data: { error: err instanceof Error ? err.message : String(err) } }));
+                const debugData = isRecord(debugRes.data) ? debugRes.data : {};
+                const previewErrors = Array.isArray(debugData.previewErrors) ? debugData.previewErrors : [];
+                const failedTraces = Array.isArray(debugData.failedTraces) ? debugData.failedTraces : [];
+                const rlsDiagnostics = Array.isArray(debugData.rlsDiagnostics) ? debugData.rlsDiagnostics : [];
+                const appHostServices = Array.isArray(debugData.appHostServices) ? debugData.appHostServices : [];
+
+                const probeText = async (targetUrl: string): Promise<{ ok: boolean; status: number; body: string; error?: string }> => {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 5_000);
+                    try {
+                        const resp = await fetchFn(targetUrl, { method: "GET", signal: controller.signal });
+                        const body = await resp.text();
+                        return { ok: resp.ok, status: resp.status, body };
+                    } catch (err) {
+                        return { ok: false, status: 0, body: "", error: err instanceof Error ? err.message : String(err) };
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                };
+
+                let webReport: Record<string, unknown> | undefined;
+                if (webUrl) {
+                    const webProbe = await probeText(`${webUrl}/`);
+                    const hasViteOverlay = /vite-error-overlay|\[plugin:vite|Internal server error|Failed to resolve import/i.test(webProbe.body);
+                    const hasRootMount = /<div\s+id=["']root["']|<script\s+type=["']module["']/i.test(webProbe.body);
+                    webReport = {
+                        url: webUrl,
+                        reachable: webProbe.status > 0,
+                        status: webProbe.status,
+                        hasViteErrorOverlay: hasViteOverlay,
+                        hasRootMount,
+                        ok: webProbe.ok && !hasViteOverlay,
+                        ...(webProbe.error ? { error: webProbe.error } : {}),
+                    };
+                }
+
+                let apiReport: Record<string, unknown> | undefined;
+                if (apiUrl) {
+                    const apiProbe = await probeText(`${apiUrl}/health`);
+                    apiReport = {
+                        url: `${apiUrl}/health`,
+                        reachable: apiProbe.status > 0,
+                        status: apiProbe.status,
+                        ok: apiProbe.ok,
+                        ...(apiProbe.error ? { error: apiProbe.error } : {}),
+                    };
+                }
+
+                const hints: string[] = [];
+                if (!debugRes.ok) hints.push("Start `supacloud dev` to inspect live Lite traces and preview errors.");
+                if (previewErrors.length > 0) hints.push("Inspect previewErrors from the browser telemetry bridge and fix runtime exceptions.");
+                if (failedTraces.length > 0) hints.push("Inspect failedTraces / app_doctor for HTTP 4xx/5xx API failures.");
+                if (webReport && webReport.ok !== true) hints.push("Check `dev:web` Vite logs or build errors in web/.");
+                if (apiReport && apiReport.ok !== true) hints.push("Check `bun run dev` or `app_doctor` for API server health.");
+
+                const overallOk = (webReport ? webReport.ok === true : true)
+                    && (apiReport ? apiReport.ok === true : true)
+                    && previewErrors.length === 0;
+                const payload = {
+                    ok: overallOk,
+                    liteReachable: debugRes.ok,
+                    ...(webReport ? { web: webReport } : {}),
+                    ...(apiReport ? { api: apiReport } : {}),
+                    previewErrorCount: previewErrors.length,
+                    failedTraceCount: failedTraces.length,
+                    rlsDiagnosticCount: rlsDiagnostics.length,
+                    previewErrors,
+                    failedTraces,
+                    rlsDiagnostics,
+                    appHostServices,
+                    hints,
+                };
+                assertNoServiceRoleLeak(JSON.stringify(payload));
+                return jsonResult(payload, !overallOk);
+            }
+
+            case "app_generate_tx_command": {
+                const slugName = typeof args.name === "string" ? args.name.trim() : "";
+                const models = typeof args.models === "string" ? args.models.trim() : "";
+                const permission = typeof args.permission === "string" ? args.permission.trim() : "";
+                if (!slugName || !models || !permission) {
+                    return jsonResult({ error: "'name', 'models', and 'permission' are required" }, true);
+                }
+                const res = await runAppTool({
+                    action: "generate",
+                    kind: "tx-command",
+                    root: projectDir,
+                    name: slugName,
+                    models,
+                    permission,
+                    ...(typeof args.rpc === "string" && args.rpc.trim() ? { rpc: args.rpc.trim() } : {}),
+                    ...(typeof args.zmodel === "string" && args.zmodel.trim() ? { zmodel: args.zmodel.trim() } : {}),
+                    ...(args.dry_run === true ? { dry_run: true } : {}),
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "app_graduate": {
+                const target = typeof args.target === "string" && args.target.trim() ? args.target.trim() : "managed-pg";
+                const result = await graduateAppProject({
+                    root: projectDir,
+                    target,
+                    dryRun: args.dry_run === true,
+                    force: args.force === true,
+                    promoteCandidates: args.promote_candidates === true,
+                });
+                const text = JSON.stringify(result, null, 2);
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }] };
+            }
+
             default:
                 throw new Error(`Unknown tool: ${name}`);
         }
+    }
+
+    const subscribedResourceSnapshots = new Map<string, string>();
+
+    async function readResourcePayload(uri: string): Promise<string> {
+        switch (uri) {
+            case "supacloud://local/preview-errors": {
+                const res = await callTool("preview_check", { limit: 20 });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return text;
+            }
+            case "supacloud://local/traces": {
+                const traceRes = await fetchJsonWithTimeout(
+                    fetchFn,
+                    `${liteUrl}/_supacloud/debug/traces?limit=50`,
+                    { method: "GET" },
+                    5_000,
+                ).catch((err) => ({ ok: false, status: 0, data: { error: err instanceof Error ? err.message : String(err) } }));
+                const text = JSON.stringify({
+                    liteReachable: traceRes.ok,
+                    ...(isRecord(traceRes.data) ? traceRes.data : { data: traceRes.data }),
+                }, null, 2);
+                assertNoServiceRoleLeak(text);
+                return text;
+            }
+            case "supacloud://local/doctor": {
+                const res = await runAppTool({ action: "doctor", root: projectDir, format: "json" });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return text;
+            }
+            default:
+                throw new Error(`Unknown MCP resource URI: ${uri}`);
+        }
+    }
+
+    async function pollSubscribedResources(): Promise<string[]> {
+        const updated: string[] = [];
+        for (const [uri, previous] of [...subscribedResourceSnapshots.entries()]) {
+            const current = await readResourcePayload(uri);
+            if (current !== previous) {
+                subscribedResourceSnapshots.set(uri, current);
+                updated.push(uri);
+                options.onNotification?.({
+                    jsonrpc: "2.0",
+                    method: "notifications/resources/updated",
+                    params: { uri },
+                });
+            }
+        }
+        return updated;
     }
 
     async function handleJsonRpcMessage(raw: unknown): Promise<Record<string, unknown> | null> {
@@ -909,7 +1399,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                         id,
                         result: {
                             protocolVersion: LOCAL_MCP_PROTOCOL_VERSION,
-                            capabilities: { tools: {} },
+                            capabilities: { tools: {}, resources: { subscribe: true } },
                             serverInfo: {
                                 name: LOCAL_MCP_SERVER_NAME,
                                 version: packageMetadata.version,
@@ -924,6 +1414,57 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                         id,
                         result: { tools: LOCAL_MCP_TOOLS },
                     };
+                case "resources/list":
+                    return {
+                        jsonrpc: "2.0",
+                        id,
+                        result: { resources: LOCAL_MCP_RESOURCES },
+                    };
+                case "resources/read": {
+                    const uri = typeof params.uri === "string" ? params.uri.trim() : "";
+                    const def = LOCAL_MCP_RESOURCES.find((r) => r.uri === uri);
+                    if (!uri || !def) {
+                        return {
+                            jsonrpc: "2.0",
+                            id,
+                            error: { code: -32602, message: `Unknown MCP resource URI: ${uri || "(missing)"}` },
+                        };
+                    }
+                    const text = await readResourcePayload(uri);
+                    return {
+                        jsonrpc: "2.0",
+                        id,
+                        result: {
+                            contents: [{ uri: def.uri, mimeType: def.mimeType, text }],
+                        },
+                    };
+                }
+                case "resources/subscribe": {
+                    const uri = typeof params.uri === "string" ? params.uri.trim() : "";
+                    const def = LOCAL_MCP_RESOURCES.find((r) => r.uri === uri);
+                    if (!uri || !def) {
+                        return {
+                            jsonrpc: "2.0",
+                            id,
+                            error: { code: -32602, message: `Unknown MCP resource URI: ${uri || "(missing)"}` },
+                        };
+                    }
+                    const initial = await readResourcePayload(uri);
+                    subscribedResourceSnapshots.set(uri, initial);
+                    return { jsonrpc: "2.0", id, result: {} };
+                }
+                case "resources/unsubscribe": {
+                    const uri = typeof params.uri === "string" ? params.uri.trim() : "";
+                    if (!uri) {
+                        return {
+                            jsonrpc: "2.0",
+                            id,
+                            error: { code: -32602, message: "resources/unsubscribe requires params.uri" },
+                        };
+                    }
+                    subscribedResourceSnapshots.delete(uri);
+                    return { jsonrpc: "2.0", id, result: {} };
+                }
                 case "tools/call": {
                     const toolName = typeof params.name === "string" ? params.name : "";
                     if (!toolName) {
@@ -974,6 +1515,9 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
 
     return {
         tools: LOCAL_MCP_TOOLS,
+        resources: LOCAL_MCP_RESOURCES,
+        subscribedResources: (): string[] => [...subscribedResourceSnapshots.keys()],
+        pollSubscribedResources,
         callTool,
         handleJsonRpcMessage,
     };
@@ -985,33 +1529,47 @@ export async function runLocalMcpStdioServer(options: {
     input?: NodeJS.ReadableStream;
     output?: NodeJS.WritableStream;
     fetchFn?: typeof fetch;
+    pollIntervalMs?: number;
 }): Promise<void> {
+    const input = options.input ?? process.stdin;
+    const output = options.output ?? process.stdout;
     const handler = createLocalMcpHandler({
         projectDir: options.projectDir,
         liteUrl: options.liteUrl,
         fetchFn: options.fetchFn,
+        onNotification: (note) => {
+            output.write(`${JSON.stringify(note)}\n`);
+        },
     });
-    const input = options.input ?? process.stdin;
-    const output = options.output ?? process.stdout;
     const rl = createInterface({ input, crlfDelay: Infinity });
+    const pollTimer = setInterval(() => {
+        if (handler.subscribedResources().length > 0) {
+            void handler.pollSubscribedResources().catch(() => {});
+        }
+    }, options.pollIntervalMs ?? 2_000);
+    pollTimer.unref?.();
 
-    for await (const line of rl) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let parsed: unknown;
-        let response: Record<string, unknown> | null;
-        try {
-            parsed = JSON.parse(trimmed) as unknown;
-            response = await handler.handleJsonRpcMessage(parsed);
-        } catch (err) {
-            response = {
-                jsonrpc: "2.0",
-                id: null,
-                error: { code: -32700, message: err instanceof Error ? err.message : "Parse error" },
-            };
+    try {
+        for await (const line of rl) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            let parsed: unknown;
+            let response: Record<string, unknown> | null;
+            try {
+                parsed = JSON.parse(trimmed) as unknown;
+                response = await handler.handleJsonRpcMessage(parsed);
+            } catch (err) {
+                response = {
+                    jsonrpc: "2.0",
+                    id: null,
+                    error: { code: -32700, message: err instanceof Error ? err.message : "Parse error" },
+                };
+            }
+            if (response !== null) {
+                output.write(`${JSON.stringify(response)}\n`);
+            }
         }
-        if (response !== null) {
-            output.write(`${JSON.stringify(response)}\n`);
-        }
+    } finally {
+        clearInterval(pollTimer);
     }
 }

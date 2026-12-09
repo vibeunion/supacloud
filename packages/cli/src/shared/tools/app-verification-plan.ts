@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { ApplicationGraph } from "@supacloud/compiler";
@@ -5,6 +6,15 @@ import type { ApplicationGraph } from "@supacloud/compiler";
 function inside(root: string, file: string): boolean {
   const path = relative(root, file).replaceAll("\\", "/");
   return path !== ".." && !path.startsWith("../") && !isAbsolute(path);
+}
+
+function resolveLocalSchemaImport(sourceRoot: string, specifier: string): string | null {
+  for (const candidate of [specifier, `${specifier}.ts`, `${specifier}.tsx`, `${specifier}.mts`, `${specifier}.cts`]) {
+    const abs = resolve(sourceRoot, candidate);
+    if (!inside(sourceRoot, abs)) continue;
+    if (existsSync(abs)) return relative(sourceRoot, abs).replaceAll("\\", "/");
+  }
+  return null;
 }
 
 /** Read only the selected owner's immediate source directories, never the whole repository. */
@@ -21,8 +31,15 @@ export async function createVerificationPlan(root: string, graph: ApplicationGra
   const owner = owners[0]!;
   const project = await realpath(root);
   const requestedRoot = resolve(root);
+  const schemaImportSources = [
+    ...owner.controllers.flatMap(item => Object.values(item.schemaImports ?? {})),
+    ...(owner.jobs ?? []).flatMap(item => Object.values(item.schemaImports ?? {})),
+  ]
+    .map(specifier => resolveLocalSchemaImport(sourceRoot, specifier))
+    .filter((file): file is string => file !== null);
   const sources = [
     owner.file, owner.featureSpec?.file, ...owner.providers.map(item => item.file), ...owner.controllers.map(item => item.file),
+    ...schemaImportSources,
     ...(graph.moduleHandlerFiles?.[owner.name] ?? []),
     ...(owner.aspects ?? []).flatMap(item => item.file ? [item.file] : []),
     ...owner.commands.flatMap(item => (item.aspects ?? []).flatMap(aspect => aspect.file ? [aspect.file] : [])),
@@ -79,13 +96,16 @@ export async function createVerificationPlan(root: string, graph: ApplicationGra
   const selected = [...tests].sort();
   if (!selected.length) manual.push("No colocated tests found; declare a focused test before changing this module");
   if (selected.length > 32) manual.push("More than 32 local tests; narrow module ownership before execution");
+  const dbModuleFile = existsSync(resolve(project, "supabase/db/modules.ts"))
+    ? "supabase/db/modules.ts"
+    : "db/modules.ts";
   const completion = {
     rls: "required" as const,
     skipped_is_done: false as const,
     executed: false,
     commands: [
-      ["supacloud", "db", "module_check", "--module_file", "db/modules.ts"],
-      ["supacloud-lite", "complete", "--project-dir", ".", "--module-file", "supabase/db/modules.ts"],
+      ["supacloud", "db", "module_check", "--module_file", dbModuleFile],
+      ["supacloud-lite", "complete", "--project-dir", ".", "--module-file", dbModuleFile],
     ],
   };
   return {

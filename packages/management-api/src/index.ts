@@ -3,6 +3,15 @@ import { websocket } from "elysia/websocket";
 import type { AnyElysia } from "elysia";
 import { logger } from "./utils/logger";
 import { runBootstrapOrExit } from "./runtime/bootstrap-fatal";
+import {
+  getActiveProcessRole,
+  getProcessRoleCapabilities,
+  isServerStartupInvocation,
+  resolveManagementProcessRole,
+  setActiveProcessRole,
+  startWorkerHealthServer,
+  type WorkerHealthServerHandle,
+} from "./runtime/process-role";
 import pkg from "../package.json";
 
 process.on("uncaughtException", (err: Error) => {
@@ -114,6 +123,8 @@ async function getEmbeddedAssets() {
 }
 
 let isManagementDraining = false;
+let workerHealthServerHandle: WorkerHealthServerHandle | null = null;
+const activeWorkerNames: string[] = [];
 
 export function setManagementDrainingForTest(draining: boolean): void {
   isManagementDraining = draining;
@@ -853,6 +864,35 @@ export async function registerAllRoutes(): Promise<AnyElysia> {
     projectCollaboratorRoutes,
     pipelineRoutes,
     databaseWrapperRoutes,
+    projectNotificationRoutes,
+    projectAiRoutes,
+    projectEgressRoutes,
+    projectDocumentRoutes,
+    projectMediaPipelineRoutes,
+    projectSearchRoutes,
+    projectKmsRoutes,
+    projectErrorRoutes,
+    projectRatelimitRoutes,
+    storagePostprocessRoutes,
+    projectInboundWebhookRoutes,
+    projectLockRoutes,
+    projectFlagRoutes,
+    projectTabularRoutes,
+    projectContentRoutes,
+    projectLinkRoutes,
+    projectComplianceRoutes,
+    projectMeteringRoutes,
+    projectBrowserRoutes,
+    projectAuditSinkRoutes,
+    projectPlatformGovernanceRoutes,
+    projectSandboxRoutes,
+    projectConnectionRoutes,
+    projectCrdtRoutes,
+    projectMcpRoutes,
+    projectSyncRoutes,
+    projectRtcRoutes,
+    projectInboundEmailRoutes,
+    projectModerationRoutes,
   } = await import("./routes");
 
   return (
@@ -995,6 +1035,38 @@ export async function registerAllRoutes(): Promise<AnyElysia> {
       .use(projectCollaboratorRoutes)
       .use(pipelineRoutes)
       .use(databaseWrapperRoutes)
+      .use(projectNotificationRoutes)
+      .use(projectAiRoutes)
+      .use(projectEgressRoutes)
+      .use(projectDocumentRoutes)
+      .use(projectMediaPipelineRoutes)
+      .use(projectSearchRoutes)
+      .use(projectKmsRoutes)
+      .use(projectErrorRoutes)
+      .use(projectRatelimitRoutes)
+      .use(storagePostprocessRoutes)
+      .use(projectInboundWebhookRoutes)
+      .use(projectLockRoutes)
+      .use(projectFlagRoutes)
+      .use(projectTabularRoutes)
+      .use(
+        (new Elysia({ name: "platform-wave2-wave3-routes" })
+          .use(projectContentRoutes)
+          .use(projectLinkRoutes)
+          .use(projectComplianceRoutes)
+          .use(projectMeteringRoutes)
+          .use(projectBrowserRoutes)
+          .use(projectAuditSinkRoutes)
+          .use(projectPlatformGovernanceRoutes)
+          .use(projectSandboxRoutes)
+          .use(projectConnectionRoutes)
+          .use(projectCrdtRoutes)
+          .use(projectMcpRoutes)
+          .use(projectSyncRoutes)
+          .use(projectRtcRoutes)
+          .use(projectInboundEmailRoutes)
+          .use(projectModerationRoutes)) as unknown as AnyElysia,
+      )
   ) as AnyElysia;
 }
 
@@ -1275,63 +1347,74 @@ async function bootstrap() {
     process.exit(0);
   } else if (args.includes("--help") || args.includes("-h")) {
     process.exit(0);
-  } else if (args.length === 0 || args.includes("--server")) {
-    const { validateRealtimeSecretConfiguration } = await import("./services/realtime.service");
-    validateRealtimeSecretConfiguration();
-    const { ensureSystemdUnitBrokerForStartup } = await import(
-      "./services/systemd-unit-broker-maintenance"
-    );
-    ensureSystemdUnitBrokerForStartup({ logger });
-    const { sql: controlPlaneSql } = await import("./db");
-    const { assertPlatformMigrationCompleted } = await import("./db/audit-chain-migration");
-    const {
-      ensurePlatformV2SchemaInTransaction,
-      migrateLegacyProjectWebhooks,
-      migrateLegacyProviderLinkingConfig,
-      migrateWebhookSecretsToControlStore,
-    } = await import("./db/platform-v2");
-    await ensurePlatformV2SchemaInTransaction(controlPlaneSql);
-    await assertPlatformMigrationCompleted(controlPlaneSql);
-    await migrateLegacyProjectWebhooks(controlPlaneSql);
-    await migrateWebhookSecretsToControlStore(controlPlaneSql);
-    await migrateLegacyProviderLinkingConfig(controlPlaneSql);
+  } else if (isServerStartupInvocation(args)) {
+    const activeRole = resolveManagementProcessRole(args);
+    setActiveProcessRole(activeRole);
+    const roleCaps = getProcessRoleCapabilities(activeRole);
+    logger.info(`[Bootstrap] Starting SupaCloud process role: ${activeRole}`, {
+      runHttpServer: roleCaps.runHttpServer,
+      runControlReconcilers: roleCaps.runControlReconcilers,
+      runHeavyWorkers: roleCaps.runHeavyWorkers,
+      runWorkerHealthServer: roleCaps.runWorkerHealthServer,
+    });
 
-    const { migratePostrustNaming } = await import("./services/postrust-naming-migration");
-    const namingMigration = await migratePostrustNaming();
-    if (namingMigration.changed) {
-      logger.warn("[Bootstrap] Migrated Postrust runtime names to Postrust", namingMigration);
-    }
+    if (roleCaps.runHttpServer) {
+      const { validateRealtimeSecretConfiguration } = await import("./services/realtime.service");
+      validateRealtimeSecretConfiguration();
+      const { ensureSystemdUnitBrokerForStartup } = await import(
+        "./services/systemd-unit-broker-maintenance"
+      );
+      ensureSystemdUnitBrokerForStartup({ logger });
+      const { sql: controlPlaneSql } = await import("./db");
+      const { assertPlatformMigrationCompleted } = await import("./db/audit-chain-migration");
+      const {
+        ensurePlatformV2SchemaInTransaction,
+        migrateLegacyProjectWebhooks,
+        migrateLegacyProviderLinkingConfig,
+        migrateWebhookSecretsToControlStore,
+      } = await import("./db/platform-v2");
+      await ensurePlatformV2SchemaInTransaction(controlPlaneSql);
+      await assertPlatformMigrationCompleted(controlPlaneSql);
+      await migrateLegacyProjectWebhooks(controlPlaneSql);
+      await migrateWebhookSecretsToControlStore(controlPlaneSql);
+      await migrateLegacyProviderLinkingConfig(controlPlaneSql);
 
-    const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
-    const jitGatewayState = await jitDatabaseAccessService.startGateway();
-    if (jitGatewayState.errors.length > 0) {
-      logger.error("[JitDatabaseGateway] Some persisted bindings were not restored", {
-        started: jitGatewayState.started,
-        errors: jitGatewayState.errors,
-      });
-    }
-
-    try {
-      const { moved } = await migrateLegacyVersionArtifacts();
-      if (moved > 0) {
-        logger.info(`[EdgeFunction] Migrated ${moved} legacy version artifact(s) into .versions/`);
+      const { migratePostrustNaming } = await import("./services/postrust-naming-migration");
+      const namingMigration = await migratePostrustNaming();
+      if (namingMigration.changed) {
+        logger.warn("[Bootstrap] Migrated Postrust runtime names to Postrust", namingMigration);
       }
-    } catch (err: unknown) {
-      logger.error("Failed to migrate legacy edge-function version artifacts", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-      process.exit(1);
-    }
 
-    await recoverDatabaseReplacementsBeforeServe();
+      const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
+      const jitGatewayState = await jitDatabaseAccessService.startGateway();
+      if (jitGatewayState.errors.length > 0) {
+        logger.error("[JitDatabaseGateway] Some persisted bindings were not restored", {
+          started: jitGatewayState.started,
+          errors: jitGatewayState.errors,
+        });
+      }
 
-    await waitForGatewayBeforeServe();
+      try {
+        const { moved } = await migrateLegacyVersionArtifacts();
+        if (moved > 0) {
+          logger.info(`[EdgeFunction] Migrated ${moved} legacy version artifact(s) into .versions/`);
+        }
+      } catch (err: unknown) {
+        logger.error("Failed to migrate legacy edge-function version artifacts", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        process.exit(1);
+      }
 
-    const { recoverFrontendReleasesBeforeServe } =
-      await import("./workers/frontend-release-recovery.worker");
-    await recoverFrontendReleasesBeforeServe();
+      await recoverDatabaseReplacementsBeforeServe();
 
-    await reconcileGatewayBeforeServe();
+      await waitForGatewayBeforeServe();
+
+      const { recoverFrontendReleasesBeforeServe } =
+        await import("./workers/frontend-release-recovery.worker");
+      await recoverFrontendReleasesBeforeServe();
+
+      await reconcileGatewayBeforeServe();
 
     Bun.serve({
       port: config.port,
@@ -1525,110 +1608,160 @@ async function bootstrap() {
         );
       },
     });
-    const { cleanupFailedSystemdUnitBrokerJobs } = await import(
-      "./services/systemd-unit-broker-maintenance"
-    );
-    try {
-      await cleanupFailedSystemdUnitBrokerJobs({ logger });
-    } catch (err: unknown) {
-      logger.warn("[Bootstrap] Failed to clear stale systemd-unit broker jobs (non-fatal)", {
-        error: err instanceof Error ? err.message : String(err),
+    }
+
+    if (roleCaps.runControlReconcilers) {
+      const { cleanupFailedSystemdUnitBrokerJobs } = await import(
+        "./services/systemd-unit-broker-maintenance"
+      );
+      try {
+        await cleanupFailedSystemdUnitBrokerJobs({ logger });
+      } catch (err: unknown) {
+        logger.warn("[Bootstrap] Failed to clear stale systemd-unit broker jobs (non-fatal)", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      const { taskWorker } = await import("./services/task.worker");
+      taskWorker.start();
+      const { applicationDeploymentWorker } = await import("./routes");
+      applicationDeploymentWorker.start();
+
+      const { startStorageReconcileWorker } =
+        await import("./workers/storage-reconcile.worker");
+      startStorageReconcileWorker();
+
+      const { startStorageLifecycleWorker } =
+        await import("./services/storage-versioning");
+      startStorageLifecycleWorker();
+
+      const { startRuntimeReconcileWorker } =
+        await import("./workers/runtime-reconcile.worker");
+      startRuntimeReconcileWorker();
+
+      const { startScaleToZeroWorker } =
+        await import("./workers/scale-to-zero.worker");
+      startScaleToZeroWorker();
+
+      const { startBranchReplacementRecoveryWorker } =
+        await import("./workers/branch-replacement-recovery.worker");
+      startBranchReplacementRecoveryWorker();
+
+      const { applicationPreviews } = await import("./routes");
+      const { startApplicationPreviewCleanupWorker } =
+        await import("./workers/application-preview-cleanup.worker");
+      startApplicationPreviewCleanupWorker(applicationPreviews);
+
+      const { startFrontendReleaseRecoveryWorker } =
+        await import("./workers/frontend-release-recovery.worker");
+      startFrontendReleaseRecoveryWorker();
+
+      const { startGatewayHealthWorker } = await import("./workers/gateway-health.worker");
+      startGatewayHealthWorker();
+
+      const { startGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
+      startGraphqlAllowlistInvalidation();
+
+      const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
+      postgresMajorUpgradeService.startWorker();
+
+      const { startConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+      startConfiguredPgWakeProxy();
+
+      await ensureEdgeFunctionLogsForExistingProjects();
+
+      if (config.edgeRuntimeMode === "embedded") {
+        const { edgeRuntimeManager } =
+          await import("./plugins/edge-runtime-manager");
+        edgeRuntimeManager
+          .start()
+          .catch((err: unknown) =>
+            logger.error("[EdgeRuntime] Failed to start", {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+      } else {
+        logger.info("[EdgeRuntime] External runtime mode enabled; skipping embedded child process startup.");
+      }
+
+      // Auto-detect and stop orphan services for deleted projects
+      cleanupOrphanServices().catch((err) =>
+        logger.warn(
+          "[Bootstrap] Orphan service cleanup failed (non-fatal):",
+          err,
+        ),
+      );
+    }
+
+    if (roleCaps.runHeavyWorkers) {
+      activeWorkerNames.length = 0;
+      const { startPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
+      startPgflowTaskWorker();
+      activeWorkerNames.push("pgflow-task");
+
+      const { backgroundFunctionWorker } = await import("./services/background-function-worker");
+      backgroundFunctionWorker.start();
+      activeWorkerNames.push("background-function");
+
+      const { scheduledFunctionWorker } = await import("./workers/scheduled-function.worker");
+      scheduledFunctionWorker.start();
+      activeWorkerNames.push("scheduled-function");
+
+      const { startLogDrainForwarder } = await import("./workers/log-drain-forwarder.worker");
+      startLogDrainForwarder();
+      activeWorkerNames.push("log-drain-forwarder");
+
+      const { startLocalLogCollector } = await import("./workers/local-log-collector.worker");
+      startLocalLogCollector();
+      activeWorkerNames.push("local-log-collector");
+
+      const { startWebhookDeliveryWorker } = await import("./workers/webhook-delivery.worker");
+      startWebhookDeliveryWorker();
+      activeWorkerNames.push("webhook-delivery");
+
+      const { startStoragePostprocessWorker } = await import("./workers/storage-postprocess.worker");
+      startStoragePostprocessWorker();
+      activeWorkerNames.push("storage-postprocess");
+
+      const { startHybridSearchSyncWorker } = await import("./workers/hybrid-search-sync.worker");
+      startHybridSearchSyncWorker();
+      activeWorkerNames.push("hybrid-search-sync");
+
+      const { startPlatformJobsWorker } = await import("./workers/platform-jobs.worker");
+      startPlatformJobsWorker();
+      activeWorkerNames.push("platform-jobs");
+    }
+
+    if (roleCaps.runWorkerHealthServer) {
+      workerHealthServerHandle = startWorkerHealthServer({
+        role: activeRole,
+        isDraining: () => isManagementDraining,
+        activeWorkers: () => [...activeWorkerNames],
       });
-    }
-    const { taskWorker } = await import("./services/task.worker");
-    taskWorker.start();
-    const { applicationDeploymentWorker } = await import("./routes");
-    applicationDeploymentWorker.start();
-    const { startPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
-    startPgflowTaskWorker();
-
-    const { backgroundFunctionWorker } = await import("./services/background-function-worker");
-    backgroundFunctionWorker.start();
-
-    const { startStorageReconcileWorker } =
-      await import("./workers/storage-reconcile.worker");
-    startStorageReconcileWorker();
-
-    const { startStorageLifecycleWorker } =
-      await import("./services/storage-versioning");
-    startStorageLifecycleWorker();
-
-    const { startRuntimeReconcileWorker } =
-      await import("./workers/runtime-reconcile.worker");
-    startRuntimeReconcileWorker();
-
-    const { startScaleToZeroWorker } =
-      await import("./workers/scale-to-zero.worker");
-    startScaleToZeroWorker();
-
-    const { startBranchReplacementRecoveryWorker } =
-      await import("./workers/branch-replacement-recovery.worker");
-    startBranchReplacementRecoveryWorker();
-
-    const { applicationPreviews } = await import("./routes");
-    const { startApplicationPreviewCleanupWorker } =
-      await import("./workers/application-preview-cleanup.worker");
-    startApplicationPreviewCleanupWorker(applicationPreviews);
-
-    const { startFrontendReleaseRecoveryWorker } =
-      await import("./workers/frontend-release-recovery.worker");
-    startFrontendReleaseRecoveryWorker();
-
-    const { scheduledFunctionWorker } = await import("./workers/scheduled-function.worker");
-    scheduledFunctionWorker.start();
-
-    const { startLogDrainForwarder } = await import("./workers/log-drain-forwarder.worker");
-    startLogDrainForwarder();
-
-    const { startLocalLogCollector } = await import("./workers/local-log-collector.worker");
-    startLocalLogCollector();
-
-    const { startGatewayHealthWorker } = await import("./workers/gateway-health.worker");
-    startGatewayHealthWorker();
-
-    const { startWebhookDeliveryWorker } = await import("./workers/webhook-delivery.worker");
-    startWebhookDeliveryWorker();
-    const { startGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
-    startGraphqlAllowlistInvalidation();
-
-    const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
-    postgresMajorUpgradeService.startWorker();
-
-    const { startConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
-    startConfiguredPgWakeProxy();
-
-    await ensureEdgeFunctionLogsForExistingProjects();
-
-    if (config.edgeRuntimeMode === "embedded") {
-      const { edgeRuntimeManager } =
-        await import("./plugins/edge-runtime-manager");
-      edgeRuntimeManager
-        .start()
-        .catch((err: unknown) =>
-          logger.error("[EdgeRuntime] Failed to start", {
-            error: err instanceof Error ? err.message : String(err),
-          }),
+      if (workerHealthServerHandle) {
+        logger.info(
+          `[Bootstrap] Worker health probe listening at http://localhost:${workerHealthServerHandle.port}`,
         );
-    } else {
-      logger.info("[EdgeRuntime] External runtime mode enabled; skipping embedded child process startup.");
+      }
     }
 
-    // Auto-detect and stop orphan services for deleted projects
-    cleanupOrphanServices().catch((err) =>
-      logger.warn(
-        "[Bootstrap] Orphan service cleanup failed (non-fatal):",
-        err,
-      ),
-    );
-
-    logger.info(`
+    if (roleCaps.runHttpServer) {
+      logger.info(`
     ============================================================
-             SupaCloud Management API
+             SupaCloud Management API (role=${activeRole})
     ------------------------------------------------------------
       Server running at: http://localhost:${config.port}
       Swagger docs at:   http://localhost:${config.port}/swagger
     ============================================================
     `);
+    } else {
+      logger.info(`
+    ============================================================
+             SupaCloud Worker Runtime (role=${activeRole})
+    ------------------------------------------------------------
+      Active workers: ${activeWorkerNames.join(", ")}
+    ============================================================
+    `);
+    }
   } else {
     logger.error(`Unknown command or argument: ${args.join(" ")}`);
     process.exit(1);
@@ -1640,60 +1773,78 @@ export function startManagementApi(): void {
 
   const shutdown = async (signal: string) => {
     isManagementDraining = true;
-    logger.info(`\nReceived ${signal}. Gracefully shutting down (draining ready health probes)...`);
+    const roleCaps = getProcessRoleCapabilities(getActiveProcessRole());
+    logger.info(`\nReceived ${signal}. Gracefully shutting down (role=${roleCaps.role}, draining ready health probes)...`);
     try {
-      const { taskWorker } = await import("./services/task.worker");
-      taskWorker.stop();
-      const { applicationDeploymentWorker } = await import("./routes");
-      await applicationDeploymentWorker.stop();
-      const { stopPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
-      await stopPgflowTaskWorker();
-      if (config.edgeRuntimeMode === "embedded") {
-        const { edgeRuntimeManager } =
-          await import("./plugins/edge-runtime-manager");
-        edgeRuntimeManager.stop();
+      workerHealthServerHandle?.stop();
+      workerHealthServerHandle = null;
+      if (roleCaps.runControlReconcilers) {
+        const { taskWorker } = await import("./services/task.worker");
+        taskWorker.stop();
+        const { applicationDeploymentWorker } = await import("./routes");
+        await applicationDeploymentWorker.stop();
+        if (config.edgeRuntimeMode === "embedded") {
+          const { edgeRuntimeManager } =
+            await import("./plugins/edge-runtime-manager");
+          edgeRuntimeManager.stop();
+        }
+        const { stopStorageReconcileWorker } =
+          await import("./workers/storage-reconcile.worker");
+        stopStorageReconcileWorker();
+        const { stopRuntimeReconcileWorker } =
+          await import("./workers/runtime-reconcile.worker");
+        stopRuntimeReconcileWorker();
+        const { stopScaleToZeroWorker } =
+          await import("./workers/scale-to-zero.worker");
+        stopScaleToZeroWorker();
+        const { stopBranchReplacementRecoveryWorker } =
+          await import("./workers/branch-replacement-recovery.worker");
+        stopBranchReplacementRecoveryWorker();
+        const { stopApplicationPreviewCleanupWorker } =
+          await import("./workers/application-preview-cleanup.worker");
+        await stopApplicationPreviewCleanupWorker();
+        const { stopFrontendReleaseRecoveryWorker } =
+          await import("./workers/frontend-release-recovery.worker");
+        stopFrontendReleaseRecoveryWorker();
+        const { stopGatewayHealthWorker } =
+          await import("./workers/gateway-health.worker");
+        stopGatewayHealthWorker();
+        const { stopGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
+        stopGraphqlAllowlistInvalidation();
+        const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
+        postgresMajorUpgradeService.stopWorker();
+        const { stopConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
+        stopConfiguredPgWakeProxy();
       }
-      const { stopStorageReconcileWorker } =
-        await import("./workers/storage-reconcile.worker");
-      stopStorageReconcileWorker();
-      const { stopRuntimeReconcileWorker } =
-        await import("./workers/runtime-reconcile.worker");
-      stopRuntimeReconcileWorker();
-      const { stopScaleToZeroWorker } =
-        await import("./workers/scale-to-zero.worker");
-      stopScaleToZeroWorker();
-      const { stopBranchReplacementRecoveryWorker } =
-        await import("./workers/branch-replacement-recovery.worker");
-      stopBranchReplacementRecoveryWorker();
-      const { stopApplicationPreviewCleanupWorker } =
-        await import("./workers/application-preview-cleanup.worker");
-      await stopApplicationPreviewCleanupWorker();
-      const { stopFrontendReleaseRecoveryWorker } =
-        await import("./workers/frontend-release-recovery.worker");
-      stopFrontendReleaseRecoveryWorker();
-      const { scheduledFunctionWorker } =
-        await import("./workers/scheduled-function.worker");
-      scheduledFunctionWorker.stop();
-      const { stopLogDrainForwarder } =
-        await import("./workers/log-drain-forwarder.worker");
-      stopLogDrainForwarder();
-      const { stopLocalLogCollector } =
-        await import("./workers/local-log-collector.worker");
-      stopLocalLogCollector();
-      const { stopGatewayHealthWorker } =
-        await import("./workers/gateway-health.worker");
-      stopGatewayHealthWorker();
-      const { stopWebhookDeliveryWorker } =
-        await import("./workers/webhook-delivery.worker");
-      stopWebhookDeliveryWorker();
-      const { stopGraphqlAllowlistInvalidation } = await import("./services/graphql-allowlist-invalidation.service");
-      stopGraphqlAllowlistInvalidation();
-      const { postgresMajorUpgradeService } = await import("./services/postgres-major-upgrade.service");
-      postgresMajorUpgradeService.stopWorker();
-      const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
-      jitDatabaseAccessService.stopGateway();
-      const { stopConfiguredPgWakeProxy } = await import("./services/pg-wake-proxy.service");
-      stopConfiguredPgWakeProxy();
+      if (roleCaps.runHeavyWorkers) {
+        const { stopPgflowTaskWorker } = await import("./workers/pgflow-task.worker");
+        await stopPgflowTaskWorker();
+        const { scheduledFunctionWorker } =
+          await import("./workers/scheduled-function.worker");
+        scheduledFunctionWorker.stop();
+        const { stopLogDrainForwarder } =
+          await import("./workers/log-drain-forwarder.worker");
+        stopLogDrainForwarder();
+        const { stopLocalLogCollector } =
+          await import("./workers/local-log-collector.worker");
+        stopLocalLogCollector();
+        const { stopWebhookDeliveryWorker } =
+          await import("./workers/webhook-delivery.worker");
+        stopWebhookDeliveryWorker();
+        const { stopStoragePostprocessWorker } =
+          await import("./workers/storage-postprocess.worker");
+        stopStoragePostprocessWorker();
+        const { stopHybridSearchSyncWorker } =
+          await import("./workers/hybrid-search-sync.worker");
+        stopHybridSearchSyncWorker();
+        const { stopPlatformJobsWorker } =
+          await import("./workers/platform-jobs.worker");
+        stopPlatformJobsWorker();
+      }
+      if (roleCaps.runHttpServer) {
+        const { jitDatabaseAccessService } = await import("./services/jit-database-access.service");
+        jitDatabaseAccessService.stopGateway();
+      }
     } catch (e: unknown) {
       logger.debug("[index] suppressed error", {
         error: e instanceof Error ? e.message : String(e),

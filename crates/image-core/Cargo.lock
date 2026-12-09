@@ -1236,8 +1236,13 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "supacloud-image-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "image",
+ "libc",
+ "moxcms",
  "napi",
+ "napi-build",
  "napi-derive",
  "ndarray",
  "ort",

@@ -1,0 +1,571 @@
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, relative, resolve } from "node:path";
+import {
+    compileDataCatalog,
+    emitCatalogGrants,
+    type DataCatalogDocument,
+} from "@supacloud/compiler";
+import {
+    buildMigrationCandidateSql,
+    defaultSqlExprForField,
+    extractCompoundIdFields,
+    extractModelForeignKeys,
+    sqlTypeForField,
+    type ModelForeignKeySpec,
+} from "./app-slice";
+
+export interface ZModelSchemaDiffInput {
+    readonly root: string;
+    readonly zmodelPath?: string;
+    readonly migrationsDir?: string;
+    readonly outFile?: string;
+    readonly write?: boolean;
+}
+
+export interface ZModelSchemaDiffResult {
+    readonly ok: boolean;
+    readonly hasChanges: boolean;
+    readonly zmodelPath: string;
+    readonly migrationsDir: string;
+    readonly addedTables: readonly string[];
+    readonly addedColumns: readonly string[];
+    readonly addedPolicies: readonly string[];
+    readonly addedIndexes: readonly string[];
+    readonly addedForeignKeys: readonly string[];
+    readonly reviewWarnings: readonly string[];
+    readonly sql: string;
+    readonly writtenFile?: string;
+}
+
+interface ParsedTableState {
+    readonly columns: Set<string>;
+    readonly policies: Set<string>;
+    readonly indexedColumns: Set<string>;
+    readonly foreignKeys: Set<string>;
+}
+
+function insideRoot(root: string, relOrAbs: string, label: string): { abs: string; rel: string } {
+    const normalizedRoot = resolve(root);
+    const abs = resolve(normalizedRoot, relOrAbs);
+    const rel = relative(normalizedRoot, abs).replaceAll("\\", "/");
+    if (!rel || rel === ".." || rel.startsWith("../") || rel.startsWith("/")) {
+        throw new Error(`${label} must stay inside the project root: ${relOrAbs}`);
+    }
+    return { abs, rel };
+}
+
+function unquoteIdentifier(raw: string): string {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+        return trimmed.slice(1, -1).replaceAll('""', '"');
+    }
+    return trimmed.toLowerCase();
+}
+
+function qualifyTable(schemaRaw: string | undefined, tableRaw: string): string {
+    const schema = schemaRaw ? unquoteIdentifier(schemaRaw) : "public";
+    const table = unquoteIdentifier(tableRaw);
+    return `${schema}.${table}`;
+}
+
+function splitTopLevelCommas(body: string): string[] {
+    const parts: string[] = [];
+    let current = "";
+    let parenDepth = 0;
+    let quote: "'" | '"' | null = null;
+    for (let i = 0; i < body.length; i += 1) {
+        const ch = body[i]!;
+        if (quote) {
+            current += ch;
+            if (ch === "'" && quote === "'" && body[i + 1] === "'") {
+                current += "'";
+                i += 1;
+                continue;
+            }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            current += ch;
+            continue;
+        }
+        if (ch === "(") parenDepth += 1;
+        else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+        else if (ch === "," && parenDepth === 0) {
+            if (current.trim()) parts.push(current.trim());
+            current = "";
+            continue;
+        }
+        current += ch;
+    }
+    if (current.trim()) parts.push(current.trim());
+    return parts;
+}
+
+function findMatchingParen(source: string, openIndex: number): number {
+    let depth = 0;
+    let quote: "'" | '"' | null = null;
+    for (let i = openIndex; i < source.length; i += 1) {
+        const ch = source[i]!;
+        if (quote) {
+            if (ch === "'" && quote === "'" && source[i + 1] === "'") {
+                i += 1;
+                continue;
+            }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            continue;
+        }
+        if (ch === "(") depth += 1;
+        else if (ch === ")") {
+            depth -= 1;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+const CONSTRAINT_START = /^(?:constraint|primary\s+key|foreign\s+key|unique|check|exclude|like)\b/i;
+
+function scanMigrationsSqlState(sqlFiles: readonly { name: string; sql: string }[]): Map<string, ParsedTableState> {
+    const tables = new Map<string, ParsedTableState>();
+    const ensureTable = (key: string): ParsedTableState => {
+        let entry = tables.get(key);
+        if (!entry) {
+            entry = {
+                columns: new Set<string>(),
+                policies: new Set<string>(),
+                indexedColumns: new Set<string>(),
+                foreignKeys: new Set<string>(),
+            };
+            tables.set(key, entry);
+        }
+        return entry;
+    };
+
+    const normalizeFkSignature = (cols: readonly string[], refSchema: string, refTable: string, refCols: readonly string[]): string =>
+        `${cols.join(",")}->${refSchema}.${refTable}(${refCols.join(",")})`;
+
+    for (const file of sqlFiles) {
+        const sql = file.sql.replace(/--[^\n]*/g, "");
+
+        const createTableRegex = /create\s+table\s+(?:if\s+not\s+exists\s+)?(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\(/gi;
+        for (const match of sql.matchAll(createTableRegex)) {
+            const key = qualifyTable(match[1], match[2]!);
+            const openParen = match.index + match[0].length - 1;
+            const closeParen = findMatchingParen(sql, openParen);
+            if (closeParen < 0) continue;
+            const state = ensureTable(key);
+            const body = sql.slice(openParen + 1, closeParen);
+            for (const entry of splitTopLevelCommas(body)) {
+                if (CONSTRAINT_START.test(entry)) {
+                    const fkMatch = /foreign\s+key\s*\(([^)]+)\)\s*references\s+(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]+)\)/i.exec(entry);
+                    if (fkMatch) {
+                        const cols = fkMatch[1]!.split(",").map((c) => unquoteIdentifier(c));
+                        const refQualified = qualifyTable(fkMatch[2], fkMatch[3]!);
+                        const [refSchema, refTable] = refQualified.split(".") as [string, string];
+                        const refCols = fkMatch[4]!.split(",").map((c) => unquoteIdentifier(c));
+                        state.foreignKeys.add(normalizeFkSignature(cols, refSchema, refTable, refCols));
+                    }
+                    continue;
+                }
+                const colMatch = /^("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+/.exec(entry);
+                if (colMatch?.[1]) {
+                    state.columns.add(unquoteIdentifier(colMatch[1]));
+                }
+            }
+        }
+
+        const createIndexRegex = /create\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?(?:(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+)?on\s+(?:only\s+)?(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s+using\s+[A-Za-z_][A-Za-z0-9_]*)?\s*\(([^)]+)\)/gi;
+        for (const match of sql.matchAll(createIndexRegex)) {
+            const key = qualifyTable(match[1], match[2]!);
+            const state = ensureTable(key);
+            const firstCol = match[3]!.split(",")[0]?.trim();
+            if (firstCol && !firstCol.includes("(")) {
+                state.indexedColumns.add(unquoteIdentifier(firstCol.split(/\s+/)[0]!));
+            }
+        }
+
+        const alterFkRegex = /alter\s+table\s+(?:only\s+)?(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+add\s+(?:constraint\s+(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+)?foreign\s+key\s*\(([^)]+)\)\s*references\s+(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]+)\)/gi;
+        for (const match of sql.matchAll(alterFkRegex)) {
+            const key = qualifyTable(match[1], match[2]!);
+            const cols = match[3]!.split(",").map((c) => unquoteIdentifier(c));
+            const refQualified = qualifyTable(match[4], match[5]!);
+            const [refSchema, refTable] = refQualified.split(".") as [string, string];
+            const refCols = match[6]!.split(",").map((c) => unquoteIdentifier(c));
+            ensureTable(key).foreignKeys.add(normalizeFkSignature(cols, refSchema, refTable, refCols));
+        }
+
+        const colDeltaRegex = /alter\s+table\s+(?:only\s+)?(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+(add|drop)\s+(?:column\s+)?(?:if\s+(?:not\s+)?exists\s+)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?=\s|;|,|$)/gi;
+        for (const match of sql.matchAll(colDeltaRegex)) {
+            const action = match[3]!.toLowerCase();
+            const colToken = match[4]!;
+            if (/^(?:constraint|primary|unique|check|foreign)$/i.test(colToken)) continue;
+            const key = qualifyTable(match[1], match[2]!);
+            if (action === "add") {
+                ensureTable(key).columns.add(unquoteIdentifier(colToken));
+            } else {
+                tables.get(key)?.columns.delete(unquoteIdentifier(colToken));
+            }
+        }
+
+        const policyDeltaRegex = /(create|drop)\s+policy\s+(?:if\s+exists\s+)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+on\s+(?:("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\.)?("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)/gi;
+        for (const match of sql.matchAll(policyDeltaRegex)) {
+            const action = match[1]!.toLowerCase();
+            const policyName = unquoteIdentifier(match[2]!);
+            const key = qualifyTable(match[3], match[4]!);
+            if (action === "create") {
+                ensureTable(key).policies.add(policyName);
+            } else {
+                tables.get(key)?.policies.delete(policyName);
+            }
+        }
+    }
+
+    return tables;
+}
+
+function splitPolicyStatementBlocks(statements: readonly string[], qualifiedTarget: string): Array<{
+    readonly policyName?: string;
+    readonly statement: string;
+}> {
+    const blocks: Array<{ readonly policyName?: string; readonly statement: string }> = [];
+    for (const stmt of statements) {
+        if (!stmt.includes(qualifiedTarget)) continue;
+        const match = /create\s+policy\s+("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s+on\s+/i.exec(stmt);
+        blocks.push({
+            ...(match?.[1] ? { policyName: unquoteIdentifier(match[1]) } : {}),
+            statement: stmt,
+        });
+    }
+    return blocks;
+}
+
+function migrationTimestamp(): string {
+    return new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+}
+
+function modelTableKey(model: Pick<DataCatalogDocument["models"][number], "schema" | "table">): string {
+    const schema = model.schema || "public";
+    return `${schema.toLowerCase()}.${model.table.toLowerCase()}`;
+}
+
+/**
+ * Topologically orders ZModel entities so referenced parent tables precede referencing child tables.
+ * Any remaining cycle participants preserve deterministic input order after acyclic layers.
+ */
+function sortModelsByForeignKeyOrder(
+    models: readonly DataCatalogDocument["models"][number][],
+    fksByModelKey: ReadonlyMap<string, readonly ModelForeignKeySpec[]>,
+): DataCatalogDocument["models"][number][] {
+    const byKey = new Map<string, DataCatalogDocument["models"][number]>();
+    const indegree = new Map<string, number>();
+    const childrenByParent = new Map<string, string[]>();
+
+    for (const model of models) {
+        const key = modelTableKey(model);
+        byKey.set(key, model);
+        indegree.set(key, 0);
+        childrenByParent.set(key, []);
+    }
+
+    for (const model of models) {
+        const childKey = modelTableKey(model);
+        const fks = fksByModelKey.get(childKey) ?? [];
+        const uniqueParents = new Set<string>();
+        for (const fk of fks) {
+            const parentKey = `${fk.refSchema.toLowerCase()}.${fk.refTable.toLowerCase()}`;
+            if (parentKey !== childKey && byKey.has(parentKey)) {
+                uniqueParents.add(parentKey);
+            }
+        }
+        for (const parentKey of uniqueParents) {
+            childrenByParent.get(parentKey)?.push(childKey);
+            indegree.set(childKey, (indegree.get(childKey) ?? 0) + 1);
+        }
+    }
+
+    const queue: string[] = [];
+    for (const model of models) {
+        const key = modelTableKey(model);
+        if ((indegree.get(key) ?? 0) === 0) {
+            queue.push(key);
+        }
+    }
+
+    const ordered: DataCatalogDocument["models"][number][] = [];
+    const emitted = new Set<string>();
+    for (let idx = 0; idx < queue.length; idx += 1) {
+        const currentKey = queue[idx];
+        if (!currentKey) continue;
+        const currentModel = byKey.get(currentKey);
+        if (!currentModel || emitted.has(currentKey)) continue;
+        emitted.add(currentKey);
+        ordered.push(currentModel);
+        for (const childKey of childrenByParent.get(currentKey) ?? []) {
+            const nextDeg = (indegree.get(childKey) ?? 0) - 1;
+            indegree.set(childKey, nextDeg);
+            if (nextDeg === 0) {
+                queue.push(childKey);
+            }
+        }
+    }
+
+    // Deterministic fallback for foreign-key cycles so no active model is dropped.
+    for (const model of models) {
+        const key = modelTableKey(model);
+        if (!emitted.has(key)) {
+            emitted.add(key);
+            ordered.push(model);
+        }
+    }
+    return ordered;
+}
+
+/**
+ * Compares `zenstack/schema.zmodel` against forward SQL files in `supabase/migrations/`
+ * (or `migrations/`) and emits forward-only additive DDL + RLS policies. Never drops
+ * existing tables or columns automatically; removed items produce explicit review warnings.
+ */
+export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Promise<ZModelSchemaDiffResult> {
+    const root = resolve(input.root);
+    const zmodelRelInput = input.zmodelPath?.trim() || "zenstack/schema.zmodel";
+    const zmodel = insideRoot(root, zmodelRelInput, "--zmodel");
+    if (!existsSync(zmodel.abs)) {
+        throw new Error(`ZenStack schema not found: ${zmodel.rel}`);
+    }
+
+    const defaultMigrationsRel = existsSync(resolve(root, "supabase/migrations"))
+        ? "supabase/migrations"
+        : existsSync(resolve(root, "migrations"))
+            ? "migrations"
+            : "supabase/migrations";
+    const migrationsRelInput = input.migrationsDir?.trim() || defaultMigrationsRel;
+    const migrationsDirInfo = insideRoot(root, migrationsRelInput, "--migrations-dir");
+
+    const source = await readFile(zmodel.abs, "utf8");
+    const catalog: DataCatalogDocument = await compileDataCatalog({
+        source,
+        schemaPath: zmodel.rel,
+        restExecution: "postrust",
+    });
+    const grants = await emitCatalogGrants(source, { role: "authenticated", forceRls: true });
+    const enumValues = new Map<string, readonly string[]>(
+        catalog.enums.map((e) => [e.name, e.values.map((v) => v.value)]),
+    );
+
+    const migrationSqlFiles: Array<{ name: string; sql: string }> = [];
+    if (existsSync(migrationsDirInfo.abs)) {
+        const entries = (await readdir(migrationsDirInfo.abs))
+            .filter((name) => name.endsWith(".sql"))
+            .sort();
+        for (const name of entries) {
+            migrationSqlFiles.push({
+                name,
+                sql: await readFile(resolve(migrationsDirInfo.abs, name), "utf8"),
+            });
+        }
+    }
+
+    const existingState = scanMigrationsSqlState(migrationSqlFiles);
+    const addedTables: string[] = [];
+    const addedColumns: string[] = [];
+    const addedPolicies: string[] = [];
+    const addedIndexes: string[] = [];
+    const addedForeignKeys: string[] = [];
+    const reviewWarnings: string[] = [];
+    const chunks: string[] = [];
+
+    const activeModels = catalog.models.filter((m) => !m.ignored);
+    const activeTableKeys = new Set<string>();
+    const fksByModelKey = new Map<string, readonly ModelForeignKeySpec[]>();
+    for (const model of activeModels) {
+        const key = modelTableKey(model);
+        activeTableKeys.add(key);
+        fksByModelKey.set(key, extractModelForeignKeys(source, catalog, model.name));
+    }
+
+    const orderedModels = sortModelsByForeignKeyOrder(activeModels, fksByModelKey);
+    const emittedTables = new Set<string>(existingState.keys());
+    const deferredFkLines: string[] = [];
+
+    for (const model of orderedModels) {
+        const schema = model.schema || "public";
+        const key = modelTableKey(model);
+
+        const existing = existingState.get(key);
+        const compoundIdFields = extractCompoundIdFields(source, model.name);
+        const foreignKeys = fksByModelKey.get(key) ?? [];
+        const scalarFields = model.fields.filter((f) => !f.ignored && f.kind !== "relation");
+        if (!existing) {
+            addedTables.push(`${schema}.${model.table}`);
+            if (scalarFields.some((f) => f.column === "tenant_id")) {
+                addedIndexes.push(`${schema}.${model.table}.tenant_id`);
+            }
+            const inlineFks: ModelForeignKeySpec[] = [];
+            for (const fk of foreignKeys) {
+                addedForeignKeys.push(`${schema}.${model.table}(${fk.columns.join(",")})->${fk.refSchema}.${fk.refTable}(${fk.refColumns.join(",")})`);
+                const refKey = `${fk.refSchema.toLowerCase()}.${fk.refTable.toLowerCase()}`;
+                if (refKey === key || emittedTables.has(refKey) || !activeTableKeys.has(refKey)) {
+                    inlineFks.push(fk);
+                } else {
+                    const conName = `fk_${model.table}_${fk.columns.join("_")}`.slice(0, 63);
+                    const fkColsSql = fk.columns.map((c) => `"${c}"`).join(", ");
+                    const refColsSql = fk.refColumns.map((c) => `"${c}"`).join(", ");
+                    const qualifiedTarget = `"${schema}"."${model.table}"`;
+                    deferredFkLines.push(
+                        `do $$ begin`,
+                        `  if not exists (select 1 from pg_constraint where conname = '${conName.replaceAll("'", "''")}') then`,
+                        `    alter table ${qualifiedTarget} add constraint "${conName}" foreign key (${fkColsSql}) references "${fk.refSchema}"."${fk.refTable}" (${refColsSql});`,
+                        `  end if;`,
+                        `end $$;`,
+                    );
+                }
+            }
+            chunks.push(buildMigrationCandidateSql(model, grants.statements, compoundIdFields, enumValues, { foreignKeys: inlineFks }).trimEnd());
+            emittedTables.add(key);
+            continue;
+        }
+
+        const qualifiedTarget = `"${schema}"."${model.table}"`;
+        const modelCols = new Set(scalarFields.map((f) => f.column.toLowerCase()));
+
+        const alterLines: string[] = [];
+        for (const field of scalarFields) {
+            const colLower = field.column.toLowerCase();
+            if (existing.columns.has(colLower)) continue;
+            addedColumns.push(`${schema}.${model.table}.${field.column}`);
+            const baseSql = sqlTypeForField(field);
+            const sqlType = field.array ? `${baseSql}[]` : baseSql;
+            const defaultClause = defaultSqlExprForField(field, enumValues);
+            if (!field.optional && !defaultClause) {
+                reviewWarnings.push(
+                    `Column ${schema}.${model.table}.${field.column} is required without a default; review backfill before adding NOT NULL`,
+                );
+                alterLines.push(
+                    `-- REVIEW REQUIRED: non-nullable column added without default; backfill existing rows before tightening constraint`,
+                    `alter table ${qualifiedTarget} add column if not exists "${field.column}" ${sqlType};`,
+                );
+            } else {
+                const nullability = field.optional ? "" : " not null";
+                alterLines.push(
+                    `alter table ${qualifiedTarget} add column if not exists "${field.column}" ${sqlType}${nullability}${defaultClause};`,
+                );
+            }
+        }
+
+        for (const existingCol of [...existing.columns].sort()) {
+            if (!modelCols.has(existingCol)) {
+                const warning = `Column ${schema}.${model.table}.${existingCol} exists in migrations but was removed from ZModel ${model.name}; not auto-dropped`;
+                reviewWarnings.push(warning);
+                alterLines.push(`-- REVIEW REQUIRED: ${warning}`);
+            }
+        }
+
+        if (modelCols.has("tenant_id") && !existing.indexedColumns.has("tenant_id")) {
+            addedIndexes.push(`${schema}.${model.table}.tenant_id`);
+            alterLines.push(`create index if not exists "idx_${model.table}_tenant_id" on ${qualifiedTarget} ("tenant_id");`);
+        }
+
+        for (const fk of foreignKeys) {
+            const sig = `${fk.columns.join(",").toLowerCase()}->${fk.refSchema.toLowerCase()}.${fk.refTable.toLowerCase()}(${fk.refColumns.join(",").toLowerCase()})`;
+            if (existing.foreignKeys.has(sig)) continue;
+            addedForeignKeys.push(`${schema}.${model.table}(${fk.columns.join(",")})->${fk.refSchema}.${fk.refTable}(${fk.refColumns.join(",")})`);
+            const conName = `fk_${model.table}_${fk.columns.join("_")}`.slice(0, 63);
+            const fkColsSql = fk.columns.map((c) => `"${c}"`).join(", ");
+            const refColsSql = fk.refColumns.map((c) => `"${c}"`).join(", ");
+            alterLines.push(
+                `do $$ begin`,
+                `  if not exists (select 1 from pg_constraint where conname = '${conName.replaceAll("'", "''")}') then`,
+                `    alter table ${qualifiedTarget} add constraint "${conName}" foreign key (${fkColsSql}) references "${fk.refSchema}"."${fk.refTable}" (${refColsSql});`,
+                `  end if;`,
+                `end $$;`,
+            );
+        }
+
+        const policyStatements = splitPolicyStatementBlocks(grants.statements, qualifiedTarget);
+        const missingPolicySql: string[] = [];
+        let needsRlsEnable = false;
+        for (let idx = 0; idx < policyStatements.length; idx += 1) {
+            const entry = policyStatements[idx]!;
+            if (!entry.policyName) continue;
+            if (!existing.policies.has(entry.policyName)) {
+                needsRlsEnable = true;
+                addedPolicies.push(`${schema}.${model.table}:${entry.policyName}`);
+                const prev = idx > 0 ? policyStatements[idx - 1] : undefined;
+                if (prev && !prev.policyName && /\bdrop\s+policy\b/i.test(prev.statement)) {
+                    missingPolicySql.push(prev.statement);
+                }
+                missingPolicySql.push(entry.statement);
+            }
+        }
+        if (needsRlsEnable) {
+            const rolePrereqs = policyStatements
+                .filter((p) => !p.policyName && /create\s+role\s+["']?authenticated/i.test(p.statement))
+                .map((p) => p.statement);
+            alterLines.push(
+                ...rolePrereqs,
+                `alter table ${qualifiedTarget} enable row level security;`,
+                `alter table ${qualifiedTarget} force row level security;`,
+                ...missingPolicySql,
+            );
+        }
+
+        if (alterLines.length > 0) {
+            chunks.push(`-- Forward delta for ZModel ${model.name} (${schema}.${model.table})\n${alterLines.join("\n")}`);
+        }
+    }
+
+    if (deferredFkLines.length > 0) {
+        chunks.push(`-- Deferred cyclic foreign keys\n${deferredFkLines.join("\n")}`);
+    }
+
+    for (const existingTable of [...existingState.keys()].sort()) {
+        if (existingTable.startsWith("supacloud_commands.") || existingTable.startsWith("auth.")) continue;
+        if (!activeTableKeys.has(existingTable)) {
+            const warning = `Table ${existingTable} exists in migrations but is absent from ${zmodel.rel}; not auto-dropped`;
+            reviewWarnings.push(warning);
+            chunks.push(`-- REVIEW REQUIRED: ${warning}`);
+        }
+    }
+
+    const sql = chunks.length > 0
+        ? `-- Forward schema diff derived from ${zmodel.rel}\n\n${chunks.join("\n\n")}\n`
+        : "";
+    const hasChanges = addedTables.length > 0
+        || addedColumns.length > 0
+        || addedPolicies.length > 0
+        || addedIndexes.length > 0
+        || addedForeignKeys.length > 0;
+
+    let writtenFile: string | undefined;
+    if (input.write && hasChanges && sql) {
+        const targetRel = input.outFile?.trim()
+            ? input.outFile.trim()
+            : `${migrationsDirInfo.rel}/${migrationTimestamp()}_zmodel_diff.sql`;
+        const targetInfo = insideRoot(root, targetRel, "--out-file");
+        await mkdir(dirname(targetInfo.abs), { recursive: true });
+        await writeFile(targetInfo.abs, sql, "utf8");
+        writtenFile = targetInfo.rel;
+    }
+
+    return {
+        ok: true,
+        hasChanges,
+        zmodelPath: zmodel.rel,
+        migrationsDir: migrationsDirInfo.rel,
+        addedTables,
+        addedColumns,
+        addedPolicies,
+        addedIndexes,
+        addedForeignKeys,
+        reviewWarnings,
+        sql,
+        ...(writtenFile ? { writtenFile } : {}),
+    };
+}

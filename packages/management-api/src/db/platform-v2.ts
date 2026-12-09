@@ -193,15 +193,184 @@ export async function ensurePlatformV2Schema(transaction: SQL): Promise<void> {
       project_ref VARCHAR(20) NOT NULL REFERENCES projects(ref) ON DELETE CASCADE,
       scope VARCHAR(24) NOT NULL
         CONSTRAINT project_control_secrets_scope_check
-        CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook')),
+        CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook', 'wrapper', 'notification', 'app-secret')),
       name VARCHAR(128) NOT NULL,
       value_encrypted TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (project_ref, scope, name)
     );
+    ALTER TABLE project_control_secrets
+      DROP CONSTRAINT IF EXISTS project_control_secrets_scope_check;
+    ALTER TABLE project_control_secrets
+      ADD CONSTRAINT project_control_secrets_scope_check
+      CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook', 'wrapper', 'notification', 'app-secret'));
     CREATE INDEX IF NOT EXISTS project_control_secrets_scope_idx
       ON project_control_secrets(project_ref, scope, name);
+
+    CREATE TABLE IF NOT EXISTS kms_keys (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_ref VARCHAR(50),
+      key_id TEXT NOT NULL,
+      key_version INTEGER NOT NULL DEFAULT 1,
+      provider VARCHAR(32) NOT NULL DEFAULT 'local' CHECK (provider IN ('local', 'external-http')),
+      purpose VARCHAR(32) NOT NULL DEFAULT 'envelope' CHECK (purpose IN ('envelope', 'signing')),
+      status VARCHAR(24) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'rotating', 'retired', 'disabled')),
+      fingerprint TEXT NOT NULL,
+      rotated_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (key_id, key_version)
+    );
+    CREATE INDEX IF NOT EXISTS kms_keys_project_idx
+      ON kms_keys(project_ref, status, key_version DESC);
+
+    CREATE TABLE IF NOT EXISTS kms_audit_logs (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_ref VARCHAR(50),
+      operation VARCHAR(24) NOT NULL CHECK (operation IN ('encrypt', 'decrypt', 'rewrap', 'rotate_key', 'register_key')),
+      key_id TEXT NOT NULL,
+      key_version INTEGER NOT NULL,
+      provider VARCHAR(32) NOT NULL,
+      scope TEXT,
+      secret_name TEXT,
+      actor TEXT NOT NULL DEFAULT 'system',
+      status VARCHAR(16) NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'error')),
+      error_code TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS kms_audit_logs_project_idx
+      ON kms_audit_logs(project_ref, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS project_egress_policies (
+      project_ref VARCHAR(50) PRIMARY KEY,
+      policy JSONB NOT NULL DEFAULT '{}'::jsonb,
+      updated_by TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS project_egress_audit_logs (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_ref VARCHAR(50) NOT NULL,
+      channel VARCHAR(32) NOT NULL,
+      method VARCHAR(16) NOT NULL,
+      target_host TEXT NOT NULL,
+      target_port INTEGER,
+      resolved_ip TEXT,
+      decision VARCHAR(16) NOT NULL CHECK (decision IN ('allowed', 'blocked')),
+      block_reason TEXT,
+      http_status INTEGER,
+      response_bytes INTEGER,
+      duration_ms INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS project_egress_audit_logs_project_idx
+      ON project_egress_audit_logs(project_ref, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS project_error_groups (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_ref VARCHAR(50) NOT NULL,
+      fingerprint VARCHAR(64) NOT NULL,
+      source VARCHAR(32) NOT NULL DEFAULT 'edge_function',
+      service TEXT NOT NULL DEFAULT 'functions',
+      error_type TEXT NOT NULL DEFAULT 'Error',
+      title TEXT NOT NULL,
+      culprit TEXT,
+      status VARCHAR(24) NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'resolved', 'ignored')),
+      level VARCHAR(16) NOT NULL DEFAULT 'error'
+        CHECK (level IN ('fatal', 'error', 'warning')),
+      first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      first_release TEXT,
+      last_release TEXT,
+      resolved_release TEXT,
+      event_count INTEGER NOT NULL DEFAULT 1,
+      affected_users_count INTEGER NOT NULL DEFAULT 0,
+      sample_trace_id TEXT,
+      sample_stack TEXT,
+      resolved_at TIMESTAMPTZ,
+      resolved_by TEXT,
+      last_alerted_at TIMESTAMPTZ,
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (project_ref, fingerprint)
+    );
+    CREATE INDEX IF NOT EXISTS project_error_groups_lookup_idx
+      ON project_error_groups(project_ref, status, last_seen_at DESC);
+
+    CREATE TABLE IF NOT EXISTS project_error_events (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_ref VARCHAR(50) NOT NULL,
+      group_id UUID NOT NULL REFERENCES project_error_groups(id) ON DELETE CASCADE,
+      trace_id TEXT,
+      request_id TEXT,
+      release TEXT,
+      environment TEXT,
+      source VARCHAR(32) NOT NULL,
+      service TEXT NOT NULL,
+      level VARCHAR(16) NOT NULL DEFAULT 'error',
+      error_type TEXT NOT NULL,
+      message TEXT NOT NULL,
+      stack_frames JSONB NOT NULL DEFAULT '[]'::jsonb,
+      tags JSONB NOT NULL DEFAULT '{}'::jsonb,
+      context JSONB NOT NULL DEFAULT '{}'::jsonb,
+      user_hash VARCHAR(64),
+      occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS project_error_events_group_idx
+      ON project_error_events(group_id, occurred_at DESC);
+    CREATE INDEX IF NOT EXISTS project_error_events_trace_idx
+      ON project_error_events(project_ref, trace_id)
+      WHERE trace_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS project_error_alert_receipts (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_ref VARCHAR(50) NOT NULL,
+      group_id UUID NOT NULL REFERENCES project_error_groups(id) ON DELETE CASCADE,
+      channel VARCHAR(32) NOT NULL DEFAULT 'webhook',
+      target TEXT NOT NULL,
+      status VARCHAR(16) NOT NULL CHECK (status IN ('sent', 'failed', 'suppressed')),
+      http_status INTEGER,
+      error TEXT,
+      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS project_error_alert_receipts_project_idx
+      ON project_error_alert_receipts(project_ref, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS storage_postprocess_jobs (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      project_ref VARCHAR(50) NOT NULL,
+      bucket_id TEXT NOT NULL,
+      object_path TEXT NOT NULL,
+      object_version TEXT,
+      status VARCHAR(24) NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'processing', 'completed', 'quarantined', 'failed')),
+      security_status VARCHAR(24) NOT NULL DEFAULT 'pending'
+        CHECK (security_status IN ('pending', 'clean', 'quarantined', 'rejected')),
+      declared_mime TEXT,
+      detected_mime TEXT,
+      sha256 TEXT,
+      size_bytes BIGINT,
+      scan_result JSONB NOT NULL DEFAULT '{}'::jsonb,
+      sidecars JSONB NOT NULL DEFAULT '[]'::jsonb,
+      media_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      artifact_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      last_error TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      completed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS storage_postprocess_jobs_ready_idx
+      ON storage_postprocess_jobs(status, created_at ASC)
+      WHERE status = 'pending';
+    CREATE INDEX IF NOT EXISTS storage_postprocess_jobs_object_idx
+      ON storage_postprocess_jobs(project_ref, bucket_id, object_path, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS secret_encryption_checkpoints (
       scheme VARCHAR(20) NOT NULL,
@@ -464,7 +633,7 @@ export async function ensurePlatformV2Schema(transaction: SQL): Promise<void> {
     ALTER TABLE project_webhooks ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
     ALTER TABLE project_control_secrets DROP CONSTRAINT IF EXISTS project_control_secrets_scope_check;
     ALTER TABLE project_control_secrets ADD CONSTRAINT project_control_secrets_scope_check
-      CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook'));
+      CHECK (scope IN ('captcha', 'connector', 'auth-hook', 'sms-provider', 'webhook', 'wrapper', 'notification', 'app-secret'));
     CREATE INDEX IF NOT EXISTS project_webhooks_project_idx
       ON project_webhooks(project_ref, created_at ASC);
     CREATE INDEX IF NOT EXISTS project_webhooks_active_idx
@@ -497,6 +666,13 @@ export async function ensurePlatformV2Schema(transaction: SQL): Promise<void> {
       WHERE status IN ('pending', 'retry_scheduled');
     CREATE INDEX IF NOT EXISTS scheduled_function_runs_lookup_idx
       ON scheduled_function_runs(project_ref, schedule_id, scheduled_for DESC);
+    ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS trigger_source VARCHAR(24) NOT NULL DEFAULT 'schedule';
+    ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+    ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'UTC';
+    ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS misfire_delay_ms INTEGER;
+    CREATE INDEX IF NOT EXISTS scheduled_function_runs_lease_idx
+      ON scheduled_function_runs(lease_until)
+      WHERE status = 'running';
 
     CREATE TABLE IF NOT EXISTS scheduled_jobs (
       project_ref VARCHAR(20) NOT NULL REFERENCES projects(ref) ON DELETE CASCADE,
@@ -508,9 +684,26 @@ export async function ensurePlatformV2Schema(transaction: SQL): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (project_ref, schedule_id)
     );
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'cron';
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'UTC';
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS misfire_policy VARCHAR(16) NOT NULL DEFAULT 'fire_once';
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS misfire_grace_seconds INTEGER NOT NULL DEFAULT 300;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS max_catch_up INTEGER NOT NULL DEFAULT 5;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS slug TEXT;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS method VARCHAR(10);
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS body TEXT;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS headers JSONB;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS run_at TIMESTAMPTZ;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS claim_lease_until TIMESTAMPTZ;
+    ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS claimed_by TEXT;
     CREATE INDEX IF NOT EXISTS scheduled_jobs_next_run_idx
       ON scheduled_jobs(next_run_at)
       WHERE enabled;
+    CREATE UNIQUE INDEX IF NOT EXISTS scheduled_jobs_idempotency_idx
+      ON scheduled_jobs(project_ref, idempotency_key)
+      WHERE idempotency_key IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS webhook_outbox (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

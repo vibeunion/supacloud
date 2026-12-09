@@ -140,6 +140,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
       "feature-manifest.ts": rendered.featureManifestCode,
+      "slices.ts": rendered.slicesCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
@@ -247,6 +248,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "tx.ts": rendered.txCode,
       "env.ts": rendered.envCode,
       "feature-manifest.ts": rendered.featureManifestCode,
+      "slices.ts": rendered.slicesCode,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false)));
@@ -284,6 +286,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.featureManifestCode) {
     expectedFiles["feature-manifest.ts"] = rendered.featureManifestCode;
+  }
+  if (rendered.slicesCode) {
+    expectedFiles["slices.ts"] = rendered.slicesCode;
   }
 
   const mismatchResults = await Promise.all(

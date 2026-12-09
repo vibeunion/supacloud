@@ -9,12 +9,17 @@
 //! The host (Rust gateway or Bun over `bun:ffi`) supplies the transport, JWT
 //! verification, database access and RLS authorization results.
 
+pub mod crdt;
 pub mod ffi;
 pub mod filter;
 pub mod presence;
 pub mod protocol;
 pub mod session;
 
+pub use crdt::{
+    CrdtCompactResult, CrdtLwwOp, CrdtMode, CrdtRoomSnapshot, CrdtRoomState, CrdtRoomSummary,
+    CrdtUpdateFrame, LwwEntry,
+};
 pub use ffi::ABI_VERSION;
 pub use filter::ColumnFilter;
 pub use presence::PresenceManager;

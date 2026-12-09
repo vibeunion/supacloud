@@ -31,6 +31,23 @@ interface CompilerCatalogModule {
   generateModelSchemasFromCatalog?(catalog: DataCatalogDoc): string
   generateTypedCommandTxFromCatalog?(catalog: DataCatalogDoc): string
   emitCatalogGrants?(source: string, options?: { role?: 'anon' | 'authenticated' | 'service_role'; forceRls?: boolean }): Promise<{ sql: string }>
+  loadSupacloudConfig?(cwd?: string): Promise<object>
+  compileOptionsFromConfig?(
+    config: object,
+    cwd?: string,
+    overrides?: { generateClient?: boolean; zmodel?: string; generateFeatureManifest?: boolean },
+  ): object
+  compileProject?(options: object): Promise<{
+    diagnostics: Array<{ severity?: string; message?: string }>
+    writtenFiles?: string[]
+  }>
+}
+
+export interface AppCompileSyncResult {
+  compiled: boolean
+  errorCount: number
+  written: string[]
+  reason?: 'no_project' | 'compiler_unavailable'
 }
 
 function defaultZModelCandidates(projectDir: string, explicitPath?: string): string[] {
@@ -139,11 +156,63 @@ export async function runZModelCatalogSync(options: {
   options.log?.(
     `[dev] synced ZModel catalog (${modelCount} models) -> ${written.length} file(s)`,
   )
+  const candidatesDir = join(options.projectDir, 'db', 'migration-candidates')
+  if (existsSync(candidatesDir)) {
+    const candidateFiles = readdirSync(candidatesDir).filter((f) => f.endsWith('.sql'))
+    if (candidateFiles.length > 0) {
+      options.log?.(
+        `[dev] detected ${candidateFiles.length} migration candidate(s) in db/migration-candidates; run "supacloud app schema-diff --write" to emit a timestamped migration from your ZModel diff`,
+      )
+    }
+  }
   return {
     synced: true,
     outDir,
     files: written,
     modelCount,
+  }
+}
+
+export async function runAppCompileSync(options: {
+  projectDir: string
+  schemaPath?: string
+  log?: (message: string) => void
+}): Promise<AppCompileSyncResult> {
+  const srcDir = join(options.projectDir, 'src')
+  const configFile = join(options.projectDir, 'supacloud.config.ts')
+  if (!existsSync(srcDir) || !existsSync(configFile)) {
+    return { compiled: false, errorCount: 0, written: [], reason: 'no_project' }
+  }
+  const compiler = await loadCompilerModule()
+  if (
+    !compiler
+    || typeof compiler.loadSupacloudConfig !== 'function'
+    || typeof compiler.compileOptionsFromConfig !== 'function'
+    || typeof compiler.compileProject !== 'function'
+  ) {
+    return { compiled: false, errorCount: 0, written: [], reason: 'compiler_unavailable' }
+  }
+
+  const config = await compiler.loadSupacloudConfig(options.projectDir)
+  const compileOpts = compiler.compileOptionsFromConfig(config, options.projectDir, {
+    generateClient: true,
+    generateFeatureManifest: true,
+    ...(options.schemaPath ? { zmodel: options.schemaPath } : {}),
+  })
+  const result = await compiler.compileProject(compileOpts)
+  const errors = result.diagnostics.filter((d) => d.severity === 'error')
+  const written = Array.isArray(result.writtenFiles) ? result.writtenFiles : []
+  if (errors.length > 0) {
+    options.log?.(
+      `[dev] app compile reported ${errors.length} error(s): ${errors.map((e) => e.message ?? 'unknown').slice(0, 3).join('; ')}`,
+    )
+  } else {
+    options.log?.(`[dev] recompiled app artifacts (${written.length} file(s))`)
+  }
+  return {
+    compiled: true,
+    errorCount: errors.length,
+    written,
   }
 }
 
@@ -204,6 +273,7 @@ export function startDevWatchLoop(options: {
   debounceMs?: number
   log?: (message: string) => void
   onSynced?: (result: ZModelSyncResult) => void
+  onAppSourceChanged?: (changedFile: string | null) => void | Promise<void>
   onFunctionsChanged?: () => void | Promise<void>
   onMigrationsChanged?: () => void | Promise<void>
   onConfigChanged?: () => void | Promise<void>
@@ -256,6 +326,9 @@ export function startDevWatchLoop(options: {
         log: options.log,
       })
       options.onSynced?.(res)
+      if (res.synced && options.onAppSourceChanged) {
+        await options.onAppSourceChanged(relative(options.projectDir, targetSchema).replaceAll('\\', '/'))
+      }
     })
   })
 
@@ -269,6 +342,28 @@ export function startDevWatchLoop(options: {
     } catch (error: unknown) {
       options.onError?.(error)
     }
+  }
+
+  if (options.onAppSourceChanged) {
+    const srcDir = join(options.projectDir, 'src')
+    const onAppChange = options.onAppSourceChanged
+    let lastChangedFile: string | null = null
+    const triggerAppReload = debounced(() => enqueue('app recompile', () => onAppChange(lastChangedFile)))
+    watchers.push(
+      ...watchDirectoryTree(
+        srcDir,
+        (filename) => {
+          const normalized = filename ? filename.replaceAll('\\', '/') : null
+          if (normalized) {
+            if (!/\.(?:[cm]?ts|tsx|json)$/i.test(normalized)) return
+            if (/\.(?:test|spec)\.(?:[cm]?ts|tsx)$/i.test(normalized)) return
+          }
+          lastChangedFile = normalized
+          triggerAppReload()
+        },
+        options.onError,
+      ),
+    )
   }
 
   if (options.onFunctionsChanged) {

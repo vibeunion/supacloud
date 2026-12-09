@@ -22,6 +22,7 @@ import { logger } from "../utils/logger";
 import { config } from "../config";
 import { requireAdminAuth, requireProjectOrAdminAuth } from "../middleware/auth";
 import {
+    buildImageTransformRequest,
     checkImageTransformHealth,
     ImageTransformRequestError,
     imageTransformEtag,
@@ -31,9 +32,12 @@ import {
     resolveImageTransformMaxBytes,
     runImageTransform,
     runImageTransformWithRequest,
+    runPdfMetaTransform,
+    runPdfPageTransform,
+    runVideoFrameTransform,
+    runVideoMetaTransform,
 } from "../services/image-transform.service";
-import { inspectPdf, MediaDependencyError, renderPdfPage } from "../image-service/media";
-import { getImgproxyConfig } from "../image-service/imgproxy/config";
+import { hasTransformQuery } from "./storage-compat.helpers";
 
 const ErrorResponse = t.Object({ message: t.String() });
 const SuccessResponse = t.Object({ success: t.Boolean(), message: t.String() });
@@ -235,7 +239,7 @@ async function transformRawImageBytes(
             imageTransformOutputContentType(result, transformRequest, sourceContentType) || "image/webp";
         set.headers["Cache-Control"] = "private, max-age=3600";
         if (imageTransformUsesAccept(query)) set.headers["Vary"] = "Accept";
-        set.headers["X-Image-Engine"] = "supacloud-image/napi-rs";
+        set.headers["X-Image-Engine"] = result.headers.get("x-image-engine") || "supacloud-image/rust";
         return new Response(result.body, { headers: set.headers as unknown as HeadersInit });
     } catch (error: unknown) {
         if (error instanceof ImageTransformRequestError) {
@@ -271,6 +275,35 @@ async function readPdfTransformBody(request: Request, ref: string): Promise<unkn
     }
     if (bytes.byteLength > MAX_TRANSFORM_SOURCE_BYTES) {
         return status(413, { message: "PDF source too large", code: "413" });
+    }
+    return new Uint8Array(bytes);
+}
+
+async function readVideoTransformBody(request: Request, ref: string): Promise<unknown> {
+    const authError = await requireProjectOrAdminAuth(request, ref);
+    if (authError) return status(authError.status as 401 | 403, { message: authError.body.error, code: String(authError.status) });
+
+    const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "";
+    if (!sourceContentType.startsWith("video/")) {
+        return status(415, { message: "Video content type is required", code: "415" });
+    }
+
+    const declaredLength = Number(request.headers.get("content-length") || "");
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: "Video source too large", code: "413" });
+    }
+
+    let bytes: ArrayBuffer;
+    try {
+        bytes = await request.arrayBuffer();
+    } catch {
+        return status(400, { message: "Invalid video request body", code: "400" });
+    }
+    if (bytes.byteLength === 0) {
+        return status(400, { message: "Video request body is empty", code: "400" });
+    }
+    if (bytes.byteLength > MAX_TRANSFORM_SOURCE_BYTES) {
+        return status(413, { message: "Video source too large", code: "413" });
     }
     return new Uint8Array(bytes);
 }
@@ -582,7 +615,7 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
             set.headers['Cache-Control'] = PUBLIC_IMAGE_TRANSFORM_CACHE_CONTROL;
             set.headers['ETag'] = imageTransformEtag(resolved.source.version, transformRequest);
             if (imageTransformUsesAccept(query as Record<string, unknown>)) set.headers['Vary'] = 'Accept';
-            set.headers['X-Image-Engine'] = 'supacloud-image/napi-rs';
+            set.headers['X-Image-Engine'] = res.headers.get('x-image-engine') || 'supacloud-image/rust';
             return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
         } catch (err: unknown) {
             if (err instanceof ImageTransformRequestError) {
@@ -594,19 +627,25 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
     })
 
     // POST /v1/storage/:ref/transform/pdf/meta
-    // Native SupaCloud media processing for authenticated PDF bytes.
+    // Proxied to the standalone image service for authenticated PDF bytes.
     .post('/:ref/transform/pdf/meta', { detail: { tags: ["storage"], summary: "Read authenticated PDF metadata" } }, async ({ params, request, set }) => {
         const body = await readPdfTransformBody(request, params.ref);
         if (!(body instanceof Uint8Array)) return body;
         try {
-            const metadata = await inspectPdf(body, getImgproxyConfig());
-            set.headers["Cache-Control"] = "private, no-store";
-            set.headers["X-Image-Engine"] = "supacloud-image/napi-rs";
-            return Response.json(metadata, { headers: set.headers as unknown as HeadersInit });
-        } catch (error: unknown) {
-            if (error instanceof MediaDependencyError) {
-                return status(error.status, { message: error.message, code: "422" });
+            const res = await runPdfMetaTransform(body);
+            if (res.status === 400 || res.status === 422) {
+                const message = await res.text();
+                return status(res.status, { message: message || "PDF processing error", code: String(res.status) });
             }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return status(502, { message: "PDF processing service unavailable", code: "502" });
+            }
+            set.headers["Content-Type"] = "application/json";
+            set.headers["Cache-Control"] = "private, no-store";
+            set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
+            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
+        } catch {
             logger.error("PDF metadata inspection failed");
             return status(502, { message: "PDF processing service unavailable", code: "502" });
         }
@@ -623,17 +662,97 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         const body = await readPdfTransformBody(request, params.ref);
         if (!(body instanceof Uint8Array)) return body;
         try {
-            const png = await renderPdfPage(body, page, getImgproxyConfig(), dpi);
+            const res = await runPdfPageTransform(body, page, dpi);
+            if (res.status === 400 || res.status === 422) {
+                const message = await res.text();
+                return status(res.status, { message: message || "PDF processing error", code: String(res.status) });
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return status(502, { message: "PDF processing service unavailable", code: "502" });
+            }
             set.headers["Content-Type"] = "image/png";
             set.headers["Cache-Control"] = "private, max-age=3600";
-            set.headers["X-Image-Engine"] = "supacloud-image/napi-rs";
-            return new Response(png as unknown as BodyInit, { headers: set.headers as unknown as HeadersInit });
-        } catch (error: unknown) {
-            if (error instanceof MediaDependencyError) {
-                return status(error.status, { message: error.message, code: "422" });
-            }
+            set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
+            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
+        } catch {
             logger.error("PDF page rendering failed");
             return status(502, { message: "PDF processing service unavailable", code: "502" });
+        }
+    })
+
+    // POST /v1/storage/:ref/transform/video/meta
+    // Proxied to the standalone image service for authenticated video bytes.
+    .post('/:ref/transform/video/meta', { detail: { tags: ["storage"], summary: "Read authenticated video metadata" } }, async ({ params, request, set }) => {
+        const body = await readVideoTransformBody(request, params.ref);
+        if (!(body instanceof Uint8Array)) return body;
+        try {
+            const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "video/mp4";
+            const res = await runVideoMetaTransform(body, sourceContentType);
+            if (res.status === 400 || res.status === 422) {
+                const message = await res.text();
+                return status(res.status, { message: message || "Video processing error", code: String(res.status) });
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return status(502, { message: "Video processing service unavailable", code: "502" });
+            }
+            set.headers["Content-Type"] = "application/json";
+            set.headers["Cache-Control"] = "private, no-store";
+            set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
+            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
+        } catch {
+            logger.error("Video metadata inspection failed");
+            return status(502, { message: "Video processing service unavailable", code: "502" });
+        }
+    })
+
+    // POST /v1/storage/:ref/transform/video/frame?second=0&width=640&format=webp
+    // Extracts a video frame (defaults to second=0, the first-frame cover) via
+    // the standalone image service and optionally transforms it.
+    .post('/:ref/transform/video/frame', { detail: { tags: ["storage"], summary: "Extract a video frame cover as an image" } }, async ({ params, query, request, set }) => {
+        const rawQuery = query as Record<string, unknown>;
+        const rawSecond = rawQuery.second ?? rawQuery.video_thumbnail_second ?? rawQuery.vts;
+        const second = rawSecond === undefined ? 0 : Number(rawSecond);
+        if (!Number.isFinite(second) || second < 0) {
+            return status(400, { message: "second must be a non-negative number", code: "400" });
+        }
+        const body = await readVideoTransformBody(request, params.ref);
+        if (!(body instanceof Uint8Array)) return body;
+
+        const imageQuery: Record<string, unknown> = { ...rawQuery };
+        delete imageQuery.second;
+        delete imageQuery.video_thumbnail_second;
+        delete imageQuery.vts;
+
+        try {
+            const sourceContentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() || "video/mp4";
+            const accept = request.headers.get("accept") || undefined;
+            const transformRequest = hasTransformQuery(imageQuery)
+                ? buildImageTransformRequest(imageQuery, "standard", accept)
+                : undefined;
+            const res = await runVideoFrameTransform(body, sourceContentType, second, transformRequest, accept);
+            if (res.status === 400 || res.status === 415 || res.status === 422) {
+                const message = await res.text();
+                return status(res.status, { message: message || "Video processing error", code: String(res.status) });
+            }
+            if (!res.ok) {
+                await res.body?.cancel();
+                return status(502, { message: "Video processing service unavailable", code: "502" });
+            }
+            set.headers["Content-Type"] = transformRequest
+                ? (imageTransformOutputContentType(res, transformRequest, "image/png") || "image/webp")
+                : (res.headers.get("Content-Type") || "image/png");
+            set.headers["Cache-Control"] = "private, max-age=3600";
+            if (transformRequest && imageTransformUsesAccept(imageQuery)) set.headers["Vary"] = "Accept";
+            set.headers["X-Image-Engine"] = res.headers.get("x-image-engine") || "supacloud-image/rust";
+            return new Response(res.body, { headers: set.headers as unknown as HeadersInit });
+        } catch (error: unknown) {
+            if (error instanceof ImageTransformRequestError) {
+                return status(400, { message: error.message, code: "400" });
+            }
+            logger.error("Video frame extraction failed");
+            return status(502, { message: "Video processing service unavailable", code: "502" });
         }
     })
 
@@ -810,7 +929,8 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         try {
             const res = await checkImageTransformHealth();
             if (!res.ok) return { status: 'unhealthy', statusCode: res.status };
-            return { status: 'healthy', engine: 'supacloud-image/napi-rs' };
+            const payload = await res.json().catch(() => ({})) as { engine?: string };
+            return { status: 'healthy', engine: payload.engine || 'supacloud-image/rust' };
         } catch (err: unknown) {
             logger.warn(`[Storage] Image service health check failed: ${(err as Error).message}`);
             return { status: 'unreachable', message: 'Cannot connect to image transform service' };
