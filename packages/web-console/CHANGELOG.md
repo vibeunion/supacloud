@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.65.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.64.0...web-console-v0.65.0) (2026-12-09)
+
+
+### Features
+
+* **vibecoding:** Wave 7 + Vue 3 Chrome E2E, job-slice retries/DLQ, Slice UI UX, and pixel diff snapshots ([#2999](https://github.com/vibeunion/supacloud/issues/2999)) ([e2e6af6](https://github.com/vibeunion/supacloud/commit/e2e6af6431e028f264458ea9480c85a94f23460e))
+
 ## [0.64.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.63.0...web-console-v0.64.0) (2026-12-09)
 
 
