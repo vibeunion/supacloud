@@ -399,3 +399,68 @@ test("invalidating while a read is in flight rejects its stale cache fill", asyn
   await settle();
   expect(await (await app.handle(request(credential))).json()).toEqual({ value: "new" });
 });
+
+test("bodyLimit rejects oversized payloads with 413 and custom error code before handler execution", async () => {
+  const suite = createHttpPolicySuite({ auth: auth() });
+  let calls = 0;
+  const postModule = (policies: readonly BuiltinHttpPolicyDeclaration[], parseNone = false): CompiledModule => ({
+    name: "body-limit-module",
+    createServices: () => ({
+      controller: {
+        upload: async (input: { request: Request }) => {
+          calls += 1;
+          expect(input.request.bodyUsed).toBe(false);
+          return { text: await input.request.text() };
+        },
+      },
+    }),
+    controllers: [{
+      path: "/upload",
+      serviceKey: "controller",
+      scope: "application",
+      routes: [{
+        method: "POST",
+        path: "",
+        handler: "upload",
+        invoker: testInvoker("upload"),
+        data: { httpPolicies: policies },
+        ...(parseNone ? { parse: "none" as const, contract: { body: "domain" as const, evidence: "http-policy-suite.test.ts" } } : {}),
+      }],
+    }],
+    registerRoutes(register: CompiledRouteRegistrar) {
+      const controller = this.controllers[0]!;
+      register(controller, controller.routes[0]!, controller.path);
+    },
+  });
+
+  const app = createApplication({
+    ...suite,
+    modules: [postModule([{ name: "bodyLimit", options: { maxBytes: 16, code: "FA_BODY_TOO_LARGE" } }], true)],
+  });
+
+  const overHeader = await app.handle(new Request("http://localhost/upload", {
+    method: "POST",
+    headers: { "content-length": "64" },
+    body: "x".repeat(64),
+  }));
+  expect(overHeader.status).toBe(413);
+  expect(await overHeader.json()).toMatchObject({ code: "FA_BODY_TOO_LARGE" });
+  expect(calls).toBe(0);
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("0123456789"));
+      controller.enqueue(new TextEncoder().encode("0123456789"));
+      controller.close();
+    },
+  });
+  const overStream = await app.handle(new Request("http://localhost/upload", { method: "POST", body: stream }));
+  expect(overStream.status).toBe(413);
+  expect(await overStream.json()).toMatchObject({ code: "FA_BODY_TOO_LARGE" });
+  expect(calls).toBe(0);
+
+  const ok = await app.handle(new Request("http://localhost/upload", { method: "POST", body: "small-payload" }));
+  expect(ok.status).toBe(200);
+  expect(await ok.json()).toEqual({ text: "small-payload" });
+  expect(calls).toBe(1);
+});

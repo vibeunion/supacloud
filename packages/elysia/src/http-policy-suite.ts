@@ -12,8 +12,8 @@ export type BuiltinHttpPolicyDeclaration =
   | { name: "tenant"; options: { param: string } }
   | { name: "permission"; options: { allOf: readonly string[] } }
   | { name: "rateLimit"; options: { limit: number; windowMs: number } }
-  | { name: "cache"; options: { ttlMs: number; maxBodyBytes?: number } };
-
+  | { name: "cache"; options: { ttlMs: number; maxBodyBytes?: number } }
+  | { name: "bodyLimit"; options: { maxBytes: number; code?: string } };
 export interface HttpPolicySuiteOptions {
   auth: SupAuthContextOptions;
   rateLimitStore?: HttpRateLimitStore;
@@ -141,6 +141,60 @@ export function createHttpPolicySuite(options: HttpPolicySuiteOptions) {
         route: `${route.method} ${route.path}`, namespace: options.cacheNamespace,
         onWriteError: options.onCacheWriteError ?? (() => console.warn("supacloud: HTTP cache write failed")),
       });
+    },
+    bodyLimit: (value) => {
+      const config = policyOptions(value, ["maxBytes", "code"]);
+      const maxBytes = positiveInteger(config.maxBytes, 100_000_000);
+      const code = config.code === undefined ? "PAYLOAD_TOO_LARGE" : config.code;
+      if (typeof code !== "string" || !/^[A-Z][A-Z0-9_]{1,63}$/.test(code)) {
+        throw new HttpPolicyConfigurationError("bodyLimit code must be an uppercase error code");
+      }
+      const rejectTooLarge = (): never => {
+        throw new ApplicationError("Request payload exceeds size limit", { status: 413, code });
+      };
+      return async ({ http }) => {
+        const contentLength = http.request.headers.get("content-length");
+        if (contentLength !== null) {
+          const trimmed = contentLength.trim();
+          if (!/^\d+$/.test(trimmed)) rejectTooLarge();
+          const declared = Number(trimmed);
+          if (!Number.isSafeInteger(declared) || declared > maxBytes) rejectTooLarge();
+        }
+        if (http.request.body !== null && !http.request.bodyUsed) {
+          const reader = http.request.clone().body?.getReader();
+          if (reader) {
+            let total = 0;
+            try {
+              while (true) {
+                const { done, value: chunk } = await reader.read();
+                if (done) break;
+                total += chunk?.byteLength ?? 0;
+                if (total > maxBytes) {
+                  await reader.cancel().catch(() => undefined);
+                  rejectTooLarge();
+                }
+              }
+            } finally {
+              reader.releaseLock();
+            }
+          }
+          return;
+        }
+        if (http.body !== undefined && http.body !== null) {
+          let size: number | undefined;
+          if (typeof http.body === "string") size = new TextEncoder().encode(http.body).byteLength;
+          else if (http.body instanceof Uint8Array) size = http.body.byteLength;
+          else if (http.body instanceof ArrayBuffer) size = http.body.byteLength;
+          else {
+            try {
+              size = new TextEncoder().encode(JSON.stringify(http.body)).byteLength;
+            } catch {
+              size = undefined;
+            }
+          }
+          if (size !== undefined && size > maxBytes) rejectTooLarge();
+        }
+      };
     },
   };
   return { requestContext, httpPolicies: registry };

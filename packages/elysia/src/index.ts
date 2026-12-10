@@ -1634,7 +1634,7 @@ export function createModulePlugin<
           const instance = source?.[controller.serviceKey];
           const normalizedCookie = ctx.cookie === undefined ? undefined : cookieValues(ctx.cookie);
           const input = route.inputFields === undefined ? {
-            body: ctx.body,
+            body: route.parse === "none" ? undefined : ctx.body,
             params: ctx.params,
             query: ctx.query,
             headers: ctx.headers ?? Object.fromEntries(ctx.request.headers.entries()),
@@ -1644,7 +1644,7 @@ export function createModulePlugin<
             ...(requestScope ? { scope: requestScope } : {}),
             requestContext,
           } : {
-            body: ctx.body,
+            body: route.parse === "none" ? undefined : ctx.body,
             params: ctx.params,
             query: ctx.query,
             ...(route.inputFields.includes("headers")
