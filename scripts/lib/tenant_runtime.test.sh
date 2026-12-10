@@ -90,7 +90,7 @@ if systemd_unit_has_canonical_start_limits "$misplaced_unit"; then
 fi
 
 unset POSTRUST_DB_POOL
-[[ "$(resolve_postrust_db_pool)" == "3" ]]
+[[ "$(resolve_postrust_db_pool)" == "5" ]]
 POSTRUST_DB_POOL=7
 [[ "$(resolve_postrust_db_pool)" == "7" ]]
 POSTRUST_DB_POOL=0
@@ -403,7 +403,7 @@ grep -Fq 'mv -f "$install_tmp" "$target_path"' "$RUNTIME_SCRIPT"
 )
 
 grep -Fqx "PGRST_DB_URI=\"postgres://authenticator_abc123:${encoded_special}@localhost:6432/supa_abc123\"" "$tmp_dir/tenants/abc123.env"
-grep -Fqx "PGRST_DB_POOL=3" "$tmp_dir/tenants/abc123.env"
+grep -Fqx "PGRST_DB_POOL=5" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_SERVER_HOST=\"127.0.0.1\"" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_ADMIN_SERVER_PORT=13101" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_DB_POOL_ACQUISITION_TIMEOUT=10" "$tmp_dir/tenants/abc123.env"
@@ -411,7 +411,7 @@ grep -Fqx "PGRST_DB_PREPARED_STATEMENTS=true" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_DB_CHANNEL_ENABLED=true" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "PGRST_LOG_FORMAT=\"json\"" "$tmp_dir/tenants/abc123.env"
 grep -Fqx "db-uri = \"postgres://authenticator_abc123:${encoded_special}@localhost:6432/supa_abc123\"" "$tmp_dir/tenants/abc123.conf"
-grep -Fqx "db-pool = 3" "$tmp_dir/tenants/abc123.conf"
+grep -Fqx "db-pool = 5" "$tmp_dir/tenants/abc123.conf"
 grep -Fqx "server-host = \"127.0.0.1\"" "$tmp_dir/tenants/abc123.conf"
 grep -Fqx "admin-server-port = 13101" "$tmp_dir/tenants/abc123.conf"
 grep -Fqx "db-pool-acquisition-timeout = 10" "$tmp_dir/tenants/abc123.conf"

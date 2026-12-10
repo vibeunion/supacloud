@@ -280,8 +280,9 @@ PORT=9090
 DATABASE_URL=postgresql://postgres:password@localhost:5432/supacloud_meta
 MASTER_TOKEN=your-secure-master-token
 SCRIPTS_PATH=/opt/supacloud/scripts/lib
-# Capacity-safe defaults; omit both unless an operator has measured headroom.
-POSTRUST_DB_POOL=3
+# Capacity-safe defaults; omit unless an operator has measured headroom.
+POSTRUST_DB_POOL=5
+POSTRUST_DB_POOL_ACQUISITION_TIMEOUT=10
 GOTRUE_DB_MAX_POOL_SIZE=2
 MANAGEMENT_DB_POOL=5
 MANAGEMENT_PROJECT_DB_POOL=2
@@ -290,16 +291,26 @@ MANAGEMENT_PROJECT_POOL_CACHE_SIZE=5
 ```
 
 `POSTRUST_DB_POOL` is also honored by the legacy tenant runtime generator,
-which uses the same default of `3`. The Management API runtime reconciler
-rolls this setting through active, running, Management-API-managed tenant
-`.conf` files one tenant at a time after an upgrade. It restarts Postrust and
-waits for health; if the candidate is unhealthy, it restores the exact prior
-file ownership, mode, and content before restarting the prior configuration.
-The first failed migration stops further pool changes in that sweep and backs
-off that pool version for one hour, preventing a cross-tenant restart storm.
-Stopped projects and unmanaged configuration files are not changed. These
-pool settings budget connections within the existing PostgreSQL capacity;
-they do not change PostgreSQL `max_connections`.
+which uses the same default of `5`. Because Postrust enables
+`db-channel-enabled = true` and runs its `PgListener` via
+`PgListener::connect_with(&pool)`, one slot in the pool is held persistently
+for schema-reload notifications; a default of `5` leaves 4 request connections
+per tenant (instead of 2 under the previous default of `3`) while keeping
+per-tenant PostgreSQL connection consumption bounded. `POSTRUST_DB_POOL_ACQUISITION_TIMEOUT`
+defaults to `10` seconds. When raising `POSTRUST_DB_POOL` further, budget
+`active_tenants * (POSTRUST_DB_POOL + GOTRUE_DB_MAX_POOL_SIZE)` plus management
+pools within PostgreSQL `max_connections`.
+
+The Management API runtime reconciler rolls `POSTRUST_DB_POOL` through active,
+running, Management-API-managed tenant `.conf` files one tenant at a time after
+an upgrade. It restarts Postrust and waits for health; if the candidate is
+unhealthy, it restores the exact prior file ownership, mode, and content before
+restarting the prior configuration. The first failed migration stops further
+pool changes in that sweep and backs off that pool version for one hour,
+preventing a cross-tenant restart storm. Stopped projects and unmanaged
+configuration files are not changed. These pool settings budget connections
+within the existing PostgreSQL capacity; they do not change PostgreSQL
+`max_connections`.
 
 `GOTRUE_DB_MAX_POOL_SIZE` bounds each tenant GoTrue runtime's direct auth
 database connections. It is rendered by both the Management API runtime
