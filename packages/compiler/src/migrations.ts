@@ -28,7 +28,7 @@ export interface SupaCloudMigration {
 
 export interface MigrateProjectOptions {
   rootDir: string;
-  include?: string[];
+  include?: readonly string[];
   write?: boolean;
   /** Source-format checkpoints, not npm package versions. Both are required together. */
   fromVersion?: string;

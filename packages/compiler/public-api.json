@@ -1326,7 +1326,7 @@
     {
       "name": "MigrateProjectOptions",
       "kind": "type",
-      "signature": "export interface MigrateProjectOptions {\n    rootDir: string;\n    include?: string[];\n    write?: boolean;\n    fromVersion?: string;\n    toVersion?: string;\n}"
+      "signature": "export interface MigrateProjectOptions {\n    rootDir: string;\n    include?: readonly string[];\n    write?: boolean;\n    fromVersion?: string;\n    toVersion?: string;\n}"
     },
     {
       "name": "MigrateProjectResult",
