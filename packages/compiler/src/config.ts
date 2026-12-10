@@ -25,7 +25,7 @@ export interface SupaCloudConfig {
   graphql?: GraphqlOptions | false;
   root?: string;
   outDir?: string;
-  include?: string[];
+  include?: readonly string[];
   strict?: boolean;
   requireRouteContracts?: boolean;
   generateClient?: boolean;
@@ -46,7 +46,7 @@ export interface SupaCloudConfig {
   treeShakeUnusedProviders?: boolean;
   /** Progressive governance tier (`starter` | `standard` | `enterprise`). */
   governance?: GovernanceProfileName;
-  architectureRules?: ArchitectureRule[];
+  architectureRules?: readonly ArchitectureRule[];
   envSchema?: EnvSchemaConfig;
   hygiene?: SliceHygieneOptions;
   defaultAspects?: DefaultAspectsConfig;
@@ -427,7 +427,7 @@ export function resolveSupacloudConfig(
   treeShakeUnusedProviders: boolean;
   graphql?: GraphqlOptions;
   governance?: GovernanceProfileName;
-  architectureRules?: ArchitectureRule[];
+  architectureRules?: readonly ArchitectureRule[];
   envSchema?: EnvSchemaConfig;
   hygiene?: SliceHygieneOptions;
   defaultAspects?: DefaultAspectsConfig;
@@ -436,7 +436,7 @@ export function resolveSupacloudConfig(
   return {
     rootDir: resolve(cwd, resolved.root ?? DEFAULT_SUPACLOUD_CONFIG.root),
     outDir: resolve(cwd, resolved.outDir ?? DEFAULT_SUPACLOUD_CONFIG.outDir),
-    include: resolved.include ?? [...DEFAULT_SUPACLOUD_CONFIG.include],
+    include: [...(resolved.include ?? DEFAULT_SUPACLOUD_CONFIG.include)],
     strict: resolved.strict ?? DEFAULT_SUPACLOUD_CONFIG.strict,
     requireRouteContracts: resolved.requireRouteContracts ?? DEFAULT_SUPACLOUD_CONFIG.requireRouteContracts,
     generateClient: resolved.generateClient ?? DEFAULT_SUPACLOUD_CONFIG.generateClient,

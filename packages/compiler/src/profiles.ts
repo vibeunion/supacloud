@@ -189,7 +189,7 @@ export function getModuleBoundaryPreset(name: ModuleBoundaryPresetName): ModuleB
 /** Resolve and merge preset rules with optional user-defined rules. */
 export function resolveModuleBoundaries(options?: {
   preset?: ModuleBoundaryPresetName;
-  rules?: ModuleBoundaryRule[];
+  rules?: readonly ModuleBoundaryRule[];
 }): ModuleBoundaryRule[] | undefined {
   if (!options) return undefined;
   const { preset, rules } = options;

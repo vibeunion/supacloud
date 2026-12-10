@@ -228,7 +228,7 @@ function descendantsOfKind<T extends ts.Node>(
  */
 export async function analyzeProject(
   rootDir: string,
-  include?: string[],
+  include?: readonly string[],
   cache?: DependencyGraphCache,
   changedPaths?: string[],
   effectOptions: EffectCompilerOptions = {},
@@ -238,7 +238,7 @@ export async function analyzeProject(
 
 async function analyzeProjectNow(
   rootDir: string,
-  include?: string[],
+  include?: readonly string[],
   cache?: DependencyGraphCache,
   changedPaths?: string[],
   effectOptions: EffectCompilerOptions = {},

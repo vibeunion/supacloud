@@ -31,7 +31,7 @@ export const TYPE_SAFETY_DIAGNOSTIC_CODES = {
 
 export interface TypeSafetyScanOptions extends TypeSafetyOptions {
   rootDir: string;
-  include?: string[];
+  include?: readonly string[];
   outDir?: string;
   strict?: boolean;
 }

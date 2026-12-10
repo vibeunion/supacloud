@@ -166,4 +166,37 @@ describe("SupaCloud default configuration", () => {
       effect: { defaultRetry: "explicit" as never },
     })).toThrow("effect.defaultRetry must be \"none\"");
   });
+
+  test("accepts deeply readonly `as const` configurations without unsafe casts", () => {
+    const constConfig = {
+      root: "app",
+      outDir: "app/generated",
+      include: ["**/*.module.ts", "**/*.ts"],
+      moduleBoundaries: [
+        { sourceTag: "type:feature", bannedDependenciesWithTags: ["type:feature"] },
+        { sourceTag: "type:root", onlyDependOnLibsWithTags: ["type:feature"] },
+      ],
+      typeSafety: {
+        exclude: ["**/*.generated.ts"],
+        allowAlternativeLibraries: ["custom-stream"],
+      },
+      databaseGovernance: {
+        mode: "check",
+        schemas: ["public"],
+      },
+      openApi: {
+        title: "FA API",
+        servers: [{ url: "https://api.example.test" }],
+      },
+      graphql: {
+        schema: "graphql/schema.graphql",
+        documents: ["**/*.graphql"],
+      },
+    } as const;
+
+    const options = compileOptionsFromConfig(constConfig, "/workspace");
+    expect(options.include).toEqual(["**/*.module.ts", "**/*.ts"]);
+    expect(options.moduleBoundaries).toHaveLength(2);
+    expect(options.databaseGovernance?.schemas).toEqual(["public"]);
+  });
 });
