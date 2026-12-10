@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { projectRefPathSegment } from "../project-ref";
 import type { HttpTransport } from "../transports/http";
 import {
@@ -223,8 +223,21 @@ function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug:
     const projectRoot = projectCwd;
     const candidate = resolve(projectRoot, entrypoint);
     const relativePath = relative(projectRoot, candidate);
-    if (!relativePath || relativePath.startsWith(`..${sep}`) || relativePath === "..") {
+    if (!relativePath || relativePath.startsWith(`..${sep}`) || relativePath === ".." || isAbsolute(relativePath)) {
         throw new Error(`Manifest entrypoint must stay within the project: ${entrypoint}`);
+    }
+    let cursor = projectRoot;
+    for (const segment of relativePath.split(sep).filter((part) => part !== "" && part !== ".")) {
+        cursor = join(cursor, segment);
+        let info;
+        try {
+            info = lstatSync(cursor);
+        } catch {
+            throw new Error(`Function entrypoint does not exist: ${candidate}`);
+        }
+        if (info.isSymbolicLink()) {
+            throw new Error(`Manifest entrypoint must not contain symlinked path components: ${entrypoint}`);
+        }
     }
     if (!existsSync(candidate)) throw new Error(`Function entrypoint does not exist: ${candidate}`);
     let realProjectRoot: string;
@@ -236,7 +249,7 @@ function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug:
         throw new Error(`Function entrypoint cannot be resolved: ${candidate}`);
     }
     const realRelativePath = relative(realProjectRoot, realCandidate);
-    if (!realRelativePath || realRelativePath.startsWith(`..${sep}`) || realRelativePath === "..") {
+    if (!realRelativePath || realRelativePath.startsWith(`..${sep}`) || realRelativePath === ".." || isAbsolute(realRelativePath)) {
         throw new Error(`Manifest entrypoint must stay within the project: ${entrypoint}`);
     }
     return realCandidate;

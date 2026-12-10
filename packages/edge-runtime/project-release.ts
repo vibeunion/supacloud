@@ -65,7 +65,9 @@ function releaseMembers(raw: string, projectRef: string) {
   return members;
 }
 
-export async function projectReleaseFunctionManifest(projectRoot: string, slug: string) {
+export async function projectReleaseMembers(
+  projectRoot: string,
+): Promise<Map<string, EdgeFunctionActivationManifest> | null> {
   const releasePath = join(projectRoot, PROJECT_RELEASE_FILE);
   let digest: TrustedFunctionFileDigest;
   try {
@@ -76,9 +78,14 @@ export async function projectReleaseFunctionManifest(projectRoot: string, slug: 
   }
   const cacheKey = `${digest.path}\u0000${digest.sha256}`;
   const cached = releaseCache.get(cacheKey);
-  if (cached !== undefined) return cached.get(slug) ?? null;
+  if (cached !== undefined) return cached;
   const bytes = await readFunctionFileBytes(digest);
   const members = releaseMembers(bytes.toString("utf8"), basename(projectRoot));
   rememberRelease(cacheKey, members);
-  return members.get(slug) ?? null;
+  return members;
+}
+
+export async function projectReleaseFunctionManifest(projectRoot: string, slug: string) {
+  const members = await projectReleaseMembers(projectRoot);
+  return members?.get(slug) ?? null;
 }

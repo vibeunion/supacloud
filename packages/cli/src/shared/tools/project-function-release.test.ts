@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HttpTransport } from "../transports/http";
@@ -249,5 +249,45 @@ test("an empty manifest publishes an empty release and removes previous members"
         });
     } finally {
         rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test.skipIf(process.platform === "win32")("rejects manifest entrypoints reached through parent symlinks", async () => {
+    const projectRoot = mkdtempSync(join(tmpdir(), "supacloud-release-symlink-project-"));
+    const outsideRoot = mkdtempSync(join(tmpdir(), "supacloud-release-symlink-outside-"));
+    writeFileSync(join(outsideRoot, "api.ts"), 'export default { fetch: () => new Response("ok") };\n');
+    symlinkSync(outsideRoot, join(projectRoot, "linked"), "dir");
+    const manifest = join(projectRoot, "release.json");
+    writeFileSync(manifest, JSON.stringify({
+        functions: [{ slug: "alpha", entrypoint: "linked/api.ts" }],
+    }));
+    const http = {
+        get: async (path: string) => {
+            if (path.endsWith("/function-releases")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", active_release_id: null, functions: [] } };
+            }
+            return {
+                ok: true,
+                status: 200,
+                data: {
+                    project_ref: "proj",
+                    slug: "alpha",
+                    active_version: "absent",
+                    activation_id: "legacy",
+                    verify_jwt: true,
+                    background_routes: [],
+                },
+            };
+        },
+        postReleaseMutation: async () => { throw new Error("must not stage symlinked entrypoint"); },
+    } as unknown as HttpTransport;
+
+    try {
+        await expect(deployFunctionManifest(http, {
+            ref: "proj", manifest, atomic: true, cwd: projectRoot, "mutation-id": MUTATION_ID,
+        })).rejects.toThrow("symlinked path components");
+    } finally {
+        rmSync(projectRoot, { recursive: true, force: true });
+        rmSync(outsideRoot, { recursive: true, force: true });
     }
 });

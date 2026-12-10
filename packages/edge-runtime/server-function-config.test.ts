@@ -440,6 +440,32 @@ describe("Edge Runtime function config boundary", () => {
     finally { await rm(join(projectRoot, PROJECT_RELEASE_FILE)); }
   });
 
+  test("does not fall back to an omitted legacy activation after an exact release", async () => {
+    const slug = "release_omitted";
+    const candidate = await installActivationCandidate({ slug, version: "1", source: functionSource("must-not-run") });
+    await publishActivationCandidate(slug, candidate);
+    const release: ProjectRelease = {
+      schema: "supacloud.project-function-release.v1",
+      project_ref: PROJECT_REF,
+      mutation_id: randomUUID(),
+      request_fingerprint: "a".repeat(64),
+      members: {},
+    };
+    const manifestPath = join(projectRoot, PROJECT_RELEASE_FILE);
+    await replaceEdgeFunctionActivationManifest({
+      manifestPath,
+      config: release,
+      authority: releaseAuthority(release, null),
+    });
+    try {
+      const response = await invokeAnonymous(slug);
+      expect(response.status).toBe(404);
+    } finally {
+      await rm(manifestPath, { force: true });
+      await resetActivationBaseline(slug);
+    }
+  });
+
   test.skipIf(process.platform !== "linux")("resolves both release members after one authority rename and runtime restart", async () => {
     const first = await installActivationCandidate({ slug: "release_first", version: "1", source: functionSource("first") });
     const second = await installActivationCandidate({ slug: "release_second", version: "1", source: functionSource("second") });

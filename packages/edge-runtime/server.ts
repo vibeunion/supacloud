@@ -2,7 +2,7 @@ import { memoryUsage as jscMemoryUsage } from "bun:jsc";
 import { bodyBufferBudget, positiveBytes, responseBufferBudget } from "./body-transfer";
 import { createEdgeOtlpSpanExporter } from "./otlp-exporter";
 import { traceSampleRate } from "./tracing";
-import { projectReleaseFunctionManifest } from "./project-release";
+import { projectReleaseMembers } from "./project-release";
 import { createProjectReleasePreheatRoutes, PROJECT_PREHEAT_SCHEMA } from "./project-release-preheat";
 import { Elysia } from "elysia";
 import {
@@ -1039,7 +1039,7 @@ async function getFunctionConfig(
   projectRoot: string,
 ): Promise<FunctionConfig> {
   const key = `${projectRef}/${functionName}`;
-  if (await projectReleaseFunctionManifest(projectRoot, functionName)) {
+  if (await projectReleaseMembers(projectRoot) !== null) {
     return activeFunctionConfig(projectRoot, functionName);
   }
   const cached = configCache.get(key);
@@ -1261,8 +1261,22 @@ async function activeActivationManifest(
   projectRoot: string,
   functionName: string,
 ): Promise<EdgeFunctionActivationManifest> {
-  const releaseMember = await projectReleaseFunctionManifest(projectRoot, functionName);
-  if (releaseMember) return releaseMember;
+  const releaseMembers = await projectReleaseMembers(projectRoot);
+  if (releaseMembers !== null) {
+    const releaseMember = releaseMembers.get(functionName);
+    if (releaseMember) return releaseMember;
+    return {
+      config: parseEdgeFunctionActivationManifest("{}").config,
+      authority: {
+        schema: "supacloud.edge-function-activation.v1",
+        activation_id: "00000000-0000-4000-8000-000000000000",
+        activation_generation: 0,
+        previous_activation_id: null,
+        target_state: "absent",
+        artifact_sha256: null,
+      },
+    };
+  }
   const configPath = path.resolve(projectRoot, `${functionName}.config.json`);
   return await readFunctionActivationManifest(configPath, projectRoot)
     ?? parseEdgeFunctionActivationManifest("{}");

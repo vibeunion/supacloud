@@ -24,7 +24,6 @@ function fixture() {
   const projectRef = crypto.randomUUID().replaceAll("-", "").slice(0, 20);
   const states = new Map<string, ProjectMutationState>();
   let preheats = 0;
-  const removed: string[] = [];
   let failPrepare = false;
   let loseLease = false;
   let interruption: "prepared" | "published" | null = null;
@@ -67,10 +66,6 @@ function fixture() {
         },
       }]));
     },
-    async remove(_ref, slug, _member) { removed.push(slug); return {
-      previous_active_version: "1", active_version: "absent",
-      activation_id: crypto.randomUUID(), config: { verify_jwt: true },
-    }; },
     interruption(phase) { if (interruption === phase) { interruption = null; throw new Error(`interrupted ${phase}`); } },
   });
   const input = {
@@ -79,7 +74,7 @@ function fixture() {
     principal: { type: "master" as const, id: "test-owner" },
   };
   return {
-    service, input, states, removed, prepareCalls: () => preheats,
+    service, input, states, prepareCalls: () => preheats,
     fail: () => { failPrepare = true; },
     revoke: () => { loseLease = true; },
     interrupt: (phase: "prepared" | "published") => { interruption = phase; },
@@ -163,7 +158,7 @@ test("foreign, tampered and malformed manifests fail closed without legacy fallb
   await expect(edgeFunctionService.getState(f.input.projectRef, "first")).rejects.toThrow();
 });
 
-test("duplicate members are rejected and later releases remove or empty declared members", async () => {
+test("duplicate members are rejected and later releases remove, empty, or re-enroll members", async () => {
   const f = fixture();
   await expect(f.service.publish({ ...f.input, functions: [f.input.functions[0]!, f.input.functions[0]!] })).rejects.toThrow("Duplicate");
   await f.service.publish(f.input);
@@ -172,11 +167,25 @@ test("duplicate members are rejected and later releases remove or empty declared
     functions: [f.input.functions[0]!],
   });
   expect(narrowed.functions.map((entry) => entry.slug)).toEqual(["first"]);
-  expect(f.removed).toEqual(["second"]);
+  expect(await edgeFunctionService.list(f.input.projectRef)).toEqual(["first"]);
+  expect(await projectReleaseFunctionManifest(join(root, f.input.projectRef), "second")).toBeNull();
+  expect(await edgeFunctionService.getState(f.input.projectRef, "second")).toMatchObject({
+    active_version: "absent",
+    config: { activation_id: "legacy" },
+  });
+  await expect(edgeFunctionService.updateConfig(f.input.projectRef, "second", { verify_jwt: false }, "legacy"))
+    .rejects.toThrow("belongs to a project release");
   const emptied = await f.service.publish({
     ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: narrowed.active_release_id,
     functions: [],
   });
   expect(emptied.functions).toEqual([]);
-  expect(f.removed).toEqual(["second", "first"]);
+  expect(await edgeFunctionService.list(f.input.projectRef)).toEqual([]);
+  expect(f.prepareCalls()).toBe(3);
+  const readded = await f.service.publish({
+    ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: emptied.active_release_id,
+    functions: [{ slug: "second", version: "1", expected_activation_id: "legacy" }],
+  });
+  expect(readded.functions.map((entry) => entry.slug)).toEqual(["second"]);
+  expect(await edgeFunctionService.list(f.input.projectRef)).toEqual(["second"]);
 });

@@ -21,7 +21,7 @@ status before retrying: if that mutation is already active, stop. Otherwise
 start a new attempt with a new mutation ID, because staging creates new
 immutable Function versions and changes the release request fingerprint.
 
-The manifest is JSON with one to 128 entries:
+The manifest is JSON with zero to 128 entries:
 
 ```json
 {
@@ -50,9 +50,9 @@ The manifest is JSON with one to 128 entries:
 `slug` values must be unique and safe for Function URLs. `entrypoint` is
 required and must stay inside the current project. With `--bundles-dir`, the
 CLI uploads the prebuilt UTF-8 bundle at `<bundles-dir>/<slug>.js`; without
-that option it runs `bun build` for each entrypoint before staging. Existing
-members of the active release are retained, so removing a member requires a
-separate release policy change rather than an accidental omission.
+that option it runs `bun build` for each entrypoint before staging. The
+manifest is the complete desired Function set: members omitted from a release
+are removed from the active set, and an empty array clears all active Functions.
 
 ## Acceptance contract
 
@@ -81,10 +81,11 @@ Scenario: A release cannot be bypassed with individual activation
 ```
 
 The release authority is a single fsync-backed `.project-release.json` rename.
-It references immutable function versions and includes the complete previously
-enrolled member set. Additional functions can be enrolled. Removing enrolled
-members is not supported. Use a new release containing previous versions to
-roll back; do not edit history or remove the authority file.
+It references immutable function versions and is an exact desired-state
+snapshot: members omitted from a new release are removed from the active
+Function set, and an empty `members` object clears the active set. Use a new
+release containing previous versions to roll back; do not edit history or
+remove the authority file.
 
 Requests resolved before a switch may finish on their selected immutable
 version. A request racing the final authority check may fail with the existing
@@ -114,7 +115,8 @@ Authenticated project/admin APIs:
 - `POST /v1/projects/:ref/function-releases`: `{mutation_id,
   expected_release_id, functions:[{slug,version,expected_activation_id}]}`.
   Use null for the first expected release ID; per-member IDs come from the
-  existing function state API. All previously enrolled members are required.
+  existing function state API. The list is exact, so omitted members are
+  removed and an empty list clears the active set.
 - `GET /v1/projects/:ref/function-releases/:mutationId`: active authority and
   durable mutation status. A lost response is not a reason for a new ID.
 
