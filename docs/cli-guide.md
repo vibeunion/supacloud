@@ -385,6 +385,20 @@ API before any write. `ship preflight` remains read-only and reports the
 normalized plan. Omit these fields to keep conventional `supabase/` discovery
 and per-function deployment.
 
+For backends whose migration history intentionally manages RLS later, the
+generic scan can be disabled explicitly:
+
+```json
+{
+  "backend": {
+    "preflight": { "requireRls": false }
+  }
+}
+```
+
+This only disables the migration-text RLS heuristic and the live Lite RLS
+probe; it does not disable authentication, secret, or Function checks.
+
 ```bash
 # Upgrade before migrating an old deployment script.
 npm install -g @supacloud/cli@latest

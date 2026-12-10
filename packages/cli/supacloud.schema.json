@@ -132,6 +132,14 @@
             }
           }
         },
+        "preflight": {
+          "type": "object",
+          "description": "Opt-out of generic hosted-compatibility checks that do not match the backend's own migration contract.",
+          "additionalProperties": false,
+          "properties": {
+            "requireRls": { "type": "boolean", "default": true }
+          }
+        },
         "schedules": {
           "type": "array",
           "description": "Exact scheduled-function desired state. Requires backend.functions.",

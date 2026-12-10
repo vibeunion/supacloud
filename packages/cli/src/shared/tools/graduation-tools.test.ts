@@ -157,6 +157,36 @@ test("runHostedCompatPreflight honors configured backend roots and rejects escap
     }
 });
 
+test("runHostedCompatPreflight can omit the generic migration RLS heuristic", async () => {
+    const dir = await makeTempDir("preflight-rls-opt-out-");
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await writeFile(
+        join(dir, "backend", "migrations", "20260101000000_internal.sql"),
+        "CREATE TABLE public.internal_state (id uuid PRIMARY KEY);\n",
+    );
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                migrationsRoot: "backend/migrations",
+                preflight: { requireRls: false },
+            },
+        }),
+    );
+
+    const report = await runHostedCompatPreflight({ projectDir: dir });
+    expect(report.ok).toBe(true);
+    expect(report.blockers.some((blocker) => blocker.code === "migration_rls_missing")).toBe(false);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { migrationsRoot: "backend/migrations" } }),
+    );
+    const strict = await runHostedCompatPreflight({ projectDir: dir });
+    expect(strict.ok).toBe(false);
+    expect(strict.blockers.some((blocker) => blocker.code === "migration_rls_missing")).toBe(true);
+});
+
 test("runHostedCompatPreflight detects web/package.json frontendRoot and blocks web/ service_role leaks", async () => {
     const dir = await makeTempDir("preflight-web-");
     await mkdir(join(dir, "web", "src"), { recursive: true });

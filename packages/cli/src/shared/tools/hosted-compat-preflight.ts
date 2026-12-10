@@ -241,6 +241,7 @@ async function resolveBackendConfig(projectDir: string): Promise<{
     functionEntries: HostedCompatBackendFunction[] | null;
     schedules: HostedCompatBackendSchedule[];
     schedulesManaged: boolean;
+    requireRls: boolean;
     findings: PreflightFinding[];
 }> {
     const findings: PreflightFinding[] = [];
@@ -249,6 +250,7 @@ async function resolveBackendConfig(projectDir: string): Promise<{
     let functionEntries: HostedCompatBackendFunction[] | null = null;
     let schedules: HostedCompatBackendSchedule[] = [];
     let schedulesManaged = false;
+    let requireRls = true;
     const configFile = findProjectConfigFile(projectDir);
     if (configFile) {
         const raw = await safeReadText(configFile);
@@ -271,6 +273,17 @@ async function resolveBackendConfig(projectDir: string): Promise<{
                     }
                     if (backendRecord["functions"] !== undefined) {
                         functionEntries = parseBackendFunctions(projectDir, backendRecord["functions"]);
+                    }
+                    const preflight = backendRecord["preflight"];
+                    if (preflight !== undefined) {
+                        if (preflight === null || typeof preflight !== "object" || Array.isArray(preflight)) {
+                            throw new Error("backend.preflight must be an object");
+                        }
+                        const requireRlsValue = (preflight as Record<string, unknown>)["requireRls"];
+                        if (requireRlsValue !== undefined && typeof requireRlsValue !== "boolean") {
+                            throw new Error("backend.preflight.requireRls must be boolean");
+                        }
+                        if (requireRlsValue === false) requireRls = false;
                     }
                     if (backendRecord["schedules"] !== undefined) {
                         schedulesManaged = true;
@@ -310,7 +323,7 @@ async function resolveBackendConfig(projectDir: string): Promise<{
                 : "Use a real directory inside the project without symlinked path components.",
         });
     }
-    return { roots, functionEntries, schedules, schedulesManaged, findings };
+    return { roots, functionEntries, schedules, schedulesManaged, requireRls, findings };
 }
 
 async function listMigrationFiles(projectDir: string, migrationsRoot: string): Promise<Array<{ name: string; relPath: string; sql: string }>> {
@@ -543,7 +556,7 @@ export async function runHostedCompatPreflight(options: {
     }
 
     for (const [table, file] of createdTables.entries()) {
-        if (droppedTables.has(table)) continue;
+        if (!backend.requireRls || droppedTables.has(table)) continue;
         if (!rlsEnabledTables.has(table)) {
             findings.push({
                 severity: "blocker",
@@ -684,7 +697,7 @@ export async function runHostedCompatPreflight(options: {
     }
 
     // 5. Optional live Lite schema RLS check
-    if (options.liteUrl) {
+    if (options.liteUrl && backend.requireRls) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 1_500);
         try {
