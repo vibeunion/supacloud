@@ -132,7 +132,7 @@ test("runHostedCompatPreflight honors configured backend roots and rejects escap
     );
     const escaping = await runHostedCompatPreflight({ projectDir: dir });
     expect(escaping.ok).toBe(false);
-    expect(escaping.blockers.some((blocker) => blocker.code === "backend_root_invalid")).toBe(true);
+    expect(escaping.blockers.some((blocker) => blocker.code === "backend_config_invalid")).toBe(true);
 
     await writeFile(
         join(dir, "supacloud.json"),
@@ -174,6 +174,89 @@ test("runHostedCompatPreflight detects web/package.json frontendRoot and blocks 
     const dirty = await runHostedCompatPreflight({ projectDir: dir });
     expect(dirty.ok).toBe(false);
     expect(dirty.blockers.some((b) => b.code === "service_role_exposed_to_frontend" && b.file === "web/.env.local")).toBe(true);
+});
+
+test("ship preflight reports explicit backend function and schedule inventory", async () => {
+    const dir = await makeTempDir("ship-preflight-inventory-");
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await mkdir(join(dir, "backend", "app"), { recursive: true });
+    await mkdir(join(dir, "backend", "functions", "worker"), { recursive: true });
+    await writeFile(
+        join(dir, "backend", "migrations", "20260101000000_tasks.sql"),
+        "CREATE TABLE public.tasks (id uuid PRIMARY KEY);\nALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;\n",
+    );
+    await writeFile(
+        join(dir, "backend", "app", "api.ts"),
+        'export default { fetch: () => new Response("ok") };\n',
+    );
+    await writeFile(
+        join(dir, "backend", "functions", "worker", "index.ts"),
+        'export default { fetch: () => new Response("ok") };\n',
+    );
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                migrationsRoot: "backend/migrations",
+                functionsRoot: "backend/functions",
+                functions: [
+                    { slug: "api", entrypoint: "backend/app/api.ts", verifyJwt: false },
+                    { slug: "worker", entrypoint: "backend/functions/worker/index.ts", verifyJwt: true },
+                ],
+                schedules: [
+                    { name: "Worker", slug: "worker", cron: "* * * * *", method: "POST" },
+                ],
+            },
+        }),
+    );
+
+    const tools = captureGraduationTools({ cwd: dir });
+    const result = await tools.ship!.callback({ action: "preflight", format: "text" });
+    expect(result.isError).not.toBe(true);
+    const text = result.content[0]!.text;
+    expect(text).toContain("Backend functions: api, worker");
+    expect(text).toContain("Backend schedules: worker@* * * * *");
+
+    const report = await runHostedCompatPreflight({ projectDir: dir });
+    expect(report.discovered.functionsManaged).toBe(true);
+    expect(report.discovered.schedulesManaged).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                functions: [{ slug: "api", entrypoint: "backend/app/api.ts" }],
+                schedules: [{ name: "Worker", slug: "api", cron: "60 * * * *", method: "POST" }],
+            },
+        }),
+    );
+    const invalidCron = await runHostedCompatPreflight({ projectDir: dir });
+    expect(invalidCron.ok).toBe(false);
+    expect(invalidCron.blockers.some((blocker) => blocker.code === "backend_config_invalid")).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { functions: [], schedules: [] } }),
+    );
+    const emptyInventory = await runHostedCompatPreflight({ projectDir: dir });
+    expect(emptyInventory.ok).toBe(true);
+    expect(emptyInventory.discovered.functionsManaged).toBe(true);
+    expect(emptyInventory.discovered.functions).toEqual([]);
+    expect(emptyInventory.discovered.schedulesManaged).toBe(true);
+    expect(emptyInventory.discovered.schedules).toEqual([]);
+
+    const outside = await makeTempDir("preflight-entrypoint-outside-");
+    await writeFile(join(outside, "api.ts"), 'export default { fetch: () => new Response("ok") };\n');
+    if (process.platform !== "win32") {
+        await symlink(outside, join(dir, "linked-entrypoint"), "dir");
+        await writeFile(
+            join(dir, "supacloud.json"),
+            JSON.stringify({ backend: { functions: [{ slug: "api", entrypoint: "linked-entrypoint/api.ts" }] } }),
+        );
+        const linkedEntrypoint = await runHostedCompatPreflight({ projectDir: dir });
+        expect(linkedEntrypoint.ok).toBe(false);
+        expect(linkedEntrypoint.blockers.some((blocker) => blocker.code === "backend_function_invalid")).toBe(true);
+    }
 });
 
 test("ship preflight reports configured backend roots without remote writes", async () => {

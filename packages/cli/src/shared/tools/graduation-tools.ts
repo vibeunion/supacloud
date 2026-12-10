@@ -82,6 +82,12 @@ function formatPreflightReport(report: HostedCompatPreflightReport): string {
         `Project directory: ${report.projectDir}`,
         `Discovered: ${report.discovered.migrations.length} migration(s), ${report.discovered.functions.length} edge function(s), frontend=${report.discovered.hasFrontend ? "yes" : "no"}`,
         `Backend roots: migrations=${report.discovered.backendRoots.migrations}, functions=${report.discovered.backendRoots.functions}`,
+        ...(report.discovered.functionsManaged
+            ? [`Backend functions: ${report.discovered.functionEntries.map((entry) => entry.slug).join(", ") || "(none)"}`]
+            : []),
+        ...(report.discovered.schedulesManaged
+            ? [`Backend schedules: ${report.discovered.schedules.map((schedule) => `${schedule.slug}@${schedule.cron}`).join(", ") || "(none)"}`]
+            : []),
     ];
     if (report.blockers.length > 0) {
         lines.push("", "Blockers:");

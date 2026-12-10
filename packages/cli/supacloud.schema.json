@@ -116,7 +116,38 @@
       "additionalProperties": false,
       "properties": {
         "migrationsRoot": { "type": "string", "minLength": 1 },
-        "functionsRoot": { "type": "string", "minLength": 1 }
+        "functionsRoot": { "type": "string", "minLength": 1 },
+        "functions": {
+          "type": "array",
+          "description": "Explicit function inventory. When present, ship/preview use this as the complete desired set instead of directory discovery; an empty array removes all managed functions.",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["slug", "entrypoint"],
+            "properties": {
+              "slug": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+              "entrypoint": { "type": "string", "minLength": 1 },
+              "verifyJwt": { "type": "boolean" }
+            }
+          }
+        },
+        "schedules": {
+          "type": "array",
+          "description": "Exact scheduled-function desired state. Requires backend.functions.",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "slug", "cron", "method"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "slug": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+              "cron": { "type": "string", "minLength": 1 },
+              "method": { "type": "string", "enum": ["GET", "POST"] }
+            }
+          }
+        }
       }
     },
     "application": {
