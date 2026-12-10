@@ -4,7 +4,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { Elysia, t } from "elysia";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import {
-  createApplication, createHttpPolicySuite, createHttpTelemetry,
+  createApplication, createBodyLimitPolicy, createHttpPolicySuite, createHttpTelemetry,
   createMemoryHttpCacheStore, createMemoryHttpRateLimitStore, HttpPolicyConfigurationError,
   ApplicationError,
   type BuiltinHttpPolicyDeclaration, type CompiledModule, type HttpCacheStore,
@@ -462,5 +462,62 @@ test("bodyLimit rejects oversized payloads with 413 and custom error code before
   const ok = await app.handle(new Request("http://localhost/upload", { method: "POST", body: "small-payload" }));
   expect(ok.status).toBe(200);
   expect(await ok.json()).toEqual({ text: "small-payload" });
+  expect(calls).toBe(1);
+});
+
+test("createBodyLimitPolicy works standalone with custom requestContext (no SupAuth suite)", async () => {
+  let calls = 0;
+  const mod: CompiledModule = {
+    name: "standalone-body-limit-module",
+    createServices: () => ({
+      controller: {
+        upload: async (input: { request: Request }) => {
+          calls += 1;
+          expect(input.request.bodyUsed).toBe(false);
+          return { bytes: (await input.request.arrayBuffer()).byteLength };
+        },
+      },
+    }),
+    controllers: [{
+      path: "/binary",
+      serviceKey: "controller",
+      scope: "application",
+      routes: [{
+        method: "POST",
+        path: "",
+        handler: "upload",
+        invoker: testInvoker("upload"),
+        parse: "none",
+        contract: { body: "domain", evidence: "http-policy-suite.test.ts" },
+        data: { httpPolicies: [{ name: "bodyLimit", options: { maxBytes: 8, code: "BINARY_TOO_LARGE" } }] },
+      }],
+    }],
+    registerRoutes(register: CompiledRouteRegistrar) {
+      const controller = this.controllers[0]!;
+      register(controller, controller.routes[0]!, controller.path);
+    },
+  };
+
+  const app = createApplication({
+    requestContext: (request) => ({ request, identity: { authenticated: true, subject: "custom-user" } }),
+    httpPolicies: { bodyLimit: createBodyLimitPolicy },
+    modules: [mod],
+  });
+
+  const rejected = await app.handle(new Request("http://localhost/binary", {
+    method: "POST",
+    headers: { "content-length": "32" },
+    body: new Uint8Array(32),
+  }));
+  expect(rejected.status).toBe(413);
+  expect(await rejected.json()).toMatchObject({ code: "BINARY_TOO_LARGE" });
+  expect(calls).toBe(0);
+
+  const accepted = await app.handle(new Request("http://localhost/binary", {
+    method: "POST",
+    body: new Uint8Array([1, 2, 3, 4]),
+  }));
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toEqual({ bytes: 4 });
   expect(calls).toBe(1);
 });
