@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.1...edge-runtime-v0.42.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **edge-runtime:** trust configured loopback S3 endpoint ([#3022](https://github.com/vibeunion/supacloud/issues/3022)) ([654a093](https://github.com/vibeunion/supacloud/commit/654a0931ce577f5c7cbd593f4a596038d3de9fa0))
+
 ## [0.42.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.0...edge-runtime-v0.42.1) (2026-12-09)
 
 

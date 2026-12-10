@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.66.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.65.0...web-console-v0.66.0) (2026-12-10)
+
+
+### Features
+
+* **storage:** add high-fidelity document preview ([#3021](https://github.com/vibeunion/supacloud/issues/3021)) ([d054061](https://github.com/vibeunion/supacloud/commit/d054061946fd3d784c65f85653c5182e4966dd75))
+
+
+### Miscellaneous Chores
+
+* **web-console:** upgrade and migrate SVAdmin packages to 0.143.0 / 0.86.0 ([#3018](https://github.com/vibeunion/supacloud/issues/3018)) ([0447190](https://github.com/vibeunion/supacloud/commit/04471905036d4548806856713394cb17dc441a67))
+
 ## [0.65.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.64.0...web-console-v0.65.0) (2026-12-09)
 
 
