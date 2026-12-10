@@ -1098,7 +1098,7 @@ jobs:
           set -euo pipefail
           stamp="${RUNNER_TEMP}/postrust-dist/postrust.postrust-patch"
           test "$(head -n 1 "$stamp")" = "postrust-v3.4.0-null-rpc-args"
-          test "$(sed -n '2p' "$stamp")" = "b6fc50a592ede5071484e5e83a5ad1b59134724dcd2d91f71bf60b5b8bc983a6"
+          test "$(sed -n '2p' "$stamp")" = "b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0"
           test "$(sed -n '3p' "$stamp")" = "2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722"
           chmod 755 "${RUNNER_TEMP}/postrust-dist/postrust"
           actual="$(sha256sum "${RUNNER_TEMP}/postrust-dist/postrust" | awk '{print $1}')"

@@ -28,7 +28,7 @@ The version stamp `/usr/local/bin/postrust.postrust-version` lists `v3.4.0+supac
 
 ### Explicit `POSTRUST_VERSION=v3.4.0`, Compose, Podman, and CI
 
-`POSTRUST_VERSION=v3.4.0` keeps the source-build path. It builds `postrust-server` from the tag archive and applies [`docs/patches/postrust-v3.4.0-null-rpc-args.patch`](./patches/postrust-v3.4.0-null-rpc-args.patch) before `cargo build --release --locked`. It does not download or install the official image, and it refuses a binary whose SHA-256 is the unpatched official member. This path does not apply the GraphQL type-name patch.
+`POSTRUST_VERSION=v3.4.0` keeps the source-build path. It builds `postrust-server` from the tag archive and applies [`docs/patches/postrust-v3.4.0-null-rpc-args.patch`](./patches/postrust-v3.4.0-null-rpc-args.patch) before `cargo build --release --locked`. The patch carries the JSON-null RPC argument fix and the form-encoded query-string fix described below. It does not download or install the official image, and it refuses a binary whose SHA-256 is the unpatched official member. This path does not apply the GraphQL type-name patch.
 
 Compose files, the Podman quadlet, and CI use this same source-build. They are not switched to the temporary layer, and they are not switched back to the official image.
 
@@ -39,7 +39,7 @@ Compose files, the Podman quadlet, and CI use this same source-build. They are n
 | Source SHA256 | `2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722` |
 | Patch | `docs/patches/postrust-v3.4.0-null-rpc-args.patch` |
 | Patch id | `postrust-v3.4.0-null-rpc-args` |
-| Patch SHA256 | `b6fc50a592ede5071484e5e83a5ad1b59134724dcd2d91f71bf60b5b8bc983a6` |
+| Patch SHA256 | `b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0` |
 | Rustc | 1.98.1 (`rust:1.98.1-bookworm`, the toolchain in upstream's Dockerfile) |
 | Package and features | `postrust-server` with `admin-ui,otel` |
 | Build script | `scripts/build_supacloud_postrust.sh` |
@@ -150,6 +150,23 @@ The host default and the explicit `v3.4.0` source build both apply this fix. The
 
 The official binary SHA-256 `f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b206ee715e3864f5f169b7a` still has the defect. The default installer, the `POSTRUST_VERSION=v3.4.0` source build, Compose, Podman, and CI refuse that file. Do not replace either patched artifact with the official v3.4.0 image while any application passes `null` to a named RPC argument. The upstream pin stays v3.4.0. This is not a production host upgrade.
 
+## PostgREST form-encoded query strings
+
+PostgREST parses the query string with `parseQueryReplacePlus True`, so a raw
+`+` is a space and `%2B` is a literal plus. Postrust v3.4.0 uses
+`percent_decode_str` alone. It accepts `select=id%2C%20name`, but not the
+equivalent `select=id%2C+name` that `URLSearchParams` and `supabase-js` send.
+The undeclared `+name` request then fails before SQL runs.
+
+This is a compatibility bug, not a missing column. The source-build patch
+decodes `+` before percent-decoding both query keys and values, leaving `%2B`
+unchanged, and pins the behavior in two regression tests. The published
+`v3.4.0+supacloud.1` temporary layer predates this fix. Applications that send
+spaced `select` or filter values through `supabase-js` must either remove the
+spaces (`select('id,name')`) or wait for a temporary layer that contains this
+patch. The source-build path `POSTRUST_VERSION=v3.4.0` includes it now.
+The upstream fix is proposed in [postrust/postrust#84](https://github.com/postrust/postrust/pull/84).
+
 ## Blocking defect: GraphQL type names
 
 The official v3.4.0 binary also exposes a PostgreSQL type name that GraphQL cannot name. `pg_type_to_graphql` falls through to `GraphQLType::Custom(format_type(...))`, and `format_type` schema-qualifies a type that is outside the connection's search path. A GraphQL name may only match `[_A-Za-z][_0-9A-Za-z]*`, so a project with a function that takes a table row type produces introspection that no generated client can load.
@@ -160,7 +177,7 @@ The temporary layer includes this patch together with the null-RPC fix. `POSTRUS
 
 ## Temporary patched artifact
 
-Both defects are fixed together in `v3.4.0+supacloud.1`. The layer is already published at the release above and is what the host installer and tenant runtime pin by default. Rebuild it with:
+The JSON-null and GraphQL type-name defects are fixed together in `v3.4.0+supacloud.1`. That published layer does not contain the form-encoded query-string fix. The layer is what the host installer and tenant runtime pin by default. Rebuild it with:
 
 ```sh
 bash scripts/build_postrust_temporary_fixes.sh
