@@ -15,7 +15,11 @@ import type {
   PgredisRuntimeBindingConfig,
   PlatformRuntimeBindingConfig,
 } from "./internal-bindings";
-import type { EdgeProjectEgressPolicy } from "./outbound-egress-policy";
+import {
+  parseTrustedEgressOrigins,
+  TRUSTED_EGRESS_ORIGINS_HOST_ENV,
+  type EdgeProjectEgressPolicy,
+} from "./outbound-egress-policy";
 import type { EmittedTraceSpan } from "./otlp-exporter";
 import { EMBEDDED_WORKER_HASH, EMBEDDED_WORKER_SOURCE } from "./generated/embedded-worker";
 import { assertCanonicalPositiveFunctionVersion } from "./function-version";
@@ -633,6 +637,15 @@ export class WorkerPool {
     return w;
   }
 
+  private resolveTrustedEgressOrigins(): string[] {
+    // Host-controlled operator allowlist of additional trusted egress origins.
+    // Resolved in the main process because Bun workers do not reliably inherit
+    // the parent process env. Tenants cannot widen their own egress surface by
+    // setting this variable in project env because only the host process env is
+    // read here.
+    return parseTrustedEgressOrigins(process.env[TRUSTED_EGRESS_ORIGINS_HOST_ENV]);
+  }
+
   private resolveTlsPolicy(env: Record<string, string>): Promise<EdgeFetchTlsPolicy> {
     // Bun smol workers do not reliably inherit the parent process env. Resolve
     // host-controlled TLS policy in the main process and pass it as message data.
@@ -1217,6 +1230,7 @@ export class WorkerPool {
         platformBindings: opts.platformBindings,
         egressPolicy: opts.egressPolicy,
         tlsPolicy,
+        trustedEgressOrigins: this.resolveTrustedEgressOrigins(),
         url: opts.request.url, method: opts.request.method, headers, body,
       }, body ? [body] : []);
       body = null;

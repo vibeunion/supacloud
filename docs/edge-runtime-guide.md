@@ -150,6 +150,37 @@ The bypass is scoped to HTTPS `fetch()` calls inside Edge Function workers. It
 does not disable TLS verification for the Management API, Caddy, tenant
 PostgREST/GoTrue services, or other host processes.
 
+## Trusted Egress Origins
+
+Project egress policies can restrict outbound `fetch()` calls by allowlist,
+deny list, port, and private-address range. That protects tenants by default,
+but it also blocks legitimate platform integrations that live on a private
+network with a non-standard port — for example an on-premise LIMS, an internal
+object-storage gateway, or a lab instrument API.
+
+Platform operators can declare additional trusted egress origins at the host
+level. Trusted origins bypass the project egress port check, private-address
+block, deny list, and allowlist, matching the semantics of the platform
+built-in trusted origins (`SUPABASE_URL`, `SUPACLOUD_INTERNAL_REST_URL`, and
+the loopback S3 endpoint):
+
+```bash
+# /etc/supabase/edge-runtime.env — comma-separated list of full origins
+SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS="https://192.168.1.16:9000,http://10.0.0.5:8080"
+```
+
+Each entry must be a full `http://` or `https://` origin. Paths, usernames,
+and passwords are ignored. Malformed entries are skipped so a typo does not
+break dispatch.
+
+This variable is read only from the host process environment and is resolved
+in the main process before being passed to workers. Tenants cannot widen their
+own egress surface by setting the same variable in project env. Combine it
+with `SUPACLOUD_EDGE_TLS_CA` / `SUPACLOUD_EDGE_TLS_CA_FILE` (preferred) or
+`SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY` when the internal service uses a
+self-signed certificate, so no loopback reverse proxy or iptables redirect is
+required.
+
 ## Function Examples
 
 ```typescript

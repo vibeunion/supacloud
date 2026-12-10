@@ -103,6 +103,19 @@ const TRUSTED_ORIGIN_ENV_KEYS = [
   "SUPACLOUD_EDGE_TRUSTED_S3_ENDPOINT",
 ] as const;
 
+/**
+ * Host-controlled comma-separated list of additional trusted egress origins.
+ * Platform operators use this to explicitly trust internal endpoints such as
+ * an on-premise LIMS or object storage gateway that runs on a private network
+ * with a non-standard port. Each entry must be a full http(s) origin
+ * (for example `https://lims.internal:9000`). Origins listed here bypass the
+ * project egress port check, private-address block, deny list, and allowlist,
+ * matching the semantics of the platform built-in trusted origins. This value
+ * is read only from the host process environment so tenants cannot widen
+ * their own egress surface.
+ */
+export const TRUSTED_EGRESS_ORIGINS_HOST_ENV = "SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS";
+
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = normalizeHost(hostname);
   return normalized === "localhost" || normalized === "::1" || /^127\./.test(normalized);
@@ -125,6 +138,25 @@ export function trustedOriginsFromEnv(env: Record<string, string | undefined>): 
       }
     } catch {
       // Ignore malformed env URLs
+    }
+  }
+  return [...origins];
+}
+
+/** Parse a comma-separated list of trusted egress origins from host env. */
+export function parseTrustedEgressOrigins(value: string | undefined): string[] {
+  if (!value) return [];
+  const origins = new Set<string>();
+  for (const entry of value.split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        origins.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed entries; operators can correct them without breaking dispatch.
     }
   }
   return [...origins];
