@@ -1,4 +1,4 @@
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
 import type { HttpTransport } from "../transports/http";
@@ -122,6 +122,35 @@ function normalizeBackendRoot(projectDir: string, value: unknown, field: string)
     return normalized === "" ? "." : normalized;
 }
 
+type BackendRootStatus = "ok" | "missing" | "unsafe";
+
+async function inspectBackendRoot(projectDir: string, root: string): Promise<BackendRootStatus> {
+    const segments = root === "." ? [] : root.split("/").filter((part) => part !== "" && part !== ".");
+    let current = projectDir;
+    for (const segment of segments) {
+        current = join(current, segment);
+        const info = await lstat(current).catch(() => null);
+        if (!info) return "missing";
+        if (info.isSymbolicLink()) return "unsafe";
+        if (!info.isDirectory()) return "missing";
+    }
+    let projectRealPath: string;
+    let rootRealPath: string;
+    try {
+        [projectRealPath, rootRealPath] = await Promise.all([
+            realpath(projectDir),
+            realpath(current),
+        ]);
+    } catch {
+        return "missing";
+    }
+    const relativeRealPath = relative(projectRealPath, rootRealPath);
+    if (relativeRealPath === ".." || relativeRealPath.startsWith(`..${sep}`) || isAbsolute(relativeRealPath)) {
+        return "unsafe";
+    }
+    return "ok";
+}
+
 async function resolveBackendRoots(projectDir: string): Promise<{
     roots: HostedCompatBackendRoots;
     findings: PreflightFinding[];
@@ -162,16 +191,19 @@ async function resolveBackendRoots(projectDir: string): Promise<{
         }
     }
     for (const { label, root } of configuredRoots) {
-        const info = await lstat(join(projectDir, root)).catch(() => null);
-        if (!info || info.isSymbolicLink() || !info.isDirectory()) {
-            findings.push({
-                severity: "blocker",
-                code: "backend_root_missing",
-                file: root,
-                message: `Configured backend ${label} root does not exist as a real directory: ${root}`,
-                hint: "Create the directory or fix backend.migrationsRoot/backend.functionsRoot in supacloud.json.",
-            });
-        }
+        const status = await inspectBackendRoot(projectDir, root);
+        if (status === "ok") continue;
+        findings.push({
+            severity: "blocker",
+            code: status === "missing" ? "backend_root_missing" : "backend_root_invalid",
+            file: root,
+            message: status === "missing"
+                ? `Configured backend ${label} root does not exist as a real directory: ${root}`
+                : `Configured backend ${label} root must not contain symlinks or resolve outside the project: ${root}`,
+            hint: status === "missing"
+                ? "Create the directory or fix backend.migrationsRoot/backend.functionsRoot in supacloud.json."
+                : "Use a real directory inside the project without symlinked path components.",
+        });
     }
     return { roots, findings };
 }

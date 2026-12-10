@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FRONTEND_ARCHIVE_FORMAT, FRONTEND_ARCHIVE_RELEASE_SCHEMA } from "@supacloud/delivery/frontend-archive";
@@ -141,6 +141,19 @@ test("runHostedCompatPreflight honors configured backend roots and rejects escap
     const missing = await runHostedCompatPreflight({ projectDir: dir });
     expect(missing.ok).toBe(false);
     expect(missing.blockers.some((blocker) => blocker.code === "backend_root_missing")).toBe(true);
+
+    const outside = await makeTempDir("preflight-outside-");
+    await mkdir(join(outside, "migrations"), { recursive: true });
+    if (process.platform !== "win32") {
+        await symlink(outside, join(dir, "linked-backend"), "dir");
+        await writeFile(
+            join(dir, "supacloud.json"),
+            JSON.stringify({ backend: { migrationsRoot: "linked-backend/migrations" } }),
+        );
+        const linked = await runHostedCompatPreflight({ projectDir: dir });
+        expect(linked.ok).toBe(false);
+        expect(linked.blockers.some((blocker) => blocker.code === "backend_root_invalid")).toBe(true);
+    }
 });
 
 test("runHostedCompatPreflight detects web/package.json frontendRoot and blocks web/ service_role leaks", async () => {

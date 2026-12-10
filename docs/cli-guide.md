@@ -338,7 +338,8 @@ into a static frontend build.
 `ship`/`preview` can discover a backend outside the conventional
 `supabase/migrations` and `supabase/functions` directories. Declare both roots
 in `supacloud.json`; paths must be relative to the project directory, must not
-escape it, and must resolve to real directories rather than symlinks:
+escape it, and must resolve to real directories without symlinked path
+components:
 
 ```json
 {
