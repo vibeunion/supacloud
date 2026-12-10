@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.154.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.153.1...management-api-v0.154.0) (2026-12-10)
+
+
+### Features
+
+* **cli:** publish declared backend functions as one atomic release ([#3037](https://github.com/vibeunion/supacloud/issues/3037)) ([e569829](https://github.com/vibeunion/supacloud/commit/e5698291a9c988aa95c80d0d75685454871c34cb))
+
 ## [0.153.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.153.0...management-api-v0.153.1) (2026-12-10)
 
 

@@ -14,6 +14,16 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.137.0](https://github.com/vibeunion/supacloud/compare/cli-v0.136.1...cli-v0.137.0) (2026-12-10)
+
+
+### Features
+
+* **cli:** converge declared backend schedules after ship ([#3038](https://github.com/vibeunion/supacloud/issues/3038)) ([fc85dd7](https://github.com/vibeunion/supacloud/commit/fc85dd7e229564d1844ddd52705db560b226c58a))
+* **cli:** plan explicit backend function and schedule inventory ([#3036](https://github.com/vibeunion/supacloud/issues/3036)) ([3be4637](https://github.com/vibeunion/supacloud/commit/3be463758424aebf937c84bcaef39b76a037d94a))
+* **cli:** publish declared backend functions as one atomic release ([#3037](https://github.com/vibeunion/supacloud/issues/3037)) ([e569829](https://github.com/vibeunion/supacloud/commit/e5698291a9c988aa95c80d0d75685454871c34cb))
+* **cli:** support custom backend roots in ship preflight ([#3034](https://github.com/vibeunion/supacloud/issues/3034)) ([df774bd](https://github.com/vibeunion/supacloud/commit/df774bdac846b6de97466898f8d4c22ab88db850))
+
 ## [0.136.1](https://github.com/vibeunion/supacloud/compare/cli-v0.136.0...cli-v0.136.1) (2026-12-09)
 
 

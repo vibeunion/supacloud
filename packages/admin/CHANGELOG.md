@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.1](https://github.com/vibeunion/supacloud/compare/admin-v0.37.0...admin-v0.37.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **admin:** use authenticated GitHub API for local upgrades ([#3033](https://github.com/vibeunion/supacloud/issues/3033)) ([320990e](https://github.com/vibeunion/supacloud/commit/320990e501dd3b4c69b300ec1d41f122e800fced))
+
 ## [0.37.0](https://github.com/vibeunion/supacloud/compare/admin-v0.36.0...admin-v0.37.0) (2026-12-09)
 
 
