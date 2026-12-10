@@ -375,6 +375,18 @@ async function downloadGithubReleaseAsset(request: GithubReleaseAssetDownloadReq
     assertDownloadedReleaseAsset(request);
 }
 
+async function downloadGithubApiResponse(
+    endpoint: string,
+    destination: string,
+    maxBytes: number,
+): Promise<void> {
+    const download = await runGithubCliDownload(["api", endpoint], destination, maxBytes, DOWNLOAD_TIMEOUT_MS);
+    if (download.exitCode !== 0) {
+        rmSync(destination, { force: true });
+        throw new Error(`GitHub API download failed: ${download.stderr.trim().slice(-1_000) || download.exitCode}`);
+    }
+}
+
 function assertDownloadedReleaseAsset(request: GithubReleaseAssetDownloadRequest): void {
     const stats = lstatSync(request.destination);
     if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) {
@@ -655,7 +667,11 @@ async function downloadReleaseMetadata(component: ReleaseComponent, version: str
     const expectedTag = releaseTag(component, version);
     const metadataPath = join(directory, `.release-${randomUUID()}.json`);
     try {
-        await downloadDirect(`${RELEASES_API}/tags/${expectedTag}`, metadataPath, RELEASE_BUNDLE_SIZE_LIMITS.manifest);
+        await downloadGithubApiResponse(
+            `repos/${RELEASE_REPOSITORY}/releases/tags/${expectedTag}`,
+            metadataPath,
+            RELEASE_BUNDLE_SIZE_LIMITS.manifest,
+        );
         return parseGithubReleaseMetadata(parseJsonFile(metadataPath, "GitHub release metadata"), expectedTag);
     } finally {
         rmSync(metadataPath, { force: true });
@@ -692,8 +708,10 @@ async function downloadManifestAttestation(
     }
     const responsePath = `${destination}.response`;
     try {
-        await downloadDirect(
-            manifestAttestationDownloadUrl(release, manifest, sha256File(manifestPath)),
+        const attestationUrl = manifestAttestationDownloadUrl(release, manifest, sha256File(manifestPath));
+        const endpoint = new URL(attestationUrl).pathname.replace(/^\/+/, "");
+        await downloadGithubApiResponse(
+            endpoint,
             responsePath,
             RELEASE_BUNDLE_SIZE_LIMITS.attestation,
         );
