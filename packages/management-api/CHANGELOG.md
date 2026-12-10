@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.154.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.154.0...management-api-v0.154.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **management-api:** log application deployment task failures ([#3044](https://github.com/vibeunion/supacloud/issues/3044)) ([798481b](https://github.com/vibeunion/supacloud/commit/798481b597c146395d23c35b53e6eb79e1d48314))
+* **postrust:** raise default POSTRUST_DB_POOL from 3 to 5 ([#3041](https://github.com/vibeunion/supacloud/issues/3041)) ([651976d](https://github.com/vibeunion/supacloud/commit/651976d7daf5098e61b6d60fd0f9b5f104ada711))
+
 ## [0.154.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.153.1...management-api-v0.154.0) (2026-12-10)
 
 

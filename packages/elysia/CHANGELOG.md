@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.47.0...elysia-v0.48.0) (2026-12-10)
+
+
+### Features
+
+* **elysia:** add built-in bodyLimit HTTP policy and avoid reading ctx.body on parse:none routes ([#3048](https://github.com/vibeunion/supacloud/issues/3048)) ([32be838](https://github.com/vibeunion/supacloud/commit/32be83844fadb8b349d30c2d11f728725e6af030))
+
 ## [0.47.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.46.0...elysia-v0.47.0) (2026-12-09)
 
 
