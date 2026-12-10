@@ -11,7 +11,6 @@ const BETA_ACTIVATION = "c3333333-3333-4333-8333-333333333333";
 const MUTATION_ID = "d4444444-4444-4444-8444-444444444444";
 const RELEASED_ALPHA_ACTIVATION = "e5555555-5555-4555-8555-555555555555";
 const RELEASED_BETA_ACTIVATION = "f6666666-6666-4666-8666-666666666666";
-const RELEASED_LEGACY_ACTIVATION = "a7777777-7777-4777-8777-777777777777";
 const ALPHA_ARTIFACT = "a".repeat(64);
 const BETA_ARTIFACT = "b".repeat(64);
 
@@ -71,7 +70,6 @@ test("stages requested functions and publishes one complete project release", as
                     functions: [
                         { slug: "alpha", version: "8", activation_id: RELEASED_ALPHA_ACTIVATION },
                         { slug: "beta", version: "3", activation_id: RELEASED_BETA_ACTIVATION },
-                        { slug: "legacy", version: "7", activation_id: RELEASED_LEGACY_ACTIVATION },
                     ],
                     mutation: { mutation_id: MUTATION_ID, status: "succeeded" },
                 },
@@ -95,12 +93,11 @@ test("stages requested functions and publishes one complete project release", as
             project_ref: "proj",
             mutation_id: MUTATION_ID,
             expected_release_id: RELEASE_ID,
-            retained_functions: ["legacy"],
+            removed_functions: ["legacy"],
         });
         expect(payload.functions).toEqual([
             { slug: "alpha", version: "8", activation_id: RELEASED_ALPHA_ACTIVATION },
             { slug: "beta", version: "3", activation_id: RELEASED_BETA_ACTIVATION },
-            { slug: "legacy", version: "7", activation_id: RELEASED_LEGACY_ACTIVATION },
         ]);
         const releaseCall = requests.find((request) => request.path.endsWith("/function-releases") && request.method === "POST");
         expect(releaseCall?.body).toEqual({
@@ -109,7 +106,6 @@ test("stages requested functions and publishes one complete project release", as
             functions: [
                 { slug: "alpha", version: "8", expected_activation_id: ALPHA_ACTIVATION },
                 { slug: "beta", version: "3", expected_activation_id: BETA_ACTIVATION },
-                { slug: "legacy", version: "7", expected_activation_id: "legacy" },
             ],
         });
     } finally {
@@ -203,6 +199,54 @@ test("returns outcome unknown for a malformed atomic publication receipt", async
         expect(response.isError).toBe(true);
         expect(payload.error).toEqual({ code: "OUTCOME_UNKNOWN", http_status: 200 });
         expect(payload.mutation_id).toBe(MUTATION_ID);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("an empty manifest publishes an empty release and removes previous members", async () => {
+    const { root } = temporaryManifest();
+    const manifest = join(root, "release.json");
+    writeFileSync(manifest, JSON.stringify({ functions: [] }));
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const http = {
+        get: async (path: string) => {
+            requests.push({ method: "GET", path });
+            return {
+                ok: true, status: 200,
+                data: {
+                    project_ref: "proj", active_release_id: RELEASE_ID,
+                    functions: [{ slug: "legacy", version: "7", activation_id: "legacy" }],
+                },
+            };
+        },
+        postReleaseMutation: async (path: string, body: unknown) => {
+            requests.push({ method: "POST", path, body });
+            return {
+                ok: true, status: 200,
+                data: {
+                    project_ref: "proj", active_release_id: MUTATION_ID, generation: 5,
+                    functions: [],
+                    mutation: { mutation_id: MUTATION_ID, status: "succeeded" },
+                },
+            };
+        },
+    } as unknown as HttpTransport;
+
+    try {
+        const response = await deployFunctionManifest(http, {
+            ref: "proj", manifest, "bundles-dir": root, atomic: true, "mutation-id": MUTATION_ID,
+        });
+        const payload = JSON.parse(response.content[0].text);
+        expect(response.isError).toBeUndefined();
+        expect(payload.functions).toEqual([]);
+        expect(payload.removed_functions).toEqual(["legacy"]);
+        const releaseCall = requests.find((request) => request.path.endsWith("/function-releases") && request.method === "POST");
+        expect(releaseCall?.body).toEqual({
+            mutation_id: MUTATION_ID,
+            expected_release_id: RELEASE_ID,
+            functions: [],
+        });
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

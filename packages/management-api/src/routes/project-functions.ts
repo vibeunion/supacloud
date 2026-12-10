@@ -273,7 +273,7 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
       functions: t.Array(t.Object({
         slug: t.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" }),
         version: functionVersionSchema, expected_activation_id: expectedActivationIdSchema,
-      }, { additionalProperties: false }), { minItems: 1, maxItems: 128 }),
+      }, { additionalProperties: false }), { maxItems: 128 }),
     }, { additionalProperties: false }),
     detail: { tags: ["frontend"], summary: "Publish an atomic multi-function release manifest" },
   }, async ({ params, request, body }) => {

@@ -371,6 +371,47 @@ test("preview up deploys managed backend functions as one atomic release", async
     });
 });
 
+test("preview up publishes an explicitly empty managed Function set", async () => {
+    const dir = await makeTempDir("preview-empty-functions-");
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { migrationsRoot: "backend/migrations", functions: [] } }),
+    );
+    const mgmtServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            const path = new URL(req.url).pathname;
+            if (req.method === "POST" && path === "/v1/projects/parent-ref/branches") {
+                return Response.json({ branch_ref: "preview-empty", name: "preview-empty" });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-empty/endpoint/projection") {
+                return Response.json({ endpoints: {} });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-empty/api-keys") {
+                return Response.json([]);
+            }
+            return Response.json({}, { status: 404 });
+        },
+    });
+    servers.push(mgmtServer);
+    const manifests: unknown[] = [];
+    const tools = captureGraduationTools({
+        http: new HttpTransport({ baseUrl: mgmtServer.url.origin, token: "tok" }),
+        projectRef: "parent-ref",
+        cwd: dir,
+        deployFunction: async (rawArgs) => {
+            const args = rawArgs as Record<string, unknown>;
+            manifests.push(JSON.parse(readFileSync(args.manifest as string, "utf8")));
+            return { content: [{ type: "text", text: "released" }] };
+        },
+    });
+    const result = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(result.isError).not.toBe(true);
+    expect(manifests).toEqual([{ functions: [] }]);
+});
+
 test("preview up orchestrates preflight, CoW branch creation, migrations, functions, frontend publish, and smoke check", async () => {
     const dir = await makeTempDir();
     await mkdir(join(dir, "backend", "migrations"), { recursive: true });

@@ -10,7 +10,7 @@ import {
 } from "./project-release-contract";
 import {
   prepareProjectReleaseMembers, projectFunctionDirectory, readProjectFunctionRelease,
-  withProjectFunctionReleaseLock,
+  removeProjectReleaseMember, withProjectFunctionReleaseLock,
 } from "./edge-function.service";
 import { projectMutationFingerprint, type MutationPrincipal } from "./project-mutation.service";
 import { projectReleaseMutations, type ReleaseMutationStore } from "./project-release-mutation";
@@ -27,7 +27,7 @@ export interface PublishProjectReleaseInput {
 function normalize(input: PublishProjectReleaseInput): PublishProjectReleaseInput {
   if (!/^[A-Za-z0-9_-]{1,20}$/.test(input.projectRef) || !RELEASE_ID.test(input.mutationId)
     || (input.expectedReleaseId !== null && !RELEASE_ID.test(input.expectedReleaseId))
-    || !Array.isArray(input.functions) || input.functions.length < 1 || input.functions.length > 128) {
+    || !Array.isArray(input.functions) || input.functions.length > 128) {
     throw new ValidationError("Invalid release identity or member count");
   }
   const functions = input.functions.map(({ slug, version, expected_activation_id }) => {
@@ -48,6 +48,7 @@ interface ReleaseDependencies {
   lock: typeof withProjectFunctionReleaseLock;
   prepare: typeof prepareProjectReleaseMembers;
   mutations: ReleaseMutationStore;
+  remove: typeof removeProjectReleaseMember;
   interruption?: (phase: "prepared" | "published") => void;
 }
 
@@ -55,6 +56,7 @@ export class ProjectReleaseService {
   constructor(private readonly deps: ReleaseDependencies = {
     directory: projectFunctionDirectory, current: readProjectFunctionRelease,
     lock: withProjectFunctionReleaseLock, prepare: prepareProjectReleaseMembers, mutations: projectReleaseMutations,
+    remove: removeProjectReleaseMember,
   }) {}
 
   async status(projectRef: string, mutationId?: string) {
@@ -95,6 +97,7 @@ export class ProjectReleaseService {
           publishAttempted = true;
           if (current.release.request_fingerprint !== fingerprint) throw new Error("Release authority fingerprint conflict");
           await confirmEdgeFunctionActivationManifestDurable(manifestPath, input.mutationId);
+          await this.cleanupRemoved(input.projectRef, input.expectedReleaseId, new Set(input.functions.map((entry) => entry.slug)));
           if (state.status === "outcome_unknown") await this.deps.mutations.recover(state, fingerprint);
           else if (lease) await this.deps.mutations.success(lease, this.receipt(current));
           else throw new Error("Release mutation cannot be reconciled");
@@ -103,9 +106,6 @@ export class ProjectReleaseService {
         if (!lease || state.status === "outcome_unknown") throw new Error("Release outcome requires authoritative reconciliation");
         if ((current?.release.mutation_id ?? null) !== input.expectedReleaseId) throw new ConflictError("Release CAS conflict");
         const requested = new Set(input.functions.map((entry) => entry.slug));
-        if (current && Object.keys(current.release.members).some((slug) => !requested.has(slug))) {
-          throw new ConflictError("Release must include all previously enrolled functions");
-        }
         let candidate: ProjectReleaseSnapshot | null = null;
         const generationPath = edgeFunctionActivationGenerationPath(directory, PROJECT_RELEASE_SLUG, input.mutationId);
         try { candidate = parseProjectRelease(await readFile(generationPath, "utf8"), input.projectRef); }
@@ -142,6 +142,7 @@ export class ProjectReleaseService {
           });
         });
         this.deps.interruption?.("published");
+        await this.cleanupRemoved(input.projectRef, input.expectedReleaseId, requested);
         await this.deps.mutations.success(lease, this.receipt(candidate));
         return { ...(await this.status(input.projectRef, input.mutationId)), replayed: false };
       } catch (error) {
@@ -149,6 +150,24 @@ export class ProjectReleaseService {
         throw error;
       }
     });
+  }
+
+  private async cleanupRemoved(projectRef: string, previousReleaseId: string | null, requested: ReadonlySet<string>) {
+    if (previousReleaseId === null) return;
+    const directory = this.deps.directory(projectRef);
+    const previousPath = edgeFunctionActivationGenerationPath(directory, PROJECT_RELEASE_SLUG, previousReleaseId);
+    let previous: ProjectReleaseSnapshot | null = null;
+    try {
+      previous = parseProjectRelease(await readFile(previousPath, "utf8"), projectRef);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (!previous) return;
+    const removed = Object.entries(previous.release.members)
+      .filter(([slug]) => !requested.has(slug));
+    for (const [slug, member] of removed) {
+      await this.deps.remove(projectRef, slug, member);
+    }
   }
 
   private receipt(snapshot: ProjectReleaseSnapshot) {

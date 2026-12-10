@@ -273,37 +273,35 @@ async function runGraduationPipeline(input: {
     const deployedFunctions: Array<{ slug: string; ok: boolean; output: string }> = [];
     if (input.preflight.discovered.functionsManaged) {
         const entries = input.preflight.discovered.functionEntries;
-        if (entries.length > 0) {
-            if (!input.deployFunction) {
-                throw new Error("Edge Function deploy handler is unavailable in this CLI context");
+        if (!input.deployFunction) {
+            throw new Error("Edge Function deploy handler is unavailable in this CLI context");
+        }
+        const directory = await mkdtemp(join(tmpdir(), "supacloud-ship-functions-"));
+        try {
+            const manifestPath = join(directory, "functions.json");
+            await writeFile(manifestPath, JSON.stringify({
+                functions: entries.map((entry) => ({
+                    slug: entry.slug,
+                    entrypoint: entry.entrypoint,
+                    ...(entry.verifyJwt === undefined ? {} : { verify_jwt: entry.verifyJwt }),
+                })),
+            }), { flag: "wx", mode: 0o600 });
+            const fnRes = await input.deployFunction({
+                action: "deploy_manifest",
+                ref: input.targetRef,
+                manifest: manifestPath,
+                atomic: true,
+                cwd: input.projectDir,
+            });
+            const fnText = fnRes.content.map((c) => c.text).join("\n");
+            if (fnRes.isError) {
+                throw new Error(`Edge Function release failed: ${fnText}`);
             }
-            const directory = await mkdtemp(join(tmpdir(), "supacloud-ship-functions-"));
-            try {
-                const manifestPath = join(directory, "functions.json");
-                await writeFile(manifestPath, JSON.stringify({
-                    functions: entries.map((entry) => ({
-                        slug: entry.slug,
-                        entrypoint: entry.entrypoint,
-                        ...(entry.verifyJwt === undefined ? {} : { verify_jwt: entry.verifyJwt }),
-                    })),
-                }), { flag: "wx", mode: 0o600 });
-                const fnRes = await input.deployFunction({
-                    action: "deploy_manifest",
-                    ref: input.targetRef,
-                    manifest: manifestPath,
-                    atomic: true,
-                    cwd: input.projectDir,
-                });
-                const fnText = fnRes.content.map((c) => c.text).join("\n");
-                if (fnRes.isError) {
-                    throw new Error(`Edge Function release failed: ${fnText}`);
-                }
-                for (const entry of entries) {
-                    deployedFunctions.push({ slug: entry.slug, ok: true, output: fnText });
-                }
-            } finally {
-                await rm(directory, { recursive: true, force: true });
+            for (const entry of entries) {
+                deployedFunctions.push({ slug: entry.slug, ok: true, output: fnText });
             }
+        } finally {
+            await rm(directory, { recursive: true, force: true });
         }
     } else {
         for (const slug of input.preflight.discovered.functions) {

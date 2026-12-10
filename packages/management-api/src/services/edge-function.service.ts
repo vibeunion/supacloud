@@ -2895,6 +2895,7 @@ export async function prepareProjectReleaseMembers(
   ref: string,
   functions: Array<{ slug: string; version: string; expected_activation_id: string }>,
 ): Promise<Record<string, ReleaseMember>> {
+  if (functions.length === 0) return {};
   const epochSchema = Type.Object({
     runtime_instance_id: Type.String({ pattern: EDGE_FUNCTION_ACTIVATION_ID_PATTERN.source }),
     foreground_generation: Type.Integer({ minimum: 0 }),
@@ -2997,6 +2998,43 @@ export async function prepareProjectReleaseMembers(
     throw new Error("Runtime pools changed during project release preheat");
   }
   return members;
+}
+
+export async function removeProjectReleaseMember(
+  ref: string,
+  slug: string,
+  member: { config: Record<string, unknown>; authority: EdgeFunctionActivationAuthority },
+): Promise<EdgeFunctionActivationResult> {
+  const releaseLock = await acquireFunctionDeployLock(ref, slug);
+  try {
+    const previousState: FunctionManifestState = {
+      config: validatedFunctionConfig(member.config),
+      authority: member.authority,
+      hadManifest: true,
+    };
+    await settleRuntimeFunctionActivation(ref, slug, previousState);
+    const previousActiveVersion = await activeVersionFromState(ref, slug, previousState);
+    const activation = await commitFunctionActivation({
+      ref, slug, previousState,
+      nextConfig: { ...DEFAULT_FUNCTION_CONFIG },
+      artifactSha256: null,
+    });
+    await removeFunctionArtifacts(ref, slug).catch((error: unknown) => {
+      logger.warn("[EdgeFunction] Removed release member left inactive artifacts for cleanup", {
+        ref,
+        slug,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return {
+      previous_active_version: previousActiveVersion,
+      active_version: EDGE_FUNCTION_ABSENT_ACTIVE_VERSION,
+      activation_id: activation.config.activation_id,
+      config: activation.config,
+    };
+  } finally {
+    releaseLock();
+  }
 }
 
 export const edgeFunctionService = {

@@ -24,6 +24,7 @@ function fixture() {
   const projectRef = crypto.randomUUID().replaceAll("-", "").slice(0, 20);
   const states = new Map<string, ProjectMutationState>();
   let preheats = 0;
+  const removed: string[] = [];
   let failPrepare = false;
   let loseLease = false;
   let interruption: "prepared" | "published" | null = null;
@@ -66,6 +67,10 @@ function fixture() {
         },
       }]));
     },
+    async remove(_ref, slug, _member) { removed.push(slug); return {
+      previous_active_version: "1", active_version: "absent",
+      activation_id: crypto.randomUUID(), config: { verify_jwt: true },
+    }; },
     interruption(phase) { if (interruption === phase) { interruption = null; throw new Error(`interrupted ${phase}`); } },
   });
   const input = {
@@ -74,7 +79,7 @@ function fixture() {
     principal: { type: "master" as const, id: "test-owner" },
   };
   return {
-    service, input, states, prepareCalls: () => preheats,
+    service, input, states, removed, prepareCalls: () => preheats,
     fail: () => { failPrepare = true; },
     revoke: () => { loseLease = true; },
     interrupt: (phase: "prepared" | "published") => { interruption = phase; },
@@ -158,12 +163,20 @@ test("foreign, tampered and malformed manifests fail closed without legacy fallb
   await expect(edgeFunctionService.getState(f.input.projectRef, "first")).rejects.toThrow();
 });
 
-test("duplicate members and incomplete subsequent units are rejected", async () => {
+test("duplicate members are rejected and later releases remove or empty declared members", async () => {
   const f = fixture();
   await expect(f.service.publish({ ...f.input, functions: [f.input.functions[0]!, f.input.functions[0]!] })).rejects.toThrow("Duplicate");
   await f.service.publish(f.input);
-  await expect(f.service.publish({
+  const narrowed = await f.service.publish({
     ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: f.input.mutationId,
     functions: [f.input.functions[0]!],
-  })).rejects.toThrow("all previously enrolled");
+  });
+  expect(narrowed.functions.map((entry) => entry.slug)).toEqual(["first"]);
+  expect(f.removed).toEqual(["second"]);
+  const emptied = await f.service.publish({
+    ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: narrowed.active_release_id,
+    functions: [],
+  });
+  expect(emptied.functions).toEqual([]);
+  expect(f.removed).toEqual(["second", "first"]);
 });

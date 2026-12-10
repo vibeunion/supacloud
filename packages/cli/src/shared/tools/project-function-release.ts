@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { projectRefPathSegment } from "../project-ref";
@@ -129,8 +129,8 @@ function parseManifest(path: string): ManifestEntry[] {
     }
     const root = record(parsed);
     const entries = root?.functions;
-    if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_FUNCTIONS) {
-        throw new Error("Function release manifest must contain 1-128 functions");
+    if (!Array.isArray(entries) || entries.length > MAX_FUNCTIONS) {
+        throw new Error("Function release manifest must contain 0-128 functions");
     }
     const slugs = new Set<string>();
     return entries.map((candidate) => {
@@ -227,7 +227,19 @@ function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug:
         throw new Error(`Manifest entrypoint must stay within the project: ${entrypoint}`);
     }
     if (!existsSync(candidate)) throw new Error(`Function entrypoint does not exist: ${candidate}`);
-    return candidate;
+    let realProjectRoot: string;
+    let realCandidate: string;
+    try {
+        realProjectRoot = realpathSync(projectRoot);
+        realCandidate = realpathSync(candidate);
+    } catch {
+        throw new Error(`Function entrypoint cannot be resolved: ${candidate}`);
+    }
+    const realRelativePath = relative(realProjectRoot, realCandidate);
+    if (!realRelativePath || realRelativePath.startsWith(`..${sep}`) || realRelativePath === "..") {
+        throw new Error(`Manifest entrypoint must stay within the project: ${entrypoint}`);
+    }
+    return realCandidate;
 }
 
 async function bundleSource(entrypoint: string, bundlesDir: string | undefined, slug: string, projectCwd: string): Promise<string> {
@@ -376,14 +388,8 @@ export async function deployFunctionManifest(
         staged.push({ slug: entry.slug, version, expected_activation_id: identity.activation_id });
     }
 
-    const members = new Map(
-        [...memberVersions.values()].map((member) => [
-            member.slug,
-            { slug: member.slug, version: member.version, expected_activation_id: member.activation_id },
-        ] as const),
-    );
-    for (const member of staged) members.set(member.slug, member);
-    const missing = [...memberVersions.keys()].filter((slug) => !requested.has(slug));
+    const members = new Map(staged.map((member) => [member.slug, member] as const));
+    const removedFunctions = [...memberVersions.keys()].filter((slug) => !requested.has(slug));
     const releaseResponse = await http.postReleaseMutation(
         projectPath(projectRef, "/function-releases"),
         {
@@ -399,7 +405,7 @@ export async function deployFunctionManifest(
             mutation_id: mutationId,
             expected_release_id: status.active_release_id,
             staged_functions: staged.map(({ slug, version }) => ({ slug, version })),
-            retained_functions: missing,
+            removed_functions: removedFunctions,
         });
     }
     const receipt = releaseReceipt(releaseResponse.data, projectRef, mutationId, [...members.values()]);
@@ -409,13 +415,13 @@ export async function deployFunctionManifest(
             mutation_id: mutationId,
             expected_release_id: status.active_release_id,
             staged_functions: staged.map(({ slug, version }) => ({ slug, version })),
-            retained_functions: missing,
+            removed_functions: removedFunctions,
         });
     }
     return releaseControlSuccess(RELEASE_OPERATION, {
         ...receipt,
         expected_release_id: status.active_release_id,
         staged_functions: staged.map(({ slug, version }) => ({ slug, version })),
-        retained_functions: missing,
+        removed_functions: removedFunctions,
     });
 }

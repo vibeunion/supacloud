@@ -46,7 +46,7 @@ function releaseMembers(raw: string, projectRef: string) {
     throw new Error("Release manifest identity or digest is invalid");
   }
   const entries = Object.entries(release.members);
-  if (entries.length < 1 || entries.length > 128) throw new Error("Invalid release member count");
+  if (entries.length > 128) throw new Error("Invalid release member count");
   const members = new Map<string, ReturnType<typeof parseEdgeFunctionActivationManifest>>();
   for (const [slug, rawMember] of entries) {
     const member = rawMember as { config?: Record<string, unknown>; authority?: unknown } | null;

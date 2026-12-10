@@ -38,7 +38,7 @@ export function parseProjectRelease(raw: string, projectRef: string): ProjectRel
     throw new Error("Release manifest identity or digest is invalid");
   }
   const entries = Object.entries(config["members"]);
-  if (entries.length < 1 || entries.length > 128) throw new Error("Release must contain 1-128 functions");
+  if (entries.length > 128) throw new Error("Release must contain 0-128 functions");
   for (const [slug, member] of entries) {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(slug) || slug === PROJECT_RELEASE_SLUG
       || !member || typeof member !== "object" || !member.config || !member.authority) {
