@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.74.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.73.0...compiler-v0.74.0) (2026-12-10)
+
+
+### Features
+
+* **compiler:** accept readonly arrays in SupaCloudConfig and CompileOptions ([#3047](https://github.com/vibeunion/supacloud/issues/3047)) ([c59c45e](https://github.com/vibeunion/supacloud/commit/c59c45e95c1ea3b84c38d2e6e5387ef7a4991378))
+* **compiler:** support rpcGoverned branched commands and databaseGovernance.catalogWarnings policy ([#3046](https://github.com/vibeunion/supacloud/issues/3046)) ([9d68bd9](https://github.com/vibeunion/supacloud/commit/9d68bd949813e621ebe5a8c4bf6e13aa49d46d7d))
+
+
+### Bug Fixes
+
+* **compiler:** stop type-safety scanner from stalling on hash tokens ([#3043](https://github.com/vibeunion/supacloud/issues/3043)) ([26c0adb](https://github.com/vibeunion/supacloud/commit/26c0adbc771b6e558dbc86ffc380298b99fb24b1))
+
 ## [0.73.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.72.0...compiler-v0.73.0) (2026-12-09)
 
 
