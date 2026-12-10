@@ -13,6 +13,7 @@ import {
   type PostrustRuntimeIdentity,
 } from "./postrust-process-identity";
 import { logger } from "../utils/logger";
+import { probePostrustHealth } from "./postrust-health";
 
 export type { PostrustProcessIdentity } from "./postrust-process-identity";
 
@@ -161,15 +162,11 @@ const defaultOperations: PostrustAttestationOperations = {
     return probePostrustProcessIdentity(pid, identity);
   },
   async health(port) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/`, {
-        signal: AbortSignal.timeout(3_000),
-      });
-      return response.status < 500 ? "healthy" : "unhealthy";
-    } catch (error: unknown) {
-      if (error instanceof Error) return "unhealthy";
-      throw error;
-    }
+    // The same readiness probe the reconcile sweep reads: a tenant whose pool
+    // cannot hand a connection out is unhealthy here too, so an activation
+    // that finds the process already running still restarts it.
+    const probe = await probePostrustHealth(port);
+    return probe.healthy ? "healthy" : "unhealthy";
   },
 };
 

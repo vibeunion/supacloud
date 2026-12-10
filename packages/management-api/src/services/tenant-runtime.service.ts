@@ -85,6 +85,7 @@ import {
     type PostrustControlOwnership,
 } from "./postrust-generation";
 import { completePostrustActivation } from "./postrust-activation";
+import { probePostrustHealth } from "./postrust-health";
 import {
     attestPostrustRuntime,
     type PostrustAttestation,
@@ -443,32 +444,6 @@ export function postrustAdminPort(port: number): number {
         throw new Error("Postrust REST port cannot derive a private admin port");
     }
     return port + 10_000;
-}
-
-const POSTRUST_HEALTH_PATHS = ["/"] as const;
-
-export async function probePostrustHealth(
-    port: number,
-    fetcher: typeof fetch = fetch,
-): Promise<{ healthy: boolean; last_error: string | null }> {
-    const failures: string[] = [];
-
-    for (const path of POSTRUST_HEALTH_PATHS) {
-        try {
-            const res = await fetcher(`http://127.0.0.1:${port}${path}`);
-            if (res.status < 500) {
-                return { healthy: true, last_error: null };
-            }
-            failures.push(`${path} HTTP ${res.status}`);
-        } catch (error: unknown) {
-            failures.push(`${path} ${error instanceof Error ? error.message : String(error)}`);
-        }
-    }
-
-    return {
-        healthy: false,
-        last_error: `Postrust health checks failed: ${failures.join("; ")}`,
-    };
 }
 
 export function parsePostrustActivity(output: string, exitCode: number): boolean {
