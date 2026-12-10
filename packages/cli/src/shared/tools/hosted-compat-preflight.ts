@@ -291,6 +291,7 @@ async function resolveBackendConfig(projectDir: string): Promise<{
         }
     }
     for (const { label, root } of configuredRoots) {
+        if (label === "functions" && functionEntries !== null) continue;
         const status = await inspectBackendPath(projectDir, root, "directory");
         if (status === "ok") continue;
         findings.push({

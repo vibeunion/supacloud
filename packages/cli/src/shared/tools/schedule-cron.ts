@@ -29,7 +29,7 @@ export function validScheduledFunctionCron(expression: string): boolean {
     const fields = expression.trim().split(/\s+/);
     return fields.length === CRON_FIELD_BOUNDS.length
         && fields.every((field, index) => {
-            const [minimum, maximum] = CRON_FIELD_BOUNDS[index];
+            const [minimum, maximum] = CRON_FIELD_BOUNDS[index]!;
             return validCronField(field, minimum, maximum);
         });
 }
