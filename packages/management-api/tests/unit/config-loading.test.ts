@@ -201,7 +201,7 @@ describe("production config loading boundaries", () => {
   });
 
   test("uses capacity-safe pool defaults and honors explicit overrides", () => {
-    expect(loadDatabasePools(cleanEnv({ NODE_ENV: "production" }))).toBe("3:2:5:2:1:5");
+    expect(loadDatabasePools(cleanEnv({ NODE_ENV: "production" }))).toBe("5:2:5:2:1:5");
     expect(loadDatabasePools(cleanEnv({
       NODE_ENV: "production",
       POSTRUST_DB_POOL: "7",

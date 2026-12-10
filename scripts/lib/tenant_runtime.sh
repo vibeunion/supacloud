@@ -311,7 +311,7 @@ get_tenant_port() {
 # ========== Query tenant credentials from supacloud_meta ==========
 
 resolve_postrust_db_pool() {
-    local pool="${POSTRUST_DB_POOL:-${POSTGREST_DB_POOL:-3}}"
+    local pool="${POSTRUST_DB_POOL:-${POSTGREST_DB_POOL:-5}}"
     if ! [[ "$pool" =~ ^[1-9][0-9]*$ ]]; then
         echo "ERROR: POSTRUST_DB_POOL must be a positive integer" >&2
         return 1

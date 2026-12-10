@@ -85,7 +85,7 @@ describe("Config", () => {
     expect(config.postrustRts).toContain("-M256m");
     expect(config.postrustMemoryMax).toBe("384M");
     expect(config.postrustCpuWeight).toBeGreaterThanOrEqual(40);
-    expect(config.postrustDbPool).toBe(3);
+    expect(config.postrustDbPool).toBe(5);
     expect(config.gotrueDbPool).toBe(2);
     expect(config.managementDbPool).toBe(5);
     expect(managementSql.options.max).toBe(config.managementDbPool);
