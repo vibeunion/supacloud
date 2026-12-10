@@ -402,6 +402,16 @@ describe("compiler type-safety gates", () => {
     ]);
   });
 
+  test("a hash token inside a template literal cannot stall suppression scanning", async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), "supacloud-compiler-scanner-stall-"));
+    await writeFixtureProject(rootDir, {
+      "src/production.ts": '// @ts-nocheck\nconst sql = `select value #>> \'{}\'`;\nexport const value = sql;',
+    });
+    expect((await scanProductionSource({ rootDir }))).toEqual([
+      expect.objectContaining({ severity: "error", code: "source-type-suppression", errorCode: "SC6006", file: "src/production.ts" }),
+    ]);
+  });
+
   test("a source-directory root uses the enclosing project's aliases and strict configuration", async () => {
     const rootDir = await mkdtemp(join(tmpdir(), "supacloud-source-root-"));
     await writeFixtureProject(rootDir, {

@@ -171,7 +171,14 @@ async function scanProductionSourceNow(options: TypeSafetyScanOptions): Promise<
       sourceFile, checker, normalizeRelative(rootDir, sourceFile.fileName), options.strict ?? false,
     )));
     const scanner = ts.createScanner(false, sourceFile.languageVariant, sourceFile.text);
+    let previousTokenStart = -1;
     for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFile; kind = scanner.scan()) {
+      // The native TypeScript scanner can return a token without advancing when
+      // it meets a hash symbol it cannot classify (for example `#>>` inside a
+      // template literal). Stop at the stall instead of spinning forever.
+      const tokenStart = scanner.getTokenStart();
+      if (tokenStart === previousTokenStart) break;
+      previousTokenStart = tokenStart;
       if ((kind === ts.SyntaxKind.SingleLineCommentTrivia || kind === ts.SyntaxKind.MultiLineCommentTrivia)
         && /@ts-(?:ignore|nocheck|expect-error)\b/.test(scanner.getTokenText())) {
         diagnostics.push({
