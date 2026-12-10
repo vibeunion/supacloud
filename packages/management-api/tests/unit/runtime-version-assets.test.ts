@@ -1352,19 +1352,19 @@ describe("runtime companion version assets", () => {
     expect(postrustUpgrade).toContain('SUPACLOUD_POSTRUST_RELEASE_ARCH="linux-amd64"');
     expect(postrustUpgrade).toContain("publishes no official linux/arm64 image");
     expect(postrustUpgrade).toContain('supacloud_build_patched_postrust "$staged_binary"');
-    expect(postrustUpgrade).toContain("postrust-v3.4.0-null-rpc-args");
+    expect(postrustUpgrade).toContain("postrust-v3.5.0-null-rpc-plus-query");
     expect(postrustUpgrade).toContain("the official image is not installed");
     expect(postrustUpgrade).not.toContain("registry-1.docker.io/v2/postrust/postrust/blobs/${SUPACLOUD_POSTRUST_LAYER_AMD64}");
     expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_VERSION")).toBe(
-      "v3.4.0+supacloud.1",
+      "v3.5.0+supacloud.1",
     );
     expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_LAYER_SHA256")).toBe(
-      "e9e721400159b4e2cce78a860b2989cb67b3eb3628a232a57a0bd8a0072be79e",
+      "6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff",
     );
     expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_BINARY_SHA256")).toBe(
-      "647e3f3d649f96adca20db8d8b774167d8b4129d186dfa76839e6ed8866c457e",
+      "917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760",
     );
-    expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_UPSTREAM_VERSION")).toBe("v3.4.0");
+    expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_UPSTREAM_VERSION")).toBe("v3.5.0");
     expect(readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_RUSTC_VERSION")).toBe("1.98.1");
     expect(readShellConstant(runtime, "POSTRUST_DEFAULT_VERSION")).toBe(
       readShellConstant(postrustPin, "SUPACLOUD_POSTRUST_TEMPORARY_VERSION"),
@@ -1439,7 +1439,7 @@ describe("runtime companion version assets", () => {
     expect(installer).toContain('CADDY_VERSION:-2.11.9');
     expect(caddyBuilder).toContain('CADDY_VERSION="${CADDY_VERSION:-v2.11.9}"');
 
-    expect(runtime).toContain('POSTRUST_DEFAULT_VERSION="v3.4.0+supacloud.1"');
+    expect(runtime).toContain('POSTRUST_DEFAULT_VERSION="v3.5.0+supacloud.1"');
     expect(runtime).toContain('GOTRUE_DEFAULT_VERSION="v2.199.0"');
     const realtimeDigest =
       "sha256:2843107437cb746edb925155504558683882e65d119c1321fda40fc43d51d847";
@@ -1481,11 +1481,11 @@ describe("runtime companion version assets", () => {
     expect(podmanUnits[1]).toContain("supabase/gotrue:v2.199.0");
     expect(podmanUnits[2]).toContain("localhost/supacloud-postrust:local");
     expect(podmanUnits[2]).not.toContain("docker.io/postrust/postrust:");
-    expect(workflow).toContain("postrust-v3.4.0-null-rpc");
+    expect(workflow).toContain("postrust-v3.5.0-null-rpc-plus-query");
     expect(workflow).toContain("scripts/build_supacloud_postrust.sh");
     expect(workflow).toContain("rust-1.98.1");
-    expect(workflow).not.toContain("postrust-v3.4.0-supacloud.1");
-    expect(workflow).not.toContain("docker.io/postrust/postrust:v3.4.0@sha256:4de17b6c68403317a33c0a8ab78edb347e6b3131e9784c25b5c700554ac61809");
+    expect(workflow).not.toContain("postrust-v3.5.0-supacloud.1");
+    expect(workflow).not.toContain("docker.io/postrust/postrust:v3.5.0@sha256:9a784c0345cbc4e7c6e129f4bc63b24347d82d9491afb9daef8c9fecc52fd7df");
     const temporaryWorkflow = readRepoFile(".github/workflows/postrust-temporary-fixes.yml");
     expect(temporaryWorkflow).toContain('RUSTUP_TOOLCHAIN: "1.94.1"');
     expect(temporaryWorkflow).toContain("scripts/build_postrust_temporary_fixes.sh");

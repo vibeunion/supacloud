@@ -24,7 +24,7 @@ Prerequisites: Bun, Docker, and installed compiler dependencies. From the reposi
 
 ```sh
 docker build -t supacloud-graphql-test:pg18 docker/graphql-test
-docker build -f docker/self-host/postrust/Dockerfile -t supacloud-postrust:3.4.0-null-rpc .
+docker build -f docker/self-host/postrust/Dockerfile -t supacloud-postrust:3.5.0-null-rpc .
 bun run scripts/check_graphql_pilot.ts
 # Run the same acceptance suite and retain the local page until Ctrl-C:
 bun run scripts/check_graphql_pilot.ts --serve

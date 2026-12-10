@@ -1,0 +1,157 @@
+# Postrust v3.5.0 adoption
+
+SupaCloud's project REST process is
+[Postrust v3.5.0](https://github.com/postrust/postrust/releases/tag/v3.5.0),
+MIT, Copyright 2024 Postrust Contributors. It replaces the PostgREST v16.6
+binary and `postgrest/postgrest:v16.6` image. This is not a claim of
+bit-for-bit compatibility.
+
+v3.5.0 is the GraphQL security release. It refuses administrator access to a
+caller with no Hasura role, refuses the anonymous fallback when no anonymous
+role is configured, expires GraphQL WebSocket tokens, and treats an empty
+permission document as granting nothing. REST is unchanged.
+
+## Pin
+
+The upstream release stays v3.5.0. SupaCloud does not install that release's
+official image. Two patched artifacts are in use, and they are not the same
+binary.
+
+### Host installer and tenant runtime default
+
+The host installer and tenant runtime default to the published temporary layer
+`v3.5.0+supacloud.1`. It is built from the pinned v3.5.0 source plus
+[`docs/patches/postrust-v3.5.0-temporary-fixes.patch`](./patches/postrust-v3.5.0-temporary-fixes.patch).
+The installer downloads the release asset and verifies the layer SHA-256 and the
+binary SHA-256 before installing `/usr/local/bin/postrust`.
+
+| Item | Value |
+| --- | --- |
+| Version | `v3.5.0+supacloud.1` |
+| Release | https://github.com/vibeunion/supacloud/releases/tag/postrust-v3.5.0-supacloud.1 |
+| Layer asset | `postrust-v3.5.0-supacloud.1-linux-amd64.tar.gz` |
+| Layer SHA256 | `6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff` |
+| Layer member | `usr/local/bin/postrust` |
+| Binary SHA256 | `917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760` |
+| Patch | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` |
+| Rebuild | `scripts/build_postrust_temporary_fixes.sh` and `.github/workflows/postrust-temporary-fixes.yml` |
+| Rebuild Rustc | 1.94.1 |
+
+`POSTRUST_SHA256`, `POSTRUST_BINARY_SHA256`, and `POSTRUST_RELEASE_URL` do not
+replace this pin. The layer is linux/amd64 only. An arm64 host does not install
+it by default.
+
+The version stamp `/usr/local/bin/postrust.postrust-version` lists
+`v3.5.0+supacloud.1` and the binary SHA-256 above. Tenant start accepts that
+version only when an ELF at the path has that digest.
+
+### Explicit `POSTRUST_VERSION=v3.5.0`, Compose, Podman, and CI
+
+`POSTRUST_VERSION=v3.5.0` builds `postrust-server` from the pinned tag archive
+and applies
+[`docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch`](./patches/postrust-v3.5.0-null-rpc-plus-query.patch)
+before `cargo build --release --locked`. It does not download or install the
+official image and refuses the unpatched official binary. This path does not
+apply the GraphQL type-name patch.
+
+| Item | Value |
+| --- | --- |
+| Release | https://github.com/postrust/postrust/releases/tag/v3.5.0 |
+| Source archive | https://github.com/postrust/postrust/archive/refs/tags/v3.5.0.tar.gz |
+| Source SHA256 | `0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9` |
+| Patch | `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` |
+| Patch id | `postrust-v3.5.0-null-rpc-plus-query` |
+| Patch SHA256 | `b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0` |
+| Rustc | 1.98.1 |
+| Package and features | `postrust-server` with `admin-ui,otel` |
+| Build script | `scripts/build_supacloud_postrust.sh` |
+| Image | `docker/self-host/postrust/Dockerfile`, tagged `supacloud-postrust:3.5.0-null-rpc` |
+
+The source build is the arm64 path. The temporary layer is linux/amd64 only.
+
+### Official image this repository refuses
+
+| Item | Value |
+| --- | --- |
+| Image | `docker.io/postrust/postrust:v3.5.0` |
+| Index digest | `sha256:9a784c0345cbc4e7c6e129f4bc63b24347d82d9491afb9daef8c9fecc52fd7df` |
+| linux/amd64 manifest | `sha256:29f786a16615b02a7763ec14898e1351fbaaca35c4f86d838eb2430596824abe` |
+| Binary layer | `sha256:8723c8da80d21fa3fa511b1f6d4b723d7f9434148da46f3ba14aef58a3c279ba` |
+| Unpatched binary SHA256 | `286d7268b39bfed6542baf47222c395c2924e7aa903f536fd89fcb7781f5a1aa` |
+
+## Patched defects
+
+### JSON null RPC arguments
+
+The official v3.5.0 binary still binds a JSON `null` named RPC argument as the
+empty string. PostgreSQL cannot parse `''` as `uuid`, `timestamptz` and similar
+types, so a call PostgREST accepts fails with SQLSTATE 22P02. The patch
+represents the value as `Option<String>` and renders `NULL::<declared type>`.
+
+### Form-encoded query strings
+
+PostgREST parses query strings with `parseQueryReplacePlus True`: a raw `+` is a
+space and `%2B` is a literal plus. Postrust v3.5.0 percent-decodes without that
+step, so `select=id%2C+name` fails as a column named `+name`. The patch decodes
+`+` before percent-decoding both keys and values and leaves `%2B` unchanged.
+
+### GraphQL type names
+
+A schema-qualified PostgreSQL type such as `public.fa_cases` is not a GraphQL
+name. The patch sanitizes it to `pg_type__public_fa_cases`. The `pg_type__`
+prefix is reserved: a table whose generated type name would start with it gets a
+`t_` prefix instead, so the scalar cannot replace a table object type.
+
+The upstream proposals are
+[postrust/postrust#79](https://github.com/postrust/postrust/pull/79),
+[#80](https://github.com/postrust/postrust/pull/80) and
+[#84](https://github.com/postrust/postrust/pull/84).
+
+## Temporary patched artifact
+
+`v3.5.0+supacloud.1` is built with:
+
+```sh
+bash scripts/build_postrust_temporary_fixes.sh
+```
+
+The script downloads the pinned v3.5.0 source, checks its SHA-256, applies
+`docs/patches/postrust-v3.5.0-temporary-fixes.patch`, builds
+`postrust-server --features admin-ui,otel`, and verifies the binary and
+deterministic layer digests. It requires Rust 1.94.1, `curl`, `patch`, GNU tar,
+and gzip. `.github/workflows/postrust-temporary-fixes.yml` runs the same script
+on demand.
+
+```
+917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760  usr/local/bin/postrust
+6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff  postrust-v3.5.0-supacloud.1-linux-amd64.tar.gz
+```
+
+This layer is a temporary SupaCloud artifact, not an upstream Postrust release.
+It is amd64 only. Replace it with the next official Postrust release once the
+three fixes are upstream.
+
+## Rollback
+
+The previous `v3.4.0+supacloud.1` release remains published. To pin it
+explicitly, set all three values below; an unpinned temporary version is not
+resolved from a tag alone:
+
+```sh
+POSTRUST_VERSION=v3.4.0+supacloud.1
+POSTRUST_RELEASE_URL=https://github.com/vibeunion/supacloud/releases/download/postrust-v3.4.0-supacloud.1/postrust-v3.4.0-supacloud.1-linux-amd64.tar.gz
+POSTRUST_SHA256=e9e721400159b4e2cce78a860b2989cb67b3eb3628a232a57a0bd8a0072be79e
+POSTRUST_BINARY_SHA256=647e3f3d649f96adca20db8d8b774167d8b4129d186dfa76839e6ed8866c457e
+```
+
+See [Postrust v3.4.0 adoption](./postrust-v3.4.0-adoption.md) for the historical
+layer and its reproducibility notes.
+
+## Verification boundary
+
+The patch applies to the pinned v3.5.0 source and the crate unit tests pass
+locally. This is not a production host upgrade, and it is not a replay of the
+PostgREST conformance suite. The previous v3.4.0 adoption notes still describe
+the compatibility-mode gaps that v3.5.0 does not change.
+
+No production host was upgraded, retagged, or deployed for this pin.

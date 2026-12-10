@@ -55,7 +55,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cache/supacloud
-          key: postrust-v3.4.0-null-rpc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v3.4.0-null-rpc-args.patch') }}
+          key: postrust-v3.5.0-null-rpc-plus-query-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch') }}
 
       - name: Install PostgreSQL 18 (PGDG)
         run: |

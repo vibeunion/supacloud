@@ -72,7 +72,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/self-host/postrust/Dockerfile
-    image: supacloud-postrust:3.4.0-null-rpc
+    image: supacloud-postrust:3.5.0-null-rpc
     pull_policy: build
     restart: unless-stopped
     depends_on:

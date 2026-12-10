@@ -105,7 +105,7 @@ Prepare the same images used by the GraphQL pilot (the test never pulls images):
 
 ```sh
 docker build -t supacloud-graphql-test:pg18 docker/graphql-test
-docker build -f docker/self-host/postrust/Dockerfile -t supacloud-postrust:3.4.0-null-rpc .
+docker build -f docker/self-host/postrust/Dockerfile -t supacloud-postrust:3.5.0-null-rpc .
 cd packages/management-api
 bun install --frozen-lockfile
 bun test tests/unit/extension.service.test.ts

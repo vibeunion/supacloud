@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 
-# Build the temporary SupaCloud Postrust v3.4.0 layer.
+# Build the temporary SupaCloud Postrust v3.5.0 layer.
 #
-# This is not an upstream Postrust release. It applies the two fixes that the
-# official v3.4.0 binary still lacks, then produces a deterministic OCI-style
+# This is not an upstream Postrust release. It applies the three fixes that the
+# official v3.5.0 binary still lacks, then produces a deterministic OCI-style
 # layer for the installer. The resulting binary and layer digests are pinned in
 # scripts/lib/postrust_pin.sh.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SOURCE_VERSION="${POSTRUST_SOURCE_VERSION:-v3.4.0}"
-SOURCE_SHA256="2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722"
-PATCH_FILE="${ROOT_DIR}/docs/patches/postrust-v3.4.0-temporary-fixes.patch"
-EXPECTED_BINARY_SHA256="647e3f3d649f96adca20db8d8b774167d8b4129d186dfa76839e6ed8866c457e"
-EXPECTED_LAYER_SHA256="e9e721400159b4e2cce78a860b2989cb67b3eb3628a232a57a0bd8a0072be79e"
-OUTPUT_DIR="${1:-${ROOT_DIR}/dist/postrust-v3.4.0-supacloud.1}"
-ASSET_NAME="postrust-v3.4.0-supacloud.1-linux-amd64.tar.gz"
+SOURCE_VERSION="${POSTRUST_SOURCE_VERSION:-v3.5.0}"
+SOURCE_SHA256="0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9"
+PATCH_FILE="${ROOT_DIR}/docs/patches/postrust-v3.5.0-temporary-fixes.patch"
+EXPECTED_BINARY_SHA256="917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760"
+EXPECTED_LAYER_SHA256="6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff"
+OUTPUT_DIR="${1:-${ROOT_DIR}/dist/postrust-v3.5.0-supacloud.1}"
+ASSET_NAME="postrust-v3.5.0-supacloud.1-linux-amd64.tar.gz"
 
 fail() {
     printf 'build_postrust_temporary_fixes: %s\n' "$*" >&2
@@ -70,10 +70,10 @@ actual_layer_sha256=$(sha256sum "${work_dir}/${ASSET_NAME}" | awk '{print $1}')
 
 mkdir -p "$OUTPUT_DIR"
 install -m 0644 "${work_dir}/${ASSET_NAME}" "${OUTPUT_DIR}/${ASSET_NAME}"
-install -m 0644 "$PATCH_FILE" "${OUTPUT_DIR}/postrust-v3.4.0-temporary-fixes.patch"
+install -m 0644 "$PATCH_FILE" "${OUTPUT_DIR}/postrust-v3.5.0-temporary-fixes.patch"
 (
     cd "$OUTPUT_DIR"
-    sha256sum "$ASSET_NAME" postrust-v3.4.0-temporary-fixes.patch > SHA256SUMS
+    sha256sum "$ASSET_NAME" postrust-v3.5.0-temporary-fixes.patch > SHA256SUMS
 )
 
 printf 'built %s\n' "${OUTPUT_DIR}/${ASSET_NAME}"
