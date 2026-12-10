@@ -287,6 +287,17 @@ test("catalog drift warnings stay warnings instead of blocking compilation", asy
   expect(strict.diagnostics).toEqual(expect.arrayContaining([
     expect.objectContaining({ severity: "error", code: "database-catalog-undeclared-trigger" }),
   ]));
+  // Opting into catalogWarnings: "warn" keeps catalog drift warnings non-blocking even in strict mode.
+  const strictWarnOnly = await compileProject({
+    ...options,
+    strict: true,
+    databaseGovernance: { ...options.databaseGovernance!, catalogWarnings: "warn" },
+  });
+  expect(strictWarnOnly.written.length).toBeGreaterThan(0);
+  expect(strictWarnOnly.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+  expect(strictWarnOnly.diagnostics).toEqual(expect.arrayContaining([
+    expect.objectContaining({ severity: "warn", code: "database-catalog-undeclared-trigger" }),
+  ]));
 }, 30_000);
 
 test("missing connection, stale sources and cached module declarations cannot silently pass", async () => {

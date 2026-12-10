@@ -7,6 +7,8 @@ interface GovernedClass {
   name: string;
   /** Declared durable persistence boundary (the database RPC that owns receipt, audit and transaction). */
   rpc?: string;
+  /** True when all execution paths (for example, exhaustive RPC branches) are governed by database RPCs. */
+  rpcGoverned?: boolean;
 }
 type CommandMember = ts.MethodDeclaration | ts.PropertyDeclaration;
 
@@ -81,7 +83,7 @@ export async function scanCommandBoundaries(
     // and the configured adapter must satisfy every declared capability (validate.ts).
     // Extracting the method as a value still escapes this check, so callers cannot
     // launder an ungoverned invocation through the RPC-declared command.
-    if (command.rpc !== undefined && propertyName(method.name) === "execute") return true;
+    if ((command.rpc !== undefined || command.rpcGoverned === true) && propertyName(method.name) === "execute") return true;
     for (let owner = node.parent.parent; owner; owner = owner.parent) {
       if (ts.isMethodDeclaration(owner)) {
         if (owner.parent === method.parent && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))

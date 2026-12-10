@@ -96,12 +96,19 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
     options.rootDir, options.databaseGovernance, Object.keys(options.commandCapabilities?.rpc ?? {}),
   );
   diagnostics.push(...databaseDiagnostics);
-  if (options.strict) {
-    for (const diagnostic of diagnostics) {
-      // Ownership assistance is intentionally a migration warning: strict
-      // projects may adopt declarations incrementally before switching to
-      // ownership enforcement.
-      if (diagnostic.severity === "warn" && diagnostic.code !== "database-operation-ownership") {
+  const catalogWarningsPolicy = options.databaseGovernance?.catalogWarnings;
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.severity !== "warn") continue;
+    const isCatalogWarning = diagnostic.code.startsWith("database-catalog-");
+    if (isCatalogWarning && catalogWarningsPolicy === "error") {
+      diagnostic.severity = "error";
+      continue;
+    }
+    if (options.strict) {
+      // Ownership assistance is intentionally a migration warning; catalog drift
+      // warnings stay non-blocking when catalogWarnings: "warn" is configured.
+      if (diagnostic.code !== "database-operation-ownership"
+        && !(isCatalogWarning && catalogWarningsPolicy === "warn")) {
         diagnostic.severity = "error";
       }
     }
@@ -223,11 +230,18 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     options.rootDir, options.databaseGovernance, Object.keys(options.commandCapabilities?.rpc ?? {}),
   );
   diagnostics.push(...databaseDiagnostics);
-  if (options.strict) {
-    for (const diagnostic of diagnostics) {
-      // Keep operation ownership assistance non-blocking until enforcement is
-      // explicitly enabled in databaseGovernance.ownership.
-      if (diagnostic.severity === "warn" && diagnostic.code !== "database-operation-ownership") {
+  const catalogWarningsPolicy = options.databaseGovernance?.catalogWarnings;
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.severity !== "warn") continue;
+    const isCatalogWarning = diagnostic.code.startsWith("database-catalog-");
+    if (isCatalogWarning && catalogWarningsPolicy === "error") {
+      diagnostic.severity = "error";
+      continue;
+    }
+    if (options.strict) {
+      // Keep operation ownership assistance and opted-out catalog drift warnings non-blocking.
+      if (diagnostic.code !== "database-operation-ownership"
+        && !(isCatalogWarning && catalogWarningsPolicy === "warn")) {
         diagnostic.severity = "error";
       }
     }

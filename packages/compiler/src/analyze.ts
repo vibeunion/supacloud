@@ -606,7 +606,18 @@ async function analyzeProjectNow(
 
   const governedClasses = modules.flatMap((module) => module.commands.flatMap((command) => {
     const declaration = ctx.classesByName.get(command.className)?.decl;
-    return declaration ? [{ declaration, name: command.name, ...(command.rpc === undefined ? {} : { rpc: command.rpc }) }] : [];
+    if (!declaration) return [];
+    const rpcGoverned = command.rpc !== undefined || (
+      (command.branches?.length ?? 0) > 0
+      && command.branchesFallback !== "command"
+      && command.branches!.every((branch) => typeof branch.rpc === "string" && branch.rpc.length > 0)
+    );
+    return [{
+      declaration,
+      name: command.name,
+      ...(command.rpc === undefined ? {} : { rpc: command.rpc }),
+      ...(rpcGoverned ? { rpcGoverned: true } : {}),
+    }];
   }));
   const boundRoutes = new Map<ts.MethodDeclaration, string>();
   for (const module of modules) for (const controller of module.controllers) {
