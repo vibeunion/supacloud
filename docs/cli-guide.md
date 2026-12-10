@@ -355,6 +355,36 @@ resolved roots and discovered migrations/functions without making a remote
 write. Missing or escaping configured roots fail closed. This does not change
 the separate Application (`deploy --backend`) contract.
 
+When the backend does not use `<functionsRoot>/<slug>/index.ts` entrypoints, or
+needs an exact Function inventory and JWT policy, declare it explicitly:
+
+```json
+{
+  "backend": {
+    "migrationsRoot": "supacloud/fa/migrations",
+    "functionsRoot": "supacloud/fa/functions",
+    "functions": [
+      { "slug": "api", "entrypoint": "supacloud/fa/app/platform/api.ts", "verifyJwt": false },
+      { "slug": "worker", "entrypoint": "supacloud/fa/functions/worker/index.ts", "verifyJwt": true }
+    ],
+    "schedules": [
+      { "name": "Worker", "slug": "worker", "cron": "* * * * *", "method": "POST" }
+    ]
+  }
+}
+```
+
+`backend.functions` replaces directory discovery with the declared exact set.
+An empty array is an explicit empty set and removes every managed Function.
+Entrypoints must be real files with no symlinked path components. `backend.schedules`
+requires `backend.functions`; it is the exact schedule desired state, so an
+explicit empty array removes every managed schedule, while omitting the field
+leaves schedules unmanaged. Schedules are applied after the atomic Function
+release, and preflight validates the same five-field cron rules as the schedule
+API before any write. `ship preflight` remains read-only and reports the
+normalized plan. Omit these fields to keep conventional `supabase/` discovery
+and per-function deployment.
+
 ```bash
 # Upgrade before migrating an old deployment script.
 npm install -g @supacloud/cli@latest

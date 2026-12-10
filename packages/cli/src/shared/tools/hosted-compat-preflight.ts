@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
+import { validScheduledFunctionCron } from "./schedule-cron";
 import type { HttpTransport } from "../transports/http";
 
 export type PreflightSeverity = "blocker" | "warning";
@@ -21,6 +22,10 @@ export interface HostedCompatPreflightReport {
     discovered: {
         migrations: string[];
         functions: string[];
+        functionEntries: HostedCompatBackendFunction[];
+        functionsManaged: boolean;
+        schedules: HostedCompatBackendSchedule[];
+        schedulesManaged: boolean;
         backendRoots: {
             migrations: string;
             functions: string;
@@ -97,10 +102,24 @@ const DEFAULT_BACKEND_ROOTS = {
     migrations: "supabase/migrations",
     functions: "supabase/functions",
 } as const;
+const SAFE_FUNCTION_SLUG = /^[A-Za-z0-9_-]{1,128}$/;
 
 interface HostedCompatBackendRoots {
     migrations: string;
     functions: string;
+}
+
+export interface HostedCompatBackendFunction {
+    slug: string;
+    entrypoint: string;
+    verifyJwt?: boolean;
+}
+
+export interface HostedCompatBackendSchedule {
+    name: string;
+    slug: string;
+    cron: string;
+    method: "GET" | "POST";
 }
 
 function normalizeBackendRoot(projectDir: string, value: unknown, field: string): string {
@@ -122,42 +141,110 @@ function normalizeBackendRoot(projectDir: string, value: unknown, field: string)
     return normalized === "" ? "." : normalized;
 }
 
-type BackendRootStatus = "ok" | "missing" | "unsafe";
+type BackendPathStatus = "ok" | "missing" | "unsafe";
 
-async function inspectBackendRoot(projectDir: string, root: string): Promise<BackendRootStatus> {
-    const segments = root === "." ? [] : root.split("/").filter((part) => part !== "" && part !== ".");
+async function inspectBackendPath(
+    projectDir: string,
+    path: string,
+    expected: "file" | "directory",
+): Promise<BackendPathStatus> {
+    const segments = path === "." ? [] : path.split("/").filter((part) => part !== "" && part !== ".");
     let current = projectDir;
-    for (const segment of segments) {
+    for (const [index, segment] of segments.entries()) {
         current = join(current, segment);
         const info = await lstat(current).catch(() => null);
         if (!info) return "missing";
         if (info.isSymbolicLink()) return "unsafe";
-        if (!info.isDirectory()) return "missing";
+        if (index < segments.length - 1 && !info.isDirectory()) return "missing";
+    }
+    if (segments.length > 0) {
+        const finalInfo = await lstat(current).catch(() => null);
+        if (!finalInfo || finalInfo.isSymbolicLink()) return "missing";
+        if (expected === "file" ? !finalInfo.isFile() : !finalInfo.isDirectory()) return "missing";
     }
     let projectRealPath: string;
-    let rootRealPath: string;
+    let pathRealPath: string;
     try {
-        [projectRealPath, rootRealPath] = await Promise.all([
+        [projectRealPath, pathRealPath] = await Promise.all([
             realpath(projectDir),
             realpath(current),
         ]);
     } catch {
         return "missing";
     }
-    const relativeRealPath = relative(projectRealPath, rootRealPath);
+    const relativeRealPath = relative(projectRealPath, pathRealPath);
     if (relativeRealPath === ".." || relativeRealPath.startsWith(`..${sep}`) || isAbsolute(relativeRealPath)) {
         return "unsafe";
     }
     return "ok";
 }
 
-async function resolveBackendRoots(projectDir: string): Promise<{
+function parseBackendFunctions(projectDir: string, value: unknown): HostedCompatBackendFunction[] {
+    if (!Array.isArray(value) || value.length > 128) {
+        throw new Error("backend.functions must contain 0-128 entries");
+    }
+    const slugs = new Set<string>();
+    return value.map((candidate, index) => {
+        if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+            throw new Error(`backend.functions[${index}] must be an object`);
+        }
+        const entry = candidate as Record<string, unknown>;
+        if (typeof entry["slug"] !== "string" || !SAFE_FUNCTION_SLUG.test(entry["slug"])) {
+            throw new Error(`backend.functions[${index}].slug is invalid`);
+        }
+        const slug = entry["slug"];
+        if (slugs.has(slug)) throw new Error(`backend.functions contains a duplicate slug: ${slug}`);
+        slugs.add(slug);
+        const entrypoint = normalizeBackendRoot(projectDir, entry["entrypoint"], `backend.functions[${index}].entrypoint`);
+        if (entry["verifyJwt"] !== undefined && typeof entry["verifyJwt"] !== "boolean") {
+            throw new Error(`backend.functions[${index}].verifyJwt must be boolean`);
+        }
+        return {
+            slug,
+            entrypoint,
+            ...(entry["verifyJwt"] === undefined ? {} : { verifyJwt: entry["verifyJwt"] as boolean }),
+        };
+    });
+}
+
+function parseBackendSchedules(value: unknown, functionSlugs: ReadonlySet<string>): HostedCompatBackendSchedule[] {
+    if (!Array.isArray(value) || value.length > 128) {
+        throw new Error("backend.schedules must be an array");
+    }
+    const slugs = new Set<string>();
+    return value.map((candidate, index) => {
+        if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+            throw new Error(`backend.schedules[${index}] must be an object`);
+        }
+        const entry = candidate as Record<string, unknown>;
+        const name = typeof entry["name"] === "string" ? entry["name"].trim() : "";
+        const slug = typeof entry["slug"] === "string" ? entry["slug"].trim() : "";
+        const cron = typeof entry["cron"] === "string" ? entry["cron"].trim() : "";
+        const method = entry["method"];
+        if (!name || !SAFE_FUNCTION_SLUG.test(slug) || !functionSlugs.has(slug)) {
+            throw new Error(`backend.schedules[${index}] has an invalid name or function slug`);
+        }
+        if (slugs.has(slug)) throw new Error(`backend.schedules contains a duplicate slug: ${slug}`);
+        slugs.add(slug);
+        if (!validScheduledFunctionCron(cron)) throw new Error(`backend.schedules[${index}].cron must be a valid five-field cron expression`);
+        if (method !== "GET" && method !== "POST") throw new Error(`backend.schedules[${index}].method must be GET or POST`);
+        return { name, slug, cron, method };
+    });
+}
+
+async function resolveBackendConfig(projectDir: string): Promise<{
     roots: HostedCompatBackendRoots;
+    functionEntries: HostedCompatBackendFunction[] | null;
+    schedules: HostedCompatBackendSchedule[];
+    schedulesManaged: boolean;
     findings: PreflightFinding[];
 }> {
     const findings: PreflightFinding[] = [];
     const roots: HostedCompatBackendRoots = { ...DEFAULT_BACKEND_ROOTS };
     const configuredRoots: Array<{ label: "migrations" | "functions"; root: string }> = [];
+    let functionEntries: HostedCompatBackendFunction[] | null = null;
+    let schedules: HostedCompatBackendSchedule[] = [];
+    let schedulesManaged = false;
     const configFile = findProjectConfigFile(projectDir);
     if (configFile) {
         const raw = await safeReadText(configFile);
@@ -178,20 +265,34 @@ async function resolveBackendRoots(projectDir: string): Promise<{
                         roots.functions = normalizeBackendRoot(projectDir, backendRecord["functionsRoot"], "backend.functionsRoot");
                         configuredRoots.push({ label: "functions", root: roots.functions });
                     }
+                    if (backendRecord["functions"] !== undefined) {
+                        functionEntries = parseBackendFunctions(projectDir, backendRecord["functions"]);
+                    }
+                    if (backendRecord["schedules"] !== undefined) {
+                        schedulesManaged = true;
+                        if (!functionEntries) {
+                            throw new Error("backend.schedules requires backend.functions to declare the managed function set");
+                        }
+                        schedules = parseBackendSchedules(
+                            backendRecord["schedules"],
+                            new Set(functionEntries.map((entry) => entry.slug)),
+                        );
+                    }
                 }
             } catch (error) {
                 findings.push({
                     severity: "blocker",
-                    code: "backend_root_invalid",
+                    code: "backend_config_invalid",
                     file: relative(projectDir, configFile).replaceAll("\\", "/"),
-                    message: error instanceof Error ? error.message : "backend roots are invalid",
-                    hint: "Use relative backend.migrationsRoot and backend.functionsRoot paths inside the project directory.",
+                    message: error instanceof Error ? error.message : "backend configuration is invalid",
+                    hint: "Use relative backend roots and declare functions/schedules explicitly when overriding discovery.",
                 });
             }
         }
     }
     for (const { label, root } of configuredRoots) {
-        const status = await inspectBackendRoot(projectDir, root);
+        if (label === "functions" && functionEntries !== null) continue;
+        const status = await inspectBackendPath(projectDir, root, "directory");
         if (status === "ok") continue;
         findings.push({
             severity: "blocker",
@@ -205,7 +306,7 @@ async function resolveBackendRoots(projectDir: string): Promise<{
                 : "Use a real directory inside the project without symlinked path components.",
         });
     }
-    return { roots, findings };
+    return { roots, functionEntries, schedules, schedulesManaged, findings };
 }
 
 async function listMigrationFiles(projectDir: string, migrationsRoot: string): Promise<Array<{ name: string; relPath: string; sql: string }>> {
@@ -400,7 +501,7 @@ export async function runHostedCompatPreflight(options: {
     const findings: PreflightFinding[] = [];
     const fetchImpl = options.fetchFn ?? fetch;
 
-    const backend = await resolveBackendRoots(projectDir);
+    const backend = await resolveBackendConfig(projectDir);
     findings.push(...backend.findings);
 
     // 1. Migrations: RLS coverage + extension compatibility
@@ -517,7 +618,32 @@ export async function runHostedCompatPreflight(options: {
     }
 
     // 4. Edge Functions discovery & required secrets scan
-    const fnList = await listFunctionSlugs(projectDir, backend.roots.functions);
+    const fnList: Array<{ slug: string; files: string[] }> = [];
+    const functionEntries: HostedCompatBackendFunction[] = backend.functionEntries
+        ?? (await listFunctionSlugs(projectDir, backend.roots.functions)).map((discovered) => ({
+            slug: discovered.slug,
+            entrypoint: `${backend.roots.functions}/${discovered.slug}/index.ts`,
+        }));
+    if (backend.functionEntries) {
+        for (const entry of backend.functionEntries) {
+            const status = await inspectBackendPath(projectDir, entry.entrypoint, "file");
+            if (status !== "ok") {
+                findings.push({
+                    severity: "blocker",
+                    code: status === "missing" ? "backend_function_missing" : "backend_function_invalid",
+                    file: entry.entrypoint,
+                    message: status === "missing"
+                        ? `Configured backend function '${entry.slug}' entrypoint is not a real file: ${entry.entrypoint}`
+                        : `Configured backend function '${entry.slug}' entrypoint must not contain symlinks or resolve outside the project: ${entry.entrypoint}`,
+                    hint: "Fix backend.functions[].entrypoint in supacloud.json.",
+                });
+                continue;
+            }
+            fnList.push({ slug: entry.slug, files: [join(projectDir, entry.entrypoint)] });
+        }
+    } else {
+        fnList.push(...(await listFunctionSlugs(projectDir, backend.roots.functions)));
+    }
     const secretSet = new Set<string>();
     for (const fn of fnList) {
         for (const file of fn.files) {
@@ -596,6 +722,10 @@ export async function runHostedCompatPreflight(options: {
         discovered: {
             migrations: migrations.map((m) => m.name),
             functions: fnList.map((f) => f.slug),
+            functionEntries,
+            functionsManaged: backend.functionEntries !== null,
+            schedules: backend.schedules,
+            schedulesManaged: backend.schedulesManaged,
             backendRoots: backend.roots,
             hasFrontend: frontendInfo.hasFrontend,
             frontendRoot: frontendInfo.frontendRoot,
