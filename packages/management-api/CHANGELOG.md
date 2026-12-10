@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.153.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.153.0...management-api-v0.153.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **management-api:** probe Postrust readiness, not just its root path ([#3030](https://github.com/vibeunion/supacloud/issues/3030)) ([68c2756](https://github.com/vibeunion/supacloud/commit/68c27560a0b09b579b67b27fae388f9c2e077269))
+
 ## [0.153.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.152.0...management-api-v0.153.0) (2026-12-10)
 
 
