@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.43.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.3...edge-runtime-v0.43.0) (2026-12-10)
+
+
+### Features
+
+* **cli:** publish declared backend functions as one atomic release ([#3037](https://github.com/vibeunion/supacloud/issues/3037)) ([e569829](https://github.com/vibeunion/supacloud/commit/e5698291a9c988aa95c80d0d75685454871c34cb))
+
 ## [0.42.3](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.2...edge-runtime-v0.42.3) (2026-12-10)
 
 
