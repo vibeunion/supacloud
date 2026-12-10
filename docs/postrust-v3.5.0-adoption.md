@@ -61,7 +61,7 @@ apply the GraphQL type-name patch.
 | Source SHA256 | `0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9` |
 | Patch | `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` |
 | Patch id | `postrust-v3.5.0-null-rpc-plus-query` |
-| Patch SHA256 | `b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0` |
+| Patch SHA256 | `ccc712814e32b7514e5fe3b31a7017c8bd294c8d7ef376b930712c31df4d6db1` |
 | Rustc | 1.98.1 |
 | Package and features | `postrust-server` with `admin-ui,otel` |
 | Build script | `scripts/build_supacloud_postrust.sh` |
@@ -102,10 +102,33 @@ name. The patch sanitizes it to `pg_type__public_fa_cases`. The `pg_type__`
 prefix is reserved: a table whose generated type name would start with it gets a
 `t_` prefix instead, so the scalar cannot replace a table object type.
 
+### `sqlx` 0.9.1 connection pool and prepared-statement fixes
+
+Upstream Postrust v3.5.0 locks `sqlx` at `0.9.0`. `sqlx 0.9.1` fixes
+PostgreSQL pool and connection defects observed on long-running multi-tenant
+instances:
+
+- `transact-rs/sqlx#4289`: prevents `num_idle` underflow in pool release that
+  can wedge the maintenance loop in a CPU spin and starve `acquire()` callers
+  into `PoolTimedOut` while database connections remain idle.
+- `transact-rs/sqlx#4394`: rolls back a transaction cancelled during `BEGIN`
+  instead of returning an in-transaction session to the pool.
+- `transact-rs/sqlx#4375`: invalidates stale prepared statements after DDL
+  migrations (`cached plan must not change result type`).
+- `transact-rs/sqlx#4016` / `#4485`: fixes `PgListener::try_recv` and ignores
+  notifications on non-listening connections.
+
+The source-build path (`POSTRUST_VERSION=v3.5.0`, Compose, Podman, and CI)
+includes this fix now via `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch`.
+The standalone diff is also tracked at `docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch`
+for cutting the next temporary layer (`v3.5.0+supacloud.2`); the already-published
+`v3.5.0+supacloud.1` temporary layer predates this patch.
+
 The upstream proposals are
 [postrust/postrust#79](https://github.com/postrust/postrust/pull/79),
-[#80](https://github.com/postrust/postrust/pull/80) and
-[#84](https://github.com/postrust/postrust/pull/84).
+[#80](https://github.com/postrust/postrust/pull/80),
+[#84](https://github.com/postrust/postrust/pull/84), and
+[#85](https://github.com/postrust/postrust/pull/85).
 
 ## Temporary patched artifact
 
