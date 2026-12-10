@@ -110,6 +110,15 @@
         }
       }
     },
+    "backend": {
+      "type": "object",
+      "description": "Backend source roots for ship/preview discovery. Paths are relative to the project directory and must stay inside it.",
+      "additionalProperties": false,
+      "properties": {
+        "migrationsRoot": { "type": "string", "minLength": 1 },
+        "functionsRoot": { "type": "string", "minLength": 1 }
+      }
+    },
     "application": {
       "type": "object",
       "description": "Compiled application delivery binding.",

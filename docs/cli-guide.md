@@ -335,6 +335,26 @@ credentials and sensitive names such as tokens, passwords, database URLs, and
 private keys. Runtime secrets use the separate Secrets API and are never copied
 into a static frontend build.
 
+`ship`/`preview` can discover a backend outside the conventional
+`supabase/migrations` and `supabase/functions` directories. Declare both roots
+in `supacloud.json`; paths must be relative to the project directory, must not
+escape it, and must resolve to real directories without symlinked path
+components:
+
+```json
+{
+  "backend": {
+    "migrationsRoot": "supacloud/fa/migrations",
+    "functionsRoot": "supacloud/fa/functions"
+  }
+}
+```
+
+`supacloud ship preflight --format json` is the read-only plan. It prints the
+resolved roots and discovered migrations/functions without making a remote
+write. Missing or escaping configured roots fail closed. This does not change
+the separate Application (`deploy --backend`) contract.
+
 ```bash
 # Upgrade before migrating an old deployment script.
 npm install -g @supacloud/cli@latest

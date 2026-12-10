@@ -81,6 +81,7 @@ function formatPreflightReport(report: HostedCompatPreflightReport): string {
             : `❌ Hosted compatibility preflight failed (${report.blockers.length} blocker(s))`,
         `Project directory: ${report.projectDir}`,
         `Discovered: ${report.discovered.migrations.length} migration(s), ${report.discovered.functions.length} edge function(s), frontend=${report.discovered.hasFrontend ? "yes" : "no"}`,
+        `Backend roots: migrations=${report.discovered.backendRoots.migrations}, functions=${report.discovered.backendRoots.functions}`,
     ];
     if (report.blockers.length > 0) {
         lines.push("", "Blockers:");
@@ -247,7 +248,7 @@ async function runGraduationPipeline(input: {
         const migRes = await input.pushMigrations({
             action: "push_migrations",
             ref: input.targetRef,
-            dir: join(input.projectDir, "supabase", "migrations"),
+            dir: join(input.projectDir, input.preflight.discovered.backendRoots.migrations),
         });
         const migText = migRes.content.map((c) => c.text).join("\n");
         if (migRes.isError) {
@@ -271,7 +272,7 @@ async function runGraduationPipeline(input: {
             action: "deploy",
             ref: input.targetRef,
             slug,
-            path: join(input.projectDir, "supabase", "functions", slug),
+            path: join(input.projectDir, input.preflight.discovered.backendRoots.functions, slug),
             expected_active_version: expectation.expectedActiveVersion,
             expected_activation_id: expectation.expectedActivationId,
         });
