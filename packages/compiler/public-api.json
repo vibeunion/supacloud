@@ -456,7 +456,7 @@
     {
       "name": "DatabaseGovernanceOptions",
       "kind": "type",
-      "signature": "export interface DatabaseGovernanceOptions {\n    mode: \"off\" | \"check\" | \"enforce\";\n    ownership?: \"off\" | \"assist\" | \"enforce\";\n    projectRoot?: string;\n    moduleFile?: string;\n    databaseUrl?: string;\n    databaseUrlEnv?: string;\n    schemas?: string[];\n    rpcBoundary?: {\n        registry?: string;\n        catalog?: string;\n        legacy?: string;\n    };\n}"
+      "signature": "export interface DatabaseGovernanceOptions {\n    mode: \"off\" | \"check\" | \"enforce\";\n    ownership?: \"off\" | \"assist\" | \"enforce\";\n    projectRoot?: string;\n    moduleFile?: string;\n    databaseUrl?: string;\n    databaseUrlEnv?: string;\n    schemas?: string[];\n    catalogWarnings?: \"warn\" | \"error\";\n    rpcBoundary?: {\n        registry?: string;\n        catalog?: string;\n        legacy?: string;\n    };\n}"
     },
     {
       "name": "DataCatalogConfig",

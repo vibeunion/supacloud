@@ -917,6 +917,12 @@ export interface DatabaseGovernanceOptions {
   databaseUrlEnv?: string;
   /** Schemas included in the live Catalog query. */
   schemas?: string[];
+  /**
+   * Override how `database-catalog-*` drift warnings behave under `strict` mode.
+   * `"warn"` keeps catalog drift warnings non-blocking even when `strict: true`;
+   * `"error"` escalates them even when `strict: false`. Omitted follows `strict`.
+   */
+  catalogWarnings?: "warn" | "error";
   /** Optional offline gate connecting named RPC capabilities to maintained artifacts. */
   rpcBoundary?: {
     /** JSON registry produced by application or database code generation. */

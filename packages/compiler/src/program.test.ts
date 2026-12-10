@@ -247,6 +247,11 @@ const { execute } = command;`]]),
     const diagnostics = await scanCommandBoundaries(source, "command.ts", program.getTypeChecker(),
       [{ declaration, name: "write" }], new Map());
     expect(diagnostics.map(item => item.code)).toEqual(["command-executor-bypass", "command-executor-bypass"]);
+
+    // rpcGoverned commands allow direct execute() calls while still rejecting method extraction.
+    const governedDiagnostics = await scanCommandBoundaries(source, "command.ts", program.getTypeChecker(),
+      [{ declaration, name: "write", rpcGoverned: true }], new Map());
+    expect(governedDiagnostics.map(item => item.code)).toEqual(["command-executor-bypass"]);
   });
 
   test("does not evict active retained sessions when compiling 3 projects concurrently", async () => {

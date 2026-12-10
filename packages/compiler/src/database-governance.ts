@@ -17,7 +17,8 @@ export function assertDatabaseGovernance(value: unknown): asserts value is Datab
   if ((entry["mode"] !== "off" && entry["mode"] !== "check" && entry["mode"] !== "enforce")
     || (entry["ownership"] !== undefined && entry["ownership"] !== "off"
       && entry["ownership"] !== "assist" && entry["ownership"] !== "enforce")
-    || Object.keys(entry).some(key => !["mode", "ownership", "projectRoot", "moduleFile", "databaseUrl", "databaseUrlEnv", "schemas", "rpcBoundary"].includes(key))
+    || (entry["catalogWarnings"] !== undefined && entry["catalogWarnings"] !== "warn" && entry["catalogWarnings"] !== "error")
+    || Object.keys(entry).some(key => !["mode", "ownership", "catalogWarnings", "projectRoot", "moduleFile", "databaseUrl", "databaseUrlEnv", "schemas", "rpcBoundary"].includes(key))
     || ["projectRoot", "moduleFile", "databaseUrl", "databaseUrlEnv"].some(key =>
       entry[key] !== undefined && (typeof entry[key] !== "string" || !entry[key].trim()))
     || (entry["databaseUrlEnv"] !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(entry["databaseUrlEnv"])))
