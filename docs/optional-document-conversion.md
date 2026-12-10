@@ -1,5 +1,8 @@
 # Optional Collabora Document Conversion
 
+For the console's optional high-fidelity DOCX preview path, see
+[`optional-document-preview.md`](./optional-document-preview.md).
+
 ## Scope And Acceptance
 
 Applications need reusable, project-scoped DOCX/XLSX to PDF conversion without

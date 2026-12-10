@@ -14,3 +14,13 @@ describe("storage breadcrumb", () => {
     expect(source).toContain("title={bucket.name}");
   });
 });
+
+describe("storage file preview", () => {
+  test("opens the in-app preview modal instead of a new browser tab", () => {
+    expect(source).toContain('import FilePreviewModal from "$lib/components/FilePreviewModal.svelte"');
+    expect(source).toContain("previewTarget = file");
+    expect(source).toContain("previewUrl: filePreviewUrl(previewTarget.name)");
+    expect(source).toContain("<FilePreviewModal");
+    expect(source).not.toContain('window.open(fileContentUrl(fileName)');
+  });
+});
