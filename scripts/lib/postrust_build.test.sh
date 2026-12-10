@@ -60,9 +60,28 @@ grep -Fq 'if v.is_null()' "${src}/crates/postrust-core/src/plan/call_plan.rs"
 grep -Fq 'NULL::' "${src}/crates/postrust-core/src/query/builder.rs"
 grep -Fq "value.replace('+', \" \")" "${src}/crates/postrust-core/src/api_request/query_params.rs"
 grep -Fq 'test_parse_select_decodes_plus_as_space' "${src}/crates/postrust-core/src/api_request/query_params.rs"
+grep -Fq 'sqlx = { version = "0.9.1"' "${src}/Cargo.toml"
+awk '/^name = "sqlx"$/{getline; if ($0 == "version = \"0.9.1\"") found=1} END{exit !found}' "${src}/Cargo.lock"
+if awk '/^name = "sqlx"$/{getline; if ($0 == "version = \"0.9.0\"") found=1} END{exit !found}' "${src}/Cargo.lock"; then
+    echo "patched Cargo.lock still pins sqlx 0.9.0" >&2
+    exit 1
+fi
 if grep -Fq 'serde_json::Value::Null => String::new()' "${src}/crates/postrust-core/src/plan/call_plan.rs"; then
     echo "patched call_plan.rs still maps JSON null to an empty string" >&2
     exit 1
 fi
+
+# Verify the standalone sqlx 0.9.1 patch composes cleanly on top of the
+# temporary-fixes patch for the next v3.5.0+supacloud.2 layer release.
+sqlx_patch="${SCRIPT_DIR}/../../docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch"
+temp_patch="${SCRIPT_DIR}/../../docs/patches/postrust-v3.5.0-temporary-fixes.patch"
+[[ -f "$sqlx_patch" && -f "$temp_patch" ]]
+work_temp=$(mktemp -d)
+trap 'rm -rf "$work" "$work_temp"' EXIT
+tar -xzf "$archive" -C "$work_temp"
+src_temp="${work_temp}/postrust-${SUPACLOUD_POSTRUST_UPSTREAM_VERSION#v}"
+patch -p1 --forward --batch -d "$src_temp" -i "$temp_patch" >/dev/null
+patch -p1 --forward --batch -d "$src_temp" -i "$sqlx_patch" >/dev/null
+awk '/^name = "sqlx"$/{getline; if ($0 == "version = \"0.9.1\"") found=1} END{exit !found}' "${src_temp}/Cargo.lock"
 
 echo "Postrust null-RPC patch applies to pinned v3.5.0 source"

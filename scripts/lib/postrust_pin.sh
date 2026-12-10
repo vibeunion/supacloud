@@ -3,8 +3,8 @@
 # Pinned inputs for Postrust v3.5.0.
 # The official image is not installed. The host installer and tenant runtime
 # default to the published temporary layer below.
-# POSTRUST_VERSION=v3.5.0 builds the source archive with the null-RPC and
-# form-encoded query-string compatibility patch using rustc 1.98.1.
+# POSTRUST_VERSION=v3.5.0 builds the source archive with the null-RPC,
+# form-encoded query-string, and sqlx 0.9.1 compatibility patch using rustc 1.98.1.
 # The previous v3.4.0 temporary layer is an explicit rollback artifact.
 # Docs: docs/postrust-v3.5.0-adoption.md
 
@@ -12,7 +12,7 @@ SUPACLOUD_POSTRUST_UPSTREAM_VERSION="v3.5.0"
 SUPACLOUD_POSTRUST_SOURCE_URL="https://github.com/postrust/postrust/archive/refs/tags/v3.5.0.tar.gz"
 SUPACLOUD_POSTRUST_SOURCE_SHA256="0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9"
 SUPACLOUD_POSTRUST_PATCH_ID="postrust-v3.5.0-null-rpc-plus-query"
-SUPACLOUD_POSTRUST_PATCH_SHA256="b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0"
+SUPACLOUD_POSTRUST_PATCH_SHA256="ccc712814e32b7514e5fe3b31a7017c8bd294c8d7ef376b930712c31df4d6db1"
 SUPACLOUD_POSTRUST_RUSTC_VERSION="1.98.1"
 SUPACLOUD_POSTRUST_FEATURES="admin-ui,otel"
 SUPACLOUD_POSTRUST_RUST_DIST_SHA256_X86_64="24ba1338a2d35c5a3247936546429e163fa674d726102af18bdf624582c57aea"
