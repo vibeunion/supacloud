@@ -213,14 +213,14 @@ function parseReleaseStatus(payload: unknown, projectRef: string): FunctionRelea
     };
 }
 
-function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug: string): string {
+function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug: string, projectCwd: string): string {
     if (bundlesDir) {
         const bundleRoot = resolve(bundlesDir);
         const candidate = join(bundleRoot, `${slug}.js`);
         if (!existsSync(candidate)) throw new Error(`Prebuilt Function bundle is missing: ${candidate}`);
         return candidate;
     }
-    const projectRoot = process.cwd();
+    const projectRoot = projectCwd;
     const candidate = resolve(projectRoot, entrypoint);
     const relativePath = relative(projectRoot, candidate);
     if (!relativePath || relativePath.startsWith(`..${sep}`) || relativePath === "..") {
@@ -230,8 +230,8 @@ function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug:
     return candidate;
 }
 
-async function bundleSource(entrypoint: string, bundlesDir: string | undefined, slug: string): Promise<string> {
-    const sourcePath = stageCodePath(entrypoint, bundlesDir, slug);
+async function bundleSource(entrypoint: string, bundlesDir: string | undefined, slug: string, projectCwd: string): Promise<string> {
+    const sourcePath = stageCodePath(entrypoint, bundlesDir, slug, projectCwd);
     if (bundlesDir) return readFileSync(sourcePath, "utf8");
     const directory = mkdtempSync(join(tmpdir(), "supacloud-function-release-"));
     const output = join(directory, `${basename(sourcePath).replace(/\.[^.]+$/u, "") || "index"}.js`);
@@ -335,6 +335,7 @@ export async function deployFunctionManifest(
         : crypto.randomUUID();
     if (!validUuid(mutationId)) throw new Error("'--mutation-id' must be a UUIDv4");
     const entries = parseManifest(manifestPath);
+    const projectCwd = typeof args.cwd === "string" && args.cwd.trim() ? resolve(args.cwd.trim()) : process.cwd();
 
     const statusResponse = await http.get(projectPath(projectRef, "/function-releases"), { maxJsonBytes: 256 * 1024 });
     const status = parseReleaseStatus(statusResponse.data, projectRef);
@@ -355,7 +356,7 @@ export async function deployFunctionManifest(
                 project_ref: projectRef, mutation_id: mutationId, slug: entry.slug,
             });
         }
-        const code = await bundleSource(entry.entrypoint, bundlesDir, entry.slug);
+        const code = await bundleSource(entry.entrypoint, bundlesDir, entry.slug, projectCwd);
         const stageResponse = await http.postReleaseMutation(
             projectPath(projectRef, `/functions/${encodeURIComponent(entry.slug)}/stage`),
             { code, config: stageConfig(entry) },
