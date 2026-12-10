@@ -9,6 +9,8 @@
   import { createMutation } from "@tanstack/svelte-query";
   import { useList } from "$lib/admin/unsafe";
   import type { BaseRecord } from "@svadmin/core";
+  import FilePreviewModal from "$lib/components/FilePreviewModal.svelte";
+  import type { PreviewFile } from "$lib/components/file-preview.types";
 
   interface Bucket extends BaseRecord {
     id?: string;
@@ -32,6 +34,8 @@
   let newBucketPublic = $state(false);
   let newBucketFileLimit = $state("50");
   let bucketMsg = $state<string | null>(null);
+  let previewOpen = $state(false);
+  let previewTarget = $state<StorageFile | null>(null);
 
   const projectRef = $derived(page.params.ref!);
 
@@ -47,7 +51,7 @@
   });
 
   const filesQuery = useList<StorageFile>({
-    get resource() { return selectedBucketId ? `v1/storage/${projectRef}/buckets/${selectedBucketId}/files` : ""; },
+    get resource() { return `v1/storage/${projectRef}/buckets/${selectedBucketId ?? "pending"}/files`; },
     get queryOptions() { return { enabled: !!selectedBucketId }; }
   });
   const files = $derived(Array.isArray(filesQuery.data?.data) ? filesQuery.data.data : []);
@@ -76,6 +80,19 @@
     const bucketId = encodeURIComponent(selectedBucketId!);
     return `/v1/storage/${encodeURIComponent(projectRef)}/buckets/${bucketId}/files/public-url?path=${encodeURIComponent(fileName)}`;
   }
+
+  function filePreviewUrl(fileName: string): string {
+    const bucketId = encodeURIComponent(selectedBucketId!);
+    return `/v1/storage/${encodeURIComponent(projectRef)}/buckets/${bucketId}/files/preview?path=${encodeURIComponent(fileName)}`;
+  }
+
+  const previewFileData = $derived<PreviewFile | null>(previewTarget ? {
+    name: previewTarget.name,
+    type: previewTarget.type,
+    size: previewTarget.size,
+    contentUrl: fileContentUrl(previewTarget.name),
+    previewUrl: filePreviewUrl(previewTarget.name),
+  } : null);
 
   const createBucketMutation = createMutation(() => ({
     mutationFn: async () => {
@@ -239,8 +256,9 @@
     },
   }));
 
-  function previewFile(fileName: string) {
-    window.open(fileContentUrl(fileName), "_blank", "noopener,noreferrer");
+  function previewFile(file: StorageFile) {
+    previewTarget = file;
+    previewOpen = true;
   }
 
 </script>
@@ -393,7 +411,7 @@
                         <div class="w-8 h-8 rounded flex items-center justify-center bg-brand/5 text-brand">
                           <Folder size={16} />
                         </div>
-                        <button onclick={() => previewFile(file.name)} class="font-medium group-hover:text-brand transition-colors text-left">
+                        <button onclick={() => previewFile(file)} class="font-medium group-hover:text-brand transition-colors text-left">
                           {file.name}
                         </button>
                       </div>
@@ -405,7 +423,7 @@
                     <td class="px-6 py-4 text-muted-foreground tabular-nums">{new Date(String(file.updated)).toLocaleString()}</td>
                     <td class="px-6 py-4 text-right">
                       <div class="flex items-center justify-end gap-1 text-muted-foreground">
-                        <button onclick={() => previewFile(file.name)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.preview_file")}>
+                        <button onclick={() => previewFile(file)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.preview_file")}>
                           <Eye size={15} />
                         </button>
                         <button onclick={() => downloadMutation.mutate(file.name)} class="p-1.5 hover:bg-muted hover:text-foreground rounded" title={$t("Storage.download_file")}>
@@ -435,4 +453,10 @@
       </div>
     </main>
   </div>
+
+  <FilePreviewModal
+    bind:open={previewOpen}
+    file={previewFileData}
+    onDownload={(target: PreviewFile) => downloadMutation.mutate(target.name)}
+  />
 </div>

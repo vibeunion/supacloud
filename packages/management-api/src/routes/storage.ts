@@ -45,9 +45,12 @@ import {
 import { matchesIfNoneMatch, recordMediaTransformMetric, transformResultCache } from "../services/transform-cache.service";
 import { storagePostprocessService } from "../services/storage-postprocess.service";
 import { resolveDownloadContentType } from "./storage-compat.helpers";
+import { getDocumentPreviewConverter, isDocxObjectPath } from "../services/document-preview.service";
+import { AppError } from "../utils/errors";
 
 const ErrorResponse = t.Object({ message: t.String() });
 const SuccessResponse = t.Object({ success: t.Boolean(), message: t.String() });
+const MAX_PREVIEW_SOURCE_BYTES = 64 * 1024 * 1024;
 const StorageProjectRef = t.String({ pattern: STORAGE_PROJECT_REF_PATTERN_SOURCE });
 const StorageBucketId = t.String({ pattern: STORAGE_BUCKET_ID_PATTERN_SOURCE });
 const StorageBucketRevision = t.String({ pattern: STORAGE_BUCKET_REVISION_PATTERN_SOURCE });
@@ -692,6 +695,73 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
         const response = await StorageService.getDownloadResponse(params.ref, params.name, objectPath);
         if (!response) return status(404, { message: "File not found", code: "404" });
         return response;
+    })
+    .post('/:ref/buckets/:name/files/preview', {
+        query: t.Object({ path: t.String() }),
+        detail: { tags: ["storage"], summary: "Convert a DOCX storage file to PDF for high-fidelity preview" },
+    }, async ({ params, query, request, set }) => {
+        const authError = await requireProjectOrAdminAuth(request, params.ref);
+        if (authError) return status(authError.status as 401 | 403, { message: authError.body.error, code: String(authError.status) });
+
+        const objectPath = normalizeObjectPath(query.path);
+        if (!objectPath) return status(400, { message: "Invalid object path", code: "400" });
+        if (!isDocxObjectPath(objectPath)) {
+            return status(415, { message: "High-fidelity preview supports DOCX files only", code: "415" });
+        }
+
+        const converter = getDocumentPreviewConverter();
+        if (!converter.enabled) {
+            return status(501, { message: "Document preview engine is not configured", code: "DOCUMENT_PREVIEW_UNAVAILABLE" });
+        }
+
+        const response = await StorageService.getDownloadResponse(params.ref, params.name, objectPath);
+        if (!response) return status(404, { message: "File not found", code: "404" });
+
+        const declaredLength = Number(response.headers.get("content-length") || "");
+        if (Number.isFinite(declaredLength) && declaredLength > MAX_PREVIEW_SOURCE_BYTES) {
+            await response.body?.cancel().catch(() => undefined);
+            return status(413, { message: "Document exceeds the preview size limit", code: "413" });
+        }
+
+        let bytes: ArrayBuffer;
+        try {
+            bytes = await response.arrayBuffer();
+        } catch {
+            return status(502, { message: "Could not read the stored document", code: "502" });
+        }
+        if (bytes.byteLength === 0) {
+            return status(400, { message: "Document is empty", code: "400" });
+        }
+        if (bytes.byteLength > MAX_PREVIEW_SOURCE_BYTES) {
+            return status(413, { message: "Document exceeds the preview size limit", code: "413" });
+        }
+
+        try {
+            const result = await converter.convertDocx(new Uint8Array(bytes), request.signal);
+            const downloadName = `${objectPath.split("/").pop()?.replace(/\.docx$/i, "") || "document"}.pdf`;
+            set.headers["Content-Type"] = "application/pdf";
+            set.headers["Content-Disposition"] = `inline; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
+            set.headers["Cache-Control"] = "private, no-store";
+            set.headers["X-Document-Preview-Engine"] = result.engine;
+            const body = result.bytes.buffer.slice(
+                result.bytes.byteOffset,
+                result.bytes.byteOffset + result.bytes.byteLength,
+            ) as ArrayBuffer;
+            return new Response(body, { headers: set.headers as unknown as HeadersInit });
+        } catch (error) {
+            if (error instanceof AppError) {
+                return status(error.statusCode as 400 | 413 | 422 | 500 | 501 | 502 | 503, {
+                    message: error.message,
+                    code: error.code ?? String(error.statusCode),
+                });
+            }
+            logger.error("Document preview conversion failed", {
+                ref: params.ref,
+                bucket: params.name,
+                error: error instanceof Error ? error.message : String(error),
+            });
+            return status(500, { message: "Document preview conversion failed", code: "500" });
+        }
     })
     .delete('/:ref/buckets/:name/files/content', {
         query: t.Object({ path: t.String() }),

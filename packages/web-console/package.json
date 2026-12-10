@@ -46,6 +46,9 @@
     "vue": "^3.5.47"
   },
   "dependencies": {
+    "@embedpdf/engine": "3.6.0",
+    "@embedpdf/svelte": "3.6.0",
+    "@embedpdf/viewer-svelte": "3.6.0",
     "@supacloud/delivery": "file:../delivery",
     "@svadmin/ai-elements": "0.15.10",
     "@svadmin/core": "^0.85.0",
@@ -53,6 +56,7 @@
     "@svadmin/sveltekit": "0.13.42",
     "@svadmin/ui": "0.142.0",
     "@tanstack/svelte-query": "^6.4.7",
+    "docx-preview": "0.4.1",
     "lucide-svelte": "^1.0.1",
     "monaco-editor": "^0.58.0",
     "qrcode": "^1.5.4",
