@@ -340,6 +340,7 @@ test("preview up deploys managed backend functions as one atomic release", async
 
     const fnCalls: Array<Record<string, unknown>> = [];
     const scheduleCalls: Array<Record<string, unknown>> = [];
+    let failScheduleUpdate = false;
     const schedules = [
         {
             id: "11111111-1111-4111-8111-111111111111",
@@ -382,6 +383,9 @@ test("preview up deploys managed backend functions as one atomic release", async
                 };
             }
             if (args.action === "update") {
+                if (failScheduleUpdate) {
+                    return { isError: true, content: [{ type: "text", text: "revision conflict" }] };
+                }
                 return {
                     content: [{
                         type: "text",
@@ -423,6 +427,27 @@ test("preview up deploys managed backend functions as one atomic release", async
         body_file: expect.any(String),
         header_env: "{}",
     });
+
+    const config = JSON.parse(readFileSync(join(dir, "supacloud.json"), "utf8"));
+    config.backend.schedules = [];
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify(config));
+    scheduleCalls.length = 0;
+    const cleared = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(cleared.isError).not.toBe(true);
+    const clearedReceipt = JSON.parse(cleared.content[0]!.text) as { schedules: { deleted: string[] } };
+    expect(clearedReceipt.schedules.deleted).toEqual(["api"]);
+    expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "delete"]);
+
+    config.backend.schedules = [{ name: "API cron", slug: "api", cron: "0 * * * *", method: "POST" }];
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify(config));
+    failScheduleUpdate = true;
+    scheduleCalls.length = 0;
+    const failure = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" })
+        .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain('"phase":"update"');
+    expect((failure as Error).message).toContain('"slug":"api"');
+    expect((failure as Error).message).toContain('"updated":[]');
 });
 
 test("preview up publishes an explicitly empty managed Function set", async () => {

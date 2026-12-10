@@ -266,71 +266,107 @@ function observedSchedule(candidate: unknown): ObservedSchedule | null {
     };
 }
 
+interface ScheduleConvergenceReceipt {
+    ok: boolean;
+    created: string[];
+    updated: string[];
+    deleted: string[];
+    phase: "list" | "create" | "update" | "delete";
+    slug?: string;
+    error?: string;
+}
+
+class ScheduleConvergenceError extends Error {
+    constructor(readonly receipt: ScheduleConvergenceReceipt) {
+        super(`Schedule convergence failed during ${receipt.phase}${receipt.slug ? ` '${receipt.slug}'` : ""}: ${receipt.error ?? "unknown error"}; receipt=${JSON.stringify(receipt)}`);
+        this.name = "ScheduleConvergenceError";
+    }
+}
+
 async function convergeBackendSchedules(input: {
     targetRef: string;
     desired: HostedCompatPreflightReport["discovered"]["schedules"];
     applySchedule: ToolInvocation;
-}): Promise<{ ok: boolean; created: string[]; updated: string[]; deleted: string[] }> {
-    const listed = await input.applySchedule({ action: "list", ref: input.targetRef });
-    const payload = parseScheduleResponse(listed, "list");
-    if (!Array.isArray(payload.schedules)) throw new Error("Schedule list response is missing schedules");
-    const observed = payload.schedules.map(observedSchedule);
-    if (observed.some((schedule) => schedule === null)) throw new Error("Schedule list response contains an invalid schedule");
-    const actual = new Map((observed as ObservedSchedule[]).map((schedule) => [schedule.slug, schedule]));
-    const desired = new Map(input.desired.map((schedule) => [schedule.slug, schedule]));
-    const directory = await mkdtemp(join(tmpdir(), "supacloud-ship-schedules-"));
-    const emptyBody = join(directory, "empty.json");
-    await writeFile(emptyBody, "{}", { flag: "wx", mode: 0o600 });
+}): Promise<ScheduleConvergenceReceipt> {
     const created: string[] = [];
     const updated: string[] = [];
     const deleted: string[] = [];
+    let phase: ScheduleConvergenceReceipt["phase"] = "list";
+    let slug: string | undefined;
     try {
-        for (const [slug, schedule] of desired) {
-            const current = actual.get(slug);
-            if (!current) {
+        const listed = await input.applySchedule({ action: "list", ref: input.targetRef });
+        const payload = parseScheduleResponse(listed, "list");
+        if (!Array.isArray(payload.schedules)) throw new Error("Schedule list response is missing schedules");
+        const observed = payload.schedules.map(observedSchedule);
+        if (observed.some((schedule) => schedule === null)) throw new Error("Schedule list response contains an invalid schedule");
+        const actual = new Map((observed as ObservedSchedule[]).map((schedule) => [schedule.slug, schedule]));
+        const desired = new Map(input.desired.map((schedule) => [schedule.slug, schedule]));
+        const directory = await mkdtemp(join(tmpdir(), "supacloud-ship-schedules-"));
+        const emptyBody = join(directory, "empty.json");
+        await writeFile(emptyBody, "{}", { flag: "wx", mode: 0o600 });
+        try {
+            for (const [desiredSlug, schedule] of desired) {
+                slug = desiredSlug;
+                const current = actual.get(desiredSlug);
+                if (!current) {
+                    phase = "create";
+                    parseScheduleResponse(await input.applySchedule({
+                        action: "create",
+                        ref: input.targetRef,
+                        name: schedule.name,
+                        slug: schedule.slug,
+                        cron: schedule.cron,
+                        method: schedule.method,
+                    }), `create ${desiredSlug}`);
+                    created.push(desiredSlug);
+                    continue;
+                }
+                const drift = current.name !== schedule.name || current.cron !== schedule.cron
+                    || current.method !== schedule.method || !current.enabled
+                    || !current.body_empty || current.header_names.length > 0;
+                if (!drift) continue;
+                phase = "update";
                 parseScheduleResponse(await input.applySchedule({
-                    action: "create",
+                    action: "update",
                     ref: input.targetRef,
+                    schedule_id: current.id,
+                    expected_updated_at: current.updated_at,
                     name: schedule.name,
-                    slug: schedule.slug,
                     cron: schedule.cron,
                     method: schedule.method,
-                }), `create ${slug}`);
-                created.push(slug);
-                continue;
+                    enabled: true,
+                    ...(!current.body_empty ? { body_file: emptyBody } : {}),
+                    ...(current.header_names.length > 0 ? { header_env: "{}" } : {}),
+                }), `update ${desiredSlug}`);
+                updated.push(desiredSlug);
             }
-            const drift = current.name !== schedule.name || current.cron !== schedule.cron
-                || current.method !== schedule.method || !current.enabled
-                || !current.body_empty || current.header_names.length > 0;
-            if (!drift) continue;
-            parseScheduleResponse(await input.applySchedule({
-                action: "update",
-                ref: input.targetRef,
-                schedule_id: current.id,
-                expected_updated_at: current.updated_at,
-                name: schedule.name,
-                cron: schedule.cron,
-                method: schedule.method,
-                enabled: true,
-                ...(!current.body_empty ? { body_file: emptyBody } : {}),
-                ...(current.header_names.length > 0 ? { header_env: "{}" } : {}),
-            }), `update ${slug}`);
-            updated.push(slug);
+            for (const [actualSlug, current] of actual) {
+                if (desired.has(actualSlug)) continue;
+                phase = "delete";
+                slug = actualSlug;
+                parseScheduleResponse(await input.applySchedule({
+                    action: "delete",
+                    ref: input.targetRef,
+                    schedule_id: current.id,
+                    expected_updated_at: current.updated_at,
+                }), `delete ${actualSlug}`);
+                deleted.push(actualSlug);
+            }
+        } finally {
+            await rm(directory, { recursive: true, force: true });
         }
-        for (const [slug, current] of actual) {
-            if (desired.has(slug)) continue;
-            parseScheduleResponse(await input.applySchedule({
-                action: "delete",
-                ref: input.targetRef,
-                schedule_id: current.id,
-                expected_updated_at: current.updated_at,
-            }), `delete ${slug}`);
-            deleted.push(slug);
-        }
-    } finally {
-        await rm(directory, { recursive: true, force: true });
+        return { ok: true, created, updated, deleted, phase };
+    } catch (error) {
+        throw new ScheduleConvergenceError({
+            ok: false,
+            created,
+            updated,
+            deleted,
+            phase,
+            ...(slug ? { slug } : {}),
+            error: error instanceof Error ? error.message : String(error),
+        });
     }
-    return { ok: true, created, updated, deleted };
 }
 
 async function runGraduationPipeline(input: {
@@ -442,7 +478,7 @@ async function runGraduationPipeline(input: {
 
     // 3. Converge declared schedules after the Function release is active.
     let scheduleStatus: { ok: boolean; created: string[]; updated: string[]; deleted: string[] } | null = null;
-    if (input.preflight.discovered.schedules.length > 0) {
+    if (input.preflight.discovered.schedulesManaged) {
         if (!input.applySchedule) {
             throw new Error("Scheduled Function handler is unavailable in this CLI context");
         }
