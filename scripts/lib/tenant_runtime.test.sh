@@ -13,7 +13,7 @@ grep -Fq 'postrust_pin.sh' "$RUNTIME_SCRIPT"
 grep -Fq '647e3f3d649f96adca20db8d8b774167d8b4129d186dfa76839e6ed8866c457e' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'e9e721400159b4e2cce78a860b2989cb67b3eb3628a232a57a0bd8a0072be79e' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq '2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722' "${SCRIPT_DIR}/postrust_pin.sh"
-grep -Fq 'b6fc50a592ede5071484e5e83a5ad1b59134724dcd2d91f71bf60b5b8bc983a6' "${SCRIPT_DIR}/postrust_pin.sh"
+grep -Fq 'b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0' "${SCRIPT_DIR}/postrust_pin.sh"
 grep -Fq 'postrust-v3.4.0-null-rpc-args' "${SCRIPT_DIR}/postrust_pin.sh"
 if grep -Fq 'POSTRUST_X86_64_SHA256="f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b206ee715e3864f5f169b7a"' "$RUNTIME_SCRIPT"; then
     echo "tenant runtime still pins the unpatched official Postrust binary" >&2

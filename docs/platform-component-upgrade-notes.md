@@ -144,7 +144,11 @@ The REST process is [Postrust v3.4.0](https://github.com/postrust/postrust/relea
 
 ## 2026-11-25 JSON null RPC arguments
 
-`POSTRUST_VERSION=v3.4.0`, Compose, Podman, and CI apply `docs/patches/postrust-v3.4.0-null-rpc-args.patch` to the pinned v3.4.0 source archive (SHA256 `2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722`) with rustc 1.98.1. The patch SHA256 is `b6fc50a592ede5071484e5e83a5ad1b59134724dcd2d91f71bf60b5b8bc983a6`. The official layer member `f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b206ee715e3864f5f169b7a` binds JSON `null` named RPC arguments as empty strings and is refused. That source-build records the built binary beside the install (`postrust.postrust-version` and `postrust.postrust-patch`). It does not download the official image.
+`POSTRUST_VERSION=v3.4.0`, Compose, Podman, and CI apply `docs/patches/postrust-v3.4.0-null-rpc-args.patch` to the pinned v3.4.0 source archive (SHA256 `2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722`) with rustc 1.98.1. The patch SHA256 is `b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0`. The official layer member `f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b206ee715e3864f5f169b7a` binds JSON `null` named RPC arguments as empty strings and is refused. That source-build records the built binary beside the install (`postrust.postrust-version` and `postrust.postrust-patch`). It does not download the official image.
+
+## 2026-12-10 Postrust form-encoded query strings
+
+PostgREST decodes a raw `+` in the query string as a space (`parseQueryReplacePlus True`). Postrust v3.4.0 percent-decodes without that step, so `supabase-js`/`URLSearchParams` output such as `select=id%2C+name` is read as a column named `+name` and fails before SQL. A literal plus must use `%2B`. The same source patch now decodes `+` for query keys and values while preserving `%2B`, and includes regression tests. The published `v3.4.0+supacloud.1` temporary layer predates the fix; applications can also send `select('id,name')` without spaces. See [Postrust v3.4.0 adoption](./postrust-v3.4.0-adoption.md#postgrest-form-encoded-query-strings).
 
 ## 2026-11-25 temporary Postrust layer
 

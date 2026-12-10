@@ -58,6 +58,8 @@ patch -p1 --forward --dry-run -d "$src" -i "$patch_file" >/dev/null
 patch -p1 --forward --batch -d "$src" -i "$patch_file" >/dev/null
 grep -Fq 'if v.is_null()' "${src}/crates/postrust-core/src/plan/call_plan.rs"
 grep -Fq 'NULL::' "${src}/crates/postrust-core/src/query/builder.rs"
+grep -Fq "value.replace('+', \" \")" "${src}/crates/postrust-core/src/api_request/query_params.rs"
+grep -Fq 'test_parse_select_decodes_plus_as_space' "${src}/crates/postrust-core/src/api_request/query_params.rs"
 if grep -Fq 'serde_json::Value::Null => String::new()' "${src}/crates/postrust-core/src/plan/call_plan.rs"; then
     echo "patched call_plan.rs still maps JSON null to an empty string" >&2
     exit 1
