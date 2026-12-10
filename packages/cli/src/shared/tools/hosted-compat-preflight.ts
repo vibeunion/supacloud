@@ -1,5 +1,5 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
 import type { HttpTransport } from "../transports/http";
 
@@ -21,6 +21,10 @@ export interface HostedCompatPreflightReport {
     discovered: {
         migrations: string[];
         functions: string[];
+        backendRoots: {
+            migrations: string;
+            functions: string;
+        };
         hasFrontend: boolean;
         frontendRoot: string | null;
         requiredSecrets: string[];
@@ -89,8 +93,91 @@ async function safeReadText(path: string): Promise<string | null> {
     }
 }
 
-async function listMigrationFiles(projectDir: string): Promise<Array<{ name: string; relPath: string; sql: string }>> {
-    const migrationsDir = join(projectDir, "supabase", "migrations");
+const DEFAULT_BACKEND_ROOTS = {
+    migrations: "supabase/migrations",
+    functions: "supabase/functions",
+} as const;
+
+interface HostedCompatBackendRoots {
+    migrations: string;
+    functions: string;
+}
+
+function normalizeBackendRoot(projectDir: string, value: unknown, field: string): string {
+    if (typeof value !== "string" || !value.trim()) {
+        throw new Error(`${field} must be a non-empty relative path`);
+    }
+    const normalized = value.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+    if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) {
+        throw new Error(`${field} must be relative to the project directory`);
+    }
+    if (normalized.split("/").some((part) => part === "..")) {
+        throw new Error(`${field} must not escape the project directory`);
+    }
+    const absolute = resolve(projectDir, normalized);
+    const relativePath = relative(projectDir, absolute);
+    if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+        throw new Error(`${field} must stay inside the project directory`);
+    }
+    return normalized === "" ? "." : normalized;
+}
+
+async function resolveBackendRoots(projectDir: string): Promise<{
+    roots: HostedCompatBackendRoots;
+    findings: PreflightFinding[];
+}> {
+    const findings: PreflightFinding[] = [];
+    const roots: HostedCompatBackendRoots = { ...DEFAULT_BACKEND_ROOTS };
+    const configuredRoots: Array<{ label: "migrations" | "functions"; root: string }> = [];
+    const configFile = findProjectConfigFile(projectDir);
+    if (configFile) {
+        const raw = await safeReadText(configFile);
+        if (raw) {
+            try {
+                const parsed = parseJsonc(raw) as Record<string, unknown> | null;
+                const backend = parsed && typeof parsed === "object" ? parsed["backend"] : null;
+                if (backend !== undefined && (backend === null || typeof backend !== "object" || Array.isArray(backend))) {
+                    throw new Error("backend must be an object");
+                }
+                if (backend && typeof backend === "object") {
+                    const backendRecord = backend as Record<string, unknown>;
+                    if (backendRecord["migrationsRoot"] !== undefined) {
+                        roots.migrations = normalizeBackendRoot(projectDir, backendRecord["migrationsRoot"], "backend.migrationsRoot");
+                        configuredRoots.push({ label: "migrations", root: roots.migrations });
+                    }
+                    if (backendRecord["functionsRoot"] !== undefined) {
+                        roots.functions = normalizeBackendRoot(projectDir, backendRecord["functionsRoot"], "backend.functionsRoot");
+                        configuredRoots.push({ label: "functions", root: roots.functions });
+                    }
+                }
+            } catch (error) {
+                findings.push({
+                    severity: "blocker",
+                    code: "backend_root_invalid",
+                    file: relative(projectDir, configFile).replaceAll("\\", "/"),
+                    message: error instanceof Error ? error.message : "backend roots are invalid",
+                    hint: "Use relative backend.migrationsRoot and backend.functionsRoot paths inside the project directory.",
+                });
+            }
+        }
+    }
+    for (const { label, root } of configuredRoots) {
+        const info = await lstat(join(projectDir, root)).catch(() => null);
+        if (!info || info.isSymbolicLink() || !info.isDirectory()) {
+            findings.push({
+                severity: "blocker",
+                code: "backend_root_missing",
+                file: root,
+                message: `Configured backend ${label} root does not exist as a real directory: ${root}`,
+                hint: "Create the directory or fix backend.migrationsRoot/backend.functionsRoot in supacloud.json.",
+            });
+        }
+    }
+    return { roots, findings };
+}
+
+async function listMigrationFiles(projectDir: string, migrationsRoot: string): Promise<Array<{ name: string; relPath: string; sql: string }>> {
+    const migrationsDir = join(projectDir, migrationsRoot);
     let entries: string[] = [];
     try {
         entries = await readdir(migrationsDir);
@@ -104,11 +191,11 @@ async function listMigrationFiles(projectDir: string): Promise<Array<{ name: str
         if (!info || info.isSymbolicLink()) continue;
         if (info.isFile() && entry.endsWith(".sql")) {
             const sql = await safeReadText(full);
-            if (sql !== null) out.push({ name: entry, relPath: `supabase/migrations/${entry}`, sql });
+            if (sql !== null) out.push({ name: entry, relPath: `${migrationsRoot}/${entry}`, sql });
         } else if (info.isDirectory() && /^\d/.test(entry)) {
             const nested = join(full, "migration.sql");
             const sql = await safeReadText(nested);
-            if (sql !== null) out.push({ name: entry, relPath: `supabase/migrations/${entry}/migration.sql`, sql });
+            if (sql !== null) out.push({ name: entry, relPath: `${migrationsRoot}/${entry}/migration.sql`, sql });
         }
     }
     return out;
@@ -120,8 +207,8 @@ function stripSqlComments(sql: string): string {
         .replace(/\/\*[\s\S]*?\*\//g, " ");
 }
 
-async function listFunctionSlugs(projectDir: string): Promise<Array<{ slug: string; files: string[] }>> {
-    const functionsDir = join(projectDir, "supabase", "functions");
+async function listFunctionSlugs(projectDir: string, functionsRoot: string): Promise<Array<{ slug: string; files: string[] }>> {
+    const functionsDir = join(projectDir, functionsRoot);
     let entries: string[] = [];
     try {
         entries = await readdir(functionsDir);
@@ -281,8 +368,11 @@ export async function runHostedCompatPreflight(options: {
     const findings: PreflightFinding[] = [];
     const fetchImpl = options.fetchFn ?? fetch;
 
+    const backend = await resolveBackendRoots(projectDir);
+    findings.push(...backend.findings);
+
     // 1. Migrations: RLS coverage + extension compatibility
-    const migrations = await listMigrationFiles(projectDir);
+    const migrations = await listMigrationFiles(projectDir, backend.roots.migrations);
     const createdTables = new Map<string, string>();
     const rlsEnabledTables = new Set<string>();
     const droppedTables = new Set<string>();
@@ -395,7 +485,7 @@ export async function runHostedCompatPreflight(options: {
     }
 
     // 4. Edge Functions discovery & required secrets scan
-    const fnList = await listFunctionSlugs(projectDir);
+    const fnList = await listFunctionSlugs(projectDir, backend.roots.functions);
     const secretSet = new Set<string>();
     for (const fn of fnList) {
         for (const file of fn.files) {
@@ -474,6 +564,7 @@ export async function runHostedCompatPreflight(options: {
         discovered: {
             migrations: migrations.map((m) => m.name),
             functions: fnList.map((f) => f.slug),
+            backendRoots: backend.roots,
             hasFrontend: frontendInfo.hasFrontend,
             frontendRoot: frontendInfo.frontendRoot,
             requiredSecrets,

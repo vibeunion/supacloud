@@ -95,6 +95,54 @@ test("runHostedCompatPreflight catches missing RLS, frontend service_role leaks,
     expect(report.discovered.requiredSecrets).toEqual(["RESEND_API_KEY"]);
 });
 
+test("runHostedCompatPreflight honors configured backend roots and rejects escaping or missing roots", async () => {
+    const dir = await makeTempDir("preflight-backend-roots-");
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await mkdir(join(dir, "backend", "functions", "hello"), { recursive: true });
+    await writeFile(
+        join(dir, "backend", "migrations", "20260101000000_tasks.sql"),
+        "CREATE TABLE public.tasks (id uuid PRIMARY KEY);\nALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;\n",
+    );
+    await writeFile(
+        join(dir, "backend", "functions", "hello", "index.ts"),
+        'export default { fetch: () => new Response("ok") };\n',
+    );
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                migrationsRoot: "backend/migrations",
+                functionsRoot: "backend/functions",
+            },
+        }),
+    );
+
+    const report = await runHostedCompatPreflight({ projectDir: dir });
+    expect(report.ok).toBe(true);
+    expect(report.discovered.backendRoots).toEqual({
+        migrations: "backend/migrations",
+        functions: "backend/functions",
+    });
+    expect(report.discovered.migrations).toEqual(["20260101000000_tasks.sql"]);
+    expect(report.discovered.functions).toEqual(["hello"]);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { migrationsRoot: "../outside" } }),
+    );
+    const escaping = await runHostedCompatPreflight({ projectDir: dir });
+    expect(escaping.ok).toBe(false);
+    expect(escaping.blockers.some((blocker) => blocker.code === "backend_root_invalid")).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { migrationsRoot: "missing/migrations" } }),
+    );
+    const missing = await runHostedCompatPreflight({ projectDir: dir });
+    expect(missing.ok).toBe(false);
+    expect(missing.blockers.some((blocker) => blocker.code === "backend_root_missing")).toBe(true);
+});
+
 test("runHostedCompatPreflight detects web/package.json frontendRoot and blocks web/ service_role leaks", async () => {
     const dir = await makeTempDir("preflight-web-");
     await mkdir(join(dir, "web", "src"), { recursive: true });
@@ -115,17 +163,46 @@ test("runHostedCompatPreflight detects web/package.json frontendRoot and blocks 
     expect(dirty.blockers.some((b) => b.code === "service_role_exposed_to_frontend" && b.file === "web/.env.local")).toBe(true);
 });
 
-test("preview up orchestrates preflight, CoW branch creation, migrations, functions, frontend publish, and smoke check", async () => {
-    const dir = await makeTempDir();
-    await mkdir(join(dir, "supabase", "migrations"), { recursive: true });
-    await mkdir(join(dir, "supabase", "functions", "hello"), { recursive: true });
-    await mkdir(join(dir, "dist", "assets"), { recursive: true });
+test("ship preflight reports configured backend roots without remote writes", async () => {
+    const dir = await makeTempDir("ship-preflight-roots-");
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await mkdir(join(dir, "backend", "functions", "hello"), { recursive: true });
     await writeFile(
-        join(dir, "supabase", "migrations", "20260101000000_tasks.sql"),
+        join(dir, "backend", "migrations", "20260101000000_tasks.sql"),
         "CREATE TABLE public.tasks (id uuid PRIMARY KEY);\nALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;\n",
     );
     await writeFile(
-        join(dir, "supabase", "functions", "hello", "index.ts"),
+        join(dir, "backend", "functions", "hello", "index.ts"),
+        'export default { fetch: () => new Response("ok") };\n',
+    );
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                migrationsRoot: "backend/migrations",
+                functionsRoot: "backend/functions",
+            },
+        }),
+    );
+
+    const tools = captureGraduationTools({ cwd: dir });
+    const result = await tools.ship!.callback({ action: "preflight", format: "text" });
+    expect(result.isError).not.toBe(true);
+    expect(result.content[0]!.text).toContain("Backend roots: migrations=backend/migrations, functions=backend/functions");
+    expect(result.content[0]!.text).toContain("1 migration(s), 1 edge function(s)");
+});
+
+test("preview up orchestrates preflight, CoW branch creation, migrations, functions, frontend publish, and smoke check", async () => {
+    const dir = await makeTempDir();
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await mkdir(join(dir, "backend", "functions", "hello"), { recursive: true });
+    await mkdir(join(dir, "dist", "assets"), { recursive: true });
+    await writeFile(
+        join(dir, "backend", "migrations", "20260101000000_tasks.sql"),
+        "CREATE TABLE public.tasks (id uuid PRIMARY KEY);\nALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;\n",
+    );
+    await writeFile(
+        join(dir, "backend", "functions", "hello", "index.ts"),
         'Deno.serve(() => new Response("ok"));\n',
     );
     await writeFile(join(dir, "dist", "index.html"), "<html><body>Preview App</body></html>\n");
@@ -133,6 +210,10 @@ test("preview up orchestrates preflight, CoW branch creation, migrations, functi
     await writeFile(
         join(dir, "supacloud.json"),
         JSON.stringify({
+            backend: {
+                migrationsRoot: "backend/migrations",
+                functionsRoot: "backend/functions",
+            },
             frontend: {
                 name: "web",
                 framework: "react",
@@ -290,6 +371,7 @@ test("preview up orchestrates preflight, CoW branch creation, migrations, functi
     expect(receipt.smoke_check).toMatchObject({ ok: true, frontendStatus: 200, apiStatus: 200 });
 
     expect(migCalls[0]).toMatchObject({ action: "push_migrations", ref: "preview-br1" });
+    expect((migCalls[0] as { dir: string }).dir).toBe(join(dir, "backend", "migrations"));
     expect(fnCalls[0]).toMatchObject({
         action: "deploy",
         ref: "preview-br1",
@@ -297,6 +379,7 @@ test("preview up orchestrates preflight, CoW branch creation, migrations, functi
         expected_active_version: "absent",
         expected_activation_id: "legacy",
     });
+    expect((fnCalls[0] as { path: string }).path).toBe(join(dir, "backend", "functions", "hello"));
     expect(requests).toContain("SMOKE GET /");
     expect(requests).toContain("SMOKE GET /rest/v1/");
 });
