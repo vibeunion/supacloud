@@ -205,7 +205,7 @@ export async function enforceDatabaseGovernance(
     ?? (options.databaseUrlEnv === undefined ? undefined : process.env[options.databaseUrlEnv]);
   if (!databaseUrl) {
     try {
-      const reports = await reconcileDatabaseModulesRemotely(modules, options.schemas ?? ["public"]);
+      const reports = await reconcileDatabaseModulesRemotely(modules, options.schemas ? [...options.schemas] : ["public"]);
       for (const report of reports) {
         for (const issue of report.issues) {
           diagnostics.push(governanceDiagnostic(
@@ -243,7 +243,7 @@ export async function enforceDatabaseGovernance(
     },
   };
   try {
-    const catalog = await readCatalog(executor, options.schemas ?? ["public"]);
+    const catalog = await readCatalog(executor, options.schemas ? [...options.schemas] : ["public"]);
     for (const module of modules) {
       for (const issue of reconcileModule(module, catalog).issues) {
         diagnostics.push(governanceDiagnostic(

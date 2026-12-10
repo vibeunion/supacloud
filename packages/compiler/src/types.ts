@@ -742,7 +742,7 @@ export interface CompileOptions {
   /** Project root directory (containing tsconfig). */
   rootDir: string;
   /** Glob patterns, defaults to ['**\/*.module.ts', '**\/*.ts']. */
-  include?: string[];
+  include?: readonly string[];
   /** Output directory (e.g. <rootDir>/generated). */
   outDir: string;
   /** Upgrade warn-level diagnostics to error. */
@@ -750,10 +750,9 @@ export interface CompileOptions {
   /** Built-in architecture boundary preset (for example, 'modular-monolith'). */
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   /** Module boundary and architecture governance rules inspired by Nx enforce-module-boundaries. */
-  moduleBoundaries?: ModuleBoundaryRule[];
+  moduleBoundaries?: readonly ModuleBoundaryRule[];
   /** Allow routes to bind directly to @Command (defaults to true). */
   allowRouteCommandBindings?: boolean;
-  /** Runtime Command executor capabilities used to validate declared governance metadata. */
   commandCapabilities?: CommandExecutionCapabilities;
   /** Disallow controllers from directly injecting DB clients (enforces presentation layer separation). */
   disallowControllerDirectDb?: boolean;
@@ -789,7 +788,7 @@ export interface CompileOptions {
   /** Progressive governance tier (`starter` | `standard` | `enterprise`). */
   governance?: GovernanceProfileName;
   /** Compile-time anti-spaghetti architecture rules. */
-  architectureRules?: ArchitectureRule[];
+  architectureRules?: readonly ArchitectureRule[];
   /** Slice hygiene and dead-command budgets. */
   hygiene?: SliceHygieneOptions;
   /** Compile-time default static aspects woven outermost per operation boundary. */
@@ -832,7 +831,7 @@ export interface GraphqlOptions {
    * Relative to rootDir for the programmatic API. Offline compilation does not attest its origin. */
   schema: string;
   /** Query/fragment globs relative to rootDir. Defaults to all .graphql and .gql files. */
-  documents?: string[];
+  documents?: readonly string[];
   /** Explicit wire types for custom scalars. Unmapped scalars remain unknown. */
   scalars?: Record<string, string | { input: string; output: string }>;
 }
@@ -872,7 +871,7 @@ export interface OpenApiOptions {
   title?: string;
   version?: string;
   description?: string;
-  servers?: OpenApiServer[];
+  servers?: readonly OpenApiServer[];
   securitySchemes?: Record<string, OpenApiSecurityScheme>;
 }
 
@@ -893,9 +892,9 @@ export interface TypeSafetyOptions {
   /** @deprecated Production type checks are mandatory; false no longer disables them. */
   scanProductionSource?: boolean;
   /** Additional relative glob patterns excluded from the production-source scan. */
-  exclude?: string[];
+  exclude?: readonly string[];
   /** Explicitly approved alternatives to the default client/stream libraries. */
-  allowAlternativeLibraries?: string[];
+  allowAlternativeLibraries?: readonly string[];
 }
 
 export interface DatabaseGovernanceOptions {
@@ -916,7 +915,7 @@ export interface DatabaseGovernanceOptions {
   /** @deprecated Use the platform Management API context; retained for local compatibility. */
   databaseUrlEnv?: string;
   /** Schemas included in the live Catalog query. */
-  schemas?: string[];
+  schemas?: readonly string[];
   /**
    * Override how `database-catalog-*` drift warnings behave under `strict` mode.
    * `"warn"` keeps catalog drift warnings non-blocking even when `strict: true`;
@@ -938,9 +937,9 @@ export interface ModuleBoundaryRule {
   /** Source module tag pattern or tag (for example, 'type:ui', 'scope:case', or '*'). */
   sourceTag: string;
   /** Tags allowed for modules imported by the source module. */
-  onlyDependOnLibsWithTags?: string[];
+  onlyDependOnLibsWithTags?: readonly string[];
   /** Tags forbidden for modules imported by the source module. */
-  bannedDependenciesWithTags?: string[];
+  bannedDependenciesWithTags?: readonly string[];
 }
 
 /** Names of built-in module boundary presets. */
@@ -964,7 +963,7 @@ export interface ValidateOptions {
   /** Reject route shapes that cannot coexist in an OpenAPI document. */
   generateOpenApi?: boolean;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
-  moduleBoundaries?: ModuleBoundaryRule[];
+  moduleBoundaries?: readonly ModuleBoundaryRule[];
   /** Allow routes to bind directly to @Command (defaults to true). */
   allowRouteCommandBindings?: boolean;
   /** Runtime Command executor capabilities used to validate declared governance metadata. */
