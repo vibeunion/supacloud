@@ -310,6 +310,9 @@ test("preview up deploys managed backend functions as one atomic release", async
                 functions: [
                     { slug: "api", entrypoint: "backend/app/api.ts", verifyJwt: false },
                 ],
+                schedules: [
+                    { name: "API cron", slug: "api", cron: "* * * * *", method: "POST" },
+                ],
             },
         }),
     );
@@ -336,6 +339,20 @@ test("preview up deploys managed backend functions as one atomic release", async
     servers.push(mgmtServer);
 
     const fnCalls: Array<Record<string, unknown>> = [];
+    const scheduleCalls: Array<Record<string, unknown>> = [];
+    const schedules = [
+        {
+            id: "11111111-1111-4111-8111-111111111111",
+            name: "Old API cron",
+            slug: "api",
+            cron: "0 * * * *",
+            method: "GET",
+            enabled: false,
+            body_empty: false,
+            header_names: ["x-legacy"],
+            updated_at: "2026-01-01T00:00:00.000Z",
+        },
+    ];
     const tools = captureGraduationTools({
         http: new HttpTransport({ baseUrl: mgmtServer.url.origin, token: "tok" }),
         projectRef: "parent-ref",
@@ -349,6 +366,35 @@ test("preview up deploys managed backend functions as one atomic release", async
                 functions: [{ slug: "api", entrypoint: "backend/app/api.ts", verify_jwt: false }],
             });
             return { content: [{ type: "text", text: "released" }] };
+        },
+        applySchedule: async (rawArgs) => {
+            const args = rawArgs as Record<string, unknown>;
+            scheduleCalls.push(args);
+            if (args.action === "list") {
+                return { content: [{ type: "text", text: JSON.stringify({ ok: true, schedules }) }] };
+            }
+            if (args.action === "create") {
+                return {
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({ ok: true, request_id: "req", created: true, project_ref: "preview-br2", schedule: schedules[0] }),
+                    }],
+                };
+            }
+            if (args.action === "update") {
+                return {
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({ ok: true, request_id: "req", updated: true, project_ref: "preview-br2", schedule: schedules[0] }),
+                    }],
+                };
+            }
+            return {
+                content: [{
+                    type: "text",
+                    text: JSON.stringify({ ok: true, deleted: true, project_ref: "preview-br2", schedule_id: args.schedule_id }),
+                }],
+            };
         },
     });
 
@@ -368,6 +414,14 @@ test("preview up deploys managed backend functions as one atomic release", async
         ref: "preview-br2",
         atomic: true,
         cwd: dir,
+    });
+    expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "update"]);
+    expect(scheduleCalls[1]).toMatchObject({
+        schedule_id: "11111111-1111-4111-8111-111111111111",
+        expected_updated_at: "2026-01-01T00:00:00.000Z",
+        enabled: true,
+        body_file: expect.any(String),
+        header_env: "{}",
     });
 });
 

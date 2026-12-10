@@ -19,6 +19,7 @@ export interface GraduationToolOptions {
     environmentVariables?: Readonly<Record<string, string>>;
     pushMigrations?: ToolInvocation;
     deployFunction?: ToolInvocation;
+    applySchedule?: ToolInvocation;
     fetchFn?: typeof fetch;
 }
 
@@ -219,6 +220,119 @@ async function runHttpSmokeCheck(input: {
     };
 }
 
+interface ObservedSchedule {
+    id: string;
+    name: string;
+    slug: string;
+    cron: string;
+    method: "GET" | "POST";
+    enabled: boolean;
+    body_empty: boolean;
+    header_names: string[];
+    updated_at: string;
+}
+
+function parseScheduleResponse(result: ToolResult, action: string): Record<string, unknown> {
+    const text = result.content.map((item) => item.text).join("\n");
+    if (result.isError) throw new Error(`Schedule ${action} failed: ${text}`);
+    try {
+        const parsed = JSON.parse(text) as unknown;
+        if (!isRecord(parsed) || parsed.ok !== true) throw new Error("response is not a success envelope");
+        return parsed;
+    } catch {
+        throw new Error(`Schedule ${action} returned an invalid response`);
+    }
+}
+
+function observedSchedule(candidate: unknown): ObservedSchedule | null {
+    if (!isRecord(candidate)) return null;
+    if (typeof candidate.id !== "string" || typeof candidate.name !== "string"
+        || typeof candidate.slug !== "string" || typeof candidate.cron !== "string"
+        || (candidate.method !== "GET" && candidate.method !== "POST")
+        || typeof candidate.enabled !== "boolean" || typeof candidate.body_empty !== "boolean"
+        || !Array.isArray(candidate.header_names)
+        || candidate.header_names.some((name) => typeof name !== "string")
+        || typeof candidate.updated_at !== "string") return null;
+    return {
+        id: candidate.id,
+        name: candidate.name,
+        slug: candidate.slug,
+        cron: candidate.cron,
+        method: candidate.method,
+        enabled: candidate.enabled,
+        body_empty: candidate.body_empty,
+        header_names: candidate.header_names as string[],
+        updated_at: candidate.updated_at,
+    };
+}
+
+async function convergeBackendSchedules(input: {
+    targetRef: string;
+    desired: HostedCompatPreflightReport["discovered"]["schedules"];
+    applySchedule: ToolInvocation;
+}): Promise<{ ok: boolean; created: string[]; updated: string[]; deleted: string[] }> {
+    const listed = await input.applySchedule({ action: "list", ref: input.targetRef });
+    const payload = parseScheduleResponse(listed, "list");
+    if (!Array.isArray(payload.schedules)) throw new Error("Schedule list response is missing schedules");
+    const observed = payload.schedules.map(observedSchedule);
+    if (observed.some((schedule) => schedule === null)) throw new Error("Schedule list response contains an invalid schedule");
+    const actual = new Map((observed as ObservedSchedule[]).map((schedule) => [schedule.slug, schedule]));
+    const desired = new Map(input.desired.map((schedule) => [schedule.slug, schedule]));
+    const directory = await mkdtemp(join(tmpdir(), "supacloud-ship-schedules-"));
+    const emptyBody = join(directory, "empty.json");
+    await writeFile(emptyBody, "{}", { flag: "wx", mode: 0o600 });
+    const created: string[] = [];
+    const updated: string[] = [];
+    const deleted: string[] = [];
+    try {
+        for (const [slug, schedule] of desired) {
+            const current = actual.get(slug);
+            if (!current) {
+                parseScheduleResponse(await input.applySchedule({
+                    action: "create",
+                    ref: input.targetRef,
+                    name: schedule.name,
+                    slug: schedule.slug,
+                    cron: schedule.cron,
+                    method: schedule.method,
+                }), `create ${slug}`);
+                created.push(slug);
+                continue;
+            }
+            const drift = current.name !== schedule.name || current.cron !== schedule.cron
+                || current.method !== schedule.method || !current.enabled
+                || !current.body_empty || current.header_names.length > 0;
+            if (!drift) continue;
+            parseScheduleResponse(await input.applySchedule({
+                action: "update",
+                ref: input.targetRef,
+                schedule_id: current.id,
+                expected_updated_at: current.updated_at,
+                name: schedule.name,
+                cron: schedule.cron,
+                method: schedule.method,
+                enabled: true,
+                ...(!current.body_empty ? { body_file: emptyBody } : {}),
+                ...(current.header_names.length > 0 ? { header_env: "{}" } : {}),
+            }), `update ${slug}`);
+            updated.push(slug);
+        }
+        for (const [slug, current] of actual) {
+            if (desired.has(slug)) continue;
+            parseScheduleResponse(await input.applySchedule({
+                action: "delete",
+                ref: input.targetRef,
+                schedule_id: current.id,
+                expected_updated_at: current.updated_at,
+            }), `delete ${slug}`);
+            deleted.push(slug);
+        }
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+    return { ok: true, created, updated, deleted };
+}
+
 async function runGraduationPipeline(input: {
     mode: "preview" | "ship";
     http: HttpTransport;
@@ -234,6 +348,7 @@ async function runGraduationPipeline(input: {
     environmentVariables?: Readonly<Record<string, string>>;
     pushMigrations?: ToolInvocation;
     deployFunction?: ToolInvocation;
+    applySchedule?: ToolInvocation;
     fetchFn: typeof fetch;
 }): Promise<Record<string, unknown>> {
     const publicVars = await resolvePublicProjectBuildVars(
@@ -325,7 +440,20 @@ async function runGraduationPipeline(input: {
         }
     }
 
-    // 3. Build & publish frontend if discovered
+    // 3. Converge declared schedules after the Function release is active.
+    let scheduleStatus: { ok: boolean; created: string[]; updated: string[]; deleted: string[] } | null = null;
+    if (input.preflight.discovered.schedules.length > 0) {
+        if (!input.applySchedule) {
+            throw new Error("Scheduled Function handler is unavailable in this CLI context");
+        }
+        scheduleStatus = await convergeBackendSchedules({
+            targetRef: input.targetRef,
+            desired: input.preflight.discovered.schedules,
+            applySchedule: input.applySchedule,
+        });
+    }
+
+    // 4. Build & publish frontend if discovered
     let frontendReceipt: {
         published: boolean;
         deploymentId?: string;
@@ -377,7 +505,7 @@ async function runGraduationPipeline(input: {
         };
     }
 
-    // 4. Smoke test
+    // 5. Smoke test
     const smoke = await runHttpSmokeCheck({
         fetchFn: input.fetchFn,
         frontendUrl: frontendReceipt.deploymentUrl,
@@ -397,6 +525,7 @@ async function runGraduationPipeline(input: {
         api_url: apiUrl,
         migrations: migrationsStatus,
         functions: deployedFunctions,
+        ...(scheduleStatus ? { schedules: scheduleStatus } : {}),
         frontend: frontendReceipt,
         smoke_check: smoke,
         warnings: input.preflight.warnings,
@@ -420,6 +549,12 @@ function formatGraduationReceiptText(receipt: Record<string, unknown>): string {
     }
     const functions = Array.isArray(receipt.functions) ? receipt.functions : [];
     lines.push(`Edge Functions: ${functions.length} deployed`);
+    const schedules = isRecord(receipt.schedules) ? receipt.schedules : null;
+    if (schedules) {
+        const counts = [schedules.created, schedules.updated, schedules.deleted]
+            .map((entry) => Array.isArray(entry) ? entry.length : 0);
+        lines.push(`Schedules: created ${counts[0]}, updated ${counts[1]}, deleted ${counts[2]}`);
+    }
     const frontend = isRecord(receipt.frontend) ? receipt.frontend : null;
     if (frontend?.published) {
         lines.push(`Frontend release: ${String(frontend.releaseId ?? "published")}`);
@@ -591,6 +726,7 @@ export function registerGraduationTools(
                 environmentVariables: options.environmentVariables,
                 pushMigrations: options.pushMigrations,
                 deployFunction: options.deployFunction,
+                applySchedule: options.applySchedule,
                 fetchFn,
             });
 
@@ -678,6 +814,7 @@ export function registerGraduationTools(
                 environmentVariables: options.environmentVariables,
                 pushMigrations: options.pushMigrations,
                 deployFunction: options.deployFunction,
+                applySchedule: options.applySchedule,
                 fetchFn,
             });
 
