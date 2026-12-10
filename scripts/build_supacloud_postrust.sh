@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build Postrust v3.4.0 from the pinned tag archive with the null-RPC patch.
-# The official image is not an input. See docs/postrust-v3.4.0-adoption.md.
+# Build Postrust v3.5.0 from the pinned tag archive with the null-RPC patch.
+# The official image is not an input. See docs/postrust-v3.5.0-adoption.md.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

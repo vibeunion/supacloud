@@ -37,9 +37,9 @@ make_postrust_archive() {
 
 postrust_binary="${tmp_dir}/postrust"
 good_archive="${tmp_dir}/postrust-v3.4.1.tar.xz"
-wrong_version_archive="${tmp_dir}/postrust-v3.4.0.tar.xz"
+wrong_version_archive="${tmp_dir}/postrust-v3.5.0.tar.xz"
 make_postrust_archive v3.4.1 "$good_archive"
-make_postrust_archive v3.4.0 "$wrong_version_archive"
+make_postrust_archive v3.5.0 "$wrong_version_archive"
 good_checksum=$(sha256sum "$good_archive" | awk '{print $1}')
 
 write_binary() {
@@ -166,12 +166,12 @@ if supacloud_upgrade_postrust_binary "$postrust_binary" >/dev/null 2>&1; then
 fi
 [[ "$(supacloud_postrust_binary_version "$postrust_binary")" == v14.16 ]]
 
-# Explicit v3.4.0 is built from source. The default is the temporary layer.
+# Explicit v3.5.0 is built from source. The default is the temporary layer.
 # Neither path downloads the official image.
 resolve_err="${tmp_dir}/resolve.err"
 if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
     if supacloud_resolve_postrust_release "$SUPACLOUD_POSTRUST_UPSTREAM_VERSION" >/dev/null 2>"$resolve_err"; then
-        echo "v3.4.0 resolved to a download" >&2
+        echo "v3.5.0 resolved to a download" >&2
         exit 1
     fi
     grep -Fq 'pinned source archive' "$resolve_err"
@@ -209,7 +209,7 @@ else
 fi
 
 probe_archive="${tmp_dir}/unpatched-probe.tar.gz"
-make_postrust_archive v3.4.0 "$probe_archive"
+make_postrust_archive v3.5.0 "$probe_archive"
 probe_sha=$(sha256sum "$probe_archive" | awk '{print $1}')
 if supacloud_install_pinned_postrust_layer "$probe_archive" usr/local/bin/postrust \
     "$probe_sha" "$SUPACLOUD_POSTRUST_UNPATCHED_BINARY_SHA256" amd64 "${tmp_dir}/refused-binary"; then
@@ -275,7 +275,7 @@ supacloud_upgrade_postrust_binary "$postrust_binary"
 supacloud_postrust_patch_stamp_matches "$postrust_binary"
 [[ ! -s "$download_log" ]]
 
-# A URL that names the official layer still source-builds v3.4.0.
+# A URL that names the official layer still source-builds v3.5.0.
 export POSTRUST_RELEASE_URL="https://registry-1.docker.io/v2/postrust/postrust/blobs/${SUPACLOUD_POSTRUST_UNPATCHED_LAYER_AMD64}"
 export POSTRUST_SHA256="${SUPACLOUD_POSTRUST_UNPATCHED_LAYER_AMD64#sha256:}"
 export POSTRUST_BINARY_SHA256="$SUPACLOUD_POSTRUST_UNPATCHED_BINARY_SHA256"

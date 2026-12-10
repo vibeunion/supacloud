@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# POSTRUST_VERSION=v3.4.0 applies the null-RPC patch to the pinned v3.4.0
+# POSTRUST_VERSION=v3.5.0 applies the null-RPC patch to the pinned v3.5.0
 # archive and does not select the official image. The host installer default
 # is the temporary layer; this file checks the source-build path.
 set -euo pipefail
@@ -20,7 +20,7 @@ actual_patch=$(sha256sum "$patch_file" | awk '{print $1}' | tr '[:upper:]' '[:lo
 grep -Fq 'supacloud_build_patched_postrust' "$upgrade_script"
 grep -Fq 'cargo build --release --locked -p postrust-server' "$build_script"
 grep -Fq "$SUPACLOUD_POSTRUST_PATCH_ID" "${SCRIPT_DIR}/postrust_pin.sh"
-grep -Fq 'org.supacloud.postrust.patch="postrust-v3.4.0-null-rpc-args"' "$dockerfile"
+grep -Fq 'org.supacloud.postrust.patch="postrust-v3.5.0-null-rpc-plus-query"' "$dockerfile"
 grep -Fq 'SUPACLOUD_POSTRUST_SKIP_RUST_INSTALL=1' "$dockerfile"
 if grep -Fq 'registry-1.docker.io/v2/postrust/postrust/blobs/${SUPACLOUD_POSTRUST_LAYER_AMD64}' "$upgrade_script"; then
     echo "default Postrust upgrade still selects the official image layer" >&2
@@ -65,4 +65,4 @@ if grep -Fq 'serde_json::Value::Null => String::new()' "${src}/crates/postrust-c
     exit 1
 fi
 
-echo "Postrust null-RPC patch applies to pinned v3.4.0 source"
+echo "Postrust null-RPC patch applies to pinned v3.5.0 source"

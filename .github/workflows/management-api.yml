@@ -1084,7 +1084,7 @@ jobs:
       - name: Download patched Postrust
         uses: actions/download-artifact@v8
         with:
-          name: postrust-v3.4.0-null-rpc
+          name: postrust-v3.5.0-null-rpc-plus-query
           path: ${{ runner.temp }}/postrust-dist
 
       - name: Download Rust Realtime gateway
@@ -1097,12 +1097,12 @@ jobs:
         run: |
           set -euo pipefail
           stamp="${RUNNER_TEMP}/postrust-dist/postrust.postrust-patch"
-          test "$(head -n 1 "$stamp")" = "postrust-v3.4.0-null-rpc-args"
+          test "$(head -n 1 "$stamp")" = "postrust-v3.5.0-null-rpc-plus-query"
           test "$(sed -n '2p' "$stamp")" = "b47ff5c66126de0734c9f07ee8d56985ae6912622086fbc56b8653ad40839be0"
-          test "$(sed -n '3p' "$stamp")" = "2c5de117fe288a18046776dfd0505d21845ba49b072d62bdab2c29ce3f2fe722"
+          test "$(sed -n '3p' "$stamp")" = "0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9"
           chmod 755 "${RUNNER_TEMP}/postrust-dist/postrust"
           actual="$(sha256sum "${RUNNER_TEMP}/postrust-dist/postrust" | awk '{print $1}')"
-          test "$actual" != "f174c84a1b3ac8a24c13a4ef7896adfc029ece8c1b206ee715e3864f5f169b7a"
+          test "$actual" != "286d7268b39bfed6542baf47222c395c2924e7aa903f536fd89fcb7781f5a1aa"
           setsid --fork "${RUNNER_TEMP}/postrust-dist/postrust" \
             > "${RUNNER_TEMP}/postrust.log" 2>&1 < /dev/null
           for i in $(seq 1 60); do
@@ -1186,7 +1186,7 @@ jobs:
           file: docker/self-host/postrust/Dockerfile
           load: true
           push: false
-          tags: supacloud-postrust:3.4.0-null-rpc
+          tags: supacloud-postrust:3.5.0-null-rpc
           cache-from: type=gha,scope=postrust-integration
           cache-to: type=gha,scope=postrust-integration,mode=max,ignore-error=true
 
@@ -1959,9 +1959,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cache/supacloud
-          key: postrust-v3.4.0-null-rpc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v3.4.0-null-rpc-args.patch') }}
+          key: postrust-v3.5.0-null-rpc-plus-query-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/lib/postrust_pin.sh', 'scripts/build_supacloud_postrust.sh', 'docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch') }}
 
-      - name: Build patched Postrust v3.4.0
+      - name: Build patched Postrust v3.5.0
         run: |
           set -euo pipefail
           export SUPACLOUD_POSTRUST_TARGET_DIR="${HOME}/.cache/supacloud/postrust-target"
@@ -1971,7 +1971,7 @@ jobs:
       - name: Upload patched Postrust
         uses: actions/upload-artifact@v7
         with:
-          name: postrust-v3.4.0-null-rpc
+          name: postrust-v3.5.0-null-rpc-plus-query
           path: |
             dist/postrust
             dist/postrust.postrust-patch
@@ -2017,7 +2017,7 @@ jobs:
       - name: Download patched Postrust
         uses: actions/download-artifact@v8
         with:
-          name: postrust-v3.4.0-null-rpc
+          name: postrust-v3.5.0-null-rpc-plus-query
           path: ${{ runner.temp }}/postrust-dist
 
       - name: Run public /graphql/v1 RLS through the patched binary

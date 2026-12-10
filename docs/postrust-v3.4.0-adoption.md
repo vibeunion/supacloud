@@ -1,5 +1,8 @@
 # Postrust v3.4.0 adoption
 
+> Historical: the current pin is [Postrust v3.5.0](./postrust-v3.5.0-adoption.md).
+> This page describes the retired `v3.4.0+supacloud.1` rollback layer.
+
 SupaCloud's project REST process is [Postrust v3.4.0](https://github.com/postrust/postrust/releases/tag/v3.4.0), MIT, Copyright 2024 Postrust Contributors. It replaces the PostgREST v16.6 binary and `postgrest/postgrest:v16.6` image. This is not a claim of bit-for-bit compatibility.
 
 ## Pin

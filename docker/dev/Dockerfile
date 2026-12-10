@@ -42,10 +42,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY scripts/lib/postrust_pin.sh /usr/local/lib/supacloud/postrust_pin.sh
 COPY scripts/build_supacloud_postrust.sh /usr/local/bin/build_supacloud_postrust.sh
-COPY docs/patches/postrust-v3.4.0-null-rpc-args.patch /opt/supacloud/patches/postrust-v3.4.0-null-rpc-args.patch
+COPY docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch /opt/supacloud/patches/postrust-v3.5.0-null-rpc-plus-query.patch
 
 ENV SUPACLOUD_POSTRUST_PIN=/usr/local/lib/supacloud/postrust_pin.sh \
-    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v3.4.0-null-rpc-args.patch \
+    SUPACLOUD_POSTRUST_PATCH=/opt/supacloud/patches/postrust-v3.5.0-null-rpc-plus-query.patch \
     SUPACLOUD_POSTRUST_SKIP_RUST_INSTALL=1 \
     OUT_DIR=/out
 

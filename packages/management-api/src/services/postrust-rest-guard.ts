@@ -1,6 +1,6 @@
 /**
  * Paths the pinned Postrust image serves beside PostgREST-compatible REST.
- * v3.4.0 has no environment switch for them. The public gateway and the
+ * v3.5.0 has no environment switch for them. The public gateway and the
  * project REST proxy both refuse these suffixes before a request can be
  * stripped onto the tenant process.
  */
