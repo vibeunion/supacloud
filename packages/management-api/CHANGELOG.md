@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.153.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.152.0...management-api-v0.153.0) (2026-12-10)
+
+
+### Features
+
+* **postrust:** move patch baseline to v3.5.0 ([#3028](https://github.com/vibeunion/supacloud/issues/3028)) ([172f843](https://github.com/vibeunion/supacloud/commit/172f843025ed6701dd728d1854e8e764542957fa))
+
 ## [0.152.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.151.1...management-api-v0.152.0) (2026-12-10)
 
 
