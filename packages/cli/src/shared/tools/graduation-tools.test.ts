@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -286,6 +287,129 @@ test("ship preflight reports configured backend roots without remote writes", as
     expect(result.isError).not.toBe(true);
     expect(result.content[0]!.text).toContain("Backend roots: migrations=backend/migrations, functions=backend/functions");
     expect(result.content[0]!.text).toContain("1 migration(s), 1 edge function(s)");
+});
+
+test("preview up deploys managed backend functions as one atomic release", async () => {
+    const dir = await makeTempDir("preview-managed-functions-");
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await mkdir(join(dir, "backend", "app"), { recursive: true });
+    await writeFile(
+        join(dir, "backend", "migrations", "20260101000000_tasks.sql"),
+        "CREATE TABLE public.tasks (id uuid PRIMARY KEY);\nALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;\n",
+    );
+    await writeFile(
+        join(dir, "backend", "app", "api.ts"),
+        'export default { fetch: () => new Response("ok") };\n',
+    );
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                migrationsRoot: "backend/migrations",
+                functionsRoot: "backend/functions",
+                functions: [
+                    { slug: "api", entrypoint: "backend/app/api.ts", verifyJwt: false },
+                ],
+            },
+        }),
+    );
+
+    const requests: string[] = [];
+    const mgmtServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            const path = new URL(req.url).pathname;
+            requests.push(`${req.method} ${path}`);
+            if (req.method === "POST" && path === "/v1/projects/parent-ref/branches") {
+                return Response.json({ branch_ref: "preview-br2", name: "preview-managed" });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-br2/endpoint/projection") {
+                return Response.json({ endpoints: { api: { origin: "https://preview.example.test" } } });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-br2/api-keys") {
+                return Response.json([{ name: "anon", api_key: "anon-preview-key" }]);
+            }
+            return Response.json({}, { status: 404 });
+        },
+    });
+    servers.push(mgmtServer);
+
+    const fnCalls: Array<Record<string, unknown>> = [];
+    const tools = captureGraduationTools({
+        http: new HttpTransport({ baseUrl: mgmtServer.url.origin, token: "tok" }),
+        projectRef: "parent-ref",
+        cwd: dir,
+        pushMigrations: async () => ({ content: [{ type: "text", text: "pushed" }] }),
+        deployFunction: async (rawArgs) => {
+            const args = rawArgs as Record<string, unknown>;
+            fnCalls.push(args);
+            const manifestPath = args.manifest as string;
+            expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toEqual({
+                functions: [{ slug: "api", entrypoint: "backend/app/api.ts", verify_jwt: false }],
+            });
+            return { content: [{ type: "text", text: "released" }] };
+        },
+    });
+
+    const result = await tools.preview!.callback({
+        action: "up",
+        skip_build: true,
+        skip_smoke: true,
+        format: "json",
+    });
+
+    expect(result.isError).not.toBe(true);
+    const receipt = JSON.parse(result.content[0]!.text) as { functions: Array<{ slug: string }> };
+    expect(receipt.functions.map((fn) => fn.slug)).toEqual(["api"]);
+    expect(fnCalls).toHaveLength(1);
+    expect(fnCalls[0]).toMatchObject({
+        action: "deploy_manifest",
+        ref: "preview-br2",
+        atomic: true,
+        cwd: dir,
+    });
+});
+
+test("preview up publishes an explicitly empty managed Function set", async () => {
+    const dir = await makeTempDir("preview-empty-functions-");
+    await mkdir(join(dir, "backend", "migrations"), { recursive: true });
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { migrationsRoot: "backend/migrations", functions: [] } }),
+    );
+    const mgmtServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+            const path = new URL(req.url).pathname;
+            if (req.method === "POST" && path === "/v1/projects/parent-ref/branches") {
+                return Response.json({ branch_ref: "preview-empty", name: "preview-empty" });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-empty/endpoint/projection") {
+                return Response.json({ endpoints: {} });
+            }
+            if (req.method === "GET" && path === "/v1/projects/preview-empty/api-keys") {
+                return Response.json([]);
+            }
+            return Response.json({}, { status: 404 });
+        },
+    });
+    servers.push(mgmtServer);
+    const manifests: unknown[] = [];
+    const tools = captureGraduationTools({
+        http: new HttpTransport({ baseUrl: mgmtServer.url.origin, token: "tok" }),
+        projectRef: "parent-ref",
+        cwd: dir,
+        deployFunction: async (rawArgs) => {
+            const args = rawArgs as Record<string, unknown>;
+            manifests.push(JSON.parse(readFileSync(args.manifest as string, "utf8")));
+            return { content: [{ type: "text", text: "released" }] };
+        },
+    });
+    const result = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(result.isError).not.toBe(true);
+    expect(manifests).toEqual([{ functions: [] }]);
 });
 
 test("preview up orchestrates preflight, CoW branch creation, migrations, functions, frontend publish, and smoke check", async () => {

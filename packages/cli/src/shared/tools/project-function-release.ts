@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { projectRefPathSegment } from "../project-ref";
 import type { HttpTransport } from "../transports/http";
 import {
@@ -129,8 +129,8 @@ function parseManifest(path: string): ManifestEntry[] {
     }
     const root = record(parsed);
     const entries = root?.functions;
-    if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_FUNCTIONS) {
-        throw new Error("Function release manifest must contain 1-128 functions");
+    if (!Array.isArray(entries) || entries.length > MAX_FUNCTIONS) {
+        throw new Error("Function release manifest must contain 0-128 functions");
     }
     const slugs = new Set<string>();
     return entries.map((candidate) => {
@@ -213,25 +213,50 @@ function parseReleaseStatus(payload: unknown, projectRef: string): FunctionRelea
     };
 }
 
-function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug: string): string {
+function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug: string, projectCwd: string): string {
     if (bundlesDir) {
         const bundleRoot = resolve(bundlesDir);
         const candidate = join(bundleRoot, `${slug}.js`);
         if (!existsSync(candidate)) throw new Error(`Prebuilt Function bundle is missing: ${candidate}`);
         return candidate;
     }
-    const projectRoot = process.cwd();
+    const projectRoot = projectCwd;
     const candidate = resolve(projectRoot, entrypoint);
     const relativePath = relative(projectRoot, candidate);
-    if (!relativePath || relativePath.startsWith(`..${sep}`) || relativePath === "..") {
+    if (!relativePath || relativePath.startsWith(`..${sep}`) || relativePath === ".." || isAbsolute(relativePath)) {
         throw new Error(`Manifest entrypoint must stay within the project: ${entrypoint}`);
     }
+    let cursor = projectRoot;
+    for (const segment of relativePath.split(sep).filter((part) => part !== "" && part !== ".")) {
+        cursor = join(cursor, segment);
+        let info;
+        try {
+            info = lstatSync(cursor);
+        } catch {
+            throw new Error(`Function entrypoint does not exist: ${candidate}`);
+        }
+        if (info.isSymbolicLink()) {
+            throw new Error(`Manifest entrypoint must not contain symlinked path components: ${entrypoint}`);
+        }
+    }
     if (!existsSync(candidate)) throw new Error(`Function entrypoint does not exist: ${candidate}`);
-    return candidate;
+    let realProjectRoot: string;
+    let realCandidate: string;
+    try {
+        realProjectRoot = realpathSync(projectRoot);
+        realCandidate = realpathSync(candidate);
+    } catch {
+        throw new Error(`Function entrypoint cannot be resolved: ${candidate}`);
+    }
+    const realRelativePath = relative(realProjectRoot, realCandidate);
+    if (!realRelativePath || realRelativePath.startsWith(`..${sep}`) || realRelativePath === ".." || isAbsolute(realRelativePath)) {
+        throw new Error(`Manifest entrypoint must stay within the project: ${entrypoint}`);
+    }
+    return realCandidate;
 }
 
-async function bundleSource(entrypoint: string, bundlesDir: string | undefined, slug: string): Promise<string> {
-    const sourcePath = stageCodePath(entrypoint, bundlesDir, slug);
+async function bundleSource(entrypoint: string, bundlesDir: string | undefined, slug: string, projectCwd: string): Promise<string> {
+    const sourcePath = stageCodePath(entrypoint, bundlesDir, slug, projectCwd);
     if (bundlesDir) return readFileSync(sourcePath, "utf8");
     const directory = mkdtempSync(join(tmpdir(), "supacloud-function-release-"));
     const output = join(directory, `${basename(sourcePath).replace(/\.[^.]+$/u, "") || "index"}.js`);
@@ -335,6 +360,7 @@ export async function deployFunctionManifest(
         : crypto.randomUUID();
     if (!validUuid(mutationId)) throw new Error("'--mutation-id' must be a UUIDv4");
     const entries = parseManifest(manifestPath);
+    const projectCwd = typeof args.cwd === "string" && args.cwd.trim() ? resolve(args.cwd.trim()) : process.cwd();
 
     const statusResponse = await http.get(projectPath(projectRef, "/function-releases"), { maxJsonBytes: 256 * 1024 });
     const status = parseReleaseStatus(statusResponse.data, projectRef);
@@ -355,7 +381,7 @@ export async function deployFunctionManifest(
                 project_ref: projectRef, mutation_id: mutationId, slug: entry.slug,
             });
         }
-        const code = await bundleSource(entry.entrypoint, bundlesDir, entry.slug);
+        const code = await bundleSource(entry.entrypoint, bundlesDir, entry.slug, projectCwd);
         const stageResponse = await http.postReleaseMutation(
             projectPath(projectRef, `/functions/${encodeURIComponent(entry.slug)}/stage`),
             { code, config: stageConfig(entry) },
@@ -375,14 +401,8 @@ export async function deployFunctionManifest(
         staged.push({ slug: entry.slug, version, expected_activation_id: identity.activation_id });
     }
 
-    const members = new Map(
-        [...memberVersions.values()].map((member) => [
-            member.slug,
-            { slug: member.slug, version: member.version, expected_activation_id: member.activation_id },
-        ] as const),
-    );
-    for (const member of staged) members.set(member.slug, member);
-    const missing = [...memberVersions.keys()].filter((slug) => !requested.has(slug));
+    const members = new Map(staged.map((member) => [member.slug, member] as const));
+    const removedFunctions = [...memberVersions.keys()].filter((slug) => !requested.has(slug));
     const releaseResponse = await http.postReleaseMutation(
         projectPath(projectRef, "/function-releases"),
         {
@@ -398,7 +418,7 @@ export async function deployFunctionManifest(
             mutation_id: mutationId,
             expected_release_id: status.active_release_id,
             staged_functions: staged.map(({ slug, version }) => ({ slug, version })),
-            retained_functions: missing,
+            removed_functions: removedFunctions,
         });
     }
     const receipt = releaseReceipt(releaseResponse.data, projectRef, mutationId, [...members.values()]);
@@ -408,13 +428,13 @@ export async function deployFunctionManifest(
             mutation_id: mutationId,
             expected_release_id: status.active_release_id,
             staged_functions: staged.map(({ slug, version }) => ({ slug, version })),
-            retained_functions: missing,
+            removed_functions: removedFunctions,
         });
     }
     return releaseControlSuccess(RELEASE_OPERATION, {
         ...receipt,
         expected_release_id: status.active_release_id,
         staged_functions: staged.map(({ slug, version }) => ({ slug, version })),
-        retained_functions: missing,
+        removed_functions: removedFunctions,
     });
 }

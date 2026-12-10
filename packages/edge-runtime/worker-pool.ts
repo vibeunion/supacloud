@@ -1893,11 +1893,17 @@ export class WorkerPool {
   preheatReleaseIdleWorkers(
     requests: readonly VersionedPreheatRequest[],
   ): Promise<WorkerPoolVersionPreheatResult[]> {
+    if (requests.length === 0) {
+      return this.enqueueBulkPreheat(async () => {
+        this.rotateGeneration();
+        return [];
+      });
+    }
     const first = requests[0];
     if (!first || requests.length > 128
       || new Set(requests.map(request => request.functionId)).size !== requests.length
       || requests.some(request => request.projectRef !== first.projectRef)) {
-      return Promise.reject(new Error("Release preheat requires 1-128 distinct functions from one project"));
+      return Promise.reject(new Error("Release preheat requires 0-128 distinct functions from one project"));
     }
     return this.enqueueBulkPreheat(async () => {
       const rotation = this.rotateGeneration();

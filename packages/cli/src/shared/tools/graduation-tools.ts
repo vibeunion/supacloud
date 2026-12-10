@@ -1,3 +1,5 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { Type } from "typebox";
 import { optional, stringEnum } from "../schema";
@@ -269,24 +271,58 @@ async function runGraduationPipeline(input: {
 
     // 2. Deploy Edge Functions if discovered
     const deployedFunctions: Array<{ slug: string; ok: boolean; output: string }> = [];
-    for (const slug of input.preflight.discovered.functions) {
+    if (input.preflight.discovered.functionsManaged) {
+        const entries = input.preflight.discovered.functionEntries;
         if (!input.deployFunction) {
             throw new Error("Edge Function deploy handler is unavailable in this CLI context");
         }
-        const expectation = await resolveFunctionDeployExpectation(input.http, input.targetRef, slug);
-        const fnRes = await input.deployFunction({
-            action: "deploy",
-            ref: input.targetRef,
-            slug,
-            path: join(input.projectDir, input.preflight.discovered.backendRoots.functions, slug),
-            expected_active_version: expectation.expectedActiveVersion,
-            expected_activation_id: expectation.expectedActivationId,
-        });
-        const fnText = fnRes.content.map((c) => c.text).join("\n");
-        if (fnRes.isError) {
-            throw new Error(`Edge Function '${slug}' deploy failed: ${fnText}`);
+        const directory = await mkdtemp(join(tmpdir(), "supacloud-ship-functions-"));
+        try {
+            const manifestPath = join(directory, "functions.json");
+            await writeFile(manifestPath, JSON.stringify({
+                functions: entries.map((entry) => ({
+                    slug: entry.slug,
+                    entrypoint: entry.entrypoint,
+                    ...(entry.verifyJwt === undefined ? {} : { verify_jwt: entry.verifyJwt }),
+                })),
+            }), { flag: "wx", mode: 0o600 });
+            const fnRes = await input.deployFunction({
+                action: "deploy_manifest",
+                ref: input.targetRef,
+                manifest: manifestPath,
+                atomic: true,
+                cwd: input.projectDir,
+            });
+            const fnText = fnRes.content.map((c) => c.text).join("\n");
+            if (fnRes.isError) {
+                throw new Error(`Edge Function release failed: ${fnText}`);
+            }
+            for (const entry of entries) {
+                deployedFunctions.push({ slug: entry.slug, ok: true, output: fnText });
+            }
+        } finally {
+            await rm(directory, { recursive: true, force: true });
         }
-        deployedFunctions.push({ slug, ok: true, output: fnText });
+    } else {
+        for (const slug of input.preflight.discovered.functions) {
+            if (!input.deployFunction) {
+                throw new Error("Edge Function deploy handler is unavailable in this CLI context");
+            }
+            const expectation = await resolveFunctionDeployExpectation(input.http, input.targetRef, slug);
+            const fnRes = await input.deployFunction({
+                action: "deploy",
+                ref: input.targetRef,
+                slug,
+                path: join(input.projectDir, input.preflight.discovered.backendRoots.functions, slug),
+                expected_active_version: expectation.expectedActiveVersion,
+                expected_activation_id: expectation.expectedActivationId,
+            });
+            const fnText = fnRes.content.map((c) => c.text).join("\n");
+            if (fnRes.isError) {
+                throw new Error(`Edge Function '${slug}' deploy failed: ${fnText}`);
+            }
+            deployedFunctions.push({ slug, ok: true, output: fnText });
+        }
     }
 
     // 3. Build & publish frontend if discovered

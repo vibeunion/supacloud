@@ -158,12 +158,34 @@ test("foreign, tampered and malformed manifests fail closed without legacy fallb
   await expect(edgeFunctionService.getState(f.input.projectRef, "first")).rejects.toThrow();
 });
 
-test("duplicate members and incomplete subsequent units are rejected", async () => {
+test("duplicate members are rejected and later releases remove, empty, or re-enroll members", async () => {
   const f = fixture();
   await expect(f.service.publish({ ...f.input, functions: [f.input.functions[0]!, f.input.functions[0]!] })).rejects.toThrow("Duplicate");
   await f.service.publish(f.input);
-  await expect(f.service.publish({
+  const narrowed = await f.service.publish({
     ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: f.input.mutationId,
     functions: [f.input.functions[0]!],
-  })).rejects.toThrow("all previously enrolled");
+  });
+  expect(narrowed.functions.map((entry) => entry.slug)).toEqual(["first"]);
+  expect(await edgeFunctionService.list(f.input.projectRef)).toEqual(["first"]);
+  expect(await projectReleaseFunctionManifest(join(root, f.input.projectRef), "second")).toBeNull();
+  expect(await edgeFunctionService.getState(f.input.projectRef, "second")).toMatchObject({
+    active_version: "absent",
+    config: { activation_id: "legacy" },
+  });
+  await expect(edgeFunctionService.updateConfig(f.input.projectRef, "second", { verify_jwt: false }, "legacy"))
+    .rejects.toThrow("belongs to a project release");
+  const emptied = await f.service.publish({
+    ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: narrowed.active_release_id,
+    functions: [],
+  });
+  expect(emptied.functions).toEqual([]);
+  expect(await edgeFunctionService.list(f.input.projectRef)).toEqual([]);
+  expect(f.prepareCalls()).toBe(3);
+  const readded = await f.service.publish({
+    ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: emptied.active_release_id,
+    functions: [{ slug: "second", version: "1", expected_activation_id: "legacy" }],
+  });
+  expect(readded.functions.map((entry) => entry.slug)).toEqual(["second"]);
+  expect(await edgeFunctionService.list(f.input.projectRef)).toEqual(["second"]);
 });

@@ -442,7 +442,7 @@ async function preflightAndAcquireFunctionDeployLock(
   const release = await acquireFunctionDeployLock(ref, slug);
   try {
     const manifest = await readProjectFunctionRelease(ref);
-    if (manifest && Object.hasOwn(manifest.release.members, slug)) {
+    if (manifest) {
       throw new ConflictError("Function belongs to a project release; stage a version and publish a release manifest");
     }
     return release;
@@ -817,6 +817,7 @@ type FunctionManifestState = {
   config: EdgeFunctionConfig;
   authority: EdgeFunctionActivationAuthority | null;
   hadManifest: boolean;
+  absentInRelease?: boolean;
 };
 
 async function readFunctionManifestState(
@@ -825,10 +826,22 @@ async function readFunctionManifestState(
 ): Promise<FunctionManifestState> {
   try {
     const release = await readProjectFunctionRelease(ref);
-    const member = release && Object.hasOwn(release.release.members, slug) ? release.release.members[slug] : undefined;
-    if (member) return {
-      config: validatedFunctionConfig(member.config), authority: member.authority, hadManifest: true,
-    };
+    if (release) {
+      const member = Object.hasOwn(release.release.members, slug) ? release.release.members[slug] : undefined;
+      if (member) {
+        return {
+          config: validatedFunctionConfig(member.config),
+          authority: member.authority,
+          hadManifest: true,
+        };
+      }
+      return {
+        config: { ...DEFAULT_FUNCTION_CONFIG },
+        authority: null,
+        hadManifest: false,
+        absentInRelease: true,
+      };
+    }
     const raw = await Bun.file(getConfigPath(ref, slug)).text();
     const manifest = parseEdgeFunctionActivationManifest(raw);
     return {
@@ -864,7 +877,7 @@ async function activeVersionFromState(
   slug: string,
   state: FunctionManifestState,
 ): Promise<EdgeFunctionActiveVersion> {
-  if (state.authority?.target_state === "absent") {
+  if (state.absentInRelease || state.authority?.target_state === "absent") {
     return EDGE_FUNCTION_ABSENT_ACTIVE_VERSION;
   }
   if (state.config.version !== undefined) {
@@ -2955,7 +2968,7 @@ export async function prepareProjectReleaseMembers(
     schema: Type.Literal("supacloud.project-release-preheat.v1"),
     project_ref: Type.Literal(ref),
     members: Type.Array(Type.Object({ slug: Type.String(), result: Type.Unknown() }), {
-      minItems: 1, maxItems: 128,
+      minItems: 0, maxItems: 128,
     }),
   });
   if (!response.ok || !Value.Check(batchSchema, batch)
@@ -3359,6 +3372,10 @@ export const edgeFunctionService = {
 
   /** List active function slugs for a project */
   async list(ref: string): Promise<string[]> {
+    const release = await readProjectFunctionRelease(ref);
+    if (release) {
+      return Object.keys(release.release.members).sort();
+    }
     const dir = getFuncDir(ref);
     const { Glob } = await import("bun");
     const glob = new Glob("*.js");

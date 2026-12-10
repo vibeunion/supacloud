@@ -40,7 +40,7 @@ export function createProjectReleasePreheatRoutes(deps: Dependencies) {
         functions: t.Array(t.Object({
           slug: t.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" }),
           version: t.String({ pattern: "^[1-9][0-9]*$" }),
-        }, { additionalProperties: false }), { minItems: 1, maxItems: 128 }),
+        }, { additionalProperties: false }), { minItems: 0, maxItems: 128 }),
       }, { additionalProperties: false }),
     }, async ({ params, body, set }) => {
       try {

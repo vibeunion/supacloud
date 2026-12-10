@@ -27,7 +27,7 @@ export interface PublishProjectReleaseInput {
 function normalize(input: PublishProjectReleaseInput): PublishProjectReleaseInput {
   if (!/^[A-Za-z0-9_-]{1,20}$/.test(input.projectRef) || !RELEASE_ID.test(input.mutationId)
     || (input.expectedReleaseId !== null && !RELEASE_ID.test(input.expectedReleaseId))
-    || !Array.isArray(input.functions) || input.functions.length < 1 || input.functions.length > 128) {
+    || !Array.isArray(input.functions) || input.functions.length > 128) {
     throw new ValidationError("Invalid release identity or member count");
   }
   const functions = input.functions.map(({ slug, version, expected_activation_id }) => {
@@ -102,10 +102,6 @@ export class ProjectReleaseService {
         }
         if (!lease || state.status === "outcome_unknown") throw new Error("Release outcome requires authoritative reconciliation");
         if ((current?.release.mutation_id ?? null) !== input.expectedReleaseId) throw new ConflictError("Release CAS conflict");
-        const requested = new Set(input.functions.map((entry) => entry.slug));
-        if (current && Object.keys(current.release.members).some((slug) => !requested.has(slug))) {
-          throw new ConflictError("Release must include all previously enrolled functions");
-        }
         let candidate: ProjectReleaseSnapshot | null = null;
         const generationPath = edgeFunctionActivationGenerationPath(directory, PROJECT_RELEASE_SLUG, input.mutationId);
         try { candidate = parseProjectRelease(await readFile(generationPath, "utf8"), input.projectRef); }
