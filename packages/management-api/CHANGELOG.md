@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.152.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.151.1...management-api-v0.152.0) (2026-12-10)
+
+
+### Features
+
+* **storage:** add high-fidelity document preview ([#3021](https://github.com/vibeunion/supacloud/issues/3021)) ([d054061](https://github.com/vibeunion/supacloud/commit/d054061946fd3d784c65f85653c5182e4966dd75))
+
 ## [0.151.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.151.0...management-api-v0.151.1) (2026-12-09)
 
 
