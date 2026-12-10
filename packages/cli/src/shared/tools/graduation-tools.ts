@@ -276,13 +276,6 @@ interface ScheduleConvergenceReceipt {
     error?: string;
 }
 
-class ScheduleConvergenceError extends Error {
-    constructor(readonly receipt: ScheduleConvergenceReceipt) {
-        super(`Schedule convergence failed during ${receipt.phase}${receipt.slug ? ` '${receipt.slug}'` : ""}: ${receipt.error ?? "unknown error"}; receipt=${JSON.stringify(receipt)}`);
-        this.name = "ScheduleConvergenceError";
-    }
-}
-
 async function convergeBackendSchedules(input: {
     targetRef: string;
     desired: HostedCompatPreflightReport["discovered"]["schedules"];
@@ -305,6 +298,19 @@ async function convergeBackendSchedules(input: {
         const emptyBody = join(directory, "empty.json");
         await writeFile(emptyBody, "{}", { flag: "wx", mode: 0o600 });
         try {
+            // Delete removed schedules first so renamed or moved schedules do not collide on unique name.
+            for (const [actualSlug, current] of actual) {
+                if (desired.has(actualSlug)) continue;
+                phase = "delete";
+                slug = actualSlug;
+                parseScheduleResponse(await input.applySchedule({
+                    action: "delete",
+                    ref: input.targetRef,
+                    schedule_id: current.id,
+                    expected_updated_at: current.updated_at,
+                }), `delete ${actualSlug}`);
+                deleted.push(actualSlug);
+            }
             for (const [desiredSlug, schedule] of desired) {
                 slug = desiredSlug;
                 const current = actual.get(desiredSlug);
@@ -340,24 +346,12 @@ async function convergeBackendSchedules(input: {
                 }), `update ${desiredSlug}`);
                 updated.push(desiredSlug);
             }
-            for (const [actualSlug, current] of actual) {
-                if (desired.has(actualSlug)) continue;
-                phase = "delete";
-                slug = actualSlug;
-                parseScheduleResponse(await input.applySchedule({
-                    action: "delete",
-                    ref: input.targetRef,
-                    schedule_id: current.id,
-                    expected_updated_at: current.updated_at,
-                }), `delete ${actualSlug}`);
-                deleted.push(actualSlug);
-            }
         } finally {
             await rm(directory, { recursive: true, force: true });
         }
         return { ok: true, created, updated, deleted, phase };
     } catch (error) {
-        throw new ScheduleConvergenceError({
+        return {
             ok: false,
             created,
             updated,
@@ -365,7 +359,7 @@ async function convergeBackendSchedules(input: {
             phase,
             ...(slug ? { slug } : {}),
             error: error instanceof Error ? error.message : String(error),
-        });
+        };
     }
 }
 
@@ -477,7 +471,7 @@ async function runGraduationPipeline(input: {
     }
 
     // 3. Converge declared schedules after the Function release is active.
-    let scheduleStatus: { ok: boolean; created: string[]; updated: string[]; deleted: string[] } | null = null;
+    let scheduleStatus: ScheduleConvergenceReceipt | null = null;
     if (input.preflight.discovered.schedulesManaged) {
         if (!input.applySchedule) {
             throw new Error("Scheduled Function handler is unavailable in this CLI context");
@@ -487,6 +481,36 @@ async function runGraduationPipeline(input: {
             desired: input.preflight.discovered.schedules,
             applySchedule: input.applySchedule,
         });
+        if (!scheduleStatus.ok) {
+            return {
+                ok: false,
+                phase: "schedules",
+                mode: input.mode,
+                ...(input.parentRef ? { parent_ref: input.parentRef } : {}),
+                target_ref: input.targetRef,
+                ...(input.branchName ? { branch_name: input.branchName } : {}),
+                preview_url: null,
+                api_url: apiUrl,
+                migrations: migrationsStatus,
+                functions: deployedFunctions,
+                schedules: scheduleStatus,
+                frontend: {
+                    published: false,
+                    deploymentUrl: null,
+                    releaseId: null,
+                    activationId: null,
+                    injectedPublicEnv: [],
+                },
+                smoke_check: {
+                    ok: false,
+                    skipped: true,
+                    frontendStatus: null,
+                    apiStatus: null,
+                    error: scheduleStatus.error,
+                },
+                warnings: input.preflight.warnings,
+            };
+        }
     }
 
     // 4. Build & publish frontend if discovered
@@ -572,7 +596,11 @@ function formatGraduationReceiptText(receipt: Record<string, unknown>): string {
     const mode = receipt.mode === "preview" ? "Preview" : "Ship";
     const ok = receipt.ok === true;
     const lines = [
-        ok ? `✅ ${mode} deployment ready` : `❌ ${mode} smoke verification failed`,
+        ok
+            ? `✅ ${mode} deployment ready`
+            : receipt.phase === "schedules"
+                ? `❌ ${mode} schedule convergence failed`
+                : `❌ ${mode} smoke verification failed`,
         `Target ref: ${String(receipt.target_ref)}`,
         ...(receipt.parent_ref ? [`Parent ref: ${String(receipt.parent_ref)}`] : []),
         ...(receipt.branch_name ? [`Branch name: ${String(receipt.branch_name)}`] : []),
@@ -590,6 +618,12 @@ function formatGraduationReceiptText(receipt: Record<string, unknown>): string {
         const counts = [schedules.created, schedules.updated, schedules.deleted]
             .map((entry) => Array.isArray(entry) ? entry.length : 0);
         lines.push(`Schedules: created ${counts[0]}, updated ${counts[1]}, deleted ${counts[2]}`);
+        if (typeof schedules.error === "string" && schedules.error) {
+            lines.push(
+                `Schedule error (${String(schedules.phase ?? "unknown")}`
+                + `${typeof schedules.slug === "string" ? ` ${schedules.slug}` : ""}): ${schedules.error}`,
+            );
+        }
     }
     const frontend = isRecord(receipt.frontend) ? receipt.frontend : null;
     if (frontend?.published) {

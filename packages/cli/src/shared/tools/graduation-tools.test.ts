@@ -237,6 +237,33 @@ test("ship preflight reports explicit backend function and schedule inventory", 
 
     await writeFile(
         join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                functions: [
+                    { slug: "api", entrypoint: "backend/app/api.ts" },
+                    { slug: "worker", entrypoint: "backend/functions/worker/index.ts" },
+                ],
+                schedules: [
+                    { name: "Shared", slug: "api", cron: "* * * * *", method: "POST" },
+                    { name: "Shared", slug: "worker", cron: "0 * * * *", method: "POST" },
+                ],
+            },
+        }),
+    );
+    const duplicateScheduleName = await runHostedCompatPreflight({ projectDir: dir });
+    expect(duplicateScheduleName.ok).toBe(false);
+    expect(duplicateScheduleName.blockers.some((blocker) => blocker.code === "backend_config_invalid")).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { functions: [{ slug: "api", entrypoint: "." }] } }),
+    );
+    const dotEntrypoint = await runHostedCompatPreflight({ projectDir: dir });
+    expect(dotEntrypoint.ok).toBe(false);
+    expect(dotEntrypoint.blockers.some((blocker) => blocker.code === "backend_function_missing")).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
         JSON.stringify({ backend: { functions: [], schedules: [] } }),
     );
     const emptyInventory = await runHostedCompatPreflight({ projectDir: dir });
@@ -438,16 +465,47 @@ test("preview up deploys managed backend functions as one atomic release", async
     expect(clearedReceipt.schedules.deleted).toEqual(["api"]);
     expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "delete"]);
 
+    schedules.push({
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Moved cron",
+        slug: "obsolete-worker",
+        cron: "0 * * * *",
+        method: "POST",
+        enabled: true,
+        body_empty: true,
+        header_names: [],
+        updated_at: "2026-01-01T00:00:00.000Z",
+    });
+    config.backend.schedules = [{ name: "Moved cron", slug: "api", cron: "0 * * * *", method: "POST" }];
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify(config));
+    scheduleCalls.length = 0;
+    const moved = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(moved.isError).not.toBe(true);
+    expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "delete", "update"]);
+    schedules.pop();
+
     config.backend.schedules = [{ name: "API cron", slug: "api", cron: "0 * * * *", method: "POST" }];
     await writeFile(join(dir, "supacloud.json"), JSON.stringify(config));
     failScheduleUpdate = true;
     scheduleCalls.length = 0;
-    const failure = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" })
-        .catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toContain('"phase":"update"');
-    expect((failure as Error).message).toContain('"slug":"api"');
-    expect((failure as Error).message).toContain('"updated":[]');
+    const failure = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(failure.isError).toBe(true);
+    const failureReceipt = JSON.parse(failure.content[0]!.text) as {
+        ok: boolean;
+        phase: string;
+        functions: Array<{ slug: string }>;
+        schedules: { ok: boolean; phase: string; slug: string; updated: string[]; error: string };
+    };
+    expect(failureReceipt.ok).toBe(false);
+    expect(failureReceipt.phase).toBe("schedules");
+    expect(failureReceipt.functions.map((fn) => fn.slug)).toEqual(["api"]);
+    expect(failureReceipt.schedules).toMatchObject({
+        ok: false,
+        phase: "update",
+        slug: "api",
+        updated: [],
+    });
+    expect(failureReceipt.schedules.error).toContain("revision conflict");
 });
 
 test("preview up publishes an explicitly empty managed Function set", async () => {

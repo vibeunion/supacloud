@@ -149,6 +149,7 @@ async function inspectBackendPath(
     expected: "file" | "directory",
 ): Promise<BackendPathStatus> {
     const segments = path === "." ? [] : path.split("/").filter((part) => part !== "" && part !== ".");
+    if (segments.length === 0 && expected === "file") return "missing";
     let current = projectDir;
     for (const [index, segment] of segments.entries()) {
         current = join(current, segment);
@@ -212,6 +213,7 @@ function parseBackendSchedules(value: unknown, functionSlugs: ReadonlySet<string
         throw new Error("backend.schedules must be an array");
     }
     const slugs = new Set<string>();
+    const names = new Set<string>();
     return value.map((candidate, index) => {
         if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
             throw new Error(`backend.schedules[${index}] must be an object`);
@@ -226,6 +228,8 @@ function parseBackendSchedules(value: unknown, functionSlugs: ReadonlySet<string
         }
         if (slugs.has(slug)) throw new Error(`backend.schedules contains a duplicate slug: ${slug}`);
         slugs.add(slug);
+        if (names.has(name)) throw new Error(`backend.schedules contains a duplicate name: ${name}`);
+        names.add(name);
         if (!validScheduledFunctionCron(cron)) throw new Error(`backend.schedules[${index}].cron must be a valid five-field cron expression`);
         if (method !== "GET" && method !== "POST") throw new Error(`backend.schedules[${index}].method must be GET or POST`);
         return { name, slug, cron, method };
