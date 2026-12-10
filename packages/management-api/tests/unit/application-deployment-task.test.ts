@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { ApplicationConfigurationView, ApplicationDeployResult } from "@supacloud/delivery";
 import type { ProjectTask } from "../../src/db";
 import {
@@ -9,6 +9,7 @@ import {
   type ApplicationDeploymentOrchestrationInput, type ApplicationDeploymentStatus,
 } from "../../src/services/application-deployment-orchestrator";
 import { ApplicationDeploymentWorker } from "../../src/workers/application-deployment.worker";
+import { logger } from "../../src/utils/logger";
 
 const mutationId = "11234567-89ab-4def-8123-456789abcdef";
 const configurationId = "21234567-89ab-4def-8123-456789abcdef";
@@ -202,6 +203,28 @@ test.each(["running", "outcome_unknown"] as const)("worker never replays an inte
   });
   await worker.process(f.task());
   expect(finishes).toEqual([{ outcome: "failed", code: "APPLICATION_DEPLOY_RECONCILIATION_REQUIRED" }]);
+});
+
+test("worker logs the underlying failure for diagnosis", async () => {
+  const f = fixture();
+  await f.tasks.submit(input);
+  const log = spyOn(logger, "error").mockImplementation(() => undefined);
+  try {
+    const worker = new ApplicationDeploymentWorker({
+      status: async () => null, execute: async () => { throw new Error("release manifest unreadable"); },
+    }, {
+      claim: async () => null, heartbeat: async () => true, finish: async () => undefined,
+    });
+    await worker.process(f.task());
+    const call = log.mock.calls[0] as [string, Record<string, unknown>] | undefined;
+    expect(call?.[0]).toBe("[application-deployment] task failed");
+    expect(call?.[1]).toMatchObject({
+      task_id: f.task().id, project_ref: "demo",
+      error: "release manifest unreadable",
+    });
+  } finally {
+    log.mockRestore();
+  }
 });
 
 test("known pre-execution rejection is terminal; transient pre-execution error is bounded retry", async () => {
