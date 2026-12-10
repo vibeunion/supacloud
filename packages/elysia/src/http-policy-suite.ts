@@ -77,7 +77,9 @@ export function createBodyLimitPolicy(value: BodyLimitPolicyOptions | unknown): 
       const declared = Number(trimmed);
       if (!Number.isSafeInteger(declared) || declared > maxBytes) rejectTooLarge();
     }
-    if (http.request.body !== null && !http.request.bodyUsed) {
+    // Clone before touching `http.request.body`: in Bun, instantiating `.body`
+    // prior to `.clone()` locks the original ReadableStream on forwarded Requests.
+    if (!http.request.bodyUsed) {
       const reader = http.request.clone().body?.getReader();
       if (reader) {
         let total = 0;
@@ -94,8 +96,8 @@ export function createBodyLimitPolicy(value: BodyLimitPolicyOptions | unknown): 
         } finally {
           reader.releaseLock();
         }
+        return;
       }
-      return;
     }
     if (http.body !== undefined && http.body !== null) {
       let size: number | undefined;

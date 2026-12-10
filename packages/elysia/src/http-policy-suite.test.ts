@@ -520,4 +520,63 @@ test("createBodyLimitPolicy works standalone with custom requestContext (no SupA
   expect(accepted.status).toBe(200);
   expect(await accepted.json()).toEqual({ bytes: 4 });
   expect(calls).toBe(1);
+
+  // Rewritten Request (`new Request(url, originalRequest)`) must keep `.body`
+  // unlocked for streaming `getReader()` handlers after `bodyLimit` runs.
+  let streamBytes = 0;
+  const streamMod: CompiledModule = {
+    name: "stream-body-limit-module",
+    createServices: () => ({
+      controller: {
+        upload: async (input: { request: Request }) => {
+          const reader = input.request.body?.getReader();
+          let total = 0;
+          if (reader) {
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                total += value?.byteLength ?? 0;
+              }
+            } finally {
+              reader.releaseLock();
+            }
+          }
+          streamBytes = total;
+          return { bytes: total };
+        },
+      },
+    }),
+    controllers: [{
+      path: "/stream-binary",
+      serviceKey: "controller",
+      scope: "application",
+      routes: [{
+        method: "POST",
+        path: "",
+        handler: "upload",
+        invoker: testInvoker("upload"),
+        parse: "none",
+        contract: { body: "domain", evidence: "http-policy-suite.test.ts" },
+        data: { httpPolicies: [{ name: "bodyLimit", options: { maxBytes: 8, code: "BINARY_TOO_LARGE" } }] },
+      }],
+    }],
+    registerRoutes(register: CompiledRouteRegistrar) {
+      const controller = this.controllers[0]!;
+      register(controller, controller.routes[0]!, controller.path);
+    },
+  };
+  const streamApp = createApplication({
+    requestContext: (request) => ({ request, identity: { authenticated: true, subject: "custom-user" } }),
+    httpPolicies: { bodyLimit: createBodyLimitPolicy },
+    modules: [streamMod],
+  });
+  const forwarded = new Request(
+    new URL("http://localhost/stream-binary"),
+    new Request("http://localhost/prefix/stream-binary", { method: "POST", body: new Uint8Array([1, 2, 3, 4, 5]) }),
+  );
+  const streamed = await streamApp.handle(forwarded);
+  expect(streamed.status).toBe(200);
+  expect(await streamed.json()).toEqual({ bytes: 5 });
+  expect(streamBytes).toBe(5);
 });
