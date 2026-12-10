@@ -237,6 +237,33 @@ test("ship preflight reports explicit backend function and schedule inventory", 
 
     await writeFile(
         join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                functions: [
+                    { slug: "api", entrypoint: "backend/app/api.ts" },
+                    { slug: "worker", entrypoint: "backend/functions/worker/index.ts" },
+                ],
+                schedules: [
+                    { name: "Shared", slug: "api", cron: "* * * * *", method: "POST" },
+                    { name: "Shared", slug: "worker", cron: "0 * * * *", method: "POST" },
+                ],
+            },
+        }),
+    );
+    const duplicateScheduleName = await runHostedCompatPreflight({ projectDir: dir });
+    expect(duplicateScheduleName.ok).toBe(false);
+    expect(duplicateScheduleName.blockers.some((blocker) => blocker.code === "backend_config_invalid")).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({ backend: { functions: [{ slug: "api", entrypoint: "." }] } }),
+    );
+    const dotEntrypoint = await runHostedCompatPreflight({ projectDir: dir });
+    expect(dotEntrypoint.ok).toBe(false);
+    expect(dotEntrypoint.blockers.some((blocker) => blocker.code === "backend_function_missing")).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
         JSON.stringify({ backend: { functions: [], schedules: [] } }),
     );
     const emptyInventory = await runHostedCompatPreflight({ projectDir: dir });
@@ -310,6 +337,9 @@ test("preview up deploys managed backend functions as one atomic release", async
                 functions: [
                     { slug: "api", entrypoint: "backend/app/api.ts", verifyJwt: false },
                 ],
+                schedules: [
+                    { name: "API cron", slug: "api", cron: "* * * * *", method: "POST" },
+                ],
             },
         }),
     );
@@ -336,6 +366,21 @@ test("preview up deploys managed backend functions as one atomic release", async
     servers.push(mgmtServer);
 
     const fnCalls: Array<Record<string, unknown>> = [];
+    const scheduleCalls: Array<Record<string, unknown>> = [];
+    let failScheduleUpdate = false;
+    const schedules = [
+        {
+            id: "11111111-1111-4111-8111-111111111111",
+            name: "Old API cron",
+            slug: "api",
+            cron: "0 * * * *",
+            method: "GET",
+            enabled: false,
+            body_empty: false,
+            header_names: ["x-legacy"],
+            updated_at: "2026-01-01T00:00:00.000Z",
+        },
+    ];
     const tools = captureGraduationTools({
         http: new HttpTransport({ baseUrl: mgmtServer.url.origin, token: "tok" }),
         projectRef: "parent-ref",
@@ -349,6 +394,38 @@ test("preview up deploys managed backend functions as one atomic release", async
                 functions: [{ slug: "api", entrypoint: "backend/app/api.ts", verify_jwt: false }],
             });
             return { content: [{ type: "text", text: "released" }] };
+        },
+        applySchedule: async (rawArgs) => {
+            const args = rawArgs as Record<string, unknown>;
+            scheduleCalls.push(args);
+            if (args.action === "list") {
+                return { content: [{ type: "text", text: JSON.stringify({ ok: true, schedules }) }] };
+            }
+            if (args.action === "create") {
+                return {
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({ ok: true, request_id: "req", created: true, project_ref: "preview-br2", schedule: schedules[0] }),
+                    }],
+                };
+            }
+            if (args.action === "update") {
+                if (failScheduleUpdate) {
+                    return { isError: true, content: [{ type: "text", text: "revision conflict" }] };
+                }
+                return {
+                    content: [{
+                        type: "text",
+                        text: JSON.stringify({ ok: true, request_id: "req", updated: true, project_ref: "preview-br2", schedule: schedules[0] }),
+                    }],
+                };
+            }
+            return {
+                content: [{
+                    type: "text",
+                    text: JSON.stringify({ ok: true, deleted: true, project_ref: "preview-br2", schedule_id: args.schedule_id }),
+                }],
+            };
         },
     });
 
@@ -369,6 +446,66 @@ test("preview up deploys managed backend functions as one atomic release", async
         atomic: true,
         cwd: dir,
     });
+    expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "update"]);
+    expect(scheduleCalls[1]).toMatchObject({
+        schedule_id: "11111111-1111-4111-8111-111111111111",
+        expected_updated_at: "2026-01-01T00:00:00.000Z",
+        enabled: true,
+        body_file: expect.any(String),
+        header_env: "{}",
+    });
+
+    const config = JSON.parse(readFileSync(join(dir, "supacloud.json"), "utf8"));
+    config.backend.schedules = [];
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify(config));
+    scheduleCalls.length = 0;
+    const cleared = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(cleared.isError).not.toBe(true);
+    const clearedReceipt = JSON.parse(cleared.content[0]!.text) as { schedules: { deleted: string[] } };
+    expect(clearedReceipt.schedules.deleted).toEqual(["api"]);
+    expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "delete"]);
+
+    schedules.push({
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Moved cron",
+        slug: "obsolete-worker",
+        cron: "0 * * * *",
+        method: "POST",
+        enabled: true,
+        body_empty: true,
+        header_names: [],
+        updated_at: "2026-01-01T00:00:00.000Z",
+    });
+    config.backend.schedules = [{ name: "Moved cron", slug: "api", cron: "0 * * * *", method: "POST" }];
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify(config));
+    scheduleCalls.length = 0;
+    const moved = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(moved.isError).not.toBe(true);
+    expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "delete", "update"]);
+    schedules.pop();
+
+    config.backend.schedules = [{ name: "API cron", slug: "api", cron: "0 * * * *", method: "POST" }];
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify(config));
+    failScheduleUpdate = true;
+    scheduleCalls.length = 0;
+    const failure = await tools.preview!.callback({ action: "up", skip_build: true, skip_smoke: true, format: "json" });
+    expect(failure.isError).toBe(true);
+    const failureReceipt = JSON.parse(failure.content[0]!.text) as {
+        ok: boolean;
+        phase: string;
+        functions: Array<{ slug: string }>;
+        schedules: { ok: boolean; phase: string; slug: string; updated: string[]; error: string };
+    };
+    expect(failureReceipt.ok).toBe(false);
+    expect(failureReceipt.phase).toBe("schedules");
+    expect(failureReceipt.functions.map((fn) => fn.slug)).toEqual(["api"]);
+    expect(failureReceipt.schedules).toMatchObject({
+        ok: false,
+        phase: "update",
+        slug: "api",
+        updated: [],
+    });
+    expect(failureReceipt.schedules.error).toContain("revision conflict");
 });
 
 test("preview up publishes an explicitly empty managed Function set", async () => {

@@ -830,10 +830,11 @@ function createCliTools(
         cwd: contextDirectory,
     }));
     assign(advancedTools);
-    assign(captureTools((server) => registerScheduledFunctionTools(server, http, scheduledEnv, {
+    const scheduledTools = captureTools((server) => registerScheduledFunctionTools(server, http, scheduledEnv, {
         readOnly: context.readOnly,
         projectRef,
-    })));
+    }));
+    assign(scheduledTools);
     assign(captureTools((server) => registerMutationTools(server, http, { projectRef })));
     assign(captureTools((server) => registerReleaseTools(server, http, {
         projectRef,
@@ -890,6 +891,7 @@ function createCliTools(
         environmentVariables: context.environmentVariables,
         pushMigrations,
         deployFunction: advancedTools.edge_functions?.callback,
+        applySchedule: scheduledTools.scheduled_functions?.callback,
     })));
 
     delete tools.platform;
