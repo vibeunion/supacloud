@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   createEdgeOutboundFetch,
   isBlockedEdgeOutboundAddress,
+  parseTrustedEgressOrigins,
   trustedOriginsFromEnv,
 } from "./outbound-egress-policy";
 import { WorkerPool } from "./worker-pool";
@@ -289,4 +290,148 @@ describe("edge-runtime outbound egress policy", () => {
       await rm(projectRoot, { recursive: true, force: true });
     }
   });
+
+  test("parseTrustedEgressOrigins normalizes valid http(s) origins and drops malformed entries", () => {
+    expect(parseTrustedEgressOrigins(undefined)).toEqual([]);
+    expect(parseTrustedEgressOrigins("")).toEqual([]);
+    expect(parseTrustedEgressOrigins("  ")).toEqual([]);
+    expect(parseTrustedEgressOrigins(
+      "https://192.168.1.16:9000, http://10.0.0.5:8080/path, not-a-url, ftp://x, https://192.168.1.16:9000/",
+    )).toEqual([
+      "https://192.168.1.16:9000",
+      "http://10.0.0.5:8080",
+    ]);
+  });
+
+  test("host trusted egress origins bypass project egress port, private block and allowlist", async () => {
+    // Simulates an on-premise internal service (e.g. LIMS) running on a private
+    // IP and a non-standard port. Even under a strict allowlist egress policy
+    // that would otherwise block it, the host-declared trusted origin remains
+    // reachable while unrelated private endpoints stay blocked.
+    const internal = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response("lims-ok", { status: 200 });
+      },
+    });
+    try {
+      // Use a loopback server as the test double but declare a private-IP
+      // trusted origin; the trusted check is origin-based, so the bypass
+      // behavior under test is identical. We additionally assert the port
+      // check is skipped by using the server's real ephemeral port.
+      const endpoint = `http://127.0.0.1:${internal.port}`;
+      const fetcher = createEdgeOutboundFetch(globalThis.fetch, {
+        mode: "allowlist",
+        policyAllowedHosts: ["api.example.com"],
+        allowedPorts: [80, 443],
+        trustedOrigins: parseTrustedEgressOrigins(endpoint),
+        allowPrivate: false,
+      });
+      const res = await fetcher(`${endpoint}/api/auth/login`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("lims-ok");
+
+      // Other private endpoints without a trusted origin remain blocked.
+      await expect(fetcher("http://127.0.0.1:1/other")).rejects.toThrow("egress policy");
+      // And unrelated public hosts are still subject to the allowlist.
+      await expect(fetcher("https://unlisted.example.com/x")).rejects.toThrow("allowlist");
+    } finally {
+      internal.stop(true);
+    }
+  });
+
+  test("worker dispatch honors host SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS under strict egress", async () => {
+    const previousHostEnv = process.env.SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS;
+    const projectRoot = await mkdtemp(join(tmpdir(), "supacloud-trusted-egress-origins-"));
+    const functionPath = join(projectRoot, "fn.ts");
+    let server: ReturnType<typeof Bun.serve> | undefined;
+    let blockedServer: ReturnType<typeof Bun.serve> | undefined;
+    let pool: WorkerPool | undefined;
+
+    try {
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch() {
+          return new Response("trusted-egress-ok", { status: 200 });
+        },
+      });
+      blockedServer = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch() {
+          return new Response("untrusted-secret", { status: 200 });
+        },
+      });
+
+      await Bun.write(functionPath, `
+        export default {
+          async fetch(req: Request) {
+            const target = new URL(req.url).searchParams.get("target");
+            const url = target === "untrusted"
+              ? "http://127.0.0.1:${blockedServer.port}/probe"
+              : "http://127.0.0.1:${server.port}/probe";
+            try {
+              const res = await fetch(url);
+              return new Response(await res.text(), { status: res.status });
+            } catch (error) {
+              return new Response(error instanceof Error ? error.message : String(error), { status: 403 });
+            }
+          }
+        }
+      `);
+
+      // Host operators declare the internal endpoint as trusted. Even under a
+      // strict project egress allowlist, the trusted origin remains reachable
+      // while an unrelated private endpoint on a neighboring port stays blocked.
+      process.env.SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS = `http://127.0.0.1:${server.port}`;
+
+      pool = new WorkerPool({ size: 1, requestTimeout: 5_000 });
+      const strictEgressPolicy = {
+        enabled: true,
+        mode: "allowlist" as const,
+        allowed_domains: ["api.example.com"],
+        denied_domains: [],
+        allowed_ports: [80, 443],
+        allow_private_addresses: false,
+        max_redirects: 5,
+      };
+
+      const res = await pool.dispatch({
+        functionId: "proj_trusted_egress",
+        projectRef: "test-project",
+        functionPath,
+        projectRoot,
+        env: {},
+        egressPolicy: strictEgressPolicy,
+        request: new Request("http://edge.local/functions/v1/probe"),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("trusted-egress-ok");
+
+      const blockedRes = await pool.dispatch({
+        functionId: "proj_trusted_egress",
+        projectRef: "test-project",
+        functionPath,
+        projectRoot,
+        env: {},
+        egressPolicy: strictEgressPolicy,
+        request: new Request("http://edge.local/functions/v1/probe?target=untrusted"),
+      });
+      expect(blockedRes.status).toBe(403);
+      expect(await blockedRes.text()).toContain("egress policy");
+    } finally {
+      if (previousHostEnv === undefined) {
+        delete process.env.SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS;
+      } else {
+        process.env.SUPACLOUD_EDGE_TRUSTED_EGRESS_ORIGINS = previousHostEnv;
+      }
+      await pool?.shutdown();
+      server?.stop(true);
+      blockedServer?.stop(true);
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
 });

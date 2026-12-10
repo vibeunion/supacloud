@@ -96,6 +96,7 @@ type PreheatMessage = {
   maxHeapBytes?: number;
   env: Record<string, string>;
   tlsPolicy?: EdgeFetchTlsPolicy;
+  trustedEgressOrigins?: string[];
 };
 type ExecuteMessage = Omit<PreheatMessage, "type"> & {
   type?: undefined;
@@ -675,7 +676,10 @@ function hasPreheatFields(candidate: Record<string, unknown>): boolean {
       && candidate.maxHeapBytes > 0)
     && hasPreheatArtifactFields(candidate)
     && isStringRecord(candidate.env)
-    && (candidate.tlsPolicy === undefined || isTlsPolicy(candidate.tlsPolicy));
+    && (candidate.tlsPolicy === undefined || isTlsPolicy(candidate.tlsPolicy))
+    && (candidate.trustedEgressOrigins === undefined
+      || (Array.isArray(candidate.trustedEgressOrigins)
+        && candidate.trustedEgressOrigins.every((origin) => typeof origin === "string")));
 }
 
 function isExecuteMessage(candidate: Record<string, unknown>): boolean {
@@ -737,10 +741,30 @@ function postToParent(message: unknown, transferList: (ArrayBuffer | import("nod
   parentPort!.postMessage(message, transferList);
 }
 
+/**
+ * Combine trusted origins derived from the tenant dispatch env with the
+ * host-only allowlist of additional egress origins. Host entries are resolved
+ * in the main process and passed through the dispatch message because Bun
+ * workers do not reliably inherit the parent process env. Keeping the host
+ * list out of the tenant env prevents tenants from widening their own egress
+ * surface by setting the same variable in project env.
+ */
+function mergeTrustedOrigins(
+  env: Record<string, string>,
+  hostTrustedOrigins: readonly string[] | undefined,
+): string[] {
+  const merged = new Set<string>(trustedOriginsFromEnv(env));
+  for (const origin of hostTrustedOrigins ?? []) {
+    merged.add(origin);
+  }
+  return [...merged];
+}
+
 function installOutboundHostPolicy(
   allowedHosts: string[] | undefined,
   env: Record<string, string>,
   egressPolicy?: EdgeProjectEgressPolicy,
+  hostTrustedOrigins?: readonly string[],
 ): () => void {
   const originalFetch = globalThis.fetch;
   const envAllowPrivate = hostProcessEnv.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS === "true"
@@ -758,7 +782,7 @@ function installOutboundHostPolicy(
           maxRedirects: activePolicy.max_redirects,
         }
       : {}),
-    trustedOrigins: trustedOriginsFromEnv(env),
+    trustedOrigins: mergeTrustedOrigins(env, hostTrustedOrigins),
     allowPrivate,
   });
   return () => {
@@ -901,6 +925,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
         msg.capabilities?.outbound_hosts,
         env,
         msg.egressPolicy,
+        msg.trustedEgressOrigins,
       );
       const moduleLoad = await loadModule({
         functionId,
