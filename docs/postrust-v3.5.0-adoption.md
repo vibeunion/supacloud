@@ -154,6 +154,44 @@ This layer is a temporary SupaCloud artifact, not an upstream Postrust release.
 It is amd64 only. Replace it with the next official Postrust release once the
 three fixes are upstream.
 
+## Recovery from pool exhaustion
+
+A tenant's Postrust can keep answering `/healthz` and its root path while its
+pool no longer hands connections out. Every REST request then waits
+`db-pool-acquisition-timeout` and answers `PGRST500 Service temporarily
+unavailable`; the log line to look for is
+
+```
+Could not begin a transaction: pool timed out while waiting for an open connection
+```
+
+and the tenant's `pg_stat_activity` sessions are all `idle` with no open
+transaction. The connections exist and the pool's permits do not, which is the
+shape both the `sqlx` 0.9.0 `num_idle` underflow above and a session left in a
+cancelled `BEGIN` produce. Deploying a migration, or ending a long transaction,
+is when it has been observed.
+
+`/_/ready` reads `SELECT 1` through the tenant pool, so it answers 503 in this
+state. The Management API probes that path, reports the tenant `unhealthy`, and
+the reconcile sweep restarts it; `supacloud release postrust_status` shows the
+observed state. Before that probe existed the sweep read only the root path,
+reported a wedged tenant `healthy`, and left the recovery to an operator.
+
+To recover a tenant by hand:
+
+```sh
+supacloud release postrust_status --ref <ref>
+supacloud release postrust_restart --ref <ref>
+```
+
+On a production project, pass `--confirm-production <ref>` as well.
+`systemctl restart supacloud-postrust@<ref>` is the same action on a host that
+is easier to reach than the Management API, and it is what the sweep runs.
+
+The `v3.5.0+supacloud.1` temporary layer still carries `sqlx` 0.9.0. A host that
+installs it keeps the restart as its recovery until `v3.5.0+supacloud.2` is
+published; the source-build path already has the fix.
+
 ## Rollback
 
 The previous `v3.4.0+supacloud.1` release remains published. To pin it
