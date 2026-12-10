@@ -132,6 +132,15 @@ export class ApplicationDeploymentWorker {
       outcome = "succeeded";
       code = null;
     } catch (error) {
+      const failureCode = error instanceof ApplicationDeploymentOrchestrationError ? error.code : code;
+      logger.error("[application-deployment] task failed", {
+        task_id: task.id,
+        project_ref: task.project_ref,
+        attempt: task.attempt,
+        code: failureCode,
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      });
       try {
         const input = parseApplicationDeploymentTask(task);
         effectsMayHaveStarted ||= await this.orchestrator.status(input.projectRef, input.request.mutation_id) !== null;
