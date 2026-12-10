@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.3](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.2...edge-runtime-v0.42.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **edge-runtime:** allow host-declared trusted egress origins ([#3024](https://github.com/vibeunion/supacloud/issues/3024)) ([dbb0403](https://github.com/vibeunion/supacloud/commit/dbb04033442967b92135226652172e20d33f3e3a))
+
 ## [0.42.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.1...edge-runtime-v0.42.2) (2026-12-10)
 
 
