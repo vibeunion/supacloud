@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.51.6](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.51.5...supacloud-lite-v0.51.6) (2026-12-11)
+
+
+### Bug Fixes
+
+* **supacloud-lite:** align pgvector with the pglite 0.6.2 peer ([#3107](https://github.com/vibeunion/supacloud/issues/3107)) ([f39d161](https://github.com/vibeunion/supacloud/commit/f39d161bde8699ce09953a59d940a22fd976e6f0))
+
 ## [0.51.5](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.51.4...supacloud-lite-v0.51.5) (2026-12-11)
 
 
