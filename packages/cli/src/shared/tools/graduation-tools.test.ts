@@ -879,3 +879,182 @@ test("frontend smoke still fails on auth-only answers", async () => {
     expect(result).toMatchObject({ ok: false, frontendStatus: 403, apiStatus: 401 });
     expect(result.error).toContain("Frontend smoke");
 });
+
+test("ship preflight reports a read-only deploy plan without writing", async () => {
+    const dir = await makeTempDir("supacloud-plan-");
+    await mkdir(join(dir, "supacloud", "fa", "migrations"), { recursive: true });
+    await mkdir(join(dir, "supacloud", "fa", "functions", "api"), { recursive: true });
+    await writeFile(join(dir, "supacloud", "fa", "functions", "api", "index.ts"), "export default { fetch: () => new Response('ok') };\n");
+    await mkdir(join(dir, "dist"), { recursive: true });
+    await writeFile(join(dir, "dist", "index.html"), "<!doctype html><title>plan</title>");
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify({
+        frontend: { id: "daf062fa", outputDirectory: "dist" },
+        backend: {
+            migrationsRoot: "supacloud/fa/migrations",
+            functionsRoot: "supacloud/fa/functions",
+            functions: [{ slug: "api", entrypoint: "supacloud/fa/functions/api/index.ts", verifyJwt: true }],
+            schedules: [{ name: "every-minute", slug: "api", cron: "* * * * *", method: "POST" }],
+        },
+    }));
+
+    const writes: string[] = [];
+    const http = {
+        get: async (path: string) => {
+            writes.push(`GET ${path}`);
+            if (path.endsWith("/function-releases")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", active_release_id: "r1", functions: [{ slug: "api", version: "3", activation_id: "a1" }, { slug: "legacy", version: "1", activation_id: "legacy" }] } };
+            }
+            if (path.endsWith("/scheduled-functions")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", schedules: [{ slug: "api", name: "old-name", cron: "0 * * * *", method: "POST", enabled: true, body_empty: true, header_names: [] }] } };
+            }
+            if (path.endsWith("/active-release")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", deployment_id: "daf062fa", active_release_id: "a".repeat(64), active_activation_id: "8f0a2d2f-1a57-4f6e-8f0b-19f8c5ac50f2", releases: [], next_cursor: null } };
+            }
+            if (path.includes("/releases/")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", deployment_id: "daf062fa", release: { release_id: "a".repeat(64), tree_sha256: "b".repeat(64) } } };
+            }
+            return { ok: false, status: 404, data: null };
+        },
+        post: async (path: string) => {
+            writes.push(`POST ${path}`);
+            return { ok: false, status: 500, data: null };
+        },
+    } as unknown as HttpTransport;
+
+    const tools = captureGraduationTools({ cwd: dir, projectRef: "proj", http });
+    const response = await tools.ship!.callback({
+        action: "preflight", cwd: dir, ref: "proj", format: "json",
+    });
+    const payload = JSON.parse(response.content[0]!.text) as {
+        ok: boolean;
+        discovered: { functions: string[] };
+        plan: {
+            functions: { active: string[]; added: string[]; removed: string[]; state: string };
+            schedules: { create: string[]; update: string[]; delete: string[]; state: string };
+            static: { upload: string; active_release_id: string | null; local_tree_sha256: string | null };
+        };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.plan.functions).toMatchObject({ active: ["api", "legacy"], added: [], removed: ["legacy"], state: "present" });
+    expect(payload.plan.schedules).toMatchObject({ create: [], update: ["api"], delete: [], state: "present" });
+    expect(payload.plan.static).toMatchObject({ upload: "archive", active_release_id: "a".repeat(64) });
+    expect(payload.plan.static.local_tree_sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(writes.every((entry) => entry.startsWith("GET "))).toBe(true);
+});
+
+test("ship preflight reports a read-only deploy plan without writing", async () => {
+    const dir = await makeTempDir("supacloud-plan-");
+    await mkdir(join(dir, "supacloud", "fa", "migrations"), { recursive: true });
+    await mkdir(join(dir, "supacloud", "fa", "functions", "api"), { recursive: true });
+    await writeFile(join(dir, "supacloud", "fa", "functions", "api", "index.ts"), "export default { fetch: () => new Response('ok') };\n");
+    await mkdir(join(dir, "dist"), { recursive: true });
+    await writeFile(join(dir, "dist", "index.html"), "<!doctype html><title>plan</title>");
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify({
+        frontend: { id: "daf062fa", outputDirectory: "dist" },
+        backend: {
+            migrationsRoot: "supacloud/fa/migrations",
+            functionsRoot: "supacloud/fa/functions",
+            functions: [{ slug: "api", entrypoint: "supacloud/fa/functions/api/index.ts", verifyJwt: true }],
+            schedules: [{ name: "every-minute", slug: "api", cron: "* * * * *", method: "POST" }],
+        },
+    }));
+
+    const writes: string[] = [];
+    const http = {
+        get: async (path: string) => {
+            writes.push(`GET ${path}`);
+            if (path.endsWith("/function-releases")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", active_release_id: "r1", functions: [{ slug: "api", version: "3", activation_id: "a1" }, { slug: "legacy", version: "1", activation_id: "legacy" }] } };
+            }
+            if (path.endsWith("/scheduled-functions")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", schedules: [{ slug: "api", name: "old-name", cron: "0 * * * *", method: "POST", enabled: true, body_empty: true, header_names: [] }] } };
+            }
+            if (path.endsWith("/active-release")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", deployment_id: "daf062fa", active_release_id: "a".repeat(64), active_activation_id: "8f0a2d2f-1a57-4f6e-8f0b-19f8c5ac50f2", releases: [], next_cursor: null } };
+            }
+            if (path.includes("/releases/")) {
+                return { ok: true, status: 200, data: { project_ref: "proj", deployment_id: "daf062fa", release: { release_id: "a".repeat(64), tree_sha256: "b".repeat(64) } } };
+            }
+            return { ok: false, status: 404, data: null };
+        },
+        post: async (path: string) => {
+            writes.push(`POST ${path}`);
+            return { ok: false, status: 500, data: null };
+        },
+    } as unknown as HttpTransport;
+
+    const tools = captureGraduationTools({ cwd: dir, projectRef: "proj", http });
+    const response = await tools.ship!.callback({
+        action: "preflight", cwd: dir, ref: "proj", format: "json",
+    });
+    const payload = JSON.parse(response.content[0]!.text) as {
+        ok: boolean;
+        discovered: { functions: string[] };
+        plan: {
+            functions: { active: string[]; added: string[]; removed: string[]; state: string };
+            schedules: { create: string[]; update: string[]; delete: string[]; state: string };
+            static: { upload: string; active_release_id: string | null; local_tree_sha256: string | null };
+        };
+    };
+    expect(payload.ok).toBe(true);
+    expect(payload.plan.functions).toMatchObject({ active: ["api", "legacy"], added: [], removed: ["legacy"], state: "present" });
+    expect(payload.plan.schedules).toMatchObject({ create: [], update: ["api"], delete: [], state: "present" });
+    expect(payload.plan.static).toMatchObject({ upload: "archive", active_release_id: "a".repeat(64) });
+    expect(payload.plan.static.local_tree_sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(writes.every((entry) => entry.startsWith("GET "))).toBe(true);
+});
+
+test("ship preflight explains an unbound frontend instead of comparing the wrong site", async () => {
+    const dir = await makeTempDir("supacloud-plan-unbound-");
+    await mkdir(join(dir, "dist"), { recursive: true });
+    await writeFile(join(dir, "dist", "index.html"), "<!doctype html><title>staging</title>");
+    await writeFile(join(dir, "supacloud.json"), JSON.stringify({
+        frontend: { id: "staging-site", outputDirectory: "dist" },
+        context: { environments: { production: { project_ref: "prod", frontend_id: "production-site" } } },
+        backend: {
+            migrationsRoot: "supacloud/fa/migrations",
+            functionsRoot: "supacloud/fa/functions",
+            functions: [],
+            schedules: [],
+        },
+    }));
+    await mkdir(join(dir, "supacloud", "fa", "migrations"), { recursive: true });
+    await mkdir(join(dir, "supacloud", "fa", "functions"), { recursive: true });
+
+    const previousEnv = process.env["SUPACLOUD_ENV"];
+    process.env["SUPACLOUD_ENV"] = "production";
+    const seen: string[] = [];
+    const http = {
+        get: async (path: string) => {
+            seen.push(path);
+            if (path.includes("/frontend/deployments/production-site/active-release")) {
+                return { ok: false, status: 404, data: null };
+            }
+            if (path.endsWith("/function-releases")) {
+                return { ok: true, status: 200, data: { project_ref: "prod", active_release_id: null, functions: [] } };
+            }
+            if (path.endsWith("/scheduled-functions")) {
+                return { ok: true, status: 200, data: { project_ref: "prod", schedules: [] } };
+            }
+            return { ok: false, status: 404, data: null };
+        },
+        post: async () => ({ ok: false, status: 500, data: null }),
+    } as unknown as HttpTransport;
+
+    try {
+        const tools = captureGraduationTools({ cwd: dir, projectRef: "prod", http });
+        const response = await tools.ship!.callback({ action: "preflight", cwd: dir, ref: "prod", format: "json" });
+        const payload = JSON.parse(response.content[0]!.text) as {
+            plan: { static: { deployment_id: string; state: string; reason?: string; upload: string } };
+        };
+        // The environment binding wins over the top-level frontend id.
+        expect(seen.some((path) => path.includes("/frontend/deployments/production-site/"))).toBe(true);
+        expect(payload.plan.static.deployment_id).toBe("production-site");
+        expect(payload.plan.static.state).toBe("unreadable");
+        expect(payload.plan.static.upload).toBe("unknown");
+        expect(payload.plan.static.reason).toContain("context.environments.<env>.frontend_id");
+    } finally {
+        if (previousEnv === undefined) delete process.env["SUPACLOUD_ENV"];
+        else process.env["SUPACLOUD_ENV"] = previousEnv;
+    }
+});

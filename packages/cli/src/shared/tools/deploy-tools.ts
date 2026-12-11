@@ -486,7 +486,7 @@ async function runBuild(
     });
 }
 
-async function collectArchiveFiles(root: string): Promise<{ files: Map<string, Uint8Array>; bytes: number; count: number; treeSha256: string }> {
+export async function collectArchiveFiles(root: string): Promise<{ files: Map<string, Uint8Array>; bytes: number; count: number; treeSha256: string }> {
     const rootStat = await lstat(root).catch(() => null);
     if (!rootStat?.isDirectory() || rootStat.isSymbolicLink()) {
         throw new Error(`Frontend output directory does not exist or is not a regular directory: ${root}`);
