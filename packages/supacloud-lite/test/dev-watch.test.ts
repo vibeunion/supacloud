@@ -2,9 +2,17 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startDevWatchLoop } from '../src/dev-watch.js'
+import { runZModelCatalogSync, startDevWatchLoop } from '../src/dev-watch.js'
 
 const tempDirs: string[] = []
+
+async function waitFor(condition: () => boolean, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error('timed out waiting for the dev watcher callback')
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
@@ -30,6 +38,8 @@ model Order {
     )
     await writeFile(join(dir, 'src', 'features', 'orders', 'orders.module.ts'), 'export const v = 1;\n')
     await new Promise((r) => setTimeout(r, 80))
+    const directSync = await runZModelCatalogSync({ projectDir: dir })
+    expect(directSync.synced, `ZModel sync unavailable: ${directSync.reason ?? 'unknown'}`).toBe(true)
 
     const observed: Array<string | null> = []
     const handle = startDevWatchLoop({
@@ -46,8 +56,7 @@ model Order {
       expect(observed.length).toBe(0)
 
       await writeFile(join(dir, 'src', 'features', 'orders', 'orders.module.ts'), 'export const v = 2;\n')
-      await new Promise((r) => setTimeout(r, 150))
-      expect(observed.length).toBeGreaterThanOrEqual(1)
+      await waitFor(() => observed.length >= 1)
 
       const countBeforeZmodel = observed.length
       await writeFile(
@@ -63,8 +72,7 @@ model Order {
 }
 `,
       )
-      await new Promise((r) => setTimeout(r, 250))
-      expect(observed.length).toBeGreaterThan(countBeforeZmodel)
+      await waitFor(() => observed.length > countBeforeZmodel)
       expect(observed.some((entry) => entry === 'zenstack/schema.zmodel')).toBe(true)
     } finally {
       handle.close()
