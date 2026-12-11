@@ -70,7 +70,7 @@
     "@electric-sql/pglite-pg_textsearch-v18": "npm:@electric-sql/pglite-pg_textsearch@0.0.18",
     "@electric-sql/pglite-pgmq": "0.1.2",
     "@electric-sql/pglite-pgmq-v18": "npm:@electric-sql/pglite-pgmq@0.0.14",
-    "@electric-sql/pglite-pgvector": "0.1.1",
+    "@electric-sql/pglite-pgvector": "0.1.2",
     "@electric-sql/pglite-pgvector-v18": "npm:@electric-sql/pglite-pgvector@0.0.17",
     "@electric-sql/pglite-postgis": "0.3.2",
     "@electric-sql/pglite-postgis-v18": "npm:@electric-sql/pglite-postgis@0.2.16",
