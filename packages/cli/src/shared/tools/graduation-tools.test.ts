@@ -345,6 +345,10 @@ test("ship preflight reports configured backend roots without remote writes", as
     expect(result.isError).not.toBe(true);
     expect(result.content[0]!.text).toContain("Backend roots: migrations=backend/migrations, functions=backend/functions");
     expect(result.content[0]!.text).toContain("1 migration(s), 1 edge function(s)");
+
+    const dryRun = await tools.ship!.callback({ action: "deploy", dry_run: true, format: "text" });
+    expect(dryRun.isError).not.toBe(true);
+    expect(dryRun.content[0]!.text).toContain("Hosted compatibility preflight passed");
 });
 
 test("preview up deploys managed backend functions as one atomic release", async () => {

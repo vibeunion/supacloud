@@ -830,6 +830,7 @@ export function registerGraduationTools(
             ref: optional(Type.String(), "[*] Target project ref (defaults to linked project)"),
             cwd: optional(Type.String(), "[*] Project directory (default: current directory)"),
             lite_url: optional(Type.String(), "[*] Optional running Lite URL for live RLS check"),
+            dry_run: optional(Type.Boolean(), "[deploy] Build and validate the plan without remote writes"),
             skip_build: optional(Type.Boolean(), "[deploy] Reuse existing frontend output directory without rebuilding"),
             smoke_path: optional(Type.String(), "[deploy] Smoke check path on deployed frontend (default: /)"),
             skip_smoke: optional(Type.Boolean(), "[deploy] Skip post-deploy HTTP smoke checks"),
@@ -842,7 +843,7 @@ export function registerGraduationTools(
                 : resolve(options.cwd);
             const json = args.format === "json";
 
-            if (action === "preflight") {
+            if (action === "preflight" || args.dry_run === true) {
                 const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : options.projectRef;
                 const report = await runHostedCompatPreflight({
                     projectDir,
