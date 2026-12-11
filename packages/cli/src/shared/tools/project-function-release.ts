@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { bundleEdgeFunction } from "./edge-function-bundle";
 import { projectRefPathSegment } from "../project-ref";
 import type { HttpTransport } from "../transports/http";
 import {
@@ -258,23 +258,7 @@ function stageCodePath(entrypoint: string, bundlesDir: string | undefined, slug:
 async function bundleSource(entrypoint: string, bundlesDir: string | undefined, slug: string, projectCwd: string): Promise<string> {
     const sourcePath = stageCodePath(entrypoint, bundlesDir, slug, projectCwd);
     if (bundlesDir) return readFileSync(sourcePath, "utf8");
-    const directory = mkdtempSync(join(tmpdir(), "supacloud-function-release-"));
-    const output = join(directory, `${basename(sourcePath).replace(/\.[^.]+$/u, "") || "index"}.js`);
-    try {
-        const process = Bun.spawn(["bun", "build", sourcePath, "--target", "bun", "--outfile", output], {
-            stdout: "pipe",
-            stderr: "pipe",
-        });
-        const [stdout, stderr, exitCode] = await Promise.all([
-            new Response(process.stdout).text(),
-            new Response(process.stderr).text(),
-            process.exited,
-        ]);
-        if (exitCode !== 0) throw new Error(`Failed to bundle '${slug}': ${stderr || stdout}`);
-        return readFileSync(output, "utf8");
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+    return bundleEdgeFunction(entrypoint, slug, projectCwd);
 }
 
 function stageConfig(entry: ManifestEntry): Record<string, unknown> {
