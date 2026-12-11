@@ -270,6 +270,10 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
     body: t.Object({
       mutation_id: t.String({ format: "uuid" }),
       expected_release_id: t.Union([t.Null(), t.String({ format: "uuid" })]),
+      // Members omitted from `functions` leave the active set. That is
+      // destructive (the Function stops being routed), so it needs an explicit
+      // opt-in instead of happening as a side effect of a stale manifest.
+      allow_removed_functions: t.Optional(t.Boolean()),
       functions: t.Array(t.Object({
         slug: t.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" }),
         version: functionVersionSchema, expected_activation_id: expectedActivationIdSchema,
@@ -284,7 +288,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
     const { projectReleaseService } = await import("../services/project-release.service");
     return projectReleaseService.publish({
       projectRef: params.ref, mutationId: body.mutation_id,
-      expectedReleaseId: body.expected_release_id, functions: body.functions, principal,
+      expectedReleaseId: body.expected_release_id, functions: body.functions,
+      allowRemovedFunctions: body.allow_removed_functions === true, principal,
     });
   })
   .post("/:ref/functions/:slug/stage", {

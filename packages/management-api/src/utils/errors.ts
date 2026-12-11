@@ -75,6 +75,24 @@ export class ConflictError extends AppError {
   }
 }
 
+/**
+ * A function release may only drop an active member when the caller opts in:
+ * members omitted from a release stop being routed immediately, which turns a
+ * forgotten entry into a silent 404 for that Function.
+ */
+export class FunctionReleaseMemberRemovalError extends AppError {
+  constructor(slugs: string[]) {
+    super(
+      `Function release would deactivate: ${slugs.join(", ")}`,
+      409,
+      "FUNCTION_RELEASE_MEMBERS_REMOVED",
+      `Omitted members leave the active set: ${slugs.join(", ")}`,
+      "Publish again with allow_removed_functions=true to confirm the removal",
+    );
+    this.name = "FunctionReleaseMemberRemovalError";
+  }
+}
+
 export class ServiceUnavailableError extends AppError {
   constructor(service: string, reason?: string) {
     super(

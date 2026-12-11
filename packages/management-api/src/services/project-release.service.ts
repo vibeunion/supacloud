@@ -14,13 +14,15 @@ import {
 } from "./edge-function.service";
 import { projectMutationFingerprint, type MutationPrincipal } from "./project-mutation.service";
 import { projectReleaseMutations, type ReleaseMutationStore } from "./project-release-mutation";
-import { ConflictError, ValidationError } from "../utils/errors";
+import { ConflictError, FunctionReleaseMemberRemovalError, ValidationError } from "../utils/errors";
 
 export interface PublishProjectReleaseInput {
   projectRef: string;
   mutationId: string;
   expectedReleaseId: string | null;
   functions: Array<{ slug: string; version: string; expected_activation_id: string }>;
+  /** Opt in to dropping members that are currently active. */
+  allowRemovedFunctions?: boolean;
   principal: MutationPrincipal;
 }
 
@@ -40,6 +42,31 @@ function normalize(input: PublishProjectReleaseInput): PublishProjectReleaseInpu
   }).sort((a, b) => a.slug.localeCompare(b.slug));
   if (new Set(functions.map((entry) => entry.slug)).size !== functions.length) throw new ValidationError("Duplicate release function");
   return { ...input, functions };
+}
+
+/**
+ * Members of the active release that the candidate release would drop.
+ *
+ * Omitted members stop being routed as soon as the authority switches, so a
+ * manifest that forgets one silently turns it into `404 Function not found`
+ * (scheduled jobs included). Callers must opt in explicitly.
+ */
+export function removedReleaseMembers(
+  active: readonly { slug: string }[],
+  candidate: readonly { slug: string }[],
+): string[] {
+  const next = new Set(candidate.map((member) => member.slug));
+  return active.map((member) => member.slug).filter((slug) => !next.has(slug)).sort();
+}
+
+function assertNoImplicitRemoval(
+  active: readonly { slug: string }[],
+  candidate: readonly { slug: string }[],
+  allowRemovedFunctions: boolean | undefined,
+): void {
+  if (allowRemovedFunctions === true) return;
+  const removed = removedReleaseMembers(active, candidate);
+  if (removed.length > 0) throw new FunctionReleaseMemberRemovalError(removed);
 }
 
 interface ReleaseDependencies {
@@ -78,6 +105,13 @@ export class ProjectReleaseService {
     const fingerprint = projectMutationFingerprint({
       project_ref: input.projectRef, expected_release_id: input.expectedReleaseId, functions: input.functions,
     });
+    // Fail fast without recording a mutation when the manifest drops members.
+    const activeMembers = (await this.deps.current(input.projectRef))?.release.members ?? {};
+    assertNoImplicitRemoval(
+      Object.keys(activeMembers).map((slug) => ({ slug })),
+      input.functions,
+      input.allowRemovedFunctions,
+    );
     return this.deps.lock(input.projectRef, input.functions.map((entry) => entry.slug), async () => {
       const { state, lease } = await this.deps.mutations.begin({
         projectRef: input.projectRef, mutationId: input.mutationId,
@@ -102,6 +136,13 @@ export class ProjectReleaseService {
         }
         if (!lease || state.status === "outcome_unknown") throw new Error("Release outcome requires authoritative reconciliation");
         if ((current?.release.mutation_id ?? null) !== input.expectedReleaseId) throw new ConflictError("Release CAS conflict");
+        // Re-check under the release lock: a concurrent publisher may have
+        // switched the authority between the preflight read and this attempt.
+        assertNoImplicitRemoval(
+          Object.keys(current?.release.members ?? {}).map((slug) => ({ slug })),
+          input.functions,
+          input.allowRemovedFunctions,
+        );
         let candidate: ProjectReleaseSnapshot | null = null;
         const generationPath = edgeFunctionActivationGenerationPath(directory, PROJECT_RELEASE_SLUG, input.mutationId);
         try { candidate = parseProjectRelease(await readFile(generationPath, "utf8"), input.projectRef); }

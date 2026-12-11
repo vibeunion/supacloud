@@ -917,7 +917,10 @@ receipt and execution boundaries.
 publishes one complete project release. Existing per-function runners must
 still stop on `OUTCOME_UNKNOWN` and reconcile with `edge_functions list` plus
 immutable version reads. They cannot mutate members already enrolled in a
-project release individually.
+project release individually. Dropping an active member requires
+`--allow-remove`: without it the CLI fails before staging when the manifest
+omits a routed Function, because that Function would immediately answer
+`404 Function not found`.
 
 The readback contract stays simple for automation: `edge_functions list`
 prints a JSON array whose entries have a string `slug` and a non-negative safe
