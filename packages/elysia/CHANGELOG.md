@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.49.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.48.0...elysia-v0.49.0) (2026-12-11)
+
+
+### Features
+
+* **elysia:** export standalone createBodyLimitPolicy without SupAuth suite ([#3052](https://github.com/vibeunion/supacloud/issues/3052)) ([dadf120](https://github.com/vibeunion/supacloud/commit/dadf120a20b89a9a7d4099f25cf22e16e5217721))
+
 ## [0.48.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.47.0...elysia-v0.48.0) (2026-12-10)
 
 
