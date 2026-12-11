@@ -14,7 +14,7 @@
         "@svadmin/elysia": "0.14.46",
         "@svadmin/sveltekit": "0.13.44",
         "@svadmin/ui": "0.143.0",
-        "@tanstack/svelte-query": "^6.4.7",
+        "@tanstack/svelte-query": "^6.4.9",
         "docx-preview": "0.4.1",
         "lucide-svelte": "^1.0.1",
         "monaco-editor": "^0.58.0",
@@ -136,13 +136,13 @@
 
     "@embedpdf/engine-runtime-darwin-x64": ["@embedpdf/engine-runtime-darwin-x64@3.6.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-9I0GbgcBaFiz/4npEQXKt2BrxMjIDILy2KHzOQTd9huw+VKVBjZcullPqzTvsl0+fVIaMJuDQevuYlLtc2Tg4A=="],
 
-    "@embedpdf/engine-runtime-linux-arm64": ["@embedpdf/engine-runtime-linux-arm64@3.6.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-jjqE7tEz4H/nBRwScv7+lAtqLNPN6ybiQDnPnpZ/T9AcKx1opbIDwjqjSZPgo/IGcNt+TawqvWPV0oc6Um5r7A=="],
+    "@embedpdf/engine-runtime-linux-arm64": ["@embedpdf/engine-runtime-linux-arm64@3.6.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-jjqE7tEz4H/nBRwScv7+lAtqLNPN6ybiQDnPnpZ/T9AcKx1opbIDwjqjSZPgo/IGcNt+TawqvWPV0oc6Um5r7A=="],
 
-    "@embedpdf/engine-runtime-linux-x64": ["@embedpdf/engine-runtime-linux-x64@3.6.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-2xPLoi1lmXSntUjEH4urPJ/ogmKaXXMT0B6dK7Cqz6IohMPoYVwxxty9+mHUtCLW6o8aihzJ8t/VJiaXhM5DIg=="],
+    "@embedpdf/engine-runtime-linux-x64": ["@embedpdf/engine-runtime-linux-x64@3.6.0", "", { "os": "linux", "cpu": "x64" }, "sha512-2xPLoi1lmXSntUjEH4urPJ/ogmKaXXMT0B6dK7Cqz6IohMPoYVwxxty9+mHUtCLW6o8aihzJ8t/VJiaXhM5DIg=="],
 
-    "@embedpdf/engine-runtime-linuxmusl-arm64": ["@embedpdf/engine-runtime-linuxmusl-arm64@3.6.0", "", { "os": "linux", "cpu": "arm64", "libc": "musl" }, "sha512-rFk8nB4bIQauJra3QUOxxF7LLNb0T49jg4bzlxvF00dp5V4ngz9+KYCf7xTU7RpYeLkrFhDVwrKUmdNDRzWrvQ=="],
+    "@embedpdf/engine-runtime-linuxmusl-arm64": ["@embedpdf/engine-runtime-linuxmusl-arm64@3.6.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-rFk8nB4bIQauJra3QUOxxF7LLNb0T49jg4bzlxvF00dp5V4ngz9+KYCf7xTU7RpYeLkrFhDVwrKUmdNDRzWrvQ=="],
 
-    "@embedpdf/engine-runtime-linuxmusl-x64": ["@embedpdf/engine-runtime-linuxmusl-x64@3.6.0", "", { "os": "linux", "cpu": "x64", "libc": "musl" }, "sha512-bZZtZuKF9AUQgnznSbQlTh4I5QfY3MQyf0PnZK/EVCp89CiqqAVcf+2unwOB+QYReaP7ySGRJHzMeRB7cmnRaQ=="],
+    "@embedpdf/engine-runtime-linuxmusl-x64": ["@embedpdf/engine-runtime-linuxmusl-x64@3.6.0", "", { "os": "linux", "cpu": "x64" }, "sha512-bZZtZuKF9AUQgnznSbQlTh4I5QfY3MQyf0PnZK/EVCp89CiqqAVcf+2unwOB+QYReaP7ySGRJHzMeRB7cmnRaQ=="],
 
     "@embedpdf/engine-runtime-wasm32": ["@embedpdf/engine-runtime-wasm32@3.6.0", "", {}, "sha512-6+odcgwc3VOPOqI4nmFZSA2VlvvoLnmbP6ppcXQ9aNUJsCl/kr6Tsbk+M/w2i4cv06czPLzgweVUNVc0+09NYA=="],
 
@@ -458,11 +458,11 @@
 
     "@tailwindcss/vite": ["@tailwindcss/vite@4.3.5", "", { "dependencies": { "@tailwindcss/node": "4.3.5", "@tailwindcss/oxide": "4.3.5", "tailwindcss": "4.3.5" }, "peerDependencies": { "vite": "^5.2.0 || ^6 || ^7 || ^8" } }, "sha512-BCNiY0a1ZjdOHVqw7kyb7U72BwfMF3dfUuN+tQsLWky/J5JOI/r7abibglXfygrZhVO/3u3V+E25kkKTeMkXaQ=="],
 
-    "@tanstack/query-core": ["@tanstack/query-core@5.108.5", "", {}, "sha512-jdRxvdXnM+BnmwRtKUjeSeML/Tqi/Nwe4tzMe9OtnQAZNGDe3fi2W2OeC3Tj1v77o5BtOEJQgjMKXVz+OOxKFQ=="],
+    "@tanstack/query-core": ["@tanstack/query-core@5.108.6", "", {}, "sha512-HvF8gQzWHTd3rSQcY/0wa11qeeCXSd5AOiqzJGiE6tSnA81Y61/aEgt9j94FcBPscMNof+ViDnWPBCOOrxW2fw=="],
 
     "@tanstack/store": ["@tanstack/store@0.11.3", "", {}, "sha512-/Mt3h2Qe67HmRMc5SJ+8jM2Fp7O4fBbwOlS0ujUvx34KgAvkvdLSHrJatv0PJG5fbvlDsACTawMMY4ptCpVI8w=="],
 
-    "@tanstack/svelte-query": ["@tanstack/svelte-query@6.4.8", "", { "dependencies": { "@tanstack/query-core": "5.108.5" }, "peerDependencies": { "svelte": "^5.25.0" } }, "sha512-SE3/5UyAXdoiMc8KQrBPrHsd/ZLGK0wL96xFoZW1MFl1TISGfFABPCMq3KE9Ky6xqRIysx54mYzHMxdPL9GW6g=="],
+    "@tanstack/svelte-query": ["@tanstack/svelte-query@6.4.9", "", { "dependencies": { "@tanstack/query-core": "5.108.6" }, "peerDependencies": { "svelte": "^5.25.0" } }, "sha512-ugSxLEePHF9amSz+K1ajG+PioZQVMKHTO0m10GQaScCup1ZqOBx0+UWHCZ9QuHoFKW+SCwtkGLSYSsDWEBhiMQ=="],
 
     "@tanstack/svelte-store": ["@tanstack/svelte-store@0.12.4", "", { "dependencies": { "@tanstack/store": "0.11.3" }, "peerDependencies": { "svelte": "^5.0.0" } }, "sha512-WVEI3u8452msPICA6FNzs2hhcTG0XTZDdh9HvxCoIecR1aNMiYNIVKnb4SiGJWhRSK6Fv2kSn08/x1tBCuHa2w=="],
 
