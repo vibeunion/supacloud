@@ -482,6 +482,7 @@ export class FrontendService {
       health_check_path: normalizeHealthCheckPath(
         deploymentConfig.health_check_path || defaults.health_check_path,
       ),
+      ...(deploymentConfig.https_redirect === undefined ? {} : { https_redirect: deploymentConfig.https_redirect }),
       env_vars: normalizeFrontendEnvVars(deploymentConfig.env_vars),
       status: "pending",
       created_at: new Date().toISOString(),
@@ -566,12 +567,19 @@ export class FrontendService {
       };
       const hostsChanged = deployment.domain !== updated.domain
         || JSON.stringify(deployment.custom_domains) !== JSON.stringify(updated.custom_domains);
+      const redirectChanged = (deployment.https_redirect !== false) !== (updated.https_redirect !== false);
       if (hostsChanged) {
         if (deployment.status === "success") {
           await this.commitHostMutation(deployment, updated);
           return updated;
         }
         await this.assertLegacyMutationAllowed(projectRef, deploymentId);
+      } else if (redirectChanged) {
+        const activeBuildDir = await (await this.releaseState()).activeBuildDir(projectRef, deploymentId);
+        if (deployment.status === "success" || activeBuildDir) {
+          await this.commitRedirectMutation(deployment, updated);
+          return updated;
+        }
       }
       await this.writeDeployment(updated);
       return updated;
@@ -1146,12 +1154,46 @@ export class FrontendService {
       cacheMode: deliveryOptimization.cache_mode,
       cacheTtlSeconds: deliveryOptimization.cache_ttl_seconds,
       cacheStaleWhileRevalidateSeconds: deliveryOptimization.stale_while_revalidate_seconds,
+      ...(deployment.https_redirect === false ? { httpsRedirect: false } : {}),
     });
   }
 
   private async removeGatewayRoute(deployment: FrontendDeployment): Promise<void> {
     const { gatewayService } = await import("./gateway.service");
     await gatewayService.removeFrontendRoute(deployment.project_ref, deployment.id);
+  }
+
+  private async commitRedirectMutation(
+    previous: FrontendDeployment,
+    updated: FrontendDeployment,
+  ): Promise<void> {
+    const buildDir = this.joinPath(this.baseDir, updated.project_ref, updated.id, "build");
+    const releases = await this.releaseState();
+    const activeBuildDir = await releases.activeBuildDir(updated.project_ref, updated.id);
+    const activeReleaseId = activeBuildDir
+      ? await (releases.activeReleaseId?.(updated.project_ref, updated.id) ?? Promise.resolve(null))
+      : null;
+    const apply = (deployment: FrontendDeployment) => this.applyGatewayRoute(
+      deployment,
+      buildDir,
+      FRAMEWORK_DEFAULTS[deployment.framework].is_ssr,
+      activeBuildDir,
+      activeBuildDir ? activeReleaseId : null,
+    );
+    await apply(updated);
+    try {
+      await this.writeDeployment(updated);
+    } catch (commitError: unknown) {
+      try {
+        await apply(previous);
+      } catch (rollbackError: unknown) {
+        throw new AggregateError(
+          [commitError, rollbackError],
+          "Frontend HTTPS redirect commit and gateway rollback both failed",
+        );
+      }
+      throw commitError;
+    }
   }
 
   private async commitHostMutation(

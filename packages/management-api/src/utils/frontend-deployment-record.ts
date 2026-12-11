@@ -59,6 +59,9 @@ function record(value: unknown): Record<string, unknown> {
 function text(value: unknown): string {
   return typeof value === "string" ? value : invalid();
 }
+function flag(value: unknown): boolean {
+  return typeof value === "boolean" ? value : invalid();
+}
 
 export function parseFrontendBuildConfiguration(value: unknown) {
   const data = record(value);
@@ -112,7 +115,7 @@ export function parseFrontendDeploymentUpdate(value: unknown): Partial<FrontendD
     const data = record(value);
     const allowed = [
       "name", "framework", "domain", "custom_domains", "build_command", "output_dir",
-      "install_command", "node_version", "health_check_path", "env_vars",
+      "install_command", "node_version", "health_check_path", "https_redirect", "env_vars",
     ];
     if (Object.keys(data).some(key => !allowed.includes(key))) return invalid();
     const framework = FRONTEND_FRAMEWORKS.find(candidate => candidate === data["framework"]);
@@ -127,6 +130,7 @@ export function parseFrontendDeploymentUpdate(value: unknown): Partial<FrontendD
       ...(data["install_command"] === undefined ? {} : { install_command: text(data["install_command"]) }),
       ...(data["node_version"] === undefined ? {} : { node_version: text(data["node_version"]) }),
       ...(data["health_check_path"] === undefined ? {} : { health_check_path: text(data["health_check_path"]) }),
+      ...(data["https_redirect"] === undefined ? {} : { https_redirect: flag(data["https_redirect"]) }),
       ...(data["env_vars"] === undefined ? {} : {
         env_vars: Object.fromEntries(Object.entries(record(data["env_vars"])).map(([key, value]) => [key, text(value)])),
       }),
@@ -154,7 +158,7 @@ export function parseFrontendDeployment(
     const allowed = [
       "id", "project_ref", "name", "framework", "status", "domain", "custom_domains",
       "build_command", "output_dir", "install_command", "node_version", "env_vars",
-      "created_at", "updated_at", "deployment_url", "health_check_path",
+      "created_at", "updated_at", "deployment_url", "health_check_path", "https_redirect",
       "last_deployed_at", "build_log", "git_url", "git_branch", "deploy_tokens",
     ];
     if (Object.keys(data).some(key => !allowed.includes(key))) return invalid();
@@ -172,6 +176,7 @@ export function parseFrontendDeployment(
       created_at: timestamp(data["created_at"]), updated_at: timestamp(data["updated_at"]),
       deployment_url: text(data["deployment_url"]),
       ...(data["health_check_path"] === undefined ? {} : { health_check_path: text(data["health_check_path"]) }),
+      ...(data["https_redirect"] === undefined ? {} : { https_redirect: flag(data["https_redirect"]) }),
       ...(data["last_deployed_at"] === undefined ? {} : { last_deployed_at: timestamp(data["last_deployed_at"]) }),
       ...(data["build_log"] === undefined ? {} : { build_log: text(data["build_log"]) }),
       ...(data["git_url"] === undefined ? {} : { git_url: text(data["git_url"]) }),

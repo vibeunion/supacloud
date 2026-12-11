@@ -206,7 +206,8 @@ test("deployment creation rejects invalid inputs before filesystem changes and w
       null, [], {}, { name: "site" }, { framework: "static" }, { name: "", framework: "static" },
       { name: "site", framework: "toString" }, { name: "site", framework: "static", project_ref: "other" },
       { name: "site", framework: "static", env_vars: { KEY: false } },
-      { name: "site", framework: "static", custom_domains: [null] }, accessor,
+      { name: "site", framework: "static", custom_domains: [null] },
+      { name: "site", framework: "static", https_redirect: "no" }, accessor,
     ]) await expect(createUnknown("proj123", input)).rejects.toThrow("Invalid frontend deployment configuration");
     await expect(service.createDeployment("../other", { name: "site", framework: "static" }))
       .rejects.toThrow("Invalid frontend project identity");
@@ -876,11 +877,85 @@ describe("FrontendService gateway routing", () => {
     expect(route).toBeDefined();
     expect(route?.match?.[0]?.path).toEqual(["/*"]);
     expect(route?.match?.[0]?.host).toEqual(["site.example.com", "www.example.com"]);
+    const redirect = routes.find((item: any) => item["@id"] === "route-frontend-proj123-0000002a-https-redirect");
+    expect(redirect?.match?.[0]?.not).toEqual([{ path: ["/.well-known/acme-challenge*"] }]);
     const subroute = route?.handle?.find((handler: any) => handler.handler === "subroute");
     const fileServer = subroute?.routes?.at(-1)?.handle?.at(-1);
     expect(fileServer?.handler).toBe("file_server");
     expect(fileServer?.root).toBe("/tmp/build");
     expect(fileServer?.precompressed_order).toEqual(["br", "zstd", "gzip"]);
+  });
+
+  test("turning https_redirect off removes a published HTTP redirect", async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), "supacloud-frontend-https-redirect-"));
+    const calls: Array<{ url: string; method: string; body: any }> = [];
+    globalThis.fetch = mock((input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+      const method = init?.method || "GET";
+      const body = typeof init?.body === "string" && init.body.length > 0
+        ? JSON.parse(init.body) as any
+        : null;
+      calls.push({ url, method, body });
+      return Promise.resolve(new Response(JSON.stringify({ data: [] })));
+    }) as unknown as typeof fetch;
+
+    try {
+      const deploymentId = "0000002f";
+      const deploymentDir = join(baseDir, "proj123", deploymentId);
+      await mkdir(deploymentDir, { recursive: true });
+      const deployment: FrontendDeployment = {
+        id: deploymentId,
+        project_ref: "proj123",
+        name: "site",
+        framework: "static",
+        domain: "plain.example.com",
+        custom_domains: [],
+        build_command: "",
+        output_dir: ".",
+        install_command: "",
+        node_version: "20",
+        env_vars: {},
+        status: "success",
+        created_at: new Date(0).toISOString(),
+        updated_at: new Date(0).toISOString(),
+        deployment_url: "https://plain.example.com",
+      };
+      await writeFile(join(deploymentDir, "deployment.json"), JSON.stringify(deployment));
+      const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);
+      const redirectId = `route-frontend-proj123-${deploymentId}-https-redirect`;
+      const siteId = `route-frontend-proj123-${deploymentId}`;
+      const published = () => {
+        const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+        const routes = load?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+        return {
+          redirect: routes.find((item: any) => item["@id"] === redirectId),
+          site: routes.find((item: any) => item["@id"] === siteId),
+        };
+      };
+
+      await service.configureGatewayRoute(deployment, join(deploymentDir, "build"), false);
+      expect(published().redirect?.match?.[0]?.not).toEqual([{ path: ["/.well-known/acme-challenge*"] }]);
+
+      const disabled = await service.updateDeployment("proj123", deploymentId, { https_redirect: false });
+      expect(disabled?.https_redirect).toBe(false);
+      expect(published().redirect).toBeUndefined();
+      expect(published().site?.match?.[0]?.host).toEqual(["plain.example.com"]);
+
+      const enabled = await service.updateDeployment("proj123", deploymentId, { https_redirect: true });
+      expect(enabled?.https_redirect).toBe(true);
+      expect(published().redirect?.match?.[0]).toEqual({
+        host: ["plain.example.com"],
+        path: ["/*"],
+        not: [{ path: ["/.well-known/acme-challenge*"] }],
+        vars: { "{http.request.scheme}": ["http"] },
+      });
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
   });
 
   test("publishes the active immutable release pointer with the static route", async () => {
