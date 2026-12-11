@@ -299,7 +299,7 @@ export const pipelineService = {
         VALUES
           (${ref}, ${input.name}, ${input.publication_name}, ${input.destination.project_id}, ${input.destination.dataset_id},
            ${encryptSecretIfNeeded(input.destination.service_account_key)},
-           ${JSON.stringify({ batch_wait_ms: input.batch_wait_ms, sync_workers: input.sync_workers, slot_recovery: input.slot_recovery, max_staleness_mins: input.destination.max_staleness_mins ?? null })}::jsonb)
+           ${JSON.stringify({ batch_wait_ms: input.batch_wait_ms, sync_workers: input.sync_workers, slot_recovery: input.slot_recovery, max_staleness_mins: input.destination.max_staleness_mins ?? null })}::text::jsonb)
         RETURNING ${sql.unsafe(PIPELINE_COLUMNS.join(", "))}
       `;
       return publicPipeline(row);

@@ -897,7 +897,7 @@ export class MediaSecurityPipelineService {
       await this.db`
         SELECT CASE
           WHEN to_regprocedure('pgmq.send(text,jsonb)') IS NOT NULL
-          THEN pgmq.send('supacloud_media_jobs', ${JSON.stringify({ job_id: jobId, project_ref: projectRef })}::jsonb)
+          THEN pgmq.send('supacloud_media_jobs', ${JSON.stringify({ job_id: jobId, project_ref: projectRef })}::text::jsonb)
           ELSE NULL
         END
       `;
@@ -977,7 +977,7 @@ export class MediaSecurityPipelineService {
         ${projectRef},
         ${target.bucket},
         ${target.path},
-        ${JSON.stringify(operations)}::jsonb,
+        ${JSON.stringify(operations)}::text::jsonb,
         'queued',
         ${idempotencyKey}
       )
@@ -1051,8 +1051,8 @@ export class MediaSecurityPipelineService {
               UPDATE project_media_pipeline_jobs
               SET status = 'quarantined',
                   scan_verdict = ${scan.verdict},
-                  scan_findings = ${JSON.stringify(scan.findings)}::jsonb,
-                  outputs = ${JSON.stringify(outputs)}::jsonb,
+                  scan_findings = ${JSON.stringify(scan.findings)}::text::jsonb,
+                  outputs = ${JSON.stringify(outputs)}::text::jsonb,
                   updated_at = NOW(),
                   completed_at = NOW()
               WHERE project_ref = ${projectRef} AND id = ${jobId}
@@ -1274,8 +1274,8 @@ export class MediaSecurityPipelineService {
         UPDATE project_media_pipeline_jobs
         SET status = 'succeeded',
             scan_verdict = ${scanVerdict},
-            scan_findings = ${JSON.stringify(scanFindings)}::jsonb,
-            outputs = ${JSON.stringify(outputs)}::jsonb,
+            scan_findings = ${JSON.stringify(scanFindings)}::text::jsonb,
+            outputs = ${JSON.stringify(outputs)}::text::jsonb,
             updated_at = NOW(),
             completed_at = NOW()
         WHERE project_ref = ${projectRef} AND id = ${jobId}

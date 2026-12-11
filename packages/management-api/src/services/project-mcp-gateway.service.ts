@@ -153,7 +153,7 @@ export class ProjectMcpGatewayService {
       )
       VALUES (
         ${projectRef}, ${name}, ${input.description ?? ""}, ${input.target_kind},
-        ${JSON.stringify(input.target_config ?? {})}::jsonb, ${JSON.stringify(schema)}::jsonb,
+        ${JSON.stringify(input.target_config ?? {})}::text::jsonb, ${JSON.stringify(schema)}::text::jsonb,
         ${input.enabled !== false}, NOW()
       )
       ON CONFLICT (project_ref, name)

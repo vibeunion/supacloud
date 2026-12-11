@@ -395,7 +395,7 @@ export class PlatformGovernanceService {
         ${projectRef},
         ${nextPaused},
         ${nextReason},
-        ${JSON.stringify(mergedCaps)}::jsonb,
+        ${JSON.stringify(mergedCaps)}::text::jsonb,
         NOW()
       )
       ON CONFLICT (project_ref)

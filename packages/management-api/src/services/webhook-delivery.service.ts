@@ -504,7 +504,7 @@ export const webhookDeliveryService = {
         INSERT INTO webhook_outbox (
           project_ref, webhook_id, event_type, payload, idempotency_key, max_attempts, created_by
         ) VALUES (
-          ${ref}, ${webhookId}, 'webhook.test', ${JSON.stringify({ source: "supacloud", generated: true })}::jsonb,
+          ${ref}, ${webhookId}, 'webhook.test', ${JSON.stringify({ source: "supacloud", generated: true })}::text::jsonb,
           ${`test:${crypto.randomUUID()}`}, ${DEFAULT_MAX_ATTEMPTS}, ${actor}
         ) RETURNING id, event_id
       `;
@@ -602,7 +602,7 @@ export const webhookDeliveryService = {
           idempotency_key, max_attempts, replay_of_delivery_id, created_by
         ) VALUES (
           ${ref}, ${webhookId}, ${delivery.event_id}::uuid, ${String(delivery.event_type)},
-          ${JSON.stringify(delivery.payload || {})}::jsonb, ${occurredAt}::timestamptz,
+          ${JSON.stringify(delivery.payload || {})}::text::jsonb, ${occurredAt}::timestamptz,
           ${String(delivery.api_version || SIGNATURE_API_VERSION)},
           ${`replay:${deliveryId}:${crypto.randomUUID()}`}, ${DEFAULT_MAX_ATTEMPTS},
           ${deliveryId}::uuid, ${actor}

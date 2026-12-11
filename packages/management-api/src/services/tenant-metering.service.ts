@@ -217,7 +217,7 @@ export class TenantMeteringService {
         ${projectRef},
         ${planKey.trim()},
         ${input.name.trim() || planKey.trim()},
-        ${JSON.stringify(entitlements)}::jsonb,
+        ${JSON.stringify(entitlements)}::text::jsonb,
         NOW()
       )
       ON CONFLICT (project_ref, plan_key)
@@ -257,7 +257,7 @@ export class TenantMeteringService {
         ${projectRef},
         ${subjectId.trim()},
         ${input.plan_key.trim()},
-        ${JSON.stringify(input.overrides ?? {})}::jsonb,
+        ${JSON.stringify(input.overrides ?? {})}::text::jsonb,
         NOW()
       )
       ON CONFLICT (project_ref, subject_id)
@@ -376,7 +376,7 @@ export class TenantMeteringService {
         ${featureKey},
         ${input.quantity},
         ${idempotencyKey},
-        ${JSON.stringify(input.metadata ?? {})}::jsonb,
+        ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
         ${occurredAt}::timestamptz
       )
     `;

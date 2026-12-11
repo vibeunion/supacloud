@@ -460,7 +460,7 @@ export class InboundWebhookService {
       await this.db`
         SELECT CASE
           WHEN to_regprocedure('pgmq.send(text,jsonb)') IS NOT NULL
-          THEN pgmq.send(${queue}, ${JSON.stringify(payload)}::jsonb)
+          THEN pgmq.send(${queue}, ${JSON.stringify(payload)}::text::jsonb)
           ELSE NULL
         END
       `;
@@ -634,7 +634,7 @@ export class InboundWebhookService {
         ${endpoint.provider},
         ${externalEventId},
         ${eventType},
-        ${JSON.stringify(headers)}::jsonb,
+        ${JSON.stringify(headers)}::text::jsonb,
         ${input.rawBody},
         ${parsedPayload === null ? null : JSON.stringify(parsedPayload)}::jsonb,
         true,

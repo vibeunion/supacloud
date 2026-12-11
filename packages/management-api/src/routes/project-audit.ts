@@ -234,7 +234,7 @@ export async function createProjectAuditExport(ref: string, body: AuditExportReq
         project_ref, actor, format, filters, status, row_count, checksum,
         checkpoint_hash, content, completed_at
       ) VALUES (
-        ${ref}, ${actor}, ${format}, ${JSON.stringify(filters)}::jsonb,
+        ${ref}, ${actor}, ${format}, ${JSON.stringify(filters)}::text::jsonb,
         'completed', ${entries.length}, ${checksum}, ${checkpoint?.last_event_hash || null},
         ${content}, NOW()
       )

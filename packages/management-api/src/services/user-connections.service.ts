@@ -345,7 +345,7 @@ export class UserConnectionsService {
       )
       VALUES (
         ${projectRef}, ${providerKey}, ${providerKind}, ${input.client_id.trim()}, ${secretEnc},
-        ${authorizeUrl}, ${tokenUrl}, ${JSON.stringify(scopes)}::jsonb, ${input.redirect_uri ?? null},
+        ${authorizeUrl}, ${tokenUrl}, ${JSON.stringify(scopes)}::text::jsonb, ${input.redirect_uri ?? null},
         ${pkceEnabled}, NOW()
       )
       ON CONFLICT (project_ref, provider_key)
@@ -433,7 +433,7 @@ export class UserConnectionsService {
       )
       VALUES (
         ${state}, ${projectRef}, ${userId}, ${providerKey}, ${codeVerifier}, ${redirectUri},
-        ${JSON.stringify(scopes)}::jsonb, ${JSON.stringify(input.metadata ?? {})}::jsonb,
+        ${JSON.stringify(scopes)}::text::jsonb, ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
         ${expiresAt}::timestamptz
       )
     `;
@@ -557,8 +557,8 @@ export class UserConnectionsService {
       )
       VALUES (
         ${id}, ${projectRef}, ${userId}, ${providerKey}, ${externalAccountId},
-        ${accessEnc}, ${refreshEnc}, ${JSON.stringify(grantedScopes)}::jsonb,
-        ${expiresAt}::timestamptz, 'active', NULL, ${JSON.stringify(stateRow["metadata"] ?? {})}::jsonb,
+        ${accessEnc}, ${refreshEnc}, ${JSON.stringify(grantedScopes)}::text::jsonb,
+        ${expiresAt}::timestamptz, 'active', NULL, ${JSON.stringify(stateRow["metadata"] ?? {})}::text::jsonb,
         NOW(), NOW()
       )
       ON CONFLICT (project_ref, user_id, provider_key)

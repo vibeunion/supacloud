@@ -509,7 +509,7 @@ export class TabularTransferService {
         VALUES (
           ${jobId}, ${projectRef}, 'export', ${input.format}, ${schemaName}, ${tableName}, 'queued',
           ${target.bucket}, ${target.path}, 0, 0, '[]'::jsonb,
-          ${JSON.stringify({ queued_input: { ...input, async: false } })}::jsonb
+          ${JSON.stringify({ queued_input: { ...input, async: false } })}::text::jsonb
         )
         RETURNING *
       `;
@@ -570,7 +570,7 @@ export class TabularTransferService {
       VALUES (
         ${jobId}, ${projectRef}, 'export', ${input.format}, ${schemaName}, ${tableName}, 'succeeded',
         ${target.bucket}, ${target.path}, ${rows.length}, 0, '[]'::jsonb,
-        ${JSON.stringify({ size_bytes: payload.byteLength })}::jsonb, NOW()
+        ${JSON.stringify({ size_bytes: payload.byteLength })}::text::jsonb, NOW()
       )
       RETURNING *
     `;
@@ -598,7 +598,7 @@ export class TabularTransferService {
         VALUES (
           ${jobId}, ${projectRef}, 'import', ${input.format}, ${schemaName}, ${tableName}, 'queued',
           ${target.bucket}, ${target.path}, 0, 0, '[]'::jsonb,
-          ${JSON.stringify({ queued_input: { ...input, async: false } })}::jsonb
+          ${JSON.stringify({ queued_input: { ...input, async: false } })}::text::jsonb
         )
         RETURNING *
       `;
@@ -674,8 +674,8 @@ export class TabularTransferService {
         ${jobId}, ${projectRef}, 'import', ${input.format}, ${schemaName}, ${tableName},
         ${errors.length > 0 && insertedCount === 0 ? "failed" : "succeeded"},
         ${target.bucket}, ${target.path}, ${insertedCount}, ${errors.length},
-        ${JSON.stringify(errors.slice(0, 100))}::jsonb,
-        ${JSON.stringify({ dry_run: Boolean(input.dry_run) })}::jsonb, NOW()
+        ${JSON.stringify(errors.slice(0, 100))}::text::jsonb,
+        ${JSON.stringify({ dry_run: Boolean(input.dry_run) })}::text::jsonb, NOW()
       )
       RETURNING *
     `;
@@ -740,7 +740,7 @@ export class TabularTransferService {
         SET status = ${completed.status},
             row_count = ${completed.row_count},
             error_count = ${completed.error_count},
-            errors = ${JSON.stringify(completed.errors)}::jsonb,
+            errors = ${JSON.stringify(completed.errors)}::text::jsonb,
             updated_at = NOW(),
             completed_at = NOW()
         WHERE project_ref = ${job.project_ref} AND id = ${job.id}

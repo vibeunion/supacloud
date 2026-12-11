@@ -439,7 +439,7 @@ test.skipIf(!bin)("lifecycle expiration deletes old noncurrent versions and hono
           (bucket_id, name, version_id, metadata, is_delete_marker, created_at, archived_at)
         VALUES (
           ${bucketId}, ${objectName}, ${`version-${index}`},
-          ${JSON.stringify({ size: index + 1 })}::jsonb, false,
+          ${JSON.stringify({ size: index + 1 })}::text::jsonb, false,
           now() - (${ageDays} * interval '1 day'),
           now() - (${ageDays} * interval '1 day')
         )
