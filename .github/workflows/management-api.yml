@@ -797,6 +797,8 @@ jobs:
           node --test .github/scripts/required-checks.test.mjs
           node --check .github/scripts/publish-npm-package.mjs
           node --test .github/scripts/publish-npm-package.test.mjs
+          node --check .github/scripts/verify-npm-release-graph.mjs
+          node --test .github/scripts/verify-npm-release-graph.test.mjs
           node --check .github/scripts/sync-supacloud-dependencies.mjs
           node --test .github/scripts/sync-supacloud-dependencies.test.mjs
           node --check .github/scripts/recover-edge-runtime-release.mjs
