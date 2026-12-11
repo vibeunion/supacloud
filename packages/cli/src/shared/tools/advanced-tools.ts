@@ -1254,6 +1254,7 @@ Actions: list, get_config, deploy, deploy_bundle, deploy_manifest, config, sourc
                 "[deploy/deploy_bundle/config/delete] Automatically resolve current active version and activation ID before mutating",
             ),
             manifest: optional(Type.String(), "[deploy_manifest] JSON release manifest path"),
+            cwd: optional(Type.String(), "[deploy_manifest] Project directory that relative entrypoints resolve against"),
             "bundles-dir": optional(Type.String(), "[deploy_manifest] Directory containing prebuilt <slug>.js files"),
             atomic: optional(Type.Boolean(), "[deploy_manifest] Required atomic project release publication"),
             "allow-remove": optional(Type.Boolean(), "[deploy_manifest] Confirm dropping active members omitted from the manifest"),
