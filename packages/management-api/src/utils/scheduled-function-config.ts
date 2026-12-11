@@ -9,6 +9,13 @@ import { normalizeProjectConfig } from "./project-config";
 
 export type ScheduledFunctionMethod = "GET" | "POST";
 export type ScheduledMisfirePolicy = "skip" | "fire_once" | "catch_up";
+/**
+ * What happens to an occurrence that fires while an earlier run of the same
+ * schedule is still unfinished. Mirrors Temporal's schedule overlap policy:
+ * `skip` runs one at a time, `buffer_one` keeps at most one queued behind the
+ * running one, `allow` never looks at the backlog.
+ */
+export type ScheduledOverlapPolicy = "skip" | "buffer_one" | "allow";
 
 export interface ScheduledFunctionConfig {
   id: string;
@@ -22,6 +29,9 @@ export interface ScheduledFunctionConfig {
   timezone?: string;
   /** Wall-clock budget for one invocation. Drives the abort signal and the run lease. */
   timeout_seconds?: number;
+  overlap_policy?: ScheduledOverlapPolicy;
+  /** Retry budget for one occurrence, mirroring the run ledger's max_attempts. */
+  max_attempts?: number;
   misfire_policy?: ScheduledMisfirePolicy;
   misfire_grace_seconds?: number;
   max_catch_up?: number;
@@ -38,6 +48,8 @@ export interface PublicScheduledFunction {
   enabled: boolean;
   timezone: string;
   timeout_seconds: number;
+  overlap_policy: ScheduledOverlapPolicy;
+  max_attempts: number;
   misfire_policy: ScheduledMisfirePolicy;
   misfire_grace_seconds: number;
   max_catch_up: number;
@@ -60,6 +72,9 @@ export const MAX_SCHEDULE_NAME_LENGTH = 120;
  */
 export const MAX_SCHEDULE_TIMEOUT_SECONDS = 300;
 export const DEFAULT_SCHEDULE_TIMEOUT_SECONDS = 60;
+export const MAX_SCHEDULE_MAX_ATTEMPTS = 10;
+export const DEFAULT_SCHEDULE_MAX_ATTEMPTS = 3;
+export const DEFAULT_SCHEDULE_OVERLAP_POLICY: ScheduledOverlapPolicy = "allow";
 
 const FUNCTION_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const SCHEDULE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -175,6 +190,21 @@ export function normalizeScheduleTimeoutSeconds(candidate: unknown): number {
     : DEFAULT_SCHEDULE_TIMEOUT_SECONDS;
 }
 
+export function normalizeOverlapPolicy(candidate: unknown): ScheduledOverlapPolicy {
+  return candidate === "skip" || candidate === "buffer_one" || candidate === "allow"
+    ? candidate
+    : DEFAULT_SCHEDULE_OVERLAP_POLICY;
+}
+
+export function normalizeScheduleMaxAttempts(candidate: unknown): number {
+  return typeof candidate === "number"
+    && Number.isInteger(candidate)
+    && candidate >= 1
+    && candidate <= MAX_SCHEDULE_MAX_ATTEMPTS
+    ? candidate
+    : DEFAULT_SCHEDULE_MAX_ATTEMPTS;
+}
+
 export function normalizeMisfirePolicy(candidate: unknown): ScheduledMisfirePolicy {
   if (candidate === "skip" || candidate === "catch_up" || candidate === "fire_once") {
     return candidate;
@@ -239,6 +269,8 @@ export function publicScheduledFunction(schedule: PublicScheduleCandidate): Publ
     enabled: schedule.enabled,
     timezone: normalizeScheduleTimezone(schedule.timezone),
     timeout_seconds: normalizeScheduleTimeoutSeconds(schedule.timeout_seconds),
+    overlap_policy: normalizeOverlapPolicy(schedule.overlap_policy),
+    max_attempts: normalizeScheduleMaxAttempts(schedule.max_attempts),
     misfire_policy: normalizeMisfirePolicy(schedule.misfire_policy),
     misfire_grace_seconds: normalizeMisfireGraceSeconds(schedule.misfire_grace_seconds),
     max_catch_up: normalizeMaxCatchUp(schedule.max_catch_up),

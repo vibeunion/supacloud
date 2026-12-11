@@ -26,6 +26,8 @@ import {
   normalizeMaxCatchUp,
   normalizeMisfireGraceSeconds,
   normalizeMisfirePolicy,
+  normalizeOverlapPolicy,
+  normalizeScheduleMaxAttempts,
   normalizeScheduleTimeoutSeconds,
   normalizeScheduleTimezone,
   resolveMisfireOccurrences,
@@ -421,6 +423,7 @@ class ScheduledFunctionWorker {
               scheduleId: item.schedule.id,
               scheduleName: item.schedule.name,
               scheduledFor: item.job.nextRunAt,
+              maxAttempts: normalizeScheduleMaxAttempts(item.schedule.max_attempts),
               triggerSource: "once",
               timezone: item.job.timezone,
               misfireDelayMs: Math.max(0, now.getTime() - item.job.nextRunAt.getTime()),
@@ -468,6 +471,8 @@ class ScheduledFunctionWorker {
               scheduleId: item.schedule.id,
               scheduleName: item.schedule.name,
               scheduledFor: occurrence,
+              maxAttempts: normalizeScheduleMaxAttempts(item.schedule.max_attempts),
+              overlapPolicy: normalizeOverlapPolicy(item.schedule.overlap_policy),
               triggerSource: "schedule",
               timezone,
               misfireDelayMs: misfire.misfireDelayMs,
@@ -491,10 +496,14 @@ class ScheduledFunctionWorker {
             scheduleId: item.schedule.id,
             scheduleName: item.schedule.name,
             scheduledFor,
+            maxAttempts: normalizeScheduleMaxAttempts(item.schedule.max_attempts),
+            overlapPolicy: normalizeOverlapPolicy(item.schedule.overlap_policy),
           });
           // A duplicate means another scheduler instance already owns this
-          // (schedule, minute) run. An unavailable ledger keeps the old direct
-          // dispatch behavior instead of silently dropping the schedule.
+          // (schedule, minute) run, and an overlap skip means the
+          // schedule's own policy declined it. An unavailable ledger keeps the
+          // old direct dispatch behavior instead of silently dropping the
+          // schedule.
           if (enqueued.kind === "unavailable") directFallback.push({ ...item, scheduledFor });
         }
       }

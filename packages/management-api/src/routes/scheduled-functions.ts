@@ -19,6 +19,7 @@ import {
 import {
   enqueueScheduledFunctionRun,
   listScheduledFunctionRuns,
+  redriveScheduledFunctionRun,
 } from "../services/scheduled-function-run.service";
 import { scheduledFunctionWorker } from "../workers/scheduled-function.worker";
 import {
@@ -34,9 +35,12 @@ import {
   isCanonicalScheduledFunctionTimestamp,
   MAX_SCHEDULE_NAME_LENGTH,
   MAX_SCHEDULE_TIMEOUT_SECONDS,
+  MAX_SCHEDULE_MAX_ATTEMPTS,
   normalizeMaxCatchUp,
   normalizeMisfireGraceSeconds,
   normalizeMisfirePolicy,
+  normalizeOverlapPolicy,
+  normalizeScheduleMaxAttempts,
   normalizeScheduleTimeoutSeconds,
   normalizeScheduleTimezone,
   normalizedScheduledFunctionName,
@@ -47,6 +51,7 @@ import {
   type ScheduledFunctionConfig,
   type ScheduledFunctionMethod,
   type ScheduledMisfirePolicy,
+  type ScheduledOverlapPolicy,
 } from "../utils/scheduled-function-config";
 
 export type { ScheduledFunctionConfig, ScheduledFunctionMethod } from "../utils/scheduled-function-config";
@@ -64,6 +69,8 @@ const SCHEDULE_PATCH_FIELDS = [
   "enabled",
   "timezone",
   "timeout_seconds",
+  "overlap_policy",
+  "max_attempts",
   "misfire_policy",
   "misfire_grace_seconds",
   "max_catch_up",
@@ -79,6 +86,8 @@ interface ScheduleCreateInput {
   headers?: Record<string, string>;
   timezone?: string;
   timeout_seconds?: number;
+  overlap_policy?: ScheduledOverlapPolicy;
+  max_attempts?: number;
   misfire_policy?: ScheduledMisfirePolicy;
   misfire_grace_seconds?: number;
   max_catch_up?: number;
@@ -86,8 +95,28 @@ interface ScheduleCreateInput {
 
 type SchedulePatchInput = Partial<Pick<
   ScheduledFunctionConfig,
-  "name" | "cron" | "method" | "body" | "headers" | "enabled" | "timezone" | "timeout_seconds" | "misfire_policy" | "misfire_grace_seconds" | "max_catch_up"
+  "name" | "cron" | "method" | "body" | "headers" | "enabled" | "timezone" | "timeout_seconds" | "overlap_policy" | "max_attempts" | "misfire_policy" | "misfire_grace_seconds" | "max_catch_up"
 >> & { request_id: string; expected_updated_at: string };
+
+function scheduleRetryError(input: {
+  overlap_policy?: unknown;
+  max_attempts?: unknown;
+}): string | null {
+  if (input.overlap_policy !== undefined
+    && input.overlap_policy !== "skip"
+    && input.overlap_policy !== "buffer_one"
+    && input.overlap_policy !== "allow") {
+    return "overlap_policy must be one of: skip, buffer_one, allow";
+  }
+  if (input.max_attempts !== undefined
+    && !(typeof input.max_attempts === "number"
+      && Number.isInteger(input.max_attempts)
+      && input.max_attempts >= 1
+      && input.max_attempts <= MAX_SCHEDULE_MAX_ATTEMPTS)) {
+    return `max_attempts must be an integer between 1 and ${MAX_SCHEDULE_MAX_ATTEMPTS}`;
+  }
+  return null;
+}
 
 function scheduleTimeoutError(candidate: unknown): string | null {
   if (candidate === undefined) return null;
@@ -120,6 +149,8 @@ function validatedScheduleCreateInput(
   }
   const timeoutError = scheduleTimeoutError(input.timeout_seconds);
   if (timeoutError) return { error: timeoutError };
+  const retryError = scheduleRetryError(input);
+  if (retryError) return { error: retryError };
   return { name, slug, cron };
 }
 
@@ -143,6 +174,8 @@ function schedulePatchError(input: SchedulePatchInput): string | null {
   }
   const timeoutError = scheduleTimeoutError(input.timeout_seconds);
   if (timeoutError) return timeoutError;
+  const retryError = scheduleRetryError(input);
+  if (retryError) return retryError;
   if (!scheduledFunctionBodyWithinLimit(input.body)) return SCHEDULE_BODY_INVALID;
   return null;
 }
@@ -161,6 +194,12 @@ function normalizedSchedulePatch(
     ...(input.timezone !== undefined ? { timezone: normalizeScheduleTimezone(input.timezone) } : {}),
     ...(input.timeout_seconds !== undefined
       ? { timeout_seconds: normalizeScheduleTimeoutSeconds(input.timeout_seconds) }
+      : {}),
+    ...(input.overlap_policy !== undefined
+      ? { overlap_policy: normalizeOverlapPolicy(input.overlap_policy) }
+      : {}),
+    ...(input.max_attempts !== undefined
+      ? { max_attempts: normalizeScheduleMaxAttempts(input.max_attempts) }
       : {}),
     ...(input.misfire_policy !== undefined ? { misfire_policy: normalizeMisfirePolicy(input.misfire_policy) } : {}),
     ...(input.misfire_grace_seconds !== undefined
@@ -290,6 +329,31 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       runs: await listScheduledFunctionRuns(params.ref, params.scheduleId, requested),
     };
   })
+  .post("/:scheduleId/runs/:runId/redrive", {
+    detail: {
+      tags: ["scheduled-functions"],
+      summary: "Requeue a dead-lettered or skipped run from the run ledger",
+    },
+  }, async ({ params }) => {
+    if (!SCHEDULE_ID_PATTERN.test(params.scheduleId)) return status(400, { error: "Scheduled function ID is invalid" });
+    if (!SCHEDULE_ID_PATTERN.test(params.runId)) return status(400, { error: "Run ID is invalid" });
+    const project = await projectRepository.findByRef(params.ref);
+    if (!project) return status(404, { error: "Project not found" });
+    const schedule = scheduledFunctionsFromProjectConfig(project.config)
+      .find((candidate) => candidate.id === params.scheduleId);
+    if (!schedule) return status(404, { error: "Scheduled function not found" });
+
+    const outcome = await redriveScheduledFunctionRun({
+      ref: params.ref,
+      scheduleId: params.scheduleId,
+      runId: params.runId,
+    });
+    if (outcome === "not_found") {
+      return status(404, { error: "Run is not dead-lettered or skipped for this schedule" });
+    }
+    if (outcome === "unavailable") return status(503, { error: "Run ledger unavailable" });
+    return { redriven: true, project_ref: params.ref, schedule_id: params.scheduleId, run_id: params.runId };
+  })
   .get("/:scheduleId", {
     detail: { tags: ["scheduled-functions"], summary: "Get a scheduled function" },
   }, async ({ params }) => {
@@ -312,6 +376,8 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       headers: t.Optional(t.Record(t.String(), t.String())),
       timezone: t.Optional(t.String()),
       timeout_seconds: t.Optional(t.Integer({ minimum: 1, maximum: MAX_SCHEDULE_TIMEOUT_SECONDS })),
+      overlap_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("buffer_one"), t.Literal("allow")])),
+      max_attempts: t.Optional(t.Integer({ minimum: 1, maximum: MAX_SCHEDULE_MAX_ATTEMPTS })),
       misfire_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("fire_once"), t.Literal("catch_up")])),
       misfire_grace_seconds: t.Optional(t.Integer({ minimum: 10, maximum: 86_400 })),
       max_catch_up: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
@@ -337,6 +403,12 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       ...(input.timezone !== undefined ? { timezone: normalizeScheduleTimezone(input.timezone) } : {}),
       ...(input.timeout_seconds !== undefined
         ? { timeout_seconds: normalizeScheduleTimeoutSeconds(input.timeout_seconds) }
+        : {}),
+      ...(input.overlap_policy !== undefined
+        ? { overlap_policy: normalizeOverlapPolicy(input.overlap_policy) }
+        : {}),
+      ...(input.max_attempts !== undefined
+        ? { max_attempts: normalizeScheduleMaxAttempts(input.max_attempts) }
         : {}),
       ...(input.misfire_policy !== undefined ? { misfire_policy: normalizeMisfirePolicy(input.misfire_policy) } : {}),
       ...(input.misfire_grace_seconds !== undefined
@@ -378,6 +450,8 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       enabled: t.Optional(t.Boolean()),
       timezone: t.Optional(t.String()),
       timeout_seconds: t.Optional(t.Integer({ minimum: 1, maximum: MAX_SCHEDULE_TIMEOUT_SECONDS })),
+      overlap_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("buffer_one"), t.Literal("allow")])),
+      max_attempts: t.Optional(t.Integer({ minimum: 1, maximum: MAX_SCHEDULE_MAX_ATTEMPTS })),
       misfire_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("fire_once"), t.Literal("catch_up")])),
       misfire_grace_seconds: t.Optional(t.Integer({ minimum: 10, maximum: 86_400 })),
       max_catch_up: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
@@ -487,17 +561,21 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
     );
     let enqueued = 0;
     let duplicates = 0;
+    let overlapSkipped = 0;
     for (const scheduledFor of occurrences) {
       const outcome = await enqueueScheduledFunctionRun({
         ref: params.ref,
         scheduleId: target.id,
         scheduleName: target.name,
         scheduledFor,
+        maxAttempts: normalizeScheduleMaxAttempts(target.max_attempts),
+        overlapPolicy: normalizeOverlapPolicy(target.overlap_policy),
         triggerSource: "backfill",
         timezone,
       });
       if (outcome.kind === "enqueued") enqueued += 1;
       else if (outcome.kind === "duplicate") duplicates += 1;
+      else if (outcome.kind === "overlap_skipped") overlapSkipped += 1;
     }
     return {
       project_ref: params.ref,
@@ -506,5 +584,6 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       matched: occurrences.length,
       enqueued,
       duplicates,
+      overlap_skipped: overlapSkipped,
     };
   });

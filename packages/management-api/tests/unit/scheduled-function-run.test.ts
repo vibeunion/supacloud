@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   boundedScheduledRunError,
   nextScheduledRetryDelaySeconds,
+  redriveScheduledFunctionRun,
   renewScheduledFunctionRunLease,
   scheduledRunMinute,
   type ClaimedScheduledRun,
@@ -64,4 +65,39 @@ test("a lease renewal failure never breaks the invocation it protects", async ()
     throw new Error("ledger offline");
   }) as never;
   expect(await renewScheduledFunctionRunLease(claimedRun, 90, failing)).toBe(false);
+});
+
+test("a redrive only accepts a dead-lettered or skipped run of the same schedule", async () => {
+  const seen: unknown[][] = [];
+  const db = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    seen.push([strings.join("?"), ...values]);
+    return [{ id: claimedRun.id }];
+  }) as never;
+
+  expect(await redriveScheduledFunctionRun(
+    { ref: "proj_a", scheduleId: claimedRun.scheduleId, runId: claimedRun.id },
+    db,
+  )).toBe("redriven");
+  expect(seen[0]?.[0]).toContain("dead_lettered");
+  expect(seen[0]?.[0]).toContain("skipped");
+  expect(seen[0]?.[0]).toContain("attempt = 0");
+  expect(seen[0]).toContain(claimedRun.id);
+  expect(seen[0]).toContain("proj_a");
+  expect(seen[0]).toContain(claimedRun.scheduleId);
+});
+
+test("a redrive of a finished run is not found, and a ledger failure is reported separately", async () => {
+  const empty = (async () => []) as never;
+  expect(await redriveScheduledFunctionRun(
+    { ref: "proj_a", scheduleId: claimedRun.scheduleId, runId: claimedRun.id },
+    empty,
+  )).toBe("not_found");
+
+  const failing = (async () => {
+    throw new Error("ledger offline");
+  }) as never;
+  expect(await redriveScheduledFunctionRun(
+    { ref: "proj_a", scheduleId: claimedRun.scheduleId, runId: claimedRun.id },
+    failing,
+  )).toBe("unavailable");
 });
