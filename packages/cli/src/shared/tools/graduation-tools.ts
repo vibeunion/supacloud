@@ -39,6 +39,7 @@ export interface DeployPlan {
         state: "present" | "unmanaged" | "unreadable";
     };
     static: {
+        reason?: string;
         deployment_id: string | null;
         output_directory: string | null;
         present: boolean;
@@ -130,7 +131,13 @@ async function describeDeployPlan(input: {
             `/v1/projects/${encodeURIComponent(projectRef)}/frontend/deployments/${encodeURIComponent(config.id)}/active-release`,
             { maxJsonBytes: 512 * 1024 },
         ).catch(() => null);
-        if (snapshot?.ok) {
+        if (!snapshot || !snapshot.ok) {
+            plan.static.state = "unreadable";
+            plan.static.reason = snapshot
+                ? `frontend deployment ${config.id} is not readable in project ${projectRef} (HTTP ${snapshot.status}); `
+                    + "bind it per environment with context.environments.<env>.frontend_id or select the matching environment"
+                : `frontend deployment ${config.id} could not be read`;
+        } else {
             const value = record(snapshot.data);
             const activeId = value?.["active_release_id"];
             plan.static.active_release_id = typeof activeId === "string" ? activeId : null;
@@ -154,13 +161,29 @@ async function describeDeployPlan(input: {
     return plan;
 }
 
+/**
+ * Resolve the frontend deployment for the selected environment.
+ *
+ * `supacloud.json` still carries one `frontend.id`, so a project with separate
+ * per-environment sites can only bind one of them there. `context.environments.
+ * <env>.frontend_id` is honoured when present, and otherwise the top-level id is
+ * used only if the environment declares no separate site.
+ */
 async function readSupacloudFrontendConfig(projectDir: string): Promise<{ id: string; outputDirectory: string | null } | null> {
     const configPath = ["supacloud.json", "supacloud.jsonc"].map((name) => resolve(projectDir, name)).find((path) => existsSync(path));
     if (!configPath) return null;
     try {
         const parsed = record(JSON.parse(readFileSync(configPath, "utf8")));
         const frontend = record(parsed?.["frontend"]);
-        const id = frontend?.["id"];
+        const context = record(parsed?.["context"]);
+        const environmentName = process.env["SUPACLOUD_ENV"]?.trim()
+            || (typeof context?.["default_environment"] === "string" ? context["default_environment"] : "");
+        const environments = record(context?.["environments"]);
+        const environment = environmentName && environments ? record(environments[environmentName]) : null;
+        const environmentFrontendId = environment?.["frontend_id"];
+        const id = typeof environmentFrontendId === "string" && environmentFrontendId.trim()
+            ? environmentFrontendId.trim()
+            : frontend?.["id"];
         const outputDirectory = frontend?.["outputDirectory"];
         if (typeof id !== "string" || !id.trim()) return null;
         return { id: id.trim(), outputDirectory: typeof outputDirectory === "string" ? outputDirectory : null };
@@ -248,7 +271,7 @@ export function formatDeployPlan(plan: DeployPlan): string {
     if (plan.static.state === "not_configured") {
         lines.push("  Frontend: no frontend deployment configured");
     } else if (plan.static.state === "unreadable") {
-        lines.push("  Frontend: skipped (output directory or release state unreadable)");
+        lines.push(`  Frontend: skipped (${plan.static.reason ?? "output directory or release state unreadable"})`);
     } else {
         lines.push(`  Frontend: active ${plan.static.active_release_id ?? "(none)"},`
             + ` would ${plan.static.upload === "none" ? "reuse the active release"

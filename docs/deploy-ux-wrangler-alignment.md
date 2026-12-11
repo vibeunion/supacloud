@@ -70,7 +70,11 @@ section. `plan.functions` compares the active release members with the declared
 inventory, `plan.schedules` reuses the converger's drift rules
 (create/update/delete), and `plan.static` hashes the local output directory
 (`tree_sha256`) and compares it with the active release to say
-`reuse the active release` or `upload a new archive`. Every remote read failure
+`reuse the active release` or `upload a new archive`. The deployment id comes
+from `context.environments.<env>.frontend_id` when declared (it is not in the
+schema yet, so it is only read when present) and otherwise from the top-level
+`frontend.id`; if that deployment is not readable in the target project the plan
+says so instead of comparing the wrong site. Every remote read failure
 degrades to a skipped reason instead of failing the preflight, and no write path
 was added.
 
