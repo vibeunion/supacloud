@@ -32,7 +32,7 @@ RUN set -eux; \
     done; \
     test "$ok" = 1
 
-FROM rust:1.100.0-bookworm AS postrust-builder
+FROM rust:1.100.1-bookworm AS postrust-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
