@@ -100,9 +100,12 @@ export class EgressProxyService {
     db: SQL = this.db,
   ): Promise<ProjectEgressPolicy> {
     const policy = normalizeProjectEgressPolicy(rawPolicy);
+    // Bind the JSON text as text first. A bare `::jsonb` cast makes the driver
+    // infer a jsonb parameter and JSON-encode this already-serialized string a
+    // second time, which stores a JSON string instead of a JSON object.
     await db`
       INSERT INTO project_egress_policies (project_ref, policy, updated_by, updated_at)
-      VALUES (${projectRef}, ${JSON.stringify(policy)}::jsonb, ${actor}, NOW())
+      VALUES (${projectRef}, ${JSON.stringify(policy)}::text::jsonb, ${actor}, NOW())
       ON CONFLICT (project_ref)
       DO UPDATE SET policy = EXCLUDED.policy, updated_by = EXCLUDED.updated_by, updated_at = NOW()
     `;

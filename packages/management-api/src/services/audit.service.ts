@@ -331,7 +331,7 @@ async function insertAuditRow(
     ) VALUES (
       ${append.id}, ${input.projectRef}, ${input.actor}, ${input.actorType}, ${input.action},
       ${input.method}, ${input.path}, ${input.status ?? null}, ${input.ipAddress ?? null},
-      ${input.userAgent || ""}, ${input.requestId}, ${JSON.stringify(append.metadata)}::jsonb,
+      ${input.userAgent || ""}, ${input.requestId}, ${JSON.stringify(append.metadata)}::text::jsonb,
       ${append.source}, ${row.previousHash}, ${row.hash}, ${row.chainSequence}, ${row.createdAt}
     )
     RETURNING id, project_ref, actor, actor_type, action, method, path, status, ip_address, user_agent, request_id, metadata, source, previous_hash, event_hash, chain_sequence, created_at

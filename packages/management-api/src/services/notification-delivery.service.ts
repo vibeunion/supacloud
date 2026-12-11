@@ -1116,7 +1116,7 @@ export class NotificationDeliveryService {
         ${input.idempotencyKey ?? null},
         ${input.providerMessageId ?? null},
         ${input.errorMessage ?? null},
-        ${JSON.stringify(input.metadata ?? {})}::jsonb,
+        ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
         ${createdAt}::timestamptz
       )
     `;
@@ -1154,8 +1154,8 @@ export class NotificationDeliveryService {
         ${input.htmlBody},
         ${input.templateId},
         ${input.templateParams === undefined ? null : JSON.stringify(input.templateParams)}::jsonb,
-        ${JSON.stringify(input.headers ?? {})}::jsonb,
-        ${JSON.stringify(input.metadata ?? {})}::jsonb,
+        ${JSON.stringify(input.headers ?? {})}::text::jsonb,
+        ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
         ${createdAt}::timestamptz
       )
     `;
@@ -1766,7 +1766,7 @@ export class NotificationDeliveryService {
         ${endpoint},
         ${asTrimmedString(input.p256dh) ?? null},
         ${asTrimmedString(input.auth_secret) ?? null},
-        ${JSON.stringify(input.metadata ?? {})}::jsonb,
+        ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
         NOW(),
         NULL
       )
@@ -2377,7 +2377,7 @@ export class NotificationDeliveryService {
       VALUES (
         ${projectRef}, ${current.user_id}, ${next.in_app_enabled}, ${next.email_enabled},
         ${next.sms_enabled}, ${next.push_enabled}, ${next.quiet_hours_start}, ${next.quiet_hours_end},
-        ${Math.trunc(next.quiet_timezone_offset_min)}, ${JSON.stringify(next.muted_topics)}::jsonb, NOW()
+        ${Math.trunc(next.quiet_timezone_offset_min)}, ${JSON.stringify(next.muted_topics)}::text::jsonb, NOW()
       )
       ON CONFLICT (project_ref, user_id)
       DO UPDATE SET
@@ -2536,7 +2536,7 @@ export class NotificationDeliveryService {
           )
           VALUES (
             ${id}, ${projectRef}, ${userId}, ${topic}, ${input.title}, ${input.body},
-            ${input.action_url ?? null}, ${dedupeKey}, ${JSON.stringify(input.metadata ?? {})}::jsonb,
+            ${input.action_url ?? null}, ${dedupeKey}, ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
             ${new Date(nowMs).toISOString()}::timestamptz
           )
           ON CONFLICT (project_ref, user_id, dedupe_key)
@@ -2620,7 +2620,7 @@ export class NotificationDeliveryService {
         )
         VALUES (
           ${escalationId}, ${projectRef}, ${notificationRecord.id}, ${userId},
-          ${JSON.stringify(input.escalate_channels)}::jsonb, ${input.email ?? null},
+          ${JSON.stringify(input.escalate_channels)}::text::jsonb, ${input.email ?? null},
           ${input.phone ?? null}, ${input.title}, 'pending', ${triggerAtIso}::timestamptz
         )
       `;

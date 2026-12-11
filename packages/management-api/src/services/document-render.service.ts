@@ -576,7 +576,7 @@ export class DocumentRenderService {
         ${name},
         ${input.format},
         ${input.source},
-        ${JSON.stringify(input.default_variables ?? {})}::jsonb,
+        ${JSON.stringify(input.default_variables ?? {})}::text::jsonb,
         NOW()
       )
       ON CONFLICT (project_ref, name)
