@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { FRONTEND_ARCHIVE_FORMAT, FRONTEND_ARCHIVE_RELEASE_SCHEMA } from "@supacloud/delivery/frontend-archive";
 import { resolveSupaCloudContext } from "../context";
 import { authorizeExecution, validateExecutionPolicyCoverage } from "../execution-policy";
+import { runHttpSmokeCheck } from "./graduation-tools";
 import type { ToolSchema } from "../schema";
 import type { ToolInvocation } from "../tool-server";
 import { HttpTransport } from "../transports/http";
@@ -823,4 +824,54 @@ test("execution policy enforces readOnly and production confirmation on preview 
     }, "/tmp");
     expect(() => authorizeExecution("ship", {}, { context: prodCtx })).toThrow(/--confirm-production/);
     expect(() => authorizeExecution("ship", {}, { context: prodCtx, confirmProduction: "proj-1" })).not.toThrow();
+});
+
+test("API smoke treats auth-only REST root answers as reachable", async () => {
+    const respond = (status: number) => (async () => new Response(null, { status })) as unknown as typeof fetch;
+    const base = {
+        frontendUrl: null,
+        smokePath: "/",
+        apiUrl: "https://api.example.com",
+        anonKey: "anon-key",
+        skip: false,
+    };
+
+    for (const status of [401, 403]) {
+        const result = await runHttpSmokeCheck({ ...base, fetchFn: respond(status) });
+        expect(result).toMatchObject({ ok: true, apiStatus: status, skipped: false });
+        expect(result.error).toBeUndefined();
+    }
+
+    const healthy = await runHttpSmokeCheck({ ...base, fetchFn: respond(200) });
+    expect(healthy).toMatchObject({ ok: true, apiStatus: 200 });
+
+    for (const status of [404, 500, 503]) {
+        const result = await runHttpSmokeCheck({ ...base, fetchFn: respond(status) });
+        expect(result.ok).toBe(false);
+        expect(result.apiStatus).toBe(status);
+        expect(result.error).toContain(String(status));
+    }
+
+    const offline = await runHttpSmokeCheck({
+        ...base,
+        fetchFn: (async () => { throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch,
+    });
+    expect(offline.ok).toBe(false);
+    expect(offline.error).toContain("ECONNREFUSED");
+});
+
+test("frontend smoke still fails on auth-only answers", async () => {
+    const result = await runHttpSmokeCheck({
+        fetchFn: (async (input: string | URL | Request) => {
+            const url = String(input instanceof Request ? input.url : input);
+            return new Response(null, { status: url.includes("/rest/") ? 401 : 403 });
+        }) as unknown as typeof fetch,
+        frontendUrl: "https://site.example.com",
+        smokePath: "/",
+        apiUrl: "https://api.example.com",
+        anonKey: "anon-key",
+        skip: false,
+    });
+    expect(result).toMatchObject({ ok: false, frontendStatus: 403, apiStatus: 401 });
+    expect(result.error).toContain("Frontend smoke");
 });

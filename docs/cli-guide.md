@@ -374,9 +374,16 @@ needs an exact Function inventory and JWT policy, declare it explicitly:
 }
 ```
 
+The post-deploy smoke check treats `401`/`403` from the project REST root as
+reachable: `/rest/v1/` exposes no table, so an auth-only answer proves the API
+is up. `404`, `5xx`, and transport failures still fail the deploy.
+
 `backend.functions` replaces directory discovery with the declared exact set.
 An empty array is an explicit empty set and removes every managed Function.
-Entrypoints must be real files with no symlinked path components. `backend.schedules`
+Entrypoints must be real files with no symlinked path components. Only members
+already enrolled in the active release need confirmation to be dropped: the
+publish is rejected unless `allow_removed_functions` (API) or `--allow-remove`
+(CLI) is set, because a dropped member answers `404 Function not found`. `backend.schedules`
 requires `backend.functions`; it is the exact schedule desired state, so an
 explicit empty array removes every managed schedule, while omitting the field
 leaves schedules unmanaged. Schedules are applied after the atomic Function
