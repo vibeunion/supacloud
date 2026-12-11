@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import {
   boundedScheduledRunError,
   nextScheduledRetryDelaySeconds,
+  renewScheduledFunctionRunLease,
   scheduledRunMinute,
+  type ClaimedScheduledRun,
 } from "../../src/services/scheduled-function-run.service";
 
 test("scheduled run identity is the UTC minute bucket", () => {
@@ -20,4 +22,46 @@ test("run errors are bounded before persistence", () => {
   const value = boundedScheduledRunError(new Error("x".repeat(5_000)));
   expect(new TextEncoder().encode(value).byteLength).toBeLessThanOrEqual(2_048);
   expect(boundedScheduledRunError("short")).toBe("short");
+});
+
+const claimedRun: ClaimedScheduledRun = {
+  id: "00000000-0000-4000-8000-000000000001",
+  projectRef: "proj_a",
+  scheduleId: "00000000-0000-4000-8000-000000000002",
+  scheduleName: "Worker",
+  scheduledFor: "2026-10-01T00:00:00.000Z",
+  attempt: 1,
+  maxAttempts: 3,
+};
+
+function leaseDb(rows: { id: string }[], seen: unknown[][] = []) {
+  return (async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    seen.push([strings.join("?"), ...values]);
+    return rows;
+  }) as never;
+}
+
+test("a run lease covers the declared invocation budget, not the claim default", async () => {
+  const seen: unknown[][] = [];
+  const renewed = await renewScheduledFunctionRunLease(
+    claimedRun,
+    300 + 30,
+    leaseDb([{ id: claimedRun.id }], seen),
+  );
+
+  expect(renewed).toBe(true);
+  expect(seen[0]).toContain(330);
+  expect(seen[0]).toContain(claimedRun.id);
+});
+
+test("a lease renewal that matches no running row is reported, not thrown", async () => {
+  const renewed = await renewScheduledFunctionRunLease(claimedRun, 90, leaseDb([]));
+  expect(renewed).toBe(false);
+});
+
+test("a lease renewal failure never breaks the invocation it protects", async () => {
+  const failing = (async () => {
+    throw new Error("ledger offline");
+  }) as never;
+  expect(await renewScheduledFunctionRunLease(claimedRun, 90, failing)).toBe(false);
 });

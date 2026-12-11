@@ -6,7 +6,12 @@ import {
   scheduledFunctionWorker,
 } from "../../src/workers/scheduled-function.worker";
 import { projectRepository } from "../../src/repositories/project.repository";
-import { MAX_SCHEDULE_BODY_BYTES } from "../../src/utils/scheduled-function-config";
+import {
+  isScheduledFunctionConfig,
+  MAX_SCHEDULE_BODY_BYTES,
+  MAX_SCHEDULE_TIMEOUT_SECONDS,
+  normalizeScheduleTimeoutSeconds,
+} from "../../src/utils/scheduled-function-config";
 import { nextScheduledFunctionRunAt } from "../../src/utils/scheduled-function-cron";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -420,5 +425,117 @@ describe("scheduled-function invocation boundary", () => {
       findByRef.mockRestore();
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("scheduled-function execution budget", () => {
+  test("a budget within the foreground lane keeps the public function URL", async () => {
+    const originalFetch = globalThis.fetch;
+    let requestedUrl = "";
+    globalThis.fetch = (async (url) => {
+      requestedUrl = String(url);
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({}, { timeout_seconds: 60 }),
+      );
+
+      expect(result).toEqual({ ok: true, status: 200 });
+      expect(requestedUrl).toContain("/functions/v1/worker");
+      expect(requestedUrl).not.toContain("/internal/background/");
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a budget beyond the foreground lane runs on the background lane", async () => {
+    const originalFetch = globalThis.fetch;
+    let requestedUrl = "";
+    let receivedHeaders: Headers | null = null;
+    globalThis.fetch = (async (url, init) => {
+      requestedUrl = String(url);
+      receivedHeaders = new Headers(init?.headers);
+      return Response.json({ status: 202, bodyText: "", logs: [] });
+    }) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({ "x-schedule-token": "custom-token" }, { timeout_seconds: 300 }),
+      );
+
+      expect(result).toEqual({ ok: true, status: 202 });
+      expect(requestedUrl).toContain("/internal/background/proj_a/worker");
+      expect(receivedHeaders?.get("x-supacloud-internal-auth")).toStartWith("Bearer ");
+      expect(receivedHeaders?.get("x-supacloud-auth-authorization"))
+        .toBe("Bearer private-service-role-sentinel");
+      expect(receivedHeaders?.get("x-supacloud-auth-apikey")).toBe("private-service-role-sentinel");
+      expect(receivedHeaders?.get("apikey")).toBeNull();
+      expect(receivedHeaders?.get("x-schedule-token")).toBe("custom-token");
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a background envelope reports the function status, not the envelope's 200", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Response.json({ status: 503, bodyText: "", logs: [] })) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({}, { timeout_seconds: 300 }),
+      );
+
+      expect(result).toEqual({ ok: false, status: 503 });
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("an unreadable background envelope falls back to the transport status", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("not json", { status: 200 })) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({}, { timeout_seconds: 300 }),
+      );
+
+      expect(result).toEqual({ ok: true, status: 200 });
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a declared budget is normalized and bounded on read", () => {
+    expect(normalizeScheduleTimeoutSeconds(undefined)).toBe(60);
+    expect(normalizeScheduleTimeoutSeconds(300)).toBe(300);
+    expect(normalizeScheduleTimeoutSeconds(0)).toBe(60);
+    expect(normalizeScheduleTimeoutSeconds(MAX_SCHEDULE_TIMEOUT_SECONDS + 1)).toBe(60);
+    expect(normalizeScheduleTimeoutSeconds(12.5)).toBe(60);
+    expect(normalizeScheduleTimeoutSeconds("300")).toBe(60);
+  });
+
+  test("an out-of-range budget invalidates the stored schedule", () => {
+    const schedule = scheduleConfig({}, { timeout_seconds: MAX_SCHEDULE_TIMEOUT_SECONDS + 1 });
+    expect(isScheduledFunctionConfig(schedule)).toBe(false);
+    expect(isScheduledFunctionConfig(scheduleConfig({}, { timeout_seconds: 300 }))).toBe(true);
   });
 });

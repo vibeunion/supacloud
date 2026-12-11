@@ -466,6 +466,43 @@ describe("scheduledFunctionRoutes", () => {
     expect(createSchedule).not.toHaveBeenCalled();
   });
 
+  test("POST stores a declared execution budget on the schedule", async () => {
+    const res = await request("/v1/projects/proj_1/scheduled-functions", {
+      method: "POST",
+      body: JSON.stringify({
+        request_id: REQUEST_ID,
+        name: "Long running",
+        slug: "worker",
+        cron: "* * * * *",
+        method: "POST",
+        timeout_seconds: 300,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const created = createSchedule.mock.calls.at(-1)?.[0] as { schedule: { timeout_seconds?: number } };
+    expect(created.schedule.timeout_seconds).toBe(300);
+    expect(await res.json()).toMatchObject({ schedule: { timeout_seconds: 300 } });
+  });
+
+  test("POST rejects a budget outside the supported range before repository access", async () => {
+    const res = await request("/v1/projects/proj_1/scheduled-functions", {
+      method: "POST",
+      body: JSON.stringify({
+        request_id: REQUEST_ID,
+        name: "Too long",
+        slug: "worker",
+        cron: "* * * * *",
+        method: "POST",
+        timeout_seconds: 0,
+      }),
+    });
+
+    expect(res.status).toBe(422);
+    expect(findByRef).not.toHaveBeenCalled();
+    expect(createSchedule).not.toHaveBeenCalled();
+  });
+
   test("DELETE removes schedule", async () => {
     deleteSchedule.mockResolvedValue({ kind: "deleted", deletedUpdatedAt: UPDATED_AT });
 

@@ -64,6 +64,36 @@ Background Functions are intentionally bounded:
 
 You should design handlers to be idempotent.
 
+## Scheduled Functions
+
+A cron schedule is a producer, not an executor. The scheduler claims the
+occurrence in `scheduled_function_runs` (unique per project, schedule and
+minute), then invokes the function once for that occurrence. Retries, the
+attempt counter and the dead-letter state live in the same ledger, and the
+claim uses `FOR UPDATE SKIP LOCKED`, so several Management API instances can
+schedule the same project without double firing one occurrence.
+
+A schedule declares its own execution budget with `timeout_seconds`:
+
+- range `1..300`, default `60`
+- set on create or patch of `/v1/projects/:ref/scheduled-functions`
+- the run lease is the budget plus a 30s grace, so a live invocation is never
+  reclaimed and re-run by another worker
+
+The budget also selects the execution lane:
+
+| Budget | Lane | Runtime ceiling |
+| --- | --- | --- |
+| `<= 60s` | foreground pool, `/functions/v1/:slug` | `EDGE_FUNCTION_TIMEOUT_MS` (60s default) |
+| `> 60s` | background pool, internal `/internal/background/:ref/:slug` | `EDGE_BACKGROUND_FUNCTION_TIMEOUT_MS` (300s default) |
+
+Keeping the scheduler's abort later than the runtime's is deliberate: the
+runtime should be the one that ends a runaway invocation, with a status the
+ledger can retry, instead of the scheduler dropping a connection to work that
+is still running. Raising the budget does not raise the runtime ceiling, so a
+schedule that needs more wall-clock time than the lane allows must split its
+work into bounded, resumable invocations rather than hold one invocation open.
+
 ## Cancellation Model
 
 If a background task is cancelled from the control plane:
