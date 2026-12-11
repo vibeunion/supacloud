@@ -83,6 +83,7 @@ test("stages requested functions and publishes one complete project release", as
             manifest,
             "bundles-dir": root,
             atomic: true,
+            "allow-remove": true,
             "mutation-id": MUTATION_ID,
         });
         const payload = JSON.parse(response.content[0].text);
@@ -103,6 +104,7 @@ test("stages requested functions and publishes one complete project release", as
         expect(releaseCall?.body).toEqual({
             mutation_id: MUTATION_ID,
             expected_release_id: RELEASE_ID,
+            allow_removed_functions: true,
             functions: [
                 { slug: "alpha", version: "8", expected_activation_id: ALPHA_ACTIVATION },
                 { slug: "beta", version: "3", expected_activation_id: BETA_ACTIVATION },
@@ -147,7 +149,8 @@ test("returns outcome unknown when atomic publication acknowledgement is unavail
 
     try {
         const response = await deployFunctionManifest(http, {
-            ref: "proj", manifest, "bundles-dir": root, atomic: true, "mutation-id": MUTATION_ID,
+            ref: "proj", manifest, "bundles-dir": root, atomic: true,
+            "allow-remove": true, "mutation-id": MUTATION_ID,
         });
         const payload = JSON.parse(response.content[0].text);
         expect(response.isError).toBe(true);
@@ -235,7 +238,8 @@ test("an empty manifest publishes an empty release and removes previous members"
 
     try {
         const response = await deployFunctionManifest(http, {
-            ref: "proj", manifest, "bundles-dir": root, atomic: true, "mutation-id": MUTATION_ID,
+            ref: "proj", manifest, "bundles-dir": root, atomic: true,
+            "allow-remove": true, "mutation-id": MUTATION_ID,
         });
         const payload = JSON.parse(response.content[0].text);
         expect(response.isError).toBeUndefined();
@@ -245,6 +249,7 @@ test("an empty manifest publishes an empty release and removes previous members"
         expect(releaseCall?.body).toEqual({
             mutation_id: MUTATION_ID,
             expected_release_id: RELEASE_ID,
+            allow_removed_functions: true,
             functions: [],
         });
     } finally {
@@ -289,5 +294,39 @@ test.skipIf(process.platform === "win32")("rejects manifest entrypoints reached 
     } finally {
         rmSync(projectRoot, { recursive: true, force: true });
         rmSync(outsideRoot, { recursive: true, force: true });
+    }
+});
+
+test("stops before staging when the manifest omits an active member", async () => {
+    const { root, manifest } = temporaryManifest();
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const http = {
+        get: async (path: string) => {
+            requests.push({ method: "GET", path });
+            return {
+                ok: true, status: 200,
+                data: {
+                    project_ref: "proj", active_release_id: RELEASE_ID,
+                    functions: [
+                        { slug: "alpha", version: "8", activation_id: ALPHA_ACTIVATION },
+                        { slug: "beta", version: "3", activation_id: BETA_ACTIVATION },
+                        { slug: "legacy", version: "7", activation_id: "legacy" },
+                    ],
+                },
+            };
+        },
+        postReleaseMutation: async (path: string, body: unknown) => {
+            requests.push({ method: "POST", path, body });
+            throw new Error("must not stage or publish when members would be dropped");
+        },
+    } as unknown as HttpTransport;
+
+    try {
+        await expect(deployFunctionManifest(http, {
+            ref: "proj", manifest, "bundles-dir": root, atomic: true, "mutation-id": MUTATION_ID,
+        })).rejects.toThrow("legacy");
+        expect(requests.filter((request) => request.method === "POST")).toEqual([]);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
     }
 });

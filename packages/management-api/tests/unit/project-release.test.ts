@@ -164,7 +164,7 @@ test("duplicate members are rejected and later releases remove, empty, or re-enr
   await f.service.publish(f.input);
   const narrowed = await f.service.publish({
     ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: f.input.mutationId,
-    functions: [f.input.functions[0]!],
+    functions: [f.input.functions[0]!], allowRemovedFunctions: true,
   });
   expect(narrowed.functions.map((entry) => entry.slug)).toEqual(["first"]);
   expect(await edgeFunctionService.list(f.input.projectRef)).toEqual(["first"]);
@@ -177,7 +177,7 @@ test("duplicate members are rejected and later releases remove, empty, or re-enr
     .rejects.toThrow("belongs to a project release");
   const emptied = await f.service.publish({
     ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: narrowed.active_release_id,
-    functions: [],
+    functions: [], allowRemovedFunctions: true,
   });
   expect(emptied.functions).toEqual([]);
   expect(await edgeFunctionService.list(f.input.projectRef)).toEqual([]);
@@ -188,4 +188,43 @@ test("duplicate members are rejected and later releases remove, empty, or re-enr
   });
   expect(readded.functions.map((entry) => entry.slug)).toEqual(["second"]);
   expect(await edgeFunctionService.list(f.input.projectRef)).toEqual(["second"]);
+});
+
+test("a release may not drop an active member without an explicit opt-in", async () => {
+  const f = fixture();
+  await f.service.publish(f.input);
+  const mutationId = crypto.randomUUID();
+  const attempt = f.service.publish({
+    ...f.input, mutationId, expectedReleaseId: f.input.mutationId,
+    functions: [f.input.functions[0]!],
+  });
+  // Omitting `second` would silently turn it into 404 Function not found.
+  await expect(attempt).rejects.toMatchObject({
+    statusCode: 409,
+    code: "FUNCTION_RELEASE_MEMBERS_REMOVED",
+    message: expect.stringContaining("second"),
+    hint: expect.stringContaining("allow_removed_functions=true"),
+  });
+  expect(f.prepareCalls()).toBe(1);
+  expect(f.states.has(mutationId)).toBe(false);
+  const active = await f.service.status(f.input.projectRef);
+  expect(active.active_release_id).toBe(f.input.mutationId);
+  expect(active.functions.map((entry) => entry.slug)).toEqual(["first", "second"]);
+
+  // The same manifest succeeds once the removal is confirmed.
+  const confirmed = await f.service.publish({
+    ...f.input, mutationId, expectedReleaseId: f.input.mutationId,
+    functions: [f.input.functions[0]!], allowRemovedFunctions: true,
+  });
+  expect(confirmed.functions.map((entry) => entry.slug)).toEqual(["first"]);
+});
+
+test("adding members never needs the removal opt-in", async () => {
+  const f = fixture();
+  await f.service.publish(f.input);
+  const expanded = await f.service.publish({
+    ...f.input, mutationId: crypto.randomUUID(), expectedReleaseId: f.input.mutationId,
+    functions: [...f.input.functions, { slug: "third", version: "1", expected_activation_id: "legacy" }],
+  });
+  expect(expanded.functions.map((entry) => entry.slug)).toEqual(["first", "second", "third"]);
 });

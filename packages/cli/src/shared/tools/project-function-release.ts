@@ -370,6 +370,14 @@ export async function deployFunctionManifest(
 
     const requested = new Map(entries.map((entry) => [entry.slug, entry]));
     const memberVersions = new Map(status.functions.map((entry) => [entry.slug, entry]));
+    const allowRemove = args["allow-remove"] === true;
+    const wouldRemove = [...memberVersions.keys()].filter((slug) => !requested.has(slug)).sort();
+    if (wouldRemove.length > 0 && !allowRemove) {
+        throw new Error(
+            `Manifest omits active release member(s): ${wouldRemove.join(", ")}. `
+            + "Omitted members stop being routed (the Function answers 404), so pass --allow-remove to confirm.",
+        );
+    }
     const staged: Array<{ slug: string; version: string; expected_activation_id: string }> = [];
     for (const entry of entries) {
         const identityResponse = await http.get(projectPath(projectRef, `/functions/${encodeURIComponent(entry.slug)}/config`), {
@@ -402,12 +410,13 @@ export async function deployFunctionManifest(
     }
 
     const members = new Map(staged.map((member) => [member.slug, member] as const));
-    const removedFunctions = [...memberVersions.keys()].filter((slug) => !requested.has(slug));
+    const removedFunctions = wouldRemove;
     const releaseResponse = await http.postReleaseMutation(
         projectPath(projectRef, "/function-releases"),
         {
             mutation_id: mutationId,
             expected_release_id: status.active_release_id,
+            ...(allowRemove ? { allow_removed_functions: true } : {}),
             functions: [...members.values()].sort((left, right) => left.slug.localeCompare(right.slug)),
         },
         { timeoutMs: 5 * 60_000 },
