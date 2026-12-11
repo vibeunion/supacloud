@@ -195,4 +195,40 @@ describe("distributed lock and idempotency barrier service", () => {
     expect(res.status).toBe(200);
     expect(((await res.json()) as { acquired: boolean }).acquired).toBe(true);
   });
+  test("binds idempotency response JSON through text so jsonb parameters stay objects", async () => {
+    const statements: Array<{ query: string; values: unknown[] }> = [];
+    const dbFn = async (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]> => {
+      const query = strings.join("?").replaceAll(/\s+/g, " ").trim();
+      statements.push({ query, values });
+      if (query.includes("UPDATE project_idempotency_keys")) return [{ idem_key: "idem-1" }];
+      return [];
+    };
+
+    const service = new DistributedLockService({
+      db: Object.assign(dbFn, { unsafe: async () => [] }) as unknown as SQL,
+      findProject: async () => makeProject(),
+      now: () => 1_700_000_000_000,
+    });
+
+    await service.completeIdempotency("tenant-lock", {
+      key: "idem-1",
+      status_code: 201,
+      headers: { "content-type": "application/json" },
+      body: { orderId: 99 },
+    });
+
+    const withBody = statements.at(-1)!;
+    // A bare `::jsonb` cast makes the driver JSON-encode this string a second time.
+    expect(withBody.query).toContain("response_headers = ?::text::jsonb");
+    expect(withBody.query).toContain("response_body = ?::text::jsonb");
+    expect(withBody.query).not.toMatch(/\?(?<!::text)::jsonb/);
+    expect(withBody.values[1]).toBe(JSON.stringify({ "content-type": "application/json" }));
+    expect(withBody.values[2]).toBe(JSON.stringify({ orderId: 99 }));
+
+    await service.completeIdempotency("tenant-lock", { key: "idem-1", status_code: 204 });
+
+    const withoutBody = statements.at(-1)!;
+    expect(withoutBody.query).toContain("response_body = ?::text::jsonb");
+    expect(withoutBody.values[2]).toBeNull();
+  });
 });

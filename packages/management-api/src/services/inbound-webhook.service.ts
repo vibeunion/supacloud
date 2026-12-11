@@ -636,7 +636,7 @@ export class InboundWebhookService {
         ${eventType},
         ${JSON.stringify(headers)}::text::jsonb,
         ${input.rawBody},
-        ${parsedPayload === null ? null : JSON.stringify(parsedPayload)}::jsonb,
+        ${parsedPayload === null ? null : JSON.stringify(parsedPayload)}::text::jsonb,
         true,
         'queued'
       )

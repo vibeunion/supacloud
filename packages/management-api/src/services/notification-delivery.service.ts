@@ -1153,7 +1153,7 @@ export class NotificationDeliveryService {
         ${input.textBody},
         ${input.htmlBody},
         ${input.templateId},
-        ${input.templateParams === undefined ? null : JSON.stringify(input.templateParams)}::jsonb,
+        ${input.templateParams === undefined ? null : JSON.stringify(input.templateParams)}::text::jsonb,
         ${JSON.stringify(input.headers ?? {})}::text::jsonb,
         ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
         ${createdAt}::timestamptz

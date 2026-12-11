@@ -258,7 +258,7 @@ async function createDelayedJob(
         'fire_once', 86400, 1,
         ${input.idempotencyKey ?? null}, ${input.slug}, ${method},
         ${input.body ? JSON.stringify(input.body) : null},
-        ${input.headers ? JSON.stringify(input.headers) : null}::jsonb,
+        ${input.headers ? JSON.stringify(input.headers) : null}::text::jsonb,
         TRUE, ${input.runAt}, ${input.runAt}, NOW()
       )
       RETURNING schedule_id, project_ref, schedule_name, slug, method, timezone,
