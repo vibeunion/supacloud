@@ -670,6 +670,7 @@ export async function ensurePlatformV2Schema(transaction: SQL): Promise<void> {
     ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
     ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'UTC';
     ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS misfire_delay_ms INTEGER;
+    ALTER TABLE scheduled_function_runs ADD COLUMN IF NOT EXISTS error_class VARCHAR(32);
     CREATE INDEX IF NOT EXISTS scheduled_function_runs_lease_idx
       ON scheduled_function_runs(lease_until)
       WHERE status = 'running';
