@@ -46,7 +46,7 @@ or admin auth.
 | `PATCH /:scheduleId` | Update a schedule (`expected_updated_at` is optimistic concurrency) |
 | `DELETE /:scheduleId` | Remove a schedule |
 | `POST /:scheduleId/trigger` | Run one occurrence now through the same ledger |
-| `GET /:scheduleId/runs` | Run history: status, attempt, http status, error |
+| `GET /:scheduleId/runs` | Run history: status, attempt, http status, `error_class`, error |
 | `POST /:scheduleId/runs/:runId/redrive` | Requeue a `dead_lettered` or `skipped` run |
 | `POST /:scheduleId/backfill` | Enqueue the occurrences in `[from, to]`, bounded by `max_runs` |
 | `GET /delayed` | List pending one-shot delayed jobs |
@@ -109,6 +109,47 @@ concurrently.
 `docs/background-functions.md#scheduled-functions` describes the execution lanes
 and budgets that a run is dispatched to.
 
+### Failure classification and alerting
+
+A failed run keeps two fields: the bounded message in `error`, and a closed
+`error_class` that says who owns the failure. Classification is mechanical
+because it decides both whether a redrive can help and whether anyone should be
+paged.
+
+| `error_class` | Owner | Typical source |
+| --- | --- | --- |
+| `auth_rejected` | project | 401/403 from the function or its gateway |
+| `function_not_found` | project | 404 — wrong slug or undeployed version |
+| `payload_rejected` | project | 400/413/422 from the function |
+| `rate_limited` | project | 429 — the function throttled itself |
+| `function_error` | project | 5xx raised while the function ran |
+| `target_timeout` | network | 408/504 or a timed-out invocation |
+| `target_unreachable` | network | refused/reset/DNS failure or a blocked egress port |
+| `platform_internal` | platform | project missing, invalid config, ledger unavailable |
+| `lease_expired` | platform | the claim was reclaimed before completion |
+| `unknown` | — | nothing matched; treat as a gap in this table |
+
+A run that exhausts `max_attempts` becomes `dead_lettered` and is forwarded to
+the project's existing error groups (`source = management_api`,
+`service = scheduled-functions`), with the classification, the HTTP status, and
+the number of consecutive dead-lettered occurrences in the event context.
+Project-caused classes are recorded at `warning`, so a project's own 404 does not
+page an operator while still appearing in the group list; the transport and
+platform classes are `error` and respect the project's
+`error_alerts.min_level` / `cooldown_seconds`.
+
+Two deliberate properties:
+
+- **No second ledger or notification pipeline.** `scheduled_function_runs`
+  remains the only record of what happened, and `ErrorTrackingService` keeps
+  dedupe, grouping, the webhook and the cooldown. The reporter throttles to one
+  report per schedule and class per 15 minutes.
+- **Stalled schedules are reported separately.** A schedule whose projection
+  (`scheduled_jobs.next_run_at`) stops advancing produces no run at all, so no
+  dead letter exists to alert on. The scheduler tick reports such a schedule once
+  per cooldown (`ScheduledFunctionStalled`) when its next occurrence is more than
+  its misfire grace plus 15 minutes overdue.
+
 ## How this maps to mature systems
 
 SupaCloud adopts the established contract instead of inventing one. Each row is
@@ -123,6 +164,7 @@ a decision already made by a widely deployed scheduler or queue.
 | Lease vs execution | lease = `timeout_seconds` + 30s | SQS visibility timeout must exceed consumer work time; Oban/River hold a job while its worker runs |
 | Retry | bounded attempts, 60s/300s/1800s backoff, `dead_lettered` terminal state | SQS `maxReceiveCount` + DLQ, EventBridge Scheduler `RetryPolicy`, Oban `max_attempts` |
 | DLQ redrive | `POST /runs/:runId/redrive` resets attempt and requeues | SQS `StartMessageMoveTask`, EventBridge `DeadLetterConfig` |
+| Failure classification | ledger `error_class` (owner: project / network / platform) drives alert level | SQS `ApproximateReceiveCount` metrics, Oban `state` + telemetry, Temporal `ApplicationFailure.type` |
 | Missed occurrences | `misfire_policy` + `misfire_grace_seconds` + `max_catch_up` | Quartz misfire instructions, Temporal `catchup_window` |
 | Overlap | `overlap_policy` | Temporal `SchedulePolicies.overlap` (SKIP / BUFFER_ONE / BUFFER_ALL / CANCEL_OTHER), Quartz `@DisallowConcurrentExecution`, Inngest `concurrency` |
 | Execution budget | `timeout_seconds`, lane selection | Cloudflare Queues `max_batch_timeout`, SQS visibility timeout, EventBridge `MaximumEventAgeInSeconds` |
