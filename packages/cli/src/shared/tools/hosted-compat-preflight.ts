@@ -29,6 +29,7 @@ export interface HostedCompatPreflightReport {
         backendRoots: {
             migrations: string;
             functions: string;
+            bundles: string | null;
         };
         hasFrontend: boolean;
         frontendRoot: string | null;
@@ -238,6 +239,7 @@ function parseBackendSchedules(value: unknown, functionSlugs: ReadonlySet<string
 
 async function resolveBackendConfig(projectDir: string): Promise<{
     roots: HostedCompatBackendRoots;
+    bundlesRoot: string | null;
     functionEntries: HostedCompatBackendFunction[] | null;
     schedules: HostedCompatBackendSchedule[];
     schedulesManaged: boolean;
@@ -246,7 +248,8 @@ async function resolveBackendConfig(projectDir: string): Promise<{
 }> {
     const findings: PreflightFinding[] = [];
     const roots: HostedCompatBackendRoots = { ...DEFAULT_BACKEND_ROOTS };
-    const configuredRoots: Array<{ label: "migrations" | "functions"; root: string }> = [];
+    const configuredRoots: Array<{ label: "migrations" | "functions" | "bundles"; root: string }> = [];
+    let bundlesRoot: string | null = null;
     let functionEntries: HostedCompatBackendFunction[] | null = null;
     let schedules: HostedCompatBackendSchedule[] = [];
     let schedulesManaged = false;
@@ -270,6 +273,10 @@ async function resolveBackendConfig(projectDir: string): Promise<{
                     if (backendRecord["functionsRoot"] !== undefined) {
                         roots.functions = normalizeBackendRoot(projectDir, backendRecord["functionsRoot"], "backend.functionsRoot");
                         configuredRoots.push({ label: "functions", root: roots.functions });
+                    }
+                    if (backendRecord["bundlesRoot"] !== undefined) {
+                        bundlesRoot = normalizeBackendRoot(projectDir, backendRecord["bundlesRoot"], "backend.bundlesRoot");
+                        configuredRoots.push({ label: "bundles", root: bundlesRoot });
                     }
                     if (backendRecord["functions"] !== undefined) {
                         functionEntries = parseBackendFunctions(projectDir, backendRecord["functions"]);
@@ -319,11 +326,11 @@ async function resolveBackendConfig(projectDir: string): Promise<{
                 ? `Configured backend ${label} root does not exist as a real directory: ${root}`
                 : `Configured backend ${label} root must not contain symlinks or resolve outside the project: ${root}`,
             hint: status === "missing"
-                ? "Create the directory or fix backend.migrationsRoot/backend.functionsRoot in supacloud.json."
+                ? "Create the directory or fix backend.migrationsRoot/backend.functionsRoot/backend.bundlesRoot in supacloud.json."
                 : "Use a real directory inside the project without symlinked path components.",
         });
     }
-    return { roots, functionEntries, schedules, schedulesManaged, requireRls, findings };
+    return { roots, bundlesRoot, functionEntries, schedules, schedulesManaged, requireRls, findings };
 }
 
 async function listMigrationFiles(projectDir: string, migrationsRoot: string): Promise<Array<{ name: string; relPath: string; sql: string }>> {
@@ -743,7 +750,7 @@ export async function runHostedCompatPreflight(options: {
             functionsManaged: backend.functionEntries !== null,
             schedules: backend.schedules,
             schedulesManaged: backend.schedulesManaged,
-            backendRoots: backend.roots,
+            backendRoots: { ...backend.roots, bundles: backend.bundlesRoot },
             hasFrontend: frontendInfo.hasFrontend,
             frontendRoot: frontendInfo.frontendRoot,
             requiredSecrets,

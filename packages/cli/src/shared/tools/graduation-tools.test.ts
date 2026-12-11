@@ -123,6 +123,7 @@ test("runHostedCompatPreflight honors configured backend roots and rejects escap
     expect(report.discovered.backendRoots).toEqual({
         migrations: "backend/migrations",
         functions: "backend/functions",
+        bundles: null,
     });
     expect(report.discovered.migrations).toEqual(["20260101000000_tasks.sql"]);
     expect(report.discovered.functions).toEqual(["hello"]);
@@ -358,12 +359,15 @@ test("preview up deploys managed backend functions as one atomic release", async
         join(dir, "backend", "app", "api.ts"),
         'export default { fetch: () => new Response("ok") };\n',
     );
+    await mkdir(join(dir, "backend", "bundles"), { recursive: true });
+    await writeFile(join(dir, "backend", "bundles", "api.js"), 'export default { fetch: () => new Response("bundled") };\n');
     await writeFile(
         join(dir, "supacloud.json"),
         JSON.stringify({
             backend: {
                 migrationsRoot: "backend/migrations",
                 functionsRoot: "backend/functions",
+                bundlesRoot: "backend/bundles",
                 functions: [
                     { slug: "api", entrypoint: "backend/app/api.ts", verifyJwt: false },
                 ],
@@ -475,6 +479,7 @@ test("preview up deploys managed backend functions as one atomic release", async
         ref: "preview-br2",
         atomic: true,
         cwd: dir,
+        "bundles-dir": join(dir, "backend", "bundles"),
     });
     expect(scheduleCalls.map((call) => call.action)).toEqual(["list", "update"]);
     expect(scheduleCalls[1]).toMatchObject({

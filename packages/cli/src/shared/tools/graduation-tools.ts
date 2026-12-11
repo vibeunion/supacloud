@@ -84,7 +84,8 @@ function formatPreflightReport(report: HostedCompatPreflightReport): string {
             : `❌ Hosted compatibility preflight failed (${report.blockers.length} blocker(s))`,
         `Project directory: ${report.projectDir}`,
         `Discovered: ${report.discovered.migrations.length} migration(s), ${report.discovered.functions.length} edge function(s), frontend=${report.discovered.hasFrontend ? "yes" : "no"}`,
-        `Backend roots: migrations=${report.discovered.backendRoots.migrations}, functions=${report.discovered.backendRoots.functions}`,
+        `Backend roots: migrations=${report.discovered.backendRoots.migrations}, functions=${report.discovered.backendRoots.functions}`
+            + (report.discovered.backendRoots.bundles ? `, bundles=${report.discovered.backendRoots.bundles}` : ""),
         ...(report.discovered.functionsManaged
             ? [`Backend functions: ${report.discovered.functionEntries.map((entry) => entry.slug).join(", ") || "(none)"}`]
             : []),
@@ -431,12 +432,14 @@ async function runGraduationPipeline(input: {
                     ...(entry.verifyJwt === undefined ? {} : { verify_jwt: entry.verifyJwt }),
                 })),
             }), { flag: "wx", mode: 0o600 });
+            const bundlesRoot = input.preflight.discovered.backendRoots.bundles;
             const fnRes = await input.deployFunction({
                 action: "deploy_manifest",
                 ref: input.targetRef,
                 manifest: manifestPath,
                 atomic: true,
                 cwd: input.projectDir,
+                ...(bundlesRoot ? { "bundles-dir": join(input.projectDir, bundlesRoot) } : {}),
             });
             const fnText = fnRes.content.map((c) => c.text).join("\n");
             if (fnRes.isError) {

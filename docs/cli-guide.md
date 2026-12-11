@@ -376,7 +376,21 @@ needs an exact Function inventory and JWT policy, declare it explicitly:
 
 `backend.functions` replaces directory discovery with the declared exact set.
 An empty array is an explicit empty set and removes every managed Function.
-Entrypoints must be real files with no symlinked path components. `backend.schedules`
+Entrypoints must be real files with no symlinked path components.
+
+Frameworks that must produce their own Edge-compatible artifact can declare a
+prebuilt bundle root. When set, `ship` stages `<bundlesRoot>/<slug>.js` instead
+of bundling the entrypoint, while atomic release, preheat, activation and
+schedule convergence remain platform-owned:
+
+```json
+{
+  "backend": {
+    "functions": [{ "slug": "api", "entrypoint": "src/api.ts" }],
+    "bundlesRoot": "output/functions"
+  }
+}
+``` `backend.schedules`
 requires `backend.functions`; it is the exact schedule desired state, so an
 explicit empty array removes every managed schedule, while omitting the field
 leaves schedules unmanaged. Schedules are applied after the atomic Function

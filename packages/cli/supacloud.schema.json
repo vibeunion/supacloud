@@ -117,6 +117,7 @@
       "properties": {
         "migrationsRoot": { "type": "string", "minLength": 1 },
         "functionsRoot": { "type": "string", "minLength": 1 },
+        "bundlesRoot": { "type": "string", "minLength": 1, "description": "Directory containing prebuilt <slug>.js Function bundles. When set, ship stages those immutable artifacts instead of bundling entrypoints." },
         "functions": {
           "type": "array",
           "description": "Explicit function inventory. When present, ship/preview use this as the complete desired set instead of directory discovery; an empty array removes all managed functions.",
