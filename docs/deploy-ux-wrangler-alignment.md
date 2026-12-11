@@ -18,41 +18,39 @@ propose re-adding the removed `deploy --dry_run/--plan/--diff` flags.
 | `wrangler d1 migrations apply` | `supacloud database push_migrations` (own ledger, serialized, idempotent) | already separate from code deploy |
 | `wrangler secret put` | project secrets API / `supacloud secrets` | already separate |
 | `wrangler deploy` (build+upload+activate) | `supacloud deploy` / `deploy --backend` / `ship deploy` | single command, receipts + CAS |
-| `wrangler versions upload` (immutable version) | **Functions**: `POST /functions/:slug/stage` + `deploy_manifest` (CLI) ✅. **Static**: server has `POST /v1/projects/:ref/environments/:env/deployments/web-release` returning an immutable `release_id`, but **no CLI command** | half |
-| `wrangler versions deploy <id>` (assign traffic) | Functions: `POST /function-releases` (CAS) ✅. Static: activation exists server-side (`FrontendReleaseService.activateRelease`, used by the Application orchestrator and frontend routes); CLI only exposes `frontend rollback` | half |
+| `wrangler versions upload` (immutable version) | **Functions**: `POST /functions/:slug/stage` + `deploy_manifest` (CLI) ✅. **Static**: immutable release is created inside `deploy`/`ship` (`POST .../deployments/web-release`), but `frontend upload_release` was **deliberately removed** from the CLI | inside deploy |
+| `wrangler versions deploy <id>` (assign traffic) | Functions: `POST /function-releases` (CAS) ✅. Static: activation is a CAS step inside `deploy`/`ship` (`activateRelease` with `expectedActiveReleaseId`/`expectedActivationId`); `frontend activate_release` is likewise removed, only `rollback` remains public | inside deploy |
 | `wrangler deploy --dry-run` | Removed on purpose. Read-only alternatives: `ship preflight`, `app deploy-plan` (Application candidates only) | by design, static path has no plan |
 | Workers static assets upload protocol (manifest + missing-content negotiation) | whole `tar.zst` archive only, with content-equivalent tree skip | not implemented |
 | `wrangler tail` | `supacloud logs --follow` | covered |
 
 ## Gaps worth closing, in order
 
-### Slice 1 — static release staging surface (small)
+### Slice 1 — static release staging surface: **rejected, deliberately removed**
 
-Expose the two primitives the server already has so a static release can be
-staged, inspected and activated independently:
+This note originally proposed re-exposing the server primitives as
+`frontend upload_release` / `frontend activate`. Verifying before implementing
+turned up the blocker: both are on the CLI's explicit legacy-removal list.
 
-```bash
-supacloud frontend upload_release --id <deployment> --dir dist   # → release_id (immutable)
-supacloud frontend activate --id <deployment> --release <release_id> \
-  --expected-release <current|none> --expected-activation <current>  # CAS, receipt
+```ts
+// packages/cli/src/shared/deployment-upgrade.ts
+const removedFrontendActions = new Set([
+    "deploy_git", "deploy_upload", "redeploy", "upload_release", "activate_release",
+]);
 ```
 
-The server-side equivalents already carry the compare-and-swap tokens
-(`ActivateFrontendReleaseInput.expectedActiveReleaseId` /
-`expectedActivationId`), so the CLI only has to surface them.
+Any invocation is rejected with `DEPLOYMENT_UPGRADE_REQUIRED`, i.e. the split is
+intentionally *not* part of the public surface: `supacloud deploy` (static) and
+`ship deploy` (backend + functions + schedules) own upload and activation, and
+the control plane owns activation policy. Re-adding those verbs would resurrect
+a surface the project decided to remove, so this slice is dropped rather than
+implemented.
 
-Acceptance:
-
-- `upload_release` never changes traffic; it prints `release_id`, `tree_sha256`,
-  `file_count` and the archive hash, and can be re-run idempotently for an
-  identical tree (existing content-equivalence skip).
-- `activate` requires the expected current release id (or `none`) and returns a
-  mutation receipt; a CAS conflict fails closed without touching traffic.
-- Neither command may create a second path around Application deployment
-  receipts: activating a release that an *in-flight* Application deployment owns
-  is rejected with the existing conflict code.
-- `deploy` becomes a composition of the two instead of a private upload+activate
-  sequence, so the CLI has one implementation of each remote step.
+What Wrangler expresses as `versions upload` + `versions deploy` therefore maps
+here to: immutable staging inside `deploy`/`ship` (server-side release id) and a
+single CAS activation step, both already receipted. The remaining honest gap is
+the *read-only* view of what a deploy would change, which Slice 2 covers without
+adding a write surface.
 
 ### Slice 2 — read-only plan for the static path (small)
 
@@ -108,8 +106,12 @@ always carries an expected-release token.
 
 ## Suggested sequencing
 
-1. Slice 1 (static staging surface) — smallest win, removes the CLI/server
-   asymmetry, prerequisites for Slice 2's "would change" report.
-2. Slice 2 (read-only plan) — pure additive reporting.
-3. Slice 3 (per-file upload) — separate design + PR series, behind a capability
-   check so older servers keep working with whole archives.
+1. **Read-only plan** (previous Slice 2) — pure additive reporting, no new write
+   surface. Plumbing needed: `ship preflight` currently runs without an HTTP
+   transport bound (`registerGraduationTools` receives only `cwd`, `projectRef`
+   and `environmentVariables`), so the plan has to be given a read-only client
+   and must degrade to `skipped` when no token is present.
+2. **Per-file asset upload** (previous Slice 3) — separate design + PR series,
+   behind a capability check so older servers keep working with whole archives.
+
+The static staging surface stays out of scope, per the removal above.
