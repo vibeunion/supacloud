@@ -70,7 +70,7 @@ jobs:
           (cd release-assets && (sha256sum "supacloud-pdf-helper-${{ matrix.rid }}" 2>/dev/null || shasum -a 256 "supacloud-pdf-helper-${{ matrix.rid }}") > "supacloud-pdf-helper-${{ matrix.rid }}.sha256")
 
       - name: Upload CI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: supacloud-pdf-helper-${{ matrix.rid }}
           path: release-assets/
