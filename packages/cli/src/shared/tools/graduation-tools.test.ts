@@ -296,6 +296,36 @@ test("ship preflight reports explicit backend function and schedule inventory", 
             },
         }),
     );
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                functions: [{ slug: "api", entrypoint: "backend/app/api.ts" }],
+                schedules: [{
+                    name: "Worker",
+                    slug: "api",
+                    cron: "* * * * *",
+                    method: "POST",
+                    overlapPolicy: "queue_everything",
+                }],
+            },
+        }),
+    );
+    const invalidOverlapPolicy = await runHostedCompatPreflight({ projectDir: dir });
+    expect(invalidOverlapPolicy.ok).toBe(false);
+    expect(invalidOverlapPolicy.blockers.some((blocker) => (
+        blocker.code === "backend_config_invalid" && blocker.message.includes("overlapPolicy")
+    ))).toBe(true);
+
+    await writeFile(
+        join(dir, "supacloud.json"),
+        JSON.stringify({
+            backend: {
+                functions: [{ slug: "api", entrypoint: "backend/app/api.ts" }],
+                schedules: [{ name: "Worker", slug: "api", cron: "60 * * * *", method: "POST" }],
+            },
+        }),
+    );
     const invalidCron = await runHostedCompatPreflight({ projectDir: dir });
     expect(invalidCron.ok).toBe(false);
     expect(invalidCron.blockers.some((blocker) => blocker.code === "backend_config_invalid")).toBe(true);
@@ -407,7 +437,15 @@ test("preview up deploys managed backend functions as one atomic release", async
                     { slug: "api", entrypoint: "backend/app/api.ts", verifyJwt: false, backgroundRoutes: ["/kick"] },
                 ],
                 schedules: [
-                    { name: "API cron", slug: "api", cron: "* * * * *", method: "POST" },
+                    {
+                        name: "API cron",
+                        slug: "api",
+                        cron: "* * * * *",
+                        method: "POST",
+                        overlapPolicy: "skip",
+                        maxAttempts: 5,
+                        timeoutSeconds: 45,
+                    },
                 ],
             },
         }),
@@ -447,6 +485,9 @@ test("preview up deploys managed backend functions as one atomic release", async
             enabled: false,
             body_empty: false,
             header_names: ["x-legacy"],
+            overlap_policy: "allow",
+            max_attempts: 3,
+            timeout_seconds: 60,
             updated_at: "2026-01-01T00:00:00.000Z",
         },
     ];
@@ -522,6 +563,9 @@ test("preview up deploys managed backend functions as one atomic release", async
         enabled: true,
         body_file: expect.any(String),
         header_env: "{}",
+        overlap_policy: "skip",
+        max_attempts: 5,
+        timeout_seconds: 45,
     });
 
     const config = JSON.parse(readFileSync(join(dir, "supacloud.json"), "utf8"));
@@ -971,6 +1015,11 @@ test("ship preflight reports a read-only deploy plan without writing", async () 
     expect(payload.ok).toBe(true);
     expect(payload.plan.functions).toMatchObject({ active: ["api", "legacy"], added: [], removed: ["legacy"], state: "present" });
     expect(payload.plan.schedules).toMatchObject({ create: [], update: ["api"], delete: [], state: "present" });
+
+    // A declared policy that the live schedule does not match is plan-visible too.
+    const policyPlan = await tools.ship!.callback({ action: "preflight", cwd: dir, ref: "proj", format: "json" });
+    const policyPayload = JSON.parse(policyPlan.content[0]!.text) as { plan: { schedules: { update: string[] } } };
+    expect(policyPayload.plan.schedules.update).toEqual(["api"]);
     expect(payload.plan.static).toMatchObject({ upload: "archive", active_release_id: "a".repeat(64) });
     expect(payload.plan.static.local_tree_sha256).toMatch(/^[a-f0-9]{64}$/u);
     expect(writes.every((entry) => entry.startsWith("GET "))).toBe(true);

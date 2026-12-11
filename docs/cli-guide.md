@@ -406,7 +406,11 @@ publish is rejected unless `allow_removed_functions` (API) or `--allow-remove`
 (CLI) is set, because a dropped member answers `404 Function not found`. `backend.schedules`
 requires `backend.functions`; it is the exact schedule desired state, so an
 explicit empty array removes every managed schedule, while omitting the field
-leaves schedules unmanaged. Schedules are applied after the atomic Function
+leaves schedules unmanaged. A schedule may also pin the contract fields
+`overlapPolicy` (`skip`/`buffer_one`/`allow`), `maxAttempts` (1..10) and
+`timeoutSeconds` (1..300): they are compared against the live schedule, so a
+declared value that differs is converged on the next deploy, and an undeclared
+value keeps whatever the server has. Schedules are applied after the atomic Function
 release, and preflight validates the same five-field cron rules as the schedule
 API before any write. `ship preflight` remains read-only and reports the
 normalized plan. The schedule contract itself (budgets, overlap, retry, misfire

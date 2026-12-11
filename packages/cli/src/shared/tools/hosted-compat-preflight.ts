@@ -121,6 +121,10 @@ export interface HostedCompatBackendSchedule {
     slug: string;
     cron: string;
     method: "GET" | "POST";
+    /** Schedule contract fields; omitted means "leave the server default alone". */
+    overlapPolicy?: "skip" | "buffer_one" | "allow";
+    maxAttempts?: number;
+    timeoutSeconds?: number;
 }
 
 function normalizeBackendRoot(projectDir: string, value: unknown, field: string): string {
@@ -224,6 +228,35 @@ function parseBackgroundRoutes(value: unknown, index: number): string[] | undefi
     });
 }
 
+const OVERLAP_POLICIES = ["skip", "buffer_one", "allow"] as const;
+
+function optionalSchedulePolicy(entry: Record<string, unknown>, index: number): {
+    overlapPolicy?: "skip" | "buffer_one" | "allow";
+    maxAttempts?: number;
+    timeoutSeconds?: number;
+} {
+    const overlap = entry["overlapPolicy"];
+    if (overlap !== undefined && !OVERLAP_POLICIES.includes(overlap as "skip")) {
+        throw new Error(`backend.schedules[${index}].overlapPolicy must be one of ${OVERLAP_POLICIES.join(", ")}`);
+    }
+    const attempts = entry["maxAttempts"];
+    if (attempts !== undefined
+        && (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 1 || attempts > 10)) {
+        throw new Error(`backend.schedules[${index}].maxAttempts must be an integer from 1 to 10`);
+    }
+    const timeoutSeconds = entry["timeoutSeconds"];
+    if (timeoutSeconds !== undefined
+        && (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds)
+            || timeoutSeconds < 1 || timeoutSeconds > 300)) {
+        throw new Error(`backend.schedules[${index}].timeoutSeconds must be an integer from 1 to 300`);
+    }
+    return {
+        ...(overlap === undefined ? {} : { overlapPolicy: overlap as "skip" | "buffer_one" | "allow" }),
+        ...(attempts === undefined ? {} : { maxAttempts: attempts as number }),
+        ...(timeoutSeconds === undefined ? {} : { timeoutSeconds: timeoutSeconds as number }),
+    };
+}
+
 function parseBackendSchedules(value: unknown, functionSlugs: ReadonlySet<string>): HostedCompatBackendSchedule[] {
     if (!Array.isArray(value) || value.length > 128) {
         throw new Error("backend.schedules must be an array");
@@ -248,7 +281,7 @@ function parseBackendSchedules(value: unknown, functionSlugs: ReadonlySet<string
         names.add(name);
         if (!validScheduledFunctionCron(cron)) throw new Error(`backend.schedules[${index}].cron must be a valid five-field cron expression`);
         if (method !== "GET" && method !== "POST") throw new Error(`backend.schedules[${index}].method must be GET or POST`);
-        return { name, slug, cron, method };
+        return { name, slug, cron, method, ...optionalSchedulePolicy(entry, index) };
     });
 }
 
