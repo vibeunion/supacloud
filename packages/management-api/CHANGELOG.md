@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.156.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.155.0...management-api-v0.156.0) (2026-12-11)
+
+
+### Features
+
+* **management-api:** classify scheduled run failures and alert on dead letters ([#3102](https://github.com/vibeunion/supacloud/issues/3102)) ([ad1eb01](https://github.com/vibeunion/supacloud/commit/ad1eb01cad511d498bf9b448896d0bae90016c1f))
+
 ## [0.155.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.154.1...management-api-v0.155.0) (2026-12-11)
 
 
