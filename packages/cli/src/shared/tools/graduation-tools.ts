@@ -28,7 +28,7 @@ interface BranchCreateRecord {
     name: string;
 }
 
-interface SmokeCheckResult {
+export interface SmokeCheckResult {
     skipped: boolean;
     frontendUrl: string | null;
     frontendStatus: number | null;
@@ -160,7 +160,16 @@ async function resolveFunctionDeployExpectation(
     };
 }
 
-async function runHttpSmokeCheck(input: {
+/**
+ * Statuses that prove the project API is up even though the bare REST root is
+ * not readable with the published anon key. `/rest/v1/` has no table to read,
+ * so 401/403 means "reachable, credentials rejected" — not an outage. Treating
+ * them as failures turned a successful `ship deploy` into a non-zero exit for
+ * every project whose API gateway guards the REST root.
+ */
+const REACHABLE_API_SMOKE_STATUSES = new Set([401, 403]);
+
+export async function runHttpSmokeCheck(input: {
     fetchFn: typeof fetch;
     frontendUrl: string | null;
     smokePath: string;
@@ -203,7 +212,9 @@ async function runHttpSmokeCheck(input: {
                 headers: { apikey: input.anonKey },
             });
             apiStatus = res.status;
-            if (!res.ok) errors.push(`API smoke GET ${restRoot} returned HTTP ${res.status}`);
+            if (!res.ok && !REACHABLE_API_SMOKE_STATUSES.has(res.status)) {
+                errors.push(`API smoke GET ${restRoot} returned HTTP ${res.status}`);
+            }
         } catch (err) {
             errors.push(`API smoke GET ${restRoot} failed: ${err instanceof Error ? err.message : String(err)}`);
         }
