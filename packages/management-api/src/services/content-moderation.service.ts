@@ -495,8 +495,8 @@ export class ContentModerationService {
         ${blockThreshold},
         ${input.block_pii !== undefined ? input.block_pii : current.block_pii},
         ${maxUrls},
-        ${JSON.stringify(keywords)}::jsonb,
-        ${JSON.stringify(regexes)}::jsonb,
+        ${JSON.stringify(keywords)}::text::jsonb,
+        ${JSON.stringify(regexes)}::text::jsonb,
         ${quarantineBucket},
         NOW()
       )
@@ -757,9 +757,9 @@ export class ContentModerationService {
           ${preview},
           ${decision},
           ${policy.provider},
-          ${JSON.stringify(scores)}::jsonb,
-          ${JSON.stringify([...categories])}::jsonb,
-          ${JSON.stringify(reasons)}::jsonb,
+          ${JSON.stringify(scores)}::text::jsonb,
+          ${JSON.stringify([...categories])}::text::jsonb,
+          ${JSON.stringify(reasons)}::text::jsonb,
           ${quarantinedPath}
         )
         RETURNING *
@@ -781,7 +781,7 @@ export class ContentModerationService {
             ${decision},
             ${preview},
             ${input.source_ref ?? null},
-            ${JSON.stringify([...categories])}::jsonb
+            ${JSON.stringify([...categories])}::text::jsonb
           )
         `;
       }

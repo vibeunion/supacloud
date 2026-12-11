@@ -88,7 +88,7 @@ test.skipIf(process.env.SUPACLOUD_MANAGEMENT_TEST_NATIVE !== "1")(
     `;
     expect(queuedEncoding).toEqual([{ payload: "object" }]);
 
-    await database`UPDATE project_tasks SET payload = ${JSON.stringify(payload)}::jsonb WHERE id = ${task.id}::uuid`;
+    await database`UPDATE project_tasks SET payload = ${JSON.stringify(payload)}::text::jsonb WHERE id = ${task.id}::uuid`;
     expect((await repo.getTaskById(task.id))?.payload).toEqual(payload);
     await database`UPDATE project_tasks SET metadata = 'false'::jsonb WHERE id = ${task.id}::uuid`;
     await database`DELETE FROM task_writes`;

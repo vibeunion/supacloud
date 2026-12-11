@@ -412,9 +412,9 @@ export class FeatureFlagsService {
         ${flagKey.trim()},
         ${input.enabled !== false},
         ${inferredType},
-        ${JSON.stringify(input.default_value)}::jsonb,
-        ${JSON.stringify(rules)}::jsonb,
-        ${JSON.stringify(overrides)}::jsonb,
+        ${JSON.stringify(input.default_value)}::text::jsonb,
+        ${JSON.stringify(rules)}::text::jsonb,
+        ${JSON.stringify(overrides)}::text::jsonb,
         ${input.description ?? null},
         1,
         ${actor},
@@ -443,7 +443,7 @@ export class FeatureFlagsService {
         ${projectRef},
         ${updated.flag_key},
         ${updated.version},
-        ${JSON.stringify(updated)}::jsonb,
+        ${JSON.stringify(updated)}::text::jsonb,
         ${actor}
       )
     `;

@@ -387,7 +387,7 @@ export class StoragePostprocessService {
       const dbName = await resolveDbName(projectRef);
       const tenantDb = getProjectDb(dbName);
       await tenantDb`SELECT pgmq.create('supacloud_internal_storage_postprocess')`;
-      await tenantDb`SELECT pgmq.send('supacloud_internal_storage_postprocess', ${JSON.stringify(payload)}::jsonb)`;
+      await tenantDb`SELECT pgmq.send('supacloud_internal_storage_postprocess', ${JSON.stringify(payload)}::text::jsonb)`;
     } catch {
       // Optional tenant PGMQ queue; control-plane job table still drives execution.
     }
@@ -691,7 +691,7 @@ export class StoragePostprocessService {
             ...input.mediaMetadata,
             ...(input.sidecars.length > 0 ? { sidecars: input.sidecars } : {}),
           },
-        })}::jsonb) AS snapshot
+        })}::text::jsonb) AS snapshot
       `;
       if (!registered) return [];
       return [primaryId];
@@ -907,7 +907,7 @@ export class StoragePostprocessService {
               detected_mime = ${detectedMime},
               sha256 = ${sha256},
               size_bytes = ${bytes.byteLength},
-              scan_result = ${JSON.stringify(scanSummary)}::jsonb,
+              scan_result = ${JSON.stringify(scanSummary)}::text::jsonb,
               last_error = ${securityCheck.reason ?? "Blocked by upload security check"},
               completed_at = NOW(),
               updated_at = NOW()
@@ -929,7 +929,7 @@ export class StoragePostprocessService {
                 detected_mime = ${detectedMime},
                 sha256 = ${sha256},
                 size_bytes = ${bytes.byteLength},
-                scan_result = ${JSON.stringify(scanSummary)}::jsonb,
+                scan_result = ${JSON.stringify(scanSummary)}::text::jsonb,
                 last_error = ${reason},
                 completed_at = NOW(),
                 updated_at = NOW()
@@ -1073,10 +1073,10 @@ export class StoragePostprocessService {
             detected_mime = ${detectedMime},
             sha256 = ${sha256},
             size_bytes = ${bytes.byteLength},
-            scan_result = ${JSON.stringify(scanSummary)}::jsonb,
-            sidecars = ${JSON.stringify(sidecars)}::jsonb,
-            media_metadata = ${JSON.stringify(mediaMetadata)}::jsonb,
-            artifact_ids = ${JSON.stringify(artifactIds)}::jsonb,
+            scan_result = ${JSON.stringify(scanSummary)}::text::jsonb,
+            sidecars = ${JSON.stringify(sidecars)}::text::jsonb,
+            media_metadata = ${JSON.stringify(mediaMetadata)}::text::jsonb,
+            artifact_ids = ${JSON.stringify(artifactIds)}::text::jsonb,
             last_error = NULL,
             completed_at = NOW(),
             updated_at = NOW()

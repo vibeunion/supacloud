@@ -471,7 +471,7 @@ export const jitDatabaseAccessService = {
       for (const rule of normalized) {
         await tx`
           INSERT INTO project_jit_access_rules (project_ref, user_id, role, allowed_networks, branches_only, expires_at)
-          VALUES (${ref}, ${input.user_id}, ${rule.role}, ${JSON.stringify(serializeAllowedNetworks(rule.allowedNetworks))}::jsonb, ${rule.branchesOnly}, ${rule.expiresAt})
+          VALUES (${ref}, ${input.user_id}, ${rule.role}, ${JSON.stringify(serializeAllowedNetworks(rule.allowedNetworks))}::text::jsonb, ${rule.branchesOnly}, ${rule.expiresAt})
         `;
       }
       const active = await tx`
@@ -579,7 +579,7 @@ export const jitDatabaseAccessService = {
           INSERT INTO project_jit_credentials
             (id, project_ref, user_id, target_role, login_role, token_hash, gateway_port, allowed_networks, expires_at)
           VALUES
-            (${credentialId}, ${ref}, ${input.user_id}, ${role}, ${loginRole}, ${createHash("sha256").update(token).digest("hex")}, ${gatewayPort}, ${JSON.stringify(serializeAllowedNetworks(allowedNetworks))}::jsonb, ${expiresAt})
+            (${credentialId}, ${ref}, ${input.user_id}, ${role}, ${loginRole}, ${createHash("sha256").update(token).digest("hex")}, ${gatewayPort}, ${JSON.stringify(serializeAllowedNetworks(allowedNetworks))}::text::jsonb, ${expiresAt})
         `;
         if (gatewayPort !== null) {
           try {

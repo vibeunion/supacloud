@@ -370,7 +370,7 @@ export class TenantSandboxService {
           ${id}, ${projectRef}, ${input.language}, ${status}, ${receipt.exitCode},
           ${receipt.timedOut}, ${receipt.durationMs}, ${receipt.stdout}, ${receipt.stderr},
           ${receipt.truncated}, ${receipt.isolationBackend}, ${receipt.isolationLevel},
-          ${receipt.networkMode}, ${JSON.stringify(uploadedOutputs)}::jsonb, ${createdAt}::timestamptz
+          ${receipt.networkMode}, ${JSON.stringify(uploadedOutputs)}::text::jsonb, ${createdAt}::timestamptz
         )
       `;
 

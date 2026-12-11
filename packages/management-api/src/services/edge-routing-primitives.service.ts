@@ -429,7 +429,7 @@ export class EdgeRoutingPrimitivesService {
         ${targetUrl},
         ${statusCode},
         ${input.expires_at ?? null}::timestamptz,
-        ${JSON.stringify(input.metadata ?? {})}::jsonb,
+        ${JSON.stringify(input.metadata ?? {})}::text::jsonb,
         NOW()
       )
       ON CONFLICT (project_ref, slug)
@@ -641,9 +641,9 @@ export class EdgeRoutingPrimitivesService {
       VALUES (
         ${purgeId},
         ${projectRef},
-        ${JSON.stringify(urls)}::jsonb,
-        ${JSON.stringify(prefixes)}::jsonb,
-        ${JSON.stringify(tags)}::jsonb,
+        ${JSON.stringify(urls)}::text::jsonb,
+        ${JSON.stringify(prefixes)}::text::jsonb,
+        ${JSON.stringify(tags)}::text::jsonb,
         ${purgeAll},
         ${webhookStatus !== null && webhookStatus >= 400 ? "failed" : "succeeded"},
         ${invalidatedCount},

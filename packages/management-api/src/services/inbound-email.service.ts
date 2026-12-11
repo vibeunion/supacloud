@@ -699,7 +699,7 @@ export class InboundEmailService {
       VALUES (
         ${id}, ${projectRef}, ${routeName}, ${recipientPattern}, ${input.target_function?.trim() || null},
         ${storageBucket}, ${input.scan_attachments !== false}, ${Boolean(input.require_dmarc_pass)},
-        ${JSON.stringify(allowedSenders)}::jsonb, ${JSON.stringify(blockedSenders)}::jsonb,
+        ${JSON.stringify(allowedSenders)}::text::jsonb, ${JSON.stringify(blockedSenders)}::text::jsonb,
         ${secretName}, ${input.enabled !== false}, NOW()
       )
       ON CONFLICT (project_ref, route_name)
@@ -899,13 +899,13 @@ export class InboundEmailService {
         ${matchedRoute?.route_name ?? null},
         ${parsed.message_id},
         ${parsed.from_address},
-        ${JSON.stringify(parsed.to_addresses)}::jsonb,
+        ${JSON.stringify(parsed.to_addresses)}::text::jsonb,
         ${parsed.subject},
-        ${JSON.stringify(parsed.auth_results)}::jsonb,
+        ${JSON.stringify(parsed.auth_results)}::text::jsonb,
         ${parsed.text_body},
         ${parsed.html_body},
-        ${JSON.stringify(attachmentReceipts)}::jsonb,
-        ${JSON.stringify(parsed.headers)}::jsonb,
+        ${JSON.stringify(attachmentReceipts)}::text::jsonb,
+        ${JSON.stringify(parsed.headers)}::text::jsonb,
         ${initialStatus},
         ${targetFunction},
         ${rejectReason},

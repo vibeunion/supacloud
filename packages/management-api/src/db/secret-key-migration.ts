@@ -248,7 +248,7 @@ async function rotateTaskSecrets(db: SQL, keys: SecretMigrationKeys): Promise<Se
     const rotation = rotatedTaskPayload(row.payload, keys, id);
     summaries.push(rotation.summary);
     if (rotation.summary.rotated === 0) continue;
-    await db`UPDATE project_tasks SET payload = ${JSON.stringify(rotation.payload)}::jsonb, updated_at = NOW() WHERE id = ${id}`;
+    await db`UPDATE project_tasks SET payload = ${JSON.stringify(rotation.payload)}::text::jsonb, updated_at = NOW() WHERE id = ${id}`;
   }
   return combinedSummary(summaries);
 }

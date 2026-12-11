@@ -307,8 +307,8 @@ export class DistributedLockService {
       UPDATE project_idempotency_keys
       SET status = 'completed',
           status_code = ${statusCode},
-          response_headers = ${JSON.stringify(input.headers ?? {})}::jsonb,
-          response_body = ${input.body === undefined ? null : JSON.stringify(input.body)}::jsonb,
+          response_headers = ${JSON.stringify(input.headers ?? {})}::text::jsonb,
+          response_body = ${input.body === undefined ? null : JSON.stringify(input.body)}::text::jsonb,
           updated_at = NOW()
       WHERE project_ref = ${projectRef} AND idem_key = ${key}
       RETURNING idem_key

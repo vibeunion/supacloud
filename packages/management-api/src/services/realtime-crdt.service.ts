@@ -345,7 +345,7 @@ export class RealtimeCrdtService {
       )
       VALUES (
         ${projectRef}, ${roomId}, ${mode}, ${nextSeq}, ${uncompactedCount}, ${nextSeq},
-        ${JSON.stringify(nextSnapshot)}::jsonb, NOW()
+        ${JSON.stringify(nextSnapshot)}::text::jsonb, NOW()
       )
       ON CONFLICT (project_ref, room_id)
       DO UPDATE SET
@@ -359,7 +359,7 @@ export class RealtimeCrdtService {
 
     await this.db`
       INSERT INTO project_crdt_updates (project_ref, room_id, seq, client_id, clock_ms, payload)
-      VALUES (${projectRef}, ${roomId}, ${nextSeq}, ${clientId}, ${baseClock}, ${JSON.stringify(updatePayload)}::jsonb)
+      VALUES (${projectRef}, ${roomId}, ${nextSeq}, ${clientId}, ${baseClock}, ${JSON.stringify(updatePayload)}::text::jsonb)
     `;
 
     const room = this.mapRoomRow((upserted[0] as Record<string, unknown>) ?? {});

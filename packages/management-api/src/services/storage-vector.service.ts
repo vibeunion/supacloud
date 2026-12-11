@@ -694,7 +694,7 @@ export class StorageVectorService {
         INSERT INTO storage.vector_indexes
           (bucket_name, name, data_type, dimension, distance_metric, metadata_configuration, index_id, index_algorithm, ivfflat_lists, ann_ready)
         VALUES
-          (${input.vectorBucketName}, ${input.indexName}, ${input.dataType}, ${input.dimension}, ${input.distanceMetric}, ${input.metadataConfiguration ? JSON.stringify(input.metadataConfiguration) : null}::jsonb, ${indexId}, ${algorithm}, ${lists}, false)
+          (${input.vectorBucketName}, ${input.indexName}, ${input.dataType}, ${input.dimension}, ${input.distanceMetric}, ${input.metadataConfiguration ? JSON.stringify(input.metadataConfiguration) : null}::text::jsonb, ${indexId}, ${algorithm}, ${lists}, false)
       `;
       inserted = true;
       await buildPgvectorAnn(db, {

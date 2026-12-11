@@ -175,7 +175,7 @@ export class LocalSyncService {
         cursor_column, deleted_column, filter_column, max_batch_size, updated_at
       )
       VALUES (
-        ${projectRef}, ${shapeKey}, ${schemaName}, ${tableName}, ${JSON.stringify(columns)}::jsonb,
+        ${projectRef}, ${shapeKey}, ${schemaName}, ${tableName}, ${JSON.stringify(columns)}::text::jsonb,
         ${cursorColumn}, ${deletedColumn}, ${filterColumn}, ${maxBatch}, NOW()
       )
       ON CONFLICT (project_ref, shape_key)

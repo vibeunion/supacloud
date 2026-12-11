@@ -80,7 +80,7 @@ async function replaceProjectScheduledJobs(
         ${misfirePolicy}, ${graceSeconds}, ${maxCatchUp},
         ${schedule.slug}, ${schedule.method},
         ${schedule.body ? JSON.stringify(schedule.body) : null},
-        ${schedule.headers ? JSON.stringify(schedule.headers) : null}::jsonb,
+        ${schedule.headers ? JSON.stringify(schedule.headers) : null}::text::jsonb,
         TRUE, ${nextRunAt}, NOW()
       )
       ON CONFLICT (project_ref, schedule_id) DO UPDATE

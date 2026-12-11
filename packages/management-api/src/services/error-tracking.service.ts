@@ -179,7 +179,7 @@ export class ErrorTrackingService {
             project_ref, group_id, channel, target, status, payload
           ) VALUES (
             ${options.projectRef}, ${options.groupId}, 'webhook', ${alertCfg.webhook_url},
-            'suppressed', ${JSON.stringify({ reason: "cooldown", cooldown_seconds: alertCfg.cooldown_seconds })}::jsonb
+            'suppressed', ${JSON.stringify({ reason: "cooldown", cooldown_seconds: alertCfg.cooldown_seconds })}::text::jsonb
           )
         `.catch(() => undefined);
         return { alerted: false, status: "suppressed" };
@@ -219,7 +219,7 @@ export class ErrorTrackingService {
         ) VALUES (
           ${options.projectRef}, ${options.groupId}, 'webhook', ${alertCfg.webhook_url},
           ${statusVal}, ${response.status}, ${response.ok ? null : `HTTP ${response.status}`},
-          ${JSON.stringify(payload)}::jsonb
+          ${JSON.stringify(payload)}::text::jsonb
         )
       `.catch(() => undefined);
       if (response.ok) {
@@ -236,7 +236,7 @@ export class ErrorTrackingService {
           project_ref, group_id, channel, target, status, error, payload
         ) VALUES (
           ${options.projectRef}, ${options.groupId}, 'webhook', ${alertCfg.webhook_url},
-          'failed', ${message.slice(0, 500)}, ${JSON.stringify(payload)}::jsonb
+          'failed', ${message.slice(0, 500)}, ${JSON.stringify(payload)}::text::jsonb
         )
       `.catch(() => undefined);
       return { alerted: false, status: "failed" };
@@ -347,8 +347,8 @@ export class ErrorTrackingService {
       ) VALUES (
         ${projectRef}, ${groupId}, ${traceId}, ${requestId}, ${release}, ${environment},
         ${source}, ${service}, ${level}, ${errorType}, ${rawMessage},
-        ${JSON.stringify(frames)}::jsonb, ${JSON.stringify(safeTags)}::jsonb,
-        ${JSON.stringify(safeContext)}::jsonb, ${userHash}, ${occurredAt}
+        ${JSON.stringify(frames)}::text::jsonb, ${JSON.stringify(safeTags)}::text::jsonb,
+        ${JSON.stringify(safeContext)}::text::jsonb, ${userHash}, ${occurredAt}
       )
       RETURNING id
     ` as Array<{ id: string }>;

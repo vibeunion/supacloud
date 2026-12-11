@@ -384,11 +384,11 @@ async function transition(
   const [updated] = await sql`
     UPDATE postgres_major_upgrades
     SET status = ${next},
-        preflight = COALESCE(${patch.preflight === undefined ? null : JSON.stringify(patch.preflight)}::jsonb, preflight),
+        preflight = COALESCE(${patch.preflight === undefined ? null : JSON.stringify(patch.preflight)}::text::jsonb, preflight),
         backup_id = COALESCE(${patch.backup_id ?? null}, backup_id),
-        backup_evidence = COALESCE(${patch.backup_evidence === undefined ? null : JSON.stringify(patch.backup_evidence)}::jsonb, backup_evidence),
-        scope_snapshot = COALESCE(${patch.scope_snapshot === undefined ? null : JSON.stringify(patch.scope_snapshot)}::jsonb, scope_snapshot),
-        executor_evidence = COALESCE(${patch.executor_evidence === undefined ? null : JSON.stringify(patch.executor_evidence)}::jsonb, executor_evidence),
+        backup_evidence = COALESCE(${patch.backup_evidence === undefined ? null : JSON.stringify(patch.backup_evidence)}::text::jsonb, backup_evidence),
+        scope_snapshot = COALESCE(${patch.scope_snapshot === undefined ? null : JSON.stringify(patch.scope_snapshot)}::text::jsonb, scope_snapshot),
+        executor_evidence = COALESCE(${patch.executor_evidence === undefined ? null : JSON.stringify(patch.executor_evidence)}::text::jsonb, executor_evidence),
         error_code = ${patch.error_code ?? null},
         error_message = ${patch.error_message ?? null},
         lease_owner = CASE WHEN ${patch.clear_lease === true} THEN NULL ELSE lease_owner END,
