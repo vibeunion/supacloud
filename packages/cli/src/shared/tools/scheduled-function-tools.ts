@@ -602,7 +602,10 @@ const SCHEDULE_TOOL_SCHEMA = {
     enabled: optional(Type.Boolean(), "[update] Enabled state"),
     body_file: optional(Type.String(), "[create/update] Local JSON object file; content is never printed"),
     overlap_policy: optional(
-        withDescription(stringEnum([...OVERLAP_POLICIES]), "What to do when the previous occurrence is still running"),
+        withDescription(
+            stringEnum([...OVERLAP_POLICIES] as [ScheduleOverlapPolicy, ...ScheduleOverlapPolicy[]]),
+            "What to do when the previous occurrence is still running",
+        ),
         "[create/update] skip | buffer_one | allow (default allow)",
     ),
     max_attempts: optional(

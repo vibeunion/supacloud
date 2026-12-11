@@ -12,7 +12,11 @@ import {
     readDeployConfig,
     resolvePublicProjectBuildVars,
 } from "./deploy-tools";
-import { runHostedCompatPreflight, type HostedCompatPreflightReport } from "./hosted-compat-preflight";
+import {
+    runHostedCompatPreflight,
+    type HostedCompatBackendSchedule,
+    type HostedCompatPreflightReport,
+} from "./hosted-compat-preflight";
 
 function record(value: unknown): Record<string, unknown> | null {
     return isRecord(value) ? value : null;

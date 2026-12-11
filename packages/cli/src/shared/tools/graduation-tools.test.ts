@@ -587,6 +587,9 @@ test("preview up deploys managed backend functions as one atomic release", async
         enabled: true,
         body_empty: true,
         header_names: [],
+        overlap_policy: "allow",
+        max_attempts: 3,
+        timeout_seconds: 60,
         updated_at: "2026-01-01T00:00:00.000Z",
     });
     config.backend.schedules = [{ name: "Moved cron", slug: "api", cron: "0 * * * *", method: "POST" }];
