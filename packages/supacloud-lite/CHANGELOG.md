@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.51.5](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.51.4...supacloud-lite-v0.51.5) (2026-12-11)
+
+
+### Miscellaneous Chores
+
+* **deps:** bump @electric-sql/pglite in /packages/supacloud-lite ([#3098](https://github.com/vibeunion/supacloud/issues/3098)) ([1ffef7d](https://github.com/vibeunion/supacloud/commit/1ffef7dde91ce467734d5bfec7608c0668ceca5e))
+* **deps:** bump @electric-sql/pglite-pg_textsearch ([#3095](https://github.com/vibeunion/supacloud/issues/3095)) ([97d26c5](https://github.com/vibeunion/supacloud/commit/97d26c5b1b25139607c90e1935f152f0d9208aca))
+* **deps:** bump @electric-sql/pglite-pgmq in /packages/supacloud-lite ([#3096](https://github.com/vibeunion/supacloud/issues/3096)) ([0cc973f](https://github.com/vibeunion/supacloud/commit/0cc973f6c981c73e9761781f2ec5a4a52d16da4c))
+* **deps:** bump @electric-sql/pglite-postgis ([#3097](https://github.com/vibeunion/supacloud/issues/3097)) ([a564da4](https://github.com/vibeunion/supacloud/commit/a564da4397f8edcec9c505c339bbd461a3ffe194))
+* **deps:** bump tar from 8.1.0 to 8.1.5 in /packages/supacloud-lite ([#3099](https://github.com/vibeunion/supacloud/issues/3099)) ([85d5873](https://github.com/vibeunion/supacloud/commit/85d587343243248b21f6d964611e4f3599c89633))
+
 ## [0.51.4](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.51.3...supacloud-lite-v0.51.4) (2026-12-11)
 
 
