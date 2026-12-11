@@ -20,6 +20,8 @@ export interface ScheduledFunctionConfig {
   headers?: Record<string, string>;
   enabled: boolean;
   timezone?: string;
+  /** Wall-clock budget for one invocation. Drives the abort signal and the run lease. */
+  timeout_seconds?: number;
   misfire_policy?: ScheduledMisfirePolicy;
   misfire_grace_seconds?: number;
   max_catch_up?: number;
@@ -35,6 +37,7 @@ export interface PublicScheduledFunction {
   method: ScheduledFunctionMethod;
   enabled: boolean;
   timezone: string;
+  timeout_seconds: number;
   misfire_policy: ScheduledMisfirePolicy;
   misfire_grace_seconds: number;
   max_catch_up: number;
@@ -51,6 +54,12 @@ type PublicScheduleCandidate = ScheduledFunctionConfig & Partial<Pick<
 
 export const MAX_SCHEDULE_BODY_BYTES = 1_048_576;
 export const MAX_SCHEDULE_NAME_LENGTH = 120;
+/**
+ * One invocation may not hold a scheduler slot longer than the background lane
+ * allows (edge runtime `EDGE_BACKGROUND_FUNCTION_TIMEOUT_MS`, 300s by default).
+ */
+export const MAX_SCHEDULE_TIMEOUT_SECONDS = 300;
+export const DEFAULT_SCHEDULE_TIMEOUT_SECONDS = 60;
 
 const FUNCTION_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const SCHEDULE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -108,9 +117,18 @@ function validScheduleDefinition(schedule: Record<string, unknown>): boolean {
     && typeof schedule.enabled === "boolean";
 }
 
+function validScheduleTimeout(candidate: unknown): boolean {
+  return candidate === undefined
+    || (typeof candidate === "number"
+      && Number.isInteger(candidate)
+      && candidate >= 1
+      && candidate <= MAX_SCHEDULE_TIMEOUT_SECONDS);
+}
+
 function validSchedulePayload(schedule: Record<string, unknown>): boolean {
   return (schedule.body === undefined || objectRecord(schedule.body) !== null)
-    && (schedule.headers === undefined || stringRecord(schedule.headers));
+    && (schedule.headers === undefined || stringRecord(schedule.headers))
+    && validScheduleTimeout(schedule.timeout_seconds);
 }
 
 export function isScheduledFunctionConfig(candidate: unknown): candidate is ScheduledFunctionConfig {
@@ -149,6 +167,12 @@ function publicHeaderNames(schedule: PublicScheduleCandidate): string[] {
 
 export function normalizeScheduleTimezone(candidate: unknown): string {
   return isValidScheduleTimezone(candidate) ? candidate.trim() : DEFAULT_SCHEDULE_TIMEZONE;
+}
+
+export function normalizeScheduleTimeoutSeconds(candidate: unknown): number {
+  return validScheduleTimeout(candidate) && typeof candidate === "number"
+    ? candidate
+    : DEFAULT_SCHEDULE_TIMEOUT_SECONDS;
 }
 
 export function normalizeMisfirePolicy(candidate: unknown): ScheduledMisfirePolicy {
@@ -214,6 +238,7 @@ export function publicScheduledFunction(schedule: PublicScheduleCandidate): Publ
     method: schedule.method,
     enabled: schedule.enabled,
     timezone: normalizeScheduleTimezone(schedule.timezone),
+    timeout_seconds: normalizeScheduleTimeoutSeconds(schedule.timeout_seconds),
     misfire_policy: normalizeMisfirePolicy(schedule.misfire_policy),
     misfire_grace_seconds: normalizeMisfireGraceSeconds(schedule.misfire_grace_seconds),
     max_catch_up: normalizeMaxCatchUp(schedule.max_catch_up),

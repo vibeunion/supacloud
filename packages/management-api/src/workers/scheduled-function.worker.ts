@@ -26,6 +26,7 @@ import {
   normalizeMaxCatchUp,
   normalizeMisfireGraceSeconds,
   normalizeMisfirePolicy,
+  normalizeScheduleTimeoutSeconds,
   normalizeScheduleTimezone,
   resolveMisfireOccurrences,
   scheduledFunctionBodyWithinLimit,
@@ -39,6 +40,7 @@ import {
   failScheduledFunctionRun,
   reclaimExpiredScheduledFunctionRuns,
   recordSkippedMisfireRun,
+  renewScheduledFunctionRunLease,
   scheduledRunMinute,
   skipScheduledFunctionRun,
   startManualScheduledFunctionRun,
@@ -54,7 +56,18 @@ import {
 } from "../services/scheduled-job-projection.service";
 
 const POLL_INTERVAL_MS = Math.max(1_000, Number(process.env["SUPACLOUD_SCHEDULER_POLL_MS"] ?? 5_000) || 5_000);
-const INVOKE_TIMEOUT_MS = 30_000;
+/**
+ * The foreground lane is bounded by the edge runtime request budget (60s by
+ * default, `EDGE_FUNCTION_TIMEOUT_MS`). A schedule that declares a longer budget
+ * has to run on the background lane, whose budget is 300s by default
+ * (`EDGE_BACKGROUND_FUNCTION_TIMEOUT_MS`); otherwise the runtime ends the
+ * invocation before the schedule's own deadline.
+ */
+const FOREGROUND_LANE_BUDGET_MS = 60_000;
+const BACKGROUND_ENVELOPE_GRACE_MS = 5_000;
+const MAX_BACKGROUND_ENVELOPE_BYTES = 1_048_576;
+/** A run lease always outlives its invocation, so a live run is never reclaimed. */
+const RUN_LEASE_GRACE_SECONDS = 30;
 const SCHEDULE_LOAD_FAILED = "SCHEDULE_LOAD_FAILED";
 const SCHEDULE_CONFIG_INVALID = "SCHEDULE_CONFIG_INVALID";
 const SCHEDULE_PROJECT_NOT_FOUND = "SCHEDULE_PROJECT_NOT_FOUND";
@@ -173,6 +186,27 @@ export interface TriggerResult {
   error?: string;
 }
 
+type InvocationLane = "foreground" | "background";
+
+interface InvocationTarget {
+  url: string;
+  lane: InvocationLane;
+  timeoutMs: number;
+}
+
+function invocationTarget(ref: string, schedule: ScheduledFunctionConfig): InvocationTarget {
+  const timeoutMs = normalizeScheduleTimeoutSeconds(schedule.timeout_seconds) * 1_000;
+  const slug = encodeURIComponent(schedule.slug);
+  if (timeoutMs > FOREGROUND_LANE_BUDGET_MS) {
+    return {
+      url: `http://${config.edgeRuntimeBackgroundInternal}/internal/background/${encodeURIComponent(ref)}/${slug}`,
+      lane: "background",
+      timeoutMs: timeoutMs + BACKGROUND_ENVELOPE_GRACE_MS,
+    };
+  }
+  return { url: `${config.edgeRuntimeUrl}/functions/v1/${slug}`, lane: "foreground", timeoutMs };
+}
+
 function resolveScheduledTraceSampleRate(value = process.env["SUPACLOUD_TRACE_SAMPLE_RATE"]): number {
   if (value === undefined) return 0.1;
   const parsed = Number(value);
@@ -196,6 +230,7 @@ function invocationHeaders(
   serviceRoleKey: string,
   userHeaders: Record<string, string>,
   trace: { traceId: string; traceparent: string },
+  lane: InvocationLane,
 ): Record<string, string> {
   // Platform headers are applied last so tenant schedules cannot redirect or
   // re-authenticate the internal runtime request.
@@ -207,11 +242,21 @@ function invocationHeaders(
     }
     sanitizedUserHeaders[key] = value;
   }
+  const platformCredentials: Record<string, string> = lane === "background"
+    ? {
+        "x-supacloud-internal-auth": `Bearer ${config.masterToken}`,
+        "x-supacloud-auth-authorization": `Bearer ${serviceRoleKey}`,
+        "x-supacloud-auth-apikey": serviceRoleKey,
+        "x-supacloud-background": "true",
+      }
+    : {
+        "apikey": serviceRoleKey,
+        "authorization": `Bearer ${serviceRoleKey}`,
+      };
   return {
     ...sanitizedUserHeaders,
+    ...platformCredentials,
     "x-project-ref": ref,
-    "apikey": serviceRoleKey,
-    "authorization": `Bearer ${serviceRoleKey}`,
     "traceparent": trace.traceparent,
     "x-supacloud-trace-id": trace.traceId,
   };
@@ -220,20 +265,38 @@ function invocationHeaders(
 function invocationRequest(
   schedule: ScheduledFunctionConfig,
   headers: Record<string, string>,
+  timeoutMs: number,
 ): RequestInit {
   const sendsJsonBody = schedule.method === "POST" && schedule.body !== undefined;
   return {
     method: schedule.method,
     headers: sendsJsonBody ? { ...headers, "content-type": "application/json" } : headers,
-    signal: AbortSignal.timeout(INVOKE_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
     ...(sendsJsonBody ? { body: JSON.stringify(schedule.body) } : {}),
   };
+}
+
+/** The background lane answers with an execution envelope, not the function's own response. */
+async function backgroundEnvelopeStatus(response: Response): Promise<number> {
+  const declaredLength = Number(response.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BACKGROUND_ENVELOPE_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    return response.status;
+  }
+  const text = await response.text().catch(() => "");
+  if (text.length > MAX_BACKGROUND_ENVELOPE_BYTES) return response.status;
+  try {
+    const payload = JSON.parse(text) as { status?: unknown };
+    return typeof payload.status === "number" ? payload.status : response.status;
+  } catch {
+    return response.status;
+  }
 }
 
 async function invokeEdgeFunction(ref: string, schedule: ScheduledFunctionConfig): Promise<TriggerResult> {
   if (!validInvocationSchedule(ref, schedule)) return { ok: false, error: SCHEDULE_CONFIG_INVALID };
   if (!scheduledFunctionBodyWithinLimit(schedule.body)) return { ok: false, error: SCHEDULE_CONFIG_INVALID };
-  const url = `${config.edgeRuntimeUrl}/functions/v1/${encodeURIComponent(schedule.slug)}`;
+  const target = invocationTarget(ref, schedule);
   const userHeaders = normalizedScheduledFunctionHeaders(schedule.headers ?? {});
   if (!userHeaders) return { ok: false, error: SCHEDULE_HEADERS_INVALID };
   const trace = createScheduledTraceContext();
@@ -243,8 +306,13 @@ async function invokeEdgeFunction(ref: string, schedule: ScheduledFunctionConfig
   try {
     const project = await projectRepository.findByRef(ref);
     if (!project) return { ok: false, error: SCHEDULE_PROJECT_NOT_FOUND };
-    const headers = invocationHeaders(ref, project.service_role_key, userHeaders, trace);
-    const response = await fetch(url, invocationRequest(schedule, headers));
+    const headers = invocationHeaders(ref, project.service_role_key, userHeaders, trace, target.lane);
+    const response = await fetch(target.url, invocationRequest(schedule, headers, target.timeoutMs));
+    if (target.lane === "background") {
+      statusCode = await backgroundEnvelopeStatus(response);
+      outcomeOk = statusCode >= 200 && statusCode < 300;
+      return { ok: outcomeOk, status: statusCode };
+    }
     statusCode = response.status;
     outcomeOk = response.ok;
     // Only the HTTP status is used; release unread bodies without buffering them.
@@ -267,6 +335,7 @@ async function invokeEdgeFunction(ref: string, schedule: ScheduledFunctionConfig
           "supacloud.project_ref": ref,
           "supacloud.function.slug": schedule.slug,
           "supacloud.schedule.id": schedule.id,
+          "supacloud.schedule.lane": target.lane,
           "http.method": schedule.method,
           "http.status_code": statusCode,
         },
@@ -454,27 +523,26 @@ class ScheduledFunctionWorker {
    * Drain a bounded number of pending/retry runs. The database claim uses
    * FOR UPDATE SKIP LOCKED, so multiple Management API instances may call this
    * concurrently without double-dispatching one run.
+   *
+   * Runs are claimed inside each worker loop, never up front: a claimed run holds
+   * a lease, so pre-claiming a batch would let the lease of a queued run expire
+   * while other workers are still executing long invocations. A queued run with
+   * an expired lease is reclaimable and could be dispatched twice.
    */
   async dispatchPendingRuns(maxRuns = 10, concurrency = 4): Promise<number> {
-    const runs: ClaimedScheduledRun[] = [];
-    for (let index = 0; index < maxRuns; index += 1) {
-      const run = await claimScheduledFunctionRun(this.workerId);
-      if (run === null) break;
-      runs.push(run);
-    }
-    if (runs.length === 0) return 0;
-
-    let cursor = 0;
-    const workerCount = Math.min(concurrency, runs.length);
+    let claimed = 0;
+    const workerCount = Math.max(1, Math.min(concurrency, maxRuns));
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
-        while (cursor < runs.length) {
-          const next = runs[cursor++];
-          if (next) await this.executeClaimedRun(next);
+        while (claimed < maxRuns) {
+          const run = await claimScheduledFunctionRun(this.workerId);
+          if (run === null) return;
+          claimed += 1;
+          await this.executeClaimedRun(run);
         }
       }),
     );
-    return runs.length;
+    return claimed;
   }
 
   private async resolveScheduleForRun(
@@ -544,6 +612,13 @@ class ScheduledFunctionWorker {
       return;
     }
 
+    // The declared budget, not the claim's default lease, decides when this run
+    // may be reclaimed; a reclaim during a live invocation would double-run it.
+    await renewScheduledFunctionRunLease(
+      run,
+      normalizeScheduleTimeoutSeconds(schedule.timeout_seconds) + RUN_LEASE_GRACE_SECONDS,
+    );
+
     const invocation = await invokeEdgeFunction(run.projectRef, schedule);
     if (invocation.ok) {
       await completeScheduledFunctionRun(run, invocation.status ?? null);
@@ -575,6 +650,10 @@ class ScheduledFunctionWorker {
       scheduleName: schedule.name,
     });
     if (run === null) return invokeEdgeFunction(ref, schedule);
+    await renewScheduledFunctionRunLease(
+      run,
+      normalizeScheduleTimeoutSeconds(schedule.timeout_seconds) + RUN_LEASE_GRACE_SECONDS,
+    );
     const invocation = await invokeEdgeFunction(ref, schedule);
     if (invocation.ok) {
       await completeScheduledFunctionRun(run, invocation.status ?? null);

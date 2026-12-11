@@ -33,9 +33,11 @@ import {
 import {
   isCanonicalScheduledFunctionTimestamp,
   MAX_SCHEDULE_NAME_LENGTH,
+  MAX_SCHEDULE_TIMEOUT_SECONDS,
   normalizeMaxCatchUp,
   normalizeMisfireGraceSeconds,
   normalizeMisfirePolicy,
+  normalizeScheduleTimeoutSeconds,
   normalizeScheduleTimezone,
   normalizedScheduledFunctionName,
   normalizedScheduledFunctionSlug,
@@ -61,6 +63,7 @@ const SCHEDULE_PATCH_FIELDS = [
   "headers",
   "enabled",
   "timezone",
+  "timeout_seconds",
   "misfire_policy",
   "misfire_grace_seconds",
   "max_catch_up",
@@ -75,6 +78,7 @@ interface ScheduleCreateInput {
   body?: Record<string, unknown>;
   headers?: Record<string, string>;
   timezone?: string;
+  timeout_seconds?: number;
   misfire_policy?: ScheduledMisfirePolicy;
   misfire_grace_seconds?: number;
   max_catch_up?: number;
@@ -82,8 +86,18 @@ interface ScheduleCreateInput {
 
 type SchedulePatchInput = Partial<Pick<
   ScheduledFunctionConfig,
-  "name" | "cron" | "method" | "body" | "headers" | "enabled" | "timezone" | "misfire_policy" | "misfire_grace_seconds" | "max_catch_up"
+  "name" | "cron" | "method" | "body" | "headers" | "enabled" | "timezone" | "timeout_seconds" | "misfire_policy" | "misfire_grace_seconds" | "max_catch_up"
 >> & { request_id: string; expected_updated_at: string };
+
+function scheduleTimeoutError(candidate: unknown): string | null {
+  if (candidate === undefined) return null;
+  return typeof candidate === "number"
+    && Number.isInteger(candidate)
+    && candidate >= 1
+    && candidate <= MAX_SCHEDULE_TIMEOUT_SECONDS
+    ? null
+    : `timeout_seconds must be an integer between 1 and ${MAX_SCHEDULE_TIMEOUT_SECONDS}`;
+}
 
 function validatedScheduleCreateInput(
   input: ScheduleCreateInput,
@@ -104,6 +118,8 @@ function validatedScheduleCreateInput(
   if (input.timezone !== undefined && !isValidScheduleTimezone(input.timezone)) {
     return { error: "timezone must be a valid IANA timezone identifier" };
   }
+  const timeoutError = scheduleTimeoutError(input.timeout_seconds);
+  if (timeoutError) return { error: timeoutError };
   return { name, slug, cron };
 }
 
@@ -125,6 +141,8 @@ function schedulePatchError(input: SchedulePatchInput): string | null {
   if (input.timezone !== undefined && !isValidScheduleTimezone(input.timezone)) {
     return "timezone must be a valid IANA timezone identifier";
   }
+  const timeoutError = scheduleTimeoutError(input.timeout_seconds);
+  if (timeoutError) return timeoutError;
   if (!scheduledFunctionBodyWithinLimit(input.body)) return SCHEDULE_BODY_INVALID;
   return null;
 }
@@ -141,6 +159,9 @@ function normalizedSchedulePatch(
     ...(input.headers !== undefined && headers ? { headers } : {}),
     ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
     ...(input.timezone !== undefined ? { timezone: normalizeScheduleTimezone(input.timezone) } : {}),
+    ...(input.timeout_seconds !== undefined
+      ? { timeout_seconds: normalizeScheduleTimeoutSeconds(input.timeout_seconds) }
+      : {}),
     ...(input.misfire_policy !== undefined ? { misfire_policy: normalizeMisfirePolicy(input.misfire_policy) } : {}),
     ...(input.misfire_grace_seconds !== undefined
       ? { misfire_grace_seconds: normalizeMisfireGraceSeconds(input.misfire_grace_seconds) }
@@ -290,6 +311,7 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       body: t.Optional(t.Record(t.String(), t.Unknown())),
       headers: t.Optional(t.Record(t.String(), t.String())),
       timezone: t.Optional(t.String()),
+      timeout_seconds: t.Optional(t.Integer({ minimum: 1, maximum: MAX_SCHEDULE_TIMEOUT_SECONDS })),
       misfire_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("fire_once"), t.Literal("catch_up")])),
       misfire_grace_seconds: t.Optional(t.Integer({ minimum: 10, maximum: 86_400 })),
       max_catch_up: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
@@ -313,6 +335,9 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       headers: headers ?? undefined,
       enabled: true,
       ...(input.timezone !== undefined ? { timezone: normalizeScheduleTimezone(input.timezone) } : {}),
+      ...(input.timeout_seconds !== undefined
+        ? { timeout_seconds: normalizeScheduleTimeoutSeconds(input.timeout_seconds) }
+        : {}),
       ...(input.misfire_policy !== undefined ? { misfire_policy: normalizeMisfirePolicy(input.misfire_policy) } : {}),
       ...(input.misfire_grace_seconds !== undefined
         ? { misfire_grace_seconds: normalizeMisfireGraceSeconds(input.misfire_grace_seconds) }
@@ -352,6 +377,7 @@ export const scheduledFunctionRoutes = new Elysia({ prefix: "/v1/projects/:ref/s
       headers: t.Optional(t.Record(t.String(), t.String())),
       enabled: t.Optional(t.Boolean()),
       timezone: t.Optional(t.String()),
+      timeout_seconds: t.Optional(t.Integer({ minimum: 1, maximum: MAX_SCHEDULE_TIMEOUT_SECONDS })),
       misfire_policy: t.Optional(t.Union([t.Literal("skip"), t.Literal("fire_once"), t.Literal("catch_up")])),
       misfire_grace_seconds: t.Optional(t.Integer({ minimum: 10, maximum: 86_400 })),
       max_catch_up: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),

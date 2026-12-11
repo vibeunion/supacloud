@@ -4,6 +4,8 @@ import { logger } from "../utils/logger";
 const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_SECONDS = [60, 300, 1_800] as const;
 const MAX_ERROR_BYTES = 2_048;
+/** Leases only guard reclaim; they never shorten a declared invocation budget. */
+const MAX_LEASE_SECONDS = 3_600;
 
 export type ScheduledRunStatus =
   | "pending"
@@ -259,6 +261,35 @@ export async function claimScheduledFunctionRun(
       error: boundedScheduledRunError(error),
     });
     return null;
+  }
+}
+
+/**
+ * Extend a claimed run's lease to the invocation budget. A fixed claim lease is
+ * shorter than a long invocation, so without this an expired lease would let a
+ * second worker reclaim and re-run a function that is still executing.
+ */
+export async function renewScheduledFunctionRunLease(
+  run: ClaimedScheduledRun,
+  leaseSeconds: number,
+  db = sql,
+): Promise<boolean> {
+  const bounded = Math.max(1, Math.min(MAX_LEASE_SECONDS, Math.ceil(leaseSeconds)));
+  try {
+    const rows = await db`
+      UPDATE scheduled_function_runs
+      SET lease_until = NOW() + make_interval(secs => ${bounded}),
+          updated_at = NOW()
+      WHERE id = ${run.id} AND status = 'running'
+      RETURNING id
+    ` as Array<{ id: string }>;
+    return rows.length === 1;
+  } catch (error) {
+    logger.warn("[scheduled-functions] run lease renewal failed", {
+      runId: run.id,
+      error: boundedScheduledRunError(error),
+    });
+    return false;
   }
 }
 
