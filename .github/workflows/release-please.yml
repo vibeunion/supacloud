@@ -134,7 +134,7 @@ jobs:
           if [[ "$RELEASE_ACTION_OUTCOME" == "failure" ]]; then
             git fetch origin --tags
           fi
-          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs
+          node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs
           node .github/scripts/resolve-release-outputs.mjs
 
   publish-management-api-binaries:
@@ -909,6 +909,16 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           node "$GITHUB_WORKSPACE/.github/scripts/publish-npm-package.mjs"
+
+      # A release pins every sibling reference to an exact version, so one
+      # missing version makes every dependant uninstallable. Publishing the
+      # dependants first, or losing a version to a later unpublish, is silent
+      # without this check: @supacloud/compiler@0.74.1 and
+      # @supacloud/db-zenstack@0.5.1 both pin @supacloud/db@0.30.0, which never
+      # reached the registry.
+      - name: Verify published release graph
+        if: ${{ always() && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true) }}
+        run: node "$GITHUB_WORKSPACE/.github/scripts/verify-npm-release-graph.mjs"
 
   sync-supacloud-dependencies:
     needs: [release-please, publish-npm]
