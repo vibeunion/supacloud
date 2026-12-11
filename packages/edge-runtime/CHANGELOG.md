@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.44.0...edge-runtime-v0.44.1) (2026-12-11)
+
+
+### Miscellaneous Chores
+
+* **deps:** bump jose from 6.2.19 to 6.3.0 in /packages/edge-runtime ([#3081](https://github.com/vibeunion/supacloud/issues/3081)) ([29df329](https://github.com/vibeunion/supacloud/commit/29df329a06a9674812ba425d0e0d9a2271a90bf4))
+
 ## [0.44.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.43.0...edge-runtime-v0.44.0) (2026-12-11)
 
 

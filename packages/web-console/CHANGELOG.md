@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.66.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.66.0...web-console-v0.66.1) (2026-12-11)
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @sveltejs/kit in /packages/web-console ([#3090](https://github.com/vibeunion/supacloud/issues/3090)) ([c3644ba](https://github.com/vibeunion/supacloud/commit/c3644ba49d4e688d48352aac1047fa61cb5b75de))
+* **deps:** bump @tanstack/svelte-query in /packages/web-console ([#3091](https://github.com/vibeunion/supacloud/issues/3091)) ([4d8e73f](https://github.com/vibeunion/supacloud/commit/4d8e73fd98d08dd23325660f4de381ec389e4a48))
+
 ## [0.66.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.65.0...web-console-v0.66.0) (2026-12-10)
 
 
