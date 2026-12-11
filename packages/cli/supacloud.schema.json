@@ -128,7 +128,13 @@
             "properties": {
               "slug": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
               "entrypoint": { "type": "string", "minLength": 1 },
-              "verifyJwt": { "type": "boolean" }
+              "verifyJwt": { "type": "boolean" },
+              "backgroundRoutes": {
+                "type": "array",
+                "description": "Request paths (for example '/kick') that SupaCloud runs in the background task pool instead of holding the caller open.",
+                "maxItems": 128,
+                "items": { "type": "string", "pattern": "^/", "minLength": 1 }
+              }
             }
           }
         },

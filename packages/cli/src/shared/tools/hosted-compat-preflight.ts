@@ -113,6 +113,7 @@ export interface HostedCompatBackendFunction {
     slug: string;
     entrypoint: string;
     verifyJwt?: boolean;
+    backgroundRoutes?: string[];
 }
 
 export interface HostedCompatBackendSchedule {
@@ -200,11 +201,26 @@ function parseBackendFunctions(projectDir: string, value: unknown): HostedCompat
         if (entry["verifyJwt"] !== undefined && typeof entry["verifyJwt"] !== "boolean") {
             throw new Error(`backend.functions[${index}].verifyJwt must be boolean`);
         }
+        const backgroundRoutes = parseBackgroundRoutes(entry["backgroundRoutes"], index);
         return {
             slug,
             entrypoint,
             ...(entry["verifyJwt"] === undefined ? {} : { verifyJwt: entry["verifyJwt"] as boolean }),
+            ...(backgroundRoutes === undefined ? {} : { backgroundRoutes }),
         };
+    });
+}
+
+function parseBackgroundRoutes(value: unknown, index: number): string[] | undefined {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.length > 128) {
+        throw new Error(`backend.functions[${index}].backgroundRoutes must be an array of 0-128 paths`);
+    }
+    return value.map((candidate) => {
+        if (typeof candidate !== "string" || !candidate.startsWith("/")) {
+            throw new Error(`backend.functions[${index}].backgroundRoutes entries must start with '/'`);
+        }
+        return candidate;
     });
 }
 

@@ -383,6 +383,21 @@ The post-deploy smoke check treats `401`/`403` from the project REST root as
 reachable: `/rest/v1/` exposes no table, so an auth-only answer proves the API
 is up. `404`, `5xx`, and transport failures still fail the deploy.
 
+Declare `backgroundRoutes` on a Function when a request path should run in the
+platform background pool instead of holding the caller open. The platform
+persists the invocation, returns `202`, retries within the project's background
+task budget and reports it in the task ledger, so the path is not a place to
+keep polling or cron-sweeping latency down:
+
+```json
+{ "slug": "api", "entrypoint": "supacloud/fa/app/platform/api.ts", "backgroundRoutes": ["/kick"] }
+```
+
+`backgroundRoutes` is part of the Function config the release publishes, so it
+is reapplied on every deploy and must be declared here rather than set once by
+hand. Routes must start with `/`; the matching request is enqueued before the
+Function runs, so the handler must be idempotent.
+
 `backend.functions` replaces directory discovery with the declared exact set.
 An empty array is an explicit empty set and removes every managed Function.
 Entrypoints must be real files with no symlinked path components. Only members

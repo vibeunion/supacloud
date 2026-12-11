@@ -643,6 +643,9 @@ async function runGraduationPipeline(input: {
                     slug: entry.slug,
                     entrypoint: entry.entrypoint,
                     ...(entry.verifyJwt === undefined ? {} : { verify_jwt: entry.verifyJwt }),
+                    ...(entry.backgroundRoutes === undefined
+                        ? {}
+                        : { background_routes: entry.backgroundRoutes }),
                 })),
             }), { flag: "wx", mode: 0o600 });
             const fnRes = await input.deployFunction({
