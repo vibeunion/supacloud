@@ -80,7 +80,7 @@
     "exact-mirror": "1.2.8",
     "graphql": "16.14.2",
     "fast-xml-parser": "5.12.1",
-    "tar": "8.1.0",
+    "tar": "8.1.5",
     "typebox": "1.4.7"
   },
   "devDependencies": {
