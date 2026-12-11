@@ -2104,7 +2104,7 @@ const app = new Elysia()
     }
   })
 
-  .post("/internal/background/:ref/:functionName/*", async (c) => {
+  .all("/internal/background/:ref/:functionName/*", async (c) => {
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
     const fencedResponse = activationFenceResponse(c.params.ref, c.params.functionName);
@@ -2175,7 +2175,7 @@ const app = new Elysia()
       },
     );
   })
-  .post("/internal/background/:ref/:functionName", async (c) => {
+  .all("/internal/background/:ref/:functionName", async (c) => {
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
     const fencedResponse = activationFenceResponse(c.params.ref, c.params.functionName);

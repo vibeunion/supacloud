@@ -67,13 +67,16 @@ const POLL_INTERVAL_MS = Math.max(1_000, Number(process.env["SUPACLOUD_SCHEDULER
  */
 const FOREGROUND_LANE_BUDGET_MS = 60_000;
 const BACKGROUND_ENVELOPE_GRACE_MS = 5_000;
-const MAX_BACKGROUND_ENVELOPE_BYTES = 1_048_576;
+/** The envelope's leading field is `status`; only its prefix needs to be read. */
+const BACKGROUND_ENVELOPE_PREFIX_BYTES = 64 * 1_024;
 /** A run lease always outlives its invocation, so a live run is never reclaimed. */
 const RUN_LEASE_GRACE_SECONDS = 30;
 const SCHEDULE_LOAD_FAILED = "SCHEDULE_LOAD_FAILED";
 const SCHEDULE_CONFIG_INVALID = "SCHEDULE_CONFIG_INVALID";
 const SCHEDULE_PROJECT_NOT_FOUND = "SCHEDULE_PROJECT_NOT_FOUND";
 const SCHEDULE_INVOKE_FAILED = "SCHEDULE_INVOKE_FAILED";
+const SCHEDULE_BACKGROUND_ENVELOPE_INVALID = "SCHEDULE_BACKGROUND_ENVELOPE_INVALID";
+const SCHEDULE_RUN_LEASE_LOST = "SCHEDULE_RUN_LEASE_LOST";
 const PROJECT_REF_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 interface DueSchedule {
@@ -278,21 +281,39 @@ function invocationRequest(
   };
 }
 
-/** The background lane answers with an execution envelope, not the function's own response. */
-async function backgroundEnvelopeStatus(response: Response): Promise<number> {
-  const declaredLength = Number(response.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_BACKGROUND_ENVELOPE_BYTES) {
-    await response.body?.cancel().catch(() => {});
-    return response.status;
-  }
-  const text = await response.text().catch(() => "");
-  if (text.length > MAX_BACKGROUND_ENVELOPE_BYTES) return response.status;
+/**
+ * The background lane answers with an execution envelope, not the function's own
+ * response, and the transport status is always 200. The function status lives in
+ * the envelope's leading `status` field, so only a bounded prefix is read: a
+ * large body or log tail must not turn a failed function into a recorded success.
+ * Returns null when the envelope carries no readable status.
+ */
+async function backgroundEnvelopeStatus(response: Response): Promise<number | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let prefix = "";
+  let read = 0;
   try {
-    const payload = JSON.parse(text) as { status?: unknown };
-    return typeof payload.status === "number" ? payload.status : response.status;
-  } catch {
-    return response.status;
+    while (read < BACKGROUND_ENVELOPE_PREFIX_BYTES) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      read += value.byteLength;
+      prefix += decoder.decode(value, { stream: true });
+      const status = envelopeStatusFromPrefix(prefix);
+      if (status !== null) return status;
+    }
+    return envelopeStatusFromPrefix(prefix + decoder.decode());
+  } finally {
+    await reader.cancel().catch(() => {});
   }
+}
+
+function envelopeStatusFromPrefix(prefix: string): number | null {
+  const match = /"status"\s*:\s*(\d{1,3})/.exec(prefix);
+  if (!match) return null;
+  const status = Number(match[1]);
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
 }
 
 async function invokeEdgeFunction(ref: string, schedule: ScheduledFunctionConfig): Promise<TriggerResult> {
@@ -311,9 +332,14 @@ async function invokeEdgeFunction(ref: string, schedule: ScheduledFunctionConfig
     const headers = invocationHeaders(ref, project.service_role_key, userHeaders, trace, target.lane);
     const response = await fetch(target.url, invocationRequest(schedule, headers, target.timeoutMs));
     if (target.lane === "background") {
-      statusCode = await backgroundEnvelopeStatus(response);
-      outcomeOk = statusCode >= 200 && statusCode < 300;
-      return { ok: outcomeOk, status: statusCode };
+      const envelopeStatus = await backgroundEnvelopeStatus(response);
+      if (envelopeStatus === null) {
+        statusCode = 502;
+        return { ok: false, error: SCHEDULE_BACKGROUND_ENVELOPE_INVALID };
+      }
+      statusCode = envelopeStatus;
+      outcomeOk = envelopeStatus >= 200 && envelopeStatus < 300;
+      return { ok: outcomeOk, status: envelopeStatus };
     }
     statusCode = response.status;
     outcomeOk = response.ok;
@@ -623,10 +649,19 @@ class ScheduledFunctionWorker {
 
     // The declared budget, not the claim's default lease, decides when this run
     // may be reclaimed; a reclaim during a live invocation would double-run it.
-    await renewScheduledFunctionRunLease(
+    // An unrenewed claim is not safe to dispatch: the row may already belong to
+    // another worker or be reclaimable at the old lease, so let recovery retry it.
+    const leaseRenewed = await renewScheduledFunctionRunLease(
       run,
       normalizeScheduleTimeoutSeconds(schedule.timeout_seconds) + RUN_LEASE_GRACE_SECONDS,
     );
+    if (!leaseRenewed) {
+      logger.warn("[scheduled-functions] run claim lost before dispatch; leaving it to recovery", {
+        runId: run.id,
+        ref: run.projectRef,
+      });
+      return;
+    }
 
     const invocation = await invokeEdgeFunction(run.projectRef, schedule);
     if (invocation.ok) {
@@ -657,12 +692,17 @@ class ScheduledFunctionWorker {
       ref,
       scheduleId: schedule.id,
       scheduleName: schedule.name,
+      maxAttempts: normalizeScheduleMaxAttempts(schedule.max_attempts),
     });
     if (run === null) return invokeEdgeFunction(ref, schedule);
-    await renewScheduledFunctionRunLease(
+    const leaseRenewed = await renewScheduledFunctionRunLease(
       run,
       normalizeScheduleTimeoutSeconds(schedule.timeout_seconds) + RUN_LEASE_GRACE_SECONDS,
     );
+    if (!leaseRenewed) {
+      await failScheduledFunctionRun(run, { error: SCHEDULE_RUN_LEASE_LOST });
+      return { ok: false, error: SCHEDULE_RUN_LEASE_LOST };
+    }
     const invocation = await invokeEdgeFunction(ref, schedule);
     if (invocation.ok) {
       await completeScheduledFunctionRun(run, invocation.status ?? null);
