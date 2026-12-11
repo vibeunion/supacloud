@@ -383,6 +383,21 @@ The post-deploy smoke check treats `401`/`403` from the project REST root as
 reachable: `/rest/v1/` exposes no table, so an auth-only answer proves the API
 is up. `404`, `5xx`, and transport failures still fail the deploy.
 
+Declare `backgroundRoutes` on a Function when a request path should run in the
+platform background pool instead of holding the caller open. The platform
+persists the invocation, returns `202`, retries within the project's background
+task budget and reports it in the task ledger, so the path is not a place to
+keep polling or cron-sweeping latency down:
+
+```json
+{ "slug": "api", "entrypoint": "supacloud/fa/app/platform/api.ts", "backgroundRoutes": ["/kick"] }
+```
+
+`backgroundRoutes` is part of the Function config the release publishes, so it
+is reapplied on every deploy and must be declared here rather than set once by
+hand. Routes must start with `/`; the matching request is enqueued before the
+Function runs, so the handler must be idempotent.
+
 `backend.functions` replaces directory discovery with the declared exact set.
 An empty array is an explicit empty set and removes every managed Function.
 Entrypoints must be real files with no symlinked path components. Only members
@@ -391,7 +406,11 @@ publish is rejected unless `allow_removed_functions` (API) or `--allow-remove`
 (CLI) is set, because a dropped member answers `404 Function not found`. `backend.schedules`
 requires `backend.functions`; it is the exact schedule desired state, so an
 explicit empty array removes every managed schedule, while omitting the field
-leaves schedules unmanaged. Schedules are applied after the atomic Function
+leaves schedules unmanaged. A schedule may also pin the contract fields
+`overlapPolicy` (`skip`/`buffer_one`/`allow`), `maxAttempts` (1..10) and
+`timeoutSeconds` (1..300): they are compared against the live schedule, so a
+declared value that differs is converged on the next deploy, and an undeclared
+value keeps whatever the server has. Schedules are applied after the atomic Function
 release, and preflight validates the same five-field cron rules as the schedule
 API before any write. `ship preflight` remains read-only and reports the
 normalized plan. The schedule contract itself (budgets, overlap, retry, misfire

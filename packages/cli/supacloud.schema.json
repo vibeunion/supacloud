@@ -128,7 +128,13 @@
             "properties": {
               "slug": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
               "entrypoint": { "type": "string", "minLength": 1 },
-              "verifyJwt": { "type": "boolean" }
+              "verifyJwt": { "type": "boolean" },
+              "backgroundRoutes": {
+                "type": "array",
+                "description": "Request paths (for example '/kick') that SupaCloud runs in the background task pool instead of holding the caller open.",
+                "maxItems": 128,
+                "items": { "type": "string", "pattern": "^/", "minLength": 1 }
+              }
             }
           }
         },
@@ -152,7 +158,14 @@
               "name": { "type": "string", "minLength": 1 },
               "slug": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
               "cron": { "type": "string", "minLength": 1 },
-              "method": { "type": "string", "enum": ["GET", "POST"] }
+              "method": { "type": "string", "enum": ["GET", "POST"] },
+              "overlapPolicy": {
+                "type": "string",
+                "enum": ["skip", "buffer_one", "allow"],
+                "description": "What to do when the previous occurrence is still running. 'skip' drops the tick and records it in the run ledger."
+              },
+              "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 10 },
+              "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 300 }
             }
           }
         }

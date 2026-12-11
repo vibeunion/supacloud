@@ -32,9 +32,21 @@ interface SafeScheduledFunction {
     enabled: boolean;
     body_empty: boolean;
     header_names: string[];
+    /** Present from the schedule-contract release; older servers omit them. */
+    overlap_policy?: ScheduleOverlapPolicy;
+    max_attempts?: number;
+    timeout_seconds?: number;
     created_at: string;
     updated_at: string;
 }
+
+export type ScheduleOverlapPolicy = "skip" | "buffer_one" | "allow";
+
+const OVERLAP_POLICIES: readonly ScheduleOverlapPolicy[] = ["skip", "buffer_one", "allow"];
+const MIN_SCHEDULE_ATTEMPTS = 1;
+const MAX_SCHEDULE_ATTEMPTS = 10;
+const MIN_SCHEDULE_TIMEOUT_SECONDS = 1;
+const MAX_SCHEDULE_TIMEOUT_SECONDS = 300;
 
 type ScheduleMutationExpectation = {
     action: "create";
@@ -81,8 +93,14 @@ const headerEnvironmentRecord = Type.Record(Type.String(), Type.String());
 const ACTION_ARGUMENTS: Record<ScheduledFunctionAction, ReadonlySet<string>> = {
     list: new Set(["action", "ref"]),
     get: new Set(["action", "ref", "schedule_id"]),
-    create: new Set(["action", "ref", "name", "slug", "cron", "method", "body_file", "header_env"]),
-    update: new Set(["action", "ref", "schedule_id", "expected_updated_at", "name", "cron", "method", "enabled", "body_file", "header_env"]),
+    create: new Set([
+        "action", "ref", "name", "slug", "cron", "method", "body_file", "header_env",
+        "overlap_policy", "max_attempts", "timeout_seconds",
+    ]),
+    update: new Set([
+        "action", "ref", "schedule_id", "expected_updated_at", "name", "cron", "method", "enabled", "body_file",
+        "header_env", "overlap_policy", "max_attempts", "timeout_seconds",
+    ]),
     delete: new Set(["action", "ref", "schedule_id", "expected_updated_at"]),
 };
 
@@ -250,6 +268,8 @@ function safeSchedule(candidate: unknown): SafeScheduledFunction | null {
     if (!schedule || !validSafeSchedule(schedule)) return null;
     const safePayload = safeSchedulePayload(schedule);
     if (!safePayload) return null;
+    const policy = safeSchedulePolicy(schedule);
+    if (policy === null) return null;
     return {
         id: schedule.id as string,
         name: schedule.name as string,
@@ -258,9 +278,62 @@ function safeSchedule(candidate: unknown): SafeScheduledFunction | null {
         method: schedule.method as "GET" | "POST",
         enabled: schedule.enabled as boolean,
         ...safePayload,
+        ...policy,
         created_at: schedule.created_at as string,
         updated_at: schedule.updated_at as string,
     };
+}
+
+/**
+ * Project the schedule contract fields without leaking payload or headers.
+ * A server that predates the contract answers none of them, which is not drift.
+ */
+function safeSchedulePolicy(
+    schedule: Record<string, unknown>,
+): Pick<SafeScheduledFunction, "overlap_policy" | "max_attempts" | "timeout_seconds"> | null {
+    const policy = schedule.overlap_policy;
+    const attempts = schedule.max_attempts;
+    const timeoutSeconds = schedule.timeout_seconds;
+    if (policy === undefined && attempts === undefined && timeoutSeconds === undefined) return {};
+    if (policy === undefined || attempts === undefined || timeoutSeconds === undefined) return null;
+    if (!OVERLAP_POLICIES.includes(policy as ScheduleOverlapPolicy)) return null;
+    if (typeof attempts !== "number" || !Number.isInteger(attempts)
+        || attempts < MIN_SCHEDULE_ATTEMPTS || attempts > MAX_SCHEDULE_ATTEMPTS) return null;
+    if (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds)
+        || timeoutSeconds < MIN_SCHEDULE_TIMEOUT_SECONDS || timeoutSeconds > MAX_SCHEDULE_TIMEOUT_SECONDS) {
+        return null;
+    }
+    return {
+        overlap_policy: policy as ScheduleOverlapPolicy,
+        max_attempts: attempts,
+        timeout_seconds: timeoutSeconds,
+    };
+}
+
+function optionalEnum<T extends string>(args: Record<string, unknown>, name: string, allowed: readonly T[]): T | undefined {
+    const candidate = args[name];
+    if (candidate === undefined) return undefined;
+    if (typeof candidate !== "string" || !allowed.includes(candidate as T)) {
+        throw new Error(`'${name}' must be one of ${allowed.join(", ")}`);
+    }
+    return candidate as T;
+}
+
+function optionalIntegerInRange(args: Record<string, unknown>, name: string, min: number, max: number): number | undefined {
+    const candidate = args[name];
+    if (candidate === undefined) return undefined;
+    if (typeof candidate !== "number" || !Number.isInteger(candidate) || candidate < min || candidate > max) {
+        throw new Error(`'${name}' must be an integer from ${min} to ${max}`);
+    }
+    return candidate;
+}
+
+function schedulePolicyFields(args: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries([
+        ["overlap_policy", optionalEnum(args, "overlap_policy", OVERLAP_POLICIES)],
+        ["max_attempts", optionalIntegerInRange(args, "max_attempts", MIN_SCHEDULE_ATTEMPTS, MAX_SCHEDULE_ATTEMPTS)],
+        ["timeout_seconds", optionalIntegerInRange(args, "timeout_seconds", MIN_SCHEDULE_TIMEOUT_SECONDS, MAX_SCHEDULE_TIMEOUT_SECONDS)],
+    ].filter((entry) => entry[1] !== undefined));
 }
 
 function requiredText(args: Record<string, unknown>, name: string, action: string): string {
@@ -390,12 +463,13 @@ function createRequest(
         method: requiredText(args, "method", "create"),
         body: scheduleBody(args.body_file) ?? {},
         headers: scheduleHeaders(args.header_env, environment) ?? {},
+        ...schedulePolicyFields(args),
     };
 }
 
 function safeMutationFields(request: Record<string, unknown>): Record<string, unknown> {
     const safeFields = Object.fromEntries(
-        ["name", "slug", "cron", "method", "enabled"]
+        ["name", "slug", "cron", "method", "enabled", "overlap_policy", "max_attempts", "timeout_seconds"]
             .filter((field) => request[field] !== undefined)
             .map((field) => [field, request[field]]),
     );
@@ -446,6 +520,7 @@ function updateRequest(
     const mutationFields = Object.fromEntries([
         ["name", name], ["cron", cron], ["method", args.method],
         ["enabled", args.enabled], ["body", body], ["headers", headers],
+        ...Object.entries(schedulePolicyFields(args)),
     ].filter((entry) => entry[1] !== undefined));
     if (Object.keys(mutationFields).length === 0) {
         throw new Error("Scheduled Function update requires at least one field");
@@ -526,6 +601,27 @@ const SCHEDULE_TOOL_SCHEMA = {
     method: optional(stringEnum(["GET", "POST"]), "[create/update] HTTP method"),
     enabled: optional(Type.Boolean(), "[update] Enabled state"),
     body_file: optional(Type.String(), "[create/update] Local JSON object file; content is never printed"),
+    overlap_policy: optional(
+        withDescription(
+            stringEnum([...OVERLAP_POLICIES] as [ScheduleOverlapPolicy, ...ScheduleOverlapPolicy[]]),
+            "What to do when the previous occurrence is still running",
+        ),
+        "[create/update] skip | buffer_one | allow (default allow)",
+    ),
+    max_attempts: optional(
+        withDescription(
+            Type.Integer({ minimum: MIN_SCHEDULE_ATTEMPTS, maximum: MAX_SCHEDULE_ATTEMPTS }),
+            "Attempts per occurrence before dead-lettering",
+        ),
+        "[create/update] 1-10 (default 3)",
+    ),
+    timeout_seconds: optional(
+        withDescription(
+            Type.Integer({ minimum: MIN_SCHEDULE_TIMEOUT_SECONDS, maximum: MAX_SCHEDULE_TIMEOUT_SECONDS }),
+            "Per-occurrence invocation timeout in seconds",
+        ),
+        `[create/update] ${MIN_SCHEDULE_TIMEOUT_SECONDS}-${MAX_SCHEDULE_TIMEOUT_SECONDS}`,
+    ),
     header_env: withDescription(
         headerEnvironmentSchema,
         "[create/update] JSON map of HTTP header names to environment variable names",

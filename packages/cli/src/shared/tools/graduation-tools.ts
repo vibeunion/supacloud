@@ -12,7 +12,11 @@ import {
     readDeployConfig,
     resolvePublicProjectBuildVars,
 } from "./deploy-tools";
-import { runHostedCompatPreflight, type HostedCompatPreflightReport } from "./hosted-compat-preflight";
+import {
+    runHostedCompatPreflight,
+    type HostedCompatBackendSchedule,
+    type HostedCompatPreflightReport,
+} from "./hosted-compat-preflight";
 
 function record(value: unknown): Record<string, unknown> | null {
     return isRecord(value) ? value : null;
@@ -105,9 +109,14 @@ async function describeDeployPlan(input: {
         const update = [...desired.entries()].filter(([slug, schedule]) => {
             const current = bySlug.get(slug);
             if (!current) return false;
+            const policy = declaredSchedulePolicy(schedule);
+            const policyDrift = Object.entries(policy).some(([field, declared]) => (
+                current[field] !== undefined && current[field] !== declared
+            ));
             return current["name"] !== schedule.name || current["cron"] !== schedule.cron
                 || current["method"] !== schedule.method || current["enabled"] !== true
-                || current["body_empty"] !== true || stringList(current["header_names"]).length > 0;
+                || current["body_empty"] !== true || stringList(current["header_names"]).length > 0
+                || policyDrift;
         }).map(([slug]) => slug);
         plan.schedules = { managed: true, create, update, delete: remove, state: "present" };
     }
@@ -443,6 +452,9 @@ interface ObservedSchedule {
     enabled: boolean;
     body_empty: boolean;
     header_names: string[];
+    overlap_policy?: "skip" | "buffer_one" | "allow";
+    max_attempts?: number;
+    timeout_seconds?: number;
     updated_at: string;
 }
 
@@ -476,6 +488,13 @@ function observedSchedule(candidate: unknown): ObservedSchedule | null {
         enabled: candidate.enabled,
         body_empty: candidate.body_empty,
         header_names: candidate.header_names as string[],
+        ...(candidate.overlap_policy === undefined
+            ? {}
+            : { overlap_policy: candidate.overlap_policy as ObservedSchedule["overlap_policy"] }),
+        ...(candidate.max_attempts === undefined ? {} : { max_attempts: candidate.max_attempts as number }),
+        ...(candidate.timeout_seconds === undefined
+            ? {}
+            : { timeout_seconds: candidate.timeout_seconds as number }),
         updated_at: candidate.updated_at,
     };
 }
@@ -488,6 +507,29 @@ interface ScheduleConvergenceReceipt {
     phase: "list" | "create" | "update" | "delete";
     slug?: string;
     error?: string;
+}
+
+/** Only the declared policy fields are sent, so an undeclared field keeps the server default. */
+function declaredSchedulePolicy(schedule: HostedCompatBackendSchedule): Record<string, unknown> {
+    return Object.fromEntries([
+        ["overlap_policy", schedule.overlapPolicy],
+        ["max_attempts", schedule.maxAttempts],
+        ["timeout_seconds", schedule.timeoutSeconds],
+    ].filter((entry) => entry[1] !== undefined));
+}
+
+/**
+ * An observed schedule that predates the contract answers none of the policy
+ * fields; that is unmanaged, not drift, so it is only compared field by field.
+ */
+function policyDiffers(current: ObservedSchedule, desired: HostedCompatBackendSchedule): boolean {
+    const pairs: Array<[unknown, unknown]> = [
+        [current.overlap_policy, desired.overlapPolicy],
+        [current.max_attempts, desired.maxAttempts],
+        [current.timeout_seconds, desired.timeoutSeconds],
+    ];
+    return pairs.some(([observed, declared]) => declared !== undefined
+        && observed !== undefined && observed !== declared);
 }
 
 async function convergeBackendSchedules(input: {
@@ -537,13 +579,17 @@ async function convergeBackendSchedules(input: {
                         slug: schedule.slug,
                         cron: schedule.cron,
                         method: schedule.method,
+                        ...declaredSchedulePolicy(schedule),
                     }), `create ${desiredSlug}`);
                     created.push(desiredSlug);
                     continue;
                 }
+                const policyDrift = declaredSchedulePolicy(schedule) !== undefined
+                    && policyDiffers(current, schedule);
                 const drift = current.name !== schedule.name || current.cron !== schedule.cron
                     || current.method !== schedule.method || !current.enabled
-                    || !current.body_empty || current.header_names.length > 0;
+                    || !current.body_empty || current.header_names.length > 0
+                    || policyDrift;
                 if (!drift) continue;
                 phase = "update";
                 parseScheduleResponse(await input.applySchedule({
@@ -555,6 +601,7 @@ async function convergeBackendSchedules(input: {
                     cron: schedule.cron,
                     method: schedule.method,
                     enabled: true,
+                    ...declaredSchedulePolicy(schedule),
                     ...(!current.body_empty ? { body_file: emptyBody } : {}),
                     ...(current.header_names.length > 0 ? { header_env: "{}" } : {}),
                 }), `update ${desiredSlug}`);
@@ -643,6 +690,9 @@ async function runGraduationPipeline(input: {
                     slug: entry.slug,
                     entrypoint: entry.entrypoint,
                     ...(entry.verifyJwt === undefined ? {} : { verify_jwt: entry.verifyJwt }),
+                    ...(entry.backgroundRoutes === undefined
+                        ? {}
+                        : { background_routes: entry.backgroundRoutes }),
                 })),
             }), { flag: "wx", mode: 0o600 });
             const fnRes = await input.deployFunction({
