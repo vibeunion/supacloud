@@ -14,7 +14,7 @@ export const MAX_PENDING_DELAYED_JOBS_PER_PROJECT = 5_000;
 
 export type ScheduledFunctionPatch = Partial<Pick<
   ScheduledFunctionConfig,
-  "name" | "cron" | "method" | "body" | "headers" | "enabled" | "timezone" | "timeout_seconds" | "misfire_policy" | "misfire_grace_seconds" | "max_catch_up"
+  "name" | "cron" | "method" | "body" | "headers" | "enabled" | "timezone" | "timeout_seconds" | "overlap_policy" | "max_attempts" | "misfire_policy" | "misfire_grace_seconds" | "max_catch_up"
 >>;
 
 export interface CreateDelayedJobInput {

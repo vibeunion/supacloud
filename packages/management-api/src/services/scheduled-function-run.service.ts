@@ -1,5 +1,6 @@
 import { sql } from "../db";
 import { logger } from "../utils/logger";
+import type { ScheduledOverlapPolicy } from "../utils/scheduled-function-config";
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_SECONDS = [60, 300, 1_800] as const;
@@ -21,6 +22,7 @@ export interface EnqueueScheduledRunInput {
   scheduleName: string;
   scheduledFor: Date;
   maxAttempts?: number;
+  overlapPolicy?: ScheduledOverlapPolicy;
   triggerSource?: "schedule" | "once" | "backfill" | "manual";
   timezone?: string;
   misfireDelayMs?: number | null;
@@ -29,7 +31,10 @@ export interface EnqueueScheduledRunInput {
 export type EnqueueScheduledRunResult =
   | { kind: "enqueued"; id: string }
   | { kind: "duplicate" }
+  /** The occurrence fired while earlier runs were still unfinished; the ledger keeps the skip. */
+  | { kind: "overlap_skipped" }
   | { kind: "unavailable" };
+
 
 export interface ClaimedScheduledRun {
   id: string;
@@ -79,24 +84,83 @@ export async function enqueueScheduledFunctionRun(
   input: EnqueueScheduledRunInput,
 ): Promise<EnqueueScheduledRunResult> {
   const maxAttempts = input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  const overlapPolicy = input.overlapPolicy ?? "allow";
   const triggerSource = input.triggerSource ?? "schedule";
   const timezone = input.timezone ?? "UTC";
   const misfireDelayMs = input.misfireDelayMs ?? null;
   try {
-    const rows = await sql`
-      INSERT INTO scheduled_function_runs (
-        project_ref, schedule_id, schedule_name, scheduled_for,
-        status, attempt, max_attempts, next_attempt_at,
-        trigger_source, timezone, misfire_delay_ms
-      ) VALUES (
-        ${input.ref}, ${input.scheduleId}, ${input.scheduleName}, ${input.scheduledFor},
-        'pending', 0, ${maxAttempts}, NOW(),
-        ${triggerSource}, ${timezone}, ${misfireDelayMs}
-      )
-      ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
-      RETURNING id
-    ` as Array<{ id: string }>;
-    return rows[0] ? { kind: "enqueued", id: rows[0].id } : { kind: "duplicate" };
+    return await sql.begin(async (transaction) => {
+      // `skip` allows one in-flight run, `buffer_one` allows a running run plus
+      // one queued behind it. The guard and the occurrence insert are one
+      // statement, so two scheduler instances cannot both pass it.
+      const inFlightLimit = overlapPolicy === "skip"
+        ? 1
+        : overlapPolicy === "buffer_one"
+          ? 2
+          : null;
+
+      const rows = inFlightLimit === null
+        ? await transaction`
+            INSERT INTO scheduled_function_runs (
+              project_ref, schedule_id, schedule_name, scheduled_for,
+              status, attempt, max_attempts, next_attempt_at,
+              trigger_source, timezone, misfire_delay_ms
+            ) VALUES (
+              ${input.ref}, ${input.scheduleId}, ${input.scheduleName}, ${input.scheduledFor},
+              'pending', 0, ${maxAttempts}, NOW(),
+              ${triggerSource}, ${timezone}, ${misfireDelayMs}
+            )
+            ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
+            RETURNING id
+          ` as Array<{ id: string }>
+        : await transaction`
+            INSERT INTO scheduled_function_runs (
+              project_ref, schedule_id, schedule_name, scheduled_for,
+              status, attempt, max_attempts, next_attempt_at,
+              trigger_source, timezone, misfire_delay_ms
+            )
+            SELECT ${input.ref}, ${input.scheduleId}::uuid, ${input.scheduleName}, ${input.scheduledFor},
+              'pending', 0, ${maxAttempts}, NOW(),
+              ${triggerSource}, ${timezone}, ${misfireDelayMs}
+            WHERE (
+              SELECT COUNT(*)
+              FROM scheduled_function_runs
+              WHERE project_ref = ${input.ref}
+                AND schedule_id = ${input.scheduleId}::uuid
+                AND status IN ('pending', 'running', 'retry_scheduled')
+            ) < ${inFlightLimit}
+            ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
+            RETURNING id
+          ` as Array<{ id: string }>;
+      if (rows[0]) return { kind: "enqueued" as const, id: rows[0].id };
+
+      const existing = await transaction`
+        SELECT id
+        FROM scheduled_function_runs
+        WHERE project_ref = ${input.ref}
+          AND schedule_id = ${input.scheduleId}::uuid
+          AND scheduled_for = ${input.scheduledFor}
+        LIMIT 1
+      ` as Array<{ id: string }>;
+      if (existing[0]) return { kind: "duplicate" as const };
+
+      // The guard owned this occurrence. Persist the skip so the ledger explains
+      // the gap instead of showing a hole in the run history.
+      await transaction`
+        INSERT INTO scheduled_function_runs (
+          project_ref, schedule_id, schedule_name, scheduled_for,
+          status, attempt, max_attempts, next_attempt_at,
+          trigger_source, timezone, misfire_delay_ms, error, finished_at
+        ) VALUES (
+          ${input.ref}, ${input.scheduleId}, ${input.scheduleName}, ${input.scheduledFor},
+          'skipped', 0, ${maxAttempts}, NOW(),
+          ${triggerSource}, ${timezone}, ${misfireDelayMs},
+          ${`overlap_skipped_(${overlapPolicy})`}, NOW()
+        )
+        ON CONFLICT (project_ref, schedule_id, scheduled_for) DO NOTHING
+      `;
+      return { kind: "overlap_skipped" as const };
+    });
   } catch (error) {
     logger.warn("[scheduled-functions] run ledger unavailable; falling back to direct dispatch", {
       ref: input.ref,
@@ -290,6 +354,38 @@ export async function renewScheduledFunctionRunLease(
       error: boundedScheduledRunError(error),
     });
     return false;
+  }
+}
+
+/**
+ * Return a dead-lettered (or skipped) run to the queue, as an SQS redrive moves
+ * messages back from a DLQ. The attempt counter restarts because redrive is an
+ * operator decision that the cause was fixed, not a platform retry.
+ */
+export async function redriveScheduledFunctionRun(input: {
+  ref: string;
+  scheduleId: string;
+  runId: string;
+}, db = sql): Promise<"redriven" | "not_found" | "unavailable"> {
+  try {
+    const rows = await db`
+      UPDATE scheduled_function_runs
+      SET status = 'pending', attempt = 0, next_attempt_at = NOW(),
+          http_status = NULL, error = NULL, finished_at = NULL,
+          locked_at = NULL, locked_by = NULL, lease_until = NULL, updated_at = NOW()
+      WHERE id = ${input.runId}
+        AND project_ref = ${input.ref}
+        AND schedule_id = ${input.scheduleId}
+        AND status IN ('dead_lettered', 'skipped')
+      RETURNING id
+    ` as Array<{ id: string }>;
+    return rows.length === 1 ? "redriven" : "not_found";
+  } catch (error) {
+    logger.warn("[scheduled-functions] run redrive failed", {
+      runId: input.runId,
+      error: boundedScheduledRunError(error),
+    });
+    return "unavailable";
   }
 }
 

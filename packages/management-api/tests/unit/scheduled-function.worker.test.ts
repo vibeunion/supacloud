@@ -9,7 +9,10 @@ import { projectRepository } from "../../src/repositories/project.repository";
 import {
   isScheduledFunctionConfig,
   MAX_SCHEDULE_BODY_BYTES,
+  MAX_SCHEDULE_MAX_ATTEMPTS,
   MAX_SCHEDULE_TIMEOUT_SECONDS,
+  normalizeOverlapPolicy,
+  normalizeScheduleMaxAttempts,
   normalizeScheduleTimeoutSeconds,
 } from "../../src/utils/scheduled-function-config";
 import { nextScheduledFunctionRunAt } from "../../src/utils/scheduled-function-cron";
@@ -537,5 +540,24 @@ describe("scheduled-function execution budget", () => {
     const schedule = scheduleConfig({}, { timeout_seconds: MAX_SCHEDULE_TIMEOUT_SECONDS + 1 });
     expect(isScheduledFunctionConfig(schedule)).toBe(false);
     expect(isScheduledFunctionConfig(scheduleConfig({}, { timeout_seconds: 300 }))).toBe(true);
+  });
+});
+
+describe("scheduled-function retry and overlap contract", () => {
+  test("overlap policy falls back to the backlog-free default on unknown values", () => {
+    expect(normalizeOverlapPolicy("skip")).toBe("skip");
+    expect(normalizeOverlapPolicy("buffer_one")).toBe("buffer_one");
+    expect(normalizeOverlapPolicy("allow")).toBe("allow");
+    expect(normalizeOverlapPolicy(undefined)).toBe("allow");
+    expect(normalizeOverlapPolicy("buffer_all")).toBe("allow");
+  });
+
+  test("per-schedule retry budget is normalized and bounded", () => {
+    expect(normalizeScheduleMaxAttempts(undefined)).toBe(3);
+    expect(normalizeScheduleMaxAttempts(1)).toBe(1);
+    expect(normalizeScheduleMaxAttempts(MAX_SCHEDULE_MAX_ATTEMPTS)).toBe(MAX_SCHEDULE_MAX_ATTEMPTS);
+    expect(normalizeScheduleMaxAttempts(0)).toBe(3);
+    expect(normalizeScheduleMaxAttempts(MAX_SCHEDULE_MAX_ATTEMPTS + 1)).toBe(3);
+    expect(normalizeScheduleMaxAttempts(2.5)).toBe(3);
   });
 });

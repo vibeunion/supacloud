@@ -87,6 +87,10 @@ The budget also selects the execution lane:
 | `<= 60s` | foreground pool, `/functions/v1/:slug` | `EDGE_FUNCTION_TIMEOUT_MS` (60s default) |
 | `> 60s` | background pool, internal `/internal/background/:ref/:slug` | `EDGE_BACKGROUND_FUNCTION_TIMEOUT_MS` (300s default) |
 
+The schedule contract itself — occurrence identity, overlap policy, retry
+budget, misfire handling, backfill and DLQ redrive — is documented in
+[`scheduled-functions.md`](scheduled-functions.md).
+
 Keeping the scheduler's abort later than the runtime's is deliberate: the
 runtime should be the one that ends a runaway invocation, with a status the
 ledger can retry, instead of the scheduler dropping a connection to work that
