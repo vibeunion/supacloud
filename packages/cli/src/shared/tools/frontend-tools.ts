@@ -59,6 +59,7 @@ Actions: list, get, create, update, delete, build_logs, add_domain, remove_domai
             install_command: optional(Type.String(), "[create/update] Install command override"),
             node_version: optional(Type.String(), "[create/update] Node.js version"),
             health_check_path: optional(Type.String(), "[create/update] SSR readiness path (default: /)"),
+            https_redirect: optional(Type.Boolean(), "[create/update] Redirect this site from HTTP to HTTPS (default: true)"),
             env_vars: optional(Type.Union([
                 Type.Record(Type.String(), Type.String()),
                 Type.String({ minLength: 2, maxLength: 262_144 }),
@@ -70,7 +71,7 @@ Actions: list, get, create, update, delete, build_logs, add_domain, remove_domai
         async (args) => {
             const {
                 action, id, name, framework, domain, build_command, output_dir, install_command,
-                node_version, health_check_path, env_vars, release_id, cursor, limit,
+                node_version, health_check_path, https_redirect, env_vars, release_id, cursor, limit,
             } = args;
             const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref : defaultRef;
             const need: <T>(field: string, value: T) => asserts value is NonNullable<T> = (field, value) => {
@@ -92,13 +93,13 @@ Actions: list, get, create, update, delete, build_logs, add_domain, remove_domai
                 case "create":
                     need("ref", ref); need("name", name); need("framework", framework);
                     text = ok(await http.post(`/v1/projects/${ref}/frontend/deployments`, {
-                        name, framework, domain, build_command, output_dir, install_command, node_version, health_check_path, env_vars: environment,
+                        name, framework, domain, build_command, output_dir, install_command, node_version, health_check_path, https_redirect, env_vars: environment,
                     }));
                     break;
                 case "update":
                     need("ref", ref); need("id", id);
                     text = ok(await http.patch(`/v1/projects/${ref}/frontend/deployments/${id}`, {
-                        name, domain, build_command, output_dir, install_command, node_version, health_check_path, env_vars: environment,
+                        name, domain, build_command, output_dir, install_command, node_version, health_check_path, https_redirect, env_vars: environment,
                     }));
                     break;
                 case "delete":

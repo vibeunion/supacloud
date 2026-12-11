@@ -1079,6 +1079,104 @@ describe("CaddyGatewayProvider", () => {
         restore();
     });
 
+    test("configureFrontendRoute redirects plaintext HTTP before serving the site", async () => {
+        const calls: Array<{ url: string; method: string; body: any }> = [];
+        const restore = captureFetch(calls);
+        const provider = new CaddyGatewayProvider();
+
+        await provider.configureFrontendRoute({
+            projectRef: "proj123",
+            deploymentId: "0000002d",
+            hosts: ["site.example.com", "WWW.Example.com"],
+            root: "/var/supacloud/frontends/proj123/0000002d/build",
+            mode: "static",
+        });
+
+        const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+        const routes = load?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+        const redirectId = "route-frontend-proj123-0000002d-https-redirect";
+        const siteId = "route-frontend-proj123-0000002d";
+        const redirect = routes.find((route: any) => route["@id"] === redirectId);
+        const site = routes.find((route: any) => route["@id"] === siteId);
+
+        expect(routes.findIndex((route: any) => route["@id"] === redirectId))
+            .toBeLessThan(routes.findIndex((route: any) => route["@id"] === siteId));
+        expect(redirect?.match?.[0]).toEqual({
+            host: ["site.example.com", "www.example.com"],
+            path: ["/*"],
+            not: [{ path: ["/.well-known/acme-challenge*"] }],
+            vars: { "{http.request.scheme}": ["http"] },
+        });
+        expect(redirect?.handle?.[0]).toMatchObject({
+            handler: "static_response",
+            status_code: 308,
+            headers: { Location: ["https://{http.request.host}{http.request.uri}"] },
+        });
+        expect(redirect?.terminal).toBe(true);
+        expect(site?.match?.[0]?.vars).toBeUndefined();
+
+        await provider.removeFrontendRoute("proj123", "0000002d");
+        const removed = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+        const remaining = removed?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+        expect(remaining.some((route: any) => route["@id"] === redirectId)).toBe(false);
+        expect(remaining.some((route: any) => route["@id"] === siteId)).toBe(false);
+
+        restore();
+    });
+
+    test("configureFrontendRoute drops a published HTTP redirect when the site turns it off", async () => {
+        const calls: Array<{ url: string; method: string; body: any }> = [];
+        const restore = captureFetch(calls);
+        const provider = new CaddyGatewayProvider();
+        const redirectId = "route-frontend-proj123-0000002e-https-redirect";
+        const siteId = "route-frontend-proj123-0000002e";
+        const route = {
+            projectRef: "proj123",
+            deploymentId: "0000002e",
+            hosts: ["plain.example.com"],
+            root: "/var/supacloud/frontends/proj123/0000002e/build",
+            mode: "static" as const,
+        };
+        const publishedRedirect = () => {
+            const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+            const routes = load?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+            return {
+                routes,
+                redirect: routes.find((item: any) => item["@id"] === redirectId),
+                site: routes.find((item: any) => item["@id"] === siteId),
+            };
+        };
+
+        await provider.configureFrontendRoute(route);
+        const enabled = publishedRedirect();
+        expect(enabled.redirect?.match?.[0]).toEqual({
+            host: ["plain.example.com"],
+            path: ["/*"],
+            not: [{ path: ["/.well-known/acme-challenge*"] }],
+            vars: { "{http.request.scheme}": ["http"] },
+        });
+        expect(enabled.redirect?.handle?.[0]).toMatchObject({
+            handler: "static_response",
+            status_code: 308,
+            headers: { Location: ["https://{http.request.host}{http.request.uri}"] },
+        });
+        expect(enabled.site?.match?.[0]?.vars).toBeUndefined();
+
+        await provider.configureFrontendRoute({ ...route, httpsRedirect: false });
+        const disabled = publishedRedirect();
+        expect(disabled.redirect).toBeUndefined();
+        expect(disabled.site?.["@id"]).toBe(siteId);
+        expect(disabled.site?.match?.[0]?.path).toEqual(["/*"]);
+
+        await provider.configureFrontendRoute({ ...route, httpsRedirect: true });
+        const restored = publishedRedirect();
+        expect(restored.redirect?.match?.[0]?.not).toEqual([{ path: ["/.well-known/acme-challenge*"] }]);
+        expect(restored.redirect?.match?.[0]?.vars).toEqual({ "{http.request.scheme}": ["http"] });
+        expect(restored.site?.["@id"]).toBe(siteId);
+
+        restore();
+    });
+
     test("setupUpstream preserves existing frontend hosts as allowed CORS origins", async () => {
         const calls: Array<{ url: string; method: string; body: any }> = [];
         const restore = captureFetch(calls);

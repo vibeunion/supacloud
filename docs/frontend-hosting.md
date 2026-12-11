@@ -121,6 +121,18 @@ GET /v1/projects/:ref/frontend/deployments/:id
 PATCH /v1/projects/:ref/frontend/deployments/:id
 ```
 
+### HTTP 到 HTTPS 重定向
+
+已发布的前端站点默认把明文 HTTP 以 308 重定向到同一主机的 HTTPS：`https://{host}{uri}`。HTTPS 请求不经过这条重定向。`/.well-known/acme-challenge*` 不参与重定向，HTTP-01 校验仍走明文。
+
+某个站点要继续用明文 HTTP 提供页面时，在创建或更新部署时把 `https_redirect` 设为 `false`。省略该字段，或设为 `true`，保持默认重定向。关掉之后，网关不再发布重定向；站点若已经发布过重定向，重新配置时会删掉它。站点路由本身保留。
+
+```json
+{ "https_redirect": false }
+```
+
+CLI 使用同一字段：`supacloud frontend update --id <deployment-id> --https-redirect false`。
+
 ### 删除部署
 
 ```bash

@@ -17,6 +17,11 @@ export interface FrontendDeployment {
   install_command: string;
   node_version: string;
   health_check_path?: string;
+  /**
+   * Plaintext HTTP for this site. Omitted and `true` redirect HTTP to HTTPS.
+   * `false` keeps the published site on HTTP.
+   */
+  https_redirect?: boolean;
   env_vars: Record<string, string>;
   status: BuildStatus;
   created_at: string;
@@ -88,6 +93,8 @@ export interface FrontendDeploymentConfig {
   install_command?: string;
   node_version?: string;
   health_check_path?: string;
+  /** Omitted and `true` redirect HTTP to HTTPS. `false` keeps this site on HTTP. */
+  https_redirect?: boolean;
   env_vars?: Record<string, string>;
 }
 
