@@ -15,6 +15,7 @@
     "check:type-safety": "bun run scripts/check_type_safety.ts",
     "check:strict-governance": "bun run scripts/check_strict_governance.ts",
     "check:platform-source": "bun run scripts/check_platform_source.ts",
+    "check:jsonb-bindings": "bun run scripts/check_jsonb_bindings.ts",
     "test:type-safety": "bun run scripts/check_type_safety.ts --test",
     "typecheck:tools": "bun check --no-script -p tsconfig.tools.json",
     "check:public-api": "bun scripts/check_public_api.ts",
