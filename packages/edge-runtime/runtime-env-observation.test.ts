@@ -39,7 +39,7 @@ describe("runtime env observation ordering", () => {
   test("does not advance a public observation during preheat", () => {
     const preheat = serverSource.slice(
       serverSource.indexOf('.post("/preheat/:ref/:slug"'),
-      serverSource.indexOf('.post("/internal/background/:ref/:functionName/*"'),
+      serverSource.indexOf('.all("/internal/background/:ref/:functionName/*"'),
     );
 
     expect(preheat).toContain("loadTenantRuntimeEnv(c.params.ref)");
