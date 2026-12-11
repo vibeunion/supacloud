@@ -152,7 +152,7 @@ jobs:
           echo realtime-native-otp-smoke-ok
 
       - name: Upload CI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: supacloud-realtime-native
           path: release-assets/
@@ -191,7 +191,7 @@ jobs:
           done
 
       - name: Upload attested CI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: supacloud-realtime-native-attested
           path: release-assets/
