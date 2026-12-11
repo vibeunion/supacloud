@@ -54,6 +54,20 @@ that option it runs `bun build` for each entrypoint before staging. The
 manifest is the complete desired Function set: members omitted from a release
 are removed from the active set, and an empty array clears all active Functions.
 
+Removing an active member is destructive — the Function stops being routed and
+answers `404 Function not found`, taking any scheduled job with it — so it must
+be requested explicitly:
+
+```bash
+supacloud edge_functions deploy_manifest ... --atomic --allow-remove
+```
+
+Without `--allow-remove` the CLI stops before staging anything when the
+manifest omits a member, and the Management API rejects the publication with
+`409 FUNCTION_RELEASE_MEMBERS_REMOVED` naming the members, before recording the
+mutation. Adding members, publishing the first release and rolling back to
+previous versions never need the flag.
+
 ## Acceptance contract
 
 ```gherkin
@@ -73,6 +87,12 @@ Scenario: Interruption and lost responses do not repeat a publication
   When the process stops before or after the authority rename
   Then status identifies the current authoritative release
   And replay with the same mutation reads back or resumes that generation
+
+Scenario: A release cannot drop a routed Function by accident
+  Given functions already belong to the active release unit
+  When a manifest omits one of them without confirming the removal
+  Then the publication is rejected before any member is staged or switched
+  And the active release still routes every previous member
 
 Scenario: A release cannot be bypassed with individual activation
   Given functions belong to an active release unit
@@ -113,10 +133,12 @@ Authenticated project/admin APIs:
   `version` and `artifact_sha256` without changing the active version.
 - `GET /v1/projects/:ref/function-releases`: active ID, generation and members.
 - `POST /v1/projects/:ref/function-releases`: `{mutation_id,
-  expected_release_id, functions:[{slug,version,expected_activation_id}]}`.
-  Use null for the first expected release ID; per-member IDs come from the
-  existing function state API. The list is exact, so omitted members are
-  removed and an empty list clears the active set.
+  expected_release_id, functions:[{slug,version,expected_activation_id}],
+  allow_removed_functions?}`. Use null for the first expected release ID;
+  per-member IDs come from the existing function state API. The list is exact,
+  so omitted members are removed and an empty list clears the active set; both
+  require `allow_removed_functions: true`, otherwise the request fails with
+  `409 FUNCTION_RELEASE_MEMBERS_REMOVED` listing the members it would drop.
 - `GET /v1/projects/:ref/function-releases/:mutationId`: active authority and
   durable mutation status. A lost response is not a reason for a new ID.
 
