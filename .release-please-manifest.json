@@ -7,7 +7,7 @@
   "packages/supacloud-js": "0.51.1",
   "packages/cli": "0.139.0",
   "packages/admin": "0.37.1",
-  "packages/supacloud": "0.21.7",
+  "packages/supacloud": "0.21.8",
   "packages/function-adapter": "0.11.2",
   "packages/supacloud-lite": "0.51.4",
   "packages/contracts": "0.17.1",
