@@ -2554,10 +2554,32 @@ export class CaddyGatewayProvider implements GatewayProvider {
         await this.serializeOperation(() => this.verifyApplicationRouteAbsentUnlocked(owned));
     }
 
+    private frontendHttpsRedirectId(projectRef: string, deploymentId: string): string {
+        return `route-frontend-${projectRef}-${deploymentId}-https-redirect`;
+    }
+
+    private makeFrontendHttpsRedirectRoute(route: FrontendGatewayRoute): CaddyRoute {
+        return {
+            "@id": this.frontendHttpsRedirectId(route.projectRef, route.deploymentId),
+            match: [{
+                host: uniqueStrings(route.hosts.map(normalizeCaddyHost)),
+                path: ["/*"],
+                vars: { "{http.request.scheme}": ["http"] },
+            }],
+            handle: [{
+                handler: "static_response",
+                status_code: 308,
+                headers: { Location: ["https://{http.request.host}{http.request.uri}"] },
+            }],
+            terminal: true,
+        };
+    }
+
     async configureFrontendRoute(route: FrontendGatewayRoute): Promise<void> {
         return this.serializeOperation(async () => {
             await this.hydrateFromDiskIfUninitialized();
             const routeId = `route-frontend-${route.projectRef}-${route.deploymentId}`;
+            const redirectId = this.frontendHttpsRedirectId(route.projectRef, route.deploymentId);
             const routeIds = this.projectRouteIds(route.projectRef);
             const previous = new Map(routeIds.flatMap((id) => {
                 const existing = this.routesById.get(id);
@@ -2591,11 +2613,13 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 ? this.makeStaticFrontendRoute(route)
                 : this.proxyFrontendRoute(route, routeId);
             this.routesById.set(routeId, frontendRoute);
+            this.routesById.set(redirectId, this.makeFrontendHttpsRedirectRoute(route));
             try {
                 await this.persistAndLoad();
             } catch (error: unknown) {
                 if (!preservesGatewayCandidate(error)) {
                     this.routesById.delete(routeId);
+                    this.routesById.delete(redirectId);
                     for (const [id, projectRoute] of previous) this.routesById.set(id, projectRoute);
                 }
                 throw error;
@@ -2618,7 +2642,10 @@ export class CaddyGatewayProvider implements GatewayProvider {
     }
 
     async removeFrontendRoute(projectRef: string, deploymentId: string): Promise<void> {
-        await this.removeRoutes([`route-frontend-${projectRef}-${deploymentId}`]);
+        await this.removeRoutes([
+            `route-frontend-${projectRef}-${deploymentId}`,
+            this.frontendHttpsRedirectId(projectRef, deploymentId),
+        ]);
     }
 
     async readFrontendStaticRoot(projectRef: string, deploymentId: string): Promise<string | null> {

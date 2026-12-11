@@ -1079,6 +1079,50 @@ describe("CaddyGatewayProvider", () => {
         restore();
     });
 
+    test("configureFrontendRoute redirects plaintext HTTP before serving the site", async () => {
+        const calls: Array<{ url: string; method: string; body: any }> = [];
+        const restore = captureFetch(calls);
+        const provider = new CaddyGatewayProvider();
+
+        await provider.configureFrontendRoute({
+            projectRef: "proj123",
+            deploymentId: "0000002d",
+            hosts: ["site.example.com", "WWW.Example.com"],
+            root: "/var/supacloud/frontends/proj123/0000002d/build",
+            mode: "static",
+        });
+
+        const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+        const routes = load?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+        const redirectId = "route-frontend-proj123-0000002d-https-redirect";
+        const siteId = "route-frontend-proj123-0000002d";
+        const redirect = routes.find((route: any) => route["@id"] === redirectId);
+        const site = routes.find((route: any) => route["@id"] === siteId);
+
+        expect(routes.findIndex((route: any) => route["@id"] === redirectId))
+            .toBeLessThan(routes.findIndex((route: any) => route["@id"] === siteId));
+        expect(redirect?.match?.[0]).toEqual({
+            host: ["site.example.com", "www.example.com"],
+            path: ["/*"],
+            vars: { "{http.request.scheme}": ["http"] },
+        });
+        expect(redirect?.handle?.[0]).toMatchObject({
+            handler: "static_response",
+            status_code: 308,
+            headers: { Location: ["https://{http.request.host}{http.request.uri}"] },
+        });
+        expect(redirect?.terminal).toBe(true);
+        expect(site?.match?.[0]?.vars).toBeUndefined();
+
+        await provider.removeFrontendRoute("proj123", "0000002d");
+        const removed = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+        const remaining = removed?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+        expect(remaining.some((route: any) => route["@id"] === redirectId)).toBe(false);
+        expect(remaining.some((route: any) => route["@id"] === siteId)).toBe(false);
+
+        restore();
+    });
+
     test("setupUpstream preserves existing frontend hosts as allowed CORS origins", async () => {
         const calls: Array<{ url: string; method: string; body: any }> = [];
         const restore = captureFetch(calls);
