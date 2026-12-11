@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.43.0...edge-runtime-v0.44.0) (2026-12-11)
+
+
+### Features
+
+* **scheduler:** align the schedule contract with mature job systems ([#3069](https://github.com/vibeunion/supacloud/issues/3069)) ([bb71d63](https://github.com/vibeunion/supacloud/commit/bb71d6341913aa0b12ccfd81c79155ae1bfdbc81))
+
 ## [0.43.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.42.3...edge-runtime-v0.43.0) (2026-12-10)
 
 

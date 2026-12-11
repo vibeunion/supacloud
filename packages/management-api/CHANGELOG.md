@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.155.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.154.1...management-api-v0.155.0) (2026-12-11)
+
+
+### Features
+
+* **scheduler:** align the schedule contract with mature job systems ([#3069](https://github.com/vibeunion/supacloud/issues/3069)) ([bb71d63](https://github.com/vibeunion/supacloud/commit/bb71d6341913aa0b12ccfd81c79155ae1bfdbc81))
+
+
+### Bug Fixes
+
+* **management-api:** decode legacy JSON-string egress policies and guard jsonb param bindings ([#3071](https://github.com/vibeunion/supacloud/issues/3071)) ([edd1ed5](https://github.com/vibeunion/supacloud/commit/edd1ed5b2c774b6851cb72707c5288c777af4ac6))
+* **management-api:** redirect published frontend sites from HTTP to HTTPS ([#3065](https://github.com/vibeunion/supacloud/issues/3065)) ([89761dc](https://github.com/vibeunion/supacloud/commit/89761dcaff6981cf090942a5a555b06d8840b4c1))
+* **management-api:** reject function releases that silently drop active members ([#3056](https://github.com/vibeunion/supacloud/issues/3056)) ([6c2d922](https://github.com/vibeunion/supacloud/commit/6c2d9220284bd59d1275151a1985bfd05c27f084))
+* **scheduler:** give scheduled functions a real execution budget ([#3067](https://github.com/vibeunion/supacloud/issues/3067)) ([d3920a9](https://github.com/vibeunion/supacloud/commit/d3920a96b85ec3f912ef00b6ea0e41ccc8554037))
+
 ## [0.154.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.154.0...management-api-v0.154.1) (2026-12-10)
 
 

@@ -14,6 +14,22 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.138.0](https://github.com/vibeunion/supacloud/compare/cli-v0.137.1...cli-v0.138.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** add ship deploy --dry-run ([#3061](https://github.com/vibeunion/supacloud/issues/3061)) ([5635706](https://github.com/vibeunion/supacloud/commit/56357064a38803739af92501865b7e11f70ffa1f))
+* **cli:** allow opting out of generic migration RLS preflight ([#3054](https://github.com/vibeunion/supacloud/issues/3054)) ([86464e1](https://github.com/vibeunion/supacloud/commit/86464e1fba0dcdce8d00a964300a40293bf22e7b))
+* **cli:** read-only deploy plan in ship preflight + Wrangler-alignment scope ([#3060](https://github.com/vibeunion/supacloud/issues/3060)) ([1ece26e](https://github.com/vibeunion/supacloud/commit/1ece26ebb55d5da0e0f89100664f286bc082f0f6))
+
+
+### Bug Fixes
+
+* **cli:** treat auth-only project API answers as reachable in the deploy smoke check ([#3059](https://github.com/vibeunion/supacloud/issues/3059)) ([d00d80f](https://github.com/vibeunion/supacloud/commit/d00d80f8bf60d2133afa6226b1109905179d6cfa))
+* **management-api:** redirect published frontend sites from HTTP to HTTPS ([#3065](https://github.com/vibeunion/supacloud/issues/3065)) ([89761dc](https://github.com/vibeunion/supacloud/commit/89761dcaff6981cf090942a5a555b06d8840b4c1))
+* **management-api:** reject function releases that silently drop active members ([#3056](https://github.com/vibeunion/supacloud/issues/3056)) ([6c2d922](https://github.com/vibeunion/supacloud/commit/6c2d9220284bd59d1275151a1985bfd05c27f084))
+
 ## [0.137.1](https://github.com/vibeunion/supacloud/compare/cli-v0.137.0...cli-v0.137.1) (2026-12-10)
 
 
