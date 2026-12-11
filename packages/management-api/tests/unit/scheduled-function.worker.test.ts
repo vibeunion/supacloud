@@ -508,9 +508,58 @@ describe("scheduled-function execution budget", () => {
     }
   });
 
-  test("an unreadable background envelope falls back to the transport status", async () => {
+  test("a background envelope without a readable status is a failure, not a silent success", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => new Response("not json", { status: 200 })) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({}, { timeout_seconds: 300 }),
+      );
+
+      expect(result).toEqual({ ok: false, error: "SCHEDULE_BACKGROUND_ENVELOPE_INVALID" });
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a large background envelope still reports the function status, not the envelope's 200", async () => {
+    const originalFetch = globalThis.fetch;
+    const oversizedBody = "x".repeat(2 * 1_024 * 1_024);
+    globalThis.fetch = (async () => Response.json({
+      status: 500,
+      headers: {},
+      bodyText: oversizedBody,
+      logs: [],
+    })) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({}, { timeout_seconds: 300 }),
+      );
+
+      expect(result).toEqual({ ok: false, status: 500 });
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a large successful background envelope is a success", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Response.json({
+      status: 200,
+      headers: {},
+      bodyText: "x".repeat(2 * 1_024 * 1_024),
+      logs: [],
+    })) as typeof fetch;
     const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
       service_role_key: "private-service-role-sentinel",
     } as never);

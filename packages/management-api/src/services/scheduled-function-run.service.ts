@@ -98,6 +98,14 @@ export async function enqueueScheduledFunctionRun(
         : overlapPolicy === "buffer_one"
           ? 2
           : null;
+      if (inFlightLimit !== null) {
+        // READ COMMITTED does not make the count above serializable: two enqueuers
+        // can both read a count under the limit and insert different occurrences.
+        // A transaction-scoped advisory lock on the schedule serializes them.
+        await transaction`
+          SELECT pg_advisory_xact_lock(hashtext(${`scheduled-run:${input.ref}:${input.scheduleId}`}))
+        `;
+      }
 
       const rows = inFlightLimit === null
         ? await transaction`
