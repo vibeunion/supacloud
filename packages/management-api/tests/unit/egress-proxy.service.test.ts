@@ -12,9 +12,11 @@ import { EgressPolicyError, EgressProxyService } from "../../src/services/egress
 function createMockEgressDb(initialPolicy?: Record<string, unknown>) {
   let storedPolicy: unknown = initialPolicy ?? null;
   const audits: Array<Record<string, unknown>> = [];
+  const queries: string[] = [];
 
   const db = (async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const query = strings.join("?").replaceAll(/\s+/g, " ").trim();
+    queries.push(query);
     if (query.includes("FROM project_egress_policies")) {
       return storedPolicy ? [{ policy: storedPolicy }] : [];
     }
@@ -44,7 +46,7 @@ function createMockEgressDb(initialPolicy?: Record<string, unknown>) {
     return [];
   }) as unknown as SQL;
 
-  return { db, audits };
+  return { db, audits, queries };
 }
 
 describe("Project Egress Policy & Unified Outbound Proxy", () => {
@@ -75,6 +77,26 @@ describe("Project Egress Policy & Unified Outbound Proxy", () => {
     expect(evaluateEgressTarget("https://admin.stripe.com/v1", "fdw", policy).allowed).toBe(false);
     expect(evaluateEgressTarget("http://api.stripe.com/v1", "fdw", policy).allowed).toBe(false);
     expect(evaluateEgressTarget("https://evil.example.com/hook", "webhook", policy).allowed).toBe(false);
+  });
+
+  test("upsertPolicy binds the policy as JSON text so the column stores an object, not a JSON string", async () => {
+    const { db, queries } = createMockEgressDb();
+    const proxy = new EgressProxyService({ db });
+
+    const written = await proxy.upsertPolicy("proj_json", {
+      mode: "allowlist",
+      allowed_domains: ["api.example.com"],
+      allowed_ports: [443, 9000],
+      allow_private_addresses: true,
+    });
+
+    const insert = queries.find((q) => q.startsWith("INSERT INTO project_egress_policies"));
+    expect(insert).toContain("::text::jsonb");
+    expect(insert).not.toMatch(/\?(?<!::text)::jsonb/);
+
+    proxy.invalidatePolicyCache("proj_json");
+    expect(await proxy.getPolicy("proj_json")).toEqual(written);
+    expect((await proxy.getPolicy("proj_json")).allowed_ports).toEqual([443, 9000]);
   });
 
   test("EgressProxyService enforces policy, DNS-resolved IP check, concurrency, and records audit logs", async () => {

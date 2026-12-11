@@ -395,7 +395,7 @@ export class StorageRLS {
     await this.withBucketRLS(ref, token, async (tx) => {
       const updated = await tx`
         UPDATE storage.buckets
-        SET lifecycle_rules = ${JSON.stringify(rules)}::jsonb, updated_at = now()
+        SET lifecycle_rules = ${JSON.stringify(rules)}::text::jsonb, updated_at = now()
         WHERE id = ${bucketId}
         RETURNING id
       `;

@@ -582,10 +582,10 @@ export class ComplianceLifecycleService {
           storage_prefixes: input.storage_prefixes ?? [],
           search_collections: input.search_collections ?? [],
           scrub_notifications: Boolean(input.scrub_notifications),
-        })}::jsonb,
+        })}::text::jsonb,
         ${dryRun},
         'completed',
-        ${JSON.stringify(summary)}::jsonb,
+        ${JSON.stringify(summary)}::text::jsonb,
         NOW()
       )
       RETURNING *

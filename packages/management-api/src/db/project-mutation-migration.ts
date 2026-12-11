@@ -193,7 +193,7 @@ async function recordMigration(
 ): Promise<void> {
   await transaction`
     INSERT INTO public.platform_schema_migrations (migration_key, details)
-    VALUES (${migrationKey}, ${JSON.stringify(details)}::jsonb)
+    VALUES (${migrationKey}, ${JSON.stringify(details)}::text::jsonb)
   `;
 }
 

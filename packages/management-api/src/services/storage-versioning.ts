@@ -239,7 +239,7 @@ export async function setLifecycleConfiguration(ref: string, bucketId: string, v
   const db = getProjectDb(dbName);
   const updated = await db`
     UPDATE storage.buckets
-    SET lifecycle_rules = ${JSON.stringify(rules)}::jsonb, updated_at = now()
+    SET lifecycle_rules = ${JSON.stringify(rules)}::text::jsonb, updated_at = now()
     WHERE id = ${bucketId}
     RETURNING id
   `;

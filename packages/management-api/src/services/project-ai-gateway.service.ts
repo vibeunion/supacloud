@@ -1129,7 +1129,7 @@ export class ProjectAiGatewayService {
           )
           VALUES (
             ${randomUUID()}, ${projectRef}, ${model}, ${promptKeyText},
-            ${JSON.stringify(promptVector)}::jsonb, ${JSON.stringify(normalizedJson)}::jsonb,
+            ${JSON.stringify(promptVector)}::text::jsonb, ${JSON.stringify(normalizedJson)}::text::jsonb,
             ${expiresAt}::timestamptz
           )
         `.catch(() => undefined);
@@ -1391,7 +1391,7 @@ export class ProjectAiGatewayService {
       )
       VALUES (
         ${projectRef}, ${name}, ${nextVersion}, ${input.description ?? null}, ${input.template},
-        ${input.system_prompt ?? null}, ${input.model_override ?? null}, ${JSON.stringify(variables)}::jsonb,
+        ${input.system_prompt ?? null}, ${input.model_override ?? null}, ${JSON.stringify(variables)}::text::jsonb,
         ${rollout}, ${input.canary_template ?? null}, NOW()
       )
       ON CONFLICT (project_ref, name)
@@ -1416,7 +1416,7 @@ export class ProjectAiGatewayService {
       VALUES (
         ${randomUUID()}, ${projectRef}, ${name}, ${nextVersion}, ${input.description ?? null},
         ${input.template}, ${input.system_prompt ?? null}, ${input.model_override ?? null},
-        ${JSON.stringify(variables)}::jsonb, ${rollout}, ${input.canary_template ?? null}
+        ${JSON.stringify(variables)}::text::jsonb, ${rollout}, ${input.canary_template ?? null}
       )
     `;
 
