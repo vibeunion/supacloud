@@ -157,6 +157,9 @@ const RATE_LIMIT_WINDOW_MS: Record<keyof RateLimitConfig, number> = {
 const SECURITY_RATE_LIMIT_ROUTE_PREFIX = "route-security-project-";
 const SECURITY_AUTH_PATHS = ["/auth/v1/token", "/auth/v1/token/", "/auth/v1/signup", "/auth/v1/signup/"];
 const SECURITY_API_PATHS = ["/api/v1", "/api/v1/*"];
+// Same prefix as the project ACME route. `*` is Caddy's path wildcard, so this
+// matches `/.well-known/acme-challenge` and `/.well-known/acme-challenge/<token>`.
+const ACME_HTTP01_CHALLENGE_PATH = "/.well-known/acme-challenge*";
 const SECURITY_PASSWORD_MATCHERS: CaddyMatcher[] = [{
     method: ["POST"],
     path: ["/auth/v1/token", "/auth/v1/token/"],
@@ -227,6 +230,12 @@ export interface FrontendGatewayRoute {
     cacheMode?: DeliveryCacheMode;
     cacheTtlSeconds?: number;
     cacheStaleWhileRevalidateSeconds?: number;
+    /**
+     * Plaintext HTTP for this published site.
+     * Omitted and `true` publish the HTTP-to-HTTPS redirect.
+     * `false` leaves the site on HTTP and removes a redirect that was already published.
+     */
+    httpsRedirect?: boolean;
 }
 
 interface CaddyGatewayFileOperations {
@@ -2227,7 +2236,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     path: [`/mcp/app/projects/${projectRef}`, `/.well-known/oauth-protected-resource/mcp/app/projects/${projectRef}`],
                     upstream: `${hostIp}:${config.port}`, projectRef, corsOrigins,
                 }),
-                this.makeRoute({ id: caddyRouteId(projectRef, "acme"), hosts: [...hosts, ...studioHosts], path: "/.well-known/acme-challenge*", upstream: `${hostIp}:${config.port}`, projectRef, corsOrigins }),
+                this.makeRoute({ id: caddyRouteId(projectRef, "acme"), hosts: [...hosts, ...studioHosts], path: ACME_HTTP01_CHALLENGE_PATH, upstream: `${hostIp}:${config.port}`, projectRef, corsOrigins }),
                 this.makeRoute({ id: caddyRouteId(projectRef, "studio"), hosts: studioHosts, path: "/*", upstream: `${hostIp}:${config.port}`, projectRef, headers: ["x-supacloud-ui-host:studio"], corsOrigins, encodeMigrationInventory: true }),
             ];
 
@@ -2564,6 +2573,11 @@ export class CaddyGatewayProvider implements GatewayProvider {
             match: [{
                 host: uniqueStrings(route.hosts.map(normalizeCaddyHost)),
                 path: ["/*"],
+                // The project ACME route uses this path, but only on API and studio
+                // hosts. It sorts ahead of `/*` because the path is longer, so a
+                // frontend host never reaches it. Exclude the challenge here or this
+                // terminal HTTP redirect swallows HTTP-01.
+                not: [{ path: [ACME_HTTP01_CHALLENGE_PATH] }],
                 vars: { "{http.request.scheme}": ["http"] },
             }],
             handle: [{
@@ -2613,7 +2627,8 @@ export class CaddyGatewayProvider implements GatewayProvider {
                 ? this.makeStaticFrontendRoute(route)
                 : this.proxyFrontendRoute(route, routeId);
             this.routesById.set(routeId, frontendRoute);
-            this.routesById.set(redirectId, this.makeFrontendHttpsRedirectRoute(route));
+            if (route.httpsRedirect === false) this.routesById.delete(redirectId);
+            else this.routesById.set(redirectId, this.makeFrontendHttpsRedirectRoute(route));
             try {
                 await this.persistAndLoad();
             } catch (error: unknown) {

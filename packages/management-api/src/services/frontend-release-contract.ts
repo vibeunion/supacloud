@@ -136,6 +136,7 @@ export interface FrontendReleaseGateway {
     root: string;
     mode: "static";
     releaseId?: string;
+    httpsRedirect?: boolean;
   }): Promise<void>;
   removeFrontendRoute(projectRef: string, deploymentId: string): Promise<void>;
   readFrontendStaticRoot(projectRef: string, deploymentId: string): Promise<string | null>;
