@@ -32,7 +32,7 @@ describe("Edge Runtime auth material invalidation", () => {
   test("preheats an explicitly requested inactive function version", () => {
     const endpoint = source.slice(
       source.indexOf('.post("/preheat/:ref/:slug"'),
-      source.indexOf('.post("/internal/background/:ref/:functionName/*"'),
+      source.indexOf('.all("/internal/background/:ref/:functionName/*"'),
     );
     expect(endpoint).toContain('headers.get("x-supacloud-function-version")');
     expect(endpoint).toContain("requestedVersion,");
@@ -134,11 +134,11 @@ describe("Edge Runtime auth material invalidation", () => {
 
   test("background routes envelope function resolution failures", () => {
     const wildcardRoute = source.slice(
-      source.indexOf('.post("/internal/background/:ref/:functionName/*"'),
-      source.indexOf('.post("/internal/background/:ref/:functionName"'),
+      source.indexOf('.all("/internal/background/:ref/:functionName/*"'),
+      source.indexOf('.all("/internal/background/:ref/:functionName"'),
     );
     const exactRoute = source.slice(
-      source.indexOf('.post("/internal/background/:ref/:functionName"'),
+      source.indexOf('.all("/internal/background/:ref/:functionName"'),
       source.indexOf('.post("/internal/background/cancel/:taskId"'),
     );
 
@@ -156,10 +156,10 @@ describe("Edge Runtime auth material invalidation", () => {
   test("only trusted background routes can resolve queued legacy-zero versions", () => {
     const preheatSource = source.slice(
       source.indexOf('.post("/preheat/:ref/:slug"'),
-      source.indexOf('.post("/internal/background/:ref/:functionName/*"'),
+      source.indexOf('.all("/internal/background/:ref/:functionName/*"'),
     );
     const backgroundSource = source.slice(
-      source.indexOf('.post("/internal/background/:ref/:functionName/*"'),
+      source.indexOf('.all("/internal/background/:ref/:functionName/*"'),
       source.indexOf('.post("/internal/background/cancel/:taskId"'),
     );
 

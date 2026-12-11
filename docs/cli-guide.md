@@ -394,8 +394,10 @@ explicit empty array removes every managed schedule, while omitting the field
 leaves schedules unmanaged. Schedules are applied after the atomic Function
 release, and preflight validates the same five-field cron rules as the schedule
 API before any write. `ship preflight` remains read-only and reports the
-normalized plan. Omit these fields to keep conventional `supabase/` discovery
-and per-function deployment.
+normalized plan. The schedule contract itself (budgets, overlap, retry, misfire
+and the run ledger) is documented in
+[`scheduled-functions.md`](scheduled-functions.md). Omit these fields to keep
+conventional `supabase/` discovery and per-function deployment.
 
 For backends whose migration history intentionally manages RLS later, the
 generic scan can be disabled explicitly:

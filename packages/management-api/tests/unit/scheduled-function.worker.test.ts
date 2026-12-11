@@ -9,7 +9,10 @@ import { projectRepository } from "../../src/repositories/project.repository";
 import {
   isScheduledFunctionConfig,
   MAX_SCHEDULE_BODY_BYTES,
+  MAX_SCHEDULE_MAX_ATTEMPTS,
   MAX_SCHEDULE_TIMEOUT_SECONDS,
+  normalizeOverlapPolicy,
+  normalizeScheduleMaxAttempts,
   normalizeScheduleTimeoutSeconds,
 } from "../../src/utils/scheduled-function-config";
 import { nextScheduledFunctionRunAt } from "../../src/utils/scheduled-function-cron";
@@ -505,9 +508,58 @@ describe("scheduled-function execution budget", () => {
     }
   });
 
-  test("an unreadable background envelope falls back to the transport status", async () => {
+  test("a background envelope without a readable status is a failure, not a silent success", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () => new Response("not json", { status: 200 })) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({}, { timeout_seconds: 300 }),
+      );
+
+      expect(result).toEqual({ ok: false, error: "SCHEDULE_BACKGROUND_ENVELOPE_INVALID" });
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a large background envelope still reports the function status, not the envelope's 200", async () => {
+    const originalFetch = globalThis.fetch;
+    const oversizedBody = "x".repeat(2 * 1_024 * 1_024);
+    globalThis.fetch = (async () => Response.json({
+      status: 500,
+      headers: {},
+      bodyText: oversizedBody,
+      logs: [],
+    })) as typeof fetch;
+    const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
+      service_role_key: "private-service-role-sentinel",
+    } as never);
+    try {
+      const result = await scheduledFunctionWorker.triggerOnce(
+        "proj_a",
+        scheduleConfig({}, { timeout_seconds: 300 }),
+      );
+
+      expect(result).toEqual({ ok: false, status: 500 });
+    } finally {
+      findByRef.mockRestore();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a large successful background envelope is a success", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => Response.json({
+      status: 200,
+      headers: {},
+      bodyText: "x".repeat(2 * 1_024 * 1_024),
+      logs: [],
+    })) as typeof fetch;
     const findByRef = spyOn(projectRepository, "findByRef").mockResolvedValue({
       service_role_key: "private-service-role-sentinel",
     } as never);
@@ -537,5 +589,24 @@ describe("scheduled-function execution budget", () => {
     const schedule = scheduleConfig({}, { timeout_seconds: MAX_SCHEDULE_TIMEOUT_SECONDS + 1 });
     expect(isScheduledFunctionConfig(schedule)).toBe(false);
     expect(isScheduledFunctionConfig(scheduleConfig({}, { timeout_seconds: 300 }))).toBe(true);
+  });
+});
+
+describe("scheduled-function retry and overlap contract", () => {
+  test("overlap policy falls back to the backlog-free default on unknown values", () => {
+    expect(normalizeOverlapPolicy("skip")).toBe("skip");
+    expect(normalizeOverlapPolicy("buffer_one")).toBe("buffer_one");
+    expect(normalizeOverlapPolicy("allow")).toBe("allow");
+    expect(normalizeOverlapPolicy(undefined)).toBe("allow");
+    expect(normalizeOverlapPolicy("buffer_all")).toBe("allow");
+  });
+
+  test("per-schedule retry budget is normalized and bounded", () => {
+    expect(normalizeScheduleMaxAttempts(undefined)).toBe(3);
+    expect(normalizeScheduleMaxAttempts(1)).toBe(1);
+    expect(normalizeScheduleMaxAttempts(MAX_SCHEDULE_MAX_ATTEMPTS)).toBe(MAX_SCHEDULE_MAX_ATTEMPTS);
+    expect(normalizeScheduleMaxAttempts(0)).toBe(3);
+    expect(normalizeScheduleMaxAttempts(MAX_SCHEDULE_MAX_ATTEMPTS + 1)).toBe(3);
+    expect(normalizeScheduleMaxAttempts(2.5)).toBe(3);
   });
 });

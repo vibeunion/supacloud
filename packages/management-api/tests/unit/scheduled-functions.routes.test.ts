@@ -503,6 +503,89 @@ describe("scheduledFunctionRoutes", () => {
     expect(createSchedule).not.toHaveBeenCalled();
   });
 
+  test("GET exposes the execution budget, overlap policy and retry budget", async () => {
+    findByRef.mockResolvedValue({
+      ref: "proj_1",
+      config: { scheduled_functions: [storedSchedule()] },
+    } as never);
+
+    const res = await request(`/v1/projects/proj_1/scheduled-functions/${SCHEDULE_ID}`);
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).schedule).toMatchObject({
+      timeout_seconds: 60,
+      overlap_policy: "allow",
+      max_attempts: 3,
+    });
+  });
+
+  test("POST stores the declared overlap policy and retry budget", async () => {
+    const res = await request("/v1/projects/proj_1/scheduled-functions", {
+      method: "POST",
+      body: JSON.stringify({
+        request_id: REQUEST_ID,
+        name: "Queue drainer",
+        slug: "worker",
+        cron: "* * * * *",
+        method: "POST",
+        timeout_seconds: 300,
+        overlap_policy: "buffer_one",
+        max_attempts: 5,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const created = createSchedule.mock.calls.at(-1)?.[0] as {
+      schedule: { overlap_policy?: string; max_attempts?: number };
+    };
+    expect(created.schedule).toMatchObject({ overlap_policy: "buffer_one", max_attempts: 5 });
+    expect(await res.json()).toMatchObject({
+      schedule: { overlap_policy: "buffer_one", max_attempts: 5 },
+    });
+  });
+
+  test("POST rejects an unknown overlap policy before repository access", async () => {
+    const res = await request("/v1/projects/proj_1/scheduled-functions", {
+      method: "POST",
+      body: JSON.stringify({
+        request_id: REQUEST_ID,
+        name: "Overlap",
+        slug: "worker",
+        cron: "* * * * *",
+        method: "POST",
+        overlap_policy: "buffer_all",
+      }),
+    });
+
+    expect(res.status).toBe(422);
+    expect(findByRef).not.toHaveBeenCalled();
+    expect(createSchedule).not.toHaveBeenCalled();
+  });
+
+  test("PATCH rejects a retry budget outside the supported range before mutation", async () => {
+    const res = await request(`/v1/projects/proj_1/scheduled-functions/${SCHEDULE_ID}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        request_id: REQUEST_ID,
+        expected_updated_at: UPDATED_AT,
+        max_attempts: 11,
+      }),
+    });
+
+    expect(res.status).toBe(422);
+    expect(updateSchedule).not.toHaveBeenCalled();
+  });
+
+  test("POST run redrive rejects a malformed run ID before repository access", async () => {
+    const res = await request(
+      `/v1/projects/proj_1/scheduled-functions/${SCHEDULE_ID}/runs/not-a-uuid/redrive`,
+      { method: "POST" },
+    );
+
+    expect(res.status).toBe(400);
+    expect(findByRef).not.toHaveBeenCalled();
+  });
+
   test("DELETE removes schedule", async () => {
     deleteSchedule.mockResolvedValue({ kind: "deleted", deletedUpdatedAt: UPDATED_AT });
 

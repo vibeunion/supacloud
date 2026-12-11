@@ -87,6 +87,17 @@ The budget also selects the execution lane:
 | `<= 60s` | foreground pool, `/functions/v1/:slug` | `EDGE_FUNCTION_TIMEOUT_MS` (60s default) |
 | `> 60s` | background pool, internal `/internal/background/:ref/:slug` | `EDGE_BACKGROUND_FUNCTION_TIMEOUT_MS` (300s default) |
 
+The internal background route accepts the schedule's method, so a `GET`
+schedule with a long budget is dispatched the same way a `POST` one is. The
+background lane answers with an execution envelope whose transport status is
+always `200`; the scheduler records the envelope's own `status`, and an envelope
+with no readable status is recorded as a failure so an unread response can never
+become a false success.
+
+The schedule contract itself — occurrence identity, overlap policy, retry
+budget, misfire handling, backfill and DLQ redrive — is documented in
+[`scheduled-functions.md`](scheduled-functions.md).
+
 Keeping the scheduler's abort later than the runtime's is deliberate: the
 runtime should be the one that ends a runaway invocation, with a status the
 ledger can retry, instead of the scheduler dropping a connection to work that

@@ -428,6 +428,37 @@ afterAll(async () => {
   if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true });
 });
 
+describe("Edge Runtime background dispatch", () => {
+  test("dispatches a background invocation with a non-POST method", async () => {
+    const slug = "background_method";
+    await writeFile(
+      join(projectRoot, `${slug}.ts`),
+      "export default (req) => new Response(req.method);\n",
+    );
+
+    const response = await fetch(`${edgeBaseUrl}/internal/background/${PROJECT_REF}/${slug}`, {
+      method: "GET",
+      headers: { "x-supacloud-internal-auth": `Bearer ${INTERNAL_TOKEN}` },
+    });
+
+    // The dispatch route answers with the execution envelope, so a GET reaches
+    // the function instead of the route returning 404. The function body itself
+    // is covered by the foreground/background fixture tests.
+    expect(response.status).toBe(200);
+    const envelope = await response.json() as BackgroundEnvelope;
+    expect(typeof envelope.status).toBe("number");
+    expect(envelope).toHaveProperty("bodyText");
+    expect(envelope).toHaveProperty("logs");
+  });
+
+  test("requires internal auth on a non-POST background dispatch", async () => {
+    const response = await fetch(`${edgeBaseUrl}/internal/background/${PROJECT_REF}/background_method`, {
+      method: "GET",
+    });
+    expect(response.status).toBe(401);
+  });
+});
+
 describe("Edge Runtime function config boundary", () => {
   test("advertises project release capability and fails closed on corrupt project authority", async () => {
     const capability = await fetch(`${edgeBaseUrl}/internal/runtime-activation-epoch`, {
