@@ -90,6 +90,8 @@ describe("CLI execution policy", () => {
     test("treats one-command deploy as a protected write and dry run as read-only", () => {
         expect(executionMode("deploy", "deploy", {})).toBe("write");
         expect(executionMode("deploy", "deploy", { dry_run: true })).toBe("read");
+        expect(executionMode("ship", "deploy", {})).toBe("write");
+        expect(executionMode("ship", "deploy", { dry_run: true })).toBe("read");
         expect(() => authorizeExecution("deploy", { ref: "prod-ref" }, {
             context: context(),
         })).toThrow("--confirm-production prod-ref");

@@ -417,6 +417,35 @@ application delivery configuration; the CLI will not silently omit them.
 Historical `deploy-manifest.json` files are not reused as deployment scopes.
 Explicit `--assets_only` leaves them and all Functions/schedules untouched.
 
+### `ship` deploy semantics
+
+`ship` separates planning from publication:
+
+```bash
+supacloud ship preflight --ref <ref> --format json
+supacloud ship deploy --dry-run --ref <ref> --format json
+supacloud ship deploy --ref <ref>
+```
+
+- `ship preflight` and `ship deploy --dry-run` are read-only: they run the
+  hosted-compatibility plan and make no remote writes. `--dry-run` is accepted
+  on `ship deploy` as the Wrangler-compatible spelling.
+- `ship deploy` performs the migration push, immutable Function staging,
+  atomic Function release, schedule convergence and frontend release.
+- `deploy --dry_run` remains removed; use `ship deploy --dry-run` for the
+  one-command deploy plan.
+
+The current immutable/publish split is:
+
+| Layer | Immutable upload | Publish / activate |
+| --- | --- | --- |
+| Edge Functions | `edge_functions stage`, `deploy_manifest --atomic` | `edge_functions activate` |
+| Frontend | release archive upload | release activation |
+| Migrations | `database push_migrations` | applied in order |
+
+Per-file frontend asset upload is not part of this CLI contract yet; it is
+tracked as a separate platform design change.
+
 Production profiles retain the standard explicit confirmation gate:
 
 ```bash
