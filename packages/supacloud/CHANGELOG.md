@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.8](https://github.com/vibeunion/supacloud/compare/supacloud-v0.21.7...supacloud-v0.21.8) (2026-12-11)
+
+
+### Bug Fixes
+
+* **supacloud:** sync published CLI dependencies ([#3079](https://github.com/vibeunion/supacloud/issues/3079)) ([26b3ff6](https://github.com/vibeunion/supacloud/commit/26b3ff6c711cc95948d43087b0cdf829a73a13f9))
+
 ## [0.21.7](https://github.com/vibeunion/supacloud/compare/supacloud-v0.21.6...supacloud-v0.21.7) (2026-12-11)
 
 
