@@ -48,6 +48,7 @@ import {
   startManualScheduledFunctionRun,
   type ClaimedScheduledRun,
 } from "../services/scheduled-function-run.service";
+import { scheduledRunAlertsService } from "../services/scheduled-run-alerts.service";
 import {
   advanceScheduledJob,
   backfillScheduledJobs,
@@ -425,6 +426,15 @@ class ScheduledFunctionWorker {
       await this.ensureProjection();
       const now = new Date();
       await reclaimExpiredScheduledFunctionRuns(now);
+      // A schedule that stops advancing never produces a run, so it can only be
+      // noticed from the projection. Never let this check break the tick.
+      try {
+        await scheduledRunAlertsService.sweepStalledSchedules(now);
+      } catch (error) {
+        logger.warn("[scheduled-functions] stalled schedule sweep failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       const scheduledFor = scheduledRunMinute(now);
       const directFallback: Array<DueSchedule & { scheduledFor: Date }> = [];
 
