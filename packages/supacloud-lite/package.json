@@ -65,7 +65,7 @@
     "typecheck": "bun check --no-script -p tsconfig.json"
   },
   "dependencies": {
-    "@electric-sql/pglite": "0.6.1",
+    "@electric-sql/pglite": "0.6.2",
     "@electric-sql/pglite-pg_textsearch": "0.1.1",
     "@electric-sql/pglite-pg_textsearch-v18": "npm:@electric-sql/pglite-pg_textsearch@0.0.18",
     "@electric-sql/pglite-pgmq": "0.1.1",
