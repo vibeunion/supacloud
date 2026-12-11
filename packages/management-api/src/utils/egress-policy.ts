@@ -137,11 +137,30 @@ function normalizePorts(value: unknown): number[] {
   return unique.size > 0 ? [...unique] : [...DEFAULT_PROJECT_EGRESS_POLICY.allowed_ports];
 }
 
+/**
+ * Older Management API builds bound the serialized policy text to a jsonb
+ * parameter, so the column holds a JSON *string* rather than a JSON object.
+ * Decode that shape once so an existing row keeps working across a restart
+ * instead of silently falling back to the defaults.
+ */
+function decodeSerializedPolicy(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return undefined;
+  try {
+    const decoded: unknown = JSON.parse(trimmed);
+    return decoded && typeof decoded === "object" && !Array.isArray(decoded) ? decoded : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function normalizeProjectEgressPolicy(raw: unknown): ProjectEgressPolicy {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  const decoded = decodeSerializedPolicy(raw);
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
     return { ...DEFAULT_PROJECT_EGRESS_POLICY, channel_overrides: {} };
   }
-  const obj = raw as Record<string, unknown>;
+  const obj = decoded as Record<string, unknown>;
   const mode = obj["mode"] === "allowlist" ? "allowlist" : "denylist_private_only";
   const rawOverrides = obj["channel_overrides"];
   const overridesRaw = rawOverrides && typeof rawOverrides === "object" && !Array.isArray(rawOverrides)

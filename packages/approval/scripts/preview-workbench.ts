@@ -41,6 +41,7 @@ const definition = {
   schemaVersion: 1,
   steps: [{ key: 'review',mode: 'all',approvers: ['reviewer'],timeoutSeconds: 86400 }],
 };
+// jsonb-param-ok: psql literal, not a driver-bound parameter
 await sql(`SET ROLE supacloud_approval_publisher;
   SELECT approval.publish(${literal(tenant)},'publisher',${literal(crypto.randomUUID())},'report-review',1,${literal(JSON.stringify(definition))}::jsonb);`);
 if (operations) await sql(`SET ROLE supacloud_approval_publisher;
