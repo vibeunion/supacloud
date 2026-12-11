@@ -9,7 +9,7 @@ import {
 } from "../../src/utils/egress-policy";
 import { EgressPolicyError, EgressProxyService } from "../../src/services/egress-proxy.service";
 
-function createMockEgressDb(initialPolicy?: Record<string, unknown>) {
+function createMockEgressDb(initialPolicy?: unknown) {
   let storedPolicy: unknown = initialPolicy ?? null;
   const audits: Array<Record<string, unknown>> = [];
   const queries: string[] = [];
@@ -77,6 +77,42 @@ describe("Project Egress Policy & Unified Outbound Proxy", () => {
     expect(evaluateEgressTarget("https://admin.stripe.com/v1", "fdw", policy).allowed).toBe(false);
     expect(evaluateEgressTarget("http://api.stripe.com/v1", "fdw", policy).allowed).toBe(false);
     expect(evaluateEgressTarget("https://evil.example.com/hook", "webhook", policy).allowed).toBe(false);
+  });
+
+  test("normalizeProjectEgressPolicy decodes a policy stored as a JSON string", () => {
+    const stored = JSON.stringify({
+      mode: "allowlist",
+      allowed_domains: ["api.example.com"],
+      allowed_ports: [443, 9000],
+      allow_private_addresses: true,
+    });
+
+    const policy = normalizeProjectEgressPolicy(stored);
+    expect(policy.mode).toBe("allowlist");
+    expect(policy.allowed_domains).toEqual(["api.example.com"]);
+    expect(policy.allowed_ports).toEqual([443, 9000]);
+    expect(policy.allow_private_addresses).toBe(true);
+    expect(policy.timeout_ms).toBe(DEFAULT_PROJECT_EGRESS_POLICY.timeout_ms);
+
+    const defaults = { ...DEFAULT_PROJECT_EGRESS_POLICY, channel_overrides: {} };
+    expect(normalizeProjectEgressPolicy("{not json")).toEqual(defaults);
+    expect(normalizeProjectEgressPolicy("[1,2]")).toEqual(defaults);
+    expect(normalizeProjectEgressPolicy("\"scalar\"")).toEqual(defaults);
+  });
+
+  test("getPolicy repairs a legacy JSON-string row instead of returning the defaults", async () => {
+    const { db } = createMockEgressDb(JSON.stringify({
+      mode: "allowlist",
+      allowed_domains: ["api.example.com"],
+      allowed_ports: [8443],
+      allow_private_addresses: true,
+    }));
+    const proxy = new EgressProxyService({ db });
+
+    const policy = await proxy.getPolicy("proj_legacy");
+    expect(policy.mode).toBe("allowlist");
+    expect(policy.allowed_ports).toEqual([8443]);
+    expect(evaluateEgressTarget("https://api.example.com:8443/v1", "webhook", policy).allowed).toBe(true);
   });
 
   test("upsertPolicy binds the policy as JSON text so the column stores an object, not a JSON string", async () => {
