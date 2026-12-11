@@ -1,6 +1,8 @@
 import { sql } from "../db";
 import { logger } from "../utils/logger";
 import type { ScheduledOverlapPolicy } from "../utils/scheduled-function-config";
+import { classifyScheduledRunError, type ScheduledRunErrorClass } from "../utils/scheduled-run-error";
+import { reportScheduledRunDeadLetter } from "./scheduled-run-alerts.service";
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_SECONDS = [60, 300, 1_800] as const;
@@ -57,6 +59,7 @@ export interface ScheduledRunRecord {
   max_attempts: number;
   http_status: number | null;
   error: string | null;
+  error_class: ScheduledRunErrorClass | null;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -379,7 +382,7 @@ export async function redriveScheduledFunctionRun(input: {
     const rows = await db`
       UPDATE scheduled_function_runs
       SET status = 'pending', attempt = 0, next_attempt_at = NOW(),
-          http_status = NULL, error = NULL, finished_at = NULL,
+          http_status = NULL, error = NULL, error_class = NULL, finished_at = NULL,
           locked_at = NULL, locked_by = NULL, lease_until = NULL, updated_at = NOW()
       WHERE id = ${input.runId}
         AND project_ref = ${input.ref}
@@ -404,7 +407,7 @@ export async function completeScheduledFunctionRun(
   try {
     await sql`
       UPDATE scheduled_function_runs
-      SET status = 'succeeded', http_status = ${httpStatus}, error = NULL,
+      SET status = 'succeeded', http_status = ${httpStatus}, error = NULL, error_class = NULL,
           finished_at = NOW(), locked_at = NULL, locked_by = NULL, lease_until = NULL, updated_at = NOW()
       WHERE id = ${run.id} AND status = 'running'
     `;
@@ -440,13 +443,26 @@ export async function failScheduledFunctionRun(
   input: { httpStatus?: number | null; error: unknown },
 ): Promise<"retry_scheduled" | "dead_lettered"> {
   const error = boundedScheduledRunError(input.error);
+  const httpStatus = input.httpStatus ?? null;
+  const errorClass = classifyScheduledRunError({ httpStatus, error });
   if (run.attempt >= run.maxAttempts) {
-    await updateFailedRun(run, "dead_lettered", input.httpStatus ?? null, error, null);
+    await updateFailedRun(run, "dead_lettered", httpStatus, error, null, errorClass);
+    // Reporting never throws and never owns the ledger: the run row below is the
+    // source of truth, this only forwards it to the project's error groups.
+    await reportScheduledRunDeadLetter({
+      runId: run.id,
+      projectRef: run.projectRef,
+      scheduleId: run.scheduleId,
+      scheduleName: run.scheduleName,
+      attempt: run.attempt,
+      httpStatus,
+      error,
+    });
     return "dead_lettered";
   }
   const delaySeconds = nextScheduledRetryDelaySeconds(run.attempt);
   const nextAttemptAt = new Date(Date.now() + delaySeconds * 1_000);
-  await updateFailedRun(run, "retry_scheduled", input.httpStatus ?? null, error, nextAttemptAt);
+  await updateFailedRun(run, "retry_scheduled", httpStatus, error, nextAttemptAt, errorClass);
   return "retry_scheduled";
 }
 
@@ -456,11 +472,13 @@ async function updateFailedRun(
   httpStatus: number | null,
   error: string,
   nextAttemptAt: Date | null,
+  errorClass: ScheduledRunErrorClass,
 ): Promise<void> {
   try {
     await sql`
       UPDATE scheduled_function_runs
       SET status = ${status}, http_status = ${httpStatus}, error = ${error},
+          error_class = ${errorClass},
           next_attempt_at = ${nextAttemptAt ?? new Date()},
           finished_at = ${status === "dead_lettered" ? new Date() : null},
           locked_at = NULL, locked_by = NULL, lease_until = NULL, updated_at = NOW()
@@ -482,7 +500,7 @@ export async function listScheduledFunctionRuns(
   const bounded = Math.max(1, Math.min(100, Math.trunc(limit)));
   return await sql`
     SELECT id, project_ref, schedule_id, schedule_name, scheduled_for,
-           status, attempt, max_attempts, http_status, error,
+           status, attempt, max_attempts, http_status, error, error_class,
            started_at, finished_at, created_at
     FROM scheduled_function_runs
     WHERE project_ref = ${ref} AND schedule_id = ${scheduleId}
