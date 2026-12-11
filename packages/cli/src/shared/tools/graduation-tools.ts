@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -7,10 +8,166 @@ import { registerTool, type ToolInvocation, type ToolResult, type ToolServer } f
 import type { HttpTransport } from "../transports/http";
 import {
     buildAndPublishFrontendDirectory,
+    collectArchiveFiles,
     readDeployConfig,
     resolvePublicProjectBuildVars,
 } from "./deploy-tools";
 import { runHostedCompatPreflight, type HostedCompatPreflightReport } from "./hosted-compat-preflight";
+
+function record(value: unknown): Record<string, unknown> | null {
+    return isRecord(value) ? value : null;
+}
+
+/**
+ * Read-only description of what a deploy would change. Nothing here writes:
+ * function releases and schedules are read back, the static tree is hashed
+ * locally, and any failure degrades to a `skipped` reason instead of an error.
+ */
+export interface DeployPlan {
+    project_ref: string;
+    functions: {
+        active: string[];
+        added: string[];
+        removed: string[];
+        state: "present" | "absent" | "unreadable";
+    };
+    schedules: {
+        managed: boolean;
+        create: string[];
+        update: string[];
+        delete: string[];
+        state: "present" | "unmanaged" | "unreadable";
+    };
+    static: {
+        deployment_id: string | null;
+        output_directory: string | null;
+        present: boolean;
+        local_tree_sha256: string | null;
+        local_file_count: number | null;
+        active_release_id: string | null;
+        active_tree_sha256: string | null;
+        upload: "none" | "archive" | "unknown";
+        state: "present" | "not_configured" | "unreadable";
+    };
+}
+
+function stringList(value: unknown): string[] {
+    return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+}
+
+async function describeDeployPlan(input: {
+    http: { get<T = unknown>(path: string, options?: { maxJsonBytes?: number }): Promise<{ ok: boolean; status: number; data: T }> };
+    projectDir: string;
+    projectRef: string;
+    discovered: HostedCompatPreflightReport["discovered"];
+}): Promise<DeployPlan> {
+    const { http, projectDir, projectRef, discovered } = input;
+    const plan: DeployPlan = {
+        project_ref: projectRef,
+        functions: { active: [], added: [], removed: [], state: "unreadable" },
+        schedules: { managed: discovered.schedulesManaged, create: [], update: [], delete: [], state: discovered.schedulesManaged ? "unreadable" : "unmanaged" },
+        static: {
+            deployment_id: null, output_directory: null, present: false, local_tree_sha256: null,
+            local_file_count: null, active_release_id: null, active_tree_sha256: null,
+            upload: "unknown", state: "not_configured",
+        },
+    };
+
+    const release = await http.get<Record<string, unknown>>(`/v1/projects/${encodeURIComponent(projectRef)}/function-releases`, { maxJsonBytes: 512 * 1024 }).catch(() => null);
+    if (release?.ok) {
+        const value = record(release.data);
+        const active = Array.isArray(value?.["functions"])
+            ? (value!["functions"] as unknown[]).map((entry) => (isRecord(entry) ? entry["slug"] : undefined)).filter((slug): slug is string => typeof slug === "string")
+            : [];
+        const desired = discovered.functions;
+        plan.functions = {
+            active: [...active].sort(),
+            added: desired.filter((slug) => !active.includes(slug)).sort(),
+            removed: active.filter((slug) => !desired.includes(slug)).sort(),
+            state: "present",
+        };
+    }
+
+    const schedules = await http.get<Record<string, unknown>>(`/v1/projects/${encodeURIComponent(projectRef)}/scheduled-functions`, { maxJsonBytes: 512 * 1024 }).catch(() => null);
+    if (schedules?.ok && plan.schedules.managed) {
+        const value = record(schedules.data);
+        const observed = Array.isArray(value?.["schedules"])
+            ? (value!["schedules"] as unknown[]).map((entry) => record(entry)).filter((entry): entry is Record<string, unknown> => entry !== null)
+            : [];
+        const bySlug = new Map<string, Record<string, unknown>>();
+        for (const entry of observed) {
+            if (typeof entry["slug"] === "string") bySlug.set(entry["slug"], entry);
+        }
+        const desired = new Map(discovered.schedules.map((schedule) => [schedule.slug, schedule] as const));
+        const create = [...desired.keys()].filter((slug) => !bySlug.has(slug));
+        const remove = [...bySlug.keys()].filter((slug) => !desired.has(slug));
+        const update = [...desired.entries()].filter(([slug, schedule]) => {
+            const current = bySlug.get(slug);
+            if (!current) return false;
+            return current["name"] !== schedule.name || current["cron"] !== schedule.cron
+                || current["method"] !== schedule.method || current["enabled"] !== true
+                || current["body_empty"] !== true || stringList(current["header_names"]).length > 0;
+        }).map(([slug]) => slug);
+        plan.schedules = { managed: true, create, update, delete: remove, state: "present" };
+    }
+
+    const config = await readSupacloudFrontendConfig(projectDir);
+    if (config?.id) {
+        plan.static.deployment_id = config.id;
+        const outputDirectory = config.outputDirectory ? resolve(projectDir, config.outputDirectory) : null;
+        plan.static.output_directory = outputDirectory;
+        if (outputDirectory && existsSync(outputDirectory)) {
+            try {
+                const collected = await collectArchiveFiles(outputDirectory);
+                plan.static.present = true;
+                plan.static.local_tree_sha256 = collected.treeSha256;
+                plan.static.local_file_count = collected.count;
+            } catch {
+                plan.static.state = "unreadable";
+            }
+        }
+        const snapshot = await http.get<Record<string, unknown>>(
+            `/v1/projects/${encodeURIComponent(projectRef)}/frontend/deployments/${encodeURIComponent(config.id)}/active-release`,
+            { maxJsonBytes: 512 * 1024 },
+        ).catch(() => null);
+        if (snapshot?.ok) {
+            const value = record(snapshot.data);
+            const activeId = value?.["active_release_id"];
+            plan.static.active_release_id = typeof activeId === "string" ? activeId : null;
+            plan.static.state = "present";
+            if (typeof activeId === "string") {
+                const detail = await http.get<Record<string, unknown>>(
+                    `/v1/projects/${encodeURIComponent(projectRef)}/frontend/deployments/${encodeURIComponent(config.id)}/releases/${activeId}`,
+                    { maxJsonBytes: 512 * 1024 },
+                ).catch(() => null);
+                const releaseValue = detail?.ok ? record(record(detail.data)?.["release"]) : null;
+                const tree = releaseValue?.["tree_sha256"];
+                plan.static.active_tree_sha256 = typeof tree === "string" ? tree : null;
+            }
+        }
+        if (plan.static.state === "present") {
+            plan.static.upload = plan.static.local_tree_sha256 !== null && plan.static.active_tree_sha256 !== null
+                ? (plan.static.local_tree_sha256 === plan.static.active_tree_sha256 ? "none" : "archive")
+                : "unknown";
+        }
+    }
+    return plan;
+}
+
+async function readSupacloudFrontendConfig(projectDir: string): Promise<{ id: string; outputDirectory: string | null } | null> {
+    const configPath = ["supacloud.json", "supacloud.jsonc"].map((name) => resolve(projectDir, name)).find((path) => existsSync(path));
+    if (!configPath) return null;
+    try {
+        const parsed = record(JSON.parse(readFileSync(configPath, "utf8")));
+        const frontend = record(parsed?.["frontend"]);
+        const id = frontend?.["id"];
+        const outputDirectory = frontend?.["outputDirectory"];
+        if (typeof id !== "string" || !id.trim()) return null;
+        return { id: id.trim(), outputDirectory: typeof outputDirectory === "string" ? outputDirectory : null };
+    } catch {
+        return null;
+    }
+}
 
 export interface GraduationToolOptions {
     http?: HttpTransport;
@@ -75,6 +232,29 @@ function parseBranchCreateResponse(data: unknown, fallbackName: string): BranchC
         ? candidate.name.trim()
         : fallbackName;
     return { branchRef, name };
+}
+
+export function formatDeployPlan(plan: DeployPlan): string {
+    const lines: string[] = ["", "Deploy plan (read-only):"];
+    lines.push(plan.functions.state === "present"
+        ? `  Functions: ${plan.functions.active.length} active, add ${plan.functions.added.join(", ") || "(none)"},`
+            + ` remove ${plan.functions.removed.join(", ") || "(none)"}`
+        : "  Functions: skipped (release state unreadable)");
+    lines.push(plan.schedules.state === "present"
+        ? `  Schedules: create ${plan.schedules.create.join(", ") || "(none)"},`
+            + ` update ${plan.schedules.update.join(", ") || "(none)"},`
+            + ` delete ${plan.schedules.delete.join(", ") || "(none)"}`
+        : `  Schedules: ${plan.schedules.state === "unmanaged" ? "not managed by this backend" : "skipped (schedule state unreadable)"}`);
+    if (plan.static.state === "not_configured") {
+        lines.push("  Frontend: no frontend deployment configured");
+    } else if (plan.static.state === "unreadable") {
+        lines.push("  Frontend: skipped (output directory or release state unreadable)");
+    } else {
+        lines.push(`  Frontend: active ${plan.static.active_release_id ?? "(none)"},`
+            + ` would ${plan.static.upload === "none" ? "reuse the active release"
+                : plan.static.upload === "archive" ? "upload a new archive" : "upload (comparison unavailable)"}`);
+    }
+    return lines.join("\n");
 }
 
 function formatPreflightReport(report: HostedCompatPreflightReport): string {
@@ -716,11 +896,16 @@ export function registerGraduationTools(
                     projectRef: ref,
                     fetchFn,
                 });
+                const plan = ref && options.http
+                    ? await describeDeployPlan({ http: options.http, projectDir, projectRef: ref, discovered: report.discovered })
+                    : null;
                 return {
                     isError: !report.ok,
                     content: [{
                         type: "text",
-                        text: json ? JSON.stringify(report, null, 2) : formatPreflightReport(report),
+                        text: json
+                            ? JSON.stringify(plan ? { ...report, plan } : report, null, 2)
+                            : formatPreflightReport(report) + (plan ? formatDeployPlan(plan) : ""),
                     }],
                 };
             }
@@ -852,11 +1037,16 @@ export function registerGraduationTools(
                     projectRef: ref,
                     fetchFn,
                 });
+                const shipPlan = ref && options.http
+                    ? await describeDeployPlan({ http: options.http, projectDir, projectRef: ref, discovered: report.discovered })
+                    : null;
                 return {
                     isError: !report.ok,
                     content: [{
                         type: "text",
-                        text: json ? JSON.stringify(report, null, 2) : formatPreflightReport(report),
+                        text: json
+                            ? JSON.stringify(shipPlan ? { ...report, plan: shipPlan } : report, null, 2)
+                            : formatPreflightReport(report) + (shipPlan ? formatDeployPlan(shipPlan) : ""),
                     }],
                 };
             }

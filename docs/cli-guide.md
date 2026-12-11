@@ -352,7 +352,12 @@ components:
 
 `supacloud ship preflight --format json` is the read-only plan. It prints the
 resolved roots and discovered migrations/functions without making a remote
-write. Missing or escaping configured roots fail closed. This does not change
+write, plus a `plan` object describing what a deploy would change: active versus
+declared Function members (`added`/`removed`), schedule drift
+(`create`/`update`/`delete`, using the same rules the converger applies), and
+whether the local output directory would reuse the active static release or
+upload a new archive (`tree_sha256` comparison). Every remote read degrades to a
+skipped reason instead of failing the preflight, and nothing is written. Missing or escaping configured roots fail closed. This does not change
 the separate Application (`deploy --backend`) contract.
 
 When the backend does not use `<functionsRoot>/<slug>/index.ts` entrypoints, or

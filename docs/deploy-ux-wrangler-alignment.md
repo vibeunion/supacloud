@@ -52,7 +52,7 @@ single CAS activation step, both already receipted. The remaining honest gap is
 the *read-only* view of what a deploy would change, which Slice 2 covers without
 adding a write surface.
 
-### Slice 2 — read-only plan for the static path (small)
+### Slice 2 — read-only plan for the static path — **implemented**
 
 `ship preflight` already reports discovered migrations/functions. Extend the
 read-only report (no new `deploy` flags) with what a static publish would do:
@@ -63,6 +63,16 @@ read-only report (no new `deploy` flags) with what a static publish would do:
   release API performs (removal stays an explicit opt-in);
 - schedule diff (`create/update/delete` counts) computed by the same converger
   that `ship deploy` uses.
+
+Implemented for `ship preflight` (and `preview preflight`): the JSON payload now
+carries a `plan` object and the text report appends a `Deploy plan (read-only)`
+section. `plan.functions` compares the active release members with the declared
+inventory, `plan.schedules` reuses the converger's drift rules
+(create/update/delete), and `plan.static` hashes the local output directory
+(`tree_sha256`) and compares it with the active release to say
+`reuse the active release` or `upload a new archive`. Every remote read failure
+degrades to a skipped reason instead of failing the preflight, and no write path
+was added.
 
 Acceptance: `ship preflight --format json` is stable and contains no secrets;
 running it twice changes nothing remotely; it never requires production
@@ -106,12 +116,8 @@ always carries an expected-release token.
 
 ## Suggested sequencing
 
-1. **Read-only plan** (previous Slice 2) — pure additive reporting, no new write
-   surface. Plumbing needed: `ship preflight` currently runs without an HTTP
-   transport bound (`registerGraduationTools` receives only `cwd`, `projectRef`
-   and `environmentVariables`), so the plan has to be given a read-only client
-   and must degrade to `skipped` when no token is present.
-2. **Per-file asset upload** (previous Slice 3) — separate design + PR series,
-   behind a capability check so older servers keep working with whole archives.
+1. ~~Read-only plan~~ — implemented in this PR (see Slice 2).
+2. **Per-file asset upload** (Slice 3) — separate design + PR series, behind a
+   capability check so older servers keep working with whole archives.
 
 The static staging surface stays out of scope, per the removal above.
