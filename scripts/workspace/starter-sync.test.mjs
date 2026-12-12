@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, statSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
@@ -48,8 +48,28 @@ test('unowned files, invalid manifests and missing fields fail without overwriti
   put('packages/app/package.json', { name: 'wrong', version: '1.0.0' });
   assert.throws(() => starterMetadata(root), /identity/);
 });
-test('destination and parent symlinks are rejected', (t) => {
+test('destination and parent symlinks are rejected while Bun hardlinked source manifests remain readable', (t) => {
   const { root, put } = fixture(t);
+  mkdirSync(resolve(root, 'packages/consumer/node_modules/@supacloud/app'), { recursive: true });
+  linkSync(
+    resolve(root, 'packages/app/package.json'),
+    resolve(root, 'packages/consumer/node_modules/@supacloud/app/package.json'),
+  );
+  const initialPlan = planStarterSync(root);
+  assert.equal(initialPlan.changed, true);
+  applyStarterSync(initialPlan.planHash, root);
+  assert.equal(planStarterSync(root).changed, false);
+
+  linkSync(resolve(root, STARTER_FILE), resolve(root, 'hardlinked-starter.json'));
+  assert.throws(() => planStarterSync(root), /non-regular or multiply linked/);
+  rmSync(resolve(root, 'hardlinked-starter.json'));
+  rmSync(resolve(root, STARTER_FILE));
+
+  rmSync(resolve(root, 'packages/app/package.json'));
+  put('outside-app.json', '{"name":"@supacloud/app","version":"1.0.0"}');
+  symlinkSync(resolve(root, 'outside-app.json'), resolve(root, 'packages/app/package.json'));
+  assert.throws(() => starterMetadata(root), /non-regular/);
+
   put('keep.json', '{}'); symlinkSync(resolve(root, 'keep.json'), resolve(root, STARTER_FILE));
   assert.throws(() => planStarterSync(root), /non-regular/);
   rmSync(dirname(resolve(root, STARTER_FILE)), { recursive: true });
