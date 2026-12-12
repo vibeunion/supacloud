@@ -6,6 +6,7 @@ const root = resolve(import.meta.dir, "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
   dependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   devDependencies?: Record<string, string>;
 };
 
@@ -33,6 +34,9 @@ test("the control-plane entry keeps ZenStack behind the required adapter peer", 
     if (name === "@supacloud/db-zenstack") {
       // Compatibility entry points require the selected model adapter at runtime.
       expect(manifest.peerDependencies?.[name]).toBeDefined();
+      // Optional: the main entry never imports the adapter, so requiring it would
+      // make every consumer install a second copy just to import @supacloud/db.
+      expect(manifest.peerDependenciesMeta?.[name]?.optional).toBe(true);
     } else {
       expect(manifest.peerDependencies?.[name]).toBeUndefined();
     }

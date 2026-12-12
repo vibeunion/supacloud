@@ -99,10 +99,15 @@
     "typescript": "7.1.1-rc"
   },
   "peerDependencies": {
-    "@supacloud/db-zenstack": "^0.1.0 || ^0.2.0 || ^0.3.0"
+    "@supacloud/db-zenstack": "^0.5.0"
   },
   "overrides": {
     "@supacloud/contracts": "file:../contracts",
     "deepmerge-ts": "8.0.2"
+  },
+  "peerDependenciesMeta": {
+    "@supacloud/db-zenstack": {
+      "optional": true
+    }
   }
 }
