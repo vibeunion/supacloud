@@ -103,7 +103,7 @@ async function readJson(path) {
 async function repositoryPackages(repoRoot = DEFAULT_REPO_ROOT) {
   const packageRoot = resolve(repoRoot, 'packages');
   const supacloudPath = resolve(packageRoot, 'supacloud/package.json');
-  const [supacloudPackage, cliPackage, adminPackage] = await Promise Promise.all([
+  const [supacloudPackage, cliPackage, adminPackage] = await Promise.all([
     readJson(supacloudPath),
     readJson(resolve(packageRoot, 'cli/package.json')),
     readJson(resolve(packageRoot, 'admin/package.json')),
