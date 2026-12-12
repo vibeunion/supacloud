@@ -53,7 +53,7 @@
     "directory": "packages/cli"
   },
   "dependencies": {
-    "@supacloud/compiler": "^0.74.1",
+    "@supacloud/compiler": "^0.74.2",
     "@supacloud/delivery": "file:../delivery",
     "@supacloud/db": "file:../db",
     "typebox": "1.4.7"
