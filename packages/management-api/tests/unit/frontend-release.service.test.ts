@@ -1018,6 +1018,111 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     },
   );
 
+  test("Slice 3 incremental blob upload negotiates missing blobs, resumes interrupted sessions, preserves active release until CAS, and GCs only unreferenced blobs", async () => {
+    const prepared = await fixture();
+    const encode = (text: string) => new TextEncoder().encode(text);
+    const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+    const v1Index = encode("<!doctype html><title>v1</title>");
+    const sharedJs = encode("console.log('shared bundle');");
+    const sharedCss = encode("body{margin:0}");
+    const v1Manifest = [
+      { path: "index.html", sha256: digest(v1Index), size: v1Index.byteLength },
+      { path: "assets/app.js", sha256: digest(sharedJs), size: sharedJs.byteLength },
+      { path: "assets/app.css", sha256: digest(sharedCss), size: sharedCss.byteLength },
+    ];
+
+    const initialPlan = await prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, v1Manifest);
+    expect(initialPlan.existing_release_id).toBeNull();
+    expect(initialPlan.missing_blobs).toHaveLength(3);
+
+    const uploadBlob = async (bytes: Uint8Array) => {
+      const sha = digest(bytes);
+      const session = await prepared.service.prepareBlobUpload(PROJECT_REF, DEPLOYMENT_ID, sha, bytes.byteLength);
+      try {
+        await session.write(bytes);
+        const staged = await session.finish(sha);
+        return await prepared.service.commitBlobUpload(PROJECT_REF, DEPLOYMENT_ID, staged);
+      } finally {
+        await session.abort();
+      }
+    };
+
+    // Upload 1st blob, then simulate an interrupted upload on the 2nd blob
+    expect((await uploadBlob(v1Index)).created).toBe(true);
+    const interruptedSha = digest(sharedJs);
+    const interruptedSession = await prepared.service.prepareBlobUpload(
+      PROJECT_REF,
+      DEPLOYMENT_ID,
+      interruptedSha,
+      sharedJs.byteLength,
+    );
+    await interruptedSession.write(sharedJs.subarray(0, 5));
+    // GC must reject while an upload session is open
+    await expect(prepared.service.gcUnreferencedBlobs(PROJECT_REF, DEPLOYMENT_ID))
+      .rejects.toMatchObject({ code: "FRONTEND_RELEASE_BLOB_UPLOAD_ACTIVE", statusCode: 409 });
+    await interruptedSession.abort();
+
+    // Resume: plan skips already-uploaded v1Index and asks only for the remaining 2 blobs
+    const resumedPlan = await prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, v1Manifest);
+    expect(resumedPlan.missing_blobs.map((blob) => blob.sha256).sort()).toEqual([
+      digest(sharedJs),
+      digest(sharedCss),
+    ].sort());
+
+    await uploadBlob(sharedJs);
+    await uploadBlob(sharedCss);
+
+    const v1Release = await prepared.service.assembleReleaseFromBlobs(PROJECT_REF, DEPLOYMENT_ID, v1Manifest);
+    expect(v1Release.file_count).toBe(3);
+    expect(await prepared.service.activeReleaseId(PROJECT_REF, DEPLOYMENT_ID)).toBeNull();
+
+    await prepared.service.activateRelease(activation(prepared, { releaseId: v1Release.release_id }));
+    expect(await prepared.service.activeReleaseId(PROJECT_REF, DEPLOYMENT_ID)).toBe(v1Release.release_id);
+
+    // Changing 1 file (index.html) reports only that 1 missing blob
+    const v2Index = encode("<!doctype html><title>v2</title>");
+    const v2Manifest = [
+      { path: "index.html", sha256: digest(v2Index), size: v2Index.byteLength },
+      { path: "assets/app.js", sha256: digest(sharedJs), size: sharedJs.byteLength },
+      { path: "assets/app.css", sha256: digest(sharedCss), size: sharedCss.byteLength },
+    ];
+    const v2Plan = await prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, v2Manifest);
+    expect(v2Plan.missing_blobs).toEqual([{ sha256: digest(v2Index), size: v2Index.byteLength }]);
+
+    await uploadBlob(v2Index);
+    const v2Release = await prepared.service.assembleReleaseFromBlobs(PROJECT_REF, DEPLOYMENT_ID, v2Manifest);
+    expect(v2Release.release_id).not.toBe(v1Release.release_id);
+    // Active release stays v1 until CAS activation
+    expect(await prepared.service.activeReleaseId(PROJECT_REF, DEPLOYMENT_ID)).toBe(v1Release.release_id);
+
+    // Re-planning an already-assembled tree returns existing_release_id with 0 missing blobs
+    const duplicatePlan = await prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, v2Manifest);
+    expect(duplicatePlan.existing_release_id).toBe(v2Release.release_id);
+    expect(duplicatePlan.missing_blobs).toEqual([]);
+
+    // Upload an orphan blob unreferenced by any retained release and verify GC collects ONLY the orphan
+    const orphanBytes = encode("unreferenced orphan asset");
+    await uploadBlob(orphanBytes);
+    const gcReceipt = await prepared.service.gcUnreferencedBlobs(PROJECT_REF, DEPLOYMENT_ID);
+    expect(gcReceipt).toMatchObject({
+      retained_blobs: 4,
+      deleted_blobs: 1,
+      freed_bytes: orphanBytes.byteLength,
+    });
+  });
+
+});
+
+test("rejects invalid Slice 3 manifests before touching platform storage", async () => {
+  const prepared = await fixture();
+  await expect(prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, [
+    { path: "assets/app.js", sha256: "a".repeat(64), size: 10 },
+  ])).rejects.toMatchObject({ code: "FRONTEND_RELEASE_MANIFEST_INVALID", statusCode: 400 });
+
+  await expect(prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, [
+    { path: "../index.html", sha256: "a".repeat(64), size: 10 },
+  ])).rejects.toMatchObject({ code: "FRONTEND_RELEASE_MANIFEST_INVALID", statusCode: 400 });
 });
 
 test.skipIf(process.platform === "linux")(

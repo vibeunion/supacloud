@@ -5,6 +5,7 @@ import path from "node:path";
 import { frontendService } from "../services/frontend.service";
 import {
   FRONTEND_RELEASE_ARCHIVE_MAX_BYTES,
+  FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FRONTEND_RELEASE_LIST_DEFAULT_LIMIT,
   FRONTEND_RELEASE_LIST_MAX_LIMIT,
   FrontendReleaseError,
@@ -17,7 +18,7 @@ import { requireProjectOrAdminAuth } from "../middleware/auth";
 import { MASKED_FRONTEND_VALUE, maskFrontendBuildLog, normalizeFrontendCustomDomain, toFrontendDeploymentResponse } from "../utils/frontend-security";
 import { createFrontendEnvironmentRevision, FrontendEnvironmentConflictError } from "../utils/frontend-environment-revision";
 import { createFrontendConfigurationRevision, FrontendConfigurationConflictError } from "../utils/frontend-configuration-revision";
-import { FRONTEND_ARCHIVE_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
+import { FRONTEND_ARCHIVE_CONTENT_TYPE, FRONTEND_BLOB_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
 import { readFrontendTarZstd } from "@supacloud/delivery/frontend-archive-reader";
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 const IMMUTABLE_UPLOAD_CHUNK_BYTES = 64 * 1024;
@@ -74,6 +75,71 @@ function assertImmutableReleaseContentType(request: Request): void {
     );
   }
 }
+
+function immutableBlobContentLength(request: Request): number {
+  const header = request.headers.get("content-length");
+  if (header === null || !/^(?:0|[1-9]\d*)$/u.test(header)) {
+    throw new FrontendReleaseError(
+      "FRONTEND_RELEASE_CONTENT_LENGTH_INVALID",
+      411,
+      "Frontend blob upload requires a canonical Content-Length",
+    );
+  }
+  const length = Number(header);
+  if (!Number.isSafeInteger(length) || length > FRONTEND_RELEASE_BLOB_MAX_BYTES) {
+    throw new FrontendReleaseError(
+      "FRONTEND_RELEASE_BLOB_TOO_LARGE",
+      413,
+      `Frontend blob exceeds ${FRONTEND_RELEASE_BLOB_MAX_BYTES} bytes`,
+    );
+  }
+  return length;
+}
+
+function assertImmutableBlobContentType(request: Request): void {
+  if (request.headers.get("content-type")?.trim().toLowerCase() !== FRONTEND_BLOB_CONTENT_TYPE) {
+    throw new FrontendReleaseError(
+      "FRONTEND_RELEASE_CONTENT_TYPE_INVALID",
+      415,
+      `Frontend blob upload requires ${FRONTEND_BLOB_CONTENT_TYPE}`,
+    );
+  }
+}
+
+async function streamImmutableBlob(
+  request: Request,
+  session: Awaited<ReturnType<typeof frontendReleaseService.prepareBlobUpload>>,
+  expectedLength: number,
+): Promise<void> {
+  const reader = request.body?.getReader();
+  if (!reader) {
+    if (expectedLength === 0) return;
+    throw new FrontendReleaseError("FRONTEND_RELEASE_BLOB_INVALID", 400, "Frontend blob body is empty");
+  }
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      if (chunk.value.byteLength === 0) continue;
+      try {
+        for (let offset = 0; offset < chunk.value.byteLength; offset += IMMUTABLE_UPLOAD_CHUNK_BYTES) {
+          await session.write(chunk.value.subarray(offset, offset + IMMUTABLE_UPLOAD_CHUNK_BYTES));
+        }
+      } catch (error: unknown) {
+        await reader.cancel().catch(() => undefined);
+        throw error;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+const manifestFileEntrySchema = t.Object({
+  path: t.String({ minLength: 1, maxLength: 1024 }),
+  sha256: t.String({ minLength: 64, maxLength: 64 }),
+  size: t.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
 
 async function streamImmutableReleaseArchive(
   request: Request,
@@ -228,6 +294,88 @@ export const frontendRoutes = new Elysia({ prefix: "/v1/projects/:ref/frontend" 
           deployment_id: params.id,
           release: await frontendReleaseService.release(params.ref, params.id, params.releaseId),
         };
+      } catch (error: unknown) {
+        return releaseError(error);
+      }
+    }
+  )
+
+  .post(
+    "/deployments/:id/releases/plan",
+    {
+      params: t.Object({ ref: t.String(), id: t.String() }),
+      body: t.Object({ files: t.Array(manifestFileEntrySchema) }, { additionalProperties: false }),
+      detail: { tags: ["frontend"], summary: "Negotiate missing content-addressed blobs for a static frontend release" },
+    },
+    async ({ params, body }) => {
+      try {
+        return await frontendReleaseService.planBlobRelease(params.ref, params.id, body.files);
+      } catch (error: unknown) {
+        return releaseError(error);
+      }
+    }
+  )
+
+  .put(
+    "/deployments/:id/releases/blobs/:blobSha256",
+    {
+      params: t.Object({ ref: t.String(), id: t.String(), blobSha256: t.String() }),
+      parse: "none",
+      detail: { tags: ["frontend"], summary: "Upload a single content-addressed static frontend blob" },
+    },
+    async ({ params, request }) => {
+      try {
+        assertImmutableBlobContentType(request);
+        const expectedLength = immutableBlobContentLength(request);
+        const headerSha = request.headers.get("x-supacloud-content-sha256")?.trim();
+        const expectedSha256 = headerSha && headerSha.length > 0 ? headerSha : params.blobSha256;
+        const upload = await frontendReleaseService.prepareBlobUpload(
+          params.ref,
+          params.id,
+          params.blobSha256,
+          expectedLength,
+        );
+        try {
+          await streamImmutableBlob(request, upload, expectedLength);
+          const staged = await upload.finish(expectedSha256);
+          const committed = await frontendReleaseService.commitBlobUpload(params.ref, params.id, staged);
+          return status(committed.created ? 201 : 200, committed);
+        } finally {
+          await upload.abort();
+        }
+      } catch (error: unknown) {
+        return releaseError(error);
+      }
+    }
+  )
+
+  .post(
+    "/deployments/:id/releases/assemble",
+    {
+      params: t.Object({ ref: t.String(), id: t.String() }),
+      body: t.Object({ files: t.Array(manifestFileEntrySchema) }, { additionalProperties: false }),
+      detail: { tags: ["frontend"], summary: "Assemble a verified immutable static release from uploaded blobs" },
+    },
+    async ({ params, body }) => {
+      try {
+        const release = await frontendReleaseService.assembleReleaseFromBlobs(params.ref, params.id, body.files);
+        return status(201, { project_ref: params.ref, deployment_id: params.id, release });
+      } catch (error: unknown) {
+        return releaseError(error);
+      }
+    }
+  )
+
+  .post(
+    "/deployments/:id/releases/blobs/gc",
+    {
+      params: t.Object({ ref: t.String(), id: t.String() }),
+      body: t.Optional(t.Object({}, { additionalProperties: false })),
+      detail: { tags: ["frontend"], summary: "Collect blobs unreferenced by any retained immutable frontend release" },
+    },
+    async ({ params }) => {
+      try {
+        return await frontendReleaseService.gcUnreferencedBlobs(params.ref, params.id);
       } catch (error: unknown) {
         return releaseError(error);
       }
