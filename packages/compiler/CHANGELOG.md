@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.74.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.74.1...compiler-v0.74.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **db:** declare the model adapter peer as optional and current ([#3110](https://github.com/vibeunion/supacloud/issues/3110)) ([887500a](https://github.com/vibeunion/supacloud/commit/887500ae79fee415031cb0bdd16a138525358c24))
+
 ## [0.74.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.74.0...compiler-v0.74.1) (2026-12-11)
 
 

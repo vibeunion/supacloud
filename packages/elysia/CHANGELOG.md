@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.49.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.49.0...elysia-v0.49.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **db:** declare the model adapter peer as optional and current ([#3110](https://github.com/vibeunion/supacloud/issues/3110)) ([887500a](https://github.com/vibeunion/supacloud/commit/887500ae79fee415031cb0bdd16a138525358c24))
+
 ## [0.49.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.48.0...elysia-v0.49.0) (2026-12-11)
 
 

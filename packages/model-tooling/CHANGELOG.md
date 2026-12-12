@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.1.3...model-tooling-v0.1.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* **db:** declare the model adapter peer as optional and current ([#3110](https://github.com/vibeunion/supacloud/issues/3110)) ([887500a](https://github.com/vibeunion/supacloud/commit/887500ae79fee415031cb0bdd16a138525358c24))
+
 ## [0.1.3](https://github.com/vibeunion/supacloud/compare/model-tooling-v0.1.2...model-tooling-v0.1.3) (2026-12-09)
 
 
