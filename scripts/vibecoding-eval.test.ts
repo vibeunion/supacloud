@@ -279,6 +279,10 @@ test("vibecoding-agent-driver builds prompt, resolves adapters, and supports --d
   expect(resolveAdapterCommand("codex", prompt).bin).toBe("codex");
   expect(resolveAdapterCommand("gemini", prompt).bin).toBe("gemini");
   expect(resolveAdapterCommand("agy", prompt).bin).toBe("agy");
+  expect(resolveAdapterCommand("omp", prompt)).toEqual({
+    bin: "omp",
+    args: ["-p", "--no-session", prompt],
+  });
   expect(resolveAdapterCommand("custom", prompt, "my-agent --run").args).toEqual(["-lc", "my-agent --run"]);
 
   const dryProc = Bun.spawnSync(
