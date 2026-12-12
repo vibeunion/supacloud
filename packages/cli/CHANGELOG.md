@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.139.2](https://github.com/vibeunion/supacloud/compare/cli-v0.139.1...cli-v0.139.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **db:** declare the model adapter peer as optional and current ([#3110](https://github.com/vibeunion/supacloud/issues/3110)) ([887500a](https://github.com/vibeunion/supacloud/commit/887500ae79fee415031cb0bdd16a138525358c24))
+
 ## [0.139.1](https://github.com/vibeunion/supacloud/compare/cli-v0.139.0...cli-v0.139.1) (2026-12-11)
 
 
