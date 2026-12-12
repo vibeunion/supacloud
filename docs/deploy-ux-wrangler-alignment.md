@@ -21,7 +21,7 @@ propose re-adding the removed `deploy --dry_run/--plan/--diff` flags.
 | `wrangler versions upload` (immutable version) | **Functions**: `POST /functions/:slug/stage` + `deploy_manifest` (CLI) ✅. **Static**: immutable release is created inside `deploy`/`ship` (`POST .../deployments/web-release`), but `frontend upload_release` was **deliberately removed** from the CLI | inside deploy |
 | `wrangler versions deploy <id>` (assign traffic) | Functions: `POST /function-releases` (CAS) ✅. Static: activation is a CAS step inside `deploy`/`ship` (`activateRelease` with `expectedActiveReleaseId`/`expectedActivationId`); `frontend activate_release` is likewise removed, only `rollback` remains public | inside deploy |
 | `wrangler deploy --dry-run` | Removed on purpose. Read-only alternatives: `ship preflight`, `app deploy-plan` (Application candidates only) | by design, static path has no plan |
-| Workers static assets upload protocol (manifest + missing-content negotiation) | whole `tar.zst` archive only, with content-equivalent tree skip | not implemented |
+| Workers static assets upload protocol (manifest + missing-content negotiation) | `plan` manifest negotiation + content-addressed per-blob streaming upload + server-side deterministic release assembly + unreferenced blob GC, with capability-probed fallback to whole `tar.zst` | implemented (Slice 3) |
 | `wrangler tail` | `supacloud logs --follow` | covered |
 
 ## Gaps worth closing, in order
@@ -82,22 +82,30 @@ Acceptance: `ship preflight --format json` is stable and contains no secrets;
 running it twice changes nothing remotely; it never requires production
 confirmation.
 
-### Slice 3 — per-file asset upload (large, needs its own design)
+### Slice 3 — per-file asset upload — **implemented**
 
-Current static uploads are whole archives. Aligning with the Workers asset
-protocol means:
+Static frontend uploads now negotiate and transfer content-addressed blobs per
+file while keeping full compatibility with older servers:
 
-1. `POST .../web-release/plan` with a manifest of `{path, sha256, size}` returns
-   the missing blobs plus the target release identity (no bytes uploaded);
-2. the CLI uploads only missing blobs, content-addressed, resumable per blob;
-3. the server assembles the release from the blob store, verifies the manifest,
-   and only then exposes `release_id`;
-4. GC: blobs unreferenced by any retained release are collected, never while a
-   deployment holds them.
-
-Acceptance: changing N files uploads only those blobs; an interrupted upload
-resumes without re-sending completed blobs; the active release is unchanged
-until activation; peak CLI memory stays bounded by one blob, not the tree.
+1. `POST .../releases/plan` (and `POST .../web-release/plan`) accepts a
+   validated manifest of `{path, sha256, size}` (`supacloud.frontend-blob-plan.v1`)
+   and returns `missing_blobs`, `tree_sha256`, and `existing_release_id` without
+   uploading file bytes;
+2. the CLI (`collectFrontendManifest` + `tryStageFrontendReleaseViaBlobs`)
+   hashes and streams local files one at a time in `64 KiB` chunks (`O_RDONLY |
+   O_NOFOLLOW` with before/after file-identity verification), uploading only
+   `missing_blobs` via `PUT .../blobs/:blobSha256` (`application/octet-stream`);
+3. `POST .../assemble` verifies all referenced blobs in the Linux fd-bound
+   deployment blob store (`<deploymentDir>/blobs/`), streams a deterministic
+   `archive.tar.zst` + frozen `build/` tree + `release.json` through the
+   immutable release publisher, and exposes `release_id` without changing active
+   authority until CAS activation;
+4. `POST .../blobs/gc` (`supacloud.frontend-blob-gc.v1`) runs under
+   `deploymentLock`, rejects concurrent active blob uploads or unresolved
+   activations, verifies every retained release's file digests, and unlinks only
+   blobs unreferenced by any retained release;
+5. capability probing falls back automatically to whole-archive `tar.zst`
+   upload whenever an older server responds with `404`, `405`, or `501`.
 
 ## Non-goals
 
@@ -120,8 +128,8 @@ always carries an expected-release token.
 
 ## Suggested sequencing
 
-1. ~~Read-only plan~~ — implemented in this PR (see Slice 2).
-2. **Per-file asset upload** (Slice 3) — separate design + PR series, behind a
-   capability check so older servers keep working with whole archives.
+1. ~~Read-only plan~~ — implemented (see Slice 2).
+2. ~~Per-file asset upload~~ — implemented behind a capability check so older
+   servers keep working with whole archives (see Slice 3).
 
 The static staging surface stays out of scope, per the removal above.

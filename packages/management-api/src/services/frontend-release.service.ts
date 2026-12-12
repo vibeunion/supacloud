@@ -1,12 +1,19 @@
 import { getVerifiedRequestPrincipal } from "../middleware/auth";
 import type { MutationPrincipal } from "./project-mutation.service";
 import { FrontendReleaseActivationService } from "./frontend-release-activation";
+import { FrontendReleaseBlobStore } from "./frontend-release-blobs";
 import {
   assertFrontendIdentity,
+  FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FRONTEND_RELEASE_LIST_DEFAULT_LIMIT,
   FrontendReleaseError,
   frontendReleaseError,
   type ActivateFrontendReleaseInput,
+  type FrontendBlobCommitReceipt,
+  type FrontendBlobGcReceipt,
+  type FrontendBlobReleasePlan,
+  type FrontendBlobUploadSession,
+  type FrontendManifestFileEntry,
   type FrontendReleaseActivation,
   type FrontendReleaseGateway,
   type FrontendReleaseInventory,
@@ -15,6 +22,7 @@ import {
   type FrontendReleaseUploadSession,
   type FrontendRollbackSnapshot,
   type VerifiedStagedFrontendArchive,
+  type VerifiedStagedFrontendBlob,
 } from "./frontend-release-contract";
 import { gatewayService } from "./gateway.service";
 import {
@@ -29,14 +37,21 @@ import {
 
 export {
   FRONTEND_RELEASE_ARCHIVE_MAX_BYTES,
+  FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FRONTEND_RELEASE_LIST_DEFAULT_LIMIT,
   FRONTEND_RELEASE_LIST_MAX_LIMIT,
   FrontendReleaseError,
   type ActivateFrontendReleaseInput,
   type ExpectedActiveReleaseId,
+  type FrontendBlobCommitReceipt,
+  type FrontendBlobGcReceipt,
+  type FrontendBlobReleasePlan,
+  type FrontendBlobUploadSession,
+  type FrontendManifestFileEntry,
   type FrontendReleaseActivation,
   type FrontendReleaseInventory,
   type FrontendReleaseRecord,
+  type VerifiedStagedFrontendBlob,
 } from "./frontend-release-contract";
 
 interface FrontendReleaseServiceOptions {
@@ -51,6 +66,7 @@ interface FrontendReleaseServiceOptions {
 
 export class FrontendReleaseService {
   private readonly storage: FrontendReleaseStorage;
+  private readonly blobs: FrontendReleaseBlobStore;
   private readonly activation: FrontendReleaseActivationService;
   private readonly mutations: FrontendReleaseMutationStore;
   private readonly gateway: FrontendReleaseGateway;
@@ -67,6 +83,7 @@ export class FrontendReleaseService {
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.beforePublish === undefined ? {} : { beforePublish: options.beforePublish }),
     });
+    this.blobs = new FrontendReleaseBlobStore(this.storage);
     this.activation = new FrontendReleaseActivationService({
       storage: this.storage,
       gateway,
@@ -94,6 +111,54 @@ export class FrontendReleaseService {
     expectedLength: number,
   ): Promise<FrontendReleaseUploadSession> {
     return this.storage.prepareReleaseUpload(projectRef, deploymentId, expectedLength);
+  }
+
+  planBlobRelease(
+    projectRef: string,
+    deploymentId: string,
+    entries: readonly FrontendManifestFileEntry[],
+  ): Promise<FrontendBlobReleasePlan> {
+    return this.deploymentLock(projectRef, deploymentId, () =>
+      this.blobs.planBlobRelease(projectRef, deploymentId, entries));
+  }
+
+  prepareBlobUpload(
+    projectRef: string,
+    deploymentId: string,
+    blobSha256: string,
+    expectedLength: number,
+  ): Promise<FrontendBlobUploadSession> {
+    return this.blobs.prepareBlobUpload(projectRef, deploymentId, blobSha256, expectedLength);
+  }
+
+  commitBlobUpload(
+    projectRef: string,
+    deploymentId: string,
+    blob: VerifiedStagedFrontendBlob,
+  ): Promise<FrontendBlobCommitReceipt> {
+    return this.deploymentLock(projectRef, deploymentId, () =>
+      this.blobs.commitBlobUpload(projectRef, deploymentId, blob));
+  }
+
+  assembleReleaseFromBlobs(
+    projectRef: string,
+    deploymentId: string,
+    entries: readonly FrontendManifestFileEntry[],
+  ): Promise<FrontendReleaseRecord> {
+    return this.deploymentLock(projectRef, deploymentId, () =>
+      this.blobs.assembleReleaseFromBlobs(projectRef, deploymentId, entries));
+  }
+
+  gcUnreferencedBlobs(
+    projectRef: string,
+    deploymentId: string,
+  ): Promise<FrontendBlobGcReceipt> {
+    return this.deploymentLock(projectRef, deploymentId, () =>
+      this.blobs.gcUnreferencedBlobs(
+        projectRef,
+        deploymentId,
+        async () => (await this.mutations.activeForDeployment(projectRef, deploymentId)) !== null,
+      ));
   }
 
   assertMutationSupported(projectRef: string, deploymentId: string): Promise<void> {

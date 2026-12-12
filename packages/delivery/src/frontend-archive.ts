@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { pack } from "tar-stream";
 
 export const FRONTEND_ARCHIVE_FORMAT = "tar.zst" as const;
@@ -9,9 +10,26 @@ export const FRONTEND_ARCHIVE_MAX_FILES = 10_000;
 export const FRONTEND_ARCHIVE_MAX_SOURCE_BYTES = 500 * 1024 * 1024;
 export const FRONTEND_ARCHIVE_MAX_TAR_BYTES = FRONTEND_ARCHIVE_MAX_SOURCE_BYTES + FRONTEND_ARCHIVE_MAX_FILES * 2048 + 1024;
 
+export const FRONTEND_BLOB_CONTENT_TYPE = "application/octet-stream" as const;
+export const FRONTEND_BLOB_PLAN_SCHEMA = "supacloud.frontend-blob-plan.v1" as const;
+export const FRONTEND_BLOB_GC_SCHEMA = "supacloud.frontend-blob-gc.v1" as const;
+export const FRONTEND_BLOB_MAX_BYTES = FRONTEND_ARCHIVE_MAX_SOURCE_BYTES;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
+
 export interface FrontendArchiveEntry {
   path: string;
   size: number;
+}
+
+export interface FrontendManifestFileEntry {
+  readonly path: string;
+  readonly sha256: string;
+  readonly size: number;
+}
+
+export interface FrontendBlobDescriptor {
+  readonly sha256: string;
+  readonly size: number;
 }
 
 export function assertFrontendArchivePath(path: string): void {
@@ -19,6 +37,73 @@ export function assertFrontendArchivePath(path: string): void {
     || path.includes("\\") || /[\u0000-\u001f\u007f]/u.test(path)
     || path.split("/").some(segment => !segment || segment === "." || segment === "..")
     || /^[A-Za-z]:/u.test(path)) throw new Error("Frontend archive contains an unsafe path");
+}
+
+export function validateFrontendManifestEntries(
+  entries: readonly FrontendManifestFileEntry[],
+): FrontendManifestFileEntry[] {
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > FRONTEND_ARCHIVE_MAX_FILES) {
+    throw new Error("Frontend manifest file count exceeds release limits");
+  }
+  const byPath = new Map<string, FrontendManifestFileEntry>();
+  const sizeByBlob = new Map<string, number>();
+  let totalBytes = 0;
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") {
+      throw new Error("Frontend manifest contains an invalid entry");
+    }
+    assertFrontendArchivePath(entry.path);
+    if (byPath.has(entry.path)) {
+      throw new Error(`Frontend manifest contains duplicate path: ${entry.path}`);
+    }
+    if (typeof entry.sha256 !== "string" || !SHA256_HEX_PATTERN.test(entry.sha256)) {
+      throw new Error(`Frontend manifest entry has invalid SHA-256: ${entry.path}`);
+    }
+    if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > FRONTEND_BLOB_MAX_BYTES) {
+      throw new Error(`Frontend manifest entry has invalid size: ${entry.path}`);
+    }
+    const existingSize = sizeByBlob.get(entry.sha256);
+    if (existingSize !== undefined && existingSize !== entry.size) {
+      throw new Error(`Frontend manifest has conflicting sizes for blob ${entry.sha256}`);
+    }
+    sizeByBlob.set(entry.sha256, entry.size);
+    totalBytes += entry.size;
+    if (totalBytes > FRONTEND_ARCHIVE_MAX_SOURCE_BYTES) {
+      throw new Error("Frontend manifest exceeds source byte limits");
+    }
+    byPath.set(entry.path, { path: entry.path, sha256: entry.sha256, size: entry.size });
+  }
+
+  if (!byPath.has("index.html")) {
+    throw new Error("Frontend release manifest must contain index.html");
+  }
+
+  for (const path of byPath.keys()) {
+    const segments = path.split("/");
+    segments.pop();
+    while (segments.length > 0) {
+      if (byPath.has(segments.join("/"))) {
+        throw new Error("Frontend manifest contains conflicting paths");
+      }
+      segments.pop();
+    }
+  }
+
+  return [...byPath.values()].sort((left, right) => left.path.localeCompare(right.path));
+}
+
+export function computeFrontendTreeSha256(entries: readonly FrontendManifestFileEntry[]): string {
+  const sorted = [...entries].sort((left, right) => left.path.localeCompare(right.path));
+  const hash = createHash("sha256");
+  for (const file of sorted) {
+    const pathBytes = Buffer.from(file.path, "utf8");
+    const frame = Buffer.alloc(12);
+    frame.writeUInt32BE(pathBytes.byteLength, 0);
+    frame.writeBigUInt64BE(BigInt(file.size), 4);
+    hash.update(frame).update(pathBytes).update(Buffer.from(file.sha256, "hex"));
+  }
+  return hash.digest("hex");
 }
 
 export async function createFrontendTarZstd(files: ReadonlyMap<string, Uint8Array>): Promise<Buffer> {

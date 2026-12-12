@@ -83,6 +83,19 @@ export function syncSupacloudDependencies({ supacloudPackage, cliPackage, adminP
   return { changed, package: nextPackage };
 }
 
+/**
+ * When `supacloud` (umbrella) already published in the same run (ordered after
+ * `cli` and `admin`), its published tarball already carries the synchronized
+ * ranges. Committing the manifest/lockfile back to `main` uses `build` so it
+ * does not trigger a duplicate umbrella release.
+ *
+ * @param {{ supacloudReleased?: boolean }} [options]
+ */
+export function supacloudSyncCommitMessage({ supacloudReleased = false } = {}) {
+  const type = supacloudReleased ? 'build' : 'fix';
+  return `${type}(supacloud): sync published CLI dependencies`;
+}
+
 async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'));
 }

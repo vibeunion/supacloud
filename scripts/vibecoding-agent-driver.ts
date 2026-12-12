@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-export type AgentAdapterName = "claude" | "codex" | "gemini" | "agy" | "custom";
+export type AgentAdapterName = "claude" | "codex" | "gemini" | "agy" | "omp" | "custom";
 
 export interface StagePromptContext {
   readonly stage: string;
@@ -97,6 +97,11 @@ export function resolveAdapterCommand(
         bin: "agy",
         args: ["--prompt", prompt],
       };
+    case "omp":
+      return {
+        bin: "omp",
+        args: ["-p", "--no-session", prompt],
+      };
     case "custom": {
       const cmd = customCmd?.trim();
       if (!cmd) {
@@ -138,7 +143,7 @@ function parseDriverArgs(argv: readonly string[]): CliDriverArgs {
     const arg = argv[i]!;
     if (arg === "--adapter") {
       const raw = (argv[i + 1] ?? "").trim().toLowerCase();
-      if (raw === "claude" || raw === "codex" || raw === "gemini" || raw === "agy" || raw === "custom") {
+      if (raw === "claude" || raw === "codex" || raw === "gemini" || raw === "agy" || raw === "omp" || raw === "custom") {
         adapter = raw;
         i += 1;
       } else {

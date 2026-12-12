@@ -13,6 +13,7 @@ import { optional, stringEnum } from "../schema";
 import type { HttpTransport } from "../transports/http";
 import { registerTool, type ToolServer } from "../tool-server";
 import { publishFrontendRelease } from "./frontend-release-control";
+import { collectFrontendManifest } from "./frontend-release-blobs";
 import { DEPLOYMENT_UPGRADE } from "../deployment-upgrade";
 import { readProjectDeploymentStatus, requireProjectDeploymentProtocol } from "./project-deployment";
 import { initToolSchema, initializeProject } from "./developer-experience-tools";
@@ -693,10 +694,11 @@ async function publishConfiguredFrontend(
 
     const actualOutput = await realpath(outputDirectory).catch(() => null);
     if (actualOutput !== null) resolveInsideProject(await realpath(projectDirectory), actualOutput);
-    const collected = await collectArchiveFiles(outputDirectory);
+    const manifest = await collectFrontendManifest(outputDirectory);
     return publishFrontendRelease(
         http, projectRef, selected.id,
-        () => createCollectedFrontendArchive(outputDirectory, collected), collected.treeSha256,
+        { manifest, createArchive: () => createFrontendArchive(outputDirectory) },
+        manifest.treeSha256,
     );
 }
 
@@ -787,10 +789,11 @@ export async function buildAndPublishFrontendDirectory(
 
     const actualOutput = await realpath(outputDirectory).catch(() => null);
     if (actualOutput !== null) resolveInsideProject(await realpath(projectDirectory), actualOutput);
-    const collected = await collectArchiveFiles(outputDirectory);
+    const manifest = await collectFrontendManifest(outputDirectory);
     const releaseResponse = await publishFrontendRelease(
         http, input.projectRef, selected.id,
-        () => createCollectedFrontendArchive(outputDirectory, collected), collected.treeSha256,
+        { manifest, createArchive: () => createFrontendArchive(outputDirectory) },
+        manifest.treeSha256,
     );
     return { deployment: selected, releaseResponse, injectedPublicEnv };
 }
