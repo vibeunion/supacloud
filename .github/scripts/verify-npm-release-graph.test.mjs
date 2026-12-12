@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { requiredSiblingVersions, unpublishedSiblings } from './verify-npm-release-graph.mjs';
+import { requiredSiblingVersions, incompatiblePeers, satisfiesRange, unpublishedSiblings } from './verify-npm-release-graph.mjs';
 
 const registry = 'https://registry.npmjs.org';
 /** @param {string} packageSpec */
@@ -31,9 +31,15 @@ function recordingRunner(responses) {
   };
 }
 
-/** @param {string} name @param {string} version @param {Record<string, string>} dependencies */
-function manifest(directory, name, version, dependencies = {}) {
-  return { directory, name, version, dependencies };
+/**
+ * @param {string} directory
+ * @param {string} name
+ * @param {string} version
+ * @param {Record<string, string>} dependencies
+ * @param {Record<string, string>} peerDependencies
+ */
+function manifest(directory, name, version, dependencies = {}, peerDependencies = {}) {
+  return { directory, name, version, dependencies, peerDependencies };
 }
 
 describe('release graph closure', () => {
@@ -86,5 +92,66 @@ describe('release graph closure', () => {
 
     assert.deepEqual(result.missing, ['@supacloud/db@unknown local package']);
     assert.deepEqual(runner.calls, []);
+  });
+});
+
+describe('peer range compatibility', () => {
+  test('evaluates the operators used by internal peer ranges', () => {
+    assert.equal(satisfiesRange('0.5.2', '^0.5.0'), true);
+    assert.equal(satisfiesRange('0.6.0', '^0.5.0'), false);
+    assert.equal(satisfiesRange('1.4.9', '^1.2.3'), true);
+    assert.equal(satisfiesRange('2.0.0', '^1.2.3'), false);
+    assert.equal(satisfiesRange('0.0.3', '^0.0.3'), true);
+    assert.equal(satisfiesRange('0.0.4', '^0.0.3'), false);
+    assert.equal(satisfiesRange('0.5.9', '~0.5.3'), true);
+    assert.equal(satisfiesRange('0.6.0', '~0.5.3'), false);
+    assert.equal(satisfiesRange('0.30.1', '0.30.1'), true);
+    assert.equal(satisfiesRange('0.30.2', '0.30.1'), false);
+    assert.equal(satisfiesRange('0.31.0', '>=0.30.1 <0.32.0'), true);
+    assert.equal(satisfiesRange('0.32.0', '>=0.30.1 <0.32.0'), false);
+    assert.equal(satisfiesRange('0.1.0', '^0.1.0 || ^0.2.0 || ^0.3.0'), true);
+    assert.equal(satisfiesRange('0.5.2', '^0.1.0 || ^0.2.0 || ^0.3.0'), false);
+    assert.equal(satisfiesRange('9.9.9', '*'), true);
+  });
+
+  test('rejects peer ranges whose syntax it cannot evaluate', () => {
+    assert.throws(() => satisfiesRange('0.5.2', 'workspace:*'), /unsupported comparator/);
+    assert.throws(() => satisfiesRange('0.5.2', '0.5.x'), /unsupported comparator/);
+    assert.throws(() => satisfiesRange('0.5.2', ''), /empty/);
+  });
+
+  test('flags the peer range that shipped with @supacloud/db@0.30.0', () => {
+    const incompatible = incompatiblePeers([
+      manifest('db', '@supacloud/db', '0.30.0', {}, {
+        '@supacloud/db-zenstack': '^0.1.0 || ^0.2.0 || ^0.3.0',
+      }),
+      manifest('db-zenstack', '@supacloud/db-zenstack', '0.5.1'),
+    ]);
+
+    assert.deepEqual(incompatible, [
+      {
+        dependant: '@supacloud/db@0.30.0',
+        peer: '@supacloud/db-zenstack',
+        range: '^0.1.0 || ^0.2.0 || ^0.3.0',
+        published: '0.5.1',
+      },
+    ]);
+  });
+
+  test('accepts the widened range and optional peers that admit the published sibling', () => {
+    const incompatible = incompatiblePeers([
+      manifest('db', '@supacloud/db', '0.30.1', {}, { '@supacloud/db-zenstack': '^0.5.0' }),
+      manifest('db-zenstack', '@supacloud/db-zenstack', '0.5.2'),
+    ]);
+
+    assert.deepEqual(incompatible, []);
+  });
+
+  test('ignores peers published outside this release plan', () => {
+    const incompatible = incompatiblePeers([
+      manifest('app', '@supacloud/app', '0.43.0', {}, { '@angular/core': '^20.0.0' }),
+    ]);
+
+    assert.deepEqual(incompatible, []);
   });
 });

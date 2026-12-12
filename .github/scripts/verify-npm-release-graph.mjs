@@ -4,12 +4,15 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { NPM_REGISTRY, waitForRegistryVersion } from './npm-registry-visibility.mjs';
-import { isRecord } from './package-validation.mjs';
+import { comparePrecedence, isRecord, stableVersionPrecedence } from './package-validation.mjs';
 
 const INTERNAL_SCOPE = '@supacloud/';
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const LOCAL_REFERENCE = /^file:\.\.\/([A-Za-z0-9._-]+)$/;
 const MAX_NPM_OUTPUT_BYTES = 16 * 1024 * 1024;
+/** Operators this repository uses in internal peer ranges. Unsupported syntax fails closed. */
+const COMPARATOR_PATTERN = /^(\^|~|>=|<=|>|<|=)?(\*|\d+\.\d+\.\d+)$/;
+const PEERS_ONLY_FLAG = '--peers-only';
 /** Publishing propagates within minutes; retry before calling a version missing. */
 const REGISTRY_READ_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
 
@@ -48,7 +51,13 @@ function packageName(directory) {
 }
 
 /**
- * @typedef {{ directory: string, name: string, version: string, dependencies: Record<string, string> }} Manifest
+ * @typedef {{
+ *   directory: string,
+ *   name: string,
+ *   version: string,
+ *   dependencies: Record<string, string>,
+ *   peerDependencies: Record<string, string>,
+ * }} Manifest
  */
 
 /**
@@ -137,26 +146,152 @@ export async function unpublishedSiblings(manifests, options = {}) {
   return { dependencies: [...dependantsBySpec.keys()].sort(), missing };
 }
 
+/** @param {unknown} section @returns {Record<string, string>} */
+function stringRanges(section) {
+  /** @type {Record<string, string>} */
+  const strings = {};
+  if (!isRecord(section)) return strings;
+  for (const [dependency, range] of Object.entries(section)) {
+    if (typeof range === 'string') strings[dependency] = range;
+  }
+  return strings;
+}
+
 /** @param {string} root @param {string} directory */
 async function readManifest(root, directory) {
   const candidate = JSON.parse(await readFile(resolve(root, 'packages', directory, 'package.json'), 'utf8'));
   if (!isRecord(candidate) || typeof candidate['name'] !== 'string' || typeof candidate['version'] !== 'string') {
     throw new Error(`packages/${directory}/package.json has no name or version`);
   }
-  const dependencies = isRecord(candidate['dependencies']) ? candidate['dependencies'] : {};
-  /** @type {Record<string, string>} */
-  const strings = {};
-  for (const [dependency, range] of Object.entries(dependencies)) {
-    if (typeof range === 'string') strings[dependency] = range;
+  return {
+    directory,
+    name: candidate['name'],
+    version: candidate['version'],
+    dependencies: stringRanges(candidate['dependencies']),
+    peerDependencies: stringRanges(candidate['peerDependencies']),
+  };
+}
+
+/** @param {bigint[]} precedence @returns {bigint[]} */
+function caretCeiling([major = 0n, minor = 0n, patch = 0n]) {
+  if (major > 0n) return [major + 1n, 0n, 0n];
+  if (minor > 0n) return [0n, minor + 1n, 0n];
+  return [0n, 0n, patch + 1n];
+}
+
+/**
+ * @param {bigint[]} version
+ * @param {string} comparator
+ * @param {string} range
+ * @returns {boolean}
+ */
+function satisfiesComparator(version, comparator, range) {
+  const match = COMPARATOR_PATTERN.exec(comparator);
+  if (match === null) {
+    throw new Error(`Peer range "${range}" uses the unsupported comparator "${comparator}"`);
   }
-  return { directory, name: candidate['name'], version: candidate['version'], dependencies: strings };
+  const operator = match[1] ?? '';
+  const bound = match[2];
+  if (bound === undefined) throw new Error(`Peer range "${range}" has no version`);
+  if (bound === '*') return operator === '' || operator === '=';
+  const boundPrecedence = stableVersionPrecedence(bound, `peer range "${range}"`);
+  const comparison = comparePrecedence(version, boundPrecedence);
+  if (operator === '^') {
+    return comparison >= 0 && comparePrecedence(version, caretCeiling(boundPrecedence)) < 0;
+  }
+  if (operator === '~') {
+    const [major = 0n, minor = 0n] = boundPrecedence;
+    return comparison >= 0 && comparePrecedence(version, [major, minor + 1n, 0n]) < 0;
+  }
+  if (operator === '>=') return comparison >= 0;
+  if (operator === '>') return comparison > 0;
+  if (operator === '<=') return comparison <= 0;
+  if (operator === '<') return comparison < 0;
+  return comparison === 0;
+}
+
+/**
+ * npm semantics: `||` separates alternatives, whitespace separates comparators
+ * inside one alternative, and every comparator of an alternative must hold.
+ * @param {string} version @param {string} range @returns {boolean}
+ */
+export function satisfiesRange(version, range) {
+  if (typeof range !== 'string' || range.trim() === '') {
+    throw new Error('Peer range is empty');
+  }
+  const precedence = stableVersionPrecedence(version, `version "${version}"`);
+  return range.split('||').some((alternative) => {
+    const comparators = alternative.trim().split(/\s+/).filter((entry) => entry.length > 0);
+    if (comparators.length === 0) throw new Error(`Peer range "${range}" has an empty alternative`);
+    return comparators.every((comparator) => satisfiesComparator(precedence, comparator, range));
+  });
+}
+
+/**
+ * A peer range ships verbatim in the published tarball, and npm refuses to
+ * install a dependant whose peer range excludes the sibling version the same
+ * release publishes (ERESOLVE). Bun does not enforce peer ranges, so the
+ * workspace installs that graph happily and nobody notices until a consumer
+ * runs npm. `@supacloud/db@0.30.0` declared
+ * `"@supacloud/db-zenstack": "^0.1.0 || ^0.2.0 || ^0.3.0"` while the same
+ * release published `@supacloud/db-zenstack@0.5.1`.
+ *
+ * Every internal peer of a package in this release plan must accept the sibling
+ * version this plan publishes. Optional peers are included: they are optional
+ * to install, but still rejected by npm when installed at an excluded version.
+ *
+ * @param {Manifest[]} manifests
+ * @returns {{ dependant: string, peer: string, range: string, published: string }[]}
+ */
+export function incompatiblePeers(manifests) {
+  const byName = new Map(manifests.map((manifest) => [manifest.name, manifest]));
+  /** @type {{ dependant: string, peer: string, range: string, published: string }[]} */
+  const incompatible = [];
+  for (const manifest of manifests) {
+    for (const [peer, range] of Object.entries(manifest.peerDependencies)) {
+      const sibling = byName.get(peer);
+      if (sibling === undefined) continue;
+      if (satisfiesRange(sibling.version, range)) continue;
+      incompatible.push({
+        dependant: `${manifest.name}@${manifest.version}`,
+        peer,
+        range,
+        published: sibling.version,
+      });
+    }
+  }
+  return incompatible.sort((left, right) => `${left.dependant}${left.peer}`.localeCompare(`${right.dependant}${right.peer}`));
 }
 
 async function main() {
   const root = process.cwd();
+  const flags = process.argv.slice(2);
+  const unsupportedFlag = flags.find((flag) => flag !== PEERS_ONLY_FLAG);
+  if (unsupportedFlag !== undefined) throw new Error(`Unsupported argument: ${unsupportedFlag}`);
   /** @type {Manifest[]} */
   const manifests = [];
   for (const directory of PUBLISHED_PACKAGES) manifests.push(await readManifest(root, directory));
+  const internalPeers = manifests.reduce(
+    (total, manifest) => total
+      + Object.keys(manifest.peerDependencies).filter((peer) => manifests.some((sibling) => sibling.name === peer)).length,
+    0,
+  );
+  const incompatible = incompatiblePeers(manifests);
+  if (incompatible.length > 0) {
+    throw new Error(
+      'Published peer ranges exclude the sibling versions this release publishes:\n'
+      + `${incompatible
+        .map((entry) => `  ${entry.dependant} declares peer ${entry.peer}@${entry.range}, but publishes ${entry.published}`)
+        .join('\n')}\n`
+      + 'npm refuses to install a dependant whose peer range excludes the installed sibling (ERESOLVE); bun '
+      + 'installs it silently, so the workspace never sees the mismatch. Widen the peer range in '
+      + 'packages/<directory>/package.json so it accepts the sibling version before publishing.',
+    );
+  }
+  if (flags.includes(PEERS_ONLY_FLAG)) {
+    console.log(`Peer ranges accept the release plan: ${internalPeers} internal peer declarations.`);
+    return;
+  }
   const { dependencies, missing } = await unpublishedSiblings(manifests);
   if (missing.length > 0) {
     throw new Error(
@@ -167,7 +302,9 @@ async function main() {
       + `dependants. Registry: ${NPM_REGISTRY}`,
     );
   }
-  console.log(`Release graph is closed: ${dependencies.length} sibling versions resolve.`);
+  console.log(
+    `Release graph is closed: ${dependencies.length} sibling versions resolve, ${internalPeers} peer declarations match.`,
+  );
 }
 
 const entrypoint = process.argv[1];

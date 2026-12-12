@@ -657,6 +657,17 @@ jobs:
       - name: Verify npm publisher
         run: npm --version
 
+      # A peer range ships verbatim in the tarball and npm refuses to install a
+      # dependant whose range excludes the installed sibling (ERESOLVE). Bun
+      # does not enforce peer ranges, so the workspace installs the mismatch
+      # happily: @supacloud/db@0.30.0 declared
+      # "@supacloud/db-zenstack": "^0.1.0 || ^0.2.0 || ^0.3.0" in the release
+      # that published @supacloud/db-zenstack@0.5.1. Checked before the first
+      # publish so a stale range stops the release instead of shipping.
+      - name: Verify peer ranges accept the release plan
+        if: ${{ always() && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true) }}
+        run: node "$GITHUB_WORKSPACE/.github/scripts/verify-npm-release-graph.mjs" --peers-only
+
       - name: Publish delivery contracts to NPM
         id: publish_delivery
         if: ${{ always() && (needs.release-please.outputs.releases_created == 'true' || inputs.recover_npm == true) }}
