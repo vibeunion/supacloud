@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
-import { syncSupacloudDependencies } from './sync-supacloud-dependencies.mjs';
+import { supacloudSyncCommitMessage, syncSupacloudDependencies } from './sync-supacloud-dependencies.mjs';
 
 const currentPackages = {
   supacloudPackage: {
@@ -178,6 +178,21 @@ describe('SupaCloud umbrella dependency sync', () => {
     assert.throws(
       () => syncSupacloudDependencies(packagesWithRanges('^0.14.4', '^0.7.6', '0.14.5-beta.1', '0.7.6')),
       /prerelease versions are not supported/,
+    );
+  });
+
+  test('uses non-releasing build commit when umbrella already published in the same run', () => {
+    assert.equal(
+      supacloudSyncCommitMessage({ supacloudReleased: true }),
+      'build(supacloud): sync published CLI dependencies',
+    );
+    assert.equal(
+      supacloudSyncCommitMessage({ supacloudReleased: false }),
+      'fix(supacloud): sync published CLI dependencies',
+    );
+    assert.equal(
+      supacloudSyncCommitMessage(),
+      'fix(supacloud): sync published CLI dependencies',
     );
   });
 

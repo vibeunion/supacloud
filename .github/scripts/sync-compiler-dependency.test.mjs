@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { syncCompilerDependency } from './sync-compiler-dependency.mjs';
+import {
+  cliCompilerSyncCommitMessage,
+  syncCompilerDependency,
+} from './sync-compiler-dependency.mjs';
 
 function packagesWithRange(range, compilerVersion) {
   return {
@@ -65,6 +68,21 @@ describe('CLI compiler dependency sync', () => {
     assert.throws(
       () => syncCompilerDependency(packagesWithRange('^0.2.0', '0.6.0-beta.1')),
       /prerelease versions are not supported/,
+    );
+  });
+
+  test('uses non-releasing build commit when CLI already published in the same run', () => {
+    assert.equal(
+      cliCompilerSyncCommitMessage({ cliReleased: true }),
+      'build(cli): sync published compiler dependency',
+    );
+    assert.equal(
+      cliCompilerSyncCommitMessage({ cliReleased: false }),
+      'fix(cli): sync published compiler dependency',
+    );
+    assert.equal(
+      cliCompilerSyncCommitMessage(),
+      'fix(cli): sync published compiler dependency',
     );
   });
 });
