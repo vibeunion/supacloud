@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.140.0](https://github.com/vibeunion/supacloud/compare/cli-v0.139.3...cli-v0.140.0) (2026-12-13)
+
+
+### Features
+
+* **deploy,edge,postrust:** Slice 3 per-file asset upload, noisy-neighbor p95 SLO, and Postrust .2 sqlx 0.9.1 script ([#3118](https://github.com/vibeunion/supacloud/issues/3118)) ([54849fe](https://github.com/vibeunion/supacloud/commit/54849febbcda4fc94156265034d94f93e708b982))
+
 ## [0.139.3](https://github.com/vibeunion/supacloud/compare/cli-v0.139.2...cli-v0.139.3) (2026-12-12)
 
 
