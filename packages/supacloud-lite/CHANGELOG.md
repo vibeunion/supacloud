@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.52.0](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.51.8...supacloud-lite-v0.52.0) (2026-12-13)
+
+
+### Features
+
+* **platform:** system auto-ops, platform settings, and CLI/admin capability surface ([#3123](https://github.com/vibeunion/supacloud/issues/3123)) ([fe87730](https://github.com/vibeunion/supacloud/commit/fe877307bb3c3ee978637375f8637e682acb9a8b))
+
+
+### Bug Fixes
+
+* **quality:** clear remaining Code Quality findings ([#3125](https://github.com/vibeunion/supacloud/issues/3125)) ([fb71dd3](https://github.com/vibeunion/supacloud/commit/fb71dd3cb76661a7b387bb7428d0666e7a7b3067))
+
 ## [0.51.8](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.51.7...supacloud-lite-v0.51.8) (2026-12-13)
 
 

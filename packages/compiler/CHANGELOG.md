@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.75.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.74.2...compiler-v0.75.0) (2026-12-13)
+
+
+### Features
+
+* **platform:** system auto-ops, platform settings, and CLI/admin capability surface ([#3123](https://github.com/vibeunion/supacloud/issues/3123)) ([fe87730](https://github.com/vibeunion/supacloud/commit/fe877307bb3c3ee978637375f8637e682acb9a8b))
+
 ## [0.74.2](https://github.com/vibeunion/supacloud/compare/compiler-v0.74.1...compiler-v0.74.2) (2026-12-12)
 
 

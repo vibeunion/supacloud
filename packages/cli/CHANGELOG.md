@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.141.0](https://github.com/vibeunion/supacloud/compare/cli-v0.140.0...cli-v0.141.0) (2026-12-13)
+
+
+### Features
+
+* **platform:** system auto-ops, platform settings, and CLI/admin capability surface ([#3123](https://github.com/vibeunion/supacloud/issues/3123)) ([fe87730](https://github.com/vibeunion/supacloud/commit/fe877307bb3c3ee978637375f8637e682acb9a8b))
+
 ## [0.140.0](https://github.com/vibeunion/supacloud/compare/cli-v0.139.3...cli-v0.140.0) (2026-12-13)
 
 

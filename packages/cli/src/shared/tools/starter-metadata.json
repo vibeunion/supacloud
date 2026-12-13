@@ -3,7 +3,7 @@
   "generatedBy": "supacloud/starter-metadata-v1",
   "packages": {
     "compiler": {
-      "version": "0.74.2"
+      "version": "0.75.0"
     },
     "app": {
       "version": "0.43.0",
@@ -46,7 +46,7 @@
       }
     },
     "sdk": {
-      "version": "0.51.2",
+      "version": "0.52.0",
       "peerDependencies": {
         "@supabase/supabase-js": "^2.118.0"
       }
