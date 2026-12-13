@@ -127,9 +127,6 @@ const GH_CAPABILITY_TIMEOUT_MS = 30_000;
 const GH_VERIFICATION_TIMEOUT_MS = 2 * 60_000;
 const GH_TERMINATION_GRACE_MS = 2_000;
 const MAX_REDIRECTS = 6;
-const RETRYABLE_DOWNLOAD_CODES = new Set([
-    "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ENETUNREACH", "EPIPE", "ETIMEDOUT",
-]);
 const OFFICIAL_DOWNLOAD_HOSTS = new Set([
     "api.github.com",
     "github.com",
@@ -269,11 +266,6 @@ function responseLocation(currentUrl: URL, location: string | undefined): URL {
     const redirected = new URL(location, currentUrl);
     assertOfficialDownloadUrl(redirected);
     return redirected;
-}
-
-function downloadCanRetry(error: unknown): boolean {
-    return error instanceof RetryableDownloadError
-        || RETRYABLE_DOWNLOAD_CODES.has((error as NodeJS.ErrnoException).code || "");
 }
 
 async function consumeDownloadResponse(response: IncomingMessage, download: HttpsDownloadRequest): Promise<void> {

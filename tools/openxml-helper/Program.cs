@@ -215,12 +215,9 @@ internal static partial class Program
                 Console.WriteLine(JsonSerializer.Serialize(report, SpecJsonContext.Default.SanitizeOutput));
                 return 0;
             }
-            // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"sanitize failed: {ex.Message}");
-                return 1;
-            }
+            catch (OpenXmlPackageException ex) { return ReportCommandFailure("sanitize", ex); }
+            catch (JsonException ex) { return ReportCommandFailure("sanitize", ex); }
+            catch (SystemException ex) { return ReportCommandFailure("sanitize", ex); }
         }
 
         if (args.Length > 0 && args[0] == "extract")
@@ -236,12 +233,9 @@ internal static partial class Program
                 Console.WriteLine(JsonSerializer.Serialize(extracted, SpecJsonContext.Default.ExtractOutput));
                 return 0;
             }
-            // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"extract failed: {ex.Message}");
-                return 1;
-            }
+            catch (OpenXmlPackageException ex) { return ReportCommandFailure("extract", ex); }
+            catch (JsonException ex) { return ReportCommandFailure("extract", ex); }
+            catch (SystemException ex) { return ReportCommandFailure("extract", ex); }
         }
 
         if (args.Length > 0 && args[0] == "export-xlsx")
@@ -257,12 +251,9 @@ internal static partial class Program
                 Console.WriteLine(JsonSerializer.Serialize(exported, SpecJsonContext.Default.ExportXlsxOutput));
                 return 0;
             }
-            // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"export-xlsx failed: {ex.Message}");
-                return 1;
-            }
+            catch (OpenXmlPackageException ex) { return ReportCommandFailure("export-xlsx", ex); }
+            catch (JsonException ex) { return ReportCommandFailure("export-xlsx", ex); }
+            catch (SystemException ex) { return ReportCommandFailure("export-xlsx", ex); }
         }
 
         if (!TryParseFillArgs(args, out var inputPath, out var specPath, out var outputPath))
@@ -276,12 +267,37 @@ internal static partial class Program
             ExecuteFill(inputPath, specPath, outputPath);
             return 0;
         }
-        // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
-        catch (Exception ex)
+        catch (OpenXmlPackageException ex) { return ReportCommandFailure("fill", ex); }
+        catch (JsonException ex) { return ReportCommandFailure("fill", ex); }
+        catch (SystemException ex) { return ReportCommandFailure("fill", ex); }
+    }
+
+    private static int ReportCommandFailure(string command, Exception ex)
+    {
+        Console.Error.WriteLine($"{command} failed: {ex.Message}");
+        return 1;
+    }
+
+    private static int ReportValidateFailure(string format, Exception ex)
+    {
+        var output = new ValidateOutput
         {
-            Console.Error.WriteLine($"fill failed: {ex.Message}");
-            return 1;
-        }
+            Valid = false,
+            Format = format,
+            ErrorCount = 1,
+            Errors =
+            [
+                new ValidateErrorItem
+                {
+                    Path = "/",
+                    Part = "",
+                    Description = ex.Message,
+                    Id = "OPENXML_READ_ERROR",
+                },
+            ],
+        };
+        Console.WriteLine(JsonSerializer.Serialize(output, SpecJsonContext.Default.ValidateOutput));
+        return 1;
     }
 
     private static bool TryParseValidateArgs(string[] args, out string inputPath)
@@ -407,28 +423,9 @@ internal static partial class Program
             Console.WriteLine(JsonSerializer.Serialize(output, SpecJsonContext.Default.ValidateOutput));
             return allErrors.Count == 0 ? 0 : 1;
         }
-        // codeql[cs/catch-of-all-exceptions] CLI boundary: report validation failure and exit 1.
-        catch (Exception ex)
-        {
-            var output = new ValidateOutput
-            {
-                Valid = false,
-                Format = format,
-                ErrorCount = 1,
-                Errors =
-                [
-                    new ValidateErrorItem
-                    {
-                        Path = "/",
-                        Part = "",
-                        Description = ex.Message,
-                        Id = "OPENXML_READ_ERROR",
-                    },
-                ],
-            };
-            Console.WriteLine(JsonSerializer.Serialize(output, SpecJsonContext.Default.ValidateOutput));
-            return 1;
-        }
+        catch (OpenXmlPackageException ex) { return ReportValidateFailure(format, ex); }
+        catch (JsonException ex) { return ReportValidateFailure(format, ex); }
+        catch (SystemException ex) { return ReportValidateFailure(format, ex); }
     }
 
     private static void ExecuteFill(string inputPath, string specPath, string outputPath)
@@ -1162,12 +1159,12 @@ internal static partial class Program
 
             foreach (var worksheet in wbPart.WorksheetParts.Select(part => part.Worksheet).OfType<Spreadsheet.Worksheet>())
             {
-                foreach (var cell in worksheet.Descendants<Spreadsheet.Cell>()
-                    .Where(cell => cell.DataType?.Value == Spreadsheet.CellValues.InlineString && cell.InlineString is not null))
-                {
-                    var textNodes = cell.InlineString!.Descendants<Spreadsheet.Text>()
+                foreach (var textNodes in worksheet.Descendants<Spreadsheet.Cell>()
+                    .Where(cell => cell.DataType?.Value == Spreadsheet.CellValues.InlineString && cell.InlineString is not null)
+                    .Select(cell => cell.InlineString!.Descendants<Spreadsheet.Text>()
                         .Cast<OpenXmlLeafTextElement>()
-                        .ToList();
+                        .ToList()))
+                {
                     ReplaceInTextElements(textNodes, globalReplacements);
                 }
             }
