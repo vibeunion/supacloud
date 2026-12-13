@@ -178,11 +178,17 @@ jobs:
           ACCEPTANCE_DIR="$(bun run scripts/build-linux-delivery-acceptance.ts | tail -n 1)"
           test -f "$ACCEPTANCE_DIR/linux-delivery-acceptance.js"
           sudo systemctl stop apache2 nginx caddy 2>/dev/null || true
+          if ! id -u supacloud-delivery-linux >/dev/null 2>&1; then
+            sudo useradd --system --user-group --no-create-home supacloud-delivery-linux
+          fi
+          id supacloud-delivery-linux
           sudo install -d -m 0755 /usr/local/libexec/supacloud
           sudo install -m 0755 "$ACCEPTANCE_DIR/systemd-unit" /usr/local/libexec/supacloud/systemd-unit
           sudo install -m 0644 "$ACCEPTANCE_DIR/supacloud-systemd-unit@.service" /etc/systemd/system/supacloud-systemd-unit@.service
+          sudo install -D -m 0755 "$(command -v bun)" /opt/supacloud/bun/1.4.5/bun
           sudo install -m 0755 "$(command -v bun)" /usr/local/bin/bun
           sudo install -m 0755 packages/management-api/dist/supacloud-caddy-linux-amd64 /usr/local/bin/caddy
+          test -x /opt/supacloud/bun/1.4.5/bun
           sudo systemctl daemon-reload
           sudo env \
             SUPACLOUD_LINUX_ACCEPTANCE=1 \
