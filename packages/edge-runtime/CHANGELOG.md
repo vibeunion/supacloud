@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.44.1...edge-runtime-v0.45.0) (2026-12-13)
+
+
+### Features
+
+* **deploy,edge,postrust:** Slice 3 per-file asset upload, noisy-neighbor p95 SLO, and Postrust .2 sqlx 0.9.1 script ([#3118](https://github.com/vibeunion/supacloud/issues/3118)) ([54849fe](https://github.com/vibeunion/supacloud/commit/54849febbcda4fc94156265034d94f93e708b982))
+
 ## [0.44.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.44.0...edge-runtime-v0.44.1) (2026-12-11)
 
 
