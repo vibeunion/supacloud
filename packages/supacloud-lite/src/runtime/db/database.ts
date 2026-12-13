@@ -84,6 +84,8 @@ export interface SchemaInfo {
   foreignKeys: ForeignKey[]
 }
 
+type LoadingEntry<T> = { promise: Promise<T>; token: symbol }
+
 /** A function that runs a parameterized query, e.g. one bound to a transaction. */
 export interface Querier {
   <T = unknown>(sql: string, params?: unknown[]): Promise<EngineResults<T>>
@@ -114,10 +116,10 @@ export interface CdcEvent {
 export class Database {
   private migrationMutex = new Mutex()
   private schemaCache = new Map<string, SchemaInfo>()
-  private schemaLoading = new Map<string, Promise<SchemaInfo>>()
+  private schemaLoading = new Map<string, LoadingEntry<SchemaInfo>>()
   private fnCache = new Map<string, FunctionInfo[]>()
-  private fnLoading = new Map<string, Promise<FunctionInfo[]>>()
-  private rlsLoading = new Map<string, Promise<Set<string>>>()
+  private fnLoading = new Map<string, LoadingEntry<FunctionInfo[]>>()
+  private rlsLoading = new Map<string, LoadingEntry<Set<string>>>()
   private schemaCacheGeneration = 0
   private cdcListeners = new Set<(e: CdcEvent) => void>()
   private cdcStarting: Promise<void> | null = null
@@ -348,16 +350,17 @@ export class Database {
     const cached = this.rlsCache.get(schema)
     if (cached) return cached
     const loading = this.rlsLoading.get(schema)
-    if (loading) return await loading
+    if (loading) return await loading.promise
     const generation = this.schemaCacheGeneration
+    const token = Symbol()
     const pending = this.loadRlsTables(schema)
-    this.rlsLoading.set(schema, pending)
+    this.rlsLoading.set(schema, { promise: pending, token })
     try {
       const tables = await pending
       if (this.schemaCacheGeneration === generation) this.rlsCache.set(schema, tables)
       return tables
     } finally {
-      if (this.rlsLoading.get(schema) === pending) this.rlsLoading.delete(schema)
+      if (this.rlsLoading.get(schema)?.token === token) this.rlsLoading.delete(schema)
     }
   }
 
@@ -376,16 +379,17 @@ export class Database {
     const cached = this.schemaCache.get(schema)
     if (cached) return cached
     const loading = this.schemaLoading.get(schema)
-    if (loading) return await loading
+    if (loading) return await loading.promise
     const generation = this.schemaCacheGeneration
+    const token = Symbol()
     const pending = this.loadSchemaInfo(schema)
-    this.schemaLoading.set(schema, pending)
+    this.schemaLoading.set(schema, { promise: pending, token })
     try {
       const info = await pending
       if (this.schemaCacheGeneration === generation) this.schemaCache.set(schema, info)
       return info
     } finally {
-      if (this.schemaLoading.get(schema) === pending) this.schemaLoading.delete(schema)
+      if (this.schemaLoading.get(schema)?.token === token) this.schemaLoading.delete(schema)
     }
   }
 
@@ -631,16 +635,17 @@ export class Database {
     const cached = this.fnCache.get(key)
     if (cached) return cached
     const loading = this.fnLoading.get(key)
-    if (loading) return await loading
+    if (loading) return await loading.promise
     const generation = this.schemaCacheGeneration
+    const token = Symbol()
     const pending = this.loadFunctions(schema, name)
-    this.fnLoading.set(key, pending)
+    this.fnLoading.set(key, { promise: pending, token })
     try {
       const functions = await pending
       if (this.schemaCacheGeneration === generation) this.fnCache.set(key, functions)
       return functions
     } finally {
-      if (this.fnLoading.get(key) === pending) this.fnLoading.delete(key)
+      if (this.fnLoading.get(key)?.token === token) this.fnLoading.delete(key)
     }
   }
 

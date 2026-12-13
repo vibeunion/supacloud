@@ -50,7 +50,9 @@ export interface EmbeddedRealtimeCoreAsset {
   sha256: string
 }
 
-export const embeddedRealtimeCore: EmbeddedRealtimeCoreAsset | null = null
+export function getEmbeddedRealtimeCore(): EmbeddedRealtimeCoreAsset | null {
+  return null
+}
 `
 
 function generatedModule(filename: string, sha256: string): string {
@@ -63,10 +65,12 @@ export interface EmbeddedRealtimeCoreAsset {
   sha256: string
 }
 
-export const embeddedRealtimeCore: EmbeddedRealtimeCoreAsset | null = {
-  source,
-  filename: ${JSON.stringify(filename)},
-  sha256: ${JSON.stringify(sha256)},
+export function getEmbeddedRealtimeCore(): EmbeddedRealtimeCoreAsset | null {
+  return {
+    source,
+    filename: ${JSON.stringify(filename)},
+    sha256: ${JSON.stringify(sha256)},
+  }
 }
 `
 }

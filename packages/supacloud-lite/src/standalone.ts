@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { openRealtimeCore } from './runtime/realtime/core-asset.js'
-import { embeddedRealtimeCore } from './runtime/realtime/embedded-core.js'
+import { getEmbeddedRealtimeCore } from './runtime/realtime/embedded-core.js'
 import {
   STANDALONE_PGLITE_ASSETS,
   type StandaloneExtensionName,
@@ -73,7 +73,7 @@ const pgliteAssets: StandalonePgliteAssets = {
 ;(globalThis as typeof globalThis & { __supacloudRealtimeCore?: unknown })
   .__supacloudRealtimeCore ??= {
   open: openRealtimeCore,
-  embedded: embeddedRealtimeCore,
+  embedded: getEmbeddedRealtimeCore(),
 }
 
 await import('./cli.js')
