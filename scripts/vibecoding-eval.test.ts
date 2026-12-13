@@ -21,7 +21,6 @@ import {
   formatMultiTurnMarkdownReport,
   runExternalAgentStageWithRepair,
   runMultiFrameworkVibecodingMultiTurnEval,
-  runVibecodingMultiTurnEval,
   type MultiFrameworkMultiTurnReport,
   type MultiTurnBaselineReport,
 } from "./run-vibecoding-multiturn-eval";

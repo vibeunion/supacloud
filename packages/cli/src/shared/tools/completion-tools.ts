@@ -1,4 +1,3 @@
-import { Type } from "typebox";
 import { stringEnum, withDescription } from "../schema";
 import type { ToolSchema } from "../schema";
 import { registerTool, type ToolResult, type ToolServer } from "../tool-server";

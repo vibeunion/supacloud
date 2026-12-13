@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { SQL } from "bun";
 import type { Project } from "../../src/db";
 import { createProjectSandboxRoutes } from "../../src/routes/project-sandbox";
-import { BrowserPoolSemaphore, BrowserRenderService } from "../../src/services/browser-render.service";
+import { BrowserRenderService } from "../../src/services/browser-render.service";
 import {
   InMemoryDistributedStateStore,
   PostgresDistributedStateStore,

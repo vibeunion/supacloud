@@ -121,9 +121,9 @@ static void Assert(bool condition, string message)
 
 static void TestDocx(string helperBin, string dir)
 {
-    var input = Path.Combine(dir, "in.docx");
-    var spec = Path.Combine(dir, "docx-spec.json");
-    var output = Path.Combine(dir, "out.docx");
+    var input = Path.Join(dir, "in.docx");
+    var spec = Path.Join(dir, "docx-spec.json");
+    var output = Path.Join(dir, "out.docx");
 
     using (var doc = WordprocessingDocument.Create(input, WordprocessingDocumentType.Document))
     {
@@ -251,9 +251,9 @@ static void TestDocx(string helperBin, string dir)
 
 static void TestXlsx(string helperBin, string dir)
 {
-    var input = Path.Combine(dir, "in.xlsx");
-    var spec = Path.Combine(dir, "xlsx-spec.json");
-    var output = Path.Combine(dir, "out.xlsx");
+    var input = Path.Join(dir, "in.xlsx");
+    var spec = Path.Join(dir, "xlsx-spec.json");
+    var output = Path.Join(dir, "out.xlsx");
 
     using (var doc = SpreadsheetDocument.Create(input, SpreadsheetDocumentType.Workbook))
     {
@@ -433,9 +433,9 @@ static void TestXlsx(string helperBin, string dir)
 
 static void TestPptx(string helperBin, string dir)
 {
-    var input = Path.Combine(dir, "in.pptx");
-    var spec = Path.Combine(dir, "pptx-spec.json");
-    var output = Path.Combine(dir, "out.pptx");
+    var input = Path.Join(dir, "in.pptx");
+    var spec = Path.Join(dir, "pptx-spec.json");
+    var output = Path.Join(dir, "out.pptx");
 
     using (var doc = PresentationDocument.Create(input, PresentationDocumentType.Presentation))
     {
@@ -654,7 +654,7 @@ static void TestPptx(string helperBin, string dir)
 
 static void TestValidateInvalid(string helperBin, string dir)
 {
-    var broken = Path.Combine(dir, "broken.docx");
+    var broken = Path.Join(dir, "broken.docx");
     File.WriteAllBytes(broken, [0x50, 0x4B, 0x03, 0x04, 0x00, 0x01]);
     var (validateExit, validateJson) = RunValidate(helperBin, broken);
     Assert(validateExit == 1, $"expected validate exit 1 for corrupt docx, got {validateExit}");
@@ -663,8 +663,8 @@ static void TestValidateInvalid(string helperBin, string dir)
 
 static void TestSanitizeDocxAndXlsx(string helperBin, string dir)
 {
-    var dirtyDocx = Path.Combine(dir, "dirty.docx");
-    var cleanDocx = Path.Combine(dir, "clean.docx");
+    var dirtyDocx = Path.Join(dir, "dirty.docx");
+    var cleanDocx = Path.Join(dir, "clean.docx");
     using (var doc = WordprocessingDocument.Create(dirtyDocx, WordprocessingDocumentType.Document))
     {
         doc.PackageProperties.Creator = "Internal Reviewer";
@@ -708,8 +708,8 @@ static void TestSanitizeDocxAndXlsx(string helperBin, string dir)
         Assert(text == "Base Accepted", $"expected 'Base Accepted', got '{text}'");
     }
 
-    var dirtyXlsx = Path.Combine(dir, "dirty.xlsx");
-    var cleanXlsx = Path.Combine(dir, "clean.xlsx");
+    var dirtyXlsx = Path.Join(dir, "dirty.xlsx");
+    var cleanXlsx = Path.Join(dir, "clean.xlsx");
     using (var doc = SpreadsheetDocument.Create(dirtyXlsx, SpreadsheetDocumentType.Workbook))
     {
         doc.PackageProperties.Creator = "Finance Analyst";
@@ -756,24 +756,24 @@ static void TestSanitizeDocxAndXlsx(string helperBin, string dir)
 
 static void TestExtractDocxXlsxPptx(string helperBin, string dir)
 {
-    var (docxCode, docxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Combine(dir, "out.docx")]);
+    var (docxCode, docxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Join(dir, "out.docx")]);
     Assert(docxCode == 0, "extract docx exited non-zero");
     Assert(docxJson.RootElement.GetProperty("text").GetString()!.Contains("SupaCloud 科技", StringComparison.Ordinal), "extract docx text");
     Assert(docxJson.RootElement.GetProperty("tables").GetArrayLength() == 1, "extract docx tables");
 
-    var (xlsxCode, xlsxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Combine(dir, "out.xlsx")]);
+    var (xlsxCode, xlsxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Join(dir, "out.xlsx")]);
     Assert(xlsxCode == 0, "extract xlsx exited non-zero");
     Assert(xlsxJson.RootElement.GetProperty("sheets").GetArrayLength() == 1, "extract xlsx sheets");
 
-    var (pptxCode, pptxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Combine(dir, "out.pptx")]);
+    var (pptxCode, pptxJson) = RunJsonCommand(helperBin, ["extract", "--input", Path.Join(dir, "out.pptx")]);
     Assert(pptxCode == 0, "extract pptx exited non-zero");
     Assert(pptxJson.RootElement.GetProperty("slides").GetArrayLength() == 1, "extract pptx slides");
 }
 
 static void TestExportXlsx(string helperBin, string dir)
 {
-    var specPath = Path.Combine(dir, "export-spec.json");
-    var outputPath = Path.Combine(dir, "exported.xlsx");
+    var specPath = Path.Join(dir, "export-spec.json");
+    var outputPath = Path.Join(dir, "exported.xlsx");
     var specObj = new
     {
         sheets = new[]

@@ -2,7 +2,7 @@ import { getProjectDb } from "../db";
 import { projectRepository } from "../repositories/project.repository";
 import { PgmqProjectContextError, pgmqProjectRef, readPgmqProjectDatabase } from "../utils/pgmq-project";
 import { withRetry } from "../utils/retry";
-import { pgmqCreateOptions, PgmqInputError, pgmqInteger, pgmqListOptions, PgmqPayloadTooLargeError, pgmqSeconds } from "../utils/pgmq-input";
+import { pgmqCreateOptions, PgmqInputError, pgmqInteger, pgmqListOptions, pgmqSeconds } from "../utils/pgmq-input";
 import { capturePgmqBatch } from "../utils/pgmq-batch";
 import { workerShardQueue } from "@supacloud/delivery";
 import { serializePgmqPayload, type PgmqPayloadBudget, PGMQ_BATCH_BYTES, PGMQ_BATCH_NODES } from "../utils/pgmq-payload";

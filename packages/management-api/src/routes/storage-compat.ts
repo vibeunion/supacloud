@@ -60,7 +60,6 @@ import {
     runPdfMetaTransform,
     runPdfPagesFromUrl,
     runPdfPagesTransform,
-    runVideoFrameFromUrl,
     runVideoMetaFromUrl,
     runVideoMetaTransform,
 } from "../services/image-transform.service";
@@ -4282,7 +4281,6 @@ async function proxyToImageTransform(
 
             let sourceContentType = knownMime || (initialIsVideo ? 'video/mp4' : initialIsPdf ? 'application/pdf' : 'application/octet-stream');
             let isPdf = initialIsPdf;
-            let isVideo = initialIsVideo;
             let effectiveQuery = transformQuery;
             let effectiveVersion = cacheableVersion;
             let knownPdfPageCount: string | undefined;
@@ -4345,7 +4343,7 @@ async function proxyToImageTransform(
                 }
 
                 isPdf = Boolean(options.requirePdf || sourceMediaType === 'application/pdf');
-                isVideo = Boolean(options.requireVideo || sourceMediaType.startsWith('video/'));
+                const isVideo = Boolean(options.requireVideo || sourceMediaType.startsWith('video/'));
                 effectiveQuery = buildNormalizedQuery(isPdf, isVideo);
                 effectiveVersion = cacheableVersion || downloadRes.headers?.get('etag') || undefined;
 

@@ -6,8 +6,6 @@ import { SupaCloudCommandsClient } from "./commands.js";
 import { SupaCloudArtifactsClient } from "./artifacts.js";
 import {
   SupaCloudRateLimitClient,
-  buildRateLimitHeaders,
-  createRateLimitResponse,
   type RateLimitAlgorithm,
   type SupaCloudRateLimitCheckInput,
   type SupaCloudRateLimitResult,

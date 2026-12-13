@@ -427,7 +427,7 @@ describe("Managed User OAuth Connections & In-App Notification Escalation", () =
     expect((await svc.getUnreadCount("proj-conn", "u1")).unread_count).toBe(1);
 
     // Trigger a 2nd notification that remains unread
-    const t2 = await svc.triggerNotification("proj-conn", {
+    await svc.triggerNotification("proj-conn", {
       user_id: "u1",
       title: "Invoice Overdue",
       body: "Please review",

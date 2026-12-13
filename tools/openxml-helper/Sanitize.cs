@@ -309,13 +309,13 @@ internal static class Sanitizer
     private static IEnumerable<OpenXmlElement> EnumerateWordRoots(MainDocumentPart main)
     {
         if (main.Document?.Body is not null) yield return main.Document.Body;
-        foreach (var h in main.HeaderParts)
+        foreach (var h in main.HeaderParts.Select(part => part.Header).OfType<Word.Header>())
         {
-            if (h.Header is not null) yield return h.Header;
+            yield return h;
         }
-        foreach (var f in main.FooterParts)
+        foreach (var f in main.FooterParts.Select(part => part.Footer).OfType<Word.Footer>())
         {
-            if (f.Footer is not null) yield return f.Footer;
+            yield return f;
         }
         if (main.FootnotesPart?.Footnotes is not null) yield return main.FootnotesPart.Footnotes;
         if (main.EndnotesPart?.Endnotes is not null) yield return main.EndnotesPart.Endnotes;
@@ -459,12 +459,9 @@ internal static class Sanitizer
                     || s.State?.Value == Spreadsheet.SheetStateValues.VeryHidden)
                 .ToList();
 
-            foreach (var hs in hiddenSheets)
+            foreach (var name in hiddenSheets.Select(hs => hs.Name?.Value).Where(name => !string.IsNullOrEmpty(name)))
             {
-                if (!string.IsNullOrEmpty(hs.Name?.Value))
-                {
-                    report.HiddenSheetsFound.Add(hs.Name.Value);
-                }
+                report.HiddenSheetsFound.Add(name!);
             }
 
             if (options.RemoveHiddenSheets && hiddenSheets.Count > 0 && hiddenSheets.Count < allSheets.Count)
@@ -547,24 +544,18 @@ internal static class Sanitizer
                 var sheetData = wsPart.Worksheet.GetFirstChild<Spreadsheet.SheetData>();
                 if (sheetData is not null)
                 {
-                    foreach (var row in sheetData.Elements<Spreadsheet.Row>().ToList())
+                    foreach (var row in sheetData.Elements<Spreadsheet.Row>().Where(row => row.Hidden?.Value == true).ToList())
                     {
-                        if (row.Hidden?.Value == true)
-                        {
-                            row.Remove();
-                            report.HiddenRowsRemoved++;
-                        }
+                        row.Remove();
+                        report.HiddenRowsRemoved++;
                     }
                 }
                 foreach (var cols in wsPart.Worksheet.Elements<Spreadsheet.Columns>().ToList())
                 {
-                    foreach (var col in cols.Elements<Spreadsheet.Column>().ToList())
+                    foreach (var col in cols.Elements<Spreadsheet.Column>().Where(col => col.Hidden?.Value == true).ToList())
                     {
-                        if (col.Hidden?.Value == true)
-                        {
-                            col.Remove();
-                            report.HiddenColumnsRemoved++;
-                        }
+                        col.Remove();
+                        report.HiddenColumnsRemoved++;
                     }
                 }
             }
@@ -608,14 +599,12 @@ internal static class Sanitizer
 
         if (options.RemoveComments)
         {
-            foreach (var slidePart in presPart.SlideParts)
+            foreach (var slidePart in presPart.SlideParts.Where(part => part.SlideCommentsPart is not null))
             {
-                if (slidePart.SlideCommentsPart is not null)
-                {
-                    var count = slidePart.SlideCommentsPart.CommentList?.Count() ?? 0;
-                    report.CommentsRemoved += Math.Max(count, 1);
-                    slidePart.DeletePart(slidePart.SlideCommentsPart);
-                }
+                var commentsPart = slidePart.SlideCommentsPart!;
+                var count = commentsPart.CommentList?.Count() ?? 0;
+                report.CommentsRemoved += Math.Max(count, 1);
+                slidePart.DeletePart(commentsPart);
             }
             if (presPart.CommentAuthorsPart is not null)
             {

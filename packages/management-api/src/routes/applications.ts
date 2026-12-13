@@ -367,7 +367,7 @@ export function createApplicationRoutes(dependencies: ApplicationRouteDependenci
         });
         const durationMs = Math.round(performance.now() - t0);
         const rawText = await upstreamRes.text();
-        let parsedBody: unknown = rawText;
+        let parsedBody: unknown;
         if (rawText) {
           try {
             parsedBody = JSON.parse(rawText) as unknown;

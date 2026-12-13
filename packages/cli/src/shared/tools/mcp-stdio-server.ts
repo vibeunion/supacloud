@@ -1128,7 +1128,6 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                             stdout: genRes.stdout,
                         }, true);
                     }
-                    typesSource = await readFile(absTypesPath, "utf8").catch(() => null);
                 } else {
                     await mkdir(dirname(absTypesPath), { recursive: true });
                     await writeFile(absTypesPath, typesSource, "utf8");

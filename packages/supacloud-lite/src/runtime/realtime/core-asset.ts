@@ -146,6 +146,9 @@ async function resolveLibraryPath(
     return { path, cleanup: async () => {} }
   }
 
+  // The checked-in generated module is null; release builds replace it with the
+  // embedded asset, so this conditional is intentionally constant in source runs.
+  // codeql[js/trivial-conditional]
   if (!options.ignoreEmbedded && embeddedRealtimeCore) {
     const extracted = await extractEmbedded(embeddedRealtimeCore)
     registerExitCleanup(dirname(extracted.path))

@@ -283,7 +283,6 @@ const runtimeRoute = new Elysia({ prefix: "/v1/projects/:ref/auth/sms" })
       };
       const message = parseTencentSmsHookPayload(payload);
       await sendTencentSms({ config: sms, credentials, phone: message.phone, code: message.code });
-      replayReserved = false;
       return {};
     } catch (error: unknown) {
       if (replayReserved) {

@@ -348,7 +348,7 @@ export class Database {
     const cached = this.rlsCache.get(schema)
     if (cached) return cached
     const loading = this.rlsLoading.get(schema)
-    if (loading) return loading
+    if (loading) return await loading
     const generation = this.schemaCacheGeneration
     const pending = this.loadRlsTables(schema)
     this.rlsLoading.set(schema, pending)
@@ -376,7 +376,7 @@ export class Database {
     const cached = this.schemaCache.get(schema)
     if (cached) return cached
     const loading = this.schemaLoading.get(schema)
-    if (loading) return loading
+    if (loading) return await loading
     const generation = this.schemaCacheGeneration
     const pending = this.loadSchemaInfo(schema)
     this.schemaLoading.set(schema, pending)
@@ -631,7 +631,7 @@ export class Database {
     const cached = this.fnCache.get(key)
     if (cached) return cached
     const loading = this.fnLoading.get(key)
-    if (loading) return loading
+    if (loading) return await loading
     const generation = this.schemaCacheGeneration
     const pending = this.loadFunctions(schema, name)
     this.fnLoading.set(key, pending)

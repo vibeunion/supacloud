@@ -3,7 +3,6 @@ import {
     assertSupportedImageTransform,
     buildImageTransformRequest,
     classifyPdfProcessingErrorCode,
-    ImageTransformRequestError,
     parsePdfPagesSpec,
     resolveImageTransformUrlMaxBytes,
     resolveTransformSnapBuckets,
