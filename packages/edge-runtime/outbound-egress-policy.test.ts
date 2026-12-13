@@ -93,12 +93,14 @@ describe("edge-runtime outbound egress policy", () => {
       SUPABASE_URL: "https://proj.example.com/auth",
       API_EXTERNAL_URL: "https://proj.example.com/rest",
       SUPACLOUD_INTERNAL_REST_URL: "http://127.0.0.1:3272/rest/v1",
+      SUPACLOUD_INTERNAL_SUPABASE_URL: "http://127.0.0.1:9090",
       SUPACLOUD_EDGE_TRUSTED_S3_ENDPOINT: "http://127.0.0.1:9000",
       MALFORMED_URL: "not-a-url",
       FTP_URL: "ftp://files.example.com",
     })).toEqual([
       "https://proj.example.com",
       "http://127.0.0.1:3272",
+      "http://127.0.0.1:9090",
       "http://127.0.0.1:9000",
     ]);
 
