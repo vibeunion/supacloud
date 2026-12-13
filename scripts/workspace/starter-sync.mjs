@@ -19,10 +19,10 @@ const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
-function regularFile(path) {
+function regularFile(path, { allowHardlinks = false } = {}) {
   let stat;
   try { stat = lstatSync(path); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-  if (!stat.isFile() || stat.nlink !== 1) throw new Error(`Refusing non-regular or multiply linked file: ${path}`);
+  if (!stat.isFile() || (!allowHardlinks && stat.nlink !== 1)) throw new Error(`Refusing non-regular or multiply linked file: ${path}`);
   return true;
 }
 function safePath(cwd, file) {
@@ -46,7 +46,7 @@ export function starterMetadata(cwd = root) {
   const packages = {};
   for (const [alias, [directory, name]] of Object.entries(STARTER_PACKAGES)) {
     const file = safePath(cwd, `packages/${directory}/package.json`);
-    if (!regularFile(file)) throw new Error(`Missing source manifest: ${file}`);
+    if (!regularFile(file, { allowHardlinks: true })) throw new Error(`Missing source manifest: ${file}`);
     const manifest = read(file);
     if (manifest.name !== name || !semver.test(manifest.version ?? '')) throw new Error(`Invalid starter source identity/version: ${file}`);
     const entry = { version: manifest.version };

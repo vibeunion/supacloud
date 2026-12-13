@@ -7,10 +7,16 @@ import {
   FRONTEND_ARCHIVE_MAX_SOURCE_BYTES,
   FRONTEND_ARCHIVE_FORMAT,
   FRONTEND_ARCHIVE_RELEASE_SCHEMA,
+  FRONTEND_BLOB_GC_SCHEMA,
+  FRONTEND_BLOB_MAX_BYTES,
+  FRONTEND_BLOB_PLAN_SCHEMA,
+  type FrontendBlobDescriptor,
+  type FrontendManifestFileEntry,
 } from "@supacloud/delivery/frontend-archive";
 
 export const FRONTEND_BASE_DIR = "/var/supacloud/frontends";
 export const FRONTEND_RELEASE_ARCHIVE_MAX_BYTES = FRONTEND_ARCHIVE_MAX_BYTES;
+export const FRONTEND_RELEASE_BLOB_MAX_BYTES = FRONTEND_BLOB_MAX_BYTES;
 export const FRONTEND_RELEASE_MAX_FILES = FRONTEND_ARCHIVE_MAX_FILES;
 export const FRONTEND_RELEASE_MAX_UNCOMPRESSED_BYTES = FRONTEND_ARCHIVE_MAX_SOURCE_BYTES;
 export const FRONTEND_RELEASE_LIST_DEFAULT_LIMIT = 50;
@@ -103,6 +109,49 @@ export interface FrontendReleaseUploadSession {
   write(chunk: Uint8Array): Promise<void>;
   finish(expectedSha256: string): Promise<VerifiedStagedFrontendArchive>;
   abort(): Promise<void>;
+}
+
+export type { FrontendBlobDescriptor, FrontendManifestFileEntry };
+
+export interface FrontendBlobReleasePlan {
+  schema: typeof FRONTEND_BLOB_PLAN_SCHEMA;
+  project_ref: string;
+  deployment_id: string;
+  tree_sha256: string;
+  file_count: number;
+  total_bytes: number;
+  missing_blobs: FrontendBlobDescriptor[];
+  existing_release_id: string | null;
+}
+
+export interface VerifiedStagedFrontendBlob {
+  readonly size_bytes: number;
+  readonly sha256: string;
+}
+
+export interface FrontendBlobUploadSession {
+  write(chunk: Uint8Array): Promise<void>;
+  finish(expectedSha256: string): Promise<VerifiedStagedFrontendBlob>;
+  abort(): Promise<void>;
+}
+
+export interface FrontendBlobCommitReceipt {
+  project_ref: string;
+  deployment_id: string;
+  blob: {
+    sha256: string;
+    size_bytes: number;
+  };
+  created: boolean;
+}
+
+export interface FrontendBlobGcReceipt {
+  schema: typeof FRONTEND_BLOB_GC_SCHEMA;
+  project_ref: string;
+  deployment_id: string;
+  retained_blobs: number;
+  deleted_blobs: number;
+  freed_bytes: number;
 }
 
 export interface ActivateFrontendReleaseInput {

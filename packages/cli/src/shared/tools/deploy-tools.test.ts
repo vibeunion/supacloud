@@ -430,7 +430,7 @@ describe("current deployment only", () => {
                 expect(api.requests).toEqual([...preflight, `GET ${base}/active-release`]);
             } else if (!result.isError) {
                 expect(api.requests).toEqual([
-                    ...preflight, `GET ${base}/active-release`, `POST ${base}/releases`,
+                    ...preflight, `GET ${base}/active-release`, ...(mode === "lazy" ? [] : [`POST ${base}/releases/plan`]), `POST ${base}/releases`,
                     ...(["upload-unknown", "upload-malformed"].includes(mode) ? [`GET ${base}/releases/${release.release_id}`] : []),
                     `POST ${base}/releases/${release.release_id}/activate`, `GET ${base}/active-release`,
                 ]);

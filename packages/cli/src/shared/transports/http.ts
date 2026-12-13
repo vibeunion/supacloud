@@ -5,7 +5,7 @@
  * Includes request timeout, retry with exponential backoff, and proper error handling.
  */
 
-import { FRONTEND_ARCHIVE_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
+import { FRONTEND_ARCHIVE_CONTENT_TYPE, FRONTEND_BLOB_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
 
 export interface HttpConfig {
     baseUrl: string;
@@ -533,6 +533,47 @@ export class HttpTransport {
                 body: body.stream,
                 duplex: "half",
             } as RequestInit & { duplex: "half" };
+            const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls);
+            const data = await boundedResponseJson(response, maxJsonBytes, responseTimeoutMs);
+            return data === null
+                ? responseReadFailure<T>(response.status)
+                : { ok: response.ok, status: response.status, data: data as T };
+        } catch (error: unknown) {
+            return transportFailure<T>(error);
+        }
+    }
+
+    async putBinary<T = unknown>(
+        path: string,
+        body: HttpBinaryBody,
+        options: HttpBinaryPostOptions,
+    ): Promise<HttpResult<T>> {
+        if (options.contentType !== FRONTEND_BLOB_CONTENT_TYPE
+            && options.contentType !== FRONTEND_ARCHIVE_CONTENT_TYPE) {
+            throw new Error("Binary HTTP content type is invalid");
+        }
+        if (!Number.isSafeInteger(options.contentLength) || options.contentLength < 0
+            || options.contentLength !== body.byteLength) {
+            throw new RangeError("Binary HTTP body length is invalid");
+        }
+        if (!/^[0-9a-f]{64}$/u.test(options.contentSha256)) {
+            throw new Error("Binary HTTP body SHA-256 is invalid");
+        }
+        const maxJsonBytes = validatedJsonResponseLimit(options.maxJsonBytes)!;
+        const timeoutMs = validatedPostTimeout(options);
+        const responseTimeoutMs = validatedResponseTimeout(options.responseTimeoutMs);
+        try {
+            const request: RequestInit & { duplex?: "half" } = {
+                method: "PUT",
+                headers: {
+                    Authorization: `Bearer ${this.token}`,
+                    "Content-Type": options.contentType,
+                    "Content-Length": String(options.contentLength),
+                    "x-supacloud-content-sha256": options.contentSha256,
+                    ...(this.apiKey ? { apikey: this.apiKey } : {}),
+                },
+                ...(options.contentLength === 0 ? {} : { body: body.stream, duplex: "half" }),
+            };
             const response = await fetchWithRetry(`${this.baseUrl}${path}`, request, timeoutMs, this.insecureTls);
             const data = await boundedResponseJson(response, maxJsonBytes, responseTimeoutMs);
             return data === null

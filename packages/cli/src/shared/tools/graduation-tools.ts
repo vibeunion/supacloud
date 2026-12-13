@@ -8,10 +8,10 @@ import { registerTool, type ToolInvocation, type ToolResult, type ToolServer } f
 import type { HttpTransport } from "../transports/http";
 import {
     buildAndPublishFrontendDirectory,
-    collectArchiveFiles,
     readDeployConfig,
     resolvePublicProjectBuildVars,
 } from "./deploy-tools";
+import { collectFrontendManifest } from "./frontend-release-blobs";
 import {
     runHostedCompatPreflight,
     type HostedCompatBackendSchedule,
@@ -128,10 +128,10 @@ async function describeDeployPlan(input: {
         plan.static.output_directory = outputDirectory;
         if (outputDirectory && existsSync(outputDirectory)) {
             try {
-                const collected = await collectArchiveFiles(outputDirectory);
+                const collected = await collectFrontendManifest(outputDirectory);
                 plan.static.present = true;
                 plan.static.local_tree_sha256 = collected.treeSha256;
-                plan.static.local_file_count = collected.count;
+                plan.static.local_file_count = collected.fileCount;
             } catch {
                 plan.static.state = "unreadable";
             }

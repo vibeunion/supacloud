@@ -8,6 +8,12 @@ import {
 import type { HttpResult } from "../transports/http";
 import { DEPLOYMENT_UPGRADE } from "../deployment-upgrade";
 import { safeMutationStatus } from "../mutation-protocol";
+import {
+    frontendReleaseBlobEndpoints,
+    projectWebReleaseBlobEndpoints,
+    tryStageFrontendReleaseViaBlobs,
+    type CollectedFrontendManifest,
+} from "./frontend-release-blobs";
 
 const PROJECT_REF_PATTERN = /^[A-Za-z0-9_-]{1,20}$/u;
 const DEPLOYMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -44,7 +50,27 @@ export interface FrontendReleaseHttp {
             responseTimeoutMs?: number;
         },
     ): Promise<HttpResult<T>>;
+    putBinary?<T = unknown>(
+        path: string,
+        body: { stream: ReadableStream<Uint8Array>; byteLength: number },
+        options: {
+            contentType: string;
+            contentLength: number;
+            contentSha256: string;
+            maxJsonBytes: number;
+            timeoutMs?: number;
+            responseTimeoutMs?: number;
+        },
+    ): Promise<HttpResult<T>>;
 }
+
+export type FrontendReleaseUploadSource =
+    | string
+    | (() => Promise<{ archivePath: string; cleanup(): Promise<void> }>)
+    | {
+        manifest: CollectedFrontendManifest;
+        createArchive: () => Promise<{ archivePath: string; cleanup(): Promise<void> }>;
+    };
 
 export interface FrontendReleaseRecord {
     project_ref: string;
@@ -137,7 +163,8 @@ function releaseRecord(candidate: unknown): FrontendReleaseRecord | null {
 function releaseEnvelope(candidate: unknown, expected: {
     projectRef: string;
     deploymentId: string;
-    releaseId: string;
+    releaseId?: string;
+    expectedTreeSha256?: string;
 }): FrontendReleaseRecord | null {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
     const envelope = candidate as Record<string, unknown>;
@@ -148,7 +175,8 @@ function releaseEnvelope(candidate: unknown, expected: {
         || envelope.deployment_id !== expected.deploymentId
         || release.project_ref !== expected.projectRef
         || release.deployment_id !== expected.deploymentId
-        || release.release_id !== expected.releaseId) return null;
+        || (expected.releaseId !== undefined && release.release_id !== expected.releaseId)
+        || (expected.expectedTreeSha256 !== undefined && release.tree_sha256 !== expected.expectedTreeSha256)) return null;
     return release;
 }
 
@@ -438,6 +466,59 @@ export async function uploadProjectWebRelease(
         );
     } finally {
         await archive.handle.close();
+    }
+}
+
+export async function uploadProjectWebReleaseFromDirectory(
+    http: FrontendReleaseHttp,
+    projectRef: string,
+    environmentId: string,
+    deploymentId: string,
+    source: {
+        manifest: CollectedFrontendManifest;
+        createArchive: () => Promise<{ archivePath: string; cleanup(): Promise<void> }>;
+    },
+): Promise<ToolResponse> {
+    const staged = await tryStageFrontendReleaseViaBlobs({
+        http,
+        projectRef,
+        deploymentId,
+        manifest: source.manifest,
+        endpoints: projectWebReleaseBlobEndpoints(projectRef, environmentId, deploymentId),
+    });
+    if (staged.kind === "assembled") {
+        const value = staged.response.data && typeof staged.response.data === "object" && !Array.isArray(staged.response.data)
+            ? staged.response.data as Record<string, unknown>
+            : null;
+        const release = value ? releaseRecord(value.release) : null;
+        if (!value || value.ok !== true || value.project_ref !== projectRef
+            || value.environment_id !== environmentId || value.deployment_id !== deploymentId
+            || !release || value.release_id !== release.release_id
+            || release.tree_sha256 !== source.manifest.treeSha256) {
+            return releaseFailure("frontend.upload_project_web_release", "INVALID_RESPONSE", staged.response.status);
+        }
+        return toolResponse({
+            project_ref: projectRef,
+            environment_id: environmentId,
+            deployment_id: deploymentId,
+            release_id: release.release_id,
+            release,
+        });
+    }
+    if (staged.kind === "failed") {
+        return releaseFailure(
+            "frontend.upload_project_web_release",
+            staged.status >= 400 && staged.status < 500 && staged.status !== 408 && !staged.transportError
+                ? "HTTP_ERROR"
+                : "OUTCOME_UNKNOWN",
+            staged.status,
+        );
+    }
+    const archive = await source.createArchive();
+    try {
+        return await uploadProjectWebRelease(http, projectRef, environmentId, deploymentId, archive.archivePath);
+    } finally {
+        await archive.cleanup();
     }
 }
 
@@ -795,7 +876,7 @@ export async function publishFrontendRelease(
     http: FrontendReleaseHttp,
     projectRef: string,
     deploymentId: string,
-    archiveSource: string | (() => Promise<{ archivePath: string; cleanup(): Promise<void> }>),
+    archiveSource: FrontendReleaseUploadSource,
     expectedTreeSha256: string,
 ): Promise<ToolResponse> {
     const authority = await readActiveFrontendRelease(http, projectRef, deploymentId);
@@ -809,24 +890,63 @@ export async function publishFrontendRelease(
             release: current, unchanged: true,
         });
     }
-    const archive = typeof archiveSource === "string" ? { archivePath: archiveSource } : await archiveSource();
-    let uploaded: ToolResponse;
-    try {
-        uploaded = await uploadFrontendReleaseWithReadback(http, projectRef, deploymentId, archive.archivePath, false);
-    } finally {
-        if ("cleanup" in archive) await archive.cleanup();
+
+    let stagedReleaseId: string | null = null;
+    if (typeof archiveSource === "object" && archiveSource !== null && "manifest" in archiveSource) {
+        const blobOutcome = await tryStageFrontendReleaseViaBlobs({
+            http,
+            projectRef,
+            deploymentId,
+            manifest: archiveSource.manifest,
+            endpoints: frontendReleaseBlobEndpoints(projectRef, deploymentId),
+        });
+        if (blobOutcome.kind === "assembled") {
+            const assembled = releaseEnvelope(blobOutcome.response.data, {
+                projectRef,
+                deploymentId,
+                expectedTreeSha256,
+            });
+            if (!assembled) {
+                return releaseFailure("frontend.deploy", "INVALID_RESPONSE", blobOutcome.response.status);
+            }
+            stagedReleaseId = assembled.release_id;
+        } else if (blobOutcome.kind === "failed") {
+            return releaseFailure(
+                "frontend.upload_release",
+                blobOutcome.status >= 400 && blobOutcome.status < 500 && blobOutcome.status !== 408 && !blobOutcome.transportError
+                    ? "HTTP_ERROR"
+                    : "OUTCOME_UNKNOWN",
+                blobOutcome.status,
+            );
+        }
     }
-    if (uploaded.isError) return uploaded;
-    const value: unknown = JSON.parse(uploaded.content[0]!.text);
-    const envelope = value && typeof value === "object" && !Array.isArray(value)
-        ? value as Record<string, unknown> : null;
-    const candidate = envelope?.release;
-    const release = candidate && typeof candidate === "object" && !Array.isArray(candidate)
-        ? candidate as Record<string, unknown> : null;
-    if (!release || release.tree_sha256 !== expectedTreeSha256
-        || typeof release.release_id !== "string" || !RELEASE_ID_PATTERN.test(release.release_id)) {
-        return releaseFailure("frontend.deploy", "INVALID_RESPONSE", 200);
+
+    if (stagedReleaseId === null) {
+        const archive = typeof archiveSource === "string"
+            ? { archivePath: archiveSource }
+            : typeof archiveSource === "function"
+                ? await archiveSource()
+                : await archiveSource.createArchive();
+        let uploaded: ToolResponse;
+        try {
+            uploaded = await uploadFrontendReleaseWithReadback(http, projectRef, deploymentId, archive.archivePath, false);
+        } finally {
+            if ("cleanup" in archive) await archive.cleanup();
+        }
+        if (uploaded.isError) return uploaded;
+        const value: unknown = JSON.parse(uploaded.content[0]!.text);
+        const envelope = value && typeof value === "object" && !Array.isArray(value)
+            ? value as Record<string, unknown> : null;
+        const candidate = envelope?.release;
+        const release = candidate && typeof candidate === "object" && !Array.isArray(candidate)
+            ? candidate as Record<string, unknown> : null;
+        if (!release || release.tree_sha256 !== expectedTreeSha256
+            || typeof release.release_id !== "string" || !RELEASE_ID_PATTERN.test(release.release_id)) {
+            return releaseFailure("frontend.deploy", "INVALID_RESPONSE", 200);
+        }
+        stagedReleaseId = release.release_id;
     }
+    const release = { release_id: stagedReleaseId };
     const mutationId = crypto.randomUUID();
     const activated = await activateFrontendReleaseWithReadback(http, {
         projectRef, deploymentId, releaseId: release.release_id, mutationId,

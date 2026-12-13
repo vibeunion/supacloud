@@ -75,6 +75,20 @@ export function syncCompilerDependency({ cliPackage, compilerPackage }) {
   return { changed: true, package: nextPackage };
 }
 
+/**
+ * When `cli` already published in the same Release Please run, `publish_cli`
+ * synchronized `@supacloud/compiler` before building the published tarball.
+ * Recording the updated manifest/lockfile back to `main` uses a non-releasing
+ * commit type (`build`) so Release Please does not cut a duplicate `cli`
+ * release and trigger another umbrella cascade.
+ *
+ * @param {{ cliReleased?: boolean }} [options]
+ */
+export function cliCompilerSyncCommitMessage({ cliReleased = false } = {}) {
+  const type = cliReleased ? 'build' : 'fix';
+  return `${type}(cli): sync published compiler dependency`;
+}
+
 async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'));
 }

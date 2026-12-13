@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import type { ApplicationDeployResult } from "@supacloud/delivery";
-import { FRONTEND_ARCHIVE_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
+import {
+  FRONTEND_ARCHIVE_CONTENT_TYPE,
+  FRONTEND_BLOB_CONTENT_TYPE,
+  FRONTEND_BLOB_GC_SCHEMA,
+  FRONTEND_BLOB_PLAN_SCHEMA,
+} from "@supacloud/delivery/frontend-archive";
 import type { FrontendReleaseRecord } from "../../src/services/frontend-release-contract";
 import { createProjectDeploymentRoutes } from "../../src/routes/project-deployments";
 import { delegatedProjectCapability } from "../../src/middleware/auth";
@@ -264,9 +269,177 @@ test("legacy Web binding is rejected by the unified project deployment endpoint"
   expect(f.calls).toEqual([]);
 });
 
+test("Slice 3 per-file Web release routes negotiate missing blobs, upload, assemble, and GC", async () => {
+  const uploadedBlobs = new Map<string, Uint8Array>();
+  const indexSha = "1".repeat(64);
+  const emptySha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+  const release: FrontendReleaseRecord = {
+    schema: "supacloud.frontend-release.v2",
+    project_ref: "demo",
+    deployment_id: "web",
+    release_id: "a".repeat(64),
+    sha256: "a".repeat(64),
+    tree_sha256: "b".repeat(64),
+    size_bytes: 42,
+    file_count: 2,
+    created_at: "2026-10-11T00:00:00.000Z",
+    kind: "prebuilt_static",
+    archive_format: "tar.zst",
+  };
+  const app = createProjectDeploymentRoutes({
+    execute: async () => receipt(),
+    status: async () => state(),
+  }, {
+    authorize: async () => undefined,
+    principal: async () => ({ type: "project", id: "project:demo" }),
+  }, {
+    prepareReleaseUpload: async () => {
+      throw new Error("whole archive path should not be called");
+    },
+    createRelease: async () => {
+      throw new Error("whole archive path should not be called");
+    },
+    planBlobRelease: async (projectRef, webDeploymentId, files) => ({
+      schema: FRONTEND_BLOB_PLAN_SCHEMA,
+      project_ref: projectRef,
+      deployment_id: webDeploymentId,
+      tree_sha256: "b".repeat(64),
+      file_count: files.length,
+      total_bytes: files.reduce((sum, entry) => sum + entry.size, 0),
+      missing_blobs: files
+        .filter((entry) => !uploadedBlobs.has(entry.sha256))
+        .map((entry) => ({ sha256: entry.sha256, size: entry.size })),
+      existing_release_id: null,
+    }),
+    prepareBlobUpload: async (_projectRef, _webDeploymentId, blobSha256, expectedLength) => {
+      const chunks: Uint8Array[] = [];
+      return {
+        write: async (chunk: Uint8Array) => {
+          chunks.push(new Uint8Array(chunk));
+        },
+        finish: async (expectedSha256: string) => {
+          expect(expectedSha256).toBe(blobSha256);
+          const merged = Buffer.concat(chunks);
+          expect(merged.byteLength).toBe(expectedLength);
+          uploadedBlobs.set(blobSha256, merged);
+          return { sha256: blobSha256, size_bytes: expectedLength };
+        },
+        abort: async () => undefined,
+      };
+    },
+    commitBlobUpload: async (projectRef, webDeploymentId, staged) => ({
+      project_ref: projectRef,
+      deployment_id: webDeploymentId,
+      blob: { sha256: staged.sha256, size_bytes: staged.size_bytes },
+      created: true,
+    }),
+    assembleReleaseFromBlobs: async () => release,
+    gcUnreferencedBlobs: async (projectRef, webDeploymentId) => ({
+      schema: FRONTEND_BLOB_GC_SCHEMA,
+      project_ref: projectRef,
+      deployment_id: webDeploymentId,
+      retained_blobs: 2,
+      deleted_blobs: 1,
+      freed_bytes: 128,
+    }),
+  });
+
+  const manifest = {
+    files: [
+      { path: "index.html", sha256: indexSha, size: 5 },
+      { path: ".nojekyll", sha256: emptySha, size: 0 },
+    ],
+  };
+  const planRes = await app.handle(post(`${base}/web-release/plan?deployment_id=web`, manifest));
+  expect(planRes.status).toBe(200);
+  expect(await planRes.json()).toMatchObject({
+    schema: FRONTEND_BLOB_PLAN_SCHEMA,
+    missing_blobs: [
+      { sha256: indexSha, size: 5 },
+      { sha256: emptySha, size: 0 },
+    ],
+    existing_release_id: null,
+  });
+
+  const putIndex = await app.handle(new Request(
+    `${base}/web-release/blobs/${indexSha}?deployment_id=web`,
+    {
+      method: "PUT",
+      headers: {
+        "content-type": FRONTEND_BLOB_CONTENT_TYPE,
+        "content-length": "5",
+        "x-supacloud-content-sha256": indexSha,
+      },
+      body: new Uint8Array([104, 101, 108, 108, 111]),
+    },
+  ));
+  expect(putIndex.status).toBe(201);
+
+  const putEmpty = await app.handle(new Request(
+    `${base}/web-release/blobs/${emptySha}?deployment_id=web`,
+    {
+      method: "PUT",
+      headers: {
+        "content-type": FRONTEND_BLOB_CONTENT_TYPE,
+        "content-length": "0",
+        "x-supacloud-content-sha256": emptySha,
+      },
+    },
+  ));
+  expect(putEmpty.status).toBe(201);
+
+  const resumedPlanRes = await app.handle(post(`${base}/web-release/plan?deployment_id=web`, manifest));
+  expect(resumedPlanRes.status).toBe(200);
+  expect(await resumedPlanRes.json()).toMatchObject({ missing_blobs: [] });
+
+  const assembleRes = await app.handle(post(`${base}/web-release/assemble?deployment_id=web`, manifest));
+  expect(assembleRes.status).toBe(201);
+  expect(await assembleRes.json()).toMatchObject({
+    ok: true,
+    project_ref: "demo",
+    environment_id: "test",
+    deployment_id: "web",
+    release_id: release.release_id,
+    release,
+  });
+
+  const gcRes = await app.handle(post(`${base}/web-release/blobs/gc?deployment_id=web`, {}));
+  expect(gcRes.status).toBe(200);
+  expect(await gcRes.json()).toMatchObject({
+    schema: FRONTEND_BLOB_GC_SCHEMA,
+    retained_blobs: 2,
+    deleted_blobs: 1,
+    freed_bytes: 128,
+  });
+});
+
+test("Slice 3 routes return 501 when frontend adapter only supports whole-archive upload", async () => {
+  const app = createProjectDeploymentRoutes({
+    execute: async () => receipt(),
+    status: async () => state(),
+  }, {
+    authorize: async () => undefined,
+    principal: async () => ({ type: "project", id: "project:demo" }),
+  }, {
+    prepareReleaseUpload: async () => {
+      throw new Error("unused");
+    },
+    createRelease: async () => {
+      throw new Error("unused");
+    },
+  });
+  const res = await app.handle(post(`${base}/web-release/plan?deployment_id=web`, {
+    files: [{ path: "index.html", sha256: "1".repeat(64), size: 5 }],
+  }));
+  expect(res.status).toBe(501);
+  expect(await res.json()).toMatchObject({ code: "FRONTEND_RELEASE_BLOBS_UNSUPPORTED" });
+});
+
 test("deployment permissions are scoped to the deployment resource only", () => {
   expect(delegatedProjectCapability(new Request(base), "demo")).toBe("operations.read");
   expect(delegatedProjectCapability(post(), "demo")).toBe("operations.manage");
+  expect(delegatedProjectCapability(post(`${base}/web-release/plan?deployment_id=web`, {}), "demo")).toBe("operations.manage");
+  expect(delegatedProjectCapability(new Request(`${base}/web-release/blobs/${"1".repeat(64)}`, { method: "PUT" }), "demo")).toBe("operations.manage");
   expect(delegatedProjectCapability(new Request(base.replace("/deployments", "/secrets")), "demo")).toBeNull();
   expect(delegatedProjectCapability(new Request(base), "other")).toBeNull();
 });

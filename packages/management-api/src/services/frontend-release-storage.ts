@@ -46,13 +46,13 @@ import {
 
 const FILE_HASH_CHUNK_BYTES = 64 * 1024;
 
-interface TreeFile {
+export interface TreeFile {
   path: string;
   size: number;
   sha256: string;
 }
 
-interface FileIdentity {
+export interface FileIdentity {
   dev: number;
   ino: number;
   size: number;
@@ -60,7 +60,7 @@ interface FileIdentity {
   ctimeMs: number;
 }
 
-interface OpenVerifiedFile {
+export interface OpenVerifiedFile {
   handle: Awaited<ReturnType<typeof open>>;
   identity: FileIdentity;
   sha256: string;
@@ -164,7 +164,7 @@ async function secureFileBytes(path: string): Promise<Uint8Array> {
   }
 }
 
-function fileIdentity(metadata: Awaited<ReturnType<Awaited<ReturnType<typeof open>>["stat"]>>): FileIdentity {
+export function fileIdentity(metadata: Awaited<ReturnType<Awaited<ReturnType<typeof open>>["stat"]>>): FileIdentity {
   if (!metadata.isFile()) throw new Error("Expected a regular file");
   return {
     dev: Number(metadata.dev),
@@ -175,7 +175,7 @@ function fileIdentity(metadata: Awaited<ReturnType<Awaited<ReturnType<typeof ope
   };
 }
 
-function sameFile(left: FileIdentity, right: FileIdentity): boolean {
+export function sameFile(left: FileIdentity, right: FileIdentity): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.size === right.size
     && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }
@@ -203,7 +203,7 @@ async function hashHeldFile(
   return { identity: after, sha256: hash.digest("hex") };
 }
 
-async function openVerifiedFile(path: string, expectedSize?: number): Promise<OpenVerifiedFile> {
+export async function openVerifiedFile(path: string, expectedSize?: number): Promise<OpenVerifiedFile> {
   const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
   try {
     return { handle, ...await hashHeldFile(handle, expectedSize) };
@@ -222,16 +222,16 @@ async function secureFileDigest(path: string): Promise<{ size: number; sha256: s
   }
 }
 
-interface DirectoryIdentity {
+export interface DirectoryIdentity {
   dev: number;
   ino: number;
 }
 
-interface OpenDirectoryBinding extends DirectoryIdentity {
+export interface OpenDirectoryBinding extends DirectoryIdentity {
   handle: Awaited<ReturnType<typeof open>>;
 }
 
-async function trustedDirectoryIdentity(path: string): Promise<DirectoryIdentity> {
+export async function trustedDirectoryIdentity(path: string): Promise<DirectoryIdentity> {
   const metadata = await lstat(path);
   const effectiveUid = process.geteuid?.();
   if (effectiveUid === undefined || !metadata.isDirectory() || metadata.isSymbolicLink()
@@ -246,7 +246,7 @@ async function trustedDirectoryIdentity(path: string): Promise<DirectoryIdentity
   return { dev: metadata.dev, ino: metadata.ino };
 }
 
-async function openTrustedDirectory(path: string): Promise<OpenDirectoryBinding> {
+export async function openTrustedDirectory(path: string): Promise<OpenDirectoryBinding> {
   if (!frontendReleaseMutationPlatformSupported()) {
     throw frontendReleaseError(
       "FRONTEND_RELEASE_STORAGE_PLATFORM_UNSUPPORTED",
@@ -273,7 +273,7 @@ async function openTrustedDirectory(path: string): Promise<OpenDirectoryBinding>
   }
 }
 
-function boundDirectoryPath(binding: OpenDirectoryBinding): string {
+export function boundDirectoryPath(binding: OpenDirectoryBinding): string {
   return `/proc/self/fd/${binding.handle.fd}`;
 }
 
@@ -281,7 +281,7 @@ function sameDirectory(left: DirectoryIdentity, right: DirectoryIdentity): boole
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-async function assertDirectoryBinding(path: string, binding: OpenDirectoryBinding): Promise<void> {
+export async function assertDirectoryBinding(path: string, binding: OpenDirectoryBinding): Promise<void> {
   let current: DirectoryIdentity;
   try {
     current = await trustedDirectoryIdentity(path);
@@ -313,7 +313,7 @@ function directEntryName(directory: string, path: string): string {
   return name;
 }
 
-async function pathIdentity(path: string, kind: "file" | "directory"): Promise<DirectoryIdentity> {
+export async function pathIdentity(path: string, kind: "file" | "directory"): Promise<DirectoryIdentity> {
   const metadata = await lstat(path);
   const expectedType = kind === "file" ? metadata.isFile() : metadata.isDirectory();
   if (!expectedType || metadata.isSymbolicLink()) {
@@ -326,7 +326,7 @@ async function pathIdentity(path: string, kind: "file" | "directory"): Promise<D
   return { dev: metadata.dev, ino: metadata.ino };
 }
 
-async function assertBoundEntry(
+export async function assertBoundEntry(
   directory: string,
   binding: OpenDirectoryBinding,
   name: string,
@@ -345,7 +345,7 @@ async function assertBoundEntry(
   }
 }
 
-async function assertTrustedDirectoryChain(path: string): Promise<void> {
+export async function assertTrustedDirectoryChain(path: string): Promise<void> {
   const canonicalPath = await realpath(path).catch(() => "");
   const resolvedPath = resolve(path);
   if (!canonicalPath || canonicalPath !== resolvedPath) {
@@ -364,7 +364,7 @@ async function assertTrustedDirectoryChain(path: string): Promise<void> {
   }
 }
 
-async function treeFiles(root: string, requireReadOnly = false): Promise<TreeFile[]> {
+export async function treeFiles(root: string, requireReadOnly = false): Promise<TreeFile[]> {
   const files: TreeFile[] = [];
   const walk = async (directory: string): Promise<void> => {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -551,7 +551,7 @@ interface ImmutableDirectoryPublish {
   beforePublish?: (sourceDir: string, finalDir: string) => Promise<void> | void;
 }
 
-async function removeBoundDirectory(path: string): Promise<void> {
+export async function removeBoundDirectory(path: string): Promise<void> {
   await chmod(path, 0o700).catch(() => undefined);
   await makeTreeRemovable(path);
   await rm(path, { recursive: true, force: true });
@@ -613,6 +613,18 @@ export class FrontendReleaseStorage implements FrontendReleaseStoragePort {
     this.beforePublish = options.beforePublish;
   }
 
+  baseDirectory(): string {
+    return this.baseDir;
+  }
+
+  deploymentDirectory(projectRef: string, deploymentId: string): string {
+    return this.deploymentDir(projectRef, deploymentId);
+  }
+
+  ensureTrustedPrivateDirectory(path: string): Promise<void> {
+    return this.ensurePrivateDirectory(path);
+  }
+
   private deploymentDir(projectRef: string, deploymentId: string): string {
     return join(this.baseDir, projectRef, deploymentId);
   }
@@ -638,6 +650,14 @@ export class FrontendReleaseStorage implements FrontendReleaseStoragePort {
   }
 
   async assertMutationSupported(projectRef: string, deploymentId: string): Promise<void> {
+    assertFrontendIdentity(projectRef, deploymentId);
+    if (!frontendReleaseMutationPlatformSupported()) {
+      throw frontendReleaseError(
+        "FRONTEND_RELEASE_STORAGE_PLATFORM_UNSUPPORTED",
+        503,
+        "Immutable frontend release storage requires Linux directory binding",
+      );
+    }
     await this.deployment(projectRef, deploymentId);
     const binding = await openTrustedDirectory(this.deploymentDir(projectRef, deploymentId));
     await binding.handle.close();
@@ -979,6 +999,112 @@ export class FrontendReleaseStorage implements FrontendReleaseStoragePort {
     } catch (error: unknown) {
       if (nodeErrorCode(error) === "ENOENT") return false;
       throw error;
+    }
+  }
+
+  async retainedReleaseIds(projectRef: string, deploymentId: string): Promise<string[]> {
+    await this.deployment(projectRef, deploymentId);
+    const entries = await readdir(this.releasesDir(projectRef, deploymentId), { withFileTypes: true })
+      .catch((error: unknown) => {
+        if (nodeErrorCode(error) === "ENOENT") return [];
+        throw error;
+      });
+    return entries.filter((entry) => entry.name !== ".staging").map((entry) => {
+      if (!entry.isDirectory() || !RELEASE_ID_PATTERN.test(entry.name)) {
+        throw frontendReleaseError(
+          "FRONTEND_RELEASE_STORAGE_INVALID",
+          500,
+          "Frontend release inventory contains an invalid entry",
+        );
+      }
+      return entry.name;
+    }).sort();
+  }
+
+  async createReleaseFromArchiveStream(
+    projectRef: string,
+    deploymentId: string,
+    chunks: AsyncIterable<Uint8Array>,
+  ): Promise<FrontendReleaseRecord> {
+    await this.assertMutationSupported(projectRef, deploymentId);
+    const stagingRoot = await this.stagingRoot(projectRef, deploymentId);
+    const stagingRootBinding = await openTrustedDirectory(stagingRoot);
+    let stagingDirBinding: OpenDirectoryBinding | undefined;
+    let archiveHandle: Awaited<ReturnType<typeof open>> | undefined;
+    let stagingDir = "";
+    let state: PreparedArchiveState | undefined;
+    try {
+      const boundStagingDir = await mkdtemp(join(boundDirectoryPath(stagingRootBinding), "upload-"));
+      const stagingDirName = basename(boundStagingDir);
+      stagingDir = join(stagingRoot, stagingDirName);
+      await chmod(boundStagingDir, 0o700);
+      const stagingDirIdentity = await pathIdentity(boundStagingDir, "directory");
+      stagingDirBinding = await openTrustedDirectory(stagingDir);
+      await assertBoundEntry(stagingRoot, stagingRootBinding, stagingDirName, stagingDirIdentity, "directory");
+      const archivePath = join(boundDirectoryPath(stagingDirBinding), FRONTEND_ARCHIVE_FILENAME);
+      archiveHandle = await open(
+        archivePath,
+        fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+      const hash = createHash("sha256");
+      let written = 0;
+      for await (const chunk of chunks) {
+        if (written + chunk.byteLength > FRONTEND_RELEASE_ARCHIVE_MAX_BYTES) {
+          throw frontendReleaseError(
+            "FRONTEND_RELEASE_ARCHIVE_TOO_LARGE",
+            413,
+            `Frontend release archive exceeds ${FRONTEND_RELEASE_ARCHIVE_MAX_BYTES} bytes`,
+          );
+        }
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const result = await archiveHandle.write(
+            chunk,
+            offset,
+            chunk.byteLength - offset,
+            written + offset,
+          );
+          if (result.bytesWritten === 0) throw new Error("Frontend release staging write made no progress");
+          offset += result.bytesWritten;
+        }
+        hash.update(chunk);
+        written += chunk.byteLength;
+      }
+      if (written < 1) {
+        throw frontendReleaseError("FRONTEND_RELEASE_ARCHIVE_INVALID", 400, "Frontend release archive is empty");
+      }
+      await archiveHandle.sync();
+      const archiveIdentity = fileIdentity(await archiveHandle.stat());
+      const releaseId = hash.digest("hex");
+      state = {
+        projectRef,
+        deploymentId,
+        expectedLength: written,
+        stagingRoot,
+        stagingRootBinding,
+        stagingDir,
+        stagingDirBinding,
+        stagingDirIdentity,
+        archiveHandle,
+        archiveIdentity,
+        archivePath,
+        hash,
+        written,
+        status: "consuming",
+      };
+      await this.assertPreparedArchive(state);
+      return await this.publishRelease(state, releaseId);
+    } finally {
+      await archiveHandle?.close().catch(() => undefined);
+      if (state) {
+        state.status = "closed";
+        await this.removePreparedUpload(state);
+      } else {
+        await stagingDirBinding?.handle.close().catch(() => undefined);
+        if (stagingDir) await removeBoundDirectory(stagingDir).catch(() => undefined);
+        await stagingRootBinding.handle.close().catch(() => undefined);
+      }
     }
   }
 

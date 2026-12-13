@@ -1,5 +1,5 @@
 import { Elysia, status, t } from "elysia";
-import { FRONTEND_ARCHIVE_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
+import { FRONTEND_ARCHIVE_CONTENT_TYPE, FRONTEND_BLOB_CONTENT_TYPE } from "@supacloud/delivery/frontend-archive";
 import {
   ApplicationConfigurationIdSchema, ApplicationConfigurationWriteSchema, ApplicationDeployRequestSchema,
   ApplicationIdSchema, ApplicationReleaseIdSchema,
@@ -13,6 +13,7 @@ import {
 } from "../services/application-deployment-orchestrator";
 import {
   FRONTEND_RELEASE_ARCHIVE_MAX_BYTES,
+  FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FrontendReleaseError,
   frontendReleaseService,
 } from "../services/frontend-release.service";
@@ -42,6 +43,20 @@ const requestBody = t.Object({
 
 const uploadChunkBytes = 64 * 1024;
 
+const webDeploymentQuerySchema = t.Object({
+  deployment_id: t.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" }),
+});
+
+const webManifestFileSchema = t.Object({
+  path: t.String({ minLength: 1, maxLength: 1024 }),
+  sha256: t.String({ minLength: 64, maxLength: 64 }),
+  size: t.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
+
+const webManifestBodySchema = t.Object({
+  files: t.Array(webManifestFileSchema),
+}, { additionalProperties: false });
+
 function uploadLength(request: Request): number {
   const value = request.headers.get("content-length");
   if (value === null || !/^[1-9]\d*$/u.test(value)) {
@@ -58,9 +73,32 @@ function uploadLength(request: Request): number {
   return length;
 }
 
-async function* uploadChunks(request: Request, expectedLength: number): AsyncGenerator<Uint8Array> {
+function blobUploadLength(request: Request): number {
+  const value = request.headers.get("content-length");
+  if (value === null || !/^(?:0|[1-9]\d*)$/u.test(value)) {
+    throw new FrontendReleaseError(
+      "FRONTEND_RELEASE_CONTENT_LENGTH_INVALID", 411, "Frontend blob requires Content-Length",
+    );
+  }
+  const length = Number(value);
+  if (!Number.isSafeInteger(length) || length > FRONTEND_RELEASE_BLOB_MAX_BYTES) {
+    throw new FrontendReleaseError(
+      "FRONTEND_RELEASE_BLOB_TOO_LARGE", 413, "Frontend blob is too large",
+    );
+  }
+  return length;
+}
+
+async function* uploadChunks(
+  request: Request,
+  expectedLength: number,
+  allowEmpty = false,
+): AsyncGenerator<Uint8Array> {
   const reader = request.body?.getReader();
-  if (!reader) throw new FrontendReleaseError("FRONTEND_RELEASE_ARCHIVE_INVALID", 400, "Frontend archive is empty");
+  if (!reader) {
+    if (allowEmpty && expectedLength === 0) return;
+    throw new FrontendReleaseError("FRONTEND_RELEASE_ARCHIVE_INVALID", 400, "Frontend archive is empty");
+  }
   let received = 0;
   try {
     while (true) {
@@ -125,7 +163,11 @@ export function createProjectDeploymentRoutes(
     authorize?: typeof requireProjectOrAdminAuth;
     principal?: typeof getVerifiedRequestPrincipal;
   } = {},
-  frontend: Pick<FrontendReleaseService, "prepareReleaseUpload" | "createRelease"> = frontendReleaseService,
+  frontend: Pick<FrontendReleaseService, "prepareReleaseUpload" | "createRelease">
+    & Partial<Pick<
+      FrontendReleaseService,
+      "planBlobRelease" | "prepareBlobUpload" | "commitBlobUpload" | "assembleReleaseFromBlobs" | "gcUnreferencedBlobs"
+    >> = frontendReleaseService,
   queue: Pick<ApplicationDeploymentTasks, "submit" | "status"> = new ApplicationDeploymentTasks(orchestrator),
 ) {
   const authorize = auth.authorize ?? requireProjectOrAdminAuth;
@@ -158,9 +200,115 @@ export function createProjectDeploymentRoutes(
       project_ref: params.ref,
       environment_id: params.environmentId,
     }))
+    .post("/web-release/plan", {
+      params: t.Object({ ref: projectRef, environmentId }),
+      query: webDeploymentQuerySchema,
+      body: webManifestBodySchema,
+      detail: { tags: ["deployments"], summary: "Negotiate missing content-addressed blobs for a Web release" },
+    }, async ({ params, query, body }) => {
+      if (!frontend.planBlobRelease) {
+        return status(501, {
+          code: "FRONTEND_RELEASE_BLOBS_UNSUPPORTED",
+          error: "Per-file frontend blob release protocol is not available",
+        });
+      }
+      try {
+        return await frontend.planBlobRelease(params.ref, query.deployment_id, body.files);
+      } catch (error: unknown) {
+        return uploadError(error);
+      }
+    })
+    .put("/web-release/blobs/:blobSha256", {
+      params: t.Object({ ref: projectRef, environmentId, blobSha256: t.String() }),
+      query: webDeploymentQuerySchema,
+      parse: "none",
+      detail: { tags: ["deployments"], summary: "Upload one content-addressed blob for a Web release" },
+    }, async ({ params, query, request, set }) => {
+      if (!frontend.prepareBlobUpload || !frontend.commitBlobUpload) {
+        return status(501, {
+          code: "FRONTEND_RELEASE_BLOBS_UNSUPPORTED",
+          error: "Per-file frontend blob release protocol is not available",
+        });
+      }
+      try {
+        if (request.headers.get("content-type")?.trim().toLowerCase() !== FRONTEND_BLOB_CONTENT_TYPE) {
+          return status(415, {
+            code: "FRONTEND_RELEASE_CONTENT_TYPE_INVALID",
+            error: `Frontend blob requires ${FRONTEND_BLOB_CONTENT_TYPE}`,
+          });
+        }
+        const expectedLength = blobUploadLength(request);
+        const headerSha = request.headers.get("x-supacloud-content-sha256")?.trim();
+        const expectedSha256 = headerSha && headerSha.length > 0 ? headerSha : params.blobSha256;
+        const upload = await frontend.prepareBlobUpload(
+          params.ref,
+          query.deployment_id,
+          params.blobSha256,
+          expectedLength,
+        );
+        try {
+          for await (const chunk of uploadChunks(request, expectedLength, true)) {
+            await upload.write(chunk);
+          }
+          const staged = await upload.finish(expectedSha256);
+          const committed = await frontend.commitBlobUpload(params.ref, query.deployment_id, staged);
+          set.status = committed.created ? 201 : 200;
+          return committed;
+        } finally {
+          await upload.abort();
+        }
+      } catch (error: unknown) {
+        return uploadError(error);
+      }
+    })
+    .post("/web-release/assemble", {
+      params: t.Object({ ref: projectRef, environmentId }),
+      query: webDeploymentQuerySchema,
+      body: webManifestBodySchema,
+      detail: { tags: ["deployments"], summary: "Assemble one immutable Web release from uploaded blobs" },
+    }, async ({ params, query, body, set }) => {
+      if (!frontend.assembleReleaseFromBlobs) {
+        return status(501, {
+          code: "FRONTEND_RELEASE_BLOBS_UNSUPPORTED",
+          error: "Per-file frontend blob release protocol is not available",
+        });
+      }
+      try {
+        const release = await frontend.assembleReleaseFromBlobs(params.ref, query.deployment_id, body.files);
+        set.status = 201;
+        return {
+          ok: true,
+          project_ref: params.ref,
+          environment_id: params.environmentId,
+          deployment_id: query.deployment_id,
+          release_id: release.release_id,
+          release,
+        };
+      } catch (error: unknown) {
+        return uploadError(error);
+      }
+    })
+    .post("/web-release/blobs/gc", {
+      params: t.Object({ ref: projectRef, environmentId }),
+      query: webDeploymentQuerySchema,
+      body: t.Object({}, { additionalProperties: false }),
+      detail: { tags: ["deployments"], summary: "Collect unreferenced content-addressed Web release blobs" },
+    }, async ({ params, query }) => {
+      if (!frontend.gcUnreferencedBlobs) {
+        return status(501, {
+          code: "FRONTEND_RELEASE_BLOBS_UNSUPPORTED",
+          error: "Per-file frontend blob release protocol is not available",
+        });
+      }
+      try {
+        return await frontend.gcUnreferencedBlobs(params.ref, query.deployment_id);
+      } catch (error: unknown) {
+        return uploadError(error);
+      }
+    })
     .post("/web-release", {
       params: t.Object({ ref: projectRef, environmentId }),
-      query: t.Object({ deployment_id: t.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" }) }),
+      query: webDeploymentQuerySchema,
       parse: "none",
       detail: { tags: ["deployments"], summary: "Upload one immutable Web release for a project deployment" },
     }, async ({ params, query, request, set }) => {
