@@ -9,7 +9,7 @@
   "packages/admin": "0.37.2",
   "packages/supacloud": "0.21.11",
   "packages/function-adapter": "0.11.3",
-  "packages/supacloud-lite": "0.51.7",
+  "packages/supacloud-lite": "0.51.8",
   "packages/contracts": "0.17.1",
   "packages/commands": "0.17.0",
   "packages/app-svelte": "0.10.2",
