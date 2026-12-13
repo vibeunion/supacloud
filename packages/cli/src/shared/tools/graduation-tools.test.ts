@@ -158,6 +158,23 @@ test("runHostedCompatPreflight honors configured backend roots and rejects escap
     }
 });
 
+test("hosted preflight recognizes RLS on short and digit-containing public tables", async () => {
+    const dir = await makeTempDir("preflight-rls-names-");
+    await mkdir(join(dir, "supabase", "migrations"), { recursive: true });
+    await writeFile(
+        join(dir, "supabase", "migrations", "20260101000000_names.sql"),
+        [
+            "CREATE TABLE public.t (id uuid PRIMARY KEY);",
+            "ALTER TABLE public.t ENABLE ROW LEVEL SECURITY;",
+            "CREATE TABLE public.a1 (id uuid PRIMARY KEY);",
+            "ALTER TABLE IF EXISTS public.a1 ENABLE ROW LEVEL SECURITY;",
+        ].join("\n"),
+    );
+
+    const report = await runHostedCompatPreflight({ projectDir: dir });
+    expect(report.blockers.filter((blocker) => blocker.code === "migration_rls_missing")).toEqual([]);
+});
+
 test("runHostedCompatPreflight can omit the generic migration RLS heuristic", async () => {
     const dir = await makeTempDir("preflight-rls-opt-out-");
     await mkdir(join(dir, "backend", "migrations"), { recursive: true });

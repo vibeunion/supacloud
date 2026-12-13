@@ -40,6 +40,10 @@ try {
   const options = {
     rootDir: join(project, "src"), outDir: join(project, "generated"), strict: false,
     generateClient: false, generatePermissions: false,
+    // AcceptCaseCommand declares permission, audit, idempotency, and
+    // transaction: "required". Delivery revalidation treats an omitted
+    // declaration as unavailable (SC4022, SC4023, SC4024, SC4026).
+    commandCapabilities: { permission: true, audit: true, transaction: true, idempotency: true },
   };
   const built = await buildDeliveryProject(options, {
     version: 1, runtime: { processIsolation: true, durableQueue: true, capabilities: [] },

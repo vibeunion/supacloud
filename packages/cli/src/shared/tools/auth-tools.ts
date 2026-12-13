@@ -285,7 +285,7 @@ function parseRedirectUrisArg(args: Record<string, unknown>, required: boolean):
     return [...new Set(validated)];
 }
 
-function parseGrantTypesArg(rawGrantTypes: unknown): Array<"authorization_code" | "refresh_token"> | undefined {
+function parseGrantTypesArg(rawGrantTypes: unknown): Array<(typeof OAUTH_GRANT_TYPES)[number]> | undefined {
     if (rawGrantTypes === undefined) return undefined;
     const items = Array.isArray(rawGrantTypes)
         ? rawGrantTypes
@@ -293,13 +293,14 @@ function parseGrantTypesArg(rawGrantTypes: unknown): Array<"authorization_code" 
             ? (parseStringListInput(rawGrantTypes) as unknown[])
             : null;
     if (!items || items.length === 0 || items.length > 4) {
-        throw new Error("'grant_types' must be a non-empty list of authorization_code and/or refresh_token");
+        throw new Error(`'grant_types' must be a non-empty list of ${OAUTH_GRANT_TYPES.join(" and/or ")}`);
     }
+    const allowed = new Set<string>(OAUTH_GRANT_TYPES);
     const normalized = items.map((item) => {
-        if (item !== "authorization_code" && item !== "refresh_token") {
+        if (typeof item !== "string" || !allowed.has(item)) {
             throw new Error(`Unsupported OAuth grant_type '${String(item)}'`);
         }
-        return item;
+        return item as (typeof OAUTH_GRANT_TYPES)[number];
     });
     return [...new Set(normalized)];
 }
