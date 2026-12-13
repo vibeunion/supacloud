@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.38.0](https://github.com/vibeunion/supacloud/compare/admin-v0.37.2...admin-v0.38.0) (2026-12-13)
+
+
+### Features
+
+* **platform:** system auto-ops, platform settings, and CLI/admin capability surface ([#3123](https://github.com/vibeunion/supacloud/issues/3123)) ([fe87730](https://github.com/vibeunion/supacloud/commit/fe877307bb3c3ee978637375f8637e682acb9a8b))
+
+
+### Bug Fixes
+
+* **quality:** clear remaining Code Quality findings ([#3125](https://github.com/vibeunion/supacloud/issues/3125)) ([fb71dd3](https://github.com/vibeunion/supacloud/commit/fb71dd3cb76661a7b387bb7428d0666e7a7b3067))
+
 ## [0.37.2](https://github.com/vibeunion/supacloud/compare/admin-v0.37.1...admin-v0.37.2) (2026-12-12)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/vibeunion/supacloud/compare/query-v0.8.1...query-v0.9.0) (2026-12-13)
+
+
+### Features
+
+* **platform:** system auto-ops, platform settings, and CLI/admin capability surface ([#3123](https://github.com/vibeunion/supacloud/issues/3123)) ([fe87730](https://github.com/vibeunion/supacloud/commit/fe877307bb3c3ee978637375f8637e682acb9a8b))
+
 ## [0.8.1](https://github.com/vibeunion/supacloud/compare/query-v0.8.0...query-v0.8.1) (2026-12-09)
 
 

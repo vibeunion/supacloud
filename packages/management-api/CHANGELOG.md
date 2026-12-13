@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.158.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.157.0...management-api-v0.158.0) (2026-12-13)
+
+
+### Features
+
+* **platform:** system auto-ops, platform settings, and CLI/admin capability surface ([#3123](https://github.com/vibeunion/supacloud/issues/3123)) ([fe87730](https://github.com/vibeunion/supacloud/commit/fe877307bb3c3ee978637375f8637e682acb9a8b))
+
 ## [0.157.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.156.1...management-api-v0.157.0) (2026-12-13)
 
 
