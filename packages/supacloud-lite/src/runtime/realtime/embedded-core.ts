@@ -14,4 +14,6 @@ export interface EmbeddedRealtimeCoreAsset {
   sha256: string
 }
 
-export const embeddedRealtimeCore: EmbeddedRealtimeCoreAsset | null = null
+export function getEmbeddedRealtimeCore(): EmbeddedRealtimeCoreAsset | null {
+  return null
+}

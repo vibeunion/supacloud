@@ -28,7 +28,7 @@ import {
   RealtimeCoreUnavailableError,
   type RealtimeCore,
 } from './core-ffi.js'
-import { embeddedRealtimeCore, type EmbeddedRealtimeCoreAsset } from './embedded-core.js'
+import { getEmbeddedRealtimeCore } from './embedded-core.js'
 
 export interface OpenRealtimeCoreOptions {
   /** Explicit library path; defaults to the precedence list above. */
@@ -146,9 +146,9 @@ async function resolveLibraryPath(
     return { path, cleanup: async () => {} }
   }
 
-  // The checked-in generated module is null; release builds replace it with the
-  // embedded asset. Keep the generated sentinel opaque to source analysis.
-  const embedded = embeddedRealtimeCore as unknown as EmbeddedRealtimeCoreAsset | null
+  // The checked-in generated module returns null; release builds replace it
+  // with the embedded asset.
+  const embedded = getEmbeddedRealtimeCore()
   if (!options.ignoreEmbedded && embedded) {
     const extracted = await extractEmbedded(embedded)
     registerExitCleanup(dirname(extracted.path))
