@@ -94,6 +94,34 @@ diagnostics and platform project lifecycle belong to `supacloud-admin`.
 `supacloudctl` is an optional local dispatcher. The compiled server binary at
 `/usr/local/bin/supacloud` is a separate managed-host installation.
 
+## Four-plane operational boundaries
+
+Day-2 delivery, platform governance, autonomous maintenance, and out-of-band break-glass recovery are separated into four planes so routine operations do not require host SSH access:
+
+| Operational scenario | Owning plane | Standard entry & mechanism | Requires SSH |
+| :--- | :--- | :--- | :--- |
+| Application code, Functions, schedules, migrations, Web releases | **Project Key** | `supacloud ship preflight/deploy`, `supacloud deploy` | No |
+| Project secrets, OAuth clients, declarative storage buckets, project S3 cutover | **Project / Admin Key** | `supacloud secrets`, `auth oauth-clients`, `storage config_*` | No |
+| Tenant bootstrap, project gateway rate-limit tiers, CIDR allowlists, custom routes | **Admin Key** | `supacloud-admin project bootstrap`, `gateway config/upsert_route`, `platform update_network` | No |
+| Global API read/write rate limits, default log level, CORS, auto-GC retention thresholds | **Admin Key** | `supacloud-admin platform set_settings / effective_settings` (encrypted at rest, hot-reloaded) | No |
+| Shared runtime service restarts (Edge Runtime, Caddy, Storage) and system component logs | **Admin Key + Self-Healing** | `supacloud-admin platform service_control`, `platform logs` | No |
+| PostgreSQL physical/logical backups, verified logical restore, Patroni switchover & reload | **Auto-Ops + Admin Key** | `supacloud-admin platform create_backup / db_switchover / db_reload` | No |
+| Routine published platform upgrades and status polling | **Admin Key + Host Broker** | `supacloud-admin platform upgrade_trigger / upgrade_inspect` (isolated transient systemd unit) | No (SSH break-glass only) |
+| TLS issuance/renewal, rollback-snapshot & run-record disk watermark GC, crash recovery | **Automated Operations** | Caddy On-Demand TLS, 30-day Lego auto-renewal sweep, periodic & low-disk watermark GC (`platform gc_plan/gc_apply`) | No |
+| Day-0 bare-host bootstrap, root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, KMS keys), dead-control-plane or corrupted-meta-DB disaster PITR | **Break-Glass SSH** | `cloud-init` / `supacloud-admin ssh install`, local `0600` `/etc/supabase/management-api.env`, out-of-band `pgBackRest` PITR | **Yes** |
+
+`/etc/supabase/management-api.env` is reserved for bootstrap root trust anchors (`DATABASE_URL`, `MASTER_TOKEN`, `SECRETS_ENCRYPTION_KEY`, `SUPAOAUTH_BFF_SIGNING_SECRET`, `SUPACLOUD_KMS_*`), which are rejected over HTTP `/v1/platform/settings` to prevent control-plane lockout. Dynamic runtime knobs are managed over HTTP with Admin Key:
+
+```bash
+npx @supacloud/admin platform effective_settings
+npx @supacloud/admin platform set_settings \
+  --setting_key management_api_write_rate_limit_max \
+  --setting_value 240
+npx @supacloud/admin platform logs --unit edge_runtime --limit 100
+npx @supacloud/admin platform service_control --service edge_runtime --service_action restart
+npx @supacloud/admin platform gc_plan
+```
+
 ## Production upgrades
 
 Choose exact **published** Management and Edge Runtime versions after reviewing [component upgrade notes](platform-component-upgrade-notes.md), migrations and recovery requirements. Repository package versions alone are not publication evidence. These shell variables are operator-selected inputs, not new platform configuration keys:

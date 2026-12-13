@@ -12,6 +12,16 @@ export type ProjectLogQuery = {
   offset?: number;
 };
 
+export type SystemLogQuery = {
+  service?: string;
+  units?: readonly string[];
+  search?: string;
+  start?: string;
+  end?: string;
+  limit?: number;
+  offset?: number;
+};
+
 export type VictoriaProjectLog = {
   id: string;
   timestamp: string;
@@ -200,6 +210,76 @@ export class VictoriaLogsService {
       const service = String(record["service"] ?? record["SYSLOG_IDENTIFIER"] ?? record["_SYSTEMD_UNIT"] ?? "system");
       return {
         id: String(record["id"] ?? `${ref}-${timestamp}-${index}`),
+        timestamp,
+        event_message: message,
+        severity: severityFor(record, message),
+        service,
+        metadata: record,
+      };
+    });
+  }
+
+  async querySystemLogs(input: SystemLogQuery): Promise<VictoriaProjectLog[]> {
+    if (input.service && input.service !== "all" && !SERVICE_PATTERN.test(input.service)) {
+      throw new Error("Invalid log service filter");
+    }
+    const limit = normalizeLimit(input.limit);
+    const offset = normalizeOffset(input.offset);
+    const start = normalizeTimestamp(input.start, "start");
+    const end = normalizeTimestamp(input.end, "end");
+    if (start && end && Date.parse(start) >= Date.parse(end)) {
+      throw new Error("start must be earlier than end");
+    }
+
+    const filters: string[] = [];
+    if (input.service && input.service !== "all") {
+      filters.push(`service:=${logsQlLiteral(input.service)}`);
+    }
+    if (input.units && input.units.length > 0) {
+      const units = input.units.map((unit) => {
+        if (!SERVICE_PATTERN.test(unit)) throw new Error("Invalid log unit filter");
+        return `_SYSTEMD_UNIT:=${logsQlLiteral(unit)}`;
+      });
+      filters.push(units.length === 1 ? units[0]! : `(${units.join(" OR ")})`);
+    }
+    if (input.search?.trim()) {
+      filters.push(logsQlLiteral(input.search.trim()));
+    }
+    if (filters.length === 0) {
+      filters.push("*");
+    }
+
+    const body = new URLSearchParams({
+      query: filters.join(" "),
+      limit: String(limit),
+      offset: String(offset),
+      timeout: `${Math.max(1, Math.ceil(this.timeoutMs / 1000))}s`,
+    });
+    if (start) body.set("start", start);
+    if (end) body.set("end", end);
+
+    const response = await this.fetcher(`${this.baseUrl}/select/logsql/query`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`VictoriaLogs query failed (${response.status})`);
+    }
+
+    return parseJsonLines(await boundedLogBody(response)).slice(0, limit).map((record, index) => {
+      const message = String(record["_msg"] ?? record["message"] ?? record["MESSAGE"] ?? "");
+      const rawTimestamp = String(record["_time"] ?? record["timestamp"] ?? new Date().toISOString());
+      const timestamp = Number.isFinite(Date.parse(rawTimestamp))
+        ? new Date(rawTimestamp).toISOString()
+        : new Date().toISOString();
+      const service = String(
+        record["service"] ?? record["SYSLOG_IDENTIFIER"] ?? record["_SYSTEMD_UNIT"] ?? "system",
+      );
+      return {
+        id: String(record["id"] ?? `system-${timestamp}-${index}`),
         timestamp,
         event_message: message,
         severity: severityFor(record, message),

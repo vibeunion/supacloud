@@ -1,8 +1,20 @@
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { SQL } from "bun";
 import type { Project } from "../../src/db";
 import { InboundWebhookService } from "../../src/services/inbound-webhook.service";
 import { ProjectAiGatewayService } from "../../src/services/project-ai-gateway.service";
+import {
+  SystemOpsValidationError,
+  applySystemGarbageCollection,
+  controlPlatformService,
+  inspectSystemUpgrade,
+  planSystemGarbageCollection,
+  queryPlatformSystemLogs,
+  sweepAutoRenewCertificates,
+  triggerSystemUpgrade,
+} from "../../src/services/system-auto-ops.service";
 import { TabularTransferService } from "../../src/services/tabular-transfer.service";
 import { AppError } from "../../src/utils/errors";
 import { PlatformJobsWorker } from "../../src/workers/platform-jobs.worker";
@@ -148,8 +160,8 @@ describe("PlatformJobsWorker, async tabular/webhook drain & AI-Metering bridge",
       db,
       findProject: async () => makeProject(),
       getTenantDb: async () => tenantDb,
-      uploadToStorage: async (_ref, _bucket, path) => {
-        uploads.push(path);
+      uploadToStorage: async (_ref, _bucket, filePath) => {
+        uploads.push(filePath);
         return true;
       },
     });
@@ -176,7 +188,7 @@ describe("PlatformJobsWorker, async tabular/webhook drain & AI-Metering bridge",
     const updates: string[] = [];
 
     const db = Object.assign(
-      async (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown[]> => {
+      async (strings: TemplateStringsArray, ..._values: unknown[]): Promise<unknown[]> => {
         const q = strings.join("?");
         if (q.includes("UPDATE project_inbound_webhook_events")) {
           updates.push(q.includes("'dispatched'") ? "dispatched" : "failed");
@@ -294,5 +306,379 @@ describe("PlatformJobsWorker, async tabular/webhook drain & AI-Metering bridge",
         messages: [{ role: "user", content: "hi again" }],
       }),
     ).rejects.toBeInstanceOf(AppError);
+  });
+
+  test("PlatformJobsWorker triggers periodic runAutoOpsSweep and surfaces non-zero counts", async () => {
+    let autoSweeps = 0;
+    const worker = new PlatformJobsWorker({
+      processMediaBatch: async () => 0,
+      processTabularBatch: async () => 0,
+      dispatchWebhookBatch: async () => 0,
+      runLifecycleSweep: async () => ({ projects_swept: 0 }),
+      flushAuditSinks: async () => ({ events_exported: 0 }),
+      runAutoOpsSweep: async () => {
+        autoSweeps += 1;
+        return {
+          gc_deleted: 2,
+          gc_freed_bytes: 4096,
+          certs_renewed: 1,
+          certs_failed: 0,
+        };
+      },
+      slowSweepIntervalMs: 60_000,
+      autoOpsSweepIntervalMs: 120_000,
+    });
+
+    const first = await worker.runTick(1_000);
+    expect(first.auto_ops_gc_deleted).toBe(2);
+    expect(first.auto_ops_certs_renewed).toBe(1);
+
+    const second = await worker.runTick(50_000);
+    expect(second.auto_ops_gc_deleted).toBe(0);
+    expect(second.auto_ops_certs_renewed).toBe(0);
+
+    const third = await worker.runTick(130_000);
+    expect(third.auto_ops_gc_deleted).toBe(2);
+    expect(autoSweeps).toBe(2);
+  });
+});
+
+describe("system-auto-ops service (logs, service control, disk GC, ACME renewal, upgrade broker)", () => {
+  test("queryPlatformSystemLogs redacts secrets, enforces unit allowlist, and falls back when primary log store fails", async () => {
+    await expect(
+      queryPlatformSystemLogs({ unit: "sshd" }),
+    ).rejects.toBeInstanceOf(SystemOpsValidationError);
+
+    const primaryRes = await queryPlatformSystemLogs(
+      { service: "edge_runtime", limit: 10 },
+      {
+        queryVictoria: async (q) => [
+          {
+            id: "vlog-1",
+            timestamp: "2026-12-13T00:00:00.000Z",
+            event_message:
+              "Authorization: Bearer secret-jwt-token-value units=" +
+              (q.units ?? []).join(","),
+            severity: "info",
+            service: "edge_runtime",
+            metadata: { _SYSTEMD_UNIT: "supacloud-edge-runtime.service" },
+          },
+        ],
+      },
+    );
+    expect(primaryRes.backend).toBe("victorialogs");
+    expect(primaryRes.result[0]?.event_message).not.toContain(
+      "secret-jwt-token-value",
+    );
+
+    const fallbackRes = await queryPlatformSystemLogs(
+      { unit: "gateway", search: "reload", limit: 5 },
+      {
+        queryVictoria: async () => {
+          throw new Error("connection refused");
+        },
+        journalEnabled: true,
+        runCommand: async () => ({
+          exitCode: 0,
+          stdout: JSON.stringify({
+            __REALTIME_TIMESTAMP: "1765584000000000",
+            _SYSTEMD_UNIT: "supacloud-caddy.service",
+            PRIORITY: "6",
+            MESSAGE: "Caddy gateway reload completed",
+          }),
+          stderr: "",
+        }),
+      },
+    );
+    expect(fallbackRes.backend).toBe("journald");
+    expect(fallbackRes.result.length).toBe(1);
+    expect(fallbackRes.result[0]?.service).toBe("supacloud-caddy");
+  });
+
+  test("controlPlatformService guards self-stop lockout, schedules detached self-restart, and handles embedded Edge Runtime", async () => {
+    await expect(
+      controlPlatformService("supacloud", "stop"),
+    ).rejects.toMatchObject({
+      code: "MANAGEMENT_STOP_FORBIDDEN",
+      statusCode: 409,
+    });
+
+    let capturedCalls = 0;
+    const selfRestart = await controlPlatformService("supacloud", "restart", {
+      runCommand: async () => {
+        capturedCalls += 1;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(selfRestart.mode).toBe("detached_systemd_timer");
+    expect(selfRestart.scheduled).toBe(true);
+    expect(capturedCalls).toBe(1);
+
+    let stopped = 0;
+    let started = 0;
+    const edgeRestart = await controlPlatformService(
+      "edge_runtime",
+      "restart",
+      {
+        edgeRuntimeMode: "embedded",
+        embeddedEdge: {
+          stop: () => {
+            stopped += 1;
+          },
+          start: async () => {
+            started += 1;
+          },
+        },
+      },
+    );
+    expect(edgeRestart.mode).toBe("embedded");
+    expect(edgeRestart.active).toBe(true);
+    expect(stopped).toBe(1);
+    expect(started).toBe(1);
+  });
+
+  test("planSystemGarbageCollection & applySystemGarbageCollection tighten retention on low disk and enforce plan_sha256 CAS", async () => {
+    const baseTmp = await mkdtemp(
+      path.join(Bun.env.TMPDIR ?? ".", "supacloud-auto-gc-"),
+    );
+    try {
+      const backupRoot = path.join(baseTmp, "backups");
+      const runsRoot = path.join(baseTmp, "runs");
+      const logsRoot = path.join(baseTmp, "logs");
+      await mkdir(backupRoot, { recursive: true });
+      await mkdir(runsRoot, { recursive: true });
+      await mkdir(logsRoot, { recursive: true });
+
+      const dirNewest = path.join(
+        backupRoot,
+        "supacloud-0.139.3-20261212T010000Z-tx1",
+      );
+      const dirMiddle = path.join(
+        backupRoot,
+        "supacloud-0.139.2-20261210T010000Z-tx2",
+      );
+      const dirOld = path.join(
+        backupRoot,
+        "supacloud-0.139.1-20261120T010000Z-tx3",
+      );
+      const dirActive = path.join(
+        backupRoot,
+        "supacloud-0.139.4-20261101T010000Z-tx4",
+      );
+
+      for (const [dir, status, finishedAt] of [
+        [dirNewest, "committed", "2026-12-12T01:05:00Z"],
+        [dirMiddle, "committed", "2026-12-10T01:05:00Z"],
+        [dirOld, "rolled_back", "2026-11-20T01:05:00Z"],
+        [dirActive, "in_progress", "2026-11-01T01:05:00Z"],
+      ] as const) {
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          path.join(dir, "transaction-status.json"),
+          JSON.stringify({ status, finishedAt }),
+        );
+        await writeFile(path.join(dir, "payload.bin"), "x".repeat(256));
+      }
+
+      const oldRunUuid = "11111111-2222-4333-8444-555555555555";
+      const freshRunUuid = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+      const oldStatusPath = path.join(runsRoot, `${oldRunUuid}.status`);
+      const freshStatusPath = path.join(runsRoot, `${freshRunUuid}.status`);
+      await writeFile(oldStatusPath, "SUCCEEDED\n");
+      await writeFile(freshStatusPath, "SUCCEEDED\n");
+      const oldDate = new Date("2026-11-15T00:00:00Z");
+      const freshDate = new Date("2026-12-12T00:00:00Z");
+      await utimes(oldStatusPath, oldDate, oldDate);
+      await utimes(freshStatusPath, freshDate, freshDate);
+
+      const nowMs = Date.parse("2026-12-13T00:00:00Z");
+      const lowDiskPlan = await planSystemGarbageCollection(
+        { policyMode: "auto" },
+        {
+          backupRoot,
+          upgradeRunsRoot: runsRoot,
+          upgradeLogRoot: logsRoot,
+          nowMs,
+          inspectDisk: async (_p, minDiskGb) => ({
+            total_bytes: 50 * 1024 ** 3,
+            available_bytes: 1 * 1024 ** 3,
+            available_gb: 1,
+            min_disk_gb: minDiskGb,
+            low_disk_watermark: true,
+          }),
+        },
+      );
+      expect(lowDiskPlan.policy_tightened_by_low_disk).toBe(true);
+      expect(lowDiskPlan.keep_latest).toBe(1);
+      expect(lowDiskPlan.candidate_count).toBe(3);
+
+      await expect(
+        applySystemGarbageCollection(
+          { expectedPlanSha256: "f".repeat(64), policyMode: "auto" },
+          {
+            backupRoot,
+            upgradeRunsRoot: runsRoot,
+            upgradeLogRoot: logsRoot,
+            nowMs,
+            acquireLock: () => ({ lockPath: "mem", release: () => {} }),
+            inspectDisk: async (_p, minDiskGb) => ({
+              total_bytes: 50 * 1024 ** 3,
+              available_bytes: 1 * 1024 ** 3,
+              available_gb: 1,
+              min_disk_gb: minDiskGb,
+              low_disk_watermark: true,
+            }),
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "PLAN_SHA256_MISMATCH",
+        statusCode: 409,
+      });
+
+      const applied = await applySystemGarbageCollection(
+        {
+          expectedPlanSha256: lowDiskPlan.plan_sha256,
+          policyMode: "auto",
+        },
+        {
+          backupRoot,
+          upgradeRunsRoot: runsRoot,
+          upgradeLogRoot: logsRoot,
+          nowMs,
+          acquireLock: () => ({ lockPath: "mem", release: () => {} }),
+          inspectDisk: async (_p, minDiskGb) => ({
+            total_bytes: 50 * 1024 ** 3,
+            available_bytes: 1 * 1024 ** 3,
+            available_gb: 1,
+            min_disk_gb: minDiskGb,
+            low_disk_watermark: true,
+          }),
+        },
+      );
+      expect(applied.deleted_count).toBe(3);
+      expect(applied.freed_bytes).toBeGreaterThan(0);
+    } finally {
+      await rm(baseTmp, { recursive: true, force: true });
+    }
+  });
+
+  test("sweepAutoRenewCertificates renews due Lego ACME certificates and skips fresh or non-Lego certs", async () => {
+    const renewedRefs: string[] = [];
+    const nowMs = Date.parse("2026-12-13T00:00:00Z");
+
+    const sweep = await sweepAutoRenewCertificates({
+      nowMs,
+      listActiveProjects: async () => [
+        {
+          ref: "proj-due",
+          status: "active",
+          config: {
+            certificate: {
+              mode: "lego",
+              status: "deployed",
+              email: "ops@example.com",
+              domains: ["api.example.com"],
+              issued_at: "2026-10-01T00:00:00Z",
+            },
+          },
+        },
+        {
+          ref: "proj-fresh",
+          status: "active",
+          config: {
+            certificate: {
+              mode: "lego",
+              status: "deployed",
+              email: "ops@example.com",
+              domains: ["fresh.example.com"],
+              issued_at: "2026-12-01T00:00:00Z",
+            },
+          },
+        },
+        {
+          ref: "proj-custom",
+          status: "active",
+          config: {
+            certificate: {
+              mode: "custom",
+              status: "deployed",
+              domains: ["custom.example.com"],
+            },
+          },
+        },
+      ],
+      renewProjectCert: async (ref) => {
+        renewedRefs.push(ref);
+        return { success: true };
+      },
+    });
+
+    expect(sweep).toEqual({ checked: 2, due: 1, renewed: 1, failed: 0 });
+    expect(renewedRefs).toEqual(["proj-due"]);
+  });
+
+  test("triggerSystemUpgrade & inspectSystemUpgrade stage detached broker transaction and project status", async () => {
+    const baseTmp = await mkdtemp(
+      path.join(Bun.env.TMPDIR ?? ".", "supacloud-auto-upg-"),
+    );
+    try {
+      const stageRoot = path.join(baseTmp, "stage");
+      const runRoot = path.join(baseTmp, "runs");
+      const logRoot = path.join(baseTmp, "logs");
+      const txId = "22222222-3333-4444-8555-666666666666";
+
+      await expect(
+        triggerSystemUpgrade(
+          { version: "0.139.3", edgeRuntimeVersion: "0.139.3" },
+          { edgeRuntimeMode: "embedded" },
+        ),
+      ).rejects.toMatchObject({
+        code: "EXTERNAL_EDGE_MODE_REQUIRED",
+        statusCode: 409,
+      });
+
+      const receipt = await triggerSystemUpgrade(
+        {
+          version: "v0.139.3",
+          edgeRuntimeVersion: "0.139.3",
+          githubProxy: "https://gh-proxy.example.com",
+        },
+        {
+          edgeRuntimeMode: "external",
+          stageRoot,
+          runRoot,
+          logRoot,
+          transactionId: txId,
+          acquireLock: () => ({ lockPath: "mem", release: () => {} }),
+          runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        },
+      );
+      expect(receipt.transaction_id).toBe(txId);
+      expect(receipt.target_version).toBe("0.139.3");
+      expect(receipt.status).toBe("PREPARED");
+
+      await writeFile(path.join(runRoot, `${txId}.status`), "SUCCEEDED\n");
+      await writeFile(
+        path.join(logRoot, `upgrade-${txId}.log`),
+        "SUPACLOUD_CONTROL_PLANE_UPGRADE_SAFETY=ok\n",
+      );
+
+      const status = await inspectSystemUpgrade(txId, {
+        runRoot,
+        logRoot,
+        runCommand: async () => ({
+          exitCode: 0,
+          stdout: "inactive\n",
+          stderr: "",
+        }),
+      });
+      expect(status.lifecycle).toBe("succeeded");
+      expect(status.status).toBe("SUCCEEDED");
+      expect(status.summary).toBe(
+        "Verified control-plane upgrade transaction committed",
+      );
+    } finally {
+      await rm(baseTmp, { recursive: true, force: true });
+    }
   });
 });

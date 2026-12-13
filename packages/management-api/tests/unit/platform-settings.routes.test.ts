@@ -3,6 +3,7 @@ import { Elysia } from "elysia";
 
 const authModule = await import("../../src/middleware/auth");
 const settingsModule = await import("../../src/services/platform-settings.service");
+const secretsUtilModule = await import("../../src/utils/platform-setting-secrets");
 const requireAdmin = spyOn(authModule, "requireAdminAuth").mockResolvedValue(undefined);
 const list = spyOn(settingsModule.platformSettingsService, "list").mockResolvedValue([]);
 const getSafe = spyOn(settingsModule.platformSettingsService, "getSafe").mockResolvedValue(null);
@@ -73,5 +74,44 @@ describe("platform settings routes", () => {
 
     expect(response.status).toBe(500);
     expect(await response.text()).not.toContain('"data":[]');
+  });
+
+  test("exposes effective hot-reloaded runtime knobs and immutable root trust anchors", async () => {
+    const getEffective = spyOn(
+      settingsModule.platformSettingsService,
+      "getEffectiveRuntime",
+    ).mockResolvedValueOnce({
+      effective: settingsModule.getCachedRuntimePlatformKnobs(),
+      overridden_keys: ["management_api_write_rate_limit_max"],
+    });
+    try {
+      const response = await request("/v1/platform/settings/runtime/effective");
+      const payload = await response.json();
+      expect(response.status).toBe(200);
+      expect(payload.overridden_keys).toEqual(["management_api_write_rate_limit_max"]);
+      expect(Array.isArray(payload.immutable_root_trust_anchors)).toBe(true);
+    } finally {
+      getEffective.mockRestore();
+    }
+  });
+
+  test("rejects root trust anchor mutations over HTTP with 400 ROOT_TRUST_ANCHOR_IMMUTABLE", async () => {
+    const anchorKey = secretsUtilModule.ROOT_TRUST_ANCHOR_SETTING_KEYS[0];
+    expect(() =>
+      settingsModule.assertMutablePlatformSettings([{ key: anchorKey, value: "blocked" }]),
+    ).toThrow(secretsUtilModule.RootTrustAnchorImmutableError);
+
+    update.mockRejectedValueOnce(
+      new secretsUtilModule.RootTrustAnchorImmutableError(anchorKey),
+    );
+    const response = await request("/v1/platform/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        items: [{ key: anchorKey, value: "blocked" }],
+      }),
+    });
+    const payload = await response.json();
+    expect(response.status).toBe(400);
+    expect(payload.code).toBe("ROOT_TRUST_ANCHOR_IMMUTABLE");
   });
 });

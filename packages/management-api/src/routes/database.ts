@@ -13,6 +13,7 @@ import { requireAdminAuth, requireProjectOrAdminAuth } from "../middleware/auth"
 import { revealProjectSecrets } from "../repositories/project-secret-at-rest";
 import {
   calculateMigrationChecksum,
+  createMigrationLedgerEntry,
 } from "../services/migration-promotion";
 import {
   MigrationLedgerDivergenceError,
@@ -897,6 +898,243 @@ async function recordMigrationBaselines(
     await branchReplacementJournal.assertInactive([projectRef]);
     return withMigrationRoleSession(inputs[0]!, (connection, adminDb) =>
       recordBaselineTransaction(connection, adminDb, inputs));
+  });
+}
+
+export interface MigrationRepairInput {
+  version: unknown;
+  status: "applied" | "reverted";
+  expected_checksum: string;
+  name?: unknown;
+  sql?: string;
+  statements?: readonly string[];
+  reason?: string;
+}
+
+export interface MigrationRepairReceipt {
+  repaired: boolean;
+  version: string;
+  status: "applied" | "reverted";
+  name: string | null;
+  previous_checksum: string | null;
+  checksum: string | null;
+  statement_count: number;
+  reason: string | null;
+  repaired_at: string;
+}
+
+function normalizeRepairStatements(input: MigrationRepairInput, fallbackName: string): string[] {
+  if (Array.isArray(input.statements) && input.statements.length > 0) {
+    const normalized = input.statements
+      .filter((statement): statement is string => typeof statement === "string")
+      .map((statement) => statement.replace(/\r\n?/g, "\n").trim())
+      .filter(Boolean);
+    if (normalized.length === 0) {
+      throw new MigrationRouteError(400, "empty_migration", "Repair statements must contain at least one non-empty string");
+    }
+    return normalized;
+  }
+  if (typeof input.sql === "string") {
+    const trimmed = input.sql.replace(/\r\n?/g, "\n").trim();
+    if (!trimmed) {
+      throw new MigrationRouteError(400, "empty_migration", "Repair SQL must not be empty");
+    }
+    return [trimmed];
+  }
+  return [`baseline:${fallbackName}`];
+}
+
+function rowToRepairLedgerEntry(row: Record<string, unknown>, fallbackVersion: string) {
+  const rawStatements = Array.isArray(row["statements"])
+    ? row["statements"].filter((statement): statement is string => typeof statement === "string")
+    : typeof row["statements"] === "string" && row["statements"].trim()
+      ? [row["statements"].trim()]
+      : [];
+  return createMigrationLedgerEntry({
+    version: String(row["version"] ?? fallbackVersion),
+    name: typeof row["name"] === "string" ? row["name"] : null,
+    statements: rawStatements,
+    checksum: typeof row["checksum"] === "string" ? row["checksum"] : null,
+    appliedAt: typeof row["applied_at"] === "string" ? row["applied_at"] : null,
+  });
+}
+
+export async function executeMigrationLedgerRepair(
+  adminDb: Pick<ProjectSql, "begin">,
+  rawInput: MigrationRepairInput,
+): Promise<MigrationRepairReceipt> {
+  const version = normalizeMigrationVersion(rawInput.version);
+  const status = rawInput.status;
+  if (status !== "applied" && status !== "reverted") {
+    throw new MigrationRouteError(400, "invalid_repair_status", "Migration repair status must be 'applied' or 'reverted'");
+  }
+  const expectedChecksum = typeof rawInput.expected_checksum === "string"
+    ? rawInput.expected_checksum.trim()
+    : "";
+  if (expectedChecksum !== "absent" && !/^[0-9a-f]{64}$/.test(expectedChecksum)) {
+    throw new MigrationRouteError(
+      400,
+      "invalid_expected_checksum",
+      "expected_checksum must be 'absent' or a 64-character lowercase SHA-256 hex digest",
+    );
+  }
+  const reason = typeof rawInput.reason === "string" && rawInput.reason.trim()
+    ? rawInput.reason.trim()
+    : null;
+  if (reason && reason.length > 500) {
+    throw new MigrationRouteError(400, "invalid_repair_reason", "Repair reason must be at most 500 characters");
+  }
+
+  const targetName = status === "applied"
+    ? normalizeMigrationName(rawInput.name, version)
+    : null;
+  const targetStatements = status === "applied"
+    ? normalizeRepairStatements(rawInput, targetName!)
+    : [];
+
+  return adminDb.begin(async (tx) => {
+    const canonicalRows = await tx<Record<string, unknown>[]>`
+      SELECT version::text AS version, name, statements, checksum, inserted_at::text AS applied_at
+      FROM supabase_migrations.schema_migrations
+      WHERE version::text = ${version}
+    `;
+    const legacyRows = await tx<Record<string, unknown>[]>`
+      SELECT version::text AS version, name, statements, checksum, inserted_at::text AS applied_at
+      FROM public.schema_migrations
+      WHERE version::text = ${version}
+    `;
+    const canonicalEntry = canonicalRows[0] ? rowToRepairLedgerEntry(canonicalRows[0], version) : null;
+    const legacyEntry = legacyRows[0] ? rowToRepairLedgerEntry(legacyRows[0], version) : null;
+    const primaryEntry = canonicalEntry ?? legacyEntry;
+    const currentChecksum = primaryEntry ? primaryEntry.checksum : "absent";
+
+    if (currentChecksum !== expectedChecksum) {
+      throw new MigrationRouteError(
+        409,
+        "migration_repair_checksum_mismatch",
+        `Expected remote checksum '${expectedChecksum}' for migration ${version}, found '${currentChecksum}'`,
+      );
+    }
+
+    const repairedAt = new Date().toISOString();
+    if (status === "reverted") {
+      await tx`
+        DELETE FROM supabase_migrations.schema_migrations
+        WHERE version::text = ${version}
+      `;
+      await tx`
+        DELETE FROM public.schema_migrations
+        WHERE version::text = ${version}
+      `;
+      return {
+        repaired: currentChecksum !== "absent" || canonicalRows.length > 0 || legacyRows.length > 0,
+        version,
+        status: "reverted" as const,
+        name: primaryEntry?.name ?? null,
+        previous_checksum: currentChecksum === "absent" ? null : currentChecksum,
+        checksum: null,
+        statement_count: 0,
+        reason,
+        repaired_at: repairedAt,
+      };
+    }
+
+    const resolvedName = targetName!;
+    if (resolvedName !== "cli_push") {
+      const canonicalNameConflict = await tx<Record<string, unknown>[]>`
+        SELECT version::text AS version
+        FROM supabase_migrations.schema_migrations
+        WHERE version::text <> ${version} AND name = ${resolvedName}
+        LIMIT 1
+      `;
+      const legacyNameConflict = await tx<Record<string, unknown>[]>`
+        SELECT version::text AS version
+        FROM public.schema_migrations
+        WHERE version::text <> ${version} AND name = ${resolvedName}
+        LIMIT 1
+      `;
+      const conflictRow = canonicalNameConflict[0] ?? legacyNameConflict[0];
+      if (conflictRow) {
+        throw new MigrationRouteError(
+          409,
+          "migration_repair_name_conflict",
+          `Migration name '${resolvedName}' is already recorded on version ${String(conflictRow["version"])}`,
+        );
+      }
+    }
+
+    const targetChecksum = calculateMigrationChecksum({
+      version,
+      name: resolvedName,
+      statements: targetStatements,
+    });
+    const statementArray = tx.array([...targetStatements], "TEXT");
+
+    if (canonicalRows.length > 0) {
+      await tx`
+        UPDATE supabase_migrations.schema_migrations
+        SET statements = ${statementArray},
+            name = ${resolvedName},
+            checksum = ${targetChecksum}
+        WHERE version::text = ${version}
+      `;
+    } else {
+      await tx`
+        INSERT INTO supabase_migrations.schema_migrations
+          (version, statements, name, checksum, inserted_at)
+        VALUES
+          (${version}::bigint, ${statementArray}, ${resolvedName}, ${targetChecksum}, ${repairedAt}::timestamptz)
+      `;
+    }
+
+    if (legacyRows.length > 0) {
+      await tx`
+        UPDATE public.schema_migrations
+        SET statements = ${statementArray},
+            name = ${resolvedName},
+            checksum = ${targetChecksum}
+        WHERE version::text = ${version}
+      `;
+    } else {
+      await tx`
+        INSERT INTO public.schema_migrations
+          (version, statements, name, checksum, inserted_at)
+        VALUES
+          (${version}::bigint, ${statementArray}, ${resolvedName}, ${targetChecksum}, ${repairedAt}::timestamptz)
+      `;
+    }
+
+    const ledgersPreviouslyAligned = canonicalEntry !== null
+      && legacyEntry !== null
+      && canonicalEntry.checksum === targetChecksum
+      && legacyEntry.checksum === targetChecksum
+      && canonicalEntry.name === resolvedName
+      && legacyEntry.name === resolvedName;
+
+    return {
+      repaired: !ledgersPreviouslyAligned,
+      version,
+      status: "applied" as const,
+      name: resolvedName,
+      previous_checksum: currentChecksum === "absent" ? null : currentChecksum,
+      checksum: targetChecksum,
+      statement_count: targetStatements.length,
+      reason,
+      repaired_at: repairedAt,
+    };
+  });
+}
+
+async function repairProjectMigrationLedger(
+  projectRef: string,
+  input: MigrationRepairInput,
+): Promise<MigrationRepairReceipt> {
+  return withProjectMigrationLocks({ projectRefs: [projectRef] }, async () => {
+    await branchReplacementJournal.assertInactive([projectRef]);
+    const dbName = await resolveDbName(projectRef);
+    const adminDb = getProjectDb(dbName);
+    await ensureMigrationTables(dbName, adminDb);
+    return executeMigrationLedgerRepair(adminDb, input);
   });
 }
 
@@ -1835,6 +2073,48 @@ export const databaseRoutes = new Elysia({ prefix: "/v1/projects/:ref/database" 
                     already_applied: summary.alreadyApplied.length,
                     migrations: summary.marked,
                 };
+            } catch (error: unknown) {
+                const failure = migrationRouteFailure(error);
+                set.status = failure.status;
+                return failure;
+            }
+        },
+    )
+    .post(
+        "/migrations/repair",
+        {
+            params: t.Object({ ref: t.String({ minLength: 1 }) }),
+            body: t.Object({
+                version: t.String({ minLength: 1, maxLength: 19, pattern: "^[0-9]+$" }),
+                status: t.Union([t.Literal("applied"), t.Literal("reverted")]),
+                expected_checksum: t.String({ minLength: 6, maxLength: 64, pattern: "^(?:absent|[0-9a-f]{64})$" }),
+                name: t.Optional(t.String({ minLength: 1, maxLength: 255 })),
+                sql: t.Optional(t.String()),
+                statements: t.Optional(t.Array(t.String(), { minItems: 1, maxItems: 1000 })),
+                reason: t.Optional(t.String({ minLength: 1, maxLength: 500 })),
+            }),
+            detail: {
+                tags: ["projects"],
+                summary: "Repair migration ledger state with CAS checksum verification without executing DDL",
+            },
+        },
+        async ({ params, body, request, set }) => {
+            const authError = await requireProjectOrAdminAuth(request, params.ref);
+            if (authError) return projectAuthResponse(authError, set);
+
+            const project = await projectService.getProject(params.ref);
+            if (!project) {
+                set.status = 404;
+                return { message: "Project not found", code: "404", status: 404 };
+            }
+
+            try {
+                const credentials = await getProjectDatabaseCredentials(params.ref);
+                if (!credentials) {
+                    set.status = 404;
+                    return { message: "Project database credentials not found", code: "404", status: 404 };
+                }
+                return await repairProjectMigrationLedger(params.ref, body);
             } catch (error: unknown) {
                 const failure = migrationRouteFailure(error);
                 set.status = failure.status;

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -8,15 +8,19 @@ import { registerTool, type ToolInvocation, type ToolResult, type ToolServer } f
 import type { HttpTransport } from "../transports/http";
 import {
     buildAndPublishFrontendDirectory,
+    createBuildEnvironment,
     readDeployConfig,
     resolvePublicProjectBuildVars,
+    runShellBuildCommand,
 } from "./deploy-tools";
 import { collectFrontendManifest } from "./frontend-release-blobs";
 import {
     runHostedCompatPreflight,
     type HostedCompatBackendSchedule,
     type HostedCompatPreflightReport,
+    type HostedCompatStorageBucket,
 } from "./hosted-compat-preflight";
+import { registerStorageTools } from "./storage-tools";
 
 function record(value: unknown): Record<string, unknown> | null {
     return isRecord(value) ? value : null;
@@ -24,11 +28,28 @@ function record(value: unknown): Record<string, unknown> | null {
 
 /**
  * Read-only description of what a deploy would change. Nothing here writes:
- * function releases and schedules are read back, the static tree is hashed
- * locally, and any failure degrades to a `skipped` reason instead of an error.
+ * migrations, storage buckets, function releases, and schedules are read back,
+ * the static tree is hashed locally, and any failure degrades to an `unreadable`
+ * state instead of an error.
  */
 export interface DeployPlan {
     project_ref: string;
+    migrations: {
+        pending: string[];
+        already_applied: string[];
+        local_version_collisions: string[];
+        checksum_drift: string[];
+        remote_only: string[];
+        state: "present" | "unreadable";
+    };
+    storage_buckets: {
+        managed: boolean;
+        create: string[];
+        update: string[];
+        unchanged: string[];
+        unmanaged_remote: string[];
+        state: "present" | "unmanaged" | "unreadable";
+    };
     functions: {
         active: string[];
         added: string[];
@@ -60,15 +81,67 @@ function stringList(value: unknown): string[] {
     return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
+function equalDeclaredMimeTypes(remoteCandidate: unknown, expected: readonly string[]): boolean {
+    if (expected.length === 0 && (remoteCandidate === null || (Array.isArray(remoteCandidate) && remoteCandidate.length === 0))) {
+        return true;
+    }
+    return Array.isArray(remoteCandidate)
+        && remoteCandidate.length === expected.length
+        && remoteCandidate.every((item, idx) => item === expected[idx]);
+}
+
+function storageBucketNeedsUpdate(remote: Record<string, unknown>, desired: HostedCompatStorageBucket): boolean {
+    if (remote["public"] !== desired.public) return true;
+    if (desired.fileSizeLimit !== undefined && remote["file_size_limit"] !== desired.fileSizeLimit) return true;
+    if (desired.allowedMimeTypes !== undefined
+        && !equalDeclaredMimeTypes(remote["allowed_mime_types"], desired.allowedMimeTypes)) {
+        return true;
+    }
+    return false;
+}
+
 async function describeDeployPlan(input: {
     http: { get<T = unknown>(path: string, options?: { maxJsonBytes?: number }): Promise<{ ok: boolean; status: number; data: T }> };
     projectDir: string;
     projectRef: string;
+    environment?: string | null;
     discovered: HostedCompatPreflightReport["discovered"];
 }): Promise<DeployPlan> {
-    const { http, projectDir, projectRef, discovered } = input;
+    const { http, projectDir, projectRef, environment, discovered } = input;
+    const migRecon = discovered.migrationReconciliation;
     const plan: DeployPlan = {
         project_ref: projectRef,
+        migrations: migRecon && migRecon.remote_total !== null
+            ? {
+                pending: migRecon.pending.map((entry) => entry.file),
+                already_applied: migRecon.already_applied.map((entry) => entry.file),
+                local_version_collisions: migRecon.local_version_collisions.map(
+                    (collision) => `${collision.version} (${collision.files.join(", ")})`,
+                ),
+                checksum_drift: migRecon.checksum_drift.map(
+                    (drift) => `${drift.file} (${drift.reason})`,
+                ),
+                remote_only: migRecon.remote_only.map((entry) => entry.version),
+                state: "present",
+            }
+            : {
+                pending: [],
+                already_applied: [],
+                local_version_collisions: migRecon
+                    ? migRecon.local_version_collisions.map((c) => `${c.version} (${c.files.join(", ")})`)
+                    : [],
+                checksum_drift: [],
+                remote_only: [],
+                state: "unreadable",
+            },
+        storage_buckets: {
+            managed: discovered.storageBucketsManaged,
+            create: [],
+            update: [],
+            unchanged: [],
+            unmanaged_remote: [],
+            state: discovered.storageBucketsManaged ? "unreadable" : "unmanaged",
+        },
         functions: { active: [], added: [], removed: [], state: "unreadable" },
         schedules: { managed: discovered.schedulesManaged, create: [], update: [], delete: [], state: discovered.schedulesManaged ? "unreadable" : "unmanaged" },
         static: {
@@ -77,6 +150,45 @@ async function describeDeployPlan(input: {
             upload: "unknown", state: "not_configured",
         },
     };
+
+    if (discovered.storageBucketsManaged) {
+        const bucketsRes = await http.get<unknown>(
+            `/v1/projects/${encodeURIComponent(projectRef)}/storage/buckets`,
+            { maxJsonBytes: 512 * 1024 },
+        ).catch(() => null);
+        if (bucketsRes?.ok && Array.isArray(bucketsRes.data)) {
+            const remoteById = new Map<string, Record<string, unknown>>();
+            for (const raw of bucketsRes.data) {
+                const b = record(raw);
+                if (b && typeof b["id"] === "string") {
+                    remoteById.set(b["id"], b);
+                }
+            }
+            const desiredIds = new Set(discovered.storageBuckets.map((b) => b.id));
+            const create: string[] = [];
+            const update: string[] = [];
+            const unchanged: string[] = [];
+            for (const desired of discovered.storageBuckets) {
+                const current = remoteById.get(desired.id);
+                if (!current) {
+                    create.push(desired.id);
+                } else if (storageBucketNeedsUpdate(current, desired)) {
+                    update.push(desired.id);
+                } else {
+                    unchanged.push(desired.id);
+                }
+            }
+            const unmanagedRemote = [...remoteById.keys()].filter((id) => !desiredIds.has(id)).sort();
+            plan.storage_buckets = {
+                managed: true,
+                create,
+                update,
+                unchanged,
+                unmanaged_remote: unmanagedRemote,
+                state: "present",
+            };
+        }
+    }
 
     const release = await http.get<Record<string, unknown>>(`/v1/projects/${encodeURIComponent(projectRef)}/function-releases`, { maxJsonBytes: 512 * 1024 }).catch(() => null);
     if (release?.ok) {
@@ -121,10 +233,10 @@ async function describeDeployPlan(input: {
         plan.schedules = { managed: true, create, update, delete: remove, state: "present" };
     }
 
-    const config = await readSupacloudFrontendConfig(projectDir);
+    const config = await readSupacloudFrontendConfig(projectDir, environment);
     if (config?.id) {
         plan.static.deployment_id = config.id;
-        const outputDirectory = config.outputDirectory ? resolve(projectDir, config.outputDirectory) : null;
+        const outputDirectory = config.outputDirectory ? resolve(config.frontendRoot, config.outputDirectory) : null;
         plan.static.output_directory = outputDirectory;
         if (outputDirectory && existsSync(outputDirectory)) {
             try {
@@ -171,31 +283,25 @@ async function describeDeployPlan(input: {
 }
 
 /**
- * Resolve the frontend deployment for the selected environment.
- *
- * `supacloud.json` still carries one `frontend.id`, so a project with separate
- * per-environment sites can only bind one of them there. `context.environments.
- * <env>.frontend_id` is honoured when present, and otherwise the top-level id is
- * used only if the environment declares no separate site.
+ * Resolve the frontend deployment for the selected environment using the same
+ * JSONC + `context.environments.<env>.frontend_id` precedence as write-path deploy.
  */
-async function readSupacloudFrontendConfig(projectDir: string): Promise<{ id: string; outputDirectory: string | null } | null> {
-    const configPath = ["supacloud.json", "supacloud.jsonc"].map((name) => resolve(projectDir, name)).find((path) => existsSync(path));
-    if (!configPath) return null;
+async function readSupacloudFrontendConfig(
+    projectDir: string,
+    environment?: string | null,
+): Promise<{ id: string; frontendRoot: string; outputDirectory: string | null } | null> {
     try {
-        const parsed = record(JSON.parse(readFileSync(configPath, "utf8")));
-        const frontend = record(parsed?.["frontend"]);
-        const context = record(parsed?.["context"]);
-        const environmentName = process.env["SUPACLOUD_ENV"]?.trim()
-            || (typeof context?.["default_environment"] === "string" ? context["default_environment"] : "");
-        const environments = record(context?.["environments"]);
-        const environment = environmentName && environments ? record(environments[environmentName]) : null;
-        const environmentFrontendId = environment?.["frontend_id"];
-        const id = typeof environmentFrontendId === "string" && environmentFrontendId.trim()
-            ? environmentFrontendId.trim()
-            : frontend?.["id"];
-        const outputDirectory = frontend?.["outputDirectory"];
-        if (typeof id !== "string" || !id.trim()) return null;
-        return { id: id.trim(), outputDirectory: typeof outputDirectory === "string" ? outputDirectory : null };
+        const deployConfig = await readDeployConfig(projectDir, environment ?? undefined);
+        if (deployConfig.environmentFrontendId === null) return null;
+        const frontend = deployConfig.frontend;
+        const id = frontend?.id?.trim();
+        if (!id) return null;
+        const frontendRoot = frontend?.root ? resolve(projectDir, frontend.root) : projectDir;
+        return {
+            id,
+            frontendRoot,
+            outputDirectory: frontend?.outputDirectory ?? null,
+        };
     } catch {
         return null;
     }
@@ -204,11 +310,13 @@ async function readSupacloudFrontendConfig(projectDir: string): Promise<{ id: st
 export interface GraduationToolOptions {
     http?: HttpTransport;
     projectRef?: string;
+    environment?: string | null;
     cwd: string;
     environmentVariables?: Readonly<Record<string, string>>;
     pushMigrations?: ToolInvocation;
     deployFunction?: ToolInvocation;
     applySchedule?: ToolInvocation;
+    applyStorage?: ToolInvocation;
     fetchFn?: typeof fetch;
 }
 
@@ -268,6 +376,23 @@ function parseBranchCreateResponse(data: unknown, fallbackName: string): BranchC
 
 export function formatDeployPlan(plan: DeployPlan): string {
     const lines: string[] = ["", "Deploy plan (read-only):"];
+    if (plan.migrations.state === "present") {
+        lines.push(
+            `  Migrations: ${plan.migrations.pending.length} pending, ${plan.migrations.already_applied.length} applied`
+            + (plan.migrations.checksum_drift.length > 0 ? `, drift ${plan.migrations.checksum_drift.join(", ")}` : "")
+            + (plan.migrations.remote_only.length > 0 ? `, remote-only ${plan.migrations.remote_only.length}` : ""),
+        );
+    }
+    if (plan.storage_buckets.managed) {
+        lines.push(plan.storage_buckets.state === "present"
+            ? `  Storage buckets: create ${plan.storage_buckets.create.join(", ") || "(none)"},`
+                + ` update ${plan.storage_buckets.update.join(", ") || "(none)"},`
+                + ` unchanged ${plan.storage_buckets.unchanged.join(", ") || "(none)"}`
+                + (plan.storage_buckets.unmanaged_remote.length > 0
+                    ? `, preserve unmanaged ${plan.storage_buckets.unmanaged_remote.join(", ")}`
+                    : "")
+            : "  Storage buckets: skipped (bucket state unreadable)");
+    }
     lines.push(plan.functions.state === "present"
         ? `  Functions: ${plan.functions.active.length} active, add ${plan.functions.added.join(", ") || "(none)"},`
             + ` remove ${plan.functions.removed.join(", ") || "(none)"}`
@@ -297,11 +422,16 @@ function formatPreflightReport(report: HostedCompatPreflightReport): string {
         `Project directory: ${report.projectDir}`,
         `Discovered: ${report.discovered.migrations.length} migration(s), ${report.discovered.functions.length} edge function(s), frontend=${report.discovered.hasFrontend ? "yes" : "no"}`,
         `Backend roots: migrations=${report.discovered.backendRoots.migrations}, functions=${report.discovered.backendRoots.functions}`,
+        ...(report.discovered.backendBuildCommand ? [`Backend build: ${report.discovered.backendBuildCommand}`] : []),
+        ...(report.discovered.backendBundlesDir ? [`Backend bundlesDir: ${report.discovered.backendBundlesDir}`] : []),
         ...(report.discovered.functionsManaged
             ? [`Backend functions: ${report.discovered.functionEntries.map((entry) => entry.slug).join(", ") || "(none)"}`]
             : []),
         ...(report.discovered.schedulesManaged
             ? [`Backend schedules: ${report.discovered.schedules.map((schedule) => `${schedule.slug}@${schedule.cron}`).join(", ") || "(none)"}`]
+            : []),
+        ...(report.discovered.storageBucketsManaged
+            ? [`Storage buckets: ${report.discovered.storageBuckets.map((bucket) => `${bucket.id}(${bucket.public ? "public" : "private"})`).join(", ") || "(none)"}`]
             : []),
     ];
     if (report.blockers.length > 0) {
@@ -375,9 +505,7 @@ async function resolveFunctionDeployExpectation(
 /**
  * Statuses that prove the project API is up even though the bare REST root is
  * not readable with the published anon key. `/rest/v1/` has no table to read,
- * so 401/403 means "reachable, credentials rejected" — not an outage. Treating
- * them as failures turned a successful `ship deploy` into a non-zero exit for
- * every project whose API gateway guards the REST root.
+ * so 401/403 means "reachable, credentials rejected" — not an outage.
  */
 const REACHABLE_API_SMOKE_STATUSES = new Set([401, 403]);
 
@@ -440,6 +568,121 @@ export async function runHttpSmokeCheck(input: {
         apiStatus,
         ok: errors.length === 0,
         ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+    };
+}
+
+interface StorageBucketConvergenceReceipt {
+    ok: boolean;
+    created: string[];
+    updated: string[];
+    unchanged: string[];
+    unmanaged_preserved: string[];
+}
+
+function createDirectStorageInvocation(http: HttpTransport, projectRef: string): ToolInvocation {
+    let invocation: ToolInvocation | null = null;
+    const server: ToolServer = {
+        tool(name, _description, _schema, callback) {
+            if (name === "storage") {
+                invocation = (args) => callback(args);
+            }
+        },
+    };
+    registerStorageTools(server, http, { projectRef });
+    if (!invocation) {
+        throw new Error("Storage tool handler could not be initialized");
+    }
+    return invocation;
+}
+
+function parseStorageToolEnvelope(result: ToolResult, action: string): Record<string, unknown> {
+    const text = result.content.map((item) => item.text).join("\n");
+    if (result.isError) {
+        throw new Error(`Storage ${action} failed: ${text}`);
+    }
+    try {
+        const parsed = JSON.parse(text) as unknown;
+        if (!isRecord(parsed) || parsed.ok !== true) {
+            throw new Error("response is not a success envelope");
+        }
+        return parsed;
+    } catch {
+        throw new Error(`Storage ${action} returned an invalid response`);
+    }
+}
+
+async function convergeStorageBuckets(input: {
+    http: HttpTransport;
+    targetRef: string;
+    desired: readonly HostedCompatStorageBucket[];
+    applyStorage?: ToolInvocation;
+}): Promise<StorageBucketConvergenceReceipt> {
+    const invokeStorage = input.applyStorage ?? createDirectStorageInvocation(input.http, input.targetRef);
+    const listResult = await invokeStorage({ action: "list_buckets", ref: input.targetRef });
+    const listPayload = parseStorageToolEnvelope(listResult, "list_buckets");
+    if (!Array.isArray(listPayload.buckets)) {
+        throw new Error("Storage list_buckets response is missing buckets");
+    }
+    const remoteById = new Map<string, Record<string, unknown>>();
+    for (const candidate of listPayload.buckets) {
+        if (!isRecord(candidate) || typeof candidate.id !== "string") {
+            throw new Error("Storage list_buckets response contains an invalid bucket");
+        }
+        remoteById.set(candidate.id, candidate);
+    }
+
+    const desiredIds = new Set(input.desired.map((b) => b.id));
+    const created: string[] = [];
+    const updated: string[] = [];
+    const unchanged: string[] = [];
+
+    for (const bucket of input.desired) {
+        const current = remoteById.get(bucket.id);
+        if (!current) {
+            const createRes = await invokeStorage({
+                action: "create_bucket",
+                ref: input.targetRef,
+                bucket: bucket.id,
+                public: bucket.public,
+                ...(bucket.fileSizeLimit !== undefined ? { file_size_limit: bucket.fileSizeLimit } : {}),
+                ...(bucket.allowedMimeTypes !== undefined ? { allowed_mime_types: bucket.allowedMimeTypes } : {}),
+            });
+            parseStorageToolEnvelope(createRes, `create_bucket ${bucket.id}`);
+            created.push(bucket.id);
+            continue;
+        }
+
+        if (!storageBucketNeedsUpdate(current, bucket)) {
+            unchanged.push(bucket.id);
+            continue;
+        }
+
+        const expectedRevision = typeof current.revision === "string" && current.revision.trim()
+            ? current.revision.trim()
+            : null;
+        if (!expectedRevision) {
+            throw new Error(`Storage bucket '${bucket.id}' is missing revision metadata required for CAS update`);
+        }
+        const updateRes = await invokeStorage({
+            action: "update_bucket",
+            ref: input.targetRef,
+            bucket: bucket.id,
+            expected_revision: expectedRevision,
+            public: bucket.public,
+            ...(bucket.fileSizeLimit !== undefined ? { file_size_limit: bucket.fileSizeLimit } : {}),
+            ...(bucket.allowedMimeTypes !== undefined ? { allowed_mime_types: bucket.allowedMimeTypes } : {}),
+        });
+        parseStorageToolEnvelope(updateRes, `update_bucket ${bucket.id}`);
+        updated.push(bucket.id);
+    }
+
+    const unmanagedPreserved = [...remoteById.keys()].filter((id) => !desiredIds.has(id)).sort();
+    return {
+        ok: true,
+        created,
+        updated,
+        unchanged,
+        unmanaged_preserved: unmanagedPreserved,
     };
 }
 
@@ -518,10 +761,6 @@ function declaredSchedulePolicy(schedule: HostedCompatBackendSchedule): Record<s
     ].filter((entry) => entry[1] !== undefined));
 }
 
-/**
- * An observed schedule that predates the contract answers none of the policy
- * fields; that is unmanaged, not drift, so it is only compared field by field.
- */
 function policyDiffers(current: ObservedSchedule, desired: HostedCompatBackendSchedule): boolean {
     const pairs: Array<[unknown, unknown]> = [
         [current.overlap_policy, desired.overlapPolicy],
@@ -554,7 +793,6 @@ async function convergeBackendSchedules(input: {
         const emptyBody = join(directory, "empty.json");
         await writeFile(emptyBody, "{}", { flag: "wx", mode: 0o600 });
         try {
-            // Delete removed schedules first so renamed or moved schedules do not collide on unique name.
             for (const [actualSlug, current] of actual) {
                 if (desired.has(actualSlug)) continue;
                 phase = "delete";
@@ -631,8 +869,11 @@ async function runGraduationPipeline(input: {
     parentRef?: string;
     branchName?: string;
     projectDir: string;
+    environment?: string | null;
     preflight: HostedCompatPreflightReport;
     skipBuild: boolean;
+    skipFrontend: boolean;
+    allowRemove: boolean;
     smokePath: string;
     skipSmoke: boolean;
     json: boolean;
@@ -640,6 +881,7 @@ async function runGraduationPipeline(input: {
     pushMigrations?: ToolInvocation;
     deployFunction?: ToolInvocation;
     applySchedule?: ToolInvocation;
+    applyStorage?: ToolInvocation;
     fetchFn: typeof fetch;
 }): Promise<Record<string, unknown>> {
     const publicVars = await resolvePublicProjectBuildVars(
@@ -675,7 +917,28 @@ async function runGraduationPipeline(input: {
         };
     }
 
-    // 2. Deploy Edge Functions if discovered
+    // 1b. Converge declarative storage.buckets (idempotent create/update only; never deletes buckets)
+    let storageBucketsStatus: StorageBucketConvergenceReceipt | null = null;
+    if (input.preflight.discovered.storageBucketsManaged) {
+        storageBucketsStatus = await convergeStorageBuckets({
+            http: input.http,
+            targetRef: input.targetRef,
+            desired: input.preflight.discovered.storageBuckets,
+            applyStorage: input.applyStorage,
+        });
+    }
+
+    // 2. Optional backend custom build hook + Edge Function release
+    if (!input.skipBuild && input.preflight.discovered.backendBuildCommand) {
+        const backendBuildEnv = createBuildEnvironment(undefined, input.environmentVariables);
+        await runShellBuildCommand(
+            input.preflight.discovered.backendBuildCommand,
+            input.projectDir,
+            backendBuildEnv.env,
+            input.json,
+        );
+    }
+
     const deployedFunctions: Array<{ slug: string; ok: boolean; output: string }> = [];
     if (input.preflight.discovered.functionsManaged) {
         const entries = input.preflight.discovered.functionEntries;
@@ -693,14 +956,23 @@ async function runGraduationPipeline(input: {
                     ...(entry.backgroundRoutes === undefined
                         ? {}
                         : { background_routes: entry.backgroundRoutes }),
+                    ...(entry.framework === undefined ? {} : { framework: entry.framework }),
+                    ...(entry.bytecode === undefined ? {} : { bytecode: entry.bytecode }),
+                    ...(entry.capabilities === undefined ? {} : { capabilities: entry.capabilities }),
+                    ...(entry.limits === undefined ? {} : { limits: entry.limits }),
                 })),
             }), { flag: "wx", mode: 0o600 });
+            const resolvedBundlesDir = input.preflight.discovered.backendBundlesDir
+                ? resolve(input.projectDir, input.preflight.discovered.backendBundlesDir)
+                : undefined;
             const fnRes = await input.deployFunction({
                 action: "deploy_manifest",
                 ref: input.targetRef,
                 manifest: manifestPath,
                 atomic: true,
                 cwd: input.projectDir,
+                ...(resolvedBundlesDir ? { "bundles-dir": resolvedBundlesDir } : {}),
+                ...(input.allowRemove ? { "allow-remove": true } : {}),
             });
             const fnText = fnRes.content.map((c) => c.text).join("\n");
             if (fnRes.isError) {
@@ -756,10 +1028,12 @@ async function runGraduationPipeline(input: {
                 preview_url: null,
                 api_url: apiUrl,
                 migrations: migrationsStatus,
+                ...(storageBucketsStatus ? { storage_buckets: storageBucketsStatus } : {}),
                 functions: deployedFunctions,
                 schedules: scheduleStatus,
                 frontend: {
                     published: false,
+                    ...(input.skipFrontend ? { skipped: true } : {}),
                     deploymentUrl: null,
                     releaseId: null,
                     activationId: null,
@@ -777,9 +1051,10 @@ async function runGraduationPipeline(input: {
         }
     }
 
-    // 4. Build & publish frontend if discovered
+    // 4. Build & publish frontend if discovered and not skipped
     let frontendReceipt: {
         published: boolean;
+        skipped?: boolean;
         deploymentId?: string;
         deploymentUrl: string | null;
         releaseId: string | null;
@@ -787,46 +1062,49 @@ async function runGraduationPipeline(input: {
         injectedPublicEnv: string[];
     } = {
         published: false,
+        ...(input.skipFrontend ? { skipped: true } : {}),
         deploymentUrl: null,
         releaseId: null,
         activationId: null,
         injectedPublicEnv: [],
     };
 
-    if (input.preflight.discovered.hasFrontend) {
-        const deployConfig = await readDeployConfig(input.projectDir);
-        const frontendCfg = deployConfig.frontend;
-        const frontendRoot = frontendCfg?.root
-            ? resolve(input.projectDir, frontendCfg.root)
-            : input.preflight.discovered.frontendRoot
-                ? resolve(input.projectDir, input.preflight.discovered.frontendRoot)
-                : input.projectDir;
-        const published = await buildAndPublishFrontendDirectory(input.http, {
-            projectRef: input.targetRef,
-            projectDirectory: frontendRoot,
-            configRoot: input.projectDir,
-            deploymentId: frontendCfg?.id,
-            deploymentName: frontendCfg?.name,
-            buildCommand: frontendCfg?.buildCommand,
-            outputDirectory: frontendCfg?.outputDirectory,
-            buildEnv: frontendCfg?.buildEnv ?? ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"],
-            skipBuild: input.skipBuild,
-            json: input.json,
-            environmentVariables: input.environmentVariables,
-        });
-        if (published.releaseResponse.isError) {
-            const errText = published.releaseResponse.content.map((c) => c.text).join("\n");
-            throw new Error(`Frontend publish failed: ${errText}`);
+    if (!input.skipFrontend && input.preflight.discovered.hasFrontend) {
+        const deployConfig = await readDeployConfig(input.projectDir, input.environment ?? undefined);
+        if (deployConfig.environmentFrontendId !== null) {
+            const frontendCfg = deployConfig.frontend;
+            const frontendRoot = frontendCfg?.root
+                ? resolve(input.projectDir, frontendCfg.root)
+                : input.preflight.discovered.frontendRoot
+                    ? resolve(input.projectDir, input.preflight.discovered.frontendRoot)
+                    : input.projectDir;
+            const published = await buildAndPublishFrontendDirectory(input.http, {
+                projectRef: input.targetRef,
+                projectDirectory: frontendRoot,
+                configRoot: input.projectDir,
+                deploymentId: frontendCfg?.id,
+                deploymentName: frontendCfg?.name,
+                buildCommand: frontendCfg?.buildCommand,
+                outputDirectory: frontendCfg?.outputDirectory,
+                buildEnv: frontendCfg?.buildEnv ?? ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"],
+                skipBuild: input.skipBuild,
+                json: input.json,
+                environmentVariables: input.environmentVariables,
+            });
+            if (published.releaseResponse.isError) {
+                const errText = published.releaseResponse.content.map((c) => c.text).join("\n");
+                throw new Error(`Frontend publish failed: ${errText}`);
+            }
+            const extracted = extractDeploymentUrlFromReleaseResult(published.releaseResponse);
+            frontendReceipt = {
+                published: true,
+                deploymentId: published.deployment.id,
+                deploymentUrl: extracted.deploymentUrl ?? published.deployment.deploymentUrl,
+                releaseId: extracted.releaseId,
+                activationId: extracted.activationId,
+                injectedPublicEnv: published.injectedPublicEnv,
+            };
         }
-        const extracted = extractDeploymentUrlFromReleaseResult(published.releaseResponse);
-        frontendReceipt = {
-            published: true,
-            deploymentId: published.deployment.id,
-            deploymentUrl: extracted.deploymentUrl ?? published.deployment.deploymentUrl,
-            releaseId: extracted.releaseId,
-            activationId: extracted.activationId,
-            injectedPublicEnv: published.injectedPublicEnv,
-        };
     }
 
     // 5. Smoke test
@@ -848,6 +1126,7 @@ async function runGraduationPipeline(input: {
         preview_url: frontendReceipt.deploymentUrl,
         api_url: apiUrl,
         migrations: migrationsStatus,
+        ...(storageBucketsStatus ? { storage_buckets: storageBucketsStatus } : {}),
         functions: deployedFunctions,
         ...(scheduleStatus ? { schedules: scheduleStatus } : {}),
         frontend: frontendReceipt,
@@ -875,6 +1154,13 @@ function formatGraduationReceiptText(receipt: Record<string, unknown>): string {
     if (migrations) {
         lines.push(`Migrations: ${String(migrations.count ?? 0)} (${migrations.pushed ? "pushed" : "none"})`);
     }
+    const storageBuckets = isRecord(receipt.storage_buckets) ? receipt.storage_buckets : null;
+    if (storageBuckets) {
+        const createdCount = Array.isArray(storageBuckets.created) ? storageBuckets.created.length : 0;
+        const updatedCount = Array.isArray(storageBuckets.updated) ? storageBuckets.updated.length : 0;
+        const unchangedCount = Array.isArray(storageBuckets.unchanged) ? storageBuckets.unchanged.length : 0;
+        lines.push(`Storage buckets: created ${createdCount}, updated ${updatedCount}, unchanged ${unchangedCount}`);
+    }
     const functions = Array.isArray(receipt.functions) ? receipt.functions : [];
     lines.push(`Edge Functions: ${functions.length} deployed`);
     const schedules = isRecord(receipt.schedules) ? receipt.schedules : null;
@@ -892,6 +1178,8 @@ function formatGraduationReceiptText(receipt: Record<string, unknown>): string {
     const frontend = isRecord(receipt.frontend) ? receipt.frontend : null;
     if (frontend?.published) {
         lines.push(`Frontend release: ${String(frontend.releaseId ?? "published")}`);
+    } else if (frontend?.skipped === true) {
+        lines.push("Frontend release: skipped (--skip-frontend)");
     }
     const smoke = isRecord(receipt.smoke_check) ? receipt.smoke_check : null;
     if (smoke) {
@@ -948,7 +1236,8 @@ export function registerGraduationTools(
             data_mode: optional(stringEnum(["schema_only", "full_clone"]), "[up] Branch data mode (default: schema_only)"),
             cwd: optional(Type.String(), "[*] Project directory (default: current directory)"),
             lite_url: optional(Type.String(), "[up/preflight] Optional running Lite URL for live RLS check"),
-            skip_build: optional(Type.Boolean(), "[up] Reuse existing frontend output directory without rebuilding"),
+            skip_build: optional(Type.Boolean(), "[up] Reuse existing build artifacts without running build commands"),
+            skip_frontend: optional(Type.Boolean(), "[up] Skip frontend build and static asset publication"),
             smoke_path: optional(Type.String(), "[up] Smoke check path on deployed frontend (default: /)"),
             skip_smoke: optional(Type.Boolean(), "[up] Skip post-deploy HTTP smoke checks"),
             format: optional(stringEnum(["text", "json"]), "[*] Output format (default: text)"),
@@ -964,13 +1253,20 @@ export function registerGraduationTools(
                 const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : options.projectRef;
                 const report = await runHostedCompatPreflight({
                     projectDir,
+                    environment: options.environment,
                     liteUrl: typeof args.lite_url === "string" ? args.lite_url : undefined,
                     http: options.http,
                     projectRef: ref,
                     fetchFn,
                 });
                 const plan = ref && options.http
-                    ? await describeDeployPlan({ http: options.http, projectDir, projectRef: ref, discovered: report.discovered })
+                    ? await describeDeployPlan({
+                        http: options.http,
+                        projectDir,
+                        projectRef: ref,
+                        environment: options.environment,
+                        discovered: report.discovered,
+                    })
                     : null;
                 return {
                     isError: !report.ok,
@@ -1019,6 +1315,7 @@ export function registerGraduationTools(
             // action === "up"
             const preflight = await runHostedCompatPreflight({
                 projectDir,
+                environment: options.environment,
                 liteUrl: typeof args.lite_url === "string" ? args.lite_url : undefined,
                 http: options.http,
                 projectRef: parentRef,
@@ -1057,8 +1354,11 @@ export function registerGraduationTools(
                 parentRef,
                 branchName: createdBranch.name,
                 projectDir,
+                environment: options.environment,
                 preflight,
                 skipBuild: args.skip_build === true,
+                skipFrontend: args.skip_frontend === true,
+                allowRemove: false,
                 smokePath: typeof args.smoke_path === "string" && args.smoke_path.trim() ? args.smoke_path.trim() : "/",
                 skipSmoke: args.skip_smoke === true,
                 json,
@@ -1066,6 +1366,7 @@ export function registerGraduationTools(
                 pushMigrations: options.pushMigrations,
                 deployFunction: options.deployFunction,
                 applySchedule: options.applySchedule,
+                applyStorage: options.applyStorage,
                 fetchFn,
             });
 
@@ -1082,14 +1383,16 @@ export function registerGraduationTools(
     registerTool(
         server,
         "ship",
-        "Ship local project (migrations, edge functions, frontend) to target hosted SupaCloud project after compatibility preflight.",
+        "Ship local project (migrations, storage buckets, edge functions, schedules, frontend) to target hosted SupaCloud project after compatibility preflight.",
         {
             action: optional(stringEnum(["deploy", "preflight"]), "Action (default: deploy)"),
             ref: optional(Type.String(), "[*] Target project ref (defaults to linked project)"),
             cwd: optional(Type.String(), "[*] Project directory (default: current directory)"),
             lite_url: optional(Type.String(), "[*] Optional running Lite URL for live RLS check"),
             dry_run: optional(Type.Boolean(), "[deploy] Build and validate the plan without remote writes"),
-            skip_build: optional(Type.Boolean(), "[deploy] Reuse existing frontend output directory without rebuilding"),
+            skip_build: optional(Type.Boolean(), "[deploy] Reuse existing build outputs without running backend/frontend build commands"),
+            skip_frontend: optional(Type.Boolean(), "[deploy] Publish backend migrations, storage buckets, functions, and schedules without building or publishing frontend assets"),
+            allow_remove: optional(Type.Boolean(), "[deploy] Allow removing active Edge Functions omitted from backend.functions"),
             smoke_path: optional(Type.String(), "[deploy] Smoke check path on deployed frontend (default: /)"),
             skip_smoke: optional(Type.Boolean(), "[deploy] Skip post-deploy HTTP smoke checks"),
             format: optional(stringEnum(["text", "json"]), "[*] Output format (default: text)"),
@@ -1105,13 +1408,20 @@ export function registerGraduationTools(
                 const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : options.projectRef;
                 const report = await runHostedCompatPreflight({
                     projectDir,
+                    environment: options.environment,
                     liteUrl: typeof args.lite_url === "string" ? args.lite_url : undefined,
                     http: options.http,
                     projectRef: ref,
                     fetchFn,
                 });
                 const shipPlan = ref && options.http
-                    ? await describeDeployPlan({ http: options.http, projectDir, projectRef: ref, discovered: report.discovered })
+                    ? await describeDeployPlan({
+                        http: options.http,
+                        projectDir,
+                        projectRef: ref,
+                        environment: options.environment,
+                        discovered: report.discovered,
+                    })
                     : null;
                 return {
                     isError: !report.ok,
@@ -1131,6 +1441,7 @@ export function registerGraduationTools(
             const targetRef = requireProjectRef(args.ref, options.projectRef);
             const preflight = await runHostedCompatPreflight({
                 projectDir,
+                environment: options.environment,
                 liteUrl: typeof args.lite_url === "string" ? args.lite_url : undefined,
                 http: options.http,
                 projectRef: targetRef,
@@ -1151,8 +1462,11 @@ export function registerGraduationTools(
                 http: options.http,
                 targetRef,
                 projectDir,
+                environment: options.environment,
                 preflight,
                 skipBuild: args.skip_build === true,
+                skipFrontend: args.skip_frontend === true,
+                allowRemove: args.allow_remove === true,
                 smokePath: typeof args.smoke_path === "string" && args.smoke_path.trim() ? args.smoke_path.trim() : "/",
                 skipSmoke: args.skip_smoke === true,
                 json,
@@ -1160,6 +1474,7 @@ export function registerGraduationTools(
                 pushMigrations: options.pushMigrations,
                 deployFunction: options.deployFunction,
                 applySchedule: options.applySchedule,
+                applyStorage: options.applyStorage,
                 fetchFn,
             });
 

@@ -5,6 +5,10 @@ import { inboundWebhookService } from "../services/inbound-webhook.service";
 import { mediaSecurityPipelineService } from "../services/media-security-pipeline.service";
 import { notificationDeliveryService } from "../services/notification-delivery.service";
 import { realtimeCrdtService } from "../services/realtime-crdt.service";
+import {
+  type AutoOpsMaintenanceSweepResult,
+  systemAutoOpsService,
+} from "../services/system-auto-ops.service";
 import { tabularTransferService } from "../services/tabular-transfer.service";
 import { userConnectionsService } from "../services/user-connections.service";
 import { logger } from "../utils/logger";
@@ -19,6 +23,8 @@ export interface PlatformJobsWorkerTickResult {
   connections_refreshed?: number;
   crdt_rooms_compacted?: number;
   inbound_emails_dispatched?: number;
+  auto_ops_gc_deleted?: number;
+  auto_ops_certs_renewed?: number;
 }
 
 export interface PlatformJobsWorkerDeps {
@@ -31,8 +37,10 @@ export interface PlatformJobsWorkerDeps {
   flushAuditSinks?: () => Promise<{ events_exported: number }>;
   refreshConnections?: () => Promise<{ checked: number; refreshed: number }>;
   compactCrdtRooms?: () => Promise<{ rooms_compacted: number }>;
+  runAutoOpsSweep?: () => Promise<AutoOpsMaintenanceSweepResult>;
   pollIntervalMs?: number;
   slowSweepIntervalMs?: number;
+  autoOpsSweepIntervalMs?: number;
 }
 
 const DEFAULT_POLL_MS = Math.max(
@@ -43,12 +51,17 @@ const DEFAULT_SLOW_SWEEP_MS = Math.max(
   10_000,
   Number.parseInt(process.env.PLATFORM_SWEEP_INTERVAL_MS || "300000", 10) || 300_000,
 );
+const DEFAULT_AUTO_OPS_SWEEP_MS = Math.max(
+  60_000,
+  Number.parseInt(process.env.PLATFORM_AUTO_OPS_SWEEP_INTERVAL_MS || "1800000", 10) || 1_800_000,
+);
 
 export class PlatformJobsWorker {
   private readonly deps: PlatformJobsWorkerDeps;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private isTicking = false;
   private lastSlowSweepAt = 0;
+  private lastAutoOpsSweepAt = 0;
 
   constructor(deps: PlatformJobsWorkerDeps = {}) {
     this.deps = deps;
@@ -144,6 +157,33 @@ export class PlatformJobsWorker {
         crdtRoomsCompacted = crdtRes.rooms_compacted;
       }
 
+      let autoOpsRes: AutoOpsMaintenanceSweepResult = {
+        gc_deleted: 0,
+        gc_freed_bytes: 0,
+        certs_renewed: 0,
+        certs_failed: 0,
+      };
+      const autoOpsInterval = this.deps.autoOpsSweepIntervalMs ?? DEFAULT_AUTO_OPS_SWEEP_MS;
+      const shouldRunDefaultAutoOps =
+        this.deps.runAutoOpsSweep !== undefined ||
+        (process.env.NODE_ENV !== "test" && process.env["BUN_ENV"] !== "test");
+      if (
+        shouldRunDefaultAutoOps &&
+        (this.lastAutoOpsSweepAt === 0 || nowMs - this.lastAutoOpsSweepAt >= autoOpsInterval)
+      ) {
+        this.lastAutoOpsSweepAt = nowMs;
+        autoOpsRes = await (
+          this.deps.runAutoOpsSweep
+            ? this.deps.runAutoOpsSweep()
+            : systemAutoOpsService.runMaintenanceSweep()
+        ).catch(() => ({
+          gc_deleted: 0,
+          gc_freed_bytes: 0,
+          certs_renewed: 0,
+          certs_failed: 0,
+        }));
+      }
+
       return {
         media_processed: mediaProcessed,
         tabular_processed: tabularProcessed,
@@ -161,6 +201,12 @@ export class PlatformJobsWorker {
           : {}),
         ...(this.deps.dispatchInboundEmailBatch || inboundEmailsDispatched > 0
           ? { inbound_emails_dispatched: inboundEmailsDispatched }
+          : {}),
+        ...(this.deps.runAutoOpsSweep || autoOpsRes.gc_deleted > 0
+          ? { auto_ops_gc_deleted: autoOpsRes.gc_deleted }
+          : {}),
+        ...(this.deps.runAutoOpsSweep || autoOpsRes.certs_renewed > 0
+          ? { auto_ops_certs_renewed: autoOpsRes.certs_renewed }
           : {}),
       };
     } finally {

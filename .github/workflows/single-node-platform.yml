@@ -6,6 +6,7 @@ on:
     paths:
       - "packages/delivery/**"
       - "packages/contracts/**"
+      - "packages/edge-runtime/**"
       - "packages/elysia/src/command-errors.ts"
       - "packages/elysia/src/index.ts"
       - "packages/elysia/src/persistent-command.ts"
@@ -14,9 +15,14 @@ on:
       - "packages/web-console/**"
       - "infrastructure/monitoring/**"
       - "infrastructure/restore-drill/**"
+      - "infrastructure/systemd/**"
       - "scripts/ci-single-node-acceptance.ts"
+      - "scripts/build-linux-delivery-acceptance.ts"
+      - "scripts/linux-delivery-acceptance.ts"
+      - "scripts/lib/systemd_unit_broker.sh"
       - "scripts/check_fa_stability.ts"
       - "scripts/check_fa_stability.test.ts"
+      - "docs/deploy-ux-wrangler-alignment.md"
       - "docs/fa-contract-matrix.json"
       - "docs/fa-stability-gates.md"
       - "docs/examples/fa-delivery-tuple.fixture.json"
@@ -47,6 +53,8 @@ concurrency:
 
 env:
   BUN_VERSION: "1.4.5"
+  GO_VERSION: "1.27.1"
+  XCADDY_VERSION: "v0.4.7"
 
 jobs:
   contracts:
@@ -62,6 +70,7 @@ jobs:
         run: |
           bash scripts/prepare_management_api_dependencies.sh
           bun install --frozen-lockfile --cwd packages/cli
+          bun install --frozen-lockfile --cwd packages/edge-runtime
           bun install --frozen-lockfile --cwd packages/web-console
       - name: Prepare CLI runtime dependencies
         run: |
@@ -69,9 +78,10 @@ jobs:
           bun install --frozen-lockfile --cwd packages/compiler
           bun run --cwd packages/compiler build
           bun run --cwd packages/cli prepare:db
-      - name: Validate deployment evidence and platform routes
+      - name: Validate deployment evidence, Linux fd-bound Slice 3 releases, and Edge noisy-neighbor SLO
         run: |
           bun run --cwd packages/cli prepare:db
+          bun run --cwd packages/delivery build
           bun test packages/delivery/src/deployment-evidence.test.ts
           bun test packages/delivery/src/delivery-tuple.test.ts packages/delivery/src/contract-matrix.test.ts packages/delivery/src/fa-stability.test.ts
           bun test packages/contracts/src/app_error.test.ts packages/contracts/src/app_error_decoder.test.ts packages/contracts/src/contract_client.test.ts
@@ -81,6 +91,10 @@ jobs:
             --level daily \
             --tuple docs/examples/fa-delivery-tuple.fixture.json \
             --matrix docs/fa-contract-matrix.json
+          bun test packages/management-api/tests/unit/frontend-release.service.test.ts
+          bun test packages/management-api/tests/unit/project-deployments.routes.test.ts
+          bun test packages/cli/src/shared/tools/frontend-release-blobs.test.ts
+          bun test packages/edge-runtime/tenant-capacity-fairness.test.ts
           bun test packages/management-api/tests/unit/application-runtime.routes.test.ts
           bun test packages/management-api/tests/unit/mcp-developer-surface.test.ts
           bun test packages/management-api/tests/unit/branches.routes.test.ts
@@ -117,9 +131,85 @@ jobs:
       - name: Verify clean diff
         run: git diff --check
 
+  linux-delivery-acceptance:
+    name: Real Linux systemd + Caddy delivery acceptance (ubuntu-24.04 CI host)
+    needs: contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Setup Go for SupaCloud Caddy
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Configure Caddy Go cache paths
+        run: |
+          echo "GOCACHE=$RUNNER_TEMP/caddy-go-build" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=$RUNNER_TEMP/caddy-go-mod" >> "$GITHUB_ENV"
+      - name: Restore Caddy Go cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ${{ env.GOMODCACHE }}
+          key: caddy-go-delivery-acceptance-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-${{ hashFiles('scripts/build_supacloud_caddy.sh', 'docker/self-host/caddy/Dockerfile') }}
+          restore-keys: |
+            caddy-go-delivery-acceptance-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ env.XCADDY_VERSION }}-
+      - name: Build compiler, delivery bundle, and SupaCloud Caddy binary
+        run: |
+          set -euo pipefail
+          bash scripts/prepare_management_api_dependencies.sh
+          bun install --frozen-lockfile --cwd packages/delivery
+          bun run --cwd packages/delivery build
+          bun run scripts/build-command-dependencies.ts elysia
+          (cd packages/elysia && bun install --frozen-lockfile && bun run build)
+          (cd packages/db && bun install --frozen-lockfile && bun run build)
+          (cd packages/db-zenstack && bun install --force --frozen-lockfile && bun run build:js)
+          (cd packages/compiler && bun install --frozen-lockfile && bun run build)
+          go install github.com/caddyserver/xcaddy/cmd/xcaddy@${XCADDY_VERSION}
+          CADDY_BUILD_TARGETS=linux-amd64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_caddy.sh
+      - name: Run detached Linux systemd + journald + Caddy delivery acceptance on ubuntu-24.04 host
+        run: |
+          set -euo pipefail
+          ACCEPTANCE_DIR="$(bun run scripts/build-linux-delivery-acceptance.ts | tail -n 1)"
+          test -f "$ACCEPTANCE_DIR/linux-delivery-acceptance.js"
+          sudo systemctl stop apache2 nginx caddy 2>/dev/null || true
+          sudo install -d -m 0755 /usr/local/libexec/supacloud
+          sudo install -m 0755 "$ACCEPTANCE_DIR/systemd-unit" /usr/local/libexec/supacloud/systemd-unit
+          sudo install -m 0644 "$ACCEPTANCE_DIR/supacloud-systemd-unit@.service" /etc/systemd/system/supacloud-systemd-unit@.service
+          sudo install -m 0755 "$(command -v bun)" /usr/local/bin/bun
+          sudo install -m 0755 packages/management-api/dist/supacloud-caddy-linux-amd64 /usr/local/bin/caddy
+          sudo systemctl daemon-reload
+          sudo env \
+            SUPACLOUD_LINUX_ACCEPTANCE=1 \
+            CADDY_TLS_ISSUER=internal \
+            CADDY_BINARY_PATH=/usr/local/bin/caddy \
+            BUN_PATH=/usr/local/bin/bun \
+            /usr/local/bin/bun "$ACCEPTANCE_DIR/linux-delivery-acceptance.js" \
+            | tee linux-delivery-acceptance-receipt.json
+          {
+            echo "## Real Linux systemd + Caddy Delivery Acceptance (GitHub Actions ubuntu-24.04 Runner)"
+            echo "- Provenance: disposable GitHub Actions \`ubuntu-24.04\` VM runner (not a named production Pigsty host)"
+            echo '```json'
+            cat linux-delivery-acceptance-receipt.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload ubuntu-24.04 Linux delivery acceptance receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ubuntu-24.04-linux-delivery-acceptance-receipt
+          path: linux-delivery-acceptance-receipt.json
+          if-no-files-found: warn
+          retention-days: 30
+
   restore-drill:
     name: Isolated backup and restore drill
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_restore_drill }}
+    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.run_restore_drill) }}
     needs: contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -135,10 +225,19 @@ jobs:
         run: docker build --file infrastructure/restore-drill/Dockerfile --tag supacloud-restore-drill:ci .
       - name: Run logical-full and pgBackRest isolated drills
         run: |
+          set -euo pipefail
           bun scripts/test-project-restore-drill.ts \
             supacloud-restore-drill:ci \
             "$(command -v bun)" \
-            default
+            default | tee restore-drill-receipt.log
+      - name: Upload isolated restore-drill receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ubuntu-24.04-restore-drill-receipt
+          path: restore-drill-receipt.log
+          if-no-files-found: warn
+          retention-days: 30
 
   test-environment:
     name: Test environment acceptance

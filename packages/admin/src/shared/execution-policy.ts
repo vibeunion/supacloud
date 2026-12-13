@@ -18,8 +18,17 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         write: ["create", "bootstrap", "bootstrap_reconcile", "delete", "pause", "restore", "restart", "update_settings"],
     },
     platform: {
-        read: ["doctor", "metrics", "list_backups", "list_logical_backups", "network", "list_orgs", "get_org"],
-        write: ["create_backup", "create_logical_backup", "restore_logical_backup", "update_network"],
+        read: [
+            "doctor", "metrics",
+            "list_settings", "get_setting", "effective_settings",
+            "logs", "gc_plan", "upgrade_inspect",
+            "list_backups", "list_logical_backups", "network", "list_orgs", "get_org",
+        ],
+        write: [
+            "set_settings", "gc_apply", "upgrade_trigger",
+            "db_switchover", "db_reload", "db_add_replica",
+            "create_backup", "create_logical_backup", "restore_logical_backup", "update_network",
+        ],
     },
     gateway: {
         read: ["routes", "get_certificate", "custom_hostname"],
@@ -51,12 +60,20 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
 
 const DYNAMIC_ACTION_FIELDS: Record<string, string> = {
     "project.service_control": "service_action",
+    "platform.service_control": "service_action",
     "ssh.tenant_manage": "tenant_action",
 };
 
 const REFLESS_WRITE_ACTIONS = new Set([
     "project.create",
     "project.bootstrap",
+    "platform.set_settings",
+    "platform.service_control",
+    "platform.gc_apply",
+    "platform.upgrade_trigger",
+    "platform.db_switchover",
+    "platform.db_reload",
+    "platform.db_add_replica",
     "ssh.setup",
     "ssh.install",
     "ssh.upgrade",
@@ -97,7 +114,7 @@ function declaredMode(moduleName: string, action: string): ExecutionMode | undef
 
 function serviceControlMode(serviceAction: unknown): ExecutionMode | undefined {
     if (serviceAction === "status") return "read";
-    if (["start", "stop", "restart", "pause", "resume"].includes(String(serviceAction))) {
+    if (["start", "stop", "restart", "reload", "pause", "resume"].includes(String(serviceAction))) {
         return "write";
     }
     return undefined;
@@ -108,7 +125,7 @@ export function executionMode(
     action: string,
     args: Record<string, unknown>,
 ): ExecutionMode | undefined {
-    if (moduleName === "project" && action === "service_control") {
+    if ((moduleName === "project" || moduleName === "platform") && action === "service_control") {
         return serviceControlMode(args.service_action);
     }
     if (moduleName === "ssh" && action === "tenant_manage") {

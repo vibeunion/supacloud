@@ -238,12 +238,17 @@ export function parseCliToolArgs(
     const hasActionField = Object.hasOwn(schemaProperties(tool.schema), "action");
     let startIdx = 1;
     let nestedAction: string | undefined;
+    let mappedAction: string | undefined;
 
     if (hasActionField && args.length > 1 && !args[1].startsWith("-")) {
         startIdx = 2;
         if (toolName === "db" && args[1] === "operation-ownership"
-            && args[2] !== undefined && !args[2].startsWith("--")) {
+            && args[2] !== undefined && !args[2].startsWith("-")) {
             nestedAction = args[2];
+            startIdx = 3;
+        } else if (toolName === "auth" && (args[1] === "oauth-clients" || args[1] === "oauth_clients")
+            && args[2] !== undefined && !args[2].startsWith("-")) {
+            mappedAction = `oauth_clients_${args[2].replaceAll("-", "_")}`;
             startIdx = 3;
         }
     }
@@ -256,6 +261,8 @@ export function parseCliToolArgs(
     if (nestedAction !== undefined) {
         parsedArgs.action = args[1];
         parsedArgs.operation_action = nestedAction;
+    } else if (mappedAction !== undefined) {
+        parsedArgs.action = mappedAction;
     } else if (startIdx === 2) {
         parsedArgs.action = args[1];
     }
@@ -377,15 +384,25 @@ export async function runCli(
 
     let startIdx: number = 1;
     let nestedAction: string | undefined;
+    let mappedAction: string | undefined;
 
     // Check if there is an action argument when the tool declares an `action` field.
     if (hasActionField && args.length > 1 && !args[1].startsWith("-")) {
         startIdx = 2;
-        // Database ownership commands intentionally keep a small nested command
-        // surface so the ergonomic CLI reads `db operation-ownership suggest`.
+        // Database ownership and Auth OAuth client commands support a nested surface
+        // (`db operation-ownership suggest`, `auth oauth-clients list`).
         if (toolName === "db" && args[1] === "operation-ownership"
-            && args[2] !== undefined && !args[2].startsWith("--")) {
+            && args[2] !== undefined && !args[2].startsWith("-")) {
             nestedAction = args[2];
+            startIdx = 3;
+        } else if (toolName === "auth" && (args[1] === "oauth-clients" || args[1] === "oauth_clients")
+            && args[2] !== undefined && !args[2].startsWith("-")) {
+            if (args[3] === "--help" || args[3] === "-h") {
+                console.error(formatActionHelp(toolName, `oauth_clients_${args[2].replaceAll("-", "_")}`, tool));
+                process.exitCode = 0;
+                return;
+            }
+            mappedAction = `oauth_clients_${args[2].replaceAll("-", "_")}`;
             startIdx = 3;
         }
     }
@@ -399,6 +416,8 @@ export async function runCli(
         if (nestedAction !== undefined) {
             parsedArgs.action = args[1];
             parsedArgs.operation_action = nestedAction;
+        } else if (mappedAction !== undefined) {
+            parsedArgs.action = mappedAction;
         } else if (startIdx === 2) {
             parsedArgs.action = args[1];
         }

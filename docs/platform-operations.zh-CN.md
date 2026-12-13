@@ -83,6 +83,34 @@ npx @supacloud/admin ssh ping
 
 `supacloud` 限定在项目范围。安装、升级、SSH 诊断及平台项目生命周期属于 `supacloud-admin`。`supacloudctl` 是可选分发入口；`supacloud` 指服务端二进制，不是项目 CLI 的别名。
 
+## 四层运维平面与 SSH 边界
+
+日常研发交付、运行期治理、自治自愈与带外急救按四个平面分层，避免将常规变更耦合到宿主机 SSH：
+
+| 运维场景 | 归属平面 | 标准入口与机制 | 是否需要 SSH |
+| :--- | :--- | :--- | :--- |
+| 应用代码、Function、定时任务、数据库迁移、Web 站点发布 | **Project Key** | `supacloud ship preflight/deploy`、`supacloud deploy` | 不需要 |
+| 项目级 Secret、OAuth Client、Storage 桶收敛与项目级 S3 切流 | **Project / Admin Key** | `supacloud secrets`、`auth oauth-clients`、`storage config_*` | 不需要 |
+| 租户引导、项目级网关限流档位、网络白名单、自定义域名路由 | **Admin Key** | `supacloud-admin project bootstrap`、`gateway config/upsert_route`、`platform update_network` | 不需要 |
+| 全局读写限流阈值、默认日志级别、CORS、自动 GC 水位等动态参数 | **Admin Key** | `supacloud-admin platform set_settings / effective_settings`（落库加密并热生效） | 不需要 |
+| Edge Runtime / Caddy / Storage 等共享服务受控重启与系统日志检索 | **Admin Key + 进程自愈** | `supacloud-admin platform service_control`、`platform logs` | 不需要 |
+| PostgreSQL 物理/逻辑备份触发、逻辑恢复、Patroni 主从切换与副本重载 | **自动化运维 + Admin Key** | `supacloud-admin platform create_backup / db_switchover / db_reload` | 不需要 |
+| 常规已发布版本升级与状态轮询 | **Admin Key + 升级守护** | `supacloud-admin platform upgrade_trigger / upgrade_inspect`（独立临时 systemd 单元执行） | 不需要（SSH 仅兜底） |
+| TLS 证书签发续期、升级回滚包与历史运行记录磁盘水位回收、崩溃拉起 | **自动化运维** | Caddy On-Demand TLS、Lego 到期前 30 天自动续签巡检、后台定时与低磁盘水位自动 GC（支持 `platform gc_plan/gc_apply`） | 不需要 |
+| 空机首次引导安装、根信任锚点（`DATABASE_URL`/`MASTER_TOKEN`/KMS 根密钥）变更、控制面或元数据库彻底失联灾难恢复 | **带外应急 SSH** | `cloud-init` / `supacloud-admin ssh install`、宿主机 `0600` `/etc/supabase/management-api.env`、带外 `pgBackRest` 物理 PITR | **需要** |
+
+`/etc/supabase/management-api.env` 仅承载启动期根信任锚点（如 `DATABASE_URL`、`MASTER_TOKEN`、`SECRETS_ENCRYPTION_KEY`、`SUPAOAUTH_BFF_SIGNING_SECRET`、`SUPACLOUD_KMS_*`），此类根锚点禁止通过 HTTP `/v1/platform/settings` 修改以防止控制面自锁；运行期限流、GC 保留策略等动态参数统一通过 Admin Key 写入 `platform_settings` 热生效：
+
+```bash
+npx @supacloud/admin platform effective_settings
+npx @supacloud/admin platform set_settings \
+  --setting_key management_api_write_rate_limit_max \
+  --setting_value 240
+npx @supacloud/admin platform logs --unit edge_runtime --limit 100
+npx @supacloud/admin platform service_control --service edge_runtime --service_action restart
+npx @supacloud/admin platform gc_plan
+```
+
 ## 生产升级
 
 先查看[组件升级说明](platform-component-upgrade-notes.md)、迁移与恢复要求，再选择精确且**已发布**的 Management 和 Edge Runtime 版本。仓库包版本号本身不是发布证据。下面的 shell 变量由运维者指定，不是新增平台配置项：

@@ -27,9 +27,9 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     },
     logs: { read: ["logs"] },
     database: {
-        read: ["list_tables", "describe_columns", "export_svadmin_schema", "list_indexes", "list_constraints", "list_extensions", "extension_catalog", "rls_status", "rls_policies", "list_auth_users", "get_auth_user", "connections", "stats", "slow_queries", "list_migrations", "migration_inventory", "migration_import", "delivery_migration_plan", "project_url", "generate_types", "database_lint", "db_lint", "rpc_catalog", "list_rpcs", "governance_check", "role_check"],
+        read: ["list_tables", "describe_columns", "export_svadmin_schema", "list_indexes", "list_constraints", "list_extensions", "extension_catalog", "rls_status", "rls_policies", "list_auth_users", "get_auth_user", "connections", "stats", "slow_queries", "list_migrations", "migration_inventory", "migration_diff", "migration_import", "delivery_migration_plan", "project_url", "generate_types", "database_lint", "db_lint", "rpc_catalog", "list_rpcs", "governance_check", "role_check"],
         local: ["lint_migrations", "lint", "rebase_migrations"],
-        write: ["query", "execute", "apply_migration", "push_migrations", "baseline_migrations", "create_table_rls", "enable_extension", "disable_extension"],
+        write: ["query", "execute", "apply_migration", "push_migrations", "baseline_migrations", "repair_migration", "create_table_rls", "enable_extension", "disable_extension"],
     },
     supabase: {
         read: ["config_pull"],
@@ -50,16 +50,16 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         ],
     },
     auth: {
-        read: ["list_users", "get_user", "list_providers", "get_provider", "supported_providers", "get_settings", "get_config", "get_oauth_server"],
-        write: ["generate_link", "configure_provider", "update_provider", "disable_provider", "wechat_mini", "wechat_open", "update_settings", "update_config", "migrate_oauth_server"],
+        read: ["list_users", "get_user", "list_providers", "get_provider", "supported_providers", "get_settings", "get_config", "get_oauth_server", "oauth_clients_list", "oauth_clients_get"],
+        write: ["generate_link", "configure_provider", "update_provider", "disable_provider", "wechat_mini", "wechat_open", "update_settings", "update_config", "migrate_oauth_server", "oauth_clients_create", "oauth_clients_update", "oauth_clients_delete"],
     },
     oauth_clients: {
         read: ["list", "get"],
         write: ["create", "delete"],
     },
     storage: {
-        read: ["status", "list_buckets", "get_bucket", "list_files"],
-        write: ["create_bucket", "update_bucket", "delete_bucket", "upload_base64", "delete_file", "upload", "upload_file"],
+        read: ["status", "list_buckets", "get_bucket", "list_files", "config_get", "config_probe", "config_adoption_plan"],
+        write: ["create_bucket", "update_bucket", "delete_bucket", "upload_base64", "delete_file", "upload", "upload_file", "config_set", "config_adopt"],
     },
     edge_functions: {
         read: ["list", "get_config", "source"],
@@ -183,7 +183,7 @@ export function executionMode(moduleName: string, action: string, args: Record<s
     if (moduleName === "deploy" && (args.dry_run === true || args.plan === true || args.diff === true)) return "read";
     if (moduleName === "ship" && args.dry_run === true) return "read";
     if (moduleName === "database"
-        && ["push_migrations", "baseline_migrations"].includes(action)
+        && ["push_migrations", "baseline_migrations", "repair_migration"].includes(action)
         && args.dry_run === true) return "read";
     if (moduleName === "supabase" && action === "push" && args.dry_run === true) return "read";
     if (moduleName === "remote-dev" && action === "migrate" && args.apply !== true) return "read";

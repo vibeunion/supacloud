@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseToolArguments } from "../schema";
 import type { ToolSchema } from "../schema";
+import { validateExecutionPolicyCoverage } from "../execution-policy";
 import { registerAdvancedTools } from "./advanced-tools";
 
 type ToolResponse = { content: Array<{ text: string }>; isError?: boolean };
@@ -19,7 +20,119 @@ function platformTool(http: Record<string, unknown>) {
     return { schema, callback };
 }
 
-describe("admin platform backup CLI", () => {
+describe("admin platform backup & Admin Key control-plane CLI", () => {
+    test("passes complete execution policy coverage for registered platform tool schema", () => {
+        const { schema } = platformTool({});
+        expect(() => validateExecutionPolicyCoverage({ platform: { schema } })).not.toThrow();
+    });
+
+    test("dispatches Admin Key settings, logs, service_control, GC, upgrades, and Patroni HA maintenance", async () => {
+        const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+        const { callback } = platformTool({
+            get: async (path: string) => {
+                calls.push({ method: "GET", path });
+                return { ok: true, status: 200, data: { ok: true, path } };
+            },
+            put: async (path: string, body: unknown) => {
+                calls.push({ method: "PUT", path, body });
+                return { ok: true, status: 200, data: { success: true, updated: 1 } };
+            },
+            post: async (path: string, body?: unknown) => {
+                calls.push({ method: "POST", path, body });
+                return { ok: true, status: 200, data: { success: true, path } };
+            },
+        });
+
+        expect((await callback({ action: "effective_settings" })).isError).not.toBe(true);
+        expect((await callback({
+            action: "set_settings",
+            setting_key: "management_api_write_rate_limit_max",
+            setting_value: "240",
+        })).isError).not.toBe(true);
+        expect((await callback({
+            action: "logs",
+            unit: "edge_runtime",
+            limit: 50,
+            log_source: "victorialogs",
+        })).isError).not.toBe(true);
+        expect((await callback({
+            action: "service_control",
+            service: "edge_runtime",
+            service_action: "restart",
+        })).isError).not.toBe(true);
+        expect((await callback({ action: "gc_plan", keep_latest: 2 })).isError).not.toBe(true);
+        expect((await callback({
+            action: "gc_apply",
+            plan_sha256: "a".repeat(64),
+        })).isError).not.toBe(true);
+        expect((await callback({
+            action: "upgrade_trigger",
+            version: "0.139.3",
+            edge_runtime_version: "0.139.3",
+        })).isError).not.toBe(true);
+        expect((await callback({
+            action: "upgrade_inspect",
+            transaction_id: "11111111-2222-4333-8444-555555555555",
+        })).isError).not.toBe(true);
+        expect((await callback({
+            action: "db_switchover",
+            cluster: "pg-meta",
+            candidate: "pg-node-2",
+        })).isError).not.toBe(true);
+        expect((await callback({
+            action: "db_reload",
+            node_ip: "10.0.0.12",
+        })).isError).not.toBe(true);
+
+        expect(calls).toEqual([
+            { method: "GET", path: "/v1/platform/settings/runtime/effective" },
+            {
+                method: "PUT",
+                path: "/v1/platform/settings",
+                body: {
+                    items: [{
+                        key: "management_api_write_rate_limit_max",
+                        value: "240",
+                    }],
+                },
+            },
+            {
+                method: "GET",
+                path: "/v1/system/logs?unit=edge_runtime&limit=50&source=victorialogs",
+            },
+            {
+                method: "POST",
+                path: "/v1/system/services/edge_runtime/restart",
+                body: undefined,
+            },
+            { method: "GET", path: "/v1/system/gc?keep_latest=2" },
+            {
+                method: "POST",
+                path: "/v1/system/gc",
+                body: { expected_plan_sha256: "a".repeat(64) },
+            },
+            {
+                method: "POST",
+                path: "/v1/system/upgrades",
+                body: { version: "0.139.3", edge_runtime_version: "0.139.3" },
+            },
+            {
+                method: "GET",
+                path: "/v1/system/upgrades/11111111-2222-4333-8444-555555555555",
+            },
+            {
+                method: "POST",
+                path: "/v1/maintenance/switchover",
+                body: { cluster: "pg-meta", candidate: "pg-node-2" },
+            },
+            {
+                method: "POST",
+                path: "/v1/maintenance/reload",
+                body: { ip: "10.0.0.12" },
+            },
+        ]);
+    });
+
     test("platform doctor aggregates project health and backup readiness without exposing values", async () => {
         const { callback } = platformTool({
             get: async (path: string) => {

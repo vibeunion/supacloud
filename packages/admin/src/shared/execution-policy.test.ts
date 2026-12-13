@@ -32,7 +32,10 @@ describe("Admin execution policy", () => {
                 "project.list", "project.get", "project.settings", "project.api_keys",
                 "project.health", "project.logs", "project.tasks", "project.services",
                 "project.runtime_snapshot",
-                "platform.metrics", "platform.list_backups", "platform.list_logical_backups", "platform.network",
+                "platform.metrics", "platform.list_settings", "platform.get_setting",
+                "platform.effective_settings", "platform.logs", "platform.gc_plan",
+                "platform.upgrade_inspect",
+                "platform.list_backups", "platform.list_logical_backups", "platform.network",
                 "platform.list_orgs", "platform.get_org",
                 "gateway.routes", "gateway.get_certificate", "gateway.custom_hostname",
                 "frontend.list_releases", "frontend.get_active_release", "frontend.get_release",
@@ -43,6 +46,8 @@ describe("Admin execution policy", () => {
             write: [
                 "project.create", "project.delete", "project.pause", "project.restore",
                 "project.restart", "project.update_settings",
+                "platform.set_settings", "platform.gc_apply", "platform.upgrade_trigger",
+                "platform.db_switchover", "platform.db_reload", "platform.db_add_replica",
                 "platform.create_backup", "platform.create_logical_backup",
                 "platform.restore_logical_backup", "platform.update_network",
                 "gateway.upsert_route", "gateway.update_route", "gateway.delete_route",
@@ -57,7 +62,7 @@ describe("Admin execution policy", () => {
         for (const mode of ["read", "write"] as const) {
             for (const qualifiedAction of expectedModes[mode]) {
                 const [moduleName, action] = qualifiedAction.split(".");
-                expect(executionMode(moduleName, action, {})).toBe(mode);
+                expect(executionMode(moduleName!, action!, {})).toBe(mode);
             }
         }
     });
@@ -65,6 +70,9 @@ describe("Admin execution policy", () => {
     test("classifies conditional service status as read and lifecycle changes as write", () => {
         expect(executionMode("project", "service_control", { service_action: "status" })).toBe("read");
         expect(executionMode("project", "service_control", { service_action: "restart" })).toBe("write");
+        expect(executionMode("platform", "service_control", { service_action: "status" })).toBe("read");
+        expect(executionMode("platform", "service_control", { service_action: "restart" })).toBe("write");
+        expect(executionMode("platform", "service_control", { service_action: "reload" })).toBe("write");
         expect(executionMode("ssh", "tenant_manage", { tenant_action: "status" })).toBe("read");
         expect(executionMode("ssh", "tenant_manage", { tenant_action: "stop" })).toBe("write");
     });
@@ -126,6 +134,22 @@ describe("Admin execution policy", () => {
             })).not.toThrow();
         },
     );
+
+    test.each([
+        { action: "set_settings", setting_key: "log_level", setting_value: "debug" },
+        { action: "service_control", service: "edge_runtime", service_action: "restart" },
+        { action: "gc_apply" },
+        { action: "upgrade_trigger", version: "0.139.3" },
+        { action: "db_switchover" },
+    ])("binds ref-less Admin Key platform writes ($action) to platform:<API host>", (args) => {
+        expect(() => authorizeExecution("platform", args, {
+            context: productionContext({ projectRef: "" }),
+        })).toThrow("--confirm-production platform:management.example.com");
+        expect(() => authorizeExecution("platform", args, {
+            context: productionContext({ projectRef: "" }),
+            confirmProduction: "platform:management.example.com",
+        })).not.toThrow();
+    });
 
     test("classifies verified logical inventory as a production read", () => {
         expect(() => authorizeExecution("platform", {

@@ -7,19 +7,27 @@ on:
   push:
     branches: [main]
     paths:
+      - 'packages/delivery/**'
+      - 'packages/cli/**'
       - 'packages/supacloud-lite/**'
       - 'packages/management-api/**'
       - 'packages/commands/**'
       - 'packages/edge-runtime/**'
       - 'scripts/verify_otlp_ingest.ts'
+      - 'scripts/build_postrust_temporary_fixes.sh'
+      - 'docs/patches/**'
       - '.github/workflows/linux-pg18-acceptance.yml'
   pull_request:
     paths:
+      - 'packages/delivery/**'
+      - 'packages/cli/**'
       - 'packages/supacloud-lite/**'
       - 'packages/management-api/**'
       - 'packages/commands/**'
       - 'packages/edge-runtime/**'
       - 'scripts/verify_otlp_ingest.ts'
+      - 'scripts/build_postrust_temporary_fixes.sh'
+      - 'docs/patches/**'
       - '.github/workflows/linux-pg18-acceptance.yml'
 
 permissions:
@@ -98,8 +106,17 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/prepare_management_api_dependencies.sh
+          bun install --frozen-lockfile --cwd packages/delivery
+          bun run --cwd packages/delivery build
+          bun install --frozen-lockfile --cwd packages/edge-runtime
           bun run scripts/build-command-dependencies.ts supacloud-lite
           (cd packages/supacloud-lite && bun install --frozen-lockfile)
+
+      - name: Verify Linux /proc/self/fd FrontendReleaseService (Slice 3) and Edge noisy-neighbor SLO
+        run: |
+          set -euo pipefail
+          bun test packages/management-api/tests/unit/frontend-release.service.test.ts
+          bun test packages/edge-runtime/tenant-capacity-fairness.test.ts
 
       - name: Verify Hosted Postrust /graphql/v1 RLS on PostgreSQL 18
         working-directory: packages/management-api

@@ -885,7 +885,10 @@ test("preview up aborts before creating a branch when preflight finds blockers",
     const result = await tools.preview!.callback({ action: "up", format: "json" });
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain("migration_rls_missing");
-    expect(requests).toEqual([]);
+    // Preflight may read the target project (migration ledger, secrets, OAuth
+    // clients), but a blocker must stop the command before any write: no branch
+    // creation, no migration push, no publish.
+    expect(requests.filter((request) => !request.startsWith("GET "))).toEqual([]);
 });
 
 test("execution policy enforces readOnly and production confirmation on preview and ship", () => {
