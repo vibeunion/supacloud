@@ -351,6 +351,321 @@ function migrationPlan(
     return plan;
 }
 
+export interface LocalMigrationVersionCollision {
+    version: string;
+    files: string[];
+}
+
+export interface MigrationLedgerDriftEntry {
+    file: string;
+    version: string;
+    local_name: string;
+    local_checksum: string;
+    remote_version: string;
+    remote_name: string | null;
+    remote_checksum: string;
+    reason: "checksum_mismatch" | "name_mismatch" | "identity_split";
+}
+
+export interface RemoteOnlyMigrationEntry {
+    version: string;
+    name: string | null;
+    checksum: string;
+    applied_at: string | null;
+}
+
+export interface LocalMigrationSummaryEntry {
+    file: string;
+    version: string;
+    name: string;
+    local_checksum: string;
+    remote_checksum?: string;
+}
+
+export interface MigrationLedgerReconciliation {
+    ok: boolean;
+    directory: string;
+    local_total: number;
+    remote_total: number | null;
+    local_version_collisions: LocalMigrationVersionCollision[];
+    checksum_drift: MigrationLedgerDriftEntry[];
+    remote_only: RemoteOnlyMigrationEntry[];
+    pending: LocalMigrationSummaryEntry[];
+    already_applied: LocalMigrationSummaryEntry[];
+}
+
+interface NormalizedRemoteLedgerRow extends RemoteMigrationIdentity {
+    rawName: string | null;
+    checksum: string;
+    applied_at: string | null;
+}
+
+function localMigrationChecksum(local: Pick<MigrationFile, "version" | "name" | "sql">): string {
+    return migrationInventoryChecksum({
+        version: local.version,
+        name: local.name,
+        statements: [normalizedMigrationStatement(local.sql)],
+    });
+}
+
+function parseRemoteLedgerRows(payload: unknown): NormalizedRemoteLedgerRow[] {
+    const rows = migrationRows(payload);
+    const normalized: NormalizedRemoteLedgerRow[] = [];
+    for (const rawRow of rows) {
+        const record = recordPayload(rawRow);
+        if (!record) throw new Error("Invalid remote migration inventory");
+        const version = historicalMigrationVersion(record["version"]);
+        if (!version || !isMigrationInventoryName(record["name"])) {
+            throw new Error("Invalid remote migration identity");
+        }
+        const rawName = record["name"];
+        const statements = Array.isArray(record["statements"])
+            ? record["statements"]
+                .filter((statement): statement is string => typeof statement === "string")
+                .map((statement) => normalizedMigrationStatement(statement))
+                .filter(Boolean)
+            : [];
+        const storedChecksum = typeof record["checksum"] === "string" && /^[0-9a-f]{64}$/.test(record["checksum"])
+            ? record["checksum"]
+            : null;
+        const checksum = storedChecksum ?? migrationInventoryChecksum({
+            version,
+            name: rawName,
+            statements,
+        });
+        const appliedAt = isMigrationInventoryAppliedAt(record["applied_at"]) ? record["applied_at"] : null;
+        normalized.push({
+            version,
+            name: rawName !== null && GENERIC_MIGRATION_NAMES.has(rawName) ? null : rawName,
+            rawName,
+            statements,
+            checksum,
+            applied_at: appliedAt,
+        });
+    }
+    return normalized.sort((left, right) => {
+        const leftVersion = BigInt(left.version);
+        const rightVersion = BigInt(right.version);
+        return leftVersion < rightVersion ? -1 : leftVersion > rightVersion ? 1 : 0;
+    });
+}
+
+export function inspectLocalMigrationDirectory(dir: string): {
+    files: MigrationFile[];
+    collisions: LocalMigrationVersionCollision[];
+    nonCollidingFiles: MigrationFile[];
+} {
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+        return { files: [], collisions: [], nonCollidingFiles: [] };
+    }
+    const filenames = readdirSync(dir)
+        .filter((file) => file.endsWith(".sql"))
+        .sort();
+    const loaded = filenames.map((file) => readMigrationFile(dir, file));
+    const byVersion = new Map<string, MigrationFile[]>();
+    for (const entry of loaded) {
+        const group = byVersion.get(entry.version);
+        if (group) group.push(entry);
+        else byVersion.set(entry.version, [entry]);
+    }
+    const collisions: LocalMigrationVersionCollision[] = [];
+    const collidingVersions = new Set<string>();
+    for (const [version, group] of [...byVersion.entries()].sort((a, b) => (BigInt(a[0]) < BigInt(b[0]) ? -1 : 1))) {
+        if (group.length > 1) {
+            collidingVersions.add(version);
+            collisions.push({
+                version,
+                files: group.map((item) => item.file),
+            });
+        }
+    }
+    const nonCollidingFiles = loaded
+        .filter((item) => !collidingVersions.has(item.version))
+        .sort((a, b) => (BigInt(a.version) < BigInt(b.version) ? -1 : BigInt(a.version) > BigInt(b.version) ? 1 : a.file.localeCompare(b.file)));
+    return {
+        files: loaded,
+        collisions,
+        nonCollidingFiles,
+    };
+}
+
+export function reconcileMigrationDirectoryWithRemote(
+    dir: string,
+    remotePayload?: unknown,
+): MigrationLedgerReconciliation {
+    const local = inspectLocalMigrationDirectory(dir);
+    if (remotePayload === undefined) {
+        const pending = local.nonCollidingFiles.map((file) => ({
+            file: file.file,
+            version: file.version,
+            name: file.name,
+            local_checksum: localMigrationChecksum(file),
+        }));
+        return {
+            ok: local.collisions.length === 0,
+            directory: dir,
+            local_total: local.files.length,
+            remote_total: null,
+            local_version_collisions: local.collisions,
+            checksum_drift: [],
+            remote_only: [],
+            pending,
+            already_applied: [],
+        };
+    }
+
+    const remoteRows = parseRemoteLedgerRows(remotePayload);
+    const matchedRemoteVersions = new Set<string>();
+    const checksumDrift: MigrationLedgerDriftEntry[] = [];
+    const pending: LocalMigrationSummaryEntry[] = [];
+    const alreadyApplied: LocalMigrationSummaryEntry[] = [];
+
+    for (const file of local.nonCollidingFiles) {
+        const localChecksum = localMigrationChecksum(file);
+        const sameVersion = remoteRows.filter((row) => row.version === file.version);
+        const sameName = remoteRows.filter((row) => row.name !== null && row.name === file.name);
+
+        if (sameVersion.length === 0 && sameName.length === 0) {
+            pending.push({
+                file: file.file,
+                version: file.version,
+                name: file.name,
+                local_checksum: localChecksum,
+            });
+            continue;
+        }
+
+        if (sameVersion.length > 1 || sameName.length > 1 || (sameVersion[0] && sameName[0] && sameVersion[0].version !== sameName[0].version)) {
+            const target = sameVersion[0] ?? sameName[0]!;
+            matchedRemoteVersions.add(target.version);
+            if (sameName[0]) matchedRemoteVersions.add(sameName[0].version);
+            checksumDrift.push({
+                file: file.file,
+                version: file.version,
+                local_name: file.name,
+                local_checksum: localChecksum,
+                remote_version: target.version,
+                remote_name: target.rawName,
+                remote_checksum: target.checksum,
+                reason: "identity_split",
+            });
+            continue;
+        }
+
+        if (sameVersion[0]) {
+            const remote = sameVersion[0];
+            matchedRemoteVersions.add(remote.version);
+            const nameAligned = remote.name === file.name || remote.name === null;
+            if (nameAligned && (remote.checksum === localChecksum || exactIdentityIsApplied(file, remote))) {
+                alreadyApplied.push({
+                    file: file.file,
+                    version: file.version,
+                    name: file.name,
+                    local_checksum: localChecksum,
+                    remote_checksum: remote.checksum,
+                });
+            } else {
+                checksumDrift.push({
+                    file: file.file,
+                    version: file.version,
+                    local_name: file.name,
+                    local_checksum: localChecksum,
+                    remote_version: remote.version,
+                    remote_name: remote.rawName,
+                    remote_checksum: remote.checksum,
+                    reason: nameAligned ? "checksum_mismatch" : "name_mismatch",
+                });
+            }
+            continue;
+        }
+
+        const remoteByName = sameName[0]!;
+        matchedRemoteVersions.add(remoteByName.version);
+        if (legacyIdentityIsApplied(file, remoteByName)) {
+            alreadyApplied.push({
+                file: file.file,
+                version: file.version,
+                name: file.name,
+                local_checksum: localChecksum,
+                remote_checksum: remoteByName.checksum,
+            });
+        } else {
+            checksumDrift.push({
+                file: file.file,
+                version: file.version,
+                local_name: file.name,
+                local_checksum: localChecksum,
+                remote_version: remoteByName.version,
+                remote_name: remoteByName.rawName,
+                remote_checksum: remoteByName.checksum,
+                reason: "identity_split",
+            });
+        }
+    }
+
+    for (const collision of local.collisions) {
+        if (remoteRows.some((row) => row.version === collision.version)) {
+            matchedRemoteVersions.add(collision.version);
+        }
+    }
+
+    const remoteOnly: RemoteOnlyMigrationEntry[] = remoteRows
+        .filter((row) => !matchedRemoteVersions.has(row.version))
+        .map((row) => ({
+            version: row.version,
+            name: row.rawName,
+            checksum: row.checksum,
+            applied_at: row.applied_at,
+        }));
+
+    return {
+        ok: local.collisions.length === 0 && checksumDrift.length === 0,
+        directory: dir,
+        local_total: local.files.length,
+        remote_total: remoteRows.length,
+        local_version_collisions: local.collisions,
+        checksum_drift: checksumDrift,
+        remote_only: remoteOnly,
+        pending,
+        already_applied: alreadyApplied,
+    };
+}
+
+function formatMigrationLedgerReconciliation(report: MigrationLedgerReconciliation): string {
+    const lines: string[] = [
+        `${report.ok ? "✅" : "❌"} Migration ledger reconciliation for ${report.directory}`,
+        `Local files: ${report.local_total} | Remote ledger rows: ${report.remote_total ?? "unavailable"}`,
+        `Pending: ${report.pending.length} | Applied: ${report.already_applied.length} | Collisions: ${report.local_version_collisions.length} | Checksum drift: ${report.checksum_drift.length} | Remote-only: ${report.remote_only.length}`,
+    ];
+    if (report.local_version_collisions.length > 0) {
+        lines.push("", "Local version collisions (blocker):");
+        for (const collision of report.local_version_collisions) {
+            lines.push(`  - version ${collision.version}: ${collision.files.join(", ")}`);
+        }
+    }
+    if (report.checksum_drift.length > 0) {
+        lines.push("", "Checksum / identity drift (blocker):");
+        for (const drift of report.checksum_drift) {
+            lines.push(
+                `  - ${drift.file} (version ${drift.version}, ${drift.reason}): local=${drift.local_checksum} vs remote(${drift.remote_version}, name=${drift.remote_name ?? "null"})=${drift.remote_checksum}`,
+            );
+        }
+    }
+    if (report.remote_only.length > 0) {
+        lines.push("", "Remote-only migrations:");
+        for (const entry of report.remote_only) {
+            lines.push(`  - ${entry.version} (${entry.name ?? "unnamed"}) checksum=${entry.checksum}`);
+        }
+    }
+    if (report.pending.length > 0) {
+        lines.push("", "Pending local migrations:");
+        for (const entry of report.pending) {
+            lines.push(`  - ${entry.file} (${entry.version})`);
+        }
+    }
+    return lines.join("\n");
+}
+
 function recordPayload(payload: unknown): Record<string, unknown> | null {
     return payload && typeof payload === "object" && !Array.isArray(payload)
         ? payload as Record<string, unknown>
@@ -524,11 +839,11 @@ export function registerDatabaseTools(
         "list_extensions", "extension_catalog", "rls_status", "rls_policies",
         "list_auth_users", "get_auth_user",
         "connections", "stats", "slow_queries",
-        "list_migrations", "migration_inventory", "delivery_migration_plan", "project_url", "generate_types",
+        "list_migrations", "migration_inventory", "migration_diff", "delivery_migration_plan", "project_url", "generate_types",
         "database_lint", "db_lint", "rpc_catalog", "list_rpcs", "migration_import", "governance_check",
         "role_check",
     ] as const;
-    const writeActions = ["execute", "apply_migration", "push_migrations", "baseline_migrations", "create_table_rls", "enable_extension", "disable_extension"] as const;
+    const writeActions = ["execute", "apply_migration", "push_migrations", "baseline_migrations", "repair_migration", "create_table_rls", "enable_extension", "disable_extension"] as const;
     const remoteActions = [...readActions, ...localActions] as const;
     const allActions = localOnly
         ? localActions
@@ -563,7 +878,11 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
             user_id: optional(Type.String(), "[get_auth_user] User UUID"),
             limit: optional(Type.Number(), "[list_auth_users] Max users (default: 20)"),
             // migration
-            name: optional(Type.String(), "[apply_migration] Migration name"),
+            name: optional(Type.String(), "[apply_migration/repair_migration] Migration name"),
+            version: optional(Type.String(), "[repair_migration] Target migration version"),
+            repair_status: optional(stringEnum(["applied", "reverted"]), "[repair_migration] Target ledger status: applied or reverted (default: applied)"),
+            expected_checksum: optional(Type.String(), "[repair_migration] Required CAS guard: current remote 64-hex checksum or 'absent'"),
+            reason: optional(Type.String(), "[repair_migration] Audit reason recorded in repair receipt"),
             delivery_manifest: optional(Type.String(), "[delivery_migration_plan] Local immutable delivery manifest"),
             delivery_target: optional(Type.String(), "[delivery_migration_plan] Target name from the delivery manifest"),
             import_source: optional(stringEnum(["hasura", "nhost"]), "[migration_import] Source platform"),
@@ -847,6 +1166,32 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
                         { maxResponseBytes: MAX_MIGRATION_INVENTORY_BYTES },
                     );
                     return migrationInventoryResponse(response);
+                }
+                case "migration_diff": {
+                    const dir = args.dir || "supabase/migrations";
+                    if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+                        throw new Error(`Migration directory not found: ${dir}`);
+                    }
+                    const response = await managementHttp().get(
+                        migrationInventoryPath(ref),
+                        { maxResponseBytes: MAX_MIGRATION_INVENTORY_BYTES },
+                    );
+                    if (!response.ok) {
+                        return releaseControlFailure(
+                            "database.migration_diff",
+                            "HTTP_ERROR",
+                            response.transportError ? null : response.status,
+                        );
+                    }
+                    const reconciliation = reconcileMigrationDirectoryWithRemote(dir, response.data);
+                    const formatted = args.format === "json"
+                        ? JSON.stringify(reconciliation, null, 2)
+                        : formatMigrationLedgerReconciliation(reconciliation);
+                    const strictFailed = args.strict === true && reconciliation.remote_only.length > 0;
+                    return {
+                        content: [{ type: "text" as const, text: formatted }],
+                        ...(!reconciliation.ok || strictFailed ? { isError: true } : {}),
+                    };
                 }
                 case "migration_import": {
                     if (args.import_source !== "hasura" && args.import_source !== "nhost") {
@@ -1160,6 +1505,189 @@ Actions: ${allActions.join(", ")}${localOnly ? " (local-only mode)" : readOnly ?
                             ? ["", "Marked files:", ...receipt.marked.map(({ file, version }) => `  - ${file} (${version})`)]
                             : []),
                     ].join("\n");
+                    break;
+                }
+                case "repair_migration": {
+                    if (readOnly && !args.dry_run) {
+                        throw new Error("Migration repair blocked by read-only mode");
+                    }
+                    const targetVersion = typeof args.version === "string" ? args.version.trim() : "";
+                    if (!isMigrationInventoryVersion(targetVersion)) {
+                        throw new Error("repair_migration requires a valid positive bigint --version");
+                    }
+                    const repairStatus = args.repair_status ?? "applied";
+                    if (repairStatus !== "applied" && repairStatus !== "reverted") {
+                        throw new Error("repair_migration --repair_status must be 'applied' or 'reverted'");
+                    }
+                    const dir = args.dir || "supabase/migrations";
+                    let resolvedName: string | null = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
+                    let resolvedSql: string | undefined = typeof args.sql === "string" && args.sql.trim() ? args.sql : undefined;
+                    let resolvedStatements: string[] = [];
+
+                    if (repairStatus === "applied") {
+                        if (args.file) {
+                            const fileVersion = migrationVersionFromFilename(args.file);
+                            if (fileVersion !== targetVersion) {
+                                throw new Error(
+                                    `File ${basename(args.file)} has version ${fileVersion}, which does not match --version ${targetVersion}`,
+                                );
+                            }
+                            resolvedName ??= basename(args.file, ".sql");
+                        }
+                        if (!resolvedSql && existsSync(dir) && statSync(dir).isDirectory()) {
+                            const localInspection = inspectLocalMigrationDirectory(dir);
+                            const collision = localInspection.collisions.find((entry) => entry.version === targetVersion);
+                            if (collision) {
+                                throw new Error(
+                                    `Migration version collision for ${targetVersion}: ${collision.files.join(" and ")}. Rename duplicate local files before repairing the remote ledger.`,
+                                );
+                            }
+                            const localMatch = localInspection.nonCollidingFiles.find((entry) => entry.version === targetVersion);
+                            if (localMatch) {
+                                resolvedName ??= localMatch.name;
+                                resolvedSql = localMatch.sql;
+                            }
+                        }
+                        if (!resolvedSql && !resolvedName) {
+                            throw new Error(
+                                `Local migration file for version ${targetVersion} not found in ${dir}; pass --file, --dir, or --name`,
+                            );
+                        }
+                        resolvedName ??= targetVersion;
+                        resolvedStatements = resolvedSql !== undefined
+                            ? [normalizedMigrationStatement(resolvedSql)]
+                            : [`baseline:${resolvedName}`];
+                    }
+
+                    const expectedTargetChecksum = repairStatus === "applied"
+                        ? migrationInventoryChecksum({
+                            version: targetVersion,
+                            name: resolvedName,
+                            statements: resolvedStatements,
+                        })
+                        : null;
+
+                    const inventoryPath = migrationInventoryPath(ref);
+                    const beforeInventory = await managementHttp().get(
+                        inventoryPath,
+                        { maxResponseBytes: MAX_MIGRATION_INVENTORY_BYTES },
+                    );
+                    if (!beforeInventory.ok) {
+                        return releaseControlFailure(
+                            "database.repair_migration",
+                            "HTTP_ERROR",
+                            beforeInventory.transportError ? null : beforeInventory.status,
+                        );
+                    }
+                    const remoteRows = parseRemoteLedgerRows(beforeInventory.data);
+                    const currentRemote = remoteRows.find((row) => row.version === targetVersion) ?? null;
+                    const currentRemoteChecksum = currentRemote ? currentRemote.checksum : "absent";
+
+                    if (args.dry_run) {
+                        const providedExpected = typeof args.expected_checksum === "string" ? args.expected_checksum.trim() : null;
+                        const dryRunReport = {
+                            mode: "dry_run" as const,
+                            version: targetVersion,
+                            repair_status: repairStatus,
+                            current_remote_checksum: currentRemoteChecksum,
+                            current_remote_name: currentRemote?.rawName ?? null,
+                            expected_checksum_matched: providedExpected === null ? null : providedExpected === currentRemoteChecksum,
+                            target_name: resolvedName,
+                            target_checksum: expectedTargetChecksum,
+                        };
+                        text = args.format === "json"
+                            ? JSON.stringify(dryRunReport, null, 2)
+                            : [
+                                `Migration repair dry run for version ${targetVersion}`,
+                                `Target status: ${repairStatus}`,
+                                `Current remote checksum: ${currentRemoteChecksum}${currentRemote?.rawName ? ` (name=${currentRemote.rawName})` : ""}`,
+                                ...(expectedTargetChecksum ? [`Target checksum: ${expectedTargetChecksum} (name=${resolvedName})`] : []),
+                                `Next step: re-run with --expected_checksum ${currentRemoteChecksum}`,
+                            ].join("\n");
+                        break;
+                    }
+
+                    const expectedChecksum = typeof args.expected_checksum === "string"
+                        ? args.expected_checksum.trim()
+                        : "";
+                    if (expectedChecksum !== "absent" && !/^[0-9a-f]{64}$/.test(expectedChecksum)) {
+                        throw new Error(
+                            "repair_migration requires --expected_checksum (<64-hex>|absent); run 'supacloud database migration_diff' or 'repair_migration --dry_run' first",
+                        );
+                    }
+                    if (currentRemoteChecksum !== expectedChecksum) {
+                        return releaseControlFailure(
+                            "database.repair_migration",
+                            "MUTATION_NOT_SUCCEEDED",
+                            409,
+                            {
+                                version: targetVersion,
+                                expected_checksum: expectedChecksum,
+                                actual_checksum: currentRemoteChecksum,
+                            },
+                        );
+                    }
+
+                    const safeRef = projectRefPathSegment(ref, "repair_migration");
+                    const repairResponse = await managementHttp().postReleaseMutation(
+                        `/v1/projects/${safeRef}/database/migrations/repair`,
+                        {
+                            version: targetVersion,
+                            status: repairStatus,
+                            expected_checksum: expectedChecksum,
+                            ...(repairStatus === "applied" && resolvedName ? { name: resolvedName } : {}),
+                            ...(repairStatus === "applied" && resolvedSql !== undefined ? { sql: resolvedSql } : {}),
+                            ...(typeof args.reason === "string" && args.reason.trim() ? { reason: args.reason.trim() } : {}),
+                        },
+                    );
+                    if (!repairResponse.ok) {
+                        return releaseControlMutationFailure("database.repair_migration", repairResponse, {
+                            version: targetVersion,
+                            repair_status: repairStatus,
+                        });
+                    }
+                    if (repairResponse.status !== 200) {
+                        return releaseControlFailure("database.repair_migration", "OUTCOME_UNKNOWN", repairResponse.status);
+                    }
+                    const repairReceipt = recordPayload(repairResponse.data);
+                    if (!repairReceipt
+                        || repairReceipt["version"] !== targetVersion
+                        || repairReceipt["status"] !== repairStatus
+                        || (repairStatus === "applied" && (repairReceipt["checksum"] !== expectedTargetChecksum || repairReceipt["name"] !== resolvedName))
+                        || (repairStatus === "reverted" && repairReceipt["checksum"] !== null)) {
+                        return releaseControlFailure("database.repair_migration", "OUTCOME_UNKNOWN", repairResponse.status);
+                    }
+
+                    const afterInventory = await managementHttp().get(
+                        inventoryPath,
+                        { maxResponseBytes: MAX_MIGRATION_INVENTORY_BYTES },
+                    );
+                    if (!afterInventory.ok) {
+                        return releaseControlFailure(
+                            "database.repair_migration",
+                            "OUTCOME_UNKNOWN",
+                            afterInventory.transportError ? null : afterInventory.status,
+                        );
+                    }
+                    const afterRows = parseRemoteLedgerRows(afterInventory.data);
+                    const postRow = afterRows.find((row) => row.version === targetVersion) ?? null;
+                    const postVerified = repairStatus === "applied"
+                        ? postRow !== null && postRow.checksum === expectedTargetChecksum && postRow.rawName === resolvedName
+                        : postRow === null;
+                    if (!postVerified) {
+                        return releaseControlFailure("database.repair_migration", "OUTCOME_UNKNOWN", afterInventory.status);
+                    }
+
+                    text = args.format === "json"
+                        ? JSON.stringify(repairReceipt, null, 2)
+                        : [
+                            `✅ Migration ledger repaired for version ${targetVersion}`,
+                            `Status: ${repairStatus}`,
+                            ...(resolvedName ? [`Name: ${resolvedName}`] : []),
+                            `Previous checksum: ${String(repairReceipt["previous_checksum"] ?? "absent")}`,
+                            `Current checksum: ${String(repairReceipt["checksum"] ?? "absent")}`,
+                            `Repaired at: ${String(repairReceipt["repaired_at"] ?? "unknown")}`,
+                        ].join("\n");
                     break;
                 }
                 case "create_table_rls": {

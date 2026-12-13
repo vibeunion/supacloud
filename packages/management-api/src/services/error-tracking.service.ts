@@ -298,7 +298,7 @@ export class ErrorTrackingService {
     let isNew = false;
     let isRegression = false;
     let finalStatus: ErrorGroupStatus = "open";
-    let eventCount = 1;
+    let eventCount: number;
     let lastAlertedAt: string | null = null;
 
     if (!existing) {

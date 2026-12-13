@@ -4,7 +4,6 @@ import { FrontendReleaseActivationService } from "./frontend-release-activation"
 import { FrontendReleaseBlobStore } from "./frontend-release-blobs";
 import {
   assertFrontendIdentity,
-  FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FRONTEND_RELEASE_LIST_DEFAULT_LIMIT,
   FrontendReleaseError,
   frontendReleaseError,

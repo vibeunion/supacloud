@@ -22,6 +22,7 @@ const MAX_SOURCE_BYTES = 256 * 1024 * 1024;
 
 interface DeployConfig {
     defaultTarget?: string;
+    environmentFrontendId?: string | null;
     application?: {
         id: string;
         environmentId?: string;
@@ -234,7 +235,7 @@ function deployTargetConfig(candidate: unknown, name: string): DeployTargetConfi
     };
 }
 
-export async function readDeployConfig(configRoot: string): Promise<DeployConfig> {
+export async function readDeployConfig(configRoot: string, environmentName?: string): Promise<DeployConfig> {
     const configPath = findProjectConfigFile(configRoot) ?? join(configRoot, "supacloud.json");
     const candidate = await readJsonc(configPath);
     if (candidate === null) return {};
@@ -242,10 +243,36 @@ export async function readDeployConfig(configRoot: string): Promise<DeployConfig
     const frontend = record(config?.frontend);
     const application = record(config?.application);
     const targetValues = record(config?.targets);
+    const context = record(config?.context);
     if (!config || (config.frontend !== undefined && !frontend)
         || (config.application !== undefined && !application)
-        || (config.targets !== undefined && !targetValues)) {
+        || (config.targets !== undefined && !targetValues)
+        || (config.context !== undefined && !context)) {
         throw new Error("supacloud.json must contain object-valued 'application', 'frontend' or 'targets' configuration. Run `supacloud deploy init` to configure frontend defaults.");
+    }
+    const explicitEnvironment = typeof environmentName === "string" && environmentName.trim()
+        ? environmentName.trim()
+        : undefined;
+    const defaultEnvironment = typeof context?.default_environment === "string" && context.default_environment.trim()
+        ? context.default_environment.trim()
+        : undefined;
+    const resolvedEnvironmentName = explicitEnvironment || process.env.SUPACLOUD_ENV?.trim() || defaultEnvironment;
+    const environments = record(context?.environments);
+    const selectedEnvironment = resolvedEnvironmentName && environments
+        ? record(environments[resolvedEnvironmentName])
+        : null;
+    let environmentFrontendId: string | null | undefined;
+    if (selectedEnvironment && Object.hasOwn(selectedEnvironment, "frontend_id")) {
+        const rawFrontendId = selectedEnvironment.frontend_id;
+        if (rawFrontendId === null) {
+            environmentFrontendId = null;
+        } else if (typeof rawFrontendId === "string" && rawFrontendId.trim()) {
+            environmentFrontendId = rawFrontendId.trim();
+        } else if (rawFrontendId !== undefined) {
+            throw new Error(
+                `supacloud.json context.environments.${resolvedEnvironmentName}.frontend_id must be a non-empty string or null`,
+            );
+        }
     }
     let parsedApplication: DeployConfig["application"];
     if (application) {
@@ -269,8 +296,13 @@ export async function readDeployConfig(configRoot: string): Promise<DeployConfig
             ...(manifestPath ? { manifestPath } : {}),
         };
     }
+    const topFrontendId = frontend ? optionalText(frontend.id, "frontend.id") : undefined;
+    const resolvedFrontendId = environmentFrontendId === null
+        ? undefined
+        : (environmentFrontendId ?? topFrontendId);
     return {
         defaultTarget: optionalText(config.defaultTarget, "defaultTarget"),
+        ...(environmentFrontendId !== undefined ? { environmentFrontendId } : {}),
         ...(parsedApplication === undefined ? {} : { application: parsedApplication }),
         targets: targetValues
             ? Object.fromEntries(Object.entries(targetValues).map(([name, value]) => (
@@ -278,13 +310,15 @@ export async function readDeployConfig(configRoot: string): Promise<DeployConfig
             )))
             : undefined,
         frontend: frontend ? {
-            id: optionalText(frontend.id, "frontend.id"),
+            id: resolvedFrontendId,
             name: optionalText(frontend.name, "frontend.name"),
             root: optionalText(frontend.root, "frontend.root"),
             buildCommand: optionalText(frontend.buildCommand, "frontend.buildCommand"),
             outputDirectory: optionalText(frontend.outputDirectory, "frontend.outputDirectory"),
             buildEnv: optionalStringArray(frontend.buildEnv, "frontend.buildEnv"),
-        } : undefined,
+        } : (!targetValues && typeof environmentFrontendId === "string" ? {
+            id: environmentFrontendId,
+        } : undefined),
     };
 }
 
@@ -393,15 +427,27 @@ function selectFrontendTarget(configRoot: string, config: DeployConfig): Selecte
             buildEnv: config.frontend?.buildEnv,
         }]];
     if (targets.length === 0) return null;
+    const applyEnvironmentFrontendId = (target: DeployTargetConfig): DeployTargetConfig => (
+        config.environmentFrontendId === undefined
+            ? target
+            : { ...target, id: config.environmentFrontendId ?? undefined }
+    );
     if (config.defaultTarget) {
         const selected = targets.find(([name]) => name === config.defaultTarget);
-        if (selected) return { name: selected[0], config: selected[1], root: targetRoot(configRoot, selected[1], selected[0]) };
+        if (selected) {
+            const targetCfg = applyEnvironmentFrontendId(selected[1]);
+            return { name: selected[0], config: targetCfg, root: targetRoot(configRoot, targetCfg, selected[0]) };
+        }
     }
     const namedWeb = targets.find(([name]) => name === "web");
-    if (namedWeb) return { name: namedWeb[0], config: namedWeb[1], root: targetRoot(configRoot, namedWeb[1], namedWeb[0]) };
+    if (namedWeb) {
+        const targetCfg = applyEnvironmentFrontendId(namedWeb[1]);
+        return { name: namedWeb[0], config: targetCfg, root: targetRoot(configRoot, targetCfg, namedWeb[0]) };
+    }
     if (targets.length === 1) {
         const selected = targets[0]!;
-        return { name: selected[0], config: selected[1], root: targetRoot(configRoot, selected[1], selected[0]) };
+        const targetCfg = applyEnvironmentFrontendId(selected[1]);
+        return { name: selected[0], config: targetCfg, root: targetRoot(configRoot, targetCfg, selected[0]) };
     }
     throw new Error(`Multiple frontend deploy targets found (${targets.map(([name]) => name).sort().join(", ")}). Set defaultTarget to the Web target`);
 }
@@ -462,6 +508,15 @@ function assertBuildEnvironment(
     if (!skipBuild && build.missing.length > 0) {
         throw new Error(`Missing build environment variables: ${build.missing.join(", ")}`);
     }
+}
+
+export async function runShellBuildCommand(
+    command: string,
+    cwd: string,
+    environment: NodeJS.ProcessEnv,
+    json: boolean,
+): Promise<void> {
+    return runBuild(command, cwd, environment, json);
 }
 
 async function runBuild(
@@ -853,7 +908,7 @@ export function registerDeployTools(
             }
             const configRoot = await findDeployConfigRoot(invocationDirectory, options.environment ?? undefined);
 
-            const config = await readDeployConfig(configRoot);
+            const config = await readDeployConfig(configRoot, options.environment ?? undefined);
             const application = options.application?.id
                 ? options.application
                 : config.application ? {

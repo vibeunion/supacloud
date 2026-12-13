@@ -749,6 +749,7 @@ function createCliTools(
         Object.assign(tools, captureTools((server) => registerGraduationTools(server, {
             cwd: contextDirectory,
             projectRef: context.projectRef || undefined,
+            environment: context.environment,
             environmentVariables: context.environmentVariables,
         })));
         tools.setup_help = {
@@ -822,7 +823,8 @@ function createCliTools(
     })));
     assign(captureTools((server) => registerAuthTools(server, http, { projectRef })));
     assign(captureTools((server) => registerOAuthClientTools(server, http, { projectRef })));
-    assign(captureTools((server) => registerStorageTools(server, http, { projectRef })));
+    const storageTools = captureTools((server) => registerStorageTools(server, http, { projectRef }));
+    assign(storageTools);
     const scheduledEnv: NodeJS.ProcessEnv = { ...process.env, ...context.environmentVariables };
     const advancedTools = captureTools((server) => registerAdvancedTools(server, http, context.environmentVariables, {
         readOnly: context.readOnly,
@@ -887,11 +889,13 @@ function createCliTools(
     assign(captureTools((server) => registerGraduationTools(server, {
         http,
         projectRef,
+        environment: context.environment,
         cwd: contextDirectory,
         environmentVariables: context.environmentVariables,
         pushMigrations,
         deployFunction: advancedTools.edge_functions?.callback,
         applySchedule: scheduledTools.scheduled_functions?.callback,
+        applyStorage: storageTools.storage?.callback,
     })));
 
     delete tools.platform;

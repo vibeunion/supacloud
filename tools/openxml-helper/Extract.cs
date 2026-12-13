@@ -215,44 +215,34 @@ internal static class Extractor
                 AppendLine(ReadWordParagraph(p));
             }
         }
-        foreach (var header in main.HeaderParts)
+        foreach (var header in main.HeaderParts.Select(part => part.Header).OfType<Word.Header>())
         {
-            if (header.Header is null) continue;
-            foreach (var p in header.Header.Descendants<Word.Paragraph>())
+            foreach (var p in header.Descendants<Word.Paragraph>())
             {
                 AppendLine(ReadWordParagraph(p));
             }
         }
-        foreach (var footer in main.FooterParts)
+        foreach (var footer in main.FooterParts.Select(part => part.Footer).OfType<Word.Footer>())
         {
-            if (footer.Footer is null) continue;
-            foreach (var p in footer.Footer.Descendants<Word.Paragraph>())
+            foreach (var p in footer.Descendants<Word.Paragraph>())
             {
                 AppendLine(ReadWordParagraph(p));
             }
         }
 
-        var tables = new List<ExtractedTable>();
-        if (main.Document?.Body is { } docBody)
-        {
-            var idx = 0;
-            foreach (var table in docBody.Descendants<Word.Table>())
-            {
-                var extractedRows = new List<List<string>>();
-                foreach (var row in table.Elements<Word.TableRow>())
+        var tables = main.Document?.Body is { } docBody
+            ? docBody.Descendants<Word.Table>()
+                .Select((table, idx) => new ExtractedTable
                 {
-                    var cells = row.Elements<Word.TableCell>()
-                        .Select(c => string.Join("\n", c.Elements<Word.Paragraph>().Select(ReadWordParagraph)))
-                        .ToList();
-                    extractedRows.Add(cells);
-                }
-                tables.Add(new ExtractedTable
-                {
-                    Name = $"table-{idx++}",
-                    Rows = extractedRows,
-                });
-            }
-        }
+                    Name = $"table-{idx}",
+                    Rows = table.Elements<Word.TableRow>()
+                        .Select(row => row.Elements<Word.TableCell>()
+                            .Select(c => string.Join("\n", c.Elements<Word.Paragraph>().Select(ReadWordParagraph)))
+                            .ToList())
+                        .ToList(),
+                })
+                .ToList()
+            : new List<ExtractedTable>();
 
         return new ExtractOutput
         {
@@ -471,28 +461,22 @@ internal static class Extractor
                 ? ExtractDrawingText(slidePart.NotesSlidePart.NotesSlide)
                 : "";
 
-            var slideTables = new List<ExtractedTable>();
-            if (slidePart.Slide is not null)
-            {
-                var tblIdx = 0;
-                foreach (var tbl in slidePart.Slide.Descendants<Drawing.Table>())
-                {
-                    var rows = tbl.Elements<Drawing.TableRow>()
-                        .Select(r => r.Elements<Drawing.TableCell>()
-                            .Select(c => string.Join("\n", c.Descendants<Drawing.Paragraph>().Select(ReadDrawingParagraph)))
-                            .ToList())
-                        .ToList();
-                    slideTables.Add(new ExtractedTable
+            var slideTables = slidePart.Slide is not null
+                ? slidePart.Slide.Descendants<Drawing.Table>()
+                    .Select((tbl, tblIdx) => new ExtractedTable
                     {
-                        Name = $"slide-{slideIndex}-table-{tblIdx++}",
-                        Rows = rows,
-                    });
-                }
-            }
+                        Name = $"slide-{slideIndex}-table-{tblIdx}",
+                        Rows = tbl.Elements<Drawing.TableRow>()
+                            .Select(r => r.Elements<Drawing.TableCell>()
+                                .Select(c => string.Join("\n", c.Descendants<Drawing.Paragraph>().Select(ReadDrawingParagraph)))
+                                .ToList())
+                            .ToList(),
+                    })
+                    .ToList()
+                : new List<ExtractedTable>();
 
-            foreach (var block in new[] { slideText, notesText })
+            foreach (var block in new[] { slideText, notesText }.Where(block => !string.IsNullOrEmpty(block)))
             {
-                if (string.IsNullOrEmpty(block)) continue;
                 if (remaining <= 0)
                 {
                     truncated = true;

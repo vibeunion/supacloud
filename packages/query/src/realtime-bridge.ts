@@ -252,9 +252,7 @@ export function bindRealtimeInvalidation(
         }
         const dynamicTags = binding.resolveTags ? binding.resolveTags(payload) : [];
         const declaredTags = [...(binding.tags ?? []), ...dynamicTags];
-        if (!patchedAllTargets || binding.patchQueries === undefined || binding.patchQueries.length === 0 || (binding.tags && binding.tags.length > 0 && !patchedAllTargets)) {
-          enqueueTags(declaredTags);
-        } else if (dynamicTags.length > 0 && !patchedAllTargets) {
+        if (!patchedAllTargets) {
           enqueueTags(declaredTags);
         }
       },

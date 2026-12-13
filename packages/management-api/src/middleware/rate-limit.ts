@@ -1,3 +1,7 @@
+import {
+  ensureRuntimePlatformKnobsFresh,
+  getCachedRuntimePlatformKnobs,
+} from "../services/platform-settings.service";
 import { resolveProxyClientIp } from "../utils/client-ip";
 
 type Bucket = {
@@ -5,9 +9,7 @@ type Bucket = {
   resetAt: number;
 };
 
-const WINDOW_MS = Number(process.env.MANAGEMENT_API_RATE_LIMIT_WINDOW_MS || 60_000);
-const MAX_REQUESTS = Number(process.env.MANAGEMENT_API_RATE_LIMIT_MAX || 600);
-const WRITE_MAX_REQUESTS = Number(process.env.MANAGEMENT_API_WRITE_RATE_LIMIT_MAX || 120);
+const ENV_WINDOW_MS = Number(process.env.MANAGEMENT_API_RATE_LIMIT_WINDOW_MS || 60_000);
 const buckets = new Map<string, Bucket>();
 
 setInterval(() => {
@@ -15,7 +17,7 @@ setInterval(() => {
   for (const [key, bucket] of buckets.entries()) {
     if (bucket.resetAt <= now) buckets.delete(key);
   }
-}, Math.max(WINDOW_MS, 10_000)).unref();
+}, Math.max(ENV_WINDOW_MS, 10_000)).unref();
 
 function clientIdentity(request: Request): string {
   const auth = request.headers.get("authorization") || "";
@@ -30,8 +32,33 @@ function routeClass(url: URL, method: string): string {
   return `${scope}:${kind}`;
 }
 
-export function checkRateLimit(request: Request): { allowed: true; headers: Record<string, string> } | { allowed: false; status: 429; body: Record<string, unknown>; headers: Record<string, string> } {
-  if (process.env.MANAGEMENT_API_RATE_LIMIT_DISABLED === "true") {
+function effectiveRateLimits(): {
+  disabled: boolean;
+  windowMs: number;
+  readMax: number;
+  writeMax: number;
+} {
+  ensureRuntimePlatformKnobsFresh();
+  const knobs = getCachedRuntimePlatformKnobs();
+  const envDisabled = process.env.MANAGEMENT_API_RATE_LIMIT_DISABLED === "true";
+  return {
+    disabled: envDisabled || knobs.managementApiRateLimitDisabled,
+    windowMs: knobs.managementApiRateLimitWindowMs,
+    readMax: knobs.managementApiRateLimitMax,
+    writeMax: knobs.managementApiWriteRateLimitMax,
+  };
+}
+
+export function checkRateLimit(
+  request: Request,
+): { allowed: true; headers: Record<string, string> } | {
+  allowed: false;
+  status: 429;
+  body: Record<string, unknown>;
+  headers: Record<string, string>;
+} {
+  const limits = effectiveRateLimits();
+  if (limits.disabled) {
     return { allowed: true, headers: {} };
   }
 
@@ -41,13 +68,13 @@ export function checkRateLimit(request: Request): { allowed: true; headers: Reco
   }
 
   const method = request.method.toUpperCase();
-  const limit = ["GET", "HEAD", "OPTIONS"].includes(method) ? MAX_REQUESTS : WRITE_MAX_REQUESTS;
+  const limit = ["GET", "HEAD", "OPTIONS"].includes(method) ? limits.readMax : limits.writeMax;
   const now = Date.now();
   const key = `${clientIdentity(request)}:${routeClass(url, method)}`;
   const bucket = buckets.get(key);
 
   if (!bucket || bucket.resetAt <= now) {
-    const next: Bucket = { count: 1, resetAt: now + WINDOW_MS };
+    const next: Bucket = { count: 1, resetAt: now + limits.windowMs };
     buckets.set(key, next);
     return {
       allowed: true,

@@ -715,13 +715,6 @@ jobs:
           bun run build
           node "$GITHUB_WORKSPACE/.github/scripts/publish-npm-package.mjs"
 
-      - name: Publish supacloud (umbrella) to NPM
-        if: ${{ always() && (needs.release-please.outputs.supacloud_released == 'true' || inputs.recover_npm == true) }}
-        working-directory: packages/supacloud
-        run: |
-          bun install --frozen-lockfile --registry https://registry.npmjs.org
-          bun run build
-          node "$GITHUB_WORKSPACE/.github/scripts/publish-npm-package.mjs"
 
       # App-framework packages. NODE_AUTH_TOKEN supports the first publish of
       # each new package before npm trusted publishing is linked.
@@ -899,6 +892,7 @@ jobs:
       # Admin consumes the published CLI package. Keep it after CLI so a
       # same-run release never waits for a dependency that has not published.
       - name: Publish admin to NPM
+        id: publish_admin
         if: ${{ !cancelled() && steps.publish_delivery.outcome == 'success' && steps.publish_compiler.outcome != 'failure' && steps.publish_cli.outcome != 'failure' && (needs.release-please.outputs.admin_released == 'true' || inputs.recover_npm == true) }}
         working-directory: packages/admin
         run: |
@@ -908,6 +902,31 @@ jobs:
           bun install --cwd ../cli --frozen-lockfile --registry https://registry.npmjs.org
           bun install --lockfile-only --registry https://registry.npmjs.org
           bun install --frozen-lockfile
+          bun run build
+          node "$GITHUB_WORKSPACE/.github/scripts/publish-npm-package.mjs"
+
+      # Umbrella consumes the published CLI and Admin packages. Keep it after
+      # both so a same-run release publishes with the synchronized ranges.
+      - name: Publish supacloud (umbrella) to NPM
+        if: ${{ !cancelled() && steps.publish_delivery.outcome == 'success' && steps.publish_compiler.outcome != 'failure' && steps.publish_cli.outcome != 'failure' && steps.publish_admin.outcome != 'failure' && (needs.release-please.outputs.supacloud_released == 'true' || inputs.recover_npm == true) }}
+        working-directory: packages/supacloud
+        env:
+          SUPACLOUD_SYNC_CLI: ${{ needs.release-please.outputs.cli_released == 'true' || inputs.recover_npm == true }}
+          SUPACLOUD_SYNC_ADMIN: ${{ needs.release-please.outputs.admin_released == 'true' || inputs.recover_npm == true }}
+        run: |
+          node "$GITHUB_WORKSPACE/.github/scripts/sync-supacloud-dependencies.mjs"
+          specs=()
+          if [[ "$SUPACLOUD_SYNC_CLI" == "true" ]]; then
+            specs+=("@supacloud/cli@$(node -p "require('../cli/package.json').version")")
+          fi
+          if [[ "$SUPACLOUD_SYNC_ADMIN" == "true" ]]; then
+            specs+=("@supacloud/admin@$(node -p "require('../admin/package.json').version")")
+          fi
+          if (( ${#specs[@]} > 0 )); then
+            node "$GITHUB_WORKSPACE/.github/scripts/wait-for-npm-tarball.mjs" "${specs[@]}"
+          fi
+          bun install --lockfile-only --registry https://registry.npmjs.org
+          bun install --frozen-lockfile --registry https://registry.npmjs.org
           bun run build
           node "$GITHUB_WORKSPACE/.github/scripts/publish-npm-package.mjs"
 
@@ -1024,18 +1043,20 @@ jobs:
         if: ${{ steps.synchronize.outputs.changed == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          SUPACLOUD_ALREADY_RELEASED: ${{ needs.release-please.outputs.supacloud_released == 'true' }}
         run: |
           if git diff --quiet -- packages/supacloud/package.json packages/supacloud/bun.lock; then
             echo "Dependency synchronization reported a change but produced no diff." >&2
             exit 1
           fi
 
+          commit_msg="$(node --input-type=module -e "import { supacloudSyncCommitMessage } from './.github/scripts/sync-supacloud-dependencies.mjs'; console.log(supacloudSyncCommitMessage({ supacloudReleased: process.env.SUPACLOUD_ALREADY_RELEASED === 'true' }));")"
           branch="automation/sync-supacloud-dependencies"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
           git add packages/supacloud/package.json packages/supacloud/bun.lock
-          git commit -m "fix(supacloud): sync published CLI dependencies"
+          git commit -m "$commit_msg"
           git push --force-with-lease origin "HEAD:$branch"
 
           existing_pr="$(gh pr list --base main --head "$branch" --state open --json number --jq '.[0].number // empty')"
@@ -1043,9 +1064,10 @@ jobs:
             gh pr create \
               --base main \
               --head "$branch" \
-              --title "fix(supacloud): sync published CLI dependencies" \
+              --title "$commit_msg" \
               --body "Synchronize the umbrella package with the CLI and Admin versions that have completed trusted npm publication, including the reproducible Bun lockfile."
           else
+            gh pr edit "$existing_pr" --title "$commit_msg"
             echo "Updated dependency synchronization PR #$existing_pr."
           fi
 
@@ -1112,18 +1134,20 @@ jobs:
         if: ${{ steps.synchronize.outputs.changed == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          SUPACLOUD_CLI_ALREADY_RELEASED: ${{ needs.release-please.outputs.cli_released == 'true' }}
         run: |
           if git diff --quiet -- packages/cli/package.json packages/cli/bun.lock; then
             echo "Dependency synchronization reported a change but produced no diff." >&2
             exit 1
           fi
 
+          commit_msg="$(node --input-type=module -e "import { cliCompilerSyncCommitMessage } from './.github/scripts/sync-compiler-dependency.mjs'; console.log(cliCompilerSyncCommitMessage({ cliReleased: process.env.SUPACLOUD_CLI_ALREADY_RELEASED === 'true' }));")"
           branch="automation/sync-cli-compiler-dependency"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
           git add packages/cli/package.json packages/cli/bun.lock
-          git commit -m "fix(cli): sync published compiler dependency"
+          git commit -m "$commit_msg"
           git push --force-with-lease origin "HEAD:$branch"
 
           existing_pr="$(gh pr list --base main --head "$branch" --state open --json number --jq '.[0].number // empty')"
@@ -1131,8 +1155,9 @@ jobs:
             gh pr create \
               --base main \
               --head "$branch" \
-              --title "fix(cli): sync published compiler dependency" \
+              --title "$commit_msg" \
               --body "Synchronize the CLI with the compiler release after trusted npm publication, including the reproducible Bun lockfile."
           else
+            gh pr edit "$existing_pr" --title "$commit_msg"
             echo "Updated dependency synchronization PR #$existing_pr."
           fi

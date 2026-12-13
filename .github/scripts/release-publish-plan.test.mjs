@@ -93,20 +93,24 @@ test('every planned gate is a release-please output', () => {
   }
 });
 
-test('the plan keeps the consumer order: contracts, compiler, elysia, then cli and admin', () => {
+test('the plan keeps the consumer order: contracts, compiler, elysia, then cli, admin and umbrella supacloud', () => {
   const position = (name) => plan.steps.findIndex((step) => step.name === name);
   const delivery = position('Publish delivery contracts to NPM');
   const compiler = position('Publish app compiler to NPM');
   const elysia = position('Publish elysia adapter to NPM');
   const cli = position('Publish cli to NPM');
   const admin = position('Publish admin to NPM');
+  const umbrella = position('Publish supacloud (umbrella) to NPM');
 
   assert.ok(delivery < compiler && compiler < cli, 'delivery and compiler publish before the CLI');
   assert.ok(elysia < cli, 'the CLI consumes the published Elysia adapter');
   assert.ok(cli < admin, 'the admin CLI consumes the published CLI');
+  assert.ok(admin < umbrella, 'the umbrella package consumes the published CLI and admin packages');
 
   const cliStep = plan.steps[cli];
   assert.deepEqual(cliStep.requires, ['publish_delivery', 'publish_compiler', 'publish_elysia']);
+  const umbrellaStep = plan.steps[umbrella];
+  assert.deepEqual(umbrellaStep.requires, ['publish_delivery', 'publish_compiler', 'publish_cli', 'publish_admin']);
 });
 
 test('a publish step that drops its release gate is reported', () => {

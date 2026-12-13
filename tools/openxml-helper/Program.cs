@@ -215,6 +215,7 @@ internal static partial class Program
                 Console.WriteLine(JsonSerializer.Serialize(report, SpecJsonContext.Default.SanitizeOutput));
                 return 0;
             }
+            // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"sanitize failed: {ex.Message}");
@@ -235,6 +236,7 @@ internal static partial class Program
                 Console.WriteLine(JsonSerializer.Serialize(extracted, SpecJsonContext.Default.ExtractOutput));
                 return 0;
             }
+            // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"extract failed: {ex.Message}");
@@ -255,6 +257,7 @@ internal static partial class Program
                 Console.WriteLine(JsonSerializer.Serialize(exported, SpecJsonContext.Default.ExportXlsxOutput));
                 return 0;
             }
+            // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"export-xlsx failed: {ex.Message}");
@@ -273,6 +276,7 @@ internal static partial class Program
             ExecuteFill(inputPath, specPath, outputPath);
             return 0;
         }
+        // codeql[cs/catch-of-all-exceptions] CLI boundary: convert any command failure to exit 1.
         catch (Exception ex)
         {
             Console.Error.WriteLine($"fill failed: {ex.Message}");
@@ -403,6 +407,7 @@ internal static partial class Program
             Console.WriteLine(JsonSerializer.Serialize(output, SpecJsonContext.Default.ValidateOutput));
             return allErrors.Count == 0 ? 0 : 1;
         }
+        // codeql[cs/catch-of-all-exceptions] CLI boundary: report validation failure and exit 1.
         catch (Exception ex)
         {
             var output = new ValidateOutput
@@ -597,21 +602,17 @@ internal static partial class Program
         {
             throw new InvalidOperationException("image payload exceeds allowed bounds");
         }
-        if (mimeType == "image/png")
-        {
-            if (bytes.Length < 8
+        if (mimeType == "image/png"
+            && (bytes.Length < 8
                 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47
-                || bytes[4] != 0x0D || bytes[5] != 0x0A || bytes[6] != 0x1A || bytes[7] != 0x0A)
-            {
-                throw new InvalidOperationException("image bytes do not match PNG signature");
-            }
-        }
-        else if (mimeType == "image/jpeg")
+                || bytes[4] != 0x0D || bytes[5] != 0x0A || bytes[6] != 0x1A || bytes[7] != 0x0A))
         {
-            if (bytes.Length < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF)
-            {
-                throw new InvalidOperationException("image bytes do not match JPEG signature");
-            }
+            throw new InvalidOperationException("image bytes do not match PNG signature");
+        }
+        else if (mimeType == "image/jpeg"
+            && (bytes.Length < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF))
+        {
+            throw new InvalidOperationException("image bytes do not match JPEG signature");
         }
         return bytes;
     }
@@ -830,22 +831,16 @@ internal static partial class Program
             main.Document.Save();
         }
 
-        foreach (var header in main.HeaderParts)
+        foreach (var header in main.HeaderParts.Select(part => part.Header).OfType<Word.Header>())
         {
-            if (header.Header is not null)
-            {
-                ProcessDocxContainer(header.Header, spec.Tables, globalReplacements);
-                header.Header.Save();
-            }
+            ProcessDocxContainer(header, spec.Tables, globalReplacements);
+            header.Save();
         }
 
-        foreach (var footer in main.FooterParts)
+        foreach (var footer in main.FooterParts.Select(part => part.Footer).OfType<Word.Footer>())
         {
-            if (footer.Footer is not null)
-            {
-                ProcessDocxContainer(footer.Footer, spec.Tables, globalReplacements);
-                footer.Footer.Save();
-            }
+            ProcessDocxContainer(footer, spec.Tables, globalReplacements);
+            footer.Save();
         }
 
         if (main.FootnotesPart?.Footnotes is not null)
@@ -949,14 +944,11 @@ internal static partial class Program
             return;
         }
 
-        uint nextDocPrId = 1;
-        foreach (var existing in body.Descendants<Wp.DocProperties>())
-        {
-            if (existing.Id?.Value is uint id && id >= nextDocPrId)
-            {
-                nextDocPrId = id + 1;
-            }
-        }
+        var nextDocPrId = body.Descendants<Wp.DocProperties>()
+            .Select(existing => existing.Id?.Value)
+            .OfType<uint>()
+            .DefaultIfEmpty(0u)
+            .Max() + 1;
 
         var imageCounter = 0;
         foreach (var img in images)
@@ -1082,30 +1074,28 @@ internal static partial class Program
         {
             foreach (var tableSpec in tables)
             {
-                foreach (var table in container.Descendants<Word.Table>().ToList())
+                foreach (var templateRow in container.Descendants<Word.Table>()
+                    .SelectMany(table => table.Elements<Word.TableRow>())
+                    .ToList())
                 {
-                    var rows = table.Elements<Word.TableRow>().ToList();
-                    foreach (var templateRow in rows)
+                    var rowText = string.Concat(
+                        templateRow.Descendants<Word.Text>().Select(t => t.Text ?? ""));
+                    if (!rowText.Contains(tableSpec.Anchor, StringComparison.Ordinal))
                     {
-                        var rowText = string.Concat(
-                            templateRow.Descendants<Word.Text>().Select(t => t.Text ?? ""));
-                        if (!rowText.Contains(tableSpec.Anchor, StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
-
-                        foreach (var rowData in tableSpec.Rows)
-                        {
-                            var cloned = (Word.TableRow)templateRow.CloneNode(true);
-                            var merged = BuildRowReplacements(
-                                globalReplacements,
-                                tableSpec.Anchor,
-                                rowData);
-                            ReplaceWordParagraphs(cloned, merged);
-                            templateRow.InsertBeforeSelf(cloned);
-                        }
-                        templateRow.Remove();
+                        continue;
                     }
+
+                    foreach (var rowData in tableSpec.Rows)
+                    {
+                        var cloned = (Word.TableRow)templateRow.CloneNode(true);
+                        var merged = BuildRowReplacements(
+                            globalReplacements,
+                            tableSpec.Anchor,
+                            rowData);
+                        ReplaceWordParagraphs(cloned, merged);
+                        templateRow.InsertBeforeSelf(cloned);
+                    }
+                    templateRow.Remove();
                 }
             }
         }
@@ -1161,28 +1151,24 @@ internal static partial class Program
         {
             if (sstPart?.SharedStringTable is not null)
             {
-                foreach (var item in sstPart.SharedStringTable.Elements<Spreadsheet.SharedStringItem>())
-                {
-                    var textNodes = item.Descendants<Spreadsheet.Text>()
+                foreach (var textNodes in sstPart.SharedStringTable.Elements<Spreadsheet.SharedStringItem>()
+                    .Select(item => item.Descendants<Spreadsheet.Text>()
                         .Cast<OpenXmlLeafTextElement>()
-                        .ToList();
+                        .ToList()))
+                {
                     ReplaceInTextElements(textNodes, globalReplacements);
                 }
             }
 
-            foreach (var wsPart in wbPart.WorksheetParts)
+            foreach (var worksheet in wbPart.WorksheetParts.Select(part => part.Worksheet).OfType<Spreadsheet.Worksheet>())
             {
-                if (wsPart.Worksheet is null) continue;
-                foreach (var cell in wsPart.Worksheet.Descendants<Spreadsheet.Cell>())
+                foreach (var cell in worksheet.Descendants<Spreadsheet.Cell>()
+                    .Where(cell => cell.DataType?.Value == Spreadsheet.CellValues.InlineString && cell.InlineString is not null))
                 {
-                    if (cell.DataType?.Value == Spreadsheet.CellValues.InlineString &&
-                        cell.InlineString is not null)
-                    {
-                        var textNodes = cell.InlineString.Descendants<Spreadsheet.Text>()
-                            .Cast<OpenXmlLeafTextElement>()
-                            .ToList();
-                        ReplaceInTextElements(textNodes, globalReplacements);
-                    }
+                    var textNodes = cell.InlineString!.Descendants<Spreadsheet.Text>()
+                        .Cast<OpenXmlLeafTextElement>()
+                        .ToList();
+                    ReplaceInTextElements(textNodes, globalReplacements);
                 }
             }
         }
@@ -1459,15 +1445,8 @@ internal static partial class Program
         Spreadsheet.SharedStringTable? sst,
         string anchor)
     {
-        foreach (var cell in row.Elements<Spreadsheet.Cell>())
-        {
-            var text = GetCellDisplayText(cell, sst);
-            if (text.Contains(anchor, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-        return false;
+        return row.Elements<Spreadsheet.Cell>()
+            .Any(cell => GetCellDisplayText(cell, sst).Contains(anchor, StringComparison.Ordinal));
     }
 
     private static string GetCellDisplayText(
@@ -1814,14 +1793,11 @@ internal static partial class Program
             }
             var imageRelId = drawingsPart.GetIdOfPart(imagePart);
 
-            uint nextId = 1;
-            foreach (var existing in drawingsPart.WorksheetDrawing.Descendants<Xdr.NonVisualDrawingProperties>())
-            {
-                if (existing.Id?.Value is uint id && id >= nextId)
-                {
-                    nextId = id + 1;
-                }
-            }
+            var nextId = drawingsPart.WorksheetDrawing.Descendants<Xdr.NonVisualDrawingProperties>()
+                .Select(existing => existing.Id?.Value)
+                .OfType<uint>()
+                .DefaultIfEmpty(0u)
+                .Max() + 1;
 
             var fromMatch = CellRefRegex().Match(img.Cell!);
             var fromCol = ColumnNameToIndex(fromMatch.Groups[1].Value) - 1;
@@ -2021,30 +1997,28 @@ internal static partial class Program
         {
             foreach (var tableSpec in tables)
             {
-                foreach (var table in container.Descendants<Drawing.Table>().ToList())
+                foreach (var templateRow in container.Descendants<Drawing.Table>()
+                    .SelectMany(table => table.Elements<Drawing.TableRow>())
+                    .ToList())
                 {
-                    var rows = table.Elements<Drawing.TableRow>().ToList();
-                    foreach (var templateRow in rows)
+                    var rowText = string.Concat(
+                        templateRow.Descendants<Drawing.Text>().Select(t => t.Text ?? ""));
+                    if (!rowText.Contains(tableSpec.Anchor, StringComparison.Ordinal))
                     {
-                        var rowText = string.Concat(
-                            templateRow.Descendants<Drawing.Text>().Select(t => t.Text ?? ""));
-                        if (!rowText.Contains(tableSpec.Anchor, StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
-
-                        foreach (var rowData in tableSpec.Rows)
-                        {
-                            var cloned = (Drawing.TableRow)templateRow.CloneNode(true);
-                            var merged = BuildRowReplacements(
-                                globalReplacements,
-                                tableSpec.Anchor,
-                                rowData);
-                            ReplaceDrawingParagraphs(cloned, merged);
-                            templateRow.InsertBeforeSelf(cloned);
-                        }
-                        templateRow.Remove();
+                        continue;
                     }
+
+                    foreach (var rowData in tableSpec.Rows)
+                    {
+                        var cloned = (Drawing.TableRow)templateRow.CloneNode(true);
+                        var merged = BuildRowReplacements(
+                            globalReplacements,
+                            tableSpec.Anchor,
+                            rowData);
+                        ReplaceDrawingParagraphs(cloned, merged);
+                        templateRow.InsertBeforeSelf(cloned);
+                    }
+                    templateRow.Remove();
                 }
             }
         }
@@ -2060,11 +2034,11 @@ internal static partial class Program
         {
             return;
         }
-        foreach (var paragraph in container.Descendants<Drawing.Paragraph>())
-        {
-            var textNodes = paragraph.Descendants<Drawing.Text>()
+        foreach (var textNodes in container.Descendants<Drawing.Paragraph>()
+            .Select(paragraph => paragraph.Descendants<Drawing.Text>()
                 .Cast<OpenXmlLeafTextElement>()
-                .ToList();
+                .ToList()))
+        {
             ReplaceInTextElements(textNodes, replacements);
         }
     }

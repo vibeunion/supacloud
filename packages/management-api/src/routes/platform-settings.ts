@@ -1,6 +1,10 @@
 import { Elysia, status, t } from "elysia";
 import { requireAdminAuth } from "../middleware/auth";
 import { platformSettingsService } from "../services/platform-settings.service";
+import {
+  ROOT_TRUST_ANCHOR_SETTING_KEYS,
+  RootTrustAnchorImmutableError,
+} from "../utils/platform-setting-secrets";
 
 async function requirePlatformAdmin(request: Request) {
   const authError = await requireAdminAuth(request);
@@ -15,6 +19,18 @@ export const platformSettingsRoutes = new Elysia({ name: "platform-settings" })
     if (authError) return authError;
     const data = await platformSettingsService.list();
     return { data };
+  })
+  .get("/v1/platform/settings/runtime/effective", {
+    detail: { tags: ["projects"], summary: "Inspect effective hot-reloaded runtime platform settings" },
+  }, async ({ request }) => {
+    const authError = await requirePlatformAdmin(request);
+    if (authError) return authError;
+    const runtime = await platformSettingsService.getEffectiveRuntime();
+    return {
+      data: runtime.effective,
+      overridden_keys: runtime.overridden_keys,
+      immutable_root_trust_anchors: [...ROOT_TRUST_ANCHOR_SETTING_KEYS],
+    };
   })
   .get("/v1/platform/settings/:key", {
     detail: { tags: ["projects"], summary: "Get a platform setting by key" },
@@ -39,6 +55,17 @@ export const platformSettingsRoutes = new Elysia({ name: "platform-settings" })
     if (body.items.length === 0) {
       return status(400, { code: "INVALID_SETTINGS", message: "items array cannot be empty" });
     }
-    const updated = await platformSettingsService.update(body.items);
-    return { success: true, updated };
+    try {
+      const updated = await platformSettingsService.update(body.items);
+      return { success: true, updated };
+    } catch (error: unknown) {
+      if (error instanceof RootTrustAnchorImmutableError) {
+        return status(400, {
+          code: error.code,
+          setting_key: error.settingKey,
+          message: error.message,
+        });
+      }
+      throw error;
+    }
   });

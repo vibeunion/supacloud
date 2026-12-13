@@ -577,8 +577,8 @@ export function refRotate(source: RgbaImage, degrees: 90 | 180 | 270): RgbaImage
 
     for (let y = 0; y < source.height; y += 1) {
         for (let x = 0; x < source.width; x += 1) {
-            let dstX = x;
-            let dstY = y;
+            let dstX: number;
+            let dstY: number;
             if (degrees === 90) {
                 dstX = source.height - 1 - y;
                 dstY = x;

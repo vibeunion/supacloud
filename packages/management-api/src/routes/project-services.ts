@@ -11,7 +11,7 @@ import {
   requireProjectOrAdminAuth,
 } from "../middleware/auth";
 import { $ } from "bun";
-import { tenantRuntimeService } from "../services/tenant-runtime.service";
+import { tenantRuntimeService, postrustAdminPort } from "../services/tenant-runtime.service";
 import {
   DataPlaneUnavailableError,
   dataPlaneRuntimeService,
@@ -28,7 +28,6 @@ import {
   getAuthRuntimeManagedError,
 } from "../services/auth-runtime.service";
 import { normalizeProjectRoutingConfig, resolveTenantPorts } from "../utils/project-routing";
-import { postrustAdminPort } from "../services/tenant-runtime.service";
 
 async function controlSystemUnit(action: string, unitName: string) {
   return $`systemctl ${action} ${unitName}`.nothrow().quiet();
@@ -70,7 +69,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       }),
       detail: { tags: ["projects"], summary: "Get project health status" },
     },
-    async ({ params, set }) => {
+    async ({ params }) => {
       const project = await projectService.getProject(params.ref);
       if (!project) {
         return status(404, { message: "Project not found", code: "404" });
@@ -97,7 +96,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       }),
       detail: { tags: ["projects"], summary: "Get project status" },
     },
-    async ({ params, set }) => {
+    async ({ params }) => {
       const projectStatus = await projectService.getProjectStatus(params.ref);
       if (!projectStatus) {
         return status(404, { message: "Project not found", code: "404" });
@@ -115,7 +114,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
       }),
       detail: { tags: ["projects"], summary: "Get project usage metrics" },
     },
-    async ({ params, set }) => {
+    async ({ params }) => {
       const project = await projectService.getProject(params.ref);
       if (!project) {
         return status(404, { message: "Project not found", code: "404" });
@@ -196,7 +195,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
             },
           },
         };
-      } catch (err) {
+      } catch {
         // Fallback if tenant DB is unreachable
         return {
           data: {
@@ -551,6 +550,8 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
         storage: "supacloud-storage",
         gateway: "supacloud-caddy",
         caddy: "supacloud-caddy",
+        edge_runtime: "supacloud-edge-runtime",
+        "edge-runtime": "supacloud-edge-runtime",
       };
       const serviceMap: Record<string, string> = { ...projectUnitMap, ...sharedUnitMap };
 
@@ -616,6 +617,37 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
           set.status = 500;
           return {
             message: `Failed to ${action} data plane: ${err instanceof Error ? err.message : String(err)}`,
+            code: "500",
+          };
+        }
+      }
+
+      if (
+        (service === "edge_runtime" || service === "edge-runtime")
+        && config.edgeRuntimeMode === "embedded"
+      ) {
+        if (action === "pause" || action === "resume") {
+          set.status = 400;
+          return {
+            message: `Action ${action} is only supported for Postrust`,
+            code: "400",
+          };
+        }
+        try {
+          const { systemAutoOpsService } = await import("../services/system-auto-ops.service");
+          const receipt = await systemAutoOpsService.controlService("edge_runtime", action);
+          return {
+            service,
+            action,
+            success: receipt.success,
+            mode: receipt.mode,
+            ...(receipt.active === undefined ? {} : { active: receipt.active }),
+            message: receipt.message,
+          };
+        } catch (err: unknown) {
+          set.status = 500;
+          return {
+            message: `Failed to ${action} ${service}: ${err instanceof Error ? err.message : String(err)}`,
             code: "500",
           };
         }

@@ -1,6 +1,16 @@
 name: SupaCloud App Governance & Anti-Spaghetti Eval
 
 on:
+  push:
+    branches: ["main"]
+    paths:
+      - "packages/app/**"
+      - "packages/commands/**"
+      - "packages/compiler/**"
+      - "packages/cli/**"
+      - "scripts/*vibecoding*"
+      - "docs/vibecoding*"
+      - ".github/workflows/app-governance-check.yml"
   pull_request:
     paths:
       - "packages/app/**"
@@ -13,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       live_agent_adapter:
-        description: "Optional external agent adapter for live LLM eval (none | claude | codex | gemini)"
+        description: "Optional external agent adapter for live LLM eval (none | claude | codex | gemini | agy | omp)"
         required: false
         default: "none"
       model_label:
@@ -26,7 +36,7 @@ permissions:
 
 jobs:
   app-governance:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository with history
         uses: actions/checkout@v7
@@ -78,3 +88,15 @@ jobs:
             $EXTRA_ARGS
           cat governance-eval.md >> "$GITHUB_STEP_SUMMARY"
           cat governance-ledger.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Vibecoding version 4 evaluation scorecard and JSONL ledger
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vibecoding-governance-eval-ledger
+          path: |
+            governance-eval.md
+            governance-ledger.md
+            output/vibecoding-eval-ledger.jsonl
+          if-no-files-found: warn
+          retention-days: 30

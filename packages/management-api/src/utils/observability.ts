@@ -113,7 +113,7 @@ export function recordRequestObservation(
     }));
     const endTimeMs = Date.now();
     const startTimeMs = Math.max(0, endTimeMs - durationMs);
-    let routePath = "/";
+    let routePath: string;
     try {
       routePath = new URL(request.url).pathname;
     } catch {

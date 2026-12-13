@@ -158,6 +158,23 @@ test("runHostedCompatPreflight honors configured backend roots and rejects escap
     }
 });
 
+test("hosted preflight recognizes RLS on short and digit-containing public tables", async () => {
+    const dir = await makeTempDir("preflight-rls-names-");
+    await mkdir(join(dir, "supabase", "migrations"), { recursive: true });
+    await writeFile(
+        join(dir, "supabase", "migrations", "20260101000000_names.sql"),
+        [
+            "CREATE TABLE public.t (id uuid PRIMARY KEY);",
+            "ALTER TABLE public.t ENABLE ROW LEVEL SECURITY;",
+            "CREATE TABLE public.a1 (id uuid PRIMARY KEY);",
+            "ALTER TABLE IF EXISTS public.a1 ENABLE ROW LEVEL SECURITY;",
+        ].join("\n"),
+    );
+
+    const report = await runHostedCompatPreflight({ projectDir: dir });
+    expect(report.blockers.filter((blocker) => blocker.code === "migration_rls_missing")).toEqual([]);
+});
+
 test("runHostedCompatPreflight can omit the generic migration RLS heuristic", async () => {
     const dir = await makeTempDir("preflight-rls-opt-out-");
     await mkdir(join(dir, "backend", "migrations"), { recursive: true });
@@ -885,7 +902,10 @@ test("preview up aborts before creating a branch when preflight finds blockers",
     const result = await tools.preview!.callback({ action: "up", format: "json" });
     expect(result.isError).toBe(true);
     expect(result.content[0]!.text).toContain("migration_rls_missing");
-    expect(requests).toEqual([]);
+    // Preflight may read the target project (migration ledger, secrets, OAuth
+    // clients), but a blocker must stop the command before any write: no branch
+    // creation, no migration push, no publish.
+    expect(requests.filter((request) => !request.startsWith("GET "))).toEqual([]);
 });
 
 test("execution policy enforces readOnly and production confirmation on preview and ship", () => {

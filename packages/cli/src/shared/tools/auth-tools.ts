@@ -1,11 +1,17 @@
 /**
- * Auth — Compound tool (10→1)
+ * Auth — Compound tool (15→1)
  */
 import { Type } from "typebox";
 import { projectRefPathSegment } from "../project-ref";
 import { decodedSchema, optional, stringEnum, withDescription } from "../schema";
 import type { HttpResult, HttpTransport } from "../transports/http";
 import { registerTool, type ToolServer } from "../tool-server";
+import {
+    releaseControlFailure,
+    releaseControlMutationFailure,
+    releaseControlSuccess,
+    type ReleaseControlToolResponse,
+} from "./release-control-response";
 
 const authConfigRecord = Type.Record(Type.String(), Type.Unknown());
 const safeAuthMutationCodes = new Set([
@@ -13,10 +19,16 @@ const safeAuthMutationCodes = new Set([
     "SUPAUTH_DEPENDENT_REFRESH_FAILED",
 ]);
 const MAX_AUTH_READ_BYTES = 64 * 1024;
+const MAX_OAUTH_CLIENT_READ_BYTES = 256 * 1024;
 const AUTH_READ_TIMEOUT_MS = 5_000;
 const USER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OAUTH_CLIENT_ID_PATTERN = /^[A-Za-z0-9._~-]{1,256}$/;
 const AUTH_LINK_TYPES = ["magiclink", "recovery", "invite"] as const;
+const OAUTH_CLIENT_TYPES = ["public", "confidential"] as const;
+const OAUTH_TOKEN_AUTH_METHODS = ["none", "client_secret_basic", "client_secret_post"] as const;
+const OAUTH_GRANT_TYPES = ["authorization_code", "refresh_token"] as const;
 const OAUTH_AUTHORIZATION_PATH_MAX_LENGTH = 2_048;
+const RELEASE_CANARY_CLIENT_NAME = "supacloud-release-canary";
 
 const SAFE_USER_FIELDS = [
     "email", "phone", "created_at", "last_sign_in_at",
@@ -39,10 +51,36 @@ function parseAuthConfig(input: string | Record<string, unknown>): unknown {
     }
 }
 
+function parseStringListInput(input: string | string[]): unknown {
+    if (Array.isArray(input)) {
+        return input.map((item) => (typeof item === "string" ? item.trim() : item));
+    }
+    const trimmed = input.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+        try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            return Array.isArray(parsed)
+                ? parsed.map((item) => (typeof item === "string" ? item.trim() : item))
+                : parsed;
+        } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+            throw new Error("Invalid JSON string array");
+        }
+    }
+    return trimmed.split(",").map((item) => item.trim()).filter(Boolean);
+}
+
 const authConfigSchema = decodedSchema(
     Type.Union([Type.String(), authConfigRecord]),
     authConfigRecord,
     parseAuthConfig,
+);
+
+const oauthStringListSchema = decodedSchema(
+    Type.Union([Type.String(), Type.Array(Type.String())]),
+    Type.Array(Type.String({ minLength: 1, maxLength: MAX_AUTH_REDIRECT_LENGTH }), { minItems: 1, maxItems: 32 }),
+    parseStringListInput,
 );
 
 function safeAuthFailureFields(payload: unknown): Record<string, unknown> {
@@ -167,6 +205,432 @@ async function migrateOAuthServer(http: HttpTransport, args: Record<string, unkn
         return oauthServerFailure("auth.migrate_oauth_server", { ...read, responseReadError: true });
     }
     return { content: [{ type: "text" as const, text: JSON.stringify({ ok: true, operation: "auth.migrate_oauth_server", ...status }, null, 2) }] };
+}
+
+export interface SafeOAuthClientSummary {
+    client_id: string;
+    client_name: string | null;
+    client_type: "public" | "confidential";
+    token_endpoint_auth_method: "none" | "client_secret_basic" | "client_secret_post";
+    redirect_uris: string[];
+    grant_types: string[];
+    response_types?: string[];
+    client_uri?: string | null;
+    logo_uri?: string | null;
+    created_at?: string;
+    updated_at?: string;
+}
+
+function requiredOAuthClientId(candidate: unknown): string {
+    if (typeof candidate !== "string" || !OAUTH_CLIENT_ID_PATTERN.test(candidate.trim())) {
+        throw new Error("'client_id' is required and must be a valid OAuth client identifier");
+    }
+    return candidate.trim();
+}
+
+function validateOAuthCallbackUri(candidate: unknown, field: string): string {
+    const raw = boundedText(candidate, field, MAX_AUTH_REDIRECT_LENGTH);
+    let uri: URL;
+    try {
+        uri = new URL(raw);
+    } catch {
+        throw new Error(`'${field}' must be an absolute HTTPS or port-bound loopback HTTP URL`);
+    }
+    const loopback = uri.hostname === "localhost"
+        || uri.hostname.endsWith(".localhost")
+        || uri.hostname === "127.0.0.1"
+        || uri.hostname === "[::1]";
+    const validScheme = uri.protocol === "https:" || (uri.protocol === "http:" && loopback && Boolean(uri.port));
+    if (!validScheme || uri.username || uri.password || uri.hash) {
+        throw new Error(`'${field}' must use HTTPS (or port-bound loopback HTTP) without credentials or fragment`);
+    }
+    return uri.toString();
+}
+
+function validateOptionalMetadataUri(candidate: unknown, field: "client_uri" | "logo_uri"): string | undefined {
+    if (candidate === undefined) return undefined;
+    const raw = boundedText(candidate, field, 2_048);
+    let uri: URL;
+    try {
+        uri = new URL(raw);
+    } catch {
+        throw new Error(`'${field}' must be a valid HTTPS or loopback HTTP URL`);
+    }
+    const loopback = uri.hostname === "localhost"
+        || uri.hostname.endsWith(".localhost")
+        || uri.hostname === "127.0.0.1"
+        || uri.hostname === "[::1]";
+    if ((uri.protocol !== "https:" && !(uri.protocol === "http:" && loopback)) || uri.username || uri.password) {
+        throw new Error(`'${field}' must use HTTPS (or loopback HTTP) without credentials`);
+    }
+    return uri.toString();
+}
+
+function parseRedirectUrisArg(args: Record<string, unknown>, required: boolean): string[] | undefined {
+    const rawList = args.redirect_uris;
+    const single = args.redirect_uri;
+    if (rawList === undefined && single === undefined) {
+        if (required) throw new Error("'redirect_uris' (or '--redirect_uri') is required");
+        return undefined;
+    }
+    const items: unknown[] = Array.isArray(rawList)
+        ? rawList
+        : typeof rawList === "string"
+            ? (parseStringListInput(rawList) as unknown[])
+            : [single];
+    if (!Array.isArray(items) || items.length === 0 || items.length > 32) {
+        throw new Error("'redirect_uris' must contain 1-32 callback URLs");
+    }
+    const validated = items.map((item) => validateOAuthCallbackUri(item, "redirect_uris"));
+    return [...new Set(validated)];
+}
+
+function parseGrantTypesArg(rawGrantTypes: unknown): Array<(typeof OAUTH_GRANT_TYPES)[number]> | undefined {
+    if (rawGrantTypes === undefined) return undefined;
+    const items = Array.isArray(rawGrantTypes)
+        ? rawGrantTypes
+        : typeof rawGrantTypes === "string"
+            ? (parseStringListInput(rawGrantTypes) as unknown[])
+            : null;
+    if (!items || items.length === 0 || items.length > 4) {
+        throw new Error(`'grant_types' must be a non-empty list of ${OAUTH_GRANT_TYPES.join(" and/or ")}`);
+    }
+    const allowed = new Set<string>(OAUTH_GRANT_TYPES);
+    const normalized = items.map((item) => {
+        if (typeof item !== "string" || !allowed.has(item)) {
+            throw new Error(`Unsupported OAuth grant_type '${String(item)}'`);
+        }
+        return item as (typeof OAUTH_GRANT_TYPES)[number];
+    });
+    return [...new Set(normalized)];
+}
+
+/**
+ * Project non-secret OAuth client fields only. Stored `client_secret` values
+ * are intentionally omitted on list/get/update.
+ */
+function projectOAuthClientSummary(candidate: unknown): SafeOAuthClientSummary | null {
+    if (!isRecord(candidate)) return null;
+    if (typeof candidate.client_id !== "string" || !OAUTH_CLIENT_ID_PATTERN.test(candidate.client_id)) {
+        return null;
+    }
+    const clientType = candidate.client_type;
+    if (clientType !== "public" && clientType !== "confidential") return null;
+    const authMethod = candidate.token_endpoint_auth_method;
+    if (authMethod !== "none" && authMethod !== "client_secret_basic" && authMethod !== "client_secret_post") {
+        return null;
+    }
+    if (!Array.isArray(candidate.redirect_uris)
+        || candidate.redirect_uris.some((uri) => typeof uri !== "string" || !uri.trim())) {
+        return null;
+    }
+    const grantTypes = Array.isArray(candidate.grant_types)
+        && candidate.grant_types.every((grant) => typeof grant === "string")
+        ? (candidate.grant_types as string[])
+        : ["authorization_code"];
+
+    const summary: SafeOAuthClientSummary = {
+        client_id: candidate.client_id,
+        client_name: typeof candidate.client_name === "string" ? candidate.client_name : null,
+        client_type: clientType,
+        token_endpoint_auth_method: authMethod,
+        redirect_uris: candidate.redirect_uris as string[],
+        grant_types: grantTypes,
+    };
+    if (Array.isArray(candidate.response_types) && candidate.response_types.every((r) => typeof r === "string")) {
+        summary.response_types = candidate.response_types as string[];
+    }
+    if (typeof candidate.client_uri === "string" || candidate.client_uri === null) {
+        summary.client_uri = candidate.client_uri;
+    }
+    if (typeof candidate.logo_uri === "string" || candidate.logo_uri === null) {
+        summary.logo_uri = candidate.logo_uri;
+    }
+    if (typeof candidate.created_at === "string") summary.created_at = candidate.created_at;
+    if (typeof candidate.updated_at === "string") summary.updated_at = candidate.updated_at;
+    return summary;
+}
+
+function oauthClientsBasePath(ref: string): string {
+    return `/v1/projects/${encodeURIComponent(ref)}/auth/oauth-clients`;
+}
+
+async function listBusinessOAuthClients(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredRef(args.ref);
+    const response = await http.get(oauthClientsBasePath(ref), {
+        maxJsonBytes: MAX_OAUTH_CLIENT_READ_BYTES,
+        responseTimeoutMs: AUTH_READ_TIMEOUT_MS,
+    });
+    if (!response.ok) {
+        return releaseControlFailure(
+            "auth.oauth_clients_list",
+            response.responseReadError ? "INVALID_RESPONSE" : "HTTP_ERROR",
+            response.transportError ? null : response.status,
+        );
+    }
+    if (!isRecord(response.data) || !Array.isArray(response.data.clients)) {
+        return releaseControlFailure("auth.oauth_clients_list", "INVALID_RESPONSE", response.status);
+    }
+    const projected = response.data.clients.map(projectOAuthClientSummary);
+    if (projected.some((client) => client === null)) {
+        return releaseControlFailure("auth.oauth_clients_list", "INVALID_RESPONSE", response.status);
+    }
+    const clients = projected as SafeOAuthClientSummary[];
+    if (new Set(clients.map((c) => c.client_id)).size !== clients.length) {
+        return releaseControlFailure("auth.oauth_clients_list", "INVALID_RESPONSE", response.status);
+    }
+    return releaseControlSuccess("auth.oauth_clients_list", {
+        project_ref: ref,
+        clients,
+    });
+}
+
+async function getBusinessOAuthClient(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredRef(args.ref);
+    const id = requiredOAuthClientId(args.client_id);
+    const response = await http.get(`${oauthClientsBasePath(ref)}/${encodeURIComponent(id)}`, {
+        maxJsonBytes: MAX_OAUTH_CLIENT_READ_BYTES,
+        responseTimeoutMs: AUTH_READ_TIMEOUT_MS,
+    });
+    if (!response.ok) {
+        return releaseControlFailure(
+            "auth.oauth_clients_get",
+            response.responseReadError ? "INVALID_RESPONSE" : "HTTP_ERROR",
+            response.transportError ? null : response.status,
+        );
+    }
+    const client = projectOAuthClientSummary(response.data);
+    if (!client || client.client_id !== id) {
+        return releaseControlFailure("auth.oauth_clients_get", "INVALID_RESPONSE", response.status);
+    }
+    return releaseControlSuccess("auth.oauth_clients_get", {
+        project_ref: ref,
+        client,
+    });
+}
+
+async function createBusinessOAuthClient(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredRef(args.ref);
+    const redirectUris = parseRedirectUrisArg(args, true)!;
+    const clientName = args.client_name !== undefined
+        ? boundedText(args.client_name, "client_name", 255)
+        : undefined;
+    if (clientName === RELEASE_CANARY_CLIENT_NAME) {
+        throw new Error(
+            `'${RELEASE_CANARY_CLIENT_NAME}' is reserved for release canary probes; use 'supacloud oauth_clients' instead`,
+        );
+    }
+    const clientType = args.client_type === undefined ? "public" : args.client_type;
+    if (clientType !== "public" && clientType !== "confidential") {
+        throw new Error("'client_type' must be 'public' or 'confidential'");
+    }
+    const defaultAuthMethod = clientType === "public" ? "none" : "client_secret_basic";
+    const authMethod = args.token_endpoint_auth_method === undefined
+        ? defaultAuthMethod
+        : args.token_endpoint_auth_method;
+    if (authMethod !== "none" && authMethod !== "client_secret_basic" && authMethod !== "client_secret_post") {
+        throw new Error("'token_endpoint_auth_method' must be 'none', 'client_secret_basic', or 'client_secret_post'");
+    }
+    if ((clientType === "public") !== (authMethod === "none")) {
+        throw new Error("Public OAuth clients must use token_endpoint_auth_method='none'; confidential clients must use client_secret_basic or client_secret_post");
+    }
+    const grantTypes = parseGrantTypesArg(args.grant_types);
+    const clientUri = validateOptionalMetadataUri(args.client_uri, "client_uri");
+    const logoUri = validateOptionalMetadataUri(args.logo_uri, "logo_uri");
+
+    const body: Record<string, unknown> = {
+        redirect_uris: redirectUris,
+        client_type: clientType,
+        token_endpoint_auth_method: authMethod,
+        ...(grantTypes ? { grant_types: grantTypes } : {}),
+        ...(clientName ? { client_name: clientName } : {}),
+        ...(clientUri ? { client_uri: clientUri } : {}),
+        ...(logoUri ? { logo_uri: logoUri } : {}),
+    };
+
+    const mutation = await http.postReleaseMutation(oauthClientsBasePath(ref), body);
+    if (!mutation.ok) {
+        return releaseControlMutationFailure("auth.oauth_clients_create", mutation, { project_ref: ref });
+    }
+    const createdSummary = projectOAuthClientSummary(mutation.data);
+    if (!createdSummary) {
+        return releaseControlFailure("auth.oauth_clients_create", "OUTCOME_UNKNOWN", mutation.status, { project_ref: ref });
+    }
+    const issuedSecret = clientType === "confidential" && isRecord(mutation.data)
+        && typeof mutation.data.client_secret === "string" && mutation.data.client_secret.length > 0
+        ? mutation.data.client_secret
+        : undefined;
+    if (clientType === "confidential" && !issuedSecret) {
+        return releaseControlFailure("auth.oauth_clients_create", "OUTCOME_UNKNOWN", mutation.status, { project_ref: ref });
+    }
+
+    const readback = await http.get(`${oauthClientsBasePath(ref)}/${encodeURIComponent(createdSummary.client_id)}`, {
+        maxJsonBytes: MAX_OAUTH_CLIENT_READ_BYTES,
+        responseTimeoutMs: AUTH_READ_TIMEOUT_MS,
+    });
+    const verified = readback.ok ? projectOAuthClientSummary(readback.data) : null;
+    if (!verified
+        || verified.client_id !== createdSummary.client_id
+        || verified.client_type !== clientType
+        || verified.token_endpoint_auth_method !== authMethod
+        || !redirectUris.every((uri) => verified.redirect_uris.includes(uri))) {
+        return releaseControlFailure("auth.oauth_clients_create", "OUTCOME_UNKNOWN", mutation.status, {
+            project_ref: ref,
+            client_id: createdSummary.client_id,
+        });
+    }
+
+    return releaseControlSuccess("auth.oauth_clients_create", {
+        project_ref: ref,
+        client: verified,
+        ...(issuedSecret ? { client_secret: issuedSecret } : {}),
+    });
+}
+
+async function updateBusinessOAuthClient(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredRef(args.ref);
+    const id = requiredOAuthClientId(args.client_id);
+    const redirectUris = parseRedirectUrisArg(args, false);
+    const clientName = args.client_name !== undefined
+        ? boundedText(args.client_name, "client_name", 255)
+        : undefined;
+    if (clientName === RELEASE_CANARY_CLIENT_NAME) {
+        throw new Error(`'${RELEASE_CANARY_CLIENT_NAME}' is reserved for release canary probes`);
+    }
+    const authMethod = args.token_endpoint_auth_method;
+    if (authMethod !== undefined
+        && authMethod !== "none"
+        && authMethod !== "client_secret_basic"
+        && authMethod !== "client_secret_post") {
+        throw new Error("'token_endpoint_auth_method' must be 'none', 'client_secret_basic', or 'client_secret_post'");
+    }
+    const grantTypes = parseGrantTypesArg(args.grant_types);
+    const clientUri = validateOptionalMetadataUri(args.client_uri, "client_uri");
+    const logoUri = validateOptionalMetadataUri(args.logo_uri, "logo_uri");
+
+    const body: Record<string, unknown> = {
+        ...(redirectUris !== undefined ? { redirect_uris: redirectUris } : {}),
+        ...(clientName !== undefined ? { client_name: clientName } : {}),
+        ...(authMethod !== undefined ? { token_endpoint_auth_method: authMethod } : {}),
+        ...(grantTypes !== undefined ? { grant_types: grantTypes } : {}),
+        ...(clientUri !== undefined ? { client_uri: clientUri } : {}),
+        ...(logoUri !== undefined ? { logo_uri: logoUri } : {}),
+    };
+    if (Object.keys(body).length === 0) {
+        throw new Error("oauth_clients_update requires at least one field to update (e.g. --redirect_uris, --client_name)");
+    }
+
+    const clientPath = `${oauthClientsBasePath(ref)}/${encodeURIComponent(id)}`;
+    const mutation = await http.putReleaseMutation(clientPath, body);
+    if (!mutation.ok) {
+        return releaseControlMutationFailure("auth.oauth_clients_update", mutation, {
+            project_ref: ref,
+            client_id: id,
+        });
+    }
+    const updatedSummary = projectOAuthClientSummary(mutation.data);
+    if (!updatedSummary || updatedSummary.client_id !== id) {
+        return releaseControlFailure("auth.oauth_clients_update", "OUTCOME_UNKNOWN", mutation.status, {
+            project_ref: ref,
+            client_id: id,
+        });
+    }
+
+    const readback = await http.get(clientPath, {
+        maxJsonBytes: MAX_OAUTH_CLIENT_READ_BYTES,
+        responseTimeoutMs: AUTH_READ_TIMEOUT_MS,
+    });
+    const verified = readback.ok ? projectOAuthClientSummary(readback.data) : null;
+    const redirectsMatch = redirectUris === undefined
+        || (verified !== null
+            && verified.redirect_uris.length === redirectUris.length
+            && redirectUris.every((uri) => verified.redirect_uris.includes(uri)));
+    const nameMatches = clientName === undefined || verified?.client_name === clientName;
+    const authMethodMatches = authMethod === undefined || verified?.token_endpoint_auth_method === authMethod;
+    if (!verified || verified.client_id !== id || !redirectsMatch || !nameMatches || !authMethodMatches) {
+        return releaseControlFailure("auth.oauth_clients_update", "OUTCOME_UNKNOWN", mutation.status, {
+            project_ref: ref,
+            client_id: id,
+        });
+    }
+
+    return releaseControlSuccess("auth.oauth_clients_update", {
+        project_ref: ref,
+        client: verified,
+    });
+}
+
+async function deleteBusinessOAuthClient(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredRef(args.ref);
+    const id = requiredOAuthClientId(args.client_id);
+    const clientPath = `${oauthClientsBasePath(ref)}/${encodeURIComponent(id)}`;
+
+    const before = await http.get(clientPath, {
+        maxJsonBytes: MAX_OAUTH_CLIENT_READ_BYTES,
+        responseTimeoutMs: AUTH_READ_TIMEOUT_MS,
+    });
+    if (!before.ok) {
+        return releaseControlFailure(
+            "auth.oauth_clients_delete",
+            before.responseReadError ? "INVALID_RESPONSE" : "HTTP_ERROR",
+            before.transportError ? null : before.status,
+            { project_ref: ref, client_id: id },
+        );
+    }
+    const existing = projectOAuthClientSummary(before.data);
+    if (!existing || existing.client_id !== id) {
+        return releaseControlFailure("auth.oauth_clients_delete", "INVALID_RESPONSE", before.status, {
+            project_ref: ref,
+            client_id: id,
+        });
+    }
+    if (existing.client_name === RELEASE_CANARY_CLIENT_NAME) {
+        throw new Error(
+            `'${RELEASE_CANARY_CLIENT_NAME}' is managed by 'supacloud oauth_clients delete'`,
+        );
+    }
+
+    const mutation = await http.deleteReleaseMutation(clientPath);
+    if (!mutation.ok || ![200, 204].includes(mutation.status)) {
+        return releaseControlMutationFailure("auth.oauth_clients_delete", mutation, {
+            project_ref: ref,
+            client_id: id,
+        });
+    }
+
+    const after = await http.get(clientPath, {
+        maxJsonBytes: MAX_OAUTH_CLIENT_READ_BYTES,
+        responseTimeoutMs: AUTH_READ_TIMEOUT_MS,
+    });
+    if (after.ok || after.transportError || after.status !== 404) {
+        return releaseControlFailure(
+            "auth.oauth_clients_delete",
+            "OUTCOME_UNKNOWN",
+            after.transportError ? null : after.status,
+            { project_ref: ref, client_id: id },
+        );
+    }
+
+    return releaseControlSuccess("auth.oauth_clients_delete", {
+        project_ref: ref,
+        client_id: id,
+        deleted: true,
+    });
 }
 
 function requiredUserId(candidate: unknown): string {
@@ -426,8 +890,8 @@ export function registerAuthTools(
     const defaultRef = options.projectRef;
     registerTool(server,
         "auth",
-        `Auth & OAuth provider management, controlled user lookup, and login-link generation.
-Actions: list_users, get_user, generate_link, list_providers, get_provider, configure_provider, update_provider, disable_provider, supported_providers, wechat_mini, wechat_open, get_settings, update_settings, get_config, update_config, get_oauth_server, migrate_oauth_server`,
+        `Auth & OAuth provider management, business OAuth 2.1 / OIDC client lifecycle (supacloud auth oauth-clients <list|get|create|update|delete>), controlled user lookup, and login-link generation.
+Actions: list_users, get_user, generate_link, list_providers, get_provider, configure_provider, update_provider, disable_provider, supported_providers, wechat_mini, wechat_open, get_settings, update_settings, get_config, update_config, get_oauth_server, migrate_oauth_server, oauth_clients_list, oauth_clients_get, oauth_clients_create, oauth_clients_update, oauth_clients_delete`,
         {
             action: withDescription(stringEnum([
                 "list_users", "get_user", "generate_link",
@@ -437,6 +901,8 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                 "get_settings", "update_settings",
                 "get_config", "update_config",
                 "get_oauth_server", "migrate_oauth_server",
+                "oauth_clients_list", "oauth_clients_get",
+                "oauth_clients_create", "oauth_clients_update", "oauth_clients_delete",
             ]), "Action to perform"),
             ref: optional(Type.String(), defaultRef ? "Project ref (defaults to linked project)" : "Project ref (required for most actions)"),
             user_id: optional(Type.String(), "[get_user] Exact auth user UUID"),
@@ -448,9 +914,19 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
             email: optional(Type.String(), "[generate_link] User email"),
             redirect_to: optional(Type.String(), "[generate_link] Absolute HTTPS or loopback callback"),
             provider: optional(Type.String(), "[*_provider] Provider name (github, google, wechat, etc.)"),
-            client_id: optional(Type.String(), "[configure/update] OAuth Client ID"),
-            client_secret: optional(Type.String(), "[configure/update] OAuth Client Secret"),
-            redirect_uri: optional(Type.String(), "[configure/update/wechat_open] Redirect URI"),
+            client_id: optional(Type.String(), "[configure/update/oauth_clients_get/oauth_clients_update/oauth_clients_delete] OAuth Client ID"),
+            client_secret: optional(Type.String(), "[configure_provider/update_provider] External OAuth Provider Client Secret"),
+            redirect_uri: optional(Type.String(), "[configure/update/wechat_open/oauth_clients_create/oauth_clients_update] Redirect URI"),
+            redirect_uris: optional(oauthStringListSchema, "[oauth_clients_create/oauth_clients_update] Comma-separated or JSON array of HTTPS / port-bound loopback callback URIs"),
+            client_name: optional(Type.String(), "[oauth_clients_create/oauth_clients_update] Business OAuth client display name"),
+            client_type: optional(stringEnum(OAUTH_CLIENT_TYPES), "[oauth_clients_create] OAuth client type: public (default) or confidential"),
+            token_endpoint_auth_method: optional(
+                stringEnum(OAUTH_TOKEN_AUTH_METHODS),
+                "[oauth_clients_create/oauth_clients_update] none, client_secret_basic, or client_secret_post",
+            ),
+            grant_types: optional(oauthStringListSchema, "[oauth_clients_create/oauth_clients_update] Comma-separated or JSON array of grant types (authorization_code, refresh_token)"),
+            client_uri: optional(Type.String(), "[oauth_clients_create/oauth_clients_update] Client homepage URI"),
+            logo_uri: optional(Type.String(), "[oauth_clients_create/oauth_clients_update] Client logo URI"),
             url: optional(Type.String(), "[configure] Custom OAuth URL"),
             app_id: optional(Type.String(), "[wechat_*] WeChat App ID"),
             app_secret: optional(Type.String(), "[wechat_*] WeChat App Secret"),
@@ -479,11 +955,22 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                     return getOAuthServer(http, requiredRef(ref));
                 case "migrate_oauth_server":
                     return migrateOAuthServer(http, args);
-                case "list_providers":
+                case "oauth_clients_list":
+                    return listBusinessOAuthClients(http, args);
+                case "oauth_clients_get":
+                    return getBusinessOAuthClient(http, args);
+                case "oauth_clients_create":
+                    return createBusinessOAuthClient(http, args);
+                case "oauth_clients_update":
+                    return updateBusinessOAuthClient(http, args);
+                case "oauth_clients_delete":
+                    return deleteBusinessOAuthClient(http, args);
+                case "list_providers": {
                     need("ref");
                     const lp = await http.get(`/v1/projects/${ref}/auth/providers`);
                     text = lp.ok ? formatProviders(lp.data) : `❌ Failed (${lp.status})`;
                     break;
+                }
                 case "get_provider":
                     need("ref"); if (!provider) throw new Error("'provider' required");
                     text = ok(await http.get(`/v1/projects/${ref}/auth/providers/${provider}`));
@@ -509,7 +996,7 @@ Actions: list_users, get_user, generate_link, list_providers, get_provider, conf
                 }
                 case "disable_provider":
                     need("ref"); if (!provider) throw new Error("'provider' required");
-                    text = (await http.delete(`/v1/projects/${ref}/auth/providers/${provider}`)).ok ? `✅ Provider ${provider} disabled` : `❌ Failed`;
+                    text = (await http.delete(`/v1/projects/${ref}/auth/providers/${provider}`)).ok ? `✅ Provider ${provider} disabled` : "❌ Failed";
                     break;
                 case "supported_providers":
                     text = ok(await http.get("/v1/projects/_/auth/supported-providers"));

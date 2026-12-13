@@ -45,14 +45,6 @@
       "requires": []
     },
     {
-      "name": "Publish supacloud (umbrella) to NPM",
-      "packageDir": "packages/supacloud",
-      "gate": "supacloud_released",
-      "auth": "oidc",
-      "provenance": true,
-      "requires": []
-    },
-    {
       "name": "Publish durable commands to NPM",
       "packageDir": "packages/commands",
       "gate": "commands_released",
@@ -139,6 +131,14 @@
       "auth": "oidc",
       "provenance": true,
       "requires": ["publish_delivery", "publish_compiler", "publish_cli"]
+    },
+    {
+      "name": "Publish supacloud (umbrella) to NPM",
+      "packageDir": "packages/supacloud",
+      "gate": "supacloud_released",
+      "auth": "oidc",
+      "provenance": true,
+      "requires": ["publish_delivery", "publish_compiler", "publish_cli", "publish_admin"]
     },
     {
       "name": "Publish testing utilities to NPM",

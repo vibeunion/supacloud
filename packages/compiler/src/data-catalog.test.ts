@@ -3,9 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
 import { buildSchema } from "graphql";
-import * as ts from "@supacloud/db/typescript";
 import { emitPolicyRls } from "@supacloud/db/source-contracts";
 import { generateDatabaseContracts, parseDatabaseContractsOptions } from "./database-contracts";
 import {

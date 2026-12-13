@@ -2,7 +2,6 @@ import { existsSync, openAsBlob, readFileSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { Type } from "typebox";
 import { decodedSchema, optional, stringEnum, withDescription } from "../schema";
-import type { ToolSchema } from "../schema";
 import type { HttpResult, HttpTransport } from "../transports/http";
 import { registerTool, type ToolServer } from "../tool-server";
 import {
@@ -19,6 +18,11 @@ type StorageAction =
     | "create_bucket"
     | "update_bucket"
     | "delete_bucket"
+    | "config_get"
+    | "config_set"
+    | "config_probe"
+    | "config_adoption_plan"
+    | "config_adopt"
     | "list_files"
     | "upload_base64"
     | "delete_file"
@@ -30,9 +34,16 @@ const MAX_MIME_TYPE_COUNT = 100;
 const MAX_MIME_TYPE_LENGTH = 255;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 36 * 60_000;
 const PROJECT_REF_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const STORAGE_CONFIG_REF_PATTERN = /^[A-Za-z0-9_-]{1,20}$/;
 const BUCKET_ID_PATTERN = new RegExp(`^(?!\\.+$)[A-Za-z0-9._-]{1,${MAX_BUCKET_ID_LENGTH}}$`);
+const PHYSICAL_S3_BUCKET_PATTERN = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+const S3_REGION_PATTERN = /^[a-z0-9-]+$/;
 const MIME_TYPE_PATTERN = /^(?=\S)(?=.*\S$)[^\u0000-\u001f\u007f]+$/;
 const BUCKET_REVISION_PATTERN = /^[0-9]{1,20}$/;
+const STORAGE_CONFIG_REVISION_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const COMBINED_EXPECTED_REVISION_PATTERN = /^(?:absent|[0-9]{1,20}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const ENV_VAR_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
+
 const UPLOAD_ARGUMENTS = new Set([
     "action",
     "ref",
@@ -44,6 +55,28 @@ const UPLOAD_ARGUMENTS = new Set([
     "mime_type",
     "timeout_ms",
 ]);
+
+const STORAGE_CONFIG_WRITE_ARGUMENTS = new Set([
+    "action",
+    "ref",
+    "endpoint",
+    "region",
+    "s3_bucket",
+    "bucket",
+    "prefix",
+    "virtual_hosted_style",
+    "enabled",
+    "access_key_id",
+    "secret_access_key",
+    "session_token",
+    "access_key_id_env",
+    "secret_access_key_env",
+    "session_token_env",
+    "from_env",
+    "expected_revision",
+    "expected_fingerprint",
+]);
+
 const ACTION_ARGUMENTS: Record<StorageAction, ReadonlySet<string>> = {
     status: new Set(["action"]),
     list_buckets: new Set(["action", "ref"]),
@@ -51,6 +84,11 @@ const ACTION_ARGUMENTS: Record<StorageAction, ReadonlySet<string>> = {
     create_bucket: new Set(["action", "ref", "bucket", "public", "file_size_limit", "allowed_mime_types"]),
     update_bucket: new Set(["action", "ref", "bucket", "expected_revision", "public", "file_size_limit", "allowed_mime_types"]),
     delete_bucket: new Set(["action", "ref", "bucket", "expected_revision", "require_empty"]),
+    config_get: new Set(["action", "ref"]),
+    config_set: STORAGE_CONFIG_WRITE_ARGUMENTS,
+    config_probe: new Set(["action", "ref"]),
+    config_adoption_plan: new Set(["action", "ref"]),
+    config_adopt: STORAGE_CONFIG_WRITE_ARGUMENTS,
     list_files: new Set(["action", "ref", "bucket"]),
     upload_base64: new Set(["action", "ref", "bucket", "filename", "base64_content", "mime_type"]),
     delete_file: new Set(["action", "ref", "bucket", "filename"]),
@@ -111,6 +149,14 @@ function requiredProjectRef(args: Record<string, unknown>): string {
     return ref;
 }
 
+function requiredStorageConfigRef(args: Record<string, unknown>): string {
+    const ref = requiredText(args, "ref");
+    if (!STORAGE_CONFIG_REF_PATTERN.test(ref)) {
+        throw new Error("'ref' is invalid for project-scoped S3 storage configuration");
+    }
+    return ref;
+}
+
 function requiredBucketId(args: Record<string, unknown>): string {
     const bucket = requiredText(args, "bucket");
     if (!validBucketId(bucket)) throw new Error("'bucket' is invalid for Storage buckets");
@@ -143,6 +189,13 @@ function storageBucketPath(ref: string, bucket?: string): string {
     return bucket === undefined ? root : `${root}/${encodeURIComponent(bucket)}`;
 }
 
+function storageConfigPath(ref: string, suffix = ""): string {
+    if (!STORAGE_CONFIG_REF_PATTERN.test(ref)) {
+        throw new Error("'ref' is invalid for project-scoped S3 storage configuration");
+    }
+    return `/v1/projects/${encodeURIComponent(ref)}/storage/config${suffix}`;
+}
+
 function bucketRecord(candidate: unknown): Record<string, unknown> | null {
     return candidate && typeof candidate === "object" && !Array.isArray(candidate)
         ? candidate as Record<string, unknown>
@@ -157,6 +210,469 @@ type SafeBucket = {
     allowed_mime_types: string[] | null;
     revision: string | null;
 };
+
+type SafePlatformStorageConfig = {
+    backend: "platform";
+    configured: false;
+};
+
+type SafeS3StorageConfig = {
+    backend: "s3";
+    configured: true;
+    revision: string;
+    endpoint: string;
+    region: string;
+    bucket: string;
+    prefix: string;
+    virtualHostedStyle: boolean;
+    enabled: boolean;
+    credentialsConfigured: true;
+};
+
+type SafeStorageConfigSummary = SafePlatformStorageConfig | SafeS3StorageConfig;
+
+type SafeStorageAdoptionPlan = {
+    buckets: number;
+    objects: number;
+    fingerprint: string;
+};
+
+function safeS3StorageSummary(candidate: unknown): SafeS3StorageConfig | null {
+    const raw = bucketRecord(candidate);
+    if (!raw
+        || raw.backend !== "s3"
+        || raw.configured !== true
+        || typeof raw.revision !== "string"
+        || !STORAGE_CONFIG_REVISION_UUID_PATTERN.test(raw.revision)
+        || typeof raw.endpoint !== "string"
+        || !raw.endpoint
+        || typeof raw.region !== "string"
+        || !S3_REGION_PATTERN.test(raw.region)
+        || typeof raw.bucket !== "string"
+        || !PHYSICAL_S3_BUCKET_PATTERN.test(raw.bucket)
+        || typeof raw.prefix !== "string"
+        || typeof raw.virtualHostedStyle !== "boolean"
+        || typeof raw.enabled !== "boolean"
+        || raw.credentialsConfigured !== true) {
+        return null;
+    }
+    return {
+        backend: "s3",
+        configured: true,
+        revision: raw.revision,
+        endpoint: raw.endpoint,
+        region: raw.region,
+        bucket: raw.bucket,
+        prefix: raw.prefix,
+        virtualHostedStyle: raw.virtualHostedStyle,
+        enabled: raw.enabled,
+        credentialsConfigured: true,
+    };
+}
+
+function safeStorageConfigSummary(candidate: unknown): SafeStorageConfigSummary | null {
+    const raw = bucketRecord(candidate);
+    if (!raw) return null;
+    if (raw.backend === "platform" && raw.configured === false) {
+        return { backend: "platform", configured: false };
+    }
+    return safeS3StorageSummary(candidate);
+}
+
+function safeStorageAdoptionPlan(candidate: unknown): SafeStorageAdoptionPlan | null {
+    const raw = bucketRecord(candidate);
+    if (!raw
+        || typeof raw.buckets !== "number"
+        || !Number.isSafeInteger(raw.buckets)
+        || raw.buckets < 0
+        || typeof raw.objects !== "number"
+        || !Number.isSafeInteger(raw.objects)
+        || raw.objects < 0
+        || typeof raw.fingerprint !== "string"
+        || !raw.fingerprint.trim()) {
+        return null;
+    }
+    return {
+        buckets: raw.buckets,
+        objects: raw.objects,
+        fingerprint: raw.fingerprint,
+    };
+}
+
+function readEnvSecretValue(envNameCandidate: unknown, fieldLabel: string, env: NodeJS.ProcessEnv): string {
+    if (typeof envNameCandidate !== "string" || !ENV_VAR_NAME_PATTERN.test(envNameCandidate.trim())) {
+        throw new Error(`'${fieldLabel}' must be a valid uppercase environment variable name`);
+    }
+    const varName = envNameCandidate.trim();
+    const val = env[varName];
+    if (typeof val !== "string" || !val.trim() || /^\*+$/.test(val.trim())) {
+        throw new Error(`Environment variable '${varName}' required for project S3 credentials is missing or masked`);
+    }
+    return val.trim();
+}
+
+function parseS3ConfigWriteSettings(
+    args: Record<string, unknown>,
+    env: NodeJS.ProcessEnv,
+): {
+    endpoint: string;
+    region: string;
+    bucket: string;
+    prefix: string;
+    normalizedExpectedPrefix: string;
+    virtualHostedStyle: boolean;
+    enabled: boolean;
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+} {
+    const rawEndpoint = requiredText(args, "endpoint");
+    let parsedUrl: URL;
+    try {
+        parsedUrl = new URL(rawEndpoint);
+    } catch {
+        throw new Error("'endpoint' must be an exact HTTP/HTTPS origin URL (e.g. https://s3.us-east-1.amazonaws.com)");
+    }
+    if (!["https:", "http:"].includes(parsedUrl.protocol)
+        || parsedUrl.username
+        || parsedUrl.password
+        || parsedUrl.search
+        || parsedUrl.hash
+        || parsedUrl.pathname !== "/"
+        || rawEndpoint.includes("\\")) {
+        throw new Error("'endpoint' must be an exact origin without path, query, fragment, or credentials");
+    }
+    const region = requiredText(args, "region");
+    if (!S3_REGION_PATTERN.test(region)) {
+        throw new Error("'region' must match ^[a-z0-9-]+$ (lowercase S3 region identifier)");
+    }
+    const rawPhysicalBucket = args.s3_bucket !== undefined ? args.s3_bucket : args.bucket;
+    if (typeof rawPhysicalBucket !== "string" || !rawPhysicalBucket.trim()) {
+        throw new Error("'s3_bucket' (or '--bucket') is required for project S3 storage configuration");
+    }
+    const physicalBucket = rawPhysicalBucket.trim();
+    if (!PHYSICAL_S3_BUCKET_PATTERN.test(physicalBucket)
+        || physicalBucket.includes("..")
+        || /^\d+\.\d+\.\d+\.\d+$/.test(physicalBucket)) {
+        throw new Error("'s3_bucket' must be a valid physical S3 bucket name (3-63 lowercase chars, digits, dots, or hyphens)");
+    }
+    const rawPrefix = args.prefix === undefined ? "" : String(args.prefix);
+    if (rawPrefix.startsWith("/") || rawPrefix.includes("\\")) {
+        throw new Error("'prefix' must be a relative object key prefix without leading '/'");
+    }
+    const trimmedPrefix = rawPrefix.endsWith("/") ? rawPrefix.slice(0, -1) : rawPrefix;
+    if (trimmedPrefix && trimmedPrefix.split("/").some((segment) => !segment || segment === "." || segment === "..")) {
+        throw new Error("'prefix' contains an invalid path segment");
+    }
+    const virtualHostedStyle = args.virtual_hosted_style === true;
+    const enabled = args.enabled === undefined ? true : Boolean(args.enabled);
+
+    let accessKeyId: string | undefined;
+    let secretAccessKey: string | undefined;
+    let sessionToken: string | undefined;
+
+    if (args.access_key_id_env !== undefined) {
+        accessKeyId = readEnvSecretValue(args.access_key_id_env, "access_key_id_env", env);
+    } else if (typeof args.access_key_id === "string" && args.access_key_id.trim()) {
+        accessKeyId = args.access_key_id.trim();
+    } else if (args.from_env === true) {
+        const candidate = env.S3_ACCESS_KEY_ID?.trim() || env.AWS_ACCESS_KEY_ID?.trim();
+        if (candidate) accessKeyId = candidate;
+    }
+
+    if (args.secret_access_key_env !== undefined) {
+        secretAccessKey = readEnvSecretValue(args.secret_access_key_env, "secret_access_key_env", env);
+    } else if (typeof args.secret_access_key === "string" && args.secret_access_key.trim()) {
+        secretAccessKey = args.secret_access_key.trim();
+    } else if (args.from_env === true) {
+        const candidate = env.S3_SECRET_ACCESS_KEY?.trim() || env.AWS_SECRET_ACCESS_KEY?.trim();
+        if (candidate) secretAccessKey = candidate;
+    }
+
+    if (args.session_token_env !== undefined) {
+        sessionToken = readEnvSecretValue(args.session_token_env, "session_token_env", env);
+    } else if (typeof args.session_token === "string" && args.session_token.trim()) {
+        sessionToken = args.session_token.trim();
+    } else if (args.from_env === true) {
+        const candidate = env.S3_SESSION_TOKEN?.trim() || env.AWS_SESSION_TOKEN?.trim();
+        if (candidate) sessionToken = candidate;
+    }
+
+    if (!accessKeyId || /^\*+$/.test(accessKeyId)) {
+        throw new Error("S3 access key ID is required (pass --access_key_id_env <VAR>, --from_env, or --access_key_id)");
+    }
+    if (!secretAccessKey || /^\*+$/.test(secretAccessKey)) {
+        throw new Error("S3 secret access key is required (pass --secret_access_key_env <VAR>, --from_env, or --secret_access_key)");
+    }
+
+    return {
+        endpoint: parsedUrl.origin,
+        region,
+        bucket: physicalBucket,
+        prefix: trimmedPrefix,
+        normalizedExpectedPrefix: trimmedPrefix ? `${trimmedPrefix}/` : "",
+        virtualHostedStyle,
+        enabled,
+        accessKeyId,
+        secretAccessKey,
+        ...(sessionToken ? { sessionToken } : {}),
+    };
+}
+
+function parseExpectedStorageConfigRevision(rawRevision: unknown, action: string): string | null {
+    if (typeof rawRevision !== "string" || !rawRevision.trim()) {
+        throw new Error(`'expected_revision' ('absent' or <uuid>) is required for '${action}'`);
+    }
+    const trimmed = rawRevision.trim();
+    if (trimmed === "absent") return null;
+    if (!STORAGE_CONFIG_REVISION_UUID_PATTERN.test(trimmed)) {
+        throw new Error(`'expected_revision' for '${action}' must be 'absent' or a storage config revision UUID`);
+    }
+    return trimmed;
+}
+
+async function getStorageConfig(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredStorageConfigRef(args);
+    const response = await http.get(storageConfigPath(ref));
+    if (!response.ok) {
+        return releaseControlFailure(
+            "storage.config_get",
+            "HTTP_ERROR",
+            response.transportError ? null : response.status,
+        );
+    }
+    const summary = safeStorageConfigSummary(response.data);
+    if (!summary) {
+        return releaseControlFailure("storage.config_get", "INVALID_RESPONSE", response.status);
+    }
+    return releaseControlSuccess("storage.config_get", {
+        project_ref: ref,
+        config: summary,
+    });
+}
+
+async function setStorageConfig(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+    env: NodeJS.ProcessEnv,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredStorageConfigRef(args);
+    const expectedRevision = parseExpectedStorageConfigRevision(args.expected_revision, "config_set");
+    const parsed = parseS3ConfigWriteSettings(args, env);
+    const requestSettings: Record<string, unknown> = {
+        endpoint: parsed.endpoint,
+        region: parsed.region,
+        bucket: parsed.bucket,
+        prefix: parsed.prefix,
+        virtualHostedStyle: parsed.virtualHostedStyle,
+        enabled: parsed.enabled,
+        accessKeyId: parsed.accessKeyId,
+        secretAccessKey: parsed.secretAccessKey,
+        ...(parsed.sessionToken ? { sessionToken: parsed.sessionToken } : {}),
+    };
+
+    const mutation = await http.putReleaseMutation(storageConfigPath(ref), {
+        settings: requestSettings,
+        expected_revision: expectedRevision,
+    });
+    if (!mutation.ok) {
+        return releaseControlMutationFailure("storage.config_set", mutation, { project_ref: ref });
+    }
+    const updated = safeS3StorageSummary(mutation.data);
+    if (!updated || (expectedRevision !== null && updated.revision === expectedRevision)) {
+        return releaseControlFailure("storage.config_set", "OUTCOME_UNKNOWN", mutation.status, { project_ref: ref });
+    }
+
+    const readback = await http.get(storageConfigPath(ref));
+    const confirmed = readback.ok ? safeS3StorageSummary(readback.data) : null;
+    if (!confirmed
+        || confirmed.revision !== updated.revision
+        || confirmed.endpoint !== parsed.endpoint
+        || confirmed.region !== parsed.region
+        || confirmed.bucket !== parsed.bucket
+        || confirmed.prefix !== parsed.normalizedExpectedPrefix
+        || confirmed.virtualHostedStyle !== parsed.virtualHostedStyle
+        || confirmed.enabled !== parsed.enabled) {
+        return releaseControlFailure(
+            "storage.config_set",
+            "OUTCOME_UNKNOWN",
+            readback.transportError ? null : readback.status,
+            { project_ref: ref },
+        );
+    }
+
+    return releaseControlSuccess("storage.config_set", {
+        project_ref: ref,
+        previous_revision: expectedRevision,
+        new_revision: confirmed.revision,
+        config: confirmed,
+    });
+}
+
+async function probeStorageConfig(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredStorageConfigRef(args);
+    const response = await http.post(storageConfigPath(ref, "/probe"));
+    if (!response.ok) {
+        return releaseControlFailure(
+            "storage.config_probe",
+            "HTTP_ERROR",
+            response.transportError ? null : response.status,
+            { project_ref: ref },
+        );
+    }
+    const raw = bucketRecord(response.data);
+    if (!raw
+        || raw.backend !== "s3"
+        || typeof raw.reachable !== "boolean"
+        || typeof raw.listable !== "boolean"
+        || raw.writable !== "not_tested") {
+        return releaseControlFailure("storage.config_probe", "INVALID_RESPONSE", response.status, { project_ref: ref });
+    }
+    const probe = {
+        backend: "s3" as const,
+        reachable: raw.reachable,
+        listable: raw.listable,
+        writable: "not_tested" as const,
+    };
+    if (!probe.reachable || !probe.listable) {
+        return {
+            isError: true,
+            content: [{
+                type: "text",
+                text: JSON.stringify({
+                    ok: false,
+                    operation: "storage.config_probe",
+                    project_ref: ref,
+                    probe,
+                }, null, 2),
+            }],
+        };
+    }
+    return releaseControlSuccess("storage.config_probe", {
+        project_ref: ref,
+        probe,
+    });
+}
+
+async function getStorageAdoptionPlan(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredStorageConfigRef(args);
+    const response = await http.get(storageConfigPath(ref, "/adoption-plan"));
+    if (!response.ok) {
+        return releaseControlFailure(
+            "storage.config_adoption_plan",
+            "HTTP_ERROR",
+            response.transportError ? null : response.status,
+            { project_ref: ref },
+        );
+    }
+    const plan = safeStorageAdoptionPlan(response.data);
+    if (!plan) {
+        return releaseControlFailure("storage.config_adoption_plan", "INVALID_RESPONSE", response.status, {
+            project_ref: ref,
+        });
+    }
+    return releaseControlSuccess("storage.config_adoption_plan", {
+        project_ref: ref,
+        plan,
+    });
+}
+
+async function adoptStorageConfig(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+    env: NodeJS.ProcessEnv,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredStorageConfigRef(args);
+    if (args.expected_revision !== undefined && args.expected_revision !== "absent") {
+        throw new Error("'config_adopt' only applies to unbound projects (expected_revision must be omitted or 'absent')");
+    }
+    const expectedFingerprint = typeof args.expected_fingerprint === "string" && args.expected_fingerprint.trim()
+        ? args.expected_fingerprint.trim()
+        : undefined;
+    const parsed = parseS3ConfigWriteSettings(args, env);
+
+    if (expectedFingerprint !== undefined) {
+        const prePlanRes = await http.get(storageConfigPath(ref, "/adoption-plan"));
+        if (!prePlanRes.ok) {
+            return releaseControlFailure(
+                "storage.config_adopt",
+                "HTTP_ERROR",
+                prePlanRes.transportError ? null : prePlanRes.status,
+                { project_ref: ref },
+            );
+        }
+        const prePlan = safeStorageAdoptionPlan(prePlanRes.data);
+        if (!prePlan) {
+            return releaseControlFailure("storage.config_adopt", "INVALID_RESPONSE", prePlanRes.status, {
+                project_ref: ref,
+            });
+        }
+        if (prePlan.fingerprint !== expectedFingerprint) {
+            return releaseControlFailure("storage.config_adopt", "MUTATION_NOT_SUCCEEDED", 409, {
+                project_ref: ref,
+                expected_fingerprint: expectedFingerprint,
+                actual_fingerprint: prePlan.fingerprint,
+            });
+        }
+    }
+
+    const requestSettings: Record<string, unknown> = {
+        endpoint: parsed.endpoint,
+        region: parsed.region,
+        bucket: parsed.bucket,
+        prefix: parsed.prefix,
+        virtualHostedStyle: parsed.virtualHostedStyle,
+        enabled: parsed.enabled,
+        accessKeyId: parsed.accessKeyId,
+        secretAccessKey: parsed.secretAccessKey,
+        ...(parsed.sessionToken ? { sessionToken: parsed.sessionToken } : {}),
+    };
+
+    const mutation = await http.postReleaseMutation(storageConfigPath(ref, "/adopt"), {
+        settings: requestSettings,
+        expected_revision: null,
+    });
+    if (!mutation.ok) {
+        return releaseControlMutationFailure("storage.config_adopt", mutation, { project_ref: ref });
+    }
+    const adoptedConfig = safeS3StorageSummary(mutation.data);
+    const adoptedStats = bucketRecord(mutation.data) ? safeStorageAdoptionPlan(bucketRecord(mutation.data)?.adopted) : null;
+    if (!adoptedConfig || !adoptedStats || (expectedFingerprint !== undefined && adoptedStats.fingerprint !== expectedFingerprint)) {
+        return releaseControlFailure("storage.config_adopt", "OUTCOME_UNKNOWN", mutation.status, { project_ref: ref });
+    }
+
+    const readback = await http.get(storageConfigPath(ref));
+    const confirmed = readback.ok ? safeS3StorageSummary(readback.data) : null;
+    if (!confirmed
+        || confirmed.revision !== adoptedConfig.revision
+        || confirmed.endpoint !== parsed.endpoint
+        || confirmed.region !== parsed.region
+        || confirmed.bucket !== parsed.bucket
+        || confirmed.prefix !== parsed.normalizedExpectedPrefix) {
+        return releaseControlFailure(
+            "storage.config_adopt",
+            "OUTCOME_UNKNOWN",
+            readback.transportError ? null : readback.status,
+            { project_ref: ref },
+        );
+    }
+
+    return releaseControlSuccess("storage.config_adopt", {
+        project_ref: ref,
+        new_revision: confirmed.revision,
+        config: confirmed,
+        adopted: adoptedStats,
+    });
+}
 
 function isFileSizeLimit(candidate: unknown): candidate is number | null {
     return candidate === null
@@ -510,24 +1026,40 @@ function executeBucketAction(
 export function registerStorageTools(
     server: ToolServer,
     http: HttpTransport,
-    options: { projectRef?: string } = {},
+    options: { projectRef?: string; env?: NodeJS.ProcessEnv } = {},
 ): void {
     const defaultRef = options.projectRef;
+    const envSource = options.env ?? process.env;
     registerTool(server,
         "storage",
-        `S3/MinIO storage management.
-Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_bucket, list_files, upload_base64, delete_file, upload, upload_file`,
+        `S3/MinIO storage bucket & project-scoped S3 backend management.
+Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_bucket, config_get, config_set, config_probe, config_adoption_plan, config_adopt, list_files, upload_base64, delete_file, upload, upload_file`,
         {
             action: withDescription(stringEnum([
                 "status", "list_buckets", "get_bucket", "create_bucket", "update_bucket", "delete_bucket",
+                "config_get", "config_set", "config_probe", "config_adoption_plan", "config_adopt",
                 "list_files", "upload_base64", "delete_file", "upload", "upload_file",
             ]), "Action"),
-            ref: optional(Type.String({ pattern: PROJECT_REF_PATTERN.source }), "[list_buckets/get_bucket/create_bucket/update_bucket/delete_bucket/list_files/upload_base64/delete_file/upload/upload_file] Project ref"),
-            bucket: optional(Type.String({ pattern: BUCKET_ID_PATTERN.source }), "[get_bucket/create_bucket/update_bucket/delete_bucket/list_files/upload_base64/delete_file/upload/upload_file] Bucket name or ID"),
+            ref: optional(Type.String({ pattern: PROJECT_REF_PATTERN.source }), "[*] Project ref"),
+            bucket: optional(Type.String({ pattern: BUCKET_ID_PATTERN.source }), "[get_bucket/create_bucket/update_bucket/delete_bucket/config_set/config_adopt/list_files/upload_base64/delete_file/upload/upload_file] Logical bucket ID or physical S3 bucket name"),
+            s3_bucket: optional(Type.String({ pattern: PHYSICAL_S3_BUCKET_PATTERN.source }), "[config_set/config_adopt] Physical S3 bucket name"),
+            endpoint: optional(Type.String(), "[config_set/config_adopt] Exact S3 HTTP/HTTPS origin URL (must match operator-allowed S3 origins)"),
+            region: optional(Type.String({ pattern: S3_REGION_PATTERN.source }), "[config_set/config_adopt] Lowercase S3 region identifier"),
+            prefix: optional(Type.String(), "[config_set/config_adopt] Optional S3 key prefix for project isolation"),
+            virtual_hosted_style: optional(Type.Boolean(), "[config_set/config_adopt] Use virtual-hosted-style S3 addressing (default: false)"),
+            enabled: optional(Type.Boolean(), "[config_set/config_adopt] Enable project-scoped S3 routing (default: true)"),
+            from_env: optional(Type.Boolean(), "[config_set/config_adopt] Read S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY (or AWS_*) from process environment"),
+            access_key_id_env: optional(Type.String({ pattern: ENV_VAR_NAME_PATTERN.source }), "[config_set/config_adopt] Environment variable holding S3 access key ID"),
+            secret_access_key_env: optional(Type.String({ pattern: ENV_VAR_NAME_PATTERN.source }), "[config_set/config_adopt] Environment variable holding S3 secret access key"),
+            session_token_env: optional(Type.String({ pattern: ENV_VAR_NAME_PATTERN.source }), "[config_set/config_adopt] Environment variable holding optional S3 session token"),
+            access_key_id: optional(Type.String(), "[config_set/config_adopt] S3 access key ID (prefer --access_key_id_env or --from_env)"),
+            secret_access_key: optional(Type.String(), "[config_set/config_adopt] S3 secret access key (prefer --secret_access_key_env or --from_env)"),
+            session_token: optional(Type.String(), "[config_set/config_adopt] Optional S3 session token"),
+            expected_fingerprint: optional(Type.String(), "[config_adopt] Optional adoption-plan fingerprint CAS guard"),
             public: optional(Type.Boolean(), "[create_bucket/update_bucket] Public bucket access"),
             file_size_limit: withDescription(fileSizeLimitSchema, "[create_bucket/update_bucket] Positive safe-integer per-file size limit in bytes"),
             allowed_mime_types: withDescription(allowedMimeTypesSchema, "[create_bucket/update_bucket] MIME types as a comma-separated or JSON array"),
-            expected_revision: optional(Type.String({ pattern: BUCKET_REVISION_PATTERN.source }), "[update_bucket/delete_bucket] Exact revision from list_buckets/get_bucket"),
+            expected_revision: optional(Type.String({ pattern: COMBINED_EXPECTED_REVISION_PATTERN.source }), "[update_bucket/delete_bucket/config_set/config_adopt] Exact revision from readback ('absent' or UUID for config_set)"),
             require_empty: optional(Type.Boolean(), "[delete_bucket] Must be true; deletion never empties a bucket"),
             filename: optional(Type.String(), "[upload_base64/delete_file/upload/upload_file] File name/path"),
             base64_content: optional(Type.String(), "[upload_base64] Base64 encoded content"),
@@ -546,6 +1078,12 @@ Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_
             const bucketAction = executeBucketAction(action, http, args);
             const bucketActionResponse = bucketAction ? await bucketAction : null;
             if (bucketActionResponse) return bucketActionResponse;
+
+            if (action === "config_get") return getStorageConfig(http, args);
+            if (action === "config_set") return setStorageConfig(http, args, envSource);
+            if (action === "config_probe") return probeStorageConfig(http, args);
+            if (action === "config_adoption_plan") return getStorageAdoptionPlan(http, args);
+            if (action === "config_adopt") return adoptStorageConfig(http, args, envSource);
 
             let text: string;
             switch (action) {

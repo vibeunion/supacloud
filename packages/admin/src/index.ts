@@ -146,6 +146,14 @@ EXAMPLES
   supacloud-admin project runtime_snapshot --ref abc123
   supacloud-admin project service_control --ref abc123 --service gotrue --service_action stop
   supacloud-admin platform metrics
+  supacloud-admin platform effective_settings
+  supacloud-admin platform set_settings --setting_key management_api_write_rate_limit_max --setting_value 240
+  supacloud-admin platform logs --unit edge_runtime --limit 100
+  supacloud-admin platform service_control --service edge_runtime --service_action restart
+  supacloud-admin platform gc_plan
+  supacloud-admin platform gc_apply --plan_sha256 <sha256>
+  supacloud-admin platform upgrade_trigger --version 0.139.3 --edge_runtime_version 0.139.3
+  supacloud-admin platform db_switchover --cluster pg-meta
   supacloud-admin platform list_logical_backups --ref abc123
   supacloud-admin platform create_logical_backup --ref abc123
   supacloud-admin platform restore_logical_backup --ref abc123 --backup_id BACKUP_ID --expected_sha256 SHA256 --confirmation RESTORE_PROJECT:abc123:BACKUP_ID:SHA256

@@ -113,7 +113,6 @@ type LocalBundleDownloadPromises = [
 
 type LocalBundleDownloads = [LocalUpgradeFile[], LocalUpgradeFile[], LocalUpgradeFile | null];
 
-const RELEASES_API = `https://api.github.com/repos/${RELEASE_REPOSITORY}/releases`;
 const ATTESTATIONS_API = `https://api.github.com/repos/${RELEASE_REPOSITORY}/attestations`;
 const GITHUB_CLI_REPOSITORY = "cli/cli";
 const GH_VERSION = "2.96.0";
@@ -320,25 +319,6 @@ async function downloadHttpsResponse(download: HttpsDownloadRequest): Promise<vo
     const remainingTime = download.deadline - Date.now();
     if (remainingTime <= 0) throw new Error("Release download timed out");
     await requestDownloadResponse(download, remainingTime);
-}
-
-async function downloadDirect(url: string, destination: string, maxBytes: number): Promise<void> {
-    const parsed = new URL(url);
-    assertOfficialDownloadUrl(parsed);
-    const deadline = Date.now() + DOWNLOAD_TIMEOUT_MS;
-    const retryFailures: unknown[] = [];
-    for (let attempt: number = 1; attempt <= 3; attempt += 1) {
-        rmSync(destination, { force: true });
-        try {
-            await downloadHttpsResponse({ url: parsed, destination, maxBytes, redirects: 0, deadline });
-            chmodSync(destination, 0o600);
-            return;
-        } catch (error: unknown) {
-            if (!downloadCanRetry(error)) throw error;
-            retryFailures.push(error);
-        }
-    }
-    throw new AggregateError(retryFailures, `Unable to download ${parsed.hostname}${parsed.pathname}`);
 }
 
 async function downloadGithubReleaseAsset(request: GithubReleaseAssetDownloadRequest): Promise<void> {

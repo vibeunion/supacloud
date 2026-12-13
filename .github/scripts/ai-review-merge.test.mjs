@@ -166,7 +166,10 @@ describe('trusted review workflow', () => {
         assert.match(line, /\bbun install\b[^;&|)\r\n]*\s--frozen-lockfile(?=[\s;)&|]|$)/);
       }
       if (contents === releaseWorkflow) {
-        assert.deepEqual(lockfileGenerationLines, Array.from({ length: 12 }, () =>
+        // Every publish step that rewrites sibling manifests regenerates the
+        // lockfile; the umbrella publish now waits for CLI and admin and adds
+        // one more.
+        assert.deepEqual(lockfileGenerationLines, Array.from({ length: 13 }, () =>
           '          bun install --lockfile-only --registry https://registry.npmjs.org',
         ));
       } else {

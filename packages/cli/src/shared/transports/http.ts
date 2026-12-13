@@ -390,7 +390,7 @@ export class HttpTransport {
     }
 
     private async mutationWithResponseReader<T>(
-        method: "POST" | "PATCH" | "DELETE",
+        method: "POST" | "PUT" | "PATCH" | "DELETE",
         path: string,
         serializedBody: string | undefined,
         responseReader: (response: Response) => Promise<ResponseJsonRead<T>>,
@@ -582,6 +582,22 @@ export class HttpTransport {
         } catch (error: unknown) {
             return transportFailure<T>(error);
         }
+    }
+
+    async putReleaseMutation<T = unknown>(
+        path: string,
+        body?: unknown,
+        options?: HttpReleaseMutationOptions,
+    ): Promise<HttpResult<T>> {
+        const timeoutMs = validatedPostTimeout(options);
+        return this.mutationWithResponseReader(
+            "PUT",
+            path,
+            serializedRequestBody(body),
+            releaseMutationResponseJson<T>,
+            timeoutMs,
+            options?.retryOnRateLimit === true,
+        );
     }
 
     async patchReleaseMutation<T = unknown>(path: string, body?: unknown): Promise<HttpResult<T>> {

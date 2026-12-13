@@ -65,6 +65,10 @@
               "project_ref": {
                 "type": ["string", "null"]
               },
+              "frontend_id": {
+                "type": ["string", "null"],
+                "description": "Per-environment frontend deployment ID override (null disables top-level frontend.id inheritance)."
+              },
               "application_id": {
                 "type": ["string", "null"]
               },
@@ -84,6 +88,19 @@
                 "items": {
                   "type": "string",
                   "pattern": "^[A-Z_][A-Z0-9_]*$"
+                }
+              },
+              "require_secrets": {
+                "type": "boolean",
+                "description": "When true (default for declared secret_names), missing secrets block ship preflight."
+              },
+              "oauth_redirect_uris": {
+                "type": "array",
+                "description": "Expected registered OAuth callback URIs verified during ship preflight.",
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
                 }
               }
             }
@@ -110,13 +127,62 @@
         }
       }
     },
+    "storage": {
+      "type": "object",
+      "description": "Declarative logical Storage bucket desired state converged by ship deploy (create/update only; never deletes omitted buckets).",
+      "additionalProperties": false,
+      "properties": {
+        "buckets": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^(?!\\.+$)[A-Za-z0-9._-]{1,100}$"
+              },
+              "public": {
+                "type": "boolean",
+                "default": false
+              },
+              "fileSizeLimit": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "allowedMimeTypes": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "backend": {
       "type": "object",
-      "description": "Backend source roots for ship/preview discovery. Paths are relative to the project directory and must stay inside it.",
+      "description": "Backend source roots and desired inventory for ship/preview discovery. Paths are relative to the project directory and must stay inside it.",
       "additionalProperties": false,
       "properties": {
         "migrationsRoot": { "type": "string", "minLength": 1 },
         "functionsRoot": { "type": "string", "minLength": 1 },
+        "buildCommand": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional pre-deploy build hook executed in the project root before staging Edge Functions."
+        },
+        "bundlesDir": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional relative directory containing prebuilt <slug>.js Edge Function bundles."
+        },
         "functions": {
           "type": "array",
           "description": "Explicit function inventory. When present, ship/preview use this as the complete desired set instead of directory discovery; an empty array removes all managed functions.",
@@ -129,21 +195,89 @@
               "slug": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" },
               "entrypoint": { "type": "string", "minLength": 1 },
               "verifyJwt": { "type": "boolean" },
+              "verify_jwt": { "type": "boolean" },
+              "framework": {
+                "type": "string",
+                "enum": ["fetch", "elysia", "hono", "sveltekit-function"]
+              },
+              "bytecode": {
+                "type": "string",
+                "enum": ["off", "auto", "required"]
+              },
               "backgroundRoutes": {
                 "type": "array",
                 "description": "Request paths (for example '/kick') that SupaCloud runs in the background task pool instead of holding the caller open.",
                 "maxItems": 128,
                 "items": { "type": "string", "pattern": "^/", "minLength": 1 }
+              },
+              "background_routes": {
+                "type": "array",
+                "maxItems": 128,
+                "items": { "type": "string", "pattern": "^/", "minLength": 1 }
+              },
+              "capabilities": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "secrets": {
+                    "type": "array",
+                    "maxItems": 128,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "outboundHosts": {
+                    "type": "array",
+                    "maxItems": 128,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "outbound_hosts": {
+                    "type": "array",
+                    "maxItems": 128,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "bindings": {
+                    "type": "array",
+                    "maxItems": 128,
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "background": { "type": "boolean" }
+                }
+              },
+              "limits": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "timeoutMs": { "type": "integer", "minimum": 1 },
+                  "timeout_ms": { "type": "integer", "minimum": 1 },
+                  "maxRequestBodyBytes": { "type": "integer", "minimum": 1 },
+                  "max_request_body_bytes": { "type": "integer", "minimum": 1 },
+                  "maxResponseBodyBytes": { "type": "integer", "minimum": 1 },
+                  "max_response_body_bytes": { "type": "integer", "minimum": 1 },
+                  "waitUntilTimeoutMs": { "type": "integer", "minimum": 1 },
+                  "wait_until_timeout_ms": { "type": "integer", "minimum": 1 },
+                  "maxHeapBytes": { "type": "integer", "minimum": 1 },
+                  "max_heap_bytes": { "type": "integer", "minimum": 1 }
+                }
               }
             }
           }
         },
         "preflight": {
           "type": "object",
-          "description": "Opt-out of generic hosted-compatibility checks that do not match the backend's own migration contract.",
+          "description": "Hosted-compatibility preflight policy controls.",
           "additionalProperties": false,
           "properties": {
-            "requireRls": { "type": "boolean", "default": true }
+            "requireRls": { "type": "boolean", "default": true },
+            "requireSecrets": {
+              "type": "boolean",
+              "default": false,
+              "description": "Treat all missing inferred/declared runtime secrets as preflight blockers."
+            },
+            "oauthRedirectUris": {
+              "type": "array",
+              "maxItems": 100,
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Optional OAuth callback URIs that must be registered on the project OAuth server."
+            }
           }
         },
         "schedules": {
