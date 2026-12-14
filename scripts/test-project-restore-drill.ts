@@ -71,6 +71,8 @@ try {
     const { snapshot_id: snapshotId } = JSON.parse(generated.stdout.trim());
     const backup = join(artifacts, kind);
     await command([...docker, "cp", `${producer}:/tmp/drill-fixture/backup`, backup]);
+    // Preserve readability across the host UID → container postgres UID boundary (pgBackRest uses 0700 repos).
+    await command(["chmod", "-R", "a+rX", backup]);
     const runMounts = [
       "--mount", `type=bind,src=${backup},dst=/backup,readonly`,
       "--mount", `type=volume,src=${volume},dst=/drill`,
