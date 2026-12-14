@@ -113,10 +113,21 @@ try {
       "/app/scripts/project-restore-drill.ts", "run", failedId,
       `RESTORE_DRILL:drillfixture:${snapshotId}:${failedId}`,
     ], true);
-    const failed = JSON.parse(failure.stdout.trim());
+    const failedStdout = failure.stdout.trim().split(/?
+/).filter(Boolean).at(-1) ?? "";
+    let failed: Record<string, unknown>;
+    try {
+      failed = JSON.parse(failedStdout) as Record<string, unknown>;
+    } catch (error) {
+      throw new Error(
+        `Corrupt-component drill receipt was not JSON; stderr=${failure.stderr.slice(0, 2000)} stdout=${failure.stdout.slice(0, 2000)}`,
+      );
+    }
     verifyDrillDocument(failed, receiptKey);
     if (failure.code === 0 || failed.status !== "failed" || failed.phase !== "inventory") {
-      throw new Error("Corrupt component was not rejected before restore");
+      throw new Error(
+        `Corrupt component was not rejected before restore; stderr=${failure.stderr.slice(0, 2000)} receipt=${failedStdout.slice(0, 1000)}`,
+      );
     }
     await writeFile(join(backup, "objects/fixture.txt"), "restored-object");
     results.push({

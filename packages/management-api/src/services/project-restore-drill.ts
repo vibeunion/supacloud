@@ -389,13 +389,16 @@ export async function runProjectRestoreDrill(drillId: string, confirmation: stri
     receipt.status = "succeeded"; receipt.phase = "complete";
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    // stderr only — stdout must stay a single receipt JSON for the drill harness parser.
     console.error(`Restore drill failed during ${receipt.phase}: ${detail}`);
     receipt.status = "failed";
     receipt.failure_code = `RESTORE_${receipt.phase.toUpperCase()}_FAILED`;
-    receipt.checks.push({ category: "failure", name: "exception", evidence_sha256: sha256(detail) });
+    receipt.checks.push({
+      category: "failure",
+      name: `exception:${detail.slice(0, 240)}`,
+      evidence_sha256: sha256(detail),
+    });
     receipt.rto_ms = Math.round(performance.now() - started);
-    // Expose the real exception text for CI without changing the failure_code contract.
-    console.log(JSON.stringify({ restore_drill_failure_detail: detail.slice(0, 4000) }));
   } finally {
     await run(["pg_ctl", "-D", join(directory, "pgdata"), "-m", "immediate", "-w", "stop"], databaseEnvironment(snapshot, directory), 10_000).catch(() => {});
     receipt.completed_at = new Date().toISOString();
