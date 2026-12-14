@@ -119,8 +119,8 @@ try {
   });
   snapshot.signature = signDrillDocument(snapshot as unknown as Record<string, unknown>, process.env.SUPACLOUD_SNAPSHOT_SIGNING_KEY!);
   await Bun.write(join(output, "manifest.json"), JSON.stringify(snapshot) + "\n");
-// pgBackRest repo dirs default to 0700; after docker cp the consumer postgres UID must still traverse them on GHA.
-await command(["chmod", "-R", "a+rX", output]);
+  // pgBackRest repo dirs default to 0700; after docker cp the consumer postgres UID must still traverse them on GHA.
+  await command(["chmod", "-R", "a+rX", output]);
   console.log(JSON.stringify({ snapshot_id: snapshotId, method: kind, files: files.length }));
 } finally {
   await command(["pg_ctl", "-D", source, "-m", "immediate", "-w", "stop"]).catch(() => {});
