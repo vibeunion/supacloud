@@ -46,7 +46,15 @@ try {
     INSERT INTO restore_marker VALUES ('${snapshotId}', '${point}');
     CREATE TABLE recovery_noise (id integer);
   `);
-  const database: RestoreSnapshot["database"] = { kind: kind as "logical-full" | "pgbackrest", name: "project_fixture", admin_role: "postgres", major: 18 };
+  const versionText = await command(["postgres", "--version"]);
+  const majorMatch = versionText.match(/\b(\d+)\.\d+/);
+  if (!majorMatch) throw new Error(`Unable to parse PostgreSQL major version from: ${versionText}`);
+  const database: RestoreSnapshot["database"] = {
+    kind: kind as "logical-full" | "pgbackrest",
+    name: "project_fixture",
+    admin_role: "postgres",
+    major: Number(majorMatch[1]),
+  };
   if (kind === "logical-full") {
     await command(["pg_dumpall", "--roles-only", "-f", join(output, "database/globals.sql")]);
     await command(["pg_dump", "--format=custom", "-d", "project_fixture", "-f", join(output, "database/database.dump")]);
