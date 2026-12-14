@@ -82,17 +82,24 @@ async function verifyFile(root: string, entry: RestoreFile): Promise<void> {
   const file = await open(join(root, entry.path), constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const before = await file.stat();
-    if (!before.isFile() || before.nlink !== 1 || before.size !== entry.bytes) throw new Error("Snapshot file identity mismatch");
+    if (!before.isFile() || before.nlink !== 1 || before.size !== entry.bytes) {
+      throw new Error(
+        `Snapshot file identity mismatch path=${entry.path} isFile=${before.isFile()} nlink=${before.nlink} size=${before.size} expectedBytes=${entry.bytes}`,
+      );
+    }
     const hash = createHash("sha256");
     const buffer = Buffer.alloc(1024 * 1024);
     for (let offset = 0; offset < before.size;) {
       const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, before.size - offset), offset);
-      if (!bytesRead) throw new Error("Snapshot file was truncated");
+      if (!bytesRead) throw new Error(`Snapshot file was truncated path=${entry.path}`);
       hash.update(buffer.subarray(0, bytesRead)); offset += bytesRead;
     }
     const after = await file.stat();
-    if (hash.digest("hex") !== entry.sha256 || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
-      throw new Error("Snapshot file digest mismatch");
+    const digest = hash.digest("hex");
+    if (digest !== entry.sha256 || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
+      throw new Error(
+        `Snapshot file digest mismatch path=${entry.path} digestMatch=${digest === entry.sha256} mtimeMatch=${before.mtimeMs === after.mtimeMs} ctimeMatch=${before.ctimeMs === after.ctimeMs}`,
+      );
     }
   } finally { await file.close(); }
 }
@@ -104,8 +111,14 @@ export async function verifyRestoreInventory(root: string, snapshot: RestoreSnap
     if (!metadata.isDirectory()) throw new Error("Snapshot component must be a directory");
     actual.push(...(await inventoryPaths(join(root, component))).map((path) => `${component}/${path}`));
   }
-  if (stableStringify(actual.sort()) !== stableStringify(snapshot.files.map((entry) => entry.path).sort())) {
-    throw new Error("Snapshot inventory is incomplete");
+  const expected = snapshot.files.map((entry) => entry.path).sort();
+  actual.sort();
+  if (stableStringify(actual) !== stableStringify(expected)) {
+    const missing = expected.filter((path) => !actual.includes(path));
+    const extra = actual.filter((path) => !expected.includes(path));
+    throw new Error(
+      `Snapshot inventory is incomplete; missing=${JSON.stringify(missing.slice(0, 30))} extra=${JSON.stringify(extra.slice(0, 30))} actual=${actual.length} expected=${expected.length}`,
+    );
   }
   for (const entry of snapshot.files) await verifyFile(root, entry);
 }
@@ -374,9 +387,15 @@ export async function runProjectRestoreDrill(drillId: string, confirmation: stri
     receipt.rto_ms = Math.round(performance.now() - started);
     if (receipt.rpo_ms > snapshot.max_rpo_ms || receipt.rto_ms > snapshot.max_rto_ms) throw new Error("Restore budget exceeded");
     receipt.status = "succeeded"; receipt.phase = "complete";
-  } catch {
-    receipt.status = "failed"; receipt.failure_code = `RESTORE_${receipt.phase.toUpperCase()}_FAILED`;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error(`Restore drill failed during ${receipt.phase}: ${detail}`);
+    receipt.status = "failed";
+    receipt.failure_code = `RESTORE_${receipt.phase.toUpperCase()}_FAILED`;
+    receipt.checks.push({ category: "failure", name: "exception", evidence_sha256: sha256(detail) });
     receipt.rto_ms = Math.round(performance.now() - started);
+    // Expose the real exception text for CI without changing the failure_code contract.
+    console.log(JSON.stringify({ restore_drill_failure_detail: detail.slice(0, 4000) }));
   } finally {
     await run(["pg_ctl", "-D", join(directory, "pgdata"), "-m", "immediate", "-w", "stop"], databaseEnvironment(snapshot, directory), 10_000).catch(() => {});
     receipt.completed_at = new Date().toISOString();
