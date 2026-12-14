@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.45.0...edge-runtime-v0.45.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **edge-runtime:** trust internal Supabase egress origin ([#3129](https://github.com/vibeunion/supacloud/issues/3129)) ([453cdb2](https://github.com/vibeunion/supacloud/commit/453cdb281b6c431f97e3ccff70b78ff551fb8839))
+
 ## [0.45.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.44.1...edge-runtime-v0.45.0) (2026-12-13)
 
 
