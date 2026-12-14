@@ -113,8 +113,7 @@ try {
       "/app/scripts/project-restore-drill.ts", "run", failedId,
       `RESTORE_DRILL:drillfixture:${snapshotId}:${failedId}`,
     ], true);
-    const failedStdout = failure.stdout.trim().split(/?
-/).filter(Boolean).at(-1) ?? "";
+    const failedStdout = failure.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? "";
     let failed: Record<string, unknown>;
     try {
       failed = JSON.parse(failedStdout) as Record<string, unknown>;
