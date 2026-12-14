@@ -55,6 +55,12 @@ jobs:
           # so tsc typechecks that package's sources against its own dependencies.
           (cd ../db-zenstack && bun install --force --frozen-lockfile && bun run build)
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the Realtime core
+        working-directory: packages/supacloud-lite
+        run: bun run build:realtime-core
+
       - name: Run the complete Lite suite
         working-directory: packages/supacloud-lite
         run: bun run check
@@ -106,6 +112,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           bun run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the Realtime core
+        working-directory: packages/supacloud-lite
+        run: bun run build:realtime-core
 
       - name: Run the complete Lite suite on Windows
         shell: pwsh

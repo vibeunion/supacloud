@@ -371,7 +371,8 @@ export async function restoreGitWorkspaceTree(
   const tempIndex = join(tempDir, 'index')
   try {
     runGit(projectDir, ['read-tree', gitTreeSha], { GIT_INDEX_FILE: tempIndex })
-    runGit(projectDir, ['checkout-index', '-a', '-f'], { GIT_INDEX_FILE: tempIndex })
+    // Keep stored blob bytes. Windows runners often set core.autocrlf=true, which would rewrite LF to CRLF.
+    runGit(projectDir, ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'checkout-index', '-a', '-f'], { GIT_INDEX_FILE: tempIndex })
   } finally {
     await rm(tempDir, { recursive: true, force: true })
   }
