@@ -128,7 +128,8 @@ export async function runDeepGovernanceChecks(input: {
       } catch {
         // Policy projection syntax errors are reported by source-contracts / catalog compilation.
       }
-      const sqlDirs = ["migrations", "supabase/migrations", "db/policies"];
+      const sqlDirs = ["migrations", "supabase/migrations", "db/migrations", "db/migration-candidates", "db/policies"];
+      const hasSqlDir = sqlDirs.some((relDir) => existsSync(join(projectRoot, relDir)));
       const migrationChunks: string[] = [];
       for (const relDir of sqlDirs) {
         const sqlFiles = await collectDirectoryFiles(join(projectRoot, relDir), relDir, serverSkipDirs, /\.sql$/i);
@@ -138,7 +139,7 @@ export async function runDeepGovernanceChecks(input: {
       diagnostics.push(...lintRlsIndexes({
         file: relZmodel,
         zmodelText,
-        ...(projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
+        ...(hasSqlDir && projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
         ...(combinedMigrationSql ? { indexSql: combinedMigrationSql, policySql: combinedMigrationSql } : {}),
       }));
     } catch {

@@ -4,6 +4,7 @@ import { join, relative, resolve } from "node:path";
 import {
     compileDataCatalog,
     emitCatalogGrants,
+    extractPredicateColumnsFromRlsExpr,
     generateModelSchemasFromCatalog,
     generateTypedCommandTxFromCatalog,
     type DataCatalogDocument,
@@ -453,6 +454,36 @@ export function statementTargetsQualifiedTable(stmt: string, qualifiedTarget: st
     return aclRe.test(stmt);
 }
 
+function extractUsingExprFromPolicyStmt(stmt: string): string | undefined {
+    if (!/^\s*CREATE\s+POLICY\b/i.test(stmt)) return undefined;
+    const match = /\bUSING\s*\(/i.exec(stmt);
+    if (!match) return undefined;
+    const openIdx = match.index + match[0].length - 1;
+    let depth = 0;
+    let quote: "'" | '"' | undefined;
+    for (let i = openIdx; i < stmt.length; i += 1) {
+        const ch = stmt[i]!;
+        if (quote) {
+            if (ch === quote && stmt[i + 1] === quote) {
+                i += 1;
+                continue;
+            }
+            if (ch === quote) quote = undefined;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            continue;
+        }
+        if (ch === "(") depth += 1;
+        else if (ch === ")") {
+            depth -= 1;
+            if (depth === 0) return stmt.slice(openIdx + 1, i).trim();
+        }
+    }
+    return undefined;
+}
+
 export function buildMigrationCandidateSql(
     model: CatalogModel,
     grantsStatements: readonly string[],
@@ -461,6 +492,7 @@ export function buildMigrationCandidateSql(
     options?: {
         readonly foreignKeys?: readonly ModelForeignKeySpec[];
         readonly storageBucket?: string;
+        readonly emitRlsIndexes?: boolean;
     },
 ): string {
     const schema = model.schema || "public";
@@ -497,6 +529,38 @@ export function buildMigrationCandidateSql(
     const hasForceRls = scopedGrants.some((stmt) => /\bforce\s+row\s+level\s+security\b/i.test(stmt));
     const hasTenantCol = scalarFields.some((f) => f.column === "tenant_id");
 
+    const indexLines: string[] = [];
+    const alreadyIndexed = new Set<string>();
+    for (const field of scalarFields) {
+        const isSinglePk = compoundIdColumns.length === 0
+            && (field.id || (model.identity === "none" && field.name === "id"));
+        if (isSinglePk || field.unique) {
+            alreadyIndexed.add(field.column.toLowerCase());
+        }
+    }
+    if (compoundIdColumns.length > 0) {
+        alreadyIndexed.add(compoundIdColumns[0]!.toLowerCase());
+    }
+    if (hasTenantCol) {
+        alreadyIndexed.add("tenant_id");
+        indexLines.push(`create index if not exists "idx_${table}_tenant_id" on ${qualifiedTarget} ("tenant_id");`);
+    }
+    if (options?.emitRlsIndexes) {
+        const knownCols = new Set(scalarFields.map((f) => f.column.toLowerCase()));
+        const colCasing = new Map(scalarFields.map((f) => [f.column.toLowerCase(), f.column]));
+        for (const stmt of scopedGrants) {
+            const usingExpr = extractUsingExprFromPolicyStmt(stmt);
+            if (!usingExpr) continue;
+            for (const col of extractPredicateColumnsFromRlsExpr(usingExpr, table, knownCols)) {
+                const lower = col.toLowerCase();
+                if (alreadyIndexed.has(lower)) continue;
+                alreadyIndexed.add(lower);
+                const actualCol = colCasing.get(lower) ?? col;
+                indexLines.push(`create index if not exists "idx_${table}_${actualCol}" on ${qualifiedTarget} ("${actualCol}");`);
+            }
+        }
+    }
+
     const headerLines: string[] = [
         `-- REVIEW REQUIRED: verify DDL and RLS policies, then move into supabase/migrations/ before applying.`,
         `-- Derived from ZenStack model ${model.name} (${schema}.${table}).`,
@@ -506,8 +570,8 @@ export function buildMigrationCandidateSql(
         `);`,
         "",
     ];
-    if (hasTenantCol) {
-        headerLines.push(`create index if not exists "idx_${table}_tenant_id" on ${qualifiedTarget} ("tenant_id");`, "");
+    if (indexLines.length > 0) {
+        headerLines.push(...indexLines, "");
     }
     if (!hasEnableRls) headerLines.push(`alter table ${qualifiedTarget} enable row level security;`);
     if (!hasForceRls) headerLines.push(`alter table ${qualifiedTarget} force row level security;`);
@@ -1781,6 +1845,7 @@ export async function buildSliceScaffold(input: SliceGeneratorInput): Promise<Sl
             content: buildMigrationCandidateSql(modelDef, grants.statements, compoundIdFields, enumValues, {
                 foreignKeys,
                 ...(storageBucket ? { storageBucket } : {}),
+                emitRlsIndexes: true,
             }),
         },
     ];
