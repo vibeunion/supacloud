@@ -170,6 +170,8 @@ jobs:
       - name: Install the Linux arm64 cross linker
         if: runner.os == 'Linux'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.list.save
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -type f -iname '*microsoft*' -delete 2>/dev/null || true
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
       - name: Prepare workspace dependencies

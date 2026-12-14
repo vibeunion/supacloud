@@ -16,7 +16,13 @@ async function command(args: string[], allowFailure = false) {
     const [code, stdout, stderr] = await Promise.all([
       child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
     ]);
-    if (code !== 0 && !allowFailure) throw new Error(`Local drill test command failed (${args[0]}): ${stderr.slice(-2000)}`);
+    if (code !== 0 && !allowFailure) {
+      throw new Error(
+        `Local drill test command failed (${args[0]} exit ${code}): ${args.join(" ").slice(0, 400)}
+stderr: ${stderr.slice(-2000)}
+stdout: ${stdout.slice(-2000)}`,
+      );
+    }
     return { code, stdout, stderr };
   } finally { clearTimeout(timer); }
 }
@@ -39,7 +45,7 @@ const secrets = [
   "--env", `SUPACLOUD_DRILL_RECEIPT_KEY=${receiptKey}`,
 ];
 const mounts = [
-  "--mount", `type=bind,src=${binary},dst=/usr/local/bin/bun,readonly`,
+  ...(process.env["SUPACLOUD_DRILL_USE_HOST_BUN"] === "0" ? [] : ["--mount", `type=bind,src=${binary},dst=/usr/local/bin/bun,readonly`]),
   "--mount", `type=bind,src=${repository},dst=/app,readonly`,
   ...(dependencyDirectory !== dependencyLink
     ? ["--mount", `type=bind,src=${dependencyDirectory},dst=${dependencyDirectory},readonly`] : []),
