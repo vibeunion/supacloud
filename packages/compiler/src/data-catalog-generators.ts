@@ -12,7 +12,10 @@ export interface GenerateGraphqlSdlOptions {
 
 export interface EmitCatalogGrantsOptions {
   role?: string;
+  roles?: readonly string[];
+  includeAnon?: boolean;
   forceRls?: boolean;
+  customPoliciesSql?: Readonly<Record<string, string>>;
 }
 
 export interface ModelEquivalenceFieldMismatch {
@@ -420,10 +423,18 @@ export async function emitCatalogGrants(
   options: EmitCatalogGrantsOptions = {},
 ): Promise<EmittedPolicyRls> {
   const { emitPolicyRls } = await import("@supacloud/db/source-contracts");
+  const primaryRole = options.role ?? "authenticated";
+  const roles = options.roles
+    ? options.roles
+    : options.includeAnon && primaryRole !== "anon"
+      ? ["anon", primaryRole]
+      : undefined;
   return emitPolicyRls(source, {
-    role: options.role ?? "authenticated",
+    role: primaryRole,
+    ...(roles !== undefined ? { roles } : {}),
     grants: true,
     forceRls: options.forceRls ?? false,
+    ...(options.customPoliciesSql !== undefined ? { customPoliciesSql: options.customPoliciesSql } : {}),
   });
 }
 

@@ -114,9 +114,32 @@ export async function runDeepGovernanceChecks(input: {
     try {
       zmodelText = await readFile(zmodelPath, "utf8");
       const relZmodel = relative(projectRoot, zmodelPath).replaceAll("\\", "/") || "schema.zmodel";
+      let projectedPolicies: Array<{
+        readonly schema?: string;
+        readonly table: string;
+        readonly name: string;
+        readonly usingExpr?: string;
+        readonly checkExpr?: string;
+      }> = [];
+      try {
+        const { emitPolicyRls } = await import("@supacloud/db/source-contracts");
+        const emitted = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
+        projectedPolicies = [...emitted.policies];
+      } catch {
+        // Policy projection syntax errors are reported by source-contracts / catalog compilation.
+      }
+      const sqlDirs = ["migrations", "supabase/migrations", "db/policies"];
+      const migrationChunks: string[] = [];
+      for (const relDir of sqlDirs) {
+        const sqlFiles = await collectDirectoryFiles(join(projectRoot, relDir), relDir, serverSkipDirs, /\.sql$/i);
+        for (const f of sqlFiles) migrationChunks.push(f.content);
+      }
+      const combinedMigrationSql = migrationChunks.join("\n");
       diagnostics.push(...lintRlsIndexes({
         file: relZmodel,
         zmodelText,
+        ...(projectedPolicies.length > 0 ? { policies: projectedPolicies } : {}),
+        ...(combinedMigrationSql ? { indexSql: combinedMigrationSql, policySql: combinedMigrationSql } : {}),
       }));
     } catch {
       // Missing/unreadable zmodel is handled by loadCatalogFromZModel when explicitly configured.

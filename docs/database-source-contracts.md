@@ -102,8 +102,8 @@ The database-contract follow-ups recorded after [#2549](https://github.com/vibeu
 
 - Relation predicates (such as `review.ownerId`) project deterministically to correlated `EXISTS (SELECT 1 FROM ...)` subqueries when explicit `@relation(fields: [...], references: [...])` bindings are present (implicit or to-many relations still fail closed).
 - Unconditional field-level `@deny("read"|"update", true)` projects to PostgreSQL column-level `REVOKE SELECT/UPDATE (...)` statements.
-- `emitPolicyRls` supports opt-in `forceRls` (`FORCE ROW LEVEL SECURITY`) and `grants` emission, and command hosts (`createBunCommandDatabase` / `forIdentity`) support opt-in transaction-local `request.jwt.claims` binding.
-- `reconcilePolicyRls` and `normalizePgPolicyExpr` prove live `pg_policy` (`pg_get_expr`) predicates match the emitted projection.
+- `emitPolicyRls` supports `(SELECT (auth.jwt() ->> '...'))` InitPlan hoisting, `in [...]` predicates, 1-to-many `items?[...]` / `items![...]` `EXISTS` subqueries, multi-role `roles: ["anon", "authenticated"]` NNF specialization, per-table `@@meta("supacloud:rls", "sql")` + `db/policies/<table>.sql` composite policies, opt-in `forceRls` / `grants` emission, and `supacloud-db emit-rls [--write-migration]` AST-diffed forward migration generation via `libpg-query`.
+- `reconcilePolicyRls` and `normalizePgPolicyExpr` prove live `pg_policy` (`pg_get_expr`) predicates match the emitted projection (including `= ANY (ARRAY[...])` enum casts and `(SELECT auth.jwt() AS jwt)` InitPlans).
 - `policyRls: "deferred"` has been removed from the command starter, with projected policies and restrictive upload fences reconciled in its migrations and module manifest.
 
 The generated catalog contains signatures, types and input hashes, not function

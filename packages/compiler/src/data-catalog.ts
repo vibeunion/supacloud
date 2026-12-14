@@ -210,6 +210,10 @@ export interface DataCatalogConfig {
   emitGraphqlSdl?: boolean;
   /** Emit role-scoped GRANT/REVOKE statements into `grants.sql`. */
   emitGrants?: boolean;
+  /** Emit `FORCE ROW LEVEL SECURITY` alongside `ENABLE ROW LEVEL SECURITY`. */
+  forceRls?: boolean;
+  /** Project anonymous-reachable ZModel rules to the `anon` role alongside `authenticated`. */
+  includeAnonPolicies?: boolean;
   /** Prove the generated TypeScript `modelSchema` matches ZModel models, fields, and enums. */
   verifyModelEquivalence?: boolean;
   /** Confirm GraphQL requests apply `db-pre-request` (`public.set_request_context`) and singular `request.jwt.claim.*` GUCs. */
@@ -847,7 +851,7 @@ function relativeZModel(value: string): void {
 export function parseDataCatalogConfig(value: unknown, directory: string): DataCatalogConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) fail("catalog must be an object with schema and restExecution");
   const record = value as Record<string, unknown>;
-  const optionalBoolKeys = new Set(["emitRestTypes", "emitGraphqlSdl", "emitGrants", "verifyModelEquivalence", "dbPreRequestVerified"]);
+  const optionalBoolKeys = new Set(["emitRestTypes", "emitGraphqlSdl", "emitGrants", "forceRls", "includeAnonPolicies", "verifyModelEquivalence", "dbPreRequestVerified"]);
   for (const key of Object.keys(record)) {
     if (key === "schema" || key === "restExecution" || optionalBoolKeys.has(key)) continue;
     const forbidden = FORBIDDEN_CATALOG_KEYS[key];
@@ -873,6 +877,8 @@ export function parseDataCatalogConfig(value: unknown, directory: string): DataC
   const emitRestTypes = readOptionalBool("emitRestTypes");
   const emitGraphqlSdl = readOptionalBool("emitGraphqlSdl");
   const emitGrants = readOptionalBool("emitGrants");
+  const forceRls = readOptionalBool("forceRls");
+  const includeAnonPolicies = readOptionalBool("includeAnonPolicies");
   const verifyModelEquivalence = readOptionalBool("verifyModelEquivalence");
   const dbPreRequestVerified = readOptionalBool("dbPreRequestVerified");
   return {
@@ -881,6 +887,8 @@ export function parseDataCatalogConfig(value: unknown, directory: string): DataC
     ...(emitRestTypes !== undefined ? { emitRestTypes } : {}),
     ...(emitGraphqlSdl !== undefined ? { emitGraphqlSdl } : {}),
     ...(emitGrants !== undefined ? { emitGrants } : {}),
+    ...(forceRls !== undefined ? { forceRls } : {}),
+    ...(includeAnonPolicies !== undefined ? { includeAnonPolicies } : {}),
     ...(verifyModelEquivalence !== undefined ? { verifyModelEquivalence } : {}),
     ...(dbPreRequestVerified !== undefined ? { dbPreRequestVerified } : {}),
   };

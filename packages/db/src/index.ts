@@ -166,3 +166,18 @@ export {
   type PersistedWorkflowStateLike,
   type PgWorkflowQueryExecutor,
 } from "./workflow-store";
+
+export {
+  combinePolicyRls,
+  diffPolicyRlsMigrationsAst,
+  emitPolicyRls,
+  PolicyRlsError,
+  policyRlsDivergence,
+  type ColumnDenyPrivilege,
+  type EmitPolicyRlsOptions,
+  type EmittedPolicyRls,
+  type PolicyRlsMigrationDiff,
+  type PolicySqlCommand,
+  type ProjectedColumnDeny,
+  type ProjectedPolicySpec,
+} from "./policy-rls";

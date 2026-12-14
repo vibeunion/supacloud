@@ -343,10 +343,57 @@ function stripOuterParens(text: string): string {
   return current;
 }
 
+function foldPgArrayQuantifiers(input: string): string {
+  let current = input;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const match = /(?:(=\s*any)|(<>|!=)\s*all)\s*\(\s*array\s*\[/i.exec(current);
+    if (!match) break;
+    const bracketStart = match.index + match[0].length - 1;
+    let depth = 0;
+    let inQuote = false;
+    let bracketEnd = -1;
+    for (let i = bracketStart; i < current.length; i += 1) {
+      const ch = current[i]!;
+      if (inQuote) {
+        if (ch === "'" && current[i + 1] === "'") {
+          i += 1;
+          continue;
+        }
+        if (ch === "'") inQuote = false;
+        continue;
+      }
+      if (ch === "'") {
+        inQuote = true;
+        continue;
+      }
+      if (ch === '[') depth += 1;
+      else if (ch === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          bracketEnd = i;
+          break;
+        }
+      }
+    }
+    if (bracketEnd === -1) break;
+    let closeParen = bracketEnd + 1;
+    while (closeParen < current.length && /\s/.test(current[closeParen]!)) closeParen += 1;
+    if (current[closeParen] !== ')') break;
+    const inner = current.slice(bracketStart + 1, bracketEnd).trim();
+    const replacement = match[1] ? `in (${inner})` : `not in (${inner})`;
+    current = `${current.slice(0, match.index)}${replacement}${current.slice(closeParen + 1)}`;
+    changed = true;
+  }
+  return current;
+}
+
 /**
  * Canonicalizes emitted SQL policy predicates and PostgreSQL `pg_get_expr` output
  * while preserving string literals cleanly so online policy proof can match
- * functionally identical expressions regardless of Postgres pretty-printing.
+ * functionally identical expressions regardless of Postgres pretty-printing,
+ * enum casts, `= ANY (ARRAY[...])` rewrites, or `(SELECT auth.jwt())` InitPlans.
  */
 export function normalizePgPolicyExpr(expr: string): string {
   const parts: string[] = [];
@@ -392,25 +439,18 @@ export function normalizePgPolicyExpr(expr: string): string {
     index += 1;
   }
 
-  let normalized = parts
-    .join('')
-    .replace(/\s*::\s*(?:text|character varying|varchar|bpchar)\b/gi, '')
-    .replace(/\(\s+/g, '(')
-    .replace(/\s+\)/g, ')')
-    .replace(/\s*\.\s*/g, '.')
-    .replace(/\s*->>\s*/g, '->>')
-    .replace(/!=/g, '<>');
+  const joined = parts.join('');
 
-  // Lowercase SQL keywords only outside single-quoted string literals.
+  // Transform SQL syntax & casts strictly outside single-quoted string literals.
   let out = '';
   let pos = 0;
-  while (pos < normalized.length) {
-    if (normalized[pos] === "'") {
+  while (pos < joined.length) {
+    if (joined[pos] === "'") {
       const start = pos;
       pos += 1;
-      while (pos < normalized.length) {
-        if (normalized[pos] === "'") {
-          if (normalized[pos + 1] === "'") {
+      while (pos < joined.length) {
+        if (joined[pos] === "'") {
+          if (joined[pos + 1] === "'") {
             pos += 2;
             continue;
           }
@@ -419,28 +459,139 @@ export function normalizePgPolicyExpr(expr: string): string {
         }
         pos += 1;
       }
-      out += normalized.slice(start, pos);
+      out += joined.slice(start, pos);
     } else {
       const start = pos;
-      while (pos < normalized.length && normalized[pos] !== "'") pos += 1;
-      out += normalized
+      while (pos < joined.length && joined[pos] !== "'") pos += 1;
+      const chunk = joined
         .slice(start, pos)
         .replace(
-          /\b(AND|OR|NOT|IS|NULL|EXISTS|SELECT|FROM|WHERE|AS|TRUE|FALSE)\b/gi,
+          /\s*::\s*(?:character\s+varying|double\s+precision|timestamp\s+with(?:out)?\s+time\s+zone|(?:[a-z_][a-z0-9_]*\s*\.\s*)?(?:"[^"]+"|[a-z_][a-z0-9_]*))(?:\s*\[\s*\])?/gi,
+          '',
+        )
+        .replace(/\(\s+/g, '(')
+        .replace(/\s+\)/g, ')')
+        .replace(/\s*\.\s*/g, '.')
+        .replace(/\s*->>\s*/g, '->>')
+        .replace(/\s*,\s*/g, ', ')
+        .replace(/!=/g, '<>')
+        .replace(
+          /\b(AND|OR|NOT|IS|NULL|EXISTS|SELECT|FROM|WHERE|AS|TRUE|FALSE|IN|ANY|ALL|ARRAY)\b/gi,
           (kw) => kw.toLowerCase(),
         );
+      out += chunk;
     }
   }
 
+  // Fold PostgreSQL `= any (array[...])` / `<> all (array[...])` and `(select auth.jwt() ...)` InitPlans.
+  let folded = foldPgArrayQuantifiers(out.replace(/\s+/g, ' ').trim());
+  folded = folded
+    .replace(/\(\s*select\s+auth\.jwt\(\)(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*\)/g, 'auth.jwt()')
+    .replace(
+      /\(\s*select\s+\(?\s*auth\.jwt\(\)->>('(?:''|[^'])*')\s*\)?(?:\s+as\s+[a-z_][a-z0-9_]*)?\s*\)/g,
+      '(auth.jwt()->>$1)',
+    )
+    .replace(/\bfrom\s+([a-z_][a-z0-9_.]*)\s+as\s+([a-z_][a-z0-9_]*)\b/g, 'from $1 $2');
+
   let prev = '';
-  let simplified = unwrapDoubleParens(out.replace(/\s+/g, ' ').trim());
+  let simplified = unwrapDoubleParens(folded.replace(/\s+/g, ' ').trim());
   while (simplified !== prev) {
     prev = simplified;
     simplified = unwrapDoubleParens(
-      simplified.replace(/(^|[\s(])\(\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*|'[^']*'|[0-9]+)\s*\)/g, '$1$2'),
+      simplified.replace(
+        /(^|[\s(])\(\s*([a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)*|'[^']*'|[0-9]+)\s*\)/g,
+        (full, lead: string, atom: string, offset: number, str: string) => {
+          const before = str.slice(0, offset + lead.length);
+          if (/\bin\s*$/.test(before)) return full;
+          return `${lead}${atom}`;
+        },
+      ),
     );
   }
-  return stripOuterParens(simplified);
+  return flattenAssociativeBoolExpr(stripOuterParens(simplified));
+}
+
+function splitTopLevelBoolOp(expr: string, op: 'and' | 'or'): string[] | undefined {
+  const parts: string[] = [];
+  let depth = 0;
+  let inQuote = false;
+  let start = 0;
+  const needle = ` ${op} `;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]!;
+    if (inQuote) {
+      if (ch === "'" && expr[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      if (ch === "'") inQuote = false;
+      continue;
+    }
+    if (ch === "'") {
+      inQuote = true;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (depth === 0 && expr.startsWith(needle, i)) {
+      parts.push(expr.slice(start, i).trim());
+      start = i + needle.length;
+      i += needle.length - 1;
+    }
+  }
+  if (parts.length === 0) return undefined;
+  parts.push(expr.slice(start).trim());
+  return parts;
+}
+
+function normalizeWhereInsideExists(expr: string): string {
+  const match = /^exists\s*\(\s*select\s+1\s+from\s+([a-z_][a-z0-9_.]*\s+[a-z_][a-z0-9_]*)\s+where\s+([\s\S]+)\)$/.exec(expr);
+  if (!match) return expr;
+  return `exists (select 1 from ${match[1]!} where ${flattenAssociativeBoolExpr(stripOuterParens(match[2]!))})`;
+}
+
+function flattenAssociativeBoolExpr(raw: string): string {
+  const stripped = stripOuterParens(raw);
+  const orParts = splitTopLevelBoolOp(stripped, 'or');
+  if (orParts) {
+    const flattened: string[] = [];
+    for (const part of orParts) {
+      const inner = stripOuterParens(part);
+      const nestedOr = splitTopLevelBoolOp(inner, 'or');
+      if (nestedOr) {
+        for (const sub of splitTopLevelBoolOp(flattenAssociativeBoolExpr(inner), 'or') ?? [flattenAssociativeBoolExpr(inner)]) {
+          flattened.push(sub);
+        }
+      } else {
+        const norm = normalizeWhereInsideExists(flattenAssociativeBoolExpr(inner));
+        flattened.push(`(${norm})`);
+      }
+    }
+    return flattened.join(' or ');
+  }
+  const andParts = splitTopLevelBoolOp(stripped, 'and');
+  if (andParts) {
+    const flattened: string[] = [];
+    for (const part of andParts) {
+      const inner = stripOuterParens(part);
+      const hasTopOr = splitTopLevelBoolOp(inner, 'or') !== undefined;
+      const nestedAnd = !hasTopOr ? splitTopLevelBoolOp(inner, 'and') : undefined;
+      if (nestedAnd) {
+        for (const sub of splitTopLevelBoolOp(flattenAssociativeBoolExpr(inner), 'and') ?? [flattenAssociativeBoolExpr(inner)]) {
+          flattened.push(sub);
+        }
+      } else {
+        const norm = normalizeWhereInsideExists(flattenAssociativeBoolExpr(inner));
+        flattened.push(`(${norm})`);
+      }
+    }
+    return flattened.join(' and ');
+  }
+  if (stripped.startsWith('not ')) {
+    const inner = stripOuterParens(stripped.slice(4));
+    return `not (${flattenAssociativeBoolExpr(inner)})`;
+  }
+  return normalizeWhereInsideExists(stripped);
 }
 
 /**

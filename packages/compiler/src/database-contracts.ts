@@ -208,7 +208,11 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
       generatedGraphqlSdl = generateGraphqlSdlFromCatalog(catalogDocument, { role: gqlRole });
     }
     if (options.catalog.emitGrants) {
-      generatedGrantsSql = (await emitCatalogGrants(catalogSource, { role: options.role })).sql;
+      generatedGrantsSql = (await emitCatalogGrants(catalogSource, {
+        role: options.role,
+        ...(options.catalog.forceRls !== undefined ? { forceRls: options.catalog.forceRls } : {}),
+        ...(options.catalog.includeAnonPolicies !== undefined ? { includeAnon: options.catalog.includeAnonPolicies } : {}),
+      })).sql;
     }
     await addInput(schemaPath);
   }
@@ -219,7 +223,12 @@ export async function generateDatabaseContracts(options: DatabaseContractsOption
     const { emitPolicyRls, policyRlsDivergence, PolicyRlsError } = await import("@supacloud/db/source-contracts");
     await addInput(modelPolicy);
     let emitted;
-    try { emitted = emitPolicyRls(await readFile(modelPolicy, "utf8")); }
+    try {
+      emitted = emitPolicyRls(await readFile(modelPolicy, "utf8"), {
+        ...(options.catalog?.forceRls !== undefined ? { forceRls: options.catalog.forceRls } : {}),
+        ...(options.catalog?.includeAnonPolicies ? { roles: ["anon", "authenticated"] } : {}),
+      });
+    }
     catch (error) {
       if (error instanceof PolicyRlsError) throw new Error(`policy-rls-unsupported: ${error.message}`);
       throw error;
