@@ -310,4 +310,72 @@ export class OrdersController {
         const after = await analyzeVibecodingProject(root);
         expect(after.diagnostics.some((d) => d.code === "VIBECODING_ENV_INDEX_ACCESS")).toBe(false);
     }, 20_000);
+
+    test("auto-fixes SC4101 missing RLS indexes, ZModel RLS AST drift, and supabase/db/modules.ts table ownership", async () => {
+        const root = await mkdtemp(join(tmpdir(), "vibecoding-4new-fixes-"));
+        tempDirs.push(root);
+        await mkdir(join(root, "zenstack"), { recursive: true });
+        await mkdir(join(root, "supabase", "migrations"), { recursive: true });
+        await mkdir(join(root, "supabase", "db"), { recursive: true });
+
+        await writeFile(
+            join(root, "zenstack", "schema.zmodel"),
+            `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+plugin policy {
+  provider = "@zenstackhq/plugin-policy"
+}
+type Auth {
+  id String
+  tenantId String
+  @@auth()
+}
+model Ticket {
+  id String @id
+  tenantId String @map("tenant_id")
+  assigneeId String @map("assignee_id")
+  @@map("tickets")
+  @@allow("read", auth() != null && tenantId == auth().tenantId && assigneeId == auth().id)
+}
+`,
+            "utf8",
+        );
+
+        // Initial migration creates `tickets` with an outdated policy (only tenant_id, missing assignee_id predicate AND missing indexes)
+        await writeFile(
+            join(root, "supabase", "migrations", "20261214000000_init_tickets.sql"),
+            [
+                `CREATE TABLE "public"."tickets" ("id" text PRIMARY KEY, "tenant_id" text NOT NULL, "assignee_id" text NOT NULL);`,
+                `ALTER TABLE "public"."tickets" ENABLE ROW LEVEL SECURITY;`,
+                `ALTER TABLE "public"."tickets" FORCE ROW LEVEL SECURITY;`,
+                `CREATE POLICY "tickets_select" ON "public"."tickets" AS PERMISSIVE FOR SELECT TO "authenticated" USING ((((SELECT auth.jwt()) IS NOT NULL) AND ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')))));`,
+                "",
+            ].join("\n"),
+            "utf8",
+        );
+        await writeFile(
+            join(root, "supabase", "db", "modules.ts"),
+            `import { defineDatabaseModule } from "@supacloud/db";\nexport default [defineDatabaseModule({ name: "core", owns: { tables: [] } })];\n`,
+            "utf8",
+        );
+
+        const before = await analyzeVibecodingProject(root);
+        const repairTypes = before.repairs.map((r) => r.type);
+        expect(repairTypes).toContain("register_table_ownership");
+        expect(repairTypes).toContain("create_rls_index_migration");
+        expect(repairTypes).toContain("sync_policy_rls_migration");
+
+        for (const rep of before.repairs) {
+            const res = await applyVibecodingFix(rep.fix, { rootDir: root, dryRun: false });
+            expect(res.changed).toBe(true);
+        }
+
+        const modulesAfter = await readFile(join(root, "supabase", "db", "modules.ts"), "utf8");
+        expect(modulesAfter).toContain(`"public.tickets"`);
+
+        const after = await analyzeVibecodingProject(root);
+        expect(after.repairs).toEqual([]);
+    }, 20_000);
 });

@@ -1,7 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+    compileDataCatalog,
+    compileOptionsFromConfig,
+    compileProject,
+    emitCatalogGrants,
+    lintRlsIndexes,
+    loadSupacloudConfig,
+    resolveSupacloudConfig,
+} from "@supacloud/compiler";
+import {
+    diffPolicyRlsMigrationsAst,
+    emitPolicyRls,
+} from "@supacloud/db";
+import { syncSliceDbModulesContent } from "./app-slice";
 
 export type VibecodingDiagnosticCategory = "rls" | "migration_drift" | "edge_function" | "contract_drift" | "strict_ts";
 
@@ -33,6 +47,29 @@ export type VibecodingFix =
         type: "fix_env_index_access";
         targetFile: string;
         keys: string[];
+    }
+    | {
+        type: "create_rls_index_migration";
+        targetFile: string;
+        indexes: Array<{ schema: string; table: string; column: string }>;
+        sql: string;
+    }
+    | {
+        type: "sync_policy_rls_migration";
+        targetFile: string;
+        addedPolicies: string[];
+        updatedPolicies: string[];
+        removedPolicies: string[];
+        sql: string;
+    }
+    | {
+        type: "register_table_ownership";
+        targetFile: string;
+        tables: string[];
+    }
+    | {
+        type: "regenerate_stale_contracts";
+        targetFile: string;
     };
 
 export interface VibecodingDiagnostic {
@@ -190,15 +227,18 @@ async function inspectMigrationsAndRls(root: string, diagnostics: VibecodingDiag
         }
     }
 
-    const stamp = migrationTimestamp();
-    let rlsIndex = 0;
+    const baseStamp = BigInt(migrationTimestamp());
+    let stampOffset = 0n;
+    const nextStamp = (): string => {
+        const value = (baseStamp + stampOffset).toString().padStart(14, "0");
+        stampOffset += 1n;
+        return value;
+    };
     for (const [table, originFile] of createdTables.entries()) {
         const rlsOn = hasRlsEnabled(combinedSql, table);
         const policyOn = hasRlsPolicy(combinedSql, table);
         if (!rlsOn || !policyOn) {
-            const suffix = rlsIndex === 0 ? "" : `_${rlsIndex}`;
-            rlsIndex += 1;
-            const targetFile = `supabase/migrations/${stamp}${suffix}_enable_rls_${table}.sql`;
+            const targetFile = `supabase/migrations/${nextStamp()}_enable_rls_${table}.sql`;
             const sqlLines: string[] = [];
             if (!rlsOn) {
                 sqlLines.push(`alter table public.${table} enable row level security;`);
@@ -235,7 +275,7 @@ async function inspectMigrationsAndRls(root: string, diagnostics: VibecodingDiag
     if (existsSync(modulesFile)) {
         const modulesContent = await readFile(modulesFile, "utf8");
         const undeclared = [...createdTables.keys()].filter(
-            (table) => !new RegExp(`['"]${table}['"]`).test(modulesContent),
+            (table) => !new RegExp(`['"](?:public\\.)?${table}['"]`).test(modulesContent),
         );
         if (undeclared.length > 0) {
             diagnostics.push({
@@ -245,7 +285,132 @@ async function inspectMigrationsAndRls(root: string, diagnostics: VibecodingDiag
                 message: `Table(s) ${undeclared.join(", ")} created in migrations are not listed in supabase/db/modules.ts`,
                 file: "supabase/db/modules.ts",
                 suggestion: "Register owned tables in supabase/db/modules.ts so `supacloud lite complete` reconciles their RLS status.",
+                fix: {
+                    type: "register_table_ownership",
+                    targetFile: "supabase/db/modules.ts",
+                    tables: undeclared.map((t) => `public.${t}`),
+                },
             });
+        }
+    }
+
+    const zmodelFile = join(root, "zenstack", "schema.zmodel");
+    if (existsSync(zmodelFile)) {
+        try {
+            const zmodelText = await readFile(zmodelFile, "utf8");
+            const customPoliciesSql: Record<string, string> = {};
+            const policiesDir = join(root, "db", "policies");
+            if (existsSync(policiesDir)) {
+                const pEntries = (await readdir(policiesDir)).filter((n) => n.endsWith(".sql")).sort();
+                for (const pName of pEntries) {
+                    const base = pName.slice(0, -4);
+                    const key = base.includes(".") ? base : `public.${base}`;
+                    customPoliciesSql[key] = await readFile(join(policiesDir, pName), "utf8");
+                }
+            }
+            const projected = emitPolicyRls(zmodelText, {
+                roles: ["anon", "authenticated"],
+                ...(Object.keys(customPoliciesSql).length > 0 ? { customPoliciesSql } : {}),
+            });
+            const existingTableSet = new Set([...createdTables.keys()].map((t) => `public.${t}`));
+
+            // 1) SC4101 missing RLS scan column index autofix on already-migrated tables
+            const existingTablePolicies = projected.policies.filter((p) => existingTableSet.has(`${p.schema}.${p.table}`));
+            if (existingTablePolicies.length > 0) {
+                const indexDiags = lintRlsIndexes({
+                    file: "zenstack/schema.zmodel",
+                    zmodelText,
+                    policies: existingTablePolicies,
+                    indexSql: combinedSql,
+                    policySql: combinedSql,
+                });
+                const missingIndexes: Array<{ schema: string; table: string; column: string }> = [];
+                const seenIdx = new Set<string>();
+                for (const d of indexDiags) {
+                    const evSource = d.evidence?.[0]?.source;
+                    let schema: string | undefined;
+                    let table: string | undefined;
+                    let column: string | undefined;
+                    if (evSource && evSource.split(".").length === 3) {
+                        const parts = evSource.split(".");
+                        schema = parts[0];
+                        table = parts[1];
+                        column = parts[2];
+                    } else {
+                        const msgMatch = /\bon\s+([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s+filters by "([^"]+)"/.exec(d.message);
+                        schema = msgMatch?.[1] ?? "public";
+                        table = msgMatch?.[2];
+                        column = msgMatch?.[3];
+                    }
+                    if (!schema || !table || !column) continue;
+                    const key = `${schema}.${table}.${column}`;
+                    if (seenIdx.has(key)) continue;
+                    seenIdx.add(key);
+                    missingIndexes.push({ schema, table, column });
+                }
+                if (missingIndexes.length > 0) {
+                    const idxSql = `${missingIndexes
+                        .map((item) => `CREATE INDEX IF NOT EXISTS "idx_${item.table}_${item.column}_rls" ON "${item.schema}"."${item.table}" ("${item.column}");`)
+                        .join("\n")}\n`;
+                    diagnostics.push({
+                        category: "rls",
+                        severity: "warning",
+                        code: "VIBECODING_RLS_INDEX_MISSING",
+                        message: `RLS USING predicate column(s) lack supporting index: ${missingIndexes.map((i) => `${i.schema}.${i.table}.${i.column}`).join(", ")}`,
+                        file: "zenstack/schema.zmodel",
+                        suggestion: "Add supporting B-tree indexes on RLS scan columns to prevent sequential scan bottlenecks (SC4101).",
+                        fix: {
+                            type: "create_rls_index_migration",
+                            targetFile: `supabase/migrations/${nextStamp()}_add_rls_indexes.sql`,
+                            indexes: missingIndexes,
+                            sql: idxSql,
+                        },
+                    });
+                }
+            }
+
+            // 2) ZModel -> migration RLS policy AST divergence autofix
+            const catalog = await compileDataCatalog({
+                source: zmodelText,
+                schemaPath: "zenstack/schema.zmodel",
+                restExecution: "postrust",
+            });
+            const activeTables = catalog.models.filter((m) => !m.ignored).map((m) => `${m.schema || "public"}.${m.table}`);
+            const allTablesMigrated = activeTables.length > 0 && activeTables.every((t) => existingTableSet.has(t));
+            if (allTablesMigrated) {
+                const includeAnon = projected.policies.some((p) => p.role === "anon");
+                const grants = await emitCatalogGrants(zmodelText, {
+                    role: "authenticated",
+                    ...(includeAnon ? { includeAnon: true } : {}),
+                    forceRls: true,
+                    ...(Object.keys(customPoliciesSql).length > 0 ? { customPoliciesSql } : {}),
+                });
+                const rlsAstDiff = await diffPolicyRlsMigrationsAst(
+                    grants,
+                    sqlTexts.map((x) => x.sql),
+                    { managedTables: new Set(activeTables) },
+                );
+                if (rlsAstDiff.hasChanges && (rlsAstDiff.addedPolicies.length > 0 || rlsAstDiff.updatedPolicies.length > 0 || rlsAstDiff.removedPolicies.length > 0)) {
+                    diagnostics.push({
+                        category: "rls",
+                        severity: "warning",
+                        code: "VIBECODING_ZMODEL_RLS_DRIFT",
+                        message: `ZModel RLS policies diverged from supabase/migrations/ (added: ${rlsAstDiff.addedPolicies.length}, updated: ${rlsAstDiff.updatedPolicies.length}, removed: ${rlsAstDiff.removedPolicies.length})`,
+                        file: "zenstack/schema.zmodel",
+                        suggestion: "Apply forward RLS delta migration via `supacloud app schema-diff --write` or `supacloud app fix --write`.",
+                        fix: {
+                            type: "sync_policy_rls_migration",
+                            targetFile: `supabase/migrations/${nextStamp()}_sync_rls_policies.sql`,
+                            addedPolicies: [...rlsAstDiff.addedPolicies],
+                            updatedPolicies: [...rlsAstDiff.updatedPolicies],
+                            removedPolicies: [...rlsAstDiff.removedPolicies],
+                            sql: rlsAstDiff.sql,
+                        },
+                    });
+                }
+            }
+        } catch {
+            // ZModel syntax errors are reported by compiler governance checks.
         }
     }
 
@@ -409,6 +574,7 @@ async function inspectStrictTsAndAppDrift(root: string, diagnostics: VibecodingD
 
     // 4. Stale generated/application.ts or generated/slices.ts relative to src/**
     if (maxNonTestSrcMtimeMs > 0) {
+        const hasCompilerConfig = existsSync(join(root, "supacloud.config.ts"));
         for (const rel of ["generated/application.ts", "generated/slices.ts"]) {
             const abs = join(root, rel);
             if (!existsSync(abs)) continue;
@@ -421,6 +587,14 @@ async function inspectStrictTsAndAppDrift(root: string, diagnostics: VibecodingD
                     message: `Generated artifact (${rel}) is older than source files under src/`,
                     file: rel,
                     suggestion: "Recompile with `supacloud app compile` before running check or dev.",
+                    ...(hasCompilerConfig
+                        ? {
+                              fix: {
+                                  type: "regenerate_stale_contracts",
+                                  targetFile: rel,
+                              },
+                          }
+                        : {}),
                 });
             }
         }
@@ -645,7 +819,11 @@ export function isVibecodingFix(value: unknown): value is VibecodingFix {
         || type === "add_function_env_placeholder"
         || type === "add_function_cors_handler"
         || type === "promote_migration_candidate"
-        || type === "fix_env_index_access";
+        || type === "fix_env_index_access"
+        || type === "create_rls_index_migration"
+        || type === "sync_policy_rls_migration"
+        || type === "register_table_ownership"
+        || type === "regenerate_stale_contracts";
 }
 
 async function resolveSafeTargetFile(rootDir: string, targetFile: string): Promise<{ root: string; file: string }> {
@@ -673,15 +851,59 @@ export async function applyVibecodingFix(
     fix: VibecodingFix,
     options: ApplyVibecodingFixOptions = {},
 ): Promise<AppliedVibecodingFix> {
-    const { file } = await resolveSafeTargetFile(options.rootDir ?? process.cwd(), fix.targetFile);
+    const resolvedRoot = options.rootDir ?? process.cwd();
+    const { root, file } = await resolveSafeTargetFile(resolvedRoot, fix.targetFile);
     const original = existsSync(file) ? await readFile(file, "utf8") : "";
     const sourceHash = createHash("sha256").update(original).digest("hex");
     let content: string;
 
     switch (fix.type) {
         case "create_rls_migration":
-        case "promote_migration_candidate": {
+        case "promote_migration_candidate":
+        case "create_rls_index_migration":
+        case "sync_policy_rls_migration": {
             content = fix.sql;
+            break;
+        }
+        case "register_table_ownership": {
+            if (!existsSync(file)) {
+                throw new Error(`Module manifest file not found: ${fix.targetFile}`);
+            }
+            let updated = original;
+            for (const qualified of fix.tables) {
+                const dot = qualified.indexOf(".");
+                const schema = dot > 0 ? qualified.slice(0, dot) : "public";
+                const table = dot > 0 ? qualified.slice(dot + 1) : qualified;
+                const patched = syncSliceDbModulesContent(updated, schema, table);
+                if (patched !== null) {
+                    updated = patched;
+                }
+            }
+            content = updated;
+            break;
+        }
+        case "regenerate_stale_contracts": {
+            const loadedConfig = await loadSupacloudConfig(root);
+            const defaults = resolveSupacloudConfig(loadedConfig, root);
+            const compileOpts = compileOptionsFromConfig({
+                ...loadedConfig,
+                outDir: defaults.outDir,
+            }, root);
+            if (options.dryRun === false) {
+                await compileProject({ ...compileOpts, writeOnError: false });
+                if (existsSync(file)) {
+                    const now = new Date();
+                    await utimes(file, now, now);
+                }
+                const refreshed = existsSync(file) ? await readFile(file, "utf8") : original;
+                return {
+                    file,
+                    changed: true,
+                    content: refreshed,
+                    sourceHash,
+                };
+            }
+            content = `${original}\n// Preview: run with --write to recompile ${fix.targetFile} via @supacloud/compiler\n`;
             break;
         }
         case "add_function_env_placeholder": {
