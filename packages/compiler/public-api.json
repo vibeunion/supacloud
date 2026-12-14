@@ -461,7 +461,7 @@
     {
       "name": "DataCatalogConfig",
       "kind": "type",
-      "signature": "export interface DataCatalogConfig {\n    schema: string;\n    restExecution: RestExecutionSurface;\n    emitRestTypes?: boolean;\n    emitGraphqlSdl?: boolean;\n    emitGrants?: boolean;\n    verifyModelEquivalence?: boolean;\n    dbPreRequestVerified?: boolean;\n}"
+      "signature": "export interface DataCatalogConfig {\n    schema: string;\n    restExecution: RestExecutionSurface;\n    emitRestTypes?: boolean;\n    emitGraphqlSdl?: boolean;\n    emitGrants?: boolean;\n    forceRls?: boolean;\n    includeAnonPolicies?: boolean;\n    verifyModelEquivalence?: boolean;\n    dbPreRequestVerified?: boolean;\n}"
     },
     {
       "name": "DataCatalogDocument",
@@ -726,7 +726,7 @@
     {
       "name": "EmitCatalogGrantsOptions",
       "kind": "type",
-      "signature": "export interface EmitCatalogGrantsOptions {\n    role?: string;\n    forceRls?: boolean;\n}"
+      "signature": "export interface EmitCatalogGrantsOptions {\n    role?: string;\n    roles?: readonly string[];\n    includeAnon?: boolean;\n    forceRls?: boolean;\n    customPoliciesSql?: Readonly<Record<string, string>>;\n}"
     },
     {
       "name": "encodeLspFrame",

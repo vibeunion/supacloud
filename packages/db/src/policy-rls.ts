@@ -676,10 +676,11 @@ function parseRelationAttribute(args: string): {
     else if (named[1] === "fields") fields = parseIdentList(named[2]!);
     else if (named[1] === "references") references = parseIdentList(named[2]!);
   }
-  const validPair = fields && references && fields.length > 0 && fields.length === references.length;
   return {
     ...(name !== undefined ? { name } : {}),
-    ...(validPair ? { fields, references } : {}),
+    ...(fields !== undefined && references !== undefined && fields.length > 0 && fields.length === references.length
+      ? { fields, references }
+      : {}),
   };
 }
 
