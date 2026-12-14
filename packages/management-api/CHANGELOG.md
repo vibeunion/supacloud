@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.158.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.158.0...management-api-v0.158.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ci:** align restore-drill fixture with PostgreSQL 19 ([#3133](https://github.com/vibeunion/supacloud/issues/3133)) ([0da3369](https://github.com/vibeunion/supacloud/commit/0da336985c4c9dc5a5af7a5ddea496cb2931ab49))
+* **ci:** fix pgBackRest restore-drill EACCES on GHA inventory ([#3135](https://github.com/vibeunion/supacloud/issues/3135)) ([b194e7f](https://github.com/vibeunion/supacloud/commit/b194e7f27c66c7bbe456d9b4b3f01bc97e72fa83))
+
 ## [0.158.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.157.0...management-api-v0.158.0) (2026-12-13)
 
 

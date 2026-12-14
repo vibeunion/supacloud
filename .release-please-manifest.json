@@ -1,5 +1,5 @@
 {
-  "packages/management-api": "0.158.0",
+  "packages/management-api": "0.158.1",
   "packages/web-console": "0.66.1",
   "packages/edge-runtime": "0.45.1",
   "packages/pgredis-runtime": "0.17.0",
