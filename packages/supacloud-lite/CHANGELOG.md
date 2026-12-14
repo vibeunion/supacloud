@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.52.2](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.52.1...supacloud-lite-v0.52.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ci:** build Lite realtime core and preserve checkpoint line endings ([#3136](https://github.com/vibeunion/supacloud/issues/3136)) ([1bd69bf](https://github.com/vibeunion/supacloud/commit/1bd69bf6828a8710d5e57be0c10c66de9bcdc995))
+
 ## [0.52.1](https://github.com/vibeunion/supacloud/compare/supacloud-lite-v0.52.0...supacloud-lite-v0.52.1) (2026-12-14)
 
 
