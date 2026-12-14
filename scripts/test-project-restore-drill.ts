@@ -125,7 +125,7 @@ try {
       );
     }
     verifyDrillDocument(failed, receiptKey);
-    if (failure.code === 0 || failed.status !== "failed" || failed.phase !== "inventory") {
+    if (failure.code === 0 || failed["status"] !== "failed" || failed["phase"] !== "inventory") {
       throw new Error(
         `Corrupt component was not rejected before restore; stderr=${failure.stderr.slice(0, 2000)} receipt=${failedStdout.slice(0, 1000)}`,
       );
