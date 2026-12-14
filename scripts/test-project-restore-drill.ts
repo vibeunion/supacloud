@@ -45,7 +45,7 @@ const secrets = [
   "--env", `SUPACLOUD_DRILL_RECEIPT_KEY=${receiptKey}`,
 ];
 const mounts = [
-  ...(process.env.SUPACLOUD_DRILL_USE_HOST_BUN === "0" ? [] : ["--mount", `type=bind,src=${binary},dst=/usr/local/bin/bun,readonly`]),
+  ...(process.env["SUPACLOUD_DRILL_USE_HOST_BUN"] === "0" ? [] : ["--mount", `type=bind,src=${binary},dst=/usr/local/bin/bun,readonly`]),
   "--mount", `type=bind,src=${repository},dst=/app,readonly`,
   ...(dependencyDirectory !== dependencyLink
     ? ["--mount", `type=bind,src=${dependencyDirectory},dst=${dependencyDirectory},readonly`] : []),
