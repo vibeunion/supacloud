@@ -162,6 +162,50 @@ describe("multi-framework frontend templates (React, Vue 3, Svelte 5, none)", ()
         ).rejects.toThrow("--template fullstack requires --frontend react, vue, or svelte");
     });
 
+    test("generated starters keep TypeScript 7 strictness working across react, vue, and svelte", async () => {
+        for (const template of ["minimal", "fullstack"] as const) {
+            for (const fw of ["react", "vue", "svelte"] as const) {
+                const root = await makeTempDir(`strict-${template}-${fw}-`);
+                await initializeAppProject({ root, name: `strict-${fw}`, template, frontend: fw });
+                const webDir = template === "fullstack" ? root : join(root, "web");
+                const manifest = JSON.parse(await readFile(join(webDir, "package.json"), "utf8")) as {
+                    devDependencies?: Record<string, string>;
+                };
+                // vue-tsc needs typescript/lib/tsc, which TypeScript 7 no longer ships.
+                expect(manifest.devDependencies?.["typescript"]).toBe(fw === "vue" ? "~6.0.3" : "7.1.1-rc");
+                const tsconfig = JSON.parse(await readFile(join(webDir, "tsconfig.json"), "utf8")) as {
+                    compilerOptions?: { types?: string[] };
+                    contentMappers?: unknown;
+                };
+                // vite/client supplies import.meta.env and side-effect *.css module declarations.
+                expect(tsconfig.compilerOptions?.types ?? []).toContain("vite/client");
+                if (fw === "svelte") {
+                    expect(manifest.devDependencies?.["svelte-check"]).toBe("^4.8.0");
+                    expect(manifest.devDependencies?.["@sveltejs/ts-content-mapper"]).toBe("^0.2.0");
+                    expect(tsconfig.contentMappers).toEqual([
+                        { package: "@sveltejs/ts-content-mapper", extensions: [".svelte"] },
+                    ]);
+                }
+                const telemetry = await readFile(join(webDir, "src/lib/preview-telemetry.ts"), "utf8");
+                // Patching window.fetch must keep Bun's fetch.preconnect while staying DOM-typed.
+                expect(telemetry).toContain("Object.assign(async (input: RequestInfo | URL");
+                expect(telemetry).toContain("}, nativeFetch);");
+                if (template === "minimal") {
+                    const supabaseClient = await readFile(join(webDir, "src/lib/supabase.ts"), "utf8");
+                    expect(supabaseClient).toContain("Run \\`supacloud dev\\`");
+                }
+                if (template === "minimal") {
+                    const api = await readFile(join(webDir, "src/lib/api.ts"), "utf8");
+                    expect(api).toContain("const adapterQueryClient = queryClient as unknown as QueryClientLike;");
+                }
+            }
+        }
+        const fullstackSvelte = await makeTempDir("strict-fullstack-svelte-rls-");
+        await initializeAppProject({ root: fullstackSvelte, name: "strict-rls", template: "fullstack", frontend: "svelte" });
+        const rlsTest = await readFile(join(fullstackSvelte, "tests/rls.test.ts"), "utf8");
+        expect(rlsTest).toContain("async query<TRow = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<TRow[]>");
+    });
+
     test("buildSliceScaffold generates matching React/Vue/Svelte slice panels using @supacloud/query subscriptions", async () => {
         for (const fw of ["react", "vue", "svelte"] as const) {
             const root = await makeTempDir(`slice-${fw}-`);

@@ -681,7 +681,8 @@ async function deleteTask(id: string) {
                 "@tailwindcss/vite": "^4.0.0",
                 "@types/bun": "^1.4.5",
                 tailwindcss: "^4.0.0",
-                typescript: "7.1.1-rc",
+                // vue-tsc drives the classic TypeScript compiler API (typescript/lib/tsc), which TypeScript 7 no longer ships.
+                typescript: frontend === "vue" ? "~6.0.3" : "7.1.1-rc",
                 vite: "^6.0.0",
                 ...frameworkDevDeps,
             },
@@ -702,7 +703,7 @@ async function deleteTask(id: string) {
                 forceConsistentCasingInFileNames: true,
                 useUnknownInCatchVariables: true,
                 noEmit: true,
-                types: ["bun"],
+                types: ["bun", "vite/client"],
             },
             include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "src/**/*.svelte", "tests/**/*.ts", "vite.config.ts"],
             ...(frontend === "svelte"
@@ -969,9 +970,9 @@ test("tasks RLS matrix isolates anon, owner, and other tenants", async () => {
 
   const sql = new Bun.SQL(databaseUrl);
   const executor: SqlExecutor = {
-    async query(text, params = []) {
+    async query<TRow = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<TRow[]> {
       const rows = await sql.unsafe(text, params);
-      return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+      return Array.isArray(rows) ? (rows as TRow[]) : [];
     },
   };
   try {
