@@ -805,6 +805,7 @@ async function inspectContractDrift(
 
 async function inspectContractSnapshotAndJobs(
     root: string,
+    hasMigrations: boolean,
     diagnostics: VibecodingDiagnostic[],
 ): Promise<void> {
     // 1. Breaking schema / contract diff lock (.supacloud/contract-snapshot.json)
@@ -847,7 +848,7 @@ async function inspectContractSnapshotAndJobs(
 
     // 2. @Job decorator -> pgmq queue SQL migration check
     const srcDir = join(root, "src");
-    if (existsSync(srcDir)) {
+    if (hasMigrations && existsSync(srcDir)) {
         const srcFiles = await collectTsFilesUnder(root, "src");
         let hasJobDecorator = false;
         const fallbackQueueNames = new Set<string>();
@@ -937,7 +938,7 @@ export async function analyzeVibecodingProject(rootDir: string): Promise<Vibecod
     await inspectEdgeFunctions(root, diagnostics);
     await inspectContractDrift(root, hasMigrations, latestMigrationMtimeMs, diagnostics);
     await inspectStrictTsAndAppDrift(root, diagnostics);
-    await inspectContractSnapshotAndJobs(root, diagnostics);
+    await inspectContractSnapshotAndJobs(root, hasMigrations, diagnostics);
 
     const repairs: VibecodingRepairPlanItem[] = diagnostics.flatMap((diag): VibecodingRepairPlanItem[] => {
         if (!diag.fix) return [];
