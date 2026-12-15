@@ -62,6 +62,7 @@
     { titleKey: "Navigation.sql_editor", icon: Code2, href: `/project/${projectRef}/sql` },
     { titleKey: "Navigation.graphql", icon: Braces, href: `/project/${projectRef}/graphql` },
     { titleKey: "Navigation.database_objects", icon: Database, href: `/project/${projectRef}/database` },
+    { titleKey: "Navigation.data_governance", icon: Shield, href: `/project/${projectRef}/data-governance` },
   ] : []);
 
   const buildItems = $derived(projectRef ? [
