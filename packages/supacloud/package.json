@@ -1,6 +1,6 @@
 {
   "name": "supacloud",
-  "version": "0.21.13",
+  "version": "0.21.14",
   "description": "Unified entrypoint: `supacloudctl cli` and `supacloudctl admin` in one command",
   "type": "module",
   "main": "./dist/index.js",
@@ -33,7 +33,7 @@
     "directory": "packages/supacloud"
   },
   "dependencies": {
-    "@supacloud/cli": "^0.141.0",
+    "@supacloud/cli": "^0.142.0",
     "@supacloud/admin": "^0.38.0"
   },
   "overrides": {
