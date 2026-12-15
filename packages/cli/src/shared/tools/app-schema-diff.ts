@@ -64,8 +64,11 @@ export interface ZModelSchemaDiffResult {
     readonly updatedTriggers?: readonly string[];
     readonly addedRealtimePublications?: readonly string[];
     readonly addedHybridSearch?: readonly string[];
+    readonly updatedHybridSearch?: readonly string[];
     readonly addedOutbox?: readonly string[];
+    readonly updatedOutbox?: readonly string[];
     readonly addedSoftDelete?: readonly string[];
+    readonly updatedSoftDelete?: readonly string[];
     readonly reviewWarnings: readonly string[];
     readonly sql: string;
     readonly writtenFile?: string;
@@ -716,8 +719,11 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const updatedTriggers: string[] = [];
     const addedRealtimePublications: string[] = [];
     const addedHybridSearch: string[] = [];
+    const updatedHybridSearch: string[] = [];
     const addedOutbox: string[] = [];
+    const updatedOutbox: string[] = [];
     const addedSoftDelete: string[] = [];
+    const updatedSoftDelete: string[] = [];
 
     if (input.emitTriggers !== false) {
         const triggersOut = emitModelTriggers(source);
@@ -813,8 +819,9 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
             }
             for (const id of ddlDiff.updatedArtifactIds) {
                 if (id.startsWith("trigger:")) updatedTriggers.push(id);
-                else if (id.startsWith("outbox")) addedOutbox.push(id);
-                else if (id.startsWith("soft_delete")) addedSoftDelete.push(id);
+                else if (id.startsWith("hybrid_")) updatedHybridSearch.push(id);
+                else if (id.startsWith("outbox")) updatedOutbox.push(id);
+                else if (id.startsWith("soft_delete")) updatedSoftDelete.push(id);
             }
             chunks.push(`-- Declarative triggers, audit infrastructure, Outbox, Soft-Delete, Hybrid Search, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
         }
@@ -853,8 +860,11 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         || updatedTriggers.length > 0
         || addedRealtimePublications.length > 0
         || addedHybridSearch.length > 0
+        || updatedHybridSearch.length > 0
         || addedOutbox.length > 0
+        || updatedOutbox.length > 0
         || addedSoftDelete.length > 0
+        || updatedSoftDelete.length > 0
         || chunks.length > 0;
 
     let writtenFile: string | undefined;
@@ -888,8 +898,11 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         ...(updatedTriggers.length > 0 ? { updatedTriggers } : {}),
         ...(addedRealtimePublications.length > 0 ? { addedRealtimePublications } : {}),
         ...(addedHybridSearch.length > 0 ? { addedHybridSearch } : {}),
+        ...(updatedHybridSearch.length > 0 ? { updatedHybridSearch } : {}),
         ...(addedOutbox.length > 0 ? { addedOutbox } : {}),
+        ...(updatedOutbox.length > 0 ? { updatedOutbox } : {}),
         ...(addedSoftDelete.length > 0 ? { addedSoftDelete } : {}),
+        ...(updatedSoftDelete.length > 0 ? { updatedSoftDelete } : {}),
         reviewWarnings,
         sql,
         ...(writtenFile ? { writtenFile } : {}),
