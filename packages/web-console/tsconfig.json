@@ -23,7 +23,10 @@
 		"strict": true,
 		"moduleResolution": "bundler"
 	},
-	"exclude": ["src/**/*.test.ts", "*.test.ts"]
+	"exclude": ["src/**/*.test.ts", "*.test.ts"],
+	"contentMappers": [
+		{ "package": "@sveltejs/ts-content-mapper", "extensions": [".svelte"], "include": ["src/**/*"] }
+	]
 	// Path aliases are handled by https://svelte.dev/docs/kit/configuration#alias
 	// except $lib which is handled by https://svelte.dev/docs/kit/configuration#files
 	//

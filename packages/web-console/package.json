@@ -9,12 +9,13 @@
     "build": "bun --bun vite build",
     "preview": "bun --bun vite preview",
     "prepare": "svelte-kit sync || echo ''",
-    "check": "svelte-kit sync && svelte-check --tsgo-experimental-api --tsconfig ./tsconfig.json",
-    "check:watch": "svelte-kit sync && svelte-check --tsgo-experimental-api --tsconfig ./tsconfig.json --watch"
+    "check": "svelte-kit sync && svelte-check --tsgo --tsconfig ./tsconfig.json",
+    "check:watch": "svelte-kit sync && svelte-check --tsgo --tsconfig ./tsconfig.json --watch"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.1",
+    "@sveltejs/ts-content-mapper": "0.2.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tailwindcss/forms": "^0.5.11",
     "@tailwindcss/postcss": "^4.3.5",
@@ -33,7 +34,7 @@
     "paneforge": "^1.0.2",
     "postcss": "^8.5.34",
     "svelte": "^5.60.2",
-    "svelte-check": "4.7.9",
+    "svelte-check": "4.8.0",
     "svelte-sonner": "^1.2.3",
     "sveltekit-superforms": "^3.1.0",
     "tailwind-animate": "^0.2.10",

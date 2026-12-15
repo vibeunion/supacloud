@@ -8,7 +8,7 @@
   const projectRef = $derived(page.params.ref);
   const deployId = $derived(page.url.pathname.split("/hosting/")[1]?.split("/")[0] || "");
 
-  interface Record {
+  interface DeploymentRecord {
     id: string;
     status: string;
     commit_sha?: string;
@@ -26,7 +26,7 @@
       const res = await apiClient(`/v1/projects/${projectRef}/frontend/deployments/${deployId}/records`);
       if (!res.ok) throw new Error("Failed to fetch records");
       const data = await res.json();
-      return (data.records || []) as Record[];
+      return (data.records || []) as DeploymentRecord[];
     }
   }));
 
