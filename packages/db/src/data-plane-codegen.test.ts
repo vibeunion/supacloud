@@ -1,0 +1,152 @@
+import { describe, expect, test } from "bun:test";
+import {
+  diffDataPlaneDdlArtifacts,
+  diffPolicyRlsMigrationsAst,
+  emitModelTriggers,
+  emitRealtimeProjection,
+  emitStorageBucketRls,
+  PolicyRlsError,
+} from "./index";
+
+describe("data-plane-codegen (@supacloud/db)", () => {
+  test("emitStorageBucketRls projects InitPlan tenant/user path policies and supports AST incremental diffing", async () => {
+    const emitted = emitStorageBucketRls(
+      [
+        {
+          id: "case-attachments",
+          public: false,
+          fileSizeLimit: 10_485_760,
+          allowedMimeTypes: ["application/pdf", "image/png"],
+          rls: {
+            pathPattern: "{auth.tenantId}/{auth.id}/*",
+            requireOwner: true,
+          },
+        },
+        {
+          id: "public-assets",
+          public: true,
+          pathPattern: "marketing/*",
+        },
+      ],
+      { emitBucketSeeds: true },
+    );
+
+    expect(emitted.ddlArtifacts).toHaveLength(2);
+    expect(emitted.ddlArtifacts[0]?.sql).toContain(`INSERT INTO "storage"."buckets"`);
+    expect(emitted.policies.sql).toContain(`ALTER TABLE "storage"."objects" ENABLE ROW LEVEL SECURITY;`);
+    expect(emitted.policies.sql).toContain(
+      `(split_part("name", '/', 1) = (SELECT (auth.jwt() ->> 'tenantId')))`,
+    );
+    expect(emitted.policies.sql).toContain(
+      `("owner_id" = COALESCE((SELECT (auth.jwt() ->> 'sub')), (SELECT (auth.jwt() ->> 'id'))))`,
+    );
+    expect(emitted.policies.sql).toContain(`TO "anon" USING`);
+
+    // Zero drift when diffed against its own migration via libpg-query PG18 AST differ
+    const cleanDiff = await diffPolicyRlsMigrationsAst(emitted.policies, [emitted.policies.sql], {
+      managedTables: new Set(["storage.objects"]),
+    });
+    expect(cleanDiff.hasChanges).toBe(false);
+
+    // Updating pathPattern triggers an incremental policy update
+    const updated = emitStorageBucketRls([
+      {
+        id: "case-attachments",
+        public: false,
+        rls: {
+          pathPattern: "{auth.tenantId}/*",
+          requireOwner: false,
+        },
+      },
+      {
+        id: "public-assets",
+        public: true,
+        pathPattern: "marketing/*",
+      },
+    ]);
+    const deltaDiff = await diffPolicyRlsMigrationsAst(updated.policies, [emitted.policies.sql], {
+      managedTables: new Set(["storage.objects"]),
+    });
+    expect(deltaDiff.hasChanges).toBe(true);
+    expect(deltaDiff.updatedPolicies.length).toBeGreaterThan(0);
+  });
+
+  test("emitStorageBucketRls fails closed when anon role references dynamic auth claims", () => {
+    expect(() =>
+      emitStorageBucketRls([
+        {
+          id: "leaked",
+          rls: {
+            rules: [
+              {
+                name: "bad_anon",
+                pathPattern: "{auth.tenantId}/*",
+                operations: ["select"],
+                roles: ["anon"],
+              },
+            ],
+          },
+        },
+      ]),
+    ).toThrow(PolicyRlsError);
+  });
+
+  test("emitRealtimeProjection emits publication, REPLICA IDENTITY FULL, and realtime.messages topic RLS", () => {
+    const zmodel = `
+      model LiveOrder {
+        id String @id
+        tenantId String @map("tenant_id")
+        @@map("live_orders")
+        @@meta("supacloud:realtime", "full")
+        @@meta("supacloud:realtimeChannel", "tenant:{auth.tenantId}:orders")
+      }
+    `;
+    const rt = emitRealtimeProjection(zmodel);
+    expect(rt.publicationTables).toEqual(["public.live_orders"]);
+    expect(rt.ddlArtifacts.map((a) => a.kind)).toEqual(["realtime_publication", "replica_identity"]);
+    expect(rt.ddlArtifacts[0]?.sql).toContain(`ALTER PUBLICATION "supabase_realtime" ADD TABLE "public"."live_orders";`);
+    expect(rt.ddlArtifacts[1]?.sql).toBe(`ALTER TABLE "public"."live_orders" REPLICA IDENTITY FULL;\n`);
+    expect(rt.channelPolicies.sql).toContain(`ON "realtime"."messages" AS PERMISSIVE FOR SELECT TO "authenticated"`);
+    expect(rt.channelPolicies.sql).toContain(
+      `(split_part((SELECT realtime.topic()), ':', 2) = (SELECT (auth.jwt() ->> 'tenantId')))`,
+    );
+  });
+
+  test("emitModelTriggers & diffDataPlaneDdlArtifacts handle @updatedAt, optimisticLock, audit, and Day-2 updates", () => {
+    const zmodelV1 = `
+      model Order {
+        id String @id
+        tenantId String @map("tenant_id")
+        version Int @default(1)
+        updatedAt DateTime @updatedAt @map("updated_at")
+        @@map("orders")
+        @@meta("supacloud:optimisticLock", "true")
+        @@meta("supacloud:audit", "true")
+      }
+    `;
+    const v1 = emitModelTriggers(zmodelV1);
+    expect(v1.updatedAtTables).toEqual(["public.orders"]);
+    expect(v1.optimisticLockTables).toEqual(["public.orders"]);
+    expect(v1.auditedTables).toEqual(["public.orders"]);
+
+    // Day-1 initial diff emits all artifacts
+    const d1 = diffDataPlaneDdlArtifacts(v1.ddlArtifacts, []);
+    expect(d1.hasChanges).toBe(true);
+    expect(d1.sql).toContain(`CREATE TABLE IF NOT EXISTS "public"."supacloud_audit_logs"`);
+    expect(d1.sql).toContain(`SET search_path = ''`);
+    expect(d1.sql).toContain(`NEW."updated_at" := pg_catalog.clock_timestamp();`);
+
+    // Day-2 unchanged diff produces zero changes
+    const d2 = diffDataPlaneDdlArtifacts(v1.ddlArtifacts, [d1.sql]);
+    expect(d2.hasChanges).toBe(false);
+
+    // Day-3 switching optimisticLock from "true" to "strict" emits ONLY the updated optimistic_lock trigger
+    const zmodelV2 = zmodelV1.replace(`"supacloud:optimisticLock", "true"`, `"supacloud:optimisticLock", "strict"`);
+    const v2 = emitModelTriggers(zmodelV2);
+    const d3 = diffDataPlaneDdlArtifacts(v2.ddlArtifacts, [d1.sql]);
+    expect(d3.hasChanges).toBe(true);
+    expect(d3.addedArtifactIds).toEqual([]);
+    expect(d3.updatedArtifactIds).toEqual(["trigger:public.orders:trg_supacloud_public_orders_optimistic_lock"]);
+    expect(d3.sql).toContain(`IS DISTINCT FROM (OLD."version" + 1)`);
+  });
+});

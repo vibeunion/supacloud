@@ -793,6 +793,16 @@ export interface CompileOptions {
   hygiene?: SliceHygieneOptions;
   /** Compile-time default static aspects woven outermost per operation boundary. */
   defaultAspects?: DefaultAspectsConfig;
+  /** Emit authoritative @Command client contracts and 4-state scope runner in commands.ts. */
+  generateCommandContracts?: boolean;
+  /** Emit FK-topologically-ordered fixture builders and SQL graph seeders in factories.ts. */
+  generateFactories?: boolean;
+  /** Emit svadmin-compatible UI resource and form metadata in ui-catalog.ts. */
+  generateUiCatalog?: boolean;
+  /** Emit PGlite multi-role RLS matrix expectations and runner in rls-matrix.ts. */
+  generateRlsMatrixTests?: boolean;
+  /** Emit compact (<4KB) AI Vibecoding navigation digest in .supacloud/ai-digest.md. */
+  generateAiDigest?: boolean;
 }
 
 export interface EffectCompilerOptions {

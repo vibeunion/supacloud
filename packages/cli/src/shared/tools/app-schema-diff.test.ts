@@ -406,4 +406,168 @@ CREATE POLICY "fa_cases_custom_insert" ON "public"."fa_cases" FOR INSERT TO "aut
             await db.close();
         }
     }, 25_000);
+
+    test("executes Storage Bucket RLS, @updatedAt/optimisticLock/audit triggers, Realtime projection, and generated RLS Matrix on real PGlite", async () => {
+        const root = await mkdtemp(join(tmpdir(), "supacloud-fullstack-pglite-"));
+        tempDirs.push(root);
+        await mkdir(join(root, "zenstack"), { recursive: true });
+        await mkdir(join(root, "supabase/migrations"), { recursive: true });
+
+        const zmodel = `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+plugin policy {
+  provider = "@zenstackhq/plugin-policy"
+}
+type Auth {
+  id String
+  tenantId String
+  @@auth()
+}
+model ContractDoc {
+  id String @id
+  tenantId String @map("tenant_id")
+  ownerId String @map("owner_id")
+  title String
+  version Int @default(1)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+  @@map("contract_docs")
+  @@meta("supacloud:optimisticLock", "true")
+  @@meta("supacloud:audit", "true")
+  @@meta("supacloud:realtime", "full")
+  @@meta("supacloud:realtimeChannel", "tenant:{auth.tenantId}:docs")
+  @@allow("all", auth() != null && tenantId == auth().tenantId)
+}
+`;
+        await writeFile(join(root, "zenstack/schema.zmodel"), zmodel, "utf8");
+        await writeFile(
+            join(root, "supacloud.json"),
+            JSON.stringify(
+                {
+                    storage: {
+                        buckets: [
+                            {
+                                id: "contract-files",
+                                public: false,
+                                rls: {
+                                    pathPattern: "{auth.tenantId}/*",
+                                },
+                            },
+                        ],
+                    },
+                },
+                null,
+                2,
+            ),
+            "utf8",
+        );
+
+        const diff1 = await computeZModelSchemaDiff({
+            root,
+            write: true,
+            emitRlsIndexes: true,
+            outFile: "supabase/migrations/20261214100001_fullstack.sql",
+        });
+        expect(diff1.hasChanges).toBe(true);
+        expect(diff1.addedPolicies).toContain("storage.objects:supacloud_storage_contract_files_auth_rw_authenticated_select");
+        expect(diff1.addedPolicies).toContain("realtime.messages:supacloud_rt_contract_docs_authenticated_select");
+        expect(diff1.addedTriggers).toContain("audit_table:public.supacloud_audit_logs");
+        expect(diff1.addedTriggers).toContain("trigger:public.contract_docs:trg_supacloud_public_contract_docs_updated_at");
+        expect(diff1.addedTriggers).toContain("trigger:public.contract_docs:trg_supacloud_public_contract_docs_optimistic_lock");
+        expect(diff1.addedTriggers).toContain("trigger:public.contract_docs:trg_supacloud_public_contract_docs_audit");
+        expect(diff1.addedRealtimePublications).toContain("realtime_publication:public.contract_docs");
+
+        // Re-running produces 0 drift (including audit table and storage/realtime policies!)
+        const diff2 = await computeZModelSchemaDiff({ root });
+        expect(diff2.hasChanges).toBe(false);
+        expect(diff2.reviewWarnings).toEqual([]);
+
+        // Execute migration on real embedded PGlite
+        const Database = await loadLiteDatabase();
+        const db = await Database.create("memory://");
+        try {
+            const sql = await readFile(join(root, diff1.writtenFile!), "utf8");
+            await db.exec(sql);
+
+            // 1) Test Storage Bucket path-template RLS on storage.objects
+            await db.withContext(
+                { role: "authenticated", claims: { role: "authenticated", sub: "user_1", id: "user_1", tenantId: "tenant_1" } },
+                async (q) => {
+                    await q(`INSERT INTO storage.objects (bucket_id, name) VALUES ('contract-files', 'tenant_1/nda.pdf')`);
+                },
+            );
+            // Cross-tenant upload into tenant_1/* by tenant_2 MUST fail RLS WITH CHECK
+            await expect(
+                db.withContext(
+                    { role: "authenticated", claims: { role: "authenticated", sub: "user_2", id: "user_2", tenantId: "tenant_2" } },
+                    async (q) => q(`INSERT INTO storage.objects (bucket_id, name) VALUES ('contract-files', 'tenant_1/hijack.pdf')`),
+                ),
+            ).rejects.toThrow(/row-level security|permission denied/i);
+
+            const t2Objects = await db.withContext(
+                { role: "authenticated", claims: { role: "authenticated", sub: "user_2", id: "user_2", tenantId: "tenant_2" } },
+                async (q) => q<{ name: string }>(`SELECT name FROM storage.objects WHERE bucket_id = 'contract-files'`),
+            );
+            expect(t2Objects.rows).toEqual([]);
+
+            // 2) Test @updatedAt, optimisticLock version bump, and immutable supacloud_audit_logs
+            await db.withContext(
+                { role: "authenticated", claims: { role: "authenticated", sub: "user_1", id: "user_1", tenantId: "tenant_1" } },
+                async (q) => {
+                    await q(
+                        `INSERT INTO public.contract_docs (id, tenant_id, owner_id, title, version, updated_at) VALUES ('doc_1', 'tenant_1', 'user_1', 'V1', 1, '2020-01-01T00:00:00Z')`,
+                    );
+                    await q(`UPDATE public.contract_docs SET title = 'V2' WHERE id = 'doc_1'`);
+                },
+            );
+
+            const docRow = await db.query<{ title: string; version: number; updated_at: string }>(
+                `SELECT title, version, updated_at::text AS updated_at FROM public.contract_docs WHERE id = 'doc_1'`,
+            );
+            expect(docRow.rows[0]?.version).toBe(2);
+            expect(docRow.rows[0]?.updated_at.startsWith("2020-")).toBe(false);
+
+            // Stale version (passing version = 1 when current is 2) MUST fail with optimistic concurrency conflict
+            await expect(
+                db.withContext(
+                    { role: "authenticated", claims: { role: "authenticated", sub: "user_1", id: "user_1", tenantId: "tenant_1" } },
+                    async (q) => q(`UPDATE public.contract_docs SET title = 'Stale', version = 1 WHERE id = 'doc_1'`),
+                ),
+            ).rejects.toThrow(/Optimistic concurrency conflict/i);
+
+            // Audit trail captured INSERT and UPDATE with actor_id & tenant_id, and rejects tampering
+            const audits = await db.query<{ operation: string; actor_id: string; tenant_id: string }>(
+                `SELECT operation, actor_id, tenant_id FROM public.supacloud_audit_logs WHERE table_name = 'contract_docs' ORDER BY id`,
+            );
+            expect(audits.rows).toEqual([
+                { operation: "INSERT", actor_id: "user_1", tenant_id: "tenant_1" },
+                { operation: "UPDATE", actor_id: "user_1", tenant_id: "tenant_1" },
+            ]);
+            await expect(db.exec(`DELETE FROM public.supacloud_audit_logs`)).rejects.toThrow(/append-only and immutable/i);
+
+            // 3) Run compiler-generated RLS matrix directly against live PGlite!
+            const { compileDataCatalog, generateRlsMatrixTestsFromCatalog } = await import("@supacloud/compiler");
+            const catalog = await compileDataCatalog({
+                source: zmodel,
+                schemaPath: "zenstack/schema.zmodel",
+                restExecution: "postrust",
+            });
+            const matrixTs = generateRlsMatrixTestsFromCatalog(catalog, zmodel);
+            const matrixModPath = join(root, "rls-matrix-live.ts");
+            await writeFile(matrixModPath, matrixTs, "utf8");
+            const matrixMod = (await import(matrixModPath)) as {
+                runGeneratedRlsMatrix: (handle: unknown) => Promise<{ ok: boolean; results: Array<{ check: string; passed: boolean }> }>;
+            };
+            const matrixReport = await matrixMod.runGeneratedRlsMatrix(db);
+            expect(matrixReport.ok).toBe(true);
+            expect(matrixReport.results.map((r) => r.check)).toEqual([
+                "anon_isolation",
+                "same_tenant_read",
+                "cross_tenant_isolation",
+            ]);
+        } finally {
+            await db.close();
+        }
+    }, 30_000);
 });
