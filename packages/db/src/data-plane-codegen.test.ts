@@ -216,4 +216,50 @@ describe("data-plane-codegen (@supacloud/db)", () => {
     expect(sql).toContain(`GREATEST(rrf_k, 1) + fts.rnk`);
     expect(diffDataPlaneDdlArtifacts(projected.ddlArtifacts, [sql]).hasChanges).toBe(false);
   });
+
+  test("diffDataPlaneDdlArtifacts classifies Day-2 evolutions of hybrid_search, outbox, and soft_delete under updatedArtifactIds", async () => {
+    const {
+      emitHybridSearchProjection,
+      emitOutboxProjection,
+      emitSoftDeleteProjection,
+    } = await import("./index");
+    const v1Zmodel = `
+      model ExpenseClaim {
+        id String @id
+        title String
+        notes String?
+        deletedAt DateTime? @map("deleted_at")
+        archivedAt DateTime? @map("archived_at")
+        @@map("expense_claims")
+        @@meta("supacloud:hybridSearch", "fields=title;dim=768")
+        @@meta("supacloud:outbox", "queue=expense_events;events=insert,update")
+        @@meta("supacloud:softDelete", "deletedAt")
+      }
+    `;
+    const v1Artifacts = [
+      ...emitHybridSearchProjection(v1Zmodel).ddlArtifacts,
+      ...emitOutboxProjection(v1Zmodel).ddlArtifacts,
+      ...emitSoftDeleteProjection(v1Zmodel).ddlArtifacts,
+    ];
+    const baselineSql = v1Artifacts.map((a) => a.sql).join("\n");
+    expect(diffDataPlaneDdlArtifacts(v1Artifacts, [baselineSql]).hasChanges).toBe(false);
+
+    const v2Zmodel = v1Zmodel
+      .replace(`"fields=title;dim=768"`, `"fields=title,notes;dim=768"`)
+      .replace(`"queue=expense_events;events=insert,update"`, `"queue=expense_events_v2;events=insert,update"`)
+      .replace(`"supacloud:softDelete", "deletedAt"`, `"supacloud:softDelete", "archivedAt"`);
+    const v2Artifacts = [
+      ...emitHybridSearchProjection(v2Zmodel).ddlArtifacts,
+      ...emitOutboxProjection(v2Zmodel).ddlArtifacts,
+      ...emitSoftDeleteProjection(v2Zmodel).ddlArtifacts,
+    ];
+    const diff = diffDataPlaneDdlArtifacts(v2Artifacts, [baselineSql]);
+    expect(diff.hasChanges).toBe(true);
+    expect(diff.addedArtifactIds).toEqual([]);
+    expect(diff.updatedArtifactIds).toEqual([
+      "hybrid_search:public.expense_claims:match_expense_claims_hybrid",
+      "outbox:public.expense_claims:expense_events_v2",
+      "soft_delete:public.expense_claims:archived_at",
+    ]);
+  });
 });
