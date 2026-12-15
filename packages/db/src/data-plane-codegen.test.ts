@@ -149,4 +149,52 @@ describe("data-plane-codegen (@supacloud/db)", () => {
     expect(d3.updatedArtifactIds).toEqual(["trigger:public.orders:trg_supacloud_public_orders_optimistic_lock"]);
     expect(d3.sql).toContain(`IS DISTINCT FROM (OLD."version" + 1)`);
   });
+
+  test("emits FSM state-transition triggers, audit /// @pii redaction, and pgvector + FTS RRF hybrid search RPC", async () => {
+    const { emitHybridSearchProjection, parseZModelFsmTransitions } = await import("./index");
+    const zmodel = `
+      model KnowledgeArticle {
+        id String @id
+        tenantId String @map("tenant_id")
+        title String
+        content String
+        /// @pii.mask("email")
+        authorEmail String @map("author_email")
+        /// @pii.redact
+        apiSecret String? @map("api_secret")
+        status String @default("draft")
+        @@map("knowledge_articles")
+        @@meta("supacloud:audit", "true")
+        @@meta("supacloud:transitions", "status: draft->submitted, submitted->published|archived")
+        @@meta("supacloud:hybridSearch", "fields=title,content;dim=768")
+      }
+    `;
+
+    const fsm = parseZModelFsmTransitions(zmodel);
+    expect(fsm.get("KnowledgeArticle")?.[0]?.transitions).toEqual({
+      draft: ["submitted"],
+      submitted: ["published", "archived"],
+    });
+
+    const triggers = emitModelTriggers(zmodel);
+    expect(triggers.fsmTables).toEqual(["public.knowledge_articles"]);
+    const triggerSql = triggers.ddlArtifacts.map((a) => a.sql).join("\n");
+    expect(triggerSql).toContain(`'author_email', CASE WHEN NEW."author_email" IS NULL THEN NULL ELSE '[REDACTED]' END`);
+    expect(triggerSql).toContain(`'api_secret', CASE WHEN NEW."api_secret" IS NULL THEN NULL ELSE '[REDACTED]' END`);
+    expect(triggerSql).toContain(`Invalid state transition on public.knowledge_articles.status`);
+    expect(triggerSql).toContain(`USING ERRCODE = '23514'`);
+
+    const hybrid = emitHybridSearchProjection(zmodel);
+    expect(hybrid.models).toHaveLength(1);
+    expect(hybrid.models[0]?.rpcName).toBe("match_knowledge_articles_hybrid");
+    expect(hybrid.models[0]?.dimensions).toBe(768);
+    const hybridSql = hybrid.ddlArtifacts[0]!.sql;
+    expect(hybridSql).toContain(`CREATE EXTENSION IF NOT EXISTS "vector";`);
+    expect(hybridSql).toContain(`USING hnsw ("embedding" vector_cosine_ops)`);
+    expect(hybridSql).toContain(`SECURITY INVOKER`);
+    expect(hybridSql).toContain(`FULL OUTER JOIN vec ON fts."id" = vec."id"`);
+
+    const dClean = diffDataPlaneDdlArtifacts(hybrid.ddlArtifacts, [hybridSql]);
+    expect(dClean.hasChanges).toBe(false);
+  });
 });

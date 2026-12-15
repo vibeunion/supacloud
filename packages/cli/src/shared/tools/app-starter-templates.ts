@@ -338,6 +338,15 @@ export default defineSupacloudConfig({
   governance: ${JSON.stringify(governance)},
   zmodel: "zenstack/schema.zmodel",
   generateFeatureManifest: true,
+  generateCommandContracts: true,
+  generateUiCatalog: true,
+  generateRlsMatrixTests: true,
+  generateFactories: true,
+  generateAiDigest: true,
+  generateFsm: true,
+  generateHybridSearch: true,
+  generateDevPersonas: true,
+  generateContractSnapshot: true,
   envSchema: {
     APP_ENV: { required: true, enum: ["development", "test", "staging", "production"] },
     PORT: { required: false, pattern: "^[0-9]+$" },
@@ -660,8 +669,9 @@ model Item {
 `,
     "AGENTS.md": `# Application changes
 
+- Read \`.supacloud/ai-digest.md\` (or MCP resource \`supacloud://project/ai-digest\`) first for a <4KB compile-time map of all ZModel tables, RLS boundaries, governed \`@Command\` routes, and golden-path CLI commands.
 - Business code and its tests belong in src/features/<feature>.
-- Define domain tables and RLS policies once in \`zenstack/schema.zmodel\`, then scaffold 3+1 model-backed slices with \`supacloud app generate --kind slice --model <Model> --permission <perm> [--ops list,detail,create,update,delete,approve] [--storage-bucket <bucket>]\`.
+- Define domain tables, RLS policies, \`/// @ui.*\` widget hints, \`/// @pii.*\` redaction rules, \`@@meta("supacloud:transitions", ...)\` FSM guards, and \`@@meta("supacloud:hybridSearch", ...)\` RRF vector/FTS projections once in \`zenstack/schema.zmodel\`, then scaffold 3+1 model-backed slices with \`supacloud app generate --kind slice --model <Model> --permission <perm> [--ops list,detail,create,update,delete,approve] [--storage-bucket <bucket>]\`.
 - Generated slice UI panels auto-register in \`web/src/features/registry.ts\` and mount in \`web/src/App.(tsx|vue|svelte)\` (React, Vue 3, or Svelte 5).
 - Reuse \`STANDARD_GOVERNANCE_ERRORS\` and \`mapGovernanceError\` from \`@supacloud/app/core\`, plus \`DecoratedModelCommand\` / \`ModelCommand\` from \`@supacloud/commands\` and \`generated/models.schema.ts\` / \`generated/tx.ts\`.
 - Progressive \`governance\` profiles in \`supacloud.config.ts\`: start small projects with \`governance: "starter"\` (\`simpleReads\` \`effect: false\` on read routes, optional \`--compact\` single-file slice + \`supacloud app split --target <slug>\`), and graduate to \`"standard"\` or \`"enterprise"\` without rewriting business logic.

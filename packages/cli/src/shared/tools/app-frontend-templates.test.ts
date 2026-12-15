@@ -341,4 +341,87 @@ model OrderItem {
         const second = syncSliceDbModulesContent(once!, "public", "invoices");
         expect(second).toContain(`tables: ["public.orders", "public.invoices"]`);
     });
+
+    test("UI_PRIMITIVES_SOURCE dynamically resolves GENERATED_UI_CATALOG fields, badge tones, and FSM allowed next states", async () => {
+        const { UI_PRIMITIVES_SOURCE } = await import("./app-frontend-templates");
+        const dir = await makeTempDir("ui-primitives-eval-");
+        const modPath = join(dir, "ui-primitives.ts");
+        await writeFile(modPath, UI_PRIMITIVES_SOURCE, "utf8");
+        const primitives = (await import(modPath)) as {
+            resolveUiCatalogFields: (
+                catalog: Record<string, unknown>,
+                table: string,
+                fallback: ReadonlyArray<{ readonly name: string; readonly label: string }>,
+                opts?: { readonly surface?: "table" | "form" },
+            ) => Array<{ name: string; label: string; widget?: string }>;
+            resolveUiEnumBadgeClass: (
+                catalog: Record<string, unknown>,
+                table: string,
+                field: string,
+                val: unknown,
+            ) => string;
+            resolveUiAllowedNextStates: (
+                catalog: Record<string, unknown>,
+                table: string,
+                field: string,
+                current: string | null | undefined,
+            ) => readonly string[];
+        };
+
+        const sampleCatalog = {
+            orders: {
+                table: "orders",
+                label: "Purchase Orders",
+                fields: [
+                    { name: "title", label: "Order Subject", widget: "text", hiddenInTable: false },
+                    { name: "internalNote", label: "Internal Secret", widget: "textarea", hiddenInTable: true },
+                    {
+                        name: "status",
+                        label: "Workflow Status",
+                        widget: "enum-badge-select",
+                        enumOptions: [
+                            { value: "draft", label: "Draft", badgeTone: "neutral" },
+                            { value: "submitted", label: "Submitted", badgeTone: "info" },
+                            { value: "approved", label: "Approved", badgeTone: "success" },
+                            { value: "rejected", label: "Rejected", badgeTone: "danger" },
+                        ],
+                        transitions: {
+                            draft: ["submitted"],
+                            submitted: ["approved", "rejected"],
+                        },
+                    },
+                ],
+            },
+        };
+
+        const fallback = [
+            { name: "title", label: "Title" },
+            { name: "internalNote", label: "Internal Note" },
+            { name: "status", label: "Status" },
+        ];
+
+        const tableFields = primitives.resolveUiCatalogFields(sampleCatalog, "orders", fallback, { surface: "table" });
+        expect(tableFields.map((f) => f.name)).toEqual(["title", "status"]);
+        expect(tableFields[0]?.label).toBe("Order Subject");
+
+        const formFields = primitives.resolveUiCatalogFields(sampleCatalog, "orders", fallback, { surface: "form" });
+        expect(formFields.map((f) => f.name)).toEqual(["title", "internalNote", "status"]);
+
+        expect(primitives.resolveUiEnumBadgeClass(sampleCatalog, "orders", "status", "submitted")).toContain("text-sky-300");
+        expect(primitives.resolveUiEnumBadgeClass(sampleCatalog, "orders", "status", "approved")).toContain("text-emerald-300");
+        expect(primitives.resolveUiEnumBadgeClass(sampleCatalog, "orders", "status", "rejected")).toContain("text-rose-300");
+
+        expect(primitives.resolveUiAllowedNextStates(sampleCatalog, "orders", "status", "draft")).toEqual([
+            "draft",
+            "submitted",
+        ]);
+        expect(primitives.resolveUiAllowedNextStates(sampleCatalog, "orders", "status", "submitted")).toEqual([
+            "submitted",
+            "approved",
+            "rejected",
+        ]);
+        expect(primitives.resolveUiAllowedNextStates(sampleCatalog, "orders", "status", "approved")).toEqual([
+            "approved",
+        ]);
+    });
 });

@@ -891,3 +891,98 @@ test("MCP server supports app_generate_job_slice and preview_snapshot blank-scre
     pixelHandler.dispose();
     handler.dispose();
 });
+
+test("MCP server dynamically exposes supacloud://project/* resources, MCP prompts, and live project resource update notifications", async () => {
+    const projectDir = await makeTempProject();
+    const notifications: Array<Record<string, unknown>> = [];
+    const customFetch = (async () =>
+        new Response(JSON.stringify({ traces: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch;
+
+    const handler = createLocalMcpHandler({
+        projectDir,
+        liteUrl: "http://127.0.0.1:54321",
+        fetchFn: customFetch,
+        onNotification: (note) => notifications.push(note),
+    });
+
+    try {
+        const initRes = await handler.handleJsonRpcMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+        const caps = (initRes?.result as { capabilities?: Record<string, unknown> })?.capabilities;
+        expect(caps?.["prompts"]).toEqual({});
+
+        // 1) MCP Prompts list & get
+        const promptsListRes = await handler.handleJsonRpcMessage({ jsonrpc: "2.0", id: 2, method: "prompts/list", params: {} });
+        const promptNames = ((promptsListRes?.result as { prompts: Array<{ name: string }> }).prompts).map((p) => p.name);
+        expect(promptNames).toEqual(["evolve_zmodel_feature", "diagnose_rls_denial", "add_governed_command"]);
+
+        const promptGetRes = await handler.handleJsonRpcMessage({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "prompts/get",
+            params: { name: "evolve_zmodel_feature", arguments: { model: "PurchaseOrder", permission: "orders:approve" } },
+        });
+        const promptMsg = ((promptGetRes?.result as { messages: Array<{ content: { text: string } }> }).messages)[0]?.content.text ?? "";
+        expect(promptMsg).toContain("PurchaseOrder");
+        expect(promptMsg).toContain("orders:approve");
+        expect(promptMsg).toContain("supacloud://project/ai-digest");
+
+        const unknownPrompt = await handler.handleJsonRpcMessage({
+            jsonrpc: "2.0",
+            id: 4,
+            method: "prompts/get",
+            params: { name: "nonexistent_prompt" },
+        });
+        expect((unknownPrompt?.error as { code?: number })?.code).toBe(-32602);
+
+        // 2) Subscribe to supacloud://project/ai-digest BEFORE file is compiled -> graceful placeholder, then live update push!
+        const subBeforeCompile = await handler.handleJsonRpcMessage({
+            jsonrpc: "2.0",
+            id: 5,
+            method: "resources/subscribe",
+            params: { uri: "supacloud://project/ai-digest" },
+        });
+        expect(subBeforeCompile?.error).toBeUndefined();
+
+        await mkdir(join(projectDir, ".supacloud"), { recursive: true });
+        await mkdir(join(projectDir, "generated"), { recursive: true });
+        await writeFile(join(projectDir, ".supacloud/ai-digest.md"), "# SupaCloud AI Vibecoding Digest\n- PurchaseOrder\n", "utf8");
+        await writeFile(join(projectDir, "generated/ui-catalog.ts"), "export const GENERATED_UI_CATALOG = {};\n", "utf8");
+        await writeFile(join(projectDir, "generated/rls-matrix.ts"), "export const GENERATED_RLS_EXPECTATIONS = [];\n", "utf8");
+        await writeFile(join(projectDir, "generated/dev-personas.ts"), "export const GENERATED_DEV_PERSONAS = [];\n", "utf8");
+
+        const listAfterCompile = await handler.handleJsonRpcMessage({ jsonrpc: "2.0", id: 6, method: "resources/list", params: {} });
+        const uris = ((listAfterCompile?.result as { resources: Array<{ uri: string }> }).resources).map((r) => r.uri);
+        expect(uris).toEqual([
+            "supacloud://local/preview-errors",
+            "supacloud://local/traces",
+            "supacloud://local/doctor",
+            "supacloud://project/ai-digest",
+            "supacloud://project/ui-catalog",
+            "supacloud://project/rls-matrix",
+            "supacloud://project/dev-personas",
+        ]);
+
+        const readDigest = await handler.handleJsonRpcMessage({
+            jsonrpc: "2.0",
+            id: 7,
+            method: "resources/read",
+            params: { uri: "supacloud://project/ai-digest" },
+        });
+        const digestContents = (readDigest?.result as { contents: Array<{ mimeType: string; text: string }> }).contents;
+        expect(digestContents[0]?.mimeType).toBe("text/markdown");
+        expect(digestContents[0]?.text).toContain("PurchaseOrder");
+
+        // Poll / watch detects that .supacloud/ai-digest.md transitioned from uncompiled -> compiled and emits notification
+        await handler.pollSubscribedResources();
+        expect(notifications).toContainEqual({
+            jsonrpc: "2.0",
+            method: "notifications/resources/updated",
+            params: { uri: "supacloud://project/ai-digest" },
+        });
+    } finally {
+        handler.dispose();
+    }
+});

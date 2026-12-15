@@ -10,6 +10,7 @@ import {
 import {
     diffDataPlaneDdlArtifacts,
     diffPolicyRlsMigrationsAst,
+    emitHybridSearchProjection,
     emitModelTriggers,
     emitPolicyRls,
     emitRealtimeProjection,
@@ -37,6 +38,7 @@ export interface ZModelSchemaDiffInput {
     readonly emitTriggers?: boolean;
     readonly emitRealtime?: boolean;
     readonly emitStorageRls?: boolean;
+    readonly emitHybridSearch?: boolean;
     readonly storageBuckets?: readonly DeclarativeStorageBucketSpec[];
     readonly outFile?: string;
     readonly write?: boolean;
@@ -57,6 +59,7 @@ export interface ZModelSchemaDiffResult {
     readonly addedTriggers?: readonly string[];
     readonly updatedTriggers?: readonly string[];
     readonly addedRealtimePublications?: readonly string[];
+    readonly addedHybridSearch?: readonly string[];
     readonly reviewWarnings: readonly string[];
     readonly sql: string;
     readonly writtenFile?: string;
@@ -464,6 +467,17 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const emittedTables = new Set<string>(existingState.keys());
     const deferredFkLines: string[] = [];
     const deferredPolicyLines: string[] = [];
+    const hybridOut = input.emitHybridSearch !== false ? emitHybridSearchProjection(source) : null;
+    const hybridManagedColsByTable = new Map<string, readonly string[]>();
+    if (hybridOut) {
+        for (const hModel of hybridOut.models) {
+            const hKey = `${(hModel.schema || "public").toLowerCase()}.${hModel.table.toLowerCase()}`;
+            hybridManagedColsByTable.set(hKey, [
+                hModel.embeddingColumn.toLowerCase(),
+                hModel.searchTextColumn.toLowerCase(),
+            ]);
+        }
+    }
 
     for (const model of orderedModels) {
         const schema = model.schema || "public";
@@ -558,7 +572,10 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         }
 
         const qualifiedTarget = `"${schema}"."${model.table}"`;
-        const modelCols = new Set(scalarFields.map((f) => f.column.toLowerCase()));
+        const modelCols = new Set([
+            ...scalarFields.map((f) => f.column.toLowerCase()),
+            ...(hybridManagedColsByTable.get(key) ?? []),
+        ]);
 
         const alterLines: string[] = [];
         const modelAddedFields: Array<typeof scalarFields[number]> = [];
@@ -692,6 +709,7 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const addedTriggers: string[] = [];
     const updatedTriggers: string[] = [];
     const addedRealtimePublications: string[] = [];
+    const addedHybridSearch: string[] = [];
 
     if (input.emitTriggers !== false) {
         const triggersOut = emitModelTriggers(source);
@@ -699,6 +717,10 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
             activeTableKeys.add("public.supacloud_audit_logs");
         }
         desiredDdlArtifacts.push(...triggersOut.ddlArtifacts);
+    }
+
+    if (hybridOut) {
+        desiredDdlArtifacts.push(...hybridOut.ddlArtifacts);
     }
 
     if (input.emitRealtime !== false) {
@@ -764,11 +786,13 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
             for (const id of ddlDiff.addedArtifactIds) {
                 if (id.startsWith("trigger:") || id.startsWith("audit_table:")) addedTriggers.push(id);
                 else if (id.startsWith("realtime_publication:") || id.startsWith("replica_identity:")) addedRealtimePublications.push(id);
+                else if (id.startsWith("extension:") || id.startsWith("hybrid_")) addedHybridSearch.push(id);
             }
             for (const id of ddlDiff.updatedArtifactIds) {
                 if (id.startsWith("trigger:")) updatedTriggers.push(id);
+                else if (id.startsWith("hybrid_")) addedHybridSearch.push(id);
             }
-            chunks.push(`-- Declarative triggers, audit infrastructure, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
+            chunks.push(`-- Declarative triggers, audit infrastructure, Hybrid Search, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
         }
     }
 
@@ -803,6 +827,7 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         || addedTriggers.length > 0
         || updatedTriggers.length > 0
         || addedRealtimePublications.length > 0
+        || addedHybridSearch.length > 0
         || chunks.length > 0;
 
     let writtenFile: string | undefined;
@@ -835,6 +860,7 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         ...(addedTriggers.length > 0 ? { addedTriggers } : {}),
         ...(updatedTriggers.length > 0 ? { updatedTriggers } : {}),
         ...(addedRealtimePublications.length > 0 ? { addedRealtimePublications } : {}),
+        ...(addedHybridSearch.length > 0 ? { addedHybridSearch } : {}),
         reviewWarnings,
         sql,
         ...(writtenFile ? { writtenFile } : {}),

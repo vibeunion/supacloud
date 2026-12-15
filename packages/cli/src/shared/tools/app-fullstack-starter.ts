@@ -1004,6 +1004,7 @@ This is a full-stack SupaCloud application (React + Vite + Tailwind + \`@supabas
    \`\`\`sh
    supacloud mcp serve --project-dir .
    \`\`\`
+3. Read \`.supacloud/ai-digest.md\` (or MCP resource \`supacloud://project/ai-digest\`) first for a <4KB compile-time summary of active models, RLS policies, routes, and commands, and use MCP prompts (\`evolve_zmodel_feature\`, \`diagnose_rls_denial\`, \`add_governed_command\`) for guided full-stack workflows.
 
 ## Rules for Changing Database, Functions, and Frontend
 

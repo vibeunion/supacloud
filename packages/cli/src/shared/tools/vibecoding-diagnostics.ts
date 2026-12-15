@@ -3,12 +3,16 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+    analyzeProject,
     compileDataCatalog,
     compileOptionsFromConfig,
     compileProject,
+    diffDataCatalogSchema,
     emitCatalogGrants,
+    generateJobInfrastructureFromGraph,
     lintRlsIndexes,
     loadSupacloudConfig,
+    parseDataCatalogDocument,
     resolveSupacloudConfig,
 } from "@supacloud/compiler";
 import {
@@ -70,6 +74,18 @@ export type VibecodingFix =
     | {
         type: "regenerate_stale_contracts";
         targetFile: string;
+    }
+    | {
+        type: "sync_contract_snapshot";
+        targetFile: string;
+        snapshotJson: string;
+        breakingChanges: string[];
+    }
+    | {
+        type: "create_job_queue_migration";
+        targetFile: string;
+        queues: string[];
+        sql: string;
     };
 
 export interface VibecodingDiagnostic {
@@ -787,6 +803,133 @@ async function inspectContractDrift(
     }
 }
 
+async function inspectContractSnapshotAndJobs(
+    root: string,
+    hasMigrations: boolean,
+    diagnostics: VibecodingDiagnostic[],
+): Promise<void> {
+    // 1. Breaking schema / contract diff lock (.supacloud/contract-snapshot.json)
+    const zmodelPath = join(root, "zenstack", "schema.zmodel");
+    const snapshotPath = join(root, ".supacloud", "contract-snapshot.json");
+    if (existsSync(zmodelPath) && existsSync(snapshotPath)) {
+        try {
+            const [zmodelSource, rawSnapshot] = await Promise.all([
+                readFile(zmodelPath, "utf8"),
+                readFile(snapshotPath, "utf8"),
+            ]);
+            const baseline = parseDataCatalogDocument(JSON.parse(rawSnapshot));
+            const current = await compileDataCatalog({
+                source: zmodelSource,
+                schemaPath: "zenstack/schema.zmodel",
+                restExecution: "postrust",
+            });
+            const breaking = diffDataCatalogSchema(baseline, current).filter((c) => c.kind === "breaking");
+            if (breaking.length > 0) {
+                const summary = breaking.map((c) => `${c.code} (${c.path})`).join(", ");
+                diagnostics.push({
+                    category: "contract_drift",
+                    severity: "warning",
+                    code: "VIBECODING_BREAKING_SCHEMA_CHANGE",
+                    message: `Breaking ZModel schema change(s) detected against .supacloud/contract-snapshot.json: ${summary}`,
+                    file: "zenstack/schema.zmodel",
+                    suggestion: "Verify backward compatibility (expand-migrate-contract) before updating .supacloud/contract-snapshot.json via `supacloud app compile` or `supacloud app fix --write`.",
+                    fix: {
+                        type: "sync_contract_snapshot",
+                        targetFile: ".supacloud/contract-snapshot.json",
+                        snapshotJson: `${JSON.stringify(current, null, 2)}\n`,
+                        breakingChanges: breaking.map((c) => `${c.code}:${c.path}`),
+                    },
+                });
+            }
+        } catch {
+            // Malformed snapshot or ZModel syntax errors are surfaced by compiler diagnostics.
+        }
+    }
+
+    // 2. @Job decorator -> pgmq queue SQL migration check
+    const srcDir = join(root, "src");
+    if (hasMigrations && existsSync(srcDir)) {
+        const srcFiles = await collectTsFilesUnder(root, "src");
+        let hasJobDecorator = false;
+        const fallbackQueueNames = new Set<string>();
+        const sanitizeQueue = (raw: string): string =>
+            raw.trim().replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase().slice(0, 47) || "default_jobs";
+        for (const f of srcFiles) {
+            const txt = await readFile(f.abs, "utf8");
+            if (txt.includes("@Job(")) {
+                hasJobDecorator = true;
+                for (const m of txt.matchAll(/@Job\s*\(\s*(?:\{[^}]*?\bname\s*:\s*["']([^"']+)["']|["']([^"']+)["'])/gs)) {
+                    const jobName = m[1] ?? m[2];
+                    if (jobName) fallbackQueueNames.add(sanitizeQueue(jobName));
+                }
+            }
+        }
+        if (hasJobDecorator) {
+            try {
+                const candidateQueueNames = new Set<string>(fallbackQueueNames);
+                if (existsSync(join(srcDir, "app.module.ts"))) {
+                    try {
+                        const graph = await analyzeProject(srcDir);
+                        const jobInfra = generateJobInfrastructureFromGraph(graph);
+                        for (const q of jobInfra.queues) {
+                            candidateQueueNames.add(q.queueName);
+                        }
+                    } catch {
+                        // Fall back to direct decorator extraction when app.module.ts is incomplete.
+                    }
+                }
+                const queueList = [...candidateQueueNames].sort();
+                if (queueList.length > 0) {
+                    const migrationsDir = join(root, "supabase", "migrations");
+                    let combinedMigSql = "";
+                    if (existsSync(migrationsDir)) {
+                        const sqlNames = (await readdir(migrationsDir)).filter((n) => n.endsWith(".sql")).sort();
+                        const parts = await Promise.all(sqlNames.map((n) => readFile(join(migrationsDir, n), "utf8")));
+                        combinedMigSql = parts.join("\n");
+                    }
+                    const missingQueues: string[] = [];
+                    for (const queueName of queueList) {
+                        const escaped = queueName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                        const declaredRe = new RegExp(`pgmq\\.create\\s*\\(\\s*'${escaped}'\\s*\\)`, "i");
+                        if (!declaredRe.test(combinedMigSql)) {
+                            missingQueues.push(queueName);
+                        }
+                    }
+                    if (missingQueues.length > 0) {
+                        const sqlBlocks = missingQueues.map((qName) => [
+                            `DO $supacloud_pgmq$`,
+                            `BEGIN`,
+                            `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'pgmq') THEN`,
+                            `    IF NOT EXISTS (SELECT 1 FROM pgmq.list_queues() WHERE queue_name = '${qName}') THEN`,
+                            `      PERFORM pgmq.create('${qName}');`,
+                            `    END IF;`,
+                            `  END IF;`,
+                            `END $supacloud_pgmq$;`,
+                        ].join("\n"));
+                        const queueSql = `CREATE EXTENSION IF NOT EXISTS "pgmq";\n${sqlBlocks.join("\n")}\n`;
+                        diagnostics.push({
+                            category: "migration_drift",
+                            severity: "warning",
+                            code: "VIBECODING_JOB_QUEUE_UNDECLARED",
+                            message: `@Job queue(s) ${missingQueues.join(", ")} are not initialized via pgmq.create(...) in supabase/migrations/`,
+                            file: "src",
+                            suggestion: "Create an idempotent pgmq queue initialization migration via `supacloud app fix --write`.",
+                            fix: {
+                                type: "create_job_queue_migration",
+                                targetFile: `supabase/migrations/${migrationTimestamp()}_init_pgmq_job_queues.sql`,
+                                queues: missingQueues,
+                                sql: queueSql,
+                            },
+                        });
+                    }
+                }
+            } catch {
+                // Graph parse issues are reported by compiler check.
+            }
+        }
+    }
+}
+
 export async function analyzeVibecodingProject(rootDir: string): Promise<VibecodingAnalysisResult> {
     const root = resolve(rootDir);
     const diagnostics: VibecodingDiagnostic[] = [];
@@ -795,6 +938,7 @@ export async function analyzeVibecodingProject(rootDir: string): Promise<Vibecod
     await inspectEdgeFunctions(root, diagnostics);
     await inspectContractDrift(root, hasMigrations, latestMigrationMtimeMs, diagnostics);
     await inspectStrictTsAndAppDrift(root, diagnostics);
+    await inspectContractSnapshotAndJobs(root, hasMigrations, diagnostics);
 
     const repairs: VibecodingRepairPlanItem[] = diagnostics.flatMap((diag): VibecodingRepairPlanItem[] => {
         if (!diag.fix) return [];
@@ -823,7 +967,9 @@ export function isVibecodingFix(value: unknown): value is VibecodingFix {
         || type === "create_rls_index_migration"
         || type === "sync_policy_rls_migration"
         || type === "register_table_ownership"
-        || type === "regenerate_stale_contracts";
+        || type === "regenerate_stale_contracts"
+        || type === "sync_contract_snapshot"
+        || type === "create_job_queue_migration";
 }
 
 async function resolveSafeTargetFile(rootDir: string, targetFile: string): Promise<{ root: string; file: string }> {
@@ -861,8 +1007,13 @@ export async function applyVibecodingFix(
         case "create_rls_migration":
         case "promote_migration_candidate":
         case "create_rls_index_migration":
-        case "sync_policy_rls_migration": {
+        case "sync_policy_rls_migration":
+        case "create_job_queue_migration": {
             content = fix.sql;
+            break;
+        }
+        case "sync_contract_snapshot": {
+            content = fix.snapshotJson;
             break;
         }
         case "register_table_ownership": {
