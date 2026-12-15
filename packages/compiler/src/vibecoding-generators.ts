@@ -1189,3 +1189,19 @@ export type {
   EmittedJobInfrastructure,
   EmittedJobQueueSpec,
 } from "./vibecoding-round2-generators";
+export {
+  generateApiSmokeTestsFromGraph,
+  generateApprovalsFromCatalog,
+  generateCacheTagsFromGraph,
+  generateI18nCatalogFromCatalog,
+  generateOfficeContractsFromCatalog,
+  generateOutboxEventSchemasFromCatalog,
+  generateQueryBridgeFromCatalogAndGraph,
+  mergeDeployManifestIntoSupacloudJson,
+  projectSupacloudDeployManifestFromGraph,
+} from "./vibecoding-round3-generators";
+export type {
+  ProjectedBackendFunctionSpec,
+  ProjectedScheduledFunctionSpec,
+  ProjectedSupacloudDeployManifest,
+} from "./vibecoding-round3-generators";

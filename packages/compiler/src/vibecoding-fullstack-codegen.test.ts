@@ -406,4 +406,220 @@ model SupportArticle {
     expect(await readFile(join(outDir, "dev-personas.ts"), "utf8")).toContain("GENERATED_DEV_PERSONAS");
     expect(await readFile(join(dir, ".supacloud", "contract-snapshot.json"), "utf8")).toContain(`"SupportArticle"`);
   });
+
+  test("Round-3 generators emit cache-tags.ts, queries.ts, events.schema.ts, approvals.ts, api-smoke.ts, i18n.ts, office-contracts.ts, and @Schedule deploy manifest convergence", async () => {
+    const {
+      mergeDeployManifestIntoSupacloudJson,
+      projectSupacloudDeployManifestFromGraph,
+    } = await import("./index");
+
+    const r3Zmodel = `${FULLSTACK_ZMODEL}
+/// @ui.i18n("zh-CN:采购申请单, en-US:Purchase Requisition")
+model PurchaseReq {
+  id String @id
+  tenantId String @map("tenant_id")
+  /// @ui.i18n("zh-CN:申请标题, en-US:Request Title")
+  title String
+  /// @pii.mask("email")
+  applicantEmail String @map("applicant_email")
+  amount Float
+  status OrderStatus @default(draft)
+  deletedAt DateTime? @map("deleted_at")
+  version Int @default(1)
+  @@map("purchase_reqs")
+  @@meta("supacloud:realtimeChannel", "tenant:{tenant_id}:purchase_reqs")
+  @@meta("supacloud:outbox", "queue=purchase_events;events=insert,update")
+  @@meta("supacloud:softDelete", "deletedAt")
+  @@meta("supacloud:transitions", "status: draft->submitted, submitted->approved|rejected")
+  @@meta("supacloud:approval", "key=purchase-req-approval;version=v1;events=submit:draft->submitted[guard:canSubmit],approve:submitted->approved[guard:canApprove],reject:submitted->rejected[guard:canReject]")
+  @@allow("read,create,update", auth() != null && tenantId == auth().tenantId)
+}
+`;
+
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-vibecoding-r3-"));
+    tempDirs.push(dir);
+    const srcDir = join(dir, "src");
+    const outDir = join(dir, "generated");
+    await mkdir(join(dir, "zenstack"), { recursive: true });
+    await mkdir(srcDir, { recursive: true });
+    const repo = resolve(import.meta.dir, "../../..");
+    const nodeModules = join(dir, "node_modules");
+    await mkdir(join(nodeModules, "@supacloud"), { recursive: true });
+    await symlink(join(repo, "packages/app"), join(nodeModules, "@supacloud/app"));
+    await symlink(join(repo, "packages/compiler/node_modules/typebox"), join(nodeModules, "typebox"));
+    await symlink(join(repo, "packages/elysia/node_modules/effect"), join(nodeModules, "effect"));
+    await symlink(join(repo, "packages/elysia/node_modules/elysia"), join(nodeModules, "elysia"));
+    await writeFile(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2022",
+          module: "ESNext",
+          moduleResolution: "bundler",
+          strict: true,
+          experimentalDecorators: true,
+          skipLibCheck: true,
+          noEmit: true,
+        },
+        include: ["src/**/*.ts", "generated/**/*.ts"],
+      }),
+      "utf8",
+    );
+    await writeFile(join(dir, "zenstack", "schema.zmodel"), r3Zmodel, "utf8");
+    await writeFile(
+      join(srcDir, "app.module.ts"),
+      `import { t } from "elysia";
+import { Command, Controller, Get, Job, Module, Post, Schedule } from "@supacloud/app/core";
+
+export const SubmitReqInput = t.Object({ reqId: t.String() });
+export const SubmitReqOutput = t.Object({ ok: t.Boolean() });
+
+@Command({
+  name: "purchase.submit",
+  permission: "purchase:submit",
+  audit: "purchase.submitted",
+  idempotency: "required",
+  transaction: "required",
+})
+export class SubmitPurchaseReqCommand {
+  execute(_input: { reqId: string }): { ok: boolean } {
+    return { ok: true };
+  }
+}
+
+@Job({
+  name: "purchase.digest",
+  maxAttempts: 4,
+  timeoutSec: 90,
+  idempotency: "required",
+})
+@Schedule({
+  cron: "0 8 * * *",
+  overlapPolicy: "skip",
+})
+export class DailyPurchaseDigestJob {
+  execute(): { sent: number } {
+    return { sent: 1 };
+  }
+}
+
+@Controller("/purchase-reqs")
+export class PurchaseReqController {
+  @Get("/", { responses: { 200: SubmitReqOutput }, tags: ["purchase_reqs:list"] })
+  list(): { ok: boolean } {
+    return { ok: true };
+  }
+
+  @Post("/submit", {
+    body: SubmitReqInput,
+    responses: { 200: SubmitReqOutput },
+    command: SubmitPurchaseReqCommand,
+    invalidateTags: ["purchase_reqs:list"],
+  })
+  submit(): { ok: boolean } {
+    return { ok: true };
+  }
+}
+
+@Module({
+  name: "purchase",
+  controllers: [PurchaseReqController],
+  commands: [SubmitPurchaseReqCommand],
+  jobs: [DailyPurchaseDigestJob],
+})
+export class PurchaseModule {}
+`,
+      "utf8",
+    );
+
+    const compileOpts = {
+      rootDir: srcDir,
+      outDir,
+      zmodel: "zenstack/schema.zmodel",
+      governance: "starter" as const,
+      generateCommandContracts: true,
+      generateCacheTags: true,
+      generateQueryBridge: true,
+      generateOutboxEvents: true,
+      generateApprovals: true,
+      generateApiSmoke: true,
+      generateI18n: true,
+      generateOfficeContracts: true,
+    };
+
+    const compiled = await compileProject(compileOpts);
+    expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // 1. @Schedule -> supacloud.json deploy manifest convergence
+    const projectedManifest = projectSupacloudDeployManifestFromGraph(compiled.graph, {
+      envSchema: {
+        ERP_SIGNING_SECRET: { required: true },
+        PUBLIC_SUPABASE_URL: { required: true },
+      },
+    });
+    expect(projectedManifest.schedules).toHaveLength(1);
+    expect(projectedManifest.schedules[0]).toMatchObject({
+      name: "purchase.digest",
+      slug: "purchase-digest",
+      cron: "0 8 * * *",
+      overlapPolicy: "skip",
+      maxAttempts: 4,
+      timeoutSeconds: 90,
+    });
+    expect(projectedManifest.requiredSecretNames).toEqual(["ERP_SIGNING_SECRET"]);
+    const merged = mergeDeployManifestIntoSupacloudJson(
+      { version: "1", default_environment: "production", context: { environments: { production: {} } } },
+      projectedManifest,
+    );
+    expect(merged.changed).toBe(true);
+    expect(merged.driftReasons).toContain("schedule:purchase.digest(0 8 * * *)");
+    expect(merged.driftReasons).toContain("function:purchase-digest");
+    expect(merged.driftReasons).toContain("secret:production.ERP_SIGNING_SECRET");
+
+    // 2. Verify all 7 Round-3 generated files exist, have zero `any`, and pass checkProject
+    const cacheTagsTs = await readFile(join(outDir, "cache-tags.ts"), "utf8");
+    expect(cacheTagsTs).toContain(`"purchase_reqs:list"`);
+    expect(cacheTagsTs).not.toMatch(/\bany\b/);
+
+    const queriesTs = await readFile(join(outDir, "queries.ts"), "utf8");
+    expect(queriesTs).toContain(`"tenant:{tenant_id}:purchase_reqs"`);
+    expect(queriesTs).toContain(`"purchase.submit"`);
+    expect(queriesTs).toContain(`createGeneratedRealtimeTableDispatcher`);
+    expect(queriesTs).not.toMatch(/\bany\b/);
+
+    const eventsTs = await readFile(join(outDir, "events.schema.ts"), "utf8");
+    expect(eventsTs).toContain(`"purchase_reqs.insert"`);
+    expect(eventsTs).toContain(`readonly "applicant_email": "[REDACTED]";`);
+    expect(eventsTs).toContain(`isPurchaseReqOutboxEnvelope`);
+    expect(eventsTs).not.toMatch(/\bany\b/);
+
+    const approvalsTs = await readFile(join(outDir, "approvals.ts"), "utf8");
+    expect(approvalsTs).toContain(`PURCHASEREQ_APPROVAL_DEFINITION`);
+    expect(approvalsTs).toContain(`"purchase-req-approval"`);
+    expect(approvalsTs).toContain(`evaluateGeneratedApprovalProposal`);
+    expect(approvalsTs).not.toMatch(/\bany\b/);
+
+    const apiSmokeTs = await readFile(join(outDir, "api-smoke.ts"), "utf8");
+    expect(apiSmokeTs).toContain(`"purchase:submit"`);
+    expect(apiSmokeTs).toContain(`requiresIdempotency: true`);
+    expect(apiSmokeTs).toContain(`runGeneratedApiSmokeSuite`);
+    expect(apiSmokeTs).not.toMatch(/\bany\b/);
+
+    const i18nTs = await readFile(join(outDir, "i18n.ts"), "utf8");
+    expect(i18nTs).toContain(`"采购申请单"`);
+    expect(i18nTs).toContain(`"Purchase Requisition"`);
+    expect(i18nTs).toContain(`"申请标题"`);
+    expect(i18nTs).not.toMatch(/\bany\b/);
+
+    const officeTs = await readFile(join(outDir, "office-contracts.ts"), "utf8");
+    expect(officeTs).toContain(`fieldName: "applicantEmail"`);
+    expect(officeTs).toContain(`exportable: false, piiRedacted: true`);
+    expect(officeTs).toContain(`sanitizeRowsForOfficeExport`);
+    expect(officeTs).toContain(`validateOfficeImportRows`);
+    expect(officeTs).not.toMatch(/\bany\b/);
+
+    const checked = await checkProject(compileOpts);
+    expect(checked.upToDate).toBe(true);
+    expect(checked.mismatches).toEqual([]);
+  });
 });

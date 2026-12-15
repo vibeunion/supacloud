@@ -702,4 +702,212 @@ model SupportTicket {
             await db.close();
         }
     }, 30_000);
+
+    test("Round-3: executes transactional Outbox PII-masked CloudEvents + Soft-Delete RESTRICTIVE RLS & RPCs on live PGlite, plus adopt-sql and sync-manifest", async () => {
+        const root = await makeTempDir("schema-diff-r3-outbox-softdel-");
+        await mkdir(join(root, "zenstack"), { recursive: true });
+        await mkdir(join(root, "supabase/migrations"), { recursive: true });
+
+        const zmodel = `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+plugin policy {
+  provider = "@zenstackhq/plugin-policy"
+}
+
+type Principal {
+  id String
+  tenantId String
+  @@auth()
+}
+
+model ExpenseClaim {
+  id String @id
+  tenantId String @map("tenant_id")
+  title String
+  /// @pii.mask("email")
+  payeeEmail String @map("payee_email")
+  deletedAt DateTime? @map("deleted_at")
+  @@map("expense_claims")
+  @@meta("supacloud:outbox", "queue=expense_events;events=insert,update")
+  @@meta("supacloud:softDelete", "deletedAt")
+  @@allow("read,create,update", auth() != null && tenantId == auth().tenantId)
+}
+`;
+        await writeFile(join(root, "zenstack/schema.zmodel"), zmodel, "utf8");
+
+        const diff1 = await computeZModelSchemaDiff({
+            root,
+            write: true,
+            emitRealtime: false,
+            emitHybridSearch: false,
+            outFile: "supabase/migrations/20261215090000_outbox_softdelete.sql",
+        });
+        expect(diff1.hasChanges).toBe(true);
+        expect(diff1.addedOutbox?.some((id) => id.startsWith("outbox"))).toBe(true);
+        expect(diff1.addedSoftDelete?.some((id) => id.startsWith("soft_delete"))).toBe(true);
+        expect(diff1.reviewWarnings).toEqual([]);
+
+        // Second pass has 0 drift (including public.supacloud_outbox_events)
+        const diff2 = await computeZModelSchemaDiff({
+            root,
+            emitRealtime: false,
+            emitHybridSearch: false,
+        });
+        expect(diff2.hasChanges).toBe(false);
+        expect(diff2.reviewWarnings).toEqual([]);
+
+        // Execute directly on live embedded PGlite!
+        const Database = await loadLiteDatabase();
+        const db = await Database.create("memory://");
+        try {
+            const sql = await readFile(join(root, diff1.writtenFile!), "utf8");
+            await db.exec(sql);
+
+            const tenant1 = {
+                role: "authenticated" as const,
+                claims: { role: "authenticated", sub: "user_1", id: "user_1", tenantId: "tenant_1" },
+            };
+
+            await db.withContext(tenant1, async (q) => {
+                await q(
+                    `INSERT INTO public.expense_claims (id, tenant_id, title, payee_email) VALUES ('exp_1', 'tenant_1', 'Hotel Receipt', 'ceo@company.io')`,
+                );
+            });
+
+            // 1) Verify active row is visible before soft-delete
+            const activeBefore = await db.withContext(tenant1, (q) =>
+                q<{ id: string }>(`SELECT id FROM public.expense_claims`),
+            );
+            expect(activeBefore.rows.map((r) => r.id)).toEqual(["exp_1"]);
+
+            // 2) Soft-delete via generated SECURITY INVOKER RPC -> RESTRICTIVE SELECT policy hides it immediately!
+            await db.withContext(tenant1, (q) =>
+                q(`SELECT public.soft_delete_expense_claims('exp_1')`),
+            );
+            const afterSoftDelete = await db.withContext(tenant1, (q) =>
+                q<{ id: string }>(`SELECT id FROM public.expense_claims`),
+            );
+            expect(afterSoftDelete.rows).toEqual([]);
+
+            // 3) Restore via generated restore_expense_claims RPC
+            await db.withContext(tenant1, (q) =>
+                q(`SELECT public.restore_expense_claims('exp_1')`),
+            );
+            const afterRestore = await db.withContext(tenant1, (q) =>
+                q<{ id: string }>(`SELECT id FROM public.expense_claims`),
+            );
+            expect(afterRestore.rows.map((r) => r.id)).toEqual(["exp_1"]);
+
+            // 4) Verify transactional Outbox captured CloudEvents 1.0 envelopes with PII masked!
+            const outboxRows = await db.query<{
+                queue_name: string;
+                event_type: string;
+                tenant_id: string | null;
+                payload: {
+                    specversion: string;
+                    type: string;
+                    source: string;
+                    subject: string;
+                    data: Record<string, unknown>;
+                };
+            }>(`SELECT queue_name, event_type, tenant_id, payload FROM public.supacloud_outbox_events ORDER BY id`);
+            expect(outboxRows.rows.length).toBe(3); // insert + soft_delete update + restore update
+            expect(outboxRows.rows[0]?.queue_name).toBe("expense_events");
+            expect(outboxRows.rows[0]?.event_type).toBe("expense_claims.insert");
+            expect(outboxRows.rows[0]?.tenant_id).toBe("tenant_1");
+            expect(outboxRows.rows[0]?.payload.specversion).toBe("1.0");
+            expect(outboxRows.rows[0]?.payload.source).toBe("public.expense_claims");
+            expect(outboxRows.rows[0]?.payload.subject).toBe("exp_1");
+            expect(outboxRows.rows[0]?.payload.data["payee_email"]).toBe("[REDACTED]");
+            expect(outboxRows.rows[0]?.payload.data["title"]).toBe("Hotel Receipt");
+        } finally {
+            await db.close();
+        }
+
+        // 5) Test `supacloud app adopt-sql` CLI reverse adoption on a fresh brownfield root
+        const brownfieldRoot = await makeTempDir("adopt-sql-cli-");
+        await mkdir(join(brownfieldRoot, "supabase/migrations"), { recursive: true });
+        await writeFile(
+            join(brownfieldRoot, "supabase/migrations/20260101000000_init.sql"),
+            `CREATE TYPE invoice_status AS ENUM ('open', 'paid');
+CREATE TABLE public.invoices (
+  id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  status invoice_status NOT NULL DEFAULT 'open'
+);
+ALTER TABLE public.invoices ENABLE ROW LEVEL SECURITY;
+CREATE POLICY invoices_tenant_read ON public.invoices FOR SELECT TO authenticated USING ((tenant_id = (auth.jwt() ->> 'tenantId')));
+CREATE POLICY invoices_complex ON public.invoices FOR UPDATE TO authenticated USING (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'));
+`,
+            "utf8",
+        );
+
+        const adoptRes = await runAppTool({
+            action: "adopt-sql",
+            root: brownfieldRoot,
+            write: true,
+            format: "json",
+        });
+        expect(adoptRes.isError).toBeFalsy();
+        const adoptedJson = JSON.parse(adoptRes.content[0]!.text) as {
+            ok: boolean;
+            modelsCount: number;
+            enumsCount: number;
+            writtenFiles: string[];
+        };
+        expect(adoptedJson.ok).toBe(true);
+        expect(adoptedJson.modelsCount).toBe(1);
+        expect(adoptedJson.enumsCount).toBe(1);
+        expect(existsSync(join(brownfieldRoot, "zenstack/schema.zmodel"))).toBe(true);
+        expect(existsSync(join(brownfieldRoot, "db/policies/invoices.sql"))).toBe(true);
+
+        // 6) Test `supacloud app sync-manifest` + `VIBECODING_DEPLOY_MANIFEST_DRIFT` autofix
+        const manifestRoot = await makeTempDir("sync-manifest-cli-");
+        await mkdir(join(manifestRoot, "src"), { recursive: true });
+        await writeFile(
+            join(manifestRoot, "supacloud.json"),
+            JSON.stringify({ version: "1", default_environment: "production", context: { environments: { production: {} } } }, null, 2),
+            "utf8",
+        );
+        await writeFile(
+            join(manifestRoot, "supacloud.config.ts"),
+            `export default { root: "src", envSchema: { STRIPE_WEBHOOK_SECRET: { required: true } } };\n`,
+            "utf8",
+        );
+        await writeFile(
+            join(manifestRoot, "src/app.module.ts"),
+            `import { Job, Module, Schedule } from "@supacloud/app/core";
+@Job({ name: "billing.reconcile", maxAttempts: 5, timeoutSec: 120, idempotency: "required" })
+@Schedule({ cron: "15 * * * *", overlapPolicy: "skip" })
+export class ReconcileBillingJob {
+  execute(): void {}
+}
+@Module({ name: "billing", jobs: [ReconcileBillingJob] })
+export class BillingModule {}
+`,
+            "utf8",
+        );
+
+        const { analyzeVibecodingProject, applyVibecodingFix } = await import("./vibecoding-diagnostics");
+        const vibeAnalysis = await analyzeVibecodingProject(manifestRoot);
+        const driftDiag = vibeAnalysis.diagnostics.find((d) => d.code === "VIBECODING_DEPLOY_MANIFEST_DRIFT");
+        expect(driftDiag).toBeDefined();
+        expect(driftDiag?.fix?.type).toBe("sync_deploy_manifest");
+        await applyVibecodingFix(driftDiag!.fix!, { rootDir: manifestRoot, dryRun: false });
+
+        const syncedManifest = JSON.parse(await readFile(join(manifestRoot, "supacloud.json"), "utf8")) as {
+            backend?: { schedules?: Array<{ name: string; cron: string }>; functions?: Array<{ slug: string }> };
+            context?: { environments?: { production?: { secret_names?: string[] } } };
+        };
+        expect(syncedManifest.backend?.schedules?.[0]?.name).toBe("billing.reconcile");
+        expect(syncedManifest.backend?.schedules?.[0]?.cron).toBe("15 * * * *");
+        expect(syncedManifest.backend?.functions?.[0]?.slug).toBe("billing-reconcile");
+        expect(syncedManifest.context?.environments?.production?.secret_names).toEqual(["STRIPE_WEBHOOK_SECRET"]);
+
+        const afterSync = await analyzeVibecodingProject(manifestRoot);
+        expect(afterSync.diagnostics.find((d) => d.code === "VIBECODING_DEPLOY_MANIFEST_DRIFT")).toBeUndefined();
+    }, 30_000);
 });

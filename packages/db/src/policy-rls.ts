@@ -115,6 +115,7 @@ interface ModelInfo {
   schema: string;
   table: string;
   customSqlRls: boolean;
+  softDeleteColumn?: string;
   fields: Map<string, FieldInfo>;
 }
 
@@ -711,7 +712,10 @@ function readFields(body: string, enums: ReadonlySet<string>, label: string): Ma
           relationReferences = rel.references;
         }
       } else if (attr.name === "deny") {
-        fieldDenies.push(policyArgs(attr.args, `${label}.${name} @deny`));
+        const parsed = policyArgs(attr.args, `${label}.${name} @deny`);
+        for (const op of parsed.operations) {
+          fieldDenies.push({ operation: op, expr: parsed.expr });
+        }
       }
     }
     const relation = isArray || (!SCALAR.has(typeName) && !enums.has(typeName));
@@ -761,11 +765,21 @@ function resolveInverseRelations(models: ReadonlyMap<string, ModelInfo>): void {
   }
 }
 
-function policyArgs(args: string, label: string): { operation: Operation; expr: Expr } {
+function policyArgs(args: string, label: string): { operations: readonly Operation[]; expr: Expr } {
   const tokens = tokenize(args, label);
   const operation = tokens[0];
   const comma = tokens[1];
-  if (!operation || operation.kind !== "str" || !OPERATIONS.includes(operation.value as Operation) || comma?.kind !== "punct" || comma.value !== ",") {
+  const rawOps = operation?.kind === "str"
+    ? operation.value.split(",").map((item) => item.trim()).filter(Boolean)
+    : [];
+  if (
+    !operation
+    || operation.kind !== "str"
+    || rawOps.length === 0
+    || !rawOps.every((item): item is Operation => OPERATIONS.includes(item as Operation))
+    || comma?.kind !== "punct"
+    || comma.value !== ","
+  ) {
     fail(`${label} requires an operation of read, create, update, delete or all`);
   }
   let depth = 0;
@@ -789,7 +803,7 @@ function policyArgs(args: string, label: string): { operation: Operation; expr: 
     if (char === ")" || char === "]") depth -= 1;
   }
   if (start < 0 || !args.slice(start).trim()) fail(`${label} requires a condition`);
-  return { operation: operation.value as Operation, expr: parseExpression(args.slice(start), label) };
+  return { operations: rawOps as Operation[], expr: parseExpression(args.slice(start), label) };
 }
 
 function sqlLiteral(value: string): string {
@@ -1585,6 +1599,7 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
     let schema = "public";
     let table = block.name;
     let customSqlRls = false;
+    let softDeleteColumn: string | undefined;
     const allows = new Map<Operation, Expr[]>();
     const denies = new Map<Operation, Expr[]>();
     for (const statement of splitStatements(block.body)) {
@@ -1596,14 +1611,31 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
         const meta = parseMetaAttribute(attr.args, `${block.name} @@meta`);
         if (meta && meta.key === "supacloud:rls" && meta.value === "sql") {
           customSqlRls = true;
+        } else if (meta && meta.key === "supacloud:softDelete") {
+          const trimmedVal = meta.value.trim();
+          const targetFieldName = !trimmedVal || trimmedVal === "true" ? "deletedAt" : trimmedVal;
+          const foundField = fields.get(targetFieldName);
+          if (!foundField) {
+            fail(`${block.name} @@meta("supacloud:softDelete", "${meta.value}") references unknown field '${targetFieldName}'`);
+          }
+          softDeleteColumn = foundField.column;
         }
       } else if (attr.name === "allow" || attr.name === "deny") {
         const policy = policyArgs(attr.args, `${block.name} @@${attr.name}`);
         const target = attr.name === "allow" ? allows : denies;
-        target.set(policy.operation, [...(target.get(policy.operation) ?? []), policy.expr]);
+        for (const op of policy.operations) {
+          target.set(op, [...(target.get(op) ?? []), policy.expr]);
+        }
       }
     }
-    const model: ModelInfo = { name: block.name, schema, table, customSqlRls, fields };
+    const model: ModelInfo = {
+      name: block.name,
+      schema,
+      table,
+      customSqlRls,
+      ...(softDeleteColumn !== undefined ? { softDeleteColumn } : {}),
+      fields,
+    };
     models.set(block.name, model);
     modelBlocks.push({ model, allows, denies });
   }
@@ -1737,6 +1769,24 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
                 ...(built.checkExpr !== undefined ? { checkExpr: built.checkExpr } : {}),
               });
             }
+          }
+          if (model.softDeleteColumn && (roleGrantOps.has("read") || roleGrantOps.has("all"))) {
+            ensureRlsHeader();
+            roleTouched = true;
+            const sdName = `${model.table}_soft_delete${nameSuffix}`;
+            if (sdName.length > 63) fail(`${model.name} policy name '${sdName}' exceeds 63 characters`);
+            const sdUsing = `((${quoteIdent(model.softDeleteColumn)} IS NULL) OR (COALESCE(current_setting('supacloud.include_deleted', true), '') = 'on'))`;
+            statements.push(`DROP POLICY IF EXISTS ${quoteIdent(sdName)} ON ${qualified};`);
+            statements.push(`CREATE POLICY ${quoteIdent(sdName)} ON ${qualified} AS RESTRICTIVE FOR SELECT TO ${quoteIdent(targetRole)} USING (${sdUsing});`);
+            policies.push({
+              schema: model.schema,
+              table: model.table,
+              name: sdName,
+              command: "select",
+              role: targetRole,
+              permissive: false,
+              usingExpr: sdUsing,
+            });
           }
         }
 

@@ -129,13 +129,15 @@ test("localMcpConfiguration emits stdio config without Management API context", 
         safety: { service_role_exposed: false, loopback_only: true },
     });
     expect(Array.isArray(config.tools)).toBe(true);
-    expect((config.tools as string[]).length).toBe(23);
+    expect((config.tools as string[]).length).toBe(25);
     expect(config.tools).toContain("app_generate_tx_command");
     expect(config.tools).toContain("app_generate_job_slice");
     expect(config.tools).toContain("app_graduate");
     expect(config.tools).toContain("app_heal");
     expect(config.tools).toContain("hosted_smoke_check");
     expect(config.tools).toContain("preview_snapshot");
+    expect(config.tools).toContain("app_adopt_sql");
+    expect(config.tools).toContain("app_sync_manifest");
 });
 
 test("rejects non-loopback lite URLs and service_role JWT leaks", () => {
@@ -202,6 +204,8 @@ test("JSON-RPC stdio server exposes all 7 tools and executes workflows safely", 
         "app_heal",
         "hosted_smoke_check",
         "preview_snapshot",
+        "app_adopt_sql",
+        "app_sync_manifest",
     ]);
 
     const schemaResult = JSON.parse(((lines[2]!.result!.content as Array<{ text: string }>)[0]!).text) as { schema: string; missingRlsTables: string[] };

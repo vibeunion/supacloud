@@ -189,3 +189,98 @@ test("SupaCloudLanguageServer publishes diagnostics, CodeLens, hover, codeAction
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("SupaCloudLanguageServer provides .zmodel live SC4101 diagnostics, @@meta/@ui/@pii completions, and compiled RLS SQL hover preview", async () => {
+  const root = await mkdtemp(join(tmpdir(), "supacloud-zmodel-lsp-"));
+  try {
+    const zmodelPath = join(root, "schema.zmodel");
+    const brokenZmodel = [
+      "type Principal {",
+      "  id String",
+      "  tenantId String",
+      "  @@auth()",
+      "}",
+      "model SecretNote {",
+      "  id String @id",
+      "  tenantId String @map(\"tenant_id\")",
+      "  title String",
+      "  deletedAt DateTime? @map(\"deleted_at\")",
+      "  @@map(\"secret_notes\")",
+      "  @@allow(\"read,update\", auth() != null && tenantId == auth().tenantId)",
+      "}",
+    ].join("\n");
+    await writeFile(zmodelPath, brokenZmodel, "utf8");
+
+    const notifications: JsonRpcNotification[] = [];
+    const emptyGraph: ApplicationGraph = { modules: [], externalTokens: [], diagnostics: [] };
+    const server = new SupaCloudLanguageServer({
+      rootDir: root,
+      onNotification: (n) => notifications.push(n),
+      analyze: async () => ({ graph: emptyGraph, diagnostics: [] }),
+    });
+
+    const uri = pathToFileURL(zmodelPath).toString();
+    await server.handleMessage({
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri, languageId: "zmodel", version: 1, text: brokenZmodel } },
+    });
+
+    expect(notifications).toHaveLength(1);
+    const diagPayload = notifications[0]?.params as { diagnostics: Array<{ code: string; message: string }> };
+    expect(diagPayload.diagnostics.some((d) => d.code === "SC4101")).toBe(true);
+
+    const validZmodel = [
+      "type Principal {",
+      "  id String",
+      "  tenantId String",
+      "  @@auth()",
+      "}",
+      "model SecretNote {",
+      "  id String @id",
+      "  tenantId String @map(\"tenant_id\")",
+      "  /// @pii.mask(\"email\")",
+      "  authorEmail String @map(\"author_email\")",
+      "  deletedAt DateTime? @map(\"deleted_at\")",
+      "  @@index([tenantId])",
+      "  @@map(\"secret_notes\")",
+      "  @@meta(\"supacloud:outbox\", \"queue=note_events;events=insert,update\")",
+      "  @@meta(\"supacloud:softDelete\", \"deletedAt\")",
+      "  @@allow(\"read,update\", auth() != null && tenantId == auth().tenantId)",
+      "}",
+    ].join("\n");
+
+    await server.handleMessage({
+      method: "textDocument/didChange",
+      params: {
+        textDocument: { uri, version: 2 },
+        contentChanges: [{ text: validZmodel }],
+      },
+    });
+
+    const latestDiag = notifications[notifications.length - 1]?.params as { diagnostics: Array<{ code: string }> };
+    expect(latestDiag.diagnostics).toEqual([]);
+
+    const compRes = await server.handleMessage({
+      id: 40,
+      method: "textDocument/completion",
+      params: { textDocument: { uri }, position: { line: 11, character: 2 } },
+    });
+    const compItems = (compRes?.result as { items: Array<{ label: string }> }).items;
+    expect(compItems.some((item) => item.label.includes("supacloud:outbox"))).toBe(true);
+    expect(compItems.some((item) => item.label.includes("supacloud:softDelete"))).toBe(true);
+    expect(compItems.some((item) => item.label.includes("@pii.mask"))).toBe(true);
+
+    const hoverRes = await server.handleMessage({
+      id: 41,
+      method: "textDocument/hover",
+      params: { textDocument: { uri }, position: { line: 5, character: 8 } },
+    });
+    const hoverMarkdown = (hoverRes?.result as { contents?: { value?: string } })?.contents?.value ?? "";
+    expect(hoverMarkdown).toContain("ZModel `SecretNote`");
+    expect(hoverMarkdown).toContain("CREATE POLICY");
+    expect(hoverMarkdown).toContain("AS RESTRICTIVE FOR SELECT");
+    expect(hoverMarkdown).toContain("Transactional Outbox");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

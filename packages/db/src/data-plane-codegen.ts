@@ -60,11 +60,45 @@ export interface DataPlaneDdlArtifact {
     | "replica_identity"
     | "audit_table"
     | "trigger"
-    | "hybrid_search";
+    | "hybrid_search"
+    | "outbox"
+    | "soft_delete";
   readonly targetTable: string;
   readonly signature: string;
   readonly statements: readonly string[];
   readonly sql: string;
+}
+
+export type OutboxEventKind = "insert" | "update" | "delete";
+
+export interface OutboxModelSpec {
+  readonly modelName: string;
+  readonly schema: string;
+  readonly table: string;
+  readonly queueName: string;
+  readonly events: readonly OutboxEventKind[];
+  readonly piiColumns: readonly string[];
+}
+
+export interface EmittedOutboxProjection {
+  readonly ddlArtifacts: readonly DataPlaneDdlArtifact[];
+  readonly models: readonly OutboxModelSpec[];
+}
+
+export interface SoftDeleteModelSpec {
+  readonly modelName: string;
+  readonly schema: string;
+  readonly table: string;
+  readonly fieldName: string;
+  readonly columnName: string;
+  readonly pkColumn: string;
+  readonly softDeleteRpc: string;
+  readonly restoreRpc: string;
+}
+
+export interface EmittedSoftDeleteProjection {
+  readonly ddlArtifacts: readonly DataPlaneDdlArtifact[];
+  readonly models: readonly SoftDeleteModelSpec[];
 }
 
 export interface ParsedFsmTransitionMap {
@@ -1285,6 +1319,257 @@ function extractLatestFunctionBodies(migrations: readonly string[]): Map<string,
  * Incrementally diffs desired `DataPlaneDdlArtifact` items (triggers, audit tables,
  * Realtime publications, bucket seeds) against chronological migration files.
  */
+/**
+ * Projects `@@meta("supacloud:outbox", "queue=<queue>;events=insert,update,delete")`
+ * into a transactional `public.supacloud_outbox_events` ledger, optional `pgmq` queue delivery,
+ * and PII-masked CloudEvents 1.0 `AFTER INSERT OR UPDATE OR DELETE` PL/pgSQL triggers.
+ */
+export function emitOutboxProjection(zmodelSource: string): EmittedOutboxProjection {
+  const parsedModels = parseZModelModelsForDataPlane(zmodelSource);
+  const ddlArtifacts: DataPlaneDdlArtifact[] = [];
+  const outboxModels: OutboxModelSpec[] = [];
+  let emittedOutboxTable = false;
+
+  for (const model of parsedModels) {
+    if (model.ignored) continue;
+    const rawSpecs = model.metas.get("supacloud:outbox") ?? [];
+    if (rawSpecs.length === 0) continue;
+
+    if (!emittedOutboxTable) {
+      emittedOutboxTable = true;
+      const tableStmts = [
+        `CREATE TABLE IF NOT EXISTS "public"."supacloud_outbox_events" ("id" bigserial PRIMARY KEY, "queue_name" text NOT NULL, "event_type" text NOT NULL, "source_table" text NOT NULL, "record_pk" text NOT NULL, "tenant_id" text, "actor_id" text, "payload" jsonb NOT NULL, "created_at" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP);`,
+        `ALTER TABLE "public"."supacloud_outbox_events" ENABLE ROW LEVEL SECURITY;`,
+        `CREATE INDEX IF NOT EXISTS "idx_supacloud_outbox_events_queue" ON "public"."supacloud_outbox_events" ("queue_name", "id");`,
+      ];
+      ddlArtifacts.push({
+        id: "outbox_table:public.supacloud_outbox_events",
+        kind: "outbox",
+        targetTable: "public.supacloud_outbox_events",
+        signature: "outbox_table:v1",
+        statements: tableStmts,
+        sql: `${tableStmts.join("\n")}\n`,
+      });
+    }
+
+    for (const rawSpec of rawSpecs) {
+      const kv = new Map<string, string>();
+      for (const part of rawSpec.split(";")) {
+        const eq = part.indexOf("=");
+        if (eq > 0) {
+          kv.set(part.slice(0, eq).trim().toLowerCase(), part.slice(eq + 1).trim());
+        } else if (part.trim() && part.trim().toLowerCase() !== "true") {
+          kv.set("queue", part.trim());
+        }
+      }
+      const rawQueue = kv.get("queue") ?? `${model.table}_events`;
+      const queueName = rawQueue.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase().slice(0, 47) || `${sanitizeSlug(model.table)}_events`;
+      const rawEvents = (kv.get("events") ?? "insert,update,delete")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter((s): s is OutboxEventKind => s === "insert" || s === "update" || s === "delete");
+      const events: readonly OutboxEventKind[] = rawEvents.length > 0 ? [...new Set(rawEvents)] : ["insert", "update", "delete"];
+
+      const qualified = `${model.schema}.${model.table}`;
+      const quotedTable = `${quoteIdent(model.schema)}.${quoteIdent(model.table)}`;
+      const slug = sanitizeSlug(`${model.schema}_${model.table}_${queueName}`);
+      const fnName = `supacloud_outbox_${slug}`.slice(0, 63);
+      const trgName = `trg_supacloud_${slug}_outbox`.slice(0, 63);
+
+      const pkNewExpr = model.pkColumns.length > 0
+        ? model.pkColumns.map((c) => `COALESCE(NEW.${quoteIdent(c)}::text, '')`).join(` || ':' || `)
+        : `''`;
+      const pkOldExpr = model.pkColumns.length > 0
+        ? model.pkColumns.map((c) => `COALESCE(OLD.${quoteIdent(c)}::text, '')`).join(` || ':' || `)
+        : `''`;
+      const tenantNewExpr = model.tenantColumn ? `NEW.${quoteIdent(model.tenantColumn)}::text` : `NULL`;
+      const tenantOldExpr = model.tenantColumn ? `OLD.${quoteIdent(model.tenantColumn)}::text` : `NULL`;
+
+      const buildMaskedJson = (rowVar: "OLD" | "NEW"): string => {
+        if (model.piiColumns.length === 0) return `pg_catalog.to_jsonb(${rowVar})`;
+        const pairs = model.piiColumns
+          .map((col) => `'${escapeSqlLiteral(col)}', CASE WHEN ${rowVar}.${quoteIdent(col)} IS NULL THEN NULL ELSE '[REDACTED]' END`)
+          .join(", ");
+        return `(pg_catalog.to_jsonb(${rowVar}) || pg_catalog.jsonb_build_object(${pairs}))`;
+      };
+
+      const eventSqlClause = events.map((e) => e.toUpperCase()).join(" OR ");
+      const fnStmt = [
+        `CREATE OR REPLACE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(fnName)}()`,
+        `RETURNS trigger`,
+        `LANGUAGE plpgsql`,
+        `SECURITY DEFINER`,
+        `SET search_path = ''`,
+        `AS $fn$`,
+        `DECLARE`,
+        `  v_jwt jsonb;`,
+        `  v_actor text;`,
+        `  v_tenant text;`,
+        `  v_pk text;`,
+        `  v_data jsonb;`,
+        `  v_event_type text;`,
+        `  v_envelope jsonb;`,
+        `BEGIN`,
+        `  BEGIN`,
+        `    v_jwt := NULLIF(pg_catalog.current_setting('request.jwt.claims', true), '')::jsonb;`,
+        `  EXCEPTION WHEN OTHERS THEN`,
+        `    v_jwt := NULL;`,
+        `  END;`,
+        `  v_actor := COALESCE(v_jwt ->> 'sub', v_jwt ->> 'id', NULLIF(pg_catalog.current_setting('request.jwt.claim.sub', true), ''));`,
+        `  IF TG_OP = 'DELETE' THEN`,
+        `    v_tenant := COALESCE(${tenantOldExpr}, v_jwt ->> 'tenantId');`,
+        `    v_pk := ${pkOldExpr};`,
+        `    v_data := ${buildMaskedJson("OLD")};`,
+        `  ELSE`,
+        `    v_tenant := COALESCE(${tenantNewExpr}, v_jwt ->> 'tenantId');`,
+        `    v_pk := ${pkNewExpr};`,
+        `    v_data := ${buildMaskedJson("NEW")};`,
+        `  END IF;`,
+        `  v_event_type := '${escapeSqlLiteral(model.table)}.' || pg_catalog.lower(TG_OP);`,
+        `  v_envelope := pg_catalog.jsonb_build_object('specversion', '1.0', 'type', v_event_type, 'source', '${escapeSqlLiteral(qualified)}', 'subject', v_pk, 'tenant_id', v_tenant, 'actor_id', v_actor, 'time', CURRENT_TIMESTAMP, 'data', v_data);`,
+        `  INSERT INTO "public"."supacloud_outbox_events" ("queue_name", "event_type", "source_table", "record_pk", "tenant_id", "actor_id", "payload") VALUES ('${escapeSqlLiteral(queueName)}', v_event_type, '${escapeSqlLiteral(qualified)}', v_pk, v_tenant, v_actor, v_envelope);`,
+        `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'pgmq') THEN`,
+        `    EXECUTE 'SELECT pgmq.send($1, $2)' USING '${escapeSqlLiteral(queueName)}', v_envelope;`,
+        `  END IF;`,
+        `  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;`,
+        `  RETURN NEW;`,
+        `END;`,
+        `$fn$;`,
+      ].join("\n");
+
+      const pgmqInitStmt = [
+        `DO $supacloud_pgmq$ BEGIN`,
+        `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'pgmq') THEN`,
+        `    IF NOT EXISTS (SELECT 1 FROM pgmq.list_queues() WHERE queue_name = '${escapeSqlLiteral(queueName)}') THEN`,
+        `      PERFORM pgmq.create('${escapeSqlLiteral(queueName)}');`,
+        `    END IF;`,
+        `  END IF;`,
+        `END $supacloud_pgmq$;`,
+      ].join(" ");
+
+      const statements = [
+        pgmqInitStmt,
+        fnStmt,
+        `DROP TRIGGER IF EXISTS ${quoteIdent(trgName)} ON ${quotedTable};`,
+        `CREATE TRIGGER ${quoteIdent(trgName)} AFTER ${eventSqlClause} ON ${quotedTable} FOR EACH ROW EXECUTE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(fnName)}();`,
+      ];
+      ddlArtifacts.push({
+        id: `outbox:${qualified}:${queueName}`,
+        kind: "outbox",
+        targetTable: qualified,
+        signature: `outbox:v2:${qualified}:${queueName}:${events.join(",")}:pii=${model.piiColumns.join(",")}`,
+        statements,
+        sql: `${statements.join("\n")}\n`,
+      });
+      outboxModels.push({
+        modelName: model.modelName,
+        schema: model.schema,
+        table: model.table,
+        queueName,
+        events,
+        piiColumns: [...model.piiColumns],
+      });
+    }
+  }
+
+  return {
+    ddlArtifacts,
+    models: outboxModels,
+  };
+}
+
+/**
+ * Projects `@@meta("supacloud:softDelete", "<fieldName>")` into partial active-row
+ * B-tree indexes and `SECURITY INVOKER` `soft_delete_<table>` / `restore_<table>` RPCs.
+ */
+export function emitSoftDeleteProjection(zmodelSource: string): EmittedSoftDeleteProjection {
+  const parsedModels = parseZModelModelsForDataPlane(zmodelSource);
+  const ddlArtifacts: DataPlaneDdlArtifact[] = [];
+  const specs: SoftDeleteModelSpec[] = [];
+
+  for (const model of parsedModels) {
+    if (model.ignored) continue;
+    const rawValues = model.metas.get("supacloud:softDelete") ?? [];
+    if (rawValues.length === 0) continue;
+    const rawVal = rawValues[0]!.trim();
+    const fieldName = !rawVal || rawVal === "true" ? "deletedAt" : rawVal;
+    const columnName = model.fieldToColumn.get(fieldName);
+    if (!columnName) {
+      throw new PolicyRlsError(`${model.modelName} @@meta("supacloud:softDelete", "${rawVal}") references unknown field "${fieldName}"`);
+    }
+    const pkColumn = model.pkColumns[0] ?? "id";
+    const qualified = `${model.schema}.${model.table}`;
+    const quotedTable = `${quoteIdent(model.schema)}.${quoteIdent(model.table)}`;
+    const softDeleteRpc = `soft_delete_${sanitizeSlug(model.table)}`.slice(0, 63);
+    const restoreRpc = `restore_${sanitizeSlug(model.table)}`.slice(0, 63);
+    const idxName = `idx_${sanitizeSlug(model.table)}_active_${sanitizeSlug(columnName)}`.slice(0, 63);
+
+    const idxStmt = `CREATE INDEX IF NOT EXISTS ${quoteIdent(idxName)} ON ${quotedTable} (${quoteIdent(pkColumn)}) WHERE (${quoteIdent(columnName)} IS NULL);`;
+    const softDeleteFnStmt = [
+      `CREATE OR REPLACE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(softDeleteRpc)}(p_id text)`,
+      `RETURNS integer`,
+      `LANGUAGE plpgsql`,
+      `SECURITY INVOKER`,
+      `SET search_path = ''`,
+      `AS $fn$`,
+      `DECLARE`,
+      `  v_count integer;`,
+      `BEGIN`,
+      `  PERFORM pg_catalog.set_config('supacloud.include_deleted', 'on', true);`,
+      `  UPDATE ${quotedTable} SET ${quoteIdent(columnName)} = CURRENT_TIMESTAMP WHERE ${quoteIdent(pkColumn)}::text = p_id AND ${quoteIdent(columnName)} IS NULL;`,
+      `  GET DIAGNOSTICS v_count = ROW_COUNT;`,
+      `  PERFORM pg_catalog.set_config('supacloud.include_deleted', 'off', true);`,
+      `  RETURN v_count;`,
+      `END;`,
+      `$fn$;`,
+    ].join("\n");
+
+    const restoreFnStmt = [
+      `CREATE OR REPLACE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(restoreRpc)}(p_id text)`,
+      `RETURNS integer`,
+      `LANGUAGE plpgsql`,
+      `SECURITY INVOKER`,
+      `SET search_path = ''`,
+      `AS $fn$`,
+      `DECLARE`,
+      `  v_count integer;`,
+      `BEGIN`,
+      `  PERFORM pg_catalog.set_config('supacloud.include_deleted', 'on', true);`,
+      `  UPDATE ${quotedTable} SET ${quoteIdent(columnName)} = NULL WHERE ${quoteIdent(pkColumn)}::text = p_id AND ${quoteIdent(columnName)} IS NOT NULL;`,
+      `  GET DIAGNOSTICS v_count = ROW_COUNT;`,
+      `  PERFORM pg_catalog.set_config('supacloud.include_deleted', 'off', true);`,
+      `  RETURN v_count;`,
+      `END;`,
+      `$fn$;`,
+    ].join("\n");
+
+    const statements = [idxStmt, softDeleteFnStmt, restoreFnStmt];
+    ddlArtifacts.push({
+      id: `soft_delete:${qualified}:${columnName}`,
+      kind: "soft_delete",
+      targetTable: qualified,
+      signature: `soft_delete:${qualified}:${columnName}:${pkColumn}`,
+      statements,
+      sql: `${statements.join("\n")}\n`,
+    });
+    specs.push({
+      modelName: model.modelName,
+      schema: model.schema,
+      table: model.table,
+      fieldName,
+      columnName,
+      pkColumn,
+      softDeleteRpc,
+      restoreRpc,
+    });
+  }
+
+  return {
+    ddlArtifacts,
+    models: specs,
+  };
+}
+
 export function diffDataPlaneDdlArtifacts(
   desired: readonly DataPlaneDdlArtifact[],
   migrations: readonly string[],
@@ -1297,7 +1582,7 @@ export function diffDataPlaneDdlArtifacts(
   const statements: string[] = [];
 
   for (const artifact of desired) {
-    if (artifact.kind === "trigger") {
+    if (artifact.kind === "trigger" || (artifact.kind === "outbox" && artifact.id.startsWith("outbox:"))) {
       const fnStmt = artifact.statements.find((s) => /^CREATE\s+OR\s+REPLACE\s+FUNCTION\b/i.test(s));
       const fnNameMatch = fnStmt
         ? /^CREATE\s+OR\s+REPLACE\s+FUNCTION\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)/i.exec(fnStmt)

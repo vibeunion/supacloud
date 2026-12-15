@@ -464,6 +464,15 @@ export interface CommandBranchNode {
   boundary?: "database" | "external";
 }
 
+export interface JobScheduleNode {
+  readonly cron: string;
+  readonly slug?: string;
+  readonly method?: "GET" | "POST";
+  readonly overlapPolicy?: "skip" | "buffer_one" | "allow";
+  readonly maxAttempts?: number;
+  readonly timeoutSeconds?: number;
+}
+
 export interface JobNode {
   className: string;
   name: string;
@@ -490,6 +499,8 @@ export interface JobNode {
   uses?: InfraResourceUseRef[];
   aspects?: AspectRefNode[];
   skipAspects?: AspectSkipNode[];
+  /** Declarative cron schedule from @Schedule(...) or @Job({ schedule }). */
+  schedule?: JobScheduleNode;
 }
 
 /** Static provider information exposed to deployment and tooling consumers. */
@@ -811,6 +822,20 @@ export interface CompileOptions {
   generateDevPersonas?: boolean;
   /** Maintain .supacloud/contract-snapshot.json for breaking schema/contract detection. */
   generateContractSnapshot?: boolean;
+  /** Emit typed route/command CacheTag registry in cache-tags.ts. */
+  generateCacheTags?: boolean;
+  /** Emit @supacloud/query Realtime invalidation & offline outbox bridge in queries.ts. */
+  generateQueryBridge?: boolean;
+  /** Emit CloudEvents 1.0 outbox schemas in events.schema.ts. */
+  generateOutboxEvents?: boolean;
+  /** Emit @supacloud/approval XState-compatible approval definitions in approvals.ts. */
+  generateApprovals?: boolean;
+  /** Emit HTTP route & @Command Idempotency-Key smoke runner in api-smoke.ts. */
+  generateApiSmoke?: boolean;
+  /** Emit zh-CN / en-US bilingual i18n dictionary in i18n.ts. */
+  generateI18n?: boolean;
+  /** Emit PII-redacted Office Excel/Word contracts in office-contracts.ts. */
+  generateOfficeContracts?: boolean;
 }
 
 export interface EffectCompilerOptions {

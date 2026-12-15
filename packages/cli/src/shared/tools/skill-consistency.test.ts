@@ -232,4 +232,13 @@ describe("Bundled SKILL.md ↔ CLI schema consistency", () => {
         expect(combined).toContain("@supacloud/testing");
         expect(combined).toContain("remote-dev");
     });
+
+    test("references/vibecoding-autogen.md stays 100% in sync with renderBundledVibecodingAutogenSkillRef() and is linked from SKILL.md", async () => {
+        const { renderBundledVibecodingAutogenSkillRef } = await import("./app-adopt-and-manifest");
+        const files = loadSkillFiles();
+        const skillMain = files.find((f) => f.name === "SKILL.md");
+        const autogenRef = files.find((f) => f.name === "references/vibecoding-autogen.md");
+        expect(skillMain?.content).toContain("references/vibecoding-autogen.md");
+        expect(autogenRef?.content).toBe(renderBundledVibecodingAutogenSkillRef());
+    });
 });
