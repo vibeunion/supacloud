@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.31.0](https://github.com/vibeunion/supacloud/compare/db-v0.30.1...db-v0.31.0) (2026-12-15)
+
+
+### Features
+
+* expand ZModel RLS projection with InitPlan, multi-role, composite SQL, and AST diffing ([#3137](https://github.com/vibeunion/supacloud/issues/3137)) ([3db50a2](https://github.com/vibeunion/supacloud/commit/3db50a213c64101e7623bc666d8c448761be5fb4))
+
 ## [0.30.1](https://github.com/vibeunion/supacloud/compare/db-v0.30.0...db-v0.30.1) (2026-12-12)
 
 

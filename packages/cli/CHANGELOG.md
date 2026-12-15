@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.142.0](https://github.com/vibeunion/supacloud/compare/cli-v0.141.0...cli-v0.142.0) (2026-12-15)
+
+
+### Features
+
+* expand ZModel RLS projection with InitPlan, multi-role, composite SQL, and AST diffing ([#3137](https://github.com/vibeunion/supacloud/issues/3137)) ([3db50a2](https://github.com/vibeunion/supacloud/commit/3db50a213c64101e7623bc666d8c448761be5fb4))
+
 ## [0.141.0](https://github.com/vibeunion/supacloud/compare/cli-v0.140.0...cli-v0.141.0) (2026-12-13)
 
 

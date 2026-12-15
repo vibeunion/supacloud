@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.76.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.75.0...compiler-v0.76.0) (2026-12-15)
+
+
+### Features
+
+* expand ZModel RLS projection with InitPlan, multi-role, composite SQL, and AST diffing ([#3137](https://github.com/vibeunion/supacloud/issues/3137)) ([3db50a2](https://github.com/vibeunion/supacloud/commit/3db50a213c64101e7623bc666d8c448761be5fb4))
+
 ## [0.75.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.74.2...compiler-v0.75.0) (2026-12-13)
 
 
