@@ -302,7 +302,7 @@ export function generateCacheTagsFromGraph(
     for (const ctrl of mod.controllers) {
       for (const route of ctrl.routes) {
         const fullPath = joinHttpPaths(ctrl.path, route.path);
-        const cTags = route.cacheTags ?? [];
+        const cTags = route.tags ?? [];
         const iTags = route.invalidateTags ?? [];
         for (const t of cTags) readTags.add(t);
         for (const t of iTags) writeInvalidateTags.add(t);
@@ -422,7 +422,7 @@ export function generateQueryBridgeFromCatalogAndGraph(
     const routeByCmd = new Map<string, { method: string; path: string; invalidateTags: readonly string[] }>();
     for (const ctrl of mod.controllers) {
       for (const r of ctrl.routes) {
-        for (const t of r.cacheTags ?? []) allReadTags.add(t);
+        for (const t of r.tags ?? []) allReadTags.add(t);
         if (r.command) {
           routeByCmd.set(r.command, {
             method: r.method,

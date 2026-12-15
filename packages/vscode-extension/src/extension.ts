@@ -75,32 +75,32 @@ interface VsCodeApi {
   languages: {
     createDiagnosticCollection(name: string): VsCodeDiagnosticCollection;
     registerCodeLensProvider(
-      selector: { language: string },
+      selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
       provider: { provideCodeLenses(doc: VsCodeTextDocument): Promise<unknown[]> },
     ): VsCodeDisposable;
     registerHoverProvider(
-      selector: { language: string },
+      selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
       provider: { provideHover(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown | null> },
     ): VsCodeDisposable;
     registerDefinitionProvider(
-      selector: { language: string },
+      selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
       provider: { provideDefinition(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown | null> },
     ): VsCodeDisposable;
     registerReferenceProvider(
-      selector: { language: string },
+      selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
       provider: { provideReferences(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown[]> },
     ): VsCodeDisposable;
     registerCompletionItemProvider(
-      selector: { language: string },
+      selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
       provider: { provideCompletionItems(doc: VsCodeTextDocument, pos: VsCodePosition): Promise<unknown[]> },
       ...triggerCharacters: string[]
     ): VsCodeDisposable;
     registerInlayHintsProvider(
-      selector: { language: string },
+      selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
       provider: { provideInlayHints(doc: VsCodeTextDocument, range: VsCodeRange): Promise<unknown[]> },
     ): VsCodeDisposable;
     registerCodeActionsProvider(
-      selector: { language: string },
+      selector: { language: string } | ReadonlyArray<{ language?: string; pattern?: string }>,
       provider: { provideCodeActions(doc: VsCodeTextDocument): Promise<unknown[]> },
     ): VsCodeDisposable;
   };
@@ -297,10 +297,21 @@ export function activate(context: VsCodeExtensionContext): void {
   );
   bridge.start();
 
+  const classifySupportedDoc = (doc: VsCodeTextDocument): { supported: boolean; languageId: string } => {
+    if (doc.languageId === "typescript") return { supported: true, languageId: "typescript" };
+    if (doc.languageId === "zmodel" || doc.languageId === "prisma" || doc.uri.toString().endsWith(".zmodel")) {
+      return { supported: true, languageId: "zmodel" };
+    }
+    return { supported: false, languageId: doc.languageId };
+  };
+
+  const tsAndZmodelSelector = [{ language: "typescript" }, { language: "zmodel" }, { pattern: "**/*.zmodel" }] as const;
+
   for (const doc of vscode.workspace.textDocuments ?? []) {
-    if (doc.languageId === "typescript") {
+    const info = classifySupportedDoc(doc);
+    if (info.supported) {
       bridge.notify("textDocument/didOpen", {
-        textDocument: { uri: doc.uri.toString(), languageId: "typescript", version: 1, text: doc.getText() },
+        textDocument: { uri: doc.uri.toString(), languageId: info.languageId, version: 1, text: doc.getText() },
       });
     }
   }
@@ -308,20 +319,23 @@ export function activate(context: VsCodeExtensionContext): void {
   context.subscriptions.push(
     { dispose: () => bridge.stop() },
     vscode.workspace.onDidOpenTextDocument((doc) => {
-      if (doc.languageId !== "typescript") return;
+      const info = classifySupportedDoc(doc);
+      if (!info.supported) return;
       bridge.notify("textDocument/didOpen", {
-        textDocument: { uri: doc.uri.toString(), languageId: "typescript", version: 1, text: doc.getText() },
+        textDocument: { uri: doc.uri.toString(), languageId: info.languageId, version: 1, text: doc.getText() },
       });
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
-      if (event.document.languageId !== "typescript") return;
+      const info = classifySupportedDoc(event.document);
+      if (!info.supported) return;
       bridge.notify("textDocument/didChange", {
         textDocument: { uri: event.document.uri.toString(), version: Date.now() },
         contentChanges: [{ text: event.document.getText() }],
       });
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
-      if (doc.languageId !== "typescript") return;
+      const info = classifySupportedDoc(doc);
+      if (!info.supported) return;
       bridge.notify("textDocument/didSave", { textDocument: { uri: doc.uri.toString() } });
     }),
     vscode.languages.registerCodeLensProvider(
@@ -336,7 +350,7 @@ export function activate(context: VsCodeExtensionContext): void {
       },
     ),
     vscode.languages.registerHoverProvider(
-      { language: "typescript" },
+      tsAndZmodelSelector,
       {
         async provideHover(doc, pos) {
           const raw = (await bridge.request("textDocument/hover", {
@@ -374,7 +388,7 @@ export function activate(context: VsCodeExtensionContext): void {
       },
     ),
     vscode.languages.registerCompletionItemProvider(
-      { language: "typescript" },
+      tsAndZmodelSelector,
       {
         async provideCompletionItems(doc, pos) {
           const raw = (await bridge.request("textDocument/completion", {
@@ -394,6 +408,7 @@ export function activate(context: VsCodeExtensionContext): void {
       "[",
       ",",
       "@",
+      "/",
     ),
     vscode.languages.registerInlayHintsProvider(
       { language: "typescript" },
@@ -415,7 +430,7 @@ export function activate(context: VsCodeExtensionContext): void {
       },
     ),
     vscode.languages.registerCodeActionsProvider(
-      { language: "typescript" },
+      tsAndZmodelSelector,
       {
         async provideCodeActions(doc) {
           const raw = (await bridge.request("textDocument/codeAction", {

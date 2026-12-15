@@ -246,6 +246,13 @@ function validateGovernanceConfig(config: {
   generateHybridSearch?: unknown;
   generateDevPersonas?: unknown;
   generateContractSnapshot?: unknown;
+  generateCacheTags?: unknown;
+  generateQueryBridge?: unknown;
+  generateOutboxEvents?: unknown;
+  generateApprovals?: unknown;
+  generateApiSmoke?: unknown;
+  generateI18n?: unknown;
+  generateOfficeContracts?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -459,6 +466,13 @@ export function resolveSupacloudConfig(
   generateHybridSearch?: boolean;
   generateDevPersonas?: boolean;
   generateContractSnapshot?: boolean;
+  generateCacheTags?: boolean;
+  generateQueryBridge?: boolean;
+  generateOutboxEvents?: boolean;
+  generateApprovals?: boolean;
+  generateApiSmoke?: boolean;
+  generateI18n?: boolean;
+  generateOfficeContracts?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
   detectOrphanModules: boolean;

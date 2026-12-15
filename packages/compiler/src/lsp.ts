@@ -413,15 +413,16 @@ export class SupaCloudLanguageServer {
       try {
         const projected = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
         const softDel = emitSoftDeleteProjection(zmodelText);
-        const autoIndexSql = softDel.ddlArtifacts
-          .filter((a) => a.kind === "index")
-          .map((a) => a.sql)
-          .join("\n");
         zDiags.push(
           ...lintRlsIndexes({
             file: filePath,
             zmodelText,
-            indexSql: autoIndexSql,
+            indexes: softDel.models.map((m) => ({
+              schema: m.schema,
+              table: m.table,
+              columns: [m.columnName],
+              method: "btree",
+            })),
             policies: projected.policies,
           }),
         );
