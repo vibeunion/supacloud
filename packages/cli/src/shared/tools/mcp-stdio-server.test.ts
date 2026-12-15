@@ -204,6 +204,8 @@ test("JSON-RPC stdio server exposes all 7 tools and executes workflows safely", 
         "app_heal",
         "hosted_smoke_check",
         "preview_snapshot",
+        "app_adopt_sql",
+        "app_sync_manifest",
     ]);
 
     const schemaResult = JSON.parse(((lines[2]!.result!.content as Array<{ text: string }>)[0]!).text) as { schema: string; missingRlsTables: string[] };
