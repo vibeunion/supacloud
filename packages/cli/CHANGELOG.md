@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.144.0](https://github.com/vibeunion/supacloud/compare/cli-v0.143.0...cli-v0.144.0) (2026-12-15)
+
+
+### Features
+
+* add Round-3 enterprise Vibecoding codegen, @Schedule deploy manifest, and offline SQL-to-ZModel adoption ([#3144](https://github.com/vibeunion/supacloud/issues/3144)) ([4a3eeb2](https://github.com/vibeunion/supacloud/commit/4a3eeb21fa1acd7a870969689556bb337464c877))
+
 ## [0.143.0](https://github.com/vibeunion/supacloud/compare/cli-v0.142.0...cli-v0.143.0) (2026-12-15)
 
 

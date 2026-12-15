@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.78.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.77.0...compiler-v0.78.0) (2026-12-15)
+
+
+### Features
+
+* add Round-3 enterprise Vibecoding codegen, @Schedule deploy manifest, and offline SQL-to-ZModel adoption ([#3144](https://github.com/vibeunion/supacloud/issues/3144)) ([4a3eeb2](https://github.com/vibeunion/supacloud/commit/4a3eeb21fa1acd7a870969689556bb337464c877))
+
 ## [0.77.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.76.0...compiler-v0.77.0) (2026-12-15)
 
 
