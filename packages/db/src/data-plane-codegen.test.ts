@@ -197,4 +197,23 @@ describe("data-plane-codegen (@supacloud/db)", () => {
     const dClean = diffDataPlaneDdlArtifacts(hybrid.ddlArtifacts, [hybridSql]);
     expect(dClean.hasChanges).toBe(false);
   });
+
+  test("hybrid search keeps RRF scoring defined and skips the hnsw index above the pgvector dimension limit", async () => {
+    const { emitHybridSearchProjection } = await import("./index");
+    const largeDim = `
+      model Document {
+        id String @id
+        title String
+        @@map("documents")
+        @@meta("supacloud:hybridSearch", "fields=title;dim=3072")
+      }
+    `;
+    const projected = emitHybridSearchProjection(largeDim);
+    const sql = projected.ddlArtifacts[0]!.sql;
+    expect(sql).toContain(`vector(3072)`);
+    expect(sql).not.toContain(`USING hnsw`);
+    expect(sql).toContain(`REVIEW REQUIRED: pgvector hnsw supports at most 2000 dimensions`);
+    expect(sql).toContain(`GREATEST(rrf_k, 1) + fts.rnk`);
+    expect(diffDataPlaneDdlArtifacts(projected.ddlArtifacts, [sql]).hasChanges).toBe(false);
+  });
 });

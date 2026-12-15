@@ -162,6 +162,8 @@ export interface DataPlaneDdlDiffResult {
 
 const BUCKET_ID_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
 const IDENT_SAFE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** pgvector refuses an HNSW index above this dimension count. */
+const HNSW_MAX_DIMENSIONS = 2000;
 
 function quoteIdent(name: string): string {
   return `"${name.replaceAll('"', '""')}"`;
@@ -1220,7 +1222,10 @@ export function emitHybridSearchProjection(zmodelSource: string): EmittedHybridS
       `CREATE EXTENSION IF NOT EXISTS "pg_trgm";`,
       `ALTER TABLE ${quotedTable} ADD COLUMN IF NOT EXISTS ${quoteIdent(embeddingColumn)} vector(${dimensions});`,
       `ALTER TABLE ${quotedTable} ADD COLUMN IF NOT EXISTS ${quoteIdent(searchTextColumn)} tsvector GENERATED ALWAYS AS (to_tsvector('${escapeSqlLiteral(ftsConfig)}', ${concatExpr})) STORED;`,
-      `CREATE INDEX IF NOT EXISTS ${quoteIdent(`idx_${tableSlug}_${sanitizeSlug(embeddingColumn)}_hnsw`)} ON ${quotedTable} USING hnsw (${quoteIdent(embeddingColumn)} vector_cosine_ops) WHERE ${quoteIdent(embeddingColumn)} IS NOT NULL;`,
+      // pgvector rejects an HNSW index above 2000 dimensions; keep the exact-match scan and say so instead of failing the migration.
+      dimensions <= HNSW_MAX_DIMENSIONS
+        ? `CREATE INDEX IF NOT EXISTS ${quoteIdent(`idx_${tableSlug}_${sanitizeSlug(embeddingColumn)}_hnsw`)} ON ${quotedTable} USING hnsw (${quoteIdent(embeddingColumn)} vector_cosine_ops) WHERE ${quoteIdent(embeddingColumn)} IS NOT NULL;`
+        : `-- REVIEW REQUIRED: pgvector hnsw supports at most ${HNSW_MAX_DIMENSIONS} dimensions, ${qualified}.${embeddingColumn} is vector(${dimensions}); no ANN index was emitted. Reduce "dim" or add a halfvec/ivfflat index deliberately.`,
       `CREATE INDEX IF NOT EXISTS ${quoteIdent(`idx_${tableSlug}_${sanitizeSlug(searchTextColumn)}_gin`)} ON ${quotedTable} USING gin (${quoteIdent(searchTextColumn)});`,
       [
         `CREATE OR REPLACE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(rpcName)}(`,
@@ -1257,7 +1262,7 @@ export function emitHybridSearchProjection(zmodelSource: string): EmittedHybridS
         `    LIMIT GREATEST(match_count * 3, 20)`,
         `  )`,
         `  SELECT COALESCE(fts."id", vec."id") AS "id",`,
-        `         (COALESCE(1.0 / (rrf_k + fts.rnk), 0.0) + COALESCE(1.0 / (rrf_k + vec.rnk), 0.0))::double precision AS "rrf_score",`,
+        `         (COALESCE(1.0 / (GREATEST(rrf_k, 1) + fts.rnk), 0.0) + COALESCE(1.0 / (GREATEST(rrf_k, 1) + vec.rnk), 0.0))::double precision AS "rrf_score",`,
         `         fts.rnk AS "fts_rank",`,
         `         vec.rnk AS "vec_rank"`,
         `  FROM fts`,
