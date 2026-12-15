@@ -181,3 +181,22 @@ export {
   type ProjectedColumnDeny,
   type ProjectedPolicySpec,
 } from "./policy-rls";
+
+export {
+  compileStoragePathPredicate,
+  diffDataPlaneDdlArtifacts,
+  emitModelTriggers,
+  emitRealtimeProjection,
+  emitStorageBucketRls,
+  type DataPlaneDdlArtifact,
+  type DataPlaneDdlDiffResult,
+  type DeclarativeStorageBucketSpec,
+  type EmitModelTriggersOptions,
+  type EmitStorageBucketRlsOptions,
+  type EmittedModelTriggers,
+  type EmittedRealtimeProjection,
+  type EmittedStorageBucketRls,
+  type StorageBucketOperation,
+  type StorageBucketPolicyRule,
+  type StorageClientRole,
+} from "./data-plane-codegen";

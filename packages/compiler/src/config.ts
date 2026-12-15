@@ -38,6 +38,11 @@ export interface SupaCloudConfig {
   databaseGovernance?: NonNullable<CompileOptions["databaseGovernance"]>;
   zmodel?: string;
   generateFeatureManifest?: boolean;
+  generateCommandContracts?: boolean;
+  generateFactories?: boolean;
+  generateUiCatalog?: boolean;
+  generateRlsMatrixTests?: boolean;
+  generateAiDigest?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
   detectOrphanModules?: boolean;
@@ -56,7 +61,9 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   SupaCloudConfig,
   "include" | "moduleBoundaryPreset" | "moduleBoundaries" | "typeSafety" | "delivery"
   | "allowRouteCommandBindings" | "openApi" | "effect" | "architectureRules" | "envSchema"
-  | "zmodel" | "generateFeatureManifest" | "governance" | "hygiene" | "defaultAspects"
+  | "zmodel" | "generateFeatureManifest" | "generateCommandContracts" | "generateFactories"
+  | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest"
+  | "governance" | "hygiene" | "defaultAspects"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -216,6 +223,11 @@ function validateGovernanceConfig(config: {
   defaultAspects?: unknown;
   zmodel?: unknown;
   generateFeatureManifest?: unknown;
+  generateCommandContracts?: unknown;
+  generateFactories?: unknown;
+  generateUiCatalog?: unknown;
+  generateRlsMatrixTests?: unknown;
+  generateAiDigest?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -273,7 +285,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest"] as const) {
+  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config["zmodel"] !== undefined && (typeof config["zmodel"] !== "string" || !config["zmodel"].trim())) {
@@ -420,6 +432,11 @@ export function resolveSupacloudConfig(
   databaseGovernance?: NonNullable<CompileOptions["databaseGovernance"]>;
   zmodel?: string;
   generateFeatureManifest?: boolean;
+  generateCommandContracts?: boolean;
+  generateFactories?: boolean;
+  generateUiCatalog?: boolean;
+  generateRlsMatrixTests?: boolean;
+  generateAiDigest?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
   detectOrphanModules: boolean;
@@ -455,6 +472,11 @@ export function resolveSupacloudConfig(
     }),
     ...(resolved.zmodel === undefined ? {} : { zmodel: resolve(cwd, resolved.zmodel) }),
     ...(resolved.generateFeatureManifest === undefined ? {} : { generateFeatureManifest: resolved.generateFeatureManifest }),
+    ...(resolved.generateCommandContracts === undefined ? {} : { generateCommandContracts: resolved.generateCommandContracts }),
+    ...(resolved.generateFactories === undefined ? {} : { generateFactories: resolved.generateFactories }),
+    ...(resolved.generateUiCatalog === undefined ? {} : { generateUiCatalog: resolved.generateUiCatalog }),
+    ...(resolved.generateRlsMatrixTests === undefined ? {} : { generateRlsMatrixTests: resolved.generateRlsMatrixTests }),
+    ...(resolved.generateAiDigest === undefined ? {} : { generateAiDigest: resolved.generateAiDigest }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
     detectOrphanModules: resolved.detectOrphanModules ?? DEFAULT_SUPACLOUD_CONFIG.detectOrphanModules,
