@@ -269,6 +269,28 @@ SupaCloud 应用框架的目标不是只给大项目增加仪式感，而是用�
 - **客户端-ZModel 查询与 RLS/PII 静态对齐（`SC4214`、`SC4215`）**：编译期交叉检查 `web/src` 及 `.client.ts`/`.tsx`/`.svelte`/`.vue` 中的 `.from("<table>")` 调用与 ZModel 模型：读缺少 `@@allow("read", ...)` 的表或直接在客户端 `insert`/`update`/`upsert`/`delete` Command 治理表均触发 `SC4214`；通配符或显式读取 `@password`/`@omit`/`@pii`/密钥字段触发 `SC4215` 并尽量给出精确安全列收缩方案。
 - **零配置 PR 评分卡与工作区门禁流水线（P9）**：`app init` 默认生成 `.github/workflows/supacloud-governance.yml`（全量拉取 Git 历史以支持棘轮检查，运行 `supacloud app verify --changed --markdown` 并写入 `$GITHUB_STEP_SUMMARY`）；仓库自身通过 `.github/workflows/app-governance-check.yml` 接入 PR 治理测试与 `scripts/vibecoding-eval-ledger.ts` 多模型历史账本回退比对。
 
+## 声明式 ZModel 投影（Round-2 生成物）
+
+ZModel 仍是唯一结构源。除表、RLS 与命令契约外，编译期还会从同一份 ZModel 投影出下列确定性产物，`app init` 默认启用，既有项目通过 `supacloud.config.ts` 的 `generateFsm` / `generateHybridSearch` / `generateDevPersonas` / `generateContractSnapshot` 显式开关：
+
+| 维护源声明 | 数据库投影 | 生成物 |
+| --- | --- | --- |
+| `@@meta("supacloud:transitions", "status: draft->submitted, submitted->approved\|rejected")` | 表级 `BEFORE UPDATE` 状态守卫触发器，非法跳转以 `ERRCODE 23514` 失败；不拦截 `INSERT` 初始状态 | `generated/fsm.ts`（`canTransition<Model><Field>` / `allowedNext<Model><Field>States` / `assert<Model><Field>Transition`）与 `generated/ui-catalog.ts` 的 `transitions` |
+| `/// @pii.mask("email"\|"phone")`、`/// @pii.hash`、`/// @pii.nullify`、`/// @pii.redact` | `supacloud_audit_logs` 触发器写入 `old_row`/`new_row` 时用 `[REDACTED]` 覆盖对应列 | `generated/pii.ts` |
+| `@@meta("supacloud:hybridSearch", "fields=title,content;dim=1536")` | `vector(dim)` 与 `tsvector GENERATED ... STORED` 列、HNSW + GIN 索引、`SECURITY INVOKER`（调用者 RLS 生效）的 RRF 检索 RPC | `generated/hybrid-search.ts`（`match<Model>Hybrid` + `formatPgVectorLiteral`） |
+| 租户/角色策略 | 不做数据库投影 | `generated/dev-personas.ts`（`tenant_1` Owner/Member、`tenant_2` Outsider、`anon` Guest） |
+
+相关约束：
+
+- 这些投影都只做表级护栏，不替代 RLS、`@Command` 授权、事务与幂等；写路径仍必须走受治理 Command。
+- 状态机与混合检索的详情见[业务状态机](business-state-machines.md)；RLS 拒绝的排查顺序仍是 Policy → Grant → Column ACL。
+- pgvector 的 HNSW 索引最多支持 2000 维：超过该维度时只省略索引并输出 `-- REVIEW REQUIRED` 注释，不会让 migration 直接失败。
+- `supacloud app schema-diff --write` 生成的仍是前向增量 SQL；已应用 migration 不被改写，扩展、索引与函数均按幂等语句生成。
+
+`.supacloud/contract-snapshot.json` 记录最近一次编译的契约基线：ZModel 出现破坏性变更时 `app doctor` 报 `VIBECODING_BREAKING_SCHEMA_CHANGE`，并通过 `app fix --write`（`sync_contract_snapshot`）显式接受新基线；`src` 中的 `@Job` 缺少对应 `pgmq.create(...)` migration 时报 `VIBECODING_JOB_QUEUE_UNDECLARED`，并以 `create_job_queue_migration` 生成幂等队列初始化 SQL。两者都只警告，不自动改写业务代码。
+
+MCP 侧同步暴露这些产物供 AI 只读消费：`supacloud://project/ai-digest`、`supacloud://project/ui-catalog`、`supacloud://project/rls-matrix`、`supacloud://project/dev-personas`（未生成时返回提示而非报错），以及 `evolve_zmodel_feature`、`diagnose_rls_denial`、`add_governed_command` 三个引导 prompt；订阅后按文件变更推送 `notifications/resources/updated`。
+
 ## 不建议做的事
 
 - 不照搬 Angular 的 NgModule 与装饰器体系。

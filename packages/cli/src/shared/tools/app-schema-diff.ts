@@ -813,7 +813,6 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
             }
             for (const id of ddlDiff.updatedArtifactIds) {
                 if (id.startsWith("trigger:")) updatedTriggers.push(id);
-                else if (id.startsWith("hybrid_")) addedHybridSearch.push(id);
                 else if (id.startsWith("outbox")) addedOutbox.push(id);
                 else if (id.startsWith("soft_delete")) addedSoftDelete.push(id);
             }
