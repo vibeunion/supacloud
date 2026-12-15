@@ -1,3 +1,8 @@
+/**
+ * @deprecated Legacy domain-specific FA approval adapter retained strictly for backward compatibility.
+ * New and migrated projects should declare `@@meta("supacloud:approval", ...)` in `schema.zmodel`
+ * and consume `generated/approvals.ts` via `createApprovalModelFromGenerated` from `@supacloud/approval/compiler`.
+ */
 import { Type } from 'typebox';
 import { Value } from 'typebox/value';
 import { ApprovalContractError, immutableData } from './validation.js';

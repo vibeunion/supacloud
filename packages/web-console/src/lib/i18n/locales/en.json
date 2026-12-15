@@ -3151,5 +3151,24 @@
     "approve": "Approve",
     "reject": "Reject",
     "no_items": "No items configured or recorded yet."
+  },
+  "data_plane_governance": {
+    "title": "Declarative Data-Plane Governance",
+    "outbox_title": "Transactional Outbox & DLQ Replay",
+    "soft_delete_title": "Soft-Delete Recycle Inspector",
+    "contract_preflight_title": "Contract Snapshot Breaking-Change Preflight",
+    "replay_dlq": "Replay Dead-Letter Events",
+    "restore_row": "Restore Soft-Deleted Record",
+    "breaking_table_removed": "Database table removed from ZModel contract",
+    "breaking_field_removed": "Column removed from ZModel contract",
+    "breaking_field_type_changed": "Column scalar/enum type changed incompatibly",
+    "breaking_field_tightened": "Optional column tightened to required",
+    "breaking_required_field_added": "Required column added without optional migration phase",
+    "breaking_route_removed": "HTTP route removed from controller graph",
+    "breaking_command_removed": "Governed command removed from application graph",
+    "breaking_idempotency_weakened": "Command idempotency weakened from required to none",
+    "additive_table_added": "New table added compatibly",
+    "additive_field_added": "New optional column added compatibly",
+    "additive_route_added": "New HTTP route added compatibly"
   }
 }

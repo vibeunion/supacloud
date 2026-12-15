@@ -2,6 +2,41 @@ import { onDestroy } from "svelte";
 import type { Readable } from "svelte/store";
 import { createCommandScope, type CommandScope } from "@supacloud/contracts/client";
 
+export {
+  createDevPersonaStore,
+  createOfficeTabularAdapter,
+  createVibecodingI18nStore,
+  createVibecodingRealtimeStore,
+  resolveUiFormFields,
+  resolveUiTableColumns,
+  type CreateDevPersonaStoreOptions,
+  type CreateVibecodingRealtimeStoreOptions,
+  type DevPersonaStorageLike,
+  type OfficeCsvExportOptions,
+  type OfficeCsvImportResult,
+  type ResolvedUiFormField,
+  type ResolvedUiTableColumn,
+  type VibecodingDevPersonaSpec,
+  type VibecodingDevPersonaState,
+  type VibecodingDevPersonaStore,
+  type VibecodingI18nSnapshot,
+  type VibecodingI18nStore,
+  type VibecodingOfficeCellDataType,
+  type VibecodingOfficeColumnSpec,
+  type VibecodingOfficeRowIssue,
+  type VibecodingOfficeSheetSpec,
+  type VibecodingOfficeTabularAdapter,
+  type VibecodingRealtimeEventPayload,
+  type VibecodingRealtimeState,
+  type VibecodingRealtimeStore,
+  type VibecodingRealtimeTableBinding,
+  type VibecodingUiCapabilities,
+  type VibecodingUiEnumOption,
+  type VibecodingUiFieldSpec,
+  type VibecodingUiRelationLookup,
+  type VibecodingUiResourceSpec,
+} from "./vibecoding";
+
 /** Call during component initialization. Destruction cancels work, never persistent locks. */
 export function createSvelteCommandScope(options: {
   /** Include tenant, actor and resource identity; toStore() adapts SvelteKit page state. */

@@ -3151,5 +3151,24 @@
     "approve": "通过",
     "reject": "拒绝",
     "no_items": "暂无配置或记录。"
+  },
+  "data_plane_governance": {
+    "title": "声明式数据面治理",
+    "outbox_title": "事务性 Outbox 与死信队列重放",
+    "soft_delete_title": "软删除回收站审计与恢复",
+    "contract_preflight_title": "契约快照破坏性变更预检",
+    "replay_dlq": "重放死信事件",
+    "restore_row": "恢复软删除记录",
+    "breaking_table_removed": "ZModel 契约中移除了数据表",
+    "breaking_field_removed": "ZModel 契约中移除了字段",
+    "breaking_field_type_changed": "字段类型发生不兼容变更",
+    "breaking_field_tightened": "可选字段收紧为必填字段",
+    "breaking_required_field_added": "直接新增了非空必填字段",
+    "breaking_route_removed": "控制器图中移除了 HTTP 路由",
+    "breaking_command_removed": "应用图中移除了受治理命令",
+    "breaking_idempotency_weakened": "命令幂等策略从必填降级为无幂等",
+    "additive_table_added": "兼容新增数据表",
+    "additive_field_added": "兼容新增可选字段",
+    "additive_route_added": "兼容新增 HTTP 路由"
   }
 }

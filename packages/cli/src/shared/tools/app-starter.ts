@@ -13,6 +13,7 @@ import {
 } from "./app-starter-templates";
 import { modelCommandTemplateFiles } from "./app-model-command-starter";
 import { fullstackTemplateFiles } from "./app-fullstack-starter";
+import { enterpriseVibecodingTemplateFiles } from "./app-enterprise-vibecoding-starter";
 import { resolveFrontendFramework, type FrontendFramework } from "./app-frontend-templates";
 import { STARTER_REVIEW_JOB, STARTER_REVIEW_JOB_TEST } from "./app-starter-review-job";
 import { STARTER_ATTACHMENT_POSTGRES, STARTER_ATTACHMENT_SCHEMA } from "./app-starter-attachments";
@@ -1046,6 +1047,8 @@ export async function initializeAppProject(options: {
                 return modelCommandTemplateFiles(name, sdk);
             case "fullstack":
                 return fullstackTemplateFiles(name, sdk, frontend as "react" | "vue" | "svelte");
+            case "enterprise-vibecoding":
+                return enterpriseVibecodingTemplateFiles(name, sdk);
             case "minimal":
             case "client":
                 return appTemplateFiles(name, template, sdk, frontend, options.governance ?? "standard");

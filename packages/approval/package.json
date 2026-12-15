@@ -22,6 +22,10 @@
     "./workbench": {
       "types": "./dist/workbench-http.d.ts",
       "import": "./dist/workbench-http.js"
+    },
+    "./compiler": {
+      "types": "./dist/compiler-bridge.d.ts",
+      "import": "./dist/compiler-bridge.js"
     }
   },
   "files": [
@@ -36,7 +40,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "bun check --no-script -p tsconfig.json",
     "typecheck:test": "bun check --no-script -p tsconfig.test.json",
-    "test": "bun test tests/approval.test.ts"
+    "test": "bun test tests/approval.test.ts tests/compiler-bridge.test.ts"
   },
   "dependencies": {
     "typebox": "1.4.7",

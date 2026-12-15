@@ -7,6 +7,16 @@ import {
 export { ApprovalContractError, decodeApprovalDefinition, decodeApprovalInput, decodeApprovalObservation } from './validation.js';
 export { runApprovalShadow } from './shadow.js';
 export type { ApprovalShadowOptions, ApprovalShadowMetric } from './shadow.js';
+export {
+  compileGeneratedApprovalCatalog,
+  createApprovalModelFromGenerated,
+  createRoleBasedApprovalGuards,
+  type CompilerGeneratedApprovalDefinition,
+  type CompilerGeneratedApprovalTransition,
+  type GeneratedApprovalRuntimeModel,
+  type GuardPolicySpec,
+  type RoleBasedApprovalContext,
+} from './compiler-bridge.js';
 
 export interface ApprovalTransition<State extends string, Event extends string> {
   readonly from: State;
