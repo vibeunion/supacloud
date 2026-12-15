@@ -154,7 +154,10 @@ export async function checkSourceBoundaries(workspace, ts, rules) {
       } else {
         const parsed = await ts.parseJsonConfigFileContent(config.config, ts.sys, resolve(workspace.root, project.root));
         // Missing generated extends still permit named/relative checks, but never a clean result.
-        const errors = parsed.errors.filter((error) => error.code !== 18003 && error.code !== 18002);
+        // Content mappers are declared for the checker that owns the project (svelte-check, or
+        // tsc with --runExternalCode); this scan only reads module resolution options and never
+        // executes a mapper, so requiring that flag here would reject a valid tsconfig.
+        const errors = parsed.errors.filter((error) => error.code !== 18003 && error.code !== 18002 && error.code !== 18068);
         for (const error of errors) diagnostics.push({ code: 'WS_TSCONFIG', file: `${project.root}/tsconfig.json`,
           line: 1, column: 1, tsCode: error.code, message: normalize(ts.flattenDiagnosticMessageText(error.messageText, '\n')) });
         compilerOptions = parsed.options;

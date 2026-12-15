@@ -99,3 +99,13 @@ test('invalid source and invalid configs fail instead of declaring a clean scan'
   put('packages/client/tsconfig.json', '{');
   assert.ok((await check()).diagnostics.some((diagnostic) => diagnostic.code === 'WS_TSCONFIG'));
 });
+
+test('a declared content mapper is not reported as a tsconfig error', async (t) => {
+  const { put, check } = fixture(t, 'export const x = 1;');
+  put('packages/client/tsconfig.json', {
+    compilerOptions: { moduleResolution: 'bundler' },
+    include: ['src/**/*'],
+    contentMappers: [{ package: '@sveltejs/ts-content-mapper', extensions: ['.svelte'] }],
+  });
+  assert.deepEqual((await check()).diagnostics, []);
+});
