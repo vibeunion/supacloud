@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.144.1](https://github.com/vibeunion/supacloud/compare/cli-v0.144.0...cli-v0.144.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **vibecoding:** guard RRF divisor and pgvector hnsw limits in hybrid search projection ([#3150](https://github.com/vibeunion/supacloud/issues/3150)) ([fbf9406](https://github.com/vibeunion/supacloud/commit/fbf9406ee56a7dc40459eca40c52dc5eaa2cb429))
+
 ## [0.144.0](https://github.com/vibeunion/supacloud/compare/cli-v0.143.0...cli-v0.144.0) (2026-12-15)
 
 

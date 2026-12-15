@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.1](https://github.com/vibeunion/supacloud/compare/db-v0.33.0...db-v0.33.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **vibecoding:** guard RRF divisor and pgvector hnsw limits in hybrid search projection ([#3150](https://github.com/vibeunion/supacloud/issues/3150)) ([fbf9406](https://github.com/vibeunion/supacloud/commit/fbf9406ee56a7dc40459eca40c52dc5eaa2cb429))
+
 ## [0.33.0](https://github.com/vibeunion/supacloud/compare/db-v0.32.0...db-v0.33.0) (2026-12-15)
 
 
