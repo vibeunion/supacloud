@@ -174,6 +174,9 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "factories.ts": rendered.factoriesCode,
       "ui-catalog.ts": rendered.uiCatalogCode,
       "rls-matrix.ts": rendered.rlsMatrixCode,
+      "fsm.ts": rendered.fsmCode,
+      "hybrid-search.ts": rendered.hybridSearchCode,
+      "dev-personas.ts": rendered.devPersonasCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
@@ -313,6 +316,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "factories.ts": rendered.factoriesCode,
       "ui-catalog.ts": rendered.uiCatalogCode,
       "rls-matrix.ts": rendered.rlsMatrixCode,
+      "fsm.ts": rendered.fsmCode,
+      "hybrid-search.ts": rendered.hybridSearchCode,
+      "dev-personas.ts": rendered.devPersonasCode,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false)));
@@ -365,6 +371,15 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.rlsMatrixCode) {
     expectedFiles["rls-matrix.ts"] = rendered.rlsMatrixCode;
+  }
+  if (rendered.fsmCode) {
+    expectedFiles["fsm.ts"] = rendered.fsmCode;
+  }
+  if (rendered.hybridSearchCode) {
+    expectedFiles["hybrid-search.ts"] = rendered.hybridSearchCode;
+  }
+  if (rendered.devPersonasCode) {
+    expectedFiles["dev-personas.ts"] = rendered.devPersonasCode;
   }
 
   const mismatchResults = await Promise.all(

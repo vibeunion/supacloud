@@ -261,4 +261,149 @@ export class AppModule {}
     expect(Buffer.byteLength(standaloneDigest, "utf8")).toBeLessThanOrEqual(512);
     expect(generateCommandContractsFromGraph(compiled.graph)).toContain(`"orders.approve"`);
   });
+
+  test("Round-2 generators auto-weave /// @pii into pii.ts, emit fsm.ts, hybrid-search.ts, dev-personas.ts, contract-snapshot.json, and @Job pgmq SQL", async () => {
+    const {
+      extractPiiRedactorsFromZModel,
+      generateDevPersonasFromCatalog,
+      generateFsmFromCatalog,
+      generateHybridSearchClientFromCatalog,
+      generateJobInfrastructureFromGraph,
+    } = await import("./index");
+
+    const r2Zmodel = `${FULLSTACK_ZMODEL}
+model SupportArticle {
+  id String @id
+  tenantId String @map("tenant_id")
+  title String
+  body String
+  /// @pii.mask("email")
+  contactEmail String @map("contact_email")
+  /// @pii.hash
+  apiToken String @map("api_token")
+  status OrderStatus @default(draft)
+  @@map("support_articles")
+  @@meta("supacloud:transitions", "status: draft->submitted, submitted->approved|rejected")
+  @@meta("supacloud:hybridSearch", "fields=title,body;dim=384")
+  @@allow("read", auth() != null && tenantId == auth().tenantId)
+}
+`;
+    const catalog = await compileDataCatalog({
+      source: r2Zmodel,
+      schemaPath: "zenstack/schema.zmodel",
+      restExecution: "postrust",
+      emitRestTypes: true,
+    });
+
+    const piiSpecs = extractPiiRedactorsFromZModel(catalog, r2Zmodel);
+    expect(piiSpecs).toHaveLength(1);
+    expect(piiSpecs[0]?.name).toBe("SupportArticle");
+    expect(piiSpecs[0]?.fields).toEqual([
+      { path: "contactEmail", strategy: "mask_email" },
+      { path: "apiToken", strategy: "hash_sha256" },
+    ]);
+
+    const fsmTs = generateFsmFromCatalog(catalog, r2Zmodel);
+    expect(fsmTs).toContain("canTransitionSupportArticleStatus");
+    expect(fsmTs).toContain("assertSupportArticleStatusTransition");
+    expect(fsmTs).not.toMatch(/\bany\b/);
+
+    const hybridTs = generateHybridSearchClientFromCatalog(catalog, r2Zmodel);
+    expect(hybridTs).toContain("matchSupportArticleHybrid");
+    expect(hybridTs).toContain("$2::vector(384)");
+    expect(hybridTs).not.toMatch(/\bany\b/);
+
+    const personasTs = generateDevPersonasFromCatalog(catalog, r2Zmodel);
+    expect(personasTs).toContain("tenant_1_owner");
+    expect(personasTs).toContain("tenant_2_outsider");
+    expect(personasTs).not.toMatch(/\bany\b/);
+
+    const uiTs = generateUiCatalogFromCatalog(catalog, r2Zmodel);
+    expect(uiTs).toContain(`transitions: {"draft":["submitted"],"submitted":["approved","rejected"]}`);
+
+    const jobInfra = generateJobInfrastructureFromGraph({
+      modules: [
+        {
+          name: "OrdersModule",
+          className: "OrdersModule",
+          file: "src/orders.module.ts",
+          line: 1,
+          imports: [],
+          exports: [],
+          controllers: [],
+          providers: [],
+          commands: [],
+          queries: [],
+          jobs: [
+            {
+              className: "ReindexSupportArticlesJob",
+              name: "support.reindex",
+              serviceKey: "ReindexSupportArticlesJob",
+              scope: "job",
+              mode: "task",
+              maxAttempts: 5,
+              timeoutSec: 120,
+              idempotency: "required",
+            },
+          ],
+        },
+      ],
+      externalTokens: [],
+      diagnostics: [],
+    });
+    expect(jobInfra.queues[0]?.queueName).toBe("support_reindex");
+    expect(jobInfra.pgmqMigrationSql).toContain(`PERFORM pgmq.create('support_reindex');`);
+
+    // Full compileProject roundtrip auto-emits pii.ts, fsm.ts, hybrid-search.ts, dev-personas.ts, and contract-snapshot.json!
+    const dir = await mkdtemp(join(tmpdir(), "supacloud-vibecoding-r2-"));
+    tempDirs.push(dir);
+    const srcDir = join(dir, "src");
+    const outDir = join(dir, "generated");
+    await mkdir(join(dir, "zenstack"), { recursive: true });
+    await mkdir(srcDir, { recursive: true });
+    const repo = resolve(import.meta.dir, "../../..");
+    const nodeModules = join(dir, "node_modules");
+    await mkdir(join(nodeModules, "@supacloud"), { recursive: true });
+    await symlink(join(repo, "packages/app"), join(nodeModules, "@supacloud/app"));
+    await symlink(join(repo, "packages/compiler/node_modules/typebox"), join(nodeModules, "typebox"));
+    await symlink(join(repo, "packages/elysia/node_modules/effect"), join(nodeModules, "effect"));
+    await symlink(join(repo, "packages/elysia/node_modules/elysia"), join(nodeModules, "elysia"));
+    await writeFile(
+      join(dir, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2022",
+          module: "ESNext",
+          moduleResolution: "bundler",
+          strict: true,
+          experimentalDecorators: true,
+          skipLibCheck: true,
+          noEmit: true,
+        },
+        include: ["src/**/*.ts", "generated/**/*.ts"],
+      }),
+      "utf8",
+    );
+    await writeFile(join(dir, "zenstack", "schema.zmodel"), r2Zmodel, "utf8");
+    await writeFile(
+      join(srcDir, "app.module.ts"),
+      `import { Module } from "@supacloud/app/core";\n@Module({ name: "core" })\nexport class CoreModule {}\n`,
+      "utf8",
+    );
+
+    const compiled = await compileProject({
+      rootDir: srcDir,
+      outDir,
+      zmodel: "zenstack/schema.zmodel",
+      governance: "starter",
+      generateDevPersonas: true,
+      generateContractSnapshot: true,
+    });
+    expect(compiled.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(await readFile(join(outDir, "pii.ts"), "utf8")).toContain("redactSupportArticle");
+    expect(await readFile(join(outDir, "fsm.ts"), "utf8")).toContain("canTransitionSupportArticleStatus");
+    expect(await readFile(join(outDir, "hybrid-search.ts"), "utf8")).toContain("matchSupportArticleHybrid");
+    expect(await readFile(join(outDir, "dev-personas.ts"), "utf8")).toContain("GENERATED_DEV_PERSONAS");
+    expect(await readFile(join(dir, ".supacloud", "contract-snapshot.json"), "utf8")).toContain(`"SupportArticle"`);
+  });
 });

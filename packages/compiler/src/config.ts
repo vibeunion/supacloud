@@ -43,6 +43,10 @@ export interface SupaCloudConfig {
   generateUiCatalog?: boolean;
   generateRlsMatrixTests?: boolean;
   generateAiDigest?: boolean;
+  generateFsm?: boolean;
+  generateHybridSearch?: boolean;
+  generateDevPersonas?: boolean;
+  generateContractSnapshot?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
   detectOrphanModules?: boolean;
@@ -63,6 +67,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "allowRouteCommandBindings" | "openApi" | "effect" | "architectureRules" | "envSchema"
   | "zmodel" | "generateFeatureManifest" | "generateCommandContracts" | "generateFactories"
   | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest"
+  | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "governance" | "hygiene" | "defaultAspects"
 >> & {
   include: string[];
@@ -228,6 +233,10 @@ function validateGovernanceConfig(config: {
   generateUiCatalog?: unknown;
   generateRlsMatrixTests?: unknown;
   generateAiDigest?: unknown;
+  generateFsm?: unknown;
+  generateHybridSearch?: unknown;
+  generateDevPersonas?: unknown;
+  generateContractSnapshot?: unknown;
 }): void {
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
@@ -285,7 +294,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest"] as const) {
+  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config["zmodel"] !== undefined && (typeof config["zmodel"] !== "string" || !config["zmodel"].trim())) {
@@ -437,6 +446,10 @@ export function resolveSupacloudConfig(
   generateUiCatalog?: boolean;
   generateRlsMatrixTests?: boolean;
   generateAiDigest?: boolean;
+  generateFsm?: boolean;
+  generateHybridSearch?: boolean;
+  generateDevPersonas?: boolean;
+  generateContractSnapshot?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb: boolean;
   detectOrphanModules: boolean;
@@ -477,6 +490,10 @@ export function resolveSupacloudConfig(
     ...(resolved.generateUiCatalog === undefined ? {} : { generateUiCatalog: resolved.generateUiCatalog }),
     ...(resolved.generateRlsMatrixTests === undefined ? {} : { generateRlsMatrixTests: resolved.generateRlsMatrixTests }),
     ...(resolved.generateAiDigest === undefined ? {} : { generateAiDigest: resolved.generateAiDigest }),
+    ...(resolved.generateFsm === undefined ? {} : { generateFsm: resolved.generateFsm }),
+    ...(resolved.generateHybridSearch === undefined ? {} : { generateHybridSearch: resolved.generateHybridSearch }),
+    ...(resolved.generateDevPersonas === undefined ? {} : { generateDevPersonas: resolved.generateDevPersonas }),
+    ...(resolved.generateContractSnapshot === undefined ? {} : { generateContractSnapshot: resolved.generateContractSnapshot }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
     detectOrphanModules: resolved.detectOrphanModules ?? DEFAULT_SUPACLOUD_CONFIG.detectOrphanModules,

@@ -803,6 +803,14 @@ export interface CompileOptions {
   generateRlsMatrixTests?: boolean;
   /** Emit compact (<4KB) AI Vibecoding navigation digest in .supacloud/ai-digest.md. */
   generateAiDigest?: boolean;
+  /** Emit finite state machine transition guards in fsm.ts. */
+  generateFsm?: boolean;
+  /** Emit typed pgvector + FTS RRF hybrid search client in hybrid-search.ts. */
+  generateHybridSearch?: boolean;
+  /** Emit multi-tenant development personas in dev-personas.ts. */
+  generateDevPersonas?: boolean;
+  /** Maintain .supacloud/contract-snapshot.json for breaking schema/contract detection. */
+  generateContractSnapshot?: boolean;
 }
 
 export interface EffectCompilerOptions {

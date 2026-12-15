@@ -54,11 +54,44 @@ export interface EmitStorageBucketRlsOptions {
 
 export interface DataPlaneDdlArtifact {
   readonly id: string;
-  readonly kind: "storage_bucket_seed" | "realtime_publication" | "replica_identity" | "audit_table" | "trigger";
+  readonly kind:
+    | "storage_bucket_seed"
+    | "realtime_publication"
+    | "replica_identity"
+    | "audit_table"
+    | "trigger"
+    | "hybrid_search";
   readonly targetTable: string;
   readonly signature: string;
   readonly statements: readonly string[];
   readonly sql: string;
+}
+
+export interface ParsedFsmTransitionMap {
+  readonly modelName: string;
+  readonly schema: string;
+  readonly table: string;
+  readonly fieldName: string;
+  readonly columnName: string;
+  readonly transitions: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface HybridSearchModelSpec {
+  readonly modelName: string;
+  readonly schema: string;
+  readonly table: string;
+  readonly pkColumn: string;
+  readonly textColumns: readonly string[];
+  readonly embeddingColumn: string;
+  readonly searchTextColumn: string;
+  readonly dimensions: number;
+  readonly ftsConfig: string;
+  readonly rpcName: string;
+}
+
+export interface EmittedHybridSearchProjection {
+  readonly ddlArtifacts: readonly DataPlaneDdlArtifact[];
+  readonly models: readonly HybridSearchModelSpec[];
 }
 
 export interface EmittedStorageBucketRls {
@@ -82,6 +115,7 @@ export interface EmittedModelTriggers {
   readonly updatedAtTables: readonly string[];
   readonly optimisticLockTables: readonly string[];
   readonly auditedTables: readonly string[];
+  readonly fsmTables: readonly string[];
 }
 
 export interface DataPlaneDdlDiffResult {
@@ -362,20 +396,22 @@ interface ParsedZModelModelMeta {
   readonly table: string;
   readonly ignored: boolean;
   readonly pkColumns: readonly string[];
+  readonly fieldToColumn: ReadonlyMap<string, string>;
   readonly tenantColumn?: string;
   readonly updatedAtColumns: readonly string[];
   readonly versionColumns: readonly string[];
+  readonly piiColumns: readonly string[];
   readonly metas: ReadonlyMap<string, readonly string[]>;
 }
 
-function stripZModelComments(source: string): string {
+function stripNonDocComments(source: string): string {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\/\/[^\n]*/g, "");
+    .replace(/(^|[^/])\/\/(?!\/)[^\n]*/gm, "$1");
 }
 
 function parseZModelModelsForDataPlane(zmodelSource: string): readonly ParsedZModelModelMeta[] {
-  const clean = stripZModelComments(zmodelSource);
+  const clean = stripNonDocComments(zmodelSource);
   const results: ParsedZModelModelMeta[] = [];
   const modelRe = /\bmodel\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
 
@@ -418,24 +454,33 @@ function parseZModelModelsForDataPlane(zmodelSource: string): readonly ParsedZMo
     const fieldToColumn = new Map<string, string>();
     const updatedAtColumns: string[] = [];
     const versionColumns: string[] = [];
+    const piiColumns: string[] = [];
     const metas = new Map<string, string[]>();
+    let pendingFieldDocs: string[] = [];
 
     for (const rawLine of body.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
+      if (line.startsWith("///")) {
+        pendingFieldDocs.push(line.slice(3).trim());
+        continue;
+      }
 
       if (/^@@ignore\b/.test(line)) {
         ignored = true;
+        pendingFieldDocs = [];
         continue;
       }
       const schemaMatch = /^@@schema\(\s*"([^"]+)"\s*\)/.exec(line);
       if (schemaMatch) {
         schema = schemaMatch[1]!;
+        pendingFieldDocs = [];
         continue;
       }
       const mapMatch = /^@@map\(\s*"([^"]+)"\s*\)/.exec(line);
       if (mapMatch) {
         table = mapMatch[1]!;
+        pendingFieldDocs = [];
         continue;
       }
       const compoundIdMatch = /^@@id\(\s*\[([^\]]+)\]\s*\)/.exec(line);
@@ -444,6 +489,7 @@ function parseZModelModelsForDataPlane(zmodelSource: string): readonly ParsedZMo
           const trimmed = token.trim();
           if (trimmed) pkFieldNames.push(trimmed);
         }
+        pendingFieldDocs = [];
         continue;
       }
       const metaMatch = /^@@meta\(\s*"([^"]+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)/.exec(line);
@@ -453,22 +499,34 @@ function parseZModelModelsForDataPlane(zmodelSource: string): readonly ParsedZMo
         const list = metas.get(key) ?? [];
         list.push(val);
         metas.set(key, list);
+        pendingFieldDocs = [];
         continue;
       }
-      if (line.startsWith("@@")) continue;
+      if (line.startsWith("@@")) {
+        pendingFieldDocs = [];
+        continue;
+      }
 
       const fieldMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(\[\]|\?)?(?:\s+(.*))?$/.exec(line);
-      if (!fieldMatch) continue;
+      if (!fieldMatch) {
+        pendingFieldDocs = [];
+        continue;
+      }
       const fieldName = fieldMatch[1]!;
       const fieldType = fieldMatch[2]!;
       const modifiers = fieldMatch[3] ?? "";
       const attrs = fieldMatch[4] ?? "";
+      const docText = pendingFieldDocs.join(" ");
+      pendingFieldDocs = [];
       if (/@ignore\b/.test(attrs) || /@relation\b/.test(attrs)) continue;
 
       const colMap = /@map\(\s*"([^"]+)"\s*\)/.exec(attrs);
       const colName = colMap?.[1] ?? fieldName;
       fieldToColumn.set(fieldName, colName);
 
+      if (/@pii(?:\.|\(|\b)/.test(docText) && !piiColumns.includes(colName)) {
+        piiColumns.push(colName);
+      }
       if (/@id\b/.test(attrs)) {
         pkFieldNames.push(fieldName);
       }
@@ -495,14 +553,91 @@ function parseZModelModelsForDataPlane(zmodelSource: string): readonly ParsedZMo
       table,
       ignored,
       pkColumns,
+      fieldToColumn,
       ...(tenantColumn !== undefined ? { tenantColumn } : {}),
       updatedAtColumns,
       versionColumns,
+      piiColumns,
       metas,
     });
   }
 
   return results;
+}
+
+function parseSingleTransitionSpec(
+  model: ParsedZModelModelMeta,
+  rawSpec: string,
+): ParsedFsmTransitionMap | null {
+  const colonIdx = rawSpec.indexOf(":");
+  if (colonIdx <= 0) {
+    throw new PolicyRlsError(
+      `Invalid @@meta("supacloud:transitions") on ${model.modelName}: expected "<field>: from->to1|to2, ..."`,
+    );
+  }
+  const fieldName = rawSpec.slice(0, colonIdx).trim();
+  const columnName = model.fieldToColumn.get(fieldName);
+  if (!columnName) {
+    throw new PolicyRlsError(
+      `Unknown field "${fieldName}" in @@meta("supacloud:transitions") on model ${model.modelName}`,
+    );
+  }
+  const rulesBody = rawSpec.slice(colonIdx + 1).trim();
+  const transitions: Record<string, string[]> = {};
+  for (const part of rulesBody.split(/[;,]/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const arrowMatch = /^([A-Za-z0-9_-]+)\s*->\s*([A-Za-z0-9_|\s-]+)$/.exec(trimmed);
+    if (!arrowMatch) {
+      throw new PolicyRlsError(
+        `Invalid transition rule "${trimmed}" on ${model.modelName}.${fieldName} (expected "from->to1|to2")`,
+      );
+    }
+    const fromState = arrowMatch[1]!.trim();
+    const targets = arrowMatch[2]!
+      .split("|")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!fromState || targets.length === 0) continue;
+    const existing = transitions[fromState] ?? [];
+    for (const t of targets) {
+      if (!existing.includes(t)) existing.push(t);
+    }
+    transitions[fromState] = existing;
+  }
+  if (Object.keys(transitions).length === 0) return null;
+  return {
+    modelName: model.modelName,
+    schema: model.schema,
+    table: model.table,
+    fieldName,
+    columnName,
+    transitions,
+  };
+}
+
+/**
+ * Parses `@@meta("supacloud:transitions", "<field>: from->to1|to2, ...")` across ZModel models.
+ */
+export function parseZModelFsmTransitions(
+  zmodelSource: string,
+): ReadonlyMap<string, readonly ParsedFsmTransitionMap[]> {
+  const models = parseZModelModelsForDataPlane(zmodelSource);
+  const out = new Map<string, readonly ParsedFsmTransitionMap[]>();
+  for (const model of models) {
+    if (model.ignored) continue;
+    const specs = model.metas.get("supacloud:transitions") ?? [];
+    if (specs.length === 0) continue;
+    const parsedList: ParsedFsmTransitionMap[] = [];
+    for (const spec of specs) {
+      const parsed = parseSingleTransitionSpec(model, spec);
+      if (parsed) parsedList.push(parsed);
+    }
+    if (parsedList.length > 0) {
+      out.set(model.modelName, parsedList);
+    }
+  }
+  return out;
 }
 
 function compileRealtimeTopicPredicate(
@@ -866,6 +1001,18 @@ export function emitModelTriggers(
         : `''`;
       const tenantNewExpr = model.tenantColumn ? `NEW.${quoteIdent(model.tenantColumn)}::text` : `NULL`;
       const tenantOldExpr = model.tenantColumn ? `OLD.${quoteIdent(model.tenantColumn)}::text` : `NULL`;
+      const buildJsonExpr = (rowVar: "OLD" | "NEW"): string => {
+        if (model.piiColumns.length === 0) return `pg_catalog.to_jsonb(${rowVar})`;
+        const maskPairs = model.piiColumns
+          .map(
+            (col) =>
+              `'${escapeSqlLiteral(col)}', CASE WHEN ${rowVar}.${quoteIdent(col)} IS NULL THEN NULL ELSE '[REDACTED]' END`,
+          )
+          .join(", ");
+        return `(pg_catalog.to_jsonb(${rowVar}) || pg_catalog.jsonb_build_object(${maskPairs}))`;
+      };
+      const oldJsonExpr = buildJsonExpr("OLD");
+      const newJsonExpr = buildJsonExpr("NEW");
 
       const statements = [
         [
@@ -887,13 +1034,13 @@ export function emitModelTriggers(
           `    v_pk := ${pkOldExpr};`,
           `    v_tenant := COALESCE(${tenantOldExpr}, v_claims ->> 'tenantId', v_claims ->> 'tenant_id');`,
           `    INSERT INTO "public"."supacloud_audit_logs" ("table_schema", "table_name", "operation", "record_pk", "tenant_id", "actor_id", "old_row", "new_row")`,
-          `    VALUES ('${escapeSqlLiteral(model.schema)}', '${escapeSqlLiteral(model.table)}', TG_OP, v_pk, v_tenant, v_actor, pg_catalog.to_jsonb(OLD), NULL);`,
+          `    VALUES ('${escapeSqlLiteral(model.schema)}', '${escapeSqlLiteral(model.table)}', TG_OP, v_pk, v_tenant, v_actor, ${oldJsonExpr}, NULL);`,
           `    RETURN OLD;`,
           `  ELSE`,
           `    v_pk := ${pkNewExpr};`,
           `    v_tenant := COALESCE(${tenantNewExpr}, v_claims ->> 'tenantId', v_claims ->> 'tenant_id');`,
           `    INSERT INTO "public"."supacloud_audit_logs" ("table_schema", "table_name", "operation", "record_pk", "tenant_id", "actor_id", "old_row", "new_row")`,
-          `    VALUES ('${escapeSqlLiteral(model.schema)}', '${escapeSqlLiteral(model.table)}', TG_OP, v_pk, v_tenant, v_actor, CASE WHEN TG_OP = 'UPDATE' THEN pg_catalog.to_jsonb(OLD) ELSE NULL END, pg_catalog.to_jsonb(NEW));`,
+          `    VALUES ('${escapeSqlLiteral(model.schema)}', '${escapeSqlLiteral(model.table)}', TG_OP, v_pk, v_tenant, v_actor, CASE WHEN TG_OP = 'UPDATE' THEN ${oldJsonExpr} ELSE NULL END, ${newJsonExpr});`,
           `    RETURN NEW;`,
           `  END IF;`,
           `END;`,
@@ -906,18 +1053,212 @@ export function emitModelTriggers(
         id: `trigger:${qualified}:${trgName}`,
         kind: "trigger",
         targetTable: qualified,
-        signature: `audit:v1:${qualified}:${model.pkColumns.join(",")}:${model.tenantColumn ?? ""}`,
+        signature: `audit:v1:${qualified}:${model.pkColumns.join(",")}:${model.tenantColumn ?? ""}:${model.piiColumns.join(",")}`,
+        statements,
+        sql: `${statements.join("\n")}\n`,
+      });
+    }
+
+    // 4. Finite State Machine (FSM) transition guard trigger
+    const fsmSpecs = model.metas.get("supacloud:transitions") ?? [];
+    for (const rawSpec of fsmSpecs) {
+      const parsed = parseSingleTransitionSpec(model, rawSpec);
+      if (!parsed) continue;
+      const colSlug = sanitizeSlug(parsed.columnName);
+      const fnName = `supacloud_fsm_${slug}_${colSlug}`.slice(0, 63);
+      const trgName = `trg_supacloud_${slug}_fsm_${colSlug}`.slice(0, 63);
+      const branches = Object.entries(parsed.transitions)
+        .map(([fromState, targets]) => {
+          const inList = targets.map((t) => `'${escapeSqlLiteral(t)}'`).join(", ");
+          return `(OLD.${quoteIdent(parsed.columnName)}::text = '${escapeSqlLiteral(fromState)}' AND NEW.${quoteIdent(parsed.columnName)}::text IN (${inList}))`;
+        })
+        .join(" OR ");
+      const statements = [
+        [
+          `CREATE OR REPLACE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(fnName)}()`,
+          `RETURNS trigger`,
+          `LANGUAGE plpgsql`,
+          `SET search_path = ''`,
+          `AS $fn$`,
+          `BEGIN`,
+          `  IF NEW.${quoteIdent(parsed.columnName)} IS DISTINCT FROM OLD.${quoteIdent(parsed.columnName)} THEN`,
+          `    IF NOT (${branches}) THEN`,
+          `      RAISE EXCEPTION 'Invalid state transition on ${escapeSqlLiteral(qualified)}.${escapeSqlLiteral(parsed.columnName)}: % -> %', OLD.${quoteIdent(parsed.columnName)}, NEW.${quoteIdent(parsed.columnName)} USING ERRCODE = '23514';`,
+          `    END IF;`,
+          `  END IF;`,
+          `  RETURN NEW;`,
+          `END;`,
+          `$fn$;`,
+        ].join("\n"),
+        `DROP TRIGGER IF EXISTS ${quoteIdent(trgName)} ON ${quotedTable};`,
+        `CREATE TRIGGER ${quoteIdent(trgName)} BEFORE UPDATE ON ${quotedTable} FOR EACH ROW EXECUTE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(fnName)}();`,
+      ];
+      ddlArtifacts.push({
+        id: `trigger:${qualified}:${trgName}`,
+        kind: "trigger",
+        targetTable: qualified,
+        signature: `fsm:${qualified}:${parsed.columnName}:${JSON.stringify(parsed.transitions)}`,
         statements,
         sql: `${statements.join("\n")}\n`,
       });
     }
   }
 
+  const fsmTables = [...new Set(
+    ddlArtifacts
+      .filter((a) => a.kind === "trigger" && a.signature.startsWith("fsm:"))
+      .map((a) => a.targetTable),
+  )];
+
   return {
     ddlArtifacts,
     updatedAtTables,
     optimisticLockTables,
     auditedTables,
+    fsmTables,
+  };
+}
+
+/**
+ * Projects `@@meta("supacloud:hybridSearch", "fields=title,content;dim=1536")`
+ * into `pgvector` + `pg_trgm` extensions, stored `tsvector` column, HNSW/GIN indexes,
+ * and a `SECURITY INVOKER` (caller-RLS-enforced) Reciprocal Rank Fusion (`RRF`) match RPC.
+ */
+export function emitHybridSearchProjection(zmodelSource: string): EmittedHybridSearchProjection {
+  const models = parseZModelModelsForDataPlane(zmodelSource);
+  const ddlArtifacts: DataPlaneDdlArtifact[] = [];
+  const specs: HybridSearchModelSpec[] = [];
+
+  for (const model of models) {
+    if (model.ignored) continue;
+    const rawConfigs = model.metas.get("supacloud:hybridSearch") ?? [];
+    const raw = rawConfigs[0]?.trim();
+    if (!raw) continue;
+
+    const kv = new Map<string, string>();
+    for (const pair of raw.split(";")) {
+      const eq = pair.indexOf("=");
+      if (eq > 0) {
+        kv.set(pair.slice(0, eq).trim().toLowerCase(), pair.slice(eq + 1).trim());
+      }
+    }
+    const fieldsRaw = kv.get("fields") ?? "";
+    const fieldNames = fieldsRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    if (fieldNames.length === 0) {
+      throw new PolicyRlsError(
+        `@@meta("supacloud:hybridSearch") on ${model.modelName} requires "fields=col1,col2"`,
+      );
+    }
+    const textColumns = fieldNames.map((f) => {
+      const col = model.fieldToColumn.get(f);
+      if (!col) {
+        throw new PolicyRlsError(
+          `Unknown field "${f}" in @@meta("supacloud:hybridSearch") on model ${model.modelName}`,
+        );
+      }
+      return col;
+    });
+    const dimensions = Number.parseInt(kv.get("dim") ?? "1536", 10);
+    if (!Number.isInteger(dimensions) || dimensions < 1 || dimensions > 16_000) {
+      throw new PolicyRlsError(`Invalid vector dimension in @@meta("supacloud:hybridSearch") on ${model.modelName}`);
+    }
+    const embeddingColumn = kv.get("embedding") ?? "embedding";
+    const searchTextColumn = kv.get("searchtext") ?? "search_text";
+    const ftsConfig = kv.get("ftsconfig") ?? "simple";
+    if (!IDENT_SAFE_RE.test(ftsConfig)) {
+      throw new PolicyRlsError(`Invalid ftsConfig "${ftsConfig}" on ${model.modelName}`);
+    }
+    const pkColumn = model.pkColumns[0] ?? "id";
+    const rpcName = kv.get("rpc") ?? `match_${sanitizeSlug(model.table)}_hybrid`;
+    if (!IDENT_SAFE_RE.test(rpcName)) {
+      throw new PolicyRlsError(`Invalid hybrid search rpc name "${rpcName}" on ${model.modelName}`);
+    }
+
+    const qualified = `${model.schema}.${model.table}`;
+    const quotedTable = `${quoteIdent(model.schema)}.${quoteIdent(model.table)}`;
+    const tableSlug = sanitizeSlug(model.table);
+    const concatExpr = textColumns
+      .map((col) => `COALESCE(${quoteIdent(col)}::text, '')`)
+      .join(` || ' ' || `);
+
+    const statements: string[] = [
+      `CREATE EXTENSION IF NOT EXISTS "vector";`,
+      `CREATE EXTENSION IF NOT EXISTS "pg_trgm";`,
+      `ALTER TABLE ${quotedTable} ADD COLUMN IF NOT EXISTS ${quoteIdent(embeddingColumn)} vector(${dimensions});`,
+      `ALTER TABLE ${quotedTable} ADD COLUMN IF NOT EXISTS ${quoteIdent(searchTextColumn)} tsvector GENERATED ALWAYS AS (to_tsvector('${escapeSqlLiteral(ftsConfig)}', ${concatExpr})) STORED;`,
+      `CREATE INDEX IF NOT EXISTS ${quoteIdent(`idx_${tableSlug}_${sanitizeSlug(embeddingColumn)}_hnsw`)} ON ${quotedTable} USING hnsw (${quoteIdent(embeddingColumn)} vector_cosine_ops) WHERE ${quoteIdent(embeddingColumn)} IS NOT NULL;`,
+      `CREATE INDEX IF NOT EXISTS ${quoteIdent(`idx_${tableSlug}_${sanitizeSlug(searchTextColumn)}_gin`)} ON ${quotedTable} USING gin (${quoteIdent(searchTextColumn)});`,
+      [
+        `CREATE OR REPLACE FUNCTION ${quoteIdent(model.schema)}.${quoteIdent(rpcName)}(`,
+        `  query_text text,`,
+        `  query_embedding vector(${dimensions}) DEFAULT NULL,`,
+        `  match_count integer DEFAULT 10,`,
+        `  rrf_k integer DEFAULT 60`,
+        `)`,
+        `RETURNS TABLE ("id" text, "rrf_score" double precision, "fts_rank" integer, "vec_rank" integer)`,
+        `LANGUAGE sql`,
+        `STABLE`,
+        `SECURITY INVOKER`,
+        `SET search_path = 'public, extensions'`,
+        `AS $fn$`,
+        `  WITH fts AS (`,
+        `    SELECT t.${quoteIdent(pkColumn)}::text AS "id",`,
+        `           pg_catalog.row_number() OVER (`,
+        `             ORDER BY ts_rank_cd(t.${quoteIdent(searchTextColumn)}, websearch_to_tsquery('${escapeSqlLiteral(ftsConfig)}', COALESCE(query_text, ''))) DESC`,
+        `           )::integer AS rnk`,
+        `    FROM ${quotedTable} t`,
+        `    WHERE COALESCE(pg_catalog.btrim(query_text), '') <> ''`,
+        `      AND t.${quoteIdent(searchTextColumn)} @@ websearch_to_tsquery('${escapeSqlLiteral(ftsConfig)}', query_text)`,
+        `    LIMIT GREATEST(match_count * 3, 20)`,
+        `  ),`,
+        `  vec AS (`,
+        `    SELECT t.${quoteIdent(pkColumn)}::text AS "id",`,
+        `           pg_catalog.row_number() OVER (`,
+        `             ORDER BY (t.${quoteIdent(embeddingColumn)} <=> query_embedding) ASC`,
+        `           )::integer AS rnk`,
+        `    FROM ${quotedTable} t`,
+        `    WHERE query_embedding IS NOT NULL`,
+        `      AND t.${quoteIdent(embeddingColumn)} IS NOT NULL`,
+        `    ORDER BY (t.${quoteIdent(embeddingColumn)} <=> query_embedding) ASC`,
+        `    LIMIT GREATEST(match_count * 3, 20)`,
+        `  )`,
+        `  SELECT COALESCE(fts."id", vec."id") AS "id",`,
+        `         (COALESCE(1.0 / (rrf_k + fts.rnk), 0.0) + COALESCE(1.0 / (rrf_k + vec.rnk), 0.0))::double precision AS "rrf_score",`,
+        `         fts.rnk AS "fts_rank",`,
+        `         vec.rnk AS "vec_rank"`,
+        `  FROM fts`,
+        `  FULL OUTER JOIN vec ON fts."id" = vec."id"`,
+        `  ORDER BY "rrf_score" DESC`,
+        `  LIMIT GREATEST(match_count, 1);`,
+        `$fn$;`,
+      ].join("\n"),
+    ];
+
+    ddlArtifacts.push({
+      id: `hybrid_search:${qualified}:${rpcName}`,
+      kind: "hybrid_search",
+      targetTable: qualified,
+      signature: `hybrid_search:${qualified}:${textColumns.join(",")}:${dimensions}:${embeddingColumn}:${ftsConfig}`,
+      statements,
+      sql: `${statements.join("\n")}\n`,
+    });
+    specs.push({
+      modelName: model.modelName,
+      schema: model.schema,
+      table: model.table,
+      pkColumn,
+      textColumns,
+      embeddingColumn,
+      searchTextColumn,
+      dimensions,
+      ftsConfig,
+      rpcName,
+    });
+  }
+
+  return {
+    ddlArtifacts,
+    models: specs,
   };
 }
 
@@ -930,7 +1271,7 @@ function normalizeSqlForDiff(sql: string): string {
 
 function extractLatestFunctionBodies(migrations: readonly string[]): Map<string, string> {
   const map = new Map<string, string>();
-  const fnRe = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\s*\(\s*\)[\s\S]*?\$fn\$[\s\S]*?\$fn\$\s*;/gi;
+  const fnRe = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\s*\([^)]*\)[\s\S]*?\$fn\$[\s\S]*?\$fn\$\s*;/gi;
   for (const sql of migrations) {
     for (const match of sql.matchAll(fnRe)) {
       const fnName = match[1]!.replaceAll('"', "").toLowerCase();

@@ -7,6 +7,7 @@
  * - Item 8: `generateAiDigest` (`.supacloud/ai-digest.md`, strictly < 4KB)
  */
 
+import { parseZModelFsmTransitions, type ParsedFsmTransitionMap } from "@supacloud/db";
 import type { DataCatalogDocument } from "./data-catalog";
 import type { ApplicationGraph, CommandNode, RouteNode } from "./types";
 
@@ -902,6 +903,9 @@ export function generateUiCatalogFromCatalog(
 ): string {
   const orderedModels = topoSortCatalogModels(catalog, zmodelSource);
   const enrichments = parseZModelEnrichments(catalog, zmodelSource);
+  const fsmByModel: ReadonlyMap<string, readonly ParsedFsmTransitionMap[]> = zmodelSource
+    ? parseZModelFsmTransitions(zmodelSource)
+    : new Map<string, readonly ParsedFsmTransitionMap[]>();
   const enumMap = new Map(catalog.enums.map((e) => [e.name, e.values.map((v) => v.value)]));
   const modelByName = new Map(catalog.models.map((m) => [m.name, m]));
 
@@ -933,6 +937,7 @@ export function generateUiCatalogFromCatalog(
     "  readonly readOnlyInForm: boolean;",
     "  readonly enumOptions?: readonly UiEnumOption[];",
     "  readonly relationLookup?: UiRelationLookup;",
+    "  readonly transitions?: Readonly<Record<string, readonly string[]>>;",
     "}",
     "",
     "export interface UiModelCapabilities {",
@@ -971,6 +976,7 @@ export function generateUiCatalogFromCatalog(
 
   for (const model of orderedModels) {
     const enrich = enrichments.get(model.name);
+    const modelFsmByField = new Map((fsmByModel.get(model.name) ?? []).map((s) => [s.fieldName, s.transitions]));
     const fkMap = new Map<string, ParsedZModelRelationEdge>();
     for (const rel of enrich?.relations ?? []) {
       for (const fk of rel.fkFields) fkMap.set(fk, rel);
@@ -1056,6 +1062,11 @@ export function generateUiCatalogFromCatalog(
             );
           }
         }
+      }
+
+      const fieldTransitions = modelFsmByField.get(field.name);
+      if (fieldTransitions) {
+        lines.push(`        transitions: ${JSON.stringify(fieldTransitions)},`);
       }
 
       lines.push(`      },`);
@@ -1166,3 +1177,15 @@ export function generateAiDigest(
   }
   return `${acc}${suffix}`;
 }
+
+export {
+  extractPiiRedactorsFromZModel,
+  generateDevPersonasFromCatalog,
+  generateFsmFromCatalog,
+  generateHybridSearchClientFromCatalog,
+  generateJobInfrastructureFromGraph,
+} from "./vibecoding-round2-generators";
+export type {
+  EmittedJobInfrastructure,
+  EmittedJobQueueSpec,
+} from "./vibecoding-round2-generators";

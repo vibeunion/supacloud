@@ -63,6 +63,134 @@ export const LOCAL_MCP_RESOURCES: readonly LocalMcpResourceDefinition[] = [
     },
 ];
 
+export interface ProjectMcpResourceSpec extends LocalMcpResourceDefinition {
+    readonly relPath: string;
+}
+
+export const PROJECT_MCP_RESOURCES: readonly ProjectMcpResourceSpec[] = [
+    {
+        uri: "supacloud://project/ai-digest",
+        name: "Project AI Vibecoding Digest (<4KB)",
+        description: "Compact compile-time navigation map (.supacloud/ai-digest.md) of active ZModel tables, RLS policies, slices, routes, and @Command contracts.",
+        mimeType: "text/markdown",
+        relPath: ".supacloud/ai-digest.md",
+    },
+    {
+        uri: "supacloud://project/ui-catalog",
+        name: "Generated UI Resource & Form Catalog",
+        description: "ZModel-projected UI widgets, badges, FK lookups, and FSM transitions (generated/ui-catalog.ts).",
+        mimeType: "text/typescript",
+        relPath: "generated/ui-catalog.ts",
+    },
+    {
+        uri: "supacloud://project/rls-matrix",
+        name: "Generated Multi-Role RLS Matrix",
+        description: "Zero-mock PGlite anon/same-tenant/cross-tenant RLS isolation expectations and test runner (generated/rls-matrix.ts).",
+        mimeType: "text/typescript",
+        relPath: "generated/rls-matrix.ts",
+    },
+    {
+        uri: "supacloud://project/dev-personas",
+        name: "Generated Multi-Tenant Dev Personas",
+        description: "Development tenant/role JWT personas and seed table inventory (generated/dev-personas.ts).",
+        mimeType: "text/typescript",
+        relPath: "generated/dev-personas.ts",
+    },
+];
+
+export interface LocalMcpPromptArgument {
+    readonly name: string;
+    readonly description: string;
+    readonly required?: boolean;
+}
+
+export interface LocalMcpPromptDefinition {
+    readonly name: string;
+    readonly description: string;
+    readonly arguments: readonly LocalMcpPromptArgument[];
+}
+
+export const LOCAL_MCP_PROMPTS: readonly LocalMcpPromptDefinition[] = [
+    {
+        name: "evolve_zmodel_feature",
+        description: "Golden-path workflow to add or evolve a ZModel domain entity, project forward SQL + RLS + FSM/Hybrid/PII triggers, scaffold a 3+1 slice, and verify on PGlite.",
+        arguments: [
+            { name: "model", description: "PascalCase ZModel entity name (e.g. PurchaseOrder)", required: true },
+            { name: "permission", description: "Governed mutation permission (e.g. orders:write)", required: false },
+        ],
+    },
+    {
+        name: "diagnose_rls_denial",
+        description: "Step-by-step zero-disable RLS debugging runbook for HTTP 401/403 or empty [] responses using impersonated JWTs and PGlite RLS matrix checks.",
+        arguments: [
+            { name: "table", description: "Target PostgreSQL table experiencing 403 or empty []", required: true },
+            { name: "role", description: "Caller role (anon or authenticated)", required: false },
+        ],
+    },
+    {
+        name: "add_governed_command",
+        description: "Workflow to add an idempotent, transactional, audited @Command mutation bound to a controller route with cache tag invalidation.",
+        arguments: [
+            { name: "feature", description: "Feature slice directory name under src/features/", required: true },
+            { name: "command", description: "Command identifier (e.g. order.approve)", required: true },
+        ],
+    },
+];
+
+function renderLocalMcpPromptText(name: string, args: Readonly<Record<string, unknown>>): { description: string; text: string } | null {
+    const strArg = (key: string, fallback: string): string => {
+        const v = args[key];
+        return typeof v === "string" && v.trim().length > 0 ? v.trim() : fallback;
+    };
+    switch (name) {
+        case "evolve_zmodel_feature": {
+            const model = strArg("model", "DomainItem");
+            const perm = strArg("permission", `${model.toLowerCase()}:write`);
+            return {
+                description: `Evolve ZModel entity ${model} end-to-end`,
+                text: [
+                    `Follow the SupaCloud Vibecoding golden path to evolve model \`${model}\`:`,
+                    `1. Read \`supacloud://project/ai-digest\` (or call \`app_context\`) to inspect existing models, FK relations, and permissions.`,
+                    `2. Update \`zenstack/schema.zmodel\` for \`${model}\` with explicit \`@@allow\` tenant/owner rules, \`/// @ui.*\` hints, \`/// @pii.*\` tags, and optional \`@@meta("supacloud:transitions", ...)\` / \`@@meta("supacloud:hybridSearch", ...)\`.`,
+                    `3. Preview and write forward additive DDL + RLS + triggers via \`app_schema_diff\` (\`write: true\`), then apply via \`db_apply_migration_and_gen_types\`.`,
+                    `4. Scaffold or update the vertical slice via \`app_generate_slice\` (\`model: "${model}"\`, \`permission: "${perm}"\`).`,
+                    `5. Run \`app_heal\` (\`write: true\`), \`run_rls_matrix\`, and \`app_verify\` (\`changed: true\`) — strictly typed without \`any\` or type-suppression directives, and never weaken RLS.`,
+                ].join("\n"),
+            };
+        }
+        case "diagnose_rls_denial": {
+            const table = strArg("table", "items");
+            const role = strArg("role", "authenticated");
+            return {
+                description: `Diagnose RLS 401/403 or empty [] on ${table}`,
+                text: [
+                    `Diagnose PostgreSQL RLS access on table \`${table}\` for role \`${role}\` without ever disabling RLS:`,
+                    `1. Call \`inspect_schema\` and \`debug_recent_errors\` to inspect active \`pg_policies\`, table \`GRANT\`s, and column ACLs on \`${table}\`.`,
+                    `2. Read \`supacloud://project/dev-personas\` and \`supacloud://project/rls-matrix\`, then replay the failing query with \`test_request_as_user\` across \`anon\`, same-tenant, and cross-tenant claims.`,
+                    `3. If \`zenstack/schema.zmodel\` \`@@allow\` rules diverged from \`supabase/migrations/\`, run \`app_schema_diff\` or \`app_heal\` (\`write: true\`) to emit a forward policy delta migration.`,
+                    `4. Confirm multi-tenant isolation passes via \`run_rls_matrix\`.`,
+                ].join("\n"),
+            };
+        }
+        case "add_governed_command": {
+            const feature = strArg("feature", "orders");
+            const command = strArg("command", `${feature}.execute`);
+            return {
+                description: `Add governed @Command ${command} in src/features/${feature}`,
+                text: [
+                    `Implement governed durable \`@Command\` \`${command}\` in \`src/features/${feature}\`:`,
+                    `1. Read \`supacloud://project/ai-digest\` to verify existing routes, cacheTags, and ZModel schemas.`,
+                    `2. Define TypeBox input/output contracts referencing \`generated/models.schema.ts\` and \`STANDARD_GOVERNANCE_ERRORS\`.`,
+                    `3. Decorate the command with \`idempotency: "required"\`, \`transaction: "required"\`, explicit \`permission\`, and FSM guard assertions from \`generated/fsm.ts\` if mutating a state column.`,
+                    `4. Bind the controller mutation route with \`command\` and matching \`invalidateTags\`, recompile, and verify with \`app_verify\` (\`changed: true\`).`,
+                ].join("\n"),
+            };
+        }
+        default:
+            return null;
+    }
+}
+
 export interface LiteCliExecInput {
     args: string[];
     cwd: string;
@@ -1992,11 +2120,28 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
         })();
     }
 
+    const FILE_WATCHED_URIS = new Set<string>([
+        "supacloud://local/doctor",
+        ...PROJECT_MCP_RESOURCES.map((r) => r.uri),
+    ]);
+
+    function hasAnyFileWatchedSubscription(): boolean {
+        return [...FILE_WATCHED_URIS].some((u) => subscribedResourceSnapshots.has(u));
+    }
+
+    function refreshSubscribedFileWatchedResources(): void {
+        for (const uri of FILE_WATCHED_URIS) {
+            if (subscribedResourceSnapshots.has(uri)) {
+                scheduleResourceRefresh(uri, 50);
+            }
+        }
+    }
+
     function ensureDoctorWatchers(): void {
-        if (disposed || doctorWatchers.length > 0 || !subscribedResourceSnapshots.has("supacloud://local/doctor")) {
+        if (disposed || doctorWatchers.length > 0 || !hasAnyFileWatchedSubscription()) {
             return;
         }
-        const candidates = ["src", "zenstack", "web/src", "generated"]
+        const candidates = ["src", "zenstack", "web/src", "generated", ".supacloud"]
             .map((rel) => join(projectDir, rel))
             .filter((dir) => existsSync(dir));
         const targets = candidates.length > 0 ? candidates : [projectDir];
@@ -2005,14 +2150,14 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                 const watcher = watch(targetDir, { recursive: true }, (_eventType, filename) => {
                     const rel = typeof filename === "string" ? filename : "";
                     if (rel.includes("node_modules") || rel.includes(".git")) return;
-                    scheduleResourceRefresh("supacloud://local/doctor", 60);
+                    refreshSubscribedFileWatchedResources();
                 });
                 watcher.unref?.();
                 doctorWatchers.push(watcher);
             } catch {
                 try {
                     const shallow = watch(targetDir, {}, () => {
-                        scheduleResourceRefresh("supacloud://local/doctor", 60);
+                        refreshSubscribedFileWatchedResources();
                     });
                     shallow.unref?.();
                     doctorWatchers.push(shallow);
@@ -2031,7 +2176,33 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
         subscribedResourceSnapshots.clear();
     }
 
+    function listAvailableMcpResources(): readonly LocalMcpResourceDefinition[] {
+        const dynamic = PROJECT_MCP_RESOURCES
+            .filter((spec) => existsSync(join(projectDir, spec.relPath)))
+            .map(({ relPath: _relPath, ...def }) => def);
+        return [...LOCAL_MCP_RESOURCES, ...dynamic];
+    }
+
+    function resolveKnownMcpResource(uri: string): LocalMcpResourceDefinition | undefined {
+        const local = LOCAL_MCP_RESOURCES.find((r) => r.uri === uri);
+        if (local) return local;
+        const proj = PROJECT_MCP_RESOURCES.find((r) => r.uri === uri);
+        if (!proj) return undefined;
+        const { relPath: _relPath, ...def } = proj;
+        return def;
+    }
+
     async function readResourcePayload(uri: string): Promise<string> {
+        const projectSpec = PROJECT_MCP_RESOURCES.find((r) => r.uri === uri);
+        if (projectSpec) {
+            const abs = join(projectDir, projectSpec.relPath);
+            if (!existsSync(abs)) {
+                return `# ${projectSpec.name}\n\nArtifact \`${projectSpec.relPath}\` has not been generated yet. Run \`supacloud app compile\` to materialize it.\n`;
+            }
+            const text = await readFile(abs, "utf8");
+            assertNoServiceRoleLeak(text);
+            return text;
+        }
         switch (uri) {
             case "supacloud://local/preview-errors": {
                 const res = await callTool("preview_check", { limit: 20 });
@@ -2099,7 +2270,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                         id,
                         result: {
                             protocolVersion: LOCAL_MCP_PROTOCOL_VERSION,
-                            capabilities: { tools: {}, resources: { subscribe: true } },
+                            capabilities: { tools: {}, resources: { subscribe: true }, prompts: {} },
                             serverInfo: {
                                 name: LOCAL_MCP_SERVER_NAME,
                                 version: packageMetadata.version,
@@ -2114,15 +2285,46 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                         id,
                         result: { tools: LOCAL_MCP_TOOLS },
                     };
+                case "prompts/list":
+                    return {
+                        jsonrpc: "2.0",
+                        id,
+                        result: { prompts: LOCAL_MCP_PROMPTS },
+                    };
+                case "prompts/get": {
+                    const promptName = typeof params.name === "string" ? params.name.trim() : "";
+                    const promptArgs = isRecord(params.arguments) ? params.arguments : {};
+                    const rendered = promptName ? renderLocalMcpPromptText(promptName, promptArgs) : null;
+                    if (!rendered) {
+                        return {
+                            jsonrpc: "2.0",
+                            id,
+                            error: { code: -32602, message: `Unknown MCP prompt: ${promptName || "(missing)"}` },
+                        };
+                    }
+                    return {
+                        jsonrpc: "2.0",
+                        id,
+                        result: {
+                            description: rendered.description,
+                            messages: [
+                                {
+                                    role: "user",
+                                    content: { type: "text", text: rendered.text },
+                                },
+                            ],
+                        },
+                    };
+                }
                 case "resources/list":
                     return {
                         jsonrpc: "2.0",
                         id,
-                        result: { resources: LOCAL_MCP_RESOURCES },
+                        result: { resources: listAvailableMcpResources() },
                     };
                 case "resources/read": {
                     const uri = typeof params.uri === "string" ? params.uri.trim() : "";
-                    const def = LOCAL_MCP_RESOURCES.find((r) => r.uri === uri);
+                    const def = resolveKnownMcpResource(uri);
                     if (!uri || !def) {
                         return {
                             jsonrpc: "2.0",
@@ -2141,7 +2343,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                 }
                 case "resources/subscribe": {
                     const uri = typeof params.uri === "string" ? params.uri.trim() : "";
-                    const def = LOCAL_MCP_RESOURCES.find((r) => r.uri === uri);
+                    const def = resolveKnownMcpResource(uri);
                     if (!uri || !def) {
                         return {
                             jsonrpc: "2.0",
@@ -2153,7 +2355,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                     subscribedResourceSnapshots.set(uri, initial);
                     if (RUNTIME_EVENT_URIS.has(uri)) {
                         ensureRuntimeEventsStream();
-                    } else if (uri === "supacloud://local/doctor") {
+                    } else if (FILE_WATCHED_URIS.has(uri)) {
                         ensureDoctorWatchers();
                     }
                     return { jsonrpc: "2.0", id, result: {} };
@@ -2176,7 +2378,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                     if (![...RUNTIME_EVENT_URIS].some((u) => subscribedResourceSnapshots.has(u))) {
                         stopRuntimeEventsStream();
                     }
-                    if (!subscribedResourceSnapshots.has("supacloud://local/doctor")) {
+                    if (!hasAnyFileWatchedSubscription()) {
                         stopDoctorWatchers();
                     }
                     return { jsonrpc: "2.0", id, result: {} };

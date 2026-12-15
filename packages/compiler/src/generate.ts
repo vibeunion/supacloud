@@ -33,8 +33,12 @@ import {
   generateTypedCommandTxFromCatalog,
 } from "./data-catalog-generators";
 import {
+  extractPiiRedactorsFromZModel,
   generateAiDigest,
   generateCommandContractsFromGraph,
+  generateDevPersonasFromCatalog,
+  generateFsmFromCatalog,
+  generateHybridSearchClientFromCatalog,
   generateModelFactoriesFromCatalog,
   generateRlsMatrixTestsFromCatalog,
   generateUiCatalogFromCatalog,
@@ -484,6 +488,14 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateRlsMatrixTests?: boolean;
   /** Emit compact (<4KB) AI navigation digest in .supacloud/ai-digest.md. */
   generateAiDigest?: boolean;
+  /** Emit finite state machine transition guards in fsm.ts. */
+  generateFsm?: boolean;
+  /** Emit typed pgvector + FTS RRF hybrid search client in hybrid-search.ts. */
+  generateHybridSearch?: boolean;
+  /** Emit multi-tenant development personas in dev-personas.ts. */
+  generateDevPersonas?: boolean;
+  /** Maintain .supacloud/contract-snapshot.json for breaking change detection. */
+  generateContractSnapshot?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental emitter state. Unchanged artifacts are not rewritten. */
@@ -509,7 +521,11 @@ export interface RenderedArtifacts {
   factoriesCode?: string;
   uiCatalogCode?: string;
   rlsMatrixCode?: string;
+  fsmCode?: string;
+  hybridSearchCode?: string;
+  devPersonasCode?: string;
   aiDigestMarkdown?: string;
+  contractSnapshotJson?: string;
 }
 
 /** Render application.ts and app.manifest.json content without file I/O. */
@@ -795,8 +811,12 @@ export function renderApplication(
   const openApiCode = options.generateOpenApi ? renderOpenApi(graph, options) : undefined;
   const permissionsCode = options.generatePermissions ? renderPermissions(graph) : undefined;
   const healthCode = options.generateHealth ? renderHealthGraphModule(buildHealthCheckGraph(graph)) : undefined;
-  const piiCode = options.piiRedactors && options.piiRedactors.length > 0
-    ? renderPiiRedactorsModule(options.piiRedactors).code
+  const zmodelPiiSpecs = options.catalog && options.zmodelSource
+    ? extractPiiRedactorsFromZModel(options.catalog, options.zmodelSource)
+    : [];
+  const mergedPiiSpecs = [...(options.piiRedactors ?? []), ...zmodelPiiSpecs.filter((zp) => !(options.piiRedactors ?? []).some((ep) => ep.name === zp.name))];
+  const piiCode = mergedPiiSpecs.length > 0
+    ? renderPiiRedactorsModule(mergedPiiSpecs).code
     : undefined;
   const modelsSchemaCode = options.catalog ? generateModelSchemasFromCatalog(options.catalog) : undefined;
   const txCode = options.catalog ? generateTypedCommandTxFromCatalog(options.catalog) : undefined;
@@ -834,6 +854,17 @@ export function renderApplication(
   const rlsMatrixCode = options.generateRlsMatrixTests && options.catalog
     ? generateRlsMatrixTestsFromCatalog(options.catalog, options.zmodelSource)
     : undefined;
+  const hasFsmMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:transitions"));
+  const fsmCode = options.catalog && (options.generateFsm === true || (options.generateFsm !== false && hasFsmMeta))
+    ? generateFsmFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
+  const hasHybridMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:hybridSearch"));
+  const hybridSearchCode = options.catalog && (options.generateHybridSearch === true || (options.generateHybridSearch !== false && hasHybridMeta))
+    ? generateHybridSearchClientFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
+  const devPersonasCode = options.generateDevPersonas && options.catalog
+    ? generateDevPersonasFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
   const shouldEmitAiDigest = options.generateAiDigest === true
     || (options.generateAiDigest !== false && existsSync(join(projectRoot, ".supacloud", "ai-digest.md")));
   const aiDigestMarkdown = shouldEmitAiDigest
@@ -842,6 +873,13 @@ export function renderApplication(
         ...(options.zmodelSource ? { zmodelSource: options.zmodelSource } : {}),
         outDirName: basename(options.outDir) || "generated",
       })
+    : undefined;
+  const shouldEmitContractSnapshot = options.catalog !== undefined && (
+    options.generateContractSnapshot === true
+    || (options.generateContractSnapshot !== false && existsSync(join(projectRoot, ".supacloud", "contract-snapshot.json")))
+  );
+  const contractSnapshotJson = shouldEmitContractSnapshot && options.catalog
+    ? `${JSON.stringify(options.catalog, null, 2)}\n`
     : undefined;
 
   const contractsManifest: ContractManifest = buildContractManifest(graph, {
@@ -869,7 +907,11 @@ export function renderApplication(
     ...(factoriesCode === undefined ? {} : { factoriesCode }),
     ...(uiCatalogCode === undefined ? {} : { uiCatalogCode }),
     ...(rlsMatrixCode === undefined ? {} : { rlsMatrixCode }),
+    ...(fsmCode === undefined ? {} : { fsmCode }),
+    ...(hybridSearchCode === undefined ? {} : { hybridSearchCode }),
+    ...(devPersonasCode === undefined ? {} : { devPersonasCode }),
     ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
+    ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
   };
 }
 
@@ -941,10 +983,24 @@ export async function writeRenderedApplication(
   if (rendered.rlsMatrixCode) {
     writeCandidates.push({ path: join(options.outDir, "rls-matrix.ts"), content: rendered.rlsMatrixCode });
   }
-  if (rendered.aiDigestMarkdown) {
+  if (rendered.fsmCode) {
+    writeCandidates.push({ path: join(options.outDir, "fsm.ts"), content: rendered.fsmCode });
+  }
+  if (rendered.hybridSearchCode) {
+    writeCandidates.push({ path: join(options.outDir, "hybrid-search.ts"), content: rendered.hybridSearchCode });
+  }
+  if (rendered.devPersonasCode) {
+    writeCandidates.push({ path: join(options.outDir, "dev-personas.ts"), content: rendered.devPersonasCode });
+  }
+  if (rendered.aiDigestMarkdown || rendered.contractSnapshotJson) {
     const aiDir = join(projectRoot, ".supacloud");
     await mkdir(aiDir, { recursive: true });
-    writeCandidates.push({ path: join(aiDir, "ai-digest.md"), content: rendered.aiDigestMarkdown });
+    if (rendered.aiDigestMarkdown) {
+      writeCandidates.push({ path: join(aiDir, "ai-digest.md"), content: rendered.aiDigestMarkdown });
+    }
+    if (rendered.contractSnapshotJson) {
+      writeCandidates.push({ path: join(aiDir, "contract-snapshot.json"), content: rendered.contractSnapshotJson });
+    }
   }
   const results = await Promise.all(
     writeCandidates.map(async (candidate) => {

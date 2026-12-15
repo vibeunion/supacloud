@@ -219,6 +219,92 @@ export function applyOptimisticRows<T extends { readonly id: unknown }>(
   }
   return out;
 }
+
+export interface UiCatalogEnumOptionLike {
+  readonly value: string;
+  readonly label: string;
+  readonly badgeTone: "neutral" | "info" | "success" | "warning" | "danger";
+}
+
+export interface UiCatalogFieldLike {
+  readonly name: string;
+  readonly column?: string;
+  readonly label: string;
+  readonly widget?: string;
+  readonly placeholder?: string;
+  readonly required?: boolean;
+  readonly hiddenInTable?: boolean;
+  readonly readOnlyInForm?: boolean;
+  readonly enumOptions?: readonly UiCatalogEnumOptionLike[];
+  readonly transitions?: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface UiCatalogResourceLike {
+  readonly table: string;
+  readonly label?: string;
+  readonly fields: readonly UiCatalogFieldLike[];
+}
+
+export function resolveUiCatalogFields<TFallback extends { readonly name: string; readonly label: string }>(
+  catalog: Readonly<Record<string, UiCatalogResourceLike>> | null | undefined,
+  table: string,
+  fallbackFields: readonly TFallback[],
+  options: { readonly surface?: "table" | "form" } = {},
+): Array<TFallback & Partial<UiCatalogFieldLike>> {
+  const resource = catalog?.[table];
+  if (!resource) return [...fallbackFields];
+  const byName = new Map(resource.fields.map((f) => [f.name, f]));
+  const merged: Array<TFallback & Partial<UiCatalogFieldLike>> = [];
+  for (const base of fallbackFields) {
+    const live = byName.get(base.name);
+    if (options.surface === "table" && live?.hiddenInTable) {
+      continue;
+    }
+    merged.push(live ? { ...base, ...live } : { ...base });
+  }
+  return merged;
+}
+
+export function resolveUiEnumBadgeClass(
+  catalog: Readonly<Record<string, UiCatalogResourceLike>> | null | undefined,
+  table: string,
+  fieldName: string,
+  rawValue: unknown,
+): string {
+  const str = String(rawValue ?? "");
+  const field = catalog?.[table]?.fields.find((f) => f.name === fieldName || f.column === fieldName);
+  const tone = field?.enumOptions?.find((opt) => opt.value === str)?.badgeTone;
+  switch (tone) {
+    case "success":
+      return "rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300";
+    case "warning":
+      return "rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300";
+    case "danger":
+      return "rounded-full border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-300";
+    case "info":
+      return "rounded-full border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300";
+    case "neutral":
+      return "rounded-full border border-slate-700 bg-slate-800/70 px-2 py-0.5 text-[11px] font-medium text-slate-300";
+    default:
+      return statusBadgeClass(rawValue);
+  }
+}
+
+export function resolveUiAllowedNextStates(
+  catalog: Readonly<Record<string, UiCatalogResourceLike>> | null | undefined,
+  table: string,
+  fieldName: string,
+  currentState: string | null | undefined,
+): readonly string[] {
+  const field = catalog?.[table]?.fields.find((f) => f.name === fieldName || f.column === fieldName);
+  const allOptions = field?.enumOptions?.map((o) => o.value) ?? [];
+  if (!field?.transitions || !currentState) {
+    return allOptions;
+  }
+  const nextStates = field.transitions[currentState] ?? [];
+  const unique = new Set<string>([currentState, ...nextStates]);
+  return [...unique];
+}
 `;
 
 export function resolveFrontendFramework(

@@ -570,4 +570,136 @@ model ContractDoc {
             await db.close();
         }
     }, 30_000);
+
+    test("projects Hybrid Search RRF DDL idempotently and enforces FSM BEFORE UPDATE triggers + @pii audit masking on live PGlite", async () => {
+        const root = await makeTempDir("schema-diff-r2-");
+        await mkdir(join(root, "zenstack"), { recursive: true });
+        await mkdir(join(root, "supabase/migrations"), { recursive: true });
+
+        const zmodel = `
+type Auth {
+  id String @id
+  tenantId String
+  @@auth()
+}
+
+enum TicketStatus {
+  draft
+  submitted
+  approved
+  rejected
+}
+
+model SupportTicket {
+  id String @id
+  tenantId String @map("tenant_id")
+  title String
+  body String
+  /// @pii.mask("email")
+  customerEmail String @map("customer_email")
+  /// @pii.mask("phone")
+  customerPhone String? @map("customer_phone")
+  status TicketStatus @default(draft)
+  @@map("support_tickets")
+  @@meta("supacloud:audit", "true")
+  @@meta("supacloud:transitions", "status: draft->submitted, submitted->approved|rejected")
+  @@meta("supacloud:hybridSearch", "fields=title,body;dim=3")
+  @@allow("all", auth() != null && tenantId == auth().tenantId)
+}
+`;
+        await writeFile(join(root, "zenstack/schema.zmodel"), zmodel, "utf8");
+
+        // 1) Verify Hybrid Search + FSM + PII Audit diff projection & 0-drift idempotency
+        const previewHybrid = await computeZModelSchemaDiff({
+            root,
+            write: false,
+            emitHybridSearch: true,
+        });
+        expect(previewHybrid.hasChanges).toBe(true);
+        expect(previewHybrid.addedTriggers).toContain("trigger:public.support_tickets:trg_supacloud_public_support_tickets_fsm_status");
+        expect(previewHybrid.addedHybridSearch).toContain("hybrid_search:public.support_tickets:match_support_tickets_hybrid");
+        expect(previewHybrid.sql).toContain("ERRCODE = '23514'");
+        expect(previewHybrid.sql).toContain("'[REDACTED]'");
+        expect(previewHybrid.sql).toContain(`CREATE OR REPLACE FUNCTION "public"."match_support_tickets_hybrid"`);
+
+        const tempHybridRoot = await makeTempDir("schema-diff-r2-hybrid-");
+        await mkdir(join(tempHybridRoot, "zenstack"), { recursive: true });
+        await mkdir(join(tempHybridRoot, "supabase/migrations"), { recursive: true });
+        await writeFile(join(tempHybridRoot, "zenstack/schema.zmodel"), zmodel, "utf8");
+        await computeZModelSchemaDiff({
+            root: tempHybridRoot,
+            write: true,
+            outFile: "supabase/migrations/20261214120000_hybrid_fsm.sql",
+        });
+        const zeroDriftHybrid = await computeZModelSchemaDiff({ root: tempHybridRoot });
+        expect(zeroDriftHybrid.hasChanges).toBe(false);
+
+        // 2) Execute FSM + PII Audit SQL directly on live embedded PGlite
+        const execDiff = await computeZModelSchemaDiff({
+            root,
+            write: true,
+            emitHybridSearch: false,
+            emitRealtime: false,
+            outFile: "supabase/migrations/20261214120001_fsm_pii_live.sql",
+        });
+        const Database = await loadLiteDatabase();
+        const db = await Database.create("memory://");
+        try {
+            const sql = await readFile(join(root, execDiff.writtenFile!), "utf8");
+            await db.exec(sql);
+
+            const authCtx = {
+                role: "authenticated" as const,
+                claims: { role: "authenticated", sub: "user_1", id: "user_1", tenantId: "tenant_1" },
+            };
+
+            await db.withContext(authCtx, async (q) => {
+                await q(
+                    `INSERT INTO public.support_tickets (id, tenant_id, title, body, customer_email, customer_phone, status) VALUES ('t_1', 'tenant_1', 'Billing Bug', 'Invoice mismatch', 'alice@secret.io', NULL, 'draft')`,
+                );
+            });
+
+            // Illegal jump draft -> approved MUST be rejected with SQLSTATE 23514
+            await expect(
+                db.withContext(authCtx, async (q) =>
+                    q(`UPDATE public.support_tickets SET status = 'approved' WHERE id = 't_1'`),
+                ),
+            ).rejects.toThrow(/Invalid state transition on public\.support_tickets\.status: draft -> approved/i);
+
+            // Legal path draft -> submitted -> approved succeeds
+            await db.withContext(authCtx, async (q) => {
+                await q(`UPDATE public.support_tickets SET status = 'submitted' WHERE id = 't_1'`);
+                await q(`UPDATE public.support_tickets SET status = 'approved', customer_phone = '+1-555-0199' WHERE id = 't_1'`);
+            });
+
+            // Illegal rollback approved -> draft MUST be rejected
+            await expect(
+                db.withContext(authCtx, async (q) =>
+                    q(`UPDATE public.support_tickets SET status = 'draft' WHERE id = 't_1'`),
+                ),
+            ).rejects.toThrow(/Invalid state transition on public\.support_tickets\.status: approved -> draft/i);
+
+            // Audit trail automatically masked PII columns while keeping non-PII fields intact
+            const auditRows = await db.query<{
+                operation: string;
+                old_row: Record<string, unknown> | null;
+                new_row: Record<string, unknown> | null;
+            }>(
+                `SELECT operation, old_row, new_row FROM public.supacloud_audit_logs WHERE table_name = 'support_tickets' ORDER BY id`,
+            );
+            expect(auditRows.rows.length).toBe(3);
+            expect(auditRows.rows[0]?.operation).toBe("INSERT");
+            expect(auditRows.rows[0]?.new_row?.["customer_email"]).toBe("[REDACTED]");
+            expect(auditRows.rows[0]?.new_row?.["customer_phone"]).toBeNull();
+            expect(auditRows.rows[0]?.new_row?.["title"]).toBe("Billing Bug");
+
+            expect(auditRows.rows[2]?.operation).toBe("UPDATE");
+            expect(auditRows.rows[2]?.old_row?.["customer_email"]).toBe("[REDACTED]");
+            expect(auditRows.rows[2]?.new_row?.["customer_email"]).toBe("[REDACTED]");
+            expect(auditRows.rows[2]?.new_row?.["customer_phone"]).toBe("[REDACTED]");
+            expect(auditRows.rows[2]?.new_row?.["status"]).toBe("approved");
+        } finally {
+            await db.close();
+        }
+    }, 30_000);
 });

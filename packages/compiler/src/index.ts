@@ -419,14 +419,21 @@ export type {
   HealthIndicatorSpec,
 } from "./health-graph";
 export {
+  extractPiiRedactorsFromZModel,
   generateAiDigest,
   generateCommandContractsFromGraph,
+  generateDevPersonasFromCatalog,
+  generateFsmFromCatalog,
+  generateHybridSearchClientFromCatalog,
+  generateJobInfrastructureFromGraph,
   generateModelFactoriesFromCatalog,
   generateRlsMatrixTestsFromCatalog,
   generateUiCatalogFromCatalog,
   topoSortCatalogModels,
 } from "./vibecoding-generators";
 export type {
+  EmittedJobInfrastructure,
+  EmittedJobQueueSpec,
   ParsedZModelPolicySummary,
   ParsedZModelRelationEdge,
   ParsedZModelUiAnnotation,

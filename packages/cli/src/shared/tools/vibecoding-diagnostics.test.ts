@@ -378,4 +378,95 @@ model Ticket {
         const after = await analyzeVibecodingProject(root);
         expect(after.repairs).toEqual([]);
     }, 20_000);
+
+    test("detects breaking ZModel schema changes against .supacloud/contract-snapshot.json and missing @Job pgmq queue migrations with self-heal fixes", async () => {
+        const { compileDataCatalog } = await import("@supacloud/compiler");
+        const root = await mkdtemp(join(tmpdir(), "vibe-round2-fixes-"));
+        tempDirs.push(root);
+        await mkdir(join(root, "zenstack"), { recursive: true });
+        await mkdir(join(root, ".supacloud"), { recursive: true });
+        await mkdir(join(root, "supabase", "migrations"), { recursive: true });
+        await mkdir(join(root, "src", "features", "billing"), { recursive: true });
+
+        const baselineZModel = `
+model Invoice {
+  id String @id
+  tenantId String @map("tenant_id")
+  amount Int
+  legacyCode String @map("legacy_code")
+  @@map("invoices")
+  @@allow("read", auth() != null && tenantId == auth().tenantId)
+}
+`;
+        const baselineCatalog = await compileDataCatalog({
+            source: baselineZModel,
+            schemaPath: "zenstack/schema.zmodel",
+            restExecution: "postrust",
+        });
+        await writeFile(
+            join(root, ".supacloud", "contract-snapshot.json"),
+            `${JSON.stringify(baselineCatalog, null, 2)}\n`,
+            "utf8",
+        );
+
+        // Remove `legacyCode` column -> breaking schema change!
+        const nextZModel = `
+model Invoice {
+  id String @id
+  tenantId String @map("tenant_id")
+  amount Int
+  @@map("invoices")
+  @@allow("read", auth() != null && tenantId == auth().tenantId)
+}
+`;
+        await writeFile(join(root, "zenstack", "schema.zmodel"), nextZModel, "utf8");
+        await writeFile(
+            join(root, "supabase", "migrations", "20261214010000_invoices.sql"),
+            [
+                `CREATE TABLE "public"."invoices" ("id" text PRIMARY KEY, "tenant_id" text NOT NULL, "amount" integer NOT NULL);`,
+                `CREATE INDEX "idx_invoices_tenant_id_rls" ON "public"."invoices" ("tenant_id");`,
+                `ALTER TABLE "public"."invoices" ENABLE ROW LEVEL SECURITY;`,
+                `ALTER TABLE "public"."invoices" FORCE ROW LEVEL SECURITY;`,
+                `CREATE POLICY "invoices_authenticated_select" ON "public"."invoices" AS PERMISSIVE FOR SELECT TO "authenticated" USING ((((SELECT auth.jwt()) IS NOT NULL) AND ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')))));`,
+                "",
+            ].join("\n"),
+            "utf8",
+        );
+
+        // Declare a @Job in src/ without pgmq.create('billing_reconcile') in migrations
+        await writeFile(
+            join(root, "src", "features", "billing", "billing.module.ts"),
+            [
+                `import { Job, Module } from "@supacloud/app/core";`,
+                ``,
+                `@Job({ name: "billing.reconcile", mode: "task", maxAttempts: 4, timeoutSec: 90, idempotency: "required" })`,
+                `export class ReconcileBillingJob {`,
+                `  async handle(): Promise<void> {}`,
+                `}`,
+                ``,
+                `@Module({ jobs: [ReconcileBillingJob] })`,
+                `export class BillingModule {}`,
+                "",
+            ].join("\n"),
+            "utf8",
+        );
+
+        const before = await analyzeVibecodingProject(root);
+        const codes = before.diagnostics.map((d) => d.code);
+        expect(codes).toContain("VIBECODING_BREAKING_SCHEMA_CHANGE");
+        expect(codes).toContain("VIBECODING_JOB_QUEUE_UNDECLARED");
+
+        const repairTypes = before.repairs.map((r) => r.type);
+        expect(repairTypes).toContain("sync_contract_snapshot");
+        expect(repairTypes).toContain("create_job_queue_migration");
+
+        for (const rep of before.repairs) {
+            const applied = await applyVibecodingFix(rep.fix, { rootDir: root, dryRun: false });
+            expect(applied.changed).toBe(true);
+        }
+
+        const after = await analyzeVibecodingProject(root);
+        expect(after.diagnostics.map((d) => d.code)).not.toContain("VIBECODING_BREAKING_SCHEMA_CHANGE");
+        expect(after.diagnostics.map((d) => d.code)).not.toContain("VIBECODING_JOB_QUEUE_UNDECLARED");
+    }, 20_000);
 });
