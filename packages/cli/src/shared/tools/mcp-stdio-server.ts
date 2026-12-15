@@ -96,6 +96,27 @@ export const PROJECT_MCP_RESOURCES: readonly ProjectMcpResourceSpec[] = [
         mimeType: "text/typescript",
         relPath: "generated/dev-personas.ts",
     },
+    {
+        uri: "supacloud://project/events-schema",
+        name: "Generated CloudEvents 1.0 Outbox Schemas",
+        description: "Transactional Outbox CloudEvents 1.0 envelopes and PII-redacted row contracts (generated/events.schema.ts).",
+        mimeType: "text/typescript",
+        relPath: "generated/events.schema.ts",
+    },
+    {
+        uri: "supacloud://project/approvals",
+        name: "Generated Durable Approval Definitions",
+        description: "XState-compatible @supacloud/approval definitions and guard evaluators (generated/approvals.ts).",
+        mimeType: "text/typescript",
+        relPath: "generated/approvals.ts",
+    },
+    {
+        uri: "supacloud://project/i18n",
+        name: "Generated Bilingual i18n Catalog",
+        description: "Zero-missing-key zh-CN / en-US UI & governance error catalog (generated/i18n.ts).",
+        mimeType: "text/typescript",
+        relPath: "generated/i18n.ts",
+    },
 ];
 
 export interface LocalMcpPromptArgument {
@@ -708,6 +729,33 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
                 baseline: { type: "string", description: "Optional baseline name to compare against (.supacloud/preview-snapshots/baselines/<name>.json)" },
                 save_baseline: { type: "boolean", description: "Save this snapshot metadata and PNG as the visual/DOM baseline when healthy (default: false)" },
                 max_pixel_diff_ratio: { type: "number", description: "Allowed pixel difference ratio (0..1, default: 0.02 = 2%) before flagging visual regression" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_adopt_sql",
+        description: "Offline brownfield adoption: reverse-generate `zenstack/schema.zmodel` and lossless `db/policies/<table>.sql` files from existing PostgreSQL `supabase/migrations/*.sql` files.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                migrations_dir: { type: "string", description: "Migrations directory (default: supabase/migrations)" },
+                zmodel: { type: "string", description: "Output ZModel path (default: zenstack/schema.zmodel)" },
+                policies_dir: { type: "string", description: "Composite SQL policies directory (default: db/policies)" },
+                write: { type: "boolean", description: "Write ZModel and policy files to disk (default: false preview)" },
+                force: { type: "boolean", description: "Overwrite existing ZModel file when write=true (default: false)" },
+            },
+            additionalProperties: false,
+        },
+    },
+    {
+        name: "app_sync_manifest",
+        description: "Converge `@Schedule`, `@Job`, and `supacloud.config.ts` `envSchema` required secrets into `supacloud.json` (`backend.schedules`, `backend.functions`, `secret_names`).",
+        inputSchema: {
+            type: "object",
+            properties: {
+                manifest_path: { type: "string", description: "Relative manifest path (default: supacloud.json)" },
+                write: { type: "boolean", description: "Write converged supacloud.json to disk (default: false preview)" },
             },
             additionalProperties: false,
         },
@@ -1630,6 +1678,35 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
                     root: projectDir,
                     ...(typeof args.zmodel === "string" && args.zmodel.trim() ? { zmodel: args.zmodel.trim() } : {}),
                     ...(typeof args.migrations_dir === "string" && args.migrations_dir.trim() ? { migrations_dir: args.migrations_dir.trim() } : {}),
+                    write: args.write === true,
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "app_adopt_sql": {
+                const res = await runAppTool({
+                    action: "adopt-sql",
+                    root: projectDir,
+                    ...(typeof args.migrations_dir === "string" && args.migrations_dir.trim() ? { migrations_dir: args.migrations_dir.trim() } : {}),
+                    ...(typeof args.zmodel === "string" && args.zmodel.trim() ? { zmodel: args.zmodel.trim() } : {}),
+                    ...(typeof args.policies_dir === "string" && args.policies_dir.trim() ? { policies_dir: args.policies_dir.trim() } : {}),
+                    write: args.write === true,
+                    force: args.force === true,
+                    format: "json",
+                });
+                const text = res.content.map((c) => c.text).join("\n");
+                assertNoServiceRoleLeak(text);
+                return { content: [{ type: "text", text }], ...(res.isError ? { isError: true } : {}) };
+            }
+
+            case "app_sync_manifest": {
+                const res = await runAppTool({
+                    action: "sync-manifest",
+                    root: projectDir,
+                    ...(typeof args.manifest_path === "string" && args.manifest_path.trim() ? { manifest_path: args.manifest_path.trim() } : {}),
                     write: args.write === true,
                     format: "json",
                 });

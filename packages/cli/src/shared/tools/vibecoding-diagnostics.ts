@@ -12,7 +12,9 @@ import {
     generateJobInfrastructureFromGraph,
     lintRlsIndexes,
     loadSupacloudConfig,
+    mergeDeployManifestIntoSupacloudJson,
     parseDataCatalogDocument,
+    projectSupacloudDeployManifestFromGraph,
     resolveSupacloudConfig,
 } from "@supacloud/compiler";
 import {
@@ -86,6 +88,12 @@ export type VibecodingFix =
         targetFile: string;
         queues: string[];
         sql: string;
+    }
+    | {
+        type: "sync_deploy_manifest";
+        targetFile: string;
+        manifestJson: string;
+        driftReasons: string[];
     };
 
 export interface VibecodingDiagnostic {
@@ -928,6 +936,52 @@ async function inspectContractSnapshotAndJobs(
             }
         }
     }
+
+    // 3. @Schedule / @Job / envSchema -> supacloud.json deploy manifest convergence check
+    const manifestFile = join(root, "supacloud.json");
+    if (existsSync(manifestFile) && existsSync(srcDir)) {
+        try {
+            const srcFiles = await collectTsFilesUnder(root, "src");
+            let hasScheduleMarker = false;
+            for (const f of srcFiles) {
+                const txt = await readFile(f.abs, "utf8");
+                if (txt.includes("@Schedule(") || /schedule\s*:\s*\{/.test(txt)) {
+                    hasScheduleMarker = true;
+                    break;
+                }
+            }
+            const loadedConfig = await loadSupacloudConfig(root);
+            if (hasScheduleMarker || loadedConfig.envSchema) {
+                const defaults = resolveSupacloudConfig(loadedConfig, root);
+                const graphRoot = loadedConfig.root ? resolve(root, loadedConfig.root) : defaults.rootDir;
+                const graph = await analyzeProject(existsSync(graphRoot) ? graphRoot : srcDir);
+                const projected = projectSupacloudDeployManifestFromGraph(graph, {
+                    ...(loadedConfig.envSchema ? { envSchema: loadedConfig.envSchema } : {}),
+                });
+                const rawText = (await readFile(manifestFile, "utf8")).replace(/^\s*\/\/.*$/gm, "");
+                const existingRaw = JSON.parse(rawText) as Record<string, unknown>;
+                const merged = mergeDeployManifestIntoSupacloudJson(existingRaw, projected);
+                if (merged.changed && merged.driftReasons.length > 0) {
+                    diagnostics.push({
+                        category: "contract_drift",
+                        severity: "warning",
+                        code: "VIBECODING_DEPLOY_MANIFEST_DRIFT",
+                        message: `supacloud.json is out of sync with @Schedule / envSchema declarations (${merged.driftReasons.join(", ")})`,
+                        file: "supacloud.json",
+                        suggestion: "Sync @Schedule crons, scheduled Edge Functions, and required secret_names into supacloud.json via `supacloud app sync-manifest --write` or `supacloud app fix --write`.",
+                        fix: {
+                            type: "sync_deploy_manifest",
+                            targetFile: "supacloud.json",
+                            manifestJson: `${JSON.stringify(merged.nextConfig, null, 2)}\n`,
+                            driftReasons: [...merged.driftReasons],
+                        },
+                    });
+                }
+            }
+        } catch {
+            // Malformed supacloud.json or incomplete TS graph is reported by config/compiler checks.
+        }
+    }
 }
 
 export async function analyzeVibecodingProject(rootDir: string): Promise<VibecodingAnalysisResult> {
@@ -969,7 +1023,8 @@ export function isVibecodingFix(value: unknown): value is VibecodingFix {
         || type === "register_table_ownership"
         || type === "regenerate_stale_contracts"
         || type === "sync_contract_snapshot"
-        || type === "create_job_queue_migration";
+        || type === "create_job_queue_migration"
+        || type === "sync_deploy_manifest";
 }
 
 async function resolveSafeTargetFile(rootDir: string, targetFile: string): Promise<{ root: string; file: string }> {
@@ -1014,6 +1069,10 @@ export async function applyVibecodingFix(
         }
         case "sync_contract_snapshot": {
             content = fix.snapshotJson;
+            break;
+        }
+        case "sync_deploy_manifest": {
+            content = fix.manifestJson;
             break;
         }
         case "register_table_ownership": {

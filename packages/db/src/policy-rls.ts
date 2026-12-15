@@ -1775,7 +1775,7 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
             roleTouched = true;
             const sdName = `${model.table}_soft_delete${nameSuffix}`;
             if (sdName.length > 63) fail(`${model.name} policy name '${sdName}' exceeds 63 characters`);
-            const sdUsing = `(${quoteIdent(model.softDeleteColumn)} IS NULL)`;
+            const sdUsing = `((${quoteIdent(model.softDeleteColumn)} IS NULL) OR (COALESCE(current_setting('supacloud.include_deleted', true), '') = 'on'))`;
             statements.push(`DROP POLICY IF EXISTS ${quoteIdent(sdName)} ON ${qualified};`);
             statements.push(`CREATE POLICY ${quoteIdent(sdName)} ON ${qualified} AS RESTRICTIVE FOR SELECT TO ${quoteIdent(targetRole)} USING (${sdUsing});`);
             policies.push({

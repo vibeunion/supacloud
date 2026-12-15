@@ -12,8 +12,10 @@ import {
     diffPolicyRlsMigrationsAst,
     emitHybridSearchProjection,
     emitModelTriggers,
+    emitOutboxProjection,
     emitPolicyRls,
     emitRealtimeProjection,
+    emitSoftDeleteProjection,
     emitStorageBucketRls,
     type DataPlaneDdlArtifact,
     type DeclarativeStorageBucketSpec,
@@ -39,6 +41,8 @@ export interface ZModelSchemaDiffInput {
     readonly emitRealtime?: boolean;
     readonly emitStorageRls?: boolean;
     readonly emitHybridSearch?: boolean;
+    readonly emitOutbox?: boolean;
+    readonly emitSoftDelete?: boolean;
     readonly storageBuckets?: readonly DeclarativeStorageBucketSpec[];
     readonly outFile?: string;
     readonly write?: boolean;
@@ -60,6 +64,8 @@ export interface ZModelSchemaDiffResult {
     readonly updatedTriggers?: readonly string[];
     readonly addedRealtimePublications?: readonly string[];
     readonly addedHybridSearch?: readonly string[];
+    readonly addedOutbox?: readonly string[];
+    readonly addedSoftDelete?: readonly string[];
     readonly reviewWarnings: readonly string[];
     readonly sql: string;
     readonly writtenFile?: string;
@@ -710,6 +716,8 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const updatedTriggers: string[] = [];
     const addedRealtimePublications: string[] = [];
     const addedHybridSearch: string[] = [];
+    const addedOutbox: string[] = [];
+    const addedSoftDelete: string[] = [];
 
     if (input.emitTriggers !== false) {
         const triggersOut = emitModelTriggers(source);
@@ -721,6 +729,19 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
 
     if (hybridOut) {
         desiredDdlArtifacts.push(...hybridOut.ddlArtifacts);
+    }
+
+    if (input.emitOutbox !== false) {
+        const outboxOut = emitOutboxProjection(source);
+        if (outboxOut.models.length > 0) {
+            activeTableKeys.add("public.supacloud_outbox_events");
+        }
+        desiredDdlArtifacts.push(...outboxOut.ddlArtifacts);
+    }
+
+    if (input.emitSoftDelete !== false) {
+        const softDelOut = emitSoftDeleteProjection(source);
+        desiredDdlArtifacts.push(...softDelOut.ddlArtifacts);
     }
 
     if (input.emitRealtime !== false) {
@@ -787,12 +808,16 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
                 if (id.startsWith("trigger:") || id.startsWith("audit_table:")) addedTriggers.push(id);
                 else if (id.startsWith("realtime_publication:") || id.startsWith("replica_identity:")) addedRealtimePublications.push(id);
                 else if (id.startsWith("extension:") || id.startsWith("hybrid_")) addedHybridSearch.push(id);
+                else if (id.startsWith("outbox")) addedOutbox.push(id);
+                else if (id.startsWith("soft_delete")) addedSoftDelete.push(id);
             }
             for (const id of ddlDiff.updatedArtifactIds) {
                 if (id.startsWith("trigger:")) updatedTriggers.push(id);
                 else if (id.startsWith("hybrid_")) addedHybridSearch.push(id);
+                else if (id.startsWith("outbox")) addedOutbox.push(id);
+                else if (id.startsWith("soft_delete")) addedSoftDelete.push(id);
             }
-            chunks.push(`-- Declarative triggers, audit infrastructure, Hybrid Search, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
+            chunks.push(`-- Declarative triggers, audit infrastructure, Outbox, Soft-Delete, Hybrid Search, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
         }
     }
 
@@ -803,6 +828,7 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
             || existingTable.startsWith("storage.")
             || existingTable.startsWith("realtime.")
             || existingTable === "public.supacloud_audit_logs"
+            || existingTable === "public.supacloud_outbox_events"
         ) {
             continue;
         }
@@ -828,6 +854,8 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         || updatedTriggers.length > 0
         || addedRealtimePublications.length > 0
         || addedHybridSearch.length > 0
+        || addedOutbox.length > 0
+        || addedSoftDelete.length > 0
         || chunks.length > 0;
 
     let writtenFile: string | undefined;
@@ -861,6 +889,8 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         ...(updatedTriggers.length > 0 ? { updatedTriggers } : {}),
         ...(addedRealtimePublications.length > 0 ? { addedRealtimePublications } : {}),
         ...(addedHybridSearch.length > 0 ? { addedHybridSearch } : {}),
+        ...(addedOutbox.length > 0 ? { addedOutbox } : {}),
+        ...(addedSoftDelete.length > 0 ? { addedSoftDelete } : {}),
         reviewWarnings,
         sql,
         ...(writtenFile ? { writtenFile } : {}),

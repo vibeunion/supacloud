@@ -75,6 +75,7 @@ import { featureScaffold, featureTestingScaffold } from "./app-feature";
 import { buildSliceScaffold, parseSliceOperations, splitCompactSlice, syncSliceDbModulesContent, syncSliceSupacloudConfig } from "./app-slice";
 import { buildTxCommandScaffold, parseTxCommandModels } from "./app-tx-command";
 import { computeZModelSchemaDiff } from "./app-schema-diff";
+import { adoptProjectSqlToZModel, syncProjectDeployManifest } from "./app-adopt-and-manifest";
 import { buildMembersScaffold } from "./app-members";
 import { buildJobSliceScaffold } from "./app-job-slice";
 import { graduateAppProject } from "./app-graduate";
@@ -191,9 +192,10 @@ for (const [name, schema] of Object.entries(REMOTE_APP_SCHEMA)) {
 
 export interface AppToolArguments {
     action: "init" | "generate" | "infer" | "dev" | "watch" | "verify-plan" | "verify" | "compile" | "check" | "graph" | "explain" | "export-tools" | "context" | "lens" | "doctor" | "fix"
-        | "heal" | "smoke" | "upgrade" | "split" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "graduate"
+        | "heal" | "smoke" | "upgrade" | "split" | "client-sdk" | "contract-diff" | "sql-prepare" | "schema-diff" | "adopt-sql" | "sync-manifest" | "graduate"
         | "plan" | "build" | "release" | "promote" | keyof typeof REMOTE_APP_ACTIONS;
     migrations_dir?: string;
+    policies_dir?: string;
     out_file?: string;
     lang?: MultiLangTarget;
     catalog?: string;
@@ -3343,6 +3345,41 @@ export async function runAppTool(request: AppToolArguments, options: AppToolOpti
         case "contract-diff": return runContractDiff(request);
         case "sql-prepare": return runSqlPrepare(request);
         case "schema-diff": return runSchemaDiff(request);
+        case "adopt-sql": {
+            const root = resolve(request.root || process.cwd());
+            const res = await adoptProjectSqlToZModel({
+                root,
+                ...(request.migrations_dir?.trim() ? { migrationsDir: request.migrations_dir.trim() } : {}),
+                ...(request.zmodel?.trim() ? { zmodelPath: request.zmodel.trim() } : {}),
+                ...(request.policies_dir?.trim() ? { policiesDir: request.policies_dir.trim() } : {}),
+                write: request.write === true,
+                force: request.force === true,
+            });
+            if (request.format === "json") {
+                return textResult(JSON.stringify(res, null, 2));
+            }
+            return textResult([
+                `SQL -> ZModel adoption (${res.dryRun ? "preview" : "write"}): ${res.modelsCount} model(s), ${res.enumsCount} enum(s) from ${res.scannedSqlFiles.length} migration file(s)`,
+                ...(res.customPolicyFiles.length > 0 ? [`  composite SQL policy files: ${res.customPolicyFiles.join(", ")}`] : []),
+                ...(res.warnings.length > 0 ? [`  warnings: ${res.warnings.join("; ")}`] : []),
+                ...(res.writtenFiles.length > 0 ? [`  wrote: ${res.writtenFiles.join(", ")}`] : ["", res.zmodel.trimEnd()]),
+            ].join("\n"));
+        }
+        case "sync-manifest": {
+            const root = resolve(request.root || process.cwd());
+            const res = await syncProjectDeployManifest({
+                root,
+                ...(request.manifest_path?.trim() ? { manifestPath: request.manifest_path.trim() } : {}),
+                write: request.write === true,
+            });
+            if (request.format === "json") {
+                return textResult(JSON.stringify(res, null, 2));
+            }
+            return textResult([
+                `Deploy manifest sync (${res.manifestPath}, ${res.dryRun ? "preview" : "write"}): ${res.changed ? `drift converged (${res.driftReasons.join(", ")})` : "already in sync"}`,
+                ...(res.writtenFile ? [`  wrote: ${res.writtenFile}`] : []),
+            ].join("\n"));
+        }
         case "graduate": return runGraduate(request);
         case "heal": return runHeal(request);
         case "smoke": return runSmoke(request);
@@ -3357,7 +3394,7 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
         "Application authoring and delivery. Plan is read-only; build, upload and configure never deploy. Deploy/rollback explicitly activate a release; rollback never downgrades schema.",
         {
             ...REMOTE_APP_SCHEMA,
-            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "heal", "smoke", "upgrade", "split", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "graduate",
+            action: withDescription(stringEnum(["init", "generate", "infer", "dev", "watch", "verify-plan", "verify", "compile", "check", "graph", "explain", "export-tools", "context", "lens", "doctor", "fix", "heal", "smoke", "upgrade", "split", "client-sdk", "contract-diff", "sql-prepare", "schema-diff", "adopt-sql", "sync-manifest", "graduate",
                 "plan", "build", "release", "upload", "configure", "transfer-plan", "transfer", "promote-plan", "deploy", "deploy-plan", "diff", "status", "evidence", "rollback", "rollback-plan", "history", "reconcile", "retire", "logs",
                 "preview-plan", "preview", "previews", "preview-list", "preview-create", "preview-status", "preview-cleanup", "preview-pr",
                 "preview-reconcile", "promote", "promote-status", "promote-reconcile"]), "App action; promote obtains and verifies its plan before one mutation request"),
@@ -3375,8 +3412,9 @@ export function registerAppTools(server: ToolServer, options: AppToolOptions = {
             aspects: optional(Type.Boolean(), "[explain] Inspect compile-time aspect onion weaving and skipAspects exemptions"),
             markdown: optional(Type.Boolean(), "[verify] Render a PR-ready Markdown governance scorecard"),
             promote_candidates: optional(Type.Boolean(), "[graduate] Promote unapplied db/migration-candidates/*.sql into supabase/migrations/ in parent-before-child FK order"),
-            zmodel: optional(Type.String(), "[generate slice/schema-diff] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
-            migrations_dir: optional(Type.String(), "[schema-diff] Migrations directory (default: supabase/migrations)"),
+            zmodel: optional(Type.String(), "[generate slice/schema-diff/adopt-sql] Project-relative ZModel schema path (default: zenstack/schema.zmodel)"),
+            migrations_dir: optional(Type.String(), "[schema-diff/adopt-sql] Migrations directory (default: supabase/migrations)"),
+            policies_dir: optional(Type.String(), "[schema-diff/adopt-sql] Composite SQL policies directory (default: db/policies)"),
             out_file: optional(Type.String(), "[schema-diff] Explicit relative SQL output path when --write is set"),
             module: optional(Type.String(), "[generate] Target feature module; inferred when the project has one top-level module"),
             permission: optional(Type.String(), "[generate feature/slice] Explicit approval permission; not inferred from name"),

@@ -11,8 +11,8 @@ import {
 } from "@supacloud/compiler";
 import {
     adoptSqlMigrationsToZModel,
-    type AdoptedSqlMigrationInput,
     type AdoptedZModelResult,
+    type SqlMigrationInputFile,
 } from "@supacloud/db";
 
 function resolveInsideProjectRoot(root: string, relOrAbs: string, label: string): { abs: string; rel: string } {
@@ -76,16 +76,13 @@ export async function adoptProjectSqlToZModel(input: AdoptProjectSqlInput): Prom
         throw new Error(`No *.sql migration files found in ${migrationsInfo.rel}`);
     }
 
-    const sqlInputs: AdoptedSqlMigrationInput[] = [];
+    const sqlInputs: SqlMigrationInputFile[] = [];
     for (const name of entries) {
         const sql = await readFile(join(migrationsInfo.abs, name), "utf8");
         sqlInputs.push({ name, sql });
     }
 
-    const adopted: AdoptedZModelResult = adoptSqlMigrationsToZModel(sqlInputs, {
-        emitAuthType: true,
-        emitPolicyFiles: true,
-    });
+    const adopted: AdoptedZModelResult = adoptSqlMigrationsToZModel(sqlInputs);
 
     const dryRun = input.write !== true;
     const writtenFiles: string[] = [];
@@ -159,7 +156,7 @@ export async function syncProjectDeployManifest(
     const manifestInfo = resolveInsideProjectRoot(root, input.manifestPath?.trim() || "supacloud.json", "--manifest-path");
     const loadedConfig = await loadSupacloudConfig(root);
     const defaults = resolveSupacloudConfig(loadedConfig, root);
-    const srcRoot = resolve(root, loadedConfig.root ?? defaults.root);
+    const srcRoot = loadedConfig.root ? resolve(root, loadedConfig.root) : defaults.rootDir;
     const analyzeTarget = existsSync(srcRoot) ? srcRoot : root;
 
     const graph = await analyzeProject(analyzeTarget);

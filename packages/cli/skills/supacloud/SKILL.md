@@ -62,7 +62,7 @@ For normal application deployment, run `supacloud --env <name> deploy`.
 The server owns that deployment sequence. Old `deploy --target` and standalone `frontend` publishing actions are removed.
 
 1. Classify the request using [references/command-map.md](references/command-map.md).
-2. For application code changes, load [references/app-workflow.md](references/app-workflow.md) and use the init → dev → context → doctor → fix → check → verify loop.
+2. For application code changes, load [references/app-workflow.md](references/app-workflow.md) and [references/vibecoding-autogen.md](references/vibecoding-autogen.md), and use the init → dev → context → doctor → fix → check → verify loop.
 3. For database work, load [references/database-workflow.md](references/database-workflow.md) and choose either new-change or historical-drift reconciliation.
 4. For AI-assisted database changes, first request bounded context:
 
