@@ -1,0 +1,70 @@
+name: Vibecoding PG18 + pgmq + pgvector Nightly Smoke
+
+on:
+  schedule:
+    - cron: '25 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibecoding-pg18-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUN_VERSION: '1.4.5'
+
+jobs:
+  pg18-golden-blueprint-smoke:
+    name: Enterprise Vibecoding Golden Blueprint (PG18 + pgmq + pgvector)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Start PostgreSQL 18 with pgmq and pgvector
+        run: |
+          set -euo pipefail
+          IMG="ghcr.io/pgmq/pg18-pgmq@sha256:2dd8ac92a1c0eb121d6ea5b12b3f7c015813ae58945a940451d4683afd5a19c2"
+          timeout --kill-after=10s 120s docker pull "$IMG"
+          docker run -d --name supacloud-pg18-vibe \
+            -e POSTGRES_PASSWORD=supacloud-nightly-smoke \
+            -e POSTGRES_DB=supacloud_vibe_smoke \
+            -p 127.0.0.1:55438:5432 \
+            "$IMG"
+          for _ in $(seq 1 30); do
+            if docker exec supacloud-pg18-vibe pg_isready -U postgres -d supacloud_vibe_smoke >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec -u root supacloud-pg18-vibe sh -c \
+            "apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends postgresql-18-pgvector"
+
+      - name: Install workspace dependencies
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --cwd packages/db
+          bun install --frozen-lockfile --cwd packages/app
+          bun install --frozen-lockfile --cwd packages/compiler
+          bun install --frozen-lockfile --cwd packages/worker
+          bun install --frozen-lockfile --cwd packages/cli
+
+      - name: Run Golden Enterprise Vibecoding PG18 + pgmq + pgvector E2E Smoke
+        env:
+          SUPACLOUD_REQUIRE_PG18_SMOKE: '1'
+          SUPACLOUD_PG18_SMOKE_URL: 'postgres://postgres:supacloud-nightly-smoke@127.0.0.1:55438/supacloud_vibe_smoke'
+        run: |
+          bun test packages/cli/src/shared/tools/pg18-golden-smoke.local.test.ts
+
+      - name: Cleanup PG18 container
+        if: always()
+        run: docker rm -f supacloud-pg18-vibe >/dev/null 2>&1 || true
