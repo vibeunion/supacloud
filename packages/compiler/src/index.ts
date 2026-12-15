@@ -418,3 +418,16 @@ export type {
   HealthIndicatorKind,
   HealthIndicatorSpec,
 } from "./health-graph";
+export {
+  generateAiDigest,
+  generateCommandContractsFromGraph,
+  generateModelFactoriesFromCatalog,
+  generateRlsMatrixTestsFromCatalog,
+  generateUiCatalogFromCatalog,
+  topoSortCatalogModels,
+} from "./vibecoding-generators";
+export type {
+  ParsedZModelPolicySummary,
+  ParsedZModelRelationEdge,
+  ParsedZModelUiAnnotation,
+} from "./vibecoding-generators";

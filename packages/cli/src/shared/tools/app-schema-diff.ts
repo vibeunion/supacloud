@@ -8,8 +8,14 @@ import {
     type DataCatalogDocument,
 } from "@supacloud/compiler";
 import {
+    diffDataPlaneDdlArtifacts,
     diffPolicyRlsMigrationsAst,
+    emitModelTriggers,
     emitPolicyRls,
+    emitRealtimeProjection,
+    emitStorageBucketRls,
+    type DataPlaneDdlArtifact,
+    type DeclarativeStorageBucketSpec,
 } from "@supacloud/db";
 import {
     buildMigrationCandidateSql,
@@ -28,6 +34,10 @@ export interface ZModelSchemaDiffInput {
     readonly policiesDir?: string;
     readonly includeAnon?: boolean;
     readonly emitRlsIndexes?: boolean;
+    readonly emitTriggers?: boolean;
+    readonly emitRealtime?: boolean;
+    readonly emitStorageRls?: boolean;
+    readonly storageBuckets?: readonly DeclarativeStorageBucketSpec[];
     readonly outFile?: string;
     readonly write?: boolean;
 }
@@ -44,6 +54,9 @@ export interface ZModelSchemaDiffResult {
     readonly removedPolicies: readonly string[];
     readonly addedIndexes: readonly string[];
     readonly addedForeignKeys: readonly string[];
+    readonly addedTriggers?: readonly string[];
+    readonly updatedTriggers?: readonly string[];
+    readonly addedRealtimePublications?: readonly string[];
     readonly reviewWarnings: readonly string[];
     readonly sql: string;
     readonly writtenFile?: string;
@@ -674,8 +687,101 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         chunks.push(`-- Deferred cross-table RLS policies\n${deferredPolicyLines.join("\n")}`);
     }
 
+    const migrationSqlTexts = migrationSqlFiles.map((f) => f.sql);
+    const desiredDdlArtifacts: DataPlaneDdlArtifact[] = [];
+    const addedTriggers: string[] = [];
+    const updatedTriggers: string[] = [];
+    const addedRealtimePublications: string[] = [];
+
+    if (input.emitTriggers !== false) {
+        const triggersOut = emitModelTriggers(source);
+        if (triggersOut.auditedTables.length > 0) {
+            activeTableKeys.add("public.supacloud_audit_logs");
+        }
+        desiredDdlArtifacts.push(...triggersOut.ddlArtifacts);
+    }
+
+    if (input.emitRealtime !== false) {
+        const rtOut = emitRealtimeProjection(source);
+        desiredDdlArtifacts.push(...rtOut.ddlArtifacts);
+        if (rtOut.channelPolicies.policies.length > 0) {
+            const rtRlsDiff = await diffPolicyRlsMigrationsAst(
+                rtOut.channelPolicies,
+                migrationSqlTexts,
+                { managedTables: new Set(["realtime.messages"]) },
+            );
+            if (rtRlsDiff.hasChanges) {
+                addedPolicies.push(...rtRlsDiff.addedPolicies);
+                updatedPolicies.push(...rtRlsDiff.updatedPolicies);
+                removedPolicies.push(...rtRlsDiff.removedPolicies);
+                reviewWarnings.push(...rtRlsDiff.reviewWarnings);
+                chunks.push(`-- Declarative Realtime channel RLS\n${rtRlsDiff.statements.join("\n")}`);
+            }
+        }
+    }
+
+    if (input.emitStorageRls !== false) {
+        let storageBuckets: readonly DeclarativeStorageBucketSpec[] | undefined = input.storageBuckets;
+        if (!storageBuckets) {
+            const supacloudJsonPath = join(root, "supacloud.json");
+            if (existsSync(supacloudJsonPath)) {
+                try {
+                    const rawJson = (await readFile(supacloudJsonPath, "utf8")).replace(/^\s*\/\/.*$/gm, "");
+                    const parsed = JSON.parse(rawJson) as { storage?: { buckets?: readonly DeclarativeStorageBucketSpec[] } };
+                    if (Array.isArray(parsed.storage?.buckets)) {
+                        storageBuckets = parsed.storage.buckets.filter(
+                            (b) => Boolean(b && typeof b.id === "string" && (b.pathPattern || b.rls)),
+                        );
+                    }
+                } catch {
+                    // Malformed supacloud.json is reported by configuration validation.
+                }
+            }
+        }
+        if (storageBuckets && storageBuckets.length > 0) {
+            const storageOut = emitStorageBucketRls(storageBuckets, { emitBucketSeeds: true });
+            desiredDdlArtifacts.push(...storageOut.ddlArtifacts);
+            if (storageOut.policies.policies.length > 0) {
+                const storageRlsDiff = await diffPolicyRlsMigrationsAst(
+                    storageOut.policies,
+                    migrationSqlTexts,
+                    { managedTables: new Set(["storage.objects"]) },
+                );
+                if (storageRlsDiff.hasChanges) {
+                    addedPolicies.push(...storageRlsDiff.addedPolicies);
+                    updatedPolicies.push(...storageRlsDiff.updatedPolicies);
+                    removedPolicies.push(...storageRlsDiff.removedPolicies);
+                    reviewWarnings.push(...storageRlsDiff.reviewWarnings);
+                    chunks.push(`-- Declarative Storage Bucket RLS\n${storageRlsDiff.statements.join("\n")}`);
+                }
+            }
+        }
+    }
+
+    if (desiredDdlArtifacts.length > 0) {
+        const ddlDiff = diffDataPlaneDdlArtifacts(desiredDdlArtifacts, migrationSqlTexts);
+        if (ddlDiff.hasChanges) {
+            for (const id of ddlDiff.addedArtifactIds) {
+                if (id.startsWith("trigger:") || id.startsWith("audit_table:")) addedTriggers.push(id);
+                else if (id.startsWith("realtime_publication:") || id.startsWith("replica_identity:")) addedRealtimePublications.push(id);
+            }
+            for (const id of ddlDiff.updatedArtifactIds) {
+                if (id.startsWith("trigger:")) updatedTriggers.push(id);
+            }
+            chunks.push(`-- Declarative triggers, audit infrastructure, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
+        }
+    }
+
     for (const existingTable of [...existingState.keys()].sort()) {
-        if (existingTable.startsWith("supacloud_commands.") || existingTable.startsWith("auth.")) continue;
+        if (
+            existingTable.startsWith("supacloud_commands.")
+            || existingTable.startsWith("auth.")
+            || existingTable.startsWith("storage.")
+            || existingTable.startsWith("realtime.")
+            || existingTable === "public.supacloud_audit_logs"
+        ) {
+            continue;
+        }
         if (!activeTableKeys.has(existingTable)) {
             const warning = `Table ${existingTable} exists in migrations but is absent from ${zmodel.rel}; not auto-dropped`;
             reviewWarnings.push(warning);
@@ -693,7 +799,11 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         || removedPolicies.length > 0
         || hasRlsAclChanges
         || addedIndexes.length > 0
-        || addedForeignKeys.length > 0;
+        || addedForeignKeys.length > 0
+        || addedTriggers.length > 0
+        || updatedTriggers.length > 0
+        || addedRealtimePublications.length > 0
+        || chunks.length > 0;
 
     let writtenFile: string | undefined;
     let syncedTestFiles: string[] = [];
@@ -722,6 +832,9 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         removedPolicies,
         addedIndexes,
         addedForeignKeys,
+        ...(addedTriggers.length > 0 ? { addedTriggers } : {}),
+        ...(updatedTriggers.length > 0 ? { updatedTriggers } : {}),
+        ...(addedRealtimePublications.length > 0 ? { addedRealtimePublications } : {}),
         reviewWarnings,
         sql,
         ...(writtenFile ? { writtenFile } : {}),

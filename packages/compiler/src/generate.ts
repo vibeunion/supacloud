@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { access, mkdir, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type {
   ApplicationGraph,
   AspectRefNode,
@@ -32,6 +32,13 @@ import {
   generateSlicesRegistryFromGraph,
   generateTypedCommandTxFromCatalog,
 } from "./data-catalog-generators";
+import {
+  generateAiDigest,
+  generateCommandContractsFromGraph,
+  generateModelFactoriesFromCatalog,
+  generateRlsMatrixTestsFromCatalog,
+  generateUiCatalogFromCatalog,
+} from "./vibecoding-generators";
 import { createSemanticSnapshot } from "./semantic";
 import { featureTransitionForRoute } from "./feature";
 import { resolveModuleBoundaries } from "./profiles";
@@ -461,10 +468,22 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   piiRedactors?: readonly PiiRedactorSpec[];
   /** Compiled ZModel catalog used to emit models.schema.ts and tx.ts. */
   catalog?: DataCatalogDocument;
+  /** Raw ZModel source text for FK/UI/policy AST enrichments. */
+  zmodelSource?: string;
   /** Environment schema used to emit typed env.ts. */
   envSchema?: EnvSchemaConfig;
   /** Emit feature-manifest.ts from compiled metadata. */
   generateFeatureManifest?: boolean;
+  /** Emit authoritative @Command client contracts in commands.ts. */
+  generateCommandContracts?: boolean;
+  /** Emit FK-ordered fixture builders and SQL seeders in factories.ts. */
+  generateFactories?: boolean;
+  /** Emit svadmin-compatible UI resource catalog in ui-catalog.ts. */
+  generateUiCatalog?: boolean;
+  /** Emit PGlite multi-role RLS matrix runner in rls-matrix.ts. */
+  generateRlsMatrixTests?: boolean;
+  /** Emit compact (<4KB) AI navigation digest in .supacloud/ai-digest.md. */
+  generateAiDigest?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental emitter state. Unchanged artifacts are not rewritten. */
@@ -486,6 +505,11 @@ export interface RenderedArtifacts {
   envCode?: string;
   featureManifestCode?: string;
   slicesCode?: string;
+  commandsCode?: string;
+  factoriesCode?: string;
+  uiCatalogCode?: string;
+  rlsMatrixCode?: string;
+  aiDigestMarkdown?: string;
 }
 
 /** Render application.ts and app.manifest.json content without file I/O. */
@@ -799,6 +823,27 @@ export function renderApplication(
         ...(options.catalog ? { catalog: options.catalog } : {}),
       })
     : undefined;
+  const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
+  const commandsCode = options.generateCommandContracts ? generateCommandContractsFromGraph(graph) : undefined;
+  const factoriesCode = options.generateFactories && options.catalog
+    ? generateModelFactoriesFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
+  const uiCatalogCode = options.generateUiCatalog && options.catalog
+    ? generateUiCatalogFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
+  const rlsMatrixCode = options.generateRlsMatrixTests && options.catalog
+    ? generateRlsMatrixTestsFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
+  const shouldEmitAiDigest = options.generateAiDigest === true
+    || (options.generateAiDigest !== false && existsSync(join(projectRoot, ".supacloud", "ai-digest.md")));
+  const aiDigestMarkdown = shouldEmitAiDigest
+    ? generateAiDigest(graph, {
+        ...(options.catalog ? { catalog: options.catalog } : {}),
+        ...(options.zmodelSource ? { zmodelSource: options.zmodelSource } : {}),
+        outDirName: basename(options.outDir) || "generated",
+      })
+    : undefined;
+
   const contractsManifest: ContractManifest = buildContractManifest(graph, {
     client: clientCode !== undefined,
     openapi: openApiCode !== undefined,
@@ -820,6 +865,11 @@ export function renderApplication(
     ...(envCode === undefined ? {} : { envCode }),
     ...(featureManifestCode === undefined ? {} : { featureManifestCode }),
     ...(slicesCode === undefined ? {} : { slicesCode }),
+    ...(commandsCode === undefined ? {} : { commandsCode }),
+    ...(factoriesCode === undefined ? {} : { factoriesCode }),
+    ...(uiCatalogCode === undefined ? {} : { uiCatalogCode }),
+    ...(rlsMatrixCode === undefined ? {} : { rlsMatrixCode }),
+    ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
   };
 }
 
@@ -840,6 +890,7 @@ export async function writeRenderedApplication(
   options: GenerateOptions,
 ): Promise<string[]> {
   await mkdir(options.outDir, { recursive: true });
+  const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
   const applicationPath = join(options.outDir, "application.ts");
   const manifestPath = join(options.outDir, "app.manifest.json");
   const contractsManifestPath = join(options.outDir, "contracts.manifest.json");
@@ -877,6 +928,23 @@ export async function writeRenderedApplication(
   }
   if (rendered.slicesCode) {
     writeCandidates.push({ path: join(options.outDir, "slices.ts"), content: rendered.slicesCode });
+  }
+  if (rendered.commandsCode) {
+    writeCandidates.push({ path: join(options.outDir, "commands.ts"), content: rendered.commandsCode });
+  }
+  if (rendered.factoriesCode) {
+    writeCandidates.push({ path: join(options.outDir, "factories.ts"), content: rendered.factoriesCode });
+  }
+  if (rendered.uiCatalogCode) {
+    writeCandidates.push({ path: join(options.outDir, "ui-catalog.ts"), content: rendered.uiCatalogCode });
+  }
+  if (rendered.rlsMatrixCode) {
+    writeCandidates.push({ path: join(options.outDir, "rls-matrix.ts"), content: rendered.rlsMatrixCode });
+  }
+  if (rendered.aiDigestMarkdown) {
+    const aiDir = join(projectRoot, ".supacloud");
+    await mkdir(aiDir, { recursive: true });
+    writeCandidates.push({ path: join(aiDir, "ai-digest.md"), content: rendered.aiDigestMarkdown });
   }
   const results = await Promise.all(
     writeCandidates.map(async (candidate) => {

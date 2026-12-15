@@ -14,7 +14,7 @@
  * - `libpg-query` PostgreSQL 18 AST migration folding and incremental RLS diff generation
  */
 
-import { parse, type Node } from "libpg-query";
+import type { Node } from "libpg-query";
 import { normalizePgPolicyExpr } from "./reconcile";
 
 export class PolicyRlsError extends Error {
@@ -2131,12 +2131,13 @@ export async function diffPolicyRlsMigrationsAst(
     return cur;
   };
 
+  const parseSql = migrations.length > 0 ? (await import("libpg-query")).parse : undefined;
   for (const sql of migrations) {
     for (const roleMatch of sql.matchAll(/CREATE\s+ROLE\s+("[^"]+"|[A-Za-z_][A-Za-z0-9_]*)/gi)) {
       rolesCreated.add(unquoteSqlIdent(roleMatch[1]!));
     }
     const buf = Buffer.from(sql, "utf8");
-    const parsed = await parse(sql);
+    const parsed = await parseSql!(sql);
     for (const raw of parsed.stmts ?? []) {
       const stmt = raw.stmt;
       if (!stmt) continue;

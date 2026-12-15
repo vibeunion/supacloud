@@ -41,9 +41,9 @@ async function renderOptionalGraphql(options: CompileOptions): Promise<GraphqlAr
 
 async function loadCatalogFromZModel(
   options: CompileOptions,
-): Promise<{ catalog?: DataCatalogDocument; diagnostics: Diagnostic[] }> {
+): Promise<{ catalog?: DataCatalogDocument; zmodelSource?: string; diagnostics: Diagnostic[] }> {
   if (!options.zmodel) return { diagnostics: [] };
-  const projectRoot = dirname(options.rootDir);
+  const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
   const candidate = isAbsolute(options.zmodel)
     ? options.zmodel
     : resolve(projectRoot, options.zmodel);
@@ -56,7 +56,7 @@ async function loadCatalogFromZModel(
       restExecution: "postrust",
       emitRestTypes: true,
     });
-    return { catalog, diagnostics: [] };
+    return { catalog, zmodelSource: source, diagnostics: [] };
   } catch (error) {
     return {
       diagnostics: [{
@@ -146,6 +146,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   const rendered = renderApplication(graph, {
     ...options,
     ...(zmodelLoaded.catalog === undefined ? {} : { catalog: zmodelLoaded.catalog }),
+    ...(zmodelLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelLoaded.zmodelSource }),
   });
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
@@ -169,6 +170,10 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "env.ts": rendered.envCode,
       "feature-manifest.ts": rendered.featureManifestCode,
       "slices.ts": rendered.slicesCode,
+      "commands.ts": rendered.commandsCode,
+      "factories.ts": rendered.factoriesCode,
+      "ui-catalog.ts": rendered.uiCatalogCode,
+      "rls-matrix.ts": rendered.rlsMatrixCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
@@ -280,6 +285,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   const rendered = renderApplication(graph, {
     ...options,
     ...(zmodelCheckLoaded.catalog === undefined ? {} : { catalog: zmodelCheckLoaded.catalog }),
+    ...(zmodelCheckLoaded.zmodelSource === undefined ? {} : { zmodelSource: zmodelCheckLoaded.zmodelSource }),
   });
   if (options.piiRedactors && options.piiRedactors.length > 0) {
     diagnostics.push(...renderPiiRedactorsModule(options.piiRedactors).diagnostics);
@@ -303,6 +309,10 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "env.ts": rendered.envCode,
       "feature-manifest.ts": rendered.featureManifestCode,
       "slices.ts": rendered.slicesCode,
+      "commands.ts": rendered.commandsCode,
+      "factories.ts": rendered.factoriesCode,
+      "ui-catalog.ts": rendered.uiCatalogCode,
+      "rls-matrix.ts": rendered.rlsMatrixCode,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
     }, options.strict ?? false)));
@@ -344,6 +354,18 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (rendered.slicesCode) {
     expectedFiles["slices.ts"] = rendered.slicesCode;
   }
+  if (rendered.commandsCode) {
+    expectedFiles["commands.ts"] = rendered.commandsCode;
+  }
+  if (rendered.factoriesCode) {
+    expectedFiles["factories.ts"] = rendered.factoriesCode;
+  }
+  if (rendered.uiCatalogCode) {
+    expectedFiles["ui-catalog.ts"] = rendered.uiCatalogCode;
+  }
+  if (rendered.rlsMatrixCode) {
+    expectedFiles["rls-matrix.ts"] = rendered.rlsMatrixCode;
+  }
 
   const mismatchResults = await Promise.all(
     Object.entries(expectedFiles).map(async ([filename, expectedContent]) => {
@@ -363,6 +385,21 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     }),
   );
   const mismatches = mismatchResults.filter((item): item is string => item !== undefined);
+  if (rendered.aiDigestMarkdown !== undefined) {
+    const projectRoot = dirname(options.outDir) === options.rootDir ? options.rootDir : dirname(options.rootDir);
+    const digestPath = join(projectRoot, ".supacloud", "ai-digest.md");
+    try {
+      await access(digestPath);
+      const diskDigest = typeof Bun !== "undefined" && typeof Bun.file === "function"
+        ? await Bun.file(digestPath).text()
+        : await readFile(digestPath, "utf8");
+      if (diskDigest !== rendered.aiDigestMarkdown) {
+        mismatches.push(".supacloud/ai-digest.md: disk artifact differs from current compiler output");
+      }
+    } catch {
+      mismatches.push(".supacloud/ai-digest.md: generated artifact is missing from disk");
+    }
+  }
 
   return {
     upToDate: mismatches.length === 0,
