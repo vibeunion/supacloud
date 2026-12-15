@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.143.0](https://github.com/vibeunion/supacloud/compare/cli-v0.142.0...cli-v0.143.0) (2026-12-15)
+
+
+### Features
+
+* add Round-2 Vibecoding 3-tier FSM, hybrid RRF search, [@pii](https://github.com/pii) auto-weaving, snapshot lock, @Job pgmq, and live MCP resources ([#3142](https://github.com/vibeunion/supacloud/issues/3142)) ([fb21042](https://github.com/vibeunion/supacloud/commit/fb21042db9434f3dffc49d6fef84fcd7b7e39ab3))
+
 ## [0.142.0](https://github.com/vibeunion/supacloud/compare/cli-v0.141.0...cli-v0.142.0) (2026-12-15)
 
 
