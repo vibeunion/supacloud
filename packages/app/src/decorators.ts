@@ -16,6 +16,7 @@ export const INJECTABLE_METADATA = "supacloud:injectable";
 export const MODULE_METADATA = "supacloud:module";
 export const COMMAND_METADATA = "supacloud:command";
 export const JOB_METADATA = "supacloud:job";
+export const SCHEDULE_METADATA = "supacloud:schedule";
 export const QUERY_METADATA = "supacloud:query";
 export const CONTROLLER_METADATA = "supacloud:controller";
 export const INFRA_RESOURCE_METADATA = "supacloud:infra-resource";
@@ -191,6 +192,19 @@ export interface JobOptions<
   skipAspects?: readonly AspectSkipDeclaration[];
   /** Infrastructure resources this job uses, with the operations it performs. */
   uses?: InfraResourceUse[];
+  /** Optional declarative cron schedule projected into supacloud.json backend.schedules. */
+  schedule?: JobScheduleOptions;
+}
+
+export type ScheduleOverlapPolicy = "skip" | "buffer_one" | "allow";
+
+export interface JobScheduleOptions {
+  readonly cron: string;
+  readonly slug?: string;
+  readonly method?: "GET" | "POST";
+  readonly overlapPolicy?: ScheduleOverlapPolicy;
+  readonly maxAttempts?: number;
+  readonly timeoutSeconds?: number;
 }
 
 export type JobMeta<
@@ -588,6 +602,16 @@ export function getJobMeta<
   TOutputSchema extends TSchema = TSchema,
 >(target: object): JobMeta<TInputSchema, TOutputSchema> | undefined {
   return readOwnOrInherited(target, JOB_METADATA);
+}
+
+export function Schedule(options: JobScheduleOptions): ClassDecorator {
+  return (target) => {
+    defineMetadata(target, SCHEDULE_METADATA, { ...options });
+  };
+}
+
+export function getScheduleMeta(target: object): JobScheduleOptions | undefined {
+  return readOwnOrInherited(target, SCHEDULE_METADATA);
 }
 
 export function Param(nameOrOptions?: string | ParamOptions, options?: ParamOptions): ParameterDecorator {

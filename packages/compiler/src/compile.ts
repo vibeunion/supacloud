@@ -177,6 +177,13 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "fsm.ts": rendered.fsmCode,
       "hybrid-search.ts": rendered.hybridSearchCode,
       "dev-personas.ts": rendered.devPersonasCode,
+      "cache-tags.ts": rendered.cacheTagsCode,
+      "queries.ts": rendered.queryBridgeCode,
+      "events.schema.ts": rendered.outboxEventsCode,
+      "approvals.ts": rendered.approvalsCode,
+      "api-smoke.ts": rendered.apiSmokeCode,
+      "i18n.ts": rendered.i18nCode,
+      "office-contracts.ts": rendered.officeContractsCode,
       "contracts.manifest.json": rendered.contractsManifestJson,
       "graphql.ts": graphql.files["graphql.ts"],
       "graphql.documents.ts": graphql.files["graphql.documents.ts"],
@@ -380,6 +387,27 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.devPersonasCode) {
     expectedFiles["dev-personas.ts"] = rendered.devPersonasCode;
+  }
+  if (rendered.cacheTagsCode) {
+    expectedFiles["cache-tags.ts"] = rendered.cacheTagsCode;
+  }
+  if (rendered.queryBridgeCode) {
+    expectedFiles["queries.ts"] = rendered.queryBridgeCode;
+  }
+  if (rendered.outboxEventsCode) {
+    expectedFiles["events.schema.ts"] = rendered.outboxEventsCode;
+  }
+  if (rendered.approvalsCode) {
+    expectedFiles["approvals.ts"] = rendered.approvalsCode;
+  }
+  if (rendered.apiSmokeCode) {
+    expectedFiles["api-smoke.ts"] = rendered.apiSmokeCode;
+  }
+  if (rendered.i18nCode) {
+    expectedFiles["i18n.ts"] = rendered.i18nCode;
+  }
+  if (rendered.officeContractsCode) {
+    expectedFiles["office-contracts.ts"] = rendered.officeContractsCode;
   }
 
   const mismatchResults = await Promise.all(

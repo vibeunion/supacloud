@@ -421,14 +421,23 @@ export type {
 export {
   extractPiiRedactorsFromZModel,
   generateAiDigest,
+  generateApiSmokeTestsFromGraph,
+  generateApprovalsFromCatalog,
+  generateCacheTagsFromGraph,
   generateCommandContractsFromGraph,
   generateDevPersonasFromCatalog,
   generateFsmFromCatalog,
   generateHybridSearchClientFromCatalog,
+  generateI18nCatalogFromCatalog,
   generateJobInfrastructureFromGraph,
   generateModelFactoriesFromCatalog,
+  generateOfficeContractsFromCatalog,
+  generateOutboxEventSchemasFromCatalog,
+  generateQueryBridgeFromCatalogAndGraph,
   generateRlsMatrixTestsFromCatalog,
   generateUiCatalogFromCatalog,
+  mergeDeployManifestIntoSupacloudJson,
+  projectSupacloudDeployManifestFromGraph,
   topoSortCatalogModels,
 } from "./vibecoding-generators";
 export type {
@@ -437,4 +446,8 @@ export type {
   ParsedZModelPolicySummary,
   ParsedZModelRelationEdge,
   ParsedZModelUiAnnotation,
+  ProjectedBackendFunctionSpec,
+  ProjectedScheduledFunctionSpec,
+  ProjectedSupacloudDeployManifest,
 } from "./vibecoding-generators";
+export type { JobScheduleNode } from "./types";

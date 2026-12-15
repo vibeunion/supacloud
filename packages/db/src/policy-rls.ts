@@ -115,6 +115,7 @@ interface ModelInfo {
   schema: string;
   table: string;
   customSqlRls: boolean;
+  softDeleteColumn?: string;
   fields: Map<string, FieldInfo>;
 }
 
@@ -1585,6 +1586,7 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
     let schema = "public";
     let table = block.name;
     let customSqlRls = false;
+    let softDeleteColumn: string | undefined;
     const allows = new Map<Operation, Expr[]>();
     const denies = new Map<Operation, Expr[]>();
     for (const statement of splitStatements(block.body)) {
@@ -1596,6 +1598,14 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
         const meta = parseMetaAttribute(attr.args, `${block.name} @@meta`);
         if (meta && meta.key === "supacloud:rls" && meta.value === "sql") {
           customSqlRls = true;
+        } else if (meta && meta.key === "supacloud:softDelete") {
+          const trimmedVal = meta.value.trim();
+          const targetFieldName = !trimmedVal || trimmedVal === "true" ? "deletedAt" : trimmedVal;
+          const foundField = fields.get(targetFieldName);
+          if (!foundField) {
+            fail(`${block.name} @@meta("supacloud:softDelete", "${meta.value}") references unknown field '${targetFieldName}'`);
+          }
+          softDeleteColumn = foundField.column;
         }
       } else if (attr.name === "allow" || attr.name === "deny") {
         const policy = policyArgs(attr.args, `${block.name} @@${attr.name}`);
@@ -1603,7 +1613,14 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
         target.set(policy.operation, [...(target.get(policy.operation) ?? []), policy.expr]);
       }
     }
-    const model: ModelInfo = { name: block.name, schema, table, customSqlRls, fields };
+    const model: ModelInfo = {
+      name: block.name,
+      schema,
+      table,
+      customSqlRls,
+      ...(softDeleteColumn !== undefined ? { softDeleteColumn } : {}),
+      fields,
+    };
     models.set(block.name, model);
     modelBlocks.push({ model, allows, denies });
   }
@@ -1737,6 +1754,24 @@ export function emitPolicyRls(source: string, options?: EmitPolicyRlsOptions): E
                 ...(built.checkExpr !== undefined ? { checkExpr: built.checkExpr } : {}),
               });
             }
+          }
+          if (model.softDeleteColumn && (roleGrantOps.has("read") || roleGrantOps.has("all"))) {
+            ensureRlsHeader();
+            roleTouched = true;
+            const sdName = `${model.table}_soft_delete${nameSuffix}`;
+            if (sdName.length > 63) fail(`${model.name} policy name '${sdName}' exceeds 63 characters`);
+            const sdUsing = `(${quoteIdent(model.softDeleteColumn)} IS NULL)`;
+            statements.push(`DROP POLICY IF EXISTS ${quoteIdent(sdName)} ON ${qualified};`);
+            statements.push(`CREATE POLICY ${quoteIdent(sdName)} ON ${qualified} AS RESTRICTIVE FOR SELECT TO ${quoteIdent(targetRole)} USING (${sdUsing});`);
+            policies.push({
+              schema: model.schema,
+              table: model.table,
+              name: sdName,
+              command: "select",
+              role: targetRole,
+              permissive: false,
+              usingExpr: sdUsing,
+            });
           }
         }
 

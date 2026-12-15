@@ -3,14 +3,104 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { emitHybridSearchProjection, emitModelTriggers, emitOutboxProjection, emitPolicyRls, emitSoftDeleteProjection, PolicyRlsError } from "@supacloud/db";
 import { analyzeProject } from "./analyze";
 import { parseDataCatalogDocument, type DataCatalogDocument } from "./data-catalog";
 import { lintAspectUsage, lintEffectErrorExhaustiveness, lintSqlAgainstCatalog } from "./deep-diagnostics";
 import { createEditorCodeActions, toEditorDiagnostics } from "./diagnostics";
 import { applyDiagnosticFix } from "./fixes";
 import { createExecutionPlans, explainGraph } from "./inspect";
+import { lintRlsIndexes } from "./rls-index-lint";
 import type { ApplicationGraph, Diagnostic } from "./types";
 import { validateGraph } from "./validate";
+
+const ZMODEL_META_COMPLETIONS: ReadonlyArray<{ readonly label: string; readonly detail: string; readonly insertText: string }> = [
+  {
+    label: '@@meta("supacloud:transitions", ...)',
+    detail: "Declarative 3-tier Finite State Machine (PG trigger + fsm.ts + UI Catalog)",
+    insertText: '@@meta("supacloud:transitions", "status: draft->submitted, submitted->approved|rejected")',
+  },
+  {
+    label: '@@meta("supacloud:hybridSearch", ...)',
+    detail: "Declarative pgvector + FTS Reciprocal Rank Fusion RPC & indexes",
+    insertText: '@@meta("supacloud:hybridSearch", "fields=title,content;dim=1536")',
+  },
+  {
+    label: '@@meta("supacloud:outbox", ...)',
+    detail: "Transactional CloudEvents 1.0 outbox trigger + pgmq queue",
+    insertText: '@@meta("supacloud:outbox", "queue=domain_events;events=insert,update")',
+  },
+  {
+    label: '@@meta("supacloud:softDelete", ...)',
+    detail: "RESTRICTIVE SELECT active-row filter + soft_delete / restore RPCs",
+    insertText: '@@meta("supacloud:softDelete", "deletedAt")',
+  },
+  {
+    label: '@@meta("supacloud:approval", ...)',
+    detail: "@supacloud/approval XState-compatible durable approval definition",
+    insertText: '@@meta("supacloud:approval", "key=default;version=v1;events=submit:draft->submitted,approve:submitted->approved")',
+  },
+  {
+    label: '@@meta("supacloud:optimisticLock", "true")',
+    detail: "Monotonic version concurrency guard BEFORE UPDATE trigger",
+    insertText: '@@meta("supacloud:optimisticLock", "true")',
+  },
+  {
+    label: '@@meta("supacloud:audit", "true")',
+    detail: "Append-only supacloud_audit_logs trigger with automatic @pii masking",
+    insertText: '@@meta("supacloud:audit", "true")',
+  },
+  {
+    label: '@@meta("supacloud:realtime", "full")',
+    detail: "supabase_realtime publication + REPLICA IDENTITY FULL",
+    insertText: '@@meta("supacloud:realtime", "full")',
+  },
+  {
+    label: '@@meta("supacloud:realtimeChannel", ...)',
+    detail: "realtime.messages topic-level RLS policy",
+    insertText: '@@meta("supacloud:realtimeChannel", "tenant:{auth.tenantId}:items")',
+  },
+  {
+    label: '@@meta("supacloud:rls", "sql")',
+    detail: "Composite db/policies/<table>.sql RLS escape hatch",
+    insertText: '@@meta("supacloud:rls", "sql")',
+  },
+  {
+    label: '/// @ui.label("...")',
+    detail: "UI Catalog field or model display label",
+    insertText: '/// @ui.label("Display Label")',
+  },
+  {
+    label: '/// @ui.i18n("zh-CN:..., en-US:...")',
+    detail: "Bilingual i18n dictionary label override",
+    insertText: '/// @ui.i18n("zh-CN:中文名, en-US:English Label")',
+  },
+  {
+    label: '/// @ui.badge("...")',
+    detail: "UI Catalog enum status badge tones",
+    insertText: '/// @ui.badge("draft:neutral, submitted:info, approved:success, rejected:danger")',
+  },
+  {
+    label: '/// @pii.mask("email")',
+    detail: "Zero-reflection PII email redactor + audit/outbox [REDACTED] mask",
+    insertText: '/// @pii.mask("email")',
+  },
+  {
+    label: '/// @pii.mask("phone")',
+    detail: "Zero-reflection PII phone redactor + audit/outbox [REDACTED] mask",
+    insertText: '/// @pii.mask("phone")',
+  },
+];
+
+function findEnclosingZModelName(text: string, lineIndex: number): string | null {
+  const lines = text.split(/\r?\n/);
+  for (let i = Math.min(lineIndex, lines.length - 1); i >= 0; i -= 1) {
+    const m = /^\s*model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/.exec(lines[i]!);
+    if (m) return m[1]!;
+    if (i < lineIndex && /^\s*\}\s*$/.test(lines[i]!)) break;
+  }
+  return null;
+}
 
 export interface JsonRpcRequest {
   readonly jsonrpc?: "2.0";
@@ -317,6 +407,41 @@ export class SupaCloudLanguageServer {
 
   private async publishDiagnosticsForUri(uri: string): Promise<void> {
     const filePath = uriToPath(uri);
+    if (filePath.endsWith(".zmodel")) {
+      const zmodelText = await this.getDocumentText(uri);
+      const zDiags: Diagnostic[] = [];
+      try {
+        const projected = emitPolicyRls(zmodelText, { roles: ["anon", "authenticated"] });
+        const softDel = emitSoftDeleteProjection(zmodelText);
+        const autoIndexSql = softDel.ddlArtifacts
+          .filter((a) => a.kind === "index")
+          .map((a) => a.sql)
+          .join("\n");
+        zDiags.push(
+          ...lintRlsIndexes({
+            file: filePath,
+            zmodelText,
+            indexSql: autoIndexSql,
+            policies: projected.policies,
+          }),
+        );
+      } catch (err) {
+        if (err instanceof PolicyRlsError || err instanceof Error) {
+          zDiags.push({
+            severity: "error",
+            code: "policy-rls-unsupported",
+            message: err.message,
+            file: filePath,
+            line: 1,
+          });
+        }
+      }
+      this.emit("textDocument/publishDiagnostics", {
+        uri,
+        diagnostics: toEditorDiagnostics(zDiags),
+      });
+      return;
+    }
     const analysis = await this.runAnalysis(filePath);
     const matching = analysis.diagnostics.filter((diag) => !diag.file || resolve(diag.file) === resolve(filePath));
     this.emit("textDocument/publishDiagnostics", {
@@ -513,6 +638,17 @@ export class SupaCloudLanguageServer {
         const pos = (p["position"] ?? {}) as { line?: number; character?: number };
         if (!td.uri) return { isIncomplete: false, items: [] };
         const filePath = uriToPath(td.uri);
+        if (filePath.endsWith(".zmodel")) {
+          return {
+            isIncomplete: false,
+            items: ZMODEL_META_COMPLETIONS.map((c) => ({
+              label: c.label,
+              kind: 15,
+              detail: c.detail,
+              insertText: c.insertText,
+            })),
+          };
+        }
         const text = await this.getDocumentText(td.uri);
         const lineText = typeof pos.line === "number" ? (text.split(/\r?\n/)[pos.line] ?? "") : "";
         const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
@@ -683,11 +819,55 @@ export class SupaCloudLanguageServer {
         const td = (p["textDocument"] ?? {}) as { uri?: string };
         const pos = (p["position"] ?? {}) as { line?: number; character?: number };
         if (!td.uri || typeof pos.line !== "number" || typeof pos.character !== "number") return null;
+        const filePath = uriToPath(td.uri);
         const text = await this.getDocumentText(td.uri);
+        if (filePath.endsWith(".zmodel")) {
+          const targetModel = findEnclosingZModelName(text, pos.line) ?? extractWordAt(text, pos.line, pos.character);
+          if (!targetModel) return null;
+          try {
+            const projected = emitPolicyRls(text, { roles: ["anon", "authenticated"] });
+            const triggers = emitModelTriggers(text);
+            const outbox = emitOutboxProjection(text);
+            const softDel = emitSoftDeleteProjection(text);
+            const hybrid = emitHybridSearchProjection(text);
+            const mapRe = new RegExp(`model\\s+${escapeRegExp(targetModel)}\\s*\\{[\\s\\S]*?@@map\\(\\s*"([^"]+)"\\s*\\)`);
+            const tableName = mapRe.exec(text)?.[1] ?? targetModel;
+            const tablePolicies = projected.policies.filter((pol) => pol.table === tableName);
+            const ddlBlocks = [
+              ...triggers.ddlArtifacts,
+              ...outbox.ddlArtifacts,
+              ...softDel.ddlArtifacts,
+              ...hybrid.ddlArtifacts,
+            ].filter((a) => a.targetTable.endsWith(`.${tableName}`));
+            if (tablePolicies.length === 0 && ddlBlocks.length === 0) return null;
+            const policyLines = tablePolicies.map(
+              (pol) =>
+                `CREATE POLICY "${pol.name}" ON "${pol.schema}"."${pol.table}" AS ${pol.permissive ? "PERMISSIVE" : "RESTRICTIVE"} FOR ${pol.command.toUpperCase()} TO ${pol.role}${pol.usingExpr ? ` USING (${pol.usingExpr})` : ""}${pol.checkExpr ? ` WITH CHECK (${pol.checkExpr})` : ""};`,
+            );
+            const activeFeatures: string[] = [];
+            if (outbox.models.some((m) => m.table === tableName)) activeFeatures.push("Transactional Outbox");
+            if (softDel.models.some((m) => m.table === tableName)) activeFeatures.push("Soft-Delete Lifecycle");
+            if (hybrid.models.some((m) => m.table === tableName)) activeFeatures.push("Hybrid Search (RRF)");
+            const sections = [
+              `### ZModel \`${targetModel}\` (\`${tableName}\`) — Data-Plane Projection`,
+              ...(activeFeatures.length > 0 ? [`- **Active Capabilities**: ${activeFeatures.join(" · ")}`] : []),
+              ...(policyLines.length > 0 ? ["```sql", ...policyLines, "```"] : []),
+              ...(ddlBlocks.length > 0 ? [`- **Active Data-Plane Artifacts**: ${ddlBlocks.map((b) => `\`${b.id}\``).join(", ")}`] : []),
+            ];
+            return {
+              contents: {
+                kind: "markdown",
+                value: sections.join("\n\n"),
+              },
+            };
+          } catch {
+            return null;
+          }
+        }
         const word = extractWordAt(text, pos.line, pos.character);
         if (!word) return null;
 
-        const analysis = this.cachedAnalysis ?? (await this.runAnalysis(uriToPath(td.uri)));
+        const analysis = this.cachedAnalysis ?? (await this.runAnalysis(filePath));
         try {
           const explanation = explainGraph(analysis.graph, word);
           return {

@@ -47,6 +47,13 @@ export interface SupaCloudConfig {
   generateHybridSearch?: boolean;
   generateDevPersonas?: boolean;
   generateContractSnapshot?: boolean;
+  generateCacheTags?: boolean;
+  generateQueryBridge?: boolean;
+  generateOutboxEvents?: boolean;
+  generateApprovals?: boolean;
+  generateApiSmoke?: boolean;
+  generateI18n?: boolean;
+  generateOfficeContracts?: boolean;
   allowRouteCommandBindings?: boolean;
   disallowControllerDirectDb?: boolean;
   detectOrphanModules?: boolean;
@@ -68,6 +75,8 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "zmodel" | "generateFeatureManifest" | "generateCommandContracts" | "generateFactories"
   | "generateUiCatalog" | "generateRlsMatrixTests" | "generateAiDigest"
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
+  | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
+  | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
   | "governance" | "hygiene" | "defaultAspects"
 >> & {
   include: string[];
@@ -294,7 +303,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot"] as const) {
+  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config["zmodel"] !== undefined && (typeof config["zmodel"] !== "string" || !config["zmodel"].trim())) {
@@ -494,6 +503,13 @@ export function resolveSupacloudConfig(
     ...(resolved.generateHybridSearch === undefined ? {} : { generateHybridSearch: resolved.generateHybridSearch }),
     ...(resolved.generateDevPersonas === undefined ? {} : { generateDevPersonas: resolved.generateDevPersonas }),
     ...(resolved.generateContractSnapshot === undefined ? {} : { generateContractSnapshot: resolved.generateContractSnapshot }),
+    ...(resolved.generateCacheTags === undefined ? {} : { generateCacheTags: resolved.generateCacheTags }),
+    ...(resolved.generateQueryBridge === undefined ? {} : { generateQueryBridge: resolved.generateQueryBridge }),
+    ...(resolved.generateOutboxEvents === undefined ? {} : { generateOutboxEvents: resolved.generateOutboxEvents }),
+    ...(resolved.generateApprovals === undefined ? {} : { generateApprovals: resolved.generateApprovals }),
+    ...(resolved.generateApiSmoke === undefined ? {} : { generateApiSmoke: resolved.generateApiSmoke }),
+    ...(resolved.generateI18n === undefined ? {} : { generateI18n: resolved.generateI18n }),
+    ...(resolved.generateOfficeContracts === undefined ? {} : { generateOfficeContracts: resolved.generateOfficeContracts }),
     ...(resolved.allowRouteCommandBindings === undefined ? {} : { allowRouteCommandBindings: resolved.allowRouteCommandBindings }),
     disallowControllerDirectDb: resolved.disallowControllerDirectDb ?? DEFAULT_SUPACLOUD_CONFIG.disallowControllerDirectDb,
     detectOrphanModules: resolved.detectOrphanModules ?? DEFAULT_SUPACLOUD_CONFIG.detectOrphanModules,

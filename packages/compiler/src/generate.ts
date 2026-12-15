@@ -35,11 +35,18 @@ import {
 import {
   extractPiiRedactorsFromZModel,
   generateAiDigest,
+  generateApiSmokeTestsFromGraph,
+  generateApprovalsFromCatalog,
+  generateCacheTagsFromGraph,
   generateCommandContractsFromGraph,
   generateDevPersonasFromCatalog,
   generateFsmFromCatalog,
   generateHybridSearchClientFromCatalog,
+  generateI18nCatalogFromCatalog,
   generateModelFactoriesFromCatalog,
+  generateOfficeContractsFromCatalog,
+  generateOutboxEventSchemasFromCatalog,
+  generateQueryBridgeFromCatalogAndGraph,
   generateRlsMatrixTestsFromCatalog,
   generateUiCatalogFromCatalog,
 } from "./vibecoding-generators";
@@ -496,6 +503,13 @@ export interface GenerateOptions extends Pick<ValidateOptions, "moduleBoundaryPr
   generateDevPersonas?: boolean;
   /** Maintain .supacloud/contract-snapshot.json for breaking change detection. */
   generateContractSnapshot?: boolean;
+  generateCacheTags?: boolean;
+  generateQueryBridge?: boolean;
+  generateOutboxEvents?: boolean;
+  generateApprovals?: boolean;
+  generateApiSmoke?: boolean;
+  generateI18n?: boolean;
+  generateOfficeContracts?: boolean;
   /** Prune unused root providers from compiled output (Angular Ivy AOT tree-shaking). */
   treeShakeUnusedProviders?: boolean;
   /** Incremental emitter state. Unchanged artifacts are not rewritten. */
@@ -524,6 +538,13 @@ export interface RenderedArtifacts {
   fsmCode?: string;
   hybridSearchCode?: string;
   devPersonasCode?: string;
+  cacheTagsCode?: string;
+  queryBridgeCode?: string;
+  outboxEventsCode?: string;
+  approvalsCode?: string;
+  apiSmokeCode?: string;
+  i18nCode?: string;
+  officeContractsCode?: string;
   aiDigestMarkdown?: string;
   contractSnapshotJson?: string;
 }
@@ -865,6 +886,29 @@ export function renderApplication(
   const devPersonasCode = options.generateDevPersonas && options.catalog
     ? generateDevPersonasFromCatalog(options.catalog, options.zmodelSource)
     : undefined;
+  const cacheTagsCode = options.generateCacheTags
+    ? generateCacheTagsFromGraph(graph, options.catalog)
+    : undefined;
+  const queryBridgeCode = options.generateQueryBridge && options.catalog
+    ? generateQueryBridgeFromCatalogAndGraph(options.catalog, graph, options.zmodelSource)
+    : undefined;
+  const hasOutboxMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:outbox"));
+  const outboxEventsCode = options.catalog && (options.generateOutboxEvents === true || (options.generateOutboxEvents !== false && hasOutboxMeta))
+    ? generateOutboxEventSchemasFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
+  const hasApprovalMeta = Boolean(options.zmodelSource && options.zmodelSource.includes("supacloud:approval"));
+  const approvalsCode = options.catalog && (options.generateApprovals === true || (options.generateApprovals !== false && hasApprovalMeta))
+    ? generateApprovalsFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
+  const apiSmokeCode = options.generateApiSmoke
+    ? generateApiSmokeTestsFromGraph(graph)
+    : undefined;
+  const i18nCode = options.generateI18n && options.catalog
+    ? generateI18nCatalogFromCatalog(options.catalog, options.zmodelSource, graph)
+    : undefined;
+  const officeContractsCode = options.generateOfficeContracts && options.catalog
+    ? generateOfficeContractsFromCatalog(options.catalog, options.zmodelSource)
+    : undefined;
   const shouldEmitAiDigest = options.generateAiDigest === true
     || (options.generateAiDigest !== false && existsSync(join(projectRoot, ".supacloud", "ai-digest.md")));
   const aiDigestMarkdown = shouldEmitAiDigest
@@ -910,6 +954,13 @@ export function renderApplication(
     ...(fsmCode === undefined ? {} : { fsmCode }),
     ...(hybridSearchCode === undefined ? {} : { hybridSearchCode }),
     ...(devPersonasCode === undefined ? {} : { devPersonasCode }),
+    ...(cacheTagsCode === undefined ? {} : { cacheTagsCode }),
+    ...(queryBridgeCode === undefined ? {} : { queryBridgeCode }),
+    ...(outboxEventsCode === undefined ? {} : { outboxEventsCode }),
+    ...(approvalsCode === undefined ? {} : { approvalsCode }),
+    ...(apiSmokeCode === undefined ? {} : { apiSmokeCode }),
+    ...(i18nCode === undefined ? {} : { i18nCode }),
+    ...(officeContractsCode === undefined ? {} : { officeContractsCode }),
     ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
     ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
   };
@@ -991,6 +1042,27 @@ export async function writeRenderedApplication(
   }
   if (rendered.devPersonasCode) {
     writeCandidates.push({ path: join(options.outDir, "dev-personas.ts"), content: rendered.devPersonasCode });
+  }
+  if (rendered.cacheTagsCode) {
+    writeCandidates.push({ path: join(options.outDir, "cache-tags.ts"), content: rendered.cacheTagsCode });
+  }
+  if (rendered.queryBridgeCode) {
+    writeCandidates.push({ path: join(options.outDir, "queries.ts"), content: rendered.queryBridgeCode });
+  }
+  if (rendered.outboxEventsCode) {
+    writeCandidates.push({ path: join(options.outDir, "events.schema.ts"), content: rendered.outboxEventsCode });
+  }
+  if (rendered.approvalsCode) {
+    writeCandidates.push({ path: join(options.outDir, "approvals.ts"), content: rendered.approvalsCode });
+  }
+  if (rendered.apiSmokeCode) {
+    writeCandidates.push({ path: join(options.outDir, "api-smoke.ts"), content: rendered.apiSmokeCode });
+  }
+  if (rendered.i18nCode) {
+    writeCandidates.push({ path: join(options.outDir, "i18n.ts"), content: rendered.i18nCode });
+  }
+  if (rendered.officeContractsCode) {
+    writeCandidates.push({ path: join(options.outDir, "office-contracts.ts"), content: rendered.officeContractsCode });
   }
   if (rendered.aiDigestMarkdown || rendered.contractSnapshotJson) {
     const aiDir = join(projectRoot, ".supacloud");

@@ -6,12 +6,12 @@
 export {
   Body, Command, Controller, Cookie, Delete, Get, Head, Headers, Inject,
   Injectable, InfraResource, Job, Module, Optional, Options, Param, Patch,
-  Post, Put, Query, UseGuards,
+  Post, Put, Query, Schedule, UseGuards,
 } from "./decorators";
 export type {
   AspectSkipDeclaration,
   CanActivateFn, CommandOptions, ControllerOptions, InfraResourceOptions,
-  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, ModuleOptions, RouteOptions,
+  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteOptions, ScheduleOverlapPolicy,
 } from "./decorators";
 export { InjectionToken } from "./token";
 export type { InjectionTokenOptions } from "./token";

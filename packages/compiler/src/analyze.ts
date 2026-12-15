@@ -29,6 +29,7 @@ import type {
   JobIdempotency,
   JobMode,
   JobNode,
+  JobScheduleNode,
   JobSchemaKind,
   ModuleNode,
   ProviderNode,
@@ -1039,6 +1040,30 @@ async function parseModule(
         ));
         rejectUndeclaredResourceUses(jobUses, moduleResourceNames, ctx, `job ${stringLiteralProp(meta, "name") ?? className}`, sourcePath(ctx.rootDir, cls.getSourceFile().fileName), lineOf(cls));
         const tenantScope = commandModeProp(meta, "tenantScope");
+        const parseScheduleObj = (obj: ObjectLiteralExpression | undefined): JobScheduleNode | undefined => {
+          if (!obj) return undefined;
+          const cron = stringLiteralProp(obj, "cron");
+          if (!cron) return undefined;
+          const slug = stringLiteralProp(obj, "slug");
+          const methodRaw = stringLiteralProp(obj, "method");
+          const method = methodRaw === "GET" || methodRaw === "POST" ? methodRaw : undefined;
+          const overlapRaw = stringLiteralProp(obj, "overlapPolicy");
+          const overlapPolicy = overlapRaw === "skip" || overlapRaw === "buffer_one" || overlapRaw === "allow" ? overlapRaw : undefined;
+          const maxAttempts = parseJobInteger(obj, "maxAttempts", 1, 10, `job ${className} schedule`, ctx, "invalid-job-attempts", "SC4016");
+          const timeoutSeconds = parseJobInteger(obj, "timeoutSeconds", 1, 300, `job ${className} schedule`, ctx, "invalid-job-timeout", "SC4015");
+          return {
+            cron,
+            ...(slug !== undefined ? { slug } : {}),
+            ...(method !== undefined ? { method } : {}),
+            ...(overlapPolicy !== undefined ? { overlapPolicy } : {}),
+            ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+            ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+          };
+        };
+        const scheduleDec = findDecorator(cls, "Schedule");
+        const inlineSchedProp = getProp(meta, "schedule");
+        const inlineSchedObj = inlineSchedProp && ts.isObjectLiteralExpression(inlineSchedProp) ? inlineSchedProp : undefined;
+        const schedule = parseScheduleObj(scheduleDec ? decoratorObjectArg(scheduleDec) : undefined) ?? parseScheduleObj(inlineSchedObj);
         jobs.push({
           className,
           name: stringLiteralProp(meta, "name") ?? className,
@@ -1049,6 +1074,7 @@ async function parseModule(
           ...(jobUses.length > 0 ? { uses: jobUses } : {}),
           ...(aspects.length > 0 ? { aspects } : {}),
           ...(skipAspects.length > 0 ? { skipAspects } : {}),
+          ...(schedule !== undefined ? { schedule } : {}),
         });
       }
     }
