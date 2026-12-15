@@ -443,6 +443,16 @@ export function buildStorageBucketRlsSql(bucketName: string): string {
     ].join("\n");
 }
 
+export function statementTargetsQualifiedTable(stmt: string, qualifiedTarget: string): boolean {
+    const escaped = qualifiedTarget.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const alterRe = new RegExp(`^\\s*ALTER\\s+TABLE\\s+(?:ONLY\\s+)?${escaped}(?=\\s|;|$)`, "i");
+    if (alterRe.test(stmt)) return true;
+    const policyRe = new RegExp(`^\\s*(?:CREATE|DROP)\\s+POLICY\\s+(?:IF\\s+EXISTS\\s+)?(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\\s+ON\\s+${escaped}(?=\\s|;|$)`, "i");
+    if (policyRe.test(stmt)) return true;
+    const aclRe = new RegExp(`^\\s*(?:GRANT|REVOKE)\\s+[\\s\\S]+?\\s+ON\\s+(?:TABLE\\s+)?${escaped}\\s+(?:TO|FROM)\\b`, "i");
+    return aclRe.test(stmt);
+}
+
 export function buildMigrationCandidateSql(
     model: CatalogModel,
     grantsStatements: readonly string[],
@@ -482,7 +492,7 @@ export function buildMigrationCandidateSql(
     }
 
     const qualifiedTarget = `"${schema}"."${table}"`;
-    const scopedGrants = grantsStatements.filter((stmt) => stmt.includes(qualifiedTarget));
+    const scopedGrants = grantsStatements.filter((stmt) => statementTargetsQualifiedTable(stmt, qualifiedTarget));
     const hasEnableRls = scopedGrants.some((stmt) => /\benable\s+row\s+level\s+security\b/i.test(stmt));
     const hasForceRls = scopedGrants.some((stmt) => /\bforce\s+row\s+level\s+security\b/i.test(stmt));
     const hasTenantCol = scalarFields.some((f) => f.column === "tenant_id");

@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { databaseSources, type DatabaseSourcesConfig } from "./source-contracts";
-import { emitPolicyRls, PolicyRlsError, policyRlsDivergence } from "./policy-rls";
+import { diffPolicyRlsMigrationsAst, emitPolicyRls, PolicyRlsError, policyRlsDivergence } from "./policy-rls";
+import { emitDatabaseSourceRls } from "./source-contracts";
+import { normalizePgPolicyExpr, reconcilePolicyRls } from "./reconcile";
+import type { DatabaseCatalog } from "./catalog";
 import { modelCommandTemplateFiles } from "../../cli/src/shared/tools/app-model-command-starter";
 import { compileModel } from "../../db-zenstack/src/model";
 
@@ -169,7 +172,7 @@ model Item {
   expect(emitted.columnDenies).toHaveLength(2);
   expect(emitted.policies.some(policy =>
     policy.name === "order_items_select"
-    && policy.usingExpr?.includes('EXISTS (SELECT 1 FROM "public"."orders" AS "_rel_0" WHERE ("_rel_0"."id" = "public"."order_items"."order_id") AND ("_rel_0"."owner_id" = (auth.jwt() ->> \'id\')))'),
+    && policy.usingExpr?.includes('EXISTS (SELECT 1 FROM "public"."orders" AS "_rel_0" WHERE ("_rel_0"."id" = "public"."order_items"."order_id") AND ("_rel_0"."owner_id" = (SELECT (auth.jwt() ->> \'id\'))))'),
   )).toBe(true);
 
   const conditionalFieldDeny = `type Principal { id String @@auth() }
@@ -180,4 +183,250 @@ model Secret {
 }
 `;
   expect(() => emitPolicyRls(conditionalFieldDeny)).toThrow(PolicyRlsError);
+});
+
+test("projects in operator, 1-to-many ?[...] / ![...] EXISTS subqueries, and reconciles pg_get_expr ANY(ARRAY)", () => {
+  const schema = `type Principal {
+  id String
+  tenantId String
+  role String
+  @@auth()
+}
+enum OrderState {
+  draft
+  approved
+  cancelled
+}
+model Order {
+  id String @id
+  tenantId String @map("tenant_id")
+  state OrderState
+  items OrderItem[]
+  @@map("orders")
+  @@allow("read", auth() != null && tenantId == auth().tenantId && state in ["draft", "approved"] && items?[reviewerId == auth().id && !(qty in [0])])
+  @@allow("update", auth() != null && auth().role in ["admin", "approver"] && items![approved == true])
+}
+model OrderItem {
+  id String @id
+  orderId String @map("order_id")
+  order Order @relation(fields: [orderId], references: [id])
+  reviewerId String @map("reviewer_id")
+  qty Int
+  approved Boolean @default(false)
+  @@map("order_items")
+  @@allow("read", auth() != null && order.state in ["draft", "approved"])
+}
+`;
+  const emitted = emitPolicyRls(schema, { forceRls: true });
+  const orderSelect = emitted.policies.find(p => p.name === "orders_select");
+  const orderUpdate = emitted.policies.find(p => p.name === "orders_update");
+  const itemSelect = emitted.policies.find(p => p.name === "order_items_select");
+
+  expect(orderSelect?.usingExpr).toContain(`("state" IN ('draft', 'approved'))`);
+  expect(orderSelect?.usingExpr).toContain(
+    `EXISTS (SELECT 1 FROM "public"."order_items" AS "_rel_0" WHERE ("_rel_0"."order_id" = "public"."orders"."id") AND (("_rel_0"."reviewer_id" = (SELECT (auth.jwt() ->> 'id'))) AND (NOT ("_rel_0"."qty" IN (0)))))`,
+  );
+  expect(orderUpdate?.usingExpr).toContain(`((SELECT (auth.jwt() ->> 'role')) IN ('admin', 'approver'))`);
+  expect(orderUpdate?.usingExpr).toContain(
+    `(NOT EXISTS (SELECT 1 FROM "public"."order_items" AS "_rel_0" WHERE ("_rel_0"."order_id" = "public"."orders"."id") AND (NOT ("_rel_0"."approved" = TRUE))))`,
+  );
+  expect(itemSelect?.usingExpr).toContain(`("_rel_0"."state" IN ('draft', 'approved'))`);
+
+  // Verify reconcilePolicyRls matches PostgreSQL pg_get_expr output (`= ANY (ARRAY['draft'::"OrderState", ...])` & `SELECT auth.jwt() AS jwt`)
+  const pgGetExprUsing = `((( SELECT auth.jwt() AS jwt) IS NOT NULL) AND (tenant_id = ( SELECT (auth.jwt() ->> 'tenantId'::text))) AND (state = ANY (ARRAY['draft'::"OrderState", 'approved'::"OrderState"])) AND (EXISTS ( SELECT 1 FROM public.order_items _rel_0 WHERE ((_rel_0.order_id = orders.id) AND (_rel_0.reviewer_id = ( SELECT (auth.jwt() ->> 'id'::text))) AND (NOT (_rel_0.qty = ANY (ARRAY[0])))))))`;
+  expect(normalizePgPolicyExpr(pgGetExprUsing)).toBe(normalizePgPolicyExpr(orderSelect!.usingExpr!.replaceAll('"public"."orders".', 'orders.').replaceAll('"public"."order_items" AS "_rel_0"', 'public.order_items _rel_0')));
+
+  const catalog: DatabaseCatalog = {
+    tables: [
+      { schema: "public", name: "orders", rlsEnabled: true, rlsForced: true },
+      { schema: "public", name: "order_items", rlsEnabled: true, rlsForced: true },
+    ],
+    policies: emitted.policies.map(p => ({
+      schema: p.schema,
+      table: p.table,
+      name: p.name,
+      command: p.command,
+      roles: [p.role],
+      permissive: p.permissive,
+      ...(p.usingExpr !== undefined
+        ? { usingExpr: p.usingExpr.replace(`("state" IN ('draft', 'approved'))`, `(state = ANY (ARRAY['draft'::"OrderState", 'approved'::"OrderState"]))`) }
+        : {}),
+      ...(p.checkExpr !== undefined ? { checkExpr: p.checkExpr } : {}),
+    })),
+    functions: [],
+    triggers: [],
+    grants: [],
+  };
+  expect(reconcilePolicyRls(emitted, catalog).ok).toBe(true);
+
+  // Fail-closed checks: empty `in []`, mismatched types, ambiguous unnamed 1-to-many relations
+  expect(() => emitPolicyRls(`model A { id String @id @@allow("read", id in []) }`)).toThrow(PolicyRlsError);
+  expect(() => emitPolicyRls(`model A { id String @id @@allow("read", id in [1, 2]) }`)).toThrow(PolicyRlsError);
+  const ambiguousRel = `model Parent {
+  id String @id
+  children Child[]
+  @@allow("read", children?[active == true])
+}
+model Child {
+  id String @id
+  p1Id String
+  p2Id String
+  p1 Parent @relation("r1", fields: [p1Id], references: [id])
+  p2 Parent @relation("r2", fields: [p2Id], references: [id])
+  active Boolean
+}
+`;
+  expect(() => emitPolicyRls(ambiguousRel)).toThrow(PolicyRlsError);
+});
+
+test("projects multi-role anon + authenticated policies via NNF specialization without leaking authenticated rows", () => {
+  const schema = `type Principal {
+  id String
+  tenantId String
+  @@auth()
+}
+model Article {
+  id String @id
+  tenantId String @map("tenant_id")
+  isPublic Boolean @default(false) @map("is_public")
+  isDeleted Boolean @default(false) @map("is_deleted")
+  secretToken String @map("secret_token") @deny("read", true)
+  @@map("articles")
+  @@allow("read", isPublic || (auth() != null && tenantId == auth().tenantId))
+  @@allow("create", auth() != null && tenantId == auth().tenantId)
+  @@deny("read", isDeleted)
+}
+model AuditRecord {
+  id String @id
+  tenantId String @map("tenant_id")
+  @@map("audit_records")
+  @@allow("read", auth() != null && !(tenantId != auth().tenantId))
+}
+`;
+  const emitted = emitPolicyRls(schema, {
+    roles: ["anon", "authenticated"],
+    forceRls: true,
+    grants: true,
+  });
+
+  expect(emitted.roles).toEqual(["anon", "authenticated"]);
+  const anonArticleRead = emitted.policies.find(p => p.table === "articles" && p.role === "anon" && p.permissive);
+  const anonArticleDeny = emitted.policies.find(p => p.table === "articles" && p.role === "anon" && !p.permissive);
+  const anonArticleCreate = emitted.policies.find(p => p.table === "articles" && p.role === "anon" && p.command === "insert");
+  const anonAuditAny = emitted.policies.filter(p => p.table === "audit_records" && p.role === "anon");
+
+  expect(anonArticleRead?.name).toBe("articles_select_anon");
+  expect(anonArticleRead?.usingExpr).toBe(`(("is_public" = TRUE))`);
+  expect(anonArticleDeny?.name).toBe("articles_select_anon_deny");
+  expect(anonArticleDeny?.usingExpr).toBe(`(NOT (("is_deleted" = TRUE)))`);
+  expect(anonArticleCreate).toBeUndefined();
+  expect(anonAuditAny).toHaveLength(0);
+
+  // Column-scoped GRANT SELECT omits secret_token for BOTH anon and authenticated; audit_records revokes ALL from anon.
+  expect(emitted.statements).toContain(`REVOKE SELECT ("secret_token") ON "public"."articles" FROM "anon";`);
+  expect(emitted.statements).toContain(`GRANT SELECT ("id", "tenant_id", "is_public", "is_deleted") ON "public"."articles" TO "anon";`);
+  expect(emitted.statements).toContain(`REVOKE ALL ON "public"."audit_records" FROM "anon";`);
+});
+
+test("supports composite @@meta('supacloud:rls', 'sql') + db/policies/*.sql and libpg-query AST incremental migration generation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "policy-rls-composite-"));
+  const write = async (path: string, text: string) => {
+    const { dirname } = await import("node:path");
+    const { writeFile } = await import("node:fs/promises");
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text, "utf8");
+  };
+  try {
+    const initialZmodel = `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+plugin policy {
+  provider = "@zenstackhq/plugin-policy"
+}
+type Principal {
+  id String
+  tenantId String
+  @@auth()
+}
+model Order {
+  id String @id
+  tenantId String @map("tenant_id")
+  state String @default("draft")
+  @@map("orders")
+  @@allow("read", auth() != null && tenantId == auth().tenantId)
+}
+model Case {
+  id String @id
+  tenantId String @map("tenant_id")
+  @@map("fa_cases")
+  @@meta("supacloud:rls", "sql")
+}
+`;
+    await write("database.sources.json", JSON.stringify({
+      version: 1,
+      schema: ["zenstack/schema.zmodel"],
+      functions: "db/functions",
+      policies: "db/policies",
+      migrations: "migrations",
+      contracts: "db/contracts",
+      audit: "output/database-audit",
+      consumers: ["src"],
+      auditConsumers: [],
+      trustedHosts: ["src/host"],
+      role: "service_role",
+      policyRls: { roles: ["anon", "authenticated"], forceRls: true, grants: true },
+    }));
+    await write("zenstack/schema.zmodel", initialZmodel);
+    await write(
+      "db/policies/fa_cases.sql",
+      `CREATE POLICY "fa_cases_tree_read" ON "public"."fa_cases" FOR SELECT TO "authenticated" USING ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')));`,
+    );
+    await write("migrations/001_init.sql", `CREATE TABLE public.orders (id text primary key, tenant_id text not null, state text not null); CREATE TABLE public.fa_cases (id text primary key, tenant_id text not null);`);
+
+    // 1) Initial emit-rls writes full RLS + composite SQL migration cleanly without chicken-and-egg deadlock
+    const firstEmit = await emitDatabaseSourceRls(root, {
+      writeMigration: true,
+      outFile: "migrations/002_rls_sync.sql",
+    });
+    expect(firstEmit.hasChanges).toBe(true);
+    expect(firstEmit.addedPolicies).toContain("public.orders:orders_select");
+    expect(firstEmit.addedPolicies).toContain("public.fa_cases:fa_cases_tree_read");
+    expect(firstEmit.writtenMigration).toBe("migrations/002_rls_sync.sql");
+
+    // Re-running emitDatabaseSourceRls immediately yields zero remaining changes
+    const cleanCheck = await emitDatabaseSourceRls(root);
+    expect(cleanCheck.hasChanges).toBe(false);
+
+    // 2) Modify existing `orders_select` predicate in ZModel -> AST differ detects expression update!
+    const updatedZmodel = initialZmodel.replace(
+      `@@allow("read", auth() != null && tenantId == auth().tenantId)`,
+      `@@allow("read", auth() != null && tenantId == auth().tenantId && state in ["draft", "open"])`,
+    );
+    await write("zenstack/schema.zmodel", updatedZmodel);
+    const secondEmit = await emitDatabaseSourceRls(root, {
+      writeMigration: true,
+      outFile: "migrations/003_rls_update.sql",
+    });
+    expect(secondEmit.hasChanges).toBe(true);
+    expect(secondEmit.updatedPolicies).toEqual(["public.orders:orders_select"]);
+    expect(secondEmit.addedPolicies).toEqual([]);
+    expect(secondEmit.diffSql).toContain(`DROP POLICY IF EXISTS "orders_select" ON "public"."orders";`);
+    expect(secondEmit.diffSql).toContain(`("state" IN ('draft', 'open'))`);
+    expect(secondEmit.diffSql).not.toContain("fa_cases_tree_read");
+
+    const afterSecond = await emitDatabaseSourceRls(root);
+    expect(afterSecond.hasChanges).toBe(false);
+
+    // Reject tampering with other tables inside db/policies/fa_cases.sql
+    expect(() =>
+      emitPolicyRls(initialZmodel, {
+        customPoliciesSql: {
+          "public.fa_cases": `CREATE POLICY "rogue" ON "public"."orders" FOR SELECT TO "authenticated" USING (true);`,
+        },
+      }),
+    ).toThrow(PolicyRlsError);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

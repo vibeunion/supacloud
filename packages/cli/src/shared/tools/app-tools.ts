@@ -2291,6 +2291,8 @@ async function runSchemaDiff(args: AppToolArguments): Promise<ToolResult> {
         ...(result.addedTables.length > 0 ? [`- Added tables: ${result.addedTables.join(", ")}`] : []),
         ...(result.addedColumns.length > 0 ? [`- Added columns: ${result.addedColumns.join(", ")}`] : []),
         ...(result.addedPolicies.length > 0 ? [`- Added policies: ${result.addedPolicies.join(", ")}`] : []),
+        ...(result.updatedPolicies.length > 0 ? [`- Updated policies: ${result.updatedPolicies.join(", ")}`] : []),
+        ...(result.removedPolicies.length > 0 ? [`- Removed policies: ${result.removedPolicies.join(", ")}`] : []),
         ...(result.addedIndexes.length > 0 ? [`- Added indexes: ${result.addedIndexes.join(", ")}`] : []),
         ...(result.addedForeignKeys.length > 0 ? [`- Added foreign keys: ${result.addedForeignKeys.join(", ")}`] : []),
         ...(result.reviewWarnings.length > 0 ? [`- Review warnings:\n${result.reviewWarnings.map((w) => `  * ${w}`).join("\n")}`] : []),

@@ -7,9 +7,18 @@ export interface LiteBackendHandle {
     close(): Promise<void>;
 }
 
+export type LiteScopedQuery = <T = Record<string, unknown>>(
+    sql: string,
+    params?: readonly unknown[],
+) => Promise<{ rows: T[] }>;
+
 export interface LiteDatabaseHandle {
     exec(sql: string): Promise<void>;
     query<T>(sql: string): Promise<{ rows: T[] }>;
+    withContext<R>(
+        ctx: { readonly role: string; readonly claims?: Readonly<Record<string, unknown>> },
+        fn: (query: LiteScopedQuery) => Promise<R>,
+    ): Promise<R>;
     close(): Promise<void>;
 }
 

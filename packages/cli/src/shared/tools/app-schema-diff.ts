@@ -4,14 +4,20 @@ import { dirname, join, relative, resolve } from "node:path";
 import {
     compileDataCatalog,
     emitCatalogGrants,
+    lintRlsIndexes,
     type DataCatalogDocument,
 } from "@supacloud/compiler";
+import {
+    diffPolicyRlsMigrationsAst,
+    emitPolicyRls,
+} from "@supacloud/db";
 import {
     buildMigrationCandidateSql,
     defaultSqlExprForField,
     extractCompoundIdFields,
     extractModelForeignKeys,
     sqlTypeForField,
+    statementTargetsQualifiedTable,
     type ModelForeignKeySpec,
 } from "./app-slice";
 
@@ -19,6 +25,9 @@ export interface ZModelSchemaDiffInput {
     readonly root: string;
     readonly zmodelPath?: string;
     readonly migrationsDir?: string;
+    readonly policiesDir?: string;
+    readonly includeAnon?: boolean;
+    readonly emitRlsIndexes?: boolean;
     readonly outFile?: string;
     readonly write?: boolean;
 }
@@ -31,6 +40,8 @@ export interface ZModelSchemaDiffResult {
     readonly addedTables: readonly string[];
     readonly addedColumns: readonly string[];
     readonly addedPolicies: readonly string[];
+    readonly updatedPolicies: readonly string[];
+    readonly removedPolicies: readonly string[];
     readonly addedIndexes: readonly string[];
     readonly addedForeignKeys: readonly string[];
     readonly reviewWarnings: readonly string[];
@@ -355,7 +366,35 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         schemaPath: zmodel.rel,
         restExecution: "postrust",
     });
-    const grants = await emitCatalogGrants(source, { role: "authenticated", forceRls: true });
+
+    const customPoliciesSql: Record<string, string> = {};
+    const policiesRel = input.policiesDir?.trim() || "db/policies";
+    const policiesInfo = insideRoot(root, policiesRel, "--policies-dir");
+    if (existsSync(policiesInfo.abs)) {
+        const policyFiles = (await readdir(policiesInfo.abs))
+            .filter((name) => name.endsWith(".sql"))
+            .sort();
+        for (const name of policyFiles) {
+            const rawText = await readFile(resolve(policiesInfo.abs, name), "utf8");
+            const base = name.slice(0, -4);
+            const tableKey = base.includes(".") ? base : `public.${base}`;
+            customPoliciesSql[tableKey] = rawText;
+        }
+    }
+
+    const probeAnon = emitPolicyRls(source, {
+        roles: ["anon", "authenticated"],
+        ...(Object.keys(customPoliciesSql).length > 0 ? { customPoliciesSql } : {}),
+    });
+    const shouldIncludeAnon = input.includeAnon === true
+        || (input.includeAnon !== false && probeAnon.policies.some((p) => p.role === "anon"));
+
+    const grants = await emitCatalogGrants(source, {
+        role: "authenticated",
+        ...(shouldIncludeAnon ? { includeAnon: true } : {}),
+        forceRls: true,
+        ...(Object.keys(customPoliciesSql).length > 0 ? { customPoliciesSql } : {}),
+    });
     const enumValues = new Map<string, readonly string[]>(
         catalog.enums.map((e) => [e.name, e.values.map((v) => v.value)]),
     );
@@ -374,14 +413,30 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     }
 
     const existingState = scanMigrationsSqlState(migrationSqlFiles);
+    const existingManagedTables = new Set<string>();
+    for (const model of catalog.models) {
+        if (model.ignored) continue;
+        const k = modelTableKey(model);
+        if (existingState.has(k)) existingManagedTables.add(k);
+    }
+    const astRlsDiff = await diffPolicyRlsMigrationsAst(
+        grants,
+        migrationSqlFiles.map((f) => f.sql),
+        { managedTables: existingManagedTables },
+    );
+
     const addedTables: string[] = [];
     const addedColumns: string[] = [];
     const addedPolicies: string[] = [];
+    const updatedPolicies: string[] = [];
+    const removedPolicies: string[] = [];
     const addedIndexes: string[] = [];
     const addedForeignKeys: string[] = [];
     const reviewWarnings: string[] = [];
+    let hasRlsAclChanges = false;
     const chunks: string[] = [];
     const addedFieldsByTable = new Map<string, readonly DiffScalarField[]>();
+    let emittedRolePreambles = false;
 
     const activeModels = catalog.models.filter((m) => !m.ignored);
     const activeTableKeys = new Set<string>();
@@ -395,6 +450,7 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const orderedModels = sortModelsByForeignKeyOrder(activeModels, fksByModelKey);
     const emittedTables = new Set<string>(existingState.keys());
     const deferredFkLines: string[] = [];
+    const deferredPolicyLines: string[] = [];
 
     for (const model of orderedModels) {
         const schema = model.schema || "public";
@@ -406,8 +462,22 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         const scalarFields = model.fields.filter((f) => !f.ignored && f.kind !== "relation");
         if (!existing) {
             addedTables.push(`${schema}.${model.table}`);
+            const newTableIndexed = new Set<string>();
             if (scalarFields.some((f) => f.column === "tenant_id")) {
                 addedIndexes.push(`${schema}.${model.table}.tenant_id`);
+                newTableIndexed.add("tenant_id");
+            }
+            if (input.emitRlsIndexes) {
+                const tablePolicies = grants.policies.filter((p) => p.schema === schema && p.table === model.table);
+                const rlsDiags = lintRlsIndexes({ zmodelText: source, policies: tablePolicies });
+                for (const diag of rlsDiags) {
+                    const colMatch = /filters by "([^"]+)"/.exec(diag.message);
+                    const col = colMatch?.[1];
+                    if (col && !newTableIndexed.has(col)) {
+                        newTableIndexed.add(col);
+                        addedIndexes.push(`${schema}.${model.table}.${col}`);
+                    }
+                }
             }
             const inlineFks: ModelForeignKeySpec[] = [];
             for (const fk of foreignKeys) {
@@ -429,7 +499,47 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
                     );
                 }
             }
-            chunks.push(buildMigrationCandidateSql(model, grants.statements, compoundIdFields, enumValues, { foreignKeys: inlineFks }).trimEnd());
+            const qualifiedNewTarget = `"${schema}"."${model.table}"`;
+            const tableOnlyGrants = grants.statements.filter((s) => statementTargetsQualifiedTable(s, qualifiedNewTarget));
+            const inlineGrants: string[] = [];
+            for (let gIdx = 0; gIdx < tableOnlyGrants.length; gIdx += 1) {
+                const stmt = tableOnlyGrants[gIdx]!;
+                const nextStmt = tableOnlyGrants[gIdx + 1];
+                const checkUnemittedFrom = (sqlText: string): boolean => {
+                    for (const refMatch of sqlText.matchAll(/\bFROM\s+"([^"]+)"\."([^"]+)"/gi)) {
+                        const refKey = `${refMatch[1]!.toLowerCase()}.${refMatch[2]!.toLowerCase()}`;
+                        if (refKey !== key && activeTableKeys.has(refKey) && !emittedTables.has(refKey)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                if (/^DROP\s+POLICY\b/i.test(stmt) && nextStmt && /^CREATE\s+POLICY\b/i.test(nextStmt) && checkUnemittedFrom(nextStmt)) {
+                    deferredPolicyLines.push(stmt, nextStmt);
+                    gIdx += 1;
+                    continue;
+                }
+                if (/^CREATE\s+POLICY\b/i.test(stmt) && checkUnemittedFrom(stmt)) {
+                    deferredPolicyLines.push(stmt);
+                    continue;
+                }
+                inlineGrants.push(stmt);
+            }
+            let candidateSql = buildMigrationCandidateSql(model, inlineGrants, compoundIdFields, enumValues, { foreignKeys: inlineFks }).trimEnd();
+            if (input.emitRlsIndexes) {
+                const extraIdxLines: string[] = [];
+                for (const idxKey of addedIndexes) {
+                    const prefix = `${schema}.${model.table}.`;
+                    if (!idxKey.startsWith(prefix)) continue;
+                    const col = idxKey.slice(prefix.length);
+                    if (col === "tenant_id") continue;
+                    extraIdxLines.push(`create index if not exists "idx_${model.table}_${col}_rls" on "${schema}"."${model.table}" ("${col}");`);
+                }
+                if (extraIdxLines.length > 0) {
+                    candidateSql = `${candidateSql}\n${extraIdxLines.join("\n")}`;
+                }
+            }
+            chunks.push(candidateSql);
             emittedTables.add(key);
             continue;
         }
@@ -473,7 +583,26 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
 
         if (modelCols.has("tenant_id") && !existing.indexedColumns.has("tenant_id")) {
             addedIndexes.push(`${schema}.${model.table}.tenant_id`);
+            existing.indexedColumns.add("tenant_id");
             alterLines.push(`create index if not exists "idx_${model.table}_tenant_id" on ${qualifiedTarget} ("tenant_id");`);
+        }
+        if (input.emitRlsIndexes) {
+            const tablePolicies = grants.policies.filter((p) => p.schema === schema && p.table === model.table);
+            const allMigSql = migrationSqlFiles.map((f) => f.sql).join("\n");
+            const rlsDiags = lintRlsIndexes({
+                zmodelText: source,
+                policies: tablePolicies,
+                indexSql: allMigSql,
+            });
+            for (const diag of rlsDiags) {
+                const colMatch = /filters by "([^"]+)"/.exec(diag.message);
+                const col = colMatch?.[1];
+                if (col && !existing.indexedColumns.has(col.toLowerCase())) {
+                    existing.indexedColumns.add(col.toLowerCase());
+                    addedIndexes.push(`${schema}.${model.table}.${col}`);
+                    alterLines.push(`create index if not exists "idx_${model.table}_${col}_rls" on ${qualifiedTarget} ("${col}");`);
+                }
+            }
         }
 
         for (const fk of foreignKeys) {
@@ -492,32 +621,42 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
             );
         }
 
-        const policyStatements = splitPolicyStatementBlocks(grants.statements, qualifiedTarget);
-        const missingPolicySql: string[] = [];
-        let needsRlsEnable = false;
-        for (let idx = 0; idx < policyStatements.length; idx += 1) {
-            const entry = policyStatements[idx]!;
-            if (!entry.policyName) continue;
-            if (!existing.policies.has(entry.policyName)) {
-                needsRlsEnable = true;
-                addedPolicies.push(`${schema}.${model.table}:${entry.policyName}`);
-                const prev = idx > 0 ? policyStatements[idx - 1] : undefined;
-                if (prev && !prev.policyName && /\bdrop\s+policy\b/i.test(prev.statement)) {
-                    missingPolicySql.push(prev.statement);
+        // Collect AST-diffed RLS policy, column REVOKE, GRANT, and stale-policy statements for this existing table
+        const tablePrefix = `${schema}.${model.table}:`;
+        for (const p of astRlsDiff.addedPolicies) {
+            if (p.startsWith(tablePrefix)) addedPolicies.push(p);
+        }
+        for (const p of astRlsDiff.updatedPolicies) {
+            if (p.startsWith(tablePrefix)) updatedPolicies.push(p);
+        }
+        for (const p of astRlsDiff.removedPolicies) {
+            if (p.startsWith(tablePrefix)) removedPolicies.push(p);
+        }
+        for (const w of astRlsDiff.reviewWarnings) {
+            if (w.includes(`on ${schema}.${model.table} `)) reviewWarnings.push(w);
+        }
+
+        const tableRlsDeltaLines: string[] = [];
+        for (let idx = 0; idx < astRlsDiff.statements.length; idx += 1) {
+            const stmt = astRlsDiff.statements[idx]!;
+            if (stmt.startsWith("-- REVIEW REQUIRED:")) {
+                if (stmt.includes(`on ${schema}.${model.table} `)) {
+                    tableRlsDeltaLines.push(stmt);
                 }
-                missingPolicySql.push(entry.statement);
+                continue;
+            }
+            if (statementTargetsQualifiedTable(stmt, qualifiedTarget)) {
+                tableRlsDeltaLines.push(stmt);
+                hasRlsAclChanges = true;
             }
         }
-        if (needsRlsEnable) {
-            const rolePrereqs = policyStatements
-                .filter((p) => !p.policyName && /create\s+role\s+["']?authenticated/i.test(p.statement))
-                .map((p) => p.statement);
-            alterLines.push(
-                ...rolePrereqs,
-                `alter table ${qualifiedTarget} enable row level security;`,
-                `alter table ${qualifiedTarget} force row level security;`,
-                ...missingPolicySql,
-            );
+        if (tableRlsDeltaLines.length > 0) {
+            if (!emittedRolePreambles) {
+                const rolePreambles = astRlsDiff.statements.filter((s) => s.startsWith("DO $supacloud_policy_rls$"));
+                alterLines.push(...rolePreambles);
+                emittedRolePreambles = true;
+            }
+            alterLines.push(...tableRlsDeltaLines);
         }
 
         if (alterLines.length > 0) {
@@ -530,6 +669,9 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
 
     if (deferredFkLines.length > 0) {
         chunks.push(`-- Deferred cyclic foreign keys\n${deferredFkLines.join("\n")}`);
+    }
+    if (deferredPolicyLines.length > 0) {
+        chunks.push(`-- Deferred cross-table RLS policies\n${deferredPolicyLines.join("\n")}`);
     }
 
     for (const existingTable of [...existingState.keys()].sort()) {
@@ -547,6 +689,9 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const hasChanges = addedTables.length > 0
         || addedColumns.length > 0
         || addedPolicies.length > 0
+        || updatedPolicies.length > 0
+        || removedPolicies.length > 0
+        || hasRlsAclChanges
         || addedIndexes.length > 0
         || addedForeignKeys.length > 0;
 
@@ -573,6 +718,8 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         addedTables,
         addedColumns,
         addedPolicies,
+        updatedPolicies,
+        removedPolicies,
         addedIndexes,
         addedForeignKeys,
         reviewWarnings,

@@ -351,11 +351,11 @@ CREATE POLICY model_orders_host ON public.model_orders TO model_orders_app USING
 DO $supacloud_policy_rls$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE "authenticated" NOLOGIN; END IF; END $supacloud_policy_rls$;
 ALTER TABLE "public"."model_orders" ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "model_orders_select" ON "public"."model_orders";
-CREATE POLICY "model_orders_select" ON "public"."model_orders" FOR SELECT TO "authenticated" USING ((((auth.jwt() IS NOT NULL) AND ("tenant_id" = (auth.jwt() ->> 'tenantId'))) AND (("owner_id" = (auth.jwt() ->> 'id')) OR ((auth.jwt() ->> 'canApprove') = 'true'))));
+CREATE POLICY "model_orders_select" ON "public"."model_orders" FOR SELECT TO "authenticated" USING (((((SELECT auth.jwt()) IS NOT NULL) AND ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')))) AND (("owner_id" = (SELECT (auth.jwt() ->> 'id'))) OR ((SELECT (auth.jwt() ->> 'canApprove')) = 'true'))));
 DROP POLICY IF EXISTS "model_orders_insert" ON "public"."model_orders";
-CREATE POLICY "model_orders_insert" ON "public"."model_orders" FOR INSERT TO "authenticated" WITH CHECK (((((((auth.jwt() IS NOT NULL) AND ((auth.jwt() ->> 'canCreate') = 'true')) AND ("tenant_id" = (auth.jwt() ->> 'tenantId'))) AND ("owner_id" = (auth.jwt() ->> 'id'))) AND ("state" = 'draft')) AND ("version" = 1)));
+CREATE POLICY "model_orders_insert" ON "public"."model_orders" FOR INSERT TO "authenticated" WITH CHECK ((((((((SELECT auth.jwt()) IS NOT NULL) AND ((SELECT (auth.jwt() ->> 'canCreate')) = 'true')) AND ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')))) AND ("owner_id" = (SELECT (auth.jwt() ->> 'id')))) AND ("state" = 'draft')) AND ("version" = 1)));
 DROP POLICY IF EXISTS "model_orders_update" ON "public"."model_orders";
-CREATE POLICY "model_orders_update" ON "public"."model_orders" FOR UPDATE TO "authenticated" USING ((((auth.jwt() IS NOT NULL) AND ((auth.jwt() ->> 'canApprove') = 'true')) AND ("tenant_id" = (auth.jwt() ->> 'tenantId')))) WITH CHECK ((((auth.jwt() IS NOT NULL) AND ((auth.jwt() ->> 'canApprove') = 'true')) AND ("tenant_id" = (auth.jwt() ->> 'tenantId'))));
+CREATE POLICY "model_orders_update" ON "public"."model_orders" FOR UPDATE TO "authenticated" USING (((((SELECT auth.jwt()) IS NOT NULL) AND ((SELECT (auth.jwt() ->> 'canApprove')) = 'true')) AND ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId'))))) WITH CHECK (((((SELECT auth.jwt()) IS NOT NULL) AND ((SELECT (auth.jwt() ->> 'canApprove')) = 'true')) AND ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')))));
 REVOKE UPDATE ("tenant_id") ON "public"."model_orders" FROM "authenticated";
 REVOKE UPDATE ("id") ON "public"."model_orders" FROM "authenticated";
 REVOKE UPDATE ("owner_id") ON "public"."model_orders" FROM "authenticated";

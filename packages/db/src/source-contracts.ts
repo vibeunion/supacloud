@@ -8,33 +8,45 @@ import { forEachChild, withSourceFile } from "./typescript-source";
 import { migrationFunctionIdentities, rpcSourceContract, renderRpcSourceTypes, type RpcSourceContract } from "./rpc-source-contracts";
 import {
   combinePolicyRls,
+  diffPolicyRlsMigrationsAst,
   emitPolicyRls,
   PolicyRlsError,
   policyRlsDivergence,
   type ColumnDenyPrivilege,
   type EmitPolicyRlsOptions,
   type EmittedPolicyRls,
+  type PolicyRlsMigrationDiff,
   type PolicySqlCommand,
   type ProjectedColumnDeny,
   type ProjectedPolicySpec,
 } from "./policy-rls";
 export {
   combinePolicyRls,
+  diffPolicyRlsMigrationsAst,
   emitPolicyRls,
   PolicyRlsError,
   policyRlsDivergence,
   type ColumnDenyPrivilege,
   type EmitPolicyRlsOptions,
   type EmittedPolicyRls,
+  type PolicyRlsMigrationDiff,
   type PolicySqlCommand,
   type ProjectedColumnDeny,
   type ProjectedPolicySpec,
 } from "./policy-rls";
 
+export interface DatabaseSourcesPolicyRlsConfig {
+  readonly roles?: readonly string[];
+  readonly forceRls?: boolean;
+  readonly grants?: boolean;
+}
+
 export interface DatabaseSourcesConfig {
   version: 1;
   schema: string[];
   functions: string;
+  /** Optional companion per-table declarative SQL policy directory (e.g. `db/policies`). */
+  policies?: string;
   migrations: string;
   contracts: string;
   audit: string;
@@ -44,10 +56,10 @@ export interface DatabaseSourcesConfig {
   role: string;
   /**
    * `deferred` is an explicit exception: relation predicates or reviewed SQL
-   * are not claimed to be the model row-policy projection. Omitted means the
-   * projection is required and must match the migration ledger.
+   * are not claimed to be the model row-policy projection. An options object
+   * configures multi-role (`anon` + `authenticated`), `forceRls`, or `grants`.
    */
-  policyRls?: "deferred";
+  policyRls?: "deferred" | DatabaseSourcesPolicyRlsConfig;
 }
 export interface SourceFinding { file: string; code: string; message: string; line?: number }
 export interface DatabaseSourcesReport {
@@ -89,31 +101,55 @@ function paths(value: unknown): string[] {
   if (new Set(result).size !== result.length) throw new Error("Duplicate path");
   return result;
 }
+function parsePolicyRlsConfig(raw: unknown): DatabaseSourcesConfig["policyRls"] {
+  if (raw === undefined) return undefined;
+  if (raw === "deferred") return "deferred";
+  if (!record(raw) || Object.keys(raw).some(k => !["roles", "forceRls", "grants"].includes(k))) {
+    throw new Error("policyRls must be 'deferred' or an options object { roles?, forceRls?, grants? }");
+  }
+  let roles: string[] | undefined;
+  if (raw["roles"] !== undefined) {
+    if (!Array.isArray(raw["roles"]) || raw["roles"].length === 0 || raw["roles"].some(r => typeof r !== "string" || !/^[a-z_][a-z0-9_]*$/.test(r))) {
+      throw new Error("policyRls.roles must be a non-empty array of lowercase role identifiers");
+    }
+    roles = raw["roles"] as string[];
+  }
+  if (raw["forceRls"] !== undefined && typeof raw["forceRls"] !== "boolean") throw new Error("policyRls.forceRls must be boolean");
+  if (raw["grants"] !== undefined && typeof raw["grants"] !== "boolean") throw new Error("policyRls.grants must be boolean");
+  return {
+    ...(roles !== undefined ? { roles } : {}),
+    ...(typeof raw["forceRls"] === "boolean" ? { forceRls: raw["forceRls"] } : {}),
+    ...(typeof raw["grants"] === "boolean" ? { grants: raw["grants"] } : {}),
+  };
+}
+
 export function parseDatabaseSourcesConfig(value: unknown): DatabaseSourcesConfig {
   if (!record(value) || value["version"] !== 1 || Object.keys(value).some(key =>
-    !["version", "schema", "functions", "migrations", "contracts", "audit", "consumers", "auditConsumers", "trustedHosts", "role", "policyRls"].includes(key))) {
+    !["version", "schema", "functions", "policies", "migrations", "contracts", "audit", "consumers", "auditConsumers", "trustedHosts", "role", "policyRls"].includes(key))) {
     throw new Error("Invalid database.sources.json");
   }
   const schema = paths(value["schema"]), consumers = paths(value["consumers"]), auditConsumers = paths(value["auditConsumers"]);
   if (!schema.length || !consumers.length || schema.some(file => !file.endsWith(".ts") && !file.endsWith(".zmodel"))) throw new Error("Select ZModel or generated TypeScript schemas and consumer roots");
   if (typeof value["role"] !== "string" || !/^[a-z_][a-z0-9_]*$/.test(value["role"])) throw new Error("Select an explicit database role");
-  if (value["policyRls"] !== undefined && value["policyRls"] !== "deferred") throw new Error("policyRls must be deferred when set");
+  const parsedPolicyRls = parsePolicyRlsConfig(value["policyRls"]);
+  const policiesDir = value["policies"] !== undefined ? pathValue(value["policies"]) : undefined;
   const config: DatabaseSourcesConfig = {
     version: 1, schema, consumers, auditConsumers, role: value["role"],
-    ...(value["policyRls"] === "deferred" ? { policyRls: "deferred" as const } : {}),
+    ...(parsedPolicyRls !== undefined ? { policyRls: parsedPolicyRls } : {}),
+    ...(policiesDir !== undefined ? { policies: policiesDir } : {}),
     trustedHosts: paths(value["trustedHosts"] ?? ["src/host"]),
     functions: pathValue(value["functions"]), migrations: pathValue(value["migrations"]),
     contracts: pathValue(value["contracts"]), audit: pathValue(value["audit"]),
   };
   if (config.trustedHosts.some(path => !path.startsWith("src/") || path === "src")) throw new Error("Trusted hosts must be explicit paths inside src/");
-  const areas = [...schema, config.functions, config.migrations, config.contracts, config.audit];
+  const areas = [...schema, config.functions, ...(config.policies ? [config.policies] : []), config.migrations, config.contracts, config.audit];
   for (const [index, area] of areas.entries()) {
     if (areas.some((other, otherIndex) => index !== otherIndex && (within(area, other) || within(other, area)))) {
-      throw new Error("Schema, function, migration, contract and audit paths must be separate");
+      throw new Error("Schema, function, policy, migration, contract and audit paths must be separate");
     }
   }
   for (const consumer of consumers) {
-    if ([config.contracts, config.audit, config.migrations, config.functions].some(area => within(consumer, area) || within(area, consumer))) {
+    if ([config.contracts, config.audit, config.migrations, config.functions, ...(config.policies ? [config.policies] : [])].some(area => within(consumer, area) || within(area, consumer))) {
       throw new Error("Consumer roots must be separate from database artifacts");
     }
   }
@@ -384,11 +420,26 @@ export async function databaseSources(
       });
     }
     contracts.sort((a, b) => a.identity.localeCompare(b.identity));
+    const customPoliciesSql: Record<string, string> = {};
+    const policiesRelDir = config.policies ?? "db/policies";
+    if (config.policies !== undefined || await exists(join(root, policiesRelDir))) {
+      for (const file of (await filesUnder(root, policiesRelDir)).filter(f => f.endsWith(".sql")).sort()) {
+        const text = await input(file);
+        const base = file.slice(policiesRelDir.length + 1, -4);
+        const tableKey = base.includes(".") ? base : `public.${base}`;
+        customPoliciesSql[tableKey] = text;
+      }
+    }
+    const rlsOpts: EmitPolicyRlsOptions = {
+      ...(typeof config.policyRls === "object" && config.policyRls !== null ? config.policyRls : {}),
+      ...(Object.keys(customPoliciesSql).length > 0 ? { customPoliciesSql } : {}),
+      requireCustomSql: config.policies !== undefined,
+    };
     let policyRls: EmittedPolicyRls | undefined;
     if (config.policyRls !== "deferred") {
       const emitted: EmittedPolicyRls[] = [];
       for (const file of config.schema.filter(item => item.endsWith(".zmodel"))) {
-        try { emitted.push(emitPolicyRls(await readFile(await safePath(root, file), "utf8"))); }
+        try { emitted.push(emitPolicyRls(await readFile(await safePath(root, file), "utf8"), rlsOpts)); }
         catch (error) {
           if (!(error instanceof PolicyRlsError)) throw error;
           report.findings.push({ file, code: error.code, message: error.message });
@@ -447,4 +498,77 @@ export async function databaseSources(
     report.findings.push({ file: CONFIG, code: "invalid-source-project", message: error instanceof Error ? error.message : "Invalid source project" });
   }
   return report;
+}
+
+export interface EmitDatabaseSourceRlsResult {
+  readonly ok: boolean;
+  readonly hasChanges: boolean;
+  readonly fullSql: string;
+  readonly diffSql: string;
+  readonly addedPolicies: readonly string[];
+  readonly updatedPolicies: readonly string[];
+  readonly removedPolicies: readonly string[];
+  readonly reviewWarnings: readonly string[];
+  readonly writtenMigration?: string;
+}
+
+/**
+ * Projects ZModel + companion `db/policies/*.sql` files and computes an AST-backed
+ * incremental forward migration against `migrations/*.sql` without deadlocking on
+ * `policy-rls-mismatch`.
+ */
+export async function emitDatabaseSourceRls(
+  projectRoot: string,
+  options?: { writeMigration?: boolean; outFile?: string },
+): Promise<EmitDatabaseSourceRlsResult> {
+  const root = resolve(projectRoot);
+  const configPath = await safePath(root, CONFIG);
+  const config = parseDatabaseSourcesConfig(JSON.parse(await readFile(configPath, "utf8")));
+  const customPoliciesSql: Record<string, string> = {};
+  const policiesRelDir = config.policies ?? "db/policies";
+  if (config.policies !== undefined || await exists(join(root, policiesRelDir))) {
+    for (const file of (await filesUnder(root, policiesRelDir)).filter(f => f.endsWith(".sql")).sort()) {
+      const text = await readFile(await safePath(root, file), "utf8");
+      const base = file.slice(policiesRelDir.length + 1, -4);
+      const tableKey = base.includes(".") ? base : `public.${base}`;
+      customPoliciesSql[tableKey] = text;
+    }
+  }
+  const rlsOpts: EmitPolicyRlsOptions = {
+    ...(typeof config.policyRls === "object" && config.policyRls !== null ? config.policyRls : {}),
+    ...(Object.keys(customPoliciesSql).length > 0 ? { customPoliciesSql } : {}),
+    requireCustomSql: config.policies !== undefined,
+  };
+  const zmodelFiles = config.schema.filter(item => item.endsWith(".zmodel"));
+  if (zmodelFiles.length === 0) {
+    throw new Error("No .zmodel schema configured in database.sources.json");
+  }
+  const emittedParts: EmittedPolicyRls[] = [];
+  for (const file of zmodelFiles) {
+    emittedParts.push(emitPolicyRls(await readFile(await safePath(root, file), "utf8"), rlsOpts));
+  }
+  const combined = combinePolicyRls(emittedParts);
+  const migrationFiles = (await filesUnder(root, config.migrations)).filter(f => f.endsWith(".sql")).sort();
+  const migrationSql = await Promise.all(migrationFiles.map(async f => readFile(await safePath(root, f), "utf8")));
+  const diff = await diffPolicyRlsMigrationsAst(combined, migrationSql);
+  let writtenMigration: string | undefined;
+  if (options?.writeMigration && diff.hasChanges && diff.sql) {
+    const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+    const relOut = options.outFile ?? `${config.migrations}/${ts}_policy_rls_sync.sql`;
+    const absOut = await safePath(root, relOut);
+    await mkdir(dirname(absOut), { recursive: true });
+    await writeFile(absOut, `-- Forward RLS policy sync projected from ZModel\n${diff.sql}`, "utf8");
+    writtenMigration = relOut;
+  }
+  return {
+    ok: true,
+    hasChanges: diff.hasChanges,
+    fullSql: combined.sql,
+    diffSql: diff.sql,
+    addedPolicies: diff.addedPolicies,
+    updatedPolicies: diff.updatedPolicies,
+    removedPolicies: diff.removedPolicies,
+    reviewWarnings: diff.reviewWarnings,
+    ...(writtenMigration !== undefined ? { writtenMigration } : {}),
+  };
 }

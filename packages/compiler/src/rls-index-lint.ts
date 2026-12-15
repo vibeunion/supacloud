@@ -242,8 +242,17 @@ export function extractPredicateColumnsFromRlsExpr(
     }
   }
 
-  // Strip EXISTS (...) subqueries before scanning unqualified column tokens.
-  const withoutSubqueries = cleaned.replace(/\bEXISTS\s*\((?:[^()]+|\([^()]*\))*\)/gi, " ");
+  // Strip balanced EXISTS (...) subqueries (including nested InitPlans and collection predicates)
+  // before scanning unqualified outer-table column tokens.
+  let withoutSubqueries = cleaned;
+  const existsHeader = /\bEXISTS\s*\(/i;
+  let em: RegExpExecArray | null;
+  while ((em = existsHeader.exec(withoutSubqueries)) !== null) {
+    const openIdx = em.index + em[0].length - 1;
+    const paren = extractBalancedParen(withoutSubqueries, openIdx);
+    if (!paren) break;
+    withoutSubqueries = `${withoutSubqueries.slice(0, em.index)} ${withoutSubqueries.slice(paren.endIndex + 1)}`;
+  }
   const tokenRegex = /(?:([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?"?([A-Za-z_][A-Za-z0-9_]*)"?(\s*\()?/g;
   let tm: RegExpExecArray | null;
   while ((tm = tokenRegex.exec(withoutSubqueries)) !== null) {
@@ -322,10 +331,11 @@ export function lintRlsIndexes(input: LintRlsIndexesInput): Diagnostic[] {
     const knownColumns = columnsByTable.get(key);
     const indexedLeadingCols = indexedColumnsByTable.get(key) ?? new Set<string>();
 
-    const combinedExpr = [policy.usingExpr, policy.checkExpr].filter(Boolean).join(" AND ");
-    if (!combinedExpr.trim()) continue;
+    // Only USING predicates scan existing table rows (`WITH CHECK` evaluates single in-memory NEW tuples).
+    const scanExpr = (policy.usingExpr ?? "").trim();
+    if (!scanExpr) continue;
 
-    const referenced = extractPredicateColumnsFromRlsExpr(combinedExpr, table, knownColumns);
+    const referenced = extractPredicateColumnsFromRlsExpr(scanExpr, table, knownColumns);
     for (const column of referenced) {
       if (indexedLeadingCols.has(column)) continue;
       const dedupeKey = `${key}:${column}:${policy.name}`;

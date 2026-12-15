@@ -117,10 +117,13 @@ every document so a missing key cannot be read as completed work.
 | `lite-graphql-read-limits` | Retained explicitly | Lite `/graphql/v1` now serves relationship `where` filters (`EXISTS`), `<table>_aggregate`, Relay `<table>_connection`, and `db-pre-request`. GraphQL mutations/subscriptions remain unimplemented by design (`GRAPHQL_SURFACE_POLICY`), and `pg_graphql` `*Collection` documents remain rejected. |
 | `generated-typescript-model-not-proven-equal-to-zmodel` | Cleared when `catalog.verifyModelEquivalence: true` | `verifyGeneratedModelMatchesZModel` inspects the generated TS `modelSchema` AST and fails closed with `model-schema-mismatch` on model/field/enum drift. |
 
-Also implemented in `@supacloud/db`:
-- Explicit `@relation(fields, references)` predicate projection into deterministic `EXISTS (SELECT 1 FROM ...)` subqueries (implicit relations without `@relation(fields, references)` still fail closed);
+Also implemented in `@supacloud/db` and `@supacloud/compiler`:
+- Explicit to-one `@relation(fields, references)` and 1-to-many `items?[...]` / `items![...]` collection predicate projection into deterministic `EXISTS` / `NOT EXISTS` subqueries (implicit or ambiguous inverse relations still fail closed);
+- Scalar and enum `in [...]` list membership predicates (reconciled against PostgreSQL `= ANY (ARRAY[...])` `pg_get_expr` output) and `(SELECT (auth.jwt() ->> '...'))` InitPlan subquery hoisting;
+- Multi-role `anon` + `authenticated` projection via NNF + Kleene 3-valued specialization (`includeAnonPolicies` / `roles: ["anon", "authenticated"]`);
+- Per-table composite declarative SQL policies via `@@meta("supacloud:rls", "sql")` + `db/policies/<table>.sql` and `libpg-query` PostgreSQL 18 AST incremental RLS migration diffing (`diffPolicyRlsMigrationsAst`, `supacloud-db emit-rls`, and `supacloud app schema-diff`);
 - Unconditional field-level `@deny("read"|"update", true)` projection into column `REVOKE SELECT/UPDATE (...)` statements;
-- Optional `forceRls` / `grants` emission and command-host transaction-local `request.jwt.claims` binding opt-in;
+- Optional `forceRls` / `grants` emission, active `SC4101` (`lintRlsIndexes`) compile-time `USING` predicate index checks, and command-host transaction-local `request.jwt.claims` binding;
 - Online `reconcilePolicyRls` proof comparing `pg_get_expr` catalog expressions against emitted predicates.
 
 Still requires real host runtime verification (not locally proven on macOS without PostgreSQL/Postrust binaries):
