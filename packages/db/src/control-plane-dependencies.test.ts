@@ -27,6 +27,20 @@ function localImports(source: string): string[] {
   });
 }
 
+function moduleSpecifiers(source: string): string[] {
+  const specifiers = new Set<string>();
+  for (const match of source.matchAll(/(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/g)) {
+    specifiers.add(match[1]!);
+  }
+  for (const match of source.matchAll(/import\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+    specifiers.add(match[1]!);
+  }
+  for (const match of source.matchAll(/require\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+    specifiers.add(match[1]!);
+  }
+  return [...specifiers];
+}
+
 test("the control-plane entry keeps ZenStack behind the required adapter peer", () => {
   for (const name of adapterPackages) {
     expect(manifest.dependencies?.[name]).toBeUndefined();
@@ -51,9 +65,12 @@ test("the main export graph does not import the ZenStack adapter", () => {
     if (seen.has(file)) continue;
     seen.add(file);
     const source = readFileSync(file, "utf8");
-    expect(source).not.toContain("@zenstackhq/");
-    expect(source).not.toContain("kysely");
-    expect(source).not.toContain("@supacloud/db-zenstack");
+    // Generated ZModel text legitimately references the policy plugin; only real
+    // module specifiers may not pull the adapter into the main export graph.
+    const specifiers = moduleSpecifiers(source);
+    for (const name of adapterPackages) {
+      expect(specifiers.some((s) => s === name || s.startsWith(`${name}/`))).toBe(false);
+    }
     for (const specifier of localImports(source)) pending.push(resolve(file, "..", specifier));
   }
   expect(seen.size).toBeGreaterThan(3);
