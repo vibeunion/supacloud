@@ -777,7 +777,7 @@ supacloud-compiler check --root ./app --out ./app/generated --strict
 
 程序化调用需 `await scanGeneratedArtifacts()` 和 `await scanProductionSource()` 获取结构化诊断。
 
-编译工具链固定为官方 TypeScript `7.1.1-rc`，内部使用 `typescript/async`，可直接运行于 Bun 1.4.4。源码解析、类型查询和迁移不再依赖 TypeScript 6 或 Node 同步 API。Svelte 的 `svelte-check` 是唯一例外：暂留 TS 6，并通过 `@typescript/native` 使用同一 TS 7.1 RC。
+编译工具链固定为官方 TypeScript `7.1.1-rc`，内部使用 `typescript/async`，可直接运行于 Bun 1.4.4。源码解析、类型查询和迁移不再依赖 TypeScript 6 或 Node 同步 API。`@supacloud/app-svelte` 同样以 TS `7.1.1-rc` 为顶层 `typescript`：`svelte-check@4.8.0` 起其 peer 已接受 `^7.1.0`，通过顶层 `contentMappers` 注册 `@sveltejs/ts-content-mapper` 后即可检查 `.svelte` 文件（`tsc` 需要 `--runExternalCode` 才会调用映射器）。`packages/web-console` 仍保留 TS 6 作为顶层 `typescript`：`bun --bun vite build/dev` 下 SvelteKit 的 TS 7 同步 API 依赖真实 Node 子进程 stdio，因此继续以 `@typescript/native` 别名提供同一 TS 7.1 RC，并用 `svelte-check --tsgo` 走内容映射器后端。
 
 `IncrementalProgramSession.update()`、`getDiagnostics()`、`emit()`、`reset()` 现在返回 Promise。会话支持 `await using`，更新后不要继续使用上一快照的 checker/type/symbol；自主管理缓存的调用方需 `await session.reset()` 释放原生进程。`IncrementalCompiler.reset()` 同样需要等待，watch 关闭会自动清理。内置源码迁移返回 Promise，自定义迁移仍可同步返回结果。
 

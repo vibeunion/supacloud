@@ -185,7 +185,7 @@ if (!args.includes("--inventory")) {
         if (!args.includes("--json")) console.error(`[${project.name}] svelte-check is not installed`);
       } else {
         execute(project.name, project.directory, "check", svelteCheck,
-          ["--tsgo-experimental-api", "--tsconfig", "./tsconfig.json"], true);
+          ["--tsconfig", "./tsconfig.json"], true);
       }
       continue;
     }

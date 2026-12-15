@@ -1,9 +1,16 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { BunPlugin } from "bun";
 
 export async function checkStarterSvadmin(root: string): Promise<void> {
   const repo = resolve(import.meta.dir, "../.."), web = join(repo, "packages/web-console");
+  // The fixture root lives outside the repo, so TypeScript 7.1 resolves the Svelte content
+  // mapper from a project-local node_modules entry that points at the Web Console's install.
+  const mapperTarget = join(web, "node_modules/@sveltejs/ts-content-mapper");
+  const mapperLink = join(root, "node_modules/@sveltejs/ts-content-mapper");
+  await mkdir(join(root, "node_modules/@sveltejs"), { recursive: true });
+  await symlink(mapperTarget, mapperLink, "dir").catch(() => undefined);
+  await symlink(join(web, "node_modules/svelte"), join(root, "node_modules/svelte"), "dir").catch(() => undefined);
   const config = join(root, "tsconfig.svadmin.json");
   await writeFile(config, JSON.stringify({
     compilerOptions: {
@@ -19,6 +26,7 @@ export async function checkStarterSvadmin(root: string): Promise<void> {
       },
     },
     include: ["tests/starter-svadmin.svelte", "tests/starter-svadmin-client.ts", "tests/starter-browser-session.ts", "src/client/*.ts"],
+    contentMappers: [{ package: "@sveltejs/ts-content-mapper", extensions: [".svelte"] }],
   }));
   const child = Bun.spawn([process.execPath, join(web, "node_modules/svelte-check/bin/svelte-check"),
     "--workspace", root, "--tsconfig", config, "--fail-on-warnings"], {

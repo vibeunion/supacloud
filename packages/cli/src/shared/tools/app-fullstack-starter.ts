@@ -26,8 +26,9 @@ export function fullstackTemplateFiles(
             }
             : {
                 "@sveltejs/vite-plugin-svelte": "^5.0.3",
+                "@sveltejs/ts-content-mapper": "^0.2.0",
                 svelte: "^5.19.0",
-                "svelte-check": "^4.1.4",
+                "svelte-check": "^4.8.0",
             };
     const pluginImport = frontend === "react"
         ? 'import react from "@vitejs/plugin-react";'
@@ -704,6 +705,9 @@ async function deleteTask(id: string) {
                 types: ["bun"],
             },
             include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "src/**/*.svelte", "tests/**/*.ts", "vite.config.ts"],
+            ...(frontend === "svelte"
+                ? { contentMappers: [{ package: "@sveltejs/ts-content-mapper", extensions: [".svelte"] }] }
+                : {}),
         }),
         "vite.config.ts": `import { defineConfig } from "vite";
 ${pluginImport}

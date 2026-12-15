@@ -713,8 +713,9 @@ export function webDirectoryFiles(
         }
       : {
           "@sveltejs/vite-plugin-svelte": "^5.0.3",
+          "@sveltejs/ts-content-mapper": "^0.2.0",
           svelte: "^5.19.0",
-          "svelte-check": "^4.1.4",
+          "svelte-check": "^4.8.0",
         };
   const typecheckCmd = framework === "react"
     ? "tsc --noEmit"
@@ -764,6 +765,9 @@ export function webDirectoryFiles(
         noEmit: true,
       },
       include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "src/**/*.svelte", "../generated/client.ts"],
+      ...(framework === "svelte"
+        ? { contentMappers: [{ package: "@sveltejs/ts-content-mapper", extensions: [".svelte"] }] }
+        : {}),
     }),
     "web/vite.config.ts": viteConfigSource(framework),
     ...(framework === "svelte"
