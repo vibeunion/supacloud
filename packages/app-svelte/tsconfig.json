@@ -6,6 +6,6 @@
     "noFallthroughCasesInSwitch": true, "skipLibCheck": true,
     "outDir": "dist", "rootDir": "src", "declaration": true
   },
-  "include": ["src/index.ts"],
+  "include": ["src/index.ts", "src/vibecoding.ts"],
   "exclude": ["node_modules", "dist"]
 }

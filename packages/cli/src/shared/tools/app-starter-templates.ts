@@ -17,7 +17,7 @@ const {
 } = starterMetadata.packages;
 
 /** Canonical init templates. Unknown values fail closed. */
-export const STARTER_TEMPLATES = ["minimal", "client", "command", "model-command", "fullstack"] as const;
+export const STARTER_TEMPLATES = ["minimal", "client", "command", "model-command", "fullstack", "enterprise-vibecoding"] as const;
 export type StarterTemplate = (typeof STARTER_TEMPLATES)[number];
 
 /** Forced vibecoding default: compiler, Elysia, and @supacloud/app. */

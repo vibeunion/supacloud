@@ -1582,27 +1582,68 @@ export function diffDataPlaneDdlArtifacts(
   const normalizedCombined = normalizeSqlForDiff(migrations.join("\n"));
   const latestFns = extractLatestFunctionBodies(migrations);
 
+  const extractFnEntries = (
+    artifact: DataPlaneDdlArtifact,
+  ): Array<{ readonly fnKey: string; readonly stmt: string }> => {
+    const entries: Array<{ readonly fnKey: string; readonly stmt: string }> = [];
+    for (const stmt of artifact.statements) {
+      if (!/^CREATE\s+OR\s+REPLACE\s+FUNCTION\b/i.test(stmt)) continue;
+      const fnNameMatch = /^CREATE\s+OR\s+REPLACE\s+FUNCTION\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)/i.exec(stmt);
+      const fnKey = fnNameMatch?.[1]?.replaceAll('"', "").toLowerCase();
+      if (fnKey) {
+        entries.push({ fnKey, stmt });
+      }
+    }
+    return entries;
+  };
+
+  const desiredFnKeys = new Set<string>();
+  for (const artifact of desired) {
+    for (const entry of extractFnEntries(artifact)) {
+      desiredFnKeys.add(entry.fnKey);
+    }
+  }
+
   const addedArtifactIds: string[] = [];
   const updatedArtifactIds: string[] = [];
   const statements: string[] = [];
 
   for (const artifact of desired) {
-    if (artifact.kind === "trigger" || (artifact.kind === "outbox" && artifact.id.startsWith("outbox:"))) {
-      const fnStmt = artifact.statements.find((s) => /^CREATE\s+OR\s+REPLACE\s+FUNCTION\b/i.test(s));
-      const fnNameMatch = fnStmt
-        ? /^CREATE\s+OR\s+REPLACE\s+FUNCTION\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)/i.exec(fnStmt)
-        : null;
-      const fnKey = fnNameMatch?.[1]?.replaceAll('"', "").toLowerCase();
-      if (fnKey && fnStmt) {
-        const desiredNorm = normalizeSqlForDiff(fnStmt);
-        const existingNorm = latestFns.get(fnKey);
+    const isFunctionBearing =
+      artifact.kind === "trigger"
+      || (artifact.kind === "outbox" && artifact.id.startsWith("outbox:"))
+      || artifact.kind === "hybrid_search"
+      || artifact.kind === "soft_delete";
+
+    if (isFunctionBearing) {
+      const fnEntries = extractFnEntries(artifact);
+      if (fnEntries.length > 0) {
+        const fnStmtSet = new Set(fnEntries.map((e) => e.stmt));
+        const allFnsUnchanged = fnEntries.every(
+          ({ fnKey, stmt }) => latestFns.get(fnKey) === normalizeSqlForDiff(stmt),
+        );
         const allOtherPresent = artifact.statements
-          .filter((s) => s !== fnStmt && !/^DROP\s+TRIGGER\s+IF\s+EXISTS\b/i.test(s))
-          .every((s) => normalizedCombined.includes(normalizeSqlForDiff(s)));
-        if (existingNorm === desiredNorm && allOtherPresent) {
+          .filter((s) => !fnStmtSet.has(s) && !/^DROP\s+TRIGGER\s+IF\s+EXISTS\b/i.test(s))
+          .map((s) => normalizeSqlForDiff(s))
+          .filter((norm) => norm.length > 0)
+          .every((norm) => normalizedCombined.includes(norm));
+        if (allFnsUnchanged && allOtherPresent) {
           continue;
         }
-        if (existingNorm !== undefined) {
+
+        let isUpdate = fnEntries.some(({ fnKey }) => latestFns.has(fnKey));
+        if (!isUpdate && artifact.kind === "outbox" && artifact.id.startsWith("outbox:")) {
+          const dotIdx = artifact.targetTable.indexOf(".");
+          const schema = dotIdx > 0 ? artifact.targetTable.slice(0, dotIdx) : "public";
+          const table = dotIdx > 0 ? artifact.targetTable.slice(dotIdx + 1) : artifact.targetTable;
+          const fnPrefix = `supacloud_outbox_${sanitizeSlug(`${schema}_${table}`)}_`.slice(0, 56);
+          const tableOutboxPrefix = `${schema.toLowerCase()}.${fnPrefix}`;
+          isUpdate = [...latestFns.keys()].some(
+            (existingKey) => existingKey.startsWith(tableOutboxPrefix) && !desiredFnKeys.has(existingKey),
+          );
+        }
+
+        if (isUpdate) {
           updatedArtifactIds.push(artifact.id);
         } else {
           addedArtifactIds.push(artifact.id);
@@ -1612,9 +1653,10 @@ export function diffDataPlaneDdlArtifacts(
       }
     }
 
-    const allPresent = artifact.statements.every((stmt) =>
-      normalizedCombined.includes(normalizeSqlForDiff(stmt)),
-    );
+    const allPresent = artifact.statements
+      .map((stmt) => normalizeSqlForDiff(stmt))
+      .filter((norm) => norm.length > 0)
+      .every((norm) => normalizedCombined.includes(norm));
     if (allPresent) continue;
 
     addedArtifactIds.push(artifact.id);

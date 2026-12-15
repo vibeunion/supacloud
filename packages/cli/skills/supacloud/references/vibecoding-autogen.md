@@ -12,13 +12,13 @@ SupaCloud treats `zenstack/schema.zmodel`, `@supacloud/app` decorators (`@Module
 | `@@meta("supacloud:rls", "sql")` | Lossless composite `db/policies/<table>.sql` AST-diffed RLS escape hatch | Preserved in `app schema-diff` & `app adopt-sql` |
 | `@@meta("supacloud:optimisticLock", "true")` | Monotonic `version` concurrency guard `BEFORE UPDATE` trigger | `generated/models.schema.ts`, `generated/tx.ts` |
 | `@@meta("supacloud:audit", "true")` | Append-only `public.supacloud_audit_logs` trigger with automatic `@pii` `[REDACTED]` masking | Audited entity digest in `.supacloud/ai-digest.md` |
-| `@@meta("supacloud:transitions", "status: a->b, b->c\|d")` | 3-tier FSM: PG `ERRCODE 22023` trigger + TypeScript guards + UI next-state filter | `generated/fsm.ts`, `generated/ui-catalog.ts` |
-| `@@meta("supacloud:approval", "key=...;version=v1;events=...")` | Durable optimistic-concurrency approval workflow transitions | `generated/approvals.ts` (`@supacloud/approval` XState definitions) |
-| `@@meta("supacloud:hybridSearch", "fields=title,body;dim=1536")` | `pgvector` HNSW + `tsvector` GIN + `match_<table>_hybrid` RRF `SECURITY INVOKER` RPC | `generated/hybrid-search.ts` |
-| `@@meta("supacloud:outbox", "queue=...;events=insert,update")` | Transactional `public.supacloud_outbox_events` + `pgmq.send` PII-masked CloudEvents 1.0 trigger | `generated/events.schema.ts` |
+| `@@meta("supacloud:transitions", "status: a->b, b->c\|d")` | 3-tier FSM: PG `ERRCODE 23514` trigger + TypeScript guards + UI next-state filter | `generated/fsm.ts`, `generated/ui-catalog.ts` |
+| `@@meta("supacloud:approval", "key=...;version=v1;transitions=...")` | Durable optimistic-concurrency approval workflow transitions | `generated/approvals.ts` (`@supacloud/approval/compiler` XState definitions) |
+| `@@meta("supacloud:hybridSearch", "fields=title,body;dim=1536")` | `pgvector` HNSW (<=2000d) + `tsvector` GIN + `match_<table>_hybrid` RRF `SECURITY INVOKER` RPC | `generated/hybrid-search.ts` |
+| `@@meta("supacloud:outbox", "queue=...;events=insert,update")` | Transactional `public.supacloud_outbox_events` + `SECURITY DEFINER` `pgmq.send` PII-masked CloudEvents 1.0 trigger | `generated/events.schema.ts` |
 | `@@meta("supacloud:softDelete", "deletedAt")` | `AS RESTRICTIVE FOR SELECT` `deleted_at IS NULL` policy + partial index + `soft_delete_<table>` / `restore_<table>` RPCs | Reflected in `.zmodel` LSP hover SQL preview |
-| `@@meta("supacloud:realtime", "full")` / `supacloud:realtimeChannel` | `supabase_realtime` publication + `REPLICA IDENTITY FULL` + `realtime.messages` topic RLS | `generated/queries.ts` (`@supacloud/query` Realtime invalidation & row-patch dispatcher) |
-| `/// @pii.mask("email"\|"phone")` / `/// @pii.hash` / `/// @pii.drop` | Masked `[REDACTED]` in audit & outbox JSONB payloads | `generated/pii.ts`, `generated/office-contracts.ts` (excluded from Excel/Word exports) |
+| `@@meta("supacloud:realtime", "full")` / `supacloud:realtimeChannel` | `supabase_realtime` publication + `REPLICA IDENTITY FULL` + `realtime.messages` topic RLS | `generated/queries.ts` (`@supacloud/query` & `@supacloud/app-svelte` Realtime dispatcher) |
+| `/// @pii.mask("email"\|"phone")` / `/// @pii.hash` / `/// @pii.drop` | Masked `[REDACTED]` in audit & outbox JSONB payloads | `generated/pii.ts`, `generated/office-contracts.ts` (excluded from Excel/CSV/Word exports) |
 | `/// @ui.label(...)`, `/// @ui.badge(...)`, `/// @ui.i18n("zh-CN:..., en-US:...")` | Read-only schema doc metadata | `generated/ui-catalog.ts`, `generated/i18n.ts`, `generated/office-contracts.ts` |
 
 ## 2. Application Decorators & Deploy Manifest Convergence
@@ -32,6 +32,9 @@ SupaCloud treats `zenstack/schema.zmodel`, `@supacloud/app` decorators (`@Module
 ## 3. Golden-Path Auto-Generation CLI Commands
 
 ```bash
+# Greenfield enterprise reference blueprint (all Round 1-4 capabilities pre-wired under enterprise governance)
+supacloud app init --root . --name my-enterprise-app --template enterprise-vibecoding
+
 # Brownfield adoption: reverse-generate zenstack/schema.zmodel + db/policies/*.sql from existing SQL migrations
 supacloud app adopt-sql --root . --migrations-dir supabase/migrations --write
 
@@ -49,4 +52,20 @@ supacloud app compile --root . --format json
 supacloud app doctor --root . --format json
 supacloud app heal --root . --write --format json
 supacloud app verify --changed --format json
+```
+
+## 4. Zero-Glue Runtime & Svelte 5 Consumers (Round 4)
+
+```ts
+// 1) Svelte 5 Realtime CacheTag invalidation, Dev Persona RLS switcher, i18n & PII-safe CSV/Word export (@supacloud/app-svelte)
+const rtStore = createVibecodingRealtimeStore({ bindings: GENERATED_REALTIME_QUERY_BINDINGS, commandInvalidations: GENERATED_COMMAND_INVALIDATIONS });
+const personaStore = createDevPersonaStore({ personas: GENERATED_DEV_PERSONAS, isProduction: import.meta.env.PROD });
+const office = createOfficeTabularAdapter(GENERATED_OFFICE_CONTRACTS); // office.exportCsv(table, rows) strips @pii & neutralizes =+-@ formulas
+
+// 2) Transactional Outbox Relay & Approval SLA Sweeper (@supacloud/worker/outbox-relay & @supacloud/worker/approval-sla)
+const relay = createOutboxRelayEngine({ store: createPostgresOutboxRelayStore(pgPool), handlers: { "orders.insert": deliverWebhook } });
+const slaSweeper = createApprovalSlaSweeper({ workflow: ORDER_APPROVAL_DEFINITION, slaPolicies, listActiveInstances });
+
+// 3) Durable XState Approval Model directly from generated/approvals.ts (@supacloud/approval/compiler)
+const approval = createApprovalModelFromGenerated(ORDER_APPROVAL_DEFINITION, createRoleBasedApprovalGuards({ isManager: { anyOfRoles: ["manager"], forbidSelfApproval: true } }));
 ```

@@ -39,6 +39,34 @@ export {
   scheduledJobKey,
   type BackfillWindow,
 } from "./schedule.js";
+export {
+  OUTBOX_RELAY_STATE_DDL,
+  createMemoryOutboxRelayStore,
+  createOutboxRelayEngine,
+  createPostgresOutboxRelayStore,
+  type ClaimedOutboxItem,
+  type CreateOutboxRelayEngineOptions,
+  type MemoryOutboxRelayStoreHandle,
+  type OutboxCloudEventEnvelope,
+  type OutboxDeliveryRecord,
+  type OutboxDeliveryStatus,
+  type OutboxEventDispatcher,
+  type OutboxRelayEngine,
+  type OutboxRelayPumpResult,
+  type OutboxRelayStore,
+  type OutboxSqlExecutor,
+  type SupacloudOutboxEventRow,
+} from "./outbox-relay.js";
+export {
+  createApprovalSlaSweeper,
+  type ActiveApprovalInstanceRecord,
+  type ApprovalSlaEscalationAction,
+  type ApprovalSlaSweepResult,
+  type ApprovalSlaSweeper,
+  type ApprovalStateSlaPolicy,
+  type CreateApprovalSlaSweeperOptions,
+  type WorkerApprovalWorkflowDefinition,
+} from "./approval-sla.js";
 
 export interface ProcessWorkerOptions {
   readonly projectRef: string;

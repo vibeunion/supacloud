@@ -759,6 +759,22 @@ model ExpenseClaim {
         expect(diff2.hasChanges).toBe(false);
         expect(diff2.reviewWarnings).toEqual([]);
 
+        // Day-2 update to Outbox queue classifies under `updatedOutbox` rather than `addedOutbox`
+        await writeFile(
+            join(root, "zenstack/schema.zmodel"),
+            zmodel.replace("queue=expense_events;events=insert,update", "queue=expense_events_v2;events=insert,update"),
+            "utf8",
+        );
+        const diffUpdatePreview = await computeZModelSchemaDiff({
+            root,
+            emitRealtime: false,
+            emitHybridSearch: false,
+        });
+        expect(diffUpdatePreview.hasChanges).toBe(true);
+        expect(diffUpdatePreview.addedOutbox).toBeUndefined();
+        expect(diffUpdatePreview.updatedOutbox?.some((id) => id.startsWith("outbox"))).toBe(true);
+        await writeFile(join(root, "zenstack/schema.zmodel"), zmodel, "utf8");
+
         // Execute directly on live embedded PGlite!
         const Database = await loadLiteDatabase();
         const db = await Database.create("memory://");

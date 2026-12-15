@@ -611,7 +611,7 @@ function createCliTools(
             root: optional(Type.String(), "Project directory to initialize (default: current directory)"),
             name: optional(Type.String(), "Application name (for compiler/Effect app scaffold)"),
             template: optional(
-                stringEnum(["frontend", "minimal", "client", "command", "model-command"]),
+                stringEnum(["frontend", "minimal", "client", "command", "model-command", "fullstack", "enterprise-vibecoding"]),
                 "Scaffold template ('frontend' deploy config or compiler app template)",
             ),
             format: optional(stringEnum(["text", "json"]), "Output format (default: text)"),
