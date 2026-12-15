@@ -19,7 +19,7 @@ export interface MutationOptionsResult<TData = unknown, TVariables = unknown> {
 export interface QueryClientLike {
   invalidateQueries(filters: {
     queryKey?: QueryKey;
-    predicate?: (query: { queryKey: QueryKey; meta?: Record<string, unknown> }) => boolean;
+    predicate?: (query: { queryKey: QueryKey; meta?: Record<string, unknown> | undefined }) => boolean;
   }): Promise<void>;
   cancelQueries?(filters: {
     queryKey?: QueryKey;

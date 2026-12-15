@@ -361,7 +361,8 @@ export const PREVIEW_TELEMETRY_SOURCE = `export function installPreviewTelemetry
     return null;
   })();
 
-  const origFetch = window.fetch.bind(window);
+  const nativeFetch = window.fetch;
+  const origFetch = nativeFetch.bind(window);
   const post = (ev: Record<string, unknown>) => {
     if (window.parent !== window && sessionId) {
       try {
@@ -427,7 +428,7 @@ export const PREVIEW_TELEMETRY_SOURCE = `export function installPreviewTelemetry
     });
   });
 
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const patchedFetch: typeof window.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (reqUrl.includes("/_supacloud/debug/preview-telemetry")) {
       return origFetch(input, init);
@@ -458,7 +459,8 @@ export const PREVIEW_TELEMETRY_SOURCE = `export function installPreviewTelemetry
       });
       throw err;
     }
-  };
+  }, nativeFetch);
+  window.fetch = patchedFetch;
 }
 `;
 
@@ -467,7 +469,7 @@ export const BROWSER_SUPABASE_CLIENT_SOURCE = `import { createClient, type Supab
 function readPublicEnv(key: "VITE_SUPABASE_URL" | "VITE_SUPABASE_ANON_KEY"): string {
   const value = import.meta.env[key];
   if (typeof value !== "string" || !value.trim()) {
-    throw new Error(\`Missing public environment variable: \${key}. Run \`supacloud dev\` (local stack) or \`supacloud env pull\` (linked project) to populate .env.local.\`);
+    throw new Error(\`Missing public environment variable: \${key}. Run \\\`supacloud dev\\\` (local stack) or \\\`supacloud env pull\\\` (linked project) to populate .env.local.\`);
   }
   return value.trim();
 }
@@ -563,6 +565,7 @@ function apiClientBridgeSource(): string {
 import {
   bindRealtimeInvalidation,
   createQueryAdapter,
+  type QueryClientLike,
   type RealtimeChannelLike,
   type RealtimeClientLike,
   type RealtimeInvalidationBridge,
@@ -578,6 +581,10 @@ export const queryClient = new QueryClient({
     },
   },
 });
+
+// TanStack types Query.meta as QueryMeta | undefined while QueryClientLike declares it
+// optional, so the structural match needs this single adaptation under exactOptionalPropertyTypes.
+const adapterQueryClient = queryClient as unknown as QueryClientLike;
 
 export const apiClient = createApiClient({
   baseUrl: "/api",
@@ -595,7 +602,7 @@ export const apiClient = createApiClient({
 export function createUserApi(userKey = "anonymous") {
   return createQueryAdapter(apiClient, {
     keyPrefix: ["app", userKey],
-    queryClient,
+    queryClient: adapterQueryClient,
   });
 }
 
@@ -637,7 +644,7 @@ export function bindSliceRealtime(options: {
 }): RealtimeInvalidationBridge {
   return bindRealtimeInvalidation({
     realtime: realtimeBridgeClient,
-    queryClient,
+    queryClient: adapterQueryClient,
     keyPrefix: ["app", options.userKey],
     bindings: [
       {
@@ -744,7 +751,8 @@ export function webDirectoryFiles(
       devDependencies: {
         "@tailwindcss/vite": "^4.0.0",
         tailwindcss: "^4.0.0",
-        typescript: "7.1.1-rc",
+        // vue-tsc drives the classic TypeScript compiler API (typescript/lib/tsc), which TypeScript 7 no longer ships.
+        typescript: framework === "vue" ? "~6.0.3" : "7.1.1-rc",
         vite: "^6.0.0",
         ...frameworkDevDeps,
       },
@@ -763,6 +771,7 @@ export function webDirectoryFiles(
         noPropertyAccessFromIndexSignature: true,
         useUnknownInCatchVariables: true,
         noEmit: true,
+        types: ["vite/client"],
       },
       include: ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue", "src/**/*.svelte", "../generated/client.ts"],
       ...(framework === "svelte"
