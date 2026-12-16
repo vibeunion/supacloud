@@ -92,7 +92,7 @@ test('package tasks run through Bun and do not keep a result cache', () => {
 test('verification-only dependency targets preserve the old extra build contracts', () => {
   const w=readWorkspace(resolve(import.meta.dirname,'../..'));
   const find=(alias)=>Object.values(w.projects).find(p=>p.root===`packages/${alias}`);
-  assert.deepEqual(verificationTargets(w,find('db')).slice(1).map(x=>x.projects[0]),['@supacloud/commands','@supacloud/compiler','@supacloud/cli']);
+  assert.deepEqual(verificationTargets(w,find('db')).slice(1).map(x=>x.projects[0]),['@supacloud/commands','@supacloud/compiler','@supacloud/cli','@supacloud/lite']);
   assert.equal(verificationTargets(w,find('compiler'))[1].projects[0],'@supacloud/contracts');
   assert.equal(verificationTargets(w,find('supacloud-lite'))[1].projects[0],'@supacloud/js');
   assert.equal(verificationTargets(w,find('elysia'))[1].projects[0],'@supacloud/js');
