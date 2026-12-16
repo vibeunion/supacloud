@@ -120,6 +120,7 @@ bun scripts/check_diagnostic_docs.ts --write
 | [SC4029](SC4029.md) | `command-executor-bypass` | compiler |
 | [SC4030](SC4030.md) | `aspect-operation-mismatch` | compiler |
 | [SC4031](SC4031.md) | `route-missing-permission` | compiler |
+| [SC4032](SC4032.md) | `invalid-permission-syntax` | compiler |
 | [SC5001](SC5001.md) | `unused-root-provider` | compiler |
 | [SC6001](SC6001.md) | `generated-any` | type-safety |
 | [SC6002](SC6002.md) | `source-any` | type-safety |

@@ -62,6 +62,13 @@ describe("SupaCloud default configuration", () => {
     });
   });
 
+  test("passes explicit permission syntax governance through the standard configuration", () => {
+    expect(compileOptionsFromConfig({ permissions: { syntax: "dot" } }, "/workspace")).toMatchObject({
+      permissions: { syntax: "dot" },
+    });
+    expect(compileOptionsFromConfig({}, "/workspace")).not.toHaveProperty("permissions");
+  });
+
   test("passes opt-in route permission enforcement through the standard configuration", () => {
     expect(compileOptionsFromConfig({ requireRoutePermissions: true }, "/workspace")).toMatchObject({
       requireRoutePermissions: true,

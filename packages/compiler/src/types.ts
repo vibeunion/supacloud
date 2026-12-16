@@ -334,6 +334,13 @@ export interface EffectRouteNode {
 
 export type RouteAuth = "public" | "authenticated" | "permission";
 
+export type PermissionSyntax = "colon" | "dot";
+
+export interface PermissionGovernanceOptions {
+  /** Explicit permission token syntax validated by the compiler. */
+  readonly syntax?: PermissionSyntax;
+}
+
 export interface RouteNode {
   permission?: string;
   /** Explicit auth classification; public/authenticated routes may omit permission. */
@@ -758,6 +765,8 @@ export interface CompileOptions {
   requireRouteContracts?: boolean;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
+  /** Explicit permission syntax governance; omitted preserves legacy mixed projects. */
+  permissions?: PermissionGovernanceOptions;
   /** Project root directory (containing tsconfig). */
   rootDir: string;
   /** Glob patterns, defaults to ['**\/*.module.ts', '**\/*.ts']. */
@@ -1015,6 +1024,8 @@ export interface ValidateOptions {
   generateOpenApi?: boolean;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
+  /** Explicit permission syntax governance; omitted preserves legacy mixed projects. */
+  permissions?: PermissionGovernanceOptions;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   moduleBoundaries?: readonly ModuleBoundaryRule[];
   /** Allow routes to bind directly to @Command (defaults to true). */

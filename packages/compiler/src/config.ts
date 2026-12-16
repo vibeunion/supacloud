@@ -30,6 +30,8 @@ export interface SupaCloudConfig {
   requireRouteContracts?: boolean;
   /** Require every HTTP route to declare an effective permission (route or governed command). */
   requireRoutePermissions?: boolean;
+  /** Explicit permission syntax governance; omitted preserves legacy mixed projects. */
+  permissions?: NonNullable<CompileOptions["permissions"]>;
   generateClient?: boolean;
   generateOpenApi?: boolean;
   openApi?: NonNullable<CompileOptions["openApi"]>;
@@ -79,7 +81,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   | "generateFsm" | "generateHybridSearch" | "generateDevPersonas" | "generateContractSnapshot"
   | "generateCacheTags" | "generateQueryBridge" | "generateOutboxEvents" | "generateApprovals"
   | "generateApiSmoke" | "generateI18n" | "generateOfficeContracts"
-  | "governance" | "hygiene" | "defaultAspects"
+  | "governance" | "hygiene" | "defaultAspects" | "permissions"
 >> & {
   include: string[];
   moduleBoundaryPreset: ModuleBoundaryPresetName;
@@ -231,6 +233,7 @@ function validateGovernanceConfig(config: {
   typeSafety?: unknown;
   allowRouteCommandBindings?: unknown;
   requireRoutePermissions?: unknown;
+  permissions?: unknown;
   disallowControllerDirectDb?: unknown;
   detectOrphanModules?: unknown;
   effect?: unknown;
@@ -316,6 +319,14 @@ function validateGovernanceConfig(config: {
   }
   for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
+  }
+  if (config.permissions !== undefined) {
+    if (!isRecord(config.permissions)
+      || Object.keys(config.permissions).some((key) => key !== "syntax")
+      || (config.permissions["syntax"] !== undefined
+        && config.permissions["syntax"] !== "colon" && config.permissions["syntax"] !== "dot")) {
+      throw new Error("permissions only supports syntax: \"colon\" | \"dot\".");
+    }
   }
   if (config["zmodel"] !== undefined && (typeof config["zmodel"] !== "string" || !config["zmodel"].trim())) {
     throw new Error("zmodel must be a non-empty schema path string.");
@@ -451,6 +462,7 @@ export function resolveSupacloudConfig(
   strict: boolean;
   requireRouteContracts: boolean;
   requireRoutePermissions: boolean;
+  permissions?: NonNullable<CompileOptions["permissions"]>;
   generateClient: boolean;
   generateOpenApi: boolean;
   openApi?: NonNullable<CompileOptions["openApi"]>;
@@ -498,6 +510,7 @@ export function resolveSupacloudConfig(
     strict: resolved.strict ?? DEFAULT_SUPACLOUD_CONFIG.strict,
     requireRouteContracts: resolved.requireRouteContracts ?? DEFAULT_SUPACLOUD_CONFIG.requireRouteContracts,
     requireRoutePermissions: resolved.requireRoutePermissions ?? DEFAULT_SUPACLOUD_CONFIG.requireRoutePermissions,
+    ...(resolved.permissions === undefined ? {} : { permissions: resolved.permissions }),
     generateClient: resolved.generateClient ?? DEFAULT_SUPACLOUD_CONFIG.generateClient,
     generateOpenApi: resolved.generateOpenApi ?? DEFAULT_SUPACLOUD_CONFIG.generateOpenApi,
     ...(resolved.openApi === undefined ? {} : { openApi: resolved.openApi }),

@@ -226,7 +226,7 @@ export function createInferencePlan(
         items.push({
           id: `command-permission:${module.name}:${command.name}`,
           field: "command.permission",
-          value: `${module.name}.${command.name.split(".").at(-1) ?? command.name}`,
+          value: `${module.name}:${command.name}`,
           readiness: "never",
           confidence: "low",
           evidence: ["Command has no explicit permission"],

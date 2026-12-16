@@ -95,6 +95,7 @@ export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: 
   "command-executor-bypass": { code: "SC4029", docsUrl: "https://supacloud.dev/errors/SC4029" },
   "command-reconcile-required": { code: "SC4028", docsUrl: "https://supacloud.dev/errors/SC4028" },
   "route-missing-permission": { code: "SC4031", docsUrl: "https://supacloud.dev/errors/SC4031" },
+  "invalid-permission-syntax": { code: "SC4032", docsUrl: "https://supacloud.dev/errors/SC4032" },
   "invalid-route-contract": { code: "SC3020", docsUrl: "https://supacloud.dev/errors/SC3020" },
   "invalid-route-idempotency": { code: "SC3028", docsUrl: "https://supacloud.dev/errors/SC3028" },
   "route-contract-required": { code: "SC3021", docsUrl: "https://supacloud.dev/errors/SC3021" },
@@ -187,7 +188,30 @@ export function validateGraph(
 ): Diagnostic[] {
   const strict = typeof options === "boolean" ? options : (options.strict ?? false);
   const generateOpenApi = typeof options === "object" && options.generateOpenApi === true;
+  const permissionSyntax = typeof options === "object" ? options.permissions?.syntax : undefined;
   const diagnostics: Diagnostic[] = [];
+  const checkPermissionSyntax = (
+    permission: string | undefined,
+    file: string,
+    subject: string,
+  ): void => {
+    if (permissionSyntax === undefined || permission === undefined || permission.trim().length === 0) return;
+    const valid = permissionSyntax === "colon"
+      ? /^[a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*$/.test(permission)
+      : /^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+$/.test(permission);
+    if (valid) return;
+    const meta = COMPILER_DIAGNOSTIC_CODES["invalid-permission-syntax"];
+    diagnostics.push({
+      severity: "error",
+      code: "invalid-permission-syntax",
+      message: `${subject} permission ${JSON.stringify(permission)} does not match configured ${permissionSyntax} syntax.`,
+      file,
+      suggestion: permissionSyntax === "colon"
+        ? 'Use resource:action (for example "case:create") or change permissions.syntax to "dot" for a legacy dot-separated control plane.'
+        : 'Use resource.action (for example "case.create") or change permissions.syntax to "colon" for the data-plane default.',
+      ...(meta ? { errorCode: meta.code, docsUrl: meta.docsUrl } : {}),
+    });
+  };
   for (const module of graph.modules) {
     for (const owner of [...module.providers, ...module.controllers]) {
       if (owner.functionalInjects?.length) diagnostics.push({
@@ -474,6 +498,7 @@ export function validateGraph(
             command.className === effectiveCommandRef || command.name === effectiveCommandRef);
         const effectiveIdempotency = route.idempotency ?? featureTransition?.idempotency;
         const effectivePermission = route.permission ?? effectiveCommand?.permission ?? featureTransition?.permission;
+        checkPermissionSyntax(route.permission ?? effectiveCommand?.permission ?? featureTransition?.permission, controller.file, `Route ${key}`);
         const permissionRequired = route.auth !== "public" && route.auth !== "authenticated";
         if (typeof options === "object" && options.requireRoutePermissions === true && permissionRequired
           && (effectivePermission === undefined || effectivePermission.trim().length === 0)) {
@@ -845,9 +870,13 @@ export function validateGraph(
     }
 
     for (const provider of module.providers) validateDependencies(module, provider);
+    for (const query of module.queries) {
+      checkPermissionSyntax(query.permission, module.file, `Query ${query.name}`);
+    }
 
     // command-missing-permission: Commands without permission declarations must not generate adoptable applications.
     for (const command of module.commands) {
+      checkPermissionSyntax(command.permission, module.file, `Command ${command.name}`);
       if (!command.permission) {
         error(
           "command-missing-permission",
@@ -861,7 +890,7 @@ export function validateGraph(
               provider.useClass === command.className || provider.token === command.className)?.file ?? module.file,
             command: command.className,
             module: module.name,
-            permission: `${module.name}.${command.name}`,
+            permission: `${module.name}:${command.name}`,
           },
         );
       }
