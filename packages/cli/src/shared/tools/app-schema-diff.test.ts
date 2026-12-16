@@ -926,4 +926,170 @@ export class BillingModule {}
         const afterSync = await analyzeVibecodingProject(manifestRoot);
         expect(afterSync.diagnostics.find((d) => d.code === "VIBECODING_DEPLOY_MANIFEST_DRIFT")).toBeUndefined();
     }, 30_000);
+
+    test("Round-5: projects declarative RBAC+ReBAC (@supauth/authorization-postgres view, RLS, auto-grant triggers, supacloud_explain_access & self-service access requests) with 0-drift and Day-2 updatedRebac on live PGlite", async () => {
+        const root = await makeTempDir("schema-diff-r5-rebac-");
+        await mkdir(join(root, "zenstack"), { recursive: true });
+        await mkdir(join(root, "supabase/migrations"), { recursive: true });
+
+        const zmodelV1 = `datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+model FaCase {
+  id String @id
+  tenantId String @map("tenant_id")
+  ownerMembershipId String? @map("owner_membership_id")
+  title String
+  reviewStage String @default("draft") @map("review_stage")
+  @@map("fa_cases")
+  @@meta("supacloud:rebac", "schema=app_authz;appId=xigu-fa-web;domain=case;owner=ownerMembershipId;relations=owner:case:read|case:write,reviewer:case:read|case:review,assignee:case:read,viewer:case:read;rls=select:case:read")
+  @@meta("supacloud:rebacRoles", "fa_admin=case:read|case:write|case:review;technical_reviewer=case:read|case:review;lab_operator=case:read;marketing=")
+  @@meta("supacloud:rebacDutyScope", "fa_admin=case:case:read|case:write")
+  @@meta("supacloud:rebacGrantableBy", "fa_admin,dispatcher")
+}
+
+model FaTaskAssignment {
+  id String @id
+  tenantId String @map("tenant_id")
+  caseId String @map("case_id")
+  assigneeMembershipId String @map("assignee_membership_id")
+  @@map("fa_task_assignments")
+  @@meta("supacloud:rebacGrant", "domain=case;domainField=caseId;subjectField=assigneeMembershipId;relation=assignee")
+}
+`;
+        await writeFile(join(root, "zenstack/schema.zmodel"), zmodelV1, "utf8");
+
+        const diff1 = await computeZModelSchemaDiff({
+            root,
+            write: true,
+            emitRealtime: false,
+            emitHybridSearch: false,
+            outFile: "supabase/migrations/20261215190000_rebac_v1.sql",
+        });
+        expect(diff1.hasChanges).toBe(true);
+        expect(diff1.addedTables).toEqual(["public.fa_cases", "public.fa_task_assignments"]);
+        expect(diff1.addedRebac).toContain("rebac_ledger:app_authz");
+        expect(diff1.addedRebac).toContain("rebac_projection:app_authz.effective_permission_grants");
+        expect(diff1.addedRebac).toContain("rebac_scope_helper:app_authz.authorization_allowed_scope_ids");
+        expect(diff1.addedRebac).toContain("rebac_rls:app_authz");
+        expect(diff1.addedRebac).toContain("rebac_explain:app_authz.supacloud_explain_access");
+        expect(diff1.reviewWarnings).toEqual([]);
+
+        // Second pass has 0 drift and 0 false stale-policy warnings
+        const diff2 = await computeZModelSchemaDiff({
+            root,
+            emitRealtime: false,
+            emitHybridSearch: false,
+        });
+        expect(diff2.hasChanges).toBe(false);
+        expect(diff2.reviewWarnings).toEqual([]);
+
+        // Day-2 role/RLS evolution classifies cleanly under `updatedRebac`
+        const zmodelV2 = zmodelV1
+            .replace("rls=select:case:read", "rls=select:case:read,update:case:read|case:write")
+            .replace("lab_operator=case:read;marketing=", "lab_operator=case:read;dispatcher=case:read;marketing=");
+        await writeFile(join(root, "zenstack/schema.zmodel"), zmodelV2, "utf8");
+        const diff3 = await computeZModelSchemaDiff({
+            root,
+            write: true,
+            emitRealtime: false,
+            emitHybridSearch: false,
+            outFile: "supabase/migrations/20261215190001_rebac_v2.sql",
+        });
+        expect(diff3.hasChanges).toBe(true);
+        expect(diff3.addedRebac).toBeUndefined();
+        expect(diff3.updatedRebac).toContain("rebac_projection:app_authz.effective_permission_grants");
+        expect(diff3.updatedRebac).toContain("rebac_rls:app_authz");
+        expect(diff3.reviewWarnings).toEqual([]);
+
+        // Re-check 0-drift after Day-2 migration
+        const diff4 = await computeZModelSchemaDiff({
+            root,
+            emitRealtime: false,
+            emitHybridSearch: false,
+        });
+        expect(diff4.hasChanges).toBe(false);
+
+        // Execute both migrations on live PGlite and verify multi-role additive RBAC, auto-grant trigger, explain_access, and self-service access request!
+        const Database = await loadLiteDatabase();
+        const db = await Database.create("memory://");
+        try {
+            await db.exec(await readFile(join(root, diff1.writtenFile!), "utf8"));
+            await db.exec(await readFile(join(root, diff3.writtenFile!), "utf8"));
+
+            await db.exec(`
+                INSERT INTO app_authz.supacloud_memberships
+                  (id, tenant_id, application_id, principal_kind, principal_issuer, principal_subject, roles)
+                VALUES
+                  ('m_admin', 't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_admin', ARRAY['fa_admin']),
+                  ('m_dual',  't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_dual',  ARRAY['marketing', 'technical_reviewer']),
+                  ('m_lab',   't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_lab',   ARRAY['lab_operator']),
+                  ('m_mkt',   't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_mkt',   ARRAY['marketing']);
+
+                INSERT INTO public.fa_cases (id, tenant_id, owner_membership_id, title, review_stage)
+                VALUES ('case_1', 't_xigu', 'm_admin', 'Wafer Crack Analysis', 'returned');
+
+                INSERT INTO app_authz.supacloud_resource_grants
+                  (tenant_id, application_id, domain_type, domain_id, subject_membership_id, relation, effect)
+                VALUES
+                  ('t_xigu', 'xigu-fa-web', 'case', 'case_1', 'm_dual', 'reviewer', 'allow');
+            `);
+
+            // 1) Dual-role `marketing + technical_reviewer` retains `case:read` even when `review_stage = 'returned'`
+            const dualClaims = {
+                role: "authenticated",
+                iss: "https://auth.xigu.local",
+                sub: "u_dual",
+                client_id: "xigu-fa-web",
+            };
+            const dualCases = await db.withContext({ role: "authenticated", claims: dualClaims }, (q) =>
+                q<{ id: string }>(`SELECT id FROM public.fa_cases`),
+            );
+            expect(dualCases.rows.map((r) => r.id)).toEqual(["case_1"]);
+
+            // 2) Unassigned `lab_operator` gets structured `missing_resource_relation` (not generic error), while `marketing`-only gets `missing_role_capability`
+            const labClaims = {
+                role: "authenticated",
+                iss: "https://auth.xigu.local",
+                sub: "u_lab",
+                client_id: "xigu-fa-web",
+            };
+            const labExplain = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
+                q<{ res: { allowed: boolean; status: number; denyReason: string; grantableByRoles: string[] } }>(
+                    `SELECT app_authz.supacloud_explain_access('case:read', 'case', 'case_1') AS res`,
+                ),
+            );
+            expect(labExplain.rows[0]?.res.allowed).toBe(false);
+            expect(labExplain.rows[0]?.res.status).toBe(403);
+            expect(labExplain.rows[0]?.res.denyReason).toBe("missing_resource_relation");
+            expect(labExplain.rows[0]?.res.grantableByRoles).toEqual(["fa_admin", "dispatcher"]);
+
+            const mktClaims = {
+                role: "authenticated",
+                iss: "https://auth.xigu.local",
+                sub: "u_mkt",
+                client_id: "xigu-fa-web",
+            };
+            const mktExplain = await db.withContext({ role: "authenticated", claims: mktClaims }, (q) =>
+                q<{ res: { denyReason: string } }>(
+                    `SELECT app_authz.supacloud_explain_access('case:read', 'case', 'case_1') AS res`,
+                ),
+            );
+            expect(mktExplain.rows[0]?.res.denyReason).toBe("missing_role_capability");
+
+            // 3) Inserting task assignment triggers transactional auto-grant so `lab_operator` immediately sees `case_1` under RLS!
+            await db.exec(`
+                INSERT INTO public.fa_task_assignments (id, tenant_id, case_id, assignee_membership_id)
+                VALUES ('task_1', 't_xigu', 'case_1', 'm_lab');
+            `);
+            const labCasesAfterTask = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
+                q<{ id: string }>(`SELECT id FROM public.fa_cases`),
+            );
+            expect(labCasesAfterTask.rows.map((r) => r.id)).toEqual(["case_1"]);
+        } finally {
+            await db.close();
+        }
+    }, 30_000);
 });

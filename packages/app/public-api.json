@@ -74,6 +74,81 @@
       "signature": "export type AsyncValidatorFn = (control: AbstractControl) => Promise<ValidationErrors | null>;"
     },
     {
+      "name": "AuthzAccessExplanation",
+      "kind": "type",
+      "signature": "export interface AuthzAccessExplanation {\n    readonly allowed: boolean;\n    readonly status: 200 | 401 | 403 | 404;\n    readonly denyReason: AuthzDenyReason;\n    readonly permission: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly resourceExistsInTenant: boolean;\n    readonly permissions: readonly string[];\n    readonly capabilities: Readonly<Record<string, boolean>>;\n    readonly activeRoles: readonly string[];\n    readonly matchedRelations: readonly string[];\n    readonly requiredRelations: readonly string[];\n    readonly requiredRoles: readonly string[];\n    readonly grantableByRoles: readonly string[];\n    readonly requestId?: string;\n}"
+    },
+    {
+      "name": "AuthzAuthenticationRequiredError",
+      "kind": "both",
+      "signature": "export declare class AuthzAuthenticationRequiredError extends Error {\n    readonly _tag: \"AUTHENTICATION_REQUIRED\";\n    readonly status: 401;\n    readonly code: string;\n    readonly requestId?: string;\n    constructor(message?: string, code?: string, requestId?: string);\n}"
+    },
+    {
+      "name": "AuthzDeniedError",
+      "kind": "both",
+      "signature": "export declare class AuthzDeniedError extends Error {\n    readonly _tag: \"PERMISSION_DENIED\";\n    readonly status: 403;\n    readonly code: string;\n    readonly userMessage: string;\n    readonly explanation: AuthzAccessExplanation;\n    readonly requestId?: string;\n    constructor(options: {\n        readonly code?: string;\n        readonly userMessage: string;\n        readonly explanation: AuthzAccessExplanation;\n    });\n    toResponsePayload(): AuthzDeniedResponsePayload;\n}"
+    },
+    {
+      "name": "AuthzDeniedResponsePayload",
+      "kind": "type",
+      "signature": "export interface AuthzDeniedResponsePayload {\n    readonly status: 403;\n    readonly code: string;\n    readonly message: string;\n    readonly requestId?: string;\n    readonly explanation: AuthzAccessExplanation;\n}"
+    },
+    {
+      "name": "AuthzDenyReason",
+      "kind": "type",
+      "signature": "export type AuthzDenyReason = \"granted\" | \"unauthenticated\" | \"cross_application\" | \"unknown_permission\" | \"no_membership\" | \"ambiguous_membership\" | \"inactive_principal\" | \"inactive_membership\" | \"revoked_membership\" | \"resource_not_found\" | \"explicit_deny\" | \"missing_role_capability\" | \"missing_resource_relation\";"
+    },
+    {
+      "name": "AuthzExplainPort",
+      "kind": "type",
+      "signature": "export interface AuthzExplainPort {\n    explainAccess(request: AuthzExplainRequest): Promise<unknown>;\n}"
+    },
+    {
+      "name": "AuthzExplainPrincipalHint",
+      "kind": "type",
+      "signature": "export interface AuthzExplainPrincipalHint {\n    readonly kind?: AuthzPrincipalKind;\n    readonly issuer?: string;\n    readonly subject?: string;\n    readonly applicationId?: string;\n}"
+    },
+    {
+      "name": "AuthzExplainRequest",
+      "kind": "type",
+      "signature": "export interface AuthzExplainRequest {\n    readonly permission: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly principal?: AuthzExplainPrincipalHint;\n    readonly requestId?: string;\n}"
+    },
+    {
+      "name": "AuthzFormatOptions",
+      "kind": "type",
+      "signature": "export interface AuthzFormatOptions {\n    readonly locale?: AuthzLocale;\n    readonly roleLabels?: Readonly<Record<string, string>>;\n    readonly relationLabels?: Readonly<Record<string, string>>;\n    readonly domainLabels?: Readonly<Record<string, string>>;\n}"
+    },
+    {
+      "name": "AuthzGuardOutcome",
+      "kind": "type",
+      "signature": "export interface AuthzGuardOutcome {\n    readonly explanation: AuthzAccessExplanation;\n    readonly capabilities: Readonly<Record<string, boolean>>;\n    can(permissionName: string): boolean;\n    canAny(permissionNames: readonly string[]): boolean;\n    canAll(permissionNames: readonly string[]): boolean;\n}"
+    },
+    {
+      "name": "AuthzInputInvalidError",
+      "kind": "both",
+      "signature": "export declare class AuthzInputInvalidError extends Error {\n    readonly _tag: \"COMMAND_INPUT_INVALID\";\n    readonly status: 400;\n    readonly code: string;\n    readonly requestId?: string;\n    constructor(message: string, code?: string, requestId?: string);\n}"
+    },
+    {
+      "name": "AuthzLocale",
+      "kind": "type",
+      "signature": "export type AuthzLocale = \"zh-CN\" | \"en-US\";"
+    },
+    {
+      "name": "AuthzPrincipalKind",
+      "kind": "type",
+      "signature": "export type AuthzPrincipalKind = \"user\" | \"service\";"
+    },
+    {
+      "name": "AuthzResourceNotFoundError",
+      "kind": "both",
+      "signature": "export declare class AuthzResourceNotFoundError extends Error {\n    readonly _tag: \"FEATURE_NOT_FOUND\";\n    readonly status: 404;\n    readonly code: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly requestId?: string;\n    constructor(domainType: string, domainId: string, code?: string, message?: string, requestId?: string);\n}"
+    },
+    {
+      "name": "AuthzUnavailableError",
+      "kind": "both",
+      "signature": "export declare class AuthzUnavailableError extends Error {\n    readonly _tag: \"FEATURE_ADAPTER_UNAVAILABLE\";\n    readonly status: 503;\n    readonly code: \"AUTHORIZATION_UNAVAILABLE\";\n    readonly requestId?: string;\n    constructor(message?: string, options?: {\n        readonly cause?: unknown;\n        readonly requestId?: string;\n    });\n}"
+    },
+    {
       "name": "Body",
       "kind": "value",
       "signature": "export declare function Body(): ParameterDecorator;"
@@ -109,6 +184,11 @@
       "signature": "export type CanMatchFn<TContext = import(\"./route_pipeline\").RoutePipelineContext> = (ctx: TContext) => GuardResult | Promise<GuardResult>;"
     },
     {
+      "name": "CheckResourcePermissionInput",
+      "kind": "type",
+      "signature": "export interface CheckResourcePermissionInput {\n    readonly permission: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly principal?: AuthzExplainPrincipalHint;\n    readonly requestId?: string;\n    readonly forbiddenCode?: string;\n    readonly notFoundCode?: string;\n    readonly invalidIdCode?: string;\n}"
+    },
+    {
       "name": "ClassProvider",
       "kind": "type",
       "signature": "export interface ClassProvider<T = unknown> extends BaseProvider {\n    provide: Token<T>;\n    useClass: Type<T> | ForwardRefFn<Type<T>>;\n    deps?: ProviderDep[];\n}"
@@ -127,6 +207,11 @@
       "name": "CommandAspect",
       "kind": "type",
       "signature": "export type CommandAspect = Aspect;"
+    },
+    {
+      "name": "CommandAuthzAuthorizerOptions",
+      "kind": "type",
+      "signature": "export interface CommandAuthzAuthorizerOptions extends ResourcePermissionGuardOptions {\n    readonly defaultDomainType: string;\n    readonly defaultResourceParam?: string;\n    readonly scopeKey?: string;\n    readonly extractDomainId?: (invocation: CommandRuntimeInvocation) => string | undefined;\n    readonly extractRequestId?: (invocation: CommandRuntimeInvocation) => string | undefined;\n}"
     },
     {
       "name": "CommandContract",
@@ -259,6 +344,11 @@
       "signature": "export declare function createBearerAuthInterceptor(tokenOrGetter: string | (() => string | Promise<string>)): HttpInterceptorFn;"
     },
     {
+      "name": "createCommandAuthzAuthorizer",
+      "kind": "value",
+      "signature": "export declare function createCommandAuthzAuthorizer<TInvocation extends CommandRuntimeInvocation<CommandRuntimeDescriptor> = CommandRuntimeInvocation>(port: AuthzExplainPort, options: CommandAuthzAuthorizerOptions): CommandRuntimeAuthorizer<TInvocation>;"
+    },
+    {
       "name": "createContractCommandClient",
       "kind": "value",
       "signature": "export declare function createContractCommandClient<Input, Result>(contract: CommandContract<Input, Result>, transport: {\n    send(input: Input, signal?: AbortSignal): Promise<unknown>;\n    lookup?(input: Input, signal?: AbortSignal): Promise<unknown>;\n    matches(input: Input, result: Result): boolean;\n    failureMetadata?(error: unknown): unknown;\n    isDefinitiveFailure?(error: unknown): boolean;\n}, options?: {\n    timeoutMs?: number;\n}): (value: Input) => Promise<CommandOutcome<Result>>;"
@@ -274,9 +364,19 @@
       "signature": "export declare function createHeaderInterceptor(headers: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)): HttpInterceptorFn;"
     },
     {
+      "name": "createResourcePermissionGuard",
+      "kind": "value",
+      "signature": "export declare function createResourcePermissionGuard(port: AuthzExplainPort, options?: ResourcePermissionGuardOptions): (input: CheckResourcePermissionInput) => Promise<AuthzGuardOutcome>;"
+    },
+    {
       "name": "createRetryInterceptor",
       "kind": "value",
       "signature": "export declare function createRetryInterceptor(maxRetries: number, delayMs?: number): HttpInterceptorFn;"
+    },
+    {
+      "name": "createSqlExplainAuthzPort",
+      "kind": "value",
+      "signature": "export declare function createSqlExplainAuthzPort(executor: SqlAuthzQueryExecutor, options?: SqlExplainAuthzPortOptions): AuthzExplainPort;"
     },
     {
       "name": "createTimeoutInterceptor",
@@ -584,6 +684,11 @@
       "signature": "export declare class FormArray<TControl extends AbstractControl = AbstractControl> extends AbstractControl<Array<TControl[\"value\"]>> {\n    readonly controls: TControl[];\n    constructor(controls?: TControl[], validatorOrOpts?: ValidatorFn | ValidatorFn[] | AbstractControlOptions | null, asyncValidator?: AsyncValidatorFn | AsyncValidatorFn[] | null);\n    get length(): number;\n    at(index: number): TControl | null;\n    push(control: TControl): void;\n    insert(index: number, control: TControl): void;\n    removeAt(index: number): void;\n    clear(): void;\n    get value(): Array<TControl[\"value\"]>;\n    setValue(value: Array<TControl[\"value\"]>): void;\n    patchValue(value: Array<TControl[\"value\"] | undefined>): void;\n    reset(): void;\n    updateValueAndValidity(): void;\n}"
     },
     {
+      "name": "formatAuthzDenyRemediation",
+      "kind": "value",
+      "signature": "export declare function formatAuthzDenyRemediation(explanation: AuthzAccessExplanation, options?: AuthzFormatOptions): string;"
+    },
+    {
       "name": "FormControl",
       "kind": "both",
       "signature": "export declare class FormControl<T = unknown> extends AbstractControl<T | null> {\n    constructor(formState?: T | {\n        value: T;\n        disabled?: boolean;\n    }, validatorOrOpts?: ValidatorFn | ValidatorFn[] | AbstractControlOptions | null, asyncValidator?: AsyncValidatorFn | AsyncValidatorFn[] | null);\n    setValue(value: T | null): void;\n    patchValue(value: T | null): void;\n    reset(formState?: T | null): void;\n}"
@@ -672,6 +777,11 @@
       "name": "getQueryMeta",
       "kind": "value",
       "signature": "export declare function getQueryMeta(target: object): QueryMeta | undefined;"
+    },
+    {
+      "name": "getRequiredPermissionMeta",
+      "kind": "value",
+      "signature": "export declare function getRequiredPermissionMeta(target: object, propertyKey?: string | symbol): RequirePermissionMeta | undefined;"
     },
     {
       "name": "getRouteParams",
@@ -1069,6 +1179,11 @@
       "signature": "export interface NavigationExtras {\n    status?: number;\n    skipLocationChange?: boolean;\n    queryParams?: Record<string, unknown>;\n    headers?: Record<string, string>;\n}"
     },
     {
+      "name": "normalizeAuthzExplanation",
+      "kind": "value",
+      "signature": "export declare function normalizeAuthzExplanation(raw: unknown, context?: {\n    readonly requestId?: string;\n    readonly catalogPermissions?: readonly string[];\n}): AuthzAccessExplanation;"
+    },
+    {
       "name": "normalizePath",
       "kind": "value",
       "signature": "export declare function normalizePath(path: string): string;"
@@ -1264,6 +1379,11 @@
       "signature": "export declare const REQUEST_CONTEXT: any;"
     },
     {
+      "name": "REQUIRE_PERMISSION_METADATA",
+      "kind": "value",
+      "signature": "export declare const REQUIRE_PERMISSION_METADATA = \"supacloud:require-permission\";"
+    },
+    {
       "name": "requireFeatureJobContext",
       "kind": "value",
       "signature": "export declare function requireFeatureJobContext(value: unknown, operationId: string): FeatureRequestContext;"
@@ -1287,6 +1407,21 @@
       "name": "requireFeatureTransitionResult",
       "kind": "value",
       "signature": "export declare function requireFeatureTransitionResult<T extends {\n    readonly id: string;\n    readonly state: string;\n    readonly version: number;\n}>(expectedId: string, expectedState: string, expectedVersion: number, value: unknown): T;"
+    },
+    {
+      "name": "RequirePermission",
+      "kind": "value",
+      "signature": "export declare function RequirePermission(permissionName: string, options: RequirePermissionOptions): ClassDecorator & MethodDecorator;"
+    },
+    {
+      "name": "RequirePermissionMeta",
+      "kind": "type",
+      "signature": "export interface RequirePermissionMeta extends RequirePermissionOptions {\n    readonly permission: string;\n    readonly resourceParam: string;\n}"
+    },
+    {
+      "name": "RequirePermissionOptions",
+      "kind": "type",
+      "signature": "export interface RequirePermissionOptions {\n    readonly domainType: string;\n    readonly resourceParam?: string;\n    readonly forbiddenCode?: string;\n    readonly notFoundCode?: string;\n}"
     },
     {
       "name": "Resolve",
@@ -1314,6 +1449,11 @@
       "signature": "export declare function resource<T, R = unknown>(options: ResourceOptions<T, R>): ResourceRef<T>;"
     },
     {
+      "name": "RESOURCE_AUTHZ_EXPLAIN_PORT",
+      "kind": "value",
+      "signature": "export declare const RESOURCE_AUTHZ_EXPLAIN_PORT: any;"
+    },
+    {
       "name": "ResourceLoaderParams",
       "kind": "type",
       "signature": "export interface ResourceLoaderParams<R> {\n    request: R;\n    abortSignal: AbortSignal;\n    previous?: {\n        status: ResourceStatus;\n    };\n}"
@@ -1322,6 +1462,11 @@
       "name": "ResourceOptions",
       "kind": "type",
       "signature": "export interface ResourceOptions<T, R = unknown> {\n    request?: () => R;\n    loader: (params: ResourceLoaderParams<R>) => Promise<T>;\n    initialValue?: T;\n}"
+    },
+    {
+      "name": "ResourcePermissionGuardOptions",
+      "kind": "type",
+      "signature": "export interface ResourcePermissionGuardOptions extends AuthzFormatOptions {\n    readonly catalogPermissions?: readonly string[];\n    readonly validateDomainId?: RegExp | ((domainId: string) => boolean);\n    readonly applicationId?: string;\n    readonly notFoundOnMissingResource?: boolean;\n    readonly defaultForbiddenCode?: string;\n    readonly defaultNotFoundCode?: string;\n    readonly defaultInvalidIdCode?: string;\n}"
     },
     {
       "name": "ResourceRef",
@@ -1512,6 +1657,16 @@
       "name": "SkipSelf",
       "kind": "value",
       "signature": "export declare function SkipSelf(): ParameterDecorator;"
+    },
+    {
+      "name": "SqlAuthzQueryExecutor",
+      "kind": "type",
+      "signature": "export type SqlAuthzQueryExecutor = <TRow = Record<string, unknown>>(sql: string, params?: readonly unknown[]) => Promise<{\n    readonly rows: readonly TRow[];\n}>;"
+    },
+    {
+      "name": "SqlExplainAuthzPortOptions",
+      "kind": "type",
+      "signature": "export interface SqlExplainAuthzPortOptions {\n    readonly schema?: string;\n    readonly functionName?: string;\n}"
     },
     {
       "name": "STANDARD_GOVERNANCE_ERRORS",

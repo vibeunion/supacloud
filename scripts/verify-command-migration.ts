@@ -37,6 +37,8 @@ for (const name of ["contracts", "commands", "compiler", "db", "db-zenstack", "m
   // file dependency carries the generated declarations and typebox resolution.
   if (name === "db") {
     await run(resolve(root, "packages/cli"), ["install", "--force", "--ignore-scripts", "--frozen-lockfile"]);
+    // The ReBAC integration test executes against the Lite runtime database.
+    await run(resolve(root, "packages/supacloud-lite"), ["install", "--force", "--ignore-scripts", "--frozen-lockfile"]);
     // The policy-RLS integration test imports the required adapter source.
     const adapter = resolve(root, "packages/db-zenstack");
     await run(adapter, ["install", "--force", "--ignore-scripts", "--frozen-lockfile"]);

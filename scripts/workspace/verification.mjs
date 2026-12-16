@@ -23,6 +23,8 @@ export function verificationTargets(workspace, project) {
     // The migration regression exercises the CLI's actual command validation.
     // Install that source consumer without adding it to the production DB graph.
     result.push({ projects: [resolveProject(workspace, 'cli').name], target: 'repo-install', params: 'ignore' });
+    // The ReBAC integration test executes against the Lite runtime database.
+    result.push({ projects: [resolveProject(workspace, 'supacloud-lite').name], target: 'repo-install', params: 'ignore' });
   }
   return result;
 }

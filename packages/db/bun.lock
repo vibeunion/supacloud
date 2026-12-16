@@ -11,6 +11,9 @@
       },
       "devDependencies": {
         "@sinclair/typebox": "0.34.52",
+        "@supauth/authorization-conformance": "0.3.0",
+        "@supauth/authorization-core": "0.3.0",
+        "@supauth/authorization-postgres": "0.4.0",
         "@types/bun": "^1.4.5",
         "typebox": "1.4.7",
       },
@@ -32,6 +35,12 @@
     "@sinclair/typebox": ["@sinclair/typebox@0.34.52", "", {}, "sha512-XiMQh7qqVlxZzcVD+kkGMNGMzcTrDMLWI7S4x7z1MkCkbDPrekpZXEUK0eZqZFMuHQg2a2DZOcDIh9o5v3Gonw=="],
 
     "@supacloud/contracts": ["@supacloud/contracts@file:../contracts", { "devDependencies": { "@types/bun": "1.4.5", "typescript": "7.1.1-rc" } }],
+
+    "@supauth/authorization-conformance": ["@supauth/authorization-conformance@0.3.0", "", {}, "sha512-JkzwSutRjVmlvDq4mZYaZYuFo8HgK8VrHD79Orj/unasZu2nKcRqSbPSrttrgcUWRICfHVEgPKVTX3WTzE51OQ=="],
+
+    "@supauth/authorization-core": ["@supauth/authorization-core@0.3.0", "", {}, "sha512-g+kFUkSc9e3m/RZt2OGb825P3hiHDi50wIuUPQ1p09F9Hk4g64f6XpOOjSaCqpAKo1H7+t1ICF/WYECNg0oIOw=="],
+
+    "@supauth/authorization-postgres": ["@supauth/authorization-postgres@0.4.0", "", {}, "sha512-BESq5qeIcAyR+Aaqz3NNi4Wl5CqIqzKkxlQZ8V/qrZ38JI2Ugb4/81+G4R2hr4c1+D7koekJkhndk3oLFFZAjw=="],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 

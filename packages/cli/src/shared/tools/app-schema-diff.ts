@@ -15,6 +15,7 @@ import {
     emitOutboxProjection,
     emitPolicyRls,
     emitRealtimeProjection,
+    emitRebacProjection,
     emitSoftDeleteProjection,
     emitStorageBucketRls,
     type DataPlaneDdlArtifact,
@@ -43,6 +44,7 @@ export interface ZModelSchemaDiffInput {
     readonly emitHybridSearch?: boolean;
     readonly emitOutbox?: boolean;
     readonly emitSoftDelete?: boolean;
+    readonly emitRebac?: boolean;
     readonly storageBuckets?: readonly DeclarativeStorageBucketSpec[];
     readonly outFile?: string;
     readonly write?: boolean;
@@ -69,6 +71,8 @@ export interface ZModelSchemaDiffResult {
     readonly updatedOutbox?: readonly string[];
     readonly addedSoftDelete?: readonly string[];
     readonly updatedSoftDelete?: readonly string[];
+    readonly addedRebac?: readonly string[];
+    readonly updatedRebac?: readonly string[];
     readonly reviewWarnings: readonly string[];
     readonly sql: string;
     readonly writtenFile?: string;
@@ -437,12 +441,22 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         }
     }
 
+    const rebacOut = input.emitRebac !== false ? emitRebacProjection(source) : null;
+    const rebacRlsTables = new Set<string>();
+    if (rebacOut) {
+        for (const dom of rebacOut.domains) {
+            if (dom.rlsPolicies && dom.rlsPolicies.length > 0) {
+                rebacRlsTables.add(`${(dom.tableSchema ?? "public").toLowerCase()}.${dom.table.toLowerCase()}`);
+            }
+        }
+    }
+
     const existingState = scanMigrationsSqlState(migrationSqlFiles);
     const existingManagedTables = new Set<string>();
     for (const model of catalog.models) {
         if (model.ignored) continue;
         const k = modelTableKey(model);
-        if (existingState.has(k)) existingManagedTables.add(k);
+        if (existingState.has(k) && !rebacRlsTables.has(k)) existingManagedTables.add(k);
     }
     const astRlsDiff = await diffPolicyRlsMigrationsAst(
         grants,
@@ -724,6 +738,9 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     const updatedOutbox: string[] = [];
     const addedSoftDelete: string[] = [];
     const updatedSoftDelete: string[] = [];
+    const addedRebac: string[] = [];
+    const updatedRebac: string[] = [];
+    let rebacSchemaPrefix: string | undefined;
 
     if (input.emitTriggers !== false) {
         const triggersOut = emitModelTriggers(source);
@@ -748,6 +765,14 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
     if (input.emitSoftDelete !== false) {
         const softDelOut = emitSoftDeleteProjection(source);
         desiredDdlArtifacts.push(...softDelOut.ddlArtifacts);
+    }
+
+    if (rebacOut) {
+        rebacSchemaPrefix = `${rebacOut.schema.toLowerCase()}.`;
+        activeTableKeys.add(`${rebacOut.schema.toLowerCase()}.supacloud_memberships`);
+        activeTableKeys.add(`${rebacOut.schema.toLowerCase()}.supacloud_resource_grants`);
+        activeTableKeys.add(`${rebacOut.schema.toLowerCase()}.supacloud_access_requests`);
+        desiredDdlArtifacts.push(...rebacOut.ddlArtifacts);
     }
 
     if (input.emitRealtime !== false) {
@@ -816,14 +841,16 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
                 else if (id.startsWith("extension:") || id.startsWith("hybrid_")) addedHybridSearch.push(id);
                 else if (id.startsWith("outbox")) addedOutbox.push(id);
                 else if (id.startsWith("soft_delete")) addedSoftDelete.push(id);
+                else if (id.startsWith("rebac_")) addedRebac.push(id);
             }
             for (const id of ddlDiff.updatedArtifactIds) {
                 if (id.startsWith("trigger:")) updatedTriggers.push(id);
                 else if (id.startsWith("hybrid_")) updatedHybridSearch.push(id);
                 else if (id.startsWith("outbox")) updatedOutbox.push(id);
                 else if (id.startsWith("soft_delete")) updatedSoftDelete.push(id);
+                else if (id.startsWith("rebac_")) updatedRebac.push(id);
             }
-            chunks.push(`-- Declarative triggers, audit infrastructure, Outbox, Soft-Delete, Hybrid Search, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
+            chunks.push(`-- Declarative triggers, audit infrastructure, Outbox, Soft-Delete, ReBAC, Hybrid Search, Realtime & Storage seeds\n${ddlDiff.statements.join("\n")}`);
         }
     }
 
@@ -833,6 +860,10 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
             || existingTable.startsWith("auth.")
             || existingTable.startsWith("storage.")
             || existingTable.startsWith("realtime.")
+            || (rebacSchemaPrefix !== undefined && existingTable.startsWith(rebacSchemaPrefix))
+            || existingTable.endsWith(".supacloud_memberships")
+            || existingTable.endsWith(".supacloud_resource_grants")
+            || existingTable.endsWith(".supacloud_access_requests")
             || existingTable === "public.supacloud_audit_logs"
             || existingTable === "public.supacloud_outbox_events"
         ) {
@@ -865,6 +896,8 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         || updatedOutbox.length > 0
         || addedSoftDelete.length > 0
         || updatedSoftDelete.length > 0
+        || addedRebac.length > 0
+        || updatedRebac.length > 0
         || chunks.length > 0;
 
     let writtenFile: string | undefined;
@@ -903,6 +936,8 @@ export async function computeZModelSchemaDiff(input: ZModelSchemaDiffInput): Pro
         ...(updatedOutbox.length > 0 ? { updatedOutbox } : {}),
         ...(addedSoftDelete.length > 0 ? { addedSoftDelete } : {}),
         ...(updatedSoftDelete.length > 0 ? { updatedSoftDelete } : {}),
+        ...(addedRebac.length > 0 ? { addedRebac } : {}),
+        ...(updatedRebac.length > 0 ? { updatedRebac } : {}),
         reviewWarnings,
         sql,
         ...(writtenFile ? { writtenFile } : {}),
