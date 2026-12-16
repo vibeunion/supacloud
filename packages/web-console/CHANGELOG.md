@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.67.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.66.1...web-console-v0.67.0) (2026-12-16)
+
+
+### Features
+
+* add Round-4 Vibecoding runtime consumers, golden enterprise template, and data-plane governance ([#3155](https://github.com/vibeunion/supacloud/issues/3155)) ([4859da7](https://github.com/vibeunion/supacloud/commit/4859da73b7c376ca6b97b7c0bded1659766c513d))
+
+
+### Miscellaneous Chores
+
+* **svelte:** upgrade svelte-check to 4.8.0 and use the TS 7.1 content mapper ([#3153](https://github.com/vibeunion/supacloud/issues/3153)) ([a1dee69](https://github.com/vibeunion/supacloud/commit/a1dee698560b22547cf361feb40608635b39ae4e))
+
 ## [0.66.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.66.0...web-console-v0.66.1) (2026-12-11)
 
 

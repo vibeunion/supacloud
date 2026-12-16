@@ -14,6 +14,24 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.145.0](https://github.com/vibeunion/supacloud/compare/cli-v0.144.1...cli-v0.145.0) (2026-12-16)
+
+
+### Features
+
+* add Round-4 Vibecoding runtime consumers, golden enterprise template, and data-plane governance ([#3155](https://github.com/vibeunion/supacloud/issues/3155)) ([4859da7](https://github.com/vibeunion/supacloud/commit/4859da73b7c376ca6b97b7c0bded1659766c513d))
+* **authz:** add [@supauth-backed](https://github.com/supauth-backed) resource RBAC+ReBAC across db, cli, app, and app-svelte ([#3158](https://github.com/vibeunion/supacloud/issues/3158)) ([5d57ee0](https://github.com/vibeunion/supacloud/commit/5d57ee02b7a17d5df809cf31e01a23202a97436e))
+
+
+### Bug Fixes
+
+* **cli:** make generated starters pass their own TypeScript 7 typecheck ([#3156](https://github.com/vibeunion/supacloud/issues/3156)) ([5bf3bd2](https://github.com/vibeunion/supacloud/commit/5bf3bd223ab1ca8a1422fb7d44674665014cf951))
+
+
+### Miscellaneous Chores
+
+* **svelte:** upgrade svelte-check to 4.8.0 and use the TS 7.1 content mapper ([#3153](https://github.com/vibeunion/supacloud/issues/3153)) ([a1dee69](https://github.com/vibeunion/supacloud/commit/a1dee698560b22547cf361feb40608635b39ae4e))
+
 ## [0.144.1](https://github.com/vibeunion/supacloud/compare/cli-v0.144.0...cli-v0.144.1) (2026-12-15)
 
 

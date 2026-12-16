@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.50.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.49.1...elysia-v0.50.0) (2026-12-16)
+
+
+### Features
+
+* **authz:** add [@supauth-backed](https://github.com/supauth-backed) resource RBAC+ReBAC across db, cli, app, and app-svelte ([#3158](https://github.com/vibeunion/supacloud/issues/3158)) ([5d57ee0](https://github.com/vibeunion/supacloud/commit/5d57ee02b7a17d5df809cf31e01a23202a97436e))
+
 ## [0.49.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.49.0...elysia-v0.49.1) (2026-12-12)
 
 

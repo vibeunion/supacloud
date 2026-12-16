@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.34.0](https://github.com/vibeunion/supacloud/compare/db-v0.33.1...db-v0.34.0) (2026-12-16)
+
+
+### Features
+
+* add Round-4 Vibecoding runtime consumers, golden enterprise template, and data-plane governance ([#3155](https://github.com/vibeunion/supacloud/issues/3155)) ([4859da7](https://github.com/vibeunion/supacloud/commit/4859da73b7c376ca6b97b7c0bded1659766c513d))
+* **authz:** add [@supauth-backed](https://github.com/supauth-backed) resource RBAC+ReBAC across db, cli, app, and app-svelte ([#3158](https://github.com/vibeunion/supacloud/issues/3158)) ([5d57ee0](https://github.com/vibeunion/supacloud/commit/5d57ee02b7a17d5df809cf31e01a23202a97436e))
+
 ## [0.33.1](https://github.com/vibeunion/supacloud/compare/db-v0.33.0...db-v0.33.1) (2026-12-15)
 
 
