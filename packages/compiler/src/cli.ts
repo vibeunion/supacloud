@@ -73,7 +73,7 @@ function printUsage(): void {
 
 Usage:
   supacloud-compiler compile [rootDir] [options]
-  supacloud-compiler check   [rootDir] [options]
+  supacloud-compiler check   [rootDir] [--offline] [options]
   supacloud-compiler diagnostics [rootDir] [--json]
   supacloud-compiler dev     [rootDir] [options]
   supacloud-compiler graph   [rootDir] [options]
@@ -155,6 +155,7 @@ Options:
   --profile <name>            environment-bindings: classify fast | integration bindings without connecting
   --space <n>         openapi-export: JSON indentation (0-10, default: 2)
   --delivery <file>   plan/build-delivery: validated JSON configuration (overrides config.delivery)
+  --offline           Run database governance as offline contract checks without remote Catalog reconciliation
   --dry-run           Preview a fix without writing the target file
   --write             Apply a fix or migration to disk (preview-only by default)
   --from-version      Migration source-format checkpoint (requires --to-version)
@@ -354,6 +355,7 @@ async function run(): Promise<void> {
   let keyEnv: string | undefined;
   let tokenEnv: string | undefined;
   let checkSchema = false;
+  let offline = process.env.SUPACLOUD_OFFLINE === "1" || process.env.SUPACLOUD_OFFLINE === "true";
   let deliveryPath: string | undefined;
   let baselineOpenApi: string | undefined;
   let currentOpenApi: string | undefined;
@@ -422,6 +424,8 @@ async function run(): Promise<void> {
       noGraphql = true;
     } else if (arg === "--check") {
       checkSchema = true;
+    } else if (arg === "--offline") {
+      offline = true;
     } else if (arg === "--url" || arg === "--key-env" || arg === "--token-env") {
       const value = args[++i];
       if (!value || value.startsWith("--")) throw new Error(`${arg} requires a value`);
@@ -635,6 +639,9 @@ async function run(): Promise<void> {
   const resolvedOut = outDir ? resolve(process.cwd(), outDir) : defaults.outDir;
   const configured = compileOptionsFromConfig({
     ...loadedConfig,
+    ...(offline && loadedConfig.databaseGovernance?.mode === "enforce"
+      ? { databaseGovernance: { ...loadedConfig.databaseGovernance, mode: "check" as const } }
+      : {}),
     root: resolvedRoot,
     outDir: resolvedOut,
     ...(strict === undefined ? {} : { strict }),

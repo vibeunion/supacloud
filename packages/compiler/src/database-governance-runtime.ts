@@ -158,9 +158,6 @@ export async function enforceDatabaseGovernance(
   }
   if (diagnostics.length > 0) return { diagnostics };
   const ownership = options.ownership ?? "off";
-  // Offline checks never import executable modules unless ownership assistance is
-  // explicitly requested; ownership evidence lives in the module declarations.
-  if (options.mode === "check" && ownership === "off") return { diagnostics };
 
   const modules = await loadModules(projectRoot, options.moduleFile ?? "db/modules.ts");
   if (!modules.length || new Set(modules.map(module => module.name)).size !== modules.length
@@ -180,8 +177,6 @@ export async function enforceDatabaseGovernance(
       const severity = ownershipSeverity(suggestion, ownership);
       if (severity !== null) diagnostics.push(ownershipDiagnostic(suggestion, severity));
     }
-    // Ownership assistance is declaration-only: check mode stops before SQL and Catalog checks.
-    if (options.mode === "check") return { diagnostics };
   }
   const readSql = async (path: string): Promise<string> =>
     readFile(await withinRoot(projectRoot, path), "utf8");
@@ -197,6 +192,9 @@ export async function enforceDatabaseGovernance(
     }
   }
   if (diagnostics.length) return { diagnostics };
+  // Offline checks run source contracts, module declarations, ownership checks and
+  // SQL lint locally; only remote/DB Catalog reconciliation is skipped.
+  if (options.mode === "check") return { diagnostics };
 
   // The application contract never reads DATABASE_URL implicitly. A platform-owned
   // Management API context is the default; databaseUrl/databaseUrlEnv are retained
@@ -219,12 +217,16 @@ export async function enforceDatabaseGovernance(
       }
       return { diagnostics };
     } catch (error) {
-      diagnostics.push(governanceDiagnostic(
+      const diagnostic = governanceDiagnostic(
         error instanceof Error
           ? error.message
           : "SupaCloud platform database governance could not reconcile the tenant Catalog.",
         "database-catalog-unavailable",
-      ));
+      );
+      diagnostics.push({
+        ...diagnostic,
+        suggestion: "Configure SUPACLOUD_API_URL, SUPACLOUD_API_TOKEN and SUPACLOUD_PROJECT_REF for Management API reconciliation, or rerun with --offline / SUPACLOUD_OFFLINE=1 for offline contract checks.",
+      });
       return { diagnostics };
     }
   }
