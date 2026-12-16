@@ -36,7 +36,7 @@ export interface FrontendReleaseHttp {
     post<T = unknown>(
         path: string,
         body?: unknown,
-        options?: { maxJsonBytes?: number; responseTimeoutMs?: number },
+        options?: { maxJsonBytes?: number; timeoutMs?: number; responseTimeoutMs?: number },
     ): Promise<HttpResult<T>>;
     postBinary<T = unknown>(
         path: string,
