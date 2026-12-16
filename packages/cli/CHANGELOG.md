@@ -14,6 +14,14 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.146.0](https://github.com/vibeunion/supacloud/compare/cli-v0.145.0...cli-v0.146.0) (2026-12-16)
+
+
+### Features
+
+* add permission catalog manifest sync and soft validation ([#3167](https://github.com/vibeunion/supacloud/issues/3167)) ([ca7849c](https://github.com/vibeunion/supacloud/commit/ca7849ceff38827d5879fa225104149106290f38))
+* **compiler:** add offline database governance checks ([#3165](https://github.com/vibeunion/supacloud/issues/3165)) ([a27a6fb](https://github.com/vibeunion/supacloud/commit/a27a6fb6ce468f2afd8339e8e29db09924b5a3fc))
+
 ## [0.145.0](https://github.com/vibeunion/supacloud/compare/cli-v0.144.1...cli-v0.145.0) (2026-12-16)
 
 

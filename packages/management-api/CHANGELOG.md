@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.159.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.158.1...management-api-v0.159.0) (2026-12-16)
+
+
+### Features
+
+* add permission catalog manifest sync and soft validation ([#3167](https://github.com/vibeunion/supacloud/issues/3167)) ([ca7849c](https://github.com/vibeunion/supacloud/commit/ca7849ceff38827d5879fa225104149106290f38))
+* **frontend:** support per-site response headers and cache rules for static hosting ([#3163](https://github.com/vibeunion/supacloud/issues/3163)) ([683f468](https://github.com/vibeunion/supacloud/commit/683f468922360033f98dcf64084012cfe6bbb4f9))
+
 ## [0.158.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.158.0...management-api-v0.158.1) (2026-12-14)
 
 
