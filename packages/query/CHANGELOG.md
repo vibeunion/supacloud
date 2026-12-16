@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/vibeunion/supacloud/compare/query-v0.9.0...query-v0.9.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **cli:** make generated starters pass their own TypeScript 7 typecheck ([#3156](https://github.com/vibeunion/supacloud/issues/3156)) ([5bf3bd2](https://github.com/vibeunion/supacloud/commit/5bf3bd223ab1ca8a1422fb7d44674665014cf951))
+
 ## [0.9.0](https://github.com/vibeunion/supacloud/compare/query-v0.8.1...query-v0.9.0) (2026-12-13)
 
 

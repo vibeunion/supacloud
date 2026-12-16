@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/vibeunion/supacloud/compare/app-svelte-v0.10.2...app-svelte-v0.11.0) (2026-12-16)
+
+
+### Features
+
+* add Round-4 Vibecoding runtime consumers, golden enterprise template, and data-plane governance ([#3155](https://github.com/vibeunion/supacloud/issues/3155)) ([4859da7](https://github.com/vibeunion/supacloud/commit/4859da73b7c376ca6b97b7c0bded1659766c513d))
+* **authz:** add [@supauth-backed](https://github.com/supauth-backed) resource RBAC+ReBAC across db, cli, app, and app-svelte ([#3158](https://github.com/vibeunion/supacloud/issues/3158)) ([5d57ee0](https://github.com/vibeunion/supacloud/commit/5d57ee02b7a17d5df809cf31e01a23202a97436e))
+
+
+### Miscellaneous Chores
+
+* **svelte:** upgrade svelte-check to 4.8.0 and use the TS 7.1 content mapper ([#3153](https://github.com/vibeunion/supacloud/issues/3153)) ([a1dee69](https://github.com/vibeunion/supacloud/commit/a1dee698560b22547cf361feb40608635b39ae4e))
+
 ## [0.10.2](https://github.com/vibeunion/supacloud/compare/app-svelte-v0.10.1...app-svelte-v0.10.2) (2026-12-09)
 
 

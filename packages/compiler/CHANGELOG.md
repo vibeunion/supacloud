@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.78.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.78.0...compiler-v0.78.1) (2026-12-16)
+
+
+### Miscellaneous Chores
+
+* **svelte:** upgrade svelte-check to 4.8.0 and use the TS 7.1 content mapper ([#3153](https://github.com/vibeunion/supacloud/issues/3153)) ([a1dee69](https://github.com/vibeunion/supacloud/commit/a1dee698560b22547cf361feb40608635b39ae4e))
+
 ## [0.78.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.77.0...compiler-v0.78.0) (2026-12-15)
 
 
