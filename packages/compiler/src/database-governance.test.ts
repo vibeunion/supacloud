@@ -81,16 +81,49 @@ test("configuration defaults off, resolves project root and rejects malformed mo
   }
 });
 
-test("offline checks never import modules or use database credentials and still reject missing adoption", async () => {
+test("offline checks run module and lint contracts without database credentials", async () => {
   const { root, options } = await fixture();
-  await writeFile(join(root, "db/modules.mjs"), "throw new Error('must not be imported');");
+  const validModule = await readFile(join(root, "db/modules.mjs"), "utf8");
   const offline = {
     ...options.databaseGovernance!, mode: "check" as const,
     databaseUrl: "not-a-database-url",
   };
   expect(await checkDatabaseGovernance(root, offline)).toEqual([]);
-  await rm(join(root, "db/modules.mjs"));
-  expect(await checkDatabaseGovernance(root, offline)).toEqual([]);
+  await writeFile(join(root, "db/modules.mjs"), "throw new Error('module import failed');");
+  expect(await checkDatabaseGovernance(root, offline)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ code: "database-governance", severity: "error" })]),
+  );
+  await writeFile(join(root, "db/modules.mjs"), validModule);
+  await writeFile(join(root, "supacloud.config.mjs"), `export default ${JSON.stringify({
+    root: ".", outDir: "generated", include: ["src/**/*.ts"], strict: false, requireRouteContracts: false,
+    databaseGovernance: {
+      mode: "enforce", projectRoot: ".", moduleFile: "db/modules.mjs", schemas: ["public"],
+    },
+  })};`);
+  await mkdir(join(root, "tests"));
+  await writeFile(join(root, "db/policies.sql"), "create policy items_read on public.items;");
+  await writeFile(join(root, "tests/items-policy.sql"), "select 1;");
+  const policyModule = {
+    ...module,
+    policies: [{
+      name: "items_read", table: "public.items", operation: "select", roles: ["authenticated"],
+      source: "db/policies.sql", tests: ["tests/items-policy.sql"],
+    }],
+  };
+  await writeFile(join(root, "db/modules.mjs"), fakeTransport + `export default ${JSON.stringify(policyModule)};`);
+  expect((await checkDatabaseGovernance(root, offline)).some(item => item.code === "database-sql-contract")).toBe(true);
+  const child = Bun.spawn([
+    Bun.which("bun") ?? "bun", "--no-env-file", join(import.meta.dir, "cli.ts"), "check", "--offline", "--json",
+  ], {
+    cwd: root, stdout: "pipe", stderr: "pipe",
+    env: { ...process.env, SUPACLOUD_API_URL: "", SUPACLOUD_API_TOKEN: "", SUPACLOUD_PROJECT_REF: "" },
+  });
+  const [status, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  const report = JSON.parse(stdout) as { diagnostics?: Array<{ code: string }> };
+  expect(report.diagnostics?.some(item => item.code === "database-catalog-unavailable")).toBe(false);
+  expect(report.diagnostics?.some(item => item.code === "database-sql-contract")).toBe(true);
+  expect(status).toBe(1);
+  await writeFile(join(root, "db/modules.mjs"), validModule);
   await rm(join(root, "database.sources.json"));
   expect(await checkDatabaseGovernance(root, offline)).toEqual(
     expect.arrayContaining([expect.objectContaining({ code: "database-source-contract", severity: "error" })]),
@@ -119,6 +152,9 @@ test("ownership assistance reports warnings and preserves structured evidence", 
     await writeFile(join(root, "db/modules.mjs"), fakeTransport + `export default ${JSON.stringify(values)};`);
   };
   const assist = { mode: "check" as const, ownership: "assist" as const, projectRoot: root, moduleFile: "db/modules.mjs" };
+  await mkdir(join(root, "db/grants"), { recursive: true });
+  await writeFile(join(root, "db/grants/items_select.sql"), "grant select on public.items to authenticated;");
+  await writeFile(join(root, "db/grants/items_write.sql"), "grant all on public.items to authenticated;");
 
   await writeModules([declared("items", [], [
     { object: "public.items", privilege: "SELECT", role: "authenticated", source: "db/grants/items_select.sql" },
@@ -208,7 +244,7 @@ test("compiler rejects conflicting table operation ownership before catalog reco
 test("offline compile and incremental checks fail closed on stale contracts without repairing artifacts", async () => {
   const { root, options } = await fixture();
   const offline: CompileOptions = {
-    ...options, databaseGovernance: { mode: "check", projectRoot: root },
+    ...options, databaseGovernance: { mode: "check", projectRoot: root, moduleFile: "db/modules.mjs" },
   };
   const compiler = createIncrementalCompiler();
   compilers.push(compiler);

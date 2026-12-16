@@ -868,6 +868,12 @@ bun run build
 
 ## Route Contract Policy
 
+`supacloud-compiler check --offline` (or `SUPACLOUD_OFFLINE=1`) downgrades
+`databaseGovernance.mode: "enforce"` to offline contract checks for local and
+credential-free CI: source contracts, module declarations, ownership conflicts,
+RPC boundary artifacts and SQL lint still run, while remote/DB Catalog
+reconciliation is skipped.
+
 Project configuration defaults to `requireRouteContracts: true`. Low-level
 `CompileOptions` callers can set it explicitly to report `route-contract-required` errors in both compile and
 check (including JSON diagnostics). Changing this option invalidates incremental
