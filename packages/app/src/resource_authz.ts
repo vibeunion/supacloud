@@ -60,6 +60,9 @@ export interface AuthzAccessExplanation {
   readonly requiredRelations: readonly string[];
   readonly requiredRoles: readonly string[];
   readonly grantableByRoles: readonly string[];
+  readonly grantableByRelations?: readonly string[];
+  readonly permissionCatalogVersion?: string;
+  readonly permissionCatalogDigest?: string;
   readonly requestId?: string;
 }
 
@@ -489,6 +492,18 @@ export function normalizeAuthzExplanation(
   const requiredRelations = readStringArray(raw["requiredRelations"] ?? [], "requiredRelations");
   const requiredRoles = readStringArray(raw["requiredRoles"] ?? [], "requiredRoles");
   const grantableByRoles = readStringArray(raw["grantableByRoles"] ?? [], "grantableByRoles");
+  const grantableByRelations =
+    raw["grantableByRelations"] !== undefined
+      ? readStringArray(raw["grantableByRelations"], "grantableByRelations")
+      : undefined;
+  const permissionCatalogVersion =
+    typeof raw["permissionCatalogVersion"] === "string" && raw["permissionCatalogVersion"].trim()
+      ? raw["permissionCatalogVersion"].trim()
+      : undefined;
+  const permissionCatalogDigest =
+    typeof raw["permissionCatalogDigest"] === "string" && raw["permissionCatalogDigest"].trim()
+      ? raw["permissionCatalogDigest"].trim()
+      : undefined;
 
   const capabilities: Record<string, boolean> = {};
   for (const known of context.catalogPermissions ?? []) {
@@ -521,6 +536,9 @@ export function normalizeAuthzExplanation(
     requiredRelations,
     requiredRoles,
     grantableByRoles,
+    ...(grantableByRelations !== undefined ? { grantableByRelations } : {}),
+    ...(permissionCatalogVersion !== undefined ? { permissionCatalogVersion } : {}),
+    ...(permissionCatalogDigest !== undefined ? { permissionCatalogDigest } : {}),
     ...(resolvedRequestId !== undefined ? { requestId: resolvedRequestId } : {}),
   });
 }

@@ -49,6 +49,9 @@ export interface SvelteAuthzExplanation {
   readonly requiredRelations: readonly string[];
   readonly requiredRoles: readonly string[];
   readonly grantableByRoles: readonly string[];
+  readonly grantableByRelations?: readonly string[];
+  readonly permissionCatalogVersion?: string;
+  readonly permissionCatalogDigest?: string;
   readonly requestId?: string;
 }
 
@@ -297,6 +300,15 @@ export function parseAuthzDeniedPayload(
       requiredRelations: toStringList(candidate["requiredRelations"]),
       requiredRoles: toStringList(candidate["requiredRoles"]),
       grantableByRoles: toStringList(candidate["grantableByRoles"]),
+      ...(candidate["grantableByRelations"] !== undefined
+        ? { grantableByRelations: toStringList(candidate["grantableByRelations"]) }
+        : {}),
+      ...(typeof candidate["permissionCatalogVersion"] === "string" && candidate["permissionCatalogVersion"].trim()
+        ? { permissionCatalogVersion: candidate["permissionCatalogVersion"].trim() }
+        : {}),
+      ...(typeof candidate["permissionCatalogDigest"] === "string" && candidate["permissionCatalogDigest"].trim()
+        ? { permissionCatalogDigest: candidate["permissionCatalogDigest"].trim() }
+        : {}),
       ...(topRequestId !== undefined ? { requestId: topRequestId } : {}),
     });
   }
