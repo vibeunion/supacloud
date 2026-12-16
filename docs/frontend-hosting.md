@@ -133,6 +133,31 @@ PATCH /v1/projects/:ref/frontend/deployments/:id
 
 CLI 使用同一字段：`supacloud frontend update --id <deployment-id> --https-redirect false`。
 
+### 自定义响应头与按路径缓存
+
+静态前端部署支持两个可选字段，用于在发布路由上补充响应策略：
+
+- `response_headers`：`Record<string, string>`，对所有静态响应生效的额外响应头（例如 `Content-Security-Policy`、`Permissions-Policy`）。最多 32 个，名称区分大小写不重复，值不允许控制字符。
+- `cache_rules`：`Array<{ path: string; cache_control: string }>`，按声明顺序为匹配路径设置 `Cache-Control`。`path` 必须以 `/` 开头，支持精确路径（`/config.json`）或末尾通配（`/assets/*`）；最多 32 条。
+
+```json
+{
+  "response_headers": {
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://fa.ai.xigu.team",
+    "Permissions-Policy": "camera=(), microphone=(self \"https://fa.ai.xigu.team\"), geolocation=()"
+  },
+  "cache_rules": [
+    { "path": "/config.json", "cache_control": "no-store" }
+  ]
+}
+```
+
+说明：
+
+- 两个字段在创建（`POST /frontend/deployments`）和更新（`PATCH /frontend/deployments/:id`）时均可设置；已激活站点更新后会立即重配网关路由，写入失败会回滚到旧路由。
+- `cache_rules` 生效于未被默认静态资源路由（如 `/assets/*` 的 `immutable` 缓存）接管的路径；`/` 与 `*.html` 的默认 `no-cache` 可被显式规则覆盖。
+- 响应头由网关叠加在默认安全头（`X-Content-Type-Options`、`Referrer-Policy`）之上，不改变缓存头处理。
+
 ### 删除部署
 
 ```bash

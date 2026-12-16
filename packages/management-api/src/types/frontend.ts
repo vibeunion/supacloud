@@ -1,6 +1,11 @@
 export const FRONTEND_FRAMEWORKS = [
   "static", "react", "vue", "svelte", "nextjs", "nuxt", "sveltekit", "sveltekit-static", "astro", "remix",
 ] as const;
+export type FrontendCacheRule = {
+  path: string;
+  cache_control: string;
+};
+
 export type FrontendFramework = (typeof FRONTEND_FRAMEWORKS)[number];
 
 export type BuildStatus = "pending" | "building" | "success" | "failed";
@@ -22,6 +27,13 @@ export interface FrontendDeployment {
    * `false` keeps the published site on HTTP.
    */
   https_redirect?: boolean;
+  /**
+   * Extra response headers applied to the published static site (for example
+   * `Content-Security-Policy` or `Permissions-Policy`).
+   */
+  response_headers?: Record<string, string>;
+  /** Per-path `Cache-Control` overrides, matched in declaration order. */
+  cache_rules?: FrontendCacheRule[];
   env_vars: Record<string, string>;
   status: BuildStatus;
   created_at: string;
@@ -95,6 +107,8 @@ export interface FrontendDeploymentConfig {
   health_check_path?: string;
   /** Omitted and `true` redirect HTTP to HTTPS. `false` keeps this site on HTTP. */
   https_redirect?: boolean;
+  response_headers?: Record<string, string>;
+  cache_rules?: FrontendCacheRule[];
   env_vars?: Record<string, string>;
 }
 

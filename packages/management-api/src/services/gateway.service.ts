@@ -229,6 +229,10 @@ export interface FrontendGatewayRoute {
     cacheMode?: DeliveryCacheMode;
     cacheTtlSeconds?: number;
     cacheStaleWhileRevalidateSeconds?: number;
+    /** Extra response headers applied to every static response of the site. */
+    responseHeaders?: Record<string, string>;
+    /** Per-path Cache-Control overrides applied before static file serving. */
+    cacheRules?: Array<{ path: string; cacheControl: string }>;
     /**
      * Plaintext HTTP for this published site.
      * Omitted and `true` publish the HTTP-to-HTTPS redirect.
@@ -1327,6 +1331,17 @@ export class CaddyGatewayProvider implements GatewayProvider {
         };
     }
 
+    private makeStaticResponseHeaders(headers: Record<string, string>): Record<string, unknown> {
+        return {
+            handler: "headers",
+            response: {
+                set: Object.fromEntries(
+                    Object.entries(headers).map(([name, value]) => [name, [value]]),
+                ),
+            },
+        };
+    }
+
     private makeStaticReleaseRequestHeader(releaseId: string): Record<string, unknown> {
         return {
             handler: "headers",
@@ -1543,6 +1558,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
             }],
             handle: [
                 this.makeStaticSecurityHeaders(),
+                ...(route.responseHeaders && Object.keys(route.responseHeaders).length ? [this.makeStaticResponseHeaders(route.responseHeaders)] : []),
                 ...(route.releaseId ? [this.makeStaticReleaseRequestHeader(route.releaseId)] : []),
                 this.makeStaticCacheHeaders(defaultCache),
                 this.makeEncodeHandler(),
@@ -1550,6 +1566,10 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     handler: "subroute",
                     routes: [
                         ...(route.releaseId ? [this.makeStaticReleasePointerRoute(route.releaseId)] : []),
+                        ...(route.cacheRules ?? []).map((rule) => ({
+                            match: [{ path: [rule.path] }],
+                            handle: [this.makeStaticCacheHeaders(rule.cacheControl)],
+                        })),
                         this.makeStaticImageVariantRoute(route.root, "image/avif", ".avif", assetCache, assetCacheControl),
                         this.makeStaticImageVariantRoute(route.root, "image/webp", ".webp", assetCache, assetCacheControl),
                         this.makeStaticAssetRoute(route.root, assetCacheControl, assetCache),
