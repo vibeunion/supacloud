@@ -1002,7 +1002,8 @@ function normalizeArchiveMemberPath(raw: string): { path: string; directory: boo
 }
 
 function parseTarVerboseMemberSize(line: string): number {
-  const match = /(?:\d+\/\d+|\d+\s+\S+\s+\S+)\s+(\d+)\s+(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2}\s+\d{1,2})\s+(?:\d{1,2}:\d{2}|\d{4})\s/.exec(line);
+  // GNU tar emits `owner/group`, while BSD tar emits numeric owner/group columns.
+  const match = /\s(\d+)\s+(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2}\s+\d{1,2})\s+(?:\d{1,2}:\d{2}|\d{4})\s/.exec(line);
   if (!match?.[1]) {
     throw new SystemOpsValidationError(
       `Unrecognized offline bundle tar member metadata: ${line.slice(0, 160)}`,
