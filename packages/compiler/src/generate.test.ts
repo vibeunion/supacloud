@@ -807,6 +807,7 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
     expect(fullResult.diagnostics).toEqual([]);
     expect(fullResult.written).toContain(join(fullOut, "client.ts"));
     expect(fullResult.written).toContain(join(fullOut, "permissions.ts"));
+    expect(fullResult.written).toContain(join(fullOut, "permissions.manifest.json"));
 
     const clientCode = await readFile(join(fullOut, "client.ts"), "utf8");
     expect(clientCode).toContain("export function createApiClient");
@@ -819,6 +820,16 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
     expect(permissionsCode).toContain('CaseAccept: "case.accept"');
     expect(permissionsCode).toContain("export const RoutePermissions:");
     expect(permissionsCode).toContain("export function hasPermission");
+
+    const manifestJson = JSON.parse(await readFile(join(fullOut, "permissions.manifest.json"), "utf8")) as {
+      version: string;
+      digest: string;
+      permissions: string[];
+      route_permissions: Array<{ permission: string }>;
+    };
+    expect(manifestJson.permissions).toEqual(["case.accept"]);
+    expect(manifestJson.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(manifestJson.route_permissions.some((entry) => entry.permission === "case.accept")).toBe(true);
 
     const clientModule = await import(pathToFileURL(join(fullOut, "client.ts")).href);
     expect(Array.isArray(clientModule.API_ROUTES)).toBe(true);

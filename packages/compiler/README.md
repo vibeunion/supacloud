@@ -479,7 +479,11 @@ export default defineSupacloudConfig({
 声明 `auth: "public" | "authenticated"`，否则报告 `route-missing-permission`（SC4031）。
 配置 `permissions: { syntax: "colon" | "dot" }` 后会按所选语法静态校验 command / query /
 route permission，不匹配时报告 `invalid-permission-syntax`（SC4032）；未配置时保留对历史混合
-项目的兼容。`add_command_permission` 修复默认生成冒号形式 `resource:action`。 迁移历史点号 token 可使用编译器导出的
+项目的兼容。`add_command_permission` 修复默认生成冒号形式 `resource:action`。 启用 `generatePermissions` 时，编译器除 `permissions.ts` 外还会输出 `generated/permissions.manifest.json`
+（与 `PERMISSION_MANIFEST` 同源，包含 `version`、`digest`、`permissions` 与受保护路由绑定），供
+CLI 校验与 Management API 权限目录注册使用。
+
+迁移历史点号 token 可使用编译器导出的
 `normalizePermissionSyntax(permission, "colon" | "dot")` 做显式转换；运行时与生成器不会静默改写
 permission 字符串，以保证 `PERMISSION_MANIFEST` 和已签发 Token 的一致性。
 

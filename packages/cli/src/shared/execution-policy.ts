@@ -153,6 +153,10 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     },
     dev: { local: ["dev", "start"] },
     "remote-dev": { read: ["status"], write: ["sync", "watch", "migrate"] },
+    permissions: {
+        local: ["check"],
+        write: ["sync"],
+    },
     workspace: {
         local: ["plan"],
         read: ["status"],
@@ -187,6 +191,7 @@ export function executionMode(moduleName: string, action: string, args: Record<s
         && args.dry_run === true) return "read";
     if (moduleName === "supabase" && action === "push" && args.dry_run === true) return "read";
     if (moduleName === "remote-dev" && action === "migrate" && args.apply !== true) return "read";
+    if (moduleName === "permissions" && action === "sync" && args.dry_run === true) return "read";
     return declaredMode(moduleName, action);
 }
 

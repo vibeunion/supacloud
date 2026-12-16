@@ -7,7 +7,11 @@ function toHttpError(error: unknown) {
   const record = error && typeof error === "object" ? error as Record<string, unknown> : {};
   const statusCode = typeof record.statusCode === "number" ? record.statusCode : 500;
   const message = error instanceof Error ? error.message : "RBAC request failed";
-  return status(statusCode, { message, code: String(statusCode) });
+  return status(statusCode, {
+    message,
+    code: typeof record.code === "string" ? record.code : String(statusCode),
+    ...(Array.isArray(record.warnings) ? { warnings: record.warnings } : {}),
+  });
 }
 
 async function actorId(request: Request): Promise<string> {
@@ -92,6 +96,9 @@ export const projectRbacRoutes = new Elysia({ prefix: "/v1/projects/:ref" })
       resourceId: t.Optional(t.Nullable(t.String())),
       scope_id: t.Optional(t.Nullable(t.String())),
       scopeId: t.Optional(t.Nullable(t.String())),
+      application_id: t.Optional(t.Nullable(t.String())),
+      applicationId: t.Optional(t.Nullable(t.String())),
+      strict: t.Optional(t.Boolean()),
     }, { additionalProperties: true }),
     detail: { tags: ["rbac"], summary: "Create project RBAC permission" },
   }, async ({ params, body }) => {
@@ -184,6 +191,31 @@ export const projectRbacRoutes = new Elysia({ prefix: "/v1/projects/:ref" })
   }, async ({ params }) => {
     try {
       return await projectOrganizationService.listForUser(params.ref, params.id);
+    } catch (error) {
+      return toHttpError(error);
+    }
+  })
+  .get("/rbac/catalogs/:applicationId", {
+    detail: { tags: ["rbac"], summary: "Get registered project RBAC permission catalog" },
+  }, async ({ params }) => {
+    try {
+      return await projectRbacService.getCatalog(params.ref, params.applicationId);
+    } catch (error) {
+      return toHttpError(error);
+    }
+  })
+  .put("/rbac/catalogs/:applicationId", {
+    body: t.Object({
+      version: t.Optional(t.String()),
+      digest: t.Optional(t.String()),
+      permissions: t.Array(t.String()),
+      deprecated: t.Optional(t.Record(t.String(), t.String())),
+      strict: t.Optional(t.Boolean()),
+    }, { additionalProperties: true }),
+    detail: { tags: ["rbac"], summary: "Register project RBAC permission catalog with soft validation" },
+  }, async ({ params, body }) => {
+    try {
+      return await projectRbacService.registerCatalog(params.ref, params.applicationId, body);
     } catch (error) {
       return toHttpError(error);
     }

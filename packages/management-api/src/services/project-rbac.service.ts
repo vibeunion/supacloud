@@ -39,12 +39,40 @@ export interface ProjectRbacAssignment {
   created_at: string;
 }
 
+export interface ProjectRbacCatalog {
+  application_id: string;
+  version: string;
+  digest: string;
+  permissions: string[];
+  deprecated?: Record<string, string>;
+  updated_at: string;
+}
+
+export interface ProjectRbacCatalogWarning {
+  code: "UNKNOWN_PERMISSION" | "DEPRECATED_PERMISSION";
+  permission: string;
+  replacement?: string;
+}
+
+export interface ProjectRbacCatalogInput {
+  version?: string;
+  digest?: string;
+  permissions?: string[];
+  deprecated?: Record<string, string>;
+  strict?: boolean;
+}
+
+export interface ProjectRbacCatalogRegistration extends ProjectRbacCatalog {
+  warnings: ProjectRbacCatalogWarning[];
+}
+
 export interface ProjectRbacConfig {
   roles: ProjectRbacRole[];
   assignments: ProjectRbacAssignment[];
   application_ids: string[];
   version: number;
   updated_at?: string;
+  catalogs?: Record<string, ProjectRbacCatalog>;
 }
 
 interface ProjectRbacPermissionSet {
@@ -118,6 +146,9 @@ type PermissionInput = {
   resourceId?: string | null;
   scope_id?: string | null;
   scopeId?: string | null;
+  application_id?: string | null;
+  applicationId?: string | null;
+  strict?: boolean;
 };
 
 type RoleAssignmentWebhookInput = {
@@ -202,6 +233,40 @@ function normalizeAssignment(value: unknown): ProjectRbacAssignment | null {
   };
 }
 
+function normalizeCatalog(applicationId: string, value: unknown): ProjectRbacCatalog | null {
+  if (!isRecord(value)) return null;
+  const version = optionalString(value.version);
+  const digest = optionalString(value.digest);
+  const permissions = Array.isArray(value.permissions)
+    ? uniqueSorted(value.permissions.map(optionalString))
+    : [];
+  if (!version || !digest) return null;
+  const deprecatedEntries = isRecord(value.deprecated)
+    ? Object.entries(value.deprecated)
+      .map(([key, replacement]) => [key, optionalString(replacement)] as const)
+      .filter((entry): entry is readonly [string, string] => entry[1] !== undefined)
+    : [];
+  const updatedAt = optionalString(value.updated_at) ?? nowIso();
+  return {
+    application_id: optionalString(value.application_id) ?? applicationId,
+    version,
+    digest,
+    permissions,
+    ...(deprecatedEntries.length > 0 ? { deprecated: Object.fromEntries(deprecatedEntries) } : {}),
+    updated_at: updatedAt,
+  };
+}
+
+function normalizeCatalogs(value: unknown): Record<string, ProjectRbacCatalog> | undefined {
+  if (!isRecord(value)) return undefined;
+  const catalogs: Record<string, ProjectRbacCatalog> = {};
+  for (const [applicationId, raw] of Object.entries(value)) {
+    const catalog = normalizeCatalog(applicationId, raw);
+    if (catalog) catalogs[applicationId] = catalog;
+  }
+  return Object.keys(catalogs).length > 0 ? catalogs : undefined;
+}
+
 function readRbacConfig(projectConfig: unknown): ProjectRbacConfig {
   const config = normalizeProjectConfig(projectConfig);
   const raw = isRecord(config.rbac) ? config.rbac : {};
@@ -218,15 +283,18 @@ function readRbacConfig(projectConfig: unknown): ProjectRbacConfig {
   const configuredApplicationIds = Array.isArray(raw.application_ids)
     ? raw.application_ids.map(optionalString)
     : [];
+  const catalogs = normalizeCatalogs(raw.catalogs);
   return {
     roles,
     assignments,
     application_ids: uniqueSorted([
       ...configuredApplicationIds,
       ...assignments.map((assignment) => assignment.application_id),
+      ...Object.keys(catalogs ?? {}),
     ]),
     version: Number.isFinite(version) && version > 0 ? Math.trunc(version) : 0,
     updated_at: optionalString(raw.updated_at) ?? undefined,
+    ...(catalogs ? { catalogs } : {}),
   };
 }
 
@@ -877,6 +945,65 @@ function affectedUserIds(assignments: ProjectRbacAssignment[]): string[] {
   return uniqueSorted(assignments.map((assignment) => assignment.user_id));
 }
 
+function catalogPermissionMatches(entry: string, granted: string): boolean {
+  if (entry === "*" || entry === granted) return true;
+  if (entry.endsWith(":*") || entry.endsWith(".*")) {
+    const resource = entry.slice(0, -2);
+    return granted.startsWith(`${resource}:`) || granted.startsWith(`${resource}.`);
+  }
+  return false;
+}
+
+function catalogAllows(catalog: ProjectRbacCatalog, granted: string): boolean {
+  return catalog.permissions.some((entry) => catalogPermissionMatches(entry, granted));
+}
+
+function collectCatalogWarnings(
+  rbac: ProjectRbacConfig,
+  selected: ProjectRbacCatalog[],
+  permissionNames: string[],
+): ProjectRbacCatalogWarning[] {
+  const warnings: ProjectRbacCatalogWarning[] = [];
+  const seen = new Set<string>();
+  const push = (warning: ProjectRbacCatalogWarning): void => {
+    const key = `${warning.code}:${warning.permission}:${warning.replacement ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    warnings.push(warning);
+  };
+  for (const granted of uniqueSorted(permissionNames)) {
+    const deprecated = selected
+      .map((catalog) => ({ replacement: catalog.deprecated?.[granted] }))
+      .find((entry) => entry.replacement !== undefined);
+    if (deprecated?.replacement !== undefined) {
+      push({ code: "DEPRECATED_PERMISSION", permission: granted, replacement: deprecated.replacement });
+    }
+    if (selected.length > 0 && !selected.some((catalog) => catalogAllows(catalog, granted))) {
+      push({ code: "UNKNOWN_PERMISSION", permission: granted });
+    }
+  }
+  return warnings;
+}
+
+function validateStrictCatalogWarnings(
+  warnings: ProjectRbacCatalogWarning[],
+  strict: boolean | undefined,
+): void {
+  if (!strict || warnings.length === 0) return;
+  throw Object.assign(new Error("Permission catalog validation failed"), {
+    statusCode: 400,
+    code: "PERMISSION_CATALOG_VALIDATION_FAILED",
+    warnings,
+  });
+}
+
+function canonicalCatalogDigest(version: string, permissions: string[]): string {
+  const sorted = uniqueSorted(permissions);
+  const hasher = new Bun.CryptoHasher("sha256");
+  hasher.update(JSON.stringify({ version, permissions: sorted }));
+  return hasher.digest("hex");
+}
+
 export const projectRbacService = {
   async listRoles(ref: string): Promise<ProjectRbacRole[]> {
     const project = await getProjectOrThrow(ref);
@@ -956,15 +1083,28 @@ export const projectRbacService = {
     return rbac.assignments.filter((assignment) => assignment.role_id === roleId);
   },
 
-  async createPermission(ref: string, roleId: string, input: PermissionInput): Promise<ProjectRbacPermission> {
+  async createPermission(
+    ref: string,
+    roleId: string,
+    input: PermissionInput,
+  ): Promise<ProjectRbacPermission & { warnings: ProjectRbacCatalogWarning[] }> {
     const name = input.name?.trim();
     if (!name) throw Object.assign(new Error("name is required"), { statusCode: 400 });
 
-    const { permission, saved } = await withProjectRbacConfigLock(ref, async (project, rbac, transaction) => {
+    const { permission, saved, warnings } = await withProjectRbacConfigLock(ref, async (project, rbac, transaction) => {
       const role = getRoleOrThrow(rbac, roleId);
       if (role.permissions.some((permission) => permission.name.toLowerCase() === name.toLowerCase())) {
         throw Object.assign(new Error("Permission name already exists"), { statusCode: 409 });
       }
+      const requestedApplicationId = input.application_id ?? input.applicationId ?? undefined;
+      const catalogs = rbac.catalogs ?? {};
+      const selected = requestedApplicationId
+        ? (catalogs[requestedApplicationId] ? [catalogs[requestedApplicationId]!] : [])
+        : Object.values(catalogs);
+      const warnings = selected.length > 0
+        ? collectCatalogWarnings(rbac, selected, [name])
+        : [];
+      validateStrictCatalogWarnings(warnings, input.strict);
       const timestamp = nowIso();
       const permission: ProjectRbacPermission = {
         id: makeId("perm"),
@@ -979,10 +1119,71 @@ export const projectRbacService = {
         ? { ...item, permissions: [...item.permissions, permission], updated_at: timestamp }
         : item);
       const saved = await saveRbacConfig(transaction, ref, project.config, { ...rbac, roles });
-      return { permission, saved };
+      return { permission, saved, warnings };
     });
     await syncUsersMetadata(ref, affectedUserIds(saved.assignments.filter((assignment) => assignment.role_id === roleId)));
-    return getRoleOrThrow(saved, roleId).permissions.find((item) => item.id === permission.id) ?? permission;
+    const stored = getRoleOrThrow(saved, roleId).permissions.find((item) => item.id === permission.id) ?? permission;
+    return { ...stored, warnings };
+  },
+
+  async getCatalog(ref: string, applicationId: string): Promise<ProjectRbacCatalogRegistration> {
+    const project = await getProjectOrThrow(ref);
+    const rbac = readRbacConfig(project.config);
+    const catalog = rbac.catalogs?.[applicationId];
+    if (!catalog) throw Object.assign(new Error("Permission catalog not found"), { statusCode: 404 });
+    const grantNames = rbac.roles.flatMap((role) => role.permissions.map((permission) => permission.name));
+    return {
+      ...catalog,
+      warnings: collectCatalogWarnings(rbac, [catalog], grantNames),
+    };
+  },
+
+  async registerCatalog(
+    ref: string,
+    applicationId: string,
+    input: ProjectRbacCatalogInput,
+  ): Promise<ProjectRbacCatalogRegistration> {
+    const normalizedApplicationId = applicationId.trim();
+    if (!normalizedApplicationId) throw Object.assign(new Error("applicationId is required"), { statusCode: 400 });
+    const permissions = Array.isArray(input.permissions)
+      ? uniqueSorted(input.permissions.map((item) => typeof item === "string" ? item.trim() : ""))
+      : null;
+    if (!permissions) throw Object.assign(new Error("permissions must be an array of strings"), { statusCode: 400 });
+    const version = typeof input.version === "string" && input.version.trim() ? input.version.trim() : "1";
+    const digest = canonicalCatalogDigest(version, permissions);
+    if (input.digest !== undefined && input.digest.trim() !== digest) {
+      throw Object.assign(new Error("Catalog digest does not match version and permissions"), { statusCode: 400 });
+    }
+    const deprecated = isRecord(input.deprecated)
+      ? Object.fromEntries(
+        Object.entries(input.deprecated)
+          .map(([key, replacement]) => [key.trim(), typeof replacement === "string" ? replacement.trim() : ""] as const)
+          .filter(([key, replacement]) => key.length > 0 && replacement.length > 0),
+      )
+      : undefined;
+    await projectRbacTargetService.assertApplication(ref, normalizedApplicationId);
+    return withProjectRbacConfigLock(ref, async (project, rbac, transaction) => {
+      const grantNames = rbac.roles.flatMap((role) => role.permissions.map((permission) => permission.name));
+      const catalog: ProjectRbacCatalog = {
+        application_id: normalizedApplicationId,
+        version,
+        digest,
+        permissions,
+        ...(deprecated && Object.keys(deprecated).length > 0 ? { deprecated } : {}),
+        updated_at: nowIso(),
+      };
+      const warnings = collectCatalogWarnings(
+        { ...rbac, catalogs: { ...(rbac.catalogs ?? {}), [normalizedApplicationId]: catalog } },
+        [catalog],
+        grantNames,
+      );
+      validateStrictCatalogWarnings(warnings, input.strict);
+      const saved = await saveRbacConfig(transaction, ref, project.config, {
+        ...rbac,
+        catalogs: { ...(rbac.catalogs ?? {}), [normalizedApplicationId]: catalog },
+      });
+      return { ...saved.catalogs![normalizedApplicationId]!, warnings };
+    });
   },
 
   async deletePermission(ref: string, roleId: string, permissionId: string): Promise<void> {

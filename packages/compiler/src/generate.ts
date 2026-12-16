@@ -528,6 +528,7 @@ export interface RenderedArtifacts {
   clientCode?: string;
   openApiCode?: string;
   permissionsCode?: string;
+  permissionsManifestJson?: string;
   healthCode?: string;
   piiCode?: string;
   modelsSchemaCode?: string;
@@ -840,6 +841,7 @@ export function renderApplication(
   const clientCode = options.generateClient ? renderClient(graph, options) : undefined;
   const openApiCode = options.generateOpenApi ? renderOpenApi(graph, options) : undefined;
   const permissionsCode = options.generatePermissions ? renderPermissions(graph) : undefined;
+  const permissionsManifestJson = options.generatePermissions ? renderPermissionsManifest(graph) : undefined;
   const healthCode = options.generateHealth ? renderHealthGraphModule(buildHealthCheckGraph(graph)) : undefined;
   const zmodelPiiSpecs = options.catalog && options.zmodelSource
     ? extractPiiRedactorsFromZModel(options.catalog, options.zmodelSource)
@@ -949,6 +951,7 @@ export function renderApplication(
     ...(clientCode === undefined ? {} : { clientCode }),
     ...(openApiCode === undefined ? {} : { openApiCode }),
     ...(permissionsCode === undefined ? {} : { permissionsCode }),
+    ...(permissionsManifestJson === undefined ? {} : { permissionsManifestJson }),
     ...(healthCode === undefined ? {} : { healthCode }),
     ...(piiCode === undefined ? {} : { piiCode }),
     ...(modelsSchemaCode === undefined ? {} : { modelsSchemaCode }),
@@ -1009,6 +1012,9 @@ export async function writeRenderedApplication(
   }
   if (rendered.permissionsCode) {
     writeCandidates.push({ path: join(options.outDir, "permissions.ts"), content: rendered.permissionsCode });
+  }
+  if (rendered.permissionsManifestJson) {
+    writeCandidates.push({ path: join(options.outDir, "permissions.manifest.json"), content: rendered.permissionsManifestJson });
   }
   if (rendered.healthCode) {
     writeCandidates.push({ path: join(options.outDir, "health.ts"), content: rendered.healthCode });
@@ -3291,10 +3297,21 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
   ].join("\n");
 }
 
-/**
- * Generates static permissions, route permission bindings and catalog manifest in permissions.ts.
- */
-export function renderPermissions(graph: ApplicationGraph): string {
+interface CollectedPermissionBindings {
+  permissions: string[];
+  bindings: Array<{
+    method: string;
+    path: string;
+    controller: string;
+    handler: string;
+    command?: string;
+    permission?: string;
+    auth: "public" | "authenticated" | "permission";
+    idempotency?: "required" | "none";
+  }>;
+}
+
+function collectPermissionBindings(graph: ApplicationGraph): CollectedPermissionBindings {
   const permissions = new Set<string>();
   const bindings: Array<{
     method: string;
@@ -3352,14 +3369,45 @@ export function renderPermissions(graph: ApplicationGraph): string {
     || compareText(left.handler, right.handler));
 
   const sortedPerms = [...permissions].sort(compareText);
+  return { permissions: sortedPerms, bindings };
+}
+
+function permissionManifestData(permissions: string[]): {
+  version: string;
+  digest: string;
+  permissions: string[];
+} {
+  const manifestVersion = "1";
+  const manifestDigest = createHash("sha256")
+    .update(JSON.stringify({ version: manifestVersion, permissions }))
+    .digest("hex");
+  return { version: manifestVersion, digest: manifestDigest, permissions };
+}
+
+/** Emits the standalone permission catalog consumed by CLI checks and Management API registration. */
+export function renderPermissionsManifest(graph: ApplicationGraph): string {
+  const collected = collectPermissionBindings(graph);
+  const manifest = permissionManifestData(collected.permissions);
+  return JSON.stringify({
+    version: manifest.version,
+    digest: manifest.digest,
+    permissions: manifest.permissions,
+    route_permissions: collected.bindings.filter((entry) => entry.permission !== undefined),
+  }, null, 2) + "\n";
+}
+
+/**
+ * Generates static permissions, route permission bindings and catalog manifest in permissions.ts.
+ */
+export function renderPermissions(graph: ApplicationGraph): string {
+  const { permissions: sortedPerms, bindings } = collectPermissionBindings(graph);
   const enumEntries = sortedPerms.map((perm) => {
     const key = pascalName(perm.replace(/[^A-Za-z0-9]+/g, " "));
     return `  ${key}: ${JSON.stringify(perm)},`;
   });
-  const manifestVersion = "1";
-  const manifestDigest = createHash("sha256")
-    .update(JSON.stringify({ version: manifestVersion, permissions: sortedPerms }))
-    .digest("hex");
+  const manifestData = permissionManifestData(sortedPerms);
+  const manifestVersion = manifestData.version;
+  const manifestDigest = manifestData.digest;
 
   return [
     HEADER,

@@ -363,6 +363,87 @@ describe("projectRbacRoutes", () => {
     expect(listBody.items[0].permissions).toHaveLength(1);
   });
 
+  test("registers permission catalogs with soft warnings and strict rejection", async () => {
+    const role = await (await request("/v1/projects/proj_1/rbac/roles", {
+      method: "POST",
+      body: JSON.stringify({ name: "operator" }),
+    })).json() as { id: string };
+    await request(`/v1/projects/proj_1/rbac/roles/${role.id}/permissions`, {
+      method: "POST",
+      body: JSON.stringify({ name: "legacy.write" }),
+    });
+
+    const register = await request("/v1/projects/proj_1/rbac/catalogs/client-one", {
+      method: "PUT",
+      body: JSON.stringify({ version: "1", permissions: ["orders:read", "orders:write"] }),
+    });
+    expect(register.status).toBe(200);
+    const catalog = await register.json() as { application_id: string; permissions: string[]; digest: string; warnings: Array<{ code: string; permission: string }> };
+    expect(catalog.application_id).toBe("client-one");
+    expect(catalog.permissions).toEqual(["orders:read", "orders:write"]);
+    expect(catalog.warnings).toContainEqual({ code: "UNKNOWN_PERMISSION", permission: "legacy.write" });
+
+    const read = await request("/v1/projects/proj_1/rbac/catalogs/client-one");
+    expect(read.status).toBe(200);
+    expect((await read.json() as { digest: string }).digest).toBe(catalog.digest);
+
+    const known = await request(`/v1/projects/proj_1/rbac/roles/${role.id}/permissions`, {
+      method: "POST",
+      body: JSON.stringify({ name: "orders:read", application_id: "client-one" }),
+    });
+    expect(known.status).toBe(200);
+    expect((await known.json() as { warnings: unknown[] }).warnings).toEqual([]);
+
+    const unknown = await request(`/v1/projects/proj_1/rbac/roles/${role.id}/permissions`, {
+      method: "POST",
+      body: JSON.stringify({ name: "billing:delete", application_id: "client-one" }),
+    });
+    expect(unknown.status).toBe(200);
+    expect((await unknown.json() as { warnings: Array<{ code: string; permission: string }> }).warnings)
+      .toEqual([{ code: "UNKNOWN_PERMISSION", permission: "billing:delete" }]);
+
+    const strictPermission = await request(`/v1/projects/proj_1/rbac/roles/${role.id}/permissions`, {
+      method: "POST",
+      body: JSON.stringify({ name: "billing:update", application_id: "client-one", strict: true }),
+    });
+    expect(strictPermission.status).toBe(400);
+    expect(await strictPermission.json()).toMatchObject({
+      code: "PERMISSION_CATALOG_VALIDATION_FAILED",
+      warnings: [{ code: "UNKNOWN_PERMISSION", permission: "billing:update" }],
+    });
+
+    const deprecated = await request("/v1/projects/proj_1/rbac/catalogs/client-one", {
+      method: "PUT",
+      body: JSON.stringify({
+        version: "1",
+        permissions: ["orders:read", "orders:write"],
+        deprecated: { "legacy.write": "orders:write" },
+        strict: true,
+      }),
+    });
+    expect(deprecated.status).toBe(400);
+    const deprecatedBody = await deprecated.json() as {
+      code: string;
+      warnings: Array<{ code: string; permission: string; replacement?: string }>;
+    };
+    expect(deprecatedBody.code).toBe("PERMISSION_CATALOG_VALIDATION_FAILED");
+    expect(deprecatedBody.warnings).toContainEqual({
+      code: "DEPRECATED_PERMISSION",
+      permission: "legacy.write",
+      replacement: "orders:write",
+    });
+    expect(deprecatedBody.warnings).toContainEqual({
+      code: "UNKNOWN_PERMISSION",
+      permission: "legacy.write",
+    });
+
+    const mismatch = await request("/v1/projects/proj_1/rbac/catalogs/client-one", {
+      method: "PUT",
+      body: JSON.stringify({ version: "1", digest: "deadbeef", permissions: ["orders:read"] }),
+    });
+    expect(mismatch.status).toBe(400);
+  });
+
   test("rejects requests when project auth guard denies access", async () => {
     requireProjectOrAdminAuth.mockResolvedValueOnce({
       status: 403,

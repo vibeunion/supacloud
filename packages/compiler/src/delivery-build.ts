@@ -195,6 +195,7 @@ export async function buildDeliveryProject(
           "application.ts": applicationCode,
           ...(rendered!.clientCode === undefined ? {} : { "client.ts": rendered!.clientCode }),
           ...(rendered!.permissionsCode === undefined ? {} : { "permissions.ts": rendered!.permissionsCode }),
+          ...(rendered!.permissionsManifestJson === undefined ? {} : { "permissions.manifest.json": rendered!.permissionsManifestJson }),
         };
       }
       const unsafe = (await scanGeneratedArtifacts(generated, true));
