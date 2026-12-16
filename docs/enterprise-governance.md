@@ -31,6 +31,10 @@ releases only those team-managed collaborator rows.
 
 Project RBAC (`/v1/projects/:ref/rbac/...`) remains the existing GoTrue
 metadata projection. This slice does not add a second permission engine.
+`GET/PUT /v1/projects/:ref/rbac/catalogs/:applicationId` registers the compiled
+`permissions.manifest.json` catalog; registration and role-permission writes
+return soft `warnings` (`UNKNOWN_PERMISSION` / `DEPRECATED_PERMISSION`) unless
+`strict: true` rejects the write.
 
 ## Audit export
 

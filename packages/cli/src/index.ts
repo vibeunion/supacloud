@@ -48,6 +48,7 @@ import { registerLocalDevTools } from "./shared/tools/local-dev-tools";
 import { initializeProject, registerDeveloperExperienceTools } from "./shared/tools/developer-experience-tools";
 import { registerCliAuthTools, runLinkAction, runLoginAction } from "./shared/tools/cli-auth-tools";
 import { registerConfigurationTools } from "./shared/tools/configuration-tools";
+import { registerPermissionTools } from "./shared/tools/permissions-tools";
 import { registerPipelineTools } from "./shared/tools/pipeline-tools";
 import { registerWorkspaceTools } from "./shared/tools/workspace-plan";
 import { runProjectDeployment } from "./shared/tools/project-deployment";
@@ -393,6 +394,8 @@ EXAMPLES
   ${preferredCommand} config doctor --format json
   ${preferredCommand} config explain --key SUPACLOUD_API_URL
   ${preferredCommand} env check
+  ${preferredCommand} permissions check --root . --format json
+  ${preferredCommand} permissions sync --ref abc123 --application_id orders --dry_run
   ${preferredCommand} workspace plan --environment staging --base <commit> --format json
   ${preferredCommand} env sync --env test --write
   ${preferredCommand} env check --format json
@@ -587,6 +590,12 @@ function createCliTools(
     Object.assign(tools, captureTools((server) => registerConfigurationTools(server, {
         cwd: contextDirectory,
         activeContext: context,
+    })));
+    Object.assign(tools, captureTools((server) => registerPermissionTools(server, {
+        cwd: contextDirectory,
+        projectRef: context.projectRef || undefined,
+        applicationId: context.applicationId || undefined,
+        getHttp: () => workspaceHttp ?? undefined,
     })));
     Object.assign(tools, captureTools((server) => registerPipelineTools(server, {
         cwd: contextDirectory,

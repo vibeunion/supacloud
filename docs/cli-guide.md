@@ -152,6 +152,25 @@ the authorized build. Production execute does not build or upload; it activates
 a stored release only after a matching server approval. `workspace status` is
 not a deployment receipt. See [Monorepo workspace plan](./workspace-monorepo.md).
 
+### Permission catalog checks
+
+`app compile` emits `generated/permissions.manifest.json` alongside
+`permissions.ts` when `generatePermissions` is enabled. The manifest contains
+the sorted permission catalog, its SHA-256 digest, and protected route bindings.
+
+```bash
+supacloud permissions check --root . --format json
+supacloud permissions sync --ref <project-ref> --application_id <id> --dry_run
+```
+
+`permissions check` runs offline and verifies manifest JSON, sorting,
+duplicates, digest integrity, and route binding references. `permissions sync`
+registers the catalog with the Management API (`PUT
+/v1/projects/:ref/rbac/catalogs/:applicationId`); `--dry_run` reads the current
+catalog and reports whether it would change. Registration and role permission
+writes return soft `warnings` (`UNKNOWN_PERMISSION` / `DEPRECATED_PERMISSION`)
+unless `--strict` is passed, which rejects writes when warnings are present.
+
 `deploy init` creates `supacloud.json`, non-secret
 `.env.supacloud.test.example` and `.env.supacloud.production.example` files,
 and adds ignore rules for real profile files. It never overwrites an existing

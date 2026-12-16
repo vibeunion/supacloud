@@ -163,6 +163,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
       "permissions.ts": rendered.permissionsCode,
+      "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
       "models.schema.ts": rendered.modelsSchemaCode,
@@ -312,6 +313,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
       "permissions.ts": rendered.permissionsCode,
+      "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
       "pii.ts": rendered.piiCode,
       "models.schema.ts": rendered.modelsSchemaCode,
@@ -345,6 +347,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.permissionsCode) {
     expectedFiles["permissions.ts"] = rendered.permissionsCode;
+  }
+  if (rendered.permissionsManifestJson) {
+    expectedFiles["permissions.manifest.json"] = rendered.permissionsManifestJson;
   }
   if (rendered.healthCode) {
     expectedFiles["health.ts"] = rendered.healthCode;
