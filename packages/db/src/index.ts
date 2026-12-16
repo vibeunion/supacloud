@@ -220,3 +220,18 @@ export {
   type AdoptedZModelResult,
   type SqlMigrationInputFile,
 } from "./sql-to-zmodel";
+
+export {
+  emitRebacModuleSql,
+  emitRebacProjection,
+  parseZModelRebacSpec,
+  type EmittedRebacModule,
+  type ParseZModelRebacOptions,
+  type RebacAccessExplanationRow,
+  type RebacDenyReason,
+  type RebacDomainSpec,
+  type RebacModuleSpec,
+  type RebacRelationTriggerSpec,
+  type RebacRlsPolicySpec,
+  type RebacRoleCatalogSpec,
+} from "./rebac-codegen";

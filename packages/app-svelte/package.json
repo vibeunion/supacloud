@@ -10,6 +10,16 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./authz": {
+      "types": "./dist/authz.d.ts",
+      "import": "./dist/authz.js",
+      "default": "./dist/authz.js"
+    },
+    "./PermissionBoundary.svelte": {
+      "types": "./dist/PermissionBoundary.svelte.d.ts",
+      "svelte": "./dist/PermissionBoundary.svelte",
+      "default": "./dist/PermissionBoundary.svelte"
     }
   },
   "files": [
@@ -19,9 +29,10 @@
     "README.md"
   ],
   "scripts": {
-    "build": "bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts --outdir dist --target browser --external svelte --external @supacloud/contracts",
+    "build": "bun run build:js && bun run build:types && bun run build:svelte",
+    "build:js": "bun build src/index.ts src/authz.ts --splitting --outdir dist --target browser --external svelte --external svelte/store --external @supacloud/contracts --external @supacloud/contracts/client",
     "build:types": "tsc -p tsconfig.json --emitDeclarationOnly",
+    "build:svelte": "node scripts/build-svelte.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json --noEmit --runExternalCode && svelte-check --tsconfig ./tsconfig.test.json",
     "test": "bun test",
@@ -35,11 +46,12 @@
     "svelte": "^5.0.0"
   },
   "devDependencies": {
+    "@supauth/authorization-core": "0.3.0",
     "@sveltejs/ts-content-mapper": "0.2.0",
     "@types/bun": "1.4.5",
-    "typescript": "7.1.1-rc",
     "svelte": "5.57.3",
-    "svelte-check": "4.8.0"
+    "svelte-check": "4.8.0",
+    "typescript": "7.1.1-rc"
   },
   "license": "Apache-2.0",
   "repository": {

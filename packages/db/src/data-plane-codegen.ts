@@ -62,7 +62,8 @@ export interface DataPlaneDdlArtifact {
     | "trigger"
     | "hybrid_search"
     | "outbox"
-    | "soft_delete";
+    | "soft_delete"
+    | "rebac";
   readonly targetTable: string;
   readonly signature: string;
   readonly statements: readonly string[];
@@ -1310,11 +1311,23 @@ function normalizeSqlForDiff(sql: string): string {
 
 function extractLatestFunctionBodies(migrations: readonly string[]): Map<string, string> {
   const map = new Map<string, string>();
-  const fnRe = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\s*\([^)]*\)[\s\S]*?\$fn\$[\s\S]*?\$fn\$\s*;/gi;
+  const fnRe = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+("[^"]+"\."[^"]+"|"[^"]+"\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_.]*)\s*\([^)]*\)[\s\S]*?(\$[A-Za-z0-9_]*\$)[\s\S]*?\2\s*;/gi;
   for (const sql of migrations) {
     for (const match of sql.matchAll(fnRe)) {
       const fnName = match[1]!.replaceAll('"', "").toLowerCase();
       map.set(fnName, normalizeSqlForDiff(match[0]!));
+    }
+  }
+  return map;
+}
+
+function extractLatestViewBodies(migrations: readonly string[]): Map<string, string> {
+  const map = new Map<string, string>();
+  const viewRe = /CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\s+AS\b[\s\S]*?;/gi;
+  for (const sql of migrations) {
+    for (const match of sql.matchAll(viewRe)) {
+      const viewName = match[1]!.replaceAll('"', "").toLowerCase();
+      map.set(viewName, normalizeSqlForDiff(match[0]!));
     }
   }
   return map;
@@ -1581,6 +1594,7 @@ export function diffDataPlaneDdlArtifacts(
 ): DataPlaneDdlDiffResult {
   const normalizedCombined = normalizeSqlForDiff(migrations.join("\n"));
   const latestFns = extractLatestFunctionBodies(migrations);
+  const latestViews = extractLatestViewBodies(migrations);
 
   const extractFnEntries = (
     artifact: DataPlaneDdlArtifact,
@@ -1588,10 +1602,25 @@ export function diffDataPlaneDdlArtifacts(
     const entries: Array<{ readonly fnKey: string; readonly stmt: string }> = [];
     for (const stmt of artifact.statements) {
       if (!/^CREATE\s+OR\s+REPLACE\s+FUNCTION\b/i.test(stmt)) continue;
-      const fnNameMatch = /^CREATE\s+OR\s+REPLACE\s+FUNCTION\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)/i.exec(stmt);
+      const fnNameMatch = /^CREATE\s+OR\s+REPLACE\s+FUNCTION\s+("[^"]+"\."[^"]+"|"[^"]+"\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_.]*)/i.exec(stmt);
       const fnKey = fnNameMatch?.[1]?.replaceAll('"', "").toLowerCase();
       if (fnKey) {
         entries.push({ fnKey, stmt });
+      }
+    }
+    return entries;
+  };
+
+  const extractViewEntries = (
+    artifact: DataPlaneDdlArtifact,
+  ): Array<{ readonly viewKey: string; readonly stmt: string }> => {
+    const entries: Array<{ readonly viewKey: string; readonly stmt: string }> = [];
+    for (const stmt of artifact.statements) {
+      if (!/^CREATE\s+OR\s+REPLACE\s+VIEW\b/i.test(stmt)) continue;
+      const viewMatch = /^CREATE\s+OR\s+REPLACE\s+VIEW\s+("[^"]+"\."[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)/i.exec(stmt);
+      const viewKey = viewMatch?.[1]?.replaceAll('"', "").toLowerCase();
+      if (viewKey) {
+        entries.push({ viewKey, stmt });
       }
     }
     return entries;
@@ -1609,29 +1638,39 @@ export function diffDataPlaneDdlArtifacts(
   const statements: string[] = [];
 
   for (const artifact of desired) {
-    const isFunctionBearing =
+    const isFunctionOrViewBearing =
       artifact.kind === "trigger"
       || (artifact.kind === "outbox" && artifact.id.startsWith("outbox:"))
       || artifact.kind === "hybrid_search"
-      || artifact.kind === "soft_delete";
+      || artifact.kind === "soft_delete"
+      || artifact.kind === "rebac";
 
-    if (isFunctionBearing) {
+    if (isFunctionOrViewBearing) {
       const fnEntries = extractFnEntries(artifact);
-      if (fnEntries.length > 0) {
-        const fnStmtSet = new Set(fnEntries.map((e) => e.stmt));
+      const viewEntries = extractViewEntries(artifact);
+      if (fnEntries.length > 0 || viewEntries.length > 0) {
+        const trackedSet = new Set([
+          ...fnEntries.map((e) => e.stmt),
+          ...viewEntries.map((e) => e.stmt),
+        ]);
         const allFnsUnchanged = fnEntries.every(
           ({ fnKey, stmt }) => latestFns.get(fnKey) === normalizeSqlForDiff(stmt),
         );
+        const allViewsUnchanged = viewEntries.every(
+          ({ viewKey, stmt }) => latestViews.get(viewKey) === normalizeSqlForDiff(stmt),
+        );
         const allOtherPresent = artifact.statements
-          .filter((s) => !fnStmtSet.has(s) && !/^DROP\s+TRIGGER\s+IF\s+EXISTS\b/i.test(s))
+          .filter((s) => !trackedSet.has(s) && !/^DROP\s+(?:TRIGGER|POLICY)\s+IF\s+EXISTS\b/i.test(s))
           .map((s) => normalizeSqlForDiff(s))
           .filter((norm) => norm.length > 0)
           .every((norm) => normalizedCombined.includes(norm));
-        if (allFnsUnchanged && allOtherPresent) {
+        if (allFnsUnchanged && allViewsUnchanged && allOtherPresent) {
           continue;
         }
 
-        let isUpdate = fnEntries.some(({ fnKey }) => latestFns.has(fnKey));
+        let isUpdate =
+          fnEntries.some(({ fnKey }) => latestFns.has(fnKey))
+          || viewEntries.some(({ viewKey }) => latestViews.has(viewKey));
         if (!isUpdate && artifact.kind === "outbox" && artifact.id.startsWith("outbox:")) {
           const dotIdx = artifact.targetTable.indexOf(".");
           const schema = dotIdx > 0 ? artifact.targetTable.slice(0, dotIdx) : "public";
@@ -1659,7 +1698,15 @@ export function diffDataPlaneDdlArtifacts(
       .every((norm) => normalizedCombined.includes(norm));
     if (allPresent) continue;
 
-    addedArtifactIds.push(artifact.id);
+    const isRebacRlsUpdate =
+      artifact.kind === "rebac"
+      && artifact.id.startsWith("rebac_rls:")
+      && normalizedCombined.includes("authorization_allowed_scope_ids");
+    if (isRebacRlsUpdate) {
+      updatedArtifactIds.push(artifact.id);
+    } else {
+      addedArtifactIds.push(artifact.id);
+    }
     statements.push(...artifact.statements);
   }
 

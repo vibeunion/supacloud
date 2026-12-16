@@ -37,6 +37,26 @@ export {
   type VibecodingUiResourceSpec,
 } from "./vibecoding";
 
+export {
+  createResourceAccessStore,
+  describeAuthzDenial,
+  formatAuthzDiagnosticTicket,
+  parseAuthzDeniedPayload,
+  type AccessRequestResult,
+  type AccessRequestSubmission,
+  type AccessRequestUiStatus,
+  type AuthzDenialView,
+  type CreateResourceAccessStoreOptions,
+  type PermissionBoundaryProps,
+  type ResourceAccessState,
+  type ResourceAccessStatus,
+  type ResourceAccessStore,
+  type SvelteAuthzDenyReason,
+  type SvelteAuthzExplanation,
+  type SvelteAuthzLabelOptions,
+  type SvelteAuthzLocale,
+} from "./authz";
+
 /** Call during component initialization. Destruction cancels work, never persistent locks. */
 export function createSvelteCommandScope(options: {
   /** Include tenant, actor and resource identity; toStore() adapts SvelteKit page state. */

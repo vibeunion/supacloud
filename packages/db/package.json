@@ -89,9 +89,12 @@
     "directory": "packages/db"
   },
   "devDependencies": {
-    "typebox": "1.4.7",
     "@sinclair/typebox": "0.34.52",
-    "@types/bun": "^1.4.5"
+    "@supauth/authorization-conformance": "0.3.0",
+    "@supauth/authorization-core": "0.3.0",
+    "@supauth/authorization-postgres": "0.4.0",
+    "@types/bun": "^1.4.5",
+    "typebox": "1.4.7"
   },
   "dependencies": {
     "libpg-query": "18.1.5",

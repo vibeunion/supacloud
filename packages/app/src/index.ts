@@ -361,3 +361,38 @@ export { HttpContractError, decodeHttpContract } from "./http_contract";
 export type { ContractDecoder, HttpContract } from "./http_contract";
 export { createContractCommandClient } from "./contract_client";
 export type { CommandContract, CommandOutcome } from "./contract_client";
+export {
+  AuthzAuthenticationRequiredError,
+  AuthzDeniedError,
+  AuthzInputInvalidError,
+  AuthzResourceNotFoundError,
+  AuthzUnavailableError,
+  REQUIRE_PERMISSION_METADATA,
+  RESOURCE_AUTHZ_EXPLAIN_PORT,
+  RequirePermission,
+  createCommandAuthzAuthorizer,
+  createResourcePermissionGuard,
+  createSqlExplainAuthzPort,
+  formatAuthzDenyRemediation,
+  getRequiredPermissionMeta,
+  normalizeAuthzExplanation,
+} from "./resource_authz";
+export type {
+  AuthzAccessExplanation,
+  AuthzDeniedResponsePayload,
+  AuthzDenyReason,
+  AuthzExplainPort,
+  AuthzExplainPrincipalHint,
+  AuthzExplainRequest,
+  AuthzFormatOptions,
+  AuthzGuardOutcome,
+  AuthzLocale,
+  AuthzPrincipalKind,
+  CheckResourcePermissionInput,
+  CommandAuthzAuthorizerOptions,
+  RequirePermissionMeta,
+  RequirePermissionOptions,
+  ResourcePermissionGuardOptions,
+  SqlAuthzQueryExecutor,
+  SqlExplainAuthzPortOptions,
+} from "./resource_authz";

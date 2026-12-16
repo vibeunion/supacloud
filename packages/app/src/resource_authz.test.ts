@@ -1,0 +1,370 @@
+import { describe, expect, test } from "bun:test";
+import {
+  runAuthorizationConformance,
+  type AuthorizationDenialScenario,
+} from "@supauth/authorization-conformance";
+import { createCommandPipeline } from "./execution";
+import {
+  AuthzAuthenticationRequiredError,
+  AuthzDeniedError,
+  AuthzInputInvalidError,
+  AuthzResourceNotFoundError,
+  AuthzUnavailableError,
+  Command,
+  Controller,
+  Get,
+  RequirePermission,
+  createCommandAuthzAuthorizer,
+  createResourcePermissionGuard,
+  createSqlExplainAuthzPort,
+  formatAuthzDenyRemediation,
+  getRequiredPermissionMeta,
+  mapGovernanceError,
+  type AuthzDenyReason,
+  type AuthzGuardOutcome,
+} from "./index";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CASE_ID = "11111111-2222-4333-8444-555555555555";
+const CATALOG = ["case:read", "case:assign_owner", "report:write", "report:review"] as const;
+
+describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => {
+  test("createSqlExplainAuthzPort & createResourcePermissionGuard return capabilities in 1 SQL roundtrip and differentiate 400/401/403/404/503", async () => {
+    let sqlCalls = 0;
+    const port = createSqlExplainAuthzPort(
+      async <TRow>(sql: string, params?: readonly unknown[]) => {
+        sqlCalls += 1;
+        expect(sql).toBe(`SELECT "fa_authz"."supacloud_explain_access"($1, $2, $3) AS explanation`);
+        const [perm, domainType, domainId] = params ?? [];
+        if (domainId === "99999999-2222-4333-8444-555555555555") {
+          return {
+            rows: [
+              {
+                explanation: {
+                  allowed: false,
+                  status: 404,
+                  denyReason: "resource_not_found",
+                  permission: perm,
+                  domainType,
+                  domainId,
+                  resourceExistsInTenant: false,
+                  permissions: [],
+                  activeRoles: [],
+                  matchedRelations: [],
+                  requiredRelations: [],
+                  requiredRoles: [],
+                  grantableByRoles: [],
+                },
+              } as unknown as TRow,
+            ],
+          };
+        }
+        if (perm === "report:write") {
+          return {
+            rows: [
+              {
+                explanation: {
+                  allowed: false,
+                  status: 403,
+                  denyReason: "missing_resource_relation",
+                  permission: perm,
+                  domainType,
+                  domainId,
+                  resourceExistsInTenant: true,
+                  permissions: ["case:read"],
+                  activeRoles: ["quality_reviewer"],
+                  matchedRelations: ["viewer"],
+                  requiredRelations: ["owner", "assignee"],
+                  requiredRoles: ["fa_admin", "fa_engineer", "lab_operator"],
+                  grantableByRoles: ["fa_admin", "intake_operator"],
+                },
+              } as unknown as TRow,
+            ],
+          };
+        }
+        return {
+          rows: [
+            {
+              explanation: {
+                allowed: true,
+                status: 200,
+                denyReason: "granted",
+                permission: perm,
+                domainType,
+                domainId,
+                resourceExistsInTenant: true,
+                permissions: ["case:read", "report:review"],
+                activeRoles: ["marketing", "technical_reviewer"],
+                matchedRelations: ["reviewer"],
+                requiredRelations: ["owner", "reviewer", "viewer"],
+                requiredRoles: ["fa_admin", "technical_reviewer"],
+                grantableByRoles: ["fa_admin", "intake_operator"],
+              },
+            } as unknown as TRow,
+          ],
+        };
+      },
+      { schema: "fa_authz" },
+    );
+
+    const guard = createResourcePermissionGuard(port, {
+      catalogPermissions: CATALOG,
+      validateDomainId: UUID_RE,
+      locale: "zh-CN",
+      roleLabels: {
+        fa_admin: "管理员",
+        intake_operator: "派单员",
+        quality_reviewer: "质量审核",
+      },
+      relationLabels: {
+        owner: "分析负责人",
+        assignee: "任务执行人",
+      },
+    });
+
+    // 1. Invalid UUID fails fast with 400 before hitting DB
+    await expect(
+      guard({ permission: "case:read", domainType: "case", domainId: "not-a-uuid", requestId: "req-400" }),
+    ).rejects.toBeInstanceOf(AuthzInputInvalidError);
+    expect(sqlCalls).toBe(0);
+
+    // 2. Allowed access returns full capabilities bitmap in 1 SQL query
+    const allowed = await guard({
+      permission: "case:read",
+      domainType: "case",
+      domainId: CASE_ID,
+      requestId: "req-200",
+    });
+    expect(sqlCalls).toBe(1);
+    expect(allowed.capabilities).toEqual({
+      "case:read": true,
+      "case:assign_owner": false,
+      "report:write": false,
+      "report:review": true,
+    });
+    expect(allowed.can("case:read")).toBe(true);
+    expect(allowed.can("report:write")).toBe(false);
+    expect(allowed.canAny(["report:write", "report:review"])).toBe(true);
+    expect(allowed.canAll(["case:read", "report:review"])).toBe(true);
+
+    // 3. Cross-tenant / missing resource throws 404 AuthzResourceNotFoundError
+    await expect(
+      guard({
+        permission: "case:read",
+        domainType: "case",
+        domainId: "99999999-2222-4333-8444-555555555555",
+        notFoundCode: "FA_CASE_NOT_FOUND",
+      }),
+    ).rejects.toBeInstanceOf(AuthzResourceNotFoundError);
+
+    // 4. Same-tenant missing relation throws 403 AuthzDeniedError with actionable payload & governance tag
+    let caught: unknown;
+    try {
+      await guard({
+        permission: "report:write",
+        domainType: "case",
+        domainId: CASE_ID,
+        forbiddenCode: "FA_REPORT_WRITE_FORBIDDEN",
+        requestId: "138bb4d4-6732-4b1e-b4ad-6d9e1df6dd1c",
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AuthzDeniedError);
+    const denied = caught as AuthzDeniedError;
+    expect(denied.status).toBe(403);
+    expect(denied.code).toBe("FA_REPORT_WRITE_FORBIDDEN");
+    expect(mapGovernanceError(denied)).toEqual({ _tag: "PERMISSION_DENIED" });
+    expect(denied.userMessage).toContain("分析负责人 / 任务执行人");
+    expect(denied.userMessage).toContain("管理员或派单员");
+    expect(denied.userMessage).toContain("请求编号：138bb4d4-6732-4b1e-b4ad-6d9e1df6dd1c");
+    expect(denied.toResponsePayload().explanation.denyReason).toBe("missing_resource_relation");
+  });
+
+  test("distinguishes missing_role_capability from missing_resource_relation in zh-CN and en-US", () => {
+    const roleGapMsg = formatAuthzDenyRemediation(
+      {
+        allowed: false,
+        status: 403,
+        denyReason: "missing_role_capability",
+        permission: "case:read",
+        domainType: "case",
+        domainId: CASE_ID,
+        resourceExistsInTenant: true,
+        permissions: [],
+        capabilities: { "case:read": false },
+        activeRoles: ["marketing"],
+        matchedRelations: [],
+        requiredRelations: ["viewer"],
+        requiredRoles: ["fa_engineer", "technical_reviewer"],
+        grantableByRoles: ["fa_admin"],
+        requestId: "req-role-gap-01",
+      },
+      {
+        locale: "zh-CN",
+        roleLabels: {
+          marketing: "市场人员",
+          fa_engineer: "FA 专家",
+          technical_reviewer: "技术审核",
+        },
+      },
+    );
+    expect(roleGapMsg).toContain("市场人员");
+    expect(roleGapMsg).toContain("角色资格不足而非项目漏分派");
+    expect(roleGapMsg).toContain("请求编号：req-role-gap-01");
+  });
+
+  test("passes 14/14 @supauth/authorization-conformance scenarios through createResourcePermissionGuard", async () => {
+    const scenarioToReason: Readonly<Record<Exclude<AuthorizationDenialScenario, "adapter_unavailable">, AuthzDenyReason>> = {
+      no_membership: "no_membership",
+      inactive_principal: "inactive_principal",
+      inactive_membership: "inactive_membership",
+      revoked_membership: "revoked_membership",
+      ambiguous_membership: "ambiguous_membership",
+      explicit_deny_precedence: "explicit_deny",
+      cross_issuer: "no_membership",
+      cross_subject: "missing_resource_relation",
+      cross_domain: "resource_not_found",
+      cross_application: "cross_application",
+      unknown_permission: "unknown_permission",
+      service_user_isolation: "no_membership",
+    };
+
+    let currentReason: AuthzDenyReason | "adapter_error" = "granted";
+    const guard = createResourcePermissionGuard(
+      {
+        async explainAccess(req) {
+          if (currentReason === "adapter_error") {
+            throw new Error("db socket closed");
+          }
+          const allowed = currentReason === "granted";
+          const status = allowed ? 200 : currentReason === "resource_not_found" ? 404 : 403;
+          return {
+            allowed,
+            status,
+            denyReason: currentReason,
+            permission: req.permission,
+            domainType: req.domainType,
+            domainId: req.domainId,
+            resourceExistsInTenant: status !== 404,
+            permissions: allowed ? [req.permission] : [],
+            activeRoles: allowed ? ["fa_admin"] : [],
+            matchedRelations: allowed ? ["owner"] : [],
+            requiredRelations: ["owner"],
+            requiredRoles: ["fa_admin"],
+            grantableByRoles: ["fa_admin"],
+          };
+        },
+      },
+      { notFoundOnMissingResource: false },
+    );
+
+    const evalOutcome = async (): Promise<{ allowed: boolean; status: number }> => {
+      try {
+        await guard({ permission: "case:read", domainType: "case", domainId: CASE_ID });
+        return { allowed: true, status: 200 };
+      } catch (err) {
+        if (err instanceof AuthzDeniedError) return { allowed: false, status: err.status };
+        if (err instanceof AuthzUnavailableError) return { allowed: false, status: err.status };
+        if (err instanceof AuthzAuthenticationRequiredError) return { allowed: false, status: err.status };
+        throw err;
+      }
+    };
+
+    const report = await runAuthorizationConformance({
+      async runDenialScenario(scenario) {
+        if (scenario === "adapter_unavailable") {
+          currentReason = "adapter_error";
+          return evalOutcome();
+        }
+        currentReason = scenarioToReason[scenario];
+        return evalOutcome();
+      },
+      async runRevocationVisibilityScenario() {
+        currentReason = "granted";
+        const before = await evalOutcome();
+        currentReason = "revoked_membership";
+        const after = await evalOutcome();
+        return { before, after };
+      },
+    });
+
+    expect(report.violations).toEqual([]);
+    expect(report.passed).toBe(true);
+  });
+
+  test("@RequirePermission decorator metadata & createCommandAuthzAuthorizer integrate with createCommandPipeline", async () => {
+    @Command({ name: "case.assignOwner", permission: "case:assign_owner", transaction: "required" })
+    @RequirePermission("case:assign_owner", {
+      domainType: "case",
+      resourceParam: "caseId",
+      forbiddenCode: "FA_CASE_ASSIGN_FORBIDDEN",
+    })
+    class AssignOwnerCommand {}
+
+    @Controller("/cases")
+    class CaseController {
+      @Get("/:caseId/workspace")
+      @RequirePermission("case:read", {
+        domainType: "case",
+        resourceParam: "caseId",
+        forbiddenCode: "FA_CASE_WORKSPACE_FORBIDDEN",
+      })
+      getWorkspace() {
+        return {};
+      }
+    }
+
+    expect(getRequiredPermissionMeta(AssignOwnerCommand)).toEqual({
+      permission: "case:assign_owner",
+      domainType: "case",
+      resourceParam: "caseId",
+      forbiddenCode: "FA_CASE_ASSIGN_FORBIDDEN",
+    });
+    expect(getRequiredPermissionMeta(CaseController, "getWorkspace")?.permission).toBe("case:read");
+
+    const authorizer = createCommandAuthzAuthorizer(
+      {
+        async explainAccess(req) {
+          return {
+            allowed: req.domainId === CASE_ID,
+            status: req.domainId === CASE_ID ? 200 : 403,
+            denyReason: req.domainId === CASE_ID ? "granted" : "missing_resource_relation",
+            permission: req.permission,
+            domainType: req.domainType,
+            domainId: req.domainId,
+            resourceExistsInTenant: true,
+            permissions: req.domainId === CASE_ID ? ["case:read", "case:assign_owner"] : [],
+            activeRoles: ["intake_operator"],
+            matchedRelations: req.domainId === CASE_ID ? ["owner"] : [],
+            requiredRelations: ["owner"],
+            requiredRoles: ["intake_operator"],
+            grantableByRoles: ["fa_admin"],
+          };
+        },
+      },
+      {
+        defaultDomainType: "case",
+        defaultResourceParam: "caseId",
+        validateDomainId: UUID_RE,
+      },
+    );
+
+    const runPipeline = createCommandPipeline({ authorize: authorizer });
+    const scope: Record<string, unknown> = {};
+    const out = await runPipeline(
+      {
+        command: { name: "case.assignOwner", permission: "case:assign_owner" },
+        input: { body: { caseId: CASE_ID }, params: {}, query: {} },
+        request: new Request("https://fa.example.local/commands/case.assignOwner"),
+        requestContext: { requestId: "req-cmd-001" },
+        scope,
+        services: {},
+      },
+      () => "assigned",
+    );
+    expect(out).toBe("assigned");
+    const attached = scope["authz"] as AuthzGuardOutcome | undefined;
+    expect(attached?.can("case:assign_owner")).toBe(true);
+  });
+});
