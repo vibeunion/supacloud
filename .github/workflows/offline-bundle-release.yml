@@ -86,14 +86,18 @@ jobs:
           bash -n scripts/supacloudctl.sh
           bun test packages/delivery/src/offline-bundle.test.ts \
             packages/management-api/tests/unit/offline-packages.routes.test.ts \
+            packages/management-api/tests/unit/offline-bundle-pipeline.test.ts \
             packages/management-api/tests/unit/bootstrap-ui.test.ts \
             packages/web-console/src/routes/platform/packages/page.test.ts \
             scripts/build_offline_bundle.test.ts
 
       - name: Dry-run dual-arch offline bundle assembly smoke
         run: |
-          bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch amd64 --synthetic-smoke --output-dir dist/smoke
-          bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch arm64 --synthetic-smoke --output-dir dist/smoke
+          bun -e 'import { writeFileSync } from "node:fs"; import { generateOfflineBundleSigningKeyPair } from "./packages/delivery/src/offline-bundle"; writeFileSync("/tmp/offline-smoke-key.pem", generateOfflineBundleSigningKeyPair().privateKeyPem);'
+          SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
+            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch amd64 --synthetic-smoke --output-dir dist/smoke
+          SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
+            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch arm64 --synthetic-smoke --output-dir dist/smoke
 
   # Tier 2 & Tier 3: Full Dual-Arch Native Build (ubuntu-24.04 amd64 + ubuntu-24.04-arm arm64)
   # Triggered ONLY on official releases, offline-v* tags, or explicit workflow_dispatch
@@ -137,6 +141,9 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Ensure pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+
       - name: Resolve target release version and bundle kind
         id: meta
         run: |
@@ -156,9 +163,11 @@ jobs:
 
       - name: Install dependencies and build web-console + delivery
         run: |
-          sudo apt-get update && sudo apt-get install -y zstd podman
+          sudo apt-get update && sudo apt-get install -y zstd podman patch xz-utils
           bun install --frozen-lockfile
           bash scripts/prepare_management_api_dependencies.sh
+          go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           bun run --cwd packages/web-console build
 
       - name: Compile native Linux binaries & stage artifacts
@@ -167,8 +176,14 @@ jobs:
           BUN_TARGET: ${{ matrix.bun_target }}
           GOARCH: ${{ matrix.goarch }}
         run: |
+          set -euo pipefail
           STAGE_DIR="${{ github.workspace }}/dist/staged-${ARCH}"
           mkdir -p "$STAGE_DIR/core/bin" "$STAGE_DIR/core/images" "$STAGE_DIR/core/web-console"
+          case "$ARCH" in
+            amd64) RUST_TARGET="x86_64-unknown-linux-gnu" ;;
+            arm64) RUST_TARGET="aarch64-unknown-linux-gnu" ;;
+            *) echo "Unsupported matrix arch: $ARCH" >&2; exit 1 ;;
+          esac
 
           # 1. Web Console static bundle
           tar -cf "$STAGE_DIR/core/web-console/dist.tar" -C packages/web-console/build .
@@ -178,17 +193,79 @@ jobs:
           bun build packages/edge-runtime/src/server.ts --compile --target="$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-edge-runtime"
           bun build packages/pgredis-runtime/src/index.ts --compile --target="$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-pgredis-runtime"
 
-          # 3. Go native gateways
-          (cd crates/realtime-gateway 2>/dev/null || cd packages/realtime-gateway 2>/dev/null || true)
-          if [[ -f scripts/build_supacloud_postrust.sh ]]; then
-            OUT_DIR="$STAGE_DIR/core/bin" bash scripts/build_supacloud_postrust.sh || true
-          fi
+          # 3. Postrust pinned release build
+          OUT_DIR="$STAGE_DIR/core/bin" bash scripts/build_supacloud_postrust.sh
+
+          # 4. Go edge gateway
+          CADDY_OUT="$(mktemp -d)"
+          OUT_DIR="$CADDY_OUT" CADDY_BUILD_TARGETS="linux-${ARCH}" bash scripts/build_supacloud_caddy.sh
+          install -m 0755 "$CADDY_OUT/supacloud-caddy-linux-${ARCH}" "$STAGE_DIR/core/bin/supacloud-caddy"
+
+          # 5. Native Rust gateways
+          REALTIME_OUT="$(mktemp -d)"
+          OUT_DIR="$REALTIME_OUT" SUPACLOUD_REALTIME_GATEWAY_TARGET="$RUST_TARGET" \
+            SUPACLOUD_REALTIME_GATEWAY_OUTFILE=supacloud-realtime-gateway \
+            bash scripts/build_supacloud_realtime_gateway.sh
+          install -m 0755 "$REALTIME_OUT/supacloud-realtime-gateway" "$STAGE_DIR/core/bin/supacloud-realtime-gateway"
+
+          IMAGE_OUT="$(mktemp -d)"
+          OUT_DIR="$IMAGE_OUT" SUPACLOUD_IMAGE_TARGET="$RUST_TARGET" SUPACLOUD_IMAGE_OUTFILE=supacloud-image \
+            bash scripts/build_supacloud_image.sh
+          install -m 0755 "$IMAGE_OUT/supacloud-image" "$STAGE_DIR/core/bin/supacloud-image"
+
+          JIT_OUT="$(mktemp -d)"
+          OUT_DIR="$JIT_OUT" bash scripts/build_supacloud_jit_gateway.sh
+          install -m 0755 "$JIT_OUT/supacloud-jit-gateway" "$STAGE_DIR/core/bin/supacloud-jit-gateway"
+
+          # 6. Pinned GoTrue binary
+          GOTRUE_VERSION="v2.199.0"
+          source scripts/lib/gotrue_upgrade.sh
+          if [[ "$GOARCH" == "amd64" ]]; then GOTRUE_SHA256="$SUPACLOUD_GOTRUE_AMD64_SHA256"; else GOTRUE_SHA256="$SUPACLOUD_GOTRUE_ARM64_SHA256"; fi
+          GOTRUE_ARCHIVE="$(mktemp -d)"
+          GOTRUE_ASSET="auth-${GOTRUE_VERSION}-${GOARCH}.tar.xz"
+          curl -fsSL "https://github.com/supabase/auth/releases/download/${GOTRUE_VERSION}/${GOTRUE_ASSET}" -o "$GOTRUE_ARCHIVE/$GOTRUE_ASSET"
+          echo "${GOTRUE_SHA256}  $GOTRUE_ARCHIVE/$GOTRUE_ASSET" | sha256sum -c -
+          tar -xJf "$GOTRUE_ARCHIVE/$GOTRUE_ASSET" -C "$GOTRUE_ARCHIVE"
+          install -m 0755 "$GOTRUE_ARCHIVE/auth" "$STAGE_DIR/core/bin/gotrue"
+          test "$("$STAGE_DIR/core/bin/gotrue" version | head -n1)" = "$GOTRUE_VERSION"
+
+          # 7. Pinned VictoriaLogs binary with checksum verification
+          VICTORIALOGS_VERSION="v1.52.0"
+          VL_ARCHIVE="$(mktemp -d)"
+          VL_ASSET="victoria-logs-linux-${ARCH}-${VICTORIALOGS_VERSION}.tar.gz"
+          VL_BASE="https://github.com/VictoriaMetrics/VictoriaLogs/releases/download/${VICTORIALOGS_VERSION}"
+          curl -fsSL "$VL_BASE/$VL_ASSET" -o "$VL_ARCHIVE/$VL_ASSET"
+          curl -fsSL "$VL_BASE/${VL_ASSET%.tar.gz}_checksums.txt" -o "$VL_ARCHIVE/checksums.txt"
+          VL_SHA="$(awk -v file="$VL_ASSET" '$2 == file || $2 == "*" file { print $1; exit }' "$VL_ARCHIVE/checksums.txt")"
+          test -n "$VL_SHA"
+          echo "${VL_SHA}  $VL_ARCHIVE/$VL_ASSET" | sha256sum -c -
+          tar -xzf "$VL_ARCHIVE/$VL_ASSET" -C "$VL_ARCHIVE"
+          VL_MEMBER="$(find "$VL_ARCHIVE" -type f -name victoria-logs-prod -print -quit)"
+          test -n "$VL_MEMBER"
+          install -m 0755 "$VL_MEMBER" "$STAGE_DIR/core/bin/victoria-logs-prod"
+
+          # 8. PostgreSQL 19 offline OCI image archive
+          docker build -t localhost/supacloud-postgres:19 docker/self-host/postgres
+          docker save -o "$STAGE_DIR/core/images/supacloud-postgres-19.oci.tar" localhost/supacloud-postgres:19
+
+          for required in \
+            core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
+            core/bin/supacloud-caddy core/bin/supacloud-edge-runtime core/bin/supacloud-pgredis-runtime \
+            core/bin/supacloud-image core/bin/supacloud-jit-gateway core/bin/victoria-logs-prod \
+            core/web-console/dist.tar core/images/supacloud-postgres-19.oci.tar; do
+            test -s "$STAGE_DIR/$required" || { echo "Missing staged artifact: $required" >&2; exit 1; }
+          done
 
       - name: Assemble and sign offline bundle (.tar.zst + Ed25519 + SHA256SUMS)
         env:
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM }}
           SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM: ${{ secrets.SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM }}
         run: |
+          set -euo pipefail
+          if [[ -z "${SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM:-}" ]]; then
+            echo "SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM secret is required for offline release signing" >&2
+            exit 1
+          fi
           EXTRA_ARGS=()
           if [[ "${{ steps.meta.outputs.kind }}" == "addon" && -n "${{ inputs.addon_id }}" ]]; then
             EXTRA_ARGS+=(--addon-id "${{ inputs.addon_id }}")
@@ -201,7 +278,6 @@ jobs:
             --version "${{ steps.meta.outputs.version }}" \
             --arch "${{ matrix.arch }}" \
             --artifacts-dir "${{ github.workspace }}/dist/staged-${{ matrix.arch }}" \
-            --synthetic-smoke \
             --compression zstd \
             --output-dir "${{ github.workspace }}/release-offline-${{ matrix.arch }}" \
             "${EXTRA_ARGS[@]}"

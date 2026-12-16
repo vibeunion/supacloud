@@ -13,7 +13,18 @@ SC_OFFLINE_CENTER_ROOT="${SUPACLOUD_OFFLINE_ROOT:-/var/lib/supacloud/offline-cen
 SC_CONFIG_DIR="${SUPACLOUD_CONFIG_DIR:-/etc/supabase}"
 SC_LOCK_FILE="${SUPACLOUD_UPGRADE_LOCK_PATH:-/run/lock/supacloud-upgrade.lock}"
 SC_HOST_SOCKET="${SUPACLOUD_HOST_AGENT_SOCKET:-/run/supacloud/lifecycle.sock}"
+SC_SYSTEMD_DIR="${SUPACLOUD_SYSTEMD_DIR:-/etc/systemd/system}"
+SC_SERVICE_HEALTH_ATTEMPTS="${SUPACLOUD_SERVICE_HEALTH_ATTEMPTS:-10}"
+SC_MAX_ARCHIVE_MEMBERS="${SUPACLOUD_MAX_ARCHIVE_MEMBERS:-2000}"
+TRUSTED_PUBLIC_KEY_PEM="${SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM:-}"
 SC_ACTIVE_LOCK_DIR=""
+VERIFIED_BUNDLE_KIND=""
+VERIFIED_RELEASE_VERSION=""
+VERIFIED_ADDON_ID=""
+VERIFIED_TARGET_COMPONENT=""
+VERIFIED_REQUIRES_BACKUP="false"
+VERIFIED_COMPONENT_PATHS=""
+VERIFIED_ALL_ARM64_64K_SUPPORTED=""
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]}"
 while [[ -L "$SCRIPT_SOURCE" ]]; do
@@ -300,9 +311,57 @@ detect_selinux_mode() {
   fi
 }
 
+validate_tar_archive() {
+  local archive="$1"
+  local list_output="" verbose_output=""
+  if [[ "$archive" == *.tar.zst ]]; then
+    list_output="$(tar --zstd -tf "$archive")" || { log_error "Unreadable tar.zst archive: $archive"; exit 1; }
+    verbose_output="$(tar --zstd -tvf "$archive")" || { log_error "Unreadable tar.zst archive: $archive"; exit 1; }
+  elif [[ "$archive" == *.tar.gz || "$archive" == *.tgz ]]; then
+    list_output="$(tar -tzf "$archive")" || { log_error "Unreadable tar.gz archive: $archive"; exit 1; }
+    verbose_output="$(tar -tvzf "$archive")" || { log_error "Unreadable tar.gz archive: $archive"; exit 1; }
+  else
+    log_error "Unsupported archive format: $archive (expected .tar.zst or .tar.gz)"
+    exit 1
+  fi
+
+  local count=0 line rel
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    count=$((count + 1))
+    if (( count > SC_MAX_ARCHIVE_MEMBERS )); then
+      log_error "Archive exceeds maximum member count (${SC_MAX_ARCHIVE_MEMBERS}): $archive"
+      exit 1
+    fi
+    [[ "$line" != /* ]] || { log_error "Archive contains absolute path: $line"; exit 1; }
+    [[ "$line" != *\\* ]] || { log_error "Archive contains backslash path: $line"; exit 1; }
+    rel="${line#./}"
+    case "/$rel/" in
+      *"/../"*) log_error "Archive contains path traversal: $line"; exit 1 ;;
+    esac
+  done <<<"$list_output"
+
+  local verbose_count=0 first
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    verbose_count=$((verbose_count + 1))
+    first="${line:0:1}"
+    if [[ "$first" != "-" && "$first" != "d" ]]; then
+      log_error "Archive contains non-regular or link member: $line"
+      exit 1
+    fi
+  done <<<"$verbose_output"
+
+  if [[ "$count" -eq 0 || "$count" -ne "$verbose_count" ]]; then
+    log_error "Archive member inventory is empty or inconsistent: $archive"
+    exit 1
+  fi
+}
+
 extract_tar_archive() {
   local archive="$1"
   local dest="$2"
+  validate_tar_archive "$archive"
   mkdir -p "$dest"
   if [[ "$archive" == *.tar.zst ]]; then
     tar --zstd --no-same-owner -xf "$archive" -C "$dest"
@@ -316,22 +375,290 @@ extract_tar_archive() {
 
 verify_bundle_directory() {
   local dir="$1"
-  if [[ ! -f "$dir/SUPACLOUD-OFFLINE-BUNDLE.json" ]]; then
-    log_error "Missing SUPACLOUD-OFFLINE-BUNDLE.json in $dir"
-    exit 1
-  fi
-  if [[ ! -f "$dir/SUPACLOUD-OFFLINE-BUNDLE.sig" ]]; then
-    log_error "Missing SUPACLOUD-OFFLINE-BUNDLE.sig in $dir"
-    exit 1
-  fi
-  if [[ -f "$dir/SHA256SUMS" ]]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      (cd "$dir" && sha256sum -c SHA256SUMS >/dev/null)
-    elif command -v shasum >/dev/null 2>&1; then
-      (cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null)
+  local required_file
+  for required_file in SUPACLOUD-OFFLINE-BUNDLE.json SUPACLOUD-OFFLINE-BUNDLE.sig SHA256SUMS; do
+    if [[ ! -f "$dir/$required_file" || -L "$dir/$required_file" ]]; then
+      log_error "Missing or unsafe required bundle file: $required_file"
+      exit 1
     fi
-    log_info "Verified SHA256SUMS integrity in $dir"
+  done
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    log_error "python3 is required to validate the offline bundle manifest and Ed25519 signature"
+    exit 1
   fi
+  if [[ -z "$TRUSTED_PUBLIC_KEY_PEM" ]]; then
+    log_error "SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM is required to verify offline bundle signatures"
+    exit 1
+  fi
+
+  local manifest_meta=""
+  manifest_meta="$(OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$TRUSTED_PUBLIC_KEY_PEM" python3 - "$dir" <<'PY'
+import base64
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+manifest_path = root / "SUPACLOUD-OFFLINE-BUNDLE.json"
+sig_path = root / "SUPACLOUD-OFFLINE-BUNDLE.sig"
+
+def fail(message):
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+
+def load_pem_public_key(pem):
+    lines = [line.strip() for line in pem.strip().splitlines() if line.strip()]
+    if not lines or lines[0] != "-----BEGIN PUBLIC KEY-----" or lines[-1] != "-----END PUBLIC KEY-----":
+        fail("Trusted public key must be an SPKI PEM PUBLIC KEY block")
+    try:
+        der = base64.b64decode("".join(lines[1:-1]), validate=True)
+    except Exception as exc:
+        fail(f"Invalid trusted public key base64: {exc}")
+    if len(der) != 44 or der[:12] != bytes.fromhex("302a300506032b6570032100"):
+        fail("Trusted public key is not an Ed25519 SPKI key")
+    return der[12:]
+
+P = 2 ** 255 - 19
+L = 2 ** 252 + 27742317777372353535851937790883648493
+D = (-121665 * pow(121666, P - 2, P)) % P
+I = pow(2, (P - 1) // 4, P)
+
+def xrecover(y):
+    xx = (y * y - 1) * pow(D * y * y + 1, P - 2, P) % P
+    x = pow(xx, (P + 3) // 8, P)
+    if (x * x - xx) % P != 0:
+        x = (x * I) % P
+    if (x * x - xx) % P != 0:
+        fail("Invalid Ed25519 public key point")
+    if x % 2 != 0:
+        x = P - x
+    return x
+
+By = 4 * pow(5, P - 2, P) % P
+Bx = xrecover(By)
+B = (Bx % P, By % P)
+
+def edwards_add(P1, P2):
+    x1, y1 = P1
+    x2, y2 = P2
+    denom = (D * x1 * x2 * y1 * y2) % P
+    x3 = (x1 * y2 + x2 * y1) * pow(1 + denom, P - 2, P) % P
+    y3 = (y1 * y2 + x1 * x2) * pow(1 - denom, P - 2, P) % P
+    return x3, y3
+
+def scalarmult(P1, e):
+    if e == 0:
+        return (0, 1)
+    Q = scalarmult(P1, e // 2)
+    Q = edwards_add(Q, Q)
+    if e & 1:
+        Q = edwards_add(Q, P1)
+    return Q
+
+def decode_point(raw):
+    if len(raw) != 32:
+        fail("Invalid Ed25519 point length")
+    y = int.from_bytes(raw, "little") & ((1 << 255) - 1)
+    sign = raw[31] >> 7
+    if y >= P:
+        fail("Invalid Ed25519 point encoding")
+    x = xrecover(y)
+    if x & 1 != sign:
+        x = P - x
+    return x, y
+
+def verify_ed25519(public_key, message, signature):
+    if len(public_key) != 32 or len(signature) != 64:
+        return False
+    try:
+        R = decode_point(signature[:32])
+        A = decode_point(public_key)
+    except SystemExit:
+        return False
+    S = int.from_bytes(signature[32:], "little")
+    if S >= L:
+        return False
+    h = int.from_bytes(hashlib.sha512(signature[:32] + public_key + message).digest(), "little") % L
+    return scalarmult(B, S) == edwards_add(R, scalarmult(A, h))
+
+semver_re = re.compile(r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:[+-][A-Za-z0-9._-]+)?$")
+safe_id_re = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+relative_re = re.compile(r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[A-Za-z0-9._/-]{1,256}$")
+sha256_re = re.compile(r"^[a-f0-9]{64}$")
+commit_re = re.compile(r"^[a-f0-9]{40}$")
+glibc_re = re.compile(r"^\d+\.\d+$")
+
+def require(condition, message):
+    if not condition:
+        fail(message)
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def allowed_bundle_files(manifest):
+    allowed = {
+        "SUPACLOUD-OFFLINE-BUNDLE.json",
+        "SUPACLOUD-OFFLINE-BUNDLE.sig",
+        "SHA256SUMS",
+    }
+    allowed.update(component["relative_path"] for component in manifest["components"])
+    if manifest["bundle_kind"] == "core":
+        allowed.update({
+            "install.sh",
+            "bin/supacloudctl",
+            "addons/README.txt",
+            "supacloud.install.example.yaml",
+            "systemd/supacloud-postgres.service",
+            "systemd/supacloud.service",
+            "systemd/supacloud-postrust.service",
+            "systemd/external/supacloud.service",
+            "systemd/external/supacloud-postrust.service",
+        })
+    return allowed
+
+def validate_manifest(obj):
+    require(isinstance(obj, dict), "Manifest must be a JSON object")
+    required = {
+        "schema", "bundle_id", "bundle_kind", "release_version", "architecture",
+        "built_at", "source_commit", "min_glibc_version", "supported_distro_families",
+        "total_unpacked_bytes", "components",
+    }
+    optional = {"addon_id", "target_component", "min_compatible_release"}
+    require(required.issubset(obj.keys()), "Manifest is missing required fields")
+    require(set(obj.keys()).issubset(required | optional), "Manifest contains unexpected fields")
+    require(obj["schema"] == "supacloud.offline-bundle-manifest.v1", "Unsupported manifest schema")
+    require(isinstance(obj["bundle_id"], str) and safe_id_re.match(obj["bundle_id"]), "Invalid bundle_id")
+    require(obj["bundle_kind"] in ("core", "addon", "patch"), "Invalid bundle_kind")
+    require(isinstance(obj["release_version"], str) and semver_re.match(obj["release_version"]), "Invalid release_version")
+    require(obj["architecture"] in ("amd64", "arm64"), "Invalid architecture")
+    require(isinstance(obj["built_at"], str) and 20 <= len(obj["built_at"]) <= 40, "Invalid built_at")
+    require(isinstance(obj["source_commit"], str) and commit_re.match(obj["source_commit"]), "Invalid source_commit")
+    require(isinstance(obj["min_glibc_version"], str) and glibc_re.match(obj["min_glibc_version"]), "Invalid min_glibc_version")
+    families = obj["supported_distro_families"]
+    allowed_families = {"debian", "ubuntu", "rhel", "openeuler", "anolis", "opencloudos"}
+    require(isinstance(families, list) and 1 <= len(families) <= 6 and all(f in allowed_families for f in families), "Invalid supported_distro_families")
+    require(isinstance(obj["total_unpacked_bytes"], int) and not isinstance(obj["total_unpacked_bytes"], bool) and obj["total_unpacked_bytes"] >= 1, "Invalid total_unpacked_bytes")
+    components = obj["components"]
+    require(isinstance(components, list) and 1 <= len(components) <= 32, "Invalid components list")
+    comp_required = {"id", "version", "category", "delivery_kind", "upgrade_class", "relative_path", "sha256", "size_bytes", "requires_db_backup", "supports_arm64_64k_page"}
+    comp_optional = {"patch_stamp", "health_endpoint", "systemd_unit"}
+    delivery_kinds = {"oci-image-archive", "native-binary", "static-web-archive", "systemd-template", "addon-archive", "repo-archive"}
+    ids = set()
+    total = 0
+    for comp in components:
+        require(isinstance(comp, dict), "Component entries must be objects")
+        require(comp_required.issubset(comp.keys()), "Component is missing required fields")
+        require(set(comp.keys()).issubset(comp_required | comp_optional), "Component contains unexpected fields")
+        require(isinstance(comp["id"], str) and safe_id_re.match(comp["id"]), "Invalid component id")
+        require(comp["id"] not in ids, f"Duplicate component id: {comp['id']}")
+        ids.add(comp["id"])
+        require(isinstance(comp["version"], str) and semver_re.match(comp["version"]), "Invalid component version")
+        require(comp["category"] in ("core", "addon"), "Invalid component category")
+        require(comp["delivery_kind"] in delivery_kinds, "Invalid component delivery_kind")
+        require(comp["upgrade_class"] in ("class-a", "class-b", "class-c"), "Invalid component upgrade_class")
+        require(isinstance(comp["relative_path"], str) and relative_re.match(comp["relative_path"]), "Invalid component relative_path")
+        require(isinstance(comp["sha256"], str) and sha256_re.match(comp["sha256"]), "Invalid component sha256")
+        require(isinstance(comp["size_bytes"], int) and not isinstance(comp["size_bytes"], bool) and comp["size_bytes"] >= 1, "Invalid component size_bytes")
+        require(isinstance(comp["requires_db_backup"], bool), "Invalid component requires_db_backup")
+        require(isinstance(comp["supports_arm64_64k_page"], bool), "Invalid component supports_arm64_64k_page")
+        if comp["upgrade_class"] == "class-b":
+            require(comp["requires_db_backup"], "Class-B component must require database backup")
+        total += comp["size_bytes"]
+    require(total == obj["total_unpacked_bytes"], "total_unpacked_bytes must equal sum of component sizes")
+    if obj["bundle_kind"] == "core":
+        needed = {"postgres", "postrust", "gotrue", "realtime-gateway", "caddy", "management-api", "edge-runtime", "pgredis-runtime", "image-gateway", "jit-gateway", "victoria-logs", "web-console"}
+        require(needed.issubset(ids), "Core manifest is missing required components")
+    if "addon_id" in obj:
+        require(isinstance(obj["addon_id"], str) and safe_id_re.match(obj["addon_id"]), "Invalid addon_id")
+    if "target_component" in obj:
+        require(isinstance(obj["target_component"], str) and safe_id_re.match(obj["target_component"]), "Invalid target_component")
+    if "min_compatible_release" in obj:
+        require(isinstance(obj["min_compatible_release"], str) and semver_re.match(obj["min_compatible_release"]), "Invalid min_compatible_release")
+    require(len(obj["built_at"]) >= 20 and obj["built_at"].endswith("Z"), "Invalid built_at timestamp")
+    require(obj["bundle_kind"] != "addon" or "addon_id" in obj, "Addon bundle requires addon_id")
+    if obj["bundle_kind"] == "patch":
+        require("target_component" in obj and len(components) == 1 and components[0]["id"] == obj["target_component"], "Patch bundle must contain exactly one matching target_component")
+    return obj
+
+try:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = validate_manifest(manifest)
+    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    signature_text = sig_path.read_text(encoding="utf-8").strip()
+    require(bool(signature_text) and re.fullmatch(r"[A-Za-z0-9+/=]+", signature_text), "Invalid signature encoding")
+    signature = base64.b64decode(signature_text, validate=True)
+    require(len(signature) == 64, "Invalid Ed25519 signature length")
+    public_key = load_pem_public_key(os.environ.get("OFFLINE_TRUSTED_PUBLIC_KEY_PEM", ""))
+    require(verify_ed25519(public_key, canonical, signature), "Ed25519 signature verification failed")
+
+    allowed_files = allowed_bundle_files(manifest)
+    for entry in root.rglob("*"):
+        if entry.is_symlink():
+            fail(f"Bundle contains a symbolic link: {entry.relative_to(root).as_posix()}")
+        if entry.is_dir():
+            continue
+        relative = entry.relative_to(root).as_posix()
+        require(relative in allowed_files, f"Bundle contains an unexpected member: {relative}")
+    for relative in allowed_files:
+        candidate = root / relative
+        require(candidate.is_file() and not candidate.is_symlink(), f"Bundle is missing required file: {relative}")
+
+    checksum_path = root / "SHA256SUMS"
+    checksum_entries = {}
+    for raw_line in checksum_path.read_text(encoding="utf-8").splitlines():
+        if not raw_line:
+            continue
+        match = re.fullmatch(r"([a-f0-9]{64}) [ *](.+)", raw_line)
+        require(match is not None, "Invalid SHA256SUMS entry")
+        relative = match.group(2)
+        require(relative in allowed_files and relative != "SHA256SUMS", f"SHA256SUMS contains unsafe or unexpected path: {relative}")
+        require(relative not in checksum_entries, f"SHA256SUMS contains duplicate path: {relative}")
+        checksum_entries[relative] = match.group(1)
+    expected_entries = allowed_files - {"SHA256SUMS"}
+    require(set(checksum_entries) == expected_entries, "SHA256SUMS inventory does not match signed bundle contents")
+    for relative, expected_digest in checksum_entries.items():
+        actual_digest = file_sha256(root / relative)
+        require(actual_digest == expected_digest, f"SHA256SUMS mismatch for {relative}")
+    for component in manifest["components"]:
+        relative = component["relative_path"]
+        require(checksum_entries.get(relative) == component["sha256"], f"Component digest does not match signed manifest: {relative}")
+        require((root / relative).stat().st_size == component["size_bytes"], f"Component size does not match signed manifest: {relative}")
+except Exception as exc:
+    if isinstance(exc, SystemExit):
+        raise
+    fail(f"Offline bundle verification failed: {exc}")
+
+requires_backup = "true" if any(c.get("requires_db_backup") for c in manifest["components"]) else "false"
+all_64k_supported = "true" if all(c.get("supports_arm64_64k_page") for c in manifest["components"]) else "false"
+component_paths = ";".join(c["relative_path"] for c in manifest["components"])
+print("\t".join([
+    manifest["bundle_kind"],
+    manifest["release_version"],
+    manifest.get("addon_id", ""),
+    manifest.get("target_component", ""),
+    requires_backup,
+    component_paths,
+    all_64k_supported,
+]))
+PY
+)" || { log_error "Offline bundle manifest validation or Ed25519 signature verification failed in $dir"; exit 1; }
+  IFS=$'\t' read -r VERIFIED_BUNDLE_KIND VERIFIED_RELEASE_VERSION VERIFIED_ADDON_ID VERIFIED_TARGET_COMPONENT VERIFIED_REQUIRES_BACKUP VERIFIED_COMPONENT_PATHS VERIFIED_ALL_ARM64_64K_SUPPORTED <<<"$manifest_meta"
+  local host_arch host_page_size
+  host_arch="$(detect_arch)"
+  host_page_size="$(getconf PAGESIZE 2>/dev/null || echo 4096)"
+  if [[ "$host_arch" == "arm64" && "$host_page_size" == "65536" && "$VERIFIED_ALL_ARM64_64K_SUPPORTED" != "true" ]]; then
+    log_error "Bundle contains components not verified for ARM64 64KB kernel page hosts; rebuild with --arm64-64k-page-verified after real validation"
+    exit 1
+  fi
+  log_info "Verified Ed25519 signature, manifest schema, component digests, archive whitelist, and SHA256SUMS in $dir"
 }
 
 atomic_switch_symlink() {
@@ -354,6 +681,196 @@ apply_selinux_relabel_if_needed() {
       log_info "SELinux is $selinux_mode (kept enabled); running restorecon on $target_dir"
       restorecon -Rv "$target_dir" >/dev/null 2>&1 || true
     fi
+  fi
+}
+
+detect_runtime_executable() {
+  if command -v podman >/dev/null 2>&1; then
+    command -v podman
+  elif command -v docker >/dev/null 2>&1; then
+    command -v docker
+  elif [[ -x "$SC_RELEASES_ROOT/current/bin/podman" ]]; then
+    printf '%s' "$SC_RELEASES_ROOT/current/bin/podman"
+  else
+    return 1
+  fi
+}
+
+load_release_oci_images() {
+  local release_dir="$1"
+  local image_dir="$release_dir/core/images"
+  [[ -d "$image_dir" ]] || return 0
+  local images=()
+  shopt -s nullglob
+  for img in "$image_dir"/*.oci.tar "$image_dir"/*.tar; do
+    [[ -f "$img" ]] && images+=("$img")
+  done
+  shopt -u nullglob
+  if (( ${#images[@]} == 0 )); then
+    return 0
+  fi
+  local runtime
+  runtime="$(detect_runtime_executable)" || {
+    log_error "No Podman/Docker runtime is available to load bundled OCI images"
+    return 1
+  }
+  local img
+  for img in "${images[@]}"; do
+    log_info "Loading bundled OCI image $(basename "$img") via $runtime"
+    "$runtime" load -i "$img" >/dev/null || {
+      log_error "Failed to load bundled OCI image: $img"
+      return 1
+    }
+  done
+}
+
+install_release_systemd_units() {
+  local release_dir="$1"
+  local units_dir="$release_dir/systemd"
+  [[ -d "$units_dir" ]] || return 0
+  if [[ ! -d "$SC_SYSTEMD_DIR" ]]; then
+    if [[ -w "$(dirname "$SC_SYSTEMD_DIR")" ]]; then
+      mkdir -p "$SC_SYSTEMD_DIR"
+    else
+      sudo mkdir -p "$SC_SYSTEMD_DIR"
+    fi
+  fi
+  local unit_src unit_name
+  shopt -s nullglob
+  for unit_src in "$units_dir"/*.service; do
+    unit_name="$(basename "$unit_src")"
+    [[ "$unit_name" =~ ^[a-z0-9][a-z0-9._@-]*\.service$ ]] || {
+      log_error "Invalid systemd unit name in bundle: $unit_name"
+      shopt -u nullglob
+      return 1
+    }
+    if [[ -w "$SC_SYSTEMD_DIR" ]]; then
+      install -m 0644 "$unit_src" "$SC_SYSTEMD_DIR/$unit_name" || { shopt -u nullglob; return 1; }
+    else
+      sudo install -m 0644 "$unit_src" "$SC_SYSTEMD_DIR/$unit_name" || { shopt -u nullglob; return 1; }
+    fi
+  done
+  shopt -u nullglob
+}
+
+unit_names_for_release() {
+  local release_dir="$1"
+  local units_dir="$release_dir/systemd"
+  local unit_src unit_name
+  if [[ -d "$units_dir" ]]; then
+    shopt -s nullglob
+    for unit_src in "$units_dir"/*.service; do
+      basename "$unit_src"
+    done
+    shopt -u nullglob
+  fi
+  if [[ "$VERIFIED_BUNDLE_KIND" == "patch" && -n "$VERIFIED_TARGET_COMPONENT" ]]; then
+    case "$VERIFIED_TARGET_COMPONENT" in
+      postgres) printf '%s\n' supacloud-postgres.service ;;
+      postrust) printf '%s\n' supacloud-postrust.service ;;
+      gotrue) printf '%s\n' supacloud-gotrue.service ;;
+      realtime-gateway) printf '%s\n' supacloud-realtime-gateway.service ;;
+      caddy) printf '%s\n' supacloud-caddy.service ;;
+      management-api) printf '%s\n' supacloud.service ;;
+      edge-runtime) printf '%s\n' supacloud-edge-runtime.service ;;
+      pgredis-runtime) printf '%s\n' supacloud-pgredis-runtime.service ;;
+      image-gateway) printf '%s\n' supacloud-image.service ;;
+      jit-gateway) printf '%s\n' supacloud-jit-gateway.service ;;
+      victoria-logs) printf '%s\n' supacloud-victorialogs.service ;;
+      web-console) printf '%s\n' supacloud.service ;;
+    esac
+  fi
+}
+
+activate_release_runtime() {
+  local release_dir="$1"
+  local db_mode
+  db_mode="$(current_database_mode)"
+  install_release_systemd_units "$release_dir" || return 1
+  if [[ "$db_mode" == "external" ]]; then
+    log_info "External database mode active: skipping bundled OCI image loading."
+  else
+    load_release_oci_images "$release_dir" || return 1
+  fi
+
+  local units=()
+  local unit
+  while IFS= read -r unit; do
+    [[ -n "$unit" ]] && units+=("$unit")
+  done < <(unit_names_for_release "$release_dir")
+
+  if (( ${#units[@]} > 0 )); then
+    command -v systemctl >/dev/null 2>&1 || {
+      log_error "systemctl is required to activate and health-check release services"
+      return 1
+    }
+    systemctl daemon-reload || { log_error "systemctl daemon-reload failed"; return 1; }
+    for unit in "${units[@]}"; do
+      systemctl enable "$unit" >/dev/null 2>&1 || { log_error "Failed to enable $unit"; return 1; }
+      if ! systemctl restart "$unit"; then
+        log_error "Failed to restart $unit"
+        return 1
+      fi
+    done
+    for unit in "${units[@]}"; do
+      local attempt=1 active=0
+      while (( attempt <= SC_SERVICE_HEALTH_ATTEMPTS )); do
+        if systemctl is-active --quiet "$unit"; then
+          active=1
+          break
+        fi
+        sleep 1
+        attempt=$((attempt + 1))
+      done
+      if (( active == 0 )); then
+        log_error "Service $unit did not become healthy after activation"
+        return 1
+      fi
+    done
+  fi
+}
+
+switch_release_with_activation() {
+  local target_dir="$1"
+  local previous_target="$2"
+  configure_release_systemd_for_db_mode "$target_dir" "$(current_database_mode)" || return 1
+  atomic_switch_symlink "$target_dir" "$SC_RELEASES_ROOT/current"
+  apply_selinux_relabel_if_needed "$SC_RELEASES_ROOT"
+  if ! activate_release_runtime "$target_dir"; then
+    log_error "Release activation failed; restoring previous runtime state"
+    if [[ -n "$previous_target" && -d "$previous_target" ]]; then
+      atomic_switch_symlink "$previous_target" "$SC_RELEASES_ROOT/current"
+      activate_release_runtime "$previous_target" || log_error "Previous release runtime reactivation failed"
+    else
+      rm -f "$SC_RELEASES_ROOT/current"
+    fi
+    return 1
+  fi
+}
+
+addon_unit_name() {
+  case "$1" in
+    addon-doc-media) printf '%s' "supacloud-image.service" ;;
+    addon-storage) printf '%s' "juicefs-s3.service" ;;
+    addon-pipelines-realtime-elixir) printf '%s' "supacloud-realtime.service" ;;
+    addon-runtime-podman) printf '%s' "podman.service" ;;
+    addon-pigsty-ha) printf '%s' "patroni.service" ;;
+    *) return 1 ;;
+  esac
+}
+
+control_addon_service() {
+  local addon_id="$1"
+  local action="$2"
+  [[ "$addon_id" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || { log_error "Invalid addon id: $addon_id"; return 1; }
+  local unit
+  unit="$(addon_unit_name "$addon_id")" || { log_error "Unsupported optional addon: $addon_id"; return 1; }
+  command -v systemctl >/dev/null 2>&1 || { log_error "systemctl is required to ${action} addon '$addon_id'"; return 1; }
+  if [[ "$action" == "enable" ]]; then
+    systemctl enable --now "$unit" || { log_error "Failed to enable and start $unit"; return 1; }
+    systemctl is-active --quiet "$unit" || { log_error "Addon service $unit is not active after enable"; return 1; }
+  else
+    systemctl disable --now "$unit" || { log_error "Failed to disable and stop $unit"; return 1; }
   fi
 }
 
@@ -383,6 +900,14 @@ configure_release_systemd_for_db_mode() {
   fi
 }
 
+current_database_mode() {
+  if [[ "$(read_install_env_key "$SC_CONFIG_DIR/install.env" "SUPACLOUD_DEPLOYMENT_PROFILE")" == "external" ]]; then
+    printf 'external'
+  else
+    printf 'bundled'
+  fi
+}
+
 cmd_preflight() {
   local db_mode="bundled"
   while [[ $# -gt 0 ]]; do
@@ -392,7 +917,7 @@ cmd_preflight() {
     esac
   done
 
-  local os_info family distro_id version_id pretty arch page_size selinux rt_info rt_kind rt_ver
+  local os_info family distro_id version_id pretty arch page_size selinux rt_info rt_kind rt_ver major
   os_info="$(detect_os_family)"
   IFS='|' read -r family distro_id version_id pretty <<<"$os_info"
   arch="$(detect_arch)"
@@ -417,14 +942,30 @@ cmd_preflight() {
     log_error "Unsupported CPU architecture '$arch'. Supported: amd64 (x86_64), arm64 (aarch64)."
     failed=1
   fi
+  major="${version_id%%.*}"
+  if [[ "$major" =~ ^[0-9]+$ ]]; then
+    case "$family" in
+      debian) (( major >= 11 )) || { log_error "Debian ${version_id} is below minimum supported baseline Debian 11."; failed=1; } ;;
+      ubuntu) (( major >= 20 )) || { log_error "Ubuntu ${version_id} is below minimum supported baseline Ubuntu 20.04."; failed=1; } ;;
+      rhel) (( major >= 8 )) || { log_error "RHEL-family ${version_id} is below minimum supported baseline EL8."; failed=1; } ;;
+      openeuler) (( major >= 22 )) || { log_error "openEuler ${version_id} is below minimum supported baseline 22.03 LTS."; failed=1; } ;;
+      anolis) (( major >= 8 )) || { log_error "Anolis OS ${version_id} is below minimum supported baseline Anolis OS 8."; failed=1; } ;;
+      opencloudos) (( major >= 8 )) || { log_error "OpenCloudOS ${version_id} is below minimum supported baseline OpenCloudOS 8."; failed=1; } ;;
+    esac
+  fi
+  case "$page_size" in
+    4096|16384|65536) ;;
+    *) log_error "Unsupported kernel memory page size: ${page_size} bytes."; failed=1 ;;
+  esac
   if [[ "$arch" == "arm64" && "$page_size" == "65536" ]]; then
-    log_warn "ARM64 64KB kernel page size detected (Kunpeng/Phytium); enforcing 64KB-aligned runtime profile."
+    log_warn "ARM64 64KB kernel page size detected (Kunpeng/Phytium); bundle preflight requires components declaring 64KB support."
   fi
   if [[ "$rt_kind" == "missing" ]]; then
     if [[ "$db_mode" == "external" ]]; then
       log_info "No Podman/Docker on host (allowed in external database mode; local supacloud-postgres.service is skipped)."
     else
-      log_warn "No Podman/Docker detected on host; place addon-runtime-podman in addons/ before full bundled PostgreSQL container boot."
+      log_error "No Podman/Docker detected on host and addon-runtime-podman is not present in addons/."
+      failed=1
     fi
   fi
 
@@ -537,6 +1078,11 @@ cmd_install() {
   fi
 
   cmd_preflight --db-mode "$db_mode"
+  verify_bundle_directory "$BUNDLE_ROOT"
+  if [[ "$VERIFIED_BUNDLE_KIND" != "core" ]]; then
+    log_error "Offline install requires a core bundle, got '${VERIFIED_BUNDLE_KIND}'"
+    exit 1
+  fi
 
   if [[ "$use_ui" -eq 1 ]]; then
     local supacloud_bin="$BUNDLE_ROOT/core/bin/supacloud"
@@ -551,9 +1097,7 @@ cmd_install() {
     fi
   fi
 
-  verify_bundle_directory "$BUNDLE_ROOT"
-
-  # Persist database mode atomically into 0600 install.env
+  # Persist database mode atomically into 0600 install.env before activation.
   if [[ "$db_mode" == "external" ]]; then
     upsert_install_env_kv "$config_path" "SUPACLOUD_DEPLOYMENT_PROFILE" "external"
     upsert_install_env_kv "$config_path" "SUPACLOUD_DATABASE_URL" "$database_url"
@@ -571,19 +1115,27 @@ cmd_install() {
     log_info "Configured default bundled PostgreSQL deployment profile in $config_path"
   fi
 
-  local version
-  version="$(grep -Eo '"release_version"[[:space:]]*:[[:space:]]*"[^"]+"' "$BUNDLE_ROOT/SUPACLOUD-OFFLINE-BUNDLE.json" | head -n1 | cut -d'"' -f4)"
-  [[ -z "$version" ]] && version="0.0.0"
-
+  local version="$VERIFIED_RELEASE_VERSION"
   local release_dir="$SC_RELEASES_ROOT/releases/v${version}"
-  log_info "Staging offline release v${version} into $release_dir ..."
-  mkdir -p "$release_dir"
-  cp -a "$BUNDLE_ROOT/." "$release_dir/"
-  printf '%s\n' "$version" > "$release_dir/VERSION"
-  configure_release_systemd_for_db_mode "$release_dir" "$db_mode"
+  local staging_dir="$SC_RELEASES_ROOT/releases/.staging-v${version}-$$"
+  local previous_target=""
+  if [[ -L "$SC_RELEASES_ROOT/current" ]]; then
+    previous_target="$(readlink "$SC_RELEASES_ROOT/current" || true)"
+  fi
 
-  atomic_switch_symlink "$release_dir" "$SC_RELEASES_ROOT/current"
-  apply_selinux_relabel_if_needed "$SC_RELEASES_ROOT"
+  log_info "Staging offline release v${version} into $release_dir ..."
+  mkdir -p "$SC_RELEASES_ROOT/releases"
+  rm -rf "$staging_dir"
+  mkdir -p "$staging_dir"
+  cp -a "$BUNDLE_ROOT/." "$staging_dir/"
+  printf '%s\n' "$version" > "$staging_dir/VERSION"
+  rm -rf "$release_dir"
+  mv "$staging_dir" "$release_dir"
+
+  if ! switch_release_with_activation "$release_dir" "$previous_target"; then
+    rm -rf "$release_dir"
+    exit 1
+  fi
 
   if [[ -w /usr/local/bin ]]; then
     ln -sfn "$SC_RELEASES_ROOT/current/bin/supacloudctl" /usr/local/bin/supacloudctl
@@ -624,9 +1176,11 @@ cmd_addon() {
       trap 'rm -rf "$tmp_dir"' RETURN
       extract_tar_archive "$pkg" "$tmp_dir"
       verify_bundle_directory "$tmp_dir"
-      local addon_id
-      addon_id="$(grep -Eo '"addon_id"[[:space:]]*:[[:space:]]*"[^"]+"' "$tmp_dir/SUPACLOUD-OFFLINE-BUNDLE.json" | head -n1 | cut -d'"' -f4)"
-      [[ -z "$addon_id" ]] && addon_id="$(basename "$pkg" | sed -E 's/\.(tar\.zst|tar\.gz)$//')"
+      if [[ "$VERIFIED_BUNDLE_KIND" != "addon" || -z "$VERIFIED_ADDON_ID" ]]; then
+        log_error "Addon install requires an addon bundle with a valid addon_id"
+        exit 1
+      fi
+      local addon_id="$VERIFIED_ADDON_ID"
       local dest="$SC_OFFLINE_CENTER_ROOT/addons-installed/$addon_id"
       rm -rf "$dest"
       mkdir -p "$dest"
@@ -636,9 +1190,10 @@ cmd_addon() {
     enable|disable)
       local addon_id="${1:-}"
       [[ -z "$addon_id" ]] && { log_error "Usage: sc addon $sub <addon-id>"; exit 1; }
+      control_addon_service "$addon_id" "$sub" || exit 1
       mkdir -p "$SC_OFFLINE_CENTER_ROOT/state"
       printf '{"%s": %s}\n' "$addon_id" "$([[ "$sub" == "enable" ]] && echo true || echo false)" > "$SC_OFFLINE_CENTER_ROOT/state/${addon_id}.state.json"
-      log_info "Optional add-on '$addon_id' marked as ${sub}d."
+      log_info "Optional add-on '$addon_id' ${sub}d with active service control."
       ;;
     *)
       log_error "Unknown addon subcommand: $sub"
@@ -663,10 +1218,8 @@ cmd_upgrade() {
     exit 1
   fi
 
-  local active_db_mode="bundled"
-  if [[ "$(read_install_env_key "$SC_CONFIG_DIR/install.env" "SUPACLOUD_DEPLOYMENT_PROFILE")" == "external" ]]; then
-    active_db_mode="external"
-  fi
+  local active_db_mode
+  active_db_mode="$(current_database_mode)"
   cmd_preflight --db-mode "$active_db_mode"
 
   mkdir -p "$(dirname "$SC_LOCK_FILE")" "$SC_OFFLINE_CENTER_ROOT/backups" "$SC_RELEASES_ROOT/releases"
@@ -683,20 +1236,48 @@ cmd_upgrade() {
   extract_tar_archive "$bundle_path" "$stage_dir"
   verify_bundle_directory "$stage_dir"
 
-  local bundle_kind version
-  bundle_kind="$(grep -Eo '"bundle_kind"[[:space:]]*:[[:space:]]*"[^"]+"' "$stage_dir/SUPACLOUD-OFFLINE-BUNDLE.json" | head -n1 | cut -d'"' -f4)"
-  version="$(grep -Eo '"release_version"[[:space:]]*:[[:space:]]*"[^"]+"' "$stage_dir/SUPACLOUD-OFFLINE-BUNDLE.json" | head -n1 | cut -d'"' -f4)"
+  local bundle_kind="$VERIFIED_BUNDLE_KIND"
+  local version="$VERIFIED_RELEASE_VERSION"
 
-  if grep -q '"requires_db_backup"[[:space:]]*:[[:space:]]*true' "$stage_dir/SUPACLOUD-OFFLINE-BUNDLE.json"; then
+  if [[ "$VERIFIED_REQUIRES_BACKUP" == "true" ]]; then
     local snap_dir="$SC_OFFLINE_CENTER_ROOT/backups/$(date +%Y%m%d%H%M%S)-v${version}"
-    log_info "Class-B migration components detected; recording pre-upgrade backup receipt at $snap_dir"
+    log_info "Class-B migration components detected; creating verified pg_dump backup at $snap_dir"
     if [[ "$dry_run" -eq 0 ]]; then
-      mkdir -p "$snap_dir"
-      printf '{"targetVersion":"%s","timestamp":"%s","databaseMode":"%s"}\n' "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$active_db_mode" > "$snap_dir/backup-receipt.json"
-      local backup_db_url="${CONTROL_PLANE_DATABASE_URL:-$(read_install_env_key "$SC_CONFIG_DIR/install.env" "SUPACLOUD_DATABASE_URL")}"
-      if command -v pg_dump >/dev/null 2>&1 && [[ -n "$backup_db_url" ]]; then
-        pg_dump "$backup_db_url" > "$snap_dir/control-plane.sql" 2>/dev/null || true
+      local backup_url="${CONTROL_PLANE_DATABASE_URL:-${SUPACLOUD_DATABASE_URL:-$(read_install_env_key "$SC_CONFIG_DIR/install.env" "SUPACLOUD_DATABASE_URL")}}"
+      if [[ -z "$backup_url" ]]; then
+        log_error "CONTROL_PLANE_DATABASE_URL or SUPACLOUD_DATABASE_URL is required for a Class-B pre-upgrade backup"
+        rm -rf "$stage_dir"
+        exit 1
       fi
+      command -v pg_dump >/dev/null 2>&1 || { log_error "pg_dump is required for a Class-B pre-upgrade backup"; rm -rf "$stage_dir"; exit 1; }
+      command -v pg_restore >/dev/null 2>&1 || { log_error "pg_restore is required to verify the Class-B pre-upgrade backup"; rm -rf "$stage_dir"; exit 1; }
+      mkdir -p "$snap_dir"
+      chmod 700 "$snap_dir"
+      local dump_file="$snap_dir/control-plane.dump"
+      if ! pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" "$backup_url"; then
+        log_error "pg_dump backup failed; refusing to apply offline upgrade"
+        rm -rf "$snap_dir" "$stage_dir"
+        exit 1
+      fi
+      if [[ ! -s "$dump_file" ]] || ! pg_restore --list "$dump_file" >/dev/null; then
+        log_error "Pre-upgrade backup verification failed; refusing to apply offline upgrade"
+        rm -rf "$snap_dir" "$stage_dir"
+        exit 1
+      fi
+      local digest="" bytes=""
+      if command -v sha256sum >/dev/null 2>&1; then
+        digest="$(sha256sum "$dump_file" | awk '{print $1}')"
+      elif command -v shasum >/dev/null 2>&1; then
+        digest="$(shasum -a 256 "$dump_file" | awk '{print $1}')"
+      else
+        log_error "No SHA-256 verifier is available to attest the pre-upgrade backup"
+        rm -rf "$snap_dir" "$stage_dir"
+        exit 1
+      fi
+      bytes="$(wc -c < "$dump_file" | tr -d ' ')"
+      printf '{"targetVersion":"%s","timestamp":"%s","databaseMode":"%s","backupFile":"control-plane.dump","bytes":%s,"sha256":"%s"}\n' \
+        "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$active_db_mode" "$bytes" "$digest" > "$snap_dir/backup-receipt.json"
+      chmod 600 "$snap_dir/backup-receipt.json" "$dump_file"
     fi
   fi
 
@@ -709,19 +1290,59 @@ cmd_upgrade() {
   local release_id="v${version}"
   [[ "$bundle_kind" != "core" ]] && release_id="${bundle_kind}-v${version}"
   local target_dir="$SC_RELEASES_ROOT/releases/$release_id"
-  rm -rf "$target_dir"
-  mkdir -p "$target_dir"
-  cp -a "$stage_dir/." "$target_dir/"
-  printf '%s\n' "$version" > "$target_dir/VERSION"
-  rm -rf "$stage_dir"
+  local previous_target=""
+  if [[ -L "$SC_RELEASES_ROOT/current" ]]; then
+    previous_target="$(readlink "$SC_RELEASES_ROOT/current" || true)"
+  fi
 
-  if [[ "$bundle_kind" == "core" ]]; then
+  if [[ "$bundle_kind" == "patch" ]]; then
+    if [[ -z "$previous_target" || ! -d "$previous_target" ]]; then
+      log_error "Hotfix patch requires an active core release at $SC_RELEASES_ROOT/current"
+      rm -rf "$stage_dir"
+      exit 1
+    fi
+    rm -rf "$target_dir"
+    mkdir -p "$target_dir"
+    cp -a "$previous_target/." "$target_dir/"
+    local comp_path
+    IFS=';' read -ra comp_paths <<<"$VERIFIED_COMPONENT_PATHS"
+    for comp_path in "${comp_paths[@]}"; do
+      [[ -n "$comp_path" && "$comp_path" != *".."* && "$comp_path" != /* ]] || {
+        log_error "Unsafe patch component path: $comp_path"
+        rm -rf "$stage_dir" "$target_dir"
+        exit 1
+      }
+      if [[ ! -f "$stage_dir/$comp_path" ]]; then
+        log_error "Patch bundle is missing component file: $comp_path"
+        rm -rf "$stage_dir" "$target_dir"
+        exit 1
+      fi
+      mkdir -p "$target_dir/$(dirname "$comp_path")"
+      cp -a "$stage_dir/$comp_path" "$target_dir/$comp_path"
+    done
+    printf '%s\n' "$version" > "$target_dir/VERSION"
+    rm -rf "$stage_dir"
+    switch_release_with_activation "$target_dir" "$previous_target" || exit 1
+    log_info "Applied offline patch $release_id atomically via $SC_RELEASES_ROOT/current"
+  elif [[ "$bundle_kind" == "core" ]]; then
+    rm -rf "$target_dir"
+    mkdir -p "$target_dir"
+    cp -a "$stage_dir/." "$target_dir/"
+    printf '%s\n' "$version" > "$target_dir/VERSION"
+    rm -rf "$stage_dir"
     configure_release_systemd_for_db_mode "$target_dir" "$active_db_mode"
-    atomic_switch_symlink "$target_dir" "$SC_RELEASES_ROOT/current"
-    apply_selinux_relabel_if_needed "$SC_RELEASES_ROOT"
-    log_info "Atomically switched $SC_RELEASES_ROOT/current -> $target_dir (db_mode=$active_db_mode)"
+    switch_release_with_activation "$target_dir" "$previous_target" || exit 1
+    log_info "Atomically switched and activated $SC_RELEASES_ROOT/current -> $target_dir (db_mode=$active_db_mode)"
   else
-    log_info "Applied offline $bundle_kind bundle at $target_dir"
+    rm -rf "$target_dir"
+    mkdir -p "$target_dir"
+    cp -a "$stage_dir/." "$target_dir/"
+    printf '%s\n' "$version" > "$target_dir/VERSION"
+    rm -rf "$stage_dir"
+    if [[ -n "$VERIFIED_ADDON_ID" ]]; then
+      control_addon_service "$VERIFIED_ADDON_ID" enable || exit 1
+    fi
+    log_info "Applied offline addon bundle at $target_dir"
   fi
 }
 
@@ -757,13 +1378,25 @@ cmd_rollback() {
     done < <(list_releases_newest_first)
   fi
 
-  if [[ -z "$target_id" || ! -d "$SC_RELEASES_ROOT/releases/$target_id" ]]; then
+  if [[ ! "$target_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$ || "$target_id" == "." || "$target_id" == ".." || "$target_id" == *"/"* ]]; then
+    log_error "Invalid rollback release id: $target_id"
+    exit 1
+  fi
+  local target_dir="$SC_RELEASES_ROOT/releases/$target_id"
+  if [[ ! -d "$target_dir" || -L "$target_dir" ]]; then
     log_error "Rollback target release not found under $SC_RELEASES_ROOT/releases"
     exit 1
   fi
-
-  atomic_switch_symlink "$SC_RELEASES_ROOT/releases/$target_id" "$SC_RELEASES_ROOT/current"
-  log_info "Atomically rolled back $SC_RELEASES_ROOT/current -> $target_id"
+  local previous_target=""
+  if [[ -L "$SC_RELEASES_ROOT/current" ]]; then
+    previous_target="$(readlink "$SC_RELEASES_ROOT/current" || true)"
+  fi
+  VERIFIED_BUNDLE_KIND="rollback"
+  VERIFIED_TARGET_COMPONENT=""
+  if ! switch_release_with_activation "$target_dir" "$previous_target"; then
+    exit 1
+  fi
+  log_info "Atomically rolled back and reactivated $SC_RELEASES_ROOT/current -> $target_id"
 }
 
 cmd_cleanup() {

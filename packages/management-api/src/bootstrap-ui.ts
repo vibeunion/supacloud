@@ -273,7 +273,7 @@ function renderBootstrapHtml(): string {
       <div>
         <label>PostgreSQL 数据库部署模式</label>
         <select id="dbMode">
-          <option value="bundled" selected>默认内置安装 PostgreSQL 18（开箱即用，自动托管本地服务）</option>
+          <option value="bundled" selected>默认内置安装 PostgreSQL 19（开箱即用，自动托管本地服务）</option>
           <option value="external">对接已有 PostgreSQL 数据库（内网已有 PG 15–19 / RDS / 外部集群）</option>
         </select>
       </div>
@@ -358,6 +358,11 @@ function renderBootstrapHtml(): string {
   const token = new URLSearchParams(location.search).get("token") || "";
   const headers = { "Authorization": "Bearer " + token, "Content-Type": "application/json" };
   let exported = false;
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function(ch) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch];
+    });
+  }
 
   const dbModeEl = document.getElementById("dbMode");
   const extPanelEl = document.getElementById("external-db-panel");
@@ -400,17 +405,17 @@ function renderBootstrapHtml(): string {
       ["可用内存 / 磁盘", data.state.totalMemoryGb + " GB / " + data.state.freeDiskGb + " GB"]
     ];
     document.getElementById("preflight-grid").innerHTML = items.map(([k, v]) =>
-      '<div class="pill"><div style="color:var(--muted);margin-bottom:4px">' + k + '</div><b>' + v + '</b></div>'
+      '<div class="pill"><div style="color:var(--muted);margin-bottom:4px">' + esc(k) + '</div><b>' + esc(v) + '</b></div>'
     ).join("");
 
     const notes = [...compat.blockers.map(b => "❌ " + b), ...compat.warnings.map(w => "ℹ️ " + w)];
-    document.getElementById("preflight-notes").innerHTML = notes.join("<br/>");
+    document.getElementById("preflight-notes").innerHTML = notes.map(esc).join("<br/>");
 
     const tierSel = document.getElementById("tier");
     if (!tierSel.innerHTML) {
       tierSel.innerHTML = data.state.presets.map(p =>
-        '<option value="' + p.tier + '"' + (p.tier === data.state.recommendedTier ? " selected" : "") + '>' +
-        p.labelZh + " — PG shared_buffers=" + p.postgresSharedBuffersMb + "MB</option>"
+        '<option value="' + esc(p.tier) + '"' + (p.tier === data.state.recommendedTier ? " selected" : "") + '>' +
+        esc(p.labelZh) + " — PG shared_buffers=" + esc(p.postgresSharedBuffersMb) + "MB</option>"
       ).join("");
     }
 
@@ -420,7 +425,7 @@ function renderBootstrapHtml(): string {
         addonsEl.innerHTML = '<div class="pill">addons/ 目录暂未放入可选扩展包（可安装后在控制台热装）</div>';
       } else {
         addonsEl.innerHTML = data.state.detectedAddons.map(a =>
-          '<label class="pill" style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" class="addon-cb" value="' + a + '" checked style="width:auto"/>' + a + '</label>'
+          '<label class="pill" style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" class="addon-cb" value="' + esc(a) + '" checked style="width:auto"/>' + esc(a) + '</label>'
         ).join("");
       }
     }
@@ -443,18 +448,18 @@ function renderBootstrapHtml(): string {
     });
     const data = await res.json();
     if (!res.ok) {
-      out.innerHTML = '<span style="color:var(--danger)">❌ 参数校验失败：' + (data.error || "无效连接信息") + "</span>";
+      out.innerHTML = '<span style="color:var(--danger)">❌ 参数校验失败：' + esc(data.error || "无效连接信息") + "</span>";
       return;
     }
     const rep = data.report;
     const lines = [];
     if (rep.ready) {
-      lines.push('<span style="color:var(--brand)">✅ 连接预检通过 (' + data.normalized.redactedDatabaseUrl + " · PG " + (rep.serverVersionText || rep.majorVersion) + ")</span>");
+      lines.push('<span style="color:var(--brand)">✅ 连接预检通过 (' + esc(data.normalized.redactedDatabaseUrl) + " · PG " + esc(rep.serverVersionText || rep.majorVersion) + ")</span>");
     } else {
-      lines.push('<span style="color:var(--danger)">❌ 预检未通过 (' + data.normalized.redactedDatabaseUrl + ")</span>");
+      lines.push('<span style="color:var(--danger)">❌ 预检未通过 (' + esc(data.normalized.redactedDatabaseUrl) + ")</span>");
     }
-    rep.blockers.forEach(b => lines.push("❌ " + b));
-    rep.warnings.forEach(w => lines.push("⚠️ " + w));
+    rep.blockers.forEach(b => lines.push("❌ " + esc(b)));
+    rep.warnings.forEach(w => lines.push("⚠️ " + esc(w)));
     out.innerHTML = lines.join("<br/>");
   };
 
@@ -485,12 +490,23 @@ function renderBootstrapHtml(): string {
 
   document.getElementById("btn-exec").onclick = async () => {
     if (!exported) return;
-    document.getElementById("btn-exec").disabled = true;
+    const button = document.getElementById("btn-exec");
+    button.disabled = true;
     const box = document.getElementById("output-box");
-    const res = await fetch("/api/execute", { method: "POST", headers });
-    const data = await res.json();
-    box.textContent += "\\n\\n[部署完成] " + data.message + " — 临时安装向导端口即将自动销毁。";
-    setTimeout(() => fetch("/api/teardown", { method: "POST", headers }).catch(() => {}), 800);
+    try {
+      const res = await fetch("/api/execute", { method: "POST", headers });
+      const data = await res.json();
+      if (!res.ok) {
+        box.textContent += "\n\n[部署失败] " + (data.error || data.message || ("HTTP " + res.status));
+        button.disabled = false;
+        return;
+      }
+      box.textContent += "\n\n[部署完成] " + data.message + " — 临时安装向导端口即将自动销毁。";
+      setTimeout(() => fetch("/api/teardown", { method: "POST", headers }).catch(() => {}), 800);
+    } catch (error) {
+      box.textContent += "\n\n[部署失败] " + String(error);
+      button.disabled = false;
+    }
   };
 
   refreshPreflight();
@@ -700,16 +716,27 @@ export function createBootstrapSetupUiHandler(
             { status: 409 },
           );
         }
-        if (options.onExecuteInstall) {
+        if (!options.onExecuteInstall) {
+          return Response.json(
+            { error: "Bootstrap UI execution callback is not configured; refusing to report a no-op install as completed" },
+            { status: 501 },
+          );
+        }
+        try {
           await options.onExecuteInstall(latestPlan, latestAddons);
+        } catch (error: unknown) {
+          return Response.json(
+            {
+              error: "Offline installation failed",
+              detail: error instanceof Error ? error.message : String(error),
+            },
+            { status: 500 },
+          );
         }
         return Response.json({
           status: "completed",
           databaseMode: latestPlan.SUPACLOUD_DEPLOYMENT_PROFILE === "external" ? "external" : "bundled",
-          message:
-            latestPlan.SUPACLOUD_DEPLOYMENT_PROFILE === "external"
-              ? "Offline installation activated against existing external PostgreSQL (local supacloud-postgres.service skipped); bootstrap setup port scheduled for auto-teardown"
-              : "Offline installation configuration activated with bundled PostgreSQL; bootstrap setup port scheduled for auto-teardown",
+          message: "Offline installation completed and verified; bootstrap setup port scheduled for auto-teardown",
         });
       }
 

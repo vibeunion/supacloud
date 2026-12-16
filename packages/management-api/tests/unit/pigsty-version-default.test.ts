@@ -17,6 +17,10 @@ describe("Pigsty version defaults", () => {
     expect(installer).toContain('${PIGSTY_VERSION:-v4.7.0}');
     expect(installer).toContain('${PG_VERSION:-19}');
     expect(installer).toContain('-c "${PIGSTY_CONFIG_TEMPLATE:-supabase}" -v "$target_pg_version"');
+    expect(installer).toContain("validate_pigsty_pg_version_compatibility || return 1");
+    const mainStart = installer.indexOf("\nmain() {");
+    expect(installer.indexOf("validate_pigsty_pg_version_compatibility || return 1", mainStart))
+      .toBeLessThan(installer.indexOf("install_base_dependencies", mainStart));
 
     const installConfig = readRepoFile("scripts/lib/install_config.sh");
     expect(installConfig).toContain('${PIGSTY_VERSION:-v4.7.0}');

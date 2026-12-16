@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Elysia, status } from "elysia";
 import { websocket } from "elysia/websocket";
 import type { AnyElysia } from "elysia";
@@ -1218,13 +1219,21 @@ async function bootstrap() {
     const host = readArgValue("--host") ?? "127.0.0.1";
     const portRaw = readArgValue("--port");
     const port = portRaw ? Number.parseInt(portRaw, 10) : 9443;
-    const bundleRoot = readArgValue("--bundle-root");
-    const configOutputPath = readArgValue("--config-output");
+    const bundleRoot = path.resolve(readArgValue("--bundle-root") ?? process.cwd());
+    const configOutputPath = path.resolve(
+      readArgValue("--config-output")
+        ?? process.env["SUPACLOUD_INSTALL_CONFIG_FILE"]
+        ?? "/etc/supabase/install.env",
+    );
     const running = await startBootstrapSetupUiServer({
       host,
       port: Number.isSafeInteger(port) && port > 0 ? port : 9443,
-      ...(bundleRoot ? { bundleRoot } : {}),
-      ...(configOutputPath ? { configOutputPath } : {}),
+      bundleRoot,
+      configOutputPath,
+      onExecuteInstall: async (plan, selectedAddons) => {
+        const { runBootstrapPlanInstall } = await import("./install");
+        await runBootstrapPlanInstall(plan, selectedAddons, { bundleRoot, configOutputPath });
+      },
     });
     logger.info(`[BootstrapUI] Visual Offline Setup Wizard listening at ${running.url}`);
     logger.info(`[BootstrapUI] SSH Port-Forward Tunnel: ${running.sshTunnelHint}`);

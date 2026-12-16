@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   appendFile,
   chmod,
+  copyFile,
   lstat,
   mkdir,
   open,
@@ -54,6 +55,19 @@ const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_OFFLINE_BUNDLE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
 const MAX_UPLOAD_CHUNKS = 4096;
+const MAX_ARCHIVE_MEMBERS = 512;
+const MAX_ARCHIVE_METADATA_BYTES = 16 * 1024 * 1024;
+const CORE_EXTRA_ARCHIVE_FILES = [
+  "install.sh",
+  "bin/supacloudctl",
+  "addons/README.txt",
+  "supacloud.install.example.yaml",
+  "systemd/supacloud-postgres.service",
+  "systemd/supacloud.service",
+  "systemd/supacloud-postrust.service",
+  "systemd/external/supacloud.service",
+  "systemd/external/supacloud-postrust.service",
+] as const;
 
 export interface InstalledComponentSnapshot {
   id: string;
@@ -124,16 +138,77 @@ export interface OfflinePlatformOverview {
   recentTransactions: OfflineTransactionStatus[];
 }
 
+export interface OfflineDatabaseBackupEvidence {
+  filePath: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface OfflineReleaseActivationContext {
+  runCommand: CommandRunner;
+  systemdDir: string;
+  databaseMode?: OfflineDatabaseMode;
+}
+
 export interface OfflineCenterDependencies {
   offlineRoot?: string;
   releasesRoot?: string;
   hostAgentSocket?: string;
   trustedPublicKeyPem?: string;
   lockPath?: string;
+  systemdDir?: string;
+  configDir?: string;
+  databaseMode?: OfflineDatabaseMode;
   acquireLock?: (lockPath: string) => SupaCloudUpgradeLock;
   runCommand?: CommandRunner;
   probeHost?: () => Promise<LinuxDistroCompatibilityReport>;
   inspectDiskBytes?: (dirPath: string) => Promise<number>;
+  backupDatabase?: (
+    backupDir: string,
+    manifest: OfflineBundleManifest,
+    context: { runCommand: CommandRunner; configDir?: string },
+  ) => Promise<OfflineDatabaseBackupEvidence>;
+  activateRelease?: (
+    releaseDir: string,
+    manifest: OfflineBundleManifest | null,
+    context: OfflineReleaseActivationContext,
+  ) => Promise<void>;
+  controlAddonService?: (
+    addonId: string,
+    enabled: boolean,
+    context: { runCommand: CommandRunner },
+  ) => Promise<"healthy" | "stopped">;
+}
+
+async function readOfflineInstallEnvValue(
+  key: string,
+  configDir = "/etc/supabase",
+): Promise<string | null> {
+  try {
+    const text = await readFile(path.join(configDir, "install.env"), "utf8");
+    const line = text
+      .split(/\r?\n/)
+      .reverse()
+      .find((entry) => entry.startsWith(`${key}=`));
+    if (!line) return null;
+    let value = line.slice(key.length + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    }
+    return value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveOfflineDatabaseMode(
+  configDir?: string,
+  override?: OfflineDatabaseMode,
+): Promise<OfflineDatabaseMode> {
+  if (override) return override;
+  return (await readOfflineInstallEnvValue("SUPACLOUD_DEPLOYMENT_PROFILE", configDir)) === "external"
+    ? "external"
+    : "bundled";
 }
 
 async function defaultRunCommand(cmd: string[], timeoutMs = 30_000) {
@@ -163,6 +238,225 @@ async function defaultInspectDiskBytes(targetPath: string): Promise<number> {
     .catch(() => "/");
   const stats = await statfs(probe);
   return Number(stats.bavail) * Number(stats.bsize);
+}
+
+async function hashFileSha256(filePath: string): Promise<{ sha256: string; sizeBytes: number }> {
+  const hasher = createHash("sha256");
+  let sizeBytes = 0;
+  for await (const chunk of Bun.file(filePath).stream()) {
+    const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+    hasher.update(bytes);
+    sizeBytes += bytes.byteLength;
+  }
+  return { sha256: hasher.digest("hex"), sizeBytes };
+}
+
+async function defaultBackupDatabase(
+  backupDir: string,
+  _manifest: OfflineBundleManifest,
+  context: { runCommand: CommandRunner; configDir?: string },
+): Promise<OfflineDatabaseBackupEvidence> {
+  const databaseUrl = process.env["CONTROL_PLANE_DATABASE_URL"]
+    ?? process.env["SUPACLOUD_DATABASE_URL"]
+    ?? (await readOfflineInstallEnvValue("SUPACLOUD_DATABASE_URL", context.configDir))
+    ?? "";
+  if (!databaseUrl.trim()) {
+    throw new SystemOpsValidationError(
+      "Class-B offline upgrades require CONTROL_PLANE_DATABASE_URL or SUPACLOUD_DATABASE_URL for pg_dump",
+      "CLASS_B_BACKUP_DATABASE_URL_MISSING",
+      409,
+    );
+  }
+  const dumpPath = path.join(backupDir, "control-plane.dump");
+  const proc = Bun.spawn({
+    cmd: ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--file", dumpPath, databaseUrl],
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const timer = setTimeout(() => {
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      /* ignore */
+    }
+  }, 300_000);
+  let exitCode = 1;
+  let stderr = "";
+  try {
+    [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  } catch (error: unknown) {
+    await rm(dumpPath, { force: true }).catch(() => undefined);
+    throw new Error(`pg_dump backup failed: ${redactLoggedSecrets(error instanceof Error ? error.message : String(error))}`);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (exitCode !== 0) {
+    await rm(dumpPath, { force: true }).catch(() => undefined);
+    throw new Error(`pg_dump backup failed: ${redactLoggedSecrets(stderr.slice(-300))}`);
+  }
+  const info = await lstat(dumpPath).catch(() => null);
+  if (!info || !info.isFile() || info.size <= 0) {
+    await rm(dumpPath, { force: true }).catch(() => undefined);
+    throw new Error("pg_dump produced an empty or missing backup archive");
+  }
+  const restoreCheck = await context.runCommand(["pg_restore", "--list", dumpPath], 30_000).catch((error: unknown) => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: error instanceof Error ? error.message : String(error),
+  }));
+  if (restoreCheck.exitCode !== 0) {
+    await rm(dumpPath, { force: true }).catch(() => undefined);
+    throw new Error(`Backup catalog validation failed: ${redactLoggedSecrets(restoreCheck.stderr.slice(-200))}`);
+  }
+  const digest = await hashFileSha256(dumpPath);
+  if (digest.sizeBytes !== info.size || !/^[a-f0-9]{64}$/.test(digest.sha256)) {
+    throw new Error("Backup archive digest changed while attesting the pg_dump output");
+  }
+  return { filePath: dumpPath, sizeBytes: digest.sizeBytes, sha256: digest.sha256 };
+}
+
+async function defaultControlAddonService(
+  addonId: string,
+  enabled: boolean,
+  context: { runCommand: CommandRunner },
+): Promise<"healthy" | "stopped"> {
+  const metadata = OPTIONAL_ADDON_METADATA[addonId as keyof typeof OPTIONAL_ADDON_METADATA];
+  if (!metadata) {
+    throw new SystemOpsValidationError(`Unsupported optional addon '${addonId}'`, "UNKNOWN_ADDON", 400);
+  }
+  const command = enabled
+    ? ["systemctl", "enable", "--now", metadata.unit]
+    : ["systemctl", "disable", "--now", metadata.unit];
+  const result = await context.runCommand(command, 30_000).catch((error: unknown) => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: error instanceof Error ? error.message : String(error),
+  }));
+  if (result.exitCode !== 0) {
+    throw new SystemOpsValidationError(
+      `Failed to ${enabled ? "enable" : "disable"} addon service ${metadata.unit}: ${redactLoggedSecrets(result.stderr.slice(-200))}`,
+      "ADDON_SERVICE_CONTROL_FAILED",
+      500,
+    );
+  }
+  const active = await context.runCommand(["systemctl", "is-active", "--quiet", metadata.unit], 5_000).catch(() => ({
+    exitCode: 1,
+    stdout: "",
+    stderr: "",
+  }));
+  if (enabled && active.exitCode !== 0) {
+    throw new SystemOpsValidationError(
+      `Addon service ${metadata.unit} did not become active`,
+      "ADDON_SERVICE_NOT_ACTIVE",
+      500,
+    );
+  }
+  return enabled ? "healthy" : "stopped";
+}
+
+async function defaultActivateRelease(
+  releaseDir: string,
+  manifest: OfflineBundleManifest | null,
+  context: OfflineReleaseActivationContext,
+): Promise<void> {
+  const databaseMode = context.databaseMode ?? "bundled";
+  const imageDir = path.join(releaseDir, "core", "images");
+  const images = (await readdir(imageDir).catch(() => []))
+    .filter((name) => /\.(?:oci\.)?tar$/.test(name));
+  if (images.length > 0 && databaseMode !== "external") {
+    const podman = await context.runCommand(["podman", "--version"], 3_000).catch(() => ({ exitCode: 1 }));
+    const docker = podman.exitCode === 0
+      ? { exitCode: 1 }
+      : await context.runCommand(["docker", "--version"], 3_000).catch(() => ({ exitCode: 1 }));
+    const runtime = podman.exitCode === 0 ? "podman" : docker.exitCode === 0 ? "docker" : null;
+    if (!runtime) {
+      throw new SystemOpsValidationError(
+        "No Podman or Docker runtime is available to load bundled OCI images",
+        "CONTAINER_RUNTIME_MISSING",
+        409,
+      );
+    }
+    for (const image of images) {
+      const load = await context.runCommand([runtime, "load", "-i", path.join(imageDir, image)], 120_000);
+      if (load.exitCode !== 0) {
+        throw new Error(`Failed to load OCI image ${image}: ${redactLoggedSecrets(load.stderr.slice(-200))}`);
+      }
+    }
+  }
+
+  const unitsDir = path.join(releaseDir, "systemd");
+  const unitPattern = /^[a-z0-9][a-z0-9._@-]*\.service$/;
+  const bundledUnitFiles = (await readdir(unitsDir).catch(() => []))
+    .filter((name) => unitPattern.test(name));
+  const externalUnitsDir = path.join(unitsDir, "external");
+  const externalUnitFiles = databaseMode === "external"
+    ? (await readdir(externalUnitsDir).catch(() => [])).filter((name) => unitPattern.test(name))
+    : [];
+  const unitEntries = bundledUnitFiles
+    .filter((name) => databaseMode !== "external" || name !== "supacloud-postgres.service")
+    .map((name) => ({ name, dir: unitsDir }));
+  if (databaseMode === "external") {
+    if (externalUnitFiles.length > 0) {
+      const externalNames = new Set(externalUnitFiles);
+      for (let index = unitEntries.length - 1; index >= 0; index -= 1) {
+        if (externalNames.has(unitEntries[index]!.name)) unitEntries.splice(index, 1);
+      }
+      for (const name of externalUnitFiles) unitEntries.push({ name, dir: externalUnitsDir });
+    }
+    await context.runCommand(["systemctl", "disable", "--now", "supacloud-postgres.service"], 30_000).catch(() => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "",
+    }));
+  }
+  const units = new Set(unitEntries.map((entry) => entry.name));
+  if (unitEntries.length > 0) {
+    await mkdir(context.systemdDir, { recursive: true });
+    for (const entry of unitEntries) {
+      const destination = path.join(context.systemdDir, entry.name);
+      await copyFile(path.join(entry.dir, entry.name), destination);
+      await chmod(destination, 0o644);
+    }
+  }
+  if (manifest?.bundle_kind === "patch" && manifest.target_component) {
+    const metadata = CORE_COMPONENT_METADATA[manifest.target_component as keyof typeof CORE_COMPONENT_METADATA];
+    if (metadata && !(databaseMode === "external" && metadata.unit === "supacloud-postgres.service")) {
+      units.add(metadata.unit);
+    }
+  }
+  if (units.size > 0) {
+    const daemonReload = await context.runCommand(["systemctl", "daemon-reload"], 30_000);
+    if (daemonReload.exitCode !== 0) {
+      throw new Error(`systemctl daemon-reload failed: ${redactLoggedSecrets(daemonReload.stderr.slice(-200))}`);
+    }
+    for (const unit of units) {
+      const enabled = await context.runCommand(["systemctl", "enable", unit], 30_000);
+      if (enabled.exitCode !== 0) {
+        throw new Error(`systemctl enable ${unit} failed: ${redactLoggedSecrets(enabled.stderr.slice(-200))}`);
+      }
+      const restarted = await context.runCommand(["systemctl", "restart", unit], 60_000);
+      if (restarted.exitCode !== 0) {
+        throw new Error(`systemctl restart ${unit} failed: ${redactLoggedSecrets(restarted.stderr.slice(-200))}`);
+      }
+    }
+    for (const unit of units) {
+      let active = false;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const state = await context.runCommand(["systemctl", "is-active", "--quiet", unit], 5_000)
+          .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+        if (state.exitCode === 0) {
+          active = true;
+          break;
+        }
+        await Bun.sleep(500);
+      }
+      if (!active) {
+        throw new Error(`Release health check failed: systemd unit ${unit} is not active`);
+      }
+    }
+  } else if (manifest?.bundle_kind === "core") {
+    throw new Error("Core offline release does not contain systemd activation units");
+  }
 }
 
 export async function probeLiveHostCompatibility(
@@ -271,7 +565,7 @@ const CORE_COMPONENT_METADATA: Readonly<
     { binaryPath: string; unit: string; defaultVersion: string }
   >
 > = {
-  postgres: { binaryPath: "/usr/bin/psql", unit: "supacloud-postgres.service", defaultVersion: "18.7.0" },
+  postgres: { binaryPath: "/usr/bin/psql", unit: "supacloud-postgres.service", defaultVersion: "19.0.0" },
   postrust: { binaryPath: "/usr/local/bin/postrust", unit: "supacloud-postrust.service", defaultVersion: "3.5.0+supacloud.1" },
   gotrue: { binaryPath: "/usr/local/bin/gotrue", unit: "supacloud-gotrue.service", defaultVersion: "2.199.0" },
   "realtime-gateway": {
@@ -479,7 +773,9 @@ export async function getOfflinePlatformOverview(
   const releasesRoot = path.resolve(deps.releasesRoot ?? DEFAULT_RELEASES_ROOT);
   const hostSocket = deps.hostAgentSocket ?? DEFAULT_HOST_AGENT_SOCKET;
   const runCommand = deps.runCommand ?? defaultRunCommand;
-  const probeHost = deps.probeHost ?? (() => probeLiveHostCompatibility(runCommand, offlineRoot));
+  const databaseMode = await resolveOfflineDatabaseMode(deps.configDir, deps.databaseMode);
+  const probeHost = deps.probeHost
+    ?? (() => probeLiveHostCompatibility(runCommand, offlineRoot, databaseMode));
   const inspectDiskBytes = deps.inspectDiskBytes ?? defaultInspectDiskBytes;
 
   const [hostCompatibility, diskAvailableBytes, snapshots, stagedBundles, releaseState, recentTransactions, socketStat] =
@@ -686,6 +982,160 @@ async function verifyArchiveMemberDigests(
   return true;
 }
 
+function normalizeArchiveMemberPath(raw: string): { path: string; directory: boolean } {
+  if (!raw || raw.length > 1024 || /[\u0000-\u001f\u007f]/.test(raw) || raw.includes("\\") || raw.startsWith("/")) {
+    throw new SystemOpsValidationError("Offline bundle archive contains an unsafe member path", "UNSAFE_ARCHIVE_PATH", 400);
+  }
+  const directory = raw.endsWith("/");
+  const withoutTrailing = directory ? raw.slice(0, -1) : raw;
+  const normalized = withoutTrailing.replace(/^(?:\.\/)+/, "");
+  if (!normalized || normalized === ".") return { path: "", directory: true };
+  const segments = normalized.split("/");
+  if (segments.length > 32 || segments.some((segment) => !segment || segment === "." || segment === "..")) {
+    throw new SystemOpsValidationError(
+      `Offline bundle archive contains unsafe path segments: ${raw}`,
+      "UNSAFE_ARCHIVE_PATH",
+      400,
+    );
+  }
+  return { path: segments.join("/"), directory };
+}
+
+function parseTarVerboseMemberSize(line: string): number {
+  const match = /(?:\d+\/\d+|\d+\s+\S+\s+\S+)\s+(\d+)\s+(?:\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2}\s+\d{1,2})\s+(?:\d{1,2}:\d{2}|\d{4})\s/.exec(line);
+  if (!match?.[1]) {
+    throw new SystemOpsValidationError(
+      `Unrecognized offline bundle tar member metadata: ${line.slice(0, 160)}`,
+      "INVALID_BUNDLE_ARCHIVE",
+      400,
+    );
+  }
+  const size = Number.parseInt(match[1], 10);
+  if (!Number.isSafeInteger(size) || size < 0) {
+    throw new SystemOpsValidationError("Offline bundle archive contains an invalid member size", "INVALID_BUNDLE_ARCHIVE", 400);
+  }
+  return size;
+}
+
+async function validateArchiveMembers(
+  archivePath: string,
+  manifest: OfflineBundleManifest,
+  runCommand: CommandRunner,
+): Promise<void> {
+  const isZstd = archivePath.endsWith(".tar.zst");
+  const listRes = await runCommand(["tar", ...(isZstd ? ["--zstd", "-tf"] : ["-tzf"]), archivePath], 30_000);
+  if (listRes.exitCode !== 0) {
+    throw new SystemOpsValidationError(
+      `Offline bundle archive is unreadable: ${redactLoggedSecrets(listRes.stderr.slice(-200))}`,
+      "INVALID_BUNDLE_ARCHIVE",
+      400,
+    );
+  }
+  const names = listRes.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (names.length === 0 || names.length > MAX_ARCHIVE_MEMBERS) {
+    throw new SystemOpsValidationError(
+      `Offline bundle archive member count must be between 1 and ${MAX_ARCHIVE_MEMBERS}`,
+      "INVALID_BUNDLE_ARCHIVE",
+      400,
+    );
+  }
+  const verboseRes = await runCommand(
+    ["env", "LC_ALL=C", "tar", ...(isZstd ? ["--zstd", "-tvf"] : ["-tvzf"]), archivePath],
+    30_000,
+  );
+  if (verboseRes.exitCode !== 0) {
+    throw new SystemOpsValidationError(
+      "Offline bundle archive metadata is unreadable",
+      "INVALID_BUNDLE_ARCHIVE",
+      400,
+    );
+  }
+  const verboseLines = verboseRes.stdout.split(/\r?\n/).filter(Boolean);
+  if (verboseLines.length !== names.length) {
+    throw new SystemOpsValidationError(
+      "Offline bundle archive member inventory is inconsistent",
+      "INVALID_BUNDLE_ARCHIVE",
+      400,
+    );
+  }
+
+  let totalUnpackedBytes = 0;
+  const normalizedEntries: Array<{ path: string; directory: boolean }> = [];
+  for (let index = 0; index < names.length; index += 1) {
+    const verboseLine = verboseLines[index]!;
+    if (!/^[-d]/.test(verboseLine)) {
+      throw new SystemOpsValidationError(
+        "Offline bundle archive contains links or special files",
+        "UNSAFE_ARCHIVE_MEMBER_TYPE",
+        400,
+      );
+    }
+    totalUnpackedBytes += parseTarVerboseMemberSize(verboseLine);
+    normalizedEntries.push(normalizeArchiveMemberPath(names[index]!));
+  }
+  if (totalUnpackedBytes > manifest.total_unpacked_bytes + MAX_ARCHIVE_METADATA_BYTES) {
+    throw new SystemOpsValidationError(
+      "Offline bundle archive unpacked size exceeds the signed manifest budget",
+      "ARCHIVE_SIZE_BUDGET_EXCEEDED",
+      400,
+    );
+  }
+
+  const allowedFiles = new Set<string>([
+    OFFLINE_BUNDLE_MANIFEST_FILENAME,
+    OFFLINE_BUNDLE_SIGNATURE_FILENAME,
+    "SHA256SUMS",
+    ...manifest.components.map((component) => component.relative_path),
+  ]);
+  if (manifest.bundle_kind === "core") {
+    for (const extra of CORE_EXTRA_ARCHIVE_FILES) allowedFiles.add(extra);
+  }
+  const allowedDirectories = new Set<string>();
+  for (const file of allowedFiles) {
+    const segments = file.split("/");
+    for (let index = 1; index < segments.length; index += 1) {
+      allowedDirectories.add(segments.slice(0, index).join("/"));
+    }
+  }
+  const seenFiles = new Set<string>();
+  const seenDirectories = new Set<string>();
+  for (const entry of normalizedEntries) {
+    if (entry.directory) {
+      if (!entry.path) continue;
+      if (!allowedDirectories.has(entry.path) || seenDirectories.has(entry.path)) {
+        throw new SystemOpsValidationError(
+          `Offline bundle archive contains unexpected directory '${entry.path}'`,
+          "UNEXPECTED_ARCHIVE_MEMBER",
+          400,
+        );
+      }
+      seenDirectories.add(entry.path);
+      continue;
+    }
+    if (!allowedFiles.has(entry.path) || seenFiles.has(entry.path) || allowedDirectories.has(entry.path)) {
+      throw new SystemOpsValidationError(
+        `Offline bundle archive contains unexpected or duplicate member '${entry.path}'`,
+        "UNEXPECTED_ARCHIVE_MEMBER",
+        400,
+      );
+    }
+    seenFiles.add(entry.path);
+  }
+  for (const required of [
+    OFFLINE_BUNDLE_MANIFEST_FILENAME,
+    OFFLINE_BUNDLE_SIGNATURE_FILENAME,
+    ...manifest.components.map((component) => component.relative_path),
+  ]) {
+    if (!seenFiles.has(required)) {
+      throw new SystemOpsValidationError(
+        `Offline bundle archive is missing required member '${required}'`,
+        "MISSING_BUNDLE_MEMBER",
+        400,
+      );
+    }
+  }
+}
+
 export async function completeChunkedBundleUpload(
   uploadId: string,
   deps: OfflineCenterDependencies = {},
@@ -783,6 +1233,12 @@ export async function completeChunkedBundleUpload(
       400,
     );
   }
+  try {
+    await validateArchiveMembers(assembledPath, manifest, runCommand);
+  } catch (error: unknown) {
+    await rm(sessionDir, { recursive: true, force: true });
+    throw error;
+  }
 
   const bundleDir = path.join(offlineRoot, "bundles", manifest.bundle_id);
   await rm(bundleDir, { recursive: true, force: true });
@@ -820,7 +1276,9 @@ export async function runStagedBundlePreflight(
   }
   const offlineRoot = path.resolve(deps.offlineRoot ?? DEFAULT_OFFLINE_ROOT);
   const runCommand = deps.runCommand ?? defaultRunCommand;
-  const probeHost = deps.probeHost ?? (() => probeLiveHostCompatibility(runCommand, offlineRoot));
+  const databaseMode = await resolveOfflineDatabaseMode(deps.configDir, deps.databaseMode);
+  const probeHost = deps.probeHost
+    ?? (() => probeLiveHostCompatibility(runCommand, offlineRoot, databaseMode));
   const inspectDiskBytes = deps.inspectDiskBytes ?? defaultInspectDiskBytes;
   const publicKeyPem =
     deps.trustedPublicKeyPem ??
@@ -855,6 +1313,17 @@ export async function runStagedBundlePreflight(
     installedComponentVersions: installedVersions,
     artifactDigestsVerified: staged.artifactDigestsVerified,
   });
+}
+
+async function atomicReplaceSymlink(linkPath: string, targetPath: string): Promise<void> {
+  const nextLink = `${linkPath}.next-${randomUUID()}`;
+  await symlink(targetPath, nextLink);
+  try {
+    await rename(nextLink, linkPath);
+  } catch (error: unknown) {
+    await rm(nextLink, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function persistTransactionRecord(
@@ -908,6 +1377,7 @@ export async function applyStagedOfflineBundle(
 
   const recordPath = path.join(offlineRoot, "bundles", bundleId, "record.json");
   const staged = JSON.parse(await readFile(recordPath, "utf8")) as StagedOfflineBundleSummary;
+  await validateArchiveMembers(staged.archivePath, staged.manifest, runCommand);
   const transactionId = randomUUID().toLowerCase();
   const now = new Date().toISOString();
   const backupDir = preflight.requiresPreUpgradeBackup
@@ -940,16 +1410,35 @@ export async function applyStagedOfflineBundle(
 
     if (backupDir) {
       await mkdir(backupDir, { recursive: true, mode: 0o700 });
+      const createBackup = deps.backupDatabase ?? defaultBackupDatabase;
+      const backup = await createBackup(backupDir, staged.manifest, {
+        runCommand,
+        ...(deps.configDir ? { configDir: deps.configDir } : {}),
+      });
+      const resolvedBackupDir = path.resolve(backupDir);
+      const resolvedBackupFile = path.resolve(backup.filePath);
+      if (path.dirname(resolvedBackupFile) !== resolvedBackupDir
+        || backup.sizeBytes <= 0
+        || !/^[a-f0-9]{64}$/.test(backup.sha256)) {
+        throw new Error("Class-B pre-upgrade backup evidence is invalid or escaped the transaction directory");
+      }
       await writeFile(
         path.join(backupDir, "backup-receipt.json"),
-        `${JSON.stringify({ transactionId, targetVersion: staged.manifest.release_version, createdAt: new Date().toISOString() }, null, 2)}\n`,
+        `${JSON.stringify({
+          transactionId,
+          targetVersion: staged.manifest.release_version,
+          createdAt: new Date().toISOString(),
+          backupFile: path.basename(backup.filePath),
+          bytes: backup.sizeBytes,
+          sha256: backup.sha256,
+        }, null, 2)}\n`,
         { mode: 0o600 },
       );
       tx.events.push({
         timestamp: new Date().toISOString(),
         stage: "class_b_snapshot",
         status: "succeeded",
-        message: "Created pre-upgrade Class-B control-plane metadata snapshot receipt",
+        message: `Created and verified Class-B pg_dump backup (${backup.sizeBytes} bytes, sha256 ${backup.sha256.slice(0, 12)}...)`,
       });
       tx.updatedAt = new Date().toISOString();
       await persistTransactionRecord(offlineRoot, tx);
@@ -964,6 +1453,13 @@ export async function applyStagedOfflineBundle(
     await mkdir(releasesDir, { recursive: true, mode: 0o755 });
 
     if (!options.dryRun) {
+      const currentLink = path.join(releasesRoot, "current");
+      let previousCurrentTarget: string | null = null;
+      try {
+        previousCurrentTarget = path.resolve(releasesRoot, await readlink(currentLink));
+      } catch {
+        previousCurrentTarget = null;
+      }
       await rm(targetReleaseDir, { recursive: true, force: true });
       await mkdir(targetReleaseDir, { recursive: true, mode: 0o755 });
       const extractFlags = staged.archivePath.endsWith(".tar.zst")
@@ -975,16 +1471,49 @@ export async function applyStagedOfflineBundle(
       }
       await writeFile(path.join(targetReleaseDir, "VERSION"), `${staged.manifest.release_version}\n`, { mode: 0o644 });
 
+      const activationContext: OfflineReleaseActivationContext = {
+        runCommand,
+        systemdDir: deps.systemdDir ?? "/etc/systemd/system",
+        databaseMode: await resolveOfflineDatabaseMode(deps.configDir, deps.databaseMode),
+      };
+      const activateRelease = deps.activateRelease ?? defaultActivateRelease;
       if (staged.manifest.bundle_kind === "core") {
-        const currentLink = path.join(releasesRoot, "current");
-        const nextLink = path.join(releasesRoot, `.current.next-${transactionId}`);
-        await symlink(targetReleaseDir, nextLink);
-        await rename(nextLink, currentLink);
+        await atomicReplaceSymlink(currentLink, targetReleaseDir);
+        try {
+          await activateRelease(targetReleaseDir, staged.manifest, activationContext);
+        } catch (error: unknown) {
+          if (previousCurrentTarget) {
+            await atomicReplaceSymlink(currentLink, previousCurrentTarget).catch(() => undefined);
+            const previousManifest = await readFile(
+              path.join(previousCurrentTarget, OFFLINE_BUNDLE_MANIFEST_FILENAME),
+              "utf8",
+            ).then((text) => parseOfflineBundleManifest(text)).catch(() => null);
+            await activateRelease(previousCurrentTarget, previousManifest, activationContext).catch(() => undefined);
+          } else {
+            await rm(currentLink, { force: true }).catch(() => undefined);
+          }
+          throw error;
+        }
+      } else if (staged.manifest.bundle_kind === "patch") {
+        try {
+          await activateRelease(targetReleaseDir, staged.manifest, activationContext);
+        } catch (error: unknown) {
+          await rm(targetReleaseDir, { recursive: true, force: true }).catch(() => undefined);
+          throw error;
+        }
       } else if (staged.manifest.bundle_kind === "addon" && staged.manifest.addon_id) {
+        const controlAddon = deps.controlAddonService ?? defaultControlAddonService;
+        await controlAddon(staged.manifest.addon_id, true, { runCommand });
         const state = await loadAddonStateMap(offlineRoot);
         state.enabled[staged.manifest.addon_id] = true;
         await saveAddonStateMap(offlineRoot, state);
       }
+      tx.events.push({
+        timestamp: new Date().toISOString(),
+        stage: "runtime_activation",
+        status: "succeeded",
+        message: `Activated runtime units and health checks for ${releaseId}`,
+      });
     }
 
     tx.events.push({
@@ -1050,11 +1579,39 @@ export async function rollbackOfflineRelease(
 
   const transactionId = randomUUID().toLowerCase();
   const now = new Date().toISOString();
+  const runCommand = deps.runCommand ?? defaultRunCommand;
+  const activationContext: OfflineReleaseActivationContext = {
+    runCommand,
+    systemdDir: deps.systemdDir ?? "/etc/systemd/system",
+    databaseMode: await resolveOfflineDatabaseMode(deps.configDir, deps.databaseMode),
+  };
+  const activateRelease = deps.activateRelease ?? defaultActivateRelease;
   try {
     const currentLink = path.join(releasesRoot, "current");
-    const nextLink = path.join(releasesRoot, `.current.rollback-${transactionId}`);
-    await symlink(target.path, nextLink);
-    await rename(nextLink, currentLink);
+    let previousTarget: string | null = null;
+    try {
+      previousTarget = path.resolve(releasesRoot, await readlink(currentLink));
+    } catch {
+      previousTarget = null;
+    }
+    await atomicReplaceSymlink(currentLink, target.path);
+    const targetManifest = await readFile(
+      path.join(target.path, OFFLINE_BUNDLE_MANIFEST_FILENAME),
+      "utf8",
+    ).then((text) => parseOfflineBundleManifest(text)).catch(() => null);
+    try {
+      await activateRelease(target.path, targetManifest, activationContext);
+    } catch (error: unknown) {
+      if (previousTarget) {
+        await atomicReplaceSymlink(currentLink, previousTarget).catch(() => undefined);
+        const previousManifest = await readFile(
+          path.join(previousTarget, OFFLINE_BUNDLE_MANIFEST_FILENAME),
+          "utf8",
+        ).then((text) => parseOfflineBundleManifest(text)).catch(() => null);
+        await activateRelease(previousTarget, previousManifest, activationContext).catch(() => undefined);
+      }
+      throw error;
+    }
 
     const tx: OfflineTransactionStatus = {
       schema: "supacloud.offline.transaction.v1",
@@ -1068,6 +1625,12 @@ export async function rollbackOfflineRelease(
       startedAt: now,
       updatedAt: new Date().toISOString(),
       events: [
+        {
+          timestamp: new Date().toISOString(),
+          stage: "runtime_activation",
+          status: "rolled_back",
+          message: `Reactivated runtime units and health checks for ${target.releaseId}`,
+        },
         {
           timestamp: new Date().toISOString(),
           stage: "atomic_symlink_rollback",
@@ -1112,12 +1675,15 @@ export async function toggleOfflineOptionalAddon(
     );
   }
   const offlineRoot = path.resolve(deps.offlineRoot ?? DEFAULT_OFFLINE_ROOT);
+  const runCommand = deps.runCommand ?? defaultRunCommand;
+  const controlAddon = deps.controlAddonService ?? defaultControlAddonService;
+  const status = await controlAddon(addonId, enabled, { runCommand });
   const state = await loadAddonStateMap(offlineRoot);
   state.enabled[addonId] = enabled;
   await saveAddonStateMap(offlineRoot, state);
   return {
     addonId,
     enabled,
-    status: enabled ? "healthy" : "stopped",
+    status,
   };
 }
