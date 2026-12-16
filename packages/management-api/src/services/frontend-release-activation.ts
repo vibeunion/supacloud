@@ -411,6 +411,12 @@ export class FrontendReleaseActivationService {
       root: this.storage.releaseBuildDir(deployment.project_ref, deployment.id, release.release_id),
       mode: "static" as const,
       releaseId: release.release_id,
+      ...(deployment.response_headers && Object.keys(deployment.response_headers).length
+        ? { responseHeaders: deployment.response_headers }
+        : {}),
+      ...(deployment.cache_rules?.length
+        ? { cacheRules: deployment.cache_rules.map((rule) => ({ path: rule.path, cacheControl: rule.cache_control })) }
+        : {}),
       ...(deployment.https_redirect === false ? { httpsRedirect: false as const } : {}),
     };
     await this.gateway.configureFrontendRoute(route);

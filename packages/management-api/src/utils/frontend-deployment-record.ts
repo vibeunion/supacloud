@@ -1,4 +1,4 @@
-import { FRONTEND_FRAMEWORKS, type DeployToken, type FrontendDeployment, type FrontendDeploymentConfig } from "../types/frontend";
+import { FRONTEND_FRAMEWORKS, type DeployToken, type FrontendCacheRule, type FrontendDeployment, type FrontendDeploymentConfig } from "../types/frontend";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 
@@ -82,6 +82,27 @@ export function parseFrontendBuildConfiguration(value: unknown) {
   };
 }
 
+function responseHeaders(value: unknown): Record<string, string> {
+  const headers = Object.entries(record(value));
+  if (headers.length > 32) return invalid();
+  const entries: Array<[string, string]> = [];
+  for (const [name, headerValue] of headers) {
+    const textValue = text(headerValue);
+    if (textValue.length > 4096 || /[\u0000-\u001f\u007f]/.test(name + textValue)) return invalid();
+    entries.push([name, textValue]);
+  }
+  return Object.fromEntries(entries);
+}
+function cacheRule(value: unknown): FrontendCacheRule {
+  const data = record(value);
+  if (Object.keys(data).length !== 2 || !Object.hasOwn(data, "path") || !Object.hasOwn(data, "cache_control")) return invalid();
+  const path = text(data["path"]);
+  const cacheControl = text(data["cache_control"]);
+  if (path.length > 256 || cacheControl.length === 0 || cacheControl.length > 256
+    || /[\u0000-\u001f\u007f]/.test(path + cacheControl)) return invalid();
+  return { path, cache_control: cacheControl };
+}
+
 function timestamp(value: unknown): string {
   const result = text(value);
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(result)
@@ -116,6 +137,7 @@ export function parseFrontendDeploymentUpdate(value: unknown): Partial<FrontendD
     const allowed = [
       "name", "framework", "domain", "custom_domains", "build_command", "output_dir",
       "install_command", "node_version", "health_check_path", "https_redirect", "env_vars",
+      "response_headers", "cache_rules",
     ];
     if (Object.keys(data).some(key => !allowed.includes(key))) return invalid();
     const framework = FRONTEND_FRAMEWORKS.find(candidate => candidate === data["framework"]);
@@ -131,6 +153,8 @@ export function parseFrontendDeploymentUpdate(value: unknown): Partial<FrontendD
       ...(data["node_version"] === undefined ? {} : { node_version: text(data["node_version"]) }),
       ...(data["health_check_path"] === undefined ? {} : { health_check_path: text(data["health_check_path"]) }),
       ...(data["https_redirect"] === undefined ? {} : { https_redirect: flag(data["https_redirect"]) }),
+      ...(data["response_headers"] === undefined ? {} : { response_headers: responseHeaders(data["response_headers"]) }),
+      ...(data["cache_rules"] === undefined ? {} : { cache_rules: array(data["cache_rules"], cacheRule) }),
       ...(data["env_vars"] === undefined ? {} : {
         env_vars: Object.fromEntries(Object.entries(record(data["env_vars"])).map(([key, value]) => [key, text(value)])),
       }),
@@ -159,6 +183,7 @@ export function parseFrontendDeployment(
       "id", "project_ref", "name", "framework", "status", "domain", "custom_domains",
       "build_command", "output_dir", "install_command", "node_version", "env_vars",
       "created_at", "updated_at", "deployment_url", "health_check_path", "https_redirect",
+      "response_headers", "cache_rules",
       "last_deployed_at", "build_log", "git_url", "git_branch", "deploy_tokens",
     ];
     if (Object.keys(data).some(key => !allowed.includes(key))) return invalid();
@@ -177,6 +202,8 @@ export function parseFrontendDeployment(
       deployment_url: text(data["deployment_url"]),
       ...(data["health_check_path"] === undefined ? {} : { health_check_path: text(data["health_check_path"]) }),
       ...(data["https_redirect"] === undefined ? {} : { https_redirect: flag(data["https_redirect"]) }),
+      ...(data["response_headers"] === undefined ? {} : { response_headers: responseHeaders(data["response_headers"]) }),
+      ...(data["cache_rules"] === undefined ? {} : { cache_rules: array(data["cache_rules"], cacheRule) }),
       ...(data["last_deployed_at"] === undefined ? {} : { last_deployed_at: timestamp(data["last_deployed_at"]) }),
       ...(data["build_log"] === undefined ? {} : { build_log: text(data["build_log"]) }),
       ...(data["git_url"] === undefined ? {} : { git_url: text(data["git_url"]) }),
