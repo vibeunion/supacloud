@@ -92,3 +92,22 @@ still supply local access resolution and durable authorization.
 See SupAuth's
 [`docs/application-authorization-kit.md`](https://github.com/vibeunion/supauth/blob/main/docs/application-authorization-kit.md)
 for the application-local adapter contract.
+
+### External-projection ReBAC SQL
+
+An application that already owns its membership, role and relationship ledger
+uses `emitRebacExternalProjectionSql` from `@supacloud/db`, not the managed
+`emitRebacModuleSql` ledger mode. It requires the application-owned seven-column
+`TEXT` `effective_permission_grants` view described by
+`@supauth/authorization-postgres`, and emits only the standard preflight,
+`authorization_allowed_scope_ids` helper and RLS policies. It does not create
+`supacloud_memberships`, `supacloud_resource_grants`, `supacloud_access_requests`
+or any `supacloud_*` function.
+
+The projection view and its source facts remain application-owned. Switching an
+existing managed deployment to external-projection mode is an explicit ownership
+migration: the forward generator does not drop previously created `supacloud_*`
+tables, views or functions, and the application must remove them deliberately.
+The declarative ZModel / `app-schema-diff` path currently emits managed-ledger
+ReBAC only; external-projection mode is a library-level adoption API until a
+source-level mode is defined for that path.

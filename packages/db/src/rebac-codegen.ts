@@ -318,6 +318,175 @@ function buildApplicationClaimSql(
   };
 }
 
+interface NormalizedRebacRlsTarget {
+  readonly domainType: string;
+  readonly tableSchema: string;
+  readonly table: string;
+  readonly domainColumn: string;
+  readonly domainIdType: "uuid" | "text";
+  readonly policies: readonly RlsPermissionPolicy[];
+}
+
+function normalizeRebacRlsPolicies(
+  domainType: string,
+  rlsPolicies: readonly RebacRlsPolicySpec[],
+): readonly RlsPermissionPolicy[] {
+  const seenCommands = new Set<string>();
+  return rlsPolicies.map((policy) => {
+    if (seenCommands.has(policy.command)) {
+      throw new PolicyRlsError(
+        `Duplicate RLS policy command "${policy.command}" on ReBAC domain "${domainType}"`,
+      );
+    }
+    seenCommands.add(policy.command);
+    switch (policy.command) {
+      case "select":
+      case "delete":
+        return {
+          command: policy.command,
+          usingPermission: assertValidPermission(policy.usingPermission),
+        };
+      case "insert":
+        return {
+          command: "insert",
+          checkPermission: assertValidPermission(policy.checkPermission),
+        };
+      case "update":
+        return {
+          command: "update",
+          usingPermission: assertValidPermission(policy.usingPermission),
+          checkPermission: assertValidPermission(policy.checkPermission),
+        };
+    }
+  });
+}
+
+function normalizeRebacRlsTarget(
+  schema: string,
+  options: {
+    readonly domainType: string;
+    readonly tableSchema?: string;
+    readonly table: string;
+    readonly domainColumn?: string;
+    readonly domainIdType?: "uuid" | "text";
+    readonly rlsPolicies?: readonly RebacRlsPolicySpec[];
+  },
+  requirePolicy: boolean,
+): NormalizedRebacRlsTarget | null {
+  const domainType = assertSafeToken("domainType", options.domainType);
+  const tableSchema = assertPgIdent("domain.tableSchema", options.tableSchema ?? "public");
+  const table = assertPgIdent("domain.table", options.table);
+  const domainColumn = assertPgIdent("domain.domainColumn", options.domainColumn ?? "id");
+  const domainIdType = options.domainIdType ?? "uuid";
+  if (domainIdType !== "uuid" && domainIdType !== "text") {
+    throw new PolicyRlsError(
+      `Invalid ReBAC domainIdType "${String(domainIdType)}" on domain "${domainType}"`,
+    );
+  }
+  const rawPolicies = options.rlsPolicies ?? [];
+  if (requirePolicy && rawPolicies.length === 0) {
+    throw new PolicyRlsError(
+      `RebacExternalProjectionDomain "${domainType}" must declare at least one RLS policy`,
+    );
+  }
+  const policies = normalizeRebacRlsPolicies(domainType, rawPolicies);
+  if (policies.length === 0) return null;
+  return {
+    domainType,
+    tableSchema,
+    table,
+    domainColumn,
+    domainIdType,
+    policies,
+  };
+}
+
+function emitRebacRlsSql(
+  schema: string,
+  targets: readonly NormalizedRebacRlsTarget[],
+): string {
+  return targets
+    .map((target) =>
+      generateRlsPoliciesSql({
+        schema,
+        tableSchema: target.tableSchema,
+        table: target.table,
+        domainColumn: target.domainColumn,
+        domainIdType: target.domainIdType,
+        domainType: target.domainType,
+        policies: target.policies,
+      }),
+    )
+    .join("\n\n");
+}
+
+function splitSqlStatements(sql: string): string[] {
+  return sql
+    .split(/\n\n+/)
+    .map((statement) => statement.trim())
+    .filter(Boolean);
+}
+
+interface EmittedRebacAuthorizationFragments {
+  readonly preflightSql: string;
+  readonly installSql: string;
+  readonly rlsSql: string;
+  readonly legacyCleanupSql: string;
+  readonly scopeHelperArtifact: DataPlaneDdlArtifact;
+  readonly rlsArtifact: DataPlaneDdlArtifact | null;
+  readonly sql: string;
+}
+
+function emitRebacAuthorizationFragments(options: {
+  readonly schema: string;
+  readonly applicationId: string;
+  readonly requireOAuthApplicationClaim?: boolean;
+  readonly rlsSql: string;
+}): EmittedRebacAuthorizationFragments {
+  const { schema, applicationId, rlsSql } = options;
+  const preflightSql = generateAuthorizationProjectionPreflightSql({ schema });
+  const installSql = generateAuthorizationSchemaSql({
+    schema,
+    applicationId,
+    ...(options.requireOAuthApplicationClaim !== undefined
+      ? { requireOAuthApplicationClaim: options.requireOAuthApplicationClaim }
+      : {}),
+  });
+  const legacyCleanupSql = generateLegacyAuthorizationCleanupSql({ schema });
+  const installStatements = splitSqlStatements(installSql);
+  const rlsStatements = splitSqlStatements(rlsSql);
+  const scopeHelperArtifact: DataPlaneDdlArtifact = {
+    id: `rebac_scope_helper:${schema}.authorization_allowed_scope_ids`,
+    kind: "rebac",
+    targetTable: `${schema}.effective_permission_grants`,
+    signature: `rebac_scope_helper:v1:${schema}:${applicationId}:strict=${String(options.requireOAuthApplicationClaim === true)}`,
+    statements: installStatements,
+    sql: `${installSql}\n`,
+  };
+  const rlsArtifact: DataPlaneDdlArtifact | null =
+    rlsStatements.length > 0
+      ? {
+          id: `rebac_rls:${schema}`,
+          kind: "rebac",
+          targetTable: `${schema}.effective_permission_grants`,
+          signature: `rebac_rls:v1:${schema}:${rlsSql}`,
+          statements: rlsStatements,
+          sql: `${rlsSql}\n`,
+        }
+      : null;
+  const combinedParts = [installSql.trimEnd()];
+  if (rlsSql.trim()) combinedParts.push(rlsSql.trimEnd());
+  return {
+    preflightSql,
+    installSql,
+    rlsSql,
+    legacyCleanupSql,
+    scopeHelperArtifact,
+    rlsArtifact,
+    sql: `${combinedParts.join("\n\n")}\n`,
+  };
+}
+
 /**
  * Emits the standard `@supauth/authorization-postgres` helper/RLS suite for an
  * application-owned authorization schema and `effective_permission_grants` view.
@@ -330,98 +499,44 @@ export function emitRebacExternalProjectionSql(
   const schema = assertPgIdent("schema", spec.schema ?? "app_authz");
   const applicationId = assertContextValue("applicationId", spec.applicationId);
   if (spec.domains.length === 0) {
-    throw new PolicyRlsError("RebacExternalProjectionSpec requires at least one domain specification");
+    throw new PolicyRlsError(
+      "RebacExternalProjectionSpec requires at least one domain specification",
+    );
   }
 
-  const schemaIdent = quoteIdent(schema);
-  const preflightSql = generateAuthorizationProjectionPreflightSql({ schema });
-  const installSql = generateAuthorizationSchemaSql({
+  const seenDomainTypes = new Set<string>();
+  const rlsTargets: NormalizedRebacRlsTarget[] = [];
+  for (const dom of spec.domains) {
+    const domainType = assertSafeToken("domainType", dom.domainType);
+    if (seenDomainTypes.has(domainType)) {
+      throw new PolicyRlsError(`Duplicate ReBAC domainType "${domainType}"`);
+    }
+    seenDomainTypes.add(domainType);
+    const target = normalizeRebacRlsTarget(schema, dom, true);
+    if (target) rlsTargets.push(target);
+  }
+
+  const rlsSql = emitRebacRlsSql(schema, rlsTargets);
+  const fragments = emitRebacAuthorizationFragments({
     schema,
     applicationId,
     ...(spec.requireOAuthApplicationClaim !== undefined
       ? { requireOAuthApplicationClaim: spec.requireOAuthApplicationClaim }
       : {}),
+    rlsSql,
   });
-  const legacyCleanupSql = generateLegacyAuthorizationCleanupSql({ schema });
-
-  const rlsChunks: string[] = [];
-  for (const dom of spec.domains) {
-    const domainType = assertSafeToken("domainType", dom.domainType);
-    const tableSchema = assertPgIdent("domain.tableSchema", dom.tableSchema ?? "public");
-    const table = assertPgIdent("domain.table", dom.table);
-    const domainColumn = assertPgIdent("domain.domainColumn", dom.domainColumn ?? "id");
-    if (dom.rlsPolicies.length === 0) {
-      throw new PolicyRlsError(
-        `RebacExternalProjectionDomain "${domainType}" must declare at least one RLS policy`,
-      );
-    }
-    const policies: RlsPermissionPolicy[] = dom.rlsPolicies.map((policy) => {
-      switch (policy.command) {
-        case "select":
-        case "delete":
-          return { command: policy.command, usingPermission: policy.usingPermission };
-        case "insert":
-          return { command: "insert", checkPermission: policy.checkPermission };
-        case "update":
-          return {
-            command: "update",
-            usingPermission: policy.usingPermission,
-            checkPermission: policy.checkPermission,
-          };
-      }
-    });
-    rlsChunks.push(generateRlsPoliciesSql({
-      schema,
-      tableSchema,
-      table,
-      domainColumn,
-      domainIdType: dom.domainIdType ?? "uuid",
-      domainType,
-      policies,
-    }));
-  }
-
-  const rlsSql = rlsChunks.join("\n\n");
-  const installStatements = installSql
-    .split(/\n\n+/)
-    .map((statement) => statement.trim())
-    .filter(Boolean);
-  const rlsStatements = rlsSql
-    .split(/\n\n+/)
-    .map((statement) => statement.trim())
-    .filter(Boolean);
   const ddlArtifacts: DataPlaneDdlArtifact[] = [
-    {
-      id: `rebac_scope_helper:${schema}.authorization_allowed_scope_ids`,
-      kind: "rebac",
-      targetTable: `${schema}.effective_permission_grants`,
-      signature: `rebac_scope_helper:v1:${schema}:${applicationId}:strict=${String(spec.requireOAuthApplicationClaim === true)}`,
-      statements: installStatements,
-      sql: `${installSql}\n`,
-    },
-    ...(rlsStatements.length > 0
-      ? [
-          {
-            id: `rebac_rls:${schema}`,
-            kind: "rebac" as const,
-            targetTable: `${schema}.effective_permission_grants`,
-            signature: `rebac_rls:v1:${schema}:${rlsSql}`,
-            statements: rlsStatements,
-            sql: `${rlsSql}\n`,
-          },
-        ]
-      : []),
+    fragments.scopeHelperArtifact,
+    ...(fragments.rlsArtifact ? [fragments.rlsArtifact] : []),
   ];
-  const combinedParts = [installSql.trimEnd()];
-  if (rlsSql.trim()) combinedParts.push(rlsSql.trimEnd());
   return {
     schema,
     applicationId,
-    preflightSql,
-    installSql,
+    preflightSql: fragments.preflightSql,
+    installSql: fragments.installSql,
     rlsSql,
-    legacyCleanupSql,
-    sql: `${combinedParts.join("\n\n")}\n`,
+    legacyCleanupSql: fragments.legacyCleanupSql,
+    sql: fragments.sql,
     ddlArtifacts,
   };
 }
@@ -484,6 +599,7 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
   const relationPermRows: Array<readonly [string, string, string]> = [];
   const normalizedDomains: RebacDomainSpec[] = [];
   const domainByType = new Map<string, Required<Pick<RebacDomainSpec, "domainType" | "tableSchema" | "table" | "pkColumn" | "pkType" | "tenantColumn" | "ownerRelation">> & RebacDomainSpec>();
+  const rlsPoliciesByType = new Map<string, readonly RlsPermissionPolicy[]>();
 
   for (const dom of spec.domains) {
     const domainType = assertSafeToken("domainType", dom.domainType);
@@ -514,18 +630,19 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
       }
     }
 
-    for (const policy of dom.rlsPolicies ?? []) {
+    const policies = normalizeRebacRlsPolicies(domainType, dom.rlsPolicies ?? []);
+    for (const policy of policies) {
       switch (policy.command) {
         case "select":
         case "delete":
-          allPermissions.add(assertValidPermission(policy.usingPermission));
+          allPermissions.add(policy.usingPermission);
           break;
         case "insert":
-          allPermissions.add(assertValidPermission(policy.checkPermission));
+          allPermissions.add(policy.checkPermission);
           break;
         case "update":
-          allPermissions.add(assertValidPermission(policy.usingPermission));
-          allPermissions.add(assertValidPermission(policy.checkPermission));
+          allPermissions.add(policy.usingPermission);
+          allPermissions.add(policy.checkPermission);
           break;
       }
     }
@@ -543,6 +660,7 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     };
     normalizedDomains.push(normalized);
     domainByType.set(domainType, normalized);
+    rlsPoliciesByType.set(domainType, policies);
   }
 
   // 3. Validate relation triggers
@@ -933,48 +1051,32 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
   ];
 
   // 7. Delegate preflight, install, legacy cleanup, and RLS to `@supauth/authorization-postgres`
-  const preflightSql = generateAuthorizationProjectionPreflightSql({ schema });
-  const installSql = generateAuthorizationSchemaSql({
+  const rlsTargets: NormalizedRebacRlsTarget[] = [];
+  for (const dom of normalizedDomains) {
+    const policies = rlsPoliciesByType.get(dom.domainType) ?? [];
+    if (policies.length === 0) continue;
+    const domDef = domainByType.get(dom.domainType)!;
+    rlsTargets.push({
+      domainType: dom.domainType,
+      tableSchema: domDef.tableSchema,
+      table: domDef.table,
+      domainColumn: domDef.pkColumn,
+      domainIdType: domDef.pkType,
+      policies,
+    });
+  }
+  const rlsSql = emitRebacRlsSql(schema, rlsTargets);
+  const fragments = emitRebacAuthorizationFragments({
     schema,
     applicationId,
     ...(spec.requireOAuthApplicationClaim !== undefined
       ? { requireOAuthApplicationClaim: spec.requireOAuthApplicationClaim }
       : {}),
+    rlsSql,
   });
-  const legacyCleanupSql = generateLegacyAuthorizationCleanupSql({ schema });
-
-  const rlsChunks: string[] = [];
-  for (const dom of normalizedDomains) {
-    if (!dom.rlsPolicies || dom.rlsPolicies.length === 0) continue;
-    const domDef = domainByType.get(dom.domainType)!;
-    const policies: RlsPermissionPolicy[] = dom.rlsPolicies.map((p): RlsPermissionPolicy => {
-      switch (p.command) {
-        case "select":
-        case "delete":
-          return { command: p.command, usingPermission: p.usingPermission };
-        case "insert":
-          return { command: "insert", checkPermission: p.checkPermission };
-        case "update":
-          return {
-            command: "update",
-            usingPermission: p.usingPermission,
-            checkPermission: p.checkPermission,
-          };
-      }
-    });
-    rlsChunks.push(
-      generateRlsPoliciesSql({
-        schema,
-        tableSchema: domDef.tableSchema,
-        table: domDef.table,
-        domainColumn: domDef.pkColumn,
-        domainIdType: domDef.pkType,
-        domainType: domDef.domainType,
-        policies,
-      }),
-    );
-  }
-  const rlsSql = rlsChunks.join("\n\n");
+  const preflightSql = fragments.preflightSql;
+  const installSql = fragments.installSql;
+  const legacyCleanupSql = fragments.legacyCleanupSql;
 
   // 8. Build `supacloud_explain_access` + self-service `supacloud_request_resource_access` / `supacloud_decide_resource_access`
   const appClaimSql = buildApplicationClaimSql(appLit, strictOAuth);
@@ -1401,17 +1503,6 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
   const projectionSql = `${projectionStatements.join("\n\n")}\n`;
   const explainSql = `${explainStatements.join("\n\n")}\n`;
 
-  const installStatements = installSql
-    .split(/\n\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const rlsStatements = rlsSql
-    ? rlsSql
-        .split(/\n\n+/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [];
-
   const ddlArtifacts: DataPlaneDdlArtifact[] = [
     {
       id: `rebac_ledger:${schema}`,
@@ -1435,26 +1526,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
       statements: viewPrivilegesStmts,
       sql: `${viewPrivilegesStmts.join("\n")}\n`,
     },
-    {
-      id: `rebac_scope_helper:${schema}.authorization_allowed_scope_ids`,
-      kind: "rebac",
-      targetTable: `${schema}.effective_permission_grants`,
-      signature: `rebac_scope_helper:v1:${schema}:${applicationId}:strict=${String(strictOAuth)}`,
-      statements: installStatements,
-      sql: `${installSql}\n`,
-    },
-    ...(rlsStatements.length > 0
-      ? [
-          {
-            id: `rebac_rls:${schema}`,
-            kind: "rebac" as const,
-            targetTable: `${schema}.effective_permission_grants`,
-            signature: `rebac_rls:v1:${schema}:${rlsSql}`,
-            statements: rlsStatements,
-            sql: `${rlsSql}\n`,
-          },
-        ]
-      : []),
+    fragments.scopeHelperArtifact,
+    ...(fragments.rlsArtifact ? [fragments.rlsArtifact] : []),
     {
       id: `rebac_explain:${schema}.supacloud_explain_access`,
       kind: "rebac",
