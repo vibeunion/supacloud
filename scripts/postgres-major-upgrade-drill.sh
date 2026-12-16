@@ -66,10 +66,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cat > "$PROJECT/docker-compose.yml" <<'EOF'
+cat > "$PROJECT/docker-compose.yml" <<EOF
 services:
   postgres:
-    image: postgres:18-bookworm
+    image: "${SOURCE_IMAGE}"
     environment:
       POSTGRES_PASSWORD: drill-password
       POSTGRES_USER: postgres
@@ -180,11 +180,11 @@ ROLLBACK_EXTRA="$(docker compose exec -T postgres psql -X -Atq -U postgres -d dr
 RECEIPT_DIR="$OUTPUT_DIR/$STAMP/postgres-major-upgrade-drill"
 mkdir -p "$RECEIPT_DIR"
 chmod 0700 "$RECEIPT_DIR"
-python3 - "$RECEIPT_DIR/receipt.json" "$STAMP" "$UPGRADE_ID" "$FENCING_TOKEN" "$TARGET_COUNT" "$EXTRA_COUNT" "$ROLLBACK_COUNT" "$ROLLBACK_EXTRA" "$PLAN_JSON" "$PREFLIGHT_JSON" "$EXECUTE_JSON" "$ROLLBACK_JSON" <<'PY'
+python3 - "$RECEIPT_DIR/receipt.json" "$STAMP" "$UPGRADE_ID" "$FENCING_TOKEN" "$TARGET_COUNT" "$EXTRA_COUNT" "$ROLLBACK_COUNT" "$ROLLBACK_EXTRA" "$SOURCE_IMAGE" "$TARGET_IMAGE" "$PLAN_JSON" "$PREFLIGHT_JSON" "$EXECUTE_JSON" "$ROLLBACK_JSON" <<'PY'
 import json
 import sys
 
-path, stamp, upgrade_id, fencing_token, target_count, extra_count, rollback_count, rollback_extra, plan, preflight, execute, rollback = sys.argv[1:13]
+path, stamp, upgrade_id, fencing_token, target_count, extra_count, rollback_count, rollback_extra, source_image, target_image, plan, preflight, execute, rollback = sys.argv[1:15]
 doc = {
     "schema": "supacloud.postgres-major-upgrade-drill-receipt.v1",
     "synthetic": True,
@@ -194,8 +194,8 @@ doc = {
     "fencing_token": fencing_token,
     "current_major": 18,
     "target_major": 19,
-    "source_image": "postgres:18-bookworm",
-    "target_image": "postgres:19-bookworm",
+    "source_image": source_image,
+    "target_image": target_image,
     "restore_verified": True,
     "cutover_verified": True,
     "rollback_verified": True,
