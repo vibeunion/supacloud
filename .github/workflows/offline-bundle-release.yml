@@ -11,6 +11,7 @@ on:
       - packages/web-console/src/routes/platform/packages/**
       - scripts/build_offline_bundle.ts
       - scripts/build_offline_bundle.test.ts
+      - packages/management-api/tests/unit/offline-bundle-pipeline.test.ts
       - scripts/supacloudctl.sh
       - .github/workflows/offline-bundle-release.yml
   release:

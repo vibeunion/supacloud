@@ -12,6 +12,7 @@ SC_OFFLINE_CENTER_ROOT="${SUPACLOUD_OFFLINE_ROOT:-/var/lib/supacloud/offline-cen
 SC_CONFIG_DIR="${SUPACLOUD_CONFIG_DIR:-/etc/supabase}"
 SC_LOCK_FILE="${SUPACLOUD_UPGRADE_LOCK_PATH:-/run/lock/supacloud-upgrade.lock}"
 SC_HOST_SOCKET="${SUPACLOUD_HOST_AGENT_SOCKET:-/run/supacloud/lifecycle.sock}"
+SC_ACTIVE_LOCK_DIR=""
 
 SCRIPT_SOURCE="${BASH_SOURCE[0]}"
 while [[ -L "$SCRIPT_SOURCE" ]]; do
@@ -68,8 +69,10 @@ detect_os_family() {
     pretty="macOS Dev Sandbox ($version_id)"
   fi
 
-  local family="unsupported"
-  case "${id,,}" in
+  local id_lower id_like_lower family="unsupported"
+  id_lower="$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
+  id_like_lower="$(printf '%s' "$id_like" | tr '[:upper:]' '[:lower:]')"
+  case "$id_lower" in
     openeuler) family="openeuler" ;;
     anolis) family="anolis" ;;
     opencloudos|tencentos) family="opencloudos" ;;
@@ -78,11 +81,11 @@ detect_os_family() {
     rhel|rocky|almalinux|centos|ol) family="rhel" ;;
     darwin-dev) family="debian" ;;
     *)
-      if [[ " ${id_like,,} " == *" openeuler "* ]]; then family="openeuler"
-      elif [[ " ${id_like,,} " == *" anolis "* ]]; then family="anolis"
-      elif [[ " ${id_like,,} " == *" opencloudos "* ]]; then family="opencloudos"
-      elif [[ " ${id_like,,} " == *" debian "* ]]; then family="debian"
-      elif [[ " ${id_like,,} " == *" rhel "* || " ${id_like,,} " == *" fedora "* ]]; then family="rhel"
+      if [[ " $id_like_lower " == *" openeuler "* ]]; then family="openeuler"
+      elif [[ " $id_like_lower " == *" anolis "* ]]; then family="anolis"
+      elif [[ " $id_like_lower " == *" opencloudos "* ]]; then family="opencloudos"
+      elif [[ " $id_like_lower " == *" debian "* ]]; then family="debian"
+      elif [[ " $id_like_lower " == *" rhel "* || " $id_like_lower " == *" fedora "* ]]; then family="rhel"
       fi
       ;;
   esac
@@ -309,7 +312,7 @@ cmd_addon() {
       [[ -z "$pkg" || ! -f "$pkg" ]] && { log_error "Usage: sc addon install <addon.tar.zst>"; exit 1; }
       local tmp_dir
       tmp_dir="$(mktemp -d)"
-      trap "rm -rf '$tmp_dir'" RETURN
+      trap 'rm -rf "$tmp_dir"' RETURN
       extract_tar_archive "$pkg" "$tmp_dir"
       verify_bundle_directory "$tmp_dir"
       local addon_id
@@ -359,7 +362,8 @@ cmd_upgrade() {
     log_error "Another SupaCloud upgrade holds the lock ($lock_dir)."
     exit 1
   fi
-  trap "rmdir '$lock_dir' 2>/dev/null || true" EXIT
+  SC_ACTIVE_LOCK_DIR="$lock_dir"
+  trap 'rmdir "$SC_ACTIVE_LOCK_DIR" 2>/dev/null || true' EXIT
 
   local stage_dir
   stage_dir="$(mktemp -d)"
@@ -406,6 +410,14 @@ cmd_upgrade() {
   fi
 }
 
+list_releases_newest_first() {
+  local releases_dir="$SC_RELEASES_ROOT/releases"
+  [[ -d "$releases_dir" ]] || return 0
+  find "$releases_dir" -mindepth 1 -maxdepth 1 -type d -printf '%T@\t%f\n' 2>/dev/null \
+    | sort -rn \
+    | cut -f2-
+}
+
 cmd_rollback() {
   local target_id=""
   while [[ $# -gt 0 ]]; do
@@ -421,7 +433,13 @@ cmd_rollback() {
   fi
 
   if [[ -z "$target_id" ]]; then
-    target_id="$(ls -1t "$SC_RELEASES_ROOT/releases" 2>/dev/null | grep -vxF "$active_id" | head -n1 || true)"
+    local candidate
+    while IFS= read -r candidate; do
+      if [[ "$candidate" != "$active_id" ]]; then
+        target_id="$candidate"
+        break
+      fi
+    done < <(list_releases_newest_first)
   fi
 
   if [[ -z "$target_id" || ! -d "$SC_RELEASES_ROOT/releases/$target_id" ]]; then
@@ -447,7 +465,8 @@ cmd_cleanup() {
   [[ -L "$SC_RELEASES_ROOT/current" ]] && active_id="$(basename "$(readlink "$SC_RELEASES_ROOT/current")")"
 
   local kept=0
-  for rel in $(ls -1t "$SC_RELEASES_ROOT/releases" 2>/dev/null); do
+  local rel
+  while IFS= read -r rel; do
     if [[ "$rel" == "$active_id" ]]; then
       continue
     fi
@@ -457,7 +476,7 @@ cmd_cleanup() {
       rm -rf "${SC_RELEASES_ROOT:?}/releases/$rel"
       log_info "Pruned old retained release: $rel"
     fi
-  done
+  done < <(list_releases_newest_first)
 }
 
 cmd_doctor() {

@@ -189,7 +189,7 @@ async function collectRelativeFiles(rootDir: string, currentDir = rootDir): Prom
 async function materializeComponentFile(options: {
   stagingDir: string;
   relativePath: string;
-  artifactsSourceDir?: string;
+  artifactsSourceDir: string | undefined;
   syntheticSmoke: boolean;
   componentId: string;
   version: string;
@@ -281,8 +281,8 @@ export async function buildOfflineBundle(
   const compression: ArchiveCompression =
     options.compression ?? ((await detectZstdAvailable()) ? "zstd" : "gzip");
 
-  let privateKeyPem = options.signingPrivateKeyPem ?? process.env.SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM ?? "";
-  let publicKeyPem = options.signingPublicKeyPem ?? process.env.SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM ?? "";
+  let privateKeyPem = options.signingPrivateKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM"] ?? "";
+  let publicKeyPem = options.signingPublicKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM"] ?? "";
   if (!privateKeyPem) {
     const generated = generateOfflineBundleSigningKeyPair();
     privateKeyPem = generated.privateKeyPem;

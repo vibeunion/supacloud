@@ -1,20 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readlink, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
   generateOfflineBundleSigningKeyPair,
-  resolveLinuxDistroCompatibility,
   verifyOfflineBundleManifestSignature,
 } from "../packages/delivery/src/offline-bundle";
-import {
-  applyStagedOfflineBundle,
-  completeChunkedBundleUpload,
-  initChunkedBundleUpload,
-  rollbackOfflineRelease,
-  runStagedBundlePreflight,
-  writeBundleUploadChunk,
-} from "../packages/management-api/src/services/offline-package-center.service";
 import { buildOfflineBundle } from "./build_offline_bundle";
 
 describe("offline bundle builder & supacloudctl CLI integration", () => {
@@ -31,7 +22,7 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
     }
   });
 
-  test("builds signed core, addon, and single-component patch bundles and feeds directly into offline upgrade & rollback pipeline", async () => {
+  test("builds signed core, addon, and single-component patch bundles", async () => {
     const keys = generateOfflineBundleSigningKeyPair();
     const outDir = path.join(tmpDir, "dist");
 
@@ -82,65 +73,6 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
     });
     expect(patchBundle.manifest.bundle_kind).toBe("patch");
     expect(patchBundle.manifest.components[0]?.upgrade_class).toBe("class-a");
-
-    // End-to-end verification: upload built core archive into Offline Package Center, preflight, apply, rollback
-    const offlineRoot = path.join(tmpDir, "offline-center");
-    const releasesRoot = path.join(tmpDir, "opt-supacloud");
-    const lockPath = path.join(tmpDir, "upgrade.lock");
-
-    const vPrev = path.join(releasesRoot, "releases", "v0.158.0");
-    await mkdir(vPrev, { recursive: true });
-    await writeFile(path.join(vPrev, "VERSION"), "0.158.0\n", "utf8");
-    await symlink(vPrev, path.join(releasesRoot, "current"));
-
-    const deps = {
-      offlineRoot,
-      releasesRoot,
-      lockPath,
-      trustedPublicKeyPem: keys.publicKeyPem,
-      inspectDiskBytes: async () => 50 * 1024 * 1024 * 1024,
-      probeHost: async () =>
-        resolveLinuxDistroCompatibility({
-          osReleaseText: 'ID="anolis"\nVERSION_ID="8.9"\nPRETTY_NAME="Anolis OS 8.9"\n',
-          unameMachine: "x86_64",
-          pageSizeBytes: 4096,
-          selinuxMode: "enforcing",
-          podmanVersion: "podman version 4.2.0",
-        }),
-    };
-
-    const rawBytes = new Uint8Array(await readFile(coreBundle.archivePath));
-    const session = await initChunkedBundleUpload(
-      {
-        fileName: coreBundle.archiveFileName,
-        totalBytes: rawBytes.byteLength,
-        totalChunks: 1,
-        expectedSha256: coreBundle.archiveSha256,
-      },
-      deps,
-    );
-    await writeBundleUploadChunk(session.uploadId, 0, rawBytes, deps);
-    const staged = await completeChunkedBundleUpload(session.uploadId, deps);
-    expect(staged.signatureVerified).toBe(true);
-    expect(staged.artifactDigestsVerified).toBe(true);
-
-    const preflight = await runStagedBundlePreflight(staged.bundleId, deps);
-    expect(preflight.ready).toBe(true);
-
-    const applied = await applyStagedOfflineBundle(staged.bundleId, { dryRun: false }, deps);
-    expect(applied.lifecycle).toBe("succeeded");
-    expect(path.basename(await readlink(path.join(releasesRoot, "current")))).toBe("v0.159.0");
-
-    // Verify extracted release directory includes OneinStack-style install.sh, bin/supacloudctl, and systemd units
-    const extractedInstallSh = await readFile(
-      path.join(releasesRoot, "releases", "v0.159.0", "install.sh"),
-      "utf8",
-    );
-    expect(extractedInstallSh).toContain("bin/supacloudctl");
-
-    const rolledBack = await rollbackOfflineRelease("v0.158.0", deps);
-    expect(rolledBack.lifecycle).toBe("rolled_back");
-    expect(path.basename(await readlink(path.join(releasesRoot, "current")))).toBe("v0.158.0");
   });
 
   test("validates supacloudctl.sh bash syntax, preflight, and offline upgrade/rollback execution", async () => {
