@@ -382,7 +382,7 @@ export const pgMetaRoutes = new Elysia({ prefix: "/v1/projects/:ref/pg-meta" })
            ORDER BY n.nspname, c.relname, key.position`),
         queryTenant(params.ref, `
           SELECT n.nspname AS schema, c.relname AS table_name, a.attname AS column_name,
-                 fn.nspname AS foreign_schema, fc.relname AS foreign_table, fa.attname AS foreign_column
+                 fn.nspname AS foreign_schema, fc.relname AS foreign_table, example.attname AS foreign_column
             FROM pg_constraint con
             JOIN pg_class c ON c.oid = con.conrelid
             JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -390,7 +390,7 @@ export const pgMetaRoutes = new Elysia({ prefix: "/v1/projects/:ref/pg-meta" })
             JOIN pg_namespace fn ON fn.oid = fc.relnamespace
             JOIN LATERAL unnest(con.conkey, con.confkey) AS key(attnum, foreign_attnum) ON true
             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = key.attnum
-            JOIN pg_attribute fa ON fa.attrelid = fc.oid AND fa.attnum = key.foreign_attnum
+            JOIN pg_attribute example ON example.attrelid = fc.oid AND example.attnum = key.foreign_attnum
            WHERE con.contype = 'f' AND n.nspname IN (${predicate})
            ORDER BY n.nspname, c.relname, a.attname`),
         queryTenant(params.ref, `

@@ -983,17 +983,17 @@ test("frontend smoke still fails on auth-only answers", async () => {
 
 test("ship preflight reports a read-only deploy plan without writing", async () => {
     const dir = await makeTempDir("supacloud-plan-");
-    await mkdir(join(dir, "supacloud", "fa", "migrations"), { recursive: true });
-    await mkdir(join(dir, "supacloud", "fa", "functions", "api"), { recursive: true });
-    await writeFile(join(dir, "supacloud", "fa", "functions", "api", "index.ts"), "export default { fetch: () => new Response('ok') };\n");
+    await mkdir(join(dir, "supacloud", "example", "migrations"), { recursive: true });
+    await mkdir(join(dir, "supacloud", "example", "functions", "api"), { recursive: true });
+    await writeFile(join(dir, "supacloud", "example", "functions", "api", "index.ts"), "export default { fetch: () => new Response('ok') };\n");
     await mkdir(join(dir, "dist"), { recursive: true });
     await writeFile(join(dir, "dist", "index.html"), "<!doctype html><title>plan</title>");
     await writeFile(join(dir, "supacloud.json"), JSON.stringify({
         frontend: { id: "daf062fa", outputDirectory: "dist" },
         backend: {
-            migrationsRoot: "supacloud/fa/migrations",
-            functionsRoot: "supacloud/fa/functions",
-            functions: [{ slug: "api", entrypoint: "supacloud/fa/functions/api/index.ts", verifyJwt: true }],
+            migrationsRoot: "supacloud/example/migrations",
+            functionsRoot: "supacloud/example/functions",
+            functions: [{ slug: "api", entrypoint: "supacloud/example/functions/api/index.ts", verifyJwt: true }],
             schedules: [{ name: "every-minute", slug: "api", cron: "* * * * *", method: "POST" }],
         },
     }));
@@ -1056,14 +1056,14 @@ test("ship preflight explains an unbound frontend instead of comparing the wrong
         frontend: { id: "staging-site", outputDirectory: "dist" },
         context: { environments: { production: { project_ref: "prod", frontend_id: "production-site" } } },
         backend: {
-            migrationsRoot: "supacloud/fa/migrations",
-            functionsRoot: "supacloud/fa/functions",
+            migrationsRoot: "supacloud/example/migrations",
+            functionsRoot: "supacloud/example/functions",
             functions: [],
             schedules: [],
         },
     }));
-    await mkdir(join(dir, "supacloud", "fa", "migrations"), { recursive: true });
-    await mkdir(join(dir, "supacloud", "fa", "functions"), { recursive: true });
+    await mkdir(join(dir, "supacloud", "example", "migrations"), { recursive: true });
+    await mkdir(join(dir, "supacloud", "example", "functions"), { recursive: true });
 
     const previousEnv = process.env["SUPACLOUD_ENV"];
     process.env["SUPACLOUD_ENV"] = "production";

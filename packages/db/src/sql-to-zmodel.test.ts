@@ -11,7 +11,7 @@ describe("adoptSqlMigrationsToZModel + Outbox + SoftDelete (@supacloud/db Round 
         sql: `
           CREATE TYPE public.case_stage AS ENUM ('intake', 'active', 'closed');
 
-          CREATE TABLE public.fa_cases (
+          CREATE TABLE public.example_cases (
             id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
             tenant_id text NOT NULL,
             owner_id text NOT NULL,
@@ -20,34 +20,34 @@ describe("adoptSqlMigrationsToZModel + Outbox + SoftDelete (@supacloud/db Round 
             updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
           );
 
-          CREATE TABLE public.fa_case_notes (
+          CREATE TABLE public.example_case_notes (
             tenant_id text NOT NULL,
             note_id text NOT NULL,
-            case_id uuid NOT NULL REFERENCES public.fa_cases (id),
+            case_id uuid NOT NULL REFERENCES public.example_cases (id),
             content text,
             tags text[] NOT NULL,
             PRIMARY KEY (tenant_id, note_id)
           );
 
-          CREATE POLICY "fa_cases_tenant_read" ON public.fa_cases
+          CREATE POLICY "example_cases_tenant_read" ON public.example_cases
             FOR SELECT TO authenticated
             USING (((SELECT auth.jwt()) IS NOT NULL) AND (tenant_id = (SELECT (auth.jwt() ->> 'tenantId'))));
 
-          CREATE POLICY "fa_cases_complex_guard" ON public.fa_cases
+          CREATE POLICY "example_cases_complex_guard" ON public.example_cases
             FOR UPDATE TO authenticated
-            USING (EXISTS (SELECT 1 FROM public.fa_case_members m WHERE m.case_id = fa_cases.id AND m.user_id = auth.uid()));
+            USING (EXISTS (SELECT 1 FROM public.example_case_members m WHERE m.case_id = example_cases.id AND m.user_id = auth.uid()));
         `,
       },
       {
         name: "002_alter.sql",
         sql: `
-          ALTER TABLE public.fa_cases ADD COLUMN priority integer NOT NULL DEFAULT 1;
+          ALTER TABLE public.example_cases ADD COLUMN priority integer NOT NULL DEFAULT 1;
         `,
       },
     ]);
 
     expect(adopted.enums).toEqual(["CaseStage"]);
-    expect(adopted.models.map((m) => m.modelName)).toEqual(["FaCase", "FaCaseNote"]);
+    expect(adopted.models.map((m) => m.modelName)).toEqual(["ExampleCase", "ExampleCaseNote"]);
     expect(adopted.zmodel).toContain("type Auth {");
     expect(adopted.zmodel).toContain("tenantId String");
     expect(adopted.zmodel).toContain("enum CaseStage {");
@@ -57,17 +57,17 @@ describe("adoptSqlMigrationsToZModel + Outbox + SoftDelete (@supacloud/db Round 
     expect(adopted.zmodel).toContain('@@meta("supacloud:rls", "sql")');
     expect(adopted.zmodel).toContain("@@id([tenantId, noteId])");
     expect(adopted.zmodel).toContain("@relation(fields: [caseId], references: [id])");
-    expect(adopted.customPolicyFiles["db/policies/fa_cases.sql"]).toContain("fa_cases_complex_guard");
+    expect(adopted.customPolicyFiles["db/policies/example_cases.sql"]).toContain("example_cases_complex_guard");
 
     // Round-trip verification: the generated ZModel + customPoliciesSql compiles cleanly through emitPolicyRls!
     const roundTrip = emitPolicyRls(adopted.zmodel, {
       roles: ["authenticated"],
       customPoliciesSql: {
-        "public.fa_cases": adopted.customPolicyFiles["db/policies/fa_cases.sql"]!,
+        "public.example_cases": adopted.customPolicyFiles["db/policies/example_cases.sql"]!,
       },
     });
-    expect(roundTrip.policies.some((p) => p.name === "fa_cases_select")).toBe(true);
-    expect(roundTrip.policies.some((p) => p.name === "fa_cases_complex_guard")).toBe(true);
+    expect(roundTrip.policies.some((p) => p.name === "example_cases_select")).toBe(true);
+    expect(roundTrip.policies.some((p) => p.name === "example_cases_complex_guard")).toBe(true);
   });
 
   test("projects transactional Outbox CloudEvents trigger with PII masking and Soft-Delete RESTRICTIVE RLS + RPCs", () => {

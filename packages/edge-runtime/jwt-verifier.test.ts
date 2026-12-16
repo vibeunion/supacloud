@@ -67,7 +67,7 @@ describe("verifyEdgeRuntimeJwt", () => {
   });
 
   test("overwrites spoofed verified-sub headers and preserves the request body", async () => {
-    const spoofed = new Request("https://example.com/functions/v1/fa", {
+    const spoofed = new Request("https://example.com/functions/v1/example", {
       method: "POST",
       headers: {
         Authorization: "Bearer user-token",
@@ -89,7 +89,7 @@ describe("verifyEdgeRuntimeJwt", () => {
   });
 
   test("strips spoofed verified-sub headers without verified JWT claims", () => {
-    const spoofed = new Request("https://example.com/functions/v1/fa", {
+    const spoofed = new Request("https://example.com/functions/v1/example", {
       headers: {
         Authorization: "Bearer user-token",
         [VERIFIED_JWT_SUB_HEADER]: "attacker-controlled",
@@ -116,7 +116,7 @@ describe("verifyEdgeRuntimeJwt", () => {
     ];
 
     for (const subject of unsafeSubjects) {
-      const request = new Request("https://example.com/functions/v1/fa", {
+      const request = new Request("https://example.com/functions/v1/example", {
         headers: { [VERIFIED_JWT_SUB_HEADER]: "attacker-controlled" },
       });
       const trusted = withVerifiedJwtContext(request, subject);
@@ -128,7 +128,7 @@ describe("verifyEdgeRuntimeJwt", () => {
   test("preserves legal Latin-1 subjects without normalization", () => {
     for (const subject of ["café", "mañana", "ÿ", "user\u00a0name"]) {
       const trusted = withVerifiedJwtContext(
-        new Request("https://example.com/functions/v1/fa"),
+        new Request("https://example.com/functions/v1/example"),
         subject,
       );
 

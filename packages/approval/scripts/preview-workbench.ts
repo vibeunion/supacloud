@@ -46,7 +46,7 @@ await sql(`SET ROLE supacloud_approval_publisher;
   SELECT approval.publish(${literal(tenant)},'publisher',${literal(crypto.randomUUID())},'report-review',1,${literal(JSON.stringify(definition))}::jsonb);`);
 if (operations) await sql(`SET ROLE supacloud_approval_publisher;
   SELECT approval.publish_notification_policy(${literal(tenant)},'publisher','report-review',1,86400,86399,'supervisor');`);
-for (const entity of ['FA-2026-0916-001','FA-2026-0916-002']) {
+for (const entity of ['Example-2026-0916-001','Example-2026-0916-002']) {
   await connection.query('SELECT approval.start($1,$2,$3::uuid,$4,1,$5) AS receipt',
     [tenant,'maker',crypto.randomUUID(),'report-review',entity]);
 }
@@ -89,7 +89,7 @@ handler = createApprovalWorkbenchHandler({
   authenticate: async request => request.headers.get('cookie')?.split(';').some(value => value.trim() === `approval_preview=${cookie}`)
     ? { tenant,actor: 'reviewer',csrfToken,connection,
       ...(operations ? { operatorConnection: makeConnection('supacloud_approval_operator') } : {}) } : null,
-  authorizeEntity: async (_session,entity) => ['FA-2026-0916-001','FA-2026-0916-002'].includes(entity),
+  authorizeEntity: async (_session,entity) => ['Example-2026-0916-001','Example-2026-0916-002'].includes(entity),
   onError: error => console.error(error instanceof Error ? error.message : 'Preview request failed'),
 });
 console.log(`Local approval acceptance: ${server.url.origin}/login?token=${bootstrap}`);

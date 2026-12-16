@@ -12,7 +12,7 @@ import {
 import { FrontendReleaseStorage } from "../../src/services/frontend-release-storage";
 
 const PROJECT_REF = "abcdefghijklmnopqrst";
-const DEPLOYMENT_ID = "fa-web";
+const DEPLOYMENT_ID = "example-web";
 const CREATED_AT = "2026-08-12T00:00:00.000Z";
 const roots = new Set<string>();
 
@@ -31,9 +31,9 @@ class ObservedReleaseStorage extends FrontendReleaseStorage {
     return {
       id: deploymentId,
       project_ref: projectRef,
-      name: "FA",
+      name: "Example",
       framework: "static",
-      domain: "fa.example.test",
+      domain: "app.example.test",
       custom_domains: [],
       build_command: "",
       output_dir: ".",
@@ -43,7 +43,7 @@ class ObservedReleaseStorage extends FrontendReleaseStorage {
       status: "success",
       created_at: CREATED_AT,
       updated_at: CREATED_AT,
-      deployment_url: "https://fa.example.test",
+      deployment_url: "https://app.example.test",
     };
   }
 

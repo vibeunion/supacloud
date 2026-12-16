@@ -72,24 +72,24 @@ export type {
   PlatformDeploymentComponent, PlatformDeploymentOperationPhase, PlatformDeploymentState, PlatformDeploymentStatus,
 } from "./platform-deployment";
 export {
-  DELIVERY_TUPLE_SCHEMA, FaDeliveryTupleSchema, formatFaDeliveryTuple,
-  isFaDeliveryTupleActive, parseFaDeliveryTuple,
+  DELIVERY_TUPLE_SCHEMA, ExampleDeliveryTupleSchema, formatExampleDeliveryTuple,
+  isExampleDeliveryTupleActive, parseExampleDeliveryTuple,
 } from "./delivery-tuple";
-export type { FaDeliveryTuple } from "./delivery-tuple";
+export type { ExampleDeliveryTuple } from "./delivery-tuple";
 export {
   CONTRACT_MATRIX_SCHEMA, ConsumerContractMatrixSchema,
-  parseConsumerContractMatrix, FA_CONTRACT_COMBINATIONS, FA_CONTRACT_SCENARIOS,
+  parseConsumerContractMatrix, EXAMPLE_CONTRACT_COMBINATIONS, EXAMPLE_CONTRACT_SCENARIOS,
 } from "./contract-matrix";
 export type { ConsumerContractMatrix } from "./contract-matrix";
 export {
-  FA_BUSINESS_OPERATIONS, FA_REQUIRED_ACCEPTANCE, FaBusinessObservationSchema,
-  FaServiceObjectivesSchema, FaStabilityEvidenceSchema, checkFaStability,
-  faEvidenceDigest, faEvidenceProofs, faEvidenceTime, measureFaBusinessObservations,
-  parseFaStabilityEvidence,
-} from "./fa-stability";
+  EXAMPLE_BUSINESS_OPERATIONS, EXAMPLE_REQUIRED_ACCEPTANCE, ExampleBusinessObservationSchema,
+  ExampleServiceObjectivesSchema, ExampleStabilityEvidenceSchema, checkExampleStability,
+  exampleEvidenceDigest, exampleEvidenceProofs, exampleEvidenceTime, measureExampleBusinessObservations,
+  parseExampleStabilityEvidence,
+} from "./example-stability";
 export type {
-  FaBusinessObservation, FaProof, FaServiceObjectives, FaStabilityEvidence,
-} from "./fa-stability";
+  ExampleBusinessObservation, ExampleProof, ExampleServiceObjectives, ExampleStabilityEvidence,
+} from "./example-stability";
 export {
   ApplicationPromotionPlanSchema, applicationPromotionPlanDigest,
   applicationPromotionAction, applicationPromotionSteps, parseApplicationPromotionPlan,

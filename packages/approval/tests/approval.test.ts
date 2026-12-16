@@ -13,10 +13,10 @@ import {
   runApprovalShadow,
   type ApprovalShadowMetric,
 } from '../src/index.js';
-import { observeFaIntakeReceipt, observeFaReportReceipt } from '../src/fa.js';
+import { observeExampleIntakeReceipt, observeExampleReportReceipt } from '../src/example.js';
 import {
-  createFaIntakeModel,
-  createFaReportModel,
+  createExampleIntakeModel,
+  createExampleReportModel,
   intakeDefinition,
   reportDefinition,
   type IntakeEvent,
@@ -25,7 +25,7 @@ import {
   type ReportEvent,
   type ReportFacts,
   type ReportState,
-} from '../examples/fa-models.js';
+} from '../examples/example-models.js';
 
 const definition = {
   key: 'example.approval',
@@ -193,7 +193,7 @@ describe('shadow comparison, not execution', () => {
 function facts(event: string): IntakeFacts {
   return {
     tenantId: 'tenant-a', entityId: 'entity-1', rowVersion: 7,
-    actor: { kind: 'human', id: 'member-1', tenantId: 'tenant-a', active: true, roles: ['fa_admin'] },
+    actor: { kind: 'human', id: 'member-1', tenantId: 'tenant-a', active: true, roles: ['example_admin'] },
     authorization: {
       actorId: 'member-1', tenantId: 'tenant-a', entityId: 'entity-1', event, allowed: true,
     },
@@ -209,14 +209,14 @@ function reportFacts(event: ReportEvent): ReportFacts {
 }
 
 function intake(state: IntakeState, event: IntakeEvent, context: IntakeFacts = facts(event)) {
-  return createFaIntakeModel().evaluate({
+  return createExampleIntakeModel().evaluate({
     snapshot: snapshot(intakeDefinition.key, state),
     expectedRowVersion: 7, requestId: 'request-1', actorId: context.actor.id, event, context,
   });
 }
 
 function report(state: ReportState, event: ReportEvent, context: ReportFacts = reportFacts(event)) {
-  return createFaReportModel().evaluate({
+  return createExampleReportModel().evaluate({
     snapshot: snapshot(reportDefinition.key, state),
     expectedRowVersion: 7, requestId: 'request-1', actorId: context.actor.id, event, context,
   });
@@ -226,7 +226,7 @@ function expectNext<S extends string>(result: ApprovalEvaluation<S>, state: S): 
   expect(result).toMatchObject({ kind: 'proposal', nextState: state });
 }
 
-describe('FA intake approval reference', () => {
+describe('Example intake approval reference', () => {
   test('submits frozen content, rejects to submitted, and can submit again', () => {
     expectNext(intake('draft', 'submit'), 'pending_approval');
     expectNext(intake('pending_approval', 'reject'), 'submitted');
@@ -270,7 +270,7 @@ describe('FA intake approval reference', () => {
   });
 });
 
-describe('FA formal report reference', () => {
+describe('Example formal report reference', () => {
   const technical = { decision: 'approve' as const, reviewerId: 'technical-reviewer' };
   test('technical, quality, and signing are separate stages', () => {
     expectNext(report('drafting', 'submit'), 'internal_technical');
@@ -320,7 +320,7 @@ describe('FA formal report reference', () => {
     };
     expectNext(report('signing', 'sign', eligible), 'signed');
     for (const patch of [
-      { actor: { ...base.actor, roles: ['fa_admin'] } },
+      { actor: { ...base.actor, roles: ['example_admin'] } },
       { qualityApproval: { reviewerId: base.actor.id, round: 1 } },
       { qualityApproval: { reviewerId: 'quality-reviewer', round: 0 } },
       { signatureReady: false },
@@ -479,7 +479,7 @@ describe('isolated shadow execution', () => {
   });
 });
 
-describe('FA command receipt adapters', () => {
+describe('Example command receipt adapters', () => {
   const entityId = '10000000-0000-4000-8000-000000000001';
   const approvalId = '20000000-0000-4000-8000-000000000001';
   const scope = {
@@ -493,7 +493,7 @@ describe('FA command receipt adapters', () => {
   };
 
   test('quality approval projects waiting for signing, never a completed signature', () => {
-    expect(observeFaReportReceipt({
+    expect(observeExampleReportReceipt({
       ...scope, command: 'report.internal_quality_decide', decision: 'approve',
     }, review)).toMatchObject({ kind: 'committed', event: 'quality_approve', snapshot: { state: 'signing' } });
   });
@@ -504,26 +504,26 @@ describe('FA command receipt adapters', () => {
       { rowVersion: '8' }, { rowVersion: Number.MAX_SAFE_INTEGER + 1 }, { idempotent: 'false' },
       { status: 'signed' },
     ]) {
-      expect(() => observeFaReportReceipt({
+      expect(() => observeExampleReportReceipt({
         ...scope, command: 'report.internal_quality_decide', decision: 'approve',
       }, { ...review, ...patch })).toThrow(ApprovalContractError);
     }
   });
 
   test('reject and resubmit preserve the actual report stage vocabulary', () => {
-    expect(observeFaReportReceipt({
+    expect(observeExampleReportReceipt({
       ...scope, command: 'report.internal_quality_decide', decision: 'reject',
     }, { ...review, status: 'returned', reviewStage: 'drafting', decision: 'reject' }))
       .toMatchObject({ event: 'quality_reject', snapshot: { state: 'drafting' } });
-    expect(observeFaReportReceipt({ ...scope, command: 'report.submit_internal' }, {
+    expect(observeExampleReportReceipt({ ...scope, command: 'report.submit_internal' }, {
       reportVersionId: entityId, rowVersion: 9, status: 'internal_reviewing', reviewStage: 'internal_quality',
     })).toMatchObject({ event: 'submit', snapshot: { state: 'internal_quality' } });
   });
 
   test('signed receipts need the expected signature kind and checksum', () => {
     const signed = { ...review, status: 'signed', reviewStage: 'signed' };
-    expect(() => observeFaReportReceipt({ ...scope, command: 'report.complete_internal' }, signed)).toThrow();
-    expect(observeFaReportReceipt({ ...scope, command: 'report.complete_internal' }, {
+    expect(() => observeExampleReportReceipt({ ...scope, command: 'report.complete_internal' }, signed)).toThrow();
+    expect(observeExampleReportReceipt({ ...scope, command: 'report.complete_internal' }, {
       ...signed, signatureKind: 'business_attestation', signatureManifestChecksumSha256: 'a'.repeat(64),
     })).toMatchObject({ event: 'sign', snapshot: { state: 'signed' } });
   });
@@ -534,11 +534,11 @@ describe('FA command receipt adapters', () => {
       status: 'submitted', decisionKind: 'manual',
     };
     const invocation = { ...scope, event: 'reject' as const, approvalRequestId: approvalId };
-    expect(observeFaIntakeReceipt(invocation, receipt)).toMatchObject({
+    expect(observeExampleIntakeReceipt(invocation, receipt)).toMatchObject({
       event: 'reject', snapshot: { state: 'submitted' },
     });
-    expect(() => observeFaIntakeReceipt({ ...invocation, approvalRequestId: entityId }, receipt)).toThrow();
-    expect(() => observeFaIntakeReceipt({ ...scope, event: 'reject' }, receipt)).toThrow();
+    expect(() => observeExampleIntakeReceipt({ ...invocation, approvalRequestId: entityId }, receipt)).toThrow();
+    expect(() => observeExampleIntakeReceipt({ ...scope, event: 'reject' }, receipt)).toThrow();
   });
 
   test('inline submit plus automatic approval is not falsely compared as a single transition', () => {
@@ -546,8 +546,8 @@ describe('FA command receipt adapters', () => {
       orderId: entityId, approvalRequestId: approvalId, rowVersion: 9, idempotent: false,
       status: 'confirmed', decisionKind: 'automatic',
     };
-    expect(observeFaIntakeReceipt({ ...scope, event: 'submit' }, receipt)).toEqual({ kind: 'unknown' });
-    expect(observeFaIntakeReceipt({
+    expect(observeExampleIntakeReceipt({ ...scope, event: 'submit' }, receipt)).toEqual({ kind: 'unknown' });
+    expect(observeExampleIntakeReceipt({
       ...scope, event: 'approve_automatic', approvalRequestId: approvalId,
     }, receipt)).toMatchObject({ event: 'approve_automatic', snapshot: { state: 'confirmed' } });
   });

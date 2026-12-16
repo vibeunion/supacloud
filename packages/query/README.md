@@ -100,7 +100,7 @@ query cancellation is reported as `AbortError`.
   This helper accepts query options, not mutations.
 
 This replaces generic read execution glue, not application authorization,
-business schemas, command receipts, task polling or the FA repository itself.
+business schemas, command receipts, task polling or the Example repository itself.
 
 ### Acceptance
 

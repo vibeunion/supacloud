@@ -170,6 +170,6 @@ integration and use its existing reconciliation rules. The starter's
 `afterApproved` hook remains database-only.
 
 This is an approval-write increment. Query defaults, background-task ergonomics
-and xigu-fa adoption require their own scoped acceptance. Local PostgreSQL
+and example-app adoption require their own scoped acceptance. Local PostgreSQL
 verification does not establish package publication, deployment, production
 identity acceptance or a completed customer migration.

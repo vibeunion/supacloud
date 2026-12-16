@@ -13,7 +13,7 @@ const scope = {
   targetEnvironmentId: "production",
   targetProjectRef: "a".repeat(20),
   components: [
-    { kind: "function", slug: "fa-api", artifactSha256: "b".repeat(64) },
+    { kind: "function", slug: "example-api", artifactSha256: "b".repeat(64) },
     { kind: "migration", name: "20260906120000_feedback_assignee_name_fallback" },
     { kind: "web", artifactSha256: "c".repeat(64) },
   ],
@@ -55,7 +55,7 @@ describe("release control contract", () => {
       scopeSha256: "d".repeat(64),
       phase: "reconciled",
       beforeReadBack: { functions: [] },
-      afterReadBack: { functions: [{ slug: "fa-api", artifactSha256: "b".repeat(64) }] },
+      afterReadBack: { functions: [{ slug: "example-api", artifactSha256: "b".repeat(64) }] },
     });
     expect(receipt.phase).toBe("reconciled");
     expect(() => parseReleaseReceipt({

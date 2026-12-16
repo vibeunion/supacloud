@@ -214,8 +214,8 @@ to `0.12.0`): it changes `response: Schema` into
 present. See the [route contract migration guide](../../docs/route-contract-migration.md)
 for the complete upgrade and release sequence.
 
-FA-derived direct-command RPC ownership, contract inspection and POST command
-protocol migration are documented in `docs/fa-consumer-governance.md` in the
+Example-derived direct-command RPC ownership, contract inspection and POST command
+protocol migration are documented in `docs/example-consumer-governance.md` in the
 repository. `context <module> --json` reports `routeContracts` and standalone
 command execution plans; these are declarations and obligations, not runtime proof.
 

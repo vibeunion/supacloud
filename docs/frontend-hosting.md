@@ -143,8 +143,8 @@ CLI 使用同一字段：`supacloud frontend update --id <deployment-id> --https
 ```json
 {
   "response_headers": {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://fa.ai.xigu.team",
-    "Permissions-Policy": "camera=(), microphone=(self \"https://fa.ai.xigu.team\"), geolocation=()"
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://app.example.team",
+    "Permissions-Policy": "camera=(), microphone=(self \"https://app.example.team\"), geolocation=()"
   },
   "cache_rules": [
     { "path": "/config.json", "cache_control": "no-store" }

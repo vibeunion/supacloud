@@ -50,7 +50,7 @@ application/
    └─ architecture/           # Architecture decision records and domain maps
 ```
 
-Use a name meaningful to the application in place of `domain-contracts`, `app-api`, and `app-worker`. For example, a failure-analysis application may choose `fa-contracts`, `fa-api`, and `fa-worker`.
+Use a name meaningful to the application in place of `domain-contracts`, `app-api`, and `app-worker`. For example, a failure-analysis application may choose `example-contracts`, `example-api`, and `example-worker`.
 
 ## Web Surface And Elysia Backend Boundary
 

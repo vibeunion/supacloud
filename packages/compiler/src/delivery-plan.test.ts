@@ -78,7 +78,7 @@ describe("function target declarations", () => {
     version: 1,
     targets: [{
       name: "intake-hooks", kind: "function",
-      function: { slug: "fa-intake-hooks", entrypoint: "functions/intake/index.ts", verifyJwt: false },
+      function: { slug: "example-intake-hooks", entrypoint: "functions/intake/index.ts", verifyJwt: false },
     }],
   } satisfies DeliveryOptions;
 
@@ -89,7 +89,7 @@ describe("function target declarations", () => {
     expect(target.modules).toEqual([]);
     expect(target.routes).toEqual([]);
     expect(target.jobs).toEqual([]);
-    expect(target.function).toEqual({ slug: "fa-intake-hooks", entrypoint: "functions/intake/index.ts", verifyJwt: false });
+    expect(target.function).toEqual({ slug: "example-intake-hooks", entrypoint: "functions/intake/index.ts", verifyJwt: false });
     expect(requireValue(plan.targets.find((item) => item.name === "api")).routes).toHaveLength(1);
   });
 

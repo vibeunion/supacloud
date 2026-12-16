@@ -11,9 +11,9 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./fa": {
-      "types": "./dist/fa.d.ts",
-      "import": "./dist/fa.js"
+    "./example": {
+      "types": "./dist/example.d.ts",
+      "import": "./dist/example.js"
     },
     "./durable": {
       "types": "./dist/durable.d.ts",

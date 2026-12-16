@@ -88,7 +88,7 @@ test("planning forwards command capabilities instead of fabricating unavailable 
     await writeFixtureProject(project, {
       ...GOOD_PROJECT_FILES,
       "src/features/case/accept-case.command.ts": GOOD_PROJECT_FILES["src/features/case/accept-case.command.ts"]
-        .replace("  name: \"case.accept\",", "  name: \"case.accept\",\n  rpc: \"fa_accept_case\","),
+        .replace("  name: \"case.accept\",", "  name: \"case.accept\",\n  rpc: \"example_accept_case\","),
     });
     const options = {
       rootDir: project, outDir: join(project, "generated"), strict: false,
@@ -101,7 +101,7 @@ test("planning forwards command capabilities instead of fabricating unavailable 
       ...options,
       commandCapabilities: {
         requirePersistentAdapters: true, permission: true, audit: true, idempotency: true, transaction: true,
-        rpc: { fa_accept_case: { audit: true, idempotency: true, transaction: true, boundary: "database" } },
+        rpc: { example_accept_case: { audit: true, idempotency: true, transaction: true, boundary: "database" } },
       },
     });
     expect(withCapabilities.diagnostics.map((item) => item.code)).not.toContain("command-rpc-unavailable");

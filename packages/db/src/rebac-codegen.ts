@@ -64,7 +64,7 @@ export interface RebacRoleCatalogSpec {
   readonly rolePermissions: Readonly<Record<string, readonly string[]>>;
   /**
    * Optional tenant-wide duty-scope permissions per role and domainType:
-   * `{ fa_admin: { case: ["case:read", "case:assign_owner"] }, fa_engineer: { case: ["case:read"] } }`.
+   * `{ example_admin: { case: ["case:read", "case:assign_owner"] }, example_engineer: { case: ["case:read"] } }`.
    * Matching active members receive these permissions across all resources in their tenant
    * without requiring an explicit per-resource tuple in `supacloud_resource_grants`.
    */
@@ -491,7 +491,7 @@ function emitRebacAuthorizationFragments(options: {
  * Emits the standard `@supauth/authorization-postgres` helper/RLS suite for an
  * application-owned authorization schema and `effective_permission_grants` view.
  * Use this when the application already has its own membership/relationship ledger
- * (for example FA's `fa_memberships` / `fa_role_assignments` / domain tables).
+ * (for example Example's `example_memberships` / `example_role_assignments` / domain tables).
  */
 export function emitRebacExternalProjectionSql(
   spec: RebacExternalProjectionSpec,

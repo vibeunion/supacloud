@@ -86,7 +86,7 @@ function ordinary(service: Unrelated) { return service.execute(); }
 
 test("RPC-declared commands are governed at the database RPC, not at the call site", async () => {
   await project(declarations + `
-@Command({name: 'rpc.write', permission: 'items:write', rpc: 'fa_write_item',
+@Command({name: 'rpc.write', permission: 'items:write', rpc: 'example_write_item',
   transaction: 'required', audit: 'written', idempotency: 'required'})
 export class RpcWrite { execute() { return 1; } }
 @Module({name: 'rpc', providers: [RpcWrite]}) class RpcModule {}
@@ -107,7 +107,7 @@ function extracted(command: RpcWrite) { return command.execute; }
 
 test("RPC-declared commands still reject calls to arbitrary methods", async () => {
   await project(`import { Command, Module } from './runtime';
-@Command({name: 'rpc.write', permission: 'items:write', rpc: 'fa_write_item',
+@Command({name: 'rpc.write', permission: 'items:write', rpc: 'example_write_item',
   transaction: 'required', audit: 'written', idempotency: 'required'})
 export class RpcWrite {
   execute() { return 1; }

@@ -61,7 +61,7 @@ const selfHostCompose = readFileSync(
 
 function recoveryCheckpoint(mutationId: string): Record<string, unknown> {
   return {
-    deployment_id: "fa-web",
+    deployment_id: "example-web",
     release_id: "a".repeat(64),
     expected_active_release_id: "absent",
     activation_id: mutationId,
@@ -78,7 +78,7 @@ function recoveryClaim(
     projectRef: "project_ref",
     mutationId,
     operation: "frontend.release.activate",
-    resourceKey: frontendReleaseActivationResourceKey("fa-web"),
+    resourceKey: frontendReleaseActivationResourceKey("example-web"),
     requestFingerprint: expectedFingerprint,
     principal: { type: "project", id: "project:project_ref" },
     checkpoint: recoveryCheckpoint(mutationId),

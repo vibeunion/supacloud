@@ -157,4 +157,4 @@ This contract does not flatten those differences.
 
 A hosted project still uses the full create and credential flow. Lite is the
 local agent backend, not a second control plane and not a production deploy.
-The FA deployment root is `supacloud/fa` and is outside this git tree.
+The Example deployment root is `supacloud/example` and is outside this git tree.

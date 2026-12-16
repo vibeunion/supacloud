@@ -1,11 +1,11 @@
-# FA Stability Gates
+# Example Stability Gates
 
-This is the platform-owned stability gate for the `xigu-fa` consumer. It
+This is the platform-owned stability gate for the `example-app` consumer. It
 deliberately excludes report export and shared export retry.
 
 ## Delivery Tuple
 
-Every release records one immutable tuple containing the FA commit, repository
+Every release records one immutable tuple containing the Example commit, repository
 CLI version, SupaCloud platform commit and Edge Runtime artifact hash. The
 compatibility window must state whether old clients and partial deployment are
 supported. A tuple is not a deployment receipt; the active artifact and
@@ -13,7 +13,7 @@ runtime read-back remain separate evidence.
 
 ## Contract Matrix
 
-`docs/fa-contract-matrix.json` is a deliberately synthetic example, not a tested
+`docs/example-contract-matrix.json` is a deliberately synthetic example, not a tested
 release. It covers all eight old/new frontend, Function and database
 combinations. Each combination must prove missing display fields, missing
 authority fields, added fields, legacy envelopes, lost write responses and
@@ -22,9 +22,9 @@ downgrade behavior. Missing authority must fail closed.
 ## Gates
 
 ```sh
-bun run check:fa-stability -- --level daily --tuple docs/examples/fa-delivery-tuple.fixture.json --matrix docs/fa-contract-matrix.json
-bun run check:fa-stability -- --level release --tuple /archive/tuple.json --matrix /archive/matrix.json --evidence /archive/evidence.json --objectives /archive/objectives.json --project PROJECT_REF --environment test
-bun run check:fa-stability -- --level platform-change --tuple /archive/tuple.json --matrix /archive/matrix.json --evidence /archive/evidence.json --objectives /archive/objectives.json --project PROJECT_REF --environment production
+bun run check:example-stability -- --level daily --tuple docs/examples/example-delivery-tuple.fixture.json --matrix docs/example-contract-matrix.json
+bun run check:example-stability -- --level release --tuple /archive/tuple.json --matrix /archive/matrix.json --evidence /archive/evidence.json --objectives /archive/objectives.json --project PROJECT_REF --environment test
+bun run check:example-stability -- --level platform-change --tuple /archive/tuple.json --matrix /archive/matrix.json --evidence /archive/evidence.json --objectives /archive/objectives.json --project PROJECT_REF --environment production
 ```
 
 Daily checks only report `definitions-valid`, never deployment success. Release
@@ -56,7 +56,7 @@ Every observation must match the delivery tuple and the approved time window.
 
 The existing Prometheus/VictoriaMetrics rules measure Management API errors and
 latency, background failures and queue delay, backup freshness, restore drills
-and log ingestion. Business owners must approve the FA objective values and
+and log ingestion. Business owners must approve the Example objective values and
 observation window. Platform code does not sign those values on their behalf.
 
 This change implements evidence validation and protocol primitives. It does not

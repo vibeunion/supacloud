@@ -20,12 +20,12 @@ import path as a compatibility re-export.
 ```json
 {
   "schema": "supacloud.release-control.v2",
-  "releaseId": "fa-release-20261027",
+  "releaseId": "example-release-20261027",
   "sourceCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "targetProjectRef": "vxmnblbzsxzutzrjntyu",
   "targetEnvironmentId": "production",
   "components": [
-    { "kind": "function", "slug": "fa-api", "artifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+    { "kind": "function", "slug": "example-api", "artifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
     { "kind": "migration", "name": "20261027060000_issue_5619" },
     { "kind": "web", "artifactSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
   ]
@@ -76,7 +76,7 @@ Example receipt excerpt:
   "ok": true,
   "operation": "release.contract_plan",
   "plan_schema": "supacloud.release-plan.v1",
-  "release_id": "fa-release-20261027",
+  "release_id": "example-release-20261027",
   "scope_sha256": "<64-lowercase-hex>",
   "component_counts": { "migration": 1, "function": 1, "web": 1 },
   "checks": {

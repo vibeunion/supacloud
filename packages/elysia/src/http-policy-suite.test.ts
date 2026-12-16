@@ -435,7 +435,7 @@ test("bodyLimit rejects oversized payloads with 413 and custom error code before
 
   const app = createApplication({
     ...suite,
-    modules: [postModule([{ name: "bodyLimit", options: { maxBytes: 16, code: "FA_BODY_TOO_LARGE" } }], true)],
+    modules: [postModule([{ name: "bodyLimit", options: { maxBytes: 16, code: "EXAMPLE_BODY_TOO_LARGE" } }], true)],
   });
 
   const overHeader = await app.handle(new Request("http://localhost/upload", {
@@ -444,7 +444,7 @@ test("bodyLimit rejects oversized payloads with 413 and custom error code before
     body: "x".repeat(64),
   }));
   expect(overHeader.status).toBe(413);
-  expect(await overHeader.json()).toMatchObject({ code: "FA_BODY_TOO_LARGE" });
+  expect(await overHeader.json()).toMatchObject({ code: "EXAMPLE_BODY_TOO_LARGE" });
   expect(calls).toBe(0);
 
   const stream = new ReadableStream<Uint8Array>({
@@ -456,7 +456,7 @@ test("bodyLimit rejects oversized payloads with 413 and custom error code before
   });
   const overStream = await app.handle(new Request("http://localhost/upload", { method: "POST", body: stream }));
   expect(overStream.status).toBe(413);
-  expect(await overStream.json()).toMatchObject({ code: "FA_BODY_TOO_LARGE" });
+  expect(await overStream.json()).toMatchObject({ code: "EXAMPLE_BODY_TOO_LARGE" });
   expect(calls).toBe(0);
 
   const ok = await app.handle(new Request("http://localhost/upload", { method: "POST", body: "small-payload" }));

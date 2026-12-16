@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import {
-  FA_CONTRACT_SCENARIOS, parseConsumerContractMatrix, type ConsumerContractMatrix,
+  EXAMPLE_CONTRACT_SCENARIOS, parseConsumerContractMatrix, type ConsumerContractMatrix,
 } from "./contract-matrix";
 
 function matrixFixture(): ConsumerContractMatrix {
   return {
-    schema: "supacloud.consumer-contract-matrix.v1", customer: "xigu-fa",
+    schema: "supacloud.consumer-contract-matrix.v1", customer: "example-app",
     baseline_tuple_sha256: "a".repeat(64), candidate_tuple_sha256: "b".repeat(64),
     artifacts: {
       frontend: { old: "c".repeat(64), new: "d".repeat(64) },
@@ -16,7 +16,7 @@ function matrixFixture(): ConsumerContractMatrix {
       (["old", "new"] as const).flatMap(functions =>
         (["old", "new"] as const).map(database => ({
           frontend, functions, database,
-          scenarios: FA_CONTRACT_SCENARIOS.map(name => ({
+          scenarios: EXAMPLE_CONTRACT_SCENARIOS.map(name => ({
             name, expected: name === "missing-authority-field" ? "blocked-safely" as const : "compatible" as const,
           })),
         })))),

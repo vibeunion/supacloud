@@ -1221,7 +1221,7 @@
 
 ### Documentation
 
-* clarify FA deployment contract status ([#1847](https://github.com/vibeunion/supacloud/issues/1847)) ([19c96f8](https://github.com/vibeunion/supacloud/commit/19c96f8837dfc301a5671dda2be450e99bc89dae))
+* clarify Example deployment contract status ([#1847](https://github.com/vibeunion/supacloud/issues/1847)) ([19c96f8](https://github.com/vibeunion/supacloud/commit/19c96f8837dfc301a5671dda2be450e99bc89dae))
 
 ## [0.90.1](https://github.com/vibeunion/supacloud/compare/cli-v0.90.0...cli-v0.90.1) (2026-10-12)
 
@@ -1233,7 +1233,7 @@
 
 ### Documentation
 
-* **cli:** define FA deployment capability boundary ([#1844](https://github.com/vibeunion/supacloud/issues/1844)) ([9627144](https://github.com/vibeunion/supacloud/commit/96271440673a4e10e5d8e58936fc84a53268dfc6))
+* **cli:** define Example deployment capability boundary ([#1844](https://github.com/vibeunion/supacloud/issues/1844)) ([9627144](https://github.com/vibeunion/supacloud/commit/96271440673a4e10e5d8e58936fc84a53268dfc6))
 
 ## [0.90.0](https://github.com/vibeunion/supacloud/compare/cli-v0.89.0...cli-v0.90.0) (2026-10-12)
 
@@ -1891,7 +1891,7 @@ Upgrade the compiler and host adapter together, regenerate application artifacts
 
 ### Features
 
-* add SupAuth identity and FA-driven command governance ([#1220](https://github.com/vibeunion/supacloud/issues/1220)) ([66a77ca](https://github.com/vibeunion/supacloud/commit/66a77caea086bb1282772dd9401bd2adb9c04342))
+* add SupAuth identity and Example-driven command governance ([#1220](https://github.com/vibeunion/supacloud/issues/1220)) ([66a77ca](https://github.com/vibeunion/supacloud/commit/66a77caea086bb1282772dd9401bd2adb9c04342))
 
 ## [0.49.2](https://github.com/vibeunion/supacloud/compare/cli-v0.49.1...cli-v0.49.2) (2026-09-08)
 

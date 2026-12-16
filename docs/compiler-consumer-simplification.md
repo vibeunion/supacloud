@@ -66,7 +66,7 @@ schema freshness. `unknown` custom scalar payloads still require domain narrowin
 For an adapter that dispatches by query name, use the generated
 `GraphqlQueryResults` map and `parseGraphqlResult(name, value)`. Map keys are named
 operations without the `Query` suffix. For example,
-`GraphqlQueryResults["FACatalogMethods"]` replaces the corresponding customer
+`GraphqlQueryResults["ExampleCatalogMethods"]` replaces the corresponding customer
 result registry entry. Keep tenant checks, bounded pagination, scalar conversion,
 and business enum validation in the customer service.
 

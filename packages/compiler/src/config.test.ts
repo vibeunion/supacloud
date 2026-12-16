@@ -202,7 +202,7 @@ describe("SupaCloud default configuration", () => {
         schemas: ["public"],
       },
       openApi: {
-        title: "FA API",
+        title: "Example API",
         servers: [{ url: "https://api.example.test" }],
       },
       graphql: {

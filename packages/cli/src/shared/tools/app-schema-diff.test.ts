@@ -299,16 +299,16 @@ model ArticleTag {
 model CaseRecord {
   id String @id
   tenantId String @map("tenant_id")
-  @@map("fa_cases")
+  @@map("example_cases")
   @@meta("supacloud:rls", "sql")
 }
 `;
         await writeFile(join(root, "zenstack/schema.zmodel"), v1Zmodel, "utf8");
         await writeFile(
-            join(root, "db/policies/fa_cases.sql"),
-            `CREATE POLICY "fa_cases_custom_read" ON "public"."fa_cases" FOR SELECT TO "authenticated" USING ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')));
-GRANT SELECT, INSERT ON "public"."fa_cases" TO "authenticated";
-CREATE POLICY "fa_cases_custom_insert" ON "public"."fa_cases" FOR INSERT TO "authenticated" WITH CHECK ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')));
+            join(root, "db/policies/example_cases.sql"),
+            `CREATE POLICY "example_cases_custom_read" ON "public"."example_cases" FOR SELECT TO "authenticated" USING ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')));
+GRANT SELECT, INSERT ON "public"."example_cases" TO "authenticated";
+CREATE POLICY "example_cases_custom_insert" ON "public"."example_cases" FOR INSERT TO "authenticated" WITH CHECK ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')));
 `,
             "utf8",
         );
@@ -321,7 +321,7 @@ CREATE POLICY "fa_cases_custom_insert" ON "public"."fa_cases" FOR INSERT TO "aut
         });
         expect(m1Diff.hasChanges).toBe(true);
         expect(m1Diff.sql).toContain('CREATE POLICY "articles_select_anon"');
-        expect(m1Diff.sql).toContain('CREATE POLICY "fa_cases_custom_read"');
+        expect(m1Diff.sql).toContain('CREATE POLICY "example_cases_custom_read"');
         expect(m1Diff.addedIndexes).toContain("public.articles.is_public");
         expect(m1Diff.addedIndexes).toContain("public.articles.state");
 
@@ -366,7 +366,7 @@ CREATE POLICY "fa_cases_custom_insert" ON "public"."fa_cases" FOR INSERT TO "aut
                 INSERT INTO public.article_tags (id, article_id, reviewer_id, label) VALUES
                   ('tag-1', 'priv-matched', 'u1', 'approved'),
                   ('tag-2', 'other-tenant', 'u2', 'approved');
-                INSERT INTO public.fa_cases (id, tenant_id) VALUES
+                INSERT INTO public.example_cases (id, tenant_id) VALUES
                   ('case-t1', 't1'),
                   ('case-t2', 't2');
             `);
@@ -396,10 +396,10 @@ CREATE POLICY "fa_cases_custom_insert" ON "public"."fa_cases" FOR INSERT TO "aut
             );
             expect(u1Articles.rows.map((r) => r.id)).toEqual(["priv-matched", "pub-published"]);
 
-            // 3) Composite `db/policies/fa_cases.sql` isolates tenant t1 vs t2
+            // 3) Composite `db/policies/example_cases.sql` isolates tenant t1 vs t2
             const u1Cases = await db.withContext(
                 { role: "authenticated", claims: { role: "authenticated", sub: "u1", id: "u1", tenantId: "t1" } },
-                async (q) => q<{ id: string }>(`SELECT id FROM public.fa_cases ORDER BY id`),
+                async (q) => q<{ id: string }>(`SELECT id FROM public.example_cases ORDER BY id`),
             );
             expect(u1Cases.rows.map((r) => r.id)).toEqual(["case-t1"]);
         } finally {
@@ -937,25 +937,25 @@ export class BillingModule {}
   url = env("DATABASE_URL")
 }
 
-model FaCase {
+model ExampleCase {
   id String @id
   tenantId String @map("tenant_id")
   ownerMembershipId String? @map("owner_membership_id")
   title String
   reviewStage String @default("draft") @map("review_stage")
-  @@map("fa_cases")
-  @@meta("supacloud:rebac", "schema=app_authz;appId=xigu-fa-web;domain=case;owner=ownerMembershipId;relations=owner:case:read|case:write,reviewer:case:read|case:review,assignee:case:read,viewer:case:read;rls=select:case:read")
-  @@meta("supacloud:rebacRoles", "fa_admin=case:read|case:write|case:review;technical_reviewer=case:read|case:review;lab_operator=case:read;marketing=")
-  @@meta("supacloud:rebacDutyScope", "fa_admin=case:case:read|case:write")
-  @@meta("supacloud:rebacGrantableBy", "fa_admin,dispatcher")
+  @@map("example_cases")
+  @@meta("supacloud:rebac", "schema=app_authz;appId=example-app;domain=case;owner=ownerMembershipId;relations=owner:case:read|case:write,reviewer:case:read|case:review,assignee:case:read,viewer:case:read;rls=select:case:read")
+  @@meta("supacloud:rebacRoles", "example_admin=case:read|case:write|case:review;technical_reviewer=case:read|case:review;lab_operator=case:read;marketing=")
+  @@meta("supacloud:rebacDutyScope", "example_admin=case:case:read|case:write")
+  @@meta("supacloud:rebacGrantableBy", "example_admin,dispatcher")
 }
 
-model FaTaskAssignment {
+model ExampleTaskAssignment {
   id String @id
   tenantId String @map("tenant_id")
   caseId String @map("case_id")
   assigneeMembershipId String @map("assignee_membership_id")
-  @@map("fa_task_assignments")
+  @@map("example_task_assignments")
   @@meta("supacloud:rebacGrant", "domain=case;domainField=caseId;subjectField=assigneeMembershipId;relation=assignee")
 }
 `;
@@ -969,7 +969,7 @@ model FaTaskAssignment {
             outFile: "supabase/migrations/20261215190000_rebac_v1.sql",
         });
         expect(diff1.hasChanges).toBe(true);
-        expect(diff1.addedTables).toEqual(["public.fa_cases", "public.fa_task_assignments"]);
+        expect(diff1.addedTables).toEqual(["public.example_cases", "public.example_task_assignments"]);
         expect(diff1.addedRebac).toContain("rebac_ledger:app_authz");
         expect(diff1.addedRebac).toContain("rebac_projection:app_authz.effective_permission_grants");
         expect(diff1.addedRebac).toContain("rebac_scope_helper:app_authz.authorization_allowed_scope_ids");
@@ -1023,38 +1023,38 @@ model FaTaskAssignment {
                 INSERT INTO app_authz.supacloud_memberships
                   (id, tenant_id, application_id, principal_kind, principal_issuer, principal_subject, roles)
                 VALUES
-                  ('m_admin', 't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_admin', ARRAY['fa_admin']),
-                  ('m_dual',  't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_dual',  ARRAY['marketing', 'technical_reviewer']),
-                  ('m_lab',   't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_lab',   ARRAY['lab_operator']),
-                  ('m_mkt',   't_xigu', 'xigu-fa-web', 'user', 'https://auth.xigu.local', 'u_mkt',   ARRAY['marketing']);
+                  ('m_admin', 't_example', 'example-app', 'user', 'https://auth.example.local', 'u_admin', ARRAY['example_admin']),
+                  ('m_dual',  't_example', 'example-app', 'user', 'https://auth.example.local', 'u_dual',  ARRAY['marketing', 'technical_reviewer']),
+                  ('m_lab',   't_example', 'example-app', 'user', 'https://auth.example.local', 'u_lab',   ARRAY['lab_operator']),
+                  ('m_mkt',   't_example', 'example-app', 'user', 'https://auth.example.local', 'u_mkt',   ARRAY['marketing']);
 
-                INSERT INTO public.fa_cases (id, tenant_id, owner_membership_id, title, review_stage)
-                VALUES ('case_1', 't_xigu', 'm_admin', 'Wafer Crack Analysis', 'returned');
+                INSERT INTO public.example_cases (id, tenant_id, owner_membership_id, title, review_stage)
+                VALUES ('case_1', 't_example', 'm_admin', 'Wafer Crack Analysis', 'returned');
 
                 INSERT INTO app_authz.supacloud_resource_grants
                   (tenant_id, application_id, domain_type, domain_id, subject_membership_id, relation, effect)
                 VALUES
-                  ('t_xigu', 'xigu-fa-web', 'case', 'case_1', 'm_dual', 'reviewer', 'allow');
+                  ('t_example', 'example-app', 'case', 'case_1', 'm_dual', 'reviewer', 'allow');
             `);
 
             // 1) Dual-role `marketing + technical_reviewer` retains `case:read` even when `review_stage = 'returned'`
             const dualClaims = {
                 role: "authenticated",
-                iss: "https://auth.xigu.local",
+                iss: "https://auth.example.local",
                 sub: "u_dual",
-                client_id: "xigu-fa-web",
+                client_id: "example-app",
             };
             const dualCases = await db.withContext({ role: "authenticated", claims: dualClaims }, (q) =>
-                q<{ id: string }>(`SELECT id FROM public.fa_cases`),
+                q<{ id: string }>(`SELECT id FROM public.example_cases`),
             );
             expect(dualCases.rows.map((r) => r.id)).toEqual(["case_1"]);
 
             // 2) Unassigned `lab_operator` gets structured `missing_resource_relation` (not generic error), while `marketing`-only gets `missing_role_capability`
             const labClaims = {
                 role: "authenticated",
-                iss: "https://auth.xigu.local",
+                iss: "https://auth.example.local",
                 sub: "u_lab",
-                client_id: "xigu-fa-web",
+                client_id: "example-app",
             };
             const labExplain = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
                 q<{ res: { allowed: boolean; status: number; denyReason: string; grantableByRoles: string[] } }>(
@@ -1064,13 +1064,13 @@ model FaTaskAssignment {
             expect(labExplain.rows[0]?.res.allowed).toBe(false);
             expect(labExplain.rows[0]?.res.status).toBe(403);
             expect(labExplain.rows[0]?.res.denyReason).toBe("missing_resource_relation");
-            expect(labExplain.rows[0]?.res.grantableByRoles).toEqual(["fa_admin", "dispatcher"]);
+            expect(labExplain.rows[0]?.res.grantableByRoles).toEqual(["example_admin", "dispatcher"]);
 
             const mktClaims = {
                 role: "authenticated",
-                iss: "https://auth.xigu.local",
+                iss: "https://auth.example.local",
                 sub: "u_mkt",
-                client_id: "xigu-fa-web",
+                client_id: "example-app",
             };
             const mktExplain = await db.withContext({ role: "authenticated", claims: mktClaims }, (q) =>
                 q<{ res: { denyReason: string } }>(
@@ -1081,11 +1081,11 @@ model FaTaskAssignment {
 
             // 3) Inserting task assignment triggers transactional auto-grant so `lab_operator` immediately sees `case_1` under RLS!
             await db.exec(`
-                INSERT INTO public.fa_task_assignments (id, tenant_id, case_id, assignee_membership_id)
-                VALUES ('task_1', 't_xigu', 'case_1', 'm_lab');
+                INSERT INTO public.example_task_assignments (id, tenant_id, case_id, assignee_membership_id)
+                VALUES ('task_1', 't_example', 'case_1', 'm_lab');
             `);
             const labCasesAfterTask = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
-                q<{ id: string }>(`SELECT id FROM public.fa_cases`),
+                q<{ id: string }>(`SELECT id FROM public.example_cases`),
             );
             expect(labCasesAfterTask.rows.map((r) => r.id)).toEqual(["case_1"]);
         } finally {

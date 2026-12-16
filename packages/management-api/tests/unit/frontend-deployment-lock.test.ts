@@ -65,12 +65,12 @@ test("serializes independent Management instances through a PostgreSQL session l
   const firstRelease = barrier();
   let secondEntered = false;
 
-  const first = firstInstance("abcdefghijklmnopqrst", "fa-web", async () => {
+  const first = firstInstance("abcdefghijklmnopqrst", "example-web", async () => {
     firstEntered.release();
     await firstRelease.wait;
   });
   await firstEntered.wait;
-  const second = secondInstance("abcdefghijklmnopqrst", "fa-web", async () => {
+  const second = secondInstance("abcdefghijklmnopqrst", "example-web", async () => {
     secondEntered = true;
   });
   await Promise.resolve();
@@ -91,8 +91,8 @@ test("allows same-deployment nested operations without acquiring another session
       return locks.reserve() as never;
     },
   });
-  await lock("abcdefghijklmnopqrst", "fa-web", () =>
-    lock("abcdefghijklmnopqrst", "fa-web", async () => "done"));
+  await lock("abcdefghijklmnopqrst", "example-web", () =>
+    lock("abcdefghijklmnopqrst", "example-web", async () => "done"));
   expect(reservations).toBe(1);
 });
 
@@ -110,9 +110,9 @@ for (const failure of [false, true]) {
     const resume = barrier();
     let delayed: Promise<string> | undefined;
     const parentError = new Error("parent failed");
-    const parent = lock("abcdefghijklmnopqrst", "fa-web", async () => {
+    const parent = lock("abcdefghijklmnopqrst", "example-web", async () => {
       delayed = resume.wait.then(() =>
-        lock("abcdefghijklmnopqrst", "fa-web", async () => "late result"));
+        lock("abcdefghijklmnopqrst", "example-web", async () => "late result"));
       if (failure) throw parentError;
       return "parent result";
     });
@@ -142,8 +142,8 @@ for (const fails of [false, true]) {
     let nested: Promise<string> | undefined;
     let parentSettled = false;
     let competitorEntered = false;
-    const parent = lock("abcdefghijklmnopqrst", "fa-web", async () => {
-      nested = lock("abcdefghijklmnopqrst", "fa-web", async () => {
+    const parent = lock("abcdefghijklmnopqrst", "example-web", async () => {
+      nested = lock("abcdefghijklmnopqrst", "example-web", async () => {
         childEntered.release();
         await childRelease.wait;
         if (fails) throw childError;
@@ -154,7 +154,7 @@ for (const fails of [false, true]) {
     });
     const settlement = parent.then(() => { parentSettled = true; }, () => { parentSettled = true; });
     await childEntered.wait;
-    const competitor = competingLock("abcdefghijklmnopqrst", "fa-web", async () => {
+    const competitor = competingLock("abcdefghijklmnopqrst", "example-web", async () => {
       competitorEntered = true;
     });
     try {
@@ -179,7 +179,7 @@ test("preserves successful empty and falsy operation results", async () => {
   const locks = new FakeAdvisoryLocks();
   const lock = createFrontendDeploymentLock(fakePool(locks));
   for (const value of [undefined, null, false, 0, ""]) {
-    expect(await lock("abcdefghijklmnopqrst", "fa-web", async () => value)).toBe(value);
+    expect(await lock("abcdefghijklmnopqrst", "example-web", async () => value)).toBe(value);
   }
   expect(locks.releaseCount).toBe(5);
 });
@@ -194,10 +194,10 @@ test("drains descendants admitted while waiting and preserves the original paren
   let parentSettled = false;
   let nested: Promise<void> | undefined;
   let descendant: Promise<void> | undefined;
-  const parent = lock("abcdefghijklmnopqrst", "fa-web", async () => {
-    nested = lock("abcdefghijklmnopqrst", "fa-web", async () => {
+  const parent = lock("abcdefghijklmnopqrst", "example-web", async () => {
+    nested = lock("abcdefghijklmnopqrst", "example-web", async () => {
       await startDescendant.wait;
-      descendant = lock("abcdefghijklmnopqrst", "fa-web", async () => {
+      descendant = lock("abcdefghijklmnopqrst", "example-web", async () => {
         descendantEntered.release();
         await finishDescendant.wait;
         throw new Error("descendant failure");
@@ -230,7 +230,7 @@ for (const unlock of ["false", "throw"] as const) {
   test(`fails closed when advisory unlock returns ${unlock}`, async () => {
     const locks = new FakeAdvisoryLocks();
     const lock = createFrontendDeploymentLock(fakePool(locks, { unlock }));
-    await expect(lock("abcdefghijklmnopqrst", "fa-web", async () => "success"))
+    await expect(lock("abcdefghijklmnopqrst", "example-web", async () => "success"))
       .rejects.toBeInstanceOf(FrontendDeploymentLockReleaseError);
     expect(locks.closeCount).toBe(1);
     expect(locks.releaseCount).toBe(0);
@@ -241,7 +241,7 @@ test("preserves an operation failure when advisory unlock also fails", async () 
   const locks = new FakeAdvisoryLocks();
   const lock = createFrontendDeploymentLock(fakePool(locks, { unlock: "throw" }));
   const operationError = new Error("operation failed");
-  await expect(lock("abcdefghijklmnopqrst", "fa-web", async () => { throw operationError; }))
+  await expect(lock("abcdefghijklmnopqrst", "example-web", async () => { throw operationError; }))
     .rejects.toBe(operationError);
   expect(locks.closeCount).toBe(1);
   expect(locks.releaseCount).toBe(0);

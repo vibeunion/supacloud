@@ -152,52 +152,52 @@ describe("admin platform backup & Admin Key control-plane CLI", () => {
 
         expect(parseToolArguments(schema, {
             action: "create_backup",
-            ref: "fa_staging",
+            ref: "example_staging",
             backup_type: "full",
         }).backup_type).toBe("full");
         expect(() => parseToolArguments(schema, {
             action: "create_backup",
-            ref: "fa_staging",
+            ref: "example_staging",
             backup_type: "incr",
         })).toThrow("Invalid arguments");
-        await expect(callback({ action: "create_backup", ref: "fa_staging" }))
+        await expect(callback({ action: "create_backup", ref: "example_staging" }))
             .rejects.toThrow("'backup_type' required for 'create_backup'");
     });
 
     test("requires the complete verified logical restore identity", async () => {
         const { schema, callback } = platformTool({});
-        const backupId = "logical-full_fa_staging_0123456789abcdef0123456789abcdef";
+        const backupId = "logical-full_example_staging_0123456789abcdef0123456789abcdef";
         const sha256 = "a".repeat(64);
-        const confirmation = `RESTORE_PROJECT:fa_staging:${backupId}:${sha256}`;
+        const confirmation = `RESTORE_PROJECT:example_staging:${backupId}:${sha256}`;
 
         expect(parseToolArguments(schema, {
             action: "restore_logical_backup",
-            ref: "fa_staging",
+            ref: "example_staging",
             backup_id: backupId,
             expected_sha256: sha256,
             confirmation,
         })).toMatchObject({ backup_id: backupId, expected_sha256: sha256, confirmation });
         await expect(callback({ action: "create_logical_backup" }))
             .rejects.toThrow("'ref' required for 'create_logical_backup'");
-        await expect(callback({ action: "restore_logical_backup", ref: "fa_staging" }))
+        await expect(callback({ action: "restore_logical_backup", ref: "example_staging" }))
             .rejects.toThrow("'backup_id' required for 'restore_logical_backup'");
         await expect(callback({
-            action: "restore_logical_backup", ref: "fa_staging", backup_id: backupId,
+            action: "restore_logical_backup", ref: "example_staging", backup_id: backupId,
         })).rejects.toThrow("'expected_sha256' required for 'restore_logical_backup'");
         await expect(callback({
-            action: "restore_logical_backup", ref: "fa_staging", backup_id: backupId,
+            action: "restore_logical_backup", ref: "example_staging", backup_id: backupId,
             expected_sha256: sha256,
         })).rejects.toThrow("'confirmation' required for 'restore_logical_backup'");
     });
 
     test("dispatches verified logical list, create, and restore through bounded contracts", async () => {
-        const backupId = "logical-full_fa_staging_0123456789abcdef0123456789abcdef";
+        const backupId = "logical-full_example_staging_0123456789abcdef0123456789abcdef";
         const sha256 = "a".repeat(64);
-        const confirmation = `RESTORE_PROJECT:fa_staging:${backupId}:${sha256}`;
+        const confirmation = `RESTORE_PROJECT:example_staging:${backupId}:${sha256}`;
         const backup = {
             backup_id: backupId,
-            project_ref: "fa_staging",
-            database: "supa_fa_staging",
+            project_ref: "example_staging",
+            database: "supa_example_staging",
             kind: "logical-full",
             created_at: "2026-08-12T00:00:00.000Z",
             completed_at: "2026-08-12T00:00:01.000Z",
@@ -224,11 +224,11 @@ describe("admin platform backup & Admin Key control-plane CLI", () => {
             },
         });
 
-        const listed = await callback({ action: "list_logical_backups", ref: "fa_staging" });
-        const created = await callback({ action: "create_logical_backup", ref: "fa_staging" });
+        const listed = await callback({ action: "list_logical_backups", ref: "example_staging" });
+        const created = await callback({ action: "create_logical_backup", ref: "example_staging" });
         const restored = await callback({
             action: "restore_logical_backup",
-            ref: "fa_staging",
+            ref: "example_staging",
             backup_id: backupId,
             expected_sha256: sha256,
             confirmation,
@@ -238,14 +238,14 @@ describe("admin platform backup & Admin Key control-plane CLI", () => {
         expect(created.isError).not.toBe(true);
         expect(restored.isError).not.toBe(true);
         expect(calls).toEqual([
-            { method: "GET", path: "/v1/projects/fa_staging/database/backups/logical" },
-            { method: "GET", path: "/v1/projects/fa_staging/database/backups/logical" },
-            { method: "POST", path: "/v1/projects/fa_staging/database/backups/logical", body: {} },
-            { method: "GET", path: "/v1/projects/fa_staging/database/backups/logical" },
-            { method: "GET", path: "/v1/projects/fa_staging/database/backups/logical" },
+            { method: "GET", path: "/v1/projects/example_staging/database/backups/logical" },
+            { method: "GET", path: "/v1/projects/example_staging/database/backups/logical" },
+            { method: "POST", path: "/v1/projects/example_staging/database/backups/logical", body: {} },
+            { method: "GET", path: "/v1/projects/example_staging/database/backups/logical" },
+            { method: "GET", path: "/v1/projects/example_staging/database/backups/logical" },
             {
                 method: "POST",
-                path: "/v1/projects/fa_staging/database/backups/logical/restore",
+                path: "/v1/projects/example_staging/database/backups/logical/restore",
                 body: { backup_id: backupId, expected_sha256: sha256, confirmation },
             },
         ]);

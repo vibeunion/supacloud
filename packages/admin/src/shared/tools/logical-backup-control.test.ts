@@ -5,13 +5,13 @@ import {
     restoreVerifiedLogicalBackup,
 } from "./logical-backup-control";
 
-const PROJECT_REF = "fa_staging";
-const BACKUP_ID = "logical-full_fa_staging_0123456789abcdef0123456789abcdef";
+const PROJECT_REF = "example_staging";
+const BACKUP_ID = "logical-full_example_staging_0123456789abcdef0123456789abcdef";
 const SHA256 = "a".repeat(64);
 const BACKUP = {
     backup_id: BACKUP_ID,
     project_ref: PROJECT_REF,
-    database: "supa_fa_staging",
+    database: "supa_example_staging",
     kind: "logical-full",
     created_at: "2026-08-12T00:00:00.000Z",
     completed_at: "2026-08-12T00:00:01.000Z",
@@ -20,7 +20,7 @@ const BACKUP = {
 };
 const PREVIOUS_BACKUP = {
     ...BACKUP,
-    backup_id: "logical-full_fa_staging_fedcba9876543210fedcba9876543210",
+    backup_id: "logical-full_example_staging_fedcba9876543210fedcba9876543210",
     created_at: "2026-08-11T00:00:00.000Z",
     completed_at: "2026-08-11T00:00:01.000Z",
     sha256: "b".repeat(64),
@@ -136,7 +136,7 @@ describe("Admin verified logical backup control", () => {
     test("fails closed when create evidence is missing, ambiguous, mismatched, or destructive", async () => {
         const afterInventories = [
             [PREVIOUS_BACKUP],
-            [PREVIOUS_BACKUP, BACKUP, { ...BACKUP, backup_id: "logical-full_fa_staging_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }],
+            [PREVIOUS_BACKUP, BACKUP, { ...BACKUP, backup_id: "logical-full_example_staging_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }],
             [PREVIOUS_BACKUP, { ...BACKUP, sha256: "c".repeat(64) }],
             [BACKUP],
             [BACKUP, { ...PREVIOUS_BACKUP, bytes: PREVIOUS_BACKUP.bytes + 1 }],
@@ -317,7 +317,7 @@ describe("Admin verified logical backup control", () => {
 
     test("treats a mismatched or malformed restore success as outcome unknown", async () => {
         for (const restoredBackup of [
-            { ...BACKUP, backup_id: "logical-full_fa_staging_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+            { ...BACKUP, backup_id: "logical-full_example_staging_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
             { ...BACKUP, sha256: "c".repeat(64) },
             null,
         ]) {
@@ -347,11 +347,11 @@ describe("Admin verified logical backup control", () => {
             post: async () => { requestCount += 1; return { ok: true, status: 200, data: {} }; },
         };
 
-        await expect(listVerifiedLogicalBackups(http as never, "../fa"))
+        await expect(listVerifiedLogicalBackups(http as never, "../example"))
             .rejects.toThrow("invalid for verified logical backup");
         await expect(restoreVerifiedLogicalBackup(http as never, {
             projectRef: PROJECT_REF,
-            backupId: "logical-full_fa_staging_extra_0123456789abcdef0123456789abcdef",
+            backupId: "logical-full_example_staging_extra_0123456789abcdef0123456789abcdef",
             expectedSha256: SHA256,
             confirmation: CONFIRMATION,
         })).rejects.toThrow("must belong");

@@ -7,7 +7,7 @@ import { getAuthRuntimeDescriptor } from "./auth-runtime.service";
 export const PGFLOW_TASK_TYPE = "pgflow";
 
 const PGFLOW_VERSION = "0.16.0";
-// Keep the legacy FA runtime admission tied to its reviewed platform bundle.
+// Keep the legacy Example runtime admission tied to its reviewed platform bundle.
 const PGFLOW_RUNTIME_SHA256 =
   "b72a75bc31adc1a441dfd7d900dcb4abe12d231999d744badc7a43b3e543a076";
 
@@ -118,7 +118,7 @@ async function hasManagedPgflow(db: ReturnType<typeof getProjectDb>, projectRef:
     return true;
   }
 
-  // FA's opt-in runtime predates the platform installation table. Its
+  // Example's opt-in runtime predates the platform installation table. Its
   // database is already project-scoped, so the managed state marker is the
   // only binding available to the read-only observer.
   if (objects.legacyState) {

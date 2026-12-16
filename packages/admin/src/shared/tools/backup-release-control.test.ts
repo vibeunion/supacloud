@@ -6,7 +6,7 @@ const EXISTING_BACKUP = {
     type: "full",
     timestamp: { start: 1_786_400_000, stop: 1_786_400_030 },
     size: 4096,
-    database: "supa_fa_staging",
+    database: "supa_example_staging",
 };
 
 const NEW_BACKUP = {
@@ -14,7 +14,7 @@ const NEW_BACKUP = {
     type: "full",
     timestamp: { start: 1_786_403_600, stop: 1_786_403_660 },
     size: 8192,
-    database: "supa_fa_staging",
+    database: "supa_example_staging",
 };
 
 function parsed(response: { content: Array<{ text: string }> }): Record<string, unknown> {
@@ -44,24 +44,24 @@ describe("admin physical backup release control", () => {
             },
         };
 
-        const response = await createFullPhysicalBackup(http as never, "fa_staging");
+        const response = await createFullPhysicalBackup(http as never, "example_staging");
 
         expect(response.isError).not.toBe(true);
         expect(parsed(response)).toEqual({
-            project_ref: "fa_staging",
+            project_ref: "example_staging",
             requested_type: "full",
             backup: NEW_BACKUP,
         });
         expect(response.content[0].text).not.toContain("remote-token-must-not-escape");
         expect(calls).toEqual([
-            { method: "GET", path: "/v1/projects/fa_staging/database/backups" },
+            { method: "GET", path: "/v1/projects/example_staging/database/backups" },
             {
                 method: "POST",
-                path: "/v1/projects/fa_staging/database/backups",
+                path: "/v1/projects/example_staging/database/backups",
                 body: { type: "full" },
                 timeoutMs: 35 * 60_000,
             },
-            { method: "GET", path: "/v1/projects/fa_staging/database/backups" },
+            { method: "GET", path: "/v1/projects/example_staging/database/backups" },
         ]);
     });
 
@@ -88,13 +88,13 @@ describe("admin physical backup release control", () => {
             },
         };
 
-        const response = await createFullPhysicalBackup(http as never, "fa_staging");
+        const response = await createFullPhysicalBackup(http as never, "example_staging");
 
         expect(response.isError).toBe(true);
         expect(parsed(response).error).toEqual({ code: "INVALID_RESPONSE", http_status: null });
         expect(postCount).toBe(0);
 
-        const reversedTimestamp = await createFullPhysicalBackup(http as never, "fa_staging");
+        const reversedTimestamp = await createFullPhysicalBackup(http as never, "example_staging");
         expect(parsed(reversedTimestamp).error).toEqual({ code: "INVALID_RESPONSE", http_status: null });
         expect(postCount).toBe(0);
     });
@@ -115,7 +115,7 @@ describe("admin physical backup release control", () => {
             },
         };
 
-        const response = await createFullPhysicalBackup(http as never, "fa_staging");
+        const response = await createFullPhysicalBackup(http as never, "example_staging");
 
         expect(response.isError).toBe(true);
         expect(parsed(response).error).toEqual({ code: "OUTCOME_UNKNOWN", http_status: 503 });
@@ -137,7 +137,7 @@ describe("admin physical backup release control", () => {
                     calls.push("POST");
                     return { ok: false, status: statusCode, data: { secret: "client-error-secret" } };
                 },
-            } as never, "fa_staging");
+            } as never, "example_staging");
 
             expect(parsed(response).error).toEqual({ code: "HTTP_ERROR", http_status: statusCode });
             expect(calls).toEqual(["GET", "POST", "GET"]);
@@ -153,7 +153,7 @@ describe("admin physical backup release control", () => {
                 return { ok: true, status: 200, data: [EXISTING_BACKUP] };
             },
             post: async () => ({ ok: false, status: 408, data: null }),
-        } as never, "fa_staging");
+        } as never, "example_staging");
 
         expect(parsed(response).error).toEqual({ code: "OUTCOME_UNKNOWN", http_status: 408 });
         expect(inventoryReads).toBe(2);
@@ -174,7 +174,7 @@ describe("admin physical backup release control", () => {
                 postCount++;
                 return { ok: false, status: 500, data: null };
             },
-        } as never, "fa_staging");
+        } as never, "example_staging");
 
         expect(parsed(response).error).toEqual({ code: "OUTCOME_UNKNOWN", http_status: 500 });
         expect(inventoryReads).toBe(2);
@@ -192,7 +192,7 @@ describe("admin physical backup release control", () => {
                 calls.push("POST");
                 return { ok: true, status: 200, data: { message: "started" } };
             },
-        } as never, "fa_staging");
+        } as never, "example_staging");
 
         expect(parsed(malformedReceipt).error).toEqual({ code: "OUTCOME_UNKNOWN", http_status: 200 });
         expect(calls).toEqual(["GET", "POST", "GET"]);
@@ -209,7 +209,7 @@ describe("admin physical backup release control", () => {
                     : [EXISTING_BACKUP, { ...NEW_BACKUP, size: 0 }],
             }),
             post: async () => ({ ok: true, status: 200, data: { message: "full backup completed" } }),
-        } as never, "fa_staging");
+        } as never, "example_staging");
         inventoryRead = 0;
         const ambiguousInventory = await createFullPhysicalBackup({
             get: async () => {
@@ -223,7 +223,7 @@ describe("admin physical backup release control", () => {
                 };
             },
             post: async () => ({ ok: true, status: 200, data: { message: "full backup completed" } }),
-        } as never, "fa_staging");
+        } as never, "example_staging");
 
         expect(parsed(zeroSizedBackup).error).toEqual({ code: "OUTCOME_UNKNOWN", http_status: 200 });
         expect(parsed(ambiguousInventory).error).toEqual({ code: "OUTCOME_UNKNOWN", http_status: 200 });
@@ -232,10 +232,10 @@ describe("admin physical backup release control", () => {
     test("lists only sanitized, duplicate-free physical backup records", async () => {
         const safeList = await listPhysicalBackups({
             get: async () => ({ ok: true, status: 200, data: [{ ...EXISTING_BACKUP, secret: "hidden" }] }),
-        } as never, "fa_staging");
+        } as never, "example_staging");
         const duplicateList = await listPhysicalBackups({
             get: async () => ({ ok: true, status: 200, data: [EXISTING_BACKUP, EXISTING_BACKUP] }),
-        } as never, "fa_staging");
+        } as never, "example_staging");
 
         expect(JSON.parse(safeList.content[0].text)).toEqual([EXISTING_BACKUP]);
         expect(safeList.content[0].text).not.toContain("hidden");
@@ -251,7 +251,7 @@ describe("admin physical backup release control", () => {
             },
         };
 
-        await expect(listPhysicalBackups(http as never, "../fa")).rejects.toThrow("invalid for physical backup");
+        await expect(listPhysicalBackups(http as never, "../example")).rejects.toThrow("invalid for physical backup");
         expect(requestCount).toBe(0);
     });
 });

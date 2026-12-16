@@ -150,7 +150,7 @@ The project database is resolved from the existing project registry and the SQL
 projection also filters the installation's project binding.
 
 Projects that already run a reviewed, project-scoped pgflow runtime but do not
-install `supacloud_worker.tasks` (for example an FA runtime using its own
+install `supacloud_worker.tasks` (for example an Example runtime using its own
 worker and lease tables) are observed through a read-only native fallback. The
 management API recognizes the managed pgflow marker (including its versioned
 bundle digest), derives status and step counts directly from `pgflow.runs`,

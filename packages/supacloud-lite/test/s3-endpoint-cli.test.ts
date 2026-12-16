@@ -83,7 +83,7 @@ describe('inbound S3-compatible endpoint CLI surface', () => {
     const directory = await projectDir()
     const doctor = await runCli(directory, [
       'doctor', '--json', '--s3-endpoint', '--s3-endpoint-region', 'ap-east-1',
-      '--s3-endpoint-buckets', 'fa-task-inputs,fa-artifacts',
+      '--s3-endpoint-buckets', 'example-task-inputs,example-artifacts',
     ])
     expect(doctor.exitCode).toBe(0)
     expect(doctor.stderr).toBe('')
@@ -93,7 +93,7 @@ describe('inbound S3-compatible endpoint CLI surface', () => {
     expect(report.s3_endpoint).toEqual({
       status: 'enabled',
       region: 'ap-east-1',
-      buckets: ['fa-task-inputs', 'fa-artifacts'],
+      buckets: ['example-task-inputs', 'example-artifacts'],
     })
     expect(doctor.stdout).not.toContain('secret')
   }, testTimeout(30_000))

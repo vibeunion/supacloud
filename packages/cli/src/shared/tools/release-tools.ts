@@ -71,8 +71,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const RELEASE_CANARY_TENANT_KEY = /^release-canary-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const RELEASE_CANARY_STAGE_RECEIPT_KEYS = new Set(["fixtureId", "tenantKey", "state", "idempotent"]);
 const RELEASE_CANARY_DISABLE_RECEIPT_KEYS = new Set(["fixtureId", "state", "idempotent"]);
-const RELEASE_CANARY_DISABLE_RPC_PATH = "/rest/v1/rpc/fa_release_canary_fixture_disable";
-const RELEASE_CANARY_PENDING_RPC_PATH = "/rest/v1/rpc/fa_release_canary_fixture_pending";
+const RELEASE_CANARY_DISABLE_RPC_PATH = "/rest/v1/rpc/example_release_canary_fixture_disable";
+const RELEASE_CANARY_PENDING_RPC_PATH = "/rest/v1/rpc/example_release_canary_fixture_pending";
 const RELEASE_CANARY_CLAIM_MAX_LENGTH = 2_048;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -504,7 +504,7 @@ function collectScopeFiles(
         const resolved = resolve(cwd, trimmed);
         if (existsSync(resolved)) return resolved;
         const candidates = [
-            resolve(cwd, "supacloud/fa/release-scopes", trimmed),
+            resolve(cwd, "supacloud/example/release-scopes", trimmed),
             resolve(cwd, "release-scopes", trimmed),
             resolve(cwd, "scopes", trimmed),
         ];
@@ -533,7 +533,7 @@ function collectScopeFiles(
     const candidates = typeof dir === "string" && dir.trim()
         ? [resolve(cwd, dir.trim())]
         : [
-            resolve(cwd, "supacloud/fa/release-scopes"),
+            resolve(cwd, "supacloud/example/release-scopes"),
             resolve(cwd, "release-scopes"),
             resolve(cwd, "scopes"),
         ];
@@ -651,7 +651,7 @@ function handleScopeInspect(args: Record<string, unknown>): ReleaseControlToolRe
     let filePath = resolve(cwd, trimmed);
     if (!existsSync(filePath)) {
         const candidates = [
-            resolve(cwd, "supacloud/fa/release-scopes", trimmed),
+            resolve(cwd, "supacloud/example/release-scopes", trimmed),
             resolve(cwd, "release-scopes", trimmed),
             resolve(cwd, "scopes", trimmed),
         ];
@@ -870,7 +870,7 @@ export function registerReleaseTools(
             ref: optional(Type.String(), options.projectRef ? "Optional override when not auto-linked" : "Project ref"),
             file: optional(Type.String(), "[scope_inspect/scope_rebind/scope_create/contract_plan] Path to release scope or release contract JSON file"),
             files: optional(Type.String(), "[scope_rebind] Comma-separated list of release scope JSON files"),
-            dir: optional(Type.String(), "[scope_rebind] Directory containing release scope JSON files (defaults to supacloud/fa/release-scopes, release-scopes, or scopes)"),
+            dir: optional(Type.String(), "[scope_rebind] Directory containing release scope JSON files (defaults to supacloud/example/release-scopes, release-scopes, or scopes)"),
             task: optional(Type.String(), "[scope_rebind/scope_create] Task ID or prefix filter for scope files"),
             base_commit: optional(Type.String(), "[scope_rebind/scope_create] Target 40-character base commit SHA or git ref (defaults to origin/main -> main -> HEAD^ -> HEAD)"),
             environment_id: optional(Type.String(), "[scope_inspect/scope_rebind/scope_create/contract_plan] Exact target deployment environment"),
@@ -1034,7 +1034,7 @@ export function registerReleaseTools(
                     return releaseControlFailure("release.release_canary.fixture_stage_replay", "INVALID_RESPONSE", null);
                 }
                 const response = await options.applicationHttp.postReleaseMutation(
-                    "/rest/v1/rpc/fa_release_canary_fixture_stage",
+                    "/rest/v1/rpc/example_release_canary_fixture_stage",
                     request,
                 );
                 if (!response.ok || response.status !== 200) {

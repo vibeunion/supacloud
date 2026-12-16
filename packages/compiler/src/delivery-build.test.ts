@@ -281,7 +281,7 @@ test("builds a standalone Function target without an application graph", async (
       version: 1,
       targets: [{
         name: "intake-hooks", kind: "function",
-        function: { slug: "fa-intake-hooks", entrypoint: "src/function.ts", verifyJwt: false },
+        function: { slug: "example-intake-hooks", entrypoint: "src/function.ts", verifyJwt: false },
       }],
     });
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
@@ -291,7 +291,7 @@ test("builds a standalone Function target without an application graph", async (
     expect(result.manifest.jobs).toEqual([]);
     const bundle = join(project, "generated/delivery/objects", object.objectId, "bundle");
     expect(JSON.parse(await readFile(join(bundle, "function.json"), "utf8")))
-      .toEqual({ slug: "fa-intake-hooks", entrypoint: "src/function.ts", verifyJwt: false });
+      .toEqual({ slug: "example-intake-hooks", entrypoint: "src/function.ts", verifyJwt: false });
     await expect(readFile(join(bundle, "app.manifest.json"))).rejects.toThrow();
     const loaded = await import(join(bundle, "index.js"));
     const handler = loaded.default as { fetch(request: Request): Response | Promise<Response> };

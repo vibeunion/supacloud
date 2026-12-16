@@ -19,7 +19,7 @@ import {
 } from "./frontend-release-control";
 
 const PROJECT_REF = "abcdefghijklmnopqrst";
-const DEPLOYMENT_ID = "fa-web";
+const DEPLOYMENT_ID = "example-web";
 const RELEASE_ID = "a".repeat(64);
 const TREE_SHA = "b".repeat(64);
 const MUTATION_ID = "00000000-0000-4000-8000-000000000001";
@@ -146,7 +146,7 @@ function verifyFixture(liveResponse: () => Response) {
             }
             if (request.method === "GET" && url.pathname === base) {
                 return Response.json({
-                    id: DEPLOYMENT_ID, name: "FA Web",
+                    id: DEPLOYMENT_ID, name: "Example Web",
                     deployment_url: `${url.origin}/site/`,
                 });
             }
@@ -1385,7 +1385,7 @@ describe("immutable frontend release control", () => {
 
     test("verifies the active release and live deployment URL in one receipt", async () => {
         const { calls, http } = verifyFixture(() => new Response(
-            "<!doctype html><title>FA</title>",
+            "<!doctype html><title>Example</title>",
             { headers: { "content-type": "text/html; charset=utf-8" } },
         ));
         const response = await verifyFrontendRelease(http, PROJECT_REF, DEPLOYMENT_ID);

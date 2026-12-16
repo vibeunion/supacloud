@@ -1,7 +1,7 @@
 # 工程目标
 
-FA 消费者验证后的 API、迁移补丁与验收入口见
-[FA 消费者治理](fa-consumer-governance.md)。旧版应用随新版依赖迁移，不增加兼容层。
+Example 消费者验证后的 API、迁移补丁与验收入口见
+[Example 消费者治理](example-consumer-governance.md)。旧版应用随新版依赖迁移，不增加兼容层。
 
 [English](engineering-goals.md) | [简体中文](engineering-goals.zh-CN.md)
 

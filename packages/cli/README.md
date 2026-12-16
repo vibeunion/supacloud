@@ -645,7 +645,7 @@ receipt and reads back `desired=running`, `actual=running`, and
 confirmation and read-only protections.
 
 `release_canary_fixture_stage_replay` performs one non-retried, response-bounded
-call to the fixed `fa_release_canary_fixture_stage` Postrust RPC with both
+call to the fixed `example_release_canary_fixture_stage` Postrust RPC with both
 bearer and `apikey` service-role headers. It accepts only canonical subject and
 request UUIDs, requires a strict `staged` and `idempotent=true` four-field
 receipt, and emits only that safe projection. Before and after the call, the CLI
@@ -654,12 +654,12 @@ configured application origin to match its API origin or alias. Production
 confirmation is mandatory.
 
 `release_canary_fixture_disable_replay` performs one non-retried call to the
-fixed `fa_release_canary_fixture_disable` Postrust RPC using the selected
+fixed `example_release_canary_fixture_disable` Postrust RPC using the selected
 project's application service-role origin. Its receipt must contain exactly
 `fixtureId`, `state="disabled"`, and a boolean `idempotent`; both the first
 disable (`idempotent=false`) and same-request replay (`idempotent=true`) are
 valid. The CLI then calls the existing fixed
-`fa_release_canary_fixture_pending` RPC with only the exact issuer and subject
+`example_release_canary_fixture_pending` RPC with only the exact issuer and subject
 query parameters and accepts only its authoritative JSON boolean `false`
 read-back. The fixture binding comes from the validated disable receipt before
 reporting success. Management endpoint projection is checked before and after.
@@ -674,9 +674,9 @@ Use an application binding and the unified flow documented in
 supacloud deploy
 ```
 
-FA deployment policy and the boundary between platform-owned operations and
-FA-owned business features are documented in
-[`docs/fa-deployment-capability-boundary.md`](../../docs/fa-deployment-capability-boundary.md).
+Example deployment policy and the boundary between platform-owned operations and
+Example-owned business features are documented in
+[`docs/example-deployment-capability-boundary.md`](../../docs/example-deployment-capability-boundary.md).
 
 `deploy --target`, `--id`, `--build_command`, `--output_dir`, `--plan`, `--diff`
 and `--dry_run` are removed. Put build settings in `supacloud.json`; use

@@ -5,7 +5,7 @@ Status: proposed design contract, not an implemented configuration option.
 ## Problem and Evidence
 
 An internal S3 endpoint may be healthy for a server while unusable from a browser.
-In Xigu FA, historical issues #1817, #1785, and #1828 motivated separate internal
+In Example App, historical issues #1817, #1785, and #1828 motivated separate internal
 read/write and external signing endpoints. This is consumer evidence, not proof
 that SupaCloud's current Storage API emits an invalid URL.
 
@@ -115,6 +115,6 @@ rollback. A mode switch does not migrate buckets, rename objects, copy business
 records, change tenancy, bypass RLS, or alter command receipts. A runtime rollout
 must address already-issued links and in-progress multipart uploads explicitly.
 
-FA-specific environment variables, report workflow, business authorization, and
+Example-specific environment variables, report workflow, business authorization, and
 artifact filenames stay with the application. A platform implementation must be
-usable without importing FA code or knowing its schema.
+usable without importing Example code or knowing its schema.

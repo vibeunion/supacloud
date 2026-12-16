@@ -478,16 +478,16 @@ describe("GatewayService provider selection", () => {
                 expect(result.success).toBe(true);
                 await provider.configureFrontendRoute({
                     projectRef: "dependent-project",
-                    deploymentId: "fa-web",
-                    hosts: ["fa.example.com"],
+                    deploymentId: "example-web",
+                    hosts: ["app.example.com"],
                     mode: "static",
-                    root: "/srv/fa-web",
+                    root: "/srv/example-web",
                 });
                 const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
                 const routes = load?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
                 const ownerAuthRoute = routes.find((route: any) => String(route?.match?.[0]?.path ?? "").includes("/auth/v1"));
                 const serialized = JSON.stringify(ownerAuthRoute);
-                expect(serialized).toContain("fa.example.com");
+                expect(serialized).toContain("app.example.com");
             } finally {
                 restore();
             }
@@ -1136,8 +1136,8 @@ describe("CaddyGatewayProvider", () => {
             root: "/var/supacloud/frontends/proj123/0000002f/build",
             mode: "static",
             responseHeaders: {
-                "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://fa.example.com",
-                "Permissions-Policy": 'camera=(), microphone=(self "https://fa.example.com")',
+                "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://app.example.com",
+                "Permissions-Policy": 'camera=(), microphone=(self "https://app.example.com")',
             },
             cacheRules: [
                 { path: "/config.json", cacheControl: "no-store" },
@@ -1152,8 +1152,8 @@ describe("CaddyGatewayProvider", () => {
             handler: "headers",
             response: {
                 set: {
-                    "Content-Security-Policy": ["default-src 'self'; frame-ancestors 'self' https://fa.example.com"],
-                    "Permissions-Policy": ['camera=(), microphone=(self "https://fa.example.com")'],
+                    "Content-Security-Policy": ["default-src 'self'; frame-ancestors 'self' https://app.example.com"],
+                    "Permissions-Policy": ['camera=(), microphone=(self "https://app.example.com")'],
                 },
             },
         });
@@ -1385,14 +1385,14 @@ describe("CaddyGatewayProvider", () => {
             const provider = new CaddyGatewayProvider();
             await provider.configureFrontendRoute({
                 projectRef: "proj123",
-                deploymentId: "fa-web",
-                hosts: ["fa.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/a/build",
+                deploymentId: "example-web",
+                hosts: ["app.example.com"],
+                root: "/var/supacloud/frontends/proj123/example-web/releases/a/build",
                 mode: "static",
             });
 
-            await expect(provider.readFrontendStaticRoot("proj123", "fa-web")).resolves.toBe(
-                "/var/supacloud/frontends/proj123/fa-web/releases/a/build",
+            await expect(provider.readFrontendStaticRoot("proj123", "example-web")).resolves.toBe(
+                "/var/supacloud/frontends/proj123/example-web/releases/a/build",
             );
             await expect(provider.readFrontendStaticRoot("proj123", "missing")).resolves.toBeNull();
         } finally {
@@ -1451,10 +1451,10 @@ describe("CaddyGatewayProvider", () => {
         }) as unknown as typeof fetch;
         try {
             const provider = new CaddyGatewayProvider();
-            const oldRoot = "/var/supacloud/frontends/proj123/fa-web/releases/old/build";
+            const oldRoot = "/var/supacloud/frontends/proj123/example-web/releases/old/build";
             await provider.configureFrontendRoute({
                 projectRef: "proj123",
-                deploymentId: "fa-web",
+                deploymentId: "example-web",
                 hosts: ["old.example.com"],
                 root: oldRoot,
                 mode: "static",
@@ -1462,12 +1462,12 @@ describe("CaddyGatewayProvider", () => {
             rejectNextLoad = true;
             await expect(provider.configureFrontendRoute({
                 projectRef: "proj123",
-                deploymentId: "fa-web",
+                deploymentId: "example-web",
                 hosts: ["new.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/new/build",
+                root: "/var/supacloud/frontends/proj123/example-web/releases/new/build",
                 mode: "static",
             })).rejects.toThrow("Caddy /load failed");
-            await expect(provider.readFrontendStaticRoot("proj123", "fa-web")).resolves.toBe(oldRoot);
+            await expect(provider.readFrontendStaticRoot("proj123", "example-web")).resolves.toBe(oldRoot);
 
             await provider.configureFrontendRoute({
                 projectRef: "proj123",
@@ -1477,7 +1477,7 @@ describe("CaddyGatewayProvider", () => {
                 mode: "static",
             });
             const routes = loadedConfig?.apps?.http?.servers?.supacloud?.routes ?? [];
-            const restored = routes.find((route: any) => route["@id"] === "route-frontend-proj123-fa-web");
+            const restored = routes.find((route: any) => route["@id"] === "route-frontend-proj123-example-web");
             expect(restored?.match?.[0]?.host).toEqual(["old.example.com"]);
         } finally {
             globalThis.fetch = originalFetch;
@@ -1781,8 +1781,8 @@ describe("CaddyGatewayProvider", () => {
         try {
             const provider = new CaddyGatewayProvider();
             await provider.configureFrontendRoute({
-                projectRef: "proj123", deploymentId: "fa-web", hosts: ["fa.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/a/build", mode: "static",
+                projectRef: "proj123", deploymentId: "example-web", hosts: ["app.example.com"],
+                root: "/var/supacloud/frontends/proj123/example-web/releases/a/build", mode: "static",
             });
             expect(JSON.parse(await readFile(config.caddyConfigPath, "utf8")))
                 .toEqual(liveConfig);
@@ -1809,8 +1809,8 @@ describe("CaddyGatewayProvider", () => {
                 persistLoadedCandidate: async () => { throw new Error("rename failed"); },
             });
             await expect(provider.configureFrontendRoute({
-                projectRef: "proj123", deploymentId: "fa-web", hosts: ["fa.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/a/build", mode: "static",
+                projectRef: "proj123", deploymentId: "example-web", hosts: ["app.example.com"],
+                root: "/var/supacloud/frontends/proj123/example-web/releases/a/build", mode: "static",
             })).rejects.toMatchObject({ code: "CADDY_GATEWAY_DURABILITY_UNKNOWN" });
             await expect(provider.configureStudioDomain("studio.example.com", 9090))
                 .rejects.toMatchObject({ code: "CADDY_GATEWAY_DURABILITY_UNKNOWN" });
@@ -1849,27 +1849,27 @@ describe("CaddyGatewayProvider", () => {
         try {
             const baselineProvider = new CaddyGatewayProvider();
             await baselineProvider.configureFrontendRoute({
-                projectRef: "proj123", deploymentId: "fa-web", hosts: ["old.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/old/build", mode: "static",
+                projectRef: "proj123", deploymentId: "example-web", hosts: ["old.example.com"],
+                root: "/var/supacloud/frontends/proj123/example-web/releases/old/build", mode: "static",
             });
 
             const provider = new CaddyGatewayProvider();
             loseNextLoadResponse = true;
             loseNextReadback = true;
             await expect(provider.configureFrontendRoute({
-                projectRef: "proj123", deploymentId: "fa-web", hosts: ["failed.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/failed/build", mode: "static",
+                projectRef: "proj123", deploymentId: "example-web", hosts: ["failed.example.com"],
+                root: "/var/supacloud/frontends/proj123/example-web/releases/failed/build", mode: "static",
             })).rejects.toMatchObject({ code: "CADDY_GATEWAY_DURABILITY_UNKNOWN" });
 
             await provider.configureStudioDomain("studio.example.com", 9090);
 
             const finalRoutes = liveConfig?.apps?.http?.servers?.supacloud?.routes ?? [];
-            const restoredRoute = finalRoutes.find((route: any) => route["@id"] === "route-frontend-proj123-fa-web");
+            const restoredRoute = finalRoutes.find((route: any) => route["@id"] === "route-frontend-proj123-example-web");
             const restoredRouteJson = JSON.stringify(restoredRoute);
             expect(finalRoutes.some((route: any) => route["@id"] === "route-frontend-_global-studio")).toBe(true);
             expect(restoredRoute?.match?.[0]?.host).toEqual(["old.example.com"]);
-            expect(restoredRouteJson).toContain("/var/supacloud/frontends/proj123/fa-web/releases/old/build");
-            expect(restoredRouteJson).not.toContain("/var/supacloud/frontends/proj123/fa-web/releases/failed/build");
+            expect(restoredRouteJson).toContain("/var/supacloud/frontends/proj123/example-web/releases/old/build");
+            expect(restoredRouteJson).not.toContain("/var/supacloud/frontends/proj123/example-web/releases/failed/build");
             expect(submittedLoads).toHaveLength(3);
         } finally {
             globalThis.fetch = originalFetch;
@@ -1949,12 +1949,12 @@ describe("CaddyGatewayProvider", () => {
         try {
             const provider = new CaddyGatewayProvider();
             await expect(provider.configureFrontendRoute({
-                projectRef: "proj123", deploymentId: "fa-web", hosts: ["fa.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/a/build", mode: "static",
+                projectRef: "proj123", deploymentId: "example-web", hosts: ["app.example.com"],
+                root: "/var/supacloud/frontends/proj123/example-web/releases/a/build", mode: "static",
             })).rejects.toThrow("response lost");
             await provider.configureStudioDomain("studio.example.com", 9090);
             const routes = appliedConfig?.apps?.http?.servers?.supacloud?.routes ?? [];
-            expect(routes.some((route: any) => route["@id"] === "route-frontend-proj123-fa-web")).toBe(false);
+            expect(routes.some((route: any) => route["@id"] === "route-frontend-proj123-example-web")).toBe(false);
         } finally {
             globalThis.fetch = originalFetch;
         }
@@ -1975,8 +1975,8 @@ describe("CaddyGatewayProvider", () => {
         try {
             const provider = new CaddyGatewayProvider();
             await expect(provider.configureFrontendRoute({
-                projectRef: "proj123", deploymentId: "fa-web", hosts: ["fa.example.com"],
-                root: "/var/supacloud/frontends/proj123/fa-web/releases/a/build", mode: "static",
+                projectRef: "proj123", deploymentId: "example-web", hosts: ["app.example.com"],
+                root: "/var/supacloud/frontends/proj123/example-web/releases/a/build", mode: "static",
             })).rejects.toMatchObject({ code: "CADDY_GATEWAY_DURABILITY_UNKNOWN" });
             await expect(provider.configureStudioDomain("studio.example.com", 9090))
                 .rejects.toMatchObject({ code: "CADDY_GATEWAY_DURABILITY_UNKNOWN" });

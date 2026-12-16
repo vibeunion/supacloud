@@ -46,7 +46,7 @@ typed projection and the database/API contract.
 Local tests validate the actual generated helper using the Supabase client's
 HTTP transport and test existing policies separately in disposable PostgreSQL.
 Those tests do not prove JWT verification by a real PostgREST deployment,
-production schema parity, publication, or xigu-fa adoption.
+production schema parity, publication, or example-app adoption.
 
 With the `packages/db` and `packages/supacloud-js` dependencies installed, run
 this single test file from `packages/supacloud-js`:

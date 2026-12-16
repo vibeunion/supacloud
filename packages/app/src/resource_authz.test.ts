@@ -34,7 +34,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
     const port = createSqlExplainAuthzPort(
       async <TRow>(sql: string, params?: readonly unknown[]) => {
         sqlCalls += 1;
-        expect(sql).toBe(`SELECT "fa_authz"."supacloud_explain_access"($1, $2, $3) AS explanation`);
+        expect(sql).toBe(`SELECT "example_authz"."supacloud_explain_access"($1, $2, $3) AS explanation`);
         const [perm, domainType, domainId] = params ?? [];
         if (domainId === "99999999-2222-4333-8444-555555555555") {
           return {
@@ -75,8 +75,8 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
                   activeRoles: ["quality_reviewer"],
                   matchedRelations: ["viewer"],
                   requiredRelations: ["owner", "assignee"],
-                  requiredRoles: ["fa_admin", "fa_engineer", "lab_operator"],
-                  grantableByRoles: ["fa_admin", "intake_operator"],
+                  requiredRoles: ["example_admin", "example_engineer", "lab_operator"],
+                  grantableByRoles: ["example_admin", "intake_operator"],
                 },
               } as unknown as TRow,
             ],
@@ -97,14 +97,14 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
                 activeRoles: ["marketing", "technical_reviewer"],
                 matchedRelations: ["reviewer"],
                 requiredRelations: ["owner", "reviewer", "viewer"],
-                requiredRoles: ["fa_admin", "technical_reviewer"],
-                grantableByRoles: ["fa_admin", "intake_operator"],
+                requiredRoles: ["example_admin", "technical_reviewer"],
+                grantableByRoles: ["example_admin", "intake_operator"],
               },
             } as unknown as TRow,
           ],
         };
       },
-      { schema: "fa_authz" },
+      { schema: "example_authz" },
     );
 
     const guard = createResourcePermissionGuard(port, {
@@ -112,7 +112,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
       validateDomainId: UUID_RE,
       locale: "zh-CN",
       roleLabels: {
-        fa_admin: "管理员",
+        example_admin: "管理员",
         intake_operator: "派单员",
         quality_reviewer: "质量审核",
       },
@@ -153,7 +153,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
         permission: "case:read",
         domainType: "case",
         domainId: "99999999-2222-4333-8444-555555555555",
-        notFoundCode: "FA_CASE_NOT_FOUND",
+        notFoundCode: "EXAMPLE_CASE_NOT_FOUND",
       }),
     ).rejects.toBeInstanceOf(AuthzResourceNotFoundError);
 
@@ -164,7 +164,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
         permission: "report:write",
         domainType: "case",
         domainId: CASE_ID,
-        forbiddenCode: "FA_REPORT_WRITE_FORBIDDEN",
+        forbiddenCode: "EXAMPLE_REPORT_WRITE_FORBIDDEN",
         requestId: "138bb4d4-6732-4b1e-b4ad-6d9e1df6dd1c",
       });
     } catch (err) {
@@ -173,7 +173,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
     expect(caught).toBeInstanceOf(AuthzDeniedError);
     const denied = caught as AuthzDeniedError;
     expect(denied.status).toBe(403);
-    expect(denied.code).toBe("FA_REPORT_WRITE_FORBIDDEN");
+    expect(denied.code).toBe("EXAMPLE_REPORT_WRITE_FORBIDDEN");
     expect(mapGovernanceError(denied)).toEqual({ _tag: "PERMISSION_DENIED" });
     expect(denied.userMessage).toContain("分析负责人 / 任务执行人");
     expect(denied.userMessage).toContain("管理员或派单员");
@@ -196,15 +196,15 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
         activeRoles: ["marketing"],
         matchedRelations: [],
         requiredRelations: ["viewer"],
-        requiredRoles: ["fa_engineer", "technical_reviewer"],
-        grantableByRoles: ["fa_admin"],
+        requiredRoles: ["example_engineer", "technical_reviewer"],
+        grantableByRoles: ["example_admin"],
         requestId: "req-role-gap-01",
       },
       {
         locale: "zh-CN",
         roleLabels: {
           marketing: "市场人员",
-          fa_engineer: "FA 专家",
+          example_engineer: "Example 专家",
           technical_reviewer: "技术审核",
         },
       },
@@ -248,11 +248,11 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
             domainId: req.domainId,
             resourceExistsInTenant: status !== 404,
             permissions: allowed ? [req.permission] : [],
-            activeRoles: allowed ? ["fa_admin"] : [],
+            activeRoles: allowed ? ["example_admin"] : [],
             matchedRelations: allowed ? ["owner"] : [],
             requiredRelations: ["owner"],
-            requiredRoles: ["fa_admin"],
-            grantableByRoles: ["fa_admin"],
+            requiredRoles: ["example_admin"],
+            grantableByRoles: ["example_admin"],
           };
         },
       },
@@ -298,7 +298,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
     @RequirePermission("case:assign_owner", {
       domainType: "case",
       resourceParam: "caseId",
-      forbiddenCode: "FA_CASE_ASSIGN_FORBIDDEN",
+      forbiddenCode: "EXAMPLE_CASE_ASSIGN_FORBIDDEN",
     })
     class AssignOwnerCommand {}
 
@@ -308,7 +308,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
       @RequirePermission("case:read", {
         domainType: "case",
         resourceParam: "caseId",
-        forbiddenCode: "FA_CASE_WORKSPACE_FORBIDDEN",
+        forbiddenCode: "EXAMPLE_CASE_WORKSPACE_FORBIDDEN",
       })
       getWorkspace() {
         return {};
@@ -319,7 +319,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
       permission: "case:assign_owner",
       domainType: "case",
       resourceParam: "caseId",
-      forbiddenCode: "FA_CASE_ASSIGN_FORBIDDEN",
+      forbiddenCode: "EXAMPLE_CASE_ASSIGN_FORBIDDEN",
     });
     expect(getRequiredPermissionMeta(CaseController, "getWorkspace")?.permission).toBe("case:read");
 
@@ -339,7 +339,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
             matchedRelations: req.domainId === CASE_ID ? ["owner"] : [],
             requiredRelations: ["owner"],
             requiredRoles: ["intake_operator"],
-            grantableByRoles: ["fa_admin"],
+            grantableByRoles: ["example_admin"],
           };
         },
       },
@@ -356,7 +356,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
       {
         command: { name: "case.assignOwner", permission: "case:assign_owner" },
         input: { body: { caseId: CASE_ID }, params: {}, query: {} },
-        request: new Request("https://fa.example.local/commands/case.assignOwner"),
+        request: new Request("https://app.example.local/commands/case.assignOwner"),
         requestContext: { requestId: "req-cmd-001" },
         scope,
         services: {},

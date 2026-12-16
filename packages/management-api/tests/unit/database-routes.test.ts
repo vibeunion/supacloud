@@ -160,20 +160,20 @@ describe("database route helpers", () => {
       });
   });
 
-  test("derives xigu-style function execution without changing ledger input", () => {
+  test("derives example-style function execution without changing ledger input", () => {
     const wrappedSql = `
       BEGIN;
-      CREATE OR REPLACE FUNCTION public.fa_case_member_role_compatibility_guard()
+      CREATE OR REPLACE FUNCTION public.example_case_member_role_compatibility_guard()
       RETURNS trigger
       LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $function$
       BEGIN
         IF NEW.membership_id IS NULL THEN
-          RAISE EXCEPTION 'FA_CASE_MEMBER_REQUIRED';
+          RAISE EXCEPTION 'EXAMPLE_CASE_MEMBER_REQUIRED';
         END IF;
         RETURN NEW;
       END;
       $function$;
-      GRANT EXECUTE ON FUNCTION public.fa_case_member_role_compatibility_guard() TO service_role;
+      GRANT EXECUTE ON FUNCTION public.example_case_member_role_compatibility_guard() TO service_role;
       COMMIT;
     `.trim();
     const originalStatements = [wrappedSql];
@@ -184,8 +184,8 @@ describe("database route helpers", () => {
     expect(executionStatements[0]).toContain("END;\n      $function$");
     expect(executionStatements[1]).toStartWith("GRANT EXECUTE ON FUNCTION");
     expect(originalStatements).toEqual([wrappedSql]);
-    expect(calculateMigrationChecksum({ version: "20260719126000", name: "xigu", statements: originalStatements }))
-      .not.toBe(calculateMigrationChecksum({ version: "20260719126000", name: "xigu", statements: executionStatements }));
+    expect(calculateMigrationChecksum({ version: "20260719126000", name: "example", statements: originalStatements }))
+      .not.toBe(calculateMigrationChecksum({ version: "20260719126000", name: "example", statements: executionStatements }));
   });
 
   test("rejects migrations that are empty after execution derivation", () => {

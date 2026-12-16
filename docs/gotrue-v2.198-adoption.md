@@ -6,7 +6,7 @@ This document preserves the 2026-11-24 acceptance baseline for GoTrue v2.198.0. 
 
 On 2026-11-24, v2.198.0 was the newest stable official release. The only newer published artifact was the pre-release `v2.199.0-rc.5`, and this repository did not adopt that candidate.
 
-This review does not upgrade a host, retag an image, publish npm, or change the FA deployment root. The FA deployment root is outside this git tree. Merging this record is not a production deploy.
+This review does not upgrade a host, retag an image, publish npm, or change the Example deployment root. The Example deployment root is outside this git tree. Merging this record is not a production deploy.
 
 ## Why v2.198.0 is the target
 

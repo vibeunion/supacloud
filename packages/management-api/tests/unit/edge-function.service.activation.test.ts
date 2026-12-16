@@ -320,9 +320,9 @@ test("rolling back a scoped Function restores the earlier legacy environment pol
   const deployed = await deployConditionalRelease({
     ref, slug,
     code: "export default { fetch: () => new Response('bound') };",
-    config: { capabilities: { secrets: ["APP_FA_DATABASE_URL"], bindings: ["project_api"], background: false } },
+    config: { capabilities: { secrets: ["APP_EXAMPLE_DATABASE_URL"], bindings: ["project_api"], background: false } },
   });
-  expect(deployed).toMatchObject({ success: true, config: { capabilities: { secrets: ["APP_FA_DATABASE_URL"] } } });
+  expect(deployed).toMatchObject({ success: true, config: { capabilities: { secrets: ["APP_EXAMPLE_DATABASE_URL"] } } });
   const rollback = await activateConditionalVersion(ref, slug, "1");
   expect(rollback?.active_version).toBe("1");
   expect(rollback?.config?.capabilities).toBeUndefined();

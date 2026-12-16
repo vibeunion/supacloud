@@ -93,14 +93,14 @@ function fakeDatabase(seed: { projects: string[]; stored?: Map<string, string> }
 }
 
 const settings = {
-  endpoint: "https://s3.example.test", region: "us-east-2", bucket: "fa-assets", prefix: "",
+  endpoint: "https://s3.example.test", region: "us-east-2", bucket: "example-assets", prefix: "",
   virtualHostedStyle: false, accessKeyId: "key", secretAccessKey: "secret", enabled: true,
 };
 
 function registryFixture(overrides: Partial<ProjectStorageDependencies> = {}) {
-  const source = memoryDriver({ "fa-evidence": { "a.txt": "alpha", "b.txt": "beta" }, "fa-reports": { "r.pdf": "report" } });
+  const source = memoryDriver({ "example-evidence": { "a.txt": "alpha", "b.txt": "beta" }, "example-reports": { "r.pdf": "report" } });
   const target = memoryDriver();
-  const database = fakeDatabase({ projects: ["fa"] });
+  const database = fakeDatabase({ projects: ["example"] });
   const registry = createProjectStorageRegistry({
     database: database.database,
     getProjectDb: () => database.database,
@@ -119,22 +119,22 @@ function registryFixture(overrides: Partial<ProjectStorageDependencies> = {}) {
 
 test("inventory counts objects and changes its fingerprint when a source object changes", async () => {
   const source = memoryDriver({ bucket: { "a.txt": "alpha", "b.txt": "beta" } });
-  const first = await inventoryProjectObjects("fa", source.driver);
+  const first = await inventoryProjectObjects("example", source.driver);
   expect(first.objects).toBe(2);
   expect(first.buckets).toBe(1);
-  const again = await inventoryProjectObjects("fa", source.driver);
+  const again = await inventoryProjectObjects("example", source.driver);
   expect(again.fingerprint).toBe(first.fingerprint);
   source.buckets.get("bucket")!.get("a.txt")!.bytes = new TextEncoder().encode("other");
-  const changed = await inventoryProjectObjects("fa", source.driver);
+  const changed = await inventoryProjectObjects("example", source.driver);
   expect(changed.fingerprint).not.toBe(first.fingerprint);
 });
 
 test("migrate copies and content-type-preserves every object, and fails closed on a bad copy", async () => {
   const source = memoryDriver({ bucket: { "a.txt": "alpha" } });
   const target = memoryDriver();
-  await migrateProjectObjects("fa", source.driver, target.driver, await inventoryProjectObjects("fa", source.driver));
+  await migrateProjectObjects("example", source.driver, target.driver, await inventoryProjectObjects("example", source.driver));
   expect([...(target.buckets.get("bucket") ?? new Map()).keys()]).toEqual(["a.txt"]);
-  const copied = await target.driver.getDownloadResponse("fa", "bucket", "a.txt");
+  const copied = await target.driver.getDownloadResponse("example", "bucket", "a.txt");
   expect(await copied!.text()).toBe("alpha");
   expect(copied!.headers.get("content-type")).toBe("text/plain");
 
@@ -142,17 +142,17 @@ test("migrate copies and content-type-preserves every object, and fails closed o
   const corrupt = bad.driver;
   corrupt.getDownloadResponse = async () => new Response(new TextEncoder().encode("different"), { headers: { "content-type": "text/plain" } });
   await expect(
-    migrateProjectObjects("fa", source.driver, corrupt, await inventoryProjectObjects("fa", source.driver)),
+    migrateProjectObjects("example", source.driver, corrupt, await inventoryProjectObjects("example", source.driver)),
   ).rejects.toThrow("STORAGE_BACKEND_UNAVAILABLE");
 });
 
 test("adopt copies existing objects, verifies them and then writes the binding", async () => {
   const { registry, target, database, source } = registryFixture();
-  const result = await registry.adopt("fa", settings, null, source.driver);
+  const result = await registry.adopt("example", settings, null, source.driver);
   expect(result.configured).toBe(true);
   expect(result.adopted.objects).toBe(3);
-  expect([...(target.buckets.get("fa-evidence") ?? new Map()).keys()].sort()).toEqual(["a.txt", "b.txt"]);
-  expect(database.stored.has("fa")).toBe(true);
+  expect([...(target.buckets.get("example-evidence") ?? new Map()).keys()].sort()).toEqual(["a.txt", "b.txt"]);
+  expect(database.stored.has("example")).toBe(true);
 });
 
 test("adopt aborts without binding when the source changes during the copy", async () => {
@@ -164,28 +164,28 @@ test("adopt aborts without binding when the source changes during the copy", asy
       if (!mutated) { mutated = true; from.uploadFile(ref, "bucket", "late.txt", new TextEncoder().encode("late"), "text/plain"); }
     },
   });
-  await expect(registry.adopt("fa", settings, null, source.driver)).rejects.toThrow("STORAGE_ADOPTION_SOURCE_CHANGED");
-  expect(database.stored.has("fa")).toBe(false);
+  await expect(registry.adopt("example", settings, null, source.driver)).rejects.toThrow("STORAGE_ADOPTION_SOURCE_CHANGED");
+  expect(database.stored.has("example")).toBe(false);
 });
 
 test("adopt requires a first binding, a disjoint namespace and a bounded inventory", async () => {
   const existing = registryFixture();
-  existing.database.stored.set("fa", JSON.stringify({
-    ...parseProjectS3Settings(settings), version: 1, projectRef: "fa", revision: crypto.randomUUID(),
+  existing.database.stored.set("example", JSON.stringify({
+    ...parseProjectS3Settings(settings), version: 1, projectRef: "example", revision: crypto.randomUUID(),
   }));
-  await expect(existing.registry.adopt("fa", settings, null, existing.source.driver)).rejects.toThrow("STORAGE_CONFIG_CONFLICT");
+  await expect(existing.registry.adopt("example", settings, null, existing.source.driver)).rejects.toThrow("STORAGE_CONFIG_CONFLICT");
   expect(existing.target.writes).toEqual([]);
 
   const overlapping = registryFixture();
   overlapping.database.stored.set("other", JSON.stringify({
     ...parseProjectS3Settings(settings), version: 1, projectRef: "other", revision: crypto.randomUUID(),
   }));
-  const held = overlapping.registry.adopt("fa", settings, null, overlapping.source.driver);
+  const held = overlapping.registry.adopt("example", settings, null, overlapping.source.driver);
   await expect(held).rejects.toThrow("STORAGE_CONFIG_CONFLICT");
   expect(overlapping.target.writes).toEqual([]);
 
   const huge: ProjectStorageInventory = { buckets: 1, objects: 10001, fingerprint: "x", entries: [] };
   const limited = registryFixture({ inventory: async () => huge });
-  await expect(limited.registry.adopt("fa", settings, null, limited.source.driver))
+  await expect(limited.registry.adopt("example", settings, null, limited.source.driver))
     .rejects.toThrow("STORAGE_ADOPTION_LIMIT");
 });

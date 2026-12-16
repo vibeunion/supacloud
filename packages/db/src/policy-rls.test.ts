@@ -359,7 +359,7 @@ model Order {
 model Case {
   id String @id
   tenantId String @map("tenant_id")
-  @@map("fa_cases")
+  @@map("example_cases")
   @@meta("supacloud:rls", "sql")
 }
 `;
@@ -379,10 +379,10 @@ model Case {
     }));
     await write("zenstack/schema.zmodel", initialZmodel);
     await write(
-      "db/policies/fa_cases.sql",
-      `CREATE POLICY "fa_cases_tree_read" ON "public"."fa_cases" FOR SELECT TO "authenticated" USING ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')));`,
+      "db/policies/example_cases.sql",
+      `CREATE POLICY "example_cases_tree_read" ON "public"."example_cases" FOR SELECT TO "authenticated" USING ("tenant_id" = (SELECT (auth.jwt() ->> 'tenantId')));`,
     );
-    await write("migrations/001_init.sql", `CREATE TABLE public.orders (id text primary key, tenant_id text not null, state text not null); CREATE TABLE public.fa_cases (id text primary key, tenant_id text not null);`);
+    await write("migrations/001_init.sql", `CREATE TABLE public.orders (id text primary key, tenant_id text not null, state text not null); CREATE TABLE public.example_cases (id text primary key, tenant_id text not null);`);
 
     // 1) Initial emit-rls writes full RLS + composite SQL migration cleanly without chicken-and-egg deadlock
     const firstEmit = await emitDatabaseSourceRls(root, {
@@ -391,7 +391,7 @@ model Case {
     });
     expect(firstEmit.hasChanges).toBe(true);
     expect(firstEmit.addedPolicies).toContain("public.orders:orders_select");
-    expect(firstEmit.addedPolicies).toContain("public.fa_cases:fa_cases_tree_read");
+    expect(firstEmit.addedPolicies).toContain("public.example_cases:example_cases_tree_read");
     expect(firstEmit.writtenMigration).toBe("migrations/002_rls_sync.sql");
 
     // Re-running emitDatabaseSourceRls immediately yields zero remaining changes
@@ -413,16 +413,16 @@ model Case {
     expect(secondEmit.addedPolicies).toEqual([]);
     expect(secondEmit.diffSql).toContain(`DROP POLICY IF EXISTS "orders_select" ON "public"."orders";`);
     expect(secondEmit.diffSql).toContain(`("state" IN ('draft', 'open'))`);
-    expect(secondEmit.diffSql).not.toContain("fa_cases_tree_read");
+    expect(secondEmit.diffSql).not.toContain("example_cases_tree_read");
 
     const afterSecond = await emitDatabaseSourceRls(root);
     expect(afterSecond.hasChanges).toBe(false);
 
-    // Reject tampering with other tables inside db/policies/fa_cases.sql
+    // Reject tampering with other tables inside db/policies/example_cases.sql
     expect(() =>
       emitPolicyRls(initialZmodel, {
         customPoliciesSql: {
-          "public.fa_cases": `CREATE POLICY "rogue" ON "public"."orders" FOR SELECT TO "authenticated" USING (true);`,
+          "public.example_cases": `CREATE POLICY "rogue" ON "public"."orders" FOR SELECT TO "authenticated" USING (true);`,
         },
       }),
     ).toThrow(PolicyRlsError);

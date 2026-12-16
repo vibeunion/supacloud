@@ -76,13 +76,13 @@ describe("SupaCloud Lite CLI adapter", () => {
             s3_endpoint: true,
             s3_endpoint_access_key_id: "lite-access",
             s3_endpoint_region: "ap-east-1",
-            s3_endpoint_buckets: "fa-task-inputs,fa-artifacts",
+            s3_endpoint_buckets: "example-task-inputs,example-artifacts",
         })).toEqual([
             "start",
             "--s3-endpoint",
             "--s3-endpoint-access-key-id", "lite-access",
             "--s3-endpoint-region", "ap-east-1",
-            "--s3-endpoint-buckets", "fa-task-inputs,fa-artifacts",
+            "--s3-endpoint-buckets", "example-task-inputs,example-artifacts",
         ]);
         expect(buildLiteArgs({ action: "doctor", format: "json" })).not.toContain("--s3-endpoint");
     });

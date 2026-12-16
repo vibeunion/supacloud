@@ -23,7 +23,7 @@ describe("parseSmartTags", () => {
     const comment = `
 @api command
 @domain case_approval
-@owner fa_team
+@owner example_team
 @idempotency command_id
 @auth authenticated
 @strict
@@ -31,7 +31,7 @@ describe("parseSmartTags", () => {
     const tags = parseSmartTags(comment);
     expect(tags.api).toBe("command");
     expect(tags.domain).toBe("case_approval");
-    expect(tags.owner).toBe("fa_team");
+    expect(tags.owner).toBe("example_team");
     expect(tags.idempotency).toBe("command_id");
     expect(tags.auth).toBe("authenticated");
     expect(tags.strict).toBe(true);

@@ -109,9 +109,9 @@ describe('controlled migration bindings', () => {
 
   test('supports restricted literals in dollar-quoted SQL function bodies and legacy tokens', () => {
     const options = input();
-    options.migrations[0]!.sql = "DO $body$ BEGIN PERFORM '__FA_CLIENT_ID__'::uuid; END $body$;";
+    options.migrations[0]!.sql = "DO $body$ BEGIN PERFORM '__EXAMPLE_CLIENT_ID__'::uuid; END $body$;";
     options.manifest.templates[0]!.templateSha256 = migrationBindingSha256(options.migrations[0]!.sql);
-    options.manifest.templates[0]!.parameters[0]!.placeholder = '__FA_CLIENT_ID__';
+    options.manifest.templates[0]!.parameters[0]!.placeholder = '__EXAMPLE_CLIENT_ID__';
     expect(renderMigrationBindings(options).migrations[0]!.sql).toContain(`'${testId}'`);
   });
 });

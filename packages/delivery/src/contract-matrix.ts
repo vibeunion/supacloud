@@ -7,18 +7,18 @@ const generation = Type.Union([Type.Literal("old"), Type.Literal("new")]);
 const versions = Type.Object({ old: sha256, new: sha256 }, closed);
 
 export const CONTRACT_MATRIX_SCHEMA = "supacloud.consumer-contract-matrix.v1";
-export const FA_CONTRACT_SCENARIOS = [
+export const EXAMPLE_CONTRACT_SCENARIOS = [
   "missing-display-field", "missing-authority-field", "added-field",
   "legacy-envelope", "lost-write-response", "downgrade",
 ] as const;
-export const FA_CONTRACT_COMBINATIONS = [
+export const EXAMPLE_CONTRACT_COMBINATIONS = [
   "old/old/old", "old/old/new", "old/new/old", "old/new/new",
   "new/old/old", "new/old/new", "new/new/old", "new/new/new",
 ] as const;
 
 export const ConsumerContractMatrixSchema = Type.Object({
   schema: Type.Literal(CONTRACT_MATRIX_SCHEMA),
-  customer: Type.Literal("xigu-fa"),
+  customer: Type.Literal("example-app"),
   baseline_tuple_sha256: sha256,
   candidate_tuple_sha256: sha256,
   // Values are artifact/inventory digests, not invented semantic version labels.
@@ -28,9 +28,9 @@ export const ConsumerContractMatrixSchema = Type.Object({
     functions: generation,
     database: generation,
     scenarios: Type.Array(Type.Object({
-      name: Type.Enum(FA_CONTRACT_SCENARIOS),
+      name: Type.Enum(EXAMPLE_CONTRACT_SCENARIOS),
       expected: Type.Union([Type.Literal("compatible"), Type.Literal("blocked-safely")]),
-    }, closed), { minItems: FA_CONTRACT_SCENARIOS.length, maxItems: FA_CONTRACT_SCENARIOS.length }),
+    }, closed), { minItems: EXAMPLE_CONTRACT_SCENARIOS.length, maxItems: EXAMPLE_CONTRACT_SCENARIOS.length }),
   }, closed), { minItems: 8, maxItems: 8 }),
 }, closed);
 
@@ -41,7 +41,7 @@ export function parseConsumerContractMatrix(value: unknown): ConsumerContractMat
   if (!Value.Check(ConsumerContractMatrixSchema, value)) throw new Error("Invalid consumer contract matrix.");
   const combinations = value.cases.map(row => `${row.frontend}/${row.functions}/${row.database}`);
   if (new Set(combinations).size !== 8
-    || value.cases.some(row => new Set(row.scenarios.map(scenario => scenario.name)).size !== FA_CONTRACT_SCENARIOS.length)
+    || value.cases.some(row => new Set(row.scenarios.map(scenario => scenario.name)).size !== EXAMPLE_CONTRACT_SCENARIOS.length)
     || value.cases.some(row => row.scenarios.some(scenario =>
       scenario.name === "missing-authority-field" && scenario.expected !== "blocked-safely"))) {
     throw new Error("Invalid consumer contract matrix.");

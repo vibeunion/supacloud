@@ -20,12 +20,12 @@ on:
       - "scripts/build-linux-delivery-acceptance.ts"
       - "scripts/linux-delivery-acceptance.ts"
       - "scripts/lib/systemd_unit_broker.sh"
-      - "scripts/check_fa_stability.ts"
-      - "scripts/check_fa_stability.test.ts"
+      - "scripts/check_example_stability.ts"
+      - "scripts/check_example_stability.test.ts"
       - "docs/deploy-ux-wrangler-alignment.md"
-      - "docs/fa-contract-matrix.json"
-      - "docs/fa-stability-gates.md"
-      - "docs/examples/fa-delivery-tuple.fixture.json"
+      - "docs/example-contract-matrix.json"
+      - "docs/example-stability-gates.md"
+      - "docs/examples/example-delivery-tuple.fixture.json"
       - "scripts/test-project-restore-drill.ts"
       - ".github/workflows/single-node-platform.yml"
   push:
@@ -83,14 +83,14 @@ jobs:
           bun run --cwd packages/cli prepare:db
           bun run --cwd packages/delivery build
           bun test packages/delivery/src/deployment-evidence.test.ts
-          bun test packages/delivery/src/delivery-tuple.test.ts packages/delivery/src/contract-matrix.test.ts packages/delivery/src/fa-stability.test.ts
+          bun test packages/delivery/src/delivery-tuple.test.ts packages/delivery/src/contract-matrix.test.ts packages/delivery/src/example-stability.test.ts
           bun test packages/contracts/src/app_error.test.ts packages/contracts/src/app_error_decoder.test.ts packages/contracts/src/contract_client.test.ts
-          bun test scripts/check_fa_stability.test.ts
+          bun test scripts/check_example_stability.test.ts
           bun run --cwd packages/contracts typecheck:test
-          bun --no-env-file scripts/check_fa_stability.ts \
+          bun --no-env-file scripts/check_example_stability.ts \
             --level daily \
-            --tuple docs/examples/fa-delivery-tuple.fixture.json \
-            --matrix docs/fa-contract-matrix.json
+            --tuple docs/examples/example-delivery-tuple.fixture.json \
+            --matrix docs/example-contract-matrix.json
           bun test packages/management-api/tests/unit/frontend-release.service.test.ts
           bun test packages/management-api/tests/unit/project-deployments.routes.test.ts
           bun test packages/cli/src/shared/tools/frontend-release-blobs.test.ts

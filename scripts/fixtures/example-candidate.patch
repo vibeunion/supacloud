@@ -1,6 +1,6 @@
-diff --git a/supacloud/fa/app/features/config/config.controller.ts b/supacloud/fa/app/features/config/config.controller.ts
---- a/supacloud/fa/app/features/config/config.controller.ts
-+++ b/supacloud/fa/app/features/config/config.controller.ts
+diff --git a/supacloud/example/app/features/config/config.controller.ts b/supacloud/example/app/features/config/config.controller.ts
+--- a/supacloud/example/app/features/config/config.controller.ts
++++ b/supacloud/example/app/features/config/config.controller.ts
 @@ -12,1 +12,1 @@
 -import { Body, Controller, Delete, Get, Param, Post } from '@supacloud/app';
 +import { Body, Controller, Get, Param, Post } from '@supacloud/app';
@@ -16,26 +16,26 @@ diff --git a/supacloud/fa/app/features/config/config.controller.ts b/supacloud/f
    })
    deleteQualificationEndpoint(
      @Param('qualificationId') qualificationId: string,
--    context: Pick<FaAppRequestContext, 'request'> & { body?: unknown },
+-    context: Pick<ExampleAppRequestContext, 'request'> & { body?: unknown },
 +    @Body() body: unknown,
-+    context: Pick<FaAppRequestContext, 'request'>,
++    context: Pick<ExampleAppRequestContext, 'request'>,
    ): Promise<Response> {
 -    const { request, body } = context;
 +    const { request } = context;
      return this.respond(request, () => this.deleteQualification.execute({
-diff --git a/app/fa-web/src/lib/case-workspace-api.ts b/app/fa-web/src/lib/case-workspace-api.ts
---- a/app/fa-web/src/lib/case-workspace-api.ts
-+++ b/app/fa-web/src/lib/case-workspace-api.ts
+diff --git a/app/example-web/src/lib/case-workspace-api.ts b/app/example-web/src/lib/case-workspace-api.ts
+--- a/app/example-web/src/lib/case-workspace-api.ts
++++ b/app/example-web/src/lib/case-workspace-api.ts
 @@ -762,4 +762,4 @@
  ): Promise<Record<string, unknown>> {
--  return faApiDelete(
--    `/functions/v1/fa-api/config/qualifications/${encodeURIComponent(qualificationId)}`,
-+  return faApiPost(
-+    `/functions/v1/fa-api/config/qualifications/${encodeURIComponent(qualificationId)}/delete`,
+-  return exampleApiDelete(
+-    `/functions/v1/example-api/config/qualifications/${encodeURIComponent(qualificationId)}`,
++  return exampleApiPost(
++    `/functions/v1/example-api/config/qualifications/${encodeURIComponent(qualificationId)}/delete`,
      { expectedRowVersion, reason },
-diff --git a/supacloud/fa/app/features/config/config.test.ts b/supacloud/fa/app/features/config/config.test.ts
---- a/supacloud/fa/app/features/config/config.test.ts
-+++ b/supacloud/fa/app/features/config/config.test.ts
+diff --git a/supacloud/example/app/features/config/config.test.ts b/supacloud/example/app/features/config/config.test.ts
+--- a/supacloud/example/app/features/config/config.test.ts
++++ b/supacloud/example/app/features/config/config.test.ts
 @@ -532,1 +532,1 @@
 -  test('DELETE /config/qualifications/:id：200 + RPC 参数；非管理员 → 403', async () => {
 +  test('POST /config/qualifications/:id/delete：200 + RPC 参数；非管理员 → 403', async () => {
@@ -52,8 +52,8 @@ diff --git a/supacloud/fa/app/features/config/config.test.ts b/supacloud/fa/app/
 -        method: 'DELETE',
 +        method: 'POST',
 @@ -572,1 +572,1 @@
--  test('DELETE /config/qualifications/:id：body 超字段 → 400 FA_CONFIG_QUALIFICATION_DELETE_INVALID', async () => {
-+  test('POST /config/qualifications/:id/delete：body 超字段 → 400 FA_CONFIG_QUALIFICATION_DELETE_INVALID', async () => {
+-  test('DELETE /config/qualifications/:id：body 超字段 → 400 EXAMPLE_CONFIG_QUALIFICATION_DELETE_INVALID', async () => {
++  test('POST /config/qualifications/:id/delete：body 超字段 → 400 EXAMPLE_CONFIG_QUALIFICATION_DELETE_INVALID', async () => {
 @@ -575,3 +575,3 @@
 -      `http://test.local/config/qualifications/${QUALIFICATION_ID}`,
 +      `http://test.local/config/qualifications/${QUALIFICATION_ID}/delete`,
@@ -61,12 +61,12 @@ diff --git a/supacloud/fa/app/features/config/config.test.ts b/supacloud/fa/app/
 -        method: 'DELETE',
 +        method: 'POST',
 @@ -617,1 +617,2 @@
--    expect(isFaAppRoute(['config', 'qualifications', 'x'])).toBe(true);
-+    expect(isFaAppRoute(['config', 'qualifications', 'x', 'delete'])).toBe(true);
-+    expect(isFaAppRoute(['config', 'qualifications', 'x'])).toBe(false);
-diff --git a/scripts/fa-app-framework-compile.ts b/scripts/fa-app-framework-compile.ts
---- a/scripts/fa-app-framework-compile.ts
-+++ b/scripts/fa-app-framework-compile.ts
+-    expect(isExampleAppRoute(['config', 'qualifications', 'x'])).toBe(true);
++    expect(isExampleAppRoute(['config', 'qualifications', 'x', 'delete'])).toBe(true);
++    expect(isExampleAppRoute(['config', 'qualifications', 'x'])).toBe(false);
+diff --git a/scripts/example-app-framework-compile.ts b/scripts/example-app-framework-compile.ts
+--- a/scripts/example-app-framework-compile.ts
++++ b/scripts/example-app-framework-compile.ts
 @@ -370,2 +370,0 @@
 -  postProcessGeneratedArtifacts(targetOutDir);
 -

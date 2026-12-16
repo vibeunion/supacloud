@@ -31,7 +31,7 @@
          // types the database defines -- an enum arrives here as its own type
          // name and becomes a scalar under it.
 -        other => GraphQLType::Custom(other.to_string()),
-+        // A schema-qualified name such as `public.fa_cases` is not a
++        // A schema-qualified name such as `public.example_cases` is not a
 +        // GraphQL name: the specification allows only `[_A-Za-z][_0-9A-Za-z]*`.
 +        // Exposing it verbatim produces introspection that no generated
 +        // client can load, so qualify the schema with an underscore instead.
@@ -45,8 +45,8 @@
 +/// GraphQL name.
 +///
 +/// The prefix is reserved: `base_name_for` moves a table whose generated name
-+/// starts with it out of the way. Without that, `app.fa_cases` would sanitize
-+/// to `app_fa_cases`, the same name `app.fa_cases`'s table object already has,
++/// starts with it out of the way. Without that, `app.example_cases` would sanitize
++/// to `app_example_cases`, the same name `app.example_cases`'s table object already has,
 +/// and the scalar would replace that object in the schema.
 +pub(crate) const GRAPHQL_TYPE_PREFIX: &str = "pg_type__";
 +
@@ -82,8 +82,8 @@
 +    #[test]
 +    fn test_pg_to_graphql_sanitizes_schema_qualified_type_names() {
 +        assert_eq!(
-+            pg_type_to_graphql("public.fa_cases"),
-+            GraphQLType::Custom("pg_type__public_fa_cases".to_string())
++            pg_type_to_graphql("public.example_cases"),
++            GraphQLType::Custom("pg_type__public_example_cases".to_string())
 +        );
 +        assert_eq!(
 +            pg_type_to_graphql("\"odd type\""),
