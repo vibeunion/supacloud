@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.79.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.78.1...compiler-v0.79.0) (2026-12-16)
+
+
+### Features
+
+* add permission catalog manifest sync and soft validation ([#3167](https://github.com/vibeunion/supacloud/issues/3167)) ([ca7849c](https://github.com/vibeunion/supacloud/commit/ca7849ceff38827d5879fa225104149106290f38))
+* **compiler:** add offline database governance checks ([#3165](https://github.com/vibeunion/supacloud/issues/3165)) ([a27a6fb](https://github.com/vibeunion/supacloud/commit/a27a6fb6ce468f2afd8339e8e29db09924b5a3fc))
+* **compiler:** add permission syntax governance ([#3166](https://github.com/vibeunion/supacloud/issues/3166)) ([ccdfa38](https://github.com/vibeunion/supacloud/commit/ccdfa38ca01587cd661c7c8a45790f5438db1f95))
+* **compiler:** emit route permission metadata and runtime guards ([#3164](https://github.com/vibeunion/supacloud/issues/3164)) ([703a183](https://github.com/vibeunion/supacloud/commit/703a183f2dbb80778124a13fc51bd08fd91415c2))
+
 ## [0.78.1](https://github.com/vibeunion/supacloud/compare/compiler-v0.78.0...compiler-v0.78.1) (2026-12-16)
 
 

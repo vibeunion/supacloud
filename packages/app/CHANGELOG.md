@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.0](https://github.com/vibeunion/supacloud/compare/app-v0.45.0...app-v0.46.0) (2026-12-16)
+
+
+### Features
+
+* **compiler:** emit route permission metadata and runtime guards ([#3164](https://github.com/vibeunion/supacloud/issues/3164)) ([703a183](https://github.com/vibeunion/supacloud/commit/703a183f2dbb80778124a13fc51bd08fd91415c2))
+
 ## [0.45.0](https://github.com/vibeunion/supacloud/compare/app-v0.44.0...app-v0.45.0) (2026-12-16)
 
 
