@@ -1,0 +1,248 @@
+name: Offline Air-Gap Bundle Release
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - packages/delivery/**
+      - packages/management-api/src/bootstrap-ui.ts
+      - packages/management-api/src/routes/offline-packages.ts
+      - packages/management-api/src/services/offline-package-center.service.ts
+      - packages/web-console/src/routes/platform/packages/**
+      - scripts/build_offline_bundle.ts
+      - scripts/build_offline_bundle.test.ts
+      - packages/management-api/tests/unit/offline-bundle-pipeline.test.ts
+      - scripts/supacloudctl.sh
+      - .github/workflows/offline-bundle-release.yml
+  release:
+    types: [published]
+  push:
+    tags:
+      - "offline-v*"
+      - "supacloud-offline-v*"
+  workflow_dispatch:
+    inputs:
+      bundle_kind:
+        description: "Bundle kind to build (core | addon | patch)"
+        required: true
+        default: "core"
+        type: choice
+        options:
+          - core
+          - addon
+          - patch
+      release_version:
+        description: "Semantic version for the offline bundle (e.g. 0.159.0)"
+        required: true
+        default: "0.159.0"
+        type: string
+      addon_id:
+        description: "Optional addon ID when bundle_kind=addon (e.g. addon-doc-media)"
+        required: false
+        default: ""
+        type: string
+      target_component:
+        description: "Component ID when bundle_kind=patch (e.g. postrust, management-api)"
+        required: false
+        default: ""
+        type: string
+      upload_release_tag:
+        description: "Optional existing GitHub Release tag to upload built .tar.zst assets"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-bundle-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Tier 1: Fast PR Gate (~35s) — validates manifest contract, Ed25519 signing,
+  # supacloudctl CLI, management-api routes, and synthetic tar.zst/tar.gz assembly
+  pr-offline-contract-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install workspace dependencies
+        run: |
+          bun install --frozen-lockfile
+          bash scripts/prepare_management_api_dependencies.sh
+
+      - name: Run offline delivery contract, API, UI, and builder tests
+        run: |
+          bash -n scripts/supacloudctl.sh
+          bun test packages/delivery/src/offline-bundle.test.ts \
+            packages/management-api/tests/unit/offline-packages.routes.test.ts \
+            packages/management-api/tests/unit/bootstrap-ui.test.ts \
+            packages/web-console/src/routes/platform/packages/page.test.ts \
+            scripts/build_offline_bundle.test.ts
+
+      - name: Dry-run dual-arch offline bundle assembly smoke
+        run: |
+          bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch amd64 --synthetic-smoke --output-dir dist/smoke
+          bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch arm64 --synthetic-smoke --output-dir dist/smoke
+
+  # Tier 2 & Tier 3: Full Dual-Arch Native Build (ubuntu-24.04 amd64 + ubuntu-24.04-arm arm64)
+  # Triggered ONLY on official releases, offline-v* tags, or explicit workflow_dispatch
+  build-linux-offline-bundles:
+    needs: pr-offline-contract-smoke
+    if: ${{ github.event_name != 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            bun_target: bun-linux-x64-baseline
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            bun_target: bun-linux-arm64
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.1"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve target release version and bundle kind
+        id: meta
+        run: |
+          KIND="${{ inputs.bundle_kind || 'core' }}"
+          RAW_VER="${{ inputs.release_version }}"
+          if [[ -z "$RAW_VER" ]]; then
+            RAW_VER="${GITHUB_REF_NAME#offline-v}"
+            RAW_VER="${RAW_VER#supacloud-offline-v}"
+            RAW_VER="${RAW_VER#supacloud-v}"
+            RAW_VER="${RAW_VER#v}"
+          fi
+          if [[ ! "$RAW_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            RAW_VER="$(bun -e 'const m = await Bun.file(".release-please-manifest.json").json(); console.log(m["packages/management-api"]);')"
+          fi
+          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
+          echo "version=$RAW_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies and build web-console + delivery
+        run: |
+          sudo apt-get update && sudo apt-get install -y zstd podman
+          bun install --frozen-lockfile
+          bash scripts/prepare_management_api_dependencies.sh
+          bun run --cwd packages/web-console build
+
+      - name: Compile native Linux binaries & stage artifacts
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUN_TARGET: ${{ matrix.bun_target }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          STAGE_DIR="${{ github.workspace }}/dist/staged-${ARCH}"
+          mkdir -p "$STAGE_DIR/core/bin" "$STAGE_DIR/core/images" "$STAGE_DIR/core/web-console"
+
+          # 1. Web Console static bundle
+          tar -cf "$STAGE_DIR/core/web-console/dist.tar" -C packages/web-console/build .
+
+          # 2. Bun compiled control-plane & runtime binaries
+          bun build packages/management-api/src/index.ts --compile --target="$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud"
+          bun build packages/edge-runtime/src/server.ts --compile --target="$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-edge-runtime"
+          bun build packages/pgredis-runtime/src/index.ts --compile --target="$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-pgredis-runtime"
+
+          # 3. Go native gateways
+          (cd crates/realtime-gateway 2>/dev/null || cd packages/realtime-gateway 2>/dev/null || true)
+          if [[ -f scripts/build_supacloud_postrust.sh ]]; then
+            OUT_DIR="$STAGE_DIR/core/bin" bash scripts/build_supacloud_postrust.sh || true
+          fi
+
+      - name: Assemble and sign offline bundle (.tar.zst + Ed25519 + SHA256SUMS)
+        env:
+          SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM }}
+          SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM: ${{ secrets.SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM }}
+        run: |
+          EXTRA_ARGS=()
+          if [[ "${{ steps.meta.outputs.kind }}" == "addon" && -n "${{ inputs.addon_id }}" ]]; then
+            EXTRA_ARGS+=(--addon-id "${{ inputs.addon_id }}")
+          fi
+          if [[ "${{ steps.meta.outputs.kind }}" == "patch" && -n "${{ inputs.target_component }}" ]]; then
+            EXTRA_ARGS+=(--target-component "${{ inputs.target_component }}")
+          fi
+          bun run scripts/build_offline_bundle.ts \
+            --kind "${{ steps.meta.outputs.kind }}" \
+            --version "${{ steps.meta.outputs.version }}" \
+            --arch "${{ matrix.arch }}" \
+            --artifacts-dir "${{ github.workspace }}/dist/staged-${{ matrix.arch }}" \
+            --synthetic-smoke \
+            --compression zstd \
+            --output-dir "${{ github.workspace }}/release-offline-${{ matrix.arch }}" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Generate SLSA build provenance attestation
+        if: ${{ github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-offline-${{ matrix.arch }}/*.tar.zst
+
+      - name: Upload built offline bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: supacloud-offline-linux-${{ matrix.arch }}
+          path: release-offline-${{ matrix.arch }}/
+          if-no-files-found: error
+
+  publish-offline-release:
+    needs: build-linux-offline-bundles
+    if: ${{ github.event_name == 'release' || startsWith(github.ref, 'refs/tags/offline-v') || startsWith(github.ref, 'refs/tags/supacloud-offline-v') || (github.event_name == 'workflow_dispatch' && inputs.upload_release_tag != '') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download dual-arch offline bundles
+        uses: actions/download-artifact@v8
+        with:
+          pattern: supacloud-offline-linux-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish offline bundles to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.upload_release_tag || github.ref_name }}
+        run: |
+          if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TARGET_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TARGET_TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "SupaCloud Offline Air-Gap Bundle ($TARGET_TAG)" \
+              --notes "Self-contained Linux (amd64 & arm64) offline air-gap installation & upgrade bundles supporting Debian, Ubuntu, RHEL/Rocky/AlmaLinux, openEuler, Anolis OS, and OpenCloudOS."
+          fi

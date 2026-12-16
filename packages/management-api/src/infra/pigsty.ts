@@ -71,28 +71,38 @@ export async function install(config: PigstyConfig) {
     const ymlPath = `${pigstyDir}/pigsty.yml`;
     const backupPath = `${ymlPath}.pre_sc_patch`;
 
+    const pigstyVersion = process.env.PIGSTY_VERSION || "v4.7.0";
+    const pgVersion = process.env.PG_VERSION || "19";
+    if (!/^(15|16|17|18|19)$/.test(pgVersion)) {
+        throw new Error(`Unsupported PG_VERSION "${pgVersion}": Pigsty v4.7.0 supports PostgreSQL 15-19 (15-18 on EL8)`);
+    }
+
     // 1. Get Pigsty installation directory
     if (status === PigstyStatus.NOT_INSTALLED) {
-        logger.info("[PigstyManager] Downloading Pigsty release...");
+        logger.info(`[PigstyManager] Downloading Pigsty release (${pigstyVersion})...`);
         await $`rm -rf ${pigstyDir}`.nothrow();
-        await $`curl -fsSL https://repo.pigsty.io/get | bash`;
+        if (pigstyVersion && pigstyVersion !== "latest") {
+            await $`curl -fsSL https://repo.pigsty.io/get | bash -s ${pigstyVersion}`;
+        } else {
+            await $`curl -fsSL https://repo.pigsty.io/get | bash`;
+        }
     }
 
     // 2. Execute Bootstrap and template Configure
     if (status === PigstyStatus.NOT_INSTALLED || status === PigstyStatus.DOWNLOADED) {
-        logger.info("[PigstyManager] Executing initialization and template mapping...");
+        logger.info(`[PigstyManager] Executing initialization and template mapping (PostgreSQL ${pgVersion})...`);
         // Ensure no .nothrow(), if bootstrap fails must throw exception
         await $`cd ${pigstyDir} && ./bootstrap`;
 
         const template = process.env.PIGSTY_CONFIG_TEMPLATE || "supabase";
-        const configured = await $`cd ${pigstyDir} && ./configure -i ${config.internalIp} -c ${template}`.nothrow();
+        const configured = await $`cd ${pigstyDir} && ./configure -i ${config.internalIp} -c ${template} -v ${pgVersion}`.nothrow();
         if (configured.exitCode !== 0) {
             if (process.env.SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK === "true") {
                 logger.warn(`[PigstyManager] Supabase template "${template}" failed, trying legacy app/supa template...`);
-                await $`cd ${pigstyDir} && ./configure -i ${config.internalIp} -c app/supa`;
+                await $`cd ${pigstyDir} && ./configure -i ${config.internalIp} -c app/supa -v ${pgVersion}`;
             } else {
                 logger.warn(`[PigstyManager] Supabase template "${template}" failed, falling back to Pigsty default template.`);
-                await $`cd ${pigstyDir} && ./configure -i ${config.internalIp}`;
+                await $`cd ${pigstyDir} && ./configure -i ${config.internalIp} -v ${pgVersion}`;
             }
         }
     }
@@ -297,7 +307,18 @@ async function updatePigstyConfig(config: PigstyConfig, ymlPath: string) {
             }
         }
 
-        // Strip unused timescaledb from stock Pigsty supabase pg_libs so PG19 preload stays unblocked
+        if (process.env.SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK !== "true") {
+            yml = yml.replace(
+                /^([ \t]*-[ \t]*\{[ \t]*user:[ \t]*all[ \t]*,[ \t]*db:[ \t]*(?:postgres|_supabase)[ \t]*,[ \t]*addr:[ \t]*)172\.16\.0\.0\/12(?=[ \t]*,[ \t]*auth:[ \t]*pwd[ \t]*,[ \t]*title:[ \t]*'allow (?:internal )?access from local docker networks'[ \t]*,[ \t]*order:[ \t]*50[ \t]*\}[ \t]*$)/gm,
+                "$1172.17.0.0/16",
+            );
+            yml = yml.replace(
+                /^([ \t]*-[ \t]*\{[ \t]*name:[ \t]*supabase_etl_admin[ \t]*,[^}\n]*,[ \t]*bypassrls:[ \t]*)true(?=[ \t]*,[^}\n]*\}[ \t]*$)/gm,
+                "$1false",
+            );
+        }
+
+        // Strip unused timescaledb from stock Pigsty supabase pg_libs and pg_databases so PG19 preload/create stays unblocked
         yml = yml.replace(
             /^([ \t]*pg_libs:[ \t]*)(['"]?)([^'"\n#]*)\2([ \t]*(?:#[^\n]*)?)$/gm,
             (_match, prefix: string, quote: string, body: string, comment: string) => {
@@ -307,6 +328,10 @@ async function updatePigstyConfig(config: PigstyConfig, ymlPath: string) {
                     .filter((item) => item.length > 0 && item !== "timescaledb");
                 return `${prefix}${quote}${libs.join(", ")}${quote}${comment}`;
             },
+        );
+        yml = yml.replace(
+            /^[ \t]*-[ \t]*\{[ \t]*name:[ \t]*['"]?timescaledb['"]?(?:[ \t]*,[ \t]*schema:[ \t]*['"]?extensions['"]?)?[ \t]*\}[ \t]*(?:#[^\n]*)?\r?\n?/gm,
+            "",
         );
 
         await Bun.write(ymlPath, yml);

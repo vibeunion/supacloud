@@ -10,15 +10,99 @@ SUPACLOUD_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${SUPACLOUD_ROOT}/scripts/lib/install_config.sh"
 
 echo "=========================================================="
-PIGSTY_VERSION="${PIGSTY_VERSION:-v4.6.0}"
+PIGSTY_VERSION="${PIGSTY_VERSION:-v4.7.0}"
 PIGSTY_CONFIG_TEMPLATE="${PIGSTY_CONFIG_TEMPLATE:-supabase}"
 SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK="${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}"
+EXPLICIT_PG_VERSION="${PG_VERSION:-}"
+PGDATA_DIR="${SUPACLOUD_PGDATA_DIR:-/pg/data}"
 ANALYTICS_WAS_RUNNING=false
 ANALYTICS_PREPARE_STARTED=false
 ANALYTICS_PREPARE_COMPLETED=false
 UPGRADE_COMPLETED=false
 ANALYTICS_COMPOSE_DIR="${PIGSTY_SUPABASE_DIR:-${HOME}/pigsty/app/supabase}"
 ANALYTICS_COMPOSE_CMD=()
+
+detect_existing_live_pg_major() {
+    local pg_version_file="${PGDATA_DIR}/PG_VERSION"
+    if [[ -f "$pg_version_file" && -r "$pg_version_file" ]]; then
+        local file_major
+        file_major="$(tr -d '[:space:]' < "$pg_version_file" 2>/dev/null || true)"
+        if [[ "$file_major" =~ ^1[5-9]$ ]]; then
+            printf '%s' "$file_major"
+            return 0
+        fi
+    fi
+    if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1 && [[ -f "$pg_version_file" ]]; then
+        local sudo_file_major
+        sudo_file_major="$(sudo -n head -n 1 "$pg_version_file" 2>/dev/null | tr -d '[:space:]' || true)"
+        if [[ "$sudo_file_major" =~ ^1[5-9]$ ]]; then
+            printf '%s' "$sudo_file_major"
+            return 0
+        fi
+    fi
+    if command -v psql >/dev/null 2>&1; then
+        local server_version_num=""
+        if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres true >/dev/null 2>&1; then
+            server_version_num="$(sudo -n -u postgres psql -Atqc 'SHOW server_version_num' 2>/dev/null || true)"
+        else
+            server_version_num="$(psql -U postgres -Atqc 'SHOW server_version_num' 2>/dev/null || true)"
+        fi
+        if [[ "$server_version_num" =~ ^(1[5-9])[0-9]{4}$ ]]; then
+            printf '%s' "${BASH_REMATCH[1]}"
+            return 0
+        fi
+    fi
+    return 0
+}
+
+detect_inventory_pg_major() {
+    local inventory_file="$1"
+    [[ -f "$inventory_file" ]] || return 0
+    local configured_major
+    configured_major="$(sed -nE 's/^[[:space:]]*pg_version:[[:space:]]*(1[5-9])([[:space:]#].*)?$/\1/p' "$inventory_file" | head -n 1)"
+    if [[ "$configured_major" =~ ^1[5-9]$ ]]; then
+        printf '%s' "$configured_major"
+        return 0
+    fi
+    local ext_major
+    ext_major="$(sed -nE 's/.*pg(1[5-9])-main.*/\1/p' "$inventory_file" | head -n 1)"
+    if [[ "$ext_major" =~ ^1[5-9]$ ]]; then
+        printf '%s' "$ext_major"
+        return 0
+    fi
+    return 0
+}
+
+resolve_upgrade_pg_version() {
+    local backup_inventory="$1"
+    local live_major=""
+    local inventory_major=""
+    live_major="$(detect_existing_live_pg_major)"
+    inventory_major="$(detect_inventory_pg_major "$backup_inventory")"
+
+    if [[ -n "$EXPLICIT_PG_VERSION" ]]; then
+        if [[ ! "$EXPLICIT_PG_VERSION" =~ ^1[5-9]$ ]]; then
+            echo "Error: Unsupported PG_VERSION='${EXPLICIT_PG_VERSION}'. Pigsty v4.7.0 supports PostgreSQL 15-19 (15-18 on EL8)." >&2
+            return 1
+        fi
+        if [[ -n "$live_major" && "$EXPLICIT_PG_VERSION" != "$live_major" ]]; then
+            echo "Error: Active PostgreSQL cluster is major ${live_major}, but PG_VERSION=${EXPLICIT_PG_VERSION} was requested." >&2
+            echo "Pigsty ./configure -v does not perform an in-place PGDATA major migration." >&2
+            echo "Upgrade Pigsty in place with PG_VERSION=${live_major} first, then follow docs/postgres-major-upgrade.md." >&2
+            return 1
+        fi
+        printf '%s' "$EXPLICIT_PG_VERSION"
+        return 0
+    fi
+
+    if [[ -n "$live_major" ]]; then
+        printf '%s' "$live_major"
+    elif [[ -n "$inventory_major" ]]; then
+        printf '%s' "$inventory_major"
+    else
+        printf '19'
+    fi
+}
 
 detect_legacy_analytics() {
     [[ -f "${ANALYTICS_COMPOSE_DIR}/docker-compose.yml" ]] || return 0
@@ -64,6 +148,9 @@ if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
     exit 0
 fi
 
+# Validate target PostgreSQL major before mutating legacy Analytics or replacing ~/pigsty.
+PREFLIGHT_PG_VERSION="$(resolve_upgrade_pg_version "$HOME/pigsty/pigsty.yml")"
+
 if [[ -f "${SUPACLOUD_ROOT}/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then
     echo "=> Preparing the historical Analytics migration before Pigsty services can initialize the destination schema..."
     ANALYTICS_PREPARE_STARTED=true
@@ -76,7 +163,7 @@ curl -fsSL https://repo.pigsty.io/get | bash -s "${PIGSTY_VERSION}"
 
 if [ -d "$HOME/pigsty" ]; then
     echo "=> Switching to Pigsty directory..."
-    cd $HOME/pigsty
+    cd "$HOME/pigsty"
     
     # Backup existing SupaCloud customizations before configure overwrites them
     PIGSTY_YML="$HOME/pigsty/pigsty.yml"
@@ -86,14 +173,16 @@ if [ -d "$HOME/pigsty" ]; then
         cp "$PIGSTY_YML" "$SUPA_BACKUP"
     fi
 
-    echo "=> Configuring Pigsty (${PIGSTY_CONFIG_TEMPLATE} template)..."
-    if ! ./configure -c "${PIGSTY_CONFIG_TEMPLATE}"; then
+    RESOLVED_PG_VERSION="$(resolve_upgrade_pg_version "$SUPA_BACKUP")"
+    [[ -n "$RESOLVED_PG_VERSION" ]] || RESOLVED_PG_VERSION="$PREFLIGHT_PG_VERSION"
+    echo "=> Configuring Pigsty (${PIGSTY_CONFIG_TEMPLATE} template, PostgreSQL ${RESOLVED_PG_VERSION})..."
+    if ! ./configure -c "${PIGSTY_CONFIG_TEMPLATE}" -v "${RESOLVED_PG_VERSION}"; then
         if [[ "$SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK" == "true" ]]; then
             echo "=> Primary template failed, trying legacy app/supa template..."
-            ./configure -c app/supa || ./configure
+            ./configure -c app/supa -v "${RESOLVED_PG_VERSION}" || ./configure -v "${RESOLVED_PG_VERSION}"
         else
             echo "=> Primary template failed, falling back to Pigsty default template..."
-            ./configure
+            ./configure -v "${RESOLVED_PG_VERSION}"
         fi
     fi
     # Restore SupaCloud-specific patches that configure wiped out
@@ -114,7 +203,6 @@ if [ -d "$HOME/pigsty" ]; then
         # Re-apply storage type
         STORAGE_TYPE=$(grep 'S3_STORAGE_TYPE' /etc/supabase/management-api.env 2>/dev/null | cut -d= -f2 || echo "juicefs")
         if [[ "$STORAGE_TYPE" == "juicefs" ]]; then
-            MOUNT=$(grep 'STORAGE_MOUNT_POINT\|STORAGE_LOCAL_ROOTPATH' /etc/supabase/management-api.env 2>/dev/null | head -1 | cut -d= -f2 || echo "/var/lib/supabase/storage")
             sed -i "s|STORAGE_BACKEND: .*|STORAGE_BACKEND: local|g" "$PIGSTY_YML" 2>/dev/null || true
         fi
         echo "=> SupaCloud customizations restored"
@@ -125,11 +213,14 @@ if [ -d "$HOME/pigsty" ]; then
     echo "=> Applying Pigsty upgrade on this machine..."
     echo "   This may take a few minutes, please wait patiently."
     
-    # Redeploy playbook
-    if [ -f "install.yml" ]; then
+    # Redeploy playbook (Pigsty v4.x uses deploy.yml; legacy <4.0 used install.yml)
+    if [[ -f "deploy.yml" ]]; then
+        ansible-playbook -i pigsty.yml deploy.yml
+    elif [[ -f "install.yml" ]]; then
         ansible-playbook -i pigsty.yml install.yml
     else
-        make install
+        echo "Error: Cannot find Pigsty deployment playbook (deploy.yml or install.yml)." >&2
+        exit 1
     fi
 
     if [[ -f "${SUPACLOUD_ROOT}/scripts/upgrade_pigsty_4_4_compat.sh" ]]; then

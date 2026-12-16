@@ -9,6 +9,7 @@
     LineChart,
     MemoryStick,
     Network,
+    Package,
     Settings2,
     ShieldCheck,
     SunMoon,
@@ -55,6 +56,7 @@
 
   const operationsItems = [
     { titleKey: "Platform.operations_console", icon: Terminal, href: "/platform/operations" },
+    { titleKey: "Platform.offline_packages", icon: Package, href: "/platform/packages" },
     { titleKey: "Platform.diagnostics", icon: ShieldCheck, href: "/platform/diagnostics" },
     { titleKey: "Platform.settings", icon: Settings2, href: "/platform/settings" },
   ];

@@ -27,10 +27,17 @@ all:
       - { user: all, db: all, addr: 127.0.0.1/32, auth: pwd, order: 800, title: later loopback admit }
 """
 
-PIGSTY_46 = """\
+PIGSTY_47 = """\
 all:
   vars:
-    pg_libs: 'timescaledb, pgsodium, plpgsql, plpgsql_check, pg_cron, pg_net, pg_stat_statements, auto_explain, pg_wait_sampling, pg_tle, plan_filter'
+    pg_libs: 'timescaledb, supabase_vault, plpgsql, plpgsql_check, pg_cron, pg_net, pg_stat_statements, auto_explain, pg_wait_sampling, pg_tle, plan_filter'
+    pg_databases:
+      - name: postgres
+        extensions:
+          - { name: supabase_vault                       } # Supabase Vault Extension (fixed schema: vault)
+          - { name: pg_cron                              } # pg_cron: Job scheduler for PostgreSQL
+          - { name: timescaledb      ,schema: extensions } # timescaledb: Enables scalable inserts and complex queries for time-series data
+          - { name: pg_tle           ,schema: extensions } # pg_tle: Trusted Language Extensions for PostgreSQL
     pg_users:
       - { name: supabase_etl_admin ,replication: true ,bypassrls: true ,roles: [ pg_read_all_data, dbrole_readonly ]}
       - { name: supabase_read_only_user ,bypassrls: true ,roles: [ pg_read_all_data, dbrole_readonly ]}
@@ -54,7 +61,7 @@ def fail(message: str) -> None:
 
 
 def check_native_access(previous: str) -> None:
-    native = preserve_native_access(PIGSTY_46)
+    native = preserve_native_access(PIGSTY_47)
     if native is None or native.count("addr: 172.17.0.0/16") != 2:
         fail("native access did not narrow both upstream Docker-network defaults")
     if "supabase_etl_admin ,replication: true ,bypassrls: false" not in native:
@@ -62,11 +69,13 @@ def check_native_access(previous: str) -> None:
     if "supabase_read_only_user ,bypassrls: true" not in native or native.count("172.16.0.0/12") != 1:
         fail("native access unexpectedly changed unrelated role or HBA settings")
     expected_pg_libs = (
-        "pg_libs: 'pgsodium, plpgsql, plpgsql_check, pg_cron, pg_net, "
+        "pg_libs: 'supabase_vault, plpgsql, plpgsql_check, pg_cron, pg_net, "
         "pg_stat_statements, auto_explain, pg_wait_sampling, pg_tle, plan_filter'"
     )
     if expected_pg_libs not in native or "timescaledb" in native:
-        fail("native access did not strip unused timescaledb from pg_libs")
+        fail("native access did not strip unused timescaledb from pg_libs and pg_databases")
+    if "{ name: supabase_vault" not in native or "{ name: pg_tle" not in native:
+        fail("native access removed adjacent database extensions when stripping timescaledb")
     for database in ("postgres", "_supabase"):
         if decide_hba(native, "dbuser", database, {}, "172.20.0.1") != "no-match":
             fail(f"native access widened the stock login rule for {database}")
@@ -74,10 +83,10 @@ def check_native_access(previous: str) -> None:
             fail(f"native access lost the stock 4.5 rule for {database}")
     if "samerole" in native or preserve_native_access(native) is not None:
         fail("fresh native inventory added tenant rules or was not idempotent")
-    if preserve_native_access(PIGSTY_46, LEGACY) != native:
+    if preserve_native_access(PIGSTY_47, LEGACY) != native:
         fail("upgrade treated a legacy unpaired rule as proof of tenant pairing")
 
-    upgraded = preserve_native_access(PIGSTY_46, previous)
+    upgraded = preserve_native_access(PIGSTY_47, previous)
     if upgraded is None or decide_hba(upgraded, "role_bbb", "supa_aaa", PAIRED) != "reject":
         fail("upgrade lost the previously configured tenant reject rule")
     if decide_hba(upgraded, "role_bbb", "supa_bbb", PAIRED) != "allow":

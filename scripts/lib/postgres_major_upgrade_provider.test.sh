@@ -243,7 +243,7 @@ expect_code 0 plan --current-major 17 --target-major 18 --deploy-root "$ROOT"
 [[ -z "$STDERR" ]] || fail "plan wrote stderr: $STDERR"
 assert_unmeasured
 json_eq profile.kind '"declared"'
-json_eq profile.declared_major '18'
+json_eq profile.declared_major '19'
 json_eq profile.docker_image_major '19'
 json_eq profile.volumes.docker_self_host '"postgres-data"'
 json_eq profile.volumes.docker_dev '"pgdata19"'

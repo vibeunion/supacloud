@@ -50,6 +50,7 @@ export { chatRoutes } from "./chat";
 export { platformSettingsRoutes } from "./platform-settings";
 export { projectLogsRoutes } from "./project-logs";
 export { systemRoutes } from "./system";
+export { createOfflinePackageRoutes, offlinePackageRoutes } from "./offline-packages";
 export { wsRoutes } from "./ws";
 export { diagnosticsRoutes } from "./diagnostics";
 export { pgredisRoutes } from "./pgredis";

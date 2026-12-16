@@ -107,6 +107,19 @@ def strip_timescaledb_from_pg_libs(content: str) -> str:
     )
 
 
+def strip_timescaledb_from_pg_databases(content: str) -> str:
+    # Stock Pigsty supabase.yml also declares `{ name: timescaledb, schema: extensions }`
+    # under pg_databases[0].extensions; CREATE EXTENSION timescaledb fails if not preloaded.
+    return re.sub(
+        r"^[ \t]*-[ \t]*\{[ \t]*name:[ \t]*['\"]?timescaledb['\"]?"
+        r"(?:[ \t]*,[ \t]*schema:[ \t]*['\"]?extensions['\"]?)?[ \t]*\}"
+        r"[ \t]*(?:#[^\n]*)?\r?\n?",
+        "",
+        content,
+        flags=re.MULTILINE,
+    )
+
+
 def preserve_native_access(content: str, previous: str = "") -> str | None:
     # Match only the stock supabase template rows, not operator-defined rules.
     docker_rule = (
@@ -125,6 +138,7 @@ def preserve_native_access(content: str, previous: str = "") -> str | None:
         flags=re.MULTILINE,
     )
     updated_content = strip_timescaledb_from_pg_libs(updated_content)
+    updated_content = strip_timescaledb_from_pg_databases(updated_content)
     # Reuse pairing already configured on the host, not on fresh inventories
     # where the matching PostgreSQL role memberships may not have been granted.
     if (
