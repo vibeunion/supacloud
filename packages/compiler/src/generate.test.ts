@@ -257,6 +257,7 @@ for (const module of createUnscopedModules()) {
     expect(applicationCode).toContain("export interface CompiledModule {");
     expect(applicationCode).toContain("export interface CompiledController {");
     expect(applicationCode).toContain("export interface CompiledRoute {");
+    expect(applicationCode).toContain('permission: "case.accept"');
     expect(applicationCode).toContain("codeFromError?: boolean;");
     expect(applicationCode).toContain("messageFromError?: boolean;");
     expect(applicationCode).toContain("statusFromError?: boolean;");
@@ -477,7 +478,7 @@ export class LifecycleController {
     expect(applicationCode).toContain('serviceKey: "caseController"');
     expect(applicationCode).toContain('path: "/cases"');
     expect(applicationCode).toContain(
-      'handler: "accept", body: CreateCaseBody, params: AcceptParams, response: AcceptResult, effect: {"required":true,"retry":"none","dependencies":[],"errors":[]}, idempotency: "required", command: "AcceptCaseCommand", invoker: (ctrl: unknown',
+      'handler: "accept", body: CreateCaseBody, params: AcceptParams, response: AcceptResult, effect: {"required":true,"retry":"none","dependencies":[],"errors":[]}, idempotency: "required", permission: "case.accept", auth: "permission", command: "AcceptCaseCommand", invoker: (ctrl: unknown',
     );
   });
 
@@ -833,7 +834,33 @@ describe("generate：client.ts 与 permissions.ts 端到端代码生成", () => 
     expect(permissionsModule.AppPermissions.CaseAccept).toBe("case.accept");
     expect(permissionsModule.hasPermission(["case.accept"], "case.accept")).toBe(true);
     expect(permissionsModule.hasPermission(["*"], "case.accept")).toBe(true);
+    expect(permissionsModule.hasPermission(["case.*"], "case.accept")).toBe(true);
+    expect(permissionsModule.hasPermission(["case:*"], "case.accept")).toBe(true);
     expect(permissionsModule.hasPermission(["other"], "case.accept")).toBe(false);
+    expect(permissionsModule.hasPermission(["case.manage"], "case.read")).toBe(false);
+    expect(permissionsModule.hasPermission(["case.manage"], "case.read", { "case.manage": ["case.read"] })).toBe(true);
+    expect(permissionsModule.ProtectedRoutePermissions).toHaveLength(1);
+    expect(permissionsModule.ProtectedRoutePermissions[0]).toMatchObject({
+      path: "/cases/:caseId/accept",
+      permission: "case.accept",
+      auth: "permission",
+    });
+    expect(permissionsModule.PERMISSION_MANIFEST.version).toBe("1");
+    expect(permissionsModule.PERMISSION_MANIFEST.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(permissionsModule.PERMISSION_MANIFEST.permissions).toEqual(Object.values(permissionsModule.AppPermissions).sort());
+
+    const applicationCode = await readFile(join(fullOut, "application.ts"), "utf8");
+    expect(applicationCode).toContain('permission: "case.accept"');
+    const applicationModule = await import(pathToFileURL(join(fullOut, "application.ts")).href);
+    const modules = applicationModule.createCompiledModules();
+    const route = modules.flatMap((module: { controllers: Array<{ routes: Array<{ path: string; handler: string; permission?: string }> }> }) =>
+      module.controllers.flatMap((controller) => controller.routes))
+      .find((candidate: { path: string; handler: string }) => candidate.path === "/:caseId/accept" && candidate.handler === "accept");
+    expect(route?.permission).toBe("case.accept");
+    const manifest = JSON.parse(await readFile(join(fullOut, "app.manifest.json"), "utf8"));
+    const caseModule = manifest.executionPlan.modules.find((module: { name: string }) => module.name === "case");
+    expect(caseModule.routes[0].permission).toBe("case.accept");
+    expect(caseModule.routes[0].auth).toBe("permission");
   });
 
   test("renderApplication outputs guards and resolvers in controller routes", () => {

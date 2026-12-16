@@ -162,6 +162,10 @@ const INTERFACES = `export interface CompiledRoute {
   /** True when the handler returns a native Response rather than a framework value. */
   nativeResponse?: boolean;
   command?: string;
+  /** Required built-in permission declared on the route or its governed command. */
+  permission?: string;
+  /** Explicit auth classification for this route. */
+  auth?: "public" | "authenticated" | "permission";
   /** Transport-level idempotency contract, independent of route command binding. */
   idempotency?: "required" | "none";
   guards?: string[];
@@ -707,8 +711,11 @@ export function renderApplication(
         || (module.aspects?.length ?? 0) > 0;
       const hooks = ["onError", "derive", ...(needsRequestState ? ["onAfterResponse"] : [])];
       const routes = module.controllers.flatMap((controller) => controller.routes.map((route) => {
-        const commandRef = route.command ?? featureTransitionForRoute(module, controller, route)?.command;
+        const featureTransition = featureTransitionForRoute(module, controller, route);
+        const commandRef = route.command ?? featureTransition?.command;
         const command = module.commands.find((candidate) => candidate.className === commandRef || candidate.name === commandRef);
+        const permission = route.permission ?? command?.permission ?? featureTransition?.permission;
+        const auth = route.auth ?? (permission === undefined ? "public" : "permission");
         const isPipeline = !usesDirectInvoker(controller, route);
         return {
           method: route.method,
@@ -724,6 +731,8 @@ export function renderApplication(
           stages: operationPlans.find((plan) => plan.module === module.name && plan.kind === "route"
             && plan.name === `${route.method} ${joinRoutePaths(controller.path, route.path)}`)!.stages,
           ...(commandRef === undefined ? {} : { command: command?.name ?? commandRef }),
+          ...(permission === undefined ? {} : { permission }),
+          auth,
           guards: [...(route.guards ?? [])],
           canMatch: [...(route.canMatch ?? [])],
           canDeactivate: [...(route.canDeactivate ?? [])],
@@ -1332,6 +1341,12 @@ class ModuleGenerator {
         const command = route.command === undefined ? undefined
           : this.module.commands.find((candidate) => candidate.className === route.command || candidate.name === route.command);
         const featureTransition = featureTransitionForRoute(this.module, controller, route);
+        const featureCommand = featureTransition?.command === undefined
+          ? undefined
+          : this.module.commands.find((candidate) =>
+            candidate.className === featureTransition.command || candidate.name === featureTransition.command);
+        const permission = route.permission ?? command?.permission ?? featureCommand?.permission ?? featureTransition?.permission;
+        const auth = route.auth ?? (permission === undefined ? "public" : "permission");
         const idempotency = route.idempotency
           ?? command?.idempotency
           ?? featureTransition?.idempotency;
@@ -1367,6 +1382,10 @@ class ModuleGenerator {
         if (idempotency !== undefined) {
           fields.push(`idempotency: ${JSON.stringify(idempotency)}`);
         }
+        if (permission !== undefined) {
+          fields.push(`permission: ${JSON.stringify(permission)}`);
+        }
+        fields.push(`auth: ${JSON.stringify(auth)}`);
         if (route.command) fields.push(`command: ${JSON.stringify(route.command)}`);
         if (route.guards && route.guards.length > 0) {
           fields.push(`guards: ${JSON.stringify(route.guards)}`);
@@ -3273,7 +3292,7 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
 }
 
 /**
- * Generates static permissions and route permission bindings in permissions.ts.
+ * Generates static permissions, route permission bindings and catalog manifest in permissions.ts.
  */
 export function renderPermissions(graph: ApplicationGraph): string {
   const permissions = new Set<string>();
@@ -3284,6 +3303,8 @@ export function renderPermissions(graph: ApplicationGraph): string {
     handler: string;
     command?: string;
     permission?: string;
+    auth: "public" | "authenticated" | "permission";
+    idempotency?: "required" | "none";
   }> = [];
 
   for (const module of graph.modules) {
@@ -3316,17 +3337,29 @@ export function renderPermissions(graph: ApplicationGraph): string {
           handler: route.handler,
           ...(effectiveCommand === undefined ? {} : { command: effectiveCommand }),
           ...(perm === undefined ? {} : { permission: perm }),
+          auth: route.auth ?? (perm === undefined ? "public" : "permission"),
           ...(idempotency === undefined ? {} : { idempotency }),
         });
       }
     }
   }
 
-  const sortedPerms = [...permissions].sort();
+  const compareText = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+  bindings.sort((left, right) =>
+    compareText(left.path, right.path)
+    || compareText(left.method, right.method)
+    || compareText(left.controller, right.controller)
+    || compareText(left.handler, right.handler));
+
+  const sortedPerms = [...permissions].sort(compareText);
   const enumEntries = sortedPerms.map((perm) => {
     const key = pascalName(perm.replace(/[^A-Za-z0-9]+/g, " "));
     return `  ${key}: ${JSON.stringify(perm)},`;
   });
+  const manifestVersion = "1";
+  const manifestDigest = createHash("sha256")
+    .update(JSON.stringify({ version: manifestVersion, permissions: sortedPerms }))
+    .digest("hex");
 
   return [
     HEADER,
@@ -3337,6 +3370,12 @@ export function renderPermissions(graph: ApplicationGraph): string {
     "",
     "export type AppPermission = (typeof AppPermissions)[keyof typeof AppPermissions];",
     "",
+    "export const PERMISSION_MANIFEST = {",
+    `  version: ${JSON.stringify(manifestVersion)},`,
+    `  digest: ${JSON.stringify(manifestDigest)},`,
+    `  permissions: ${JSON.stringify(sortedPerms)},`,
+    "} as const;",
+    "",
     "export interface RoutePermissionBinding {",
     "  method: string;",
     "  path: string;",
@@ -3344,13 +3383,34 @@ export function renderPermissions(graph: ApplicationGraph): string {
     "  handler: string;",
     "  command?: string;",
     "  permission?: string;",
+    '  auth: "public" | "authenticated" | "permission";',
     "  idempotency?: \"required\" | \"none\";",
     "}",
     "",
     "export const RoutePermissions: RoutePermissionBinding[] = " + JSON.stringify(bindings, null, 2) + ";",
     "",
-    "export function hasPermission(granted: string[], required: AppPermission | string): boolean {",
-    '  return granted.includes("*") || granted.includes(required);',
+    "export const ProtectedRoutePermissions: RoutePermissionBinding[] = RoutePermissions.filter((entry) => entry.permission !== undefined);",
+    "",
+    "function permissionEntryMatches(entry: string, required: string): boolean {",
+    '  if (entry === "*" || entry === required) return true;',
+    '  if (entry.endsWith(":*") || entry.endsWith(".*")) {',
+    "    const resource = entry.slice(0, -2);",
+    '    return required.startsWith(`${resource}:`) || required.startsWith(`${resource}.`);',
+    "  }",
+    "  return false;",
+    "}",
+    "",
+    "/** Exact or explicit namespace-wildcard match; manage never implies read by default. */",
+    "export function hasPermission(",
+    "  granted: string[],",
+    "  required: AppPermission | string,",
+    "  implies?: Readonly<Record<string, readonly string[]>>,",
+    "): boolean {",
+    "  return granted.some((entry) => {",
+    "    if (permissionEntryMatches(entry, required)) return true;",
+    "    const implied = implies?.[entry];",
+    "    return implied?.some((candidate) => permissionEntryMatches(candidate, required)) ?? false;",
+    "  });",
     "}",
     "",
   ].join("\n");

@@ -32,6 +32,7 @@ test.each([
   { typeSafety: { exclude: [null] } },
   { typeSafety: { scanProductionSources: true } },
   { allowRouteCommandBindings: "false" },
+  { requireRoutePermissions: "true" },
   { disallowControllerDirectDb: 1 },
   { detectOrphanModules: null },
 ])("rejects invalid governance configuration from a file: %j", async (config) => {

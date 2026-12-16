@@ -2538,6 +2538,8 @@ async function parseController(
       if (optionsObject) {
         const permission = stringLiteralProp(optionsObject, "permission");
         if (permission !== undefined) route.permission = permission;
+        const auth = stringLiteralProp(optionsObject, "auth");
+        if (auth === "public" || auth === "authenticated" || auth === "permission") route.auth = auth;
         const parsePolicy = (await routePolicyProperty(optionsObject, "parse", ctx));
         const deletePolicy = (await routePolicyProperty(optionsObject, "allowDeleteBody", ctx));
         const idempotency = checkedRouteIdempotency(optionsObject, ctx, route.handler);
