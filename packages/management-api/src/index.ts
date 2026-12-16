@@ -841,6 +841,7 @@ export async function registerAllRoutes(): Promise<AnyElysia> {
     platformSettingsRoutes,
     projectLogsRoutes,
     systemRoutes,
+    offlinePackageRoutes,
     diagnosticsRoutes,
     pgredisRoutes,
     taskEventRoutes,
@@ -1013,6 +1014,7 @@ export async function registerAllRoutes(): Promise<AnyElysia> {
       .use(projectNotebookRoutes)
       .use(appMcpRoutes)
       .use(systemRoutes)
+      .use(offlinePackageRoutes)
       .use(diagnosticsRoutes)
       .use(pgredisRoutes)
       .use(taskEventRoutes)
@@ -1211,6 +1213,21 @@ async function bootstrap() {
       });
       process.exit(1);
     }
+  } else if (args.includes("bootstrap-ui") || args.includes("--bootstrap-ui")) {
+    const { startBootstrapSetupUiServer } = await import("./bootstrap-ui");
+    const host = readArgValue("--host") ?? "127.0.0.1";
+    const portRaw = readArgValue("--port");
+    const port = portRaw ? Number.parseInt(portRaw, 10) : 9443;
+    const bundleRoot = readArgValue("--bundle-root");
+    const configOutputPath = readArgValue("--config-output");
+    const running = await startBootstrapSetupUiServer({
+      host,
+      port: Number.isSafeInteger(port) && port > 0 ? port : 9443,
+      ...(bundleRoot ? { bundleRoot } : {}),
+      ...(configOutputPath ? { configOutputPath } : {}),
+    });
+    logger.info(`[BootstrapUI] Visual Offline Setup Wizard listening at ${running.url}`);
+    logger.info(`[BootstrapUI] SSH Port-Forward Tunnel: ${running.sshTunnelHint}`);
   } else if (args.includes("doctor") || args.includes("--doctor")) {
     const { runDoctor } = await import("./doctor");
     const skipSmokeTest = args.includes("--skip-smoke-test");
