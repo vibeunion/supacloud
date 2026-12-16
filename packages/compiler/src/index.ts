@@ -165,6 +165,7 @@ export type {
   SupaCloudMigration,
 } from "./migrations";
 export { validateGraph, COMPILER_DIAGNOSTIC_CODES } from "./validate";
+export { normalizePermissionSyntax } from "./permission-syntax";
 export { scanGeneratedArtifacts, scanProductionSource, TYPE_SAFETY_DIAGNOSTIC_CODES } from "./type-safety";
 export type { TypeSafetyScanOptions } from "./type-safety";
 export { scanQuerySql, SQL_SAFETY_DIAGNOSTIC_CODES } from "./sql-safety";

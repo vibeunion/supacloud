@@ -477,6 +477,11 @@ export default defineSupacloudConfig({
 需要离线路径匹配时由 `@supacloud/app` 的 `createRoutePermissionResolver` 消费这些绑定。
 `requireRoutePermissions: true` 会在编译期要求每条 HTTP 路由声明有效 permission，或显式
 声明 `auth: "public" | "authenticated"`，否则报告 `route-missing-permission`（SC4031）。
+配置 `permissions: { syntax: "colon" | "dot" }` 后会按所选语法静态校验 command / query /
+route permission，不匹配时报告 `invalid-permission-syntax`（SC4032）；未配置时保留对历史混合
+项目的兼容。`add_command_permission` 修复默认生成冒号形式 `resource:action`。 迁移历史点号 token 可使用编译器导出的
+`normalizePermissionSyntax(permission, "colon" | "dot")` 做显式转换；运行时与生成器不会静默改写
+permission 字符串，以保证 `PERMISSION_MANIFEST` 和已签发 Token 的一致性。
 
 ## OpenAPI 与 Client Generator
 
@@ -757,6 +762,7 @@ export default defineSupacloudConfig({
 | `route-command-unresolved` | error | 路由绑定了本模块未声明的 command 类 |
 | `command-missing-permission` | error | `@Command` 未声明 permission |
 | `route-missing-permission` | error（启用 `requireRoutePermissions` 时） | HTTP 路由未声明 permission 且未绑定带 permission 的 command（SC4031） |
+| `invalid-permission-syntax` | error（配置 `permissions.syntax` 时） | permission 不符合配置的 colon / dot 语法（SC4032） |
 | `invalid-job-scope` | error | `@Job` 使用了不支持的 `request` scope |
 | `provider-type-mismatch` | error | Provider 的 useClass/useValue/useFactory/useExisting 不满足 InjectionToken 的静态类型契约 |
 | `unsupported-provider-helper` | warn（strict 时 error） | functional provider 的动态参数无法安全展开为静态 factory |

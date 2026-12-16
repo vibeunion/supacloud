@@ -95,7 +95,7 @@ describe("validateGraph：坏 fixture 诊断", () => {
       targetFile: "src/misc.ts",
       command: "NoPermCommand",
       module: "misc",
-      permission: "misc.bad.noperm",
+      permission: "misc:bad.noperm",
     });
   });
 
@@ -2157,5 +2157,41 @@ describe("validateGraph：坏 fixture 诊断", () => {
         message: expect.stringContaining("GET /items"),
       })]);
     expect(validateGraph(graph, { requireRoutePermissions: false }).some((d) => d.code === "route-missing-permission")).toBe(false);
+  });
+
+  test("validates configured permission syntax with SC4032", () => {
+    const graph: ApplicationGraph = {
+      externalTokens: [],
+      modules: [{
+        name: "items",
+        className: "ItemsModule",
+        file: "src/items.module.ts",
+        line: 1,
+        imports: [],
+        providers: [],
+        controllers: [{
+          className: "ItemsController",
+          path: "/items",
+          scope: "request",
+          deps: [],
+          file: "src/items.controller.ts",
+          importPath: "./items.controller",
+          routes: [{ method: "POST", path: "/", handler: "create", permission: "items:create" }],
+        }],
+        commands: [{ className: "Create", name: "items.create", permission: "items:create", transaction: "required", idempotency: "required" }],
+        queries: [{ className: "List", name: "items.list", permission: "items.list" }],
+        exports: [],
+      }],
+    };
+
+    expect(validateGraph(graph, { permissions: { syntax: "colon" } })
+      .filter((item) => item.code === "invalid-permission-syntax")).toHaveLength(1);
+    expect(validateGraph(graph, { permissions: { syntax: "dot" } })
+      .filter((item) => item.code === "invalid-permission-syntax"))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ errorCode: "SC4032", message: expect.stringContaining("Command items.create") }),
+        expect.objectContaining({ errorCode: "SC4032", message: expect.stringContaining("Route POST") }),
+      ]));
+    expect(validateGraph(graph)).toEqual([]);
   });
 });

@@ -71,6 +71,7 @@ describe("inference plan", () => {
     expect(plan.items).toContainEqual(expect.objectContaining({
       field: "command.permission",
       readiness: "never",
+      value: "orders:create",
     }));
     expect(plan.items).toContainEqual(expect.objectContaining({
       field: "route.writeBoundary",
