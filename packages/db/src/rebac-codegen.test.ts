@@ -9,10 +9,12 @@ import {
 import { parse as parsePgSql } from "libpg-query";
 import {
   diffDataPlaneDdlArtifacts,
+  emitRebacExternalProjectionSql,
   emitRebacModuleSql,
   emitRebacProjection,
   parseZModelRebacSpec,
   type RebacAccessExplanationRow,
+  type RebacExternalProjectionSpec,
   type RebacModuleSpec,
 } from "./index";
 
@@ -106,6 +108,33 @@ const FA_STYLE_SPEC: RebacModuleSpec = {
       domainColumn: "case_id",
       subjectColumn: "reviewer_membership_id",
       relation: "reviewer",
+    },
+  ],
+};
+
+const EXTERNAL_PROJECTION_SPEC: RebacExternalProjectionSpec = {
+  schema: "fa_authorization",
+  applicationId: APP_ID,
+  requireOAuthApplicationClaim: true,
+  domains: [
+    {
+      domainType: "case",
+      tableSchema: "public",
+      table: "fa_cases",
+      domainColumn: "id",
+      domainIdType: "uuid",
+      rlsPolicies: [
+        { command: "select", usingPermission: "case:read" },
+        { command: "update", usingPermission: "case:read", checkPermission: "case:write" },
+      ],
+    },
+    {
+      domainType: "document",
+      tableSchema: "public",
+      table: "fa_documents",
+      domainColumn: "id",
+      domainIdType: "text",
+      rlsPolicies: [{ command: "select", usingPermission: "document:read" }],
     },
   ],
 };
@@ -440,4 +469,266 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     expect(projected?.rlsSql).toContain("allowed_scope.scope_id::uuid");
     expect(projected?.explainSql).toContain(`"supacloud_explain_access"`);
   });
+  test("external projection emits standard authorization SQL without a second ledger", async () => {
+    const emitted = emitRebacExternalProjectionSql(EXTERNAL_PROJECTION_SPEC);
+
+    expect(emitted.sql).not.toContain("supacloud_memberships");
+    expect(emitted.sql).not.toContain("supacloud_resource_grants");
+    expect(emitted.sql).not.toContain("supacloud_access_requests");
+    expect(emitted.sql).not.toContain(
+      'CREATE OR REPLACE VIEW "fa_authorization"."effective_permission_grants"',
+    );
+    expect(emitted.sql).not.toContain(
+      'CREATE TABLE "fa_authorization"."effective_permission_grants"',
+    );
+    expect(emitted.installSql).toContain("authorization_allowed_scope_ids");
+    expect(emitted.rlsSql).toContain("allowed_scope.scope_id::uuid");
+    expect(emitted.rlsSql).toContain("'case:read', 'case'");
+    expect(emitted.rlsSql).toContain("SELECT allowed_scope.scope_id\n    FROM");
+    expect(emitted.rlsSql).toContain("'document:read', 'document'");
+    expect(emitted.ddlArtifacts.map((artifact) => artifact.id)).toEqual([
+      "rebac_scope_helper:fa_authorization.authorization_allowed_scope_ids",
+      "rebac_rls:fa_authorization",
+    ]);
+    expect(
+      checkAuthorizationSql({
+        installSql: emitted.installSql,
+        projectionPreflightSql: emitted.preflightSql,
+        rlsSql: emitted.rlsSql,
+        legacyCleanupSql: emitted.legacyCleanupSql,
+      }),
+    ).toEqual({ passed: true, violations: [] });
+
+    const parsedSql = await parsePgSql(emitted.sql);
+    expect((parsedSql.stmts ?? []).length).toBeGreaterThan(4);
+    const parsedPreflight = await parsePgSql(emitted.preflightSql);
+    expect((parsedPreflight.stmts ?? []).length).toBe(1);
+
+    const initialDiff = diffDataPlaneDdlArtifacts(emitted.ddlArtifacts, []);
+    expect(initialDiff.addedArtifactIds).toEqual([
+      "rebac_scope_helper:fa_authorization.authorization_allowed_scope_ids",
+      "rebac_rls:fa_authorization",
+    ]);
+    expect(initialDiff.updatedArtifactIds).toEqual([]);
+    expect(diffDataPlaneDdlArtifacts(emitted.ddlArtifacts, [emitted.sql]).hasChanges).toBe(false);
+
+    const changedPolicies = emitRebacExternalProjectionSql({
+      ...EXTERNAL_PROJECTION_SPEC,
+      domains: EXTERNAL_PROJECTION_SPEC.domains.map((domain) =>
+        domain.domainType === "document"
+          ? {
+              ...domain,
+              rlsPolicies: [{ command: "select", usingPermission: "document:review" }],
+            }
+          : domain,
+      ),
+    });
+    const day2Diff = diffDataPlaneDdlArtifacts(changedPolicies.ddlArtifacts, [emitted.sql]);
+    expect(day2Diff.addedArtifactIds).toEqual([]);
+    expect(day2Diff.updatedArtifactIds).toEqual(["rebac_rls:fa_authorization"]);
+
+    const changedStrictMode = emitRebacExternalProjectionSql({
+      ...EXTERNAL_PROJECTION_SPEC,
+      requireOAuthApplicationClaim: false,
+    });
+    const strictDiff = diffDataPlaneDdlArtifacts(changedStrictMode.ddlArtifacts, [emitted.sql]);
+    expect(strictDiff.addedArtifactIds).toEqual([]);
+    expect(strictDiff.updatedArtifactIds).toEqual([
+      "rebac_scope_helper:fa_authorization.authorization_allowed_scope_ids",
+    ]);
+  });
+
+  test("external projection validates domains and policies like module mode", () => {
+    expect(() =>
+      emitRebacExternalProjectionSql({
+        schema: "fa_authorization",
+        applicationId: APP_ID,
+        domains: [],
+      }),
+    ).toThrow("requires at least one domain specification");
+    expect(() =>
+      emitRebacExternalProjectionSql({
+        schema: "fa_authorization",
+        applicationId: APP_ID,
+        domains: [{ domainType: "case", table: "fa_cases", rlsPolicies: [] }],
+      }),
+    ).toThrow("must declare at least one RLS policy");
+    expect(() =>
+      emitRebacExternalProjectionSql({
+        ...EXTERNAL_PROJECTION_SPEC,
+        domains: [EXTERNAL_PROJECTION_SPEC.domains[0]!, EXTERNAL_PROJECTION_SPEC.domains[0]!],
+      }),
+    ).toThrow('Duplicate ReBAC domainType "case"');
+    expect(() =>
+      emitRebacExternalProjectionSql({
+        ...EXTERNAL_PROJECTION_SPEC,
+        domains: [
+          {
+            ...EXTERNAL_PROJECTION_SPEC.domains[0]!,
+            domainIdType: "integer" as "uuid",
+          },
+        ],
+      }),
+    ).toThrow("Invalid ReBAC domainIdType");
+    expect(() =>
+      emitRebacExternalProjectionSql({
+        ...EXTERNAL_PROJECTION_SPEC,
+        domains: [
+          {
+            ...EXTERNAL_PROJECTION_SPEC.domains[0]!,
+            rlsPolicies: [
+              { command: "select", usingPermission: "case:read" },
+              { command: "select", usingPermission: "case:write" },
+            ],
+          },
+        ],
+      }),
+    ).toThrow('Duplicate RLS policy command "select"');
+    expect(() =>
+      emitRebacExternalProjectionSql({
+        ...EXTERNAL_PROJECTION_SPEC,
+        domains: [
+          {
+            ...EXTERNAL_PROJECTION_SPEC.domains[0]!,
+            table: "Bad-Table",
+          },
+        ],
+      }),
+    ).toThrow("Invalid ReBAC PostgreSQL identifier");
+    expect(() =>
+      emitRebacExternalProjectionSql({
+        ...EXTERNAL_PROJECTION_SPEC,
+        domains: [
+          {
+            ...EXTERNAL_PROJECTION_SPEC.domains[0]!,
+            rlsPolicies: [{ command: "select", usingPermission: "not a permission" }],
+          },
+        ],
+      }),
+    ).toThrow();
+  });
+
+  test("executes external projection on live PGlite over an application-owned view", async () => {
+    const emitted = emitRebacExternalProjectionSql(EXTERNAL_PROJECTION_SPEC);
+    const Database = await loadLiteDatabase();
+    const db = await Database.create("memory://");
+
+    try {
+      await db.exec(`
+        CREATE TABLE public.fa_cases (id UUID PRIMARY KEY, title TEXT NOT NULL);
+        CREATE TABLE public.fa_documents (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+        INSERT INTO public.fa_cases VALUES
+          ('11111111-1111-4111-8111-111111111111', 'case 1'),
+          ('22222222-2222-4222-8222-222222222222', 'case 2');
+        INSERT INTO public.fa_documents VALUES ('doc_1', 'doc 1'), ('doc_2', 'doc 2');
+
+        CREATE SCHEMA fa_authorization;
+        CREATE TABLE fa_authorization.fa_grants (
+          principal_kind TEXT NOT NULL,
+          principal_issuer TEXT NOT NULL,
+          principal_subject TEXT NOT NULL,
+          application_id TEXT NOT NULL,
+          domain_type TEXT NOT NULL,
+          domain_id TEXT NOT NULL,
+          permission_name TEXT NOT NULL
+        );
+        CREATE VIEW fa_authorization.effective_permission_grants AS
+          SELECT principal_kind, principal_issuer, principal_subject, application_id,
+                 domain_type, domain_id, permission_name
+          FROM fa_authorization.fa_grants;
+        REVOKE ALL ON TABLE fa_authorization.effective_permission_grants FROM PUBLIC;
+        REVOKE ALL ON TABLE fa_authorization.effective_permission_grants FROM anon;
+        REVOKE ALL ON TABLE fa_authorization.effective_permission_grants FROM authenticated;
+
+        INSERT INTO fa_authorization.fa_grants VALUES
+          ('user', '${ISSUER}', 'u_admin', '${APP_ID}', 'case', '11111111-1111-4111-8111-111111111111', 'case:read'),
+          ('user', '${ISSUER}', 'u_admin', '${APP_ID}', 'document', 'doc_1', 'document:read'),
+          ('user', '${ISSUER}', 'u_other', '${APP_ID}', 'case', '22222222-2222-4222-8222-222222222222', 'case:read'),
+          ('user', 'https://other.invalid', 'u_admin', '${APP_ID}', 'document', 'doc_2', 'document:read'),
+          ('user', '${ISSUER}', 'u_admin', '99999999-9999-4999-8999-999999999999', 'document', 'doc_2', 'document:read');
+      `);
+
+      expect((await db.query(emitted.preflightSql)).rows).toEqual([]);
+      await db.exec(emitted.sql);
+      expect((await db.query(emitted.preflightSql)).rows).toEqual([]);
+
+      const managed = await db.query<{ table_name: string }>(`
+        SELECT table_name FROM information_schema.tables
+        WHERE table_schema = 'fa_authorization' AND table_name LIKE 'supacloud_%'
+        ORDER BY table_name
+      `);
+      expect(managed.rows).toEqual([]);
+
+      const claims = { role: "authenticated", iss: ISSUER, sub: "u_admin", client_id: APP_ID };
+      const caseRows = await db.withContext({ role: "authenticated", claims }, (q) =>
+        q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+      );
+      expect(caseRows.rows.map((row) => row.id)).toEqual([
+        "11111111-1111-4111-8111-111111111111",
+      ]);
+      const documentRows = await db.withContext({ role: "authenticated", claims }, (q) =>
+        q<{ id: string }>(`SELECT id FROM public.fa_documents ORDER BY id`),
+      );
+      expect(documentRows.rows.map((row) => row.id)).toEqual(["doc_1"]);
+
+      const otherUserRows = await db.withContext(
+        {
+          role: "authenticated",
+          claims: { role: "authenticated", iss: ISSUER, sub: "u_other", client_id: APP_ID },
+        },
+        (q) => q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+      );
+      expect(otherUserRows.rows.map((row) => row.id)).toEqual([
+        "22222222-2222-4222-8222-222222222222",
+      ]);
+
+      const otherIssuerClaims = {
+        role: "authenticated",
+        iss: "https://other.invalid",
+        sub: "u_admin",
+        client_id: APP_ID,
+      };
+      const otherIssuerCases = await db.withContext(
+        { role: "authenticated", claims: otherIssuerClaims },
+        (q) => q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+      );
+      expect(otherIssuerCases.rows).toEqual([]);
+      const otherIssuerDocuments = await db.withContext(
+        { role: "authenticated", claims: otherIssuerClaims },
+        (q) => q<{ id: string }>(`SELECT id FROM public.fa_documents ORDER BY id`),
+      );
+      expect(otherIssuerDocuments.rows.map((row) => row.id)).toEqual(["doc_2"]);
+
+      for (const mismatched of [
+        {
+          role: "authenticated",
+          iss: ISSUER,
+          sub: "u_admin",
+          client_id: "99999999-9999-4999-8999-999999999999",
+        },
+        { role: "authenticated" },
+      ]) {
+        const rows = await db.withContext({ role: "authenticated", claims: mismatched }, (q) =>
+          q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+        );
+        expect(rows.rows).toEqual([]);
+        const documentRowsForMismatch = await db.withContext(
+          { role: "authenticated", claims: mismatched },
+          (q) => q<{ id: string }>(`SELECT id FROM public.fa_documents ORDER BY id`),
+        );
+        expect(documentRowsForMismatch.rows).toEqual([]);
+      }
+
+      await db.exec(`
+        DELETE FROM fa_authorization.fa_grants
+        WHERE domain_type = 'case' AND principal_subject = 'u_admin';
+      `);
+      const afterRevoke = await db.withContext({ role: "authenticated", claims }, (q) =>
+        q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+      );
+      expect(afterRevoke.rows).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  }, 30_000);
 });
