@@ -12,6 +12,7 @@ describe("SupaCloud default configuration", () => {
       outDir: "generated",
       strict: true,
       requireRouteContracts: true,
+      requireRoutePermissions: false,
       generateClient: true,
       generatePermissions: true,
       treeShakeUnusedProviders: true,
@@ -58,6 +59,15 @@ describe("SupaCloud default configuration", () => {
       generateClient: false,
       generatePermissions: true,
       moduleBoundaryPreset: "clean-architecture",
+    });
+  });
+
+  test("passes opt-in route permission enforcement through the standard configuration", () => {
+    expect(compileOptionsFromConfig({ requireRoutePermissions: true }, "/workspace")).toMatchObject({
+      requireRoutePermissions: true,
+    });
+    expect(compileOptionsFromConfig({}, "/workspace")).toMatchObject({
+      requireRoutePermissions: false,
     });
   });
 

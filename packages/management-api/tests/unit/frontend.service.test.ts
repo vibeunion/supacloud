@@ -713,6 +713,35 @@ describe("FrontendService SvelteKit defaults", () => {
     }
   });
 
+  test("removes empty response policy fields when updating a deployment", async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), "supacloud-frontend-policy-clear-"));
+    const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);
+
+    try {
+      const deployment = await service.createDeployment("proj123", {
+        name: "policy-site",
+        framework: "static",
+        response_headers: { "X-Test": "yes" },
+        cache_rules: [{ path: "/config.json", cache_control: "no-store" }],
+      });
+      expect(deployment.response_headers).toEqual({ "X-Test": "yes" });
+      expect(deployment.cache_rules).toEqual([{ path: "/config.json", cache_control: "no-store" }]);
+
+      const updated = await service.updateDeployment("proj123", deployment.id, {
+        response_headers: {},
+        cache_rules: [],
+      });
+
+      expect(updated).not.toHaveProperty("response_headers");
+      expect(updated).not.toHaveProperty("cache_rules");
+      const persisted = await service.getDeployment("proj123", deployment.id);
+      expect(persisted).not.toHaveProperty("response_headers");
+      expect(persisted).not.toHaveProperty("cache_rules");
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
   test("keeps existing build settings when only readiness is updated", async () => {
     const baseDir = await mkdtemp(join(tmpdir(), "supacloud-sveltekit-update-"));
       const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);

@@ -54,6 +54,10 @@ import {
   normalizeFrontendOutputDir,
   sanitizeFrontendGitUrl,
 } from "../utils/frontend-security";
+import {
+  normalizeFrontendCacheRules,
+  normalizeFrontendResponseHeaders,
+} from "../utils/frontend-response-policy";
 
 const FRONTEND_BASE_DIR = "/var/supacloud/frontends";
 const READINESS_TIMEOUT_MS = 30_000;
@@ -462,6 +466,8 @@ export class FrontendService {
       throw new Error("Invalid frontend project identity");
     }
     const deploymentConfig = parseFrontendDeploymentConfig(configuration);
+    const responseHeaders = normalizeFrontendResponseHeaders(deploymentConfig.response_headers);
+    const cacheRules = normalizeFrontendCacheRules(deploymentConfig.cache_rules);
     const deploymentId = this.generateId();
     const defaults = FRAMEWORK_DEFAULTS[deploymentConfig.framework];
     const domain = deploymentConfig.domain
@@ -483,6 +489,8 @@ export class FrontendService {
         deploymentConfig.health_check_path || defaults.health_check_path,
       ),
       ...(deploymentConfig.https_redirect === undefined ? {} : { https_redirect: deploymentConfig.https_redirect }),
+      ...(responseHeaders && Object.keys(responseHeaders).length ? { response_headers: responseHeaders } : {}),
+      ...(cacheRules && cacheRules.length ? { cache_rules: cacheRules } : {}),
       env_vars: normalizeFrontendEnvVars(deploymentConfig.env_vars),
       status: "pending",
       created_at: new Date().toISOString(),
@@ -560,24 +568,40 @@ export class FrontendService {
       if (definedUpdates.health_check_path !== undefined) {
         normalizedUpdates.health_check_path = normalizeHealthCheckPath(definedUpdates.health_check_path);
       }
+      if (definedUpdates.response_headers !== undefined) {
+        const responseHeaders = normalizeFrontendResponseHeaders(definedUpdates.response_headers);
+        if (responseHeaders !== undefined) normalizedUpdates.response_headers = responseHeaders;
+      }
+      if (definedUpdates.cache_rules !== undefined) {
+        const cacheRules = normalizeFrontendCacheRules(definedUpdates.cache_rules);
+        if (cacheRules !== undefined) normalizedUpdates.cache_rules = cacheRules;
+      }
       const updated = {
         ...deployment,
         ...normalizedUpdates,
         updated_at: new Date().toISOString(),
       };
+      if (updated.response_headers !== undefined && Object.keys(updated.response_headers).length === 0) {
+        delete updated.response_headers;
+      }
+      if (updated.cache_rules !== undefined && updated.cache_rules.length === 0) {
+        delete updated.cache_rules;
+      }
       const hostsChanged = deployment.domain !== updated.domain
         || JSON.stringify(deployment.custom_domains) !== JSON.stringify(updated.custom_domains);
       const redirectChanged = (deployment.https_redirect !== false) !== (updated.https_redirect !== false);
+      const policyChanged = JSON.stringify(deployment.response_headers ?? {}) !== JSON.stringify(updated.response_headers ?? {})
+        || JSON.stringify(deployment.cache_rules ?? []) !== JSON.stringify(updated.cache_rules ?? []);
       if (hostsChanged) {
         if (deployment.status === "success") {
           await this.commitHostMutation(deployment, updated);
           return updated;
         }
         await this.assertLegacyMutationAllowed(projectRef, deploymentId);
-      } else if (redirectChanged) {
+      } else if (redirectChanged || policyChanged) {
         const activeBuildDir = await (await this.releaseState()).activeBuildDir(projectRef, deploymentId);
         if (deployment.status === "success" || activeBuildDir) {
-          await this.commitRedirectMutation(deployment, updated);
+          await this.commitRouteMutation(deployment, updated, policyChanged ? "response policy" : "HTTPS redirect");
           return updated;
         }
       }
@@ -1154,6 +1178,12 @@ export class FrontendService {
       cacheMode: deliveryOptimization.cache_mode,
       cacheTtlSeconds: deliveryOptimization.cache_ttl_seconds,
       cacheStaleWhileRevalidateSeconds: deliveryOptimization.stale_while_revalidate_seconds,
+      ...(deployment.response_headers && Object.keys(deployment.response_headers).length
+        ? { responseHeaders: deployment.response_headers }
+        : {}),
+      ...(deployment.cache_rules?.length
+        ? { cacheRules: deployment.cache_rules.map((rule) => ({ path: rule.path, cacheControl: rule.cache_control })) }
+        : {}),
       ...(deployment.https_redirect === false ? { httpsRedirect: false } : {}),
     });
   }
@@ -1166,6 +1196,14 @@ export class FrontendService {
   private async commitRedirectMutation(
     previous: FrontendDeployment,
     updated: FrontendDeployment,
+  ): Promise<void> {
+    await this.commitRouteMutation(previous, updated, "HTTPS redirect");
+  }
+
+  private async commitRouteMutation(
+    previous: FrontendDeployment,
+    updated: FrontendDeployment,
+    label: string,
   ): Promise<void> {
     const buildDir = this.joinPath(this.baseDir, updated.project_ref, updated.id, "build");
     const releases = await this.releaseState();
@@ -1189,7 +1227,7 @@ export class FrontendService {
       } catch (rollbackError: unknown) {
         throw new AggregateError(
           [commitError, rollbackError],
-          "Frontend HTTPS redirect commit and gateway rollback both failed",
+          `Frontend ${label} commit and gateway rollback both failed`,
         );
       }
       throw commitError;

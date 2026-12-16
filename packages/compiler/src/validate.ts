@@ -94,6 +94,7 @@ export const COMPILER_DIAGNOSTIC_CODES: Record<string, { code: string; docsUrl: 
   "command-transaction-unsupported": { code: "SC4026", docsUrl: "https://supacloud.dev/errors/SC4026" },
   "command-executor-bypass": { code: "SC4029", docsUrl: "https://supacloud.dev/errors/SC4029" },
   "command-reconcile-required": { code: "SC4028", docsUrl: "https://supacloud.dev/errors/SC4028" },
+  "route-missing-permission": { code: "SC4031", docsUrl: "https://supacloud.dev/errors/SC4031" },
   "invalid-route-contract": { code: "SC3020", docsUrl: "https://supacloud.dev/errors/SC3020" },
   "invalid-route-idempotency": { code: "SC3028", docsUrl: "https://supacloud.dev/errors/SC3028" },
   "route-contract-required": { code: "SC3021", docsUrl: "https://supacloud.dev/errors/SC3021" },
@@ -472,6 +473,18 @@ export function validateGraph(
           : module.commands.find((command) =>
             command.className === effectiveCommandRef || command.name === effectiveCommandRef);
         const effectiveIdempotency = route.idempotency ?? featureTransition?.idempotency;
+        const effectivePermission = route.permission ?? effectiveCommand?.permission ?? featureTransition?.permission;
+        const permissionRequired = route.auth !== "public" && route.auth !== "authenticated";
+        if (typeof options === "object" && options.requireRoutePermissions === true && permissionRequired
+          && (effectivePermission === undefined || effectivePermission.trim().length === 0)) {
+          error(
+            "route-missing-permission",
+            `Route ${key} (${controller.className}.${route.handler}) must declare permission or auth: "public" | "authenticated" when requireRoutePermissions is enabled.`,
+            controller.file,
+            undefined,
+            `Add permission: "resource.action" to the route decorator, bind a governed @Command with permission, or explicitly declare auth: "public" | "authenticated".`,
+          );
+        }
 
         if (route.command && !effectiveCommand) {
           error(

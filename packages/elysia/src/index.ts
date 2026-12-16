@@ -215,6 +215,10 @@ export interface CompiledRoute {
   executionMode?: "direct" | "pipeline";
   /** Class name of the @Command explicitly bound to this route. */
   command?: string;
+  /** Required built-in permission declared on the route or its governed command. */
+  permission?: string;
+  /** Explicit auth classification for this route. */
+  auth?: "public" | "authenticated" | "permission";
   /** Transport-level idempotency contract, independent of route command binding. */
   idempotency?: "required" | "none";
   /** Statically generated route aspects. */
@@ -1326,7 +1330,7 @@ export function createModulePlugin<
     "effectMode",
     "effect",
     "directInvoker", "directInvokerFast", "executionMode",
-    "command", "aspects", "aspectPipeline",
+    "command", "permission", "auth", "aspects", "aspectPipeline",
     "paramTransforms", "paramDefaults", "queryTransforms", "queryDefaults", "title", "data",
     "idempotency",
     // defineJsonContract can be spread into a route; these helpers are not hooks.
@@ -1355,6 +1359,13 @@ export function createModulePlugin<
         || (route.allowDeleteBody !== undefined && (route.allowDeleteBody !== true || route.method !== "DELETE" || route.body === undefined))) {
         throw new ApplicationError(
           `Invalid compiled body policy on ${route.method} ${controller.path}${route.path}`,
+          { code: "ROUTE_DESCRIPTOR_UNSUPPORTED" },
+        );
+      }
+      if (route.auth !== undefined
+        && route.auth !== "public" && route.auth !== "authenticated" && route.auth !== "permission") {
+        throw new ApplicationError(
+          `Invalid auth classification on ${route.method} ${controller.path}${route.path}`,
           { code: "ROUTE_DESCRIPTOR_UNSUPPORTED" },
         );
       }

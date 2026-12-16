@@ -1124,6 +1124,61 @@ describe("CaddyGatewayProvider", () => {
         restore();
     });
 
+    test("configureFrontendRoute renders custom response headers and per-path cache rules", async () => {
+        const calls: Array<{ url: string; method: string; body: any }> = [];
+        const restore = captureFetch(calls);
+        const provider = new CaddyGatewayProvider();
+
+        await provider.configureFrontendRoute({
+            projectRef: "proj123",
+            deploymentId: "0000002f",
+            hosts: ["im.example.com"],
+            root: "/var/supacloud/frontends/proj123/0000002f/build",
+            mode: "static",
+            responseHeaders: {
+                "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://fa.example.com",
+                "Permissions-Policy": 'camera=(), microphone=(self "https://fa.example.com")',
+            },
+            cacheRules: [
+                { path: "/config.json", cacheControl: "no-store" },
+                { path: "/assets/config.json", cacheControl: "no-store" },
+            ],
+        });
+
+        const load = calls.filter((call) => call.method === "POST" && call.url.endsWith("/load")).at(-1);
+        const routes = load?.body?.apps?.http?.servers?.supacloud?.routes ?? [];
+        const site = routes.find((item: any) => item["@id"] === "route-frontend-proj123-0000002f");
+        expect(site?.handle).toContainEqual({
+            handler: "headers",
+            response: {
+                set: {
+                    "Content-Security-Policy": ["default-src 'self'; frame-ancestors 'self' https://fa.example.com"],
+                    "Permissions-Policy": ['camera=(), microphone=(self "https://fa.example.com")'],
+                },
+            },
+        });
+        const subroute = site?.handle?.find((handler: any) => handler.handler === "subroute");
+        const subroutes: any[] = subroute?.routes ?? [];
+        const cacheRule = subroutes.find((route: any) => route?.match?.[0]?.path?.[0] === "/config.json");
+        expect(cacheRule?.handle).toEqual([{ handler: "headers", response: { set: { "Cache-Control": ["no-store"] } } }]);
+        expect(cacheRule?.terminal).toBeUndefined();
+        const ruleIndex = subroutes.indexOf(cacheRule);
+        const tryFilesIndex = subroutes.findIndex((route: any) =>
+            Array.isArray(route?.match?.[0]?.file?.try_files) && route.match[0].file.try_files.length === 3);
+        const assetRule = subroutes.find((route: any) => route?.match?.[0]?.path?.[0] === "/assets/config.json");
+        expect(assetRule?.handle).toEqual([{ handler: "headers", response: { set: { "Cache-Control": ["no-store"] } } }]);
+        const assetRouteIndex = subroutes.findIndex((route: any) =>
+            Array.isArray(route?.match?.[0]?.path) && route.match[0].path.includes("/assets/*")
+            && route.handle?.some((handler: any) => handler.handler === "file_server"));
+        expect(ruleIndex).toBeGreaterThanOrEqual(0);
+        expect(assetRule).toBeDefined();
+        expect(assetRouteIndex).toBeGreaterThanOrEqual(0);
+        expect(subroutes.indexOf(assetRule)).toBeLessThan(assetRouteIndex);
+        expect(tryFilesIndex).toBeGreaterThan(ruleIndex);
+
+        restore();
+    });
+
     test("configureFrontendRoute drops a published HTTP redirect when the site turns it off", async () => {
         const calls: Array<{ url: string; method: string; body: any }> = [];
         const restore = captureFetch(calls);

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { renderApplication } from "../../compiler/src/generate";
 import { requireValue, writeFixtureProject } from "../../compiler/src/fixtures/helpers";
 import type { ApplicationGraph, CompiledExecutionManifest } from "../../compiler/src/types";
-import { ApplicationError, createModulePlugin, type CompiledModule } from "./index";
+import { ApplicationError, createModulePlugin, type ApplicationAspectContext, type CompiledModule } from "./index";
 
 test("static registration mounts generated routes and refuses pre-migration HTTP descriptors", async () => {
   const root = await mkdtemp(join(tmpdir(), "static-registration-"));
@@ -68,6 +68,43 @@ test("static registration mounts generated routes and refuses pre-migration HTTP
     } }, {})).toThrow("Invalid static route registration");
     expect(() => createModulePlugin({ name: "worker-only", controllers: [], createServices: () => ({}) }, {})).not.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("compiled route permission metadata is accepted and exposed to route aspects", async () => {
+  const seen: unknown[] = [];
+  const aspect = (context: ApplicationAspectContext, next: () => unknown | Promise<unknown>) => {
+    seen.push(context.metadata);
+    return next();
+  };
+  const compiled: CompiledModule = {
+    name: "permissioned",
+    createServices: () => ({ controller: { read: () => "ok" } }),
+    controllers: [{
+      path: "",
+      serviceKey: "controller",
+      scope: "application",
+      routes: [{
+        method: "GET",
+        path: "/items",
+        handler: "read",
+        permission: "items.read",
+        auth: "permission",
+        aspects: [aspect],
+        invoker: (controller) => {
+          if (!controller || typeof controller !== "object" || !("read" in controller) || typeof controller.read !== "function") {
+            throw new Error("Missing fixture controller");
+          }
+          return controller.read();
+        },
+      }],
+    }],
+    registerRoutes(register) {
+      register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/items");
+    },
+  };
+  const app = createModulePlugin(compiled, compiled.createServices({}, {}));
+  expect(await (await app.handle(new Request("http://localhost/items"))).text()).toBe("ok");
+  expect(seen).toEqual([expect.objectContaining({ permission: "items.read", auth: "permission" })]);
 });
 
 test("static registration keeps authorization outside command aspects and request cleanup", async () => {

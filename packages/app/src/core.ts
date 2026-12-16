@@ -11,7 +11,7 @@ export {
 export type {
   AspectSkipDeclaration,
   CanActivateFn, CommandOptions, ControllerOptions, InfraResourceOptions,
-  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteOptions, ScheduleOverlapPolicy,
+  EffectErrorMapping, EffectRetryPolicy, EffectRouteOptions, JobOptions, JobScheduleOptions, ModuleOptions, RouteAuth, RouteOptions, ScheduleOverlapPolicy,
 } from "./decorators";
 export { InjectionToken } from "./token";
 export type { InjectionTokenOptions } from "./token";
@@ -46,6 +46,19 @@ export type {
 export type { Scope } from "./scope";
 export type { Aspect, AspectContext, AspectNext } from "./aspect";
 export { defineOperationAspect, AspectExecutionError } from "./aspect";
+export {
+  RoutePermissionDeniedError,
+  createRoutePermissionAspect,
+  createRoutePermissionResolver,
+  permissionGrantSatisfies,
+  readRoutePermissionMetadata,
+} from "./route_permission";
+export type {
+  RoutePermissionAspectOptions,
+  RoutePermissionBindingLike,
+  RoutePermissionMetadata,
+  RoutePermissionResolution,
+} from "./route_permission";
 export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
 export {
   STANDARD_GOVERNANCE_ERRORS,

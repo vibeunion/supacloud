@@ -456,6 +456,11 @@ export const frontendRoutes = new Elysia({ prefix: "/v1/projects/:ref/frontend" 
         node_version: t.Optional(t.String()),
         health_check_path: t.Optional(t.String()),
         https_redirect: t.Optional(t.Boolean()),
+        response_headers: t.Optional(t.Record(t.String(), t.String())),
+        cache_rules: t.Optional(t.Array(t.Object({
+          path: t.String(),
+          cache_control: t.String(),
+        }))),
         env_vars: t.Optional(t.Record(t.String(), t.String())),
       }),
       detail: { tags: ["frontend"], summary: "Create a frontend deployment" },
@@ -485,6 +490,11 @@ export const frontendRoutes = new Elysia({ prefix: "/v1/projects/:ref/frontend" 
         node_version: t.Optional(t.String()),
         health_check_path: t.Optional(t.String()),
         https_redirect: t.Optional(t.Boolean()),
+        response_headers: t.Optional(t.Record(t.String(), t.String())),
+        cache_rules: t.Optional(t.Array(t.Object({
+          path: t.String(),
+          cache_control: t.String(),
+        }))),
         env_vars: t.Optional(t.Record(t.String(), t.String())),
       }),
       detail: { tags: ["frontend"], summary: "Update a frontend deployment" },
