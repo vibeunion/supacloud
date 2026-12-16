@@ -99,6 +99,9 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
                 requiredRelations: ["owner", "reviewer", "viewer"],
                 requiredRoles: ["example_admin", "technical_reviewer"],
                 grantableByRoles: ["example_admin", "intake_operator"],
+                grantableByRelations: ["owner"],
+                permissionCatalogVersion: "example-authz-v1.1",
+                permissionCatalogDigest: "a".repeat(64),
               },
             } as unknown as TRow,
           ],
@@ -146,6 +149,9 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
     expect(allowed.can("report:write")).toBe(false);
     expect(allowed.canAny(["report:write", "report:review"])).toBe(true);
     expect(allowed.canAll(["case:read", "report:review"])).toBe(true);
+    expect(allowed.explanation.grantableByRelations).toEqual(["owner"]);
+    expect(allowed.explanation.permissionCatalogVersion).toBe("example-authz-v1.1");
+    expect(allowed.explanation.permissionCatalogDigest).toBe("a".repeat(64));
 
     // 3. Cross-tenant / missing resource throws 404 AuthzResourceNotFoundError
     await expect(
@@ -204,7 +210,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
         locale: "zh-CN",
         roleLabels: {
           marketing: "市场人员",
-          example_engineer: "Example 专家",
+          example_engineer: "技术专家",
           technical_reviewer: "技术审核",
         },
       },
@@ -356,7 +362,7 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
       {
         command: { name: "case.assignOwner", permission: "case:assign_owner" },
         input: { body: { caseId: CASE_ID }, params: {}, query: {} },
-        request: new Request("https://app.example.local/commands/case.assignOwner"),
+        request: new Request("https://example.local/commands/case.assignOwner"),
         requestContext: { requestId: "req-cmd-001" },
         scope,
         services: {},

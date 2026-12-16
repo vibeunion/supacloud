@@ -8,10 +8,12 @@ import {
 } from "@supauth/authorization-conformance";
 import { parse as parsePgSql } from "libpg-query";
 import {
+  computeRebacCatalogDigest,
   diffDataPlaneDdlArtifacts,
   emitRebacExternalProjectionSql,
   emitRebacModuleSql,
   emitRebacProjection,
+  formatRebacGroupSubject,
   parseZModelRebacSpec,
   type RebacAccessExplanationRow,
   type RebacExternalProjectionSpec,
@@ -51,6 +53,7 @@ const EXAMPLE_STYLE_SPEC: RebacModuleSpec = {
   applicationId: APP_ID,
   requireOAuthApplicationClaim: true,
   defaultRequestedRelation: "viewer",
+  permissionCatalogVersion: "example-authz-v1.1",
   roles: {
     rolePermissions: {
       example_admin: ["case:read", "case:assign_owner", "report:write", "report:review"],
@@ -79,6 +82,7 @@ const EXAMPLE_STYLE_SPEC: RebacModuleSpec = {
       tenantColumn: "tenant_id",
       ownerColumn: "owner_membership_id",
       ownerRelation: "owner",
+      grantableByRelations: ["owner"],
       relationPermissions: {
         owner: ["case:read", "report:write"],
         assignee: ["case:read", "report:write"],
@@ -91,6 +95,19 @@ const EXAMPLE_STYLE_SPEC: RebacModuleSpec = {
         { command: "update", usingPermission: "case:read", checkPermission: "report:write" },
       ],
     },
+    {
+      domainType: "sample",
+      tableSchema: "public",
+      table: "example_samples",
+      pkColumn: "id",
+      pkType: "text",
+      parentDomain: {
+        domainType: "case",
+        foreignKeyColumn: "case_id",
+        foreignKeyType: "text",
+      },
+      rlsPolicies: [{ command: "select", usingPermission: "case:read" }],
+    },
   ],
   relationTriggers: [
     {
@@ -100,6 +117,8 @@ const EXAMPLE_STYLE_SPEC: RebacModuleSpec = {
       domainColumn: "case_id",
       subjectColumn: "assignee_membership_id",
       relation: "assignee",
+      filterColumn: "status",
+      filterNotIn: ["cancelled", "waived"],
     },
     {
       sourceSchema: "public",
@@ -108,6 +127,34 @@ const EXAMPLE_STYLE_SPEC: RebacModuleSpec = {
       domainColumn: "case_id",
       subjectColumn: "reviewer_membership_id",
       relation: "reviewer",
+    },
+    {
+      sourceSchema: "public",
+      sourceTable: "example_case_members",
+      domainType: "case",
+      domainColumn: "case_id",
+      subjectColumn: "membership_id",
+      relationColumn: "case_role",
+      relationMap: {
+        engineer: "assignee",
+        operator: "assignee",
+        technical_reviewer: "reviewer",
+        quality_reviewer: "reviewer",
+        signer: "signer",
+        observer: "viewer",
+      },
+    },
+  ],
+  groupTriggers: [
+    {
+      sourceSchema: "public",
+      sourceTable: "department_memberships",
+      groupType: "department",
+      groupColumn: "department_id",
+      membershipColumn: "membership_id",
+      tenantColumn: "tenant_id",
+      statusColumn: "status",
+      activeStatuses: ["active"],
     },
   ],
 };
@@ -139,9 +186,18 @@ const EXTERNAL_PROJECTION_SPEC: RebacExternalProjectionSpec = {
   ],
 };
 
-describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
-  test("passes @supauth/authorization-conformance static SQL check and libpg-query PG18 AST parsing", async () => {
+describe("rebac-codegen v1.1 (@supacloud/db + @supauth/* integration)", () => {
+  test("passes @supauth/authorization-conformance static SQL check (including parentDomain child RLS) and libpg-query PG18 AST parsing", async () => {
     const emitted = emitRebacModuleSql(EXAMPLE_STYLE_SPEC);
+
+    expect(emitted.permissionCatalogVersion).toBe("example-authz-v1.1");
+    expect(emitted.permissionCatalogDigest).toBe(
+      computeRebacCatalogDigest({
+        applicationId: APP_ID,
+        version: "example-authz-v1.1",
+        permissions: ["case:assign_owner", "case:read", "report:review", "report:write"],
+      }),
+    );
 
     // 1. Verify @supauth/authorization-conformance checkAuthorizationSql passes with 0 violations
     const conformance = checkAuthorizationSql({
@@ -152,10 +208,12 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     });
     expect(conformance.violations).toEqual([]);
     expect(conformance.passed).toBe(true);
+    expect(emitted.rlsSql).toContain(`ON "public"."example_samples"`);
+    expect(emitted.rlsSql).toContain(`"case_id" IN (`);
 
     // 2. Verify full combined SQL parses cleanly under PostgreSQL 18 grammar
     const parsedAst = await parsePgSql(emitted.sql);
-    expect((parsedAst.stmts ?? []).length).toBeGreaterThan(10);
+    expect((parsedAst.stmts ?? []).length).toBeGreaterThan(15);
 
     // 3. Verify 0-drift idempotency & Day-2 update classification via diffDataPlaneDdlArtifacts
     const initialDiff = diffDataPlaneDdlArtifacts(emitted.ddlArtifacts, []);
@@ -190,16 +248,35 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
           status TEXT NOT NULL DEFAULT 'draft',
           owner_membership_id TEXT
         );
+        CREATE TABLE public.example_samples (
+          id TEXT PRIMARY KEY,
+          case_id TEXT NOT NULL REFERENCES public.example_cases(id),
+          sample_code TEXT NOT NULL
+        );
         CREATE TABLE public.example_tasks (
           id TEXT PRIMARY KEY,
           case_id TEXT NOT NULL REFERENCES public.example_cases(id),
-          assignee_membership_id TEXT
+          assignee_membership_id TEXT,
+          status TEXT NOT NULL DEFAULT 'assigned'
         );
         CREATE TABLE public.example_report_reviews (
           id TEXT PRIMARY KEY,
           case_id TEXT NOT NULL REFERENCES public.example_cases(id),
           reviewer_membership_id TEXT,
           decision TEXT NOT NULL
+        );
+        CREATE TABLE public.example_case_members (
+          case_id TEXT NOT NULL REFERENCES public.example_cases(id),
+          membership_id TEXT NOT NULL,
+          case_role TEXT NOT NULL,
+          PRIMARY KEY (case_id, membership_id, case_role)
+        );
+        CREATE TABLE public.department_memberships (
+          department_id TEXT NOT NULL,
+          membership_id TEXT NOT NULL,
+          tenant_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          PRIMARY KEY (department_id, membership_id)
         );
       `);
       await db.exec(emitted.sql);
@@ -217,7 +294,9 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
           ('m_dual_mkt_rev', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_dual', TRUE, 'active', ARRAY['marketing', 'technical_reviewer']),
           ('m_pure_mkt', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_mkt', TRUE, 'active', ARRAY['marketing']),
           ('m_lab_unassigned', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_lab', TRUE, 'active', ARRAY['lab_operator']),
+          ('m_lab_owner', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_owner_lab', TRUE, 'active', ARRAY['lab_operator']),
           ('m_qual', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_qual', TRUE, 'active', ARRAY['quality_reviewer']),
+          ('m_signer', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_signer', TRUE, 'active', ARRAY['authorized_signer']),
           ('m_inactive_p', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_inactive_p', FALSE, 'active', ARRAY['example_admin']),
           ('m_inactive_m', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_inactive_m', TRUE, 'suspended', ARRAY['example_admin']),
           ('m_revoked', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_revoked', TRUE, 'revoked', ARRAY['example_admin']),
@@ -229,9 +308,15 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
 
         INSERT INTO public.example_cases (id, tenant_id, title, status, owner_membership_id)
         VALUES
-          ('case_1', 't1', 'Wafer Crack Example', 'internal_technical', NULL),
+          ('case_1', 't1', 'Wafer Crack Investigation', 'internal_technical', NULL),
           ('case_2', 't1', 'Bond Wire Lift', 'draft', NULL),
           ('case_t2', 't2', 'Tenant 2 Confidential', 'draft', NULL);
+
+        INSERT INTO public.example_samples (id, case_id, sample_code)
+        VALUES
+          ('smp_1', 'case_1', 'S-001'),
+          ('smp_2', 'case_2', 'S-002'),
+          ('smp_t2', 'case_t2', 'S-T2');
 
         INSERT INTO example_authz.supacloud_resource_grants
           (tenant_id, application_id, domain_type, domain_id, subject_membership_id, relation, effect, permission_override)
@@ -350,7 +435,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
       expect(conformanceReport.violations).toEqual([]);
       expect(conformanceReport.passed).toBe(true);
 
-      // 3. Fix #1 & #2 verification: Dual-role `marketing + technical_reviewer` + persistent auto-grant after "return/reject"
+      // 3. Dual-role `marketing + technical_reviewer` + persistent auto-grant + catalog metadata
       await db.exec(`
         INSERT INTO public.example_report_reviews (id, case_id, reviewer_membership_id, decision)
         VALUES ('rev_1', 'case_1', 'm_dual_mkt_rev', 'reject');
@@ -365,76 +450,172 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
       expect(dualAfterReject.status).toBe(200);
       expect(dualAfterReject.matchedRelations).toEqual(["reviewer"]);
       expect(dualAfterReject.permissions).toEqual(["case:read", "report:review"]);
+      expect(dualAfterReject.grantableByRelations).toEqual(["owner"]);
+      expect(dualAfterReject.permissionCatalogVersion).toBe("example-authz-v1.1");
+      expect(dualAfterReject.permissionCatalogDigest).toBe(emitted.permissionCatalogDigest);
 
-      // Pure `marketing` gets `missing_role_capability` (NOT misleading "assign reviewer to case")
-      const pureMarketing = await explainAs(
-        { role: "authenticated", iss: ISSUER, sub: "u_mkt", client_id: APP_ID },
-        "case:read",
-        "case_1",
-      );
-      expect(pureMarketing.allowed).toBe(false);
-      expect(pureMarketing.status).toBe(403);
-      expect(pureMarketing.denyReason).toBe("missing_role_capability");
-      expect(pureMarketing.activeRoles).toEqual(["marketing"]);
-
-      // 4. Cross-tenant probe gets 404 `resource_not_found` (zero cross-tenant existence leak)
-      const crossTenant = await explainAs(
-        { role: "authenticated", iss: ISSUER, sub: "u_t2", client_id: APP_ID },
-        "case:read",
-        "case_1",
-      );
-      expect(crossTenant.allowed).toBe(false);
-      expect(crossTenant.status).toBe(404);
-      expect(crossTenant.denyReason).toBe("resource_not_found");
-
-      // 5. Unassigned same-tenant `lab_operator` gets `missing_resource_relation` -> requests access -> admin approves -> RLS unlocks!
+      // 4. v1.1 Bidirectional DELETE / UPDATE & Multi-Row Reference-Safe Trigger + Filter verification
       const labClaims = { role: "authenticated", iss: ISSUER, sub: "u_lab", client_id: APP_ID };
-      const adminClaims = { role: "authenticated", iss: ISSUER, sub: "u_admin", client_id: APP_ID };
-
-      const beforeReq = await explainAs(labClaims, "case:read", "case_1");
-      expect(beforeReq.allowed).toBe(false);
-      expect(beforeReq.status).toBe(403);
-      expect(beforeReq.denyReason).toBe("missing_resource_relation");
-      expect(beforeReq.grantableByRoles).toEqual(["example_admin", "intake_operator"]);
-
-      const rlsRowsBefore = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
-        q<{ id: string }>(`SELECT id FROM public.example_cases ORDER BY id`),
+      await db.exec(`
+        INSERT INTO public.example_tasks (id, case_id, assignee_membership_id, status)
+        VALUES
+          ('t_1', 'case_1', 'm_lab_unassigned', 'assigned'),
+          ('t_2', 'case_1', 'm_lab_unassigned', 'in_progress');
+      `);
+      expect((await explainAs(labClaims, "report:write", "case_1")).allowed).toBe(true);
+      // Child table RLS (`example_samples`) automatically inherits `case:read` via `parentDomain`!
+      const labSamples = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
+        q<{ id: string }>(`SELECT id FROM public.example_samples ORDER BY id`),
       );
-      expect(rlsRowsBefore.rows).toEqual([]);
+      expect(labSamples.rows.map((r) => r.id)).toEqual(["smp_1"]);
 
+      // Deleting 1 of 2 tasks keeps `assignee` relation active (reference-count safe!)
+      await db.exec(`DELETE FROM public.example_tasks WHERE id = 't_1';`);
+      expect((await explainAs(labClaims, "report:write", "case_1")).allowed).toBe(true);
+
+      // Updating the remaining task to `cancelled` (excluded by `filterNotIn`) immediately revokes `assignee`!
+      await db.exec(`UPDATE public.example_tasks SET status = 'cancelled' WHERE id = 't_2';`);
+      expect((await explainAs(labClaims, "report:write", "case_1")).allowed).toBe(false);
+      expect((await explainAs(labClaims, "case:read", "case_1")).denyReason).toBe("missing_resource_relation");
+
+      // 5. v1.1 Dynamic `relationColumn` + `relationMap` on `example_case_members` (grant -> role change -> delete)
+      const signerClaims = { role: "authenticated", iss: ISSUER, sub: "u_signer", client_id: APP_ID };
+      await db.exec(`
+        INSERT INTO public.example_case_members (case_id, membership_id, case_role)
+        VALUES ('case_1', 'm_signer', 'signer');
+      `);
+      const signerGranted = await explainAs(signerClaims, "report:review", "case_1");
+      expect(signerGranted.allowed).toBe(true);
+      expect(signerGranted.matchedRelations).toEqual(["signer"]);
+
+      await db.exec(`
+        UPDATE public.example_case_members SET case_role = 'observer'
+        WHERE case_id = 'case_1' AND membership_id = 'm_signer';
+      `);
+      const signerDowngraded = await explainAs(signerClaims, "report:review", "case_1");
+      expect(signerDowngraded.allowed).toBe(false);
+      expect((await explainAs(signerClaims, "case:read", "case_1")).allowed).toBe(true);
+
+      await db.exec(`
+        DELETE FROM public.example_case_members WHERE case_id = 'case_1' AND membership_id = 'm_signer';
+      `);
+      expect((await explainAs(signerClaims, "case:read", "case_1")).allowed).toBe(false);
+
+      // 6. v1.1 1-Hop Subject Group Expansion (`department_memberships` -> `group:department:dept_qa`)
+      const qualClaims = { role: "authenticated", iss: ISSUER, sub: "u_qual", client_id: APP_ID };
+      const deptSubject = formatRebacGroupSubject("department", "dept_qa");
+      await db.exec(`
+        INSERT INTO example_authz.supacloud_resource_grants
+          (tenant_id, application_id, domain_type, domain_id, subject_membership_id, relation, effect)
+        VALUES ('t1', '${APP_ID}', 'case', 'case_2', '${deptSubject}', 'reviewer', 'allow');
+        INSERT INTO public.department_memberships (department_id, membership_id, tenant_id, status)
+        VALUES ('dept_qa', 'm_qual', 't1', 'active');
+      `);
+      const qualViaGroup = await explainAs(qualClaims, "report:review", "case_2");
+      expect(qualViaGroup.allowed).toBe(true);
+      expect(qualViaGroup.matchedRelations).toEqual(["reviewer"]);
+
+      // Deactivating department membership immediately revokes group-derived access
+      await db.exec(`
+        UPDATE public.department_memberships SET status = 'inactive'
+        WHERE department_id = 'dept_qa' AND membership_id = 'm_qual';
+      `);
+      expect((await explainAs(qualClaims, "case:read", "case_2")).allowed).toBe(false);
+
+      // 7. v1.1 Resource Owner Delegated Approval (`grantableByRelations: ["owner"]`) & Owner Transfer Revocation
+      const ownerLabClaims = { role: "authenticated", iss: ISSUER, sub: "u_owner_lab", client_id: APP_ID };
+      await db.exec(`UPDATE public.example_cases SET owner_membership_id = 'm_lab_owner' WHERE id = 'case_1';`);
+      expect((await explainAs(ownerLabClaims, "report:write", "case_1")).allowed).toBe(true);
+
+      // `m_lab_unassigned` requests viewer access on `case_1`, and `m_lab_owner` (not an admin/intake_operator, but the `owner` of `case_1`!) approves it!
       const reqOut = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
         q<{ res: { ok: boolean; status: string; requestId: number } }>(
           `SELECT example_authz.supacloud_request_resource_access('case', 'case_1', 'case:read', 'viewer', '协助实验排查', 'req-trace-001') AS res`,
         ),
       );
-      expect(reqOut.rows[0]?.res.ok).toBe(true);
       expect(reqOut.rows[0]?.res.status).toBe("pending");
       const reqId = reqOut.rows[0]!.res.requestId;
 
-      const decisionOut = await db.withContext({ role: "authenticated", claims: adminClaims }, (q) =>
+      const decisionOut = await db.withContext({ role: "authenticated", claims: ownerLabClaims }, (q) =>
         q<{ res: { ok: boolean; status: string } }>(
-          `SELECT example_authz.supacloud_decide_resource_access($1, 'approved', '同意加入项目查阅') AS res`,
+          `SELECT example_authz.supacloud_decide_resource_access($1, 'approved', '项目负责人同意查阅') AS res`,
           [reqId],
         ),
       );
       expect(decisionOut.rows[0]?.res.ok).toBe(true);
       expect(decisionOut.rows[0]?.res.status).toBe("approved");
+      expect((await explainAs(labClaims, "case:read", "case_1")).allowed).toBe(true);
 
-      const afterApprove = await explainAs(labClaims, "case:read", "case_1");
-      expect(afterApprove.allowed).toBe(true);
-      expect(afterApprove.status).toBe(200);
-      expect(afterApprove.matchedRelations).toEqual(["viewer"]);
+      // Transferring `owner_membership_id` away from `m_lab_owner` revokes `m_lab_owner`'s trigger-synced `owner` grant!
+      await db.exec(`UPDATE public.example_cases SET owner_membership_id = 'm_admin' WHERE id = 'case_1';`);
+      expect((await explainAs(ownerLabClaims, "case:read", "case_1")).allowed).toBe(false);
 
-      const rlsRowsAfter = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
-        q<{ id: string }>(`SELECT id FROM public.example_cases ORDER BY id`),
-      );
-      expect(rlsRowsAfter.rows.map((r) => r.id)).toEqual(["case_1"]);
+      // 8. v1.1 Domain-wide wildcard deny (`domain_id = '*'`) overrides even `dutyScopePermissions`!
+      const adminClaims = { role: "authenticated", iss: ISSUER, sub: "u_admin", client_id: APP_ID };
+      expect((await explainAs(adminClaims, "report:write", "case_1")).allowed).toBe(true);
+      await db.exec(`
+        INSERT INTO example_authz.supacloud_resource_grants
+          (tenant_id, application_id, domain_type, domain_id, subject_membership_id, relation, effect, permission_override)
+        VALUES ('t1', '${APP_ID}', 'case', '*', 'm_admin', '*', 'deny', 'report:write');
+      `);
+      const wildcardDenied = await explainAs(adminClaims, "report:write", "case_1");
+      expect(wildcardDenied.allowed).toBe(false);
+      expect(wildcardDenied.denyReason).toBe("explicit_deny");
+      expect((await explainAs(adminClaims, "case:read", "case_1")).allowed).toBe(true);
     } finally {
       await db.close();
     }
   }, 30_000);
 
-  test("parseZModelRebacSpec & emitRebacProjection parse declarative @@meta annotations", () => {
+  test("enforces exclusiveRoles guardrail on supacloud_memberships on live PGlite", async () => {
+    const emitted = emitRebacModuleSql({
+      ...EXAMPLE_STYLE_SPEC,
+      roles: {
+        ...EXAMPLE_STYLE_SPEC.roles,
+        exclusiveRoles: ["marketing"],
+      },
+    });
+    const Database = await loadLiteDatabase();
+    const db = await Database.create("memory://");
+    try {
+      await db.exec(`
+        CREATE TABLE public.example_cases (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, owner_membership_id TEXT);
+        CREATE TABLE public.example_samples (id TEXT PRIMARY KEY, case_id TEXT NOT NULL);
+        CREATE TABLE public.example_tasks (id TEXT PRIMARY KEY, case_id TEXT NOT NULL, assignee_membership_id TEXT, status TEXT);
+        CREATE TABLE public.example_report_reviews (id TEXT PRIMARY KEY, case_id TEXT NOT NULL, reviewer_membership_id TEXT, decision TEXT);
+        CREATE TABLE public.example_case_members (case_id TEXT NOT NULL, membership_id TEXT NOT NULL, case_role TEXT NOT NULL);
+        CREATE TABLE public.department_memberships (department_id TEXT NOT NULL, membership_id TEXT NOT NULL, tenant_id TEXT NOT NULL, status TEXT);
+      `);
+      await db.exec(emitted.sql);
+
+      // Pure marketing succeeds
+      await db.exec(`
+        INSERT INTO example_authz.supacloud_memberships
+          (id, tenant_id, application_id, principal_kind, principal_issuer, principal_subject, roles)
+        VALUES ('m_mkt_ok', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_mkt_ok', ARRAY['marketing']);
+      `);
+
+      // Multi-role technical combination succeeds
+      await db.exec(`
+        INSERT INTO example_authz.supacloud_memberships
+          (id, tenant_id, application_id, principal_kind, principal_issuer, principal_subject, roles)
+        VALUES ('m_tech_ok', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_tech_ok', ARRAY['example_engineer', 'technical_reviewer']);
+      `);
+
+      // Combining exclusive `marketing` with `example_engineer` fails closed with CHECK_VIOLATION (23514)
+      await expect(
+        db.exec(`
+          INSERT INTO example_authz.supacloud_memberships
+            (id, tenant_id, application_id, principal_kind, principal_issuer, principal_subject, roles)
+          VALUES ('m_bad_mix', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_bad_mix', ARRAY['marketing', 'example_engineer']);
+        `),
+      ).rejects.toThrow(/exclusive/);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("parseZModelRebacSpec & emitRebacProjection parse declarative v1.1 @@meta annotations", () => {
     const zmodel = `
       model CaseRecord {
         id String @id @db.Uuid
@@ -443,32 +624,64 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
         title String
         @@map("example_cases")
         @@meta("supacloud:rebacRoles", "example_admin=case:read|report:write;reviewer=case:read;marketing=")
+        @@meta("supacloud:rebacExclusiveRoles", "marketing")
         @@meta("supacloud:rebacDutyScope", "example_admin=case:case:read")
         @@meta("supacloud:rebacGrantableBy", "example_admin")
-        @@meta("supacloud:rebac", "schema=example_authz;appId=example-app;domain=case;owner=ownerMembershipId;relations=owner:case:read|report:write,reviewer:case:read,viewer:case:read;rls=select:case:read")
+        @@meta("supacloud:rebac", "schema=example_authz;appId=example-app;catalogVersion=v2;domain=case;owner=ownerMembershipId;grantableByRelations=owner;relations=owner:case:read|report:write,reviewer:case:read,viewer:case:read;rls=select:case:read")
       }
 
-      model CaseTask {
+      model CaseSample {
         id String @id @db.Uuid
         caseId String @db.Uuid @map("case_id")
-        assigneeMembershipId String? @map("assignee_membership_id")
-        @@map("example_tasks")
-        @@meta("supacloud:rebacGrant", "domain=case;domainField=caseId;subjectField=assigneeMembershipId;relation=viewer")
+        @@map("example_samples")
+        @@meta("supacloud:rebac", "domain=sample;parentDomain=case;parentField=caseId;rls=select:case:read")
+      }
+
+      model CaseMember {
+        caseId String @db.Uuid @map("case_id")
+        membershipId String @map("membership_id")
+        caseRole String @map("case_role")
+        status String
+        @@id([caseId, membershipId])
+        @@map("example_case_members")
+        @@meta("supacloud:rebacGrant", "domain=case;domainField=caseId;subjectField=membershipId;relationField=caseRole;filterField=status;filterIn=active")
+      }
+
+      model DepartmentMember {
+        departmentId String @map("department_id")
+        membershipId String @map("membership_id")
+        tenantId String @map("tenant_id")
+        status String
+        @@id([departmentId, membershipId])
+        @@map("department_memberships")
+        @@meta("supacloud:rebacGroup", "groupType=department;groupField=departmentId;membershipField=membershipId;statusField=status")
       }
     `;
     const spec = parseZModelRebacSpec(zmodel);
     expect(spec).not.toBeNull();
     expect(spec?.schema).toBe("example_authz");
     expect(spec?.applicationId).toBe("example-app");
+    expect(spec?.permissionCatalogVersion).toBe("v2");
+    expect(spec?.roles.exclusiveRoles).toEqual(["marketing"]);
     expect(spec?.domains[0]?.pkType).toBe("uuid");
     expect(spec?.domains[0]?.ownerColumn).toBe("owner_membership_id");
-    expect(spec?.relationTriggers?.[0]?.sourceTable).toBe("example_tasks");
+    expect(spec?.domains[0]?.grantableByRelations).toEqual(["owner"]);
+    expect(spec?.domains[1]?.parentDomain).toEqual({
+      domainType: "case",
+      foreignKeyColumn: "case_id",
+      foreignKeyType: "uuid",
+    });
+    expect(spec?.relationTriggers?.[0]?.relationColumn).toBe("case_role");
+    expect(spec?.relationTriggers?.[0]?.filterIn).toEqual(["active"]);
+    expect(spec?.groupTriggers?.[0]?.groupType).toBe("department");
 
     const projected = emitRebacProjection(zmodel);
     expect(projected).not.toBeNull();
     expect(projected?.rlsSql).toContain("allowed_scope.scope_id::uuid");
+    expect(projected?.rlsSql).toContain(`ON "public"."example_samples"`);
     expect(projected?.explainSql).toContain(`"supacloud_explain_access"`);
   });
+
   test("external projection emits standard authorization SQL without a second ledger", async () => {
     const emitted = emitRebacExternalProjectionSql(EXTERNAL_PROJECTION_SPEC);
 

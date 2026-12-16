@@ -76,7 +76,7 @@
     {
       "name": "AuthzAccessExplanation",
       "kind": "type",
-      "signature": "export interface AuthzAccessExplanation {\n    readonly allowed: boolean;\n    readonly status: 200 | 401 | 403 | 404;\n    readonly denyReason: AuthzDenyReason;\n    readonly permission: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly resourceExistsInTenant: boolean;\n    readonly permissions: readonly string[];\n    readonly capabilities: Readonly<Record<string, boolean>>;\n    readonly activeRoles: readonly string[];\n    readonly matchedRelations: readonly string[];\n    readonly requiredRelations: readonly string[];\n    readonly requiredRoles: readonly string[];\n    readonly grantableByRoles: readonly string[];\n    readonly requestId?: string;\n}"
+      "signature": "export interface AuthzAccessExplanation {\n    readonly allowed: boolean;\n    readonly status: 200 | 401 | 403 | 404;\n    readonly denyReason: AuthzDenyReason;\n    readonly permission: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly resourceExistsInTenant: boolean;\n    readonly permissions: readonly string[];\n    readonly capabilities: Readonly<Record<string, boolean>>;\n    readonly activeRoles: readonly string[];\n    readonly matchedRelations: readonly string[];\n    readonly requiredRelations: readonly string[];\n    readonly requiredRoles: readonly string[];\n    readonly grantableByRoles: readonly string[];\n    readonly grantableByRelations?: readonly string[];\n    readonly permissionCatalogVersion?: string;\n    readonly permissionCatalogDigest?: string;\n    readonly requestId?: string;\n}"
     },
     {
       "name": "AuthzAuthenticationRequiredError",
