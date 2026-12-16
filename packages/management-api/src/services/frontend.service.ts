@@ -579,6 +579,12 @@ export class FrontendService {
         ...normalizedUpdates,
         updated_at: new Date().toISOString(),
       };
+      if (updated.response_headers !== undefined && Object.keys(updated.response_headers).length === 0) {
+        delete updated.response_headers;
+      }
+      if (updated.cache_rules !== undefined && updated.cache_rules.length === 0) {
+        delete updated.cache_rules;
+      }
       const hostsChanged = deployment.domain !== updated.domain
         || JSON.stringify(deployment.custom_domains) !== JSON.stringify(updated.custom_domains);
       const redirectChanged = (deployment.https_redirect !== false) !== (updated.https_redirect !== false);

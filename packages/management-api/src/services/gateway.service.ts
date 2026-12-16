@@ -1566,6 +1566,10 @@ export class CaddyGatewayProvider implements GatewayProvider {
                     handler: "subroute",
                     routes: [
                         ...(route.releaseId ? [this.makeStaticReleasePointerRoute(route.releaseId)] : []),
+                        ...(route.cacheRules ?? []).map((rule) => ({
+                            match: [{ path: [rule.path] }],
+                            handle: [this.makeStaticCacheHeaders(rule.cacheControl)],
+                        })),
                         this.makeStaticImageVariantRoute(route.root, "image/avif", ".avif", assetCache, assetCacheControl),
                         this.makeStaticImageVariantRoute(route.root, "image/webp", ".webp", assetCache, assetCacheControl),
                         this.makeStaticAssetRoute(route.root, assetCacheControl, assetCache),
@@ -1574,10 +1578,6 @@ export class CaddyGatewayProvider implements GatewayProvider {
                             match: [{ path: ["/", "*.html"] }],
                             handle: [this.makeStaticCacheHeaders("no-cache")],
                         },
-                        ...(route.cacheRules ?? []).map((rule) => ({
-                            match: [{ path: [rule.path] }],
-                            handle: [this.makeStaticCacheHeaders(rule.cacheControl)],
-                        })),
                         this.makeStaticTryFilesRoute(route.root),
                         this.makeStaticSpaFallbackRoute(route.root),
                         {
