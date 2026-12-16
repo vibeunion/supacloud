@@ -17,7 +17,7 @@
   "packages/delivery": "0.32.0",
   "packages/compiler": "0.79.0",
   "packages/elysia": "0.51.0",
-  "packages/db": "0.34.0",
+  "packages/db": "0.35.0",
   "packages/testing": "0.12.1",
   "packages/db-zenstack": "0.5.2",
   "packages/model-tooling": "0.1.4"

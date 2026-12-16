@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.0](https://github.com/vibeunion/supacloud/compare/db-v0.34.0...db-v0.35.0) (2026-12-16)
+
+
+### Features
+
+* **db:** support external-projection ReBAC adoption ([#3172](https://github.com/vibeunion/supacloud/issues/3172)) ([25ecc08](https://github.com/vibeunion/supacloud/commit/25ecc08243f5b833cf32397ea3ba5485621c4783))
+
 ## [0.34.0](https://github.com/vibeunion/supacloud/compare/db-v0.33.1...db-v0.34.0) (2026-12-16)
 
 
