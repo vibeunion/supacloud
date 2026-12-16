@@ -5,8 +5,8 @@ import {
   type GuardDecision,
 } from './index.js';
 
-// These facts must come from the FA server, not from browser-supplied permissions.
-export interface FaFacts {
+// These facts must come from the Example server, not from browser-supplied permissions.
+export interface ExampleFacts {
   readonly actor: {
     readonly kind: 'human' | 'system';
     readonly id: string;
@@ -30,7 +30,7 @@ export interface FaFacts {
 const decision = (allowed: boolean, reason: string): GuardDecision =>
   allowed ? { allowed: true } : { allowed: false, reason };
 
-function boundGuards<Context extends FaFacts>(
+function boundGuards<Context extends ExampleFacts>(
   guards: Readonly<Record<string, (facts: Context) => GuardDecision>>,
 ): Readonly<Record<string, ApprovalGuard<Context>>> {
   return Object.fromEntries(Object.entries(guards).map(([key, guard]) => [
@@ -38,38 +38,38 @@ function boundGuards<Context extends FaFacts>(
     (facts: Context, scope: Parameters<ApprovalGuard<Context>>[1]): GuardDecision =>
       facts.tenantId !== scope.snapshot.tenantId || facts.entityId !== scope.snapshot.entityId
         || facts.rowVersion !== scope.snapshot.rowVersion || facts.actor.id !== scope.actorId
-        ? decision(false, 'FA_FACTS_SCOPE_MISMATCH')
+        ? decision(false, 'EXAMPLE_FACTS_SCOPE_MISMATCH')
         : guard(facts),
   ]));
 }
 
-function common(facts: FaFacts, event: string): GuardDecision {
+function common(facts: ExampleFacts, event: string): GuardDecision {
   const { actor, authorization } = facts;
   if (actor.active !== true || !actor.id.trim() || !facts.entityId.trim()
     || !facts.tenantId.trim() || actor.tenantId !== facts.tenantId
     || authorization.actorId !== actor.id || authorization.tenantId !== facts.tenantId
     || authorization.entityId !== facts.entityId || authorization.event !== event
     || authorization.allowed !== true) {
-    return decision(false, 'FA_AUTHORIZATION_REQUIRED');
+    return decision(false, 'EXAMPLE_AUTHORIZATION_REQUIRED');
   }
-  return decision(facts.snapshotMatches === true, 'FA_SUBMISSION_SNAPSHOT_CHANGED');
+  return decision(facts.snapshotMatches === true, 'EXAMPLE_SUBMISSION_SNAPSHOT_CHANGED');
 }
 
-function human(facts: FaFacts, event: string): GuardDecision {
+function human(facts: ExampleFacts, event: string): GuardDecision {
   const base = common(facts, event);
-  return base.allowed ? decision(facts.actor.kind === 'human', 'FA_HUMAN_REQUIRED') : base;
+  return base.allowed ? decision(facts.actor.kind === 'human', 'EXAMPLE_HUMAN_REQUIRED') : base;
 }
 
 export type IntakeState = 'draft' | 'submitted' | 'pending_approval' | 'confirmed';
 export type IntakeEvent = 'submit' | 'approve_manual' | 'approve_automatic' | 'reject';
-export interface IntakeFacts extends FaFacts {
+export interface IntakeFacts extends ExampleFacts {
   readonly policyMode: 'manual' | 'automatic';
   readonly frozenPolicyVersion: number;
   readonly authorizedPolicyVersion: number;
 }
 
 export const intakeDefinition = {
-  key: 'fa.intake-approval',
+  key: 'example.intake-approval',
   version: '1',
   initial: 'draft',
   states: ['draft', 'submitted', 'pending_approval', 'confirmed'],
@@ -83,10 +83,10 @@ export const intakeDefinition = {
   ],
 } as const satisfies ApprovalDefinition<IntakeState, IntakeEvent>;
 
-export function createFaIntakeModel() {
+export function createExampleIntakeModel() {
   function manual(facts: IntakeFacts, event: IntakeEvent): GuardDecision {
     const base = human(facts, event);
-    return base.allowed ? decision(facts.actor.roles.includes('fa_admin'), 'FA_ADMIN_REQUIRED') : base;
+    return base.allowed ? decision(facts.actor.roles.includes('example_admin'), 'EXAMPLE_ADMIN_REQUIRED') : base;
   }
   return createApprovalModel<IntakeState, IntakeEvent, IntakeFacts>(intakeDefinition, boundGuards<IntakeFacts>({
     submit: facts => human(facts, 'submit'),
@@ -99,7 +99,7 @@ export function createFaIntakeModel() {
         facts.actor.kind === 'system' && facts.policyMode === 'automatic'
         && Number.isSafeInteger(facts.frozenPolicyVersion) && facts.frozenPolicyVersion >= 0
         && facts.frozenPolicyVersion === facts.authorizedPolicyVersion,
-        'FA_AUTOMATIC_POLICY_REQUIRED',
+        'EXAMPLE_AUTOMATIC_POLICY_REQUIRED',
       );
     },
   }));
@@ -108,7 +108,7 @@ export function createFaIntakeModel() {
 export type ReportState = 'drafting' | 'internal_technical' | 'internal_quality' | 'signing' | 'signed';
 export type ReportEvent = 'submit' | 'technical_approve' | 'technical_reject'
   | 'quality_approve' | 'quality_reject' | 'sign';
-export interface ReportFacts extends FaFacts {
+export interface ReportFacts extends ExampleFacts {
   readonly contributors: readonly string[];
   readonly latestTechnical: {
     readonly decision: 'approve' | 'reject';
@@ -125,7 +125,7 @@ export interface ReportFacts extends FaFacts {
 }
 
 export const reportDefinition = {
-  key: 'fa.formal-report-review',
+  key: 'example.formal-report-review',
   version: '1',
   initial: 'drafting',
   states: ['drafting', 'internal_technical', 'internal_quality', 'signing', 'signed'],
@@ -141,28 +141,28 @@ export const reportDefinition = {
   ],
 } as const satisfies ApprovalDefinition<ReportState, ReportEvent>;
 
-export function createFaReportModel() {
+export function createExampleReportModel() {
   function reviewer(facts: ReportFacts, event: ReportEvent, quality: boolean): GuardDecision {
     const base = human(facts, event);
     if (!base.allowed) return base;
-    // Role exceptions and project assignment remain in the authoritative FA authorization projection.
-    if (facts.contributors.includes(facts.actor.id) && !facts.actor.roles.includes('fa_admin')) {
-      return decision(false, 'FA_AUTHOR_CANNOT_REVIEW');
+    // Role exceptions and project assignment remain in the authoritative Example authorization projection.
+    if (facts.contributors.includes(facts.actor.id) && !facts.actor.roles.includes('example_admin')) {
+      return decision(false, 'EXAMPLE_AUTHOR_CANNOT_REVIEW');
     }
     if (quality && (facts.latestTechnical?.decision !== 'approve'
       || facts.latestTechnical.reviewerId === facts.actor.id
       || facts.approvedTechnicalReviewerIds.includes(facts.actor.id))) {
-      return decision(false, 'FA_TECHNICAL_QUALITY_SEPARATION_REQUIRED');
+      return decision(false, 'EXAMPLE_TECHNICAL_QUALITY_SEPARATION_REQUIRED');
     }
     if (event.endsWith('_reject') && !facts.rejectionReason.trim()) {
-      return decision(false, 'FA_REJECTION_REASON_REQUIRED');
+      return decision(false, 'EXAMPLE_REJECTION_REASON_REQUIRED');
     }
     return { allowed: true };
   }
   function submit(facts: ReportFacts, retainTechnical: boolean): GuardDecision {
     const base = human(facts, 'submit');
     return base.allowed
-      ? decision((facts.latestTechnical?.decision === 'approve') === retainTechnical, 'FA_REVIEW_ROUTE_NOT_SELECTED')
+      ? decision((facts.latestTechnical?.decision === 'approve') === retainTechnical, 'EXAMPLE_REVIEW_ROUTE_NOT_SELECTED')
       : base;
   }
   return createApprovalModel<ReportState, ReportEvent, ReportFacts>(reportDefinition, boundGuards<ReportFacts>({
@@ -185,7 +185,7 @@ export function createFaReportModel() {
         && quality.reviewerId !== facts.latestTechnical.reviewerId
         && Number.isSafeInteger(facts.reviewRound) && facts.reviewRound > 0
         && quality.round === facts.reviewRound,
-        'FA_AUTHORIZED_SIGNER_REQUIRED',
+        'EXAMPLE_AUTHORIZED_SIGNER_REQUIRED',
       );
     },
   }));

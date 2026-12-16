@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dir, "..");
-const source = resolve(process.argv[2] ?? join(repo, "../xigu-fa"));
-const root = await mkdtemp(join(tmpdir(), "supacloud-fa-consumer-"));
-const project = join(root, "fa");
+const source = resolve(process.argv[2] ?? join(repo, "../example-app"));
+const root = await mkdtemp(join(tmpdir(), "supacloud-example-consumer-"));
+const project = join(root, "example");
 // Do not inherit database/auth/deployment credentials or load the consumer's .env.
 const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG"].flatMap((key) =>
   process.env[key] ? [[key, process.env[key]!]] : []));
@@ -66,18 +66,18 @@ try {
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
   await run(bun("install", "--ignore-scripts"));
   // Source migration, never generated-code rewriting. A stale migration fails closed.
-  await run(["git", "apply", "--recount", "--unidiff-zero", join(repo, "scripts/fixtures/fa-candidate.patch")]);
-  await copyFile(join(repo, "scripts/fixtures/fa-candidate-test.fixture"), join(project, "tests/supacloud-candidate.test.ts"));
-  assert.ok(!(await readFile(join(project, "scripts/fa-app-framework-compile.ts"), "utf8")).includes("postProcessGeneratedArtifacts"));
-  console.log("FA consumer: installed candidate packages and migrated DELETE to the POST command protocol");
-  console.log(await run(bun("scripts/fa-app-framework-compile.ts", "--force")));
-  console.log(await run(bun("scripts/fa-app-framework-compile.ts", "--check", "--force")));
+  await run(["git", "apply", "--recount", "--unidiff-zero", join(repo, "scripts/fixtures/example-candidate.patch")]);
+  await copyFile(join(repo, "scripts/fixtures/example-candidate-test.fixture"), join(project, "tests/supacloud-candidate.test.ts"));
+  assert.ok(!(await readFile(join(project, "scripts/example-app-framework-compile.ts"), "utf8")).includes("postProcessGeneratedArtifacts"));
+  console.log("Example consumer: installed candidate packages and migrated DELETE to the POST command protocol");
+  console.log(await run(bun("scripts/example-app-framework-compile.ts", "--force")));
+  console.log(await run(bun("scripts/example-app-framework-compile.ts", "--check", "--force")));
   // These tests use local fakes. No SSH, remote database, production login or deployment.
   const testOutput = await run(bun("test",
-    "supacloud/fa/app/features/config/config.test.ts",
-    "tests/fa-app-framework-compile.test.ts",
-    "tests/fa-command-contract.test.ts",
-    "tests/fa-high-risk-command-contracts.test.ts",
+    "supacloud/example/app/features/config/config.test.ts",
+    "tests/example-app-framework-compile.test.ts",
+    "tests/example-command-contract.test.ts",
+    "tests/example-high-risk-command-contracts.test.ts",
     "tests/supacloud-candidate.test.ts"));
   console.log(testOutput.split("\n").slice(-6).join("\n"));
   console.log(await run(bun("build", "node_modules/@supacloud/app/dist/contract_client.js",

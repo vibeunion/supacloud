@@ -608,7 +608,7 @@ test("preserves opt-in instance code and message mappings", async () => {
 import type { Effect } from "./effect";
 
 type ServiceRoleRequired = {
-  readonly _tag: "FA_SERVICE_ROLE_REQUIRED";
+  readonly _tag: "EXAMPLE_SERVICE_ROLE_REQUIRED";
   readonly code: string;
   readonly message: string;
 };
@@ -620,9 +620,9 @@ class OrdersController {
       required: true,
       dependencies: [],
       errors: [{
-        tag: "FA_SERVICE_ROLE_REQUIRED",
+        tag: "EXAMPLE_SERVICE_ROLE_REQUIRED",
         status: 503,
-        code: "FA_SERVICE_ROLE_REQUIRED",
+        code: "EXAMPLE_SERVICE_ROLE_REQUIRED",
         codeFromError: true,
         messageFromError: true,
         statusFromError: true,
@@ -644,9 +644,9 @@ export class OrdersModule {}
       required: true,
       dependencies: [],
       errors: [{
-        tag: "FA_SERVICE_ROLE_REQUIRED",
+        tag: "EXAMPLE_SERVICE_ROLE_REQUIRED",
         status: 503,
-        code: "FA_SERVICE_ROLE_REQUIRED",
+        code: "EXAMPLE_SERVICE_ROLE_REQUIRED",
         codeFromError: true,
         messageFromError: true,
         statusFromError: true,

@@ -1,7 +1,7 @@
 {
-  "schema": "supacloud.fa-delivery-tuple.v1",
-  "customer": "xigu-fa",
-  "fa_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "schema": "supacloud.example-delivery-tuple.v1",
+  "customer": "example-app",
+  "example_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "cli": { "version": "0.96.1" },
   "platform_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "edge_runtime": {
@@ -9,7 +9,7 @@
     "artifact_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   },
   "compatibility_window": {
-    "contract_schema": "fa-command-contract.v3",
+    "contract_schema": "example-command-contract.v3",
     "starts_at": "2026-10-14T00:00:00.000Z",
     "ends_at": "2026-11-14T00:00:00.000Z",
     "old_client_supported": true,

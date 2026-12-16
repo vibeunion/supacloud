@@ -299,8 +299,8 @@ describe("current deployment only", () => {
                 } }),
             });
             if (mode === "mixed") {
-                await mkdir(join(directory, "supacloud", "fa"), { recursive: true });
-                await writeFile(join(directory, "supacloud", "fa", "deploy-manifest.json"), '{"keep":true}');
+                await mkdir(join(directory, "supacloud", "example"), { recursive: true });
+                await writeFile(join(directory, "supacloud", "example", "deploy-manifest.json"), '{"keep":true}');
             }
             const archive = await createFrontendArchive(join(directory, "dist"));
             const release = {
@@ -417,7 +417,7 @@ describe("current deployment only", () => {
                 expect(receipt.active_release_id).toBe(mode === "unchanged" ? previous.release_id : release.release_id);
             }
             if (mode === "mixed") {
-                expect(await readFile(join(directory, "supacloud", "fa", "deploy-manifest.json"), "utf8"))
+                expect(await readFile(join(directory, "supacloud", "example", "deploy-manifest.json"), "utf8"))
                     .toBe('{"keep":true}');
             }
             expect(api.requests.every(path => path.includes("/frontend/") || path.endsWith("/protocol")
@@ -491,15 +491,15 @@ describe("current deployment only", () => {
 
     test.each(["exact", "missing", "duplicate"] as const)(
         "assets-only selects an exact named site among multiple deployments: %s", async mode => {
-            const directory = await workspace({ frontend: { name: "fa-web", outputDirectory: "dist" } });
+            const directory = await workspace({ frontend: { name: "example-web", outputDirectory: "dist" } });
             const selected: string[] = [];
             const api = server(request => {
                 const path = new URL(request.url).pathname;
                 if (path.endsWith("/protocol")) return Response.json(protocol);
                 if (path.endsWith("/frontend/deployments")) return Response.json([
-                    { id: "fonts", name: "fa-font-assets", framework: "static" },
-                    ...(mode === "missing" ? [] : [{ id: "web", name: "fa-web", framework: "static" }]),
-                    ...(mode === "duplicate" ? [{ id: "other", name: "fa-web", framework: "static" }] : []),
+                    { id: "fonts", name: "example-font-assets", framework: "static" },
+                    ...(mode === "missing" ? [] : [{ id: "web", name: "example-web", framework: "static" }]),
+                    ...(mode === "duplicate" ? [{ id: "other", name: "example-web", framework: "static" }] : []),
                 ]);
                 if (path.endsWith("/active-release")) selected.push(path);
                 return Response.json({}, { status: 409 });

@@ -594,7 +594,7 @@ describe("final security regressions", () => {
     const request = appWith(projectFunctionsRoutes);
 
     try {
-      const response = await request("/v1/projects/proj_1/functions/fa-api", {
+      const response = await request("/v1/projects/proj_1/functions/example-api", {
         method: "POST",
         headers: { ...masterHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -609,7 +609,7 @@ describe("final security regressions", () => {
       expect(response.status).toBe(200);
       expect(deploySpy).toHaveBeenCalledWith({
         ref: "proj_1",
-        slug: "fa-api",
+        slug: "example-api",
         expectedActiveVersion: "2",
         expectedActivationId: currentActivationId,
         code,
@@ -631,7 +631,7 @@ describe("final security regressions", () => {
     const request = appWith(projectFunctionsRoutes);
 
     try {
-      const response = await request("/v1/projects/proj_1/functions/fa-api", {
+      const response = await request("/v1/projects/proj_1/functions/example-api", {
         method: "POST",
         headers: { ...masterHeaders, "Content-Type": "application/json" },
         body: JSON.stringify({

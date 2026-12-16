@@ -114,7 +114,7 @@ describe('pg_durable approval boundary', () => {
         '-p',new URL('../tsconfig.json',import.meta.url).pathname,'--outDir',directory]);
       expect(new TextDecoder().decode(result.stdout)+new TextDecoder().decode(result.stderr)).toBe('');
       expect(result.exitCode).toBe(0);
-      for (const entry of ['index','fa','durable','workbench-http']) {
+      for (const entry of ['index','example','durable','workbench-http']) {
         expect(await Bun.file(join(directory,`${entry}.js`)).exists()).toBe(true);
         expect(await Bun.file(join(directory,`${entry}.d.ts`)).exists()).toBe(true);
       }
@@ -285,14 +285,14 @@ describe('pg_durable approval boundary', () => {
   });
 
   test('rule assignment definitions have matching application and database validation', async () => {
-    const step = { key: 'review', mode: 'all' as const, assignment: { resolver: 'fa.qualified', scope: 'lab-1' }, timeoutSeconds: 300 };
+    const step = { key: 'review', mode: 'all' as const, assignment: { resolver: 'example.qualified', scope: 'lab-1' }, timeoutSeconds: 300 };
     const valid = { schemaVersion: 2 as const, steps: [step] };
     expect(decodeDurableApprovalDefinition(valid)).toEqual(valid);
     expect(await sql(`SELECT approval.valid_definition(${json(valid)});`)).toBe('t');
     for (const invalid of [
       { schemaVersion: 2, steps: [{ ...step, approvers: ['tech-1'] }] },
       { schemaVersion: 2, steps: [{ ...step, assignment: { resolver: 'SELECT 1', scope: 'lab-1' } }] },
-      { schemaVersion: 2, steps: [{ ...step, assignment: { resolver: 'fa.qualified', scope: '' } }] },
+      { schemaVersion: 2, steps: [{ ...step, assignment: { resolver: 'example.qualified', scope: '' } }] },
       { schemaVersion: 2, steps: [{ ...step, assignment: { ...step.assignment, sql: 'SELECT 1' } }] },
       { schemaVersion: 1, steps: [step] },
     ]) {
@@ -405,8 +405,8 @@ describe('pg_durable approval boundary', () => {
   }, 60000);
 
   test('business snapshot definitions and values share strict application/database schemas', async () => {
-    const valid = { schemaVersion: 3 as const, subjectResolver: 'fa.report', steps: [
-      { key: 'review', mode: 'all' as const, assignment: { resolver: 'fa.reviewers', scope: 'lab' }, timeoutSeconds: 300 },
+    const valid = { schemaVersion: 3 as const, subjectResolver: 'example.report', steps: [
+      { key: 'review', mode: 'all' as const, assignment: { resolver: 'example.reviewers', scope: 'lab' }, timeoutSeconds: 300 },
     ] };
     expect(decodeDurableApprovalDefinition(valid)).toEqual(valid);
     expect(await sql(`SELECT approval.valid_definition(${json(valid)});`)).toBe('t');

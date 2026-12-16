@@ -42,7 +42,7 @@ export default (req) => {
       headers: {
         "x-preflight-handler": "function",
         "access-control-allow-origin": origin,
-        "access-control-allow-headers": "authorization, x-fa-client, content-type",
+        "access-control-allow-headers": "authorization, x-example-client, content-type",
         "access-control-allow-methods": "GET, POST, OPTIONS",
       },
     });
@@ -195,13 +195,13 @@ describe("Edge Runtime default gateway-managed CORS", () => {
         "x-project-ref": PROJECT_REF,
         origin: ALLOWED_ORIGIN,
         "access-control-request-method": "POST",
-        "access-control-request-headers": "authorization, x-fa-client",
+        "access-control-request-headers": "authorization, x-example-client",
       },
     });
     expect(response.status).toBe(204);
     expect(response.headers.get("x-preflight-handler")).toBe("function");
     expect(response.headers.get("access-control-allow-origin")).toBe(ALLOWED_ORIGIN);
-    expect(response.headers.get("access-control-allow-headers")).toBe("authorization, x-fa-client, content-type");
+    expect(response.headers.get("access-control-allow-headers")).toBe("authorization, x-example-client, content-type");
     expect(response.headers.get("access-control-allow-methods")).toBe("GET, POST, OPTIONS");
   });
 
@@ -242,14 +242,14 @@ describe("Edge Runtime permissive Function CORS", () => {
         "x-project-ref": PROJECT_REF,
         origin: ALLOWED_ORIGIN,
         "access-control-request-method": "POST",
-        "access-control-request-headers": "authorization, x-fa-client",
+        "access-control-request-headers": "authorization, x-example-client",
       },
     });
 
     expect(response.status).toBe(204);
     expect(response.headers.get("x-preflight-handler")).toBeNull();
     expect(response.headers.get("access-control-allow-origin")).toBe("*");
-    expect(response.headers.get("access-control-allow-headers")).toBe("authorization, x-fa-client");
+    expect(response.headers.get("access-control-allow-headers")).toBe("authorization, x-example-client");
     expect(response.headers.get("access-control-allow-methods")).toContain("OPTIONS");
   });
 
@@ -260,7 +260,7 @@ describe("Edge Runtime permissive Function CORS", () => {
         "x-project-ref": PROJECT_REF,
         origin: "https://evil.example.com",
         "access-control-request-method": "POST",
-        "access-control-request-headers": "authorization, x-fa-client",
+        "access-control-request-headers": "authorization, x-example-client",
       },
     });
 

@@ -1060,7 +1060,7 @@ describe("edgeFunctionService bundle metadata", () => {
 
   test("stores verified prebundled source and runtime artifacts as the exact submitted bytes", async () => {
     const ref = "proj_prebundled_exact";
-    const slug = "fa-api";
+    const slug = "example-api";
     const code = "export default { fetch: () => new Response('精确字节') };\r\n";
     const expectedSha256 = createHash("sha256").update(code).digest("hex");
     const buildSpy = spyOn(Bun, "build");
@@ -1105,7 +1105,7 @@ describe("edgeFunctionService bundle metadata", () => {
 
   test("stores byte-identical version artifacts as a single hardlinked copy", async () => {
     const ref = "proj_dedup_artifacts";
-    const slug = "fa-api";
+    const slug = "example-api";
     const code = "export default { fetch: () => new Response('dedup') };";
     const expectedSha256 = createHash("sha256").update(code).digest("hex");
     const deployed = await edgeFunctionService.deployRelease({
@@ -1364,7 +1364,7 @@ describe("edgeFunctionService bundle metadata", () => {
 
   test("rejects prebundled bytes that require runtime normalization before mutation", async () => {
     const ref = "proj_prebundled_normalization";
-    const slug = "fa-api";
+    const slug = "example-api";
     const code = [
       'var runtimePackage = "optional-runtime-package";',
       "export default { fetch: async () => Response.json(await import(runtimePackage)) };",
@@ -1404,7 +1404,7 @@ describe("edgeFunctionService bundle metadata", () => {
 
   test("rejects a prebundled SHA-256 mismatch before mutation", async () => {
     const ref = "proj_prebundled_hash_mismatch";
-    const slug = "fa-api";
+    const slug = "example-api";
     const code = "export default { fetch: () => new Response('replaced') };\n";
     let runtimeCalls = 0;
     globalThis.fetch = (async () => {

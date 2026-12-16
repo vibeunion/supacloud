@@ -46,16 +46,16 @@ async function loadLiteDatabase(): Promise<{
 const APP_ID = "11111111-2222-4333-8444-555555555555";
 const ISSUER = "https://auth.supacloud.local";
 
-const FA_STYLE_SPEC: RebacModuleSpec = {
-  schema: "fa_authz",
+const EXAMPLE_STYLE_SPEC: RebacModuleSpec = {
+  schema: "example_authz",
   applicationId: APP_ID,
   requireOAuthApplicationClaim: true,
   defaultRequestedRelation: "viewer",
   roles: {
     rolePermissions: {
-      fa_admin: ["case:read", "case:assign_owner", "report:write", "report:review"],
+      example_admin: ["case:read", "case:assign_owner", "report:write", "report:review"],
       intake_operator: ["case:read", "case:assign_owner"],
-      fa_engineer: ["case:read", "report:write", "report:review"],
+      example_engineer: ["case:read", "report:write", "report:review"],
       lab_operator: ["case:read", "report:write"],
       technical_reviewer: ["case:read", "report:review"],
       quality_reviewer: ["case:read", "report:review"],
@@ -63,17 +63,17 @@ const FA_STYLE_SPEC: RebacModuleSpec = {
       marketing: [],
     },
     dutyScopePermissions: {
-      fa_admin: { case: ["case:read", "case:assign_owner"] },
+      example_admin: { case: ["case:read", "case:assign_owner"] },
       intake_operator: { case: ["case:read", "case:assign_owner"] },
-      fa_engineer: { case: ["case:read"] },
+      example_engineer: { case: ["case:read"] },
     },
-    grantableByRoles: ["fa_admin", "intake_operator"],
+    grantableByRoles: ["example_admin", "intake_operator"],
   },
   domains: [
     {
       domainType: "case",
       tableSchema: "public",
-      table: "fa_cases",
+      table: "example_cases",
       pkColumn: "id",
       pkType: "text",
       tenantColumn: "tenant_id",
@@ -95,7 +95,7 @@ const FA_STYLE_SPEC: RebacModuleSpec = {
   relationTriggers: [
     {
       sourceSchema: "public",
-      sourceTable: "fa_tasks",
+      sourceTable: "example_tasks",
       domainType: "case",
       domainColumn: "case_id",
       subjectColumn: "assignee_membership_id",
@@ -103,7 +103,7 @@ const FA_STYLE_SPEC: RebacModuleSpec = {
     },
     {
       sourceSchema: "public",
-      sourceTable: "fa_report_reviews",
+      sourceTable: "example_report_reviews",
       domainType: "case",
       domainColumn: "case_id",
       subjectColumn: "reviewer_membership_id",
@@ -113,14 +113,14 @@ const FA_STYLE_SPEC: RebacModuleSpec = {
 };
 
 const EXTERNAL_PROJECTION_SPEC: RebacExternalProjectionSpec = {
-  schema: "fa_authorization",
+  schema: "example_authorization",
   applicationId: APP_ID,
   requireOAuthApplicationClaim: true,
   domains: [
     {
       domainType: "case",
       tableSchema: "public",
-      table: "fa_cases",
+      table: "example_cases",
       domainColumn: "id",
       domainIdType: "uuid",
       rlsPolicies: [
@@ -131,7 +131,7 @@ const EXTERNAL_PROJECTION_SPEC: RebacExternalProjectionSpec = {
     {
       domainType: "document",
       tableSchema: "public",
-      table: "fa_documents",
+      table: "example_documents",
       domainColumn: "id",
       domainIdType: "text",
       rlsPolicies: [{ command: "select", usingPermission: "document:read" }],
@@ -141,7 +141,7 @@ const EXTERNAL_PROJECTION_SPEC: RebacExternalProjectionSpec = {
 
 describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
   test("passes @supauth/authorization-conformance static SQL check and libpg-query PG18 AST parsing", async () => {
-    const emitted = emitRebacModuleSql(FA_STYLE_SPEC);
+    const emitted = emitRebacModuleSql(EXAMPLE_STYLE_SPEC);
 
     // 1. Verify @supauth/authorization-conformance checkAuthorizationSql passes with 0 violations
     const conformance = checkAuthorizationSql({
@@ -164,40 +164,40 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     expect(diffDataPlaneDdlArtifacts(emitted.ddlArtifacts, [emitted.sql]).hasChanges).toBe(false);
 
     const evolved = emitRebacModuleSql({
-      ...FA_STYLE_SPEC,
+      ...EXAMPLE_STYLE_SPEC,
       roles: {
-        ...FA_STYLE_SPEC.roles,
-        grantableByRoles: ["fa_admin", "intake_operator", "fa_engineer"],
+        ...EXAMPLE_STYLE_SPEC.roles,
+        grantableByRoles: ["example_admin", "intake_operator", "example_engineer"],
       },
     });
     const day2Diff = diffDataPlaneDdlArtifacts(evolved.ddlArtifacts, [emitted.sql]);
     expect(day2Diff.hasChanges).toBe(true);
     expect(day2Diff.addedArtifactIds).toEqual([]);
-    expect(day2Diff.updatedArtifactIds).toEqual(["rebac_explain:fa_authz.supacloud_explain_access"]);
+    expect(day2Diff.updatedArtifactIds).toEqual(["rebac_explain:example_authz.supacloud_explain_access"]);
   });
 
   test("executes on live PGlite: passes @supauth preflight (0 violations), 14/14 conformance scenarios, additive multi-role, persistent stage tuples, and self-service access requests", async () => {
-    const emitted = emitRebacModuleSql(FA_STYLE_SPEC);
+    const emitted = emitRebacModuleSql(EXAMPLE_STYLE_SPEC);
     const Database = await loadLiteDatabase();
     const db = await Database.create("memory://");
 
     try {
       await db.exec(`
-        CREATE TABLE public.fa_cases (
+        CREATE TABLE public.example_cases (
           id TEXT PRIMARY KEY,
           tenant_id TEXT NOT NULL,
           title TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'draft',
           owner_membership_id TEXT
         );
-        CREATE TABLE public.fa_tasks (
+        CREATE TABLE public.example_tasks (
           id TEXT PRIMARY KEY,
-          case_id TEXT NOT NULL REFERENCES public.fa_cases(id),
+          case_id TEXT NOT NULL REFERENCES public.example_cases(id),
           assignee_membership_id TEXT
         );
-        CREATE TABLE public.fa_report_reviews (
+        CREATE TABLE public.example_report_reviews (
           id TEXT PRIMARY KEY,
-          case_id TEXT NOT NULL REFERENCES public.fa_cases(id),
+          case_id TEXT NOT NULL REFERENCES public.example_cases(id),
           reviewer_membership_id TEXT,
           decision TEXT NOT NULL
         );
@@ -210,30 +210,30 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
 
       // Seed memberships & cases
       await db.exec(`
-        INSERT INTO fa_authz.supacloud_memberships
+        INSERT INTO example_authz.supacloud_memberships
           (id, tenant_id, application_id, principal_kind, principal_issuer, principal_subject, principal_active, status, roles)
         VALUES
-          ('m_admin', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_admin', TRUE, 'active', ARRAY['fa_admin']),
+          ('m_admin', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_admin', TRUE, 'active', ARRAY['example_admin']),
           ('m_dual_mkt_rev', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_dual', TRUE, 'active', ARRAY['marketing', 'technical_reviewer']),
           ('m_pure_mkt', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_mkt', TRUE, 'active', ARRAY['marketing']),
           ('m_lab_unassigned', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_lab', TRUE, 'active', ARRAY['lab_operator']),
           ('m_qual', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_qual', TRUE, 'active', ARRAY['quality_reviewer']),
-          ('m_inactive_p', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_inactive_p', FALSE, 'active', ARRAY['fa_admin']),
-          ('m_inactive_m', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_inactive_m', TRUE, 'suspended', ARRAY['fa_admin']),
-          ('m_revoked', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_revoked', TRUE, 'revoked', ARRAY['fa_admin']),
-          ('m_ambig_1', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_ambig', TRUE, 'active', ARRAY['fa_admin']),
-          ('m_ambig_2', 't2', '${APP_ID}', 'user', '${ISSUER}', 'u_ambig', TRUE, 'active', ARRAY['fa_admin']),
-          ('m_denied', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_denied', TRUE, 'active', ARRAY['fa_admin']),
-          ('m_svc_only', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_svc_collision', TRUE, 'active', ARRAY['fa_admin']),
-          ('m_t2_admin', 't2', '${APP_ID}', 'user', '${ISSUER}', 'u_t2', TRUE, 'active', ARRAY['fa_admin']);
+          ('m_inactive_p', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_inactive_p', FALSE, 'active', ARRAY['example_admin']),
+          ('m_inactive_m', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_inactive_m', TRUE, 'suspended', ARRAY['example_admin']),
+          ('m_revoked', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_revoked', TRUE, 'revoked', ARRAY['example_admin']),
+          ('m_ambig_1', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_ambig', TRUE, 'active', ARRAY['example_admin']),
+          ('m_ambig_2', 't2', '${APP_ID}', 'user', '${ISSUER}', 'u_ambig', TRUE, 'active', ARRAY['example_admin']),
+          ('m_denied', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_denied', TRUE, 'active', ARRAY['example_admin']),
+          ('m_svc_only', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_svc_collision', TRUE, 'active', ARRAY['example_admin']),
+          ('m_t2_admin', 't2', '${APP_ID}', 'user', '${ISSUER}', 'u_t2', TRUE, 'active', ARRAY['example_admin']);
 
-        INSERT INTO public.fa_cases (id, tenant_id, title, status, owner_membership_id)
+        INSERT INTO public.example_cases (id, tenant_id, title, status, owner_membership_id)
         VALUES
-          ('case_1', 't1', 'Wafer Crack FA', 'internal_technical', NULL),
+          ('case_1', 't1', 'Wafer Crack Example', 'internal_technical', NULL),
           ('case_2', 't1', 'Bond Wire Lift', 'draft', NULL),
           ('case_t2', 't2', 'Tenant 2 Confidential', 'draft', NULL);
 
-        INSERT INTO fa_authz.supacloud_resource_grants
+        INSERT INTO example_authz.supacloud_resource_grants
           (tenant_id, application_id, domain_type, domain_id, subject_membership_id, relation, effect, permission_override)
         VALUES
           ('t1', '${APP_ID}', 'case', 'case_1', 'm_denied', '*', 'deny', 'case:read');
@@ -246,7 +246,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
       ): Promise<RebacAccessExplanationRow> => {
         const res = await db.withContext({ role: "authenticated", claims }, (q) =>
           q<{ explanation: RebacAccessExplanationRow }>(
-            `SELECT fa_authz.supacloud_explain_access($1, 'case', $2) AS explanation`,
+            `SELECT example_authz.supacloud_explain_access($1, 'case', $2) AS explanation`,
             [permissionName, domainId],
           ),
         );
@@ -327,7 +327,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
         },
         async runRevocationVisibilityScenario() {
           await db.exec(`
-            INSERT INTO fa_authz.supacloud_resource_grants
+            INSERT INTO example_authz.supacloud_resource_grants
               (tenant_id, application_id, domain_type, domain_id, subject_membership_id, relation, effect)
             VALUES ('t1', '${APP_ID}', 'case', 'case_2', 'm_qual', 'reviewer', 'allow')
             ON CONFLICT ("application_id", "domain_type", "domain_id", "subject_membership_id", "relation", "effect", "permission_override")
@@ -336,7 +336,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
           const claims = { role: "authenticated", iss: ISSUER, sub: "u_qual", client_id: APP_ID };
           const beforeExp = await explainAs(claims, "case:read", "case_2");
           await db.exec(`
-            UPDATE fa_authz.supacloud_resource_grants
+            UPDATE example_authz.supacloud_resource_grants
             SET revoked_at = CURRENT_TIMESTAMP
             WHERE subject_membership_id = 'm_qual' AND domain_id = 'case_2';
           `);
@@ -352,9 +352,9 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
 
       // 3. Fix #1 & #2 verification: Dual-role `marketing + technical_reviewer` + persistent auto-grant after "return/reject"
       await db.exec(`
-        INSERT INTO public.fa_report_reviews (id, case_id, reviewer_membership_id, decision)
+        INSERT INTO public.example_report_reviews (id, case_id, reviewer_membership_id, decision)
         VALUES ('rev_1', 'case_1', 'm_dual_mkt_rev', 'reject');
-        UPDATE public.fa_cases SET status = 'report_draft' WHERE id = 'case_1';
+        UPDATE public.example_cases SET status = 'report_draft' WHERE id = 'case_1';
       `);
       const dualAfterReject = await explainAs(
         { role: "authenticated", iss: ISSUER, sub: "u_dual", client_id: APP_ID },
@@ -395,16 +395,16 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
       expect(beforeReq.allowed).toBe(false);
       expect(beforeReq.status).toBe(403);
       expect(beforeReq.denyReason).toBe("missing_resource_relation");
-      expect(beforeReq.grantableByRoles).toEqual(["fa_admin", "intake_operator"]);
+      expect(beforeReq.grantableByRoles).toEqual(["example_admin", "intake_operator"]);
 
       const rlsRowsBefore = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
-        q<{ id: string }>(`SELECT id FROM public.fa_cases ORDER BY id`),
+        q<{ id: string }>(`SELECT id FROM public.example_cases ORDER BY id`),
       );
       expect(rlsRowsBefore.rows).toEqual([]);
 
       const reqOut = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
         q<{ res: { ok: boolean; status: string; requestId: number } }>(
-          `SELECT fa_authz.supacloud_request_resource_access('case', 'case_1', 'case:read', 'viewer', '协助实验排查', 'req-trace-001') AS res`,
+          `SELECT example_authz.supacloud_request_resource_access('case', 'case_1', 'case:read', 'viewer', '协助实验排查', 'req-trace-001') AS res`,
         ),
       );
       expect(reqOut.rows[0]?.res.ok).toBe(true);
@@ -413,7 +413,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
 
       const decisionOut = await db.withContext({ role: "authenticated", claims: adminClaims }, (q) =>
         q<{ res: { ok: boolean; status: string } }>(
-          `SELECT fa_authz.supacloud_decide_resource_access($1, 'approved', '同意加入项目查阅') AS res`,
+          `SELECT example_authz.supacloud_decide_resource_access($1, 'approved', '同意加入项目查阅') AS res`,
           [reqId],
         ),
       );
@@ -426,7 +426,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
       expect(afterApprove.matchedRelations).toEqual(["viewer"]);
 
       const rlsRowsAfter = await db.withContext({ role: "authenticated", claims: labClaims }, (q) =>
-        q<{ id: string }>(`SELECT id FROM public.fa_cases ORDER BY id`),
+        q<{ id: string }>(`SELECT id FROM public.example_cases ORDER BY id`),
       );
       expect(rlsRowsAfter.rows.map((r) => r.id)).toEqual(["case_1"]);
     } finally {
@@ -441,28 +441,28 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
         tenantId String @map("tenant_id")
         ownerMembershipId String? @map("owner_membership_id")
         title String
-        @@map("fa_cases")
-        @@meta("supacloud:rebacRoles", "fa_admin=case:read|report:write;reviewer=case:read;marketing=")
-        @@meta("supacloud:rebacDutyScope", "fa_admin=case:case:read")
-        @@meta("supacloud:rebacGrantableBy", "fa_admin")
-        @@meta("supacloud:rebac", "schema=fa_authz;appId=fa-app;domain=case;owner=ownerMembershipId;relations=owner:case:read|report:write,reviewer:case:read,viewer:case:read;rls=select:case:read")
+        @@map("example_cases")
+        @@meta("supacloud:rebacRoles", "example_admin=case:read|report:write;reviewer=case:read;marketing=")
+        @@meta("supacloud:rebacDutyScope", "example_admin=case:case:read")
+        @@meta("supacloud:rebacGrantableBy", "example_admin")
+        @@meta("supacloud:rebac", "schema=example_authz;appId=example-app;domain=case;owner=ownerMembershipId;relations=owner:case:read|report:write,reviewer:case:read,viewer:case:read;rls=select:case:read")
       }
 
       model CaseTask {
         id String @id @db.Uuid
         caseId String @db.Uuid @map("case_id")
         assigneeMembershipId String? @map("assignee_membership_id")
-        @@map("fa_tasks")
+        @@map("example_tasks")
         @@meta("supacloud:rebacGrant", "domain=case;domainField=caseId;subjectField=assigneeMembershipId;relation=viewer")
       }
     `;
     const spec = parseZModelRebacSpec(zmodel);
     expect(spec).not.toBeNull();
-    expect(spec?.schema).toBe("fa_authz");
-    expect(spec?.applicationId).toBe("fa-app");
+    expect(spec?.schema).toBe("example_authz");
+    expect(spec?.applicationId).toBe("example-app");
     expect(spec?.domains[0]?.pkType).toBe("uuid");
     expect(spec?.domains[0]?.ownerColumn).toBe("owner_membership_id");
-    expect(spec?.relationTriggers?.[0]?.sourceTable).toBe("fa_tasks");
+    expect(spec?.relationTriggers?.[0]?.sourceTable).toBe("example_tasks");
 
     const projected = emitRebacProjection(zmodel);
     expect(projected).not.toBeNull();
@@ -476,10 +476,10 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     expect(emitted.sql).not.toContain("supacloud_resource_grants");
     expect(emitted.sql).not.toContain("supacloud_access_requests");
     expect(emitted.sql).not.toContain(
-      'CREATE OR REPLACE VIEW "fa_authorization"."effective_permission_grants"',
+      'CREATE OR REPLACE VIEW "example_authorization"."effective_permission_grants"',
     );
     expect(emitted.sql).not.toContain(
-      'CREATE TABLE "fa_authorization"."effective_permission_grants"',
+      'CREATE TABLE "example_authorization"."effective_permission_grants"',
     );
     expect(emitted.installSql).toContain("authorization_allowed_scope_ids");
     expect(emitted.rlsSql).toContain("allowed_scope.scope_id::uuid");
@@ -487,8 +487,8 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     expect(emitted.rlsSql).toContain("SELECT allowed_scope.scope_id\n    FROM");
     expect(emitted.rlsSql).toContain("'document:read', 'document'");
     expect(emitted.ddlArtifacts.map((artifact) => artifact.id)).toEqual([
-      "rebac_scope_helper:fa_authorization.authorization_allowed_scope_ids",
-      "rebac_rls:fa_authorization",
+      "rebac_scope_helper:example_authorization.authorization_allowed_scope_ids",
+      "rebac_rls:example_authorization",
     ]);
     expect(
       checkAuthorizationSql({
@@ -506,8 +506,8 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
 
     const initialDiff = diffDataPlaneDdlArtifacts(emitted.ddlArtifacts, []);
     expect(initialDiff.addedArtifactIds).toEqual([
-      "rebac_scope_helper:fa_authorization.authorization_allowed_scope_ids",
-      "rebac_rls:fa_authorization",
+      "rebac_scope_helper:example_authorization.authorization_allowed_scope_ids",
+      "rebac_rls:example_authorization",
     ]);
     expect(initialDiff.updatedArtifactIds).toEqual([]);
     expect(diffDataPlaneDdlArtifacts(emitted.ddlArtifacts, [emitted.sql]).hasChanges).toBe(false);
@@ -525,7 +525,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     });
     const day2Diff = diffDataPlaneDdlArtifacts(changedPolicies.ddlArtifacts, [emitted.sql]);
     expect(day2Diff.addedArtifactIds).toEqual([]);
-    expect(day2Diff.updatedArtifactIds).toEqual(["rebac_rls:fa_authorization"]);
+    expect(day2Diff.updatedArtifactIds).toEqual(["rebac_rls:example_authorization"]);
 
     const changedStrictMode = emitRebacExternalProjectionSql({
       ...EXTERNAL_PROJECTION_SPEC,
@@ -534,23 +534,23 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     const strictDiff = diffDataPlaneDdlArtifacts(changedStrictMode.ddlArtifacts, [emitted.sql]);
     expect(strictDiff.addedArtifactIds).toEqual([]);
     expect(strictDiff.updatedArtifactIds).toEqual([
-      "rebac_scope_helper:fa_authorization.authorization_allowed_scope_ids",
+      "rebac_scope_helper:example_authorization.authorization_allowed_scope_ids",
     ]);
   });
 
   test("external projection validates domains and policies like module mode", () => {
     expect(() =>
       emitRebacExternalProjectionSql({
-        schema: "fa_authorization",
+        schema: "example_authorization",
         applicationId: APP_ID,
         domains: [],
       }),
     ).toThrow("requires at least one domain specification");
     expect(() =>
       emitRebacExternalProjectionSql({
-        schema: "fa_authorization",
+        schema: "example_authorization",
         applicationId: APP_ID,
-        domains: [{ domainType: "case", table: "fa_cases", rlsPolicies: [] }],
+        domains: [{ domainType: "case", table: "example_cases", rlsPolicies: [] }],
       }),
     ).toThrow("must declare at least one RLS policy");
     expect(() =>
@@ -615,15 +615,15 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
 
     try {
       await db.exec(`
-        CREATE TABLE public.fa_cases (id UUID PRIMARY KEY, title TEXT NOT NULL);
-        CREATE TABLE public.fa_documents (id TEXT PRIMARY KEY, title TEXT NOT NULL);
-        INSERT INTO public.fa_cases VALUES
+        CREATE TABLE public.example_cases (id UUID PRIMARY KEY, title TEXT NOT NULL);
+        CREATE TABLE public.example_documents (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+        INSERT INTO public.example_cases VALUES
           ('11111111-1111-4111-8111-111111111111', 'case 1'),
           ('22222222-2222-4222-8222-222222222222', 'case 2');
-        INSERT INTO public.fa_documents VALUES ('doc_1', 'doc 1'), ('doc_2', 'doc 2');
+        INSERT INTO public.example_documents VALUES ('doc_1', 'doc 1'), ('doc_2', 'doc 2');
 
-        CREATE SCHEMA fa_authorization;
-        CREATE TABLE fa_authorization.fa_grants (
+        CREATE SCHEMA example_authorization;
+        CREATE TABLE example_authorization.example_grants (
           principal_kind TEXT NOT NULL,
           principal_issuer TEXT NOT NULL,
           principal_subject TEXT NOT NULL,
@@ -632,15 +632,15 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
           domain_id TEXT NOT NULL,
           permission_name TEXT NOT NULL
         );
-        CREATE VIEW fa_authorization.effective_permission_grants AS
+        CREATE VIEW example_authorization.effective_permission_grants AS
           SELECT principal_kind, principal_issuer, principal_subject, application_id,
                  domain_type, domain_id, permission_name
-          FROM fa_authorization.fa_grants;
-        REVOKE ALL ON TABLE fa_authorization.effective_permission_grants FROM PUBLIC;
-        REVOKE ALL ON TABLE fa_authorization.effective_permission_grants FROM anon;
-        REVOKE ALL ON TABLE fa_authorization.effective_permission_grants FROM authenticated;
+          FROM example_authorization.example_grants;
+        REVOKE ALL ON TABLE example_authorization.effective_permission_grants FROM PUBLIC;
+        REVOKE ALL ON TABLE example_authorization.effective_permission_grants FROM anon;
+        REVOKE ALL ON TABLE example_authorization.effective_permission_grants FROM authenticated;
 
-        INSERT INTO fa_authorization.fa_grants VALUES
+        INSERT INTO example_authorization.example_grants VALUES
           ('user', '${ISSUER}', 'u_admin', '${APP_ID}', 'case', '11111111-1111-4111-8111-111111111111', 'case:read'),
           ('user', '${ISSUER}', 'u_admin', '${APP_ID}', 'document', 'doc_1', 'document:read'),
           ('user', '${ISSUER}', 'u_other', '${APP_ID}', 'case', '22222222-2222-4222-8222-222222222222', 'case:read'),
@@ -654,20 +654,20 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
 
       const managed = await db.query<{ table_name: string }>(`
         SELECT table_name FROM information_schema.tables
-        WHERE table_schema = 'fa_authorization' AND table_name LIKE 'supacloud_%'
+        WHERE table_schema = 'example_authorization' AND table_name LIKE 'supacloud_%'
         ORDER BY table_name
       `);
       expect(managed.rows).toEqual([]);
 
       const claims = { role: "authenticated", iss: ISSUER, sub: "u_admin", client_id: APP_ID };
       const caseRows = await db.withContext({ role: "authenticated", claims }, (q) =>
-        q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+        q<{ id: string }>(`SELECT id::text AS id FROM public.example_cases ORDER BY id`),
       );
       expect(caseRows.rows.map((row) => row.id)).toEqual([
         "11111111-1111-4111-8111-111111111111",
       ]);
       const documentRows = await db.withContext({ role: "authenticated", claims }, (q) =>
-        q<{ id: string }>(`SELECT id FROM public.fa_documents ORDER BY id`),
+        q<{ id: string }>(`SELECT id FROM public.example_documents ORDER BY id`),
       );
       expect(documentRows.rows.map((row) => row.id)).toEqual(["doc_1"]);
 
@@ -676,7 +676,7 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
           role: "authenticated",
           claims: { role: "authenticated", iss: ISSUER, sub: "u_other", client_id: APP_ID },
         },
-        (q) => q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+        (q) => q<{ id: string }>(`SELECT id::text AS id FROM public.example_cases ORDER BY id`),
       );
       expect(otherUserRows.rows.map((row) => row.id)).toEqual([
         "22222222-2222-4222-8222-222222222222",
@@ -690,12 +690,12 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
       };
       const otherIssuerCases = await db.withContext(
         { role: "authenticated", claims: otherIssuerClaims },
-        (q) => q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+        (q) => q<{ id: string }>(`SELECT id::text AS id FROM public.example_cases ORDER BY id`),
       );
       expect(otherIssuerCases.rows).toEqual([]);
       const otherIssuerDocuments = await db.withContext(
         { role: "authenticated", claims: otherIssuerClaims },
-        (q) => q<{ id: string }>(`SELECT id FROM public.fa_documents ORDER BY id`),
+        (q) => q<{ id: string }>(`SELECT id FROM public.example_documents ORDER BY id`),
       );
       expect(otherIssuerDocuments.rows.map((row) => row.id)).toEqual(["doc_2"]);
 
@@ -709,22 +709,22 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
         { role: "authenticated" },
       ]) {
         const rows = await db.withContext({ role: "authenticated", claims: mismatched }, (q) =>
-          q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+          q<{ id: string }>(`SELECT id::text AS id FROM public.example_cases ORDER BY id`),
         );
         expect(rows.rows).toEqual([]);
         const documentRowsForMismatch = await db.withContext(
           { role: "authenticated", claims: mismatched },
-          (q) => q<{ id: string }>(`SELECT id FROM public.fa_documents ORDER BY id`),
+          (q) => q<{ id: string }>(`SELECT id FROM public.example_documents ORDER BY id`),
         );
         expect(documentRowsForMismatch.rows).toEqual([]);
       }
 
       await db.exec(`
-        DELETE FROM fa_authorization.fa_grants
+        DELETE FROM example_authorization.example_grants
         WHERE domain_type = 'case' AND principal_subject = 'u_admin';
       `);
       const afterRevoke = await db.withContext({ role: "authenticated", claims }, (q) =>
-        q<{ id: string }>(`SELECT id::text AS id FROM public.fa_cases ORDER BY id`),
+        q<{ id: string }>(`SELECT id::text AS id FROM public.example_cases ORDER BY id`),
       );
       expect(afterRevoke.rows).toEqual([]);
     } finally {

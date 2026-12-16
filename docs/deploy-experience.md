@@ -139,9 +139,9 @@ The project deployment endpoint currently queues an Application delivery artifac
 (HTTP/Worker runtime and its archived migrations), independently of static Web.
 The legacy Application orchestrator still supports an optional Web binding,
 but the project endpoint rejects that binding.
-It does **not** yet accept FA's standalone migration packages, multi-Function
+It does **not** yet accept Example's standalone migration packages, multi-Function
 inventory, schedule convergence or business release manifest. Adding this
-endpoint alone does not satisfy the FA one-command acceptance criteria.
+endpoint alone does not satisfy the Example one-command acceptance criteria.
 
 The backend Application path rejects detected unsupported project release manifests
 and backend declarations before any remote request. Detection covers `deploy-manifest.json`, one-level
@@ -156,7 +156,7 @@ target inventory without introducing work into the static path.
 Customer scope creation/rebinding, Git diff classification and
 manual inventory comparison are not an acceptable replacement. Destructive
 migrations require an explicit reviewed decision; routine release planning does
-not. See `fa-deployment-capability-boundary.md` for ownership and acceptance.
+not. See `example-deployment-capability-boundary.md` for ownership and acceptance.
 
 ## Frontend Archive Cutover
 
@@ -236,7 +236,7 @@ returns the missing content from a manifest; its
 [versions and deployments](https://developers.cloudflare.com/workers/versions-and-deployments/)
 separate preparing a version from assigning traffic. These are design references,
 not evidence that SupaCloud already implements per-file asset uploads or complete
-FA project deployment.
+Example project deployment.
 
 The first latency optimization batches project Function artifact verification
 on the server with bounded concurrency. Runtime readiness is verified through a

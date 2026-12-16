@@ -699,11 +699,11 @@ describe("projectRbacRoutes", () => {
   test("does not leak an application-scoped assignment across application contexts", async () => {
     const role = await (await request("/v1/projects/proj_1/rbac/roles", {
       method: "POST",
-      body: JSON.stringify({ name: "fa_engineer" }),
+      body: JSON.stringify({ name: "example_engineer" }),
     })).json() as { id: string };
     await request(`/v1/projects/proj_1/rbac/roles/${role.id}/permissions`, {
       method: "POST",
-      body: JSON.stringify({ name: "fa.rework.approve" }),
+      body: JSON.stringify({ name: "example.rework.approve" }),
     });
     const otherRole = await (await request("/v1/projects/proj_1/rbac/roles", {
       method: "POST",
@@ -716,7 +716,7 @@ describe("projectRbacRoutes", () => {
 
     const first = await request(`/v1/projects/proj_1/rbac/roles/${role.id}/assign`, {
       method: "POST",
-      body: JSON.stringify({ user_id: "user-one", application_id: "fa-app" }),
+      body: JSON.stringify({ user_id: "user-one", application_id: "example-app" }),
     });
     expect(first.status).toBe(200);
     const second = await request(`/v1/projects/proj_1/rbac/roles/${otherRole.id}/assign`, {
@@ -725,13 +725,13 @@ describe("projectRbacRoutes", () => {
     });
     expect(second.status).toBe(200);
 
-    const faPermissions = await request(
-      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=fa-app",
+    const examplePermissions = await request(
+      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=example-app",
     );
-    expect(await faPermissions.json()).toEqual({
-      application_id: "fa-app",
-      roles: ["fa_engineer"],
-      permissions: ["fa.rework.approve"],
+    expect(await examplePermissions.json()).toEqual({
+      application_id: "example-app",
+      roles: ["example_engineer"],
+      permissions: ["example.rework.approve"],
       scopes: [],
     });
 
@@ -750,19 +750,19 @@ describe("projectRbacRoutes", () => {
     );
     expect(await legacyPermissions.json()).toEqual({ roles: [], permissions: [], scopes: [] });
 
-    const faRoles = await request(
-      "/v1/projects/proj_1/auth/users/user-one/roles?application_id=fa-app",
+    const exampleRoles = await request(
+      "/v1/projects/proj_1/auth/users/user-one/roles?application_id=example-app",
     );
-    expect(await faRoles.json()).toMatchObject({
+    expect(await exampleRoles.json()).toMatchObject({
       total: 1,
-      items: [{ application_id: "fa-app", role: { name: "fa_engineer" } }],
+      items: [{ application_id: "example-app", role: { name: "example_engineer" } }],
     });
     const projectWideRoles = await request("/v1/projects/proj_1/auth/users/user-one/roles");
     expect(await projectWideRoles.json()).toEqual({ items: [], total: 0 });
 
     const projection = userUpdateBodies.at(-1)?.app_metadata as Record<string, unknown>;
     expect((projectProjection(projection).applications as Record<string, unknown>)).toMatchObject({
-      "fa-app": { roles: ["fa_engineer"], permissions: ["fa.rework.approve"] },
+      "example-app": { roles: ["example_engineer"], permissions: ["example.rework.approve"] },
       "other-app": { roles: ["other_app_admin"], permissions: ["other.manage"] },
     });
   });
@@ -779,20 +779,20 @@ describe("projectRbacRoutes", () => {
 
     const adminRole = await (await request("/v1/projects/proj_1/rbac/roles", {
       method: "POST",
-      body: JSON.stringify({ name: "fa_admin" }),
+      body: JSON.stringify({ name: "example_admin" }),
     })).json() as { id: string };
     await request(`/v1/projects/proj_1/rbac/roles/${adminRole.id}/permissions`, {
       method: "POST",
-      body: JSON.stringify({ name: "fa.approve", scope_id: "scope-fa-admin" }),
+      body: JSON.stringify({ name: "example.approve", scope_id: "scope-example-admin" }),
     });
 
     const viewerRole = await (await request("/v1/projects/proj_1/rbac/roles", {
       method: "POST",
-      body: JSON.stringify({ name: "fa_viewer" }),
+      body: JSON.stringify({ name: "example_viewer" }),
     })).json() as { id: string };
     await request(`/v1/projects/proj_1/rbac/roles/${viewerRole.id}/permissions`, {
       method: "POST",
-      body: JSON.stringify({ name: "fa.view", scope_id: "scope-fa-viewer" }),
+      body: JSON.stringify({ name: "example.view", scope_id: "scope-example-viewer" }),
     });
 
     await request(`/v1/projects/proj_1/rbac/roles/${projectRole.id}/assign`, {
@@ -803,7 +803,7 @@ describe("projectRbacRoutes", () => {
       method: "POST",
       body: JSON.stringify({
         user_id: "user-one",
-        application_id: "fa-app",
+        application_id: "example-app",
         organization_id: "org-a",
       }),
     });
@@ -811,59 +811,59 @@ describe("projectRbacRoutes", () => {
       method: "POST",
       body: JSON.stringify({
         user_id: "user-one",
-        application_id: "fa-app",
+        application_id: "example-app",
         organization_id: "org-b",
       }),
     });
 
     const projection = userUpdateBodies.at(-1)?.app_metadata as Record<string, unknown>;
     const applications = projectProjection(projection).applications as Record<string, unknown>;
-    expect(applications["fa-app"]).toEqual({
+    expect(applications["example-app"]).toEqual({
       roles: ["project_reader"],
       permissions: ["project.read"],
       scopes: ["scope-project"],
       organization_ids: ["org-a", "org-b"],
       organizations: {
         "org-a": {
-          roles: ["fa_admin", "project_reader"],
-          permissions: ["fa.approve", "project.read"],
-          scopes: ["scope-fa-admin", "scope-project"],
+          roles: ["example_admin", "project_reader"],
+          permissions: ["example.approve", "project.read"],
+          scopes: ["scope-example-admin", "scope-project"],
         },
         "org-b": {
-          roles: ["fa_viewer", "project_reader"],
-          permissions: ["fa.view", "project.read"],
-          scopes: ["scope-fa-viewer", "scope-project"],
+          roles: ["example_viewer", "project_reader"],
+          permissions: ["example.view", "project.read"],
+          scopes: ["scope-example-viewer", "scope-project"],
         },
       },
     });
 
     const appOnlyPermissions = await request(
-      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=fa-app",
+      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=example-app",
     );
     expect(await appOnlyPermissions.json()).toEqual({
-      application_id: "fa-app",
+      application_id: "example-app",
       roles: ["project_reader"],
       permissions: ["project.read"],
       scopes: ["scope-project"],
     });
 
     const orgAPermissions = await request(
-      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=fa-app&org_id=org-a",
+      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=example-app&org_id=org-a",
     );
     expect(await orgAPermissions.json()).toEqual({
-      application_id: "fa-app",
-      roles: ["fa_admin", "project_reader"],
-      permissions: ["fa.approve", "project.read"],
-      scopes: ["scope-fa-admin", "scope-project"],
+      application_id: "example-app",
+      roles: ["example_admin", "project_reader"],
+      permissions: ["example.approve", "project.read"],
+      scopes: ["scope-example-admin", "scope-project"],
     });
     const orgBPermissions = await request(
-      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=fa-app&org_id=org-b",
+      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=example-app&org_id=org-b",
     );
     expect(await orgBPermissions.json()).toEqual({
-      application_id: "fa-app",
-      roles: ["fa_viewer", "project_reader"],
-      permissions: ["fa.view", "project.read"],
-      scopes: ["scope-fa-viewer", "scope-project"],
+      application_id: "example-app",
+      roles: ["example_viewer", "project_reader"],
+      permissions: ["example.view", "project.read"],
+      scopes: ["scope-example-viewer", "scope-project"],
     });
   });
 
@@ -879,11 +879,11 @@ describe("projectRbacRoutes", () => {
 
     const appRole = await (await request("/v1/projects/proj_1/rbac/roles", {
       method: "POST",
-      body: JSON.stringify({ name: "fa_admin" }),
+      body: JSON.stringify({ name: "example_admin" }),
     })).json() as { id: string };
     await request(`/v1/projects/proj_1/rbac/roles/${appRole.id}/permissions`, {
       method: "POST",
-      body: JSON.stringify({ name: "fa.approve", scope_id: "scope-fa" }),
+      body: JSON.stringify({ name: "example.approve", scope_id: "scope-example" }),
     });
 
     await request(`/v1/projects/proj_1/rbac/roles/${projectRole.id}/assign`, {
@@ -892,7 +892,7 @@ describe("projectRbacRoutes", () => {
     });
     const appAssignmentResponse = await request(`/v1/projects/proj_1/rbac/roles/${appRole.id}/assign`, {
       method: "POST",
-      body: JSON.stringify({ user_id: "user-one", application_id: "fa-app" }),
+      body: JSON.stringify({ user_id: "user-one", application_id: "example-app" }),
     });
     const appAssignment = await appAssignmentResponse.json() as { id: string };
 
@@ -918,11 +918,11 @@ describe("projectRbacRoutes", () => {
       { method: "DELETE" },
     );
     expect(revoke.status).toBe(200);
-    expect((storedConfig.rbac as Record<string, unknown>).application_ids).toEqual(["fa-app"]);
+    expect((storedConfig.rbac as Record<string, unknown>).application_ids).toEqual(["example-app"]);
 
     const projection = userUpdateBodies.at(-1)?.app_metadata as Record<string, unknown>;
     const applications = projectProjection(projection).applications as Record<string, unknown>;
-    expect(applications["fa-app"]).toEqual({
+    expect(applications["example-app"]).toEqual({
       roles: ["project_reader"],
       permissions: ["project.read"],
       scopes: ["scope-project"],
@@ -931,10 +931,10 @@ describe("projectRbacRoutes", () => {
     });
 
     const permissions = await request(
-      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=fa-app",
+      "/v1/projects/proj_1/auth/users/user-one/permissions?application_id=example-app",
     );
     expect(await permissions.json()).toEqual({
-      application_id: "fa-app",
+      application_id: "example-app",
       roles: ["project_reader"],
       permissions: ["project.read"],
       scopes: ["scope-project"],

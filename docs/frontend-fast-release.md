@@ -168,23 +168,23 @@ Scenario: A partial binding is supplied
 ### Customer Stability Responsibilities
 
 SupaCloud owns reusable mechanisms; an application owns its domain assertions.
-The existing FA tuple, matrix and stability schemas in `packages/delivery` are
+The existing Example tuple, matrix and stability schemas in `packages/delivery` are
 consumer acceptance profiles, not evidence that a deployed combination passed.
-Do not add another FA-specific runtime orchestrator or move FA tables into the
+Do not add another Example-specific runtime orchestrator or move Example tables into the
 platform to finish customer acceptance.
 
-| Workstream | SupaCloud responsibility | FA / operator responsibility |
+| Workstream | SupaCloud responsibility | Example / operator responsibility |
 | --- | --- | --- |
-| Version combination | Artifact identity, provenance and compatibility checks | Pin the consumed versions and supply deployed FA commit evidence |
+| Version combination | Artifact identity, provenance and compatibility checks | Pin the consumed versions and supply deployed Example commit evidence |
 | Business acceptance | Isolated execution, retained receipts and integration hooks | Define roles, uploads, tasks and persisted business outcomes |
-| Upgrade matrix | Contract parsing, safe rejection, isolation and replay infrastructure | Declare supported combinations and exercise real FA behavior |
+| Upgrade matrix | Contract parsing, safe rejection, isolation and replay infrastructure | Declare supported combinations and exercise real Example behavior |
 | Verification gates | Focused command/transport tests and platform release gates | Business checks with real deployed dependencies, separate from unit tests |
 | Error policy | Mutation identity, CAS, bounded transport and outcome reconciliation | Domain idempotency, permissions and operation-specific recovery UX |
 | SLO evidence | Correlated observations, aggregation and alert delivery mechanisms | Approved owner, objectives, observation window and operational response |
 
 This change implements only receipt-bound frontend rollback. It does not
 approve SLOs, claim live acceptance, restore databases/runtime, reupload legacy
-archives, re-enable removed commands or include report export. FA adoption must
+archives, re-enable removed commands or include report export. Example adoption must
 retain historical receipt validation separately from executing a translated
 rollback; records without immutable target/CAS evidence must fail closed.
 
@@ -203,7 +203,7 @@ rollback; records without immutable target/CAS evidence must fail closed.
 | Multi-Function rollout and recovery | SupaCloud release platform | Proposed batch contract in release-control-automation-spec.md, not atomic today |
 | Outcome-unknown reconciliation, progress, diagnostics, structured receipts | SupaCloud platform/CLI | Reuse mutation journal; do not blindly retry writes in application scripts |
 | Health/readiness and declared application smoke hooks | SupaCloud platform executes, application declares | Platform handles execution/evidence; the app defines business assertions |
-| FA business schema, RLS, domain states, OAuth claim expectations and business acceptance | FA | Not delegated to the platform or replaced by generic health checks |
+| Example business schema, RLS, domain states, OAuth claim expectations and business acceptance | Example | Not delegated to the platform or replaced by generic health checks |
 | Git review/merge and production authorization | Repository/operator | Deploy must not silently merge or cross environments |
 
 The next release milestone should test clean-workspace deploy, warm deploy,

@@ -7,7 +7,7 @@ real customer adoption and deployment evidence remain separate gates.
 
 Reduce the work needed to add an approved business change, including failure
 handling, rather than optimize package or decorator counts. Use the existing
-xigu-fa approval flow as the domain reference; do not replace its authoritative
+example-app approval flow as the domain reference; do not replace its authoritative
 RPCs, receipts, permissions or state tables.
 
 This iteration adds `app generate --kind feature` to the existing generator.
@@ -21,7 +21,7 @@ second engine, database schema, hand-maintained client or transport abstraction.
 
 | Outcome | This iteration | Remaining evidence |
 | --- | --- | --- |
-| Golden business slice | Approval scope and common acceptance below; PR #2220 strengthens generated acceptance with a successful write, receipt reconciliation, an isolated race, and cross-tenant denial | Revalidate the adopted xigu-fa revision against real PostgreSQL/RLS/RPC/worker/browser and record before/after metrics |
+| Golden business slice | Approval scope and common acceptance below; PR #2220 strengthens generated acceptance with a successful write, receipt reconciliation, an isolated race, and cross-tenant denial | Revalidate the adopted example-app revision against real PostgreSQL/RLS/RPC/worker/browser and record before/after metrics |
 | Feature generator | HTTP schemas, read/write ports, Query, governed Command, state declaration, job placeholder, receipt and job-status routes, explicit query invalidation tags, standard pending-command client adapter, unit tests, typed fixture, authenticated E2E entry point and delivery checklist generated together | Real database bindings, generated browser client adoption, configured E2E execution and delivery read-back |
 | Default business mechanisms | Reuses existing compiler/runtime governance instead of creating parallel mechanisms; rejects missing explicit capabilities | Customer-specific durable authorization, version checks, audit, outbox and result recovery remain application evidence |
 | Earlier rejection | Generated Command requires the registered persistent RPC; compilation checks state/route/governance consistency | Universal tenant/query inference, arbitrary table-write detection and dynamic state correctness are not claimed |
@@ -102,14 +102,14 @@ Use the [source inventory command](vibecoding-evaluation.md#customer-source-inve
 for reproducible file/line counts. Inventory completeness and functional equivalence
 still require review; a smaller file does not by itself prove less customer work.
 
-The xigu-fa acceptance record at
-`supacloud/fa/app/features/v2-management/intake-approval-acceptance.md` already
+The example-app acceptance record at
+`supacloud/example/app/features/v2-management/intake-approval-acceptance.md` already
 records adoption of the published pending/Feature client, real local PG/RLS/RPC,
 and independent pgflow recovery with temporary MinIO. Those are historical,
 bounded local results, not missing implementations or production acceptance.
 Its initial five-line reduction measures one mechanism only, not the whole slice.
 Do not require a self-approval prohibition or an extra expected-version parameter
-that the authoritative xigu-fa RPC does not implement.
+that the authoritative example-app RPC does not implement.
 
 Generator regression timings are not these benchmarks. The existing evaluator
 records agent trials and scope violations; it does not measure LOC, independent
@@ -161,7 +161,7 @@ authorization, idempotency, state transitions, audit or outbox behavior.
    crash and recovery acceptance.
 2. Verify the published dependency tuple and test-environment deployment/upgrade.
    Local candidate-package acceptance is complete; publication is not verified.
-3. Record xigu-fa before/after counts with `scripts/feature-slice-metrics.ts`.
+3. Record example-app before/after counts with `scripts/feature-slice-metrics.ts`.
    Do not claim an improvement ratio until the same real acceptance and counting
    rules have been applied to both snapshots.
 

@@ -20,7 +20,7 @@ describe("isCaddyRouteDomain", () => {
               routes: [
                 {
                   "@id": "route-auth-login",
-                  match: [{ host: ["auth.ai.xigu.org"], path: ["/", "/login.html"] }],
+                  match: [{ host: ["auth.ai.example.org"], path: ["/", "/login.html"] }],
                   handle: [{ handler: "static_response", body: "ok" }],
                 },
               ],
@@ -30,7 +30,7 @@ describe("isCaddyRouteDomain", () => {
       },
     }));
 
-    await expect(isCaddyRouteDomain("https://auth.ai.xigu.org:443", fixturePath)).resolves.toBe(true);
+    await expect(isCaddyRouteDomain("https://auth.ai.example.org:443", fixturePath)).resolves.toBe(true);
   });
 
   test("allows hosts registered on nested subroutes", async () => {
@@ -46,7 +46,7 @@ describe("isCaddyRouteDomain", () => {
                     handler: "subroute",
                     routes: [
                       {
-                        match: [{ host: ["api.ai.xigu.org"], path: ["/auth/v1*"] }],
+                        match: [{ host: ["api.ai.example.org"], path: ["/auth/v1*"] }],
                         handle: [{ handler: "reverse_proxy", upstreams: [{ dial: "127.0.0.1:9999" }] }],
                       },
                     ],
@@ -59,11 +59,11 @@ describe("isCaddyRouteDomain", () => {
       },
     }));
 
-    await expect(isCaddyRouteDomain("api.ai.xigu.org", fixturePath)).resolves.toBe(true);
+    await expect(isCaddyRouteDomain("api.ai.example.org", fixturePath)).resolves.toBe(true);
   });
 
   test("rejects missing or unregistered domains", async () => {
-    await expect(isCaddyRouteDomain("unknown.ai.xigu.org", fixturePath)).resolves.toBe(false);
+    await expect(isCaddyRouteDomain("unknown.ai.example.org", fixturePath)).resolves.toBe(false);
   });
 });
 

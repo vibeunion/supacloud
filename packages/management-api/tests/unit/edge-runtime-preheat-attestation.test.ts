@@ -7,7 +7,7 @@ import {
 
 const EXPECTED: ExpectedEdgeRuntimePreheat = {
   projectRef: "proj_attested",
-  functionSlug: "fa-api",
+  functionSlug: "example-api",
   requestedVersion: "12",
   resolvedVersion: "12",
   artifactSha256: "a".repeat(64),

@@ -609,7 +609,7 @@ test("release-canary fixture stage replay returns only a strict idempotent recei
 
     expect(endpointReads).toBe(2);
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.path).toBe("/rest/v1/rpc/fa_release_canary_fixture_stage");
+    expect(requests[0]?.path).toBe("/rest/v1/rpc/example_release_canary_fixture_stage");
     expect(requests[0]?.body).toEqual({ p_subject: privateSubject, p_request_id: requestId });
     expect(payload(response)).toMatchObject({
         ok: true,
@@ -740,7 +740,7 @@ test.each([false, true] as const)("release-canary fixture disable replay accepts
     expect(applicationRequests).toEqual([
         {
             method: "POST",
-            path: "/rest/v1/rpc/fa_release_canary_fixture_disable",
+            path: "/rest/v1/rpc/example_release_canary_fixture_disable",
             body: {
                 p_fixture_id: fixtureId,
                 p_disable_request_id: disableRequestId,
@@ -750,7 +750,7 @@ test.each([false, true] as const)("release-canary fixture disable replay accepts
         },
         {
             method: "GET",
-            path: `/rest/v1/rpc/fa_release_canary_fixture_pending?p_issuer=https%3A%2F%2Fissuer.example.test%2Fauth%2Fv1&p_subject=${subject}`,
+            path: `/rest/v1/rpc/example_release_canary_fixture_pending?p_issuer=https%3A%2F%2Fissuer.example.test%2Fauth%2Fv1&p_subject=${subject}`,
             body: { maxJsonBytes: 64 * 1024, responseTimeoutMs: 5_000 },
         },
     ]);
@@ -826,12 +826,12 @@ test("scope_rebind updates single file baseCommit canonically and computes scope
         const scopePath = join(dir, "20260907-intake-p1-production.json");
         const initialScope = {
             baseCommit: oldCommit,
-            excludedFunctions: ["fa-worker"],
-            functions: ["fa-api"],
+            excludedFunctions: ["example-worker"],
+            functions: ["example-api"],
             migrations: ["20260907120000_init"],
             targetProjectRef: "vxmnblbzsxzutzrjntyu",
             targetEnvironmentId: "production",
-            taskId: "FA-INTAKE-P1-PROD",
+            taskId: "Example-INTAKE-P1-PROD",
             web: false,
         };
         writeFileSync(scopePath, JSON.stringify(initialScope, null, 2) + "\n", "utf8");
@@ -863,7 +863,7 @@ test("scope_rebind updates single file baseCommit canonically and computes scope
         const updatedContent = readFileSync(scopePath, "utf8");
         const parsed = JSON.parse(updatedContent);
         expect(parsed.baseCommit).toBe(newCommit);
-        expect(parsed.taskId).toBe("FA-INTAKE-P1-PROD");
+        expect(parsed.taskId).toBe("Example-INTAKE-P1-PROD");
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -876,10 +876,10 @@ test("scope actions reject legacy scopes without an environment binding", async 
         writeFileSync(scopePath, JSON.stringify({
             baseCommit: "1".repeat(40),
             excludedFunctions: [],
-            functions: ["fa-api"],
+            functions: ["example-api"],
             migrations: [],
             targetProjectRef: "vxmnblbzsxzutzrjntyu",
-            taskId: "FA-LEGACY",
+            taskId: "Example-LEGACY",
             web: false,
         }, null, 2) + "\n", "utf8");
 
@@ -941,7 +941,7 @@ test("scope_rebind handles dry_run and unchanged baseCommit", async () => {
             migrations: [],
             targetProjectRef: "vxmnblbzsxzutzrjntyu",
             targetEnvironmentId: "production",
-            taskId: "FA-TASK-1",
+            taskId: "Example-TASK-1",
             web: true,
         };
         writeFileSync(scopePath, JSON.stringify(initialScope, null, 2) + "\n", "utf8");
@@ -978,7 +978,7 @@ test("scope_rebind handles dry_run and unchanged baseCommit", async () => {
 test("scope_rebind rejects mixed-environment task selection before writing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "scope-rebind-multi-"));
     try {
-        const scopesDir = join(dir, "supacloud/fa/release-scopes");
+        const scopesDir = join(dir, "supacloud/example/release-scopes");
         mkdirSync(scopesDir, { recursive: true });
         const oldCommit = "5".repeat(40);
         const newCommit = "6".repeat(40);
@@ -991,7 +991,7 @@ test("scope_rebind rejects mixed-environment task selection before writing", asy
             migrations: [],
             targetProjectRef: "vxmnblbzsxzutzrjntyu",
             targetEnvironmentId: "production",
-            taskId: "FA-INTAKE-P1-PROD",
+            taskId: "Example-INTAKE-P1-PROD",
             web: false,
         }, null, 2) + "\n", "utf8");
         writeFileSync(stagingPath, JSON.stringify({
@@ -1001,7 +1001,7 @@ test("scope_rebind rejects mixed-environment task selection before writing", asy
             migrations: [],
             targetProjectRef: "stagingprojectref1234",
             targetEnvironmentId: "staging",
-            taskId: "FA-INTAKE-P1-STAGING",
+            taskId: "Example-INTAKE-P1-STAGING",
             web: false,
         }, null, 2) + "\n", "utf8");
 
@@ -1035,7 +1035,7 @@ test("scope_rebind updates multiple files when every file is bound to the reques
                 migrations: [],
                 targetProjectRef: "vxmnblbzsxzutzrjntyu",
                 targetEnvironmentId: "production",
-                taskId: "FA-SHARED",
+                taskId: "Example-SHARED",
                 web: false,
             }, null, 2) + "\n", "utf8");
         }
@@ -1066,12 +1066,12 @@ test("scope_inspect verifies structure and computes canonical scope_sha256", asy
         const scopePath = join(dir, "scope.json");
         writeFileSync(scopePath, JSON.stringify({
             baseCommit: commit,
-            excludedFunctions: ["fa-b"],
-            functions: ["fa-a"],
+            excludedFunctions: ["example-b"],
+            functions: ["example-a"],
             migrations: ["20260907120000_test"],
             targetProjectRef: "vxmnblbzsxzutzrjntyu",
             targetEnvironmentId: "production",
-            taskId: "FA-TASK-INSPECT",
+            taskId: "Example-TASK-INSPECT",
             web: false,
         }, null, 2) + "\n", "utf8");
 
@@ -1086,7 +1086,7 @@ test("scope_inspect verifies structure and computes canonical scope_sha256", asy
         const result = payload(response);
         expect(result.ok).toBe(true);
         expect(result.operation).toBe("release.scope_inspect");
-        expect(result.scope.task_id).toBe("FA-TASK-INSPECT");
+        expect(result.scope.task_id).toBe("Example-TASK-INSPECT");
         expect(result.scope.base_commit).toBe(commit);
         expect(typeof result.scope.scope_sha256).toBe("string");
         expect(result.scope.scope_sha256).toHaveLength(64);
@@ -1099,17 +1099,17 @@ test("scope_create scaffolds a canonical scope manifest with resolved baseCommit
     const dir = mkdtempSync(join(tmpdir(), "scope-create-"));
     try {
         const commit = "8".repeat(40);
-        const scopePath = join(dir, "supacloud/fa/release-scopes/20260907-new.json");
+        const scopePath = join(dir, "supacloud/example/release-scopes/20260907-new.json");
 
         const callback = captureReleaseTool({});
         const response = await callback({
             action: "scope_create",
             file: scopePath,
-            task: "FA-NEW-TASK",
+            task: "Example-NEW-TASK",
             ref: "vxmnblbzsxzutzrjntyu",
             environment_id: "production",
             base_commit: commit,
-            functions: "fa-api, fa-worker",
+            functions: "example-api, example-worker",
             migrations: "20260907120000_first, 20260907130000_second",
             web: true,
             cwd: dir,
@@ -1126,11 +1126,11 @@ test("scope_create scaffolds a canonical scope manifest with resolved baseCommit
         expect(created).toEqual({
             baseCommit: commit,
             excludedFunctions: [],
-            functions: ["fa-api", "fa-worker"],
+            functions: ["example-api", "example-worker"],
             migrations: ["20260907120000_first", "20260907130000_second"],
             targetProjectRef: "vxmnblbzsxzutzrjntyu",
             targetEnvironmentId: "production",
-            taskId: "FA-NEW-TASK",
+            taskId: "Example-NEW-TASK",
             web: true,
         });
     } finally {
@@ -1146,12 +1146,12 @@ test("contract_plan validates the standard application release contract and repo
         const contractPath = join(dir, "supacloud.release.json");
         writeFileSync(contractPath, JSON.stringify({
             schema: "supacloud.release-control.v2",
-            releaseId: "fa-release-20261027",
+            releaseId: "example-release-20261027",
             sourceCommit: commit,
             targetProjectRef: projectRef,
             targetEnvironmentId: "production",
             components: [
-                { kind: "function", slug: "fa-api", artifactSha256: "b".repeat(64) },
+                { kind: "function", slug: "example-api", artifactSha256: "b".repeat(64) },
                 { kind: "migration", name: "20261027060000_issue_5619" },
                 { kind: "web", artifactSha256: "c".repeat(64) },
             ],
@@ -1170,7 +1170,7 @@ test("contract_plan validates the standard application release contract and repo
             ok: true,
             operation: "release.contract_plan",
             plan_schema: "supacloud.release-plan.v1",
-            release_id: "fa-release-20261027",
+            release_id: "example-release-20261027",
             target_project_ref: projectRef,
             target_environment_id: "production",
             component_counts: { migration: 1, function: 1, web: 1 },
@@ -1197,7 +1197,7 @@ test("contract_plan rejects target binding mismatches and legacy scope shapes", 
         const contractPath = join(dir, "supacloud.release.json");
         const contract = {
             schema: "supacloud.release-control.v2",
-            releaseId: "fa-release-20261027",
+            releaseId: "example-release-20261027",
             sourceCommit: "a".repeat(40),
             targetProjectRef: projectRef,
             targetEnvironmentId: "production",
@@ -1232,7 +1232,7 @@ test("contract_plan can require the contract to describe the current source chec
         const contractPath = join(dir, "supacloud.release.json");
         writeFileSync(contractPath, JSON.stringify({
             schema: "supacloud.release-control.v2",
-            releaseId: "fa-release-20261027",
+            releaseId: "example-release-20261027",
             sourceCommit: "a".repeat(40),
             targetProjectRef: projectRef,
             targetEnvironmentId: "production",

@@ -1,36 +1,36 @@
-# FA Deployment Capability Boundary
+# Example Deployment Capability Boundary
 
 This document defines the product boundary for deploying Failure Analysis
-(FA) through SupaCloud. Application deployment is implemented for executable
-HTTP and Worker targets, but does not yet cover the complete FA Function and
-schedule inventory. It is intentionally separate from the FA business
+(Example) through SupaCloud. Application deployment is implemented for executable
+HTTP and Worker targets, but does not yet cover the complete Example Function and
+schedule inventory. It is intentionally separate from the Example business
 workflow. A successful deployment is not business acceptance.
 
 ## Current Implementation And Ownership
 
 The following describes source capabilities, not a claim that a published
-version or either FA environment has been upgraded.
+version or either Example environment has been upgraded.
 
-| Concern | Current platform implementation | FA responsibility / remaining gap |
+| Concern | Current platform implementation | Example responsibility / remaining gap |
 | --- | --- | --- |
-| SQL RPC installation | `ApplicationMigrations` executes declared SQL through `applyRecordedMigration` | FA declares RPC bodies, RLS, grants and domain invariants in forward migrations |
-| Migration ledger | Existing project migration ledger, checksums, conflict checks and read-back | No second FA ledger; legacy baseline adoption still requires verified inventory |
+| SQL RPC installation | `ApplicationMigrations` executes declared SQL through `applyRecordedMigration` | Example declares RPC bodies, RLS, grants and domain invariants in forward migrations |
+| Migration ledger | Existing project migration ledger, checksums, conflict checks and read-back | No second Example ledger; legacy baseline adoption still requires verified inventory |
 | Backup and migration execution | Platform lock, verified logical backup, ordered pending SQL and checksum read-back | Operator-provisioning SQL is separate; destructive SQL needs exact-plan approval |
-| Deployment audit | Project mutations and platform audit record delivery operations | FA business audit and command receipts remain transactionally bound to domain writes |
+| Deployment audit | Project mutations and platform audit record delivery operations | Example business audit and command receipts remain transactionally bound to domain writes |
 | Backend deployment receipt | Orchestrator binds migration evidence to the candidate release and requires a PostgREST status probe | Health is not proof of RPC authorization or business correctness |
 | Functions | Immutable staged versions and CAS-protected project Function release exist | Application delivery still lacks standalone Function targets; CLI rejects declared Edge Function targets |
 | Schedules | Project schedule CRUD with revision checks exists | No desired-state convergence from an immutable application release |
 | Web | Application orchestrator can bind a staged Web release by CAS | This does not make Function, schedule, SQL and Web changes one atomic transaction |
 
-Platform ownership does not mean generating FA business rules automatically.
+Platform ownership does not mean generating Example business rules automatically.
 RPC SQL executes in the tenant database managed by SupaCloud; its definitions
-stay in FA source. Deployment audit cannot replace case/report/approval audit.
+stay in Example source. Deployment audit cannot replace case/report/approval audit.
 Reusing the platform ledger must preserve historical checksums, not rewrite
 applied migrations or infer a baseline from missing records.
 
 The Function/schedule gaps below remain release blockers. This document and
 the backend evidence checks do not implement those targets or retire the
-legacy FA deployment scripts. Do not remove the legacy manifest or claim
+legacy Example deployment scripts. Do not remove the legacy manifest or claim
 test/production migration until a complete replacement has runtime evidence.
 
 ## Proposed Decision
@@ -42,21 +42,21 @@ supacloud --env test deploy
 supacloud --env production deploy --confirm-production <project-ref>
 ```
 
-These are future examples, not currently supported FA deployment commands.
+These are future examples, not currently supported Example deployment commands.
 For supported HTTP/Worker applications the deployment resource exists; the
-complete FA flow still needs the Function/schedule integration described above.
+complete Example flow still needs the Function/schedule integration described above.
 
 The command must submit one project deployment request and observe one
 deployment receipt. The customer must not create a scope file, calculate a
 scope hash, create a backup, restart PostgREST, deploy Functions one by one,
 bind Web manually, or reconcile an unknown mutation by choosing a new ID.
 
-The platform owns the deployment state machine. FA owns its source manifest,
+The platform owns the deployment state machine. Example owns its source manifest,
 business contracts, and product acceptance.
 
-## Full FA Target Capability Matrix
+## Full Example Target Capability Matrix
 
-The status in this matrix describes the complete FA path, not the absence of
+The status in this matrix describes the complete Example path, not the absence of
 the individual platform primitives listed above.
 
 | Capability | Target state | Owner | Customer-visible contract |
@@ -65,25 +65,25 @@ the individual platform primitives listed above.
 | Artifact build and upload | Planned | CLI + SupaCloud | The CLI reports `Preparing` and `Building`; the platform stores immutable artifacts |
 | Migration plan, compatibility and pending checks | Planned | SupaCloud | A summarized `Database` phase; no migration inventory or SQL allowlist is required |
 | Logical backup before a migration | Planned | SupaCloud | A backup reference in the receipt only |
-| Seven FA Functions and CAS activation | Planned | SupaCloud | One `Functions` phase and one project receipt |
-| Schedule convergence | Planned | SupaCloud | Desired state comes from the versioned FA manifest |
+| Seven Example Functions and CAS activation | Planned | SupaCloud | One `Functions` phase and one project receipt |
+| Schedule convergence | Planned | SupaCloud | Desired state comes from the versioned Example manifest |
 | Runtime secret names and secret writes | Planned | SupaCloud | Values never appear in the receipt or CLI output |
 | Immutable Web release and activation | Planned | SupaCloud | One `Web` phase bound to the same deployment receipt |
 | PostgREST refresh and health/read-back | Planned | SupaCloud | One `Verifying` phase |
 | Idempotency and unknown-outcome recovery | Planned | SupaCloud | Re-running the same command observes the same deployment ID |
 | Rollback of code/Web activation | Planned | SupaCloud | `supacloud rollback` selects a platform-verified previous release |
-| FA login, tenant/RBAC, case/report/approval workflows | Keep | FA | Product features and authenticated business acceptance stay in FA |
-| Evidence, report, audit, checksum and authorization rules | Keep | FA + database | Immutable business truth remains in FA tables/RPCs |
-| OCR, provider adapter and worker lease/retry/DLQ behavior | Keep | FA | Deploying the runtime must not change business semantics |
-| S3 provider migration and lifecycle checks | Conditional | FA infrastructure | Run only for storage setup/provider migration, never for code deploy |
-| QNAP/SMB provisioning and ACL repair | Conditional | FA infrastructure | Run as an explicit storage task when the change affects that path |
-| PKCE/browser canary | Conditional | FA acceptance | Run for Auth/OAuth/access-context changes, not every deployment |
-| Full browser business-flow acceptance | Keep separate | FA | Required after deployment for the affected workflow, not a deployment preflight |
+| Example login, tenant/RBAC, case/report/approval workflows | Keep | Example | Product features and authenticated business acceptance stay in Example |
+| Evidence, report, audit, checksum and authorization rules | Keep | Example + database | Immutable business truth remains in Example tables/RPCs |
+| OCR, provider adapter and worker lease/retry/DLQ behavior | Keep | Example | Deploying the runtime must not change business semantics |
+| S3 provider migration and lifecycle checks | Conditional | Example infrastructure | Run only for storage setup/provider migration, never for code deploy |
+| QNAP/SMB provisioning and ACL repair | Conditional | Example infrastructure | Run as an explicit storage task when the change affects that path |
+| PKCE/browser canary | Conditional | Example acceptance | Run for Auth/OAuth/access-context changes, not every deployment |
+| Full browser business-flow acceptance | Keep separate | Example | Required after deployment for the affected workflow, not a deployment preflight |
 
 ## Retire From The Customer Path
 
 The following remain available only as internal diagnostics or historical
-receipt readers. They must not be required by FA documentation or normal
+receipt readers. They must not be required by Example documentation or normal
 release scripts:
 
 - hand-authored scope JSON and `scope_create`;
@@ -94,7 +94,7 @@ release scripts:
 - customer-selected backup IDs or Postrust restart commands;
 - customer-side `OUTCOME_UNKNOWN` interpretation;
 - browser PKCE, anonymous table probes and S3 lifecycle smoke on every deploy;
-- long-lived FA-side copies of old Web archives when the platform retains an
+- long-lived Example-side copies of old Web archives when the platform retains an
   immutable release and rollback authority.
 
 Legacy readers may remain until all old receipts have aged out. New writes
@@ -103,7 +103,7 @@ must use the single SupaCloud project deployment receipt contract.
 ## Proposed Project Deployment Contract
 
 The application deployment resource exists at the following paths; the
-complete FA inventory is not yet supported through it:
+complete Example inventory is not yet supported through it:
 
 ```text
 POST /v1/projects/:projectRef/environments/:environmentId/deployments
@@ -111,10 +111,10 @@ GET  /v1/projects/:projectRef/environments/:environmentId/deployments/:deploymen
 POST /v1/projects/:projectRef/environments/:environmentId/deployments/:deploymentId/reconcile
 ```
 
-The project-level rollback route remains a proposed part of the full FA
+The project-level rollback route remains a proposed part of the full Example
 contract, rather than a route implemented by `project-deployments.ts`.
 
-For the full FA contract, the request should contain an immutable source
+For the full Example contract, the request should contain an immutable source
 revision and artifact manifest. The
 platform derives the effective migration, Function, schedule, secret and Web
 changes from that manifest. The public response contains:
@@ -129,11 +129,11 @@ The request is idempotent by `(project_ref, environment_id, deployment_id)`.
 No client retry may create a second migration, backup, Function activation or
 Web activation.
 
-## FA Feature Investment
+## Example Feature Investment
 
 ### Implement and keep
 
-- the FA domain model and all user-facing workflows;
+- the Example domain model and all user-facing workflows;
 - database governance, RLS, RPC boundaries and audit/checksum controls;
 - the seven runtime Functions, scheduled worker and durable worker controls;
 - private artifact storage, OCR/provider adapters and report generation;
@@ -141,7 +141,7 @@ Web activation.
 
 ### Do not expand
 
-- another FA-specific deployment engine;
+- another Example-specific deployment engine;
 - another receipt schema for new writes;
 - another scope format;
 - per-deploy storage migration or browser-canary gates;
@@ -149,19 +149,19 @@ Web activation.
 
 ### Explicitly abandon as primary paths
 
-- `fa-supacloud-scoped-release.ts`;
-- `fa-generic-scoped-release.ts`;
-- `fa-prepare-release-scope.ts`;
-- `fa-supacloud-web.ts`;
-- `fa-supacloud-code-only-resume.ts`;
-- public `fa:standalone:*` release scripts.
+- `example-supacloud-scoped-release.ts`;
+- `example-generic-scoped-release.ts`;
+- `example-prepare-release-scope.ts`;
+- `example-supacloud-web.ts`;
+- `example-supacloud-code-only-resume.ts`;
+- public `example:standalone:*` release scripts.
 
 They may be retained temporarily as migration adapters or read-only
-diagnostics, but new FA documentation must not teach them.
+diagnostics, but new Example documentation must not teach them.
 
 ## Future Acceptance
 
-This boundary will be complete only when a clean FA checkout can run:
+This boundary will be complete only when a clean Example checkout can run:
 
 ```sh
 supacloud --env test deploy

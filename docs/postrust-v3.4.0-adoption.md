@@ -138,7 +138,7 @@ curl -sS -H "Authorization: Bearer $SERVICE_ROLE_KEY" \
   --data '{"p_actor_user_id":"...","p_actor_membership_id":"...",
            "p_cursor_timestamp":null,"p_cursor_id":null,
            "p_limit":50,"p_view":"all"}' \
-  "https://$PROJECT_DOMAIN/rest/v1/rpc/fa_actor_notification_view_page"
+  "https://$PROJECT_DOMAIN/rest/v1/rpc/example_actor_notification_view_page"
 ```
 
 The measured PostgreSQL bind parameters were `$3 = ''` and `$4 = ''`. Passing
@@ -174,7 +174,7 @@ The upstream fix is proposed in [postrust/postrust#84](https://github.com/postru
 
 The official v3.4.0 binary also exposes a PostgreSQL type name that GraphQL cannot name. `pg_type_to_graphql` falls through to `GraphQLType::Custom(format_type(...))`, and `format_type` schema-qualifies a type that is outside the connection's search path. A GraphQL name may only match `[_A-Za-z][_0-9A-Za-z]*`, so a project with a function that takes a table row type produces introspection that no generated client can load.
 
-A source patch is in [`docs/patches/postrust-v3.4.0-graphql-type-names.patch`](./patches/postrust-v3.4.0-graphql-type-names.patch). It sanitizes custom type names in `pg_type_to_graphql`, the one function both registration and every reference go through, and a leading digit gets a `_` prefix. `public.fa_cases` becomes `public_fa_cases`. The patch file includes a regression test for that spelling.
+A source patch is in [`docs/patches/postrust-v3.4.0-graphql-type-names.patch`](./patches/postrust-v3.4.0-graphql-type-names.patch). It sanitizes custom type names in `pg_type_to_graphql`, the one function both registration and every reference go through, and a leading digit gets a `_` prefix. `public.example_cases` becomes `public_example_cases`. The patch file includes a regression test for that spelling.
 
 The temporary layer includes this patch together with the null-RPC fix. `POSTRUST_VERSION=v3.4.0`, Compose, Podman, and CI build only the null-RPC patch. They do not include this GraphQL type-name change, and they still do not install the official image.
 

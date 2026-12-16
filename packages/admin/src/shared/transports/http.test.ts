@@ -210,7 +210,7 @@ describe("HttpTransport retry policy", () => {
         globalThis.fetch = (async () => Response.json({ ok: true })) as unknown as typeof fetch;
 
         const response = await createTransport().post(
-            "/v1/projects/fa/database/backups",
+            "/v1/projects/example/database/backups",
             { type: "full" },
             { timeoutMs: 35 * 60_000 },
         );
@@ -249,7 +249,7 @@ describe("HttpTransport retry policy", () => {
         }) as typeof fetch;
 
         const response = await createTransport().post(
-            "/v1/projects/fa/database/backups",
+            "/v1/projects/example/database/backups",
             { type: "full" },
             { timeoutMs: 35 * 60_000 },
         );

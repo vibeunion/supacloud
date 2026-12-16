@@ -19,7 +19,7 @@ import {
 } from "./frontend-release-control";
 
 const PROJECT_REF = "abcdefghijklmnopqrst";
-const DEPLOYMENT_ID = "fa-web";
+const DEPLOYMENT_ID = "example-web";
 const RELEASE_ID = "a".repeat(64);
 const TREE_SHA = "b".repeat(64);
 const MUTATION_ID = "00000000-0000-4000-8000-000000000001";
@@ -89,7 +89,7 @@ function boundRollbackFixture() {
                     project_ref: PROJECT_REF,
                     mutation: {
                         project_ref: PROJECT_REF, mutation_id: ROLLBACK_ID,
-                        operation: "frontend.release.activate", resource_key: "v1/frontend_release/ZmEtd2Vi",
+                        operation: "frontend.release.activate", resource_key: "v1/frontend_release/ZXhhbXBsZS13ZWI",
                         request_fingerprint: state.fingerprint,
                         principal: { type: "project", id: `project:${PROJECT_REF}` },
                         status: "succeeded", checkpoint: {}, receipt: {},
@@ -146,7 +146,7 @@ function verifyFixture(liveResponse: () => Response) {
             }
             if (request.method === "GET" && url.pathname === base) {
                 return Response.json({
-                    id: DEPLOYMENT_ID, name: "FA Web",
+                    id: DEPLOYMENT_ID, name: "Example Web",
                     deployment_url: `${url.origin}/site/`,
                 });
             }
@@ -1138,8 +1138,8 @@ describe("immutable frontend release control", () => {
                                 project_ref: PROJECT_REF,
                                 mutation_id: MUTATION_ID,
                                 operation: "frontend.release.activate",
-                                resource_key: "v1/frontend_release/ZmEtd2Vi",
-                                request_fingerprint: "bca02488f799ea07a4aebfb2d73f8a00d058d3f96763d9653a36b88d3e7c8939",
+                                resource_key: "v1/frontend_release/ZXhhbXBsZS13ZWI",
+                                request_fingerprint: "96538fc75bd2e3354b072cfe530f39536519471f561df0cfd3873db0d9f6e320",
                                 principal: { type: "project", id: `project:${PROJECT_REF}` },
                                 status: "succeeded",
                                 checkpoint: {},
@@ -1213,8 +1213,8 @@ describe("immutable frontend release control", () => {
                                 project_ref: PROJECT_REF,
                                 mutation_id: MUTATION_ID,
                                 operation: "frontend.release.activate",
-                                resource_key: "v1/frontend_release/ZmEtd2Vi",
-                                request_fingerprint: "bca02488f799ea07a4aebfb2d73f8a00d058d3f96763d9653a36b88d3e7c8939",
+                                resource_key: "v1/frontend_release/ZXhhbXBsZS13ZWI",
+                                request_fingerprint: "96538fc75bd2e3354b072cfe530f39536519471f561df0cfd3873db0d9f6e320",
                                 principal: { type: "project", id: `project:${PROJECT_REF}` },
                                 status: "succeeded",
                                 checkpoint: {},
@@ -1282,7 +1282,7 @@ describe("immutable frontend release control", () => {
                             project_ref: PROJECT_REF,
                             mutation_id: MUTATION_ID,
                             operation: "frontend.release.activate",
-                            resource_key: "v1/frontend_release/ZmEtd2Vi",
+                            resource_key: "v1/frontend_release/ZXhhbXBsZS13ZWI",
                             request_fingerprint: "c".repeat(64),
                             principal: { type: "project", id: `project:${PROJECT_REF}` },
                             status: "succeeded",
@@ -1385,7 +1385,7 @@ describe("immutable frontend release control", () => {
 
     test("verifies the active release and live deployment URL in one receipt", async () => {
         const { calls, http } = verifyFixture(() => new Response(
-            "<!doctype html><title>FA</title>",
+            "<!doctype html><title>Example</title>",
             { headers: { "content-type": "text/html; charset=utf-8" } },
         ));
         const response = await verifyFrontendRelease(http, PROJECT_REF, DEPLOYMENT_ID);

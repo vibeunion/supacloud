@@ -155,9 +155,9 @@ service-role misconfiguration reported under several diagnostic codes):
 
 ```ts
 errors: [{
-  tag: "FA_SERVICE_ROLE_REQUIRED",
+  tag: "EXAMPLE_SERVICE_ROLE_REQUIRED",
   status: 503,
-  code: "FA_SERVICE_ROLE_REQUIRED",
+  code: "EXAMPLE_SERVICE_ROLE_REQUIRED",
   codeFromError: true,
   messageFromError: true,
   statusFromError: true,

@@ -3,11 +3,11 @@ import { dirname, resolve } from "node:path";
 import { realpath } from "node:fs/promises";
 import { digest, readBoundedOwned } from "../packages/delivery/src/delivery-files";
 import { parseConsumerContractMatrix } from "../packages/delivery/src/contract-matrix";
-import { parseFaDeliveryTuple } from "../packages/delivery/src/delivery-tuple";
+import { parseExampleDeliveryTuple } from "../packages/delivery/src/delivery-tuple";
 import {
-  checkFaStability, faEvidenceDigest, faEvidenceProofs,
-  parseFaStabilityEvidence, type FaProof,
-} from "../packages/delivery/src/fa-stability";
+  checkExampleStability, exampleEvidenceDigest, exampleEvidenceProofs,
+  parseExampleStabilityEvidence, type ExampleProof,
+} from "../packages/delivery/src/example-stability";
 
 async function readJson(path: string): Promise<unknown> {
   const absolute = resolve(path);
@@ -15,7 +15,7 @@ async function readJson(path: string): Promise<unknown> {
   return JSON.parse(Buffer.from(await readBoundedOwned(root, absolute, 32 * 1024 * 1024)).toString("utf8"));
 }
 
-export async function verifyFaProofArchive(root: string, proofs: readonly FaProof[], observation: FaProof): Promise<unknown> {
+export async function verifyExampleProofArchive(root: string, proofs: readonly ExampleProof[], observation: ExampleProof): Promise<unknown> {
   const anchor = await realpath(root);
   let totalBytes = 0;
   const checked = new Map<string, { sha256: string; bytes: Uint8Array }>();
@@ -50,39 +50,39 @@ if (import.meta.main) {
       || !["daily", "release", "platform-change"].includes(values.level)) {
       throw new Error("Explicit level, tuple and matrix are required.");
     }
-    const tuple = parseFaDeliveryTuple(await readJson(values.tuple));
+    const tuple = parseExampleDeliveryTuple(await readJson(values.tuple));
     const matrix = parseConsumerContractMatrix(await readJson(values.matrix));
-    const tupleSha256 = faEvidenceDigest(tuple);
+    const tupleSha256 = exampleEvidenceDigest(tuple);
     if (matrix.candidate_tuple_sha256 !== tupleSha256) throw new Error("Tuple/matrix mismatch.");
     if (values.level === "daily") {
       console.log(JSON.stringify({
-        schema: "supacloud.fa-stability-gate-result.v1",
+        schema: "supacloud.example-stability-gate-result.v1",
         status: "definitions-valid",
         deployment_verified: false,
         report_export: "excluded",
         tuple_sha256: tupleSha256,
-        matrix_sha256: faEvidenceDigest(matrix),
+        matrix_sha256: exampleEvidenceDigest(matrix),
       }, null, 2));
     } else {
       if (!values.evidence || !values.objectives || !values.project
         || (values.environment !== "test" && values.environment !== "production")) {
         throw new Error("Release requires evidence, objectives, project and environment.");
       }
-      const evidence = parseFaStabilityEvidence(await readJson(values.evidence));
+      const evidence = parseExampleStabilityEvidence(await readJson(values.evidence));
       const evidenceRoot = await realpath(dirname(resolve(values.evidence)));
-      const observations = await verifyFaProofArchive(evidenceRoot, faEvidenceProofs(evidence), evidence.observation);
-      const result = checkFaStability({
+      const observations = await verifyExampleProofArchive(evidenceRoot, exampleEvidenceProofs(evidence), evidence.observation);
+      const result = checkExampleStability({
         tuple, matrix, objectives: await readJson(values.objectives), evidence, observations,
         expectedProjectRef: values.project, expectedEnvironment: values.environment,
       });
       console.log(JSON.stringify({
-        schema: "supacloud.fa-stability-gate-result.v1",
+        schema: "supacloud.example-stability-gate-result.v1",
         ...result, report_export: "excluded", archive_integrity_verified: true,
       }, null, 2));
       if (!result.ready) process.exitCode = 1;
     }
   } catch {
-    console.error("FA_STABILITY_INPUT_OR_ARCHIVE_INVALID");
+    console.error("EXAMPLE_STABILITY_INPUT_OR_ARCHIVE_INVALID");
     process.exitCode = 1;
   }
 }

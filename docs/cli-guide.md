@@ -363,8 +363,8 @@ components:
 ```json
 {
   "backend": {
-    "migrationsRoot": "supacloud/fa/migrations",
-    "functionsRoot": "supacloud/fa/functions"
+    "migrationsRoot": "supacloud/example/migrations",
+    "functionsRoot": "supacloud/example/functions"
   }
 }
 ```
@@ -385,11 +385,11 @@ needs an exact Function inventory and JWT policy, declare it explicitly:
 ```json
 {
   "backend": {
-    "migrationsRoot": "supacloud/fa/migrations",
-    "functionsRoot": "supacloud/fa/functions",
+    "migrationsRoot": "supacloud/example/migrations",
+    "functionsRoot": "supacloud/example/functions",
     "functions": [
-      { "slug": "api", "entrypoint": "supacloud/fa/app/platform/api.ts", "verifyJwt": false },
-      { "slug": "worker", "entrypoint": "supacloud/fa/functions/worker/index.ts", "verifyJwt": true }
+      { "slug": "api", "entrypoint": "supacloud/example/app/platform/api.ts", "verifyJwt": false },
+      { "slug": "worker", "entrypoint": "supacloud/example/functions/worker/index.ts", "verifyJwt": true }
     ],
     "schedules": [
       { "name": "Worker", "slug": "worker", "cron": "* * * * *", "method": "POST" }
@@ -409,7 +409,7 @@ task budget and reports it in the task ledger, so the path is not a place to
 keep polling or cron-sweeping latency down:
 
 ```json
-{ "slug": "api", "entrypoint": "supacloud/fa/app/platform/api.ts", "backgroundRoutes": ["/kick"] }
+{ "slug": "api", "entrypoint": "supacloud/example/app/platform/api.ts", "backgroundRoutes": ["/kick"] }
 ```
 
 `backgroundRoutes` is part of the Function config the release publishes, so it

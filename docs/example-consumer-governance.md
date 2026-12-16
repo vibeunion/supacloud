@@ -1,9 +1,9 @@
-# FA Consumer Governance
+# Example Consumer Governance
 
 ## Ownership
 
 SupAuth remains the external user center. SupaCloud verifies credentials, compiles
-declarations, runs explicit adapters and reports boundaries. FA owns membership,
+declarations, runs explicit adapters and reports boundaries. Example owns membership,
 object authorization timing, RLS, state transitions, database transactions,
 idempotency receipts and business audit. No second ledger is introduced.
 
@@ -35,10 +35,10 @@ Scenario: Uncertain outcome
   And a mismatched or missing receipt remains unknown
 
 Scenario: Real consumer compatibility
-  Given the current FA source snapshot and packed candidate packages
+  Given the current Example source snapshot and packed candidate packages
   When the isolated candidate gate migrates deletion to the POST command protocol
   Then compilation, artifact drift checks and consumer regressions pass
-  And the original FA checkout and dependencies remain unchanged
+  And the original Example checkout and dependencies remain unchanged
 ```
 
 ## Direct Execution
@@ -96,29 +96,29 @@ Do not install a retrying transport beneath this helper.
 Run from SupaCloud:
 
 ```sh
-bun --no-env-file scripts/check_fa_consumer.ts /absolute/path/to/xigu-fa
+bun --no-env-file scripts/check_example_consumer.ts /absolute/path/to/example-app
 ```
 
 The gate copies current source files, including uncommitted source, into a
 temporary directory, packs app/compiler/runtime, installs them only there,
-applies `scripts/fixtures/fa-candidate.patch` to SOURCE, compiles twice and runs
+applies `scripts/fixtures/example-candidate.patch` to SOURCE, compiles twice and runs
 representative consumer tests. It records source/package hashes, never patches
 generated invokers, and deletes the temporary directory. It does not load .env,
 SSH, run migrations, contact the production user center or deploy.
 
 The migration replaces `DELETE /config/qualifications/:id` with
 `POST /config/qualifications/:id/delete`, updates the browser caller and tests,
-and uses `@Body()` with `DomainValidatedBody`; invalid domain fields remain FA 400
+and uses `@Body()` with `DomainValidatedBody`; invalid domain fields remain Example 400
 errors. DELETE bodies remain forbidden, with no opt-in or legacy alias.
-Notify FA to apply the source migration when adopting the candidate packages.
-The original FA checkout is not automatically upgraded by the gate.
+Notify Example to apply the source migration when adopting the candidate packages.
+The original Example checkout is not automatically upgraded by the gate.
 
-This gate establishes local compatibility, not full FA release readiness. A real
-FA upgrade additionally requires its stack, frontend typecheck, function bundle,
+This gate establishes local compatibility, not full Example release readiness. A real
+Example upgrade additionally requires its stack, frontend typecheck, function bundle,
 build and standalone gates, plus approved PostgreSQL and live SupAuth acceptance.
 Passing fake-backed consumer tests does not establish database behavior or
 publication/deployment status.
 
-The candidate gate does not prescribe server-side rendering. FA may keep its
+The candidate gate does not prescribe server-side rendering. Example may keep its
 existing CSR/SPA or SvelteKit topology; only the trusted command, database and
 worker boundaries are evaluated where the migrated operation needs them.

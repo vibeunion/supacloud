@@ -19,8 +19,8 @@ const validConfig = {
   node_version: "20",
   health_check_path: "/",
   response_headers: {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://fa.example.com",
-    "Permissions-Policy": 'camera=(), microphone=(self "https://fa.example.com"), geolocation=()',
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'self' https://app.example.com",
+    "Permissions-Policy": 'camera=(), microphone=(self "https://app.example.com"), geolocation=()',
   },
   cache_rules: [{ path: "/config.json", cache_control: "no-store" }],
   env_vars: {},

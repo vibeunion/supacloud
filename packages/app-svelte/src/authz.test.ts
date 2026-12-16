@@ -42,11 +42,11 @@ describe("@supacloud/app-svelte resource RBAC + ReBAC boundary & store", () => {
     expect(structured?.requestId).toBe("138bb4d4-6732-4b1e-b4ad-6d9e1df6dd1c");
     expect(structured?.grantableByRoles).toEqual(["dispatcher", "admin"]);
 
-    // Legacy xigu-fa HTTP 403 without explanation falls back deterministically
+    // Legacy example-app HTTP 403 without explanation falls back deterministically
     const legacyRoleDeny = parseAuthzDeniedPayload(
       {
         status: 403,
-        code: "FA_DOMAIN_FORBIDDEN",
+        code: "EXAMPLE_DOMAIN_FORBIDDEN",
         requestId: "req-legacy-role",
       },
       { permission: "case:sign", domainType: "case", domainId: "case_902" },

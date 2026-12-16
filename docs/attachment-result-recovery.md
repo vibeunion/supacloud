@@ -63,4 +63,4 @@ uses the non-BYPASSRLS worker role. It exercises the emitted Job and adapter,
 strictly typechecks their generated source, and uses the canonical Workflow
 claim/completion functions with Lite SQL queue compatibility. Artifact/Storage
 HTTP responses are fixtures. This is not native pgmq, real Storage, JWT gateway,
-production deployment or xigu-fa acceptance.
+production deployment or example-app acceptance.

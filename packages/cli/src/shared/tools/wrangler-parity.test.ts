@@ -93,14 +93,14 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                 "oauth-clients",
                 "create",
                 "--client_name",
-                "fa-portal",
+                "example-portal",
                 "--redirect_uris",
-                "https://fa.example.test/auth/callback",
+                "https://app.example.test/auth/callback",
             ],
         );
         expect(parsed.action).toBe("oauth_clients_create");
-        expect(parsed.client_name).toBe("fa-portal");
-        expect(parsed.redirect_uris).toBe("https://fa.example.test/auth/callback");
+        expect(parsed.client_name).toBe("example-portal");
+        expect(parsed.redirect_uris).toBe("https://app.example.test/auth/callback");
     });
 
     test("execution policy classifies new database, auth oauth-clients, and storage config actions", () => {
@@ -207,7 +207,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             await mkdir(join(dir, "web"), { recursive: true });
             await writeFile(
                 join(dir, "web", "package.json"),
-                JSON.stringify({ name: "fa-web", dependencies: { react: "19.0.0" } }),
+                JSON.stringify({ name: "example-web", dependencies: { react: "19.0.0" } }),
             );
             await writeFile(
                 join(dir, "supacloud.json"),
@@ -224,13 +224,13 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                     storage: {
                         buckets: [
                             {
-                                id: "fa-private-docs",
+                                id: "example-private-docs",
                                 public: false,
                                 fileSizeLimit: 10485760,
                                 allowedMimeTypes: ["application/pdf"],
                             },
                             {
-                                id: "fa-avatars",
+                                id: "example-avatars",
                                 public: true,
                             },
                         ],
@@ -249,7 +249,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                                 capabilities: {
                                     secrets: ["BILLING_HOOK_CONFIG"],
                                     outboundHosts: ["billing.example.test"],
-                                    bindings: ["storage:fa-private-docs"],
+                                    bindings: ["storage:example-private-docs"],
                                     background: true,
                                 },
                                 limits: {
@@ -296,8 +296,8 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                     if (path.endsWith("/storage/buckets")) {
                         return okResponse([
                             {
-                                id: "fa-avatars",
-                                name: "fa-avatars",
+                                id: "example-avatars",
+                                name: "example-avatars",
                                 public: false,
                                 file_size_limit: null,
                                 allowed_mime_types: null,
@@ -341,8 +341,8 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                                         ok: true,
                                         buckets: [
                                             {
-                                                id: "fa-avatars",
-                                                name: "fa-avatars",
+                                                id: "example-avatars",
+                                                name: "example-avatars",
                                                 public: false,
                                                 file_size_limit: null,
                                                 allowed_mime_types: null,
@@ -386,8 +386,8 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             const plan = preflightJson.plan as Record<string, Record<string, unknown>>;
             expect(plan.storage_buckets).toEqual({
                 managed: true,
-                create: ["fa-private-docs"],
-                update: ["fa-avatars"],
+                create: ["example-private-docs"],
+                update: ["example-avatars"],
                 unchanged: [],
                 unmanaged_remote: ["legacy-unmanaged"],
                 state: "present",
@@ -428,7 +428,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                         capabilities: {
                             secrets: ["BILLING_HOOK_CONFIG"],
                             outbound_hosts: ["billing.example.test"],
-                            bindings: ["storage:fa-private-docs"],
+                            bindings: ["storage:example-private-docs"],
                             background: true,
                         },
                         limits: {
@@ -445,14 +445,14 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             expect(storageCalls.map((c) => c.action)).toEqual(["list_buckets", "create_bucket", "update_bucket"]);
             expect(storageCalls[1]).toMatchObject({
                 action: "create_bucket",
-                bucket: "fa-private-docs",
+                bucket: "example-private-docs",
                 public: false,
                 file_size_limit: 10485760,
                 allowed_mime_types: ["application/pdf"],
             });
             expect(storageCalls[2]).toMatchObject({
                 action: "update_bucket",
-                bucket: "fa-avatars",
+                bucket: "example-avatars",
                 expected_revision: "4",
                 public: true,
             });
@@ -462,8 +462,8 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             expect(receipt.frontend).toMatchObject({ published: false, skipped: true });
             expect(receipt.storage_buckets).toEqual({
                 ok: true,
-                created: ["fa-private-docs"],
-                updated: ["fa-avatars"],
+                created: ["example-private-docs"],
+                updated: ["example-avatars"],
                 unchanged: [],
                 unmanaged_preserved: ["legacy-unmanaged"],
             });
@@ -488,8 +488,8 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                         environments: {
                             production: {
                                 project_ref: "proj_prd",
-                                secret_names: ["FA_SIGNING_CONFIG"],
-                                oauth_redirect_uris: ["https://fa.example.test/oauth/callback"],
+                                secret_names: ["EXAMPLE_SIGNING_CONFIG"],
+                                oauth_redirect_uris: ["https://app.example.test/oauth/callback"],
                             },
                         },
                     },
@@ -535,7 +535,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
     });
 
     test("Workstream 3c: auth oauth-clients manages business clients without echoing stored credential field on list/get/update", async () => {
-        let currentUris = ["https://fa.example.test/cb1"];
+        let currentUris = ["https://app.example.test/cb1"];
         let deleted = false;
         const clientId = "11111111-2222-4333-8444-555555555555";
         const credField = ["client", "secret"].join("_");
@@ -547,7 +547,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                         clients: [
                             {
                                 client_id: clientId,
-                                client_name: "fa-business-web",
+                                client_name: "example-business-web",
                                 client_type: "confidential",
                                 token_endpoint_auth_method: "client_secret_basic",
                                 redirect_uris: currentUris,
@@ -561,7 +561,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                     if (deleted) return errResponse({ message: "Not found" }, 404);
                     return okResponse({
                         client_id: clientId,
-                        client_name: "fa-business-web",
+                        client_name: "example-business-web",
                         client_type: "confidential",
                         token_endpoint_auth_method: "client_secret_basic",
                         redirect_uris: currentUris,
@@ -594,7 +594,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                 }
                 return okResponse({
                     client_id: clientId,
-                    client_name: "fa-business-web",
+                    client_name: "example-business-web",
                     client_type: "confidential",
                     token_endpoint_auth_method: "client_secret_basic",
                     redirect_uris: currentUris,
@@ -608,13 +608,13 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             },
         } as unknown as HttpTransport;
 
-        const tools = captureRegisteredTools((server) => registerAuthTools(server, mockHttp, { projectRef: "proj_fa" }));
+        const tools = captureRegisteredTools((server) => registerAuthTools(server, mockHttp, { projectRef: "proj_example" }));
 
         const created = await tools.auth!.invoke({
             action: "oauth_clients_create",
-            client_name: "fa-business-web",
+            client_name: "example-business-web",
             client_type: "confidential",
-            redirect_uris: "https://fa.example.test/cb1",
+            redirect_uris: "https://app.example.test/cb1",
         });
         expect(created.isError).toBeUndefined();
         const createdPayload = JSON.parse(created.content[0]!.text) as Record<string, unknown>;
@@ -627,14 +627,14 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
         const updated = await tools.auth!.invoke({
             action: "oauth_clients_update",
             client_id: clientId,
-            redirect_uris: "https://fa.example.test/cb1,https://fa.example.test/cb2",
+            redirect_uris: "https://app.example.test/cb1,https://app.example.test/cb2",
         });
         expect(updated.isError).toBeUndefined();
         expect(updated.content[0]!.text).not.toContain("UPSTREAM_STORED");
         const updatedPayload = JSON.parse(updated.content[0]!.text) as { client: { redirect_uris: string[] } };
         expect(updatedPayload.client.redirect_uris).toEqual([
-            "https://fa.example.test/cb1",
-            "https://fa.example.test/cb2",
+            "https://app.example.test/cb1",
+            "https://app.example.test/cb2",
         ]);
 
         const removed = await tools.auth!.invoke({
@@ -713,10 +713,10 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
 
         const tools = captureRegisteredTools((server) =>
             registerStorageTools(server, mockHttp, {
-                projectRef: "proj_fa",
+                projectRef: "proj_example",
                 env: {
-                    FA_STORAGE_ID: "synthetic-storage-id-val",
-                    FA_STORAGE_MAT: "synthetic-storage-mat-val",
+                    EXAMPLE_STORAGE_ID: "synthetic-storage-id-val",
+                    EXAMPLE_STORAGE_MAT: "synthetic-storage-mat-val",
                 },
             }),
         );
@@ -731,10 +731,10 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             action: "config_adopt",
             endpoint: "https://s3.region.example.test",
             region: "ap-southeast-1",
-            s3_bucket: "fa-prod-archive",
-            prefix: "tenants/fa",
-            access_key_id_env: "FA_STORAGE_ID",
-            secret_access_key_env: "FA_STORAGE_MAT",
+            s3_bucket: "example-prod-archive",
+            prefix: "tenants/example",
+            access_key_id_env: "EXAMPLE_STORAGE_ID",
+            secret_access_key_env: "EXAMPLE_STORAGE_MAT",
             expected_fingerprint: "fp_stale",
         });
         expect(mismatchAdopt.isError).toBe(true);
@@ -747,10 +747,10 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             action: "config_set",
             endpoint: "https://s3.region.example.test",
             region: "ap-southeast-1",
-            s3_bucket: "fa-prod-archive",
-            prefix: "tenants/fa",
-            access_key_id_env: "FA_STORAGE_ID",
-            secret_access_key_env: "FA_STORAGE_MAT",
+            s3_bucket: "example-prod-archive",
+            prefix: "tenants/example",
+            access_key_id_env: "EXAMPLE_STORAGE_ID",
+            secret_access_key_env: "EXAMPLE_STORAGE_MAT",
             expected_revision: "absent",
         });
         expect(bound.isError).toBeUndefined();
@@ -865,7 +865,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
 
             const preflight = await runHostedCompatPreflight({
                 projectDir: dir,
-                projectRef: "proj_fa",
+                projectRef: "proj_example",
                 http: mockHttp,
             });
             expect(preflight.ok).toBe(false);
@@ -874,7 +874,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
             expect(preflight.warnings.map((w) => w.code)).toContain("migration_remote_only");
 
             const dbTools = captureRegisteredTools((server) =>
-                registerDatabaseTools(server, mockHttp, { projectRef: "proj_fa" }),
+                registerDatabaseTools(server, mockHttp, { projectRef: "proj_example" }),
             );
             const diffRes = await dbTools.database!.invoke({
                 action: "migration_diff",
@@ -923,7 +923,7 @@ describe("Wrangler CLI parity — 4 workstreams", () => {
                 dir: migDir,
                 version: "20260402000000",
                 expected_checksum: drifted.remote_checksum,
-                reason: "Verified schema parity on FA production",
+                reason: "Verified schema parity on Example production",
                 format: "json",
             });
             expect(repaired.isError).toBeUndefined();

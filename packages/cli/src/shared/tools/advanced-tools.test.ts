@@ -634,7 +634,7 @@ describe("edge_functions CLI tool", () => {
                     data: {
                         success: true,
                         project_ref: "proj",
-                        slug: "fa-upload",
+                        slug: "example-upload",
                         previous_active_version: "absent",
                         version: "1",
                         active_version: "1",
@@ -654,7 +654,7 @@ describe("edge_functions CLI tool", () => {
         const result = await callback({
             action: "deploy",
             ref: "proj",
-            slug: "fa-upload",
+            slug: "example-upload",
             code: "export default () => new Response('ok');",
             max_request_body_bytes: 524288000,
             "expected-active-version": "absent",
@@ -668,7 +668,7 @@ describe("edge_functions CLI tool", () => {
             ok: true,
             operation: "edge_functions.deploy",
             project_ref: "proj",
-            slug: "fa-upload",
+            slug: "example-upload",
             active_version: "1",
             limits: { max_request_body_bytes: 524288000 },
         });
@@ -734,7 +734,7 @@ describe("edge_functions CLI tool", () => {
                 status: "ACTIVE",
                 private: unknownFieldSentinel,
             },
-            { slug: "fa-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true, status: "ACTIVE" },
+            { slug: "example-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true, status: "ACTIVE" },
         ];
         const { callback } = captureEdgeFunctionsTool({
             get: async () => ({ ok: true, status: 200, data: functions }),
@@ -746,7 +746,7 @@ describe("edge_functions CLI tool", () => {
         expect(response.isError).toBeUndefined();
         expect(payload).toEqual([
             { slug: "legacy-hook", version: 0, activation_id: "legacy", verify_jwt: true, status: "ACTIVE" },
-            { slug: "fa-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true, status: "ACTIVE" },
+            { slug: "example-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true, status: "ACTIVE" },
         ]);
         expect(payload.map(({ version }: { version: number }) => version)).toEqual([0, 7]);
         expect(response.content[0].text).not.toContain(unknownFieldSentinel);
@@ -816,19 +816,19 @@ describe("edge_functions CLI tool", () => {
     });
 
     test.each([
-        ["an object", { slug: "fa-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID }],
+        ["an object", { slug: "example-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID }],
         ["a non-object entry", ["list-response-sentinel"]],
         ["a missing slug", [{ version: 7, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
-        ["an invalid slug", [{ slug: "../fa-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
-        ["a string version", [{ slug: "fa-api", version: "7", activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
-        ["a negative version", [{ slug: "fa-api", version: -1, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
-        ["a fractional version", [{ slug: "fa-api", version: 1.5, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
-        ["an unsafe version", [{ slug: "fa-api", version: Number.MAX_SAFE_INTEGER + 1, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
-        ["a missing activation ID", [{ slug: "fa-api", version: 7, private: "list-response-sentinel" }]],
-        ["a non-canonical activation ID", [{ slug: "fa-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID.toUpperCase(), private: "list-response-sentinel" }]],
+        ["an invalid slug", [{ slug: "../example-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
+        ["a string version", [{ slug: "example-api", version: "7", activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
+        ["a negative version", [{ slug: "example-api", version: -1, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
+        ["a fractional version", [{ slug: "example-api", version: 1.5, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
+        ["an unsafe version", [{ slug: "example-api", version: Number.MAX_SAFE_INTEGER + 1, activation_id: EXPECTED_ACTIVATION_ID, private: "list-response-sentinel" }]],
+        ["a missing activation ID", [{ slug: "example-api", version: 7, private: "list-response-sentinel" }]],
+        ["a non-canonical activation ID", [{ slug: "example-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID.toUpperCase(), private: "list-response-sentinel" }]],
         ["duplicate slugs", [
-            { slug: "fa-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID },
-            { slug: "fa-api", version: 8, activation_id: COMMITTED_ACTIVATION_ID },
+            { slug: "example-api", version: 7, activation_id: EXPECTED_ACTIVATION_ID },
+            { slug: "example-api", version: 8, activation_id: COMMITTED_ACTIVATION_ID },
         ]],
     ])("rejects a Function list containing %s without reflecting it", async (_label, payload) => {
         const { callback } = captureEdgeFunctionsTool({
@@ -851,7 +851,7 @@ describe("edge_functions CLI tool", () => {
             }),
         });
 
-        const response = await callback({ action: "source", ref: "proj", slug: "fa-api" });
+        const response = await callback({ action: "source", ref: "proj", slug: "example-api" });
 
         expect(response.isError).toBeUndefined();
         expect(JSON.parse(response.content[0].text)).toEqual({ code: "export default {};" });
@@ -884,7 +884,7 @@ describe("edge_functions CLI tool", () => {
                     ok: true,
                     status: 200,
                     data: [{
-                        slug: "fa-api",
+                        slug: "example-api",
                         version: activeVersion,
                         activation_id: EXPECTED_ACTIVATION_ID,
                         verify_jwt: true,
@@ -894,7 +894,7 @@ describe("edge_functions CLI tool", () => {
         });
 
         const before = await callback({ action: "list", ref: "proj" });
-        const source = await callback({ action: "source", ref: "proj", slug: "fa-api", version: "7" });
+        const source = await callback({ action: "source", ref: "proj", slug: "example-api", version: "7" });
         const after = await callback({ action: "list", ref: "proj" });
 
         expect(JSON.parse(before.content[0].text)[0].version).toBe(7);
@@ -903,7 +903,7 @@ describe("edge_functions CLI tool", () => {
         expect(activeTransitions).toEqual([7, 8, 7]);
         expect(requestedPaths).toEqual([
             "/v1/projects/proj/functions",
-            "/v1/projects/proj/functions/fa-api/versions/7",
+            "/v1/projects/proj/functions/example-api/versions/7",
             "/v1/projects/proj/functions",
         ]);
         expect(source.content[0].text).not.toContain("sentinel");
@@ -950,7 +950,7 @@ describe("edge_functions CLI tool", () => {
             await expect(callback({
                 action: "source",
                 ref: "proj",
-                slug: "fa-api",
+                slug: "example-api",
                 version,
             })).rejects.toThrow(/- version:|Function version must be a canonical positive safe integer/);
             expect(requestCount).toBe(0);
@@ -966,7 +966,7 @@ describe("edge_functions CLI tool", () => {
             }),
         });
 
-        const response = await callback({ action: "source", ref: "proj", slug: "fa-api", version: "7" });
+        const response = await callback({ action: "source", ref: "proj", slug: "example-api", version: "7" });
 
         expect(response.isError).toBe(true);
         expect(response.content[0].text).toBe("❌ Edge Function source response is invalid");
@@ -983,7 +983,7 @@ describe("edge_functions CLI tool", () => {
             get: async () => ({ ok: true, status: 200, data: payload }),
         });
 
-        const response = await callback({ action: "source", ref: "proj", slug: "fa-api" });
+        const response = await callback({ action: "source", ref: "proj", slug: "example-api" });
 
         expect(response.isError).toBe(true);
         expect(response.content[0].text).toBe("❌ Edge Function source response is invalid");
@@ -1137,7 +1137,7 @@ describe("edge_functions CLI tool", () => {
 
     test("uploads verified prebundled bytes without minify or local bundling fields", async () => {
         const directory = mkdtempSync(join(tmpdir(), "supacloud-prebundled-cli-"));
-        const bundlePath = join(directory, "fa-api.js");
+        const bundlePath = join(directory, "example-api.js");
         const code = "export default { fetch: () => new Response('精确字节') };\r\n";
         const expectedSha256 = createHash("sha256").update(code).digest("hex");
         writeFileSync(bundlePath, code);
@@ -1151,7 +1151,7 @@ describe("edge_functions CLI tool", () => {
                     data: {
                         success: true,
                         project_ref: "proj",
-                        slug: "fa-api",
+                        slug: "example-api",
                         previous_active_version: "3",
                         expected_activation_id: EXPECTED_ACTIVATION_ID,
                         activation_id: COMMITTED_ACTIVATION_ID,
@@ -1171,7 +1171,7 @@ describe("edge_functions CLI tool", () => {
             const response = await callback({
                 action: "deploy",
                 ref: "proj",
-                slug: "fa-api",
+                slug: "example-api",
                 "prebundled-path": bundlePath,
                 "expected-sha256": expectedSha256,
                 "expected-active-version": "3",
@@ -1392,7 +1392,7 @@ describe("edge_functions CLI tool", () => {
 
     test("rejects a prebundled file replaced after caller hashing before HTTP dispatch", async () => {
         const directory = mkdtempSync(join(tmpdir(), "supacloud-prebundled-replaced-"));
-        const bundlePath = join(directory, "fa-api.js");
+        const bundlePath = join(directory, "example-api.js");
         const approvedCode = "export default { fetch: () => new Response('approved') };\n";
         const expectedSha256 = createHash("sha256").update(approvedCode).digest("hex");
         writeFileSync(bundlePath, "export default { fetch: () => new Response('replaced') };\n");
@@ -1408,7 +1408,7 @@ describe("edge_functions CLI tool", () => {
             await expect(callback({
                 action: "deploy",
                 ref: "proj",
-                slug: "fa-api",
+                slug: "example-api",
                 "prebundled-path": bundlePath,
                 "expected-sha256": expectedSha256,
                 "expected-active-version": "absent",
@@ -1439,7 +1439,7 @@ describe("edge_functions CLI tool", () => {
             await expect(callback({
                 action: "deploy",
                 ref: "proj",
-                slug: "fa-api",
+                slug: "example-api",
                 "prebundled-path": invalidUtf8Path,
                 "expected-sha256": createHash("sha256").update(invalidUtf8).digest("hex"),
                 "expected-active-version": "absent",
@@ -1448,7 +1448,7 @@ describe("edge_functions CLI tool", () => {
             await expect(callback({
                 action: "deploy",
                 ref: "proj",
-                slug: "fa-api",
+                slug: "example-api",
                 "prebundled-path": nestedDirectory,
                 "expected-sha256": "0".repeat(64),
                 "expected-active-version": "absent",
@@ -1478,7 +1478,7 @@ describe("edge_functions CLI tool", () => {
         await expect(callback({
             action: "deploy",
             ref: "proj",
-            slug: "fa-api",
+            slug: "example-api",
             "expected-active-version": "absent",
             "expected-activation-id": "legacy",
             ...deploymentInput,

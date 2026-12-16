@@ -74,7 +74,7 @@ const EXISTING_PHYSICAL_BACKUP = {
     type: "full",
     timestamp: { start: 1_786_400_000, stop: 1_786_400_030 },
     size: 4096,
-    database: "supa_fa_staging",
+    database: "supa_example_staging",
 };
 
 const COMPLETED_PHYSICAL_BACKUP = {
@@ -82,15 +82,15 @@ const COMPLETED_PHYSICAL_BACKUP = {
     type: "full",
     timestamp: { start: 1_786_403_600, stop: 1_786_403_660 },
     size: 8192,
-    database: "supa_fa_staging",
+    database: "supa_example_staging",
 };
 
-const VERIFIED_LOGICAL_BACKUP_ID = "logical-full_fa_staging_0123456789abcdef0123456789abcdef";
+const VERIFIED_LOGICAL_BACKUP_ID = "logical-full_example_staging_0123456789abcdef0123456789abcdef";
 const VERIFIED_LOGICAL_BACKUP_SHA256 = "a".repeat(64);
 const VERIFIED_LOGICAL_BACKUP = {
     backup_id: VERIFIED_LOGICAL_BACKUP_ID,
-    project_ref: "fa_staging",
-    database: "supa_fa_staging",
+    project_ref: "example_staging",
+    database: "supa_example_staging",
     kind: "logical-full",
     created_at: "2026-08-12T00:00:00.000Z",
     completed_at: "2026-08-12T00:00:01.000Z",
@@ -100,7 +100,7 @@ const VERIFIED_LOGICAL_BACKUP = {
 
 const VERIFIED_LOGICAL_BACKUP_CONFIRMATION = [
     "RESTORE_PROJECT",
-    "fa_staging",
+    "example_staging",
     VERIFIED_LOGICAL_BACKUP_ID,
     VERIFIED_LOGICAL_BACKUP_SHA256,
 ].join(":");
@@ -842,13 +842,13 @@ describe("supacloud-admin process contract", () => {
 
         try {
             const listed = await runAdminCli([
-                "platform", "list_logical_backups", "--ref", "fa_staging",
+                "platform", "list_logical_backups", "--ref", "example_staging",
             ], environment);
             const created = await runAdminCli([
-                "platform", "create_logical_backup", "--ref", "fa_staging",
+                "platform", "create_logical_backup", "--ref", "example_staging",
             ], environment);
             const restored = await runAdminCli([
-                "platform", "restore_logical_backup", "--ref", "fa_staging",
+                "platform", "restore_logical_backup", "--ref", "example_staging",
                 "--backup_id", VERIFIED_LOGICAL_BACKUP_ID,
                 "--expected_sha256", VERIFIED_LOGICAL_BACKUP_SHA256,
                 "--confirmation", VERIFIED_LOGICAL_BACKUP_CONFIRMATION,
@@ -872,33 +872,33 @@ describe("supacloud-admin process contract", () => {
             expect(calls).toEqual([
                 {
                     method: "GET",
-                    path: "/v1/projects/fa_staging/database/backups/logical",
+                    path: "/v1/projects/example_staging/database/backups/logical",
                     authorization: `Bearer ${fixtureToken}`,
                 },
                 {
                     method: "GET",
-                    path: "/v1/projects/fa_staging/database/backups/logical",
+                    path: "/v1/projects/example_staging/database/backups/logical",
                     authorization: `Bearer ${fixtureToken}`,
                 },
                 {
                     method: "POST",
-                    path: "/v1/projects/fa_staging/database/backups/logical",
+                    path: "/v1/projects/example_staging/database/backups/logical",
                     body: {},
                     authorization: `Bearer ${fixtureToken}`,
                 },
                 {
                     method: "GET",
-                    path: "/v1/projects/fa_staging/database/backups/logical",
+                    path: "/v1/projects/example_staging/database/backups/logical",
                     authorization: `Bearer ${fixtureToken}`,
                 },
                 {
                     method: "GET",
-                    path: "/v1/projects/fa_staging/database/backups/logical",
+                    path: "/v1/projects/example_staging/database/backups/logical",
                     authorization: `Bearer ${fixtureToken}`,
                 },
                 {
                     method: "POST",
-                    path: "/v1/projects/fa_staging/database/backups/logical/restore",
+                    path: "/v1/projects/example_staging/database/backups/logical/restore",
                     body: {
                         backup_id: VERIFIED_LOGICAL_BACKUP_ID,
                         expected_sha256: VERIFIED_LOGICAL_BACKUP_SHA256,
@@ -932,21 +932,21 @@ describe("supacloud-admin process contract", () => {
             "SUPACLOUD_ENV=production",
             `SUPACLOUD_API_URL=http://127.0.0.1:${apiServer.port}`,
             "SUPACLOUD_API_TOKEN=production-logical-token",
-            "SUPACLOUD_PROJECT_REF=fa_staging",
+            "SUPACLOUD_PROJECT_REF=example_staging",
         ].join("\n") + "\n");
 
         try {
             const unconfirmed = await runAdminCli([
-                "platform", "create_logical_backup", "--ref", "fa_staging",
+                "platform", "create_logical_backup", "--ref", "example_staging",
                 "--env", "production",
             ], {}, workspace);
             const confirmed = await runAdminCli([
-                "platform", "create_logical_backup", "--ref", "fa_staging",
-                "--env", "production", "--confirm-production", "fa_staging",
+                "platform", "create_logical_backup", "--ref", "example_staging",
+                "--env", "production", "--confirm-production", "example_staging",
             ], {}, workspace);
 
             expect(unconfirmed.exitCode).toBe(1);
-            expect(unconfirmed.output).toContain("--confirm-production fa_staging");
+            expect(unconfirmed.output).toContain("--confirm-production example_staging");
             expect(requestCount).toBe(3);
             expect(confirmed.exitCode).toBe(1);
             expect(JSON.parse(confirmed.output).error).toEqual({
@@ -980,7 +980,7 @@ describe("supacloud-admin process contract", () => {
 
         try {
             const execution = await runAdminCli([
-                "platform", "restore_logical_backup", "--ref", "fa_staging",
+                "platform", "restore_logical_backup", "--ref", "example_staging",
                 "--backup_id", VERIFIED_LOGICAL_BACKUP_ID,
                 "--expected_sha256", VERIFIED_LOGICAL_BACKUP_SHA256,
                 "--confirmation", VERIFIED_LOGICAL_BACKUP_CONFIRMATION,
@@ -1034,7 +1034,7 @@ describe("supacloud-admin process contract", () => {
 
         try {
             const execution = await runAdminCli([
-                "platform", "create_backup", "--ref", "fa_staging", "--backup_type", "full",
+                "platform", "create_backup", "--ref", "example_staging", "--backup_type", "full",
             ], {
                 SUPACLOUD_ENV: "test",
                 SUPACLOUD_API_URL: `http://127.0.0.1:${apiServer.port}`,
@@ -1043,18 +1043,18 @@ describe("supacloud-admin process contract", () => {
 
             expect(execution.exitCode).toBe(0);
             expect(JSON.parse(execution.output)).toEqual({
-                project_ref: "fa_staging",
+                project_ref: "example_staging",
                 requested_type: "full",
                 backup: COMPLETED_PHYSICAL_BACKUP,
             });
             expect(calls).toEqual([
-                { method: "GET", path: "/v1/projects/fa_staging/database/backups" },
+                { method: "GET", path: "/v1/projects/example_staging/database/backups" },
                 {
                     method: "POST",
-                    path: "/v1/projects/fa_staging/database/backups",
+                    path: "/v1/projects/example_staging/database/backups",
                     body: { type: "full" },
                 },
-                { method: "GET", path: "/v1/projects/fa_staging/database/backups" },
+                { method: "GET", path: "/v1/projects/example_staging/database/backups" },
             ]);
             expect(execution.output).not.toContain(fixtureToken);
             expect(execution.output).not.toContain("successful-mutation-secret");
@@ -1087,7 +1087,7 @@ describe("supacloud-admin process contract", () => {
 
         try {
             const execution = await runAdminCli([
-                "platform", "create_backup", "--ref", "fa_staging", "--backup_type", "full",
+                "platform", "create_backup", "--ref", "example_staging", "--backup_type", "full",
             ], {
                 SUPACLOUD_ENV: "test",
                 SUPACLOUD_API_URL: `http://127.0.0.1:${apiServer.port}`,
@@ -1100,13 +1100,13 @@ describe("supacloud-admin process contract", () => {
                 http_status: 503,
             });
             expect(calls).toEqual([
-                { method: "GET", path: "/v1/projects/fa_staging/database/backups" },
+                { method: "GET", path: "/v1/projects/example_staging/database/backups" },
                 {
                     method: "POST",
-                    path: "/v1/projects/fa_staging/database/backups",
+                    path: "/v1/projects/example_staging/database/backups",
                     body: { type: "full" },
                 },
-                { method: "GET", path: "/v1/projects/fa_staging/database/backups" },
+                { method: "GET", path: "/v1/projects/example_staging/database/backups" },
             ]);
             expect(execution.output).not.toContain(fixtureToken);
             expect(execution.output).not.toContain("remote failure detail");

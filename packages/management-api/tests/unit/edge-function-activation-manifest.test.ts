@@ -36,7 +36,7 @@ async function activationFixture(): Promise<{
 async function writeGeneration(projectDirectory: string): Promise<string> {
   return writeEdgeFunctionActivationGeneration({
     projectDirectory,
-    functionSlug: "fa-api",
+    functionSlug: "example-api",
     config: { version: "1", verify_jwt: true },
     authority,
   });
@@ -76,7 +76,7 @@ describe("Edge Function activation generation manifests", () => {
         await symlink(outsideDirectory, activationRoot, "dir");
       } else {
         await mkdir(activationRoot);
-        await symlink(outsideDirectory, join(activationRoot, "fa-api"), "dir");
+        await symlink(outsideDirectory, join(activationRoot, "example-api"), "dir");
       }
 
       await expect(writeGeneration(projectDirectory)).rejects.toThrow(

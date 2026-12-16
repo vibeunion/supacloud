@@ -10,7 +10,7 @@ either a service-role bearer or an application-provided verifier.
 
 These adapters do not own queue claims, leases, retries, business
 authorization, or domain state. Applications inject those concerns through
-`runBatch`; FA can use them for its worker entry points while keeping FA task
+`runBatch`; Example can use them for its worker entry points while keeping Example task
 decoding, membership authorization, provider authorization, and command
 receipts in the application.
 

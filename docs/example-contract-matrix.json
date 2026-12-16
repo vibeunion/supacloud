@@ -1,8 +1,8 @@
 {
   "schema": "supacloud.consumer-contract-matrix.v1",
-  "customer": "xigu-fa",
+  "customer": "example-app",
   "baseline_tuple_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-  "candidate_tuple_sha256": "10f1bbd8ddc8f2be094159714f9d349baeadace2b1ca9622459b072df4d777ca",
+  "candidate_tuple_sha256": "bfabb864a2b3d312590908217822dc10ecb96f899bff30ba631ad1c1934eb3f0",
   "artifacts": {
     "frontend": { "old": "1111111111111111111111111111111111111111111111111111111111111111", "new": "2222222222222222222222222222222222222222222222222222222222222222" },
     "functions": { "old": "3333333333333333333333333333333333333333333333333333333333333333", "new": "4444444444444444444444444444444444444444444444444444444444444444" },

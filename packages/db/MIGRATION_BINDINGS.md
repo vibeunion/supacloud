@@ -79,7 +79,7 @@ intentionally unsupported.
 `__SC_BINDING_*__` is reserved. Undeclared reserved tokens, stray declared
 legacy tokens, duplicate definitions, missing inputs, changed source bytes,
 wrong occurrence counts, unknown fields and unknown types fail closed.
-Legacy tokens such as `__FA_SUPAUTH_CLIENT_ID__` can be explicitly declared
+Legacy tokens such as `__EXAMPLE_SUPAUTH_CLIENT_ID__` can be explicitly declared
 without editing historical SQL.
 
 ## Evidence And Changes

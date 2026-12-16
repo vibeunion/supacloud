@@ -21,7 +21,7 @@ function fixture(): RestoreSnapshot {
     database: { kind: "logical-full", name: "project_db", admin_role: "postgres", major: 18 },
     files: ["database/database.dump", "database/globals.sql", "objects/file", "runtime/check.js", "secrets/runtime-env.enc"]
       .map((path) => ({ path, bytes: 4, sha256: sha256("test") })),
-    database_env_keys: ["FA_DATABASE_URL"],
+    database_env_keys: ["EXAMPLE_DATABASE_URL"],
     sql_checks: [
       { category: "permissions", name: "tenant_allowed", role: "authenticated", query: "SELECT 1 AS visible", expected: [{ visible: 1 }] },
       { category: "permissions", name: "tenant_denied", role: "authenticated", query: "SELECT 1 WHERE false", expected: [] },

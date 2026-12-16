@@ -130,8 +130,8 @@ render profile, immutable object version and retention policy. Neither this
 adapter nor an artifact retention timestamp automatically deletes Storage
 objects; the operator must provision TTL/orphan cleanup before exposure.
 Downloads must reauthorize the business operation and use short-lived links
-or an authenticated stream. FA still owns approval, watermarking and access
-consumption; this PR does not change FA or ONLYOFFICE.
+or an authenticated stream. Example still owns approval, watermarking and access
+consumption; this PR does not change Example or ONLYOFFICE.
 
 Use the existing Worker retry budget and visibility timeout, not a new
 in-memory job queue. Conversion performs one HTTP attempt. Error codes have a
@@ -151,8 +151,8 @@ The adapter uses a single multipart `data` field with a fixed target PDF route.
 It does not send Gotenberg fields or request arbitrary conversion/filter options.
 In particular it does not set `FullSheetPreview`: spreadsheet pagination remains
 subject to the document and the configured Collabora build. This is not a
-guarantee that it matches the existing FA upload converter's print behavior.
-Do not migrate FA merely because the route names match.
+guarantee that it matches the existing Example upload converter's print behavior.
+Do not migrate Example merely because the route names match.
 It refuses redirects and never fetches a user-supplied URL.
 
 Uploads can contain external document references. Blocking arbitrary URLs

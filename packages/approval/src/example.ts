@@ -1,5 +1,5 @@
 /**
- * @deprecated Legacy domain-specific FA approval adapter retained strictly for backward compatibility.
+ * @deprecated Legacy domain-specific Example approval adapter retained strictly for backward compatibility.
  * New and migrated projects should declare `@@meta("supacloud:approval", ...)` in `schema.zmodel`
  * and consume `generated/approvals.ts` via `createApprovalModelFromGenerated` from `@supacloud/approval/compiler`.
  */
@@ -7,8 +7,8 @@ import { Type } from 'typebox';
 import { Value } from 'typebox/value';
 import { ApprovalContractError, immutableData } from './validation.js';
 import type { ApprovalObservation } from './index.js';
-import { intakeDefinition, reportDefinition, type IntakeEvent, type IntakeState, type ReportEvent, type ReportState } from './fa-models.js';
-export * from './fa-models.js';
+import { intakeDefinition, reportDefinition, type IntakeEvent, type IntakeState, type ReportEvent, type ReportState } from './example-models.js';
+export * from './example-models.js';
 
 const Id = Type.String({
   pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
@@ -35,7 +35,7 @@ const IntakeReceiptSchema = Type.Object({
 }, { additionalProperties: true });
 
 /** Identity captured from the authenticated invocation, not from a browser or a prediction. */
-export interface FaReceiptScope {
+export interface ExampleReceiptScope {
   readonly tenantId: string;
   readonly entityId: string;
   readonly requestId: string;
@@ -43,7 +43,7 @@ export interface FaReceiptScope {
   readonly definitionVersion: string;
 }
 
-export type FaReportInvocation = FaReceiptScope & (
+export type ExampleReportInvocation = ExampleReceiptScope & (
   | { readonly command: 'report.submit_internal' | 'report.complete_internal' }
   | {
     readonly command: 'report.internal_technical_decide' | 'report.internal_quality_decide';
@@ -51,7 +51,7 @@ export type FaReportInvocation = FaReceiptScope & (
   }
 );
 
-function scopeOf(invocation: FaReceiptScope): FaReceiptScope {
+function scopeOf(invocation: ExampleReceiptScope): ExampleReceiptScope {
   const scope = immutableData({
     tenantId: invocation.tenantId, entityId: invocation.entityId,
     requestId: invocation.requestId, actorId: invocation.actorId, definitionVersion: invocation.definitionVersion,
@@ -61,7 +61,7 @@ function scopeOf(invocation: FaReceiptScope): FaReceiptScope {
 }
 
 function committed<State extends string>(
-  scope: FaReceiptScope, key: string, state: State, rowVersion: number, event: string, idempotent: boolean,
+  scope: ExampleReceiptScope, key: string, state: State, rowVersion: number, event: string, idempotent: boolean,
 ): ApprovalObservation<State> {
   return Object.freeze({
     kind: 'committed', requestId: scope.requestId, actorId: scope.actorId, event, idempotent,
@@ -73,8 +73,8 @@ function committed<State extends string>(
 }
 
 /** Decode a successful RPC receipt only. An HTTP/DB error must never be passed as a receipt. */
-export function observeFaReportReceipt(
-  invocation: FaReportInvocation, value: unknown,
+export function observeExampleReportReceipt(
+  invocation: ExampleReportInvocation, value: unknown,
 ): ApprovalObservation<ReportState> {
   const scope = scopeOf(invocation);
   const receipt = immutableData(value, 'observation');
@@ -122,8 +122,8 @@ export function observeFaReportReceipt(
   return committed(scope, reportDefinition.key, state, receipt.rowVersion, event, receipt.idempotent === true);
 }
 
-export function observeFaIntakeReceipt(
-  invocation: FaReceiptScope & {
+export function observeExampleIntakeReceipt(
+  invocation: ExampleReceiptScope & {
     readonly event: IntakeEvent;
     /** Required for decisions; the submit RPC creates this identity. */
     readonly approvalRequestId?: string;

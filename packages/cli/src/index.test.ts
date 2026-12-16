@@ -887,7 +887,7 @@ describe("supacloud process contract", () => {
     test("requires production confirmation for secrets from environment before HTTP", async () => {
         const workspace = mkdtempSync(join(tmpdir(), "supacloud-production-secrets-"));
         temporaryDirectories.push(workspace);
-        const productionSecretName = "FA_CLI_PRODUCTION_SECRET";
+        const productionSecretName = "EXAMPLE_CLI_PRODUCTION_SECRET";
         const productionSecret = "production-secret-sentinel";
         const processSecret = "process-production-secret-sentinel";
         const requestedPaths: string[] = [];
@@ -1031,17 +1031,17 @@ describe("supacloud process contract", () => {
         };
         const outputDirectory = mkdtempSync(join(tmpdir(), "supacloud-version-source-"));
         temporaryDirectories.push(outputDirectory);
-        const outputPath = join(outputDirectory, "fa-api-v40.ts");
+        const outputPath = join(outputDirectory, "example-api-v40.ts");
 
         const stdoutResponse = await runProjectCli([
-            "edge_functions", "source", "--ref", "abc123", "--slug", "fa-api", "--version", "40",
+            "edge_functions", "source", "--ref", "abc123", "--slug", "example-api", "--version", "40",
         ], environment);
         const fileResponse = await runProjectCli([
-            "edge_functions", "source", "--ref", "abc123", "--slug", "fa-api", "--version", "40",
+            "edge_functions", "source", "--ref", "abc123", "--slug", "example-api", "--version", "40",
             "--output", outputPath,
         ], environment);
         const overwriteResponse = await runProjectCli([
-            "edge_functions", "source", "--ref", "abc123", "--slug", "fa-api", "--version", "40",
+            "edge_functions", "source", "--ref", "abc123", "--slug", "example-api", "--version", "40",
             "--output", outputPath,
         ], environment);
 
@@ -1053,7 +1053,7 @@ describe("supacloud process contract", () => {
         expect(overwriteResponse.exitCode).toBe(1);
         expect(overwriteResponse.stderr).toContain("EEXIST");
         expect(readFileSync(outputPath, "utf8")).toBe(immutableSource);
-        expect(requestedPaths).toEqual(Array(3).fill("/v1/projects/abc123/functions/fa-api/versions/40"));
+        expect(requestedPaths).toEqual(Array(3).fill("/v1/projects/abc123/functions/example-api/versions/40"));
     });
 
     test("prints a Function list with numeric active versions for release readback", async () => {
@@ -1062,7 +1062,7 @@ describe("supacloud process contract", () => {
             port: 0,
             fetch: () => Response.json([
                 { slug: "legacy-hook", version: 0, activation_id: "legacy", verify_jwt: true },
-                { slug: "fa-api", version: 40, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true },
+                { slug: "example-api", version: 40, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true },
             ]),
         });
         servers.push(server);
@@ -1078,7 +1078,7 @@ describe("supacloud process contract", () => {
         expect(Array.isArray(functions)).toBe(true);
         expect(functions).toEqual([
             { slug: "legacy-hook", version: 0, activation_id: "legacy", verify_jwt: true },
-            { slug: "fa-api", version: 40, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true },
+            { slug: "example-api", version: 40, activation_id: EXPECTED_ACTIVATION_ID, verify_jwt: true },
         ]);
     });
 
@@ -1091,7 +1091,7 @@ describe("supacloud process contract", () => {
                 const path = new URL(request.url).pathname;
                 return path.endsWith("/source")
                     ? Response.json({ code: 7, private: responseSentinel })
-                    : Response.json([{ slug: "fa-api", version: "40", private: responseSentinel }]);
+                    : Response.json([{ slug: "example-api", version: "40", private: responseSentinel }]);
             },
         });
         servers.push(server);
@@ -1103,7 +1103,7 @@ describe("supacloud process contract", () => {
 
         const listResponse = await runProjectCli(["edge_functions", "list", "--ref", "abc123"], environment);
         const sourceResponse = await runProjectCli([
-            "edge_functions", "source", "--ref", "abc123", "--slug", "fa-api",
+            "edge_functions", "source", "--ref", "abc123", "--slug", "example-api",
         ], environment);
 
         for (const response of [listResponse, sourceResponse]) {
@@ -1171,8 +1171,8 @@ describe("supacloud process contract", () => {
     });
 
     test("loads secret values from its environment while argv and output contain names only", async () => {
-        const secretName = "FA_CLI_FROM_ENV_PRIMARY";
-        const secondSecretName = "FA_CLI_FROM_ENV_SECONDARY";
+        const secretName = "EXAMPLE_CLI_FROM_ENV_PRIMARY";
+        const secondSecretName = "EXAMPLE_CLI_FROM_ENV_SECONDARY";
         const primarySecret = "process-primary-secret-sentinel";
         const secondarySecret = "process-secondary-secret-sentinel";
         let requestBody: unknown;
@@ -1211,7 +1211,7 @@ describe("supacloud process contract", () => {
     });
 
     test("loads secret values from the selected profile source", async () => {
-        const secretName = "FA_CLI_PROFILE_SECRET";
+        const secretName = "EXAMPLE_CLI_PROFILE_SECRET";
         const profileSecret = "profile-secret-sentinel";
         const processSecret = "process-secret-sentinel";
         let requestBody: unknown;
@@ -1370,10 +1370,10 @@ describe("supacloud process contract", () => {
     });
 
     test.each([
-        ["missing value", "FA_CLI_FROM_ENV_MISSING", {}],
-        ["empty value", "FA_CLI_FROM_ENV_EMPTY", { FA_CLI_FROM_ENV_EMPTY: "" }],
-        ["invalid name", "FA-CLI-INVALID", {}],
-        ["duplicate name", "FA_CLI_DUPLICATE,FA_CLI_DUPLICATE", { FA_CLI_DUPLICATE: "never-printed-secret" }],
+        ["missing value", "EXAMPLE_CLI_FROM_ENV_MISSING", {}],
+        ["empty value", "EXAMPLE_CLI_FROM_ENV_EMPTY", { EXAMPLE_CLI_FROM_ENV_EMPTY: "" }],
+        ["invalid name", "Example-CLI-INVALID", {}],
+        ["duplicate name", "EXAMPLE_CLI_DUPLICATE,EXAMPLE_CLI_DUPLICATE", { EXAMPLE_CLI_DUPLICATE: "never-printed-secret" }],
     ])("rejects from-env %s before HTTP", async (_label, names, secretEnvironment) => {
         let requestCount = 0;
         const server = Bun.serve({
@@ -1483,14 +1483,14 @@ describe("supacloud process contract", () => {
         const response = await runProjectCli(
             [
                 "secrets", "upsert", "--ref", "abc123",
-                "--from-env", "FA_CLI_MIXED_ENV",
+                "--from-env", "EXAMPLE_CLI_MIXED_ENV",
                 "--secrets", `INLINE_KEY=${inlineSecret}`,
             ],
             {
                 SUPACLOUD_API_URL: `http://127.0.0.1:${server.port}`,
                 SUPACLOUD_API_TOKEN: "test-token",
                 SUPACLOUD_PROJECT_REF: "abc123",
-                FA_CLI_MIXED_ENV: environmentSecret,
+                EXAMPLE_CLI_MIXED_ENV: environmentSecret,
             },
         );
 
@@ -1778,7 +1778,7 @@ describe("supacloud process contract", () => {
     test("deploys exact verified prebundled Function bytes through the process CLI", async () => {
         const directory = mkdtempSync(join(tmpdir(), "supacloud-prebundled-"));
         temporaryDirectories.push(directory);
-        const bundlePath = join(directory, "fa-api.js");
+        const bundlePath = join(directory, "example-api.js");
         const code = "export default { fetch: () => new Response('exact-process-bytes') };\r\n";
         const expectedSha256 = createHash("sha256").update(code).digest("hex");
         writeFileSync(bundlePath, code);
@@ -1791,7 +1791,7 @@ describe("supacloud process contract", () => {
                 return Response.json({
                     success: true,
                     project_ref: "abc123",
-                    slug: "fa-api",
+                    slug: "example-api",
                     previous_active_version: "7",
                     expected_activation_id: EXPECTED_ACTIVATION_ID,
                     activation_id: COMMITTED_ACTIVATION_ID,
@@ -1808,7 +1808,7 @@ describe("supacloud process contract", () => {
         servers.push(server);
 
         const response = await runProjectCli([
-            "edge_functions", "deploy", "--ref", "abc123", "--slug", "fa-api",
+            "edge_functions", "deploy", "--ref", "abc123", "--slug", "example-api",
             "--prebundled-path", bundlePath,
             "--expected-sha256", expectedSha256,
             "--expected-active-version", "7",
@@ -1838,7 +1838,7 @@ describe("supacloud process contract", () => {
     test("rejects a prebundled hash mismatch before the process CLI sends HTTP", async () => {
         const directory = mkdtempSync(join(tmpdir(), "supacloud-prebundled-mismatch-"));
         temporaryDirectories.push(directory);
-        const bundlePath = join(directory, "fa-api.js");
+        const bundlePath = join(directory, "example-api.js");
         writeFileSync(bundlePath, "export default { fetch: () => new Response('replaced') };\n");
         let requestCount = 0;
         const server = Bun.serve({
@@ -1852,7 +1852,7 @@ describe("supacloud process contract", () => {
         servers.push(server);
 
         const response = await runProjectCli([
-            "edge_functions", "deploy", "--ref", "abc123", "--slug", "fa-api",
+            "edge_functions", "deploy", "--ref", "abc123", "--slug", "example-api",
             "--prebundled-path", bundlePath,
             "--expected-sha256", createHash("sha256").update("approved-bytes").digest("hex"),
             "--expected-active-version", "absent",
@@ -3355,7 +3355,7 @@ describe("supacloud process contract", () => {
             receipt: { state: "staged", idempotent: true },
         });
         expect(rpcRequests).toEqual([{
-            path: "/rest/v1/rpc/fa_release_canary_fixture_stage",
+            path: "/rest/v1/rpc/example_release_canary_fixture_stage",
             authorization: `Bearer ${serviceRoleKey}`,
             apiKey: serviceRoleKey,
             body: { p_subject: privateSubject, p_request_id: requestId },
@@ -3447,14 +3447,14 @@ describe("supacloud process contract", () => {
         });
         expect(applicationRequests).toEqual([
             {
-                path: "/rest/v1/rpc/fa_release_canary_fixture_disable",
+                path: "/rest/v1/rpc/example_release_canary_fixture_disable",
                 method: "POST",
                 authorization: `Bearer ${serviceRoleKey}`,
                 apiKey: serviceRoleKey,
                 body: { p_fixture_id: fixtureId, p_disable_request_id: disableRequestId, p_issuer: issuer, p_subject: subject },
             },
             {
-                path: `/rest/v1/rpc/fa_release_canary_fixture_pending?p_issuer=https%3A%2F%2Fissuer.example.test%2Fauth%2Fv1&p_subject=${subject}`,
+                path: `/rest/v1/rpc/example_release_canary_fixture_pending?p_issuer=https%3A%2F%2Fissuer.example.test%2Fauth%2Fv1&p_subject=${subject}`,
                 method: "GET",
                 authorization: `Bearer ${serviceRoleKey}`,
                 apiKey: serviceRoleKey,

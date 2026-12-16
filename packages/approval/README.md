@@ -40,7 +40,7 @@ import {
 } from '@supacloud/approval/durable';
 
 const identity = createApprovalIdentityFromSupAuth(requestContext, {
-  applicationId: 'xigu-fa',
+  applicationId: 'example-app',
   actorId: membership.id,
   membershipId: membership.id,
 });
@@ -136,12 +136,12 @@ audit contents, field changes, concurrent correctness, or authorization.
 Record aggregate mismatch reasons rather than sensitive document contents.
 The comparison never retries or changes a business command.
 
-## xigu-fa reference models
+## example-app reference models
 
-`examples/fa-models.ts` contains source-only reference adapters; these are not
-exported as generic SupaCloud domain rules and are not wired into FA routes.
+`examples/example-models.ts` contains source-only reference adapters; these are not
+exported as generic SupaCloud domain rules and are not wired into Example routes.
 The examples consume server-derived facts and bind them to the actor, tenant,
-entity, event and row version. They do not replace FA's ReBAC or RPC checks.
+entity, event and row version. They do not replace Example's ReBAC or RPC checks.
 
 | Model | Covered behavior |
 | --- | --- |
@@ -155,23 +155,23 @@ the current quality reviewer cannot sign even when also an administrator.
 Snapshot validity, current-round approvals and signer readiness must be
 resolved by the application's authoritative policy code.
 
-Source contracts checked in the adjacent xigu-fa repository:
+Source contracts checked in the adjacent example-app repository:
 
-- `supacloud/fa/app/features/v2-management/intake-approval.service.ts`
-- `supacloud/fa/app/features/workflow/workflow.service.ts`
-- `supacloud/fa/migrations/20260818110000_create_intake_order_auto_approval.sql`
-- `supacloud/fa/migrations/20260817170000_quality_return_preserves_technical_approval.sql`
-- `supacloud/fa/migrations/20260911140000_separate_authorized_report_sign.sql`
-- `supacloud/fa/migrations/20260912235700_freeze_authorized_report_signer.sql`
+- `supacloud/example/app/features/v2-management/intake-approval.service.ts`
+- `supacloud/example/app/features/workflow/workflow.service.ts`
+- `supacloud/example/migrations/20260818110000_create_intake_order_auto_approval.sql`
+- `supacloud/example/migrations/20260817170000_quality_return_preserves_technical_approval.sql`
+- `supacloud/example/migrations/20260911140000_separate_authorized_report_sign.sql`
+- `supacloud/example/migrations/20260912235700_freeze_authorized_report_signer.sql`
 - `docs/adr/ADR-003-workflow-definition-reservation-boundary.md`
 
-These files informed synthetic local fixtures. The tests do **not** execute FA
+These files informed synthetic local fixtures. The tests do **not** execute Example
 RPCs, prove parity with the complete migration history, or validate a deployed
 environment. Automatic inline completion, historical recovery states, all
 admin exceptions, analysis-plan policies and subsequent report delivery are
 outside these reference graphs.
 
-FA's dormant designer definitions remain dormant. Activating them requires a
+Example's dormant designer definitions remain dormant. Activating them requires a
 separate versioned execution contract and authorization review.
 
 ## Acceptance cases
@@ -214,6 +214,6 @@ bun run build
 ```
 
 Only the package's single targeted test file is required for this stage.
-Before production adoption, capture command-specific FA RPC outcomes in a
+Before production adoption, capture command-specific Example RPC outcomes in a
 separately authorized consumer change and run shadow comparison without
 changing the existing approval decision path.

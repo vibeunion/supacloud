@@ -40,7 +40,7 @@ Content-Type: application/json
   "scope": "openid email profile",
   "code_challenge_method": "S256",
   "test_invalid_verifier": true,
-  "target_function_slug": "fa-access-context"
+  "target_function_slug": "example-access-context"
 }
 ```
 
@@ -69,7 +69,7 @@ Content-Type: application/json
 supacloud auth canary-probe \
   --ref "$PROJECT_REF" \
   --subject "$CANARY_SUBJECT" \
-  --function "fa-access-context" \
+  --function "example-access-context" \
   --test-invalid-verifier
 ```
 
@@ -143,7 +143,7 @@ Guarantees safe runtime environment variable updates with optimistic concurrency
 ```bash
 supacloud secrets upsert \
   --ref "$PROJECT_REF" \
-  --from-env "FA_ALLOWED_ORIGINS,FA_WORKER_SECRET" \
+  --from-env "EXAMPLE_ALLOWED_ORIGINS,EXAMPLE_WORKER_SECRET" \
   --expected-digest "<sha256-of-current-secret-names>"
 ```
 

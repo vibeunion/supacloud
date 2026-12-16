@@ -178,7 +178,7 @@ import { composeCommandExecutors, createApplication, requireIdempotencyKey } fro
 import { createCompiledModules } from "./generated/application";
 
 export default createApplication({
-  name: "fa-api",
+  name: "example-api",
   modules: createCompiledModules(),
   deps: { dbClient },
   commandGovernance: {

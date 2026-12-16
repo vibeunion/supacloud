@@ -647,16 +647,16 @@ describe("ProjectService - Comprehensive", () => {
         gotrue_port: 3360,
         api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
         additional_api_domains: [
-          "ingest-api.ai.xigu.team",
-          "api.xgic-ingest.ai.xigu.team",
+          "ingest-api.ai.example.team",
+          "api.xgic-ingest.ai.example.team",
         ],
       },
     });
 
     const result = await service.updateProjectSettings("test123abc", {
       additional_api_domains: [
-        "ingest-api.ai.xigu.team",
-        "api.xgic-ingest.ai.xigu.team",
+        "ingest-api.ai.example.team",
+        "api.xgic-ingest.ai.example.team",
       ],
     });
 
@@ -665,8 +665,8 @@ describe("ProjectService - Comprehensive", () => {
       gotrue_port: 3360,
       api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
       additional_api_domains: [
-        "ingest-api.ai.xigu.team",
-        "api.xgic-ingest.ai.xigu.team",
+        "ingest-api.ai.example.team",
+        "api.xgic-ingest.ai.example.team",
       ],
     });
     expect(tenantRuntimeServiceMock.restartRuntime).toHaveBeenCalledWith("test123abc");
@@ -679,8 +679,8 @@ describe("ProjectService - Comprehensive", () => {
         gotrue_port: 3360,
         api_domain: "api.xgic-ingest.192.168.1.48.sslip.io",
         additional_api_domains: [
-          "ingest-api.ai.xigu.team",
-          "api.xgic-ingest.ai.xigu.team",
+          "ingest-api.ai.example.team",
+          "api.xgic-ingest.ai.example.team",
         ],
       },
     );

@@ -543,7 +543,7 @@ describe("FrontendService DNS records", () => {
     const originalBaseDomain = config.baseDomain;
 
     try {
-      for (const configuredBaseDomain of ["xai.xigu.team", "api.xai.xigu.team"]) {
+      for (const configuredBaseDomain of ["xai.example.team", "api.xai.example.team"]) {
         config.baseDomain = configuredBaseDomain;
         const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);
         const deployment = await service.createDeployment("proj123", {
@@ -551,8 +551,8 @@ describe("FrontendService DNS records", () => {
           framework: "static",
         });
 
-        expect(deployment.domain).toBe(`${deployment.id}.proj123.xai.xigu.team`);
-        expect(deployment.deployment_url).toBe(`https://${deployment.id}.proj123.xai.xigu.team`);
+        expect(deployment.domain).toBe(`${deployment.id}.proj123.xai.example.team`);
+        expect(deployment.deployment_url).toBe(`https://${deployment.id}.proj123.xai.example.team`);
       }
     } finally {
       config.baseDomain = originalBaseDomain;
@@ -605,7 +605,7 @@ describe("FrontendService DNS records", () => {
     const originalBaseDomain = config.baseDomain;
 
     try {
-      config.baseDomain = "api.xai.xigu.team";
+      config.baseDomain = "api.xai.example.team";
     const service = new FrontendService(baseDir, withoutDeploymentLock, noImmutableRelease);
       const deployment = await service.createDeployment("proj123", {
         name: "site",
@@ -618,7 +618,7 @@ describe("FrontendService DNS records", () => {
 
       const records = await service.listDnsRecords("proj123", deployment.id);
 
-      expect(records?.[0]?.hostname).toBe(`${deployment.id}.proj123.xai.xigu.team`);
+      expect(records?.[0]?.hostname).toBe(`${deployment.id}.proj123.xai.example.team`);
     } finally {
       config.baseDomain = originalBaseDomain;
       await rm(baseDir, { recursive: true, force: true });

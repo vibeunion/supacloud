@@ -21,7 +21,7 @@ import type {
 } from "../../src/services/project-mutation.service";
 
 const PROJECT_REF = "abcdefghijklmnopqrst";
-const DEPLOYMENT_ID = "fa-web";
+const DEPLOYMENT_ID = "example-web";
 const MUTATION_ID = "00000000-0000-4000-8000-000000000001";
 const SECOND_MUTATION_ID = "00000000-0000-4000-8000-000000000002";
 const THIRD_MUTATION_ID = "00000000-0000-4000-8000-000000000003";
@@ -333,9 +333,9 @@ async function fixture(
   await writeFile(join(deploymentDir, "deployment.json"), JSON.stringify({
     id: DEPLOYMENT_ID,
     project_ref: PROJECT_REF,
-    name: "FA",
+    name: "Example",
     framework: "static",
-    domain: "fa.example.test",
+    domain: "app.example.test",
     custom_domains: [],
     build_command: "",
     output_dir: ".",
@@ -345,7 +345,7 @@ async function fixture(
     status: "success",
     created_at: FIXED_TIME,
     updated_at: FIXED_TIME,
-    deployment_url: "https://fa.example.test",
+    deployment_url: "https://app.example.test",
   }));
   const mutations = new MemoryMutations();
   const gateway = new MemoryGateway(mutations);

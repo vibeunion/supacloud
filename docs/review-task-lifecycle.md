@@ -144,7 +144,7 @@ compatibility. Artifact/Storage HTTP responses are fixtures.
 
 This proves the local reference integration, not native pgmq, a real SupAuth
 tenant, real Storage, published package availability, remote deployment, or
-xigu-fa adoption. Those are separate acceptance records, not implied by a PR.
+example-app adoption. Those are separate acceptance records, not implied by a PR.
 
 ### Reference Client Recovery
 
@@ -205,7 +205,7 @@ Unbound objects and incomplete external registration need separate reconciliatio
 | Background work | Job, Worker, task contracts and recovery host | This file's generated-client/HTTP/PostgreSQL/Worker acceptance |
 | Result recovery | Job output schema and durable result adapter | See [result recovery](attachment-result-recovery.md); explicit recovery also reuses the result here |
 
-For customer adoption, keep xigu-fa's business tables, approval rules and
+For customer adoption, keep example-app's business tables, approval rules and
 existing migrations authoritative. Map one real approval action into the
 Command adapter rather than copying this reference's review tables and policy.
 Acceptance requires demonstrating that its handler contains the business rule

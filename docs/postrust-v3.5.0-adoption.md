@@ -97,8 +97,8 @@ step, so `select=id%2C+name` fails as a column named `+name`. The patch decodes
 
 ### GraphQL type names
 
-A schema-qualified PostgreSQL type such as `public.fa_cases` is not a GraphQL
-name. The patch sanitizes it to `pg_type__public_fa_cases`. The `pg_type__`
+A schema-qualified PostgreSQL type such as `public.example_cases` is not a GraphQL
+name. The patch sanitizes it to `pg_type__public_example_cases`. The `pg_type__`
 prefix is reserved: a table whose generated type name would start with it gets a
 `t_` prefix instead, so the scalar cannot replace a table object type.
 

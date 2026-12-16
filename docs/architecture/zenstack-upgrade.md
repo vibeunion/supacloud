@@ -135,8 +135,8 @@ than 16 keys or a key longer than 200 characters is rejected as
 `COMMAND_INPUT_INVALID` rather than silently colliding on a shared hash.
 
 Models carry data, not every definition. An authorization predicate such as
-`fa_membership_can_access_case()` or a DTO projection such as
-`fa_notification_item_dto()` is stateful SQL over several tables; re-deriving it
+`example_membership_can_access_case()` or a DTO projection such as
+`example_notification_item_dto()` is stateful SQL over several tables; re-deriving it
 in TypeScript creates a second source of truth that drifts silently.
 `readFunction` is the narrow bridge for those: the caller passes a
 schema-qualified name plus positional scalar arguments, the platform verifies
