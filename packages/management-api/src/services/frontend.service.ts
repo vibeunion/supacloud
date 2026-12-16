@@ -569,10 +569,12 @@ export class FrontendService {
         normalizedUpdates.health_check_path = normalizeHealthCheckPath(definedUpdates.health_check_path);
       }
       if (definedUpdates.response_headers !== undefined) {
-        normalizedUpdates.response_headers = normalizeFrontendResponseHeaders(definedUpdates.response_headers);
+        const responseHeaders = normalizeFrontendResponseHeaders(definedUpdates.response_headers);
+        if (responseHeaders !== undefined) normalizedUpdates.response_headers = responseHeaders;
       }
       if (definedUpdates.cache_rules !== undefined) {
-        normalizedUpdates.cache_rules = normalizeFrontendCacheRules(definedUpdates.cache_rules);
+        const cacheRules = normalizeFrontendCacheRules(definedUpdates.cache_rules);
+        if (cacheRules !== undefined) normalizedUpdates.cache_rules = cacheRules;
       }
       const updated = {
         ...deployment,
