@@ -1,7 +1,17 @@
+import { SQL } from "bun";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readdir, statfs } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import {
+  evaluateExternalPostgresPreflight,
+  normalizeExternalPostgresConnection,
+  type ExternalPostgresConnectionInput,
+  type ExternalPostgresPreflightProbeInput,
+  type ExternalPostgresPreflightReport,
+  type NormalizedExternalPostgresConfig,
+  type OfflineDatabaseMode,
+} from "@supacloud/delivery/offline-bundle";
 import { writeInstallInputAtomic, type InstallInputValues } from "./install";
 import { probeLiveHostCompatibility } from "./services/offline-package-center.service";
 
@@ -21,6 +31,7 @@ export interface BootstrapWizardState {
   freeDiskGb: number;
   detectedAddons: string[];
   recommendedTier: BootstrapWizardSizingPreset["tier"];
+  defaultDatabaseMode: OfflineDatabaseMode;
   presets: BootstrapWizardSizingPreset[];
 }
 
@@ -30,6 +41,7 @@ export interface BootstrapUiServerOptions {
   bundleRoot?: string;
   configOutputPath?: string;
   token?: string;
+  probeExternalDatabase?: (databaseUrl: string) => Promise<ExternalPostgresPreflightProbeInput>;
   onExecuteInstall?: (plan: InstallInputValues, selectedAddons: string[]) => Promise<void>;
 }
 
@@ -110,16 +122,85 @@ function generateRandomSecret(length = 28): string {
   return randomBytes(length).toString("base64url").slice(0, length);
 }
 
+export async function probeLiveExternalPostgres(
+  databaseUrl: string,
+): Promise<ExternalPostgresPreflightProbeInput> {
+  const probeSql = new SQL({
+    url: databaseUrl,
+    max: 1,
+    idleTimeout: 5,
+    connectTimeout: 5,
+  });
+  try {
+    const versionRows = (await probeSql`
+      SELECT
+        current_setting('server_version_num')::int AS version_num,
+        current_setting('server_version') AS version_text
+    `) as Array<{ version_num: number; version_text: string }>;
+    const roleRows = (await probeSql`
+      SELECT rolsuper, rolcreatedb, rolcreaterole
+      FROM pg_roles
+      WHERE rolname = current_user
+      LIMIT 1
+    `) as Array<{ rolsuper: boolean; rolcreatedb: boolean; rolcreaterole: boolean }>;
+    const extRows = (await probeSql`
+      SELECT name
+      FROM pg_available_extensions
+      WHERE name IN ('pgcrypto', 'uuid-ossp', 'vector', 'pg_stat_statements', 'pgmq', 'pg_graphql')
+    `) as Array<{ name: string }>;
+
+    const ver = versionRows[0];
+    const role = roleRows[0];
+    return {
+      reachable: true,
+      ...(typeof ver?.version_num === "number" ? { serverVersionNum: ver.version_num } : {}),
+      ...(typeof ver?.version_text === "string" ? { serverVersionText: ver.version_text } : {}),
+      isSuperuser: Boolean(role?.rolsuper),
+      canCreateDb: Boolean(role?.rolcreatedb),
+      canCreateRole: Boolean(role?.rolcreaterole),
+      availableExtensions: extRows.map((row) => row.name),
+    };
+  } catch (error) {
+    return {
+      reachable: false,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    await probeSql.close({ timeout: 1 }).catch(() => {});
+  }
+}
+
 export function renderInstallYamlSummary(
   values: InstallInputValues,
   selectedAddons: readonly string[],
   tier: string,
+  externalDb?: NormalizedExternalPostgresConfig | null,
 ): string {
+  const isExternal = values.SUPACLOUD_DEPLOYMENT_PROFILE === "external" && externalDb != null;
+  const databaseSection = isExternal
+    ? [
+        "database:",
+        '  mode: "external"',
+        '  local_service: "disabled"',
+        `  host: ${JSON.stringify(externalDb.host)}`,
+        `  port: ${externalDb.port}`,
+        `  database: ${JSON.stringify(externalDb.database)}`,
+        `  username: ${JSON.stringify(externalDb.username)}`,
+        `  sslmode: ${JSON.stringify(externalDb.sslMode)}`,
+        `  database_url_redacted: ${JSON.stringify(externalDb.redactedDatabaseUrl)}`,
+      ]
+    : [
+        "database:",
+        '  mode: "bundled"',
+        '  local_service: "supacloud-postgres.service"',
+      ];
+
   const lines = [
     "# SupaCloud Reproducible Offline Installation Plan",
     "schema: supacloud.offline-install-plan.v1",
     `profile: ${JSON.stringify(values.SUPACLOUD_DEPLOYMENT_PROFILE ?? "podman")}`,
     `sizing_tier: ${JSON.stringify(tier)}`,
+    ...databaseSection,
     "network:",
     `  internal_ip: ${JSON.stringify(values.INTERNAL_IP ?? "127.0.0.1")}`,
     `  api_domain: ${JSON.stringify(values.SUPABASE_PUBLIC_DOMAIN ?? "")}`,
@@ -150,7 +231,7 @@ function renderBootstrapHtml(): string {
   @media (prefers-color-scheme: light) { :root { --bg: #f8fafc; --card: #ffffff; --border: #e2e8f0; --text: #0f172a; --muted: #64748b; --brand: #059669; } }
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   body { margin: 0; background: var(--bg); color: var(--text); padding: 28px 16px; }
-  .wrap { max-width: 880px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .wrap { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
   h1 { margin: 0 0 6px; font-size: 20px; }
   h2 { margin: 0 0 12px; font-size: 15px; }
@@ -164,8 +245,9 @@ function renderBootstrapHtml(): string {
   label { display: block; font-size: 12px; font-weight: 600; margin: 10px 0 4px; }
   input, select { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 13px; }
   button { cursor: pointer; border: 0; border-radius: 8px; padding: 10px 16px; font-size: 13px; font-weight: 600; background: var(--brand); color: #fff; }
+  button.secondary { background: transparent; border: 1px solid var(--border); color: var(--text); }
   button:disabled { opacity: .45; cursor: not-allowed; }
-  pre { background: rgba(0,0,0,.25); padding: 12px; border-radius: 8px; font-size: 12px; overflow-x: auto; max-height: 220px; }
+  pre { background: rgba(0,0,0,.25); padding: 12px; border-radius: 8px; font-size: 12px; overflow-x: auto; max-height: 240px; }
 </style>
 </head>
 <body>
@@ -187,7 +269,59 @@ function renderBootstrapHtml(): string {
     </div>
 
     <div class="card">
-      <h2>2. 资源规格档位、网络域名与 Add-ons 可选组件</h2>
+      <h2>2. 数据库模式、资源规格、网络域名与 Add-ons 可选组件</h2>
+      <div>
+        <label>PostgreSQL 数据库部署模式</label>
+        <select id="dbMode">
+          <option value="bundled" selected>默认内置安装 PostgreSQL 18（开箱即用，自动托管本地服务）</option>
+          <option value="external">对接已有 PostgreSQL 数据库（内网已有 PG 15–19 / RDS / 外部集群）</option>
+        </select>
+      </div>
+
+      <div id="external-db-panel" class="pill" style="display:none;margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <b>对接已有 PostgreSQL 连接参数（将跳过本地 supacloud-postgres.service 启动）</b>
+          <button id="btn-test-db" type="button" class="secondary" style="padding:6px 12px;font-size:12px">测试连接与扩展预检</button>
+        </div>
+        <div class="grid">
+          <div>
+            <label>数据库主机 (Host / IP)</label>
+            <input id="dbHost" placeholder="127.0.0.1" />
+          </div>
+          <div>
+            <label>端口 (Port)</label>
+            <input id="dbPort" value="5432" />
+          </div>
+          <div>
+            <label>控制面数据库名 (Database)</label>
+            <input id="dbName" value="postgres" />
+          </div>
+          <div>
+            <label>用户名 (Username)</label>
+            <input id="dbUser" value="postgres" />
+          </div>
+          <div>
+            <label>密码 (Password)</label>
+            <input id="dbPassword" type="password" placeholder="数据库密码（仅写入 0600 install.env）" />
+          </div>
+          <div>
+            <label>TLS / SSL 模式 (sslmode)</label>
+            <select id="dbSslMode">
+              <option value="prefer" selected>prefer（优先加密，兼容内网）</option>
+              <option value="require">require（强制 TLS）</option>
+              <option value="disable">disable（纯内网明文）</option>
+              <option value="verify-ca">verify-ca</option>
+              <option value="verify-full">verify-full</option>
+            </select>
+          </div>
+        </div>
+        <label>或直接粘贴完整连接串（可选，填写后优先于上方分项字段）</label>
+        <input id="databaseUrl" placeholder="postgresql://postgres:secret@127.0.0.1:5432/postgres?sslmode=prefer" />
+        <div id="db-test-result" style="margin-top:10px;font-size:12px;color:var(--muted)">
+          要求 PostgreSQL 15+ 且具备 pgcrypto、uuid-ossp 扩展；多租户自动建库需 SUPERUSER 或 CREATEDB + CREATEROLE 权限。
+        </div>
+      </div>
+
       <div class="grid">
         <div>
           <label>规格预设档位</label>
@@ -195,15 +329,15 @@ function renderBootstrapHtml(): string {
         </div>
         <div>
           <label>服务器内网 IP</label>
-          <input id="ip" placeholder="192.168.1.10" />
+          <input id="ip" placeholder="127.0.0.1" />
         </div>
         <div>
           <label>API 网关域名</label>
-          <input id="apiDomain" placeholder="api.supacloud.internal" />
+          <input id="apiDomain" placeholder="api.localhost" />
         </div>
         <div>
           <label>控制台 (Studio) 域名</label>
-          <input id="studioDomain" placeholder="studio.supacloud.internal" />
+          <input id="studioDomain" placeholder="studio.localhost" />
         </div>
       </div>
       <label style="margin-top:14px">已识别的 addons/ 离线扩展包</label>
@@ -225,23 +359,44 @@ function renderBootstrapHtml(): string {
   const headers = { "Authorization": "Bearer " + token, "Content-Type": "application/json" };
   let exported = false;
 
-  async function init() {
-    const res = await fetch("/api/preflight", { headers });
+  const dbModeEl = document.getElementById("dbMode");
+  const extPanelEl = document.getElementById("external-db-panel");
+
+  function collectExternalDbInput() {
+    const rawUrl = document.getElementById("databaseUrl").value.trim();
+    if (rawUrl) {
+      return { databaseUrl: rawUrl };
+    }
+    return {
+      host: document.getElementById("dbHost").value.trim(),
+      port: Number(document.getElementById("dbPort").value || "5432"),
+      database: document.getElementById("dbName").value.trim(),
+      username: document.getElementById("dbUser").value.trim(),
+      password: document.getElementById("dbPassword").value,
+      sslMode: document.getElementById("dbSslMode").value
+    };
+  }
+
+  async function refreshPreflight() {
+    const mode = dbModeEl.value;
+    const res = await fetch("/api/preflight?databaseMode=" + encodeURIComponent(mode), { headers });
     const data = await res.json();
     const compat = data.compatibility;
     const badge = document.getElementById("status-badge");
     badge.textContent = compat.supported ? "预检通过" : "存在阻断项";
     badge.className = "badge " + (compat.supported ? "ok" : "err");
 
-    document.getElementById("ip").value = data.state.hostIp;
-    document.getElementById("apiDomain").value = "api." + data.state.hostIp + ".nip.io";
-    document.getElementById("studioDomain").value = "studio." + data.state.hostIp + ".nip.io";
+    if (!document.getElementById("ip").value) {
+      document.getElementById("ip").value = data.state.hostIp;
+      document.getElementById("apiDomain").value = "api." + data.state.hostIp + ".nip.io";
+      document.getElementById("studioDomain").value = "studio." + data.state.hostIp + ".nip.io";
+    }
 
     const items = [
       ["操作系统", compat.prettyName + " (" + compat.distroFamily + ")"],
       ["架构与内存页", compat.architecture + " / " + (compat.pageSizeBytes / 1024) + "KB Page"],
       ["容器运行时", compat.containerRuntime + " (systemd .service)"],
-      ["SELinux / 宿主机隔离", compat.selinuxMode + " / 零源污染"],
+      ["数据库模式", mode === "external" ? "对接已有 PostgreSQL" : "默认内置安装 PostgreSQL"],
       ["可用内存 / 磁盘", data.state.totalMemoryGb + " GB / " + data.state.freeDiskGb + " GB"]
     ];
     document.getElementById("preflight-grid").innerHTML = items.map(([k, v]) =>
@@ -252,34 +407,77 @@ function renderBootstrapHtml(): string {
     document.getElementById("preflight-notes").innerHTML = notes.join("<br/>");
 
     const tierSel = document.getElementById("tier");
-    tierSel.innerHTML = data.state.presets.map(p =>
-      '<option value="' + p.tier + '"' + (p.tier === data.state.recommendedTier ? " selected" : "") + '>' +
-      p.labelZh + " — PG shared_buffers=" + p.postgresSharedBuffersMb + "MB</option>"
-    ).join("");
+    if (!tierSel.innerHTML) {
+      tierSel.innerHTML = data.state.presets.map(p =>
+        '<option value="' + p.tier + '"' + (p.tier === data.state.recommendedTier ? " selected" : "") + '>' +
+        p.labelZh + " — PG shared_buffers=" + p.postgresSharedBuffersMb + "MB</option>"
+      ).join("");
+    }
 
     const addonsEl = document.getElementById("addons-list");
-    if (data.state.detectedAddons.length === 0) {
-      addonsEl.innerHTML = '<div class="pill">addons/ 目录暂未放入可选扩展包（可安装后在控制台热装）</div>';
-    } else {
-      addonsEl.innerHTML = data.state.detectedAddons.map(a =>
-        '<label class="pill" style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" class="addon-cb" value="' + a + '" checked style="width:auto"/>' + a + '</label>'
-      ).join("");
+    if (!addonsEl.innerHTML) {
+      if (data.state.detectedAddons.length === 0) {
+        addonsEl.innerHTML = '<div class="pill">addons/ 目录暂未放入可选扩展包（可安装后在控制台热装）</div>';
+      } else {
+        addonsEl.innerHTML = data.state.detectedAddons.map(a =>
+          '<label class="pill" style="display:flex;align-items:center;gap:8px;margin:0"><input type="checkbox" class="addon-cb" value="' + a + '" checked style="width:auto"/>' + a + '</label>'
+        ).join("");
+      }
     }
   }
 
+  dbModeEl.onchange = () => {
+    extPanelEl.style.display = dbModeEl.value === "external" ? "block" : "none";
+    exported = false;
+    document.getElementById("btn-exec").disabled = true;
+    refreshPreflight();
+  };
+
+  document.getElementById("btn-test-db").onclick = async () => {
+    const out = document.getElementById("db-test-result");
+    out.textContent = "正在连接并探测已有 PostgreSQL 版本、角色权限与扩展...";
+    const res = await fetch("/api/test-db", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(collectExternalDbInput())
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      out.innerHTML = '<span style="color:var(--danger)">❌ 参数校验失败：' + (data.error || "无效连接信息") + "</span>";
+      return;
+    }
+    const rep = data.report;
+    const lines = [];
+    if (rep.ready) {
+      lines.push('<span style="color:var(--brand)">✅ 连接预检通过 (' + data.normalized.redactedDatabaseUrl + " · PG " + (rep.serverVersionText || rep.majorVersion) + ")</span>");
+    } else {
+      lines.push('<span style="color:var(--danger)">❌ 预检未通过 (' + data.normalized.redactedDatabaseUrl + ")</span>");
+    }
+    rep.blockers.forEach(b => lines.push("❌ " + b));
+    rep.warnings.forEach(w => lines.push("⚠️ " + w));
+    out.innerHTML = lines.join("<br/>");
+  };
+
   document.getElementById("btn-plan").onclick = async () => {
     const selectedAddons = Array.from(document.querySelectorAll(".addon-cb:checked")).map(el => el.value);
+    const databaseMode = dbModeEl.value;
     const body = {
       tier: document.getElementById("tier").value,
       internalIp: document.getElementById("ip").value,
       apiDomain: document.getElementById("apiDomain").value,
       studioDomain: document.getElementById("studioDomain").value,
+      databaseMode,
+      ...(databaseMode === "external" ? { externalDatabase: collectExternalDbInput() } : {}),
       selectedAddons
     };
     const res = await fetch("/api/export-plan", { method: "POST", headers, body: JSON.stringify(body) });
     const data = await res.json();
     const box = document.getElementById("output-box");
     box.style.display = "block";
+    if (!res.ok) {
+      box.textContent = "配置校验失败: " + (data.error || "请检查数据库参数");
+      return;
+    }
     box.textContent = "=== 应急凭据（请立即离线保存）===\\n" + data.credentialsSummary + "\\n\\n" + data.installYaml;
     exported = true;
     document.getElementById("btn-exec").disabled = false;
@@ -295,7 +493,7 @@ function renderBootstrapHtml(): string {
     setTimeout(() => fetch("/api/teardown", { method: "POST", headers }).catch(() => {}), 800);
   };
 
-  init();
+  refreshPreflight();
 </script>
 </body>
 </html>`;
@@ -314,6 +512,7 @@ export function createBootstrapSetupUiHandler(
   const configOutputPath = path.resolve(
     options.configOutputPath ?? process.env.SUPACLOUD_INSTALL_CONFIG_FILE ?? "/etc/supabase/install.env",
   );
+  const probeExternalDb = options.probeExternalDatabase ?? probeLiveExternalPostgres;
 
   let latestPlan: InstallInputValues | null = null;
   let latestAddons: string[] = [];
@@ -336,7 +535,13 @@ export function createBootstrapSetupUiHandler(
       }
 
       if (request.method === "GET" && url.pathname === "/api/preflight") {
-        const compatibility = await probeLiveHostCompatibility(undefined, bundleRoot);
+        const requestedDbMode: OfflineDatabaseMode =
+          url.searchParams.get("databaseMode") === "external" ? "external" : "bundled";
+        const compatibility = await probeLiveHostCompatibility(
+          undefined,
+          bundleRoot,
+          requestedDbMode,
+        );
         const addonsDir = path.join(bundleRoot, "addons");
         const entries = await readdir(addonsDir).catch(() => []);
         const detectedAddons = entries.filter((name) => name.endsWith(".tar.zst") || name.endsWith(".tar.gz"));
@@ -351,9 +556,43 @@ export function createBootstrapSetupUiHandler(
           freeDiskGb,
           detectedAddons,
           recommendedTier: sizing.recommendedTier,
+          defaultDatabaseMode: "bundled",
           presets: sizing.presets,
         };
         return Response.json({ compatibility, state });
+      }
+
+      if (request.method === "POST" && url.pathname === "/api/test-db") {
+        let body: ExternalPostgresConnectionInput;
+        try {
+          body = (await request.json()) as ExternalPostgresConnectionInput;
+        } catch {
+          return Response.json({ error: "Invalid JSON payload" }, { status: 400 });
+        }
+
+        let normalized: NormalizedExternalPostgresConfig;
+        try {
+          normalized = normalizeExternalPostgresConnection(body);
+        } catch (error) {
+          return Response.json(
+            { error: error instanceof Error ? error.message : String(error) },
+            { status: 400 },
+          );
+        }
+
+        const probeResult = await probeExternalDb(normalized.databaseUrl);
+        const report: ExternalPostgresPreflightReport = evaluateExternalPostgresPreflight(probeResult);
+        return Response.json({
+          normalized: {
+            host: normalized.host,
+            port: normalized.port,
+            database: normalized.database,
+            username: normalized.username,
+            sslMode: normalized.sslMode,
+            redactedDatabaseUrl: normalized.redactedDatabaseUrl,
+          },
+          report,
+        });
       }
 
       if (request.method === "POST" && url.pathname === "/api/export-plan") {
@@ -362,31 +601,67 @@ export function createBootstrapSetupUiHandler(
           internalIp?: string;
           apiDomain?: string;
           studioDomain?: string;
+          databaseMode?: OfflineDatabaseMode;
+          externalDatabase?: ExternalPostgresConnectionInput;
           selectedAddons?: string[];
         };
+        const databaseMode: OfflineDatabaseMode =
+          body.databaseMode === "external" ? "external" : "bundled";
+        let normalizedExternalDb: NormalizedExternalPostgresConfig | null = null;
+        if (databaseMode === "external") {
+          try {
+            normalizedExternalDb = normalizeExternalPostgresConnection(body.externalDatabase ?? {});
+          } catch (error) {
+            return Response.json(
+              { error: error instanceof Error ? error.message : String(error) },
+              { status: 400 },
+            );
+          }
+        }
+
         const sizing = computeBootstrapSizingPresets(os.totalmem());
         const preset = sizing.presets.find((p) => p.tier === body.tier) ?? sizing.presets[0]!;
         const internalIp = (body.internalIp ?? detectPrimaryIpv4()).trim();
         const apiDomain = (body.apiDomain ?? `api.${internalIp}.nip.io`).trim();
         const studioDomain = (body.studioDomain ?? `studio.${internalIp}.nip.io`).trim();
         const dashboardPassword = generateRandomSecret(20);
-        const postgresPassword = generateRandomSecret(24);
+        const bundledPostgresPassword = generateRandomSecret(24);
         const jwtSecret = generateRandomSecret(40);
 
-        const plan: InstallInputValues = {
-          SUPACLOUD_DEPLOYMENT_PROFILE: "podman",
-          INTERNAL_IP: internalIp,
-          SUPABASE_PUBLIC_DOMAIN: apiDomain,
-          SUPABASE_STUDIO_DOMAIN: studioDomain,
-          DASHBOARD_USERNAME: "admin",
-          DASHBOARD_PASSWORD: dashboardPassword,
-          POSTGRES_PASSWORD: postgresPassword,
-          GRAFANA_PASSWORD: dashboardPassword,
-          JWT_SECRET: jwtSecret,
-          S3_STORAGE_TYPE: "juicefs",
-          SUPACLOUD_LOGS_ENABLED: "true",
-          VICTORIALOGS_RETENTION: preset.victoriaLogsRetention,
-        };
+        const plan: InstallInputValues =
+          normalizedExternalDb !== null
+            ? {
+                SUPACLOUD_DEPLOYMENT_PROFILE: "external",
+                SUPACLOUD_DATABASE_URL: normalizedExternalDb.databaseUrl,
+                INTERNAL_IP: internalIp,
+                SUPABASE_PUBLIC_DOMAIN: apiDomain,
+                SUPABASE_STUDIO_DOMAIN: studioDomain,
+                DASHBOARD_USERNAME: "admin",
+                DASHBOARD_PASSWORD: dashboardPassword,
+                ...(normalizedExternalDb.password
+                  ? { POSTGRES_PASSWORD: normalizedExternalDb.password }
+                  : {}),
+                GRAFANA_PASSWORD: dashboardPassword,
+                JWT_SECRET: jwtSecret,
+                S3_STORAGE_TYPE: "juicefs",
+                SUPACLOUD_LOGS_ENABLED: "true",
+                VICTORIALOGS_RETENTION: preset.victoriaLogsRetention,
+              }
+            : {
+                SUPACLOUD_DEPLOYMENT_PROFILE: "podman",
+                INTERNAL_IP: internalIp,
+                SUPABASE_PUBLIC_DOMAIN: apiDomain,
+                SUPABASE_STUDIO_DOMAIN: studioDomain,
+                DASHBOARD_USERNAME: "admin",
+                DASHBOARD_PASSWORD: dashboardPassword,
+                POSTGRES_PASSWORD: bundledPostgresPassword,
+                GRAFANA_PASSWORD: dashboardPassword,
+                JWT_SECRET: jwtSecret,
+                S3_STORAGE_TYPE: "juicefs",
+                SUPACLOUD_LOGS_ENABLED: "true",
+                VICTORIALOGS_RETENTION: preset.victoriaLogsRetention,
+              };
+
         latestPlan = plan;
         latestAddons = Array.isArray(body.selectedAddons)
           ? body.selectedAddons.filter((item): item is string => typeof item === "string")
@@ -394,16 +669,24 @@ export function createBootstrapSetupUiHandler(
 
         await mkdir(path.dirname(configOutputPath), { recursive: true, mode: 0o700 });
         writeInstallInputAtomic(configOutputPath, plan);
-        const installYaml = renderInstallYamlSummary(plan, latestAddons, preset.tier);
+        const installYaml = renderInstallYamlSummary(
+          plan,
+          latestAddons,
+          preset.tier,
+          normalizedExternalDb,
+        );
         const credentialsSummary = [
           `Studio URL: https://${studioDomain}`,
           `API Gateway: https://${apiDomain}`,
           `Dashboard Admin User: admin`,
           `Dashboard Password: ${dashboardPassword}`,
-          `PostgreSQL Superuser Password: ${postgresPassword}`,
+          normalizedExternalDb !== null
+            ? `Database Mode: external (${normalizedExternalDb.redactedDatabaseUrl}, local supacloud-postgres.service disabled)`
+            : `PostgreSQL Superuser Password (bundled): ${bundledPostgresPassword}`,
         ].join("\n");
 
         return Response.json({
+          databaseMode,
           persistedConfigPath: configOutputPath,
           installYaml,
           credentialsSummary,
@@ -422,7 +705,11 @@ export function createBootstrapSetupUiHandler(
         }
         return Response.json({
           status: "completed",
-          message: "Offline installation configuration activated; bootstrap setup port scheduled for auto-teardown",
+          databaseMode: latestPlan.SUPACLOUD_DEPLOYMENT_PROFILE === "external" ? "external" : "bundled",
+          message:
+            latestPlan.SUPACLOUD_DEPLOYMENT_PROFILE === "external"
+              ? "Offline installation activated against existing external PostgreSQL (local supacloud-postgres.service skipped); bootstrap setup port scheduled for auto-teardown"
+              : "Offline installation configuration activated with bundled PostgreSQL; bootstrap setup port scheduled for auto-teardown",
         });
       }
 

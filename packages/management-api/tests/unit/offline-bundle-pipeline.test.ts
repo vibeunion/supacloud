@@ -96,6 +96,12 @@ describe("offline bundle upload, preflight, apply, and rollback pipeline", () =>
     );
     expect(extractedInstallSh).toContain("bin/supacloudctl");
 
+    const exampleYaml = await readFile(
+      path.join(releasesRoot, "releases", "v0.159.0", "supacloud.install.example.yaml"),
+      "utf8",
+    );
+    expect(exampleYaml).toContain('mode: "bundled"');
+
     const rolledBack = await rollbackOfflineRelease("v0.158.0", deps);
     expect(rolledBack.lifecycle).toBe("rolled_back");
     expect(path.basename(await readlink(path.join(releasesRoot, "current")))).toBe("v0.158.0");

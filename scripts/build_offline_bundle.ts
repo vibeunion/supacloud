@@ -23,6 +23,7 @@ import {
   generateOfflineBundleSigningKeyPair,
   renderPortableBinarySystemdUnit,
   renderPortableContainerSystemdUnit,
+  resolveSystemdAfterUnitsForDatabaseMode,
   signOfflineBundleManifest,
   verifyOfflineBundleManifestSignature,
   type CoreOfflineComponent,
@@ -230,7 +231,8 @@ async function materializeComponentFile(options: {
 
 async function writePortableSystemdTemplates(stagingDir: string, releaseVersion: string): Promise<void> {
   const systemdDir = path.join(stagingDir, "systemd");
-  await mkdir(systemdDir, { recursive: true });
+  const externalSystemdDir = path.join(systemdDir, "external");
+  await mkdir(externalSystemdDir, { recursive: true });
 
   const pgUnit = renderPortableContainerSystemdUnit({
     unitName: "supacloud-postgres.service",
@@ -245,13 +247,16 @@ async function writePortableSystemdTemplates(stagingDir: string, releaseVersion:
     selinuxVolumeFlag: ":Z",
   });
 
+  const bundledAfter = resolveSystemdAfterUnitsForDatabaseMode("bundled");
+  const externalAfter = resolveSystemdAfterUnitsForDatabaseMode("external");
+
   const apiUnit = renderPortableBinarySystemdUnit({
     unitName: "supacloud.service",
     description: `SupaCloud Management API Control Plane (v${releaseVersion})`,
     executablePath: "/opt/supacloud/current/core/bin/supacloud",
     workingDirectory: "/opt/supacloud/current",
     envFile: "/etc/supabase/config.env",
-    afterUnits: ["supacloud-postgres.service"],
+    afterUnits: bundledAfter,
   });
 
   const postrustUnit = renderPortableBinarySystemdUnit({
@@ -259,12 +264,31 @@ async function writePortableSystemdTemplates(stagingDir: string, releaseVersion:
     description: "SupaCloud Postrust Data API Gateway",
     executablePath: "/opt/supacloud/current/core/bin/postrust",
     envFile: "/etc/supabase/postrust.env",
-    afterUnits: ["supacloud-postgres.service"],
+    afterUnits: bundledAfter,
+  });
+
+  const externalApiUnit = renderPortableBinarySystemdUnit({
+    unitName: "supacloud.service",
+    description: `SupaCloud Management API Control Plane (v${releaseVersion}, External PostgreSQL)`,
+    executablePath: "/opt/supacloud/current/core/bin/supacloud",
+    workingDirectory: "/opt/supacloud/current",
+    envFile: "/etc/supabase/config.env",
+    afterUnits: externalAfter,
+  });
+
+  const externalPostrustUnit = renderPortableBinarySystemdUnit({
+    unitName: "supacloud-postrust.service",
+    description: "SupaCloud Postrust Data API Gateway (External PostgreSQL)",
+    executablePath: "/opt/supacloud/current/core/bin/postrust",
+    envFile: "/etc/supabase/postrust.env",
+    afterUnits: externalAfter,
   });
 
   await writeFile(path.join(systemdDir, "supacloud-postgres.service"), pgUnit, "utf8");
   await writeFile(path.join(systemdDir, "supacloud.service"), apiUnit, "utf8");
   await writeFile(path.join(systemdDir, "supacloud-postrust.service"), postrustUnit, "utf8");
+  await writeFile(path.join(externalSystemdDir, "supacloud.service"), externalApiUnit, "utf8");
+  await writeFile(path.join(externalSystemdDir, "supacloud-postrust.service"), externalPostrustUnit, "utf8");
 }
 
 export async function buildOfflineBundle(
@@ -373,8 +397,18 @@ export async function buildOfflineBundle(
       const exampleYaml = [
         "# Reproducible SupaCloud Air-Gapped Offline Install Plan",
         "schema: supacloud.offline-install-plan.v1",
+        '# Default: "podman" (bundled PostgreSQL). Set to "external" to connect an existing PostgreSQL cluster.',
         'profile: "podman"',
         'sizing_tier: "department"',
+        "database:",
+        '  mode: "bundled" # bundled (default) | external',
+        '  local_service: "supacloud-postgres.service"',
+        '  # When mode: "external", local supacloud-postgres.service is skipped and SUPACLOUD_DATABASE_URL is persisted in /etc/supabase/install.env:',
+        '  # host: "127.0.0.1"',
+        "  # port: 5432",
+        '  # database: "postgres"',
+        '  # username: "postgres"',
+        '  # sslmode: "prefer"',
         "network:",
         '  internal_ip: "127.0.0.1"',
         '  api_domain: "api.localhost"',

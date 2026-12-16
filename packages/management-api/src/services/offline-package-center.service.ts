@@ -31,6 +31,7 @@ import {
   type LinuxDistroCompatibilityReport,
   type OfflineBundleKind,
   type OfflineBundleManifest,
+  type OfflineDatabaseMode,
   type OfflineUpgradePreflightReport,
   type OfflineUpgradeRiskClass,
 } from "@supacloud/delivery/offline-bundle";
@@ -167,6 +168,7 @@ async function defaultInspectDiskBytes(targetPath: string): Promise<number> {
 export async function probeLiveHostCompatibility(
   runCommand: CommandRunner = defaultRunCommand,
   offlineRoot: string = DEFAULT_OFFLINE_ROOT,
+  databaseMode: OfflineDatabaseMode = "bundled",
 ): Promise<LinuxDistroCompatibilityReport> {
   let osReleaseText = 'ID="ubuntu"\nVERSION_ID="24.04"\nPRETTY_NAME="Linux (Dev Fallback)"\n';
   try {
@@ -211,6 +213,7 @@ export async function probeLiveHostCompatibility(
     podmanVersion,
     dockerVersion,
     hasBundledStaticPodman,
+    databaseMode,
   });
 }
 
