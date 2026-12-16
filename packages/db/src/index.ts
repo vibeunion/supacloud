@@ -222,10 +222,14 @@ export {
 } from "./sql-to-zmodel";
 
 export {
+  emitRebacExternalProjectionSql,
   emitRebacModuleSql,
   emitRebacProjection,
   parseZModelRebacSpec,
+  type EmittedRebacExternalProjection,
   type EmittedRebacModule,
+  type RebacExternalProjectionDomain,
+  type RebacExternalProjectionSpec,
   type ParseZModelRebacOptions,
   type RebacAccessExplanationRow,
   type RebacDenyReason,

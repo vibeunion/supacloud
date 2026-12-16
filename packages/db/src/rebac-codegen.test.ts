@@ -9,6 +9,7 @@ import {
 import { parse as parsePgSql } from "libpg-query";
 import {
   diffDataPlaneDdlArtifacts,
+  emitRebacExternalProjectionSql,
   emitRebacModuleSql,
   emitRebacProjection,
   parseZModelRebacSpec,
@@ -440,4 +441,50 @@ describe("rebac-codegen (@supacloud/db + @supauth/* integration)", () => {
     expect(projected?.rlsSql).toContain("allowed_scope.scope_id::uuid");
     expect(projected?.explainSql).toContain(`"supacloud_explain_access"`);
   });
+  test("external projection mode reuses application-owned grants without creating a second ledger", () => {
+    const emitted = emitRebacExternalProjectionSql({
+      schema: "fa_authorization",
+      applicationId: APP_ID,
+      requireOAuthApplicationClaim: true,
+      domains: [
+        {
+          domainType: "case",
+          tableSchema: "public",
+          table: "fa_portfolio_search_documents",
+          domainColumn: "case_id",
+          domainIdType: "uuid",
+          rlsPolicies: [{ command: "select", usingPermission: "case:read" }],
+        },
+      ],
+    });
+    expect(emitted.sql).not.toContain("supacloud_memberships");
+    expect(emitted.sql).not.toContain("supacloud_resource_grants");
+    expect(emitted.sql).not.toContain("supacloud_access_requests");
+    expect(emitted.sql).not.toContain('CREATE OR REPLACE VIEW "fa_authorization"."effective_permission_grants"');
+    expect(emitted.sql).not.toContain('CREATE TABLE "fa_authorization"."effective_permission_grants"');
+    expect(emitted.installSql).toContain("authorization_allowed_scope_ids");
+    expect(emitted.rlsSql).toContain(`allowed_scope.scope_id::uuid`);
+    expect(emitted.rlsSql).toContain(`'case:read', 'case'`);
+    expect(emitted.ddlArtifacts.map((artifact) => artifact.id)).toEqual([
+      "rebac_scope_helper:fa_authorization.authorization_allowed_scope_ids",
+      "rebac_rls:fa_authorization",
+    ]);
+    expect(checkAuthorizationSql({
+      installSql: emitted.installSql,
+      projectionPreflightSql: emitted.preflightSql,
+      rlsSql: emitted.rlsSql,
+      legacyCleanupSql: emitted.legacyCleanupSql,
+    })).toEqual({ passed: true, violations: [] });
+    expect(() => emitRebacExternalProjectionSql({
+      schema: "fa_authorization",
+      applicationId: APP_ID,
+      domains: [],
+    })).toThrow("requires at least one domain specification");
+    expect(() => emitRebacExternalProjectionSql({
+      schema: "fa_authorization",
+      applicationId: APP_ID,
+      domains: [{ domainType: "case", table: "fa_cases", rlsPolicies: [] }],
+    })).toThrow("must declare at least one RLS policy");
+  });
+
 });

@@ -166,6 +166,46 @@ export interface EmittedRebacModule {
   readonly relationTriggers: readonly RebacRelationTriggerSpec[];
 }
 
+/**
+ * External-projection ReBAC adoption for applications that already own their
+ * membership, role and relationship facts in PostgreSQL. Unlike `emitRebacModuleSql`,
+ * this mode never creates `supacloud_memberships` / `supacloud_resource_grants` /
+ * `supacloud_access_requests`; it emits only the standard `@supauth/authorization-postgres`
+ * preflight, fixed-application helper and RLS policies over an application-owned
+ * `effective_permission_grants` view.
+ */
+export interface RebacExternalProjectionDomain {
+  readonly domainType: string;
+  readonly tableSchema?: string;
+  readonly table: string;
+  readonly domainColumn?: string;
+  readonly domainIdType?: "uuid" | "text";
+  readonly rlsPolicies: readonly RebacRlsPolicySpec[];
+}
+
+export interface RebacExternalProjectionSpec {
+  readonly schema?: string;
+  readonly applicationId: string;
+  readonly requireOAuthApplicationClaim?: boolean;
+  readonly domains: readonly RebacExternalProjectionDomain[];
+}
+
+export interface EmittedRebacExternalProjection {
+  readonly schema: string;
+  readonly applicationId: string;
+  /** Read-only catalog verification query from `@supauth/authorization-postgres`. */
+  readonly preflightSql: string;
+  /** `authorization_allowed_scope_ids` installation SQL from `@supauth/authorization-postgres`. */
+  readonly installSql: string;
+  /** Uncorrelated `IN (SELECT ...)` RLS policy SQL from `@supauth/authorization-postgres`. */
+  readonly rlsSql: string;
+  /** Legacy 3-arg helper cleanup SQL from `@supauth/authorization-postgres`. */
+  readonly legacyCleanupSql: string;
+  /** Combined forward migration SQL (`installSql` + `rlsSql`); preflight stays separate. */
+  readonly sql: string;
+  readonly ddlArtifacts: readonly DataPlaneDdlArtifact[];
+}
+
 export interface ParseZModelRebacOptions {
   readonly schema?: string;
   readonly applicationId?: string;
@@ -275,6 +315,114 @@ function buildApplicationClaimSql(
       `(claims ? 'client_id' OR COALESCE((claims -> 'app_metadata' -> 'authorization_context') ? 'application_id', FALSE)) AS has_token_application_claim`,
     ].join(",\n      "),
     validExprSql: `(NOT cp.has_token_application_claim OR cp.token_application_id = ${installedAppLiteral})`,
+  };
+}
+
+/**
+ * Emits the standard `@supauth/authorization-postgres` helper/RLS suite for an
+ * application-owned authorization schema and `effective_permission_grants` view.
+ * Use this when the application already has its own membership/relationship ledger
+ * (for example FA's `fa_memberships` / `fa_role_assignments` / domain tables).
+ */
+export function emitRebacExternalProjectionSql(
+  spec: RebacExternalProjectionSpec,
+): EmittedRebacExternalProjection {
+  const schema = assertPgIdent("schema", spec.schema ?? "app_authz");
+  const applicationId = assertContextValue("applicationId", spec.applicationId);
+  if (spec.domains.length === 0) {
+    throw new PolicyRlsError("RebacExternalProjectionSpec requires at least one domain specification");
+  }
+
+  const schemaIdent = quoteIdent(schema);
+  const preflightSql = generateAuthorizationProjectionPreflightSql({ schema });
+  const installSql = generateAuthorizationSchemaSql({
+    schema,
+    applicationId,
+    ...(spec.requireOAuthApplicationClaim !== undefined
+      ? { requireOAuthApplicationClaim: spec.requireOAuthApplicationClaim }
+      : {}),
+  });
+  const legacyCleanupSql = generateLegacyAuthorizationCleanupSql({ schema });
+
+  const rlsChunks: string[] = [];
+  for (const dom of spec.domains) {
+    const domainType = assertSafeToken("domainType", dom.domainType);
+    const tableSchema = assertPgIdent("domain.tableSchema", dom.tableSchema ?? "public");
+    const table = assertPgIdent("domain.table", dom.table);
+    const domainColumn = assertPgIdent("domain.domainColumn", dom.domainColumn ?? "id");
+    if (dom.rlsPolicies.length === 0) {
+      throw new PolicyRlsError(
+        `RebacExternalProjectionDomain "${domainType}" must declare at least one RLS policy`,
+      );
+    }
+    const policies: RlsPermissionPolicy[] = dom.rlsPolicies.map((policy) => {
+      switch (policy.command) {
+        case "select":
+        case "delete":
+          return { command: policy.command, usingPermission: policy.usingPermission };
+        case "insert":
+          return { command: "insert", checkPermission: policy.checkPermission };
+        case "update":
+          return {
+            command: "update",
+            usingPermission: policy.usingPermission,
+            checkPermission: policy.checkPermission,
+          };
+      }
+    });
+    rlsChunks.push(generateRlsPoliciesSql({
+      schema,
+      tableSchema,
+      table,
+      domainColumn,
+      domainIdType: dom.domainIdType ?? "uuid",
+      domainType,
+      policies,
+    }));
+  }
+
+  const rlsSql = rlsChunks.join("\n\n");
+  const installStatements = installSql
+    .split(/\n\n+/)
+    .map((statement) => statement.trim())
+    .filter(Boolean);
+  const rlsStatements = rlsSql
+    .split(/\n\n+/)
+    .map((statement) => statement.trim())
+    .filter(Boolean);
+  const ddlArtifacts: DataPlaneDdlArtifact[] = [
+    {
+      id: `rebac_scope_helper:${schema}.authorization_allowed_scope_ids`,
+      kind: "rebac",
+      targetTable: `${schema}.effective_permission_grants`,
+      signature: `rebac_scope_helper:v1:${schema}:${applicationId}:strict=${String(spec.requireOAuthApplicationClaim === true)}`,
+      statements: installStatements,
+      sql: `${installSql}\n`,
+    },
+    ...(rlsStatements.length > 0
+      ? [
+          {
+            id: `rebac_rls:${schema}`,
+            kind: "rebac" as const,
+            targetTable: `${schema}.effective_permission_grants`,
+            signature: `rebac_rls:v1:${schema}:${rlsSql}`,
+            statements: rlsStatements,
+            sql: `${rlsSql}\n`,
+          },
+        ]
+      : []),
+  ];
+  const combinedParts = [installSql.trimEnd()];
+  if (rlsSql.trim()) combinedParts.push(rlsSql.trimEnd());
+  return {
+    schema,
+    applicationId,
+    preflightSql,
+    installSql,
+    rlsSql,
+    legacyCleanupSql,
+    sql: `${combinedParts.join("\n\n")}\n`,
+    ddlArtifacts,
   };
 }
 
