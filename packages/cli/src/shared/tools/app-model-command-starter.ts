@@ -345,6 +345,7 @@ REVOKE ALL ON public.model_orders FROM PUBLIC;
 ALTER TABLE public.model_orders ENABLE ROW LEVEL SECURITY;
 -- The host role is a trusted command connection. It does not set request.jwt.claims,
 -- so this bypass is not the model row projection. Do not grant it to Postrust.
+DROP POLICY IF EXISTS model_orders_host ON public.model_orders;
 CREATE POLICY model_orders_host ON public.model_orders TO model_orders_app USING (true) WITH CHECK (true);
 -- Authenticated RLS is projected from zenstack/schema.zmodel @@allow rules.
 -- Grants stay reviewed; these policies do not by themselves grant table access.
