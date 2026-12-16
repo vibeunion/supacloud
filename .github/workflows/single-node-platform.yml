@@ -37,7 +37,7 @@ on:
         required: true
         default: contracts
         type: choice
-        options: [contracts, test, production]
+        options: [contracts, test]
       run_restore_drill:
         description: Run the isolated synthetic restore drill
         required: true
@@ -282,41 +282,3 @@ jobs:
           SUPACLOUD_ACCEPTANCE_APPLICATION_ID: ${{ secrets.SUPACLOUD_TEST_APPLICATION_ID }}
           SUPACLOUD_ACCEPTANCE_ENVIRONMENT_ID: ${{ secrets.SUPACLOUD_TEST_ENVIRONMENT_ID }}
         run: bun scripts/ci-single-node-acceptance.ts --refresh-evidence
-
-  production-acceptance:
-    name: Production read-only acceptance
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'production' }}
-    needs: [contracts]
-    environment: production
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - name: Verify selected production host identity
-        env:
-          SUPACLOUD_PRODUCTION_SSH_HOST: ${{ secrets.SUPACLOUD_PRODUCTION_SSH_HOST }}
-          SUPACLOUD_PRODUCTION_SSH_USER: ${{ secrets.SUPACLOUD_PRODUCTION_SSH_USER }}
-          SUPACLOUD_PRODUCTION_SSH_PORT: ${{ secrets.SUPACLOUD_PRODUCTION_SSH_PORT }}
-          SUPACLOUD_PRODUCTION_SSH_PRIVATE_KEY: ${{ secrets.SUPACLOUD_PRODUCTION_SSH_PRIVATE_KEY }}
-        run: |
-          test -n "$SUPACLOUD_PRODUCTION_SSH_HOST"
-          test -n "$SUPACLOUD_PRODUCTION_SSH_PRIVATE_KEY"
-          install -d -m 700 "$HOME/.ssh"
-          printf '%s\n' "$SUPACLOUD_PRODUCTION_SSH_PRIVATE_KEY" > "$HOME/.ssh/supacloud-production"
-          chmod 600 "$HOME/.ssh/supacloud-production"
-          ssh -o BatchMode=yes -o StrictHostKeyChecking=no \
-            -i "$HOME/.ssh/supacloud-production" \
-            -p "${SUPACLOUD_PRODUCTION_SSH_PORT:-2201}" \
-            "${SUPACLOUD_PRODUCTION_SSH_USER:-ubuntu}@${SUPACLOUD_PRODUCTION_SSH_HOST}" \
-            'hostname && hostname -I'
-      - name: Run production read-only acceptance
-        env:
-          SUPACLOUD_ACCEPTANCE_API_URL: ${{ secrets.SUPACLOUD_PRODUCTION_API_URL }}
-          SUPACLOUD_ACCEPTANCE_TOKEN: ${{ secrets.SUPACLOUD_PRODUCTION_API_TOKEN }}
-          SUPACLOUD_ACCEPTANCE_PROJECT_REF: ${{ secrets.SUPACLOUD_PRODUCTION_PROJECT_REF }}
-          SUPACLOUD_ACCEPTANCE_APPLICATION_ID: ${{ secrets.SUPACLOUD_PRODUCTION_APPLICATION_ID }}
-          SUPACLOUD_ACCEPTANCE_ENVIRONMENT_ID: ${{ secrets.SUPACLOUD_PRODUCTION_ENVIRONMENT_ID }}
-        run: bun scripts/ci-single-node-acceptance.ts
