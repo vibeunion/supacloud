@@ -21,16 +21,18 @@ restore-drill image and exercise logical-full and pgBackRest recovery in an
 isolated Docker network. These fixtures prove recovery logic only; they are
 not production RPO/RTO evidence.
 
-## Test and production acceptance
+## Test acceptance
 
 Manual `test` acceptance uses the protected `test` environment and must provide
 the test host identity and Management API credentials as GitHub Environment
 secrets. The workflow reads `hostname` and `hostname -I` before acceptance,
 then runs `scripts/ci-single-node-acceptance.ts --refresh-evidence`.
 
-Manual `production` acceptance uses the protected `production` environment and
-is read-only. It does not deploy, restart or mutate production. The production
-Environment must require human approval.
+Production read-only acceptance is not part of this workflow. The previous
+manual job used the GitHub `production` Environment without configured secrets
+or protection rules, which surfaced in Deployments as a failed production
+deployment even though it never deployed anything. Re-add it with dedicated
+read-only credentials and an approval rule only when that gate is operated.
 
 The acceptance script fails closed unless health, active runtime, deployment
 evidence, backup freshness, recovery drill, authenticated smoke and rollback
