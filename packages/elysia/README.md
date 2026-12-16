@@ -160,7 +160,11 @@ Do not claim complete Elysia compatibility from this gate.
 
 Compiled routes accept only the HTTP methods and schema fields declared by
 `CompiledRoute`, plus compiler-emitted parameter transformation/default and
-descriptive metadata. This metadata does not install native Elysia hooks.
+descriptive metadata, including the effective route `permission` and `auth`
+classification. Route aspects receive that descriptor as `context.metadata`, so
+an aspect (for example `@supacloud/app`'s `createRoutePermissionAspect`) can
+enforce `context.metadata.permission` without a second path table. This metadata
+does not install native Elysia hooks.
 Other descriptor fields (including browser guards/resolvers and native
 `beforeHandle`) or unsupported methods throw `ROUTE_DESCRIPTOR_UNSUPPORTED`
 at registration. It is not an arbitrary Elysia route-options passthrough.

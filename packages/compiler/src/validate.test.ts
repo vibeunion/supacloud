@@ -2119,4 +2119,43 @@ describe("validateGraph：坏 fixture 诊断", () => {
     expect(conflictDiag?.errorCode).toBe("SC3018");
     expect(conflictDiag?.message).toContain("mapped to multiple HTTP methods");
   });
+
+  test("requires effective permissions only when requireRoutePermissions is enabled (SC4031)", () => {
+    const graph: ApplicationGraph = {
+      modules: [{
+        name: "items",
+        className: "ItemsModule",
+        file: "src/items.module.ts",
+        line: 1,
+        imports: [],
+        providers: [],
+        controllers: [{
+          className: "ItemsController",
+          path: "/items",
+          scope: "request",
+          deps: [],
+          routes: [
+            { method: "GET", path: "/", handler: "list" },
+            { method: "POST", path: "/", handler: "create", permission: "items.manage" },
+            { method: "GET", path: "/public", handler: "publicState", auth: "public" },
+            { method: "GET", path: "/me", handler: "me", auth: "authenticated" },
+          ],
+          file: "src/items.controller.ts",
+          importPath: "./items.controller",
+        }],
+        commands: [],
+        queries: [],
+        exports: [],
+      }],
+      externalTokens: [],
+    };
+
+    expect(validateGraph(graph, { requireRoutePermissions: true }).filter((d) => d.code === "route-missing-permission"))
+      .toEqual([expect.objectContaining({
+        severity: "error",
+        errorCode: "SC4031",
+        message: expect.stringContaining("GET /items"),
+      })]);
+    expect(validateGraph(graph, { requireRoutePermissions: false }).some((d) => d.code === "route-missing-permission")).toBe(false);
+  });
 });

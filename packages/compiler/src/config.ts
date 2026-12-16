@@ -28,6 +28,8 @@ export interface SupaCloudConfig {
   include?: readonly string[];
   strict?: boolean;
   requireRouteContracts?: boolean;
+  /** Require every HTTP route to declare an effective permission (route or governed command). */
+  requireRoutePermissions?: boolean;
   generateClient?: boolean;
   generateOpenApi?: boolean;
   openApi?: NonNullable<CompileOptions["openApi"]>;
@@ -90,6 +92,7 @@ export const DEFAULT_SUPACLOUD_CONFIG: Required<Omit<
   include: ["**/*.module.ts", "**/*.ts"],
   strict: true,
   requireRouteContracts: true,
+  requireRoutePermissions: false,
   generateClient: true,
   generateOpenApi: true,
   generatePermissions: true,
@@ -227,6 +230,7 @@ function validateGovernanceConfig(config: {
   moduleBoundaries?: unknown;
   typeSafety?: unknown;
   allowRouteCommandBindings?: unknown;
+  requireRoutePermissions?: unknown;
   disallowControllerDirectDb?: unknown;
   detectOrphanModules?: unknown;
   effect?: unknown;
@@ -310,7 +314,7 @@ function validateGovernanceConfig(config: {
       throw new Error("typeSafety accepts boolean scanProductionSource/noAnyInGenerated and string arrays exclude/allowAlternativeLibraries.");
     }
   }
-  for (const key of ["allowRouteCommandBindings", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts"] as const) {
+  for (const key of ["allowRouteCommandBindings", "requireRoutePermissions", "disallowControllerDirectDb", "detectOrphanModules", "generateFeatureManifest", "generateCommandContracts", "generateFactories", "generateUiCatalog", "generateRlsMatrixTests", "generateAiDigest", "generateFsm", "generateHybridSearch", "generateDevPersonas", "generateContractSnapshot", "generateCacheTags", "generateQueryBridge", "generateOutboxEvents", "generateApprovals", "generateApiSmoke", "generateI18n", "generateOfficeContracts"] as const) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") throw new Error(`${key} must be a boolean.`);
   }
   if (config["zmodel"] !== undefined && (typeof config["zmodel"] !== "string" || !config["zmodel"].trim())) {
@@ -446,6 +450,7 @@ export function resolveSupacloudConfig(
   include: string[];
   strict: boolean;
   requireRouteContracts: boolean;
+  requireRoutePermissions: boolean;
   generateClient: boolean;
   generateOpenApi: boolean;
   openApi?: NonNullable<CompileOptions["openApi"]>;
@@ -492,6 +497,7 @@ export function resolveSupacloudConfig(
     include: [...(resolved.include ?? DEFAULT_SUPACLOUD_CONFIG.include)],
     strict: resolved.strict ?? DEFAULT_SUPACLOUD_CONFIG.strict,
     requireRouteContracts: resolved.requireRouteContracts ?? DEFAULT_SUPACLOUD_CONFIG.requireRouteContracts,
+    requireRoutePermissions: resolved.requireRoutePermissions ?? DEFAULT_SUPACLOUD_CONFIG.requireRoutePermissions,
     generateClient: resolved.generateClient ?? DEFAULT_SUPACLOUD_CONFIG.generateClient,
     generateOpenApi: resolved.generateOpenApi ?? DEFAULT_SUPACLOUD_CONFIG.generateOpenApi,
     ...(resolved.openApi === undefined ? {} : { openApi: resolved.openApi }),

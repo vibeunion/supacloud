@@ -4,6 +4,19 @@ export { SCOPES, DEFAULT_SCOPE, SCOPE_LIFETIME_RANK, isScopeViolation } from "./
 export type { Scope } from "./scope";
 export { defineOperationAspect, AspectExecutionError } from "./aspect";
 export type { OperationAspectContext, OperationAspectContract, ReadonlyAspectData } from "./aspect";
+export {
+  RoutePermissionDeniedError,
+  createRoutePermissionAspect,
+  createRoutePermissionResolver,
+  permissionGrantSatisfies,
+  readRoutePermissionMetadata,
+} from "./route_permission";
+export type {
+  RoutePermissionAspectOptions,
+  RoutePermissionBindingLike,
+  RoutePermissionMetadata,
+  RoutePermissionResolution,
+} from "./route_permission";
 export type {
   Aspect,
   AspectContext,
@@ -160,6 +173,7 @@ export type {
   QueryMeta,
   QueryOptions,
   ResolveFn,
+  RouteAuth,
   RouteDefinition,
   RouteOptions,
   RouteParamBinding,

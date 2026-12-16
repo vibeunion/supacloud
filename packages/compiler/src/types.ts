@@ -332,8 +332,12 @@ export interface EffectRouteNode {
   timeoutMs?: number;
 }
 
+export type RouteAuth = "public" | "authenticated" | "permission";
+
 export interface RouteNode {
   permission?: string;
+  /** Explicit auth classification; public/authenticated routes may omit permission. */
+  auth?: RouteAuth;
   /** Transport-level idempotency contract, independent of route command binding. */
   idempotency?: "required" | "none";
   /** Explicit query cache tags exposed to generated clients. */
@@ -539,6 +543,8 @@ export interface ExecutionPlanRoute {
   effectMode?: "simple";
   stages: string[];
   command?: string;
+  permission?: string;
+  auth: RouteAuth;
   guards: string[];
   canMatch: string[];
   canDeactivate: string[];
@@ -750,6 +756,8 @@ export interface CompileOptions {
   graphql?: GraphqlOptions;
   /** Require schemas for bound route inputs and responses. Does not prove runtime validation. */
   requireRouteContracts?: boolean;
+  /** Require every HTTP route to declare an effective permission (route or governed command). */
+  requireRoutePermissions?: boolean;
   /** Project root directory (containing tsconfig). */
   rootDir: string;
   /** Glob patterns, defaults to ['**\/*.module.ts', '**\/*.ts']. */
@@ -1005,6 +1013,8 @@ export interface ValidateOptions {
   strict?: boolean;
   /** Reject route shapes that cannot coexist in an OpenAPI document. */
   generateOpenApi?: boolean;
+  /** Require every HTTP route to declare an effective permission (route or governed command). */
+  requireRoutePermissions?: boolean;
   moduleBoundaryPreset?: ModuleBoundaryPresetName;
   moduleBoundaries?: readonly ModuleBoundaryRule[];
   /** Allow routes to bind directly to @Command (defaults to true). */

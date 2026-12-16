@@ -73,6 +73,14 @@ class Service { repository = inject(Repository); }`,
   { provide: ITEMS, useValue: "a", multi: true, scope: "application" },
   { provide: ITEMS, useValue: "b", multi: true, scope: "request" },
 ] }) class Feature {}`,
+  SC4031: `@Controller("/orders")
+export class OrdersController {
+  @Get("/")
+  list() {
+    return [];
+  }
+}
+// compile with requireRoutePermissions: true; @Get("/") has no permission.`,
   SC4030: `const aspect = defineOperationAspect({
   kind: "command", name: "orders.approve", input: decode, result: decode, capabilities: () => ({}),
 }, async (_context, next) => next());
@@ -724,6 +732,7 @@ function fix(entry: DiagnosticEntry): string {
   if (entry.code === "SC2015") return "Keep request/job providers in their owning feature. Export an application-scoped port and pass request/job data explicitly across features.";
   if (entry.code === "SC2016") return "Give all contributions to a multi token the same scope. Use separate tokens for different lifetimes.";
   if (entry.code === "SC4030") return "Bind the typed aspect to its exact kind and operation name. Route names are METHOD /full/path. Use a generic function for module-wide aspects.";
+  if (entry.code === "SC4031") return "Declare permission on every protected route decorator or bind a governed @Command with permission. Keep public routes explicit when enabling requireRoutePermissions.";
   if (entry.code === "SC2012") return "Use typed constructor parameters and compiler-generated scope factories instead of runtime inject() or injection contexts.";
   if (entry.code === "SC6007") return "Keep raw SQL results unknown and validate them with an explicit result decoder.";
   if (entry.code === "SC6008") return "Use parameterized SQL templates for values; raw SQL must be a static literal.";

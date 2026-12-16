@@ -434,6 +434,7 @@ bunx supacloud-compiler dev
 | typed client | 开启 |
 | OpenAPI 3.1 module | 开启 |
 | permissions manifest | 开启 |
+| 路由权限强制声明（`requireRoutePermissions`） | 关闭（显式开启后逐路由校验） |
 | module boundary preset | `modular-monolith` |
 | Effect route governance | 三项严格检查均开启 |
 | provider tree-shaking | 开启 |
@@ -468,6 +469,14 @@ export default defineSupacloudConfig({
 `--no-permissions` 只建议用于本地迁移或调试；生产 CI 应保留默认 strict。
 `commandCapabilities` 用于声明运行时实际支持的命令治理能力；命令声明了
 `permission`、`audit` 或 `idempotency` 时，若对应能力关闭，编译器会失败。
+`generatePermissions: true` 会把路由或绑定 command 的有效 permission 与
+`auth` 分类（`public` / `authenticated` / `permission`）同时写入 `application.ts` 的路由
+描述符（可由 aspect 的 `context.metadata.permission` / `context.metadata.auth` 读取）
+和 `permissions.ts` 的 `AppPermissions` / `RoutePermissions`；同时导出带 SHA-256 摘要的
+`PERMISSION_MANIFEST`、稳定排序的 `RoutePermissions` 与 `ProtectedRoutePermissions`。
+需要离线路径匹配时由 `@supacloud/app` 的 `createRoutePermissionResolver` 消费这些绑定。
+`requireRoutePermissions: true` 会在编译期要求每条 HTTP 路由声明有效 permission，或显式
+声明 `auth: "public" | "authenticated"`，否则报告 `route-missing-permission`（SC4031）。
 
 ## OpenAPI 与 Client Generator
 
@@ -747,6 +756,7 @@ export default defineSupacloudConfig({
 | `duplicate-route` | error | 规范化后 HTTP method + path 冲突 |
 | `route-command-unresolved` | error | 路由绑定了本模块未声明的 command 类 |
 | `command-missing-permission` | error | `@Command` 未声明 permission |
+| `route-missing-permission` | error（启用 `requireRoutePermissions` 时） | HTTP 路由未声明 permission 且未绑定带 permission 的 command（SC4031） |
 | `invalid-job-scope` | error | `@Job` 使用了不支持的 `request` scope |
 | `provider-type-mismatch` | error | Provider 的 useClass/useValue/useFactory/useExisting 不满足 InjectionToken 的静态类型契约 |
 | `unsupported-provider-helper` | warn（strict 时 error） | functional provider 的动态参数无法安全展开为静态 factory |
