@@ -67,8 +67,9 @@
 - [Native Realtime Release](./realtime-native-release.md) - CI-only OTP releases, signed tar.zst bundles, and Solo/Full Platform asset boundaries
 - [Realtime Compatibility Scope](./realtime-compatibility.md) - Pinned v2.150.0 contract, private-channel RLS, database broadcasts, and explicit non-goals
 - [Image Service imgproxy Compatibility](./image-service-imgproxy-compatibility.zh-CN.md) - URL protocol, PDF rendering, supported transforms, and explicit Pro/non-goal boundaries
-- [Upgrade to Pigsty 4.6](./upgrade-to-pigsty-4.6.md) - Current Pigsty version pin and upgrade validation
-- [Historical Pigsty 4.5 upgrade](./upgrade-to-pigsty-4.5.md) - Previous pin, kept for hosts moving from the 4.5 baseline
+- [Upgrade to Pigsty 4.7](./upgrade-to-pigsty-4.7.md) - Current Pigsty v4.7.0 / PostgreSQL 19 pin and upgrade validation
+- [Historical Pigsty 4.6 upgrade](./upgrade-to-pigsty-4.6.md) - Previous pin, kept for hosts moving from the 4.6 baseline
+- [Historical Pigsty 4.5 upgrade](./upgrade-to-pigsty-4.5.md) - Historical pin for hosts moving from the 4.5 baseline
 - [Historical Pigsty 4.4 compatibility migration](./upgrade-to-pigsty-4.4.md) - Analytics and Supabase compatibility migration background
 - [PostgreSQL 4.4 Upgrade](./upgrade-postgres-docker-4.4.md) - Historical containerized PostgreSQL compatibility and major-version safety guide
 - [PostgreSQL Major Upgrade](./postgres-major-upgrade.md) - Evidence contract, Docker self-host provider, local 18-to-19 drill, and production acceptance boundary

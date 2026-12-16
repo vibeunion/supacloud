@@ -1,7 +1,7 @@
 #!/bin/bash
-# SupaCloud - PostgreSQL 18 Performance Tuning Script
-# Purpose: Dynamically calculate and apply PG18 best-practice parameters based on server memory
-# Usage: sudo bash infra/postgres/pg_tune.sh [--pg-version 18] [--dry-run]
+# SupaCloud - PostgreSQL 18+ Performance Tuning Script
+# Purpose: Dynamically calculate and apply PG18/PG19 best-practice parameters based on server memory
+# Usage: sudo bash infra/postgres/pg_tune.sh [--pg-version 19] [--dry-run]
 # Mechanism: Write to postgresql.auto.conf via ALTER SYSTEM, effective after restart
 #            (Certain parameters support hot reloading via SELECT pg_reload_conf(); the script distinguishes them)
 
@@ -9,7 +9,7 @@ set -euo pipefail
 
 LOG_PREFIX="[pg-tune]"
 DRY_RUN=false
-PG_VERSION="${PG_VERSION:-18}"
+PG_VERSION="${PG_VERSION:-19}"
 PG_HOST="${PG_HOST:-/var/run/postgresql}"   # Prefer unix socket
 PG_PORT="${PG_PORT:-5432}"
 PG_USER="${PG_USER:-postgres}"
@@ -117,7 +117,7 @@ log "  maintenance_work_mem        = ${MAINTENANCE_WORK_MEM}"
 log "  effective_io_concurrency    = ${EFF_IO_CONCURRENCY}"
 log "  maintenance_io_concurrency  = ${MAINT_IO_CONCURRENCY}"
 if ${IO_URING_SUPPORTED} && [[ "${PG_VERSION}" -ge 18 ]]; then
-  log "  io_method                   = io_uring  (PG18 + kernel>=5.4)"
+  log "  io_method                   = io_uring  (PG18+ + kernel>=5.4)"
   log "  io_combine_limit            = 512kB"
 fi
 log "════════════════════════════════════════════════════"
@@ -138,9 +138,9 @@ log "Applying I/O concurrency parameters..."
 alter_system "effective_io_concurrency"   "${EFF_IO_CONCURRENCY}"       true
 alter_system "maintenance_io_concurrency" "${MAINT_IO_CONCURRENCY}"     true
 
-# PG18 specific: asynchronous IO
+# PG18+ specific: asynchronous IO
 if ${IO_URING_SUPPORTED} && [[ "${PG_VERSION}" -ge 18 ]]; then
-  log "Applying PG18 async IO parameters..."
+  log "Applying PG18+ async IO parameters..."
   alter_system "io_method"         "io_uring" false
   alter_system "io_combine_limit"  "512kB"    false
 else

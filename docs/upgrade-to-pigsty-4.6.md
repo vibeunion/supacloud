@@ -1,5 +1,7 @@
 # Upgrade to Pigsty 4.6
 
+> Historical upgrade guide. SupaCloud now defaults to Pigsty v4.7.0 (with PostgreSQL 19 for fresh native installations); see [Upgrade to Pigsty 4.7](./upgrade-to-pigsty-4.7.md) for the current version pin, upstream change review, and operational checklist. Keep this page for hosts that still run the 4.6 baseline.
+
 SupaCloud pins **Pigsty v4.6.0** for fresh installations and for the default native-infrastructure upgrade path. The pin is exact and does not follow a moving `latest` reference.
 
 Upstream reference: [Pigsty v4.6.0 tag](https://github.com/pgsty/pigsty/tree/v4.6.0).

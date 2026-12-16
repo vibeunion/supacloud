@@ -2240,13 +2240,25 @@ install_pigsty() {
         log_info "Locked: $(dnf versionlock list 2>/dev/null | grep -E 'openssl|openssh' | head -5)"
     fi
     
+    local target_pigsty_version="${PIGSTY_VERSION:-v4.7.0}"
+    local target_pg_version="${PG_VERSION:-19}"
+    if [[ ! "$target_pg_version" =~ ^1[5-9]$ ]]; then
+        log_error "Unsupported PG_VERSION='${target_pg_version}'. Pigsty ${target_pigsty_version} supports PostgreSQL 15-19 (15-18 on EL8)."
+        return 1
+    fi
+    if [[ "$target_pg_version" == "19" && -f /etc/redhat-release ]] \
+        && grep -qEi 'release 8(\.[0-9]+)?|Stream 8' /etc/redhat-release 2>/dev/null; then
+        log_error "Pigsty ${target_pigsty_version} does not publish native PostgreSQL 19 packages for EL8; use EL9/EL10, Ubuntu 22.04/24.04/26.04, Debian 12/13, or set PG_VERSION=18 explicitly."
+        return 1
+    fi
+
     # Download Pigsty (Check for bootstrap file rather than directory to avoid false skip)
     if [[ ! -f ~/pigsty/bootstrap ]]; then
-        log_info "Downloading Pigsty..."
+        log_info "Downloading Pigsty (${target_pigsty_version})..."
         # Clean up empty directory that might have been created early
         rm -rf ~/pigsty
-        if [[ -n "${PIGSTY_VERSION:-}" && "${PIGSTY_VERSION}" != "latest" ]]; then
-            curl -fsSL https://repo.pigsty.io/get | bash -s "${PIGSTY_VERSION}"
+        if [[ -n "$target_pigsty_version" && "$target_pigsty_version" != "latest" ]]; then
+            curl -fsSL https://repo.pigsty.io/get | bash -s "$target_pigsty_version"
         else
             curl -fsSL https://repo.pigsty.io/get | bash
         fi
@@ -2278,14 +2290,14 @@ install_pigsty() {
     # Prefer Pigsty's official supabase template for PostgreSQL roles/extensions.
     # SupaCloud skips Pigsty's app.yml by default because gateway/runtime/storage
     # orchestration is owned by SupaCloud multi-project services.
-    log_info "Configuring Supabase templates..."
-    if ! ./configure -i "$INTERNAL_IP" -c "${PIGSTY_CONFIG_TEMPLATE:-supabase}"; then
+    log_info "Configuring Supabase templates (PostgreSQL ${target_pg_version})..."
+    if ! ./configure -i "$INTERNAL_IP" -c "${PIGSTY_CONFIG_TEMPLATE:-supabase}" -v "$target_pg_version"; then
         if [[ "${SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:-false}" == "true" ]]; then
             log_warn "Primary Supabase template failed, trying legacy app/supa template..."
-            ./configure -i "$INTERNAL_IP" -c app/supa
+            ./configure -i "$INTERNAL_IP" -c app/supa -v "$target_pg_version"
         else
             log_warn "Primary Supabase template failed, falling back to Pigsty default template."
-            ./configure -i "$INTERNAL_IP"
+            ./configure -i "$INTERNAL_IP" -v "$target_pg_version"
         fi
     fi
     
@@ -2718,8 +2730,8 @@ save_all_credentials() {
         INTERNAL_IP "$INTERNAL_IP" \
         PUBLIC_DOMAIN "$SUPABASE_PUBLIC_DOMAIN" \
         STUDIO_DOMAIN "$SUPABASE_STUDIO_DOMAIN" \
-        PIGSTY_VERSION "${PIGSTY_VERSION:-v4.6.0}" \
-        PG_VERSION "${PG_VERSION:-18}" \
+        PIGSTY_VERSION "${PIGSTY_VERSION:-v4.7.0}" \
+        PG_VERSION "${PG_VERSION:-19}" \
         DASHBOARD_USERNAME "${DASHBOARD_USERNAME:-supabase}" \
         DASHBOARD_PASSWORD "${DASHBOARD_PASSWORD:-pigsty}" \
         POSTGRES_HOST "$INTERNAL_IP" \
@@ -5569,7 +5581,8 @@ show_completion() {
 
 # ========== PostgreSQL Performance Tuning ==========
 tune_postgres() {
-    log_step "Applying PostgreSQL 18 performance optimization parameters..."
+    local target_pg_version="${PG_VERSION:-19}"
+    log_step "Applying PostgreSQL ${target_pg_version} performance optimization parameters..."
 
     local tune_script="${SCRIPT_DIR}/infra/postgres/pg_tune.sh"
     if [[ ! -f "${tune_script}" ]]; then
@@ -5590,7 +5603,7 @@ tune_postgres() {
     done
 
     # Execute tuning script (using unix socket to connect local PG)
-    PG_HOST=/var/run/postgresql PG_VERSION="${PG_VERSION:-18}" bash "${tune_script}" || {
+    PG_HOST=/var/run/postgresql PG_VERSION="${target_pg_version}" bash "${tune_script}" || {
         log_warn "pg_tune.sh execution failed, doesn't affect main flow, can be run manually later: bash infra/postgres/pg_tune.sh"
         return 0
     }

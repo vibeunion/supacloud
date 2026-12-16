@@ -567,8 +567,8 @@ async function runInteractiveConfig(
         GRAFANA_PASSWORD: configured.GRAFANA_PASSWORD || dbPass,
         JWT_SECRET: jwtSecret,
         SWAP_SIZE_GB: configured.SWAP_SIZE_GB || "4",
-        PG_VERSION: configured.PG_VERSION || "18",
-        PIGSTY_VERSION: configured.PIGSTY_VERSION || "v4.6.0",
+        PG_VERSION: configured.PG_VERSION || "19",
+        PIGSTY_VERSION: configured.PIGSTY_VERSION || "v4.7.0",
         TIMEZONE: configured.TIMEZONE || "Asia/Shanghai",
         PIGSTY_CONFIG_TEMPLATE: configured.PIGSTY_CONFIG_TEMPLATE || "supabase",
         SUPACLOUD_INSTALL_LEGACY_SUPABASE_STACK:

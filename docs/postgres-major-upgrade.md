@@ -10,7 +10,7 @@ proves restore, cutover and rollback.
 | --- | --- | --- |
 | Docker/Podman/Dev/Approval/Restore-drill | PostgreSQL 19 images | Docker provider implemented; production acceptance pending |
 | SupaCloud Lite | PostgreSQL 19 | Not applicable |
-| Pigsty native | PostgreSQL 18 | Waits for Pigsty v4.7.0 `pg19-*` packages; upstream latest remains v4.6.0 as of 2026-12-07 |
+| Pigsty native | PostgreSQL 19 (`Pigsty v4.7.0`, EL9/10, Debian 12/13, Ubuntu 22/24/26; EL8 capped at PostgreSQL 18) | Existing PG18 hosts stay on PG18 across `scripts/upgrade_pigsty.sh`; live 18→19 cutover provider and real-host Gate 3/4 acceptance remain pending |
 
 The in-repo provider, `scripts/lib/postgres_major_upgrade_provider.sh`, plans
 and runs isolated drills. It always reports `execute_supported=false` because it
