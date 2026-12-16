@@ -1,6 +1,6 @@
 # SupaCloud 内网离线安装、扩展与离线升级交付指南
 
-本文档定义 SupaCloud 面向企业内网 / 物理隔离网（Air-Gapped）环境的离线打包、Linux 与国产信创系统兼容、双阶段可视化交付、内置运维 CLI（`supacloudctl` / `sc`）及 CI 构建策略。
+本文档定义 SupaCloud 面向企业内网 / 物理隔离网（Air-Gapped）环境的离线打包、Linux 与国产信创系统兼容、数据库双模式（默认内置安装 vs 对接已有 PostgreSQL）、双阶段可视化交付、内置运维 CLI（`supacloudctl` / `sc`）及 CI 构建策略。
 
 ## 1. 目标平台与国产信创兼容矩阵
 
@@ -13,7 +13,7 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 | RHEL 系 | RHEL / Rocky / AlmaLinux 8 / 9 | `amd64`, `arm64` (glibc 2.28+) | 非 Quadlet 标准 `.service` + SELinux `:Z` / `restorecon` |
 | openEuler（欧拉） | openEuler 22.03 LTS / 24.03 LTS | `amd64`, `arm64` (鲲鹏/飞腾 **64KB Page** 兼容) | 零修改系统 OpenSSL/OpenSSH 与 `/etc/yum.repos.d` |
 | Anolis OS（龙蜥） | Anolis OS 8 / 23 | `amd64`, `arm64` (4KB / 64KB Page) | 兼容老版 Podman (<4.4) 或预装 Docker Engine |
-| OpenCloudOS（鸥栖） | OpenCloudOS 8 / 9 | `amd64`, `arm64` (4KB / 64KB Page) | 兼容无预装运行时场景（可选 `addon-runtime-podman`） |
+| OpenCloudOS（鸥栖） | OpenCloudOS 8 / 9 | `amd64`, `arm64` (4KB / 64KB Page) | 兼容无预装运行时场景（可选 `addon-runtime-podman` 或外部数据库模式） |
 
 ## 2. 分层离线包架构 (`1 + N + Patch`)
 
@@ -21,18 +21,34 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 
 1. **核心全量离线底座包 (`supacloud-offline-v<ver>-linux-<arch>.tar.zst`)**
    - 内置全部 **12 个核心组件**：PostgreSQL 18（含核心扩展）、Postrust、GoTrue、Realtime Gateway、Caddy、Management API、Edge Runtime、pgredis-runtime、Image Gateway、JIT Gateway、VictoriaLogs、Web Console。
-   - 自带 `install.sh`、`bin/supacloudctl`、`systemd/*.service`、`SUPACLOUD-OFFLINE-BUNDLE.json`、`SUPACLOUD-OFFLINE-BUNDLE.sig`（Ed25519 离线签名）与 `SHA256SUMS`。
-2. **可选热插拔扩展包 (`addon-*.tar.zst`)**
+   - 自带 `install.sh`、`bin/supacloudctl`、`systemd/*.service`（含 `systemd/external/*.service` 外部数据库单元模板）、`SUPACLOUD-OFFLINE-BUNDLE.json`、`SUPACLOUD-OFFLINE-BUNDLE.sig`（Ed25519 离线签名）与 `SHA256SUMS`。
+2. **可选热插拔扩展包 (`addon-*.tar.zst`，全部非必须)**
    - `addon-doc-media`（Office / 文档转换与媒体能力）
    - `addon-storage`（JuiceFS + MinIO 离线对象存储底座）
    - `addon-pipelines-realtime-elixir`（CDC 逻辑复制管道与 Elixir 兼容层）
    - `addon-runtime-podman`（宿主机无容器引擎时的静态 Podman 运行时）
-   - `addon-pigsty-ha`（Patroni + pgBackRest 企业多节点高可用仓库包）
+   - `addon-pigsty-ha`（Patroni + pgBackRest 企业多节点高可用仓库包，单机离线部署完全无需安装）
    - 首次安装前放入解压目录 `addons/` 下即可自动识别勾选；运行期也可通过 `sc addon install` 或控制台 `/platform/packages` 在线热装。
 3. **单组件热补丁包 (`patch-<component>-v<ver>-linux-<arch>.tar.zst`)**
    - 仅数 MB 至数十 MB，无需重传 GB 级全量包即可在内网单独热替换 `postrust`、`management-api` 或 `web-console`。
 
-## 3. 双阶段可视化 + 内置 `supacloudctl` (`sc`) 管理体验
+## 3. 数据库部署双模式：默认内置安装 vs 对接已有数据库
+
+离线安装器默认开箱即用安装内置 PostgreSQL，同时支持企业内网直接对接 DBA 现管 PostgreSQL 集群或内网 RDS：
+
+| 对比维度 | 模式 A：默认内置安装 (`--db-mode bundled`，默认选中) | 模式 B：对接已有 PostgreSQL (`--db-mode external`) |
+| :--- | :--- | :--- |
+| 适用场景 | 全新单机交付、独立部门级产线、POC 演示 | 内网已有企业级 RDS、DBA 统一纳管的 PG 15–19 或现存高可用集群 |
+| 本地数据库服务 | 自动加载内置镜像并托管 `supacloud-postgres.service` | 自动禁用本地 `supacloud-postgres.service`，控制面与数据面单元解除本地 PG 依赖 |
+| 宿主机容器要求 | 需要宿主 Podman / Docker（或 `addon-runtime-podman`） | 核心服务全部以原生二进制运行，宿主机无容器引擎亦可直接放行安装 |
+| 配置持久化 | `SUPACLOUD_DEPLOYMENT_PROFILE="podman"` | `SUPACLOUD_DEPLOYMENT_PROFILE="external"` + `SUPACLOUD_DATABASE_URL`（`0600` 权限落盘，YAML 与终端全程密码脱敏） |
+
+对接已有 PostgreSQL 时的预检基线要求（安装向导「测试连接与扩展预检」按钮及 `sc test-db` 会自动核验）：
+- **版本基线**：PostgreSQL `15` 及以上（推荐 PostgreSQL `18` / `19`）。
+- **必需扩展**：`pgcrypto`、`uuid-ossp` 必须存在于 `pg_available_extensions`；可选推荐扩展为 `vector`、`pg_stat_statements`、`pgmq`、`pg_graphql`。
+- **角色权限**：若需通过控制台动态创建多租户隔离项目库（`supa_<ref>` / `role_<ref>`），连接账号需具备 `SUPERUSER` 或企业 RDS 常见的 `CREATEDB + CREATEROLE` 权限。
+
+## 4. 双阶段可视化 + 内置 `supacloudctl` (`sc`) 管理体验
 
 ### 阶段一：首次离线安装的临时 Web 安装向导 (`./install.sh --ui`)
 
@@ -40,11 +56,21 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 tar --zstd -xf supacloud-offline-v0.159.0-linux-amd64.tar.zst
 cd supacloud-offline-v0.159.0-linux-amd64
 
-# 方式 A：启动一次性 Token 保护的临时 Web 可视化向导（安装完成后自动销毁 9443 端口）
+# 方式 A：启动一次性 Token 保护的临时 Web 可视化向导（默认内置安装 PG，也可在界面一键切换并测试已有数据库）
 ./install.sh --ui
 
-# 方式 B：纯终端静默声明式安装（适合 Ansible / 批量复刻）
-./install.sh --non-interactive --config ./supacloud.install.example.yaml
+# 方式 B：纯终端静默安装 — 默认安装内置 PostgreSQL
+./install.sh --non-interactive
+
+# 方式 C：纯终端静默安装 — 对接内网已有 PostgreSQL（自动跳过本地 supacloud-postgres.service）
+./install.sh --non-interactive \
+  --db-mode external \
+  --db-host 127.0.0.1 \
+  --db-port 5432 \
+  --db-name postgres \
+  --db-user postgres \
+  --db-password '<DB_PASSWORD>' \
+  --db-sslmode prefer
 ```
 
 若跳板机仅开放 SSH `22` 端口，可按终端输出的隧道命令在本地电脑转发访问：`ssh -L 9443:127.0.0.1:9443 root@<内网IP>`。
@@ -53,15 +79,16 @@ cd supacloud-offline-v0.159.0-linux-amd64
 
 部署完成后，平台管理员登录控制台进入 **平台管理 → 离线包与组件 (`/platform/packages`)**：
 - **4 MiB 浏览器分片直传**：无需 SSH / SCP，直接穿透堡垒机 WebSSH 文件大小限制上传 `.tar.zst` / `.tar.gz`。
-- **离线 Ed25519 签名 + SHA-256 完整性校验**：杜绝U盘或内网中转摆渡过程中的包篡改与截断。
+- **离线 Ed25519 签名 + SHA-256 完整性校验**：杜绝 U 盘或内网中转摆渡过程中的包篡改与截断。
 - **可视化升级预检与风险分级**：自动对比当前已装版本与目标包组件差异，标注 Class A / B / C 风险等级与磁盘空间预算。
-- **一键原子升级与秒级版本回滚**：底层切换 `/opt/supacloud/current` 软链，支持保留历史版本一键回切。
+- **一键原子升级与秒级版本回滚**：底层切换 `/opt/supacloud/current` 软链，升级过程自动继承当前数据库模式（`bundled` 或 `external`），支持保留历史版本一键回切。
 
 ### 内置命令行 (`supacloudctl` / 短别名 `sc`)
 
 ```bash
-sc status                                                # 查看当前生效原子版本与组件状态
-sc preflight                                             # 执行 Linux / 国产系统 / 64KB 页 / SELinux 离线体检
+sc status                                                # 查看当前生效原子版本、数据库模式（密码脱敏）与保留版本
+sc preflight --db-mode external                          # 执行 Linux / 国产系统 / 64KB 页 / SELinux 离线体检
+sc test-db --db-host 127.0.0.1 --db-user postgres        # 离线探测已有 PostgreSQL 连通性与版本
 sc addon list                                            # 查看已装可选组件
 sc addon install ./addon-doc-media-v0.159.0-linux-amd64.tar.zst
 sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.tar.zst --dry-run
@@ -70,14 +97,14 @@ sc rollback --to v0.159.0                                # 5 秒内原子回滚�
 sc cleanup --keep 2                                      # 清理旧版本目录，保留当前版本 + 最近 2 个回滚点
 ```
 
-## 4. 离线升级的 Class A / B / C 事务分级与自动回滚
+## 5. 离线升级的 Class A / B / C 事务分级与自动回滚
 
 - **Class A（无状态二进制/静态前端替换）**：涵盖 `postrust`、`caddy`、`web-console`、`realtime-gateway`、`victoria-logs` 等。解压至 `/opt/supacloud/releases/v<new>` 后原子切换 `/opt/supacloud/current` 并平滑重启对应单元；回滚仅需切回软链（`< 5s`）。
-- **Class B（前向兼容控制面/元数据迁移）**：涵盖 `management-api`、`gotrue`、`edge-runtime`、PostgreSQL 同大版本小版本补丁。升级事务在获取宿主机升级互斥锁后，强制先生成控制面快照备份回执（`pg_dump`），再执行原子切换与健康探针校验。
+- **Class B（前向兼容控制面/元数据迁移）**：涵盖 `management-api`、`gotrue`、`edge-runtime`、PostgreSQL 同大版本小版本补丁。升级事务在获取宿主机升级互斥锁后，强制先生成控制面快照备份回执（`pg_dump`，自动兼容内置库或 `SUPACLOUD_DATABASE_URL` 外部库），再执行原子切换与健康探针校验。
 - **Class C（跨大版本数据库引擎升级，如 PG 18 -> PG 19）**：预检自动拦截原位覆盖，引导进入独立的 `pg_upgrade --link --check` 集群大版本升级证据流。
 
-## 5. GitHub Actions CI 三级构建策略 (`.github/workflows/offline-bundle-release.yml`)
+## 6. GitHub Actions CI 三级构建策略 (`.github/workflows/offline-bundle-release.yml`)
 
-1. **PR 门禁级 (`pull_request`)**：不打数 GB 重包，35 秒内完成契约测试、Ed25519 验签测试、`supacloudctl.sh` 语法校验及 `--synthetic-smoke` 双架构打包冒烟。
+1. **PR 门禁级 (`pull_request`)**：不打数 GB 重包，35 秒内完成契约测试、Ed25519 验签测试、`supacloudctl.sh` 语法与双数据库模式校验及 `--synthetic-smoke` 双架构打包冒烟。
 2. **正式发版级 (`release` / `offline-v*` Tag)**：使用 GitHub 原生双架构 Runner（`ubuntu-24.04` 构建 `linux-amd64`，`ubuntu-24.04-arm` 原生构建 `linux-arm64`，零 QEMU 模拟开销），注入 `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM` 完成 Ed25519 离线签名、SLSA 构建溯源证明（Sigstore Attestation），并自动挂载到 GitHub Release。
 3. **按需定制级 (`workflow_dispatch`)**：支持随时手动指定 `core`、`addon` 或 `patch` 构建政企 POC 定制包或几十 MB 的单组件紧急热补丁包。

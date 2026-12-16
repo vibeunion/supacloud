@@ -72,6 +72,30 @@ export const OfflineBundleKindSchema = Type.Union([
 ]);
 export type OfflineBundleKind = Static<typeof OfflineBundleKindSchema>;
 
+export const OfflineDatabaseModeSchema = Type.Union([
+  Type.Literal("bundled"),
+  Type.Literal("external"),
+]);
+export type OfflineDatabaseMode = Static<typeof OfflineDatabaseModeSchema>;
+
+export const OfflinePostgresSslModeSchema = Type.Union([
+  Type.Literal("disable"),
+  Type.Literal("prefer"),
+  Type.Literal("require"),
+  Type.Literal("verify-ca"),
+  Type.Literal("verify-full"),
+]);
+export type OfflinePostgresSslMode = Static<typeof OfflinePostgresSslModeSchema>;
+
+export const MIN_SUPPORTED_EXTERNAL_POSTGRES_MAJOR = 15;
+export const REQUIRED_EXTERNAL_POSTGRES_EXTENSIONS = ["pgcrypto", "uuid-ossp"] as const;
+export const RECOMMENDED_EXTERNAL_POSTGRES_EXTENSIONS = [
+  "vector",
+  "pg_stat_statements",
+  "pgmq",
+  "pg_graphql",
+] as const;
+
 export const OfflineUpgradeRiskClassSchema = Type.Union([
   Type.Literal("class-a"),
   Type.Literal("class-b"),
@@ -142,6 +166,7 @@ export interface HostEnvironmentProbeInput {
   podmanVersion?: string | null;
   dockerVersion?: string | null;
   hasBundledStaticPodman?: boolean;
+  databaseMode?: OfflineDatabaseMode;
 }
 
 export interface LinuxDistroCompatibilityReport {
@@ -321,6 +346,10 @@ export function resolveLinuxDistroCompatibility(
     containerRuntime = "bundled-static-podman";
     warnings.push(
       "No host container runtime detected; offline installer will provision addon-runtime-podman static binaries.",
+    );
+  } else if (probe.databaseMode === "external") {
+    warnings.push(
+      "No Podman/Docker detected on host, which is allowed in external database mode (local supacloud-postgres.service is skipped; optional containerized add-ons still require Podman/Docker).",
     );
   } else {
     blockers.push(
@@ -742,4 +771,285 @@ export function renderPortableBinarySystemdUnit(spec: PortableBinaryUnitSpec): s
     "WantedBy=supacloud.target multi-user.target",
     "",
   ].join("\n");
+}
+
+export function resolveSystemdAfterUnitsForDatabaseMode(
+  databaseMode: OfflineDatabaseMode,
+): string[] {
+  return databaseMode === "external" ? [] : ["supacloud-postgres.service"];
+}
+
+export interface ExternalPostgresConnectionInput {
+  databaseUrl?: string;
+  host?: string;
+  port?: number | string;
+  database?: string;
+  username?: string;
+  password?: string;
+  sslMode?: OfflinePostgresSslMode | string;
+}
+
+export interface NormalizedExternalPostgresConfig {
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+  sslMode: OfflinePostgresSslMode;
+  databaseUrl: string;
+  redactedDatabaseUrl: string;
+}
+
+const VALID_SSL_MODES = new Set<OfflinePostgresSslMode>([
+  "disable",
+  "prefer",
+  "require",
+  "verify-ca",
+  "verify-full",
+]);
+
+function assertSingleLineNoControlChars(value: string, fieldName: string): void {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`${fieldName} must not contain newline or NUL characters`);
+  }
+}
+
+function normalizeSslMode(raw: string | undefined | null): OfflinePostgresSslMode {
+  const candidate = (raw ?? "prefer").trim().toLowerCase() as OfflinePostgresSslMode;
+  if (!VALID_SSL_MODES.has(candidate)) {
+    throw new Error(
+      `Invalid PostgreSQL sslmode '${raw ?? ""}'. Supported values: disable, prefer, require, verify-ca, verify-full`,
+    );
+  }
+  return candidate;
+}
+
+function formatHostForUrl(host: string): string {
+  if (host.includes(":") && !host.startsWith("[") && !host.endsWith("]")) {
+    return `[${host}]`;
+  }
+  return host;
+}
+
+export function normalizeExternalPostgresConnection(
+  input: ExternalPostgresConnectionInput,
+): NormalizedExternalPostgresConfig {
+  const rawUrl = input.databaseUrl?.trim() ?? "";
+  if (rawUrl.length > 0) {
+    assertSingleLineNoControlChars(rawUrl, "databaseUrl");
+    if (!/^postgres(?:ql)?:\/\/\S+$/.test(rawUrl)) {
+      throw new Error("databaseUrl must be a single-line postgres:// or postgresql:// URI without spaces");
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error("databaseUrl is not a valid PostgreSQL connection URI");
+    }
+    if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+      throw new Error("databaseUrl must use postgres:// or postgresql://");
+    }
+    const host = parsed.hostname.trim();
+    if (!host) {
+      throw new Error("databaseUrl must include a PostgreSQL hostname or IP address");
+    }
+    const portNum = parsed.port ? Number.parseInt(parsed.port, 10) : 5432;
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(`Invalid PostgreSQL port '${parsed.port}' in databaseUrl`);
+    }
+    const database = decodeURIComponent(parsed.pathname.replace(/^\/+/, "")).trim();
+    if (!database || database.includes("/")) {
+      throw new Error("databaseUrl must specify a database name (e.g. /postgres)");
+    }
+    const username = decodeURIComponent(parsed.username).trim();
+    if (!username) {
+      throw new Error("databaseUrl must specify a PostgreSQL username");
+    }
+    const password = decodeURIComponent(parsed.password);
+    const sslMode = normalizeSslMode(
+      parsed.searchParams.get("sslmode") ?? input.sslMode ?? "prefer",
+    );
+
+    assertSingleLineNoControlChars(host, "host");
+    assertSingleLineNoControlChars(database, "database");
+    assertSingleLineNoControlChars(username, "username");
+    assertSingleLineNoControlChars(password, "password");
+
+    const searchParams = new URLSearchParams(parsed.searchParams);
+    searchParams.set("sslmode", sslMode);
+    const query = searchParams.toString();
+    const hostFormatted = formatHostForUrl(host);
+    const authSegment =
+      password.length > 0
+        ? `${encodeURIComponent(username)}:${encodeURIComponent(password)}`
+        : encodeURIComponent(username);
+    const redactedAuthSegment =
+      password.length > 0 ? `${encodeURIComponent(username)}:***` : encodeURIComponent(username);
+    const pathAndQuery = `/${encodeURIComponent(database)}${query ? `?${query}` : ""}`;
+
+    return {
+      host,
+      port: portNum,
+      database,
+      username,
+      password,
+      sslMode,
+      databaseUrl: `postgresql://${authSegment}@${hostFormatted}:${portNum}${pathAndQuery}`,
+      redactedDatabaseUrl: `postgresql://${redactedAuthSegment}@${hostFormatted}:${portNum}${pathAndQuery}`,
+    };
+  }
+
+  const host = (input.host ?? "").trim();
+  if (!host || /\s/.test(host) || /[/?#@]/.test(host)) {
+    throw new Error("External PostgreSQL host is required and must be a valid hostname or IP address");
+  }
+  assertSingleLineNoControlChars(host, "host");
+
+  const rawPort = input.port === undefined || input.port === "" ? 5432 : Number(input.port);
+  if (!Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
+    throw new Error(`Invalid external PostgreSQL port '${String(input.port)}' (expected 1..65535)`);
+  }
+
+  const database = (input.database ?? "postgres").trim();
+  if (!database || database.includes("/") || /\s/.test(database)) {
+    throw new Error("External PostgreSQL database name is required and cannot contain spaces or '/'");
+  }
+  assertSingleLineNoControlChars(database, "database");
+
+  const username = (input.username ?? "").trim();
+  if (!username || /\s/.test(username)) {
+    throw new Error("External PostgreSQL username is required");
+  }
+  assertSingleLineNoControlChars(username, "username");
+
+  const password = input.password ?? "";
+  assertSingleLineNoControlChars(password, "password");
+
+  const sslMode = normalizeSslMode(input.sslMode);
+  const hostFormatted = formatHostForUrl(host);
+  const authSegment =
+    password.length > 0
+      ? `${encodeURIComponent(username)}:${encodeURIComponent(password)}`
+      : encodeURIComponent(username);
+  const redactedAuthSegment =
+    password.length > 0 ? `${encodeURIComponent(username)}:***` : encodeURIComponent(username);
+  const suffix = `/${encodeURIComponent(database)}?sslmode=${encodeURIComponent(sslMode)}`;
+
+  return {
+    host,
+    port: rawPort,
+    database,
+    username,
+    password,
+    sslMode,
+    databaseUrl: `postgresql://${authSegment}@${hostFormatted}:${rawPort}${suffix}`,
+    redactedDatabaseUrl: `postgresql://${redactedAuthSegment}@${hostFormatted}:${rawPort}${suffix}`,
+  };
+}
+
+export function redactPostgresUrl(databaseUrl: string): string {
+  try {
+    return normalizeExternalPostgresConnection({ databaseUrl }).redactedDatabaseUrl;
+  } catch {
+    return databaseUrl.replace(/(:\/\/[^:/?#\s]+:)([^@\s]+)(@)/, "$1***$3");
+  }
+}
+
+export interface ExternalPostgresPreflightProbeInput {
+  reachable: boolean;
+  errorMessage?: string;
+  serverVersionNum?: number;
+  serverVersionText?: string;
+  isSuperuser?: boolean;
+  canCreateDb?: boolean;
+  canCreateRole?: boolean;
+  availableExtensions?: readonly string[];
+}
+
+export interface ExternalPostgresPreflightReport {
+  ready: boolean;
+  reachable: boolean;
+  majorVersion: number | null;
+  serverVersionText: string | null;
+  multiTenantProvisioningReady: boolean;
+  missingRequiredExtensions: string[];
+  missingRecommendedExtensions: string[];
+  warnings: string[];
+  blockers: string[];
+}
+
+export function evaluateExternalPostgresPreflight(
+  probe: ExternalPostgresPreflightProbeInput,
+): ExternalPostgresPreflightReport {
+  const warnings: string[] = [];
+  const blockers: string[] = [];
+
+  if (!probe.reachable) {
+    blockers.push(
+      `Cannot connect to external PostgreSQL database${probe.errorMessage ? `: ${probe.errorMessage}` : "."}`,
+    );
+    return {
+      ready: false,
+      reachable: false,
+      majorVersion: null,
+      serverVersionText: null,
+      multiTenantProvisioningReady: false,
+      missingRequiredExtensions: [...REQUIRED_EXTERNAL_POSTGRES_EXTENSIONS],
+      missingRecommendedExtensions: [...RECOMMENDED_EXTERNAL_POSTGRES_EXTENSIONS],
+      warnings,
+      blockers,
+    };
+  }
+
+  const versionNum = probe.serverVersionNum ?? 0;
+  const majorVersion = versionNum >= 10000 ? Math.floor(versionNum / 10000) : null;
+  const serverVersionText = probe.serverVersionText ?? (majorVersion ? `${majorVersion}.x` : null);
+
+  if (majorVersion === null || majorVersion < MIN_SUPPORTED_EXTERNAL_POSTGRES_MAJOR) {
+    blockers.push(
+      `External PostgreSQL version (${serverVersionText ?? "unknown"}) is below minimum supported PostgreSQL ${MIN_SUPPORTED_EXTERNAL_POSTGRES_MAJOR}.`,
+    );
+  }
+
+  const isSuperuser = Boolean(probe.isSuperuser);
+  const canCreateDb = Boolean(probe.canCreateDb);
+  const canCreateRole = Boolean(probe.canCreateRole);
+  const multiTenantProvisioningReady = isSuperuser || (canCreateDb && canCreateRole);
+
+  if (!multiTenantProvisioningReady) {
+    warnings.push(
+      "Connected role lacks SUPERUSER or CREATEDB + CREATEROLE privileges: control-plane metadata can initialize on the target database, but dynamic multi-tenant project creation (supa_<ref> / role_<ref>) requires DBA grant (`ALTER ROLE <user> CREATEDB CREATEROLE;`).",
+    );
+  }
+
+  const extSet = new Set((probe.availableExtensions ?? []).map((ext) => ext.toLowerCase()));
+  const missingRequiredExtensions = REQUIRED_EXTERNAL_POSTGRES_EXTENSIONS.filter(
+    (ext) => !extSet.has(ext),
+  );
+  if (missingRequiredExtensions.length > 0) {
+    blockers.push(
+      `External PostgreSQL is missing required extensions in pg_available_extensions: ${missingRequiredExtensions.join(", ")}.`,
+    );
+  }
+
+  const missingRecommendedExtensions = RECOMMENDED_EXTERNAL_POSTGRES_EXTENSIONS.filter(
+    (ext) => !extSet.has(ext),
+  );
+  if (missingRecommendedExtensions.length > 0) {
+    warnings.push(
+      `Optional extensions not detected on external PostgreSQL (${missingRecommendedExtensions.join(", ")}); AI vector search, queues, or GraphQL features will remain disabled until installed by DBA.`,
+    );
+  }
+
+  return {
+    ready: blockers.length === 0,
+    reachable: true,
+    majorVersion,
+    serverVersionText,
+    multiTenantProvisioningReady,
+    missingRequiredExtensions,
+    missingRecommendedExtensions,
+    warnings,
+    blockers,
+  };
 }

@@ -85,6 +85,15 @@ function installBrowserGlobals(): void {
       dispatchEvent: () => false,
     }),
   });
+  class ResizeObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(browserWindow, "ResizeObserver", {
+    configurable: true,
+    value: ResizeObserverStub,
+  });
   const globals = {
     window: browserWindow,
     document: browserWindow.document,
@@ -106,11 +115,7 @@ function installBrowserGlobals(): void {
     FocusEvent: browserWindow.FocusEvent,
     MutationObserver: browserWindow.MutationObserver,
     customElements: browserWindow.customElements,
-    ResizeObserver: class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
+    ResizeObserver: ResizeObserverStub,
     getComputedStyle: browserWindow.getComputedStyle.bind(browserWindow),
     requestAnimationFrame: browserWindow.requestAnimationFrame.bind(browserWindow),
     cancelAnimationFrame: browserWindow.cancelAnimationFrame.bind(browserWindow),
@@ -221,9 +226,9 @@ describe("database tables column visibility", () => {
     const packageJson: unknown = await Bun.file(new URL("package.json", packageRoot)).json();
     const lockSource = await Bun.file(new URL("bun.lock", packageRoot)).text();
 
-    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.143.0" } });
-    expect(lockSource).toContain('"@svadmin/ui": "0.143.0"');
-    expect(lockSource).toContain('"@svadmin/ui@0.143.0"');
+    expect(packageJson).toMatchObject({ dependencies: { "@svadmin/ui": "0.147.1" } });
+    expect(lockSource).toContain('"@svadmin/ui": "0.147.1"');
+    expect(lockSource).toContain('"@svadmin/ui@0.147.1"');
   });
 
   test("keeps every installed SVAdmin adapter compatible with the shared Core", async () => {

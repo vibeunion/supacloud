@@ -3,11 +3,16 @@ import {
   CORE_OFFLINE_COMPONENTS,
   OFFLINE_BUNDLE_MANIFEST_SCHEMA,
   classifyComponentUpgradeRisk,
+  evaluateExternalPostgresPreflight,
   evaluateOfflineUpgradePreflight,
   generateOfflineBundleSigningKeyPair,
+  normalizeExternalPostgresConnection,
   parseOfflineBundleManifest,
+  redactPostgresUrl,
+  renderPortableBinarySystemdUnit,
   renderPortableContainerSystemdUnit,
   resolveLinuxDistroCompatibility,
+  resolveSystemdAfterUnitsForDatabaseMode,
   signOfflineBundleManifest,
   verifyOfflineBundleManifestSignature,
   type OfflineBundleManifest,
@@ -106,7 +111,7 @@ describe("offline-bundle Linux & domestic OS compatibility", () => {
     expect(opencloud.quadletSupported).toBe(true);
   });
 
-  test("supports Debian 12, Ubuntu 24.04, and Rocky Linux 9, and blocks missing container runtimes without addon", () => {
+  test("supports Debian 12, Ubuntu 24.04, and Rocky Linux 9, blocks missing container runtimes in bundled DB mode, and allows bare metal in external DB mode", () => {
     for (const [id, ver] of [
       ["debian", "12"],
       ["ubuntu", "24.04"],
@@ -122,14 +127,25 @@ describe("offline-bundle Linux & domestic OS compatibility", () => {
       expect(ok.supported).toBe(true);
     }
 
-    const bareHost = resolveLinuxDistroCompatibility({
+    const bareHostBundled = resolveLinuxDistroCompatibility({
       osReleaseText: 'ID="openEuler"\nVERSION_ID="24.03"\n',
       unameMachine: "x86_64",
       pageSizeBytes: 4096,
       selinuxMode: "enforcing",
     });
-    expect(bareHost.supported).toBe(false);
-    expect(bareHost.blockers[0]).toContain("addon-runtime-podman");
+    expect(bareHostBundled.supported).toBe(false);
+    expect(bareHostBundled.blockers[0]).toContain("addon-runtime-podman");
+
+    const bareHostExternalDb = resolveLinuxDistroCompatibility({
+      osReleaseText: 'ID="openEuler"\nVERSION_ID="24.03"\n',
+      unameMachine: "x86_64",
+      pageSizeBytes: 4096,
+      selinuxMode: "enforcing",
+      databaseMode: "external",
+    });
+    expect(bareHostExternalDb.supported).toBe(true);
+    expect(bareHostExternalDb.blockers).toEqual([]);
+    expect(bareHostExternalDb.warnings.some((w) => w.includes("external database mode"))).toBe(true);
   });
 });
 
@@ -225,7 +241,7 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
     expect(preflight.requiresPreUpgradeBackup).toBe(false);
   });
 
-  test("renders portable systemd .service units for Podman 3.4+ and Docker with SELinux :Z labels", () => {
+  test("renders portable systemd .service units for bundled vs external database modes", () => {
     const unit = renderPortableContainerSystemdUnit({
       unitName: "supacloud-postgres.service",
       description: "SupaCloud Bundled PostgreSQL",
@@ -243,5 +259,112 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
     expect(unit).toContain("--sdnotify=conmon");
     expect(unit).toContain("-v /var/lib/supacloud/postgres:/var/lib/postgresql/data:Z");
     expect(unit).toContain("-p 127.0.0.1:5432:5432");
+
+    const bundledApiUnit = renderPortableBinarySystemdUnit({
+      unitName: "supacloud.service",
+      description: "SupaCloud API",
+      executablePath: "/opt/supacloud/current/core/bin/supacloud",
+      afterUnits: resolveSystemdAfterUnitsForDatabaseMode("bundled"),
+    });
+    expect(bundledApiUnit).toContain("After=network-online.target supacloud-postgres.service");
+
+    const externalApiUnit = renderPortableBinarySystemdUnit({
+      unitName: "supacloud.service",
+      description: "SupaCloud API",
+      executablePath: "/opt/supacloud/current/core/bin/supacloud",
+      afterUnits: resolveSystemdAfterUnitsForDatabaseMode("external"),
+    });
+    expect(externalApiUnit).toContain("After=network-online.target\n");
+    expect(externalApiUnit).not.toContain("supacloud-postgres.service");
+  });
+});
+
+describe("dual database mode: external PostgreSQL normalization, redaction, and preflight", () => {
+  test("normalizes structured fields and URLs, encodes special password characters, and redacts secrets", () => {
+    const fromFields = normalizeExternalPostgresConnection({
+      host: "127.0.0.1",
+      port: 5433,
+      database: "supacloud_meta",
+      username: "supa_admin",
+      password: "p@ss:w/rd#1",
+      sslMode: "require",
+    });
+    expect(fromFields.databaseUrl).toBe(
+      "postgresql://supa_admin:p%40ss%3Aw%2Frd%231@127.0.0.1:5433/supacloud_meta?sslmode=require",
+    );
+    expect(fromFields.redactedDatabaseUrl).toBe(
+      "postgresql://supa_admin:***@127.0.0.1:5433/supacloud_meta?sslmode=require",
+    );
+    expect(fromFields.redactedDatabaseUrl).not.toContain("p@ss");
+    expect(redactPostgresUrl(fromFields.databaseUrl)).toBe(fromFields.redactedDatabaseUrl);
+
+    const fromUrl = normalizeExternalPostgresConnection({
+      databaseUrl: "postgres://rds_admin:topsecret@127.0.0.1:5432/postgres",
+    });
+    expect(fromUrl.host).toBe("127.0.0.1");
+    expect(fromUrl.port).toBe(5432);
+    expect(fromUrl.database).toBe("postgres");
+    expect(fromUrl.username).toBe("rds_admin");
+    expect(fromUrl.password).toBe("topsecret");
+    expect(fromUrl.sslMode).toBe("prefer");
+    expect(fromUrl.redactedDatabaseUrl).toBe("postgresql://rds_admin:***@127.0.0.1:5432/postgres?sslmode=prefer");
+
+    expect(() =>
+      normalizeExternalPostgresConnection({ databaseUrl: "mysql://root:pass@127.0.0.1:3306/db" }),
+    ).toThrow();
+    expect(() =>
+      normalizeExternalPostgresConnection({
+        host: "127.0.0.1",
+        port: 99999,
+        database: "postgres",
+        username: "postgres",
+      }),
+    ).toThrow();
+    expect(() =>
+      normalizeExternalPostgresConnection({
+        databaseUrl: "postgresql://postgres:bad\nline@127.0.0.1:5432/postgres",
+      }),
+    ).toThrow();
+  });
+
+  test("evaluates external PostgreSQL preflight for enterprise RDS (CREATEDB+CREATEROLE) vs missing extensions/version", () => {
+    const rdsReady = evaluateExternalPostgresPreflight({
+      reachable: true,
+      serverVersionNum: 180007,
+      serverVersionText: "18.7",
+      isSuperuser: false,
+      canCreateDb: true,
+      canCreateRole: true,
+      availableExtensions: ["pgcrypto", "uuid-ossp", "vector", "pg_stat_statements"],
+    });
+    expect(rdsReady.ready).toBe(true);
+    expect(rdsReady.majorVersion).toBe(18);
+    expect(rdsReady.multiTenantProvisioningReady).toBe(true);
+    expect(rdsReady.missingRequiredExtensions).toEqual([]);
+    expect(rdsReady.blockers).toEqual([]);
+
+    const restrictedRole = evaluateExternalPostgresPreflight({
+      reachable: true,
+      serverVersionNum: 160004,
+      serverVersionText: "16.4",
+      isSuperuser: false,
+      canCreateDb: false,
+      canCreateRole: false,
+      availableExtensions: ["pgcrypto", "uuid-ossp"],
+    });
+    expect(restrictedRole.ready).toBe(true);
+    expect(restrictedRole.multiTenantProvisioningReady).toBe(false);
+    expect(restrictedRole.warnings.some((w) => w.includes("CREATEDB CREATEROLE"))).toBe(true);
+
+    const legacyPgAndMissingExt = evaluateExternalPostgresPreflight({
+      reachable: true,
+      serverVersionNum: 140011,
+      serverVersionText: "14.11",
+      isSuperuser: true,
+      availableExtensions: ["uuid-ossp"],
+    });
+    expect(legacyPgAndMissingExt.ready).toBe(false);
+    expect(legacyPgAndMissingExt.missingRequiredExtensions).toEqual(["pgcrypto"]);
+    expect(legacyPgAndMissingExt.blockers.length).toBe(2);
   });
 });
