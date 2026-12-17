@@ -44,7 +44,8 @@ import {
 } from "../services/image-transform.service";
 import { matchesIfNoneMatch, recordMediaTransformMetric, transformResultCache } from "../services/transform-cache.service";
 import { storagePostprocessService } from "../services/storage-postprocess.service";
-import { resolveDownloadContentType } from "./storage-compat.helpers";
+import { isMimeAllowed, resolveDownloadContentType } from "./storage-compat.helpers";
+import { resolveEffectiveObjectUploadLimitBytes } from "../services/storage-upload-limits";
 import { getDocumentPreviewConverter, isDocxObjectPath } from "../services/document-preview.service";
 import { AppError } from "../utils/errors";
 
@@ -786,6 +787,9 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
             400: ErrorResponse,
             401: ErrorResponse,
             403: ErrorResponse,
+            404: ErrorResponse,
+            413: ErrorResponse,
+            415: ErrorResponse,
             429: ErrorResponse,
             500: ErrorResponse,
             503: ErrorResponse,
@@ -800,6 +804,28 @@ export const storageRoutes = new Elysia({ prefix: "/v1/storage" })
             ? body.path.replace(/^\/+/, '')
             : file.name;
         if (!targetPath) return status(400, { message: 'No file path provided', code: '400' });
+        const logicalBucket = await StorageRLS.getLogicalBucket(params.ref, params.name, undefined, true).catch(() => null);
+        const effectiveLimit = await resolveEffectiveObjectUploadLimitBytes({
+            ref: params.ref,
+            bucketLimit: logicalBucket?.file_size_limit,
+            protocol: "oneshot",
+        });
+        if (file.size > effectiveLimit.effectiveMaxBytes) {
+            return status(413, {
+                message: `File size exceeds maximum allowed limit (${effectiveLimit.effectiveMaxBytes} bytes)`,
+                code: '413',
+            });
+        }
+        const allowedMimes = logicalBucket?.allowed_mime_types as string[] | null | undefined;
+        const effectiveMime = (file.type || 'application/octet-stream').split(';')[0]?.trim() || 'application/octet-stream';
+        if (allowedMimes && Array.isArray(allowedMimes) && allowedMimes.length > 0) {
+            if (!isMimeAllowed(allowedMimes, effectiveMime)) {
+                return status(415, {
+                    message: `mime type ${effectiveMime} is not supported`,
+                    code: '415',
+                });
+            }
+        }
         const capacity = await storageCapacityRejection({
             ref: params.ref, bucket: params.name, objectName: targetPath, additionalBytes: file.size,
         });

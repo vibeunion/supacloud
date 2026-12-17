@@ -375,7 +375,7 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
     expect(res.headers.get("Tus-Resumable")).toBe("1.0.0");
     expect(res.headers.get("Tus-Version")).toBe("1.0.0");
     expect(res.headers.get("Tus-Extension")).toBe("creation,termination");
-    expect(res.headers.get("Tus-Max-Size")).toBe(String(500 * 1024 * 1024));
+    expect(res.headers.get("Tus-Max-Size")).toBe(String(1024 * 1024 * 1024));
   });
 
   test("Storage CORS exposes ETag without dropping TUS headers", async () => {
@@ -1975,9 +1975,9 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
 
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.max_upload_size_bytes).toBe(500 * 1024 * 1024);
-    expect(body.max_upload_size_mb).toBe(500);
-    expect(body.tus_max_size_bytes).toBeGreaterThan(0);
+    expect(body.max_upload_size_bytes).toBe(1024 * 1024 * 1024);
+    expect(body.max_upload_size_mb).toBe(1024);
+    expect(body.tus_max_size_bytes).toBe(1024 * 1024 * 1024);
     expect(body.tus_chunk_max_size_bytes).toBeGreaterThan(0);
     expect(body.streaming_upload_supported).toBe(true);
   });
@@ -2010,6 +2010,94 @@ describe("storageCompatRoutes supabase-js compatibility", () => {
     } finally {
       uploadSpy.mockRestore();
       clearTenantCapacityOverrides();
+    }
+  });
+
+  test("enforces dynamic platform, project, and bucket limits across constraints, TUS, PUT upsert, and signed PUT", async () => {
+    const {
+      clearProjectStorageLimitOverridesForTests,
+      setProjectStorageLimitOverrideForTests,
+    } = await import("../../src/services/storage-upload-limits");
+    const {
+      resetRuntimePlatformKnobsForTests,
+      setRuntimePlatformKnobsOverrideForTests,
+    } = await import("../../src/services/platform-settings.service");
+    const consumeSpy = spyOn(SignedStore, "consume");
+
+    try {
+      setRuntimePlatformKnobsOverrideForTests([
+        { key: "storage_upload_max_bytes", value: "2GiB" },
+      ]);
+      setProjectStorageLimitOverrideForTests("test_mock", 16);
+      mockBuckets.set("avatars", {
+        id: "avatars",
+        name: "avatars",
+        public: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        file_size_limit: 8,
+        allowed_mime_types: ["text/plain"],
+      });
+
+      const constraintsRes = await request("/storage/v1/constraints", {
+        headers: { "x-project-ref": "test_mock", apikey: "test-token" },
+      });
+      expect(constraintsRes.status).toBe(200);
+      const constraints = await constraintsRes.json();
+      expect(constraints.max_upload_size_bytes).toBe(16);
+      expect(constraints.tus_max_size_bytes).toBe(16);
+      expect(constraints.project_file_size_limit_bytes).toBe(16);
+
+      const tusOptions = await request("/storage/v1/upload/resumable", {
+        method: "OPTIONS",
+        headers: { "x-project-ref": "test_mock", apikey: "test-token" },
+      });
+      expect(tusOptions.headers.get("Tus-Max-Size")).toBe("16");
+
+      const putTooLarge = await request("/storage/v1/object/avatars/over.txt", {
+        method: "PUT",
+        headers: {
+          "x-project-ref": "test_mock",
+          apikey: "test-token",
+          "content-type": "text/plain",
+          "content-length": "12",
+        },
+        body: "123456789012",
+      });
+      expect(putTooLarge.status).toBe(413);
+      expect(await putTooLarge.json()).toMatchObject({
+        statusCode: "413",
+        max_bytes: 8,
+      });
+
+      const putBadMime = await request("/storage/v1/object/avatars/bad.bin", {
+        method: "PUT",
+        headers: {
+          "x-project-ref": "test_mock",
+          apikey: "test-token",
+          "content-type": "application/pdf",
+          "content-length": "4",
+        },
+        body: "abcd",
+      });
+      expect(putBadMime.status).toBe(415);
+
+      consumeSpy.mockClear();
+      const signedTooLarge = await request("/storage/v1/object/upload/sign/avatars/signed.txt?token=tok-1", {
+        method: "PUT",
+        headers: {
+          "x-project-ref": "test_mock",
+          apikey: "test-token",
+          "content-type": "text/plain",
+          "content-length": "12",
+        },
+        body: "123456789012",
+      });
+      expect(signedTooLarge.status).toBe(413);
+      expect(consumeSpy).not.toHaveBeenCalled();
+    } finally {
+      clearProjectStorageLimitOverridesForTests();
+      resetRuntimePlatformKnobsForTests();
     }
   });
 });

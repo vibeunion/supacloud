@@ -177,19 +177,28 @@ export function getDurationSeconds(table: ConfigTable | undefined, key: string):
  */
 export function getByteSize(table: ConfigTable | undefined, key: string): number | undefined {
   const v = table?.values.get(key)
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= Number.MAX_SAFE_INTEGER) {
+    return Math.round(v)
+  }
   if (typeof v !== 'string') return undefined
-  const m = v.trim().match(/^(\d+(?:\.\d+)?)\s*(b|kb|kib|mb|mib|gb|gib)?$/i)
+  const m = v.trim().match(/^(\d+(?:\.\d+)?)\s*(b|bytes?|kb|kib|mb|mib|gb|gib|tb|tib)?$/i)
   if (!m) return undefined
   const n = parseFloat(m[1])
+  if (!Number.isFinite(n) || n <= 0) return undefined
   const unit = (m[2] ?? 'b').toLowerCase()
   const mult: Record<string, number> = {
     b: 1,
+    byte: 1,
+    bytes: 1,
     kb: 1000,
     kib: 1024,
     mb: 1000 * 1000,
     mib: 1024 * 1024,
     gb: 1000 * 1000 * 1000,
     gib: 1024 * 1024 * 1024,
+    tb: 1000 ** 4,
+    tib: 1024 ** 4,
   }
-  return Math.round(n * (mult[unit] ?? 1))
+  const bytes = Math.round(n * (mult[unit] ?? 1))
+  return Number.isFinite(bytes) && bytes > 0 && bytes <= Number.MAX_SAFE_INTEGER ? bytes : undefined
 }

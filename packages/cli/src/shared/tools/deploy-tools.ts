@@ -34,6 +34,7 @@ interface DeployConfig {
         configurationId?: string;
         manifestPath?: string;
     };
+    publicVars?: Record<string, string>;
     targets?: Record<string, DeployTargetConfig>;
     frontend?: {
         id?: string;
@@ -213,6 +214,21 @@ function optionalStringArray(value: unknown, field: string): string[] | undefine
     });
 }
 
+function extractSafeConfigPublicVars(candidate: unknown): Record<string, string> {
+    const raw = record(candidate);
+    if (!raw) return {};
+    const out: Record<string, string> = {};
+    for (const [key, val] of Object.entries(raw)) {
+        if (typeof val !== "string") continue;
+        const name = key.trim();
+        if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) continue;
+        if (isProtectedBuildEnv(name)) continue;
+        if (SENSITIVE_BUILD_ENV.test(name) && !isPublicBuildEnv(name)) continue;
+        out[name] = val;
+    }
+    return out;
+}
+
 function deployTargetConfig(candidate: unknown, name: string): DeployTargetConfig {
     const value = record(candidate);
     if (!value || (value.type !== "frontend" && value.type !== "edge_function")) {
@@ -327,8 +343,13 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
         ? undefined
         : (environmentFrontendId ?? topFrontendId);
     const resolvedFrontendName = environmentFrontendName ?? topFrontendName;
+    const mergedPublicVars = {
+        ...extractSafeConfigPublicVars(config.vars),
+        ...extractSafeConfigPublicVars(selectedEnvironment?.public),
+    };
     return {
         defaultTarget: optionalText(config.defaultTarget, "defaultTarget"),
+        ...(Object.keys(mergedPublicVars).length > 0 ? { publicVars: mergedPublicVars } : {}),
         ...(environmentFrontendId !== undefined ? { environmentFrontendId } : {}),
         ...(parsedApplication === undefined ? {} : { application: parsedApplication }),
         targets: targetValues
@@ -512,20 +533,29 @@ function resolveInsideProject(projectDirectory: string, candidate: string, allow
 export function createBuildEnvironment(
     names: string[] | undefined,
     environmentVariables: Readonly<Record<string, string>> | undefined,
+    defaultNames?: readonly string[],
 ): { env: NodeJS.ProcessEnv; names: string[]; missing: string[] } {
     const values = environmentVariables ?? process.env;
-    const selectedNames = [...new Set(names ?? Object.keys(values).filter(isPublicBuildEnv))].sort();
+    const discoveredPublicNames = names === undefined
+        ? [
+            ...Object.keys(values).filter(isPublicBuildEnv),
+            ...(environmentVariables ? Object.keys(process.env).filter(isPublicBuildEnv) : []),
+            ...(defaultNames ?? []),
+        ]
+        : names;
+    const selectedNames = [...new Set(discoveredPublicNames)].sort();
     const selectedNameSet = new Set(selectedNames);
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => (
         !isProtectedBuildEnv(name)
         && (!isPublicBuildEnv(name) || selectedNameSet.has(name))
         && (!SENSITIVE_BUILD_ENV.test(name) || isPublicBuildEnv(name))
     ))) as NodeJS.ProcessEnv;
-    const missing = selectedNames.filter((name) => !values[name]?.trim());
     for (const name of selectedNames) {
-        const value = values[name];
+        const value = values[name] !== undefined ? values[name] : process.env[name];
         if (value !== undefined) env[name] = value;
     }
+    const requiredNames = names ? [...new Set(names)].sort() : (defaultNames ? [...new Set(defaultNames)].sort() : selectedNames);
+    const missing = requiredNames.filter((name) => !env[name]?.trim());
     return { env, names: selectedNames, missing };
 }
 
@@ -753,7 +783,9 @@ async function publishConfiguredFrontend(
         projectDirectory,
         configuredOutput || remoteOutput || defaultOutputDirectory(selected.framework),
     );
+    const parsedDeployCfg = await readDeployConfig(configRoot).catch(() => ({} as DeployConfig));
     const localPublicVars: Record<string, string> = {
+        ...(parsedDeployCfg.publicVars ?? {}),
         ...readPublicLocalVars(configRoot),
         ...(projectDirectory !== configRoot ? readPublicLocalVars(projectDirectory) : {}),
     };
@@ -803,6 +835,8 @@ export async function buildAndPublishFrontendDirectory(
         buildCommand?: string;
         outputDirectory?: string;
         buildEnv?: string[];
+        defaultBuildEnv?: readonly string[];
+        environmentName?: string;
         skipBuild?: boolean;
         json?: boolean;
         environmentVariables?: Readonly<Record<string, string>>;
@@ -846,14 +880,16 @@ export async function buildAndPublishFrontendDirectory(
         projectDirectory,
         configuredOutput || remoteOutput || defaultOutputDirectory(selected.framework),
     );
+    const parsedDeployCfg = await readDeployConfig(input.configRoot, input.environmentName).catch(() => ({} as DeployConfig));
     const localPublicVars: Record<string, string> = {
+        ...(parsedDeployCfg.publicVars ?? {}),
         ...readPublicLocalVars(input.configRoot),
         ...(projectDirectory !== input.configRoot ? readPublicLocalVars(projectDirectory) : {}),
     };
     const mergedBuildValues = input.environmentVariables
         ? { ...localPublicVars, ...input.environmentVariables }
         : (Object.keys(localPublicVars).length > 0 ? { ...localPublicVars, ...process.env } as Readonly<Record<string, string>> : undefined);
-    let build = createBuildEnvironment(input.buildEnv, mergedBuildValues);
+    let build = createBuildEnvironment(input.buildEnv, mergedBuildValues, input.defaultBuildEnv);
     const injectedPublicEnv: string[] = [];
     if (!skipBuild && build.missing.length > 0) {
         const remotePublicVars = await resolvePublicProjectBuildVars(http, input.projectRef, build.missing);
@@ -862,6 +898,7 @@ export async function buildAndPublishFrontendDirectory(
             build = createBuildEnvironment(
                 input.buildEnv,
                 { ...remotePublicVars, ...(mergedBuildValues ?? process.env as Readonly<Record<string, string>>) },
+                input.defaultBuildEnv,
             );
         }
     }

@@ -133,9 +133,35 @@
     },
     "storage": {
       "type": "object",
-      "description": "Declarative logical Storage bucket desired state converged by ship deploy (create/update only; never deletes omitted buckets).",
+      "description": "Declarative project Storage upload limit and logical bucket desired state converged by ship/preview deploy (create/update only; never deletes omitted buckets).",
       "additionalProperties": false,
       "properties": {
+        "fileSizeLimit": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\d+(?:\\.\\d+)?\\s*(?:[bB]|[bB]ytes?|[kKmMgGtT][iI]?[bB])?\\s*$"
+            }
+          ],
+          "description": "Project-wide Storage upload ceiling in bytes or human-readable size string (e.g. \"1GiB\", \"500MiB\")."
+        },
+        "file_size_limit": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*\\d+(?:\\.\\d+)?\\s*(?:[bB]|[bB]ytes?|[kKmMgGtT][iI]?[bB])?\\s*$"
+            }
+          ],
+          "description": "Snake_case alias for storage.fileSizeLimit."
+        },
         "buckets": {
           "type": "array",
           "maxItems": 100,
@@ -153,8 +179,28 @@
                 "default": false
               },
               "fileSizeLimit": {
-                "type": "integer",
-                "minimum": 1
+                "oneOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^\\s*\\d+(?:\\.\\d+)?\\s*(?:[bB]|[bB]ytes?|[kKmMgGtT][iI]?[bB])?\\s*$"
+                  }
+                ]
+              },
+              "file_size_limit": {
+                "oneOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^\\s*\\d+(?:\\.\\d+)?\\s*(?:[bB]|[bB]ytes?|[kKmMgGtT][iI]?[bB])?\\s*$"
+                  }
+                ]
               },
               "allowedMimeTypes": {
                 "type": "array",
