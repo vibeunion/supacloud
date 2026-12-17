@@ -1076,6 +1076,19 @@ pub fn resize_rgba(
     })
 }
 
+#[cfg(feature = "onnx")]
+pub(crate) fn gateway_onnx_error(
+    context: &str,
+    error: supacloud_image_core::onnx::OnnxError,
+) -> GatewayError {
+    match error {
+        supacloud_image_core::onnx::OnnxError::Busy(reason) => {
+            GatewayError::service_unavailable(format!("{context}: {reason}")).with_retry_after(1)
+        }
+        other => GatewayError::unprocessable(format!("{context}: {other}")),
+    }
+}
+
 fn run_onnx_detections(
     img: &RgbaBuffer,
     options: &TransformOptions,
@@ -1112,9 +1125,13 @@ fn run_onnx_detections(
                 confidence_threshold: options.object_detection_confidence.unwrap_or(0.2),
                 nms_threshold: options.object_detection_nms_threshold,
                 swap_rb: options.object_detection_swap_rb,
+                normalization: &options.object_detection_normalization,
+                layout: &options.object_detection_layout,
+                letterbox: options.object_detection_letterbox,
+                output_schema: &options.object_detection_output_schema,
             },
         )
-        .map_err(|err| GatewayError::unprocessable(format!("Object detection failed: {err}")))?;
+        .map_err(|err| gateway_onnx_error("Object detection failed", err))?;
         Ok(detections
             .into_iter()
             .map(|d| crate::detections::DetectionBox {

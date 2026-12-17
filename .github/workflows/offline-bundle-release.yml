@@ -314,6 +314,7 @@ jobs:
             --output-dir "${{ github.workspace }}/release-offline-${{ matrix.arch }}" \
             "${EXTRA_ARGS[@]}"
           cp OFFLINE-UNXZ-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/OFFLINE-UNXZ-NOTICE.txt"
+          cp ONNX-RUNTIME-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/ONNX-RUNTIME-NOTICE.txt"
 
       - name: Generate SLSA build provenance attestation
         if: >-

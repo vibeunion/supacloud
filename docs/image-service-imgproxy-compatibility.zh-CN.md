@@ -20,7 +20,7 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 
 - **协议 100%**：URL 形态、签名、鉴权、presets、`expires`/`hashsum`/`raw`/`skip_processing`、错误码。
 - **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染；Pro 的链式 pipeline、安全选项开关、允许选项白名单与 ONNX 显式开关均按协议对齐。
-- **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj`、`autoquality`、`thumb_hash` 等保持文档化的近似实现。
+- **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj`、`autoquality` 等保持文档化的近似实现；`thumb_hash` 已切换为标准 ThumbHash。
 
 明确不做 100% 的项目：云原生源（S3/GCS/Azure/Swift，使用预签名 URL 即可）、内部结果缓存/缓存标签/Prometheus、HDR 10-bit 保留、IPTC/XMP 回写（仅 `/info` 解析提取）、JXL/HEIC 编码。未支持项必须显式返回 `400`/`422`，不得静默忽略。
 
@@ -196,7 +196,7 @@ const signature = createHmac("sha256", key)
 | PDF 输入 | 否 | 是 | 是 | `pdftocairo` 栅格化；`page` 从 0 开始 |
 | 视频输入 | 是 | 是 | 是 | `ffmpeg` 提取首帧封面、`vts` 指定秒数、`vtk` 关键帧、`vtt` 雪碧图与 `vta` WebP/GIF 动图 |
 | `quality` / `format_quality` | 是 | 是 | 是 | `q:0` 回退到 `IMGPROXY_QUALITY`/`format_quality`；显式 `q` 优先生效 |
-| `autoquality` | 是 | 是 | 部分 | 支持 `none`/`size`/`dssim`/`ml`；`dssim` 使用近似误差模型，`ml` 在未配置 ONNX 模型时回退 `dssim` |
+| `autoquality` | 是 | 是 | 部分 | 支持 `none`/`size`/`dssim`/`ml`；`dssim` 使用近似误差模型；`ml` 默认显式返回 `422`，仅在设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 时显式回退 `dssim` |
 | `max_bytes` | 是 | 是 | 是 | |
 | `jpeg_options` | 是 | 是 | 是 | 支持 `progressive`（SOF2）、`no_subsample`（4:4:4）、优化 Huffman 表及量化表 |
 | `png_options` | 是 | 是 | 是 | 支持 Adam7 `interlaced` 与量化调色板（含二者组合） |
@@ -222,7 +222,7 @@ const signature = createHmac("sha256", key)
 | `alpha` / `has_transparency` | 视版本 | 是 | 是 | `a:1` 检查 alpha 通道，`a:1:1` 额外检查实际透明像素 |
 | `crop` / `objects_position` | 否 | 是 | 是 | 返回相对裁剪坐标；`obj`/`objw` 需 ONNX |
 | `palette` / `average` | 视版本 | 是 | 是 | 调色板量化（2–256 色）与平均色（可忽略全透明像素） |
-| `thumb_hash` / `perceptual_hash` / `calc_hashsums` | 视版本 | 是 | 近似 / 是 | `thumb_hash` 为 25 字节十六进制近似实现；`perceptual_hash` 为 dHash；`chs` 支持 md5/sha1/sha256/sha512 |
+| `thumb_hash` / `perceptual_hash` / `calc_hashsums` | 视版本 | 是 | 是 / 近似 / 是 | `thumb_hash` 使用标准 ThumbHash（MIT `thumbhash` crate，21–25 字节十六进制，超过 100px 先等比缩放）；`perceptual_hash` 为 dHash；`chs` 支持 md5/sha1/sha256/sha512 |
 | `page` / `vts` / `vtk` / `expires` / `hashsum` / `max_*` | 视版本 | 是 | 是 | 支持多页 Info 选页、过期/哈希校验及安全选项开关限制 |
 | `blurhash` | 视版本 | 是 | 是 | 纯 Rust 实现 `bh` / `blurhash`（支持 `bh:1` 与 `bh:x:y` 1–9 分量） |
 
@@ -235,12 +235,21 @@ const signature = createHmac("sha256", key)
 | `crop_objects` | 按需（ONNX） | 支持 `scale_factor` 与类别过滤，裁剪到所有检测对象包围盒；未开启 ONNX 返回 422 |
 | `blur_detections` | 按需（ONNX） | 仅模糊匹配类别的检测区域；未开启 ONNX 返回 422，无匹配对象时不修改图像 |
 | `draw_detections` | 按需（ONNX） | 按类别绘制边框、类别名与置信度标签；未开启 ONNX 返回 422 |
-| ONNX 检测模型类型 | 部分 | 支持 `yolox`（默认，flat N×6）、`yolov4`/`yolov5`/`yolov6`/`yolov7`/`yolov8`/`yolov9`/`yolov10`/`yolov11`/`yolo-nas` 常见矩阵输出；支持置信度阈值、NMS、`swap_rb`、类别文件 |
+| ONNX 检测模型类型 | 部分 | 支持 `yolox`（自动识别 `[1,N,5+C]` raw grid 输出及 decoded/flat N×6）、`yolov4`/`yolov5`/`yolov6`/`yolov7`/`yolov8`/`yolov9`/`yolov10`/`yolov11`/`yolo-nas` 常见矩阵输出；支持置信度阈值、NMS、`swap_rb`、归一化/布局/letterbox、输出 schema、类别文件；小模型 ORT 端到端测试位于 `crates/image-core/tests/onnx_models.rs` 与 `crates/image-gateway/tests/onnx_models.rs` |
 | 视频生成（`vts` / `vtk` / `vtt` / `vta`） | 是 | 支持指定秒数、关键帧抽样、雪碧图拼图（`vtt`）与动图（`vta`） |
 | C2PA | 是 | 支持 `/info` 解析与处理保留 |
 | `max_animation_frames` / `max_animation_frame_resolution` | 是 | 强制限制帧数与单帧分辨率，超限返回 422 |
 
-### 动画与多页
+#### ONNX 模型契约与测试夹具
+
+- 测试夹具位于 `crates/image-core/tests/fixtures/onnx/`，由 `scripts/generate_onnx_test_fixtures.py` 使用 `onnx.helper` 确定性生成；CI 通过真实 ONNX Runtime 执行：
+  - YOLOX matrix `[1,10,6]`、YOLOX raw grid `[1,21,6]`（自动 grid/exp 解码、letterbox 坐标反变换）；
+  - YOLOv8 attr-major `[1,6,10]` + `swap_rb`；
+  - NCHW/ImageNet 分类 logits、NHWC/half 分类概率、class-pairs 布局。
+- 网关端到端测试覆盖 `/info` 的 `do`/`cl`/`crop`、`g:obj`/`c_obj`/`dd`/`bd`、类别过滤、多页 GIF 选页检测以及 ONNX 显式开关返回 `422`。
+- 真实预训练权重（YOLOX/YOLOv8n/MobileNetV2）体积较大，不进入仓库与核心离线包；模型权重应独立打包并携带 source/version/sha256/license 清单。ONNX Runtime 许可说明见根目录 `ONNX-RUNTIME-NOTICE.txt`。
+
+## 动画与多页
 
 | 能力 | SupaCloud | 说明 |
 | --- | --- | --- |
@@ -300,7 +309,7 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_PRESERVE_HDR` | `false` | 未实现 HDR 保留；设置为 `true` 时启动失败并明确报错 |
 | `IMGPROXY_QUALITY` | `80` | 默认质量 |
 | `IMGPROXY_FORMAT_QUALITY` | 空 | 例如 `jpeg=75,webp=80` |
-| `IMGPROXY_AUTOQUALITY_METHOD` | `none` | `none`/`size`/`dssim`/`ml`（`ml` 未配置模型时回退 `dssim`） |
+| `IMGPROXY_AUTOQUALITY_METHOD` | `none` | `none`/`size`/`dssim`/`ml`（`ml` 需显式 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 才回退 `dssim`） |
 | `IMGPROXY_AUTOQUALITY_TARGET` / `_MIN` / `_MAX` / `_ALLOWED_ERROR` | `0.02` / `70` / `80` / `0.002` | Autoquality 默认参数 |
 | `IMGPROXY_MAX_SRC_RESOLUTION` | `0` | 源最大百万像素，0 表示不限制 |
 | `IMGPROXY_MAX_SRC_FILE_SIZE` | `0` | 源最大字节数 |
@@ -318,6 +327,9 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_STRIP_COLOR_PROFILE` | `true` | 是否将非 sRGB ICC 转回 sRGB 并剥离 ICC 轮廓 |
 | `IMGPROXY_ENABLE_ONNX` | `false` | ONNX 显式总开关；默认关闭，必须显式设为 `1` 才启用（仅配置模型路径不会开启） |
 | `IMGPROXY_OBJECT_DETECTION_NET` / `_NET_TYPE` / `_NET_SIZE` / `_CLASSES` / `_CONFIDENCE_THRESHOLD` / `_NMS_THRESHOLD` / `_SWAP_RB` / `_FALLBACK_TO_SMART_CROP` | 空 / `yolox` / `416` / 空 / `0.2` / `0.4` / `false` / `true` | ONNX 物体检测配置；旧别名 `IMGPROXY_OBJECT_DETECTION_MODEL`、`IMGPROXY_OBJECT_DETECTION_CONFIDENCE` 仍兼容 |
+| `IMGPROXY_OBJECT_DETECTION_NORMALIZATION` / `_LAYOUT` / `_LETTERBOX` / `_OUTPUT_SCHEMA` | `half` / `nchw` / `false` / `auto` | 检测预处理与输出语义；`OUTPUT_SCHEMA` 支持 `auto|flat|matrix|yolox-raw`；原版 YOLOX 建议 `none`+`swap_rb=true`+`letterbox=true`（左上 114 填充），YOLOv8 建议 `half`+`letterbox=true`（居中 114 填充）；`auto` 会按 `[1,N,5+C]` grid 候选数识别 YOLOX raw grid 输出 |
+| `IMGPROXY_CLASSIFICATION_OUTPUT_TYPE` / `_NORMALIZATION` / `_LAYOUT` | `auto` / `none` / `nhwc` | 分类输出语义 `auto|logits|probabilities|pairs`；MobileNet 等 logits 模型建议显式 `logits`、`imagenet`、`nchw` |
+| `IMGPROXY_ONNX_THREADS` / `IMGPROXY_ONNX_MAX_SESSIONS` / `IMGPROXY_ONNX_MAX_CONCURRENCY` / `IMGPROXY_ONNX_QUEUE_TIMEOUT_MS` | `1` / `4` / `2` / `5000` | ORT session LRU 上限、全局推理并发上限与排队超时（超时返回 `503` + `Retry-After`）；模型路径变化（mtime/size）会重新加载 |
 | `IMGPROXY_CLASSIFICATION_NET` / `_CLASSES` / `_NET_SIZE` / `_THRESHOLD` / `_NORMALIZATION` / `_LAYOUT` | 空 / 空 / `224` / `0.5` / `none` / `nhwc` | ONNX 图像分类配置；旧别名 `IMGPROXY_CLASSIFICATION_MODEL` 仍兼容 |
 | `IMGPROXY_ONNX_THREADS` | `1` | ONNX Runtime intra-op 线程数 |
 | `IMGPROXY_WATERMARK_PATH` / `_URL` / `_DATA` / `_OPACITY` | 空 / 空 / 空 / `1` | 配置默认水印源与基础透明度；`wm` 的 opacity 与其相乘 |
@@ -468,7 +480,7 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
 - S3、GCS、Azure Blob、Swift 原生源适配（仍可通过预签名 URL 访问）。
 - JXL/HEIC 编码输出、数字相机 RAW 输入、内部结果缓存与缓存标签、Prometheus 指标。
 - HDR 10-bit 保留（`preserve_hdr` 已显式拒绝）、IPTC/XMP 元数据回写、CMYK 输出 profile 转换（`cp:cmyk` 显式返回 422）。
-- `thumb_hash` 与 `autoquality:dssim` 为文档化的近似实现；`ml` autoquality 未配置 ONNX 模型时回退 `dssim`。
-- ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用。
+- `autoquality:dssim` 为文档化的近似实现；`thumb_hash` 已使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
+- ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用；仓库已覆盖小模型 ORT 端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
 
 这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info、链式 pipeline”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片和 PDF 单页缩略图走 SupaCloud 图片服务；需要 ONNX 时启用 `supacloud-image-onnx` 并显式配置模型，视频继续走现有媒体路径或 imgproxy Pro。
