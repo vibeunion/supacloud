@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.1](https://github.com/vibeunion/supacloud/compare/delivery-v0.33.0...delivery-v0.33.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **release:** publish offline bundles and document downloads ([#3190](https://github.com/vibeunion/supacloud/issues/3190)) ([f9751ac](https://github.com/vibeunion/supacloud/commit/f9751ac6c1bcbee6abafa692bf7d6c4dd68005a0))
+
 ## [0.33.0](https://github.com/vibeunion/supacloud/compare/delivery-v0.32.0...delivery-v0.33.0) (2026-12-17)
 
 
