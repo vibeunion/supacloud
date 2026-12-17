@@ -51,56 +51,60 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 - **必需扩展**：`pgcrypto`、`uuid-ossp` 必须存在于 `pg_available_extensions`；可选推荐扩展为 `vector`、`pg_stat_statements`、`pgmq`、`pg_graphql`。
 - **角色权限**：若需通过控制台动态创建多租户隔离项目库（`supa_<ref>` / `role_<ref>`），连接账号需具备 `SUPERUSER` 或企业 RDS 常见的 `CREATEDB + CREATEROLE` 权限。
 
-## 4. 双阶段可视化 + 内置 `supacloudctl` (`sc`) 管理体验
+## 4. 一键安装、升级与使用
 
-### 阶段一：首次离线安装的临时 Web 安装向导 (`./install.sh --ui`)
+### 一键安装
 
-```bash
-# 方式 A：使用自解压 .run（推荐，宿主机无需安装 xz），任一参数直接透传给 install.sh
-chmod +x supacloud-offline-v0.159.0-linux-amd64.run
-./supacloud-offline-v0.159.0-linux-amd64.run --ui
-
-# 若只想解压出目录再手动执行：
-./supacloud-offline-v0.159.0-linux-amd64.run --extract-only supacloud-offline-v0.159.0-linux-amd64
-cd supacloud-offline-v0.159.0-linux-amd64
-
-# 方式 B：纯终端静默安装 — 默认安装内置 PostgreSQL
-./install.sh --non-interactive
-
-# 方式 C：纯终端静默安装 — 对接内网已有 PostgreSQL（自动跳过本地 supacloud-postgres.service）
-./install.sh --non-interactive \
-  --db-mode external \
-  --db-host 127.0.0.1 \
-  --db-port 5432 \
-  --db-name postgres \
-  --db-user postgres \
-  --db-password '<DB_PASSWORD>' \
-  --db-sslmode prefer
-```
-
-若跳板机仅开放 SSH `22` 端口，可按终端输出的隧道命令在本地电脑转发访问：`ssh -L 9443:127.0.0.1:9443 root@<内网IP>`。
-
-### 阶段二：Web Console「离线包与组件管理中心」(`/platform/packages`)
-
-部署完成后，平台管理员登录控制台进入 **平台管理 → 离线包与组件 (`/platform/packages`)**：
-- **4 MiB 浏览器分片直传**：无需 SSH / SCP，直接穿透堡垒机 WebSSH 文件大小限制上传 `.tar.xz` / `.tar.gz`（兼容旧版 `.tar.zst`）。
-- **离线 Ed25519 签名 + SHA-256 完整性校验**：杜绝 U 盘或内网中转摆渡过程中的包篡改与截断；`supacloudctl` 强制校验 `SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM` 信任公钥、严格 manifest schema、`SHA256SUMS` 与归档成员白名单/类型（拒绝路径穿越、软硬链接及额外成员）。
-- **可视化升级预检与风险分级**：自动对比当前已装版本与目标包组件差异，标注 Class A / B / C 风险等级与磁盘空间预算。
-- **一键原子升级与秒级版本回滚**：底层切换 `/opt/supacloud/current` 软链，升级过程自动继承当前数据库模式（`bundled` 或 `external`），支持保留历史版本一键回切。
-
-### 内置命令行 (`supacloudctl` / 短别名 `sc`)
+将 `supacloud-offline-v<version>-linux-<arch>.run` 复制到目标 Linux 主机后，只需一条命令：
 
 ```bash
-sc status                                                # 查看当前生效原子版本、数据库模式（密码脱敏）与保留版本
-sc preflight --db-mode external                          # 执行 Linux / 国产系统 / 64KB 页 / SELinux 离线体检
-sc test-db --db-host 127.0.0.1 --db-user postgres        # 离线探测已有 PostgreSQL 连通性与版本
-sc addon list                                            # 查看已装可选组件
-sc addon install ./addon-doc-media-v0.159.0-linux-amd64.tar.xz
-sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.run --dry-run
-sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.run --yes
-sc rollback --to v0.159.0                                # 5 秒内原子回滚至上一版本目录
-sc cleanup --keep 2                                      # 清理旧版本目录，保留当前版本 + 最近 2 个回滚点
+chmod +x supacloud-offline-v0.161.0-linux-amd64.run
+sudo ./supacloud-offline-v0.161.0-linux-amd64.run --non-interactive
+
+# 可选 .tar.xz 归档兜底（宿主机需安装 xz）：
+mkdir -p sc && tar -xJf supacloud-offline-v0.161.0-linux-amd64.tar.xz -C sc
+sudo ./sc/install.sh
 ```
+
+安装包默认使用内置 PostgreSQL 19 完成签名校验、服务安装、启动与健康检查，无需额外参数。可选模式：
+
+```bash
+# 图形化向导：生成应急凭据、选择/测试数据库、一键离线安装
+sudo ./supacloud-offline-v0.161.0-linux-amd64.run --ui
+
+# 对接已有 PostgreSQL（自动跳过本地 supacloud-postgres.service）
+sudo ./supacloud-offline-v0.161.0-linux-amd64.run --db-mode external \
+  --db-host 127.0.0.1 --db-port 5432 --db-name postgres \
+  --db-user postgres --db-password '<DB_PASSWORD>'
+```
+
+- 安装前把 `addon-*.tar.xz` 或 `addon-*.tar.gz` 放入 `addons/` 即可自动发现并安装可选扩展（旧版 `.tar.zst` 仍兼容）。
+- 若通过跳板机访问 `--ui` 向导：`ssh -L 9443:127.0.0.1:9443 root@<内网IP>`，打开终端输出的带 Token URL。
+- 脚本内部默认使用与官方 Release 固定的信任公钥验证签名；自定义签名包可通过 `SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM` 覆盖。
+
+### 一键升级与回滚
+
+升级无需解压新包，直接一条命令；失败会自动恢复旧版本：
+
+```bash
+sudo sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --dry-run
+sudo sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --yes
+sudo sc rollback          # 一条命令回到上一保留版本
+```
+
+`sc upgrade` 会自动调用 `.run --extract-only`（使用内嵌 `unxz`）解包，完成 Ed25519 签名与 `SHA256SUMS` 校验、Class-B 升级前 `pg_dump` 备份与校验，并原子切换 `/opt/supacloud/current`；同样接受 `supacloud-offline-v<version>-linux-<arch>.tar.xz` 归档。
+
+升级自动完成 Ed25519 签名与 SHA256 校验、Class A/B/C 风险判断、Class-B 升级前 `pg_dump` 备份与 `pg_restore --list` 校验、原子切换 `/opt/supacloud/current`、重启服务与健康探针；失败时自动回滚。
+
+### 日常使用
+
+```bash
+sc status                 # 当前版本、数据库模式（密码脱敏）与保留版本
+sc doctor                 # 平台自检
+sc preflight              # 宿主机兼容性体检
+```
+
+Web Console 登录后进入 **平台管理 → 离线包与组件 (`/platform/packages`)**：支持 4 MiB 分片上传离线包、可视化升级预检、一键原子升级与秒级回滚；`--ui` 向导会输出 Studio URL、API Gateway 地址与管理员凭据，请离线妥善保存。
 
 ## 5. 离线升级的 Class A / B / C 事务分级与自动回滚
 
@@ -110,7 +114,7 @@ sc cleanup --keep 2                                      # 清理旧版本目录
 
 ## 6. 官方完整包发布与下载
 
-每次 Management API 发版都会自动触发 `.github/workflows/offline-bundle-release.yml` 构建带签名的核心全量离线包，并发布 `offline-v<management-api-version>` 的 GitHub Release（例如 `offline-v0.160.0`）。每个 Release 包含双架构完整包、校验文件与信任公钥：
+每次 Management API 发版都会自动触发 `.github/workflows/offline-bundle-release.yml` 构建带签名的核心全量离线包，并发布 `offline-v<management-api-version>` 的 GitHub Release（例如 `offline-v0.161.0`）。每个 Release 包含双架构完整包、校验文件与信任公钥：
 
 - `supacloud-offline-v<version>-linux-amd64.run` 与 `supacloud-offline-v<version>-linux-arm64.run`
 - 对应的 `*.run.sha256` 校验文件与 `*.run.json` 构建元数据（含内嵌 `unxz` 的 SHA-256）
@@ -121,7 +125,7 @@ sc cleanup --keep 2                                      # 清理旧版本目录
 发布下载页：https://github.com/vibeunion/supacloud/releases
 
 ```bash
-VERSION=0.160.0
+VERSION=0.161.0
 BASE="https://github.com/vibeunion/supacloud/releases/download/offline-v${VERSION}"
 curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.run"
 curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.run.sha256"
@@ -139,16 +143,7 @@ sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.xz.sha256"
 
 `.run` 安装包仅依赖 POSIX `sh`、`tail`、`head`、`chmod`、`sha256sum`/`shasum` 与 `tar`；只解压不安装可运行 `./supacloud-offline-v${VERSION}-linux-amd64.run --extract-only <目录>`（省略目录默认解压到当前目录下的包名目录）。`.tar.xz` 归档仍保留给 `tar -xJf` 或 `supacloudctl` 使用，若宿主机缺少 `xz` 命令请优先使用 `.run`。
 
-已有环境整包升级可直接使用内置升级命令（`.run` 会由 `sc upgrade` 调用内嵌 `unxz` 自动解包，随后完成 Ed25519 验签、Class-B 预检/备份与 `/opt/supacloud/current` 原子切换）：
-
-```bash
-sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --dry-run
-sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --yes
-```
-
-`sc upgrade` 同样接受 `supacloud-offline-v<version>-linux-<arch>.tar.xz`（以及旧版 `.tar.zst` / `.tar.gz`）归档。
-
-`.run` 文件由脚本（stub + 内嵌 `unxz`）与 `.tar.xz` 载荷拼接而成，其 SHA-256 校验文件与元数据由构建脚本生成，并纳入 SLSA 构建溯源证明。离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 内置的默认信任公钥与此发布密钥一致，因此通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。维护者也可通过 `workflow_dispatch` 传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 手工构建并发布定制的 core、addon 或 patch 包。
+`.run` 文件由脚本（stub + 内嵌 `unxz`）与 `.tar.xz` 载荷拼接而成，其 SHA-256 校验文件与元数据由构建脚本生成，并纳入 SLSA 构建溯源证明。离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 与 `supacloudctl` 内置的默认信任公钥与此发布密钥一致，因此命令行安装/升级及通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。维护者也可通过 `workflow_dispatch` 传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 手工构建并发布定制的 core、addon 或 patch 包。
 
 ## 7. GitHub Actions CI 三级构建策略 (`.github/workflows/offline-bundle-release.yml`)
 

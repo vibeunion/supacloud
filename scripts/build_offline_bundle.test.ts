@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFil
 import os from "node:os";
 import path from "node:path";
 import {
+  DEFAULT_OFFLINE_BUNDLE_PUBLIC_KEY_PEM,
   generateOfflineBundleSigningKeyPair,
   verifyOfflineBundleManifestSignature,
 } from "../packages/delivery/src/offline-bundle";
@@ -406,6 +407,13 @@ describe("offline bundle official release publishing", () => {
     const guide = await readFile(path.join(repoRoot, "docs/offline-airgap-delivery.md"), "utf8");
     const guideZh = await readFile(path.join(repoRoot, "docs/offline-airgap-delivery.zh-CN.md"), "utf8");
 
+    const cli = await readFile(path.join(repoRoot, "scripts/supacloudctl.sh"), "utf8");
+    expect(cli).toContain(DEFAULT_OFFLINE_BUNDLE_PUBLIC_KEY_PEM);
+    expect(cli).toContain('TRUSTED_PUBLIC_KEY_PEM="${SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM:-$DEFAULT_OFFLINE_TRUSTED_PUBLIC_KEY_PEM}"');
+    expect(guide).toContain("sudo ./sc/install.sh");
+    expect(guideZh).toContain("sudo ./sc/install.sh");
+    expect(guide).toContain("sudo sc upgrade ");
+    expect(guideZh).toContain("sudo sc upgrade ");
     expect(releaseWorkflow).toContain("  dispatch-offline-bundle:\n");
     expect(releaseWorkflow).toMatch(
       /dispatch-offline-bundle:[\s\S]*?if: \$\{\{ needs\.release-please\.outputs\.management_api_released == 'true' \}\}/,
