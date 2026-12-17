@@ -670,16 +670,51 @@ pub(crate) fn extract_png_raw_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+pub(crate) fn extract_webp_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
+    if !looks_like_webp(input) {
+        return None;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= input.len() {
+        let tag = &input[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            input[pos + 4],
+            input[pos + 5],
+            input[pos + 6],
+            input[pos + 7],
+        ]) as usize;
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(size)?;
+        if data_end > input.len() {
+            break;
+        }
+        if tag == b"EXIF" {
+            if let Some(iim) = extract_tiff_iptc_iim(&input[data_start..data_end]) {
+                return Some(iim);
+            }
+            if input[data_start..data_end].starts_with(b"Exif\0\0") {
+                if let Some(iim) = extract_tiff_iptc_iim(&input[data_start + 6..data_end]) {
+                    return Some(iim);
+                }
+            }
+        }
+        pos = data_end.saturating_add(size & 1);
+    }
+    None
+}
+
 pub(crate) fn extract_raw_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
     extract_jpeg_iptc_iim(input)
         .or_else(|| extract_tiff_iptc_iim(input))
         .or_else(|| extract_png_raw_iptc_iim(input))
+        .or_else(|| extract_webp_iptc_iim(input))
 }
 
 pub fn extract_iptc_json(input: &[u8]) -> Option<serde_json::Value> {
     let iim = extract_jpeg_iptc_iim(input)
         .or_else(|| extract_tiff_iptc_iim(input))
-        .or_else(|| extract_png_raw_iptc_iim(input))?;
+        .or_else(|| extract_png_raw_iptc_iim(input))
+        .or_else(|| extract_webp_iptc_iim(input))?;
 
     let mut map = serde_json::Map::new();
     let mut pos = 0usize;

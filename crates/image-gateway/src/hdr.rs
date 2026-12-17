@@ -8,9 +8,29 @@
 
 use std::io::Cursor;
 
-use crate::engine::{decode_image, encode_jxl_png_via_cjxl};
+use crate::engine::{decode_image, encode_jxl_png_via_cjxl, MAX_IMAGE_HEIGHT, MAX_IMAGE_WIDTH};
 use crate::error::GatewayError;
+use crate::metadata::{apply_output_metadata, resolve_output_metadata, OutputMetadata};
 use crate::types::{ProcessedImage, ResizeType, TargetFormat, TransformOptions};
+
+const MAX_HDR_PIXELS: usize = 16_000_000;
+
+fn validate_hdr_dims(width: u32, height: u32, max_pixels: usize) -> Result<usize, GatewayError> {
+    if width == 0 || height == 0 || width > MAX_IMAGE_WIDTH || height > MAX_IMAGE_HEIGHT {
+        return Err(GatewayError::unprocessable(format!(
+            "HDR dimensions {width}x{height} exceed limits {MAX_IMAGE_WIDTH}x{MAX_IMAGE_HEIGHT}"
+        )));
+    }
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| GatewayError::unprocessable("HDR image dimensions overflow"))?;
+    if pixels > max_pixels {
+        return Err(GatewayError::unprocessable(format!(
+            "HDR image pixel count {pixels} exceeds limit {max_pixels}"
+        )));
+    }
+    Ok(pixels)
+}
 
 struct HdrBuffer {
     width: u32,
@@ -57,7 +77,16 @@ fn decode_png16(input: &[u8]) -> Result<Option<HdrBuffer>, GatewayError> {
     let mut reader = decoder
         .read_info()
         .map_err(|err| GatewayError::bad_request(format!("Invalid PNG: {err}")))?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let header_w = reader.info().width;
+    let header_h = reader.info().height;
+    let _ = validate_hdr_dims(header_w, header_h, MAX_HDR_PIXELS)?;
+    let buffer_size = reader.output_buffer_size();
+    if buffer_size > MAX_HDR_PIXELS * 8 * 2 {
+        return Err(GatewayError::unprocessable(
+            "16-bit PNG decoded buffer exceeds HDR size limit",
+        ));
+    }
+    let mut buf = vec![0u8; buffer_size];
     let info = reader
         .next_frame(&mut buf)
         .map_err(|err| GatewayError::bad_request(format!("Invalid PNG: {err}")))?;
@@ -127,35 +156,49 @@ fn looks_like_heif(input: &[u8]) -> bool {
     input.len() >= 12 && &input[4..8] == b"ftyp"
 }
 
-fn decode_hdr_input(input: &[u8]) -> Result<HdrBuffer, GatewayError> {
+fn decode_hdr_input(input: &[u8], max_pixels: usize) -> Result<HdrBuffer, GatewayError> {
     let is_png = input.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
     if is_png {
         if let Some(hdr) = decode_png16(input)? {
+            let pixels = validate_hdr_dims(hdr.width, hdr.height, max_pixels)?;
+            if hdr.rgb.len() != pixels * 3 {
+                return Err(GatewayError::bad_request("Truncated HDR RGB buffer"));
+            }
             return Ok(hdr);
         }
     }
     if looks_like_heif(input) {
         if let Ok(hdr) = heifer::decode_hdr(input) {
-            if hdr.width == 0 || hdr.height == 0 {
-                return Err(GatewayError::unprocessable("HDR image has zero dimensions"));
+            let pixels = validate_hdr_dims(hdr.width, hdr.height, max_pixels)?;
+            if hdr.data.len() != pixels * 3 {
+                return Err(GatewayError::bad_request("Truncated HDR RGB buffer"));
             }
-            let bit_depth = heifer::read_info(input)
-                .map(|info| info.bit_depth.max(8))
-                .unwrap_or(10);
+            let info = heifer::read_info(input).ok();
+            let bit_depth = info.as_ref().map(|i| i.bit_depth.max(8)).unwrap_or(10);
+            let alpha = if info.as_ref().is_some_and(|i| i.has_alpha) {
+                heifer::decode(input).ok().and_then(|base| {
+                    (base.data.len() == pixels * 4).then(|| {
+                        base.data
+                            .chunks_exact(4)
+                            .map(|px| px[3])
+                            .collect::<Vec<u16>>()
+                    })
+                })
+            } else {
+                None
+            };
             return Ok(HdrBuffer {
                 width: hdr.width,
                 height: hdr.height,
                 bit_depth,
                 headroom: hdr.headroom.max(1.0),
                 rgb: hdr.data,
-                alpha: None,
+                alpha,
             });
         }
     }
     let decoded = decode_image(input, None, 0)?;
-    let pixel_count = (decoded.width as usize)
-        .checked_mul(decoded.height as usize)
-        .ok_or_else(|| GatewayError::unprocessable("Image dimensions overflow"))?;
+    let pixel_count = validate_hdr_dims(decoded.width, decoded.height, max_pixels)?;
     let mut rgb = Vec::with_capacity(pixel_count * 3);
     let mut alpha = Vec::with_capacity(pixel_count);
     for px in decoded.rgba.chunks_exact(4) {
@@ -429,10 +472,28 @@ fn encode_png16(buf: &HdrBuffer) -> Result<Vec<u8>, GatewayError> {
     Ok(out)
 }
 
+fn heifer_metadata(meta: &OutputMetadata) -> heifer::Metadata {
+    let mut out = heifer::Metadata::new();
+    if let Some(exif) = meta.exif.clone() {
+        out = out.with_exif(exif);
+    }
+    if let Some(xmp) = meta.xmp.clone() {
+        out = out.with_xmp(xmp);
+    }
+    if let Some(iptc) = meta.iptc.clone() {
+        out = out.with_iptc(iptc);
+    }
+    if let Some(icc) = meta.icc.clone() {
+        out = out.with_icc_profile(icc);
+    }
+    out
+}
+
 fn encode_heif_hdr(
     buf: &HdrBuffer,
     format: TargetFormat,
     quality: u8,
+    meta: &OutputMetadata,
 ) -> Result<Vec<u8>, GatewayError> {
     let hdr = heifer::HdrImage::new(
         buf.width,
@@ -452,10 +513,11 @@ fn encode_heif_hdr(
             ));
         }
     }
+    let metadata = heifer_metadata(meta);
     let bytes = if buf.headroom > 1.001 {
-        heifer::encode_hdr(&base, &hdr, &opts)
+        heifer::encode_hdr_with_metadata(&base, &hdr, &metadata, &opts)
     } else {
-        heifer::encode(&base, &opts)
+        heifer::encode_with_metadata(&base, &metadata, &opts)
     };
     bytes.map_err(|err| GatewayError::internal(format!("HDR HEIF encode failed: {err}")))
 }
@@ -472,6 +534,7 @@ fn encode_hdr(
     buf: &HdrBuffer,
     format: TargetFormat,
     options: &TransformOptions,
+    meta: &OutputMetadata,
 ) -> Result<Vec<u8>, GatewayError> {
     let quality = resolved_quality(options, format);
     let target_bytes = options.max_bytes.or_else(|| {
@@ -483,10 +546,27 @@ fn encode_hdr(
     });
     let encode_once = |q: u8| -> Result<Vec<u8>, GatewayError> {
         match format {
-            TargetFormat::Png => encode_png16(buf),
-            TargetFormat::Avif | TargetFormat::Heic => encode_heif_hdr(buf, format, q),
+            TargetFormat::Png => {
+                let bytes = encode_png16(buf)?;
+                Ok(apply_output_metadata(
+                    bytes,
+                    TargetFormat::Png,
+                    buf.width,
+                    buf.height,
+                    buf.alpha.is_some(),
+                    meta,
+                ))
+            }
+            TargetFormat::Avif | TargetFormat::Heic => encode_heif_hdr(buf, format, q, meta),
             TargetFormat::Jxl => {
-                let png = encode_png16(buf)?;
+                let png = apply_output_metadata(
+                    encode_png16(buf)?,
+                    TargetFormat::Png,
+                    buf.width,
+                    buf.height,
+                    buf.alpha.is_some(),
+                    meta,
+                );
                 encode_jxl_png_via_cjxl(&png, q, &options.jxl_encoder_path)
             }
             _ => Err(GatewayError::unprocessable(format!(
@@ -512,12 +592,17 @@ pub fn process_hdr_image(
     options: &TransformOptions,
 ) -> Result<ProcessedImage, GatewayError> {
     validate_hdr_options(options)?;
-    let buf = decode_hdr_input(input)?;
+    let max_pixels = options
+        .max_source_pixels
+        .map(|v| (v as usize).min(MAX_HDR_PIXELS))
+        .unwrap_or(MAX_HDR_PIXELS);
+    let buf = decode_hdr_input(input, max_pixels)?;
     let buf = resize_hdr(buf, options)?;
     let format = options
         .format
         .unwrap_or_else(|| crate::engine::default_output_format("png"));
-    let bytes = encode_hdr(&buf, format, options)?;
+    let meta = resolve_output_metadata(input, options, false);
+    let bytes = encode_hdr(&buf, format, options, &meta)?;
     Ok(ProcessedImage {
         bytes,
         content_type: format.content_type(),

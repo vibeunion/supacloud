@@ -699,6 +699,138 @@ fn write_riff_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
     }
 }
 
+/// Embed an IPTC-IIM block into a TIFF/EXIF IFD0 as tag 0x83BB (IPTC-NAA),
+/// preserving any existing EXIF tags by appending a new IFD0 copy.
+fn exif_with_iptc(exif: Option<&[u8]>, iptc: &[u8]) -> Vec<u8> {
+    let mut base = exif.unwrap_or(&[]).to_vec();
+    if base.starts_with(b"Exif\0\0") {
+        base.drain(..6);
+    }
+    if base.len() < 8 || !(base.starts_with(b"II\x2A\x00") || base.starts_with(b"MM\x00\x2A")) {
+        base.clear();
+        base.extend_from_slice(b"II\x2A\x00");
+        base.extend_from_slice(&8u32.to_le_bytes());
+        base.extend_from_slice(&0u16.to_le_bytes());
+        base.extend_from_slice(&0u32.to_le_bytes());
+    }
+    let little = base.starts_with(b"II\x2A\x00");
+    let read_u16 = |b: &[u8]| -> usize {
+        if little {
+            u16::from_le_bytes([b[0], b[1]]) as usize
+        } else {
+            u16::from_be_bytes([b[0], b[1]]) as usize
+        }
+    };
+    let read_u32 = |b: &[u8]| -> usize {
+        if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize
+        }
+    };
+    let write_u16 = |out: &mut Vec<u8>, v: u16| {
+        out.extend_from_slice(&if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        });
+    };
+    let write_u32 = |out: &mut Vec<u8>, v: u32| {
+        out.extend_from_slice(&if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        });
+    };
+    let write_u32_at = |buf: &mut [u8], off: usize, v: u32| {
+        let bytes = if little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        };
+        buf[off..off + 4].copy_from_slice(&bytes);
+    };
+
+    let ifd0 = read_u32(&base[4..8]);
+    let mut entries: Vec<(u16, [u8; 12])> = Vec::new();
+    let mut next_ifd = 0u32;
+    if ifd0 + 2 <= base.len() {
+        let count = read_u16(&base[ifd0..ifd0 + 2]);
+        for i in 0..count {
+            let off = ifd0 + 2 + i * 12;
+            if off + 12 > base.len() {
+                break;
+            }
+            let tag = read_u16(&base[off..off + 2]) as u16;
+            if tag == 0x83BB {
+                continue;
+            }
+            let mut entry = [0u8; 12];
+            entry.copy_from_slice(&base[off..off + 12]);
+            entries.push((tag, entry));
+        }
+        let next_off = ifd0 + 2 + count * 12;
+        if next_off + 4 <= base.len() {
+            next_ifd = read_u32(&base[next_off..next_off + 4]) as u32;
+        }
+    }
+
+    while !base.len().is_multiple_of(2) {
+        base.push(0);
+    }
+    let new_ifd_off = base.len();
+    let entry_count = entries.len() + 1;
+    let data_off = new_ifd_off + 2 + entry_count * 12 + 4;
+    let mut iptc_entry = [0u8; 12];
+    let tag_bytes = if little {
+        0x83BBu16.to_le_bytes()
+    } else {
+        0x83BBu16.to_be_bytes()
+    };
+    iptc_entry[0..2].copy_from_slice(&tag_bytes);
+    let type_bytes = if little {
+        7u16.to_le_bytes()
+    } else {
+        7u16.to_be_bytes()
+    };
+    iptc_entry[2..4].copy_from_slice(&type_bytes);
+    let count_bytes = if little {
+        (iptc.len() as u32).to_le_bytes()
+    } else {
+        (iptc.len() as u32).to_be_bytes()
+    };
+    iptc_entry[4..8].copy_from_slice(&count_bytes);
+    if iptc.len() <= 4 {
+        iptc_entry[8..8 + iptc.len()].copy_from_slice(iptc);
+    } else {
+        let off_bytes = if little {
+            (data_off as u32).to_le_bytes()
+        } else {
+            (data_off as u32).to_be_bytes()
+        };
+        iptc_entry[8..12].copy_from_slice(&off_bytes);
+    }
+    entries.push((0x83BB, iptc_entry));
+    entries.sort_by_key(|(tag, _)| *tag);
+
+    let mut out = base;
+    out.extend_from_slice(&[0u8; 2]);
+    out.truncate(new_ifd_off);
+    write_u16(&mut out, entry_count as u16);
+    for (_, entry) in &entries {
+        out.extend_from_slice(entry);
+    }
+    write_u32(&mut out, next_ifd);
+    if iptc.len() > 4 {
+        out.extend_from_slice(iptc);
+        if !iptc.len().is_multiple_of(2) {
+            out.push(0);
+        }
+    }
+    write_u32_at(&mut out, 4, new_ifd_off as u32);
+    out
+}
+
 pub fn inject_webp_metadata(
     webp_bytes: &[u8],
     width: u32,
@@ -745,6 +877,12 @@ pub fn inject_webp_metadata(
         pos = data_end.saturating_add(size & 1);
     }
 
+    let webp_exif: Option<Vec<u8>> = match (&meta.exif, &meta.iptc) {
+        (_, Some(iptc)) => Some(exif_with_iptc(meta.exif.as_deref(), iptc)),
+        (Some(exif), None) => Some(exif.clone()),
+        (None, None) => None,
+    };
+
     let has_anim_chunk = chunks
         .iter()
         .any(|(tag, _)| tag == b"ANIM" || tag == b"ANMF");
@@ -763,7 +901,7 @@ pub fn inject_webp_metadata(
     if meta.icc.is_some() {
         flags |= 0x20;
     }
-    if meta.exif.is_some() {
+    if webp_exif.is_some() {
         flags |= 0x08;
     }
     if meta.xmp.is_some() {
@@ -790,7 +928,7 @@ pub fn inject_webp_metadata(
     for (tag, payload) in chunks {
         write_riff_chunk(&mut out, &tag, payload);
     }
-    if let Some(ref exif) = meta.exif {
+    if let Some(ref exif) = webp_exif {
         write_riff_chunk(&mut out, b"EXIF", exif);
     }
     if let Some(ref xmp) = meta.xmp {
@@ -1098,6 +1236,20 @@ mod tests {
         );
         assert_eq!(
             crate::info_meta::extract_raw_iptc_iim(&out_jpg).as_deref(),
+            Some(iptc.as_slice())
+        );
+
+        // Minimal WebP RIFF container to exercise IPTC-in-EXIF writeback.
+        let mut webp = Vec::new();
+        webp.extend_from_slice(b"RIFF\x00\x00\x00\x00WEBP");
+        webp.extend_from_slice(b"VP8L\x00\x00\x00\x00");
+        let out_webp = inject_webp_metadata(&webp, 1, 1, false, &meta);
+        assert_eq!(
+            crate::info_meta::extract_raw_xmp_xml(&out_webp).as_deref(),
+            Some(std::str::from_utf8(xmp).unwrap())
+        );
+        assert_eq!(
+            crate::info_meta::extract_raw_iptc_iim(&out_webp).as_deref(),
             Some(iptc.as_slice())
         );
     }

@@ -8,8 +8,8 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 
 - 兼容 `/:signature/:options/:source`、`/info/:signature/:options/:source`、`plain`、Base64、`enc` 和 `@ext` / `.ext` 扩展名。
 - 兼容 HMAC-SHA256 签名、多组 key/salt、`IMGPROXY_TRUSTED_SIGNATURES`、签名长度、Bearer 鉴权、CORS、`expires`、`hashsum`、`fallback_image_url`、`presets`。
-- 支持 HTTP(S)、data URI、本地文件和加密源，不支持 S3/GCS/Azure/Swift 原生源，但可以通过预签名 URL 间接访问。
-- 支持 JPEG、PNG、WebP、AVIF、GIF、BMP、TIFF、ICO 输出，支持 JPEG/PNG/WebP/AVIF/JXL/BMP/TIFF/ICO/SVG/GIF 输入。
+- 支持 HTTP(S)、data URI、本地文件、加密源，以及 S3/MinIO、GCS、Azure Blob、Swift 原生对象源（预签名 URL 仍可用）。
+- 支持 JPEG、PNG、WebP、AVIF、HEIC、JXL（外部 `cjxl`）、GIF、BMP、TIFF、ICO 输出，支持 JPEG/PNG/WebP/AVIF/JXL/BMP/TIFF/ICO/SVG/GIF 输入。
 - 保留原有 Thumbor 风格 POST API 和管理 API，不改变现有调用方。
 
 它适合作为 imgproxy OSS 的日常替代，也已覆盖主要 imgproxy Pro 能力，尤其是“对象存储 + CDN + 签名缩略图”与音视频衍生处理场景。PDF 通过同一套 URL 协议和 storage 的认证 transform 路由提供（`pdftocairo` / `pdfinfo` 或按需配置的 PDFium），默认渲染第 0 页并支持 `/info` 返回页数。视频通过 `ffmpeg` / `ffprobe` 提供首帧与指定秒数截取（`vts`）、关键帧（`vtk`）、雪碧图拼图（`vtt`）、动图生成（`vta`）及 `/info` 视频元数据（`vm`）。构建按 **标准版（`supacloud-image`，约 16MB，无 ONNX 依赖）** 与 **ONNX 完整版（`supacloud-image-onnx`，`--onnx` 开启）** 双变体发布，用户或部署可通过 `SUPACLOUD_IMAGE_VARIANT=onnx` 自由选择；标准版已经直接包含 imgproxy OSS 与 imgproxy Pro 除 ONNX 之外的能力（几何/水印/编码/PDF/视频/Info 等），ONNX 完整版只额外提供可选 ONNX 检测与分类，不再把 Pro 能力另拆一个版本。离线核心包同样同时内置 `core/bin/supacloud-image` 与 `core/bin/supacloud-image-onnx` 两个二进制，模型文件不随包内置。所有依赖 ONNX 的能力默认关闭，必须同时满足“ONNX 变体构建 + 显式启用 `IMGPROXY_ENABLE_ONNX=1` + 配置对应模型”才生效；仅配置模型路径不会自动开启 ONNX；其余情况下 `do`/`cl`/`dd`/`bd`/`crop_objects`/`g:obj`/`g:objw` 统一显式返回 `422`，不会静默回退为近似算法。
@@ -102,10 +102,10 @@ const signature = createHmac("sha256", key)
 | data URI 源 | 是 | 是 | 是 | |
 | 本地文件源 | 是 | 是 | 是 | 需 `IMGPROXY_LOCAL_FILESYSTEM_ROOT` |
 | `plain` / Base64 / `enc` 源 | 是 | 是 | 是 | `enc` 使用 AES-CBC |
-| S3 原生源 | 是 | 是 | 否 | 可用预签名 URL |
-| GCS 原生源 | 是 | 是 | 否 | |
-| Azure Blob 原生源 | 否 | 是 | 否 | |
-| OpenStack Swift 原生源 | 否 | 是 | 否 | |
+| S3 原生源 | 是 | 是 | 是 | `s3://bucket/key`；也可用预签名 URL |
+| GCS 原生源 | 是 | 是 | 是 | `gs://bucket/key` |
+| Azure Blob 原生源 | 否 | 是 | 是 | `az://container/key` / `azure://`；SharedKey 或 SAS |
+| OpenStack Swift 原生源 | 否 | 是 | 是 | `swift://container/key` |
 | `IMGPROXY_BASE_URL` | 是 | 是 | 是 | |
 | `IMGPROXY_ALLOWED_SOURCES` | 是 | 是 | 是 | 支持 `*` 通配 |
 | 环回/私网/链路本地 SSRF 开关 | 是 | 是 | 是 | 默认允许私网，便于内网 MinIO |
@@ -130,10 +130,10 @@ const signature = createHmac("sha256", key)
 | `raw` | 是 | 是 | 是 | 流式返回源文件 |
 | `skip_processing` | 是 | 是 | 是 | 按源格式跳过 |
 | `cachebuster` | 是 | 是 | 是 | 参与签名，不做缓存键 |
-| `bypass_cache` / `cache_tags` | 是 | 是 | 否 | 无内部结果缓存 |
+| `bypass_cache` / `cache_tags` | 是 | 是 | 是 | 需 `IMGPROXY_ALLOW_BYPASS_CACHE=true` 才允许 `bypass_cache` |
 | `Cache-Control` | 是 | 是 | 是 | `IMGPROXY_CACHE_CONTROL` |
-| 内部结果缓存 | 是 | 是 | 否 | 建议交给 CDN |
-| Prometheus 指标 | 是 | 是 | 否 | |
+| 内部结果缓存 | 是 | 是 | 是 | 内存 LRU（默认 64MiB），支持 ETag/`If-None-Match`/Vary |
+| Prometheus 指标 | 是 | 是 | 是 | `GET /metrics`，默认关闭（`IMGPROXY_PROMETHEUS_ENABLED=true` 开启） |
 
 ### 尺寸与几何
 
@@ -190,8 +190,8 @@ const signature = createHmac("sha256", key)
 | AVIF 输出 | 是 | 是 | 是 | |
 | GIF 输出 | 是 | 是 | 是 | 支持单帧与多帧动画输出 |
 | BMP / TIFF / ICO 输出 | 是 | 是 | 是 | |
-| HEIC 输出 | 是 | 是 | 平台相关 | Linux 通常不可用 |
-| JXL 输出 | 是 | 是 | 否 | 仅解码 |
+| HEIC 输出 | 是 | 是 | 是 | 内置纯 Rust `heifer` 编码器 |
+| JXL 输出 | 是 | 是 | 是 | 通过外部 `cjxl`（`IMGPROXY_JXL_ENCODER_PATH`），缺失时返回 `422` |
 | SVG 输入 | 是 | 是 | 是 | 可注入 CSS |
 | PDF 输入 | 否 | 是 | 是 | `pdftocairo` 栅格化；`page` 从 0 开始 |
 | 视频输入 | 是 | 是 | 是 | `ffmpeg` 提取首帧封面、`vts` 指定秒数、`vtk` 关键帧、`vtt` 雪碧图与 `vta` WebP/GIF 动图 |
@@ -200,13 +200,13 @@ const signature = createHmac("sha256", key)
 | `max_bytes` | 是 | 是 | 是 | |
 | `bypass_cache` / `cache_tags` | 是 | 是 | 是 | `bypass_cache` 需 `IMGPROXY_ALLOW_BYPASS_CACHE=true`，否则 `422`；`cache_tags` 按 `IMGPROXY_CACHE_TAGS_FORMAT` 写入 `x-amz-meta-cache-tag` / `Cache-Tag` |
 | 内部结果缓存 / ETag / Vary | 是 | 是 | 是 | 内存 LRU（`IMGPROXY_INTERNAL_CACHE_MAX_BYTES` 默认 64MiB），支持 `If-None-Match` → `304`、`HEAD` 与 `Vary: Accept` |
-| Prometheus 指标 | 是 | 是 | 是 | `GET /metrics`（`IMGPROXY_PROMETHEUS_ENABLED=true` 默认开启） |
+| Prometheus 指标 | 是 | 是 | 是 | `GET /metrics`（`IMGPROXY_PROMETHEUS_ENABLED=true` 显式开启，默认关闭；无内置鉴权，生产需在网络层限制访问） |
 | S3 / MinIO 原生源 | 是 | 是 | 是 | `s3://bucket/key`，AWS SigV4、path/virtual-host style、`IMGPROXY_S3_ALLOWED_BUCKETS` 白名单 |
 | `jpeg_options` | 是 | 是 | 是 | 支持 `progressive`（SOF2）、`no_subsample`（4:4:4）、优化 Huffman 表及量化表 |
 | `png_options` | 是 | 是 | 是 | 支持 Adam7 `interlaced` 与量化调色板（含二者组合） |
 | `webp_options` | 是 | 是 | 是 | 支持 `lossy`/`near_lossless`/`lossless`、effort、色调自适应及 preset |
 | `avif_options` | 是 | 是 | 部分 | 支持 4:2:0 子采样 |
-| `strip_metadata` / `strip_color_profile` / `color_profile` | 是 | 是 | 是 | 支持 EXIF 剥离与保留（含自动旋转方向归一化）、`keep_copyright`、源 ICC 保留（`scp:0`）、Display P3/AdobeRGB/BT.2020/sRGB ICC 回写及 `cp:cmyk` CMYK JPEG 输出（内嵌 CMYK ICC，非 JPEG 输出显式返回 422）；未知 profile 显式返回 422 |
+| `strip_metadata` / `strip_color_profile` / `color_profile` | 是 | 是 | 是 | 支持 EXIF 剥离与保留（含自动旋转方向归一化）、`keep_copyright`、源 ICC 保留（`scp:0`）、Display P3/AdobeRGB/BT.2020/sRGB ICC 回写及 `cp:cmyk` CMYK JPEG 输出（按 GCR 数学分色并内嵌内置 Apache-2.0 `CMYK-to-XYZ.icc`，不是完整 ICC CMM 设备链接转换；非 JPEG 输出显式返回 422）；未知 profile 显式返回 422 |
 | `preserve_hdr` | 是 | 是 | 部分 | `ph:1` / `IMGPROXY_PRESERVE_HDR=true` 启用线性光 HDR 管线：支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出、resize；复杂滤镜/裁剪/水印与不支持的输出格式显式返回 422 |
 | `enforce_thumbnail` | 是 | 是 | 是 | 从 JPEG EXIF IFD1 提取内嵌缩略图；无缩略图时回退主图 |
 | 输出 `dpi` | 是 | 是 | 是 | 写入 PNG `pHYs` 与 JPEG JFIF density；PDF 仍用于栅格化 DPI |
@@ -328,7 +328,7 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_SWIFT_ENDPOINT` / `_TOKEN` / `_ALLOWED_CONTAINERS` | 空 / 空 / 空 | OpenStack Swift `swift://` 原生源，`X-Auth-Token` |
 | `IMGPROXY_JXL_ENCODER_PATH` | `cjxl` | JXL 编码器可执行文件路径；缺失时显式返回 422 |
 | `IMGPROXY_CACHE_TAGS_FORMAT` | `all` | `all`/`cloudfront`/`cloudflare`/`none` |
-| `IMGPROXY_PROMETHEUS_ENABLED` | `true` | 是否暴露 `/metrics` |
+| `IMGPROXY_PROMETHEUS_ENABLED` | `false` | 是否暴露 `/metrics`（默认关闭；无内置鉴权，需网络层限制） |
 | `IMGPROXY_MAX_SRC_RESOLUTION` | `0` | 源最大百万像素，0 表示不限制 |
 | `IMGPROXY_MAX_SRC_FILE_SIZE` | `0` | 源最大字节数 |
 | `IMGPROXY_MAX_RESULT_DIMENSION` | `0` | 结果最大宽高 |
@@ -388,7 +388,7 @@ systemctl restart supacloud-image
 - 一定设置 `IMGPROXY_KEY` / `IMGPROXY_SALT`，不要把无签名服务直接暴露到公网。
 - 用 `IMGPROXY_ALLOWED_SOURCES` 限制源站，降低 SSRF 和盗刷风险。
 - 公网场景关闭 `IMGPROXY_ALLOW_PRIVATE_SOURCE_ADDRESSES`，除非源站在内网。
-- 结果缓存交给 CDN，服务本身不做内部缓存。
+- 可在 CDN 之外启用内部结果缓存（`IMGPROXY_INTERNAL_CACHE_MAX_BYTES`），并设置 `IMGPROXY_PROMETHEUS_ENABLED=true` 仅在内网暴露 `/metrics`。
 - 对大图设置 `IMGPROXY_MAX_SRC_RESOLUTION` 和 `IMGPROXY_MAX_SRC_FILE_SIZE`。
 
 ## 迁移示例
@@ -399,8 +399,8 @@ systemctl restart supacloud-image
 2. 将原来指向 imgproxy 的域名或路径转发到 `127.0.0.1:9010`。
 3. 保持签名算法和路径格式不变，现有 imgproxy 客户端通常无需改动。
 4. 用 `/info` 和签名 URL 做冒烟测试。
-5. 如果使用了 S3/GCS/Azure/Swift 原生源，改成预签名 URL，或保留 imgproxy 作为源适配层。
-6. 如果使用了 S3/GCS/Azure/Swift 原生源或 JXL/HEIC 编码，保留 imgproxy Pro 或增加源适配层；ONNX 能力可切换到 `supacloud-image-onnx` 并显式启用模型，视频、C2PA、PDF 单页缩略图可直接迁移。
+5. S3/GCS/Azure/Swift 原生源可直接迁移，需配置对应端点、凭据和 allowlist；也可继续使用预签名 URL。
+6. ONNX 能力可切换到 `supacloud-image-onnx` 并显式启用模型；HEIC 可直接使用，JXL 需部署 `cjxl`；数字相机 RAW 仍需预转换或保留 imgproxy。
 
 ### 常用 URL
 
@@ -496,7 +496,7 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
 以下能力当前不提供或仅提供近似实现，需要保留 imgproxy Pro 或在外围补齐：
 
 - 数字相机 RAW 输入；`preserve_hdr` 不支持复杂滤镜/裁剪/水印（显式 422）。
-- HDR 10-bit 保留当前支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出，几何/滤镜能力有限（复杂变换显式 422）；`cp:cmyk` 支持 JPEG 输出（内嵌 CMYK ICC，非 JPEG 显式 422）。
+- HDR 10-bit 保留当前支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出（保留 alpha 与元数据），几何/滤镜能力有限（复杂变换显式 422）；`cp:cmyk` 支持 JPEG 输出（GCR 数学分色 + 内嵌内置 `CMYK-to-XYZ.icc`，非完整 ICC CMM 设备链接转换；非 JPEG 显式 422）。
 - `autoquality:dssim` 使用自研多尺度 CIE L*a*b* SSIM/DSSIM 实现（公式 `1/SSIM - 1`，基于 Wang et al. 2004 论文的 clean-room 实现，不包含或派生自 AGPL `dssim`/`dssim-core` 代码；与上游实现及 imgproxy Pro 不保证数值等价）；`thumb_hash` 使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
 - ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用；仓库已覆盖小模型 ORT 端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
 

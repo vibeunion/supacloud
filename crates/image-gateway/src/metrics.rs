@@ -27,14 +27,12 @@ pub fn request_started() {
     }
 }
 
-pub fn request_finished(status: u16, duration: Duration, bytes_out: u64) {
+pub fn request_finished(status: u16, _duration: Duration, bytes_out: u64) {
     if let Ok(mut state) = state().lock() {
         state.inflight = (state.inflight - 1).max(0);
         state.requests_total = state.requests_total.saturating_add(1);
         *state.requests_by_status.entry(status).or_insert(0) += 1;
         state.bytes_out = state.bytes_out.saturating_add(bytes_out);
-        let nanos = duration.as_nanos().min(u64::MAX as u128) as u64;
-        state.image_process_nanos = state.image_process_nanos.saturating_add(nanos);
     }
 }
 
@@ -50,12 +48,11 @@ pub fn cache_miss() {
     }
 }
 
-pub fn image_processed(duration: Duration, output_bytes: u64) {
+pub fn image_processed(duration: Duration) {
     if let Ok(mut state) = state().lock() {
         state.image_process_count = state.image_process_count.saturating_add(1);
         let nanos = duration.as_nanos().min(u64::MAX as u128) as u64;
         state.image_process_nanos = state.image_process_nanos.saturating_add(nanos);
-        state.bytes_out = state.bytes_out.saturating_add(output_bytes);
     }
 }
 

@@ -706,6 +706,14 @@ fn parse_s3_source(url_str: &str) -> Result<(String, String), GatewayError> {
     if decoded_key.is_empty() {
         return Err(GatewayError::bad_request("S3 object key is empty"));
     }
+    if decoded_key
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(GatewayError::bad_request(
+            "S3 object key must not contain . or .. path segments",
+        ));
+    }
     Ok((bucket.to_string(), decoded_key.into_owned()))
 }
 
@@ -885,7 +893,7 @@ async fn fetch_s3_source(
         } else if err.is_timeout() {
             GatewayError::unprocessable("Timed out fetching S3 object")
         } else {
-            GatewayError::not_found(format!("Failed to fetch S3 object: {err}"))
+            GatewayError::not_found("Failed to fetch S3 object")
         }
     })?;
     if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
@@ -917,6 +925,14 @@ fn parse_object_source(url_str: &str, schemes: &[&str]) -> Result<(String, Strin
         .map_err(|_| GatewayError::bad_request("Invalid UTF-8 in object key"))?;
     if decoded_key.is_empty() {
         return Err(GatewayError::bad_request("Object key is empty"));
+    }
+    if decoded_key
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(GatewayError::bad_request(
+            "Object key must not contain . or .. path segments",
+        ));
     }
     Ok((bucket.to_string(), decoded_key.into_owned()))
 }
@@ -983,7 +999,7 @@ async fn fetch_flat_object_source(
         } else if err.is_timeout() {
             GatewayError::unprocessable("Timed out fetching object storage source")
         } else {
-            GatewayError::not_found(format!("Failed to fetch object storage source: {err}"))
+            GatewayError::not_found("Failed to fetch object storage source")
         }
     })?;
     if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
@@ -1125,16 +1141,7 @@ async fn fetch_azure_source(
         let date = rfc1123_now();
         let version = "2021-12-02";
         let canonical_headers = format!("x-ms-date:{date}\nx-ms-version:{version}\n");
-        let canonical_resource = format!(
-            "/{}/{}{}",
-            config.azure_account.trim(),
-            container_encoded,
-            if encoded_key.is_empty() {
-                String::new()
-            } else {
-                format!("/{encoded_key}")
-            }
-        );
+        let canonical_resource = format!("/{}/{}/{}", config.azure_account.trim(), container, key);
         let string_to_sign =
             format!("GET\n\n\n\n\n\n\n\n\n\n\n\n{canonical_headers}{canonical_resource}");
         let key_bytes = base64::engine::general_purpose::STANDARD
@@ -1158,7 +1165,7 @@ async fn fetch_azure_source(
         } else if err.is_timeout() {
             GatewayError::unprocessable("Timed out fetching Azure blob")
         } else {
-            GatewayError::not_found(format!("Failed to fetch Azure blob: {err}"))
+            GatewayError::not_found("Failed to fetch Azure blob")
         }
     })?;
     if response.status().as_u16() == 404 || response.status().as_u16() == 410 {

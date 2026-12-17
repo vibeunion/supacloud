@@ -42,7 +42,7 @@ impl ResultCache {
                 tick: 0,
             }),
             max_bytes,
-            max_entry_bytes,
+            max_entry_bytes: max_entry_bytes.min(max_bytes),
             ttl: Duration::from_secs(ttl_secs.max(1)),
         }
     }
@@ -86,7 +86,11 @@ impl ResultCache {
         vary_accept: bool,
         tags: Vec<String>,
     ) {
-        if !self.enabled() || bytes.is_empty() || bytes.len() > self.max_entry_bytes {
+        if !self.enabled()
+            || bytes.is_empty()
+            || bytes.len() > self.max_entry_bytes
+            || bytes.len() > self.max_bytes
+        {
             return;
         }
         let Ok(mut inner) = self.inner.lock() else {

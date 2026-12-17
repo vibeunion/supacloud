@@ -1400,7 +1400,7 @@ async fn process_raster_payload(
         match res {
             Ok((processed, vary_accept)) => {
                 let bytes = Bytes::from(processed.bytes);
-                metrics::image_processed(process_started.elapsed(), bytes.len() as u64);
+                metrics::image_processed(process_started.elapsed());
                 if cache_lookup {
                     if let Some(key) = cache_key {
                         state.cache.insert(
