@@ -22,6 +22,8 @@ export const STANDARD_GOVERNANCE_ERRORS = [
   { tag: "FEATURE_ENTITY_RESULT_MISMATCH", status: 409, code: "FEATURE_ENTITY_RESULT_MISMATCH" },
   { tag: "FEATURE_OPERATION_RESULT_MISMATCH", status: 409, code: "FEATURE_OPERATION_RESULT_MISMATCH" },
   { tag: "COMMAND_RECEIPT_INVALID", status: 409, code: "COMMAND_RECEIPT_INVALID" },
+  { tag: "PAYLOAD_TOO_LARGE", status: 413, code: "PAYLOAD_TOO_LARGE" },
+  { tag: "UNSUPPORTED_MEDIA_TYPE", status: 415, code: "UNSUPPORTED_MEDIA_TYPE" },
   { tag: "COMMAND_OUTCOME_UNKNOWN", status: 503, code: "COMMAND_OUTCOME_UNKNOWN", outcomeUnknown: true },
   { tag: "COMMAND_UNAVAILABLE", status: 503, code: "COMMAND_UNAVAILABLE" },
   { tag: "FEATURE_ADAPTER_UNAVAILABLE", status: 503, code: "FEATURE_ADAPTER_UNAVAILABLE" },
@@ -39,6 +41,37 @@ const STANDARD_ERROR_TAGS: ReadonlySet<string> = new Set(
 
 function isStandardGovernanceTag(value: unknown): value is StandardGovernanceErrorTag {
   return typeof value === "string" && STANDARD_ERROR_TAGS.has(value);
+}
+
+function parseHttpStatus(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599) {
+    return value;
+  }
+  if (typeof value === "string" && /^\d{3}$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return null;
+}
+
+function mapHttpStatusToGovernanceTag(httpStatus: number): StandardGovernanceErrorTag | null {
+  switch (httpStatus) {
+    case 400:
+      return "COMMAND_INPUT_INVALID";
+    case 401:
+      return "AUTHENTICATION_REQUIRED";
+    case 403:
+      return "PERMISSION_DENIED";
+    case 404:
+      return "FEATURE_NOT_FOUND";
+    case 409:
+      return "VERSION_CONFLICT";
+    case 413:
+      return "PAYLOAD_TOO_LARGE";
+    case 415:
+      return "UNSUPPORTED_MEDIA_TYPE";
+    default:
+      return null;
+  }
 }
 
 /**
@@ -65,6 +98,19 @@ export function mapGovernanceError(error: unknown): StandardGovernanceError {
     if (isStandardGovernanceTag(tag)) return { _tag: tag };
     const code = "code" in error ? error.code : undefined;
     if (isStandardGovernanceTag(code)) return { _tag: code };
+    if (code === "UPLOAD_TOO_LARGE" || code === "EntityTooLarge") {
+      return { _tag: "PAYLOAD_TOO_LARGE" };
+    }
+    const parsedStatusCode = parseHttpStatus("statusCode" in error ? error.statusCode : undefined);
+    const parsedStatus = parseHttpStatus("status" in error ? error.status : undefined);
+    const effectiveStatus =
+      (parsedStatusCode !== null && parsedStatusCode !== 400 ? parsedStatusCode : null)
+      ?? parsedStatus
+      ?? parsedStatusCode;
+    if (effectiveStatus !== null) {
+      const mapped = mapHttpStatusToGovernanceTag(effectiveStatus);
+      if (mapped !== null) return { _tag: mapped };
+    }
   }
   return { _tag: "COMMAND_UNAVAILABLE" };
 }

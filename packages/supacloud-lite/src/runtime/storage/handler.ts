@@ -171,8 +171,8 @@ interface TusUpload {
 }
 
 const TUS_VERSION = '1.0.0'
-const DEFAULT_FILE_SIZE_LIMIT = 500 * 1024 * 1024
-const MULTIPART_OVERHEAD_LIMIT = 1024 * 1024
+const DEFAULT_FILE_SIZE_LIMIT = 1024 * 1024 * 1024
+const MULTIPART_OVERHEAD_LIMIT = 2 * 1024 * 1024
 const MAX_CONCURRENT_TUS_UPLOADS = 4
 const MAX_COMPLETED_TUS_UPLOADS = 64
 const COMPLETED_TUS_RETENTION_MS = 60 * 60 * 1000
@@ -1481,14 +1481,36 @@ class StorageObjectMissingError extends Error {}
 
 function parseSizeLimit(v: number | string | null | undefined): number | null {
   if (v === null || v === undefined || v === '') return null
-  if (typeof v === 'number') return v
-  const m = v.match(/^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)?$/i)
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v <= 0 || v > Number.MAX_SAFE_INTEGER) {
+      throw new StorageValidationError(`invalid file_size_limit: ${v}`)
+    }
+    return Math.floor(v)
+  }
+  const m = v.trim().match(/^(\d+(?:\.\d+)?)\s*(b|bytes?|kb|kib|mb|mib|gb|gib|tb|tib)?$/i)
   // a provided-but-unparseable limit must be rejected, not silently treated as
   // unlimited (which would disable the cap on a typo like "10 megabytes")
   if (!m) throw new StorageValidationError(`invalid file_size_limit: ${v}`)
-  const mult = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 }[(m[2] ?? 'b').toLowerCase()]
-  if (mult === undefined) throw new StorageValidationError(`invalid file_size_limit: ${v}`)
-  return Math.floor(parseFloat(m[1]) * mult)
+  const mult: Record<string, number> = {
+    b: 1,
+    byte: 1,
+    bytes: 1,
+    kb: 1024,
+    kib: 1024,
+    mb: 1024 ** 2,
+    mib: 1024 ** 2,
+    gb: 1024 ** 3,
+    gib: 1024 ** 3,
+    tb: 1024 ** 4,
+    tib: 1024 ** 4,
+  }
+  const factor = mult[(m[2] ?? 'b').toLowerCase()]
+  if (factor === undefined) throw new StorageValidationError(`invalid file_size_limit: ${v}`)
+  const bytes = Math.floor(parseFloat(m[1]) * factor)
+  if (!Number.isFinite(bytes) || bytes <= 0 || bytes > Number.MAX_SAFE_INTEGER) {
+    throw new StorageValidationError(`invalid file_size_limit: ${v}`)
+  }
+  return bytes
 }
 
 function objectMetadata(size: number, contentType: string, cacheControl: string, contentEncoding?: string): Record<string, unknown> {

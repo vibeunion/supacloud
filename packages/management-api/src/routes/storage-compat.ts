@@ -98,20 +98,27 @@ import {
     type SignedUrlScope,
 } from "./storage-compat.helpers";
 import { requireProjectOrAdminAuth } from "../middleware/auth";
+import {
+    type EffectiveObjectUploadLimit,
+    getOneShotPlatformMaxBytes,
+    getProjectCustomStorageLimitBytes,
+    getTusMaxChunkBytes,
+    getTusPlatformMaxBytes,
+    resolveEffectiveObjectUploadLimitBytes,
+} from "../services/storage-upload-limits";
 
-const DEFAULT_TUS_MAX_SIZE_BYTES = 500 * 1024 * 1024;
-const DEFAULT_STORAGE_UPLOAD_MAX_BYTES = 500 * 1024 * 1024;
-const configuredStorageUploadMax = Number(process.env.STORAGE_UPLOAD_MAX_BYTES);
-const STORAGE_UPLOAD_MAX_BYTES = Math.min(
-    config.maxRequestBodySize,
-    Number.isSafeInteger(configuredStorageUploadMax) && configuredStorageUploadMax > 0
-        ? configuredStorageUploadMax
-        : DEFAULT_STORAGE_UPLOAD_MAX_BYTES,
-);
-const TUS_MAX_SIZE = Number(process.env.TUS_MAX_SIZE || DEFAULT_TUS_MAX_SIZE_BYTES);
-const TUS_MAX_CHUNK_SIZE = Number(process.env.TUS_MAX_CHUNK_SIZE || Math.min(TUS_MAX_SIZE, 16 * 1024 * 1024));
 const STORAGE_BATCH_CONCURRENCY = Math.max(1, Number(process.env.STORAGE_BATCH_CONCURRENCY || 12));
 const MAX_TRANSFORM_SOURCE_BYTES = resolveImageTransformMaxBytes();
+
+function uploadLimitRejectionMessage(limit: EffectiveObjectUploadLimit): string {
+    if (
+        (limit.bucketMaxBytes !== null && limit.bucketMaxBytes <= limit.effectiveMaxBytes) ||
+        (limit.projectMaxBytes !== null && limit.projectMaxBytes <= limit.effectiveMaxBytes)
+    ) {
+        return "The object exceeded the maximum allowed size";
+    }
+    return `Upload is limited to ${limit.effectiveMaxBytes} bytes`;
+}
 
 function isBucketNotEmpty(error: unknown): error is Error {
     return error instanceof Error && error.message === "Bucket is not empty";
@@ -640,13 +647,25 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         return await StorageService.getStatus();
     })
 
-    // GET /constraints â Storage upload size and protocol constraints
-    .get('/constraints', { detail: { tags: ["storage"], summary: "Get storage upload size and protocol constraints" } }, async () => {
+    // GET /constraints — Storage upload size and protocol constraints
+    .get('/constraints', { detail: { tags: ["storage"], summary: "Get storage upload size and protocol constraints" } }, async ({ headers }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const projectMaxBytes = ref ? await getProjectCustomStorageLimitBytes(ref) : null;
+        const platformOneShotMax = getOneShotPlatformMaxBytes();
+        const platformTusMax = getTusPlatformMaxBytes();
+        const effectiveOneShotMax = projectMaxBytes !== null
+            ? Math.min(platformOneShotMax, projectMaxBytes)
+            : platformOneShotMax;
+        const effectiveTusMax = projectMaxBytes !== null
+            ? Math.min(platformTusMax, projectMaxBytes)
+            : platformTusMax;
         return {
-            max_upload_size_bytes: STORAGE_UPLOAD_MAX_BYTES,
-            max_upload_size_mb: Math.floor(STORAGE_UPLOAD_MAX_BYTES / (1024 * 1024)),
-            tus_max_size_bytes: TUS_MAX_SIZE,
-            tus_chunk_max_size_bytes: TUS_MAX_CHUNK_SIZE,
+            max_upload_size_bytes: effectiveOneShotMax,
+            max_upload_size_mb: Math.floor(effectiveOneShotMax / (1024 * 1024)),
+            tus_max_size_bytes: effectiveTusMax,
+            tus_chunk_max_size_bytes: Math.min(effectiveTusMax, getTusMaxChunkBytes()),
+            platform_max_upload_size_bytes: Math.max(platformOneShotMax, platformTusMax),
+            project_file_size_limit_bytes: projectMaxBytes,
             streaming_upload_supported: true,
         };
     })
@@ -998,28 +1017,36 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
     // ════════════════════════════════════════════════════════
 
     .post('/object/:bucket/*', { parse: 'none', detail: { tags: ["storage"], summary: "Upload a file" } },
-    async ({ params, headers, request, set }) => {
+    async ({ params, headers, request }) => {
         const ref = await getProjectRef(headers as Record<string, string | undefined>);
         const filePath = params['*'];
         if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
 
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket) return status(404, { statusCode: "404", error: 'Not Found', message: 'Bucket not found' });
+        const effectiveLimit = await resolveEffectiveObjectUploadLimitBytes({
+            ref,
+            bucketLimit: bucket.file_size_limit,
+            protocol: "oneshot",
+        });
+
         try {
             const contentType = headers['content-type'];
-            const { fileData, fileMimeType, size, customMetadata } = await readUploadBody(request, contentType, headers["content-length"], STORAGE_UPLOAD_MAX_BYTES);
+            const { fileData, fileMimeType, size, customMetadata } = await readUploadBody(request, contentType, headers["content-length"], effectiveLimit.effectiveMaxBytes);
             const headerMetadata = getUploadMetadata(headers as Record<string, string | undefined>);
             const userMetadata: Record<string, unknown> = { ...headerMetadata, ...(customMetadata || {}) };
             const contentEncoding = headers['content-encoding']?.trim() || (customMetadata?.contentEncoding as string | undefined);
             if (contentEncoding) userMetadata.contentEncoding = contentEncoding;
             const upsert = headers['x-upsert'] === 'true';
-
-            // Validate bucket constraints (file size limit, allowed mime types)
             const auth = headers['authorization'];
-            const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
-            if (!bucket) return status(404, { statusCode: "404", error: 'Not Found', message: 'Bucket not found' });
 
-            // Check file size limit
-            if (bucket.file_size_limit && size > Number(bucket.file_size_limit)) {
-                return status(413, { statusCode: "413", error: 'Payload too large', message: 'The object exceeded the maximum allowed size', max_bytes: Number(bucket.file_size_limit) });
+            if (size > effectiveLimit.effectiveMaxBytes) {
+                return status(413, {
+                    statusCode: "413",
+                    error: 'Payload too large',
+                    message: uploadLimitRejectionMessage(effectiveLimit),
+                    max_bytes: effectiveLimit.effectiveMaxBytes,
+                });
             }
             const capacity = await storageCapacityRejection({ ref, bucket: params.bucket, objectName: filePath, additionalBytes: size });
             if (capacity) return status(capacity.status, capacity.body);
@@ -1072,7 +1099,12 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             };
         } catch (err: unknown) {
             if (err instanceof Error && err.message === "UPLOAD_TOO_LARGE") {
-                return status(413, { statusCode: "413", error: 'Payload too large', message: `Upload is limited to ${STORAGE_UPLOAD_MAX_BYTES} bytes`, max_bytes: STORAGE_UPLOAD_MAX_BYTES });
+                return status(413, {
+                    statusCode: "413",
+                    error: 'Payload too large',
+                    message: uploadLimitRejectionMessage(effectiveLimit),
+                    max_bytes: effectiveLimit.effectiveMaxBytes,
+                });
             }
             logger.error('SDK upload error:', { error: err instanceof Error ? err.message : String(err) });
             return status(500, { statusCode: "500", error: 'Internal', message: 'Upload failed' });
@@ -1086,10 +1118,37 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const filePath = params['*'];
         if (!filePath) return status(400, { statusCode: "400", error: 'Bad Request', message: 'Missing file path' });
 
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket) return status(404, { statusCode: "404", error: 'Not Found', message: 'Bucket not found' });
+        const effectiveLimit = await resolveEffectiveObjectUploadLimitBytes({
+            ref,
+            bucketLimit: bucket.file_size_limit,
+            protocol: "oneshot",
+        });
+
         try {
-            const { fileData, fileMimeType, size, customMetadata } = await readUploadBody(request, headers['content-type'], headers["content-length"], STORAGE_UPLOAD_MAX_BYTES);
+            const contentType = headers['content-type'];
+            const { fileData, fileMimeType, size, customMetadata } = await readUploadBody(request, contentType, headers["content-length"], effectiveLimit.effectiveMaxBytes);
+            if (size > effectiveLimit.effectiveMaxBytes) {
+                return status(413, {
+                    statusCode: "413",
+                    error: 'Payload too large',
+                    message: uploadLimitRejectionMessage(effectiveLimit),
+                    max_bytes: effectiveLimit.effectiveMaxBytes,
+                });
+            }
             const capacity = await storageCapacityRejection({ ref, bucket: params.bucket, objectName: filePath, additionalBytes: size });
             if (capacity) return status(capacity.status, capacity.body);
+
+            const allowedMimes = bucket.allowed_mime_types as string[] | null;
+            if (allowedMimes && Array.isArray(allowedMimes) && allowedMimes.length > 0) {
+                const uploadMime = contentType?.split(';')[0]?.trim() || fileMimeType;
+                const effectiveMime = isMultipartContentType(contentType) ? fileMimeType : uploadMime;
+                if (!isMimeAllowed(allowedMimes, effectiveMime)) {
+                    return status(415, { statusCode: "415", error: 'Unsupported Media Type', message: `mime type ${effectiveMime} is not supported` });
+                }
+            }
+
             const headerMetadata = getUploadMetadata(headers as Record<string, string | undefined>);
             const userMetadata: Record<string, unknown> = { ...headerMetadata, ...(customMetadata || {}) };
             const contentEncoding = headers['content-encoding']?.trim() || (customMetadata?.contentEncoding as string | undefined);
@@ -1124,7 +1183,12 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             };
         } catch (err: unknown) {
             if (err instanceof Error && err.message === "UPLOAD_TOO_LARGE") {
-                return status(413, { statusCode: "413", error: 'Payload too large', message: `Upload is limited to ${STORAGE_UPLOAD_MAX_BYTES} bytes`, max_bytes: STORAGE_UPLOAD_MAX_BYTES });
+                return status(413, {
+                    statusCode: "413",
+                    error: 'Payload too large',
+                    message: uploadLimitRejectionMessage(effectiveLimit),
+                    max_bytes: effectiveLimit.effectiveMaxBytes,
+                });
             }
             return status(500, { statusCode: "500", error: 'Internal', message: 'Upsert failed' });
         }
@@ -1629,8 +1693,36 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             return status(401, { statusCode: "401", error: 'Unauthorized', message: 'Invalid or expired signed URL' });
         }
 
+        const bucket = await StorageRLS.getLogicalBucket(ref, params.bucket, undefined, true);
+        if (!bucket) return status(404, { statusCode: "404", error: 'Not Found', message: 'Bucket not found' });
+        const effectiveLimit = await resolveEffectiveObjectUploadLimitBytes({
+            ref,
+            bucketLimit: bucket.file_size_limit,
+            protocol: "oneshot",
+        });
+
         try {
-            const { fileData, fileMimeType, size, customMetadata } = await readUploadBody(request, headers['content-type'], headers["content-length"], STORAGE_UPLOAD_MAX_BYTES);
+            const contentType = headers['content-type'];
+            const { fileData, fileMimeType, size, customMetadata } = await readUploadBody(request, contentType, headers["content-length"], effectiveLimit.effectiveMaxBytes);
+            if (size > effectiveLimit.effectiveMaxBytes) {
+                return status(413, {
+                    statusCode: "413",
+                    error: 'Payload too large',
+                    message: uploadLimitRejectionMessage(effectiveLimit),
+                    max_bytes: effectiveLimit.effectiveMaxBytes,
+                });
+            }
+            const capacity = await storageCapacityRejection({ ref, bucket: params.bucket, objectName: filePath, additionalBytes: size });
+            if (capacity) return status(capacity.status, capacity.body);
+
+            const allowedMimes = bucket.allowed_mime_types as string[] | null;
+            if (allowedMimes && Array.isArray(allowedMimes) && allowedMimes.length > 0) {
+                const uploadMime = contentType?.split(';')[0]?.trim() || fileMimeType;
+                const effectiveMime = isMultipartContentType(contentType) ? fileMimeType : uploadMime;
+                if (!isMimeAllowed(allowedMimes, effectiveMime)) {
+                    return status(415, { statusCode: "415", error: 'Unsupported Media Type', message: `mime type ${effectiveMime} is not supported` });
+                }
+            }
 
             // Bypass external headers — token already validates authorization
             const headerMetadata = getUploadMetadata(headers as Record<string, string | undefined>);
@@ -1669,10 +1761,25 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
                 });
             }
 
+            void storagePostprocessService.onObjectUploaded(ref, {
+                bucket: params.bucket,
+                objectPath: filePath,
+                declaredMime: fileMimeType,
+                sizeBytes: size,
+            });
+
             return {
                 Key: `${params.bucket}/${filePath}`,
             };
         } catch (err: unknown) {
+            if (err instanceof Error && err.message === "UPLOAD_TOO_LARGE") {
+                return status(413, {
+                    statusCode: "413",
+                    error: 'Payload too large',
+                    message: uploadLimitRejectionMessage(effectiveLimit),
+                    max_bytes: effectiveLimit.effectiveMaxBytes,
+                });
+            }
             return status(500, { statusCode: "500", error: 'Internal', message: err instanceof Error ? err.message : String(err) });
         }
     })
@@ -2859,11 +2966,17 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
     // OPTIONS /upload/resumable — TUS capabilities discovery
     .options('/upload/resumable', {
         detail: { tags: ["storage"], summary: "TUS capabilities discovery" },
-    }, ({ set }) => {
+    }, async ({ headers, set }) => {
+        const ref = await getProjectRef(headers as Record<string, string | undefined>);
+        const projectMaxBytes = ref ? await getProjectCustomStorageLimitBytes(ref) : null;
+        const platformTusMax = getTusPlatformMaxBytes();
+        const effectiveTusMax = projectMaxBytes !== null
+            ? Math.min(platformTusMax, projectMaxBytes)
+            : platformTusMax;
         set.headers['Tus-Resumable'] = '1.0.0';
         set.headers['Tus-Version'] = '1.0.0';
         set.headers['Tus-Extension'] = 'creation,termination';
-        set.headers['Tus-Max-Size'] = String(TUS_MAX_SIZE);
+        set.headers['Tus-Max-Size'] = String(effectiveTusMax);
         return '';
     })
 
@@ -2879,8 +2992,14 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
             return status(400, { statusCode: "400", error: 'Bad Request', message: 'Upload-Length must be greater than 0' });
         }
 
-        if (uploadLength > TUS_MAX_SIZE) {
-            return status(413, { statusCode: "413", error: 'Payload too large', message: `TUS uploads are limited to ${TUS_MAX_SIZE / (1024 * 1024)}MB. Use standard upload for larger files.`, max_bytes: TUS_MAX_SIZE });
+        const platformTusMax = getTusPlatformMaxBytes();
+        if (uploadLength > platformTusMax) {
+            return status(413, {
+                statusCode: "413",
+                error: 'Payload too large',
+                message: `TUS uploads are limited to ${Math.floor(platformTusMax / (1024 * 1024))}MB.`,
+                max_bytes: platformTusMax,
+            });
         }
         const metadataHeader = headers['upload-metadata'] || '';
 
@@ -2899,8 +3018,18 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         const logicalBucket = await StorageRLS.getLogicalBucket(ref, bucket, undefined, true);
         if (!logicalBucket) return status(404, { statusCode: "404", error: 'Not Found', message: 'Bucket not found' });
 
-        if (logicalBucket.file_size_limit && uploadLength > Number(logicalBucket.file_size_limit)) {
-            return status(413, { statusCode: "413", error: 'Payload too large', message: 'The object exceeded the maximum allowed size', max_bytes: Number(logicalBucket.file_size_limit) });
+        const effectiveLimit = await resolveEffectiveObjectUploadLimitBytes({
+            ref,
+            bucketLimit: logicalBucket.file_size_limit,
+            protocol: "tus",
+        });
+        if (uploadLength > effectiveLimit.effectiveMaxBytes) {
+            return status(413, {
+                statusCode: "413",
+                error: 'Payload too large',
+                message: uploadLimitRejectionMessage(effectiveLimit),
+                max_bytes: effectiveLimit.effectiveMaxBytes,
+            });
         }
         const capacity = await storageCapacityRejection({ ref, bucket, objectName, additionalBytes: uploadLength });
         if (capacity) return status(capacity.status, capacity.body);
@@ -2990,12 +3119,19 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
         }
         if (upload.state === 'complete') return status(409, { message: 'Upload already completed' });
         if (upload.offset >= upload.totalSize) return status(410, { message: 'Upload completion could not be verified' });
-        if (upload.totalSize > TUS_MAX_SIZE) return status(413, { message: 'Upload exceeded the total size limit' });
+        const projectMaxBytes = await getProjectCustomStorageLimitBytes(ref);
+        const tusMaxSize = projectMaxBytes !== null
+            ? Math.min(getTusPlatformMaxBytes(), projectMaxBytes)
+            : getTusPlatformMaxBytes();
+        if (upload.totalSize > tusMaxSize) {
+            return status(413, { statusCode: "413", error: 'Payload too large', message: 'Upload exceeded the total size limit', max_bytes: tusMaxSize });
+        }
         if (!request.body) return status(400, { message: 'Missing upload chunk body' });
 
+        const tusMaxChunkSize = getTusMaxChunkBytes();
         const chunkLength = parseContentLength(headers['content-length']);
-        if (chunkLength !== null && chunkLength > TUS_MAX_CHUNK_SIZE) {
-            return status(413, { statusCode: "413", error: 'Payload too large', message: `TUS chunks are limited to ${TUS_MAX_CHUNK_SIZE} bytes`, max_bytes: TUS_MAX_CHUNK_SIZE });
+        if (chunkLength !== null && chunkLength > tusMaxChunkSize) {
+            return status(413, { statusCode: "413", error: 'Payload too large', message: `TUS chunks are limited to ${tusMaxChunkSize} bytes`, max_bytes: tusMaxChunkSize });
         }
 
         const clientOffset = Number(headers['upload-offset'] || 0);
@@ -3005,7 +3141,7 @@ export const storageCompatRoutes = new Elysia({ prefix: "" })
 
         let chunk;
         try {
-            chunk = await TusStore.appendChunk(params.uploadId, clientOffset, request.body, TUS_MAX_CHUNK_SIZE, chunkLength);
+            chunk = await TusStore.appendChunk(params.uploadId, clientOffset, request.body, tusMaxChunkSize, chunkLength);
         } catch (error) {
             if (error instanceof TusChunkError) return status(error.status, { message: error.message });
             throw error;
