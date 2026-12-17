@@ -1,18 +1,21 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::header::{
     ACCEPT, ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
     ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL,
-    CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ORIGIN, VARY,
+    CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, ETAG, ORIGIN, VARY,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
+use crate::cache::ResultCache;
 use crate::config::ImgproxyConfig;
 use crate::engine::{default_output_format, process_image, MAX_IMAGE_PIXELS, MAX_PAYLOAD_BYTES};
 use crate::error::{engine_headers, GatewayError, ENGINE_NAME};
@@ -28,6 +31,7 @@ use crate::media::{
     detect_media_kind, inspect_pdf, inspect_video, render_pdf_page, render_video_animation,
     render_video_frame_with_keyframes, render_video_tile, MediaKind,
 };
+use crate::metrics;
 use crate::types::{ImgproxyRequest, ProcessedImage, ResizeType, TargetFormat, TransformOptions};
 
 const ENCODE_URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -46,16 +50,23 @@ pub struct GatewayState {
     pub config: ImgproxyConfig,
     pub http_client: reqwest::Client,
     pub media_semaphore: Arc<Semaphore>,
+    pub cache: Arc<ResultCache>,
 }
 
 impl GatewayState {
     pub fn from_config(config: ImgproxyConfig) -> Result<Self, GatewayError> {
         let http_client = crate::imgproxy::source::build_http_client(&config)?;
         let media_semaphore = Arc::new(Semaphore::new(config.media_max_concurrency.max(1)));
+        let cache = Arc::new(ResultCache::new(
+            config.internal_cache_max_bytes,
+            config.internal_cache_max_entry_bytes,
+            config.internal_cache_ttl_secs,
+        ));
         Ok(Self {
             config,
             http_client,
             media_semaphore,
+            cache,
         })
     }
 }
@@ -461,7 +472,111 @@ async fn fallback_or_error_response(
     err.with_cors(cors).into_response()
 }
 
+fn canonical_accept(req_headers: &HeaderMap) -> String {
+    req_headers
+        .get(ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn request_cache_key(path: &str, req_headers: &HeaderMap) -> String {
+    format!("{path}|accept:{}", canonical_accept(req_headers))
+}
+
+fn apply_cache_tag_headers(headers: &mut HeaderMap, tags: &[String], config: &ImgproxyConfig) {
+    if tags.is_empty() || config.cache_tags_format == "none" {
+        return;
+    }
+    let joined = tags.join(",");
+    let Ok(value) = HeaderValue::from_str(&joined) else {
+        return;
+    };
+    if matches!(config.cache_tags_format.as_str(), "all" | "cloudfront") {
+        headers.insert(
+            HeaderName::from_static("x-amz-meta-cache-tag"),
+            value.clone(),
+        );
+    }
+    if matches!(config.cache_tags_format.as_str(), "all" | "cloudflare") {
+        headers.insert(HeaderName::from_static("cache-tag"), value);
+    }
+}
+
+fn etag_value(bytes: &[u8]) -> HeaderValue {
+    let digest = Sha256::digest(bytes);
+    let value = format!("\"{}\"", hex::encode(digest));
+    HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("\"\""))
+}
+
+fn if_none_match_matches(req_headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let Some(etag_str) = etag.to_str().ok() else {
+        return false;
+    };
+    req_headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|candidate| candidate.trim() == etag_str || candidate.trim() == "*")
+        })
+}
+
+fn finalize_image_response(
+    method: &Method,
+    status: StatusCode,
+    mut headers: HeaderMap,
+    bytes: Bytes,
+    req_headers: &HeaderMap,
+) -> Response {
+    let etag = etag_value(&bytes);
+    headers.insert(ETAG, etag.clone());
+    if if_none_match_matches(req_headers, &etag) {
+        headers.remove(CONTENT_LENGTH);
+        return (StatusCode::NOT_MODIFIED, headers, Body::empty()).into_response();
+    }
+    if let Ok(len) = HeaderValue::from_str(&bytes.len().to_string()) {
+        headers.insert(CONTENT_LENGTH, len);
+    }
+    if *method == Method::HEAD {
+        (status, headers, Body::empty()).into_response()
+    } else {
+        (status, headers, Body::from(bytes)).into_response()
+    }
+}
+
 pub async fn handle_imgproxy_request(
+    state: Arc<GatewayState>,
+    method: Method,
+    uri: Uri,
+    req_headers: HeaderMap,
+) -> Response {
+    metrics::request_started();
+    let started = Instant::now();
+    let response = handle_imgproxy_request_inner(state, method, uri, req_headers).await;
+    let bytes_out = response
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    metrics::request_finished(response.status().as_u16(), started.elapsed(), bytes_out);
+    response
+}
+
+async fn handle_imgproxy_request_inner(
     state: Arc<GatewayState>,
     method: Method,
     uri: Uri,
@@ -502,7 +617,7 @@ pub async fn handle_imgproxy_request(
             .into_response();
     }
 
-    let req = if parsed.info {
+    let mut req = if parsed.info {
         let mut r = create_info_request(parsed.source.clone(), &state.config);
         match parse_info_options(&parsed.options, &state.config) {
             Ok(info_opts) => {
@@ -544,6 +659,8 @@ pub async fn handle_imgproxy_request(
             Err(err) => return err.with_cors(cors).into_response(),
         }
     };
+
+    req.cache_key = Some(request_cache_key(uri.path(), &req_headers));
 
     let effective_max_size = if req.max_src_file_size > 0 {
         req.max_src_file_size
@@ -1061,6 +1178,31 @@ async fn process_raster_payload(
     effective_max_size: usize,
 ) -> Response {
     let fallback_url = req.fallback_image_url.clone();
+    let cache_key = req.cache_key.clone();
+    let cache_lookup = state.cache.enabled() && !req.bypass_cache;
+    if cache_lookup {
+        if let Some(key) = cache_key.as_deref() {
+            if let Some(cached) = state.cache.get(key) {
+                metrics::cache_hit();
+                let mut headers = build_success_headers(
+                    &req,
+                    &state.config,
+                    &req_headers,
+                    &cached.content_type,
+                    cached.vary_accept,
+                );
+                apply_cache_tag_headers(&mut headers, &cached.tags, &state.config);
+                return finalize_image_response(
+                    &method,
+                    StatusCode::OK,
+                    headers,
+                    cached.bytes,
+                    &req_headers,
+                );
+            }
+            metrics::cache_miss();
+        }
+    }
 
     let mut all_requests: Vec<ImgproxyRequest> = Vec::new();
     all_requests.push(req.clone());
@@ -1105,6 +1247,7 @@ async fn process_raster_payload(
     };
 
     let last_idx = all_requests.len().saturating_sub(1);
+    let process_started = Instant::now();
     let mut current_bytes = input_bytes;
     for (idx, pipeline) in all_requests.iter().enumerate() {
         let watermark_bytes = if let Some(ref wm_url) = pipeline.watermark_url {
@@ -1256,14 +1399,34 @@ async fn process_raster_payload(
 
         match res {
             Ok((processed, vary_accept)) => {
-                let headers = build_success_headers(
+                let bytes = Bytes::from(processed.bytes);
+                metrics::image_processed(process_started.elapsed(), bytes.len() as u64);
+                if cache_lookup {
+                    if let Some(key) = cache_key {
+                        state.cache.insert(
+                            key,
+                            bytes.clone(),
+                            processed.content_type.to_string(),
+                            vary_accept,
+                            req.cache_tags.clone(),
+                        );
+                    }
+                }
+                let mut headers = build_success_headers(
                     &req,
                     &state.config,
                     &req_headers,
                     processed.content_type,
                     vary_accept,
                 );
-                return finalize_bytes_response(&method, StatusCode::OK, headers, processed.bytes);
+                apply_cache_tag_headers(&mut headers, &req.cache_tags, &state.config);
+                return finalize_image_response(
+                    &method,
+                    StatusCode::OK,
+                    headers,
+                    bytes,
+                    &req_headers,
+                );
             }
             Err(err) => {
                 return fallback_or_error_response(

@@ -701,4 +701,7 @@ pub struct ImgproxyRequest {
     pub video_thumbnail_animation: Option<VideoThumbnailAnimationOptions>,
     pub page: u32,
     pub pdf_dpi: u32,
+    pub bypass_cache: bool,
+    pub cache_tags: Vec<String>,
+    pub cache_key: Option<String>,
 }

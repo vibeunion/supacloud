@@ -432,6 +432,9 @@ fn parse_processing_segments(
         video_thumbnail_animation: None,
         page: 0,
         pdf_dpi: 150,
+        bypass_cache: false,
+        cache_tags: Vec::new(),
+        cache_key: None,
     };
 
     for segment in segments {
@@ -1059,7 +1062,22 @@ fn parse_processing_segments(
             "cachebuster" | "cb" => {
                 request.cachebuster = arg_str(&args, 0).map(str::to_string);
             }
-            "bypass_cache" | "bc" | "cache_tags" | "ct" => {}
+            "bypass_cache" | "bc" => {
+                let bypass = bool_val(arg_str(&args, 0), false);
+                if bypass && !config.allow_bypass_cache {
+                    return Err(GatewayError::unprocessable(
+                        "bypass_cache requires IMGPROXY_ALLOW_BYPASS_CACHE=true",
+                    ));
+                }
+                request.bypass_cache = bypass;
+            }
+            "cache_tags" | "ct" => {
+                request.cache_tags = args
+                    .iter()
+                    .filter(|tag| !tag.is_empty())
+                    .map(|tag| (*tag).to_string())
+                    .collect();
+            }
             "c2pa" => {
                 transform.keep_c2pa = bool_val(arg_str(&args, 0), true);
             }
@@ -1259,6 +1277,9 @@ pub fn create_info_request(source: SourceRef, config: &ImgproxyConfig) -> Imgpro
         video_thumbnail_animation: None,
         page: 0,
         pdf_dpi: 150,
+        bypass_cache: false,
+        cache_tags: Vec::new(),
+        cache_key: None,
     }
 }
 

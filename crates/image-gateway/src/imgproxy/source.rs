@@ -3,14 +3,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aes::{Aes128, Aes192, Aes256};
 use axum::body::Bytes;
+use axum::http::HeaderMap;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use futures_util::{Stream, StreamExt};
+use hmac::{Hmac, Mac};
 use md5::{Digest as Md5Digest, Md5};
 use percent_encoding::percent_decode_str;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -672,6 +674,235 @@ pub fn verify_hashsum(bytes: &[u8], hashsum: &Hashsum) -> Result<(), GatewayErro
     Ok(())
 }
 
+fn s3_uri_encode(input: &str, encode_slash: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let allowed = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'~')
+            || (!encode_slash && *byte == b'/');
+        if allowed {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn parse_s3_source(url_str: &str) -> Result<(String, String), GatewayError> {
+    let rest = url_str
+        .strip_prefix("s3://")
+        .ok_or_else(|| GatewayError::bad_request("Invalid s3:// source URL"))?;
+    let (bucket, key) = rest
+        .split_once('/')
+        .filter(|(bucket, key)| !bucket.is_empty() && !key.is_empty())
+        .ok_or_else(|| GatewayError::bad_request("s3:// source requires bucket and key"))?;
+    if bucket.contains('?') || bucket.contains('#') {
+        return Err(GatewayError::bad_request("Invalid S3 bucket name"));
+    }
+    let decoded_key = percent_decode_str(key)
+        .decode_utf8()
+        .map_err(|_| GatewayError::bad_request("Invalid UTF-8 in S3 key"))?;
+    if decoded_key.is_empty() {
+        return Err(GatewayError::bad_request("S3 object key is empty"));
+    }
+    Ok((bucket.to_string(), decoded_key.into_owned()))
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn utc_civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+fn amz_date_now() -> (String, String) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = utc_civil_from_days(days);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    let date = format!("{year:04}{month:02}{day:02}");
+    let timestamp = format!("{date}T{hour:02}{minute:02}{second:02}Z");
+    (date, timestamp)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_s3_get(
+    method: &str,
+    canonical_uri: &str,
+    host: &str,
+    region: &str,
+    access_key: &str,
+    secret_key: &str,
+    session_token: &str,
+    now: Option<(String, String)>,
+) -> HeaderMap {
+    let payload_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let (date, timestamp) = now.unwrap_or_else(amz_date_now);
+    let mut canonical_headers =
+        format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n");
+    let signed_headers = if session_token.is_empty() {
+        "host;x-amz-content-sha256;x-amz-date".to_string()
+    } else {
+        canonical_headers.push_str(&format!("x-amz-security-token:{session_token}\n"));
+        "host;x-amz-content-sha256;x-amz-date;x-amz-security-token".to_string()
+    };
+    let canonical_request = format!(
+        "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    );
+    let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+    let scope = format!("{date}/{region}/s3/aws4_request");
+    let string_to_sign = format!("AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{canonical_hash}");
+    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date.as_bytes());
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, b"s3");
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    );
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = reqwest::header::HeaderValue::from_str(&authorization) {
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    if let Ok(value) = reqwest::header::HeaderValue::from_str(payload_hash) {
+        headers.insert("x-amz-content-sha256", value);
+    }
+    if let Ok(value) = reqwest::header::HeaderValue::from_str(&timestamp) {
+        headers.insert("x-amz-date", value);
+    }
+    if !session_token.is_empty() {
+        if let Ok(value) = reqwest::header::HeaderValue::from_str(session_token) {
+            headers.insert("x-amz-security-token", value);
+        }
+    }
+    headers
+}
+
+async fn fetch_s3_source(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<FetchedSource, GatewayError> {
+    let (bucket, key) = parse_s3_source(url_str)?;
+    if !config.s3_allowed_buckets.is_empty()
+        && !config.s3_allowed_buckets.iter().any(|b| b == &bucket)
+    {
+        return Err(GatewayError::forbidden(
+            "S3 bucket is not in IMGPROXY_S3_ALLOWED_BUCKETS",
+        ));
+    }
+    if config.s3_endpoint.trim().is_empty() {
+        return Err(GatewayError::unprocessable(
+            "S3 source requires IMGPROXY_S3_ENDPOINT",
+        ));
+    }
+    if config.s3_access_key_id.is_empty() || config.s3_secret_access_key.is_empty() {
+        return Err(GatewayError::unprocessable(
+            "S3 source requires IMGPROXY_S3_ACCESS_KEY_ID and IMGPROXY_S3_SECRET_ACCESS_KEY",
+        ));
+    }
+
+    let endpoint = validate_http_url(config.s3_endpoint.trim(), config).await?;
+    let base_path = endpoint.path().trim_end_matches('/');
+    let encoded_key = key
+        .split('/')
+        .map(|segment| s3_uri_encode(segment, false))
+        .collect::<Vec<_>>()
+        .join("/");
+    let mut object_url = endpoint.clone();
+    let canonical_uri;
+    if config.s3_path_style {
+        let uri = format!(
+            "{base_path}/{}/{}",
+            s3_uri_encode(&bucket, false),
+            encoded_key
+        );
+        canonical_uri = uri.clone();
+        object_url.set_path(&uri);
+    } else {
+        let host = endpoint
+            .host_str()
+            .ok_or_else(|| GatewayError::bad_request("Invalid S3 endpoint host"))?;
+        let virtual_host = format!("{bucket}.{host}");
+        object_url
+            .set_host(Some(&virtual_host))
+            .map_err(|_| GatewayError::bad_request("Invalid S3 virtual host"))?;
+        let uri = format!("{base_path}/{encoded_key}");
+        canonical_uri = uri.clone();
+        object_url.set_path(&uri);
+    }
+    object_url.set_query(None);
+    let host = match object_url.port() {
+        Some(port) => format!(
+            "{}:{port}",
+            object_url
+                .host_str()
+                .ok_or_else(|| GatewayError::bad_request("Invalid S3 endpoint host"))?
+        ),
+        None => object_url
+            .host_str()
+            .ok_or_else(|| GatewayError::bad_request("Invalid S3 endpoint host"))?
+            .to_string(),
+    };
+    let signed_headers = sign_s3_get(
+        "GET",
+        &canonical_uri,
+        &host,
+        config.s3_region.trim(),
+        config.s3_access_key_id.trim(),
+        config.s3_secret_access_key.trim(),
+        config.s3_session_token.trim(),
+        None,
+    );
+    let mut request = client.get(object_url.clone());
+    for (name, value) in signed_headers.iter() {
+        request = request.header(name, value);
+    }
+    let response = request.send().await.map_err(|err| {
+        let msg = err.to_string();
+        if msg.contains("Blocked source IP address") {
+            GatewayError::forbidden("Blocked source IP address")
+        } else if err.is_timeout() {
+            GatewayError::unprocessable("Timed out fetching S3 object")
+        } else {
+            GatewayError::not_found(format!("Failed to fetch S3 object: {err}"))
+        }
+    })?;
+    if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
+        return Err(GatewayError::not_found(format!(
+            "S3 object returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    if !response.status().is_success() {
+        return Err(GatewayError::unprocessable(format!(
+            "S3 object returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    read_bounded_response(response, &object_url, max_bytes).await
+}
+
 pub async fn fetch_source(
     source: &SourceRef,
     config: &ImgproxyConfig,
@@ -689,6 +920,8 @@ pub async fn fetch_source(
         decode_data_url(&resolved, max_bytes)?
     } else if resolved.starts_with("local://") {
         read_local_file(&resolved, config, max_bytes).await?
+    } else if resolved.starts_with("s3://") {
+        fetch_s3_source(&resolved, config, client, max_bytes).await?
     } else {
         let (response, final_url) = open_http_response(&resolved, config, client, true).await?;
         read_bounded_response(response, &final_url, max_bytes).await?
@@ -719,6 +952,11 @@ pub async fn fetch_raw_stream(
     let resolved = resolve_source_url(source, config)?;
     if !is_source_allowed(&resolved, &config.allowed_sources) {
         return Err(GatewayError::forbidden("Source URL is not allowed"));
+    }
+
+    if resolved.starts_with("s3://") {
+        let fetched = fetch_source(source, config, client, max_file_size, hashsum).await?;
+        return Ok(RawSourceStream::Buffered(fetched));
     }
 
     let max_bytes = effective_max_bytes(max_file_size);

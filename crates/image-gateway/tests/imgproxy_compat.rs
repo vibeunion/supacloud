@@ -74,6 +74,23 @@ async fn exec(
     (status, resp_headers, body)
 }
 
+async fn exec_with_state(
+    state: Arc<GatewayState>,
+    method: Method,
+    path: &str,
+    headers: HeaderMap,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let uri: Uri = path.parse().expect("valid uri");
+    let resp = handle_imgproxy_request(state, method, uri, headers).await;
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("read body")
+        .to_vec();
+    (status, resp_headers, body)
+}
+
 #[tokio::test]
 async fn imgproxy_signature_auth_cors_and_expiration() {
     let mut config = base_config();
@@ -1483,4 +1500,182 @@ async fn imgproxy_autoquality_dssim_trades_quality_against_real_ssim_metric() {
     let (st_single, _, single) = exec(&config, Method::GET, &single_req, HeaderMap::new()).await;
     assert_eq!(st_single, StatusCode::OK);
     assert!(single.starts_with(b"RIFF"));
+}
+
+#[tokio::test]
+async fn imgproxy_result_cache_etag_vary_cache_tags_and_bypass() {
+    let mut config = base_config();
+    config.allow_bypass_cache = true;
+    config.cache_tags_format = "all".to_string();
+    let png = make_png(24, 24);
+    let src = data_source(&png, "image/png", "png");
+    let state = Arc::new(GatewayState::from_config(config.clone()).expect("state"));
+
+    // bypass_cache must be denied by default.
+    let mut denied_config = base_config();
+    denied_config.allow_bypass_cache = false;
+    let denied_state = Arc::new(GatewayState::from_config(denied_config.clone()).expect("state"));
+    let denied_req = sign(&denied_config, &format!("/bc:1/f:jpeg/{src}"));
+    let (st, _, _) =
+        exec_with_state(denied_state, Method::GET, &denied_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Processed image result is cached; ETag supports conditional GET and HEAD.
+    let path = format!("/ct:alpha:beta/f:best/{src}");
+    let signed = sign(&config, &path);
+    let mut accept = HeaderMap::new();
+    accept.insert("accept", HeaderValue::from_static("image/webp"));
+    let (st, headers, body) =
+        exec_with_state(state.clone(), Method::GET, &signed, accept.clone()).await;
+    assert_eq!(st, StatusCode::OK);
+    let etag = headers
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .expect("etag")
+        .to_string();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+    assert_eq!(
+        headers.get("vary").and_then(|v| v.to_str().ok()),
+        Some("Accept")
+    );
+    assert_eq!(
+        headers
+            .get("x-amz-meta-cache-tag")
+            .and_then(|v| v.to_str().ok()),
+        Some("alpha,beta")
+    );
+    assert_eq!(
+        headers.get("cache-tag").and_then(|v| v.to_str().ok()),
+        Some("alpha,beta")
+    );
+
+    let (st2, headers2, body2) =
+        exec_with_state(state.clone(), Method::GET, &signed, accept.clone()).await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(body2, body);
+    assert_eq!(
+        headers2.get("etag").and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        headers2
+            .get("x-amz-meta-cache-tag")
+            .and_then(|v| v.to_str().ok()),
+        Some("alpha,beta")
+    );
+
+    let mut conditional = accept.clone();
+    conditional.insert(
+        "if-none-match",
+        HeaderValue::from_str(&etag).expect("etag header"),
+    );
+    let (st304, headers304, body304) =
+        exec_with_state(state.clone(), Method::GET, &signed, conditional.clone()).await;
+    assert_eq!(st304, StatusCode::NOT_MODIFIED);
+    assert!(body304.is_empty());
+    assert_eq!(
+        headers304.get("etag").and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+
+    let (st_head, _, body_head) =
+        exec_with_state(state.clone(), Method::HEAD, &signed, accept).await;
+    assert_eq!(st_head, StatusCode::OK);
+    assert!(body_head.is_empty());
+
+    // Bypass cache still returns a fresh response and skips cache insertion.
+    let bypass_path = format!("/bc:1/f:jpeg/{src}");
+    let bypass_signed = sign(&config, &bypass_path);
+    let (st_bypass, _, _) =
+        exec_with_state(state.clone(), Method::GET, &bypass_signed, HeaderMap::new()).await;
+    assert_eq!(st_bypass, StatusCode::OK);
+
+    let metrics = supacloud_image_gateway::metrics::render();
+    assert!(metrics.contains("supacloud_image_cache_hits_total"));
+    assert!(metrics.contains("supacloud_image_cache_misses_total"));
+    assert!(metrics.contains("supacloud_image_requests_total"));
+}
+
+#[tokio::test]
+async fn imgproxy_s3_native_source_signs_requests_and_enforces_bucket_allowlist() {
+    let png = make_png(16, 16);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_handler = seen.clone();
+    let app = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
+        let png = png.clone();
+        let seen = seen_handler.clone();
+        async move {
+            let path = uri.path().to_string();
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            seen.lock().expect("seen").push(format!("{path}|{auth}"));
+            if auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIA_TEST_S3/") {
+                (StatusCode::OK, [("content-type", "image/png")], png)
+            } else {
+                (
+                    StatusCode::FORBIDDEN,
+                    [("content-type", "text/plain")],
+                    Vec::new(),
+                )
+            }
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock s3");
+    let addr = listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut config = base_config();
+    config.allow_loopback = true;
+    config.s3_endpoint = format!("http://{addr}");
+    config.s3_region = "us-east-1".to_string();
+    config.s3_access_key_id = "AKIA_TEST_S3".to_string();
+    config.s3_secret_access_key = "test-secret".to_string();
+    config.s3_path_style = true;
+    config.s3_allowed_buckets = vec!["test-bucket".to_string()];
+
+    let source = format!(
+        "{}.png",
+        URL_SAFE_NO_PAD.encode(b"s3://test-bucket/dir/img.png")
+    );
+    let signed = sign(&config, &format!("/rs:fit:12:12/f:png/{source}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &signed, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "s3 fetch should succeed");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert!(body.starts_with(b"\x89PNG"));
+    let seen_entries = seen.lock().expect("seen").clone();
+    assert_eq!(seen_entries.len(), 1);
+    assert!(seen_entries[0]
+        .starts_with("/test-bucket/dir/img.png|AWS4-HMAC-SHA256 Credential=AKIA_TEST_S3/"));
+    assert!(seen_entries[0].contains("/us-east-1/s3/aws4_request"));
+    assert!(seen_entries[0].contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date"));
+
+    // Disallowed bucket and missing endpoint fail explicitly.
+    let disallowed_source = format!(
+        "{}.png",
+        URL_SAFE_NO_PAD.encode(b"s3://other-bucket/img.png")
+    );
+    let disabled = sign(&config, &format!("/rs:fit:12:12/f:png/{disallowed_source}"));
+    let (st, _, _) = exec(&config, Method::GET, &disabled, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let mut missing_endpoint = config.clone();
+    missing_endpoint.s3_endpoint.clear();
+    let signed_missing = sign(&missing_endpoint, &format!("/rs:fit:12:12/f:png/{source}"));
+    let (st, _, _) = exec(
+        &missing_endpoint,
+        Method::GET,
+        &signed_missing,
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 }

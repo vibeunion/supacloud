@@ -1,4 +1,5 @@
 pub mod animation;
+pub mod cache;
 pub mod config;
 pub mod detections;
 pub mod dssim;
@@ -8,6 +9,7 @@ pub mod imgproxy;
 pub mod info_meta;
 pub mod media;
 pub mod metadata;
+pub mod metrics;
 pub mod parser;
 pub mod server;
 pub mod types;

@@ -50,6 +50,19 @@ pub struct ImgproxyConfig {
     pub media_process_timeout_ms: u64,
     pub media_queue_timeout_ms: u64,
     pub media_max_concurrency: usize,
+    pub internal_cache_max_bytes: usize,
+    pub internal_cache_max_entry_bytes: usize,
+    pub internal_cache_ttl_secs: u64,
+    pub allow_bypass_cache: bool,
+    pub cache_tags_format: String,
+    pub prometheus_enabled: bool,
+    pub s3_endpoint: String,
+    pub s3_region: String,
+    pub s3_access_key_id: String,
+    pub s3_secret_access_key: String,
+    pub s3_session_token: String,
+    pub s3_path_style: bool,
+    pub s3_allowed_buckets: Vec<String>,
     pub internal_source_max_bytes: usize,
     pub object_detection_model_path: String,
     pub classification_model_path: String,
@@ -147,6 +160,19 @@ impl Default for ImgproxyConfig {
             media_process_timeout_ms: 30_000,
             media_queue_timeout_ms: 5_000,
             media_max_concurrency: 4,
+            internal_cache_max_bytes: 64 * 1024 * 1024,
+            internal_cache_max_entry_bytes: 16 * 1024 * 1024,
+            internal_cache_ttl_secs: 3600,
+            allow_bypass_cache: false,
+            cache_tags_format: "all".to_string(),
+            prometheus_enabled: true,
+            s3_endpoint: String::new(),
+            s3_region: "us-east-1".to_string(),
+            s3_access_key_id: String::new(),
+            s3_secret_access_key: String::new(),
+            s3_session_token: String::new(),
+            s3_path_style: true,
+            s3_allowed_buckets: Vec::new(),
             internal_source_max_bytes: 256 * 1024 * 1024,
             object_detection_model_path: String::new(),
             classification_model_path: String::new(),
@@ -588,6 +614,27 @@ impl ImgproxyConfig {
             media_queue_timeout_ms: (int_env("IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS", 5_000).max(100)
                 as u64),
             media_max_concurrency: int_env("IMGPROXY_MEDIA_MAX_CONCURRENCY", 4).max(1) as usize,
+            internal_cache_max_bytes: int_env("IMGPROXY_INTERNAL_CACHE_MAX_BYTES", 64 * 1024 * 1024)
+                .max(0) as usize,
+            internal_cache_max_entry_bytes: int_env(
+                "IMGPROXY_INTERNAL_CACHE_MAX_ENTRY_BYTES",
+                16 * 1024 * 1024,
+            )
+            .max(0) as usize,
+            internal_cache_ttl_secs: int_env("IMGPROXY_INTERNAL_CACHE_TTL_SECONDS", 3600).max(1)
+                as u64,
+            allow_bypass_cache: bool_env("IMGPROXY_ALLOW_BYPASS_CACHE", false),
+            cache_tags_format: env_str("IMGPROXY_CACHE_TAGS_FORMAT", "all").to_ascii_lowercase(),
+            prometheus_enabled: bool_env("IMGPROXY_PROMETHEUS_ENABLED", true),
+            s3_endpoint: env_str("IMGPROXY_S3_ENDPOINT", ""),
+            s3_region: env_str("IMGPROXY_S3_REGION", "us-east-1"),
+            s3_access_key_id: env_str("IMGPROXY_S3_ACCESS_KEY_ID", ""),
+            s3_secret_access_key: env_str("IMGPROXY_S3_SECRET_ACCESS_KEY", ""),
+            s3_session_token: env_str("IMGPROXY_S3_SESSION_TOKEN", ""),
+            s3_path_style: bool_env("IMGPROXY_S3_PATH_STYLE", true),
+            s3_allowed_buckets: list_env("IMGPROXY_S3_ALLOWED_BUCKETS")
+                .into_iter()
+                .collect(),
             internal_source_max_bytes: {
                 let configured = int_env("IMGPROXY_INTERNAL_SOURCE_MAX_BYTES", 256 * 1024 * 1024)
                     .max(1024 * 1024) as usize;
@@ -691,6 +738,15 @@ impl ImgproxyConfig {
             video_thumbnail_second: float_env("IMGPROXY_VIDEO_THUMBNAIL_SECOND", 0.0).max(0.0),
             video_thumbnail_keyframes: bool_env("IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES", false),
         };
+        if !matches!(
+            config.cache_tags_format.as_str(),
+            "all" | "cloudfront" | "cloudflare" | "none"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CACHE_TAGS_FORMAT: {} (expected all, cloudfront, cloudflare, or none)",
+                config.cache_tags_format
+            )));
+        }
         if config.preserve_hdr {
             return Err(ImgproxyConfigError(
                 "IMGPROXY_PRESERVE_HDR is not supported: HDR 10-bit preservation is unavailable"
