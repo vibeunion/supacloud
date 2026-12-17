@@ -1705,8 +1705,8 @@
     "host_blocked": "Compatibility Blocked",
     "zero_repo_mutation": "Strict Zero Repo Mutation",
     "upload_title": "Chunked Import for Core Bundle / Optional Add-on / Component Patch",
-    "upload_subtitle": "Upload .tar.xz, .tar.zst, or .tar.gz directly from your browser in 4 MiB chunks (bypassing bastion WebSSH transfer limits) with offline Ed25519 & SHA-256 verification.",
-    "select_bundle": "Select Offline Bundle (.tar.xz / .tar.zst / .tar.gz)",
+    "upload_subtitle": "Upload .tar.xz or .tar.gz directly from your browser in 4 MiB chunks (bypassing bastion WebSSH transfer limits) with offline Ed25519 & SHA-256 verification.",
+    "select_bundle": "Select Offline Bundle (.tar.xz / .tar.gz)",
     "uploading_progress": "Uploading chunks ({done}/{total})...",
     "verifying_signature": "Verifying Ed25519 signature & internal SHA-256 digests offline...",
     "upload_verified": "Offline bundle uploaded and cryptographically verified",
@@ -1737,7 +1737,7 @@
     "transactions_title": "Offline Upgrade & Rollback Transaction Ledger",
     "no_transactions": "No offline upgrade or rollback transactions recorded yet.",
     "cli_hint_title": "Built-in Host CLI Parity (supacloudctl / sc)",
-    "cli_hint_desc": "All visual operations share the same host upgrade lock and atomic release layout as the built-in CLI: sc status, sc preflight, sc upgrade <bundle.tar.zst>, and sc rollback."
+    "cli_hint_desc": "All visual operations share the same host upgrade lock and atomic release layout as the built-in CLI: sc status, sc preflight, sc upgrade <bundle.run>, and sc rollback."
   },
   "Cache": {
     "title": "Project Cache",

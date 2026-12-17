@@ -63,10 +63,11 @@ Commands:
           [--db-host <host>] [--db-port <5432>] [--db-name <postgres>]
           [--db-user <postgres>] [--db-password <secret>] [--db-sslmode <prefer>]
   addon list                          List optional offline add-on packages and enablement state
-  addon install <addon.tar.{xz,zst,gz}> Offline install an optional add-on archive
+  addon install <addon.tar.{xz,gz}>   Offline install an optional add-on archive
   addon enable <addon-id>             Enable an installed optional add-on service
   addon disable <addon-id>            Disable an optional add-on service without deleting data
-  upgrade <bundle.tar.{xz,zst,gz}>    Verify signature/SHA256, take Class-B backup, and atomically upgrade
+  upgrade <bundle.run|bundle.tar.{xz,gz}>
+                                      Verify signature/SHA256, take Class-B backup, and atomically upgrade
           [--dry-run] [--yes]
   rollback [--to <release-id>]        Atomically switch /opt/supacloud/current back to a retained release
   cleanup [--keep <N>]                Prune old retained releases while keeping active + N rollback targets
@@ -1183,7 +1184,7 @@ cmd_addon() {
       ;;
     install)
       local pkg="${1:-}"
-      [[ -z "$pkg" || ! -f "$pkg" ]] && { log_error "Usage: sc addon install <addon.tar.{xz,zst,gz}>"; exit 1; }
+      [[ -z "$pkg" || ! -f "$pkg" ]] && { log_error "Usage: sc addon install <addon.tar.{xz,gz}>"; exit 1; }
       local tmp_dir
       tmp_dir="$(mktemp -d)"
       trap 'rm -rf "$tmp_dir"' RETURN
@@ -1227,7 +1228,7 @@ cmd_upgrade() {
   done
 
   if [[ -z "$bundle_path" || ! -f "$bundle_path" ]]; then
-    log_error "Usage: sc upgrade <supacloud-offline-vX.Y.Z.tar.{xz,zst,gz}> [--dry-run] [--yes]"
+    log_error "Usage: sc upgrade <supacloud-offline-vX.Y.Z.run|.tar.{xz,gz}> [--dry-run] [--yes]"
     exit 1
   fi
 
@@ -1246,7 +1247,21 @@ cmd_upgrade() {
 
   local stage_dir
   stage_dir="$(mktemp -d)"
-  extract_tar_archive "$bundle_path" "$stage_dir"
+  if [[ "$bundle_path" == *.run ]]; then
+    if ! {
+      if [[ -x "$bundle_path" ]]; then
+        "$bundle_path" --extract-only "$stage_dir"
+      else
+        sh "$bundle_path" --extract-only "$stage_dir"
+      fi
+    } >/dev/null; then
+      log_error "Failed to extract self-extracting offline bundle: $bundle_path"
+      rm -rf "$stage_dir"
+      exit 1
+    fi
+  else
+    extract_tar_archive "$bundle_path" "$stage_dir"
+  fi
   verify_bundle_directory "$stage_dir"
 
   local bundle_kind="$VERIFIED_BUNDLE_KIND"

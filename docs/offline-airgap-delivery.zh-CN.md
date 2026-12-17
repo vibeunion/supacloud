@@ -23,15 +23,17 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
    - 内置全部 **12 个核心组件**：PostgreSQL 19（`supacloud-postgres-19.oci.tar`，含核心扩展）、Postrust、GoTrue、Realtime Gateway、Caddy、Management API、Edge Runtime、pgredis-runtime、Image Gateway、JIT Gateway、VictoriaLogs、Web Console。
    - 自带 `install.sh`、`bin/supacloudctl`、`systemd/*.service`（含 `systemd/external/*.service` 外部数据库单元模板）、`SUPACLOUD-OFFLINE-BUNDLE.json`、`SUPACLOUD-OFFLINE-BUNDLE.sig`（Ed25519 离线签名）与 `SHA256SUMS`。
    - 官方 `.run` 为单文件自解压安装包：内嵌静态 `unxz`（XZ Utils 5.8.4，0BSD 许可）与 `.tar.xz` 载荷，目标宿主机无需安装 `xz` 即可一条命令解压安装。
-2. **可选热插拔扩展包 (`addon-*.tar.xz` / `.tar.zst` / `.tar.gz`，全部非必须)**
+2. **可选热插拔扩展包 (`addon-*.tar.xz` / `.tar.gz`，全部非必须)**
    - `addon-doc-media`（Office / 文档转换与媒体能力）
    - `addon-storage`（JuiceFS + MinIO 离线对象存储底座）
    - `addon-pipelines-realtime-elixir`（CDC 逻辑复制管道与 Elixir 兼容层）
    - `addon-runtime-podman`（宿主机无容器引擎时的静态 Podman 运行时）
    - `addon-pigsty-ha`（Patroni + pgBackRest 企业多节点高可用仓库包，单机离线部署完全无需安装）
    - 首次安装前放入解压目录 `addons/` 下即可自动识别勾选；运行期也可通过 `sc addon install` 或控制台 `/platform/packages` 在线热装。
-3. **单组件热补丁包 (`patch-<component>-v<ver>-linux-<arch>.tar.xz` / `.tar.zst` / `.tar.gz`)**
+3. **单组件热补丁包 (`patch-<component>-v<ver>-linux-<arch>.tar.xz` / `.tar.gz`)**
    - 仅数 MB 至数十 MB，无需重传 GB 级全量包即可在内网单独热替换 `postrust`、`management-api` 或 `web-console`。
+
+新构建不再产出 `.tar.zst` 包；旧版 `.tar.zst` 归档仍由 `supacloudctl`、Web Console 和 Management API 兼容读取。
 
 ## 3. 数据库部署双模式：默认内置安装 vs 对接已有数据库
 
@@ -81,7 +83,7 @@ cd supacloud-offline-v0.159.0-linux-amd64
 ### 阶段二：Web Console「离线包与组件管理中心」(`/platform/packages`)
 
 部署完成后，平台管理员登录控制台进入 **平台管理 → 离线包与组件 (`/platform/packages`)**：
-- **4 MiB 浏览器分片直传**：无需 SSH / SCP，直接穿透堡垒机 WebSSH 文件大小限制上传 `.tar.xz` / `.tar.zst` / `.tar.gz`。
+- **4 MiB 浏览器分片直传**：无需 SSH / SCP，直接穿透堡垒机 WebSSH 文件大小限制上传 `.tar.xz` / `.tar.gz`（兼容旧版 `.tar.zst`）。
 - **离线 Ed25519 签名 + SHA-256 完整性校验**：杜绝 U 盘或内网中转摆渡过程中的包篡改与截断；`supacloudctl` 强制校验 `SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM` 信任公钥、严格 manifest schema、`SHA256SUMS` 与归档成员白名单/类型（拒绝路径穿越、软硬链接及额外成员）。
 - **可视化升级预检与风险分级**：自动对比当前已装版本与目标包组件差异，标注 Class A / B / C 风险等级与磁盘空间预算。
 - **一键原子升级与秒级版本回滚**：底层切换 `/opt/supacloud/current` 软链，升级过程自动继承当前数据库模式（`bundled` 或 `external`），支持保留历史版本一键回切。
@@ -94,8 +96,8 @@ sc preflight --db-mode external                          # 执行 Linux / 国产
 sc test-db --db-host 127.0.0.1 --db-user postgres        # 离线探测已有 PostgreSQL 连通性与版本
 sc addon list                                            # 查看已装可选组件
 sc addon install ./addon-doc-media-v0.159.0-linux-amd64.tar.xz
-sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.tar.xz --dry-run
-sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.tar.xz --yes
+sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.run --dry-run
+sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.run --yes
 sc rollback --to v0.159.0                                # 5 秒内原子回滚至上一版本目录
 sc cleanup --keep 2                                      # 清理旧版本目录，保留当前版本 + 最近 2 个回滚点
 ```
@@ -136,6 +138,15 @@ sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.xz.sha256"
 ```
 
 `.run` 安装包仅依赖 POSIX `sh`、`tail`、`head`、`chmod`、`sha256sum`/`shasum` 与 `tar`；只解压不安装可运行 `./supacloud-offline-v${VERSION}-linux-amd64.run --extract-only <目录>`（省略目录默认解压到当前目录下的包名目录）。`.tar.xz` 归档仍保留给 `tar -xJf` 或 `supacloudctl` 使用，若宿主机缺少 `xz` 命令请优先使用 `.run`。
+
+已有环境整包升级可直接使用内置升级命令（`.run` 会由 `sc upgrade` 调用内嵌 `unxz` 自动解包，随后完成 Ed25519 验签、Class-B 预检/备份与 `/opt/supacloud/current` 原子切换）：
+
+```bash
+sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --dry-run
+sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --yes
+```
+
+`sc upgrade` 同样接受 `supacloud-offline-v<version>-linux-<arch>.tar.xz`（以及旧版 `.tar.zst` / `.tar.gz`）归档。
 
 `.run` 文件由脚本（stub + 内嵌 `unxz`）与 `.tar.xz` 载荷拼接而成，其 SHA-256 校验文件与元数据由构建脚本生成，并纳入 SLSA 构建溯源证明。离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 内置的默认信任公钥与此发布密钥一致，因此通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。维护者也可通过 `workflow_dispatch` 传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 手工构建并发布定制的 core、addon 或 patch 包。
 

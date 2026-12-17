@@ -5,10 +5,10 @@
  * Builds cryptographically signed (Ed25519) + SHA-256 verified self-contained
  * Linux offline delivery archives (`amd64` / `arm64`) targeting Debian, Ubuntu,
  * RHEL/Rocky/AlmaLinux, openEuler, Anolis OS, and OpenCloudOS:
- *   - Core Full Bundle:     supacloud-offline-v<ver>-linux-<arch>.tar.{xz,zst,gz}
+ *   - Core Full Bundle:     supacloud-offline-v<ver>-linux-<arch>.tar.{xz,gz}
  *   - Self-extracting:      supacloud-offline-v<ver>-linux-<arch>.run (xz payload + embedded static unxz)
- *   - Optional Add-on Pack: addon-<id>-v<ver>-linux-<arch>.tar.{xz,zst,gz}
- *   - Hotfix Component:     patch-<comp>-v<ver>-linux-<arch>.tar.{xz,zst,gz}
+ *   - Optional Add-on Pack: addon-<id>-v<ver>-linux-<arch>.tar.{xz,gz}
+ *   - Hotfix Component:     patch-<comp>-v<ver>-linux-<arch>.tar.{xz,gz}
  */
 
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
@@ -34,7 +34,7 @@ import {
   type OfflineComponentEntry,
 } from "../packages/delivery/src/offline-bundle";
 
-export type ArchiveCompression = "xz" | "zstd" | "gzip";
+export type ArchiveCompression = "xz" | "gzip";
 
 export interface BuildOfflineBundleOptions {
   kind: OfflineBundleKind;
@@ -167,10 +167,8 @@ async function detectCommandAvailable(command: string, args: readonly string[]):
   return (await proc.exited) === 0;
 }
 
-async function detectCompressionAvailable(compression: Exclude<ArchiveCompression, "gzip">): Promise<boolean> {
-  return compression === "xz"
-    ? detectCommandAvailable("xz", ["--version"])
-    : detectCommandAvailable("zstd", ["--version"]);
+async function detectXzAvailable(): Promise<boolean> {
+  return detectCommandAvailable("xz", ["--version"]);
 }
 
 const SELF_EXTRACT_STUB_TEMPLATE_PATH = path.join(import.meta.dir, "offline_bundle_self_extract.sh.in");
@@ -405,12 +403,7 @@ export async function buildOfflineBundle(
   const syntheticSmoke = options.syntheticSmoke ?? false;
 
   const compression: ArchiveCompression =
-    options.compression
-    ?? ((await detectCompressionAvailable("xz"))
-      ? "xz"
-      : (await detectCompressionAvailable("zstd"))
-        ? "zstd"
-        : "gzip");
+    options.compression ?? ((await detectXzAvailable()) ? "xz" : "gzip");
 
   const privateKeyPem = options.signingPrivateKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM"] ?? "";
   if (!privateKeyPem.trim()) {
@@ -513,7 +506,7 @@ export async function buildOfflineBundle(
 
       await writeFile(
         path.join(stagingRoot, "addons", "README.txt"),
-        "Drop optional addon-*.tar.xz, addon-*.tar.zst, or addon-*.tar.gz packages into this directory before running ./install.sh to auto-install them.\n",
+        "Drop optional addon-*.tar.xz or addon-*.tar.gz packages into this directory before running ./install.sh to auto-install them.\n",
         "utf8",
       );
 
@@ -632,16 +625,14 @@ export async function buildOfflineBundle(
     }
     await writeFile(path.join(stagingRoot, "SHA256SUMS"), `${checksumLines.join("\n")}\n`, "utf8");
 
-    const ext = compression === "xz" ? "tar.xz" : compression === "zstd" ? "tar.zst" : "tar.gz";
+    const ext = compression === "xz" ? "tar.xz" : "tar.gz";
     const archiveFileName = `${bundleId}.${ext}`;
     const archivePath = path.join(outputDir, archiveFileName);
     const membersToPack = [...allFiles, "SHA256SUMS"];
     const tarArgs =
       compression === "xz"
         ? ["tar", "--xz", "-cf", archivePath, "-C", stagingRoot, ...membersToPack]
-        : compression === "zstd"
-          ? ["tar", "--zstd", "-cf", archivePath, "-C", stagingRoot, ...membersToPack]
-          : ["tar", "-czf", archivePath, "-C", stagingRoot, ...membersToPack];
+        : ["tar", "-czf", archivePath, "-C", stagingRoot, ...membersToPack];
 
     const tarProc = Bun.spawn(tarArgs, { stdout: "pipe", stderr: "pipe" });
     const exitCode = await tarProc.exited;

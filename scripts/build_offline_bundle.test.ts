@@ -327,19 +327,39 @@ exit 0
     expect(statusOut).not.toContain("MySecret");
 
     // 3. Upgrade preserves external database mode and decouples new release systemd units
+    const xzPath = Bun.which("xz");
+    const helperPath = path.join(tmpDir, "upgrade-unxz");
+    if (xzPath) {
+      await writeFile(helperPath, `#!/bin/sh\nexec "${xzPath}" "$@"\n`, { mode: 0o755 });
+    }
     const builtNext = await buildOfflineBundle({
       kind: "core",
       releaseVersion: "0.160.0",
       architecture: os.arch() === "arm64" ? "arm64" : "amd64",
       outputDir: outDir,
-      compression: "gzip",
+      compression: xzPath ? "xz" : "gzip",
+      ...(xzPath ? { unxzPath: helperPath } : {}),
       syntheticSmoke: true,
       signingPrivateKeyPem: keys.privateKeyPem,
       signingPublicKeyPem: keys.publicKeyPem,
     });
+    const upgradeBundlePath = builtNext.selfExtractingPath ?? builtNext.archivePath;
+    if (builtNext.selfExtractingPath) {
+      await chmod(upgradeBundlePath, 0o644);
+    }
+
+    const dryRunProc = Bun.spawn(["bash", scriptPath, "upgrade", upgradeBundlePath, "--dry-run"], {
+      env: extEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if ((await dryRunProc.exited) !== 0) {
+      throw new Error(await new Response(dryRunProc.stderr).text());
+    }
+    expect(path.basename(await readlink(path.join(extReleasesRoot, "current")))).toBe("v0.159.0");
 
     const wrongKey = generateOfflineBundleSigningKeyPair();
-    const rejectedProc = Bun.spawn(["bash", scriptPath, "upgrade", builtNext.archivePath, "--yes"], {
+    const rejectedProc = Bun.spawn(["bash", scriptPath, "upgrade", upgradeBundlePath, "--yes"], {
       env: { ...extEnv, SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM: wrongKey.publicKeyPem },
       stdout: "pipe",
       stderr: "pipe",
@@ -348,7 +368,7 @@ exit 0
     expect(await new Response(rejectedProc.stderr).text()).toContain("signature verification failed");
     expect(path.basename(await readlink(path.join(extReleasesRoot, "current")))).toBe("v0.159.0");
 
-    const upgradeProc = Bun.spawn(["bash", scriptPath, "upgrade", builtNext.archivePath, "--yes"], {
+    const upgradeProc = Bun.spawn(["bash", scriptPath, "upgrade", upgradeBundlePath, "--yes"], {
       env: extEnv,
       stdout: "pipe",
       stderr: "pipe",
@@ -420,6 +440,7 @@ describe("offline bundle official release publishing", () => {
       expect(text).toContain("supacloud-offline-v${VERSION}-linux-amd64.run");
       expect(text).toContain("supacloud-offline-v${VERSION}-linux-amd64.tar.xz");
       expect(text).toContain("SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem");
+      expect(text).toContain("sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --yes");
     }
   });
 });
