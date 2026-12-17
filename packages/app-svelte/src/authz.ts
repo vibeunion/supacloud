@@ -52,7 +52,14 @@ export interface SvelteAuthzExplanation {
   readonly grantableByRelations?: readonly string[];
   readonly permissionCatalogVersion?: string;
   readonly permissionCatalogDigest?: string;
+  readonly expiredGrantAt?: string;
+  readonly inheritedFrom?: SvelteAuthzInheritedResourceRef;
   readonly requestId?: string;
+}
+
+export interface SvelteAuthzInheritedResourceRef {
+  readonly domainType: string;
+  readonly domainId: string;
 }
 
 export interface SvelteAuthzLabelOptions {
@@ -80,6 +87,11 @@ export interface AuthzDenialView {
   readonly requiredRoleBadges: readonly string[];
   readonly requiredRelationBadges: readonly string[];
   readonly grantableByBadges: readonly string[];
+  readonly grantableByRelationBadges: readonly string[];
+  readonly permissionCatalogVersion: string | null;
+  readonly permissionCatalogDigest: string | null;
+  readonly expiredGrantAt: string | null;
+  readonly inheritedFrom: SvelteAuthzInheritedResourceRef | null;
   readonly diagnosticTicket: string;
 }
 
@@ -227,9 +239,34 @@ function buildSupAuthContext(explanation: SvelteAuthzExplanation | null): SupAut
   });
 }
 
+function extractNestedExplanation(root: Record<string, unknown>): Record<string, unknown> {
+  const body = isRecord(root["body"]) ? root["body"] : null;
+  const metadata = isRecord(root["metadata"]) ? root["metadata"] : null;
+  const err = isRecord(root["error"]) ? root["error"] : null;
+  const data = isRecord(root["data"]) ? root["data"] : null;
+  for (const candidate of [
+    isRecord(root["explanation"]) ? root["explanation"] : null,
+    root,
+    body && isRecord(body["explanation"]) ? body["explanation"] : null,
+    body,
+    metadata && isRecord(metadata["explanation"]) ? metadata["explanation"] : null,
+    metadata,
+    err && isRecord(err["explanation"]) ? err["explanation"] : null,
+    err && isRecord(err["details"]) ? err["details"] : null,
+    err,
+    data && isRecord(data["explanation"]) ? data["explanation"] : null,
+    data,
+  ]) {
+    if (candidate && typeof candidate["denyReason"] === "string") {
+      return candidate;
+    }
+  }
+  return isRecord(root["explanation"]) ? root["explanation"] : root;
+}
+
 /**
  * Extracts a structured `SvelteAuthzExplanation` from an HTTP 401/403/404 response
- * payload, `AuthzDeniedError` instance, or legacy API error object.
+ * payload, `AuthzDeniedError` instance, nested API envelope, or legacy API error object.
  */
 export function parseAuthzDeniedPayload(
   errorOrPayload: unknown,
@@ -242,11 +279,7 @@ export function parseAuthzDeniedPayload(
 ): SvelteAuthzExplanation | null {
   if (!isRecord(errorOrPayload)) return null;
 
-  const candidate = isRecord(errorOrPayload["explanation"])
-    ? errorOrPayload["explanation"]
-    : isRecord(errorOrPayload["body"]) && isRecord((errorOrPayload["body"] as Record<string, unknown>)["explanation"])
-      ? ((errorOrPayload["body"] as Record<string, unknown>)["explanation"] as Record<string, unknown>)
-      : errorOrPayload;
+  const candidate = extractNestedExplanation(errorOrPayload);
 
   const topRequestId =
     typeof errorOrPayload["requestId"] === "string" && errorOrPayload["requestId"].trim()
@@ -309,6 +342,21 @@ export function parseAuthzDeniedPayload(
       ...(typeof candidate["permissionCatalogDigest"] === "string" && candidate["permissionCatalogDigest"].trim()
         ? { permissionCatalogDigest: candidate["permissionCatalogDigest"].trim() }
         : {}),
+      ...(typeof candidate["expiredGrantAt"] === "string" && candidate["expiredGrantAt"].trim()
+        ? { expiredGrantAt: candidate["expiredGrantAt"].trim() }
+        : {}),
+      ...(isRecord(candidate["inheritedFrom"])
+        && typeof candidate["inheritedFrom"]["domainType"] === "string"
+        && candidate["inheritedFrom"]["domainType"].trim()
+        && typeof candidate["inheritedFrom"]["domainId"] === "string"
+        && candidate["inheritedFrom"]["domainId"].trim()
+        ? {
+            inheritedFrom: Object.freeze({
+              domainType: candidate["inheritedFrom"]["domainType"].trim(),
+              domainId: candidate["inheritedFrom"]["domainId"].trim(),
+            }),
+          }
+        : {}),
       ...(topRequestId !== undefined ? { requestId: topRequestId } : {}),
     });
   }
@@ -361,6 +409,9 @@ export function formatAuthzDiagnosticTicket(
   explanation: SvelteAuthzExplanation,
   locale: SvelteAuthzLocale = "zh-CN",
 ): string {
+  const grantableRelations = explanation.grantableByRelations ?? [];
+  const catalogVersion = explanation.permissionCatalogVersion?.trim() || null;
+  const catalogDigest = explanation.permissionCatalogDigest?.trim() || null;
   if (locale === "en-US") {
     return [
       `Request ID: ${explanation.requestId ?? "N/A"}`,
@@ -371,6 +422,13 @@ export function formatAuthzDiagnosticTicket(
       `Matched Relations: ${explanation.matchedRelations.join(", ") || "none"}`,
       `Required Relations: ${explanation.requiredRelations.join(", ") || "N/A"}`,
       `Grantable By: ${explanation.grantableByRoles.join(", ") || "administrator"}`,
+      ...(grantableRelations.length > 0 ? [`Delegated Approver Relations: ${grantableRelations.join(", ")}`] : []),
+      ...(explanation.inheritedFrom
+        ? [`Inherited From: ${explanation.inheritedFrom.domainType}/${explanation.inheritedFrom.domainId}`]
+        : []),
+      ...(explanation.expiredGrantAt ? [`Expired Grant At: ${explanation.expiredGrantAt}`] : []),
+      ...(catalogVersion ? [`Permission Catalog Version: ${catalogVersion}`] : []),
+      ...(catalogDigest ? [`Permission Catalog Digest: ${catalogDigest}`] : []),
     ].join("\n");
   }
   return [
@@ -382,6 +440,13 @@ export function formatAuthzDiagnosticTicket(
     `已有关系：${explanation.matchedRelations.join("、") || "无"}`,
     `所需关系：${explanation.requiredRelations.join("、") || "未指定"}`,
     `可授权角色：${explanation.grantableByRoles.join("、") || "系统管理员"}`,
+    ...(grantableRelations.length > 0 ? [`可委托审批关系: ${grantableRelations.join(", ")}`] : []),
+    ...(explanation.inheritedFrom
+      ? [`继承自父级资源: ${explanation.inheritedFrom.domainType}/${explanation.inheritedFrom.domainId}`]
+      : []),
+    ...(explanation.expiredGrantAt ? [`临时授权到期时间: ${explanation.expiredGrantAt}`] : []),
+    ...(catalogVersion ? [`权限目录版本: ${catalogVersion}`] : []),
+    ...(catalogDigest ? [`权限目录摘要: ${catalogDigest}`] : []),
   ].join("\n");
 }
 
@@ -402,7 +467,15 @@ export function describeAuthzDenial(
   const activeRoleBadges = mapLabels(explanation.activeRoles, options.roleLabels);
   const requiredRoleBadges = mapLabels(explanation.requiredRoles, options.roleLabels);
   const requiredRelationBadges = mapLabels(explanation.requiredRelations, options.relationLabels);
-  const grantableByBadges = mapLabels(explanation.grantableByRoles, options.roleLabels);
+  const grantableByRoleBadges = mapLabels(explanation.grantableByRoles, options.roleLabels);
+  const grantableByRelationBadges = mapLabels(explanation.grantableByRelations ?? [], options.relationLabels);
+  const grantableByBadges = Object.freeze([
+    ...new Set([...grantableByRoleBadges, ...grantableByRelationBadges]),
+  ]);
+  const permissionCatalogVersion = explanation.permissionCatalogVersion?.trim() || null;
+  const permissionCatalogDigest = explanation.permissionCatalogDigest?.trim() || null;
+  const expiredGrantAt = explanation.expiredGrantAt?.trim() || null;
+  const inheritedFrom = explanation.inheritedFrom ?? null;
 
   const canRequestAccess =
     explanation.status === 403 && explanation.denyReason === "missing_resource_relation";
@@ -414,12 +487,28 @@ export function describeAuthzDenial(
 
   if (isEn) {
     switch (explanation.denyReason) {
-      case "missing_resource_relation":
-        title = `No visibility assignment for this ${domainLabel}`;
-        badgeLabel = "Missing Resource Assignment";
-        summary = `Permission "${explanation.permission}" is required. Your role is qualified, but your account has not been assigned to this ${domainLabel}.`;
-        remediation = `Submit an access request below or ask ${grantableByBadges.join(" / ") || "an administrator"} to add you${requiredRelationBadges.length > 0 ? ` (${requiredRelationBadges.join(" / ")})` : ""}.`;
+      case "missing_resource_relation": {
+        if (expiredGrantAt) {
+          title = `Temporary access to this ${domainLabel} has expired`;
+          badgeLabel = "Temporary Access Expired";
+          summary = `Your temporary grant for "${explanation.permission}" expired at ${expiredGrantAt}.`;
+        } else {
+          title = `No visibility assignment for this ${domainLabel}`;
+          badgeLabel = "Missing Resource Assignment";
+          summary = `Permission "${explanation.permission}" is required. Your role is qualified, but your account has not been assigned to this ${domainLabel}.`;
+        }
+        if (inheritedFrom) {
+          const parentLabel = options.domainLabels?.[inheritedFrom.domainType] ?? inheritedFrom.domainType;
+          summary += ` Access is inherited from parent ${parentLabel} (${inheritedFrom.domainId}).`;
+        }
+        const baseRemediation = expiredGrantAt
+          ? `Submit a renewal request below or ask ${grantableByRoleBadges.join(" / ") || "an administrator"} to extend your assignment${requiredRelationBadges.length > 0 ? ` (${requiredRelationBadges.join(" / ")})` : ""}.`
+          : `Submit an access request below or ask ${grantableByRoleBadges.join(" / ") || "an administrator"} to add you${requiredRelationBadges.length > 0 ? ` (${requiredRelationBadges.join(" / ")})` : ""}.`;
+        remediation = grantableByRelationBadges.length > 0
+          ? `${baseRemediation} You can also request delegated approval directly from the current ${grantableByRelationBadges.join(" / ")}.`
+          : baseRemediation;
         break;
+      }
       case "missing_role_capability":
         title = "Current role lacks required capability";
         badgeLabel = "Role Qualification Gap";
@@ -478,12 +567,30 @@ export function describeAuthzDenial(
     }
   } else {
     switch (explanation.denyReason) {
-      case "missing_resource_relation":
-        title = `当前账号未获该${domainLabel}可见性授权`;
-        badgeLabel = `缺少${domainLabel}关联分派`;
-        summary = `需要「${explanation.permission}」权限。当前账号角色已满足要求，但尚未分派到该${domainLabel}。`;
-        remediation = `可在下方一键申请加入该${domainLabel}，或联系${grantableByBadges.join(" / ") || "管理员"}为你添加关联${requiredRelationBadges.length > 0 ? `（${requiredRelationBadges.join(" / ")}）` : ""}后重试。`;
+      case "missing_resource_relation": {
+        if (expiredGrantAt) {
+          title = `该${domainLabel}的临时访问授权已到期`;
+          badgeLabel = "临时授权已到期";
+          summary = `当前账号在该${domainLabel}上的「${explanation.permission}」临时授权已于 ${expiredGrantAt} 到期。`;
+        } else {
+          title = `当前账号未获该${domainLabel}可见性授权`;
+          badgeLabel = `缺少${domainLabel}关联分派`;
+          summary = `需要「${explanation.permission}」权限。当前账号角色已满足要求，但尚未分派到该${domainLabel}。`;
+        }
+        if (inheritedFrom) {
+          const parentLabel =
+            options.domainLabels?.[inheritedFrom.domainType]
+            ?? (inheritedFrom.domainType === "case" ? "项目" : inheritedFrom.domainType);
+          summary += `该权限继承自上级${parentLabel}（${inheritedFrom.domainId}）。`;
+        }
+        const baseRemediation = expiredGrantAt
+          ? `可在下方一键重新申请延期授权，或联系${grantableByRoleBadges.join(" / ") || "管理员"}续期关联${requiredRelationBadges.length > 0 ? `（${requiredRelationBadges.join(" / ")}）` : ""}后重试。`
+          : `可在下方一键申请加入该${domainLabel}，或联系${grantableByRoleBadges.join(" / ") || "管理员"}为你添加关联${requiredRelationBadges.length > 0 ? `（${requiredRelationBadges.join(" / ")}）` : ""}后重试。`;
+        remediation = grantableByRelationBadges.length > 0 && !baseRemediation.includes(grantableByRelationBadges[0]!)
+          ? `${baseRemediation}也可直接向当前${grantableByRelationBadges.join(" / ")}发起访问申请并由其委托审批。`
+          : baseRemediation;
         break;
+      }
       case "missing_role_capability":
         title = "当前账号角色不具备该操作资格";
         badgeLabel = "角色能力不足";
@@ -548,7 +655,9 @@ export function describeAuthzDenial(
     summary,
     remediation,
     canRequestAccess,
-    requestButtonLabel: isEn ? `Request ${domainLabel} Access` : `申请${domainLabel}可见性`,
+    requestButtonLabel: expiredGrantAt
+      ? (isEn ? "Renew Access" : "重新申请授权")
+      : (isEn ? `Request ${domainLabel} Access` : `申请${domainLabel}可见性`),
     requestSubmittingLabel: isEn ? "Submitting..." : "正在提交申请…",
     requestPlaceholder: isEn
       ? "Optional note for administrator (e.g. assigned review / troubleshooting task)"
@@ -564,6 +673,11 @@ export function describeAuthzDenial(
     requiredRoleBadges,
     requiredRelationBadges,
     grantableByBadges,
+    grantableByRelationBadges,
+    permissionCatalogVersion,
+    permissionCatalogDigest,
+    expiredGrantAt,
+    inheritedFrom,
     diagnosticTicket: formatAuthzDiagnosticTicket(explanation, locale),
   });
 }
@@ -827,6 +941,204 @@ export function createResourceAccessStore(
     },
 
     getSnapshot(): ResourceAccessState {
+      return snapshot;
+    },
+  };
+}
+
+export type BatchResourceAccessStatus = "idle" | "loading" | "ready" | "error";
+
+export interface BatchResourceAccessPayload {
+  readonly ok?: boolean;
+  readonly status?: number;
+  readonly domainType?: string;
+  readonly results: Readonly<Record<string, readonly string[]>>;
+  readonly permissionCatalogVersion?: string;
+  readonly permissionCatalogDigest?: string;
+}
+
+export interface BatchResourceAccessState {
+  readonly status: BatchResourceAccessStatus;
+  readonly domainType: string;
+  readonly results: Readonly<Record<string, readonly string[]>>;
+  readonly capabilitiesById: Readonly<Record<string, Readonly<Record<string, boolean>>>>;
+  readonly errorMessage: string | null;
+  readonly permissionCatalogVersion: string | null;
+  readonly permissionCatalogDigest: string | null;
+}
+
+export interface CreateBatchResourceAccessStoreOptions {
+  readonly domainType: string;
+  readonly catalogPermissions?: readonly string[];
+  readonly initialResults?: Readonly<Record<string, readonly string[]>>;
+  readonly locale?: SvelteAuthzLocale;
+}
+
+export interface BatchResourceAccessStore extends Readable<BatchResourceAccessState> {
+  can(domainId: string, permissionName: string): boolean;
+  canAny(domainId: string, permissionNames: readonly string[]): boolean;
+  canAll(domainId: string, permissionNames: readonly string[]): boolean;
+  permissionsFor(domainId: string): readonly string[];
+  capabilitiesFor(domainId: string): Readonly<Record<string, boolean>>;
+  setLoading(): void;
+  setResults(payload: BatchResourceAccessPayload | Readonly<Record<string, readonly string[]>>): void;
+  setError(error: unknown): void;
+  load(
+    domainIds: readonly string[],
+    fetcher: (domainIds: readonly string[]) => Promise<BatchResourceAccessPayload | Readonly<Record<string, readonly string[]>>>,
+  ): Promise<void>;
+  getSnapshot(): BatchResourceAccessState;
+}
+
+function isBatchPayloadEnvelope(
+  input: BatchResourceAccessPayload | Readonly<Record<string, readonly string[]>>,
+): input is BatchResourceAccessPayload {
+  return isRecord(input) && isRecord(input["results"]) && !Array.isArray(input["results"]);
+}
+
+/**
+ * Reactive Svelte store backed by 1-roundtrip `supacloud_batch_check_access` payloads,
+ * eliminating N+1 authorization RPCs across multi-row data tables and card lists.
+ */
+export function createBatchResourceAccessStore(
+  options: CreateBatchResourceAccessStoreOptions,
+): BatchResourceAccessStore {
+  const catalog = options.catalogPermissions ?? [];
+  const emptyCaps: Record<string, boolean> = {};
+  for (const p of catalog) emptyCaps[p] = false;
+  const frozenEmptyCaps = Object.freeze(emptyCaps);
+
+  let indexed = new Map<string, ReadonlySet<string>>();
+
+  const buildState = (
+    status: BatchResourceAccessStatus,
+    rawMap: Readonly<Record<string, readonly string[]>>,
+    meta: {
+      readonly version?: string | null;
+      readonly digest?: string | null;
+      readonly errorMessage?: string | null;
+    } = {},
+  ): BatchResourceAccessState => {
+    const nextIndex = new Map<string, ReadonlySet<string>>();
+    const cleanResults: Record<string, readonly string[]> = {};
+    const capsById: Record<string, Readonly<Record<string, boolean>>> = {};
+
+    for (const [id, rawList] of Object.entries(rawMap)) {
+      const validList = toStringList(rawList);
+      cleanResults[id] = validList;
+      nextIndex.set(id, new Set(validList));
+      const rowCaps: Record<string, boolean> = { ...emptyCaps };
+      for (const p of validList) rowCaps[p] = true;
+      capsById[id] = Object.freeze(rowCaps);
+    }
+
+    indexed = nextIndex;
+    return Object.freeze({
+      status,
+      domainType: options.domainType,
+      results: Object.freeze(cleanResults),
+      capabilitiesById: Object.freeze(capsById),
+      errorMessage: meta.errorMessage ?? null,
+      permissionCatalogVersion: meta.version ?? null,
+      permissionCatalogDigest: meta.digest ?? null,
+    });
+  };
+
+  let snapshot = options.initialResults
+    ? buildState("ready", options.initialResults)
+    : buildState("idle", {});
+  const internal = writable<BatchResourceAccessState>(snapshot);
+
+  const commit = (next: BatchResourceAccessState): void => {
+    snapshot = next;
+    internal.set(next);
+  };
+
+  return {
+    subscribe: internal.subscribe,
+
+    can(domainId: string, permissionName: string): boolean {
+      return indexed.get(domainId)?.has(permissionName) === true;
+    },
+
+    canAny(domainId: string, permissionNames: readonly string[]): boolean {
+      const set = indexed.get(domainId);
+      if (!set || permissionNames.length === 0) return false;
+      return permissionNames.some((p) => set.has(p));
+    },
+
+    canAll(domainId: string, permissionNames: readonly string[]): boolean {
+      const set = indexed.get(domainId);
+      if (!set || permissionNames.length === 0) return false;
+      return permissionNames.every((p) => set.has(p));
+    },
+
+    permissionsFor(domainId: string): readonly string[] {
+      return snapshot.results[domainId] ?? Object.freeze([]);
+    },
+
+    capabilitiesFor(domainId: string): Readonly<Record<string, boolean>> {
+      return snapshot.capabilitiesById[domainId] ?? frozenEmptyCaps;
+    },
+
+    setLoading(): void {
+      commit(
+        Object.freeze({
+          ...snapshot,
+          status: "loading",
+          errorMessage: null,
+        }),
+      );
+    },
+
+    setResults(payload: BatchResourceAccessPayload | Readonly<Record<string, readonly string[]>>): void {
+      if (isBatchPayloadEnvelope(payload)) {
+        commit(
+          buildState("ready", payload.results, {
+            version: payload.permissionCatalogVersion?.trim() || null,
+            digest: payload.permissionCatalogDigest?.trim() || null,
+          }),
+        );
+      } else {
+        commit(buildState("ready", payload));
+      }
+    },
+
+    setError(error: unknown): void {
+      const msg =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : options.locale === "en-US"
+            ? "Batch permission check failed temporarily."
+            : "批量权限校验暂时不可用，请稍后重试。";
+      commit(
+        Object.freeze({
+          ...snapshot,
+          status: "error",
+          errorMessage: msg,
+        }),
+      );
+    },
+
+    async load(
+      domainIds: readonly string[],
+      fetcher: (domainIds: readonly string[]) => Promise<BatchResourceAccessPayload | Readonly<Record<string, readonly string[]>>>,
+    ): Promise<void> {
+      const uniqueIds = [...new Set(domainIds.map((id) => id.trim()).filter(Boolean))];
+      if (uniqueIds.length === 0) {
+        commit(buildState("ready", {}));
+        return;
+      }
+      this.setLoading();
+      try {
+        const res = await fetcher(uniqueIds);
+        this.setResults(res);
+      } catch (err) {
+        this.setError(err);
+      }
+    },
+
+    getSnapshot(): BatchResourceAccessState {
       return snapshot;
     },
   };

@@ -63,7 +63,101 @@ export interface AuthzAccessExplanation {
   readonly grantableByRelations?: readonly string[];
   readonly permissionCatalogVersion?: string;
   readonly permissionCatalogDigest?: string;
+  readonly expiredGrantAt?: string;
+  readonly inheritedFrom?: AuthzInheritedResourceRef;
   readonly requestId?: string;
+}
+
+export interface AuthzInheritedResourceRef {
+  readonly domainType: string;
+  readonly domainId: string;
+}
+
+export interface AuthzBatchCheckRequest {
+  readonly domainType: string;
+  readonly domainIds: readonly string[];
+  readonly permissions?: readonly string[];
+  readonly requestId?: string;
+}
+
+export interface AuthzBatchCheckOutcome {
+  readonly ok: boolean;
+  readonly status: 200 | 401 | 403;
+  readonly denyReason?: AuthzDenyReason;
+  readonly domainType: string;
+  readonly results: Readonly<Record<string, readonly string[]>>;
+  readonly permissionCatalogVersion?: string;
+  readonly permissionCatalogDigest?: string;
+  readonly requestId?: string;
+  can(domainId: string, permissionName: string): boolean;
+  canAny(domainId: string, permissionNames: readonly string[]): boolean;
+  canAll(domainId: string, permissionNames: readonly string[]): boolean;
+}
+
+export interface AuthzBatchCheckPort {
+  batchCheckAccess(request: AuthzBatchCheckRequest): Promise<unknown>;
+}
+
+export const RESOURCE_AUTHZ_BATCH_PORT: InjectionToken<AuthzBatchCheckPort> = new InjectionToken<AuthzBatchCheckPort>(
+  "supacloud.resource-authz-batch-port",
+);
+
+export interface SqlBatchAuthzPortOptions {
+  /** PostgreSQL schema containing `supacloud_batch_check_access` (default: `"app_authz"`). */
+  readonly schema?: string;
+  /** Function name inside `schema` (default: `"supacloud_batch_check_access"`). */
+  readonly functionName?: string;
+}
+
+export interface AuthzResourceSubjectEntry {
+  readonly membershipId: string;
+  readonly principalKind: AuthzPrincipalKind;
+  readonly principalSubject: string;
+  readonly roles: readonly string[];
+  readonly relations: readonly string[];
+  readonly sources: readonly string[];
+  readonly permissions: readonly string[];
+  readonly expiresAt: string | null;
+}
+
+export interface AuthzResourceDenyEntry {
+  readonly subjectMembershipId: string;
+  readonly relation: string;
+  readonly permissionOverride: string;
+  readonly domainId: string;
+  readonly expiresAt: string | null;
+  readonly sourceRef: string | null;
+}
+
+export interface AuthzResourceSubjectsSnapshot {
+  readonly domainType: string;
+  readonly domainId: string;
+  readonly effectiveDomainType: string;
+  readonly effectiveDomainId: string;
+  readonly subjects: readonly AuthzResourceSubjectEntry[];
+  readonly denies: readonly AuthzResourceDenyEntry[];
+}
+
+export interface AuthzListResourceSubjectsRequest {
+  readonly domainType: string;
+  readonly domainId: string;
+  readonly permission?: string;
+  readonly requestId?: string;
+}
+
+export interface AuthzResourceSubjectsPort {
+  listResourceSubjects(request: AuthzListResourceSubjectsRequest): Promise<unknown>;
+}
+
+export const RESOURCE_AUTHZ_SUBJECTS_PORT: InjectionToken<AuthzResourceSubjectsPort> = new InjectionToken<AuthzResourceSubjectsPort>(
+  "supacloud.resource-authz-subjects-port",
+);
+
+export interface SqlResourceSubjectsPortOptions {
+  /** PostgreSQL schema containing `supacloud_list_resource_subjects` (default: `"app_authz"`). */
+  readonly schema?: string;
+  /** Function name inside `schema` (default: `"supacloud_list_resource_subjects"`). */
+  readonly functionName?: string;
 }
 
 export interface AuthzExplainPrincipalHint {
@@ -370,7 +464,15 @@ export function formatAuthzDenyRemediation(
         body = `Your current role${activeRolesText ? ` (${activeRolesText})` : ""} does not include the "${explanation.permission}" capability.${requiredRolesText ? ` Required role: ${requiredRolesText}.` : ""} Assigning this account to the ${domainLabel} alone will not grant access until a qualified role is granted.`;
         break;
       case "missing_resource_relation":
-        body = `Cannot access ${domainLabel}: permission "${explanation.permission}" requires an active ${domainLabel} assignment${requiredRelsText ? ` (${requiredRelsText})` : ""}. You can request access or ask ${grantableByText || "an administrator"} to assign you to this ${domainLabel}.`;
+        if (explanation.expiredGrantAt) {
+          body = `Temporary access to ${domainLabel} expired at ${explanation.expiredGrantAt} (permission "${explanation.permission}"). You can submit a renewal request or ask ${grantableByText || "an administrator"} to extend your ${domainLabel} assignment${requiredRelsText ? ` (${requiredRelsText})` : ""}.`;
+        } else {
+          body = `Cannot access ${domainLabel}: permission "${explanation.permission}" requires an active ${domainLabel} assignment${requiredRelsText ? ` (${requiredRelsText})` : ""}. You can request access or ask ${grantableByText || "an administrator"} to assign you to this ${domainLabel}.`;
+        }
+        if (explanation.inheritedFrom) {
+          const parentLabel = options.domainLabels?.[explanation.inheritedFrom.domainType] ?? explanation.inheritedFrom.domainType;
+          body += ` Access is governed by parent ${parentLabel} (${explanation.inheritedFrom.domainId}).`;
+        }
         break;
       case "unknown_permission":
         body = `Requested permission "${explanation.permission}" is not registered in the authorization catalog.`;
@@ -410,7 +512,17 @@ export function formatAuthzDenyRemediation(
         body = `当前账号持有角色${activeRolesText ? `（${activeRolesText}）` : ""}不具备「${explanation.permission}」能力${requiredRolesText ? `（需具备以下任一角色：${requiredRolesText}）` : ""}。这是角色资格不足而非${domainLabel}漏分派，请联系管理员授予对应角色。`;
         break;
       case "missing_resource_relation":
-        body = `无法加载${domainLabel}：需要「${explanation.permission}」权限。当前账号角色已满足要求，但尚未建立该${domainLabel}的参与或可见性关联${requiredRelsText ? `（需任一关联：${requiredRelsText}）` : ""}；可一键发起访问申请，或由${grantableByText || "管理员"}将当前成员分派到该${domainLabel}后重试。`;
+        if (explanation.expiredGrantAt) {
+          body = `该${domainLabel}的临时访问授权已于 ${explanation.expiredGrantAt} 到期（需要「${explanation.permission}」权限）。可一键重新申请延期授权，或联系${grantableByText || "管理员"}续期关联${requiredRelsText ? `（${requiredRelsText}）` : ""}后重试。`;
+        } else {
+          body = `无法加载${domainLabel}：需要「${explanation.permission}」权限。当前账号角色已满足要求，但尚未建立该${domainLabel}的参与或可见性关联${requiredRelsText ? `（需任一关联：${requiredRelsText}）` : ""}；可一键发起访问申请，或由${grantableByText || "管理员"}将当前成员分派到该${domainLabel}后重试。`;
+        }
+        if (explanation.inheritedFrom) {
+          const parentLabel =
+            options.domainLabels?.[explanation.inheritedFrom.domainType]
+            ?? (explanation.inheritedFrom.domainType === "case" ? "项目" : explanation.inheritedFrom.domainType);
+          body += `（权限继承自上级${parentLabel}：${explanation.inheritedFrom.domainId}）`;
+        }
         break;
       case "unknown_permission":
         body = `请求的权限标识（${explanation.permission}）未在系统权限目录中注册。`;
@@ -504,6 +616,33 @@ export function normalizeAuthzExplanation(
     typeof raw["permissionCatalogDigest"] === "string" && raw["permissionCatalogDigest"].trim()
       ? raw["permissionCatalogDigest"].trim()
       : undefined;
+  let expiredGrantAt: string | undefined;
+  if (raw["expiredGrantAt"] !== undefined && raw["expiredGrantAt"] !== null) {
+    if (typeof raw["expiredGrantAt"] !== "string" || !raw["expiredGrantAt"].trim()) {
+      throw new AuthzUnavailableError("Authorization adapter returned invalid expiredGrantAt field", {
+        ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+      });
+    }
+    expiredGrantAt = raw["expiredGrantAt"].trim();
+  }
+  let inheritedFrom: AuthzInheritedResourceRef | undefined;
+  if (raw["inheritedFrom"] !== undefined && raw["inheritedFrom"] !== null) {
+    if (
+      !isRecord(raw["inheritedFrom"])
+      || typeof raw["inheritedFrom"]["domainType"] !== "string"
+      || !raw["inheritedFrom"]["domainType"].trim()
+      || typeof raw["inheritedFrom"]["domainId"] !== "string"
+      || !raw["inheritedFrom"]["domainId"].trim()
+    ) {
+      throw new AuthzUnavailableError("Authorization adapter returned invalid inheritedFrom field", {
+        ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+      });
+    }
+    inheritedFrom = Object.freeze({
+      domainType: raw["inheritedFrom"]["domainType"].trim(),
+      domainId: raw["inheritedFrom"]["domainId"].trim(),
+    });
+  }
 
   const capabilities: Record<string, boolean> = {};
   for (const known of context.catalogPermissions ?? []) {
@@ -539,6 +678,8 @@ export function normalizeAuthzExplanation(
     ...(grantableByRelations !== undefined ? { grantableByRelations } : {}),
     ...(permissionCatalogVersion !== undefined ? { permissionCatalogVersion } : {}),
     ...(permissionCatalogDigest !== undefined ? { permissionCatalogDigest } : {}),
+    ...(expiredGrantAt !== undefined ? { expiredGrantAt } : {}),
+    ...(inheritedFrom !== undefined ? { inheritedFrom } : {}),
     ...(resolvedRequestId !== undefined ? { requestId: resolvedRequestId } : {}),
   });
 }
@@ -912,5 +1053,321 @@ export function createCommandAuthzAuthorizer<
     if (invocation.scope) {
       invocation.scope[scopeKey] = outcome;
     }
+  };
+}
+
+/**
+ * Validates and normalizes the JSONB output of `supacloud_batch_check_access`,
+ * indexing per-resource effective permission sets for O(1) table/list rendering.
+ */
+export function normalizeAuthzBatchCheck(
+  raw: unknown,
+  context: { readonly requestId?: string } = {},
+): AuthzBatchCheckOutcome {
+  if (!isRecord(raw)) {
+    throw new AuthzUnavailableError("Authorization batch adapter returned a non-object payload", {
+      ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+    });
+  }
+  const ok = raw["ok"];
+  const status = raw["status"];
+  const domainType = raw["domainType"];
+  const rawResults = raw["results"];
+  if (
+    typeof ok !== "boolean"
+    || (status !== 200 && status !== 401 && status !== 403)
+    || typeof domainType !== "string"
+    || !isRecord(rawResults)
+  ) {
+    throw new AuthzUnavailableError("Authorization batch adapter returned invalid fields", {
+      ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+    });
+  }
+
+  let denyReason: AuthzDenyReason | undefined;
+  if (raw["denyReason"] !== undefined && raw["denyReason"] !== null) {
+    if (typeof raw["denyReason"] !== "string" || !VALID_DENY_REASONS.has(raw["denyReason"] as AuthzDenyReason)) {
+      throw new AuthzUnavailableError("Authorization batch adapter returned invalid denyReason", {
+        ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+      });
+    }
+    denyReason = raw["denyReason"] as AuthzDenyReason;
+  }
+
+  const normalizedResults: Record<string, readonly string[]> = {};
+  const indexedSets = new Map<string, ReadonlySet<string>>();
+  for (const [domainId, rawPerms] of Object.entries(rawResults)) {
+    const permList = readStringArray(rawPerms, `results[${domainId}]`);
+    const validated: string[] = [];
+    for (const p of permList) {
+      try {
+        validated.push(supauthPermission(p));
+      } catch (cause) {
+        throw new AuthzUnavailableError(`Authorization batch adapter emitted invalid permission "${p}"`, {
+          cause,
+          ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+        });
+      }
+    }
+    const frozen = Object.freeze(validated);
+    normalizedResults[domainId] = frozen;
+    indexedSets.set(domainId, new Set(frozen));
+  }
+
+  const permissionCatalogVersion =
+    typeof raw["permissionCatalogVersion"] === "string" && raw["permissionCatalogVersion"].trim()
+      ? raw["permissionCatalogVersion"].trim()
+      : undefined;
+  const permissionCatalogDigest =
+    typeof raw["permissionCatalogDigest"] === "string" && raw["permissionCatalogDigest"].trim()
+      ? raw["permissionCatalogDigest"].trim()
+      : undefined;
+  const resolvedRequestId =
+    typeof raw["requestId"] === "string" && raw["requestId"].trim()
+      ? raw["requestId"].trim()
+      : context.requestId?.trim() || undefined;
+
+  return Object.freeze({
+    ok,
+    status,
+    ...(denyReason !== undefined ? { denyReason } : {}),
+    domainType,
+    results: Object.freeze(normalizedResults),
+    ...(permissionCatalogVersion !== undefined ? { permissionCatalogVersion } : {}),
+    ...(permissionCatalogDigest !== undefined ? { permissionCatalogDigest } : {}),
+    ...(resolvedRequestId !== undefined ? { requestId: resolvedRequestId } : {}),
+    can(domainId: string, permissionName: string): boolean {
+      return indexedSets.get(domainId)?.has(permissionName) === true;
+    },
+    canAny(domainId: string, permissionNames: readonly string[]): boolean {
+      const set = indexedSets.get(domainId);
+      if (!set || permissionNames.length === 0) return false;
+      return permissionNames.some((p) => set.has(p));
+    },
+    canAll(domainId: string, permissionNames: readonly string[]): boolean {
+      const set = indexedSets.get(domainId);
+      if (!set || permissionNames.length === 0) return false;
+      return permissionNames.every((p) => set.has(p));
+    },
+  });
+}
+
+/**
+ * Vectorized 1-roundtrip SQL port calling `SELECT "<schema>"."supacloud_batch_check_access"($1, $2, $3) AS batch`.
+ * Eliminates N+1 RPC fanout when rendering multi-row tables or workspace cards.
+ */
+export function createSqlBatchAuthzPort(
+  executor: SqlAuthzQueryExecutor,
+  options: SqlBatchAuthzPortOptions = {},
+): AuthzBatchCheckPort {
+  const schema = options.schema ?? "app_authz";
+  const fnName = options.functionName ?? "supacloud_batch_check_access";
+  if (!PG_IDENT_RE.test(schema) || schema.startsWith("pg_") || !PG_IDENT_RE.test(fnName)) {
+    throw new TypeError(`Invalid SQL batch authorization helper identifier: ${schema}.${fnName}`);
+  }
+  const sql = `SELECT "${schema}"."${fnName}"($1, $2, $3) AS batch`;
+
+  return {
+    async batchCheckAccess(request: AuthzBatchCheckRequest): Promise<unknown> {
+      let result: { readonly rows: readonly { readonly batch?: unknown }[] };
+      try {
+        result = await executor<{ readonly batch?: unknown }>(sql, [
+          request.domainType,
+          [...request.domainIds],
+          request.permissions && request.permissions.length > 0 ? [...request.permissions] : null,
+        ]);
+      } catch (cause) {
+        throw new AuthzUnavailableError("Authorization batch SQL query failed", {
+          cause,
+          ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+        });
+      }
+      const row = result.rows[0];
+      if (!row || row.batch === undefined || row.batch === null) {
+        throw new AuthzUnavailableError("Authorization batch SQL query returned no row", {
+          ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+        });
+      }
+      return typeof row.batch === "string" ? (JSON.parse(row.batch) as unknown) : row.batch;
+    },
+  };
+}
+
+/**
+ * Wraps an `AuthzBatchCheckPort` with schema validation, permission token verification,
+ * and automatic 401 `AuthzAuthenticationRequiredError` handling.
+ */
+export function createBatchResourcePermissionChecker(
+  port: AuthzBatchCheckPort,
+): (request: AuthzBatchCheckRequest) => Promise<AuthzBatchCheckOutcome> {
+  return async function batchCheckResourcePermissions(
+    request: AuthzBatchCheckRequest,
+  ): Promise<AuthzBatchCheckOutcome> {
+    if (request.permissions) {
+      for (const p of request.permissions) {
+        try {
+          supauthPermission(p);
+        } catch {
+          throw new AuthzInputInvalidError(
+            `Invalid permission identifier "${p}" in batch check.`,
+            "COMMAND_INPUT_INVALID",
+            request.requestId,
+          );
+        }
+      }
+    }
+    let raw: unknown;
+    try {
+      raw = await port.batchCheckAccess(request);
+    } catch (cause) {
+      if (cause instanceof AuthzUnavailableError) throw cause;
+      throw new AuthzUnavailableError("Authorization batch resolver failed", {
+        cause,
+        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+      });
+    }
+    const outcome = normalizeAuthzBatchCheck(raw, {
+      ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+    });
+    if (outcome.status === 401 || outcome.denyReason === "unauthenticated") {
+      throw new AuthzAuthenticationRequiredError(
+        "Authentication required",
+        "AUTHENTICATION_REQUIRED",
+        outcome.requestId,
+      );
+    }
+    return outcome;
+  };
+}
+
+/**
+ * Validates and normalizes the JSONB output of `supacloud_list_resource_subjects`
+ * ("Who Has Access" reverse subject lookup).
+ */
+export function normalizeAuthzResourceSubjects(
+  raw: unknown,
+  context: { readonly requestId?: string } = {},
+): AuthzResourceSubjectsSnapshot {
+  if (!isRecord(raw)) {
+    throw new AuthzUnavailableError("Resource subjects adapter returned a non-object payload", {
+      ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+    });
+  }
+  const domainType = raw["domainType"];
+  const domainId = raw["domainId"];
+  const effectiveDomainType = raw["effectiveDomainType"];
+  const effectiveDomainId = raw["effectiveDomainId"];
+  const rawSubjects = raw["subjects"];
+  const rawDenies = raw["denies"];
+  if (
+    typeof domainType !== "string"
+    || typeof domainId !== "string"
+    || typeof effectiveDomainType !== "string"
+    || typeof effectiveDomainId !== "string"
+    || !Array.isArray(rawSubjects)
+    || !Array.isArray(rawDenies)
+  ) {
+    throw new AuthzUnavailableError("Resource subjects adapter returned invalid snapshot fields", {
+      ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+    });
+  }
+
+  const subjects: AuthzResourceSubjectEntry[] = rawSubjects.map((entry, idx) => {
+    if (
+      !isRecord(entry)
+      || typeof entry["membershipId"] !== "string"
+      || (entry["principalKind"] !== "user" && entry["principalKind"] !== "service")
+      || typeof entry["principalSubject"] !== "string"
+    ) {
+      throw new AuthzUnavailableError(`Malformed resource subject entry at index ${idx}`, {
+        ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+      });
+    }
+    const perms = readStringArray(entry["permissions"] ?? [], `subjects[${idx}].permissions`);
+    for (const p of perms) {
+      supauthPermission(p);
+    }
+    return Object.freeze({
+      membershipId: entry["membershipId"],
+      principalKind: entry["principalKind"],
+      principalSubject: entry["principalSubject"],
+      roles: readStringArray(entry["roles"] ?? [], `subjects[${idx}].roles`),
+      relations: readStringArray(entry["relations"] ?? [], `subjects[${idx}].relations`),
+      sources: readStringArray(entry["sources"] ?? [], `subjects[${idx}].sources`),
+      permissions: perms,
+      expiresAt: typeof entry["expiresAt"] === "string" ? entry["expiresAt"] : null,
+    });
+  });
+
+  const denies: AuthzResourceDenyEntry[] = rawDenies.map((entry, idx) => {
+    if (
+      !isRecord(entry)
+      || typeof entry["subjectMembershipId"] !== "string"
+      || typeof entry["relation"] !== "string"
+      || typeof entry["permissionOverride"] !== "string"
+      || typeof entry["domainId"] !== "string"
+    ) {
+      throw new AuthzUnavailableError(`Malformed resource deny entry at index ${idx}`, {
+        ...(context.requestId !== undefined ? { requestId: context.requestId } : {}),
+      });
+    }
+    return Object.freeze({
+      subjectMembershipId: entry["subjectMembershipId"],
+      relation: entry["relation"],
+      permissionOverride: entry["permissionOverride"],
+      domainId: entry["domainId"],
+      expiresAt: typeof entry["expiresAt"] === "string" ? entry["expiresAt"] : null,
+      sourceRef: typeof entry["sourceRef"] === "string" ? entry["sourceRef"] : null,
+    });
+  });
+
+  return Object.freeze({
+    domainType,
+    domainId,
+    effectiveDomainType,
+    effectiveDomainId,
+    subjects: Object.freeze(subjects),
+    denies: Object.freeze(denies),
+  });
+}
+
+/**
+ * SQL port calling `SELECT "<schema>"."supacloud_list_resource_subjects"($1, $2, $3) AS snapshot`
+ * for delegated owners and workspace administrators inspecting resource collaborators and deny rules.
+ */
+export function createSqlResourceSubjectsPort(
+  executor: SqlAuthzQueryExecutor,
+  options: SqlResourceSubjectsPortOptions = {},
+): AuthzResourceSubjectsPort {
+  const schema = options.schema ?? "app_authz";
+  const fnName = options.functionName ?? "supacloud_list_resource_subjects";
+  if (!PG_IDENT_RE.test(schema) || schema.startsWith("pg_") || !PG_IDENT_RE.test(fnName)) {
+    throw new TypeError(`Invalid SQL resource subjects helper identifier: ${schema}.${fnName}`);
+  }
+  const sql = `SELECT "${schema}"."${fnName}"($1, $2, $3) AS snapshot`;
+
+  return {
+    async listResourceSubjects(request: AuthzListResourceSubjectsRequest): Promise<unknown> {
+      let result: { readonly rows: readonly { readonly snapshot?: unknown }[] };
+      try {
+        result = await executor<{ readonly snapshot?: unknown }>(sql, [
+          request.domainType,
+          request.domainId,
+          request.permission ?? null,
+        ]);
+      } catch (cause) {
+        throw new AuthzUnavailableError("Resource subjects SQL query failed", {
+          cause,
+          ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+        });
+      }
+      const row = result.rows[0];
+      if (!row || row.snapshot === undefined || row.snapshot === null) {
+        throw new AuthzUnavailableError("Resource subjects SQL query returned no row", {
+          ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+        });
+      }
+      return typeof row.snapshot === "string" ? (JSON.parse(row.snapshot) as unknown) : row.snapshot;
+    },
   };
 }

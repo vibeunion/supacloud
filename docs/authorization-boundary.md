@@ -111,3 +111,13 @@ tables, views or functions, and the application must remove them deliberately.
 The declarative ZModel / `app-schema-diff` path currently emits managed-ledger
 ReBAC only; external-projection mode is a library-level adoption API until a
 source-level mode is defined for that path.
+
+### Managed-ledger ReBAC v1.2 capabilities
+
+When an application adopts the managed `emitRebacModuleSql` ledger in `@supacloud/db`, all runtime authorization executes inside PostgreSQL without an external gRPC policy sidecar or dual-write consistency token plumbing:
+
+- **Parent-child domain symmetry (`parentDomain`)**: Child tables inherit uncorrelated `IN (SELECT ...)` RLS directly from their parent root domain without per-child tuple duplication, and `supacloud_explain_access`, `supacloud_request_resource_access`, `supacloud_grant_resource_access`, `supacloud_revoke_resource_access`, `supacloud_batch_check_access`, and `supacloud_list_resource_subjects` resolve child resources symmetrically (exposing `inheritedFrom: { domainType, domainId }` and routing access requests to the governing parent resource).
+- **Vectorized 1-roundtrip `BatchCheck`**: `supacloud_batch_check_access(domain_type, domain_ids, permissions)`, `createSqlBatchAuthzPort` (`@supacloud/app`), and `createBatchResourceAccessStore` (`@supacloud/app-svelte`) evaluate effective permission sets across a page of resource IDs in one database roundtrip.
+- **Reverse subject lookup ("Who Has Access")**: `supacloud_list_resource_subjects(domain_type, domain_id, permission)` and `createSqlResourceSubjectsPort` (`@supacloud/app`) allow authorized administrators (`grantableByRoles`) and delegated resource owners (`grantableByRelations`) to inspect effective collaborators, grant sources (`owner`, `direct_grant`, `group:<type>:<id>`, `role:<duty_role>`), expirations, and active `deny` overrides.
+- **Direct push sharing, revocation, and time-boxed TTL grants**: `supacloud_grant_resource_access`, `supacloud_revoke_resource_access`, and `supacloud_decide_resource_access(..., p_expires_at)` support direct user/group sharing and optional expiration timestamps while blocking delegated privilege escalation (no delegated `deny` overrides, wildcard grants, or self-grants). Expired grants surface `expiredGrantAt` in `supacloud_explain_access` and `<PermissionBoundary>` for 1-click renewal.
+- **Compile-time static policy verification**: `analyzeRebacSpecInvariants(spec)` detects unreachable `RBAC ∩ ReBAC` relation permissions, unreachable RLS policy permissions, unindexed duty-scope permissions, and orphan delegated/default relations before SQL migrations run.

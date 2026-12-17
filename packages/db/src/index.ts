@@ -222,6 +222,7 @@ export {
 } from "./sql-to-zmodel";
 
 export {
+  analyzeRebacSpecInvariants,
   computeRebacCatalogDigest,
   emitRebacExternalProjectionSql,
   emitRebacModuleSql,
@@ -241,5 +242,8 @@ export {
   type RebacParentDomainSpec,
   type RebacRelationTriggerSpec,
   type RebacRlsPolicySpec,
+  type RebacInheritedResourceRef,
   type RebacRoleCatalogSpec,
+  type RebacSpecDiagnostic,
+  type RebacSpecDiagnosticCode,
 } from "./rebac-codegen";

@@ -8,6 +8,7 @@ import {
 } from "@supauth/authorization-conformance";
 import { parse as parsePgSql } from "libpg-query";
 import {
+  analyzeRebacSpecInvariants,
   computeRebacCatalogDigest,
   diffDataPlaneDdlArtifacts,
   emitRebacExternalProjectionSql,
@@ -944,4 +945,296 @@ describe("rebac-codegen v1.1 (@supacloud/db + @supauth/* integration)", () => {
       await db.close();
     }
   }, 30_000);
+
+  test("ReBAC v1.2: parentDomain child explain/request symmetry, direct grant/revoke with TTL & anti-escalation, vectorized batch_check_access, and list_resource_subjects on live PGlite", async () => {
+    const emitted = emitRebacModuleSql(EXAMPLE_STYLE_SPEC);
+    const Database = await loadLiteDatabase();
+    const db = await Database.create("memory://");
+
+    try {
+      await db.exec(`
+        CREATE TABLE public.example_cases (
+          id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          owner_membership_id TEXT
+        );
+        CREATE TABLE public.example_samples (
+          id TEXT PRIMARY KEY,
+          case_id TEXT NOT NULL REFERENCES public.example_cases(id),
+          sample_code TEXT NOT NULL
+        );
+        CREATE TABLE public.example_tasks (
+          id TEXT PRIMARY KEY,
+          case_id TEXT NOT NULL,
+          assignee_membership_id TEXT,
+          status TEXT NOT NULL DEFAULT 'assigned'
+        );
+        CREATE TABLE public.example_report_reviews (
+          id TEXT PRIMARY KEY,
+          case_id TEXT NOT NULL,
+          reviewer_membership_id TEXT,
+          decision TEXT NOT NULL
+        );
+        CREATE TABLE public.example_case_members (
+          case_id TEXT NOT NULL,
+          membership_id TEXT NOT NULL,
+          case_role TEXT NOT NULL
+        );
+        CREATE TABLE public.department_memberships (
+          department_id TEXT NOT NULL,
+          membership_id TEXT NOT NULL,
+          tenant_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active'
+        );
+      `);
+      await db.exec(emitted.sql);
+
+      await db.exec(`
+        INSERT INTO example_authz.supacloud_memberships
+          (id, tenant_id, application_id, principal_kind, principal_issuer, principal_subject, principal_active, status, roles)
+        VALUES
+          ('m_admin', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_admin', TRUE, 'active', ARRAY['example_admin']),
+          ('m_owner', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_owner', TRUE, 'active', ARRAY['lab_operator']),
+          ('m_collab', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_collab', TRUE, 'active', ARRAY['lab_operator']),
+          ('m_group_rev', 't1', '${APP_ID}', 'user', '${ISSUER}', 'u_group_rev', TRUE, 'active', ARRAY['technical_reviewer']),
+          ('m_t2', 't2', '${APP_ID}', 'user', '${ISSUER}', 'u_t2', TRUE, 'active', ARRAY['example_admin']);
+
+        INSERT INTO public.example_cases (id, tenant_id, title, owner_membership_id)
+        VALUES
+          ('case_a', 't1', 'Case Alpha', 'm_owner'),
+          ('case_b', 't1', 'Case Beta', NULL),
+          ('case_t2', 't2', 'Other Tenant Case', NULL);
+
+        INSERT INTO public.example_samples (id, case_id, sample_code)
+        VALUES
+          ('smp_a1', 'case_a', 'SA-1'),
+          ('smp_b1', 'case_b', 'SB-1'),
+          ('smp_t2', 'case_t2', 'ST-2');
+
+        INSERT INTO public.department_memberships (department_id, membership_id, tenant_id, status)
+        VALUES ('dept_review', 'm_group_rev', 't1', 'active');
+      `);
+
+      const ownerClaims = { role: "authenticated", iss: ISSUER, sub: "u_owner", client_id: APP_ID };
+      const collabClaims = { role: "authenticated", iss: ISSUER, sub: "u_collab", client_id: APP_ID };
+      const adminClaims = { role: "authenticated", iss: ISSUER, sub: "u_admin", client_id: APP_ID };
+
+      // 1. Child-domain explain_access resolves via parentDomain ('sample' -> 'case') and exposes 'inheritedFrom'
+      const ownerSampleExp = await db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+        q<{ exp: RebacAccessExplanationRow }>(
+          `SELECT example_authz.supacloud_explain_access('case:read', 'sample', 'smp_a1') AS exp`,
+        ),
+      );
+      expect(ownerSampleExp.rows[0]!.exp.allowed).toBe(true);
+      expect(ownerSampleExp.rows[0]!.exp.inheritedFrom).toEqual({
+        domainType: "case",
+        domainId: "case_a",
+      });
+
+      const collabDeniedSample = await db.withContext({ role: "authenticated", claims: collabClaims }, (q) =>
+        q<{ exp: RebacAccessExplanationRow }>(
+          `SELECT example_authz.supacloud_explain_access('case:read', 'sample', 'smp_a1') AS exp`,
+        ),
+      );
+      expect(collabDeniedSample.rows[0]!.exp.allowed).toBe(false);
+      expect(collabDeniedSample.rows[0]!.exp.denyReason).toBe("missing_resource_relation");
+      expect(collabDeniedSample.rows[0]!.exp.inheritedFrom).toEqual({
+        domainType: "case",
+        domainId: "case_a",
+      });
+
+      // 2. Requesting access on child 'sample/smp_a1' automatically routes to parent 'case/case_a',
+      //    and delegated owner 'm_owner' approves with a time-boxed TTL 'p_expires_at'!
+      const childReq = await db.withContext({ role: "authenticated", claims: collabClaims }, (q) =>
+        q<{ res: { ok: boolean; status: string; requestId: number; targetDomainType: string; targetDomainId: string } }>(
+          `SELECT example_authz.supacloud_request_resource_access('sample', 'smp_a1', 'case:read', 'viewer', 'Need sample inspection') AS res`,
+        ),
+      );
+      expect(childReq.rows[0]!.res.ok).toBe(true);
+      expect(childReq.rows[0]!.res.targetDomainType).toBe("case");
+      expect(childReq.rows[0]!.res.targetDomainId).toBe("case_a");
+
+      await db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+        q(
+          `SELECT example_authz.supacloud_decide_resource_access($1, 'approved', '24h temporary access', CURRENT_TIMESTAMP + INTERVAL '1 day')`,
+          [childReq.rows[0]!.res.requestId],
+        ),
+      );
+
+      // Now 'm_collab' can read child 'sample/smp_a1'!
+      const collabAfterApprove = await db.withContext({ role: "authenticated", claims: collabClaims }, (q) =>
+        q<{ exp: RebacAccessExplanationRow }>(
+          `SELECT example_authz.supacloud_explain_access('case:read', 'sample', 'smp_a1') AS exp`,
+        ),
+      );
+      expect(collabAfterApprove.rows[0]!.exp.allowed).toBe(true);
+
+      // 3. Simulate TTL expiration -> access immediately stops and 'expiredGrantAt' is surfaced!
+      await db.exec(`
+        UPDATE example_authz.supacloud_resource_grants
+        SET expires_at = CURRENT_TIMESTAMP - INTERVAL '5 minutes'
+        WHERE subject_membership_id = 'm_collab' AND domain_id = 'case_a';
+      `);
+      const collabExpired = await db.withContext({ role: "authenticated", claims: collabClaims }, (q) =>
+        q<{ exp: RebacAccessExplanationRow }>(
+          `SELECT example_authz.supacloud_explain_access('case:read', 'sample', 'smp_a1') AS exp`,
+        ),
+      );
+      expect(collabExpired.rows[0]!.exp.allowed).toBe(false);
+      expect(collabExpired.rows[0]!.exp.denyReason).toBe("missing_resource_relation");
+      expect(typeof collabExpired.rows[0]!.exp.expiredGrantAt).toBe("string");
+
+      // 4. Push direct sharing ('supacloud_grant_resource_access') & anti-privilege-escalation guardrails
+      // Delegated owner can directly share 'assignee' on 'case_a' (or via child 'smp_a1') and to a group:
+      const directGrant = await db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+        q<{ res: { ok: boolean; domainType: string; domainId: string } }>(
+          `SELECT example_authz.supacloud_grant_resource_access('sample', 'smp_a1', 'm_collab', 'assignee', 'allow', '*', CURRENT_TIMESTAMP + INTERVAL '2 hours', 'Lab collaboration') AS res`,
+        ),
+      );
+      expect(directGrant.rows[0]!.res.ok).toBe(true);
+      expect(directGrant.rows[0]!.res.domainType).toBe("case");
+      expect(directGrant.rows[0]!.res.domainId).toBe("case_a");
+
+      await db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+        q(
+          `SELECT example_authz.supacloud_grant_resource_access('case', 'case_a', $1, 'reviewer', 'allow', '*', NULL, 'QA dept review')`,
+          [formatRebacGroupSubject("department", "dept_review")],
+        ),
+      );
+
+      // Delegated owner CANNOT issue 'deny' rules, wildcard 'domain_id = '*'' grants, or self-grants:
+      await expect(
+        db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+          q(`SELECT example_authz.supacloud_grant_resource_access('case', 'case_a', 'm_collab', '*', 'deny', 'report:write')`),
+        ),
+      ).rejects.toThrow(/Delegated resource approvers/);
+      await expect(
+        db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+          q(`SELECT example_authz.supacloud_grant_resource_access('case', '*', 'm_collab', 'viewer', 'allow')`),
+        ),
+      ).rejects.toThrow(/Wildcard domain grants/);
+      await expect(
+        db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+          q(`SELECT example_authz.supacloud_grant_resource_access('case', 'case_a', 'm_owner', 'reviewer', 'allow')`),
+        ),
+      ).rejects.toThrow(/Delegated resource approvers/);
+
+      // Admin CAN issue explicit 'deny' override, and delegated owner CANNOT revoke admin's 'deny' rule:
+      await db.withContext({ role: "authenticated", claims: adminClaims }, (q) =>
+        q(`SELECT example_authz.supacloud_grant_resource_access('case', 'case_a', 'm_collab', '*', 'deny', 'report:write', NULL, 'Freeze writes')`),
+      );
+      await expect(
+        db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+          q(`SELECT example_authz.supacloud_revoke_resource_access('case', 'case_a', 'm_collab', '*', 'deny')`),
+        ),
+      ).rejects.toThrow(/cannot revoke deny rules/);
+
+      // 5. Vectorized 1-roundtrip 'supacloud_batch_check_access' across root & child domains (with cross-tenant exclusion)
+      const batchCases = await db.withContext({ role: "authenticated", claims: collabClaims }, (q) =>
+        q<{ batch: { ok: boolean; status: number; results: Record<string, string[]> } }>(
+          `SELECT example_authz.supacloud_batch_check_access('case', ARRAY['case_a', 'case_b', 'case_t2', 'missing_id']) AS batch`,
+        ),
+      );
+      expect(batchCases.rows[0]!.batch.ok).toBe(true);
+      // 'case_a' has 'case:read' (as 'report:write' was explicitly denied!), 'case_b' has '[]', and cross-tenant 'case_t2' / 'missing_id' are omitted (no enumeration leak!)
+      expect(batchCases.rows[0]!.batch.results).toEqual({
+        case_a: ["case:read"],
+        case_b: [],
+      });
+
+      const batchSamples = await db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+        q<{ batch: { ok: boolean; results: Record<string, string[]> } }>(
+          `SELECT example_authz.supacloud_batch_check_access('sample', ARRAY['smp_a1', 'smp_b1', 'smp_t2'], ARRAY['case:read', 'report:write']) AS batch`,
+        ),
+      );
+      expect(batchSamples.rows[0]!.batch.results).toEqual({
+        smp_a1: ["case:read", "report:write"],
+        smp_b1: [],
+      });
+
+      // 6. Reverse subject lookup ('supacloud_list_resource_subjects') gated to authorized approvers/owners
+      await expect(
+        db.withContext({ role: "authenticated", claims: collabClaims }, (q) =>
+          q(`SELECT example_authz.supacloud_list_resource_subjects('case', 'case_a')`),
+        ),
+      ).rejects.toThrow(/not authorized to inspect resource subjects/);
+
+      const subjectSnap = await db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+        q<{
+          snap: {
+            domainType: string;
+            effectiveDomainType: string;
+            effectiveDomainId: string;
+            subjects: Array<{ membershipId: string; sources: string[]; permissions: string[]; expiresAt: string | null }>;
+            denies: Array<{ subjectMembershipId: string; permissionOverride: string }>;
+          };
+        }>(`SELECT example_authz.supacloud_list_resource_subjects('sample', 'smp_a1') AS snap`),
+      );
+      const snap = subjectSnap.rows[0]!.snap;
+      expect(snap.domainType).toBe("sample");
+      expect(snap.effectiveDomainType).toBe("case");
+      expect(snap.effectiveDomainId).toBe("case_a");
+      expect(snap.denies).toEqual([
+        expect.objectContaining({ subjectMembershipId: "m_collab", permissionOverride: "report:write" }),
+      ]);
+      const byMember = new Map(snap.subjects.map((s) => [s.membershipId, s]));
+      expect(byMember.get("m_owner")?.sources).toContain("owner");
+      expect(byMember.get("m_collab")?.sources).toContain("direct_grant");
+      expect(byMember.get("m_collab")?.expiresAt).not.toBeNull();
+      expect(byMember.get("m_group_rev")?.sources).toContain("group:department:dept_review");
+      expect(byMember.get("m_admin")?.sources).toContain("role:example_admin");
+
+      // Delegated owner revokes 'm_collab''s allow grant -> immediately disappears from 'subjects'
+      const revokeOut = await db.withContext({ role: "authenticated", claims: ownerClaims }, (q) =>
+        q<{ res: { ok: boolean; revokedCount: number } }>(
+          `SELECT example_authz.supacloud_revoke_resource_access('case', 'case_a', 'm_collab', 'assignee', 'allow') AS res`,
+        ),
+      );
+      expect(revokeOut.rows[0]!.res.revokedCount).toBe(1);
+    } finally {
+      await db.close();
+    }
+  }, 30_000);
+
+  test("analyzeRebacSpecInvariants returns zero issues on valid specs and detects dead/orphan ReBAC invariants statically", () => {
+    expect(analyzeRebacSpecInvariants(EXAMPLE_STYLE_SPEC)).toEqual([]);
+
+    const brokenSpec: RebacModuleSpec = {
+      applicationId: APP_ID,
+      defaultRequestedRelation: "nonexistent_viewer",
+      roles: {
+        rolePermissions: {
+          operator: ["case:read"],
+        },
+        dutyScopePermissions: {
+          operator: {
+            case: ["case:unlisted_duty"],
+          },
+        },
+      },
+      domains: [
+        {
+          domainType: "case",
+          table: "example_cases",
+          grantableByRelations: ["ghost_manager"],
+          relationPermissions: {
+            owner: ["case:read", "case:dead_rel_perm"],
+          },
+          rlsPolicies: [
+            { command: "delete", usingPermission: "case:impossible_delete" },
+          ],
+        },
+      ],
+    };
+
+    const issues = analyzeRebacSpecInvariants(brokenSpec);
+    const codes = issues.map((i) => i.code);
+    expect(codes).toContain("unindexed_duty_scope_permission");
+    expect(codes).toContain("unreachable_relation_permission");
+    expect(codes).toContain("orphan_grantable_relation");
+    expect(codes).toContain("orphan_default_requested_relation");
+    expect(codes).toContain("unreachable_rls_permission");
+  });
+
 });

@@ -5,6 +5,7 @@ import type { Component } from "svelte";
 import { compile } from "svelte/compiler";
 import { render } from "svelte/server";
 import {
+  createBatchResourceAccessStore,
   createResourceAccessStore,
   describeAuthzDenial,
   formatAuthzDiagnosticTicket,
@@ -61,6 +62,46 @@ describe("@supacloud/app-svelte resource RBAC + ReBAC boundary & store", () => {
     );
     expect(legacy404?.denyReason).toBe("resource_not_found");
     expect(legacy404?.resourceExistsInTenant).toBe(false);
+
+    // Nested error.details / metadata.explanation envelopes with ReBAC v1.1 fields
+    const nestedRebac = parseAuthzDeniedPayload({
+      requestId: "req-rebac-v11",
+      metadata: {
+        explanation: {
+          allowed: false,
+          status: 403,
+          denyReason: "missing_resource_relation",
+          permission: "case:read",
+          domainType: "case",
+          domainId: "case_v11",
+          resourceExistsInTenant: true,
+          permissions: [],
+          capabilities: {},
+          activeRoles: ["engineer"],
+          matchedRelations: [],
+          requiredRelations: ["collaborator"],
+          requiredRoles: ["engineer"],
+          grantableByRoles: ["admin"],
+          grantableByRelations: ["owner"],
+          permissionCatalogVersion: "authz-v1",
+          permissionCatalogDigest: "036d7b04613f35c4",
+        },
+      },
+    });
+    expect(nestedRebac?.grantableByRelations).toEqual(["owner"]);
+    expect(nestedRebac?.permissionCatalogVersion).toBe("authz-v1");
+    expect(nestedRebac?.permissionCatalogDigest).toBe("036d7b04613f35c4");
+    const rebacView = describeAuthzDenial(nestedRebac!, {
+      locale: "zh-CN",
+      roleLabels: { admin: "系统管理员" },
+      relationLabels: { owner: "项目负责人", collaborator: "协同成员" },
+    });
+    expect(rebacView.grantableByRelationBadges).toEqual(["项目负责人"]);
+    expect(rebacView.grantableByBadges).toEqual(["系统管理员", "项目负责人"]);
+    expect(rebacView.remediation).toContain("委托审批");
+    expect(rebacView.diagnosticTicket).toContain("可委托审批关系: owner");
+    expect(rebacView.diagnosticTicket).toContain("权限目录版本: authz-v1");
+    expect(rebacView.diagnosticTicket).toContain("权限目录摘要: 036d7b04613f35c4");
   });
 
   test("distinguishes missing resource assignment (self-service eligible) from role qualification gap & explicit deny in zh-CN and en-US", () => {
@@ -310,4 +351,85 @@ describe("@supacloud/app-svelte resource RBAC + ReBAC boundary & store", () => {
       delete globalRef["__supacloudTestAuthz"];
     }
   });
+
+  test("ReBAC v1.2: surfaces expiredGrantAt renewal CTA & inheritedFrom child-domain attribution and powers multi-row tables via createBatchResourceAccessStore", async () => {
+    const expiredPayload = parseAuthzDeniedPayload({
+      status: 403,
+      requestId: "req-v12-ttl",
+      explanation: {
+        allowed: false,
+        status: 403,
+        denyReason: "missing_resource_relation",
+        permission: "case:read",
+        domainType: "sample",
+        domainId: "smp_77",
+        resourceExistsInTenant: true,
+        permissions: [],
+        capabilities: {},
+        activeRoles: ["lab_operator"],
+        matchedRelations: [],
+        requiredRelations: ["viewer"],
+        requiredRoles: ["lab_operator"],
+        grantableByRoles: ["admin"],
+        grantableByRelations: ["owner"],
+        expiredGrantAt: "2026-12-16T08:30:00Z",
+        inheritedFrom: { domainType: "case", domainId: "case_77" },
+      },
+    });
+    expect(expiredPayload?.expiredGrantAt).toBe("2026-12-16T08:30:00Z");
+    expect(expiredPayload?.inheritedFrom).toEqual({ domainType: "case", domainId: "case_77" });
+
+    const zhRenewal = describeAuthzDenial(expiredPayload!, {
+      locale: "zh-CN",
+      domainLabels: { sample: "样品", case: "项目" },
+    });
+    expect(zhRenewal.badgeLabel).toBe("临时授权已到期");
+    expect(zhRenewal.requestButtonLabel).toBe("重新申请授权");
+    expect(zhRenewal.summary).toContain("2026-12-16T08:30:00Z");
+    expect(zhRenewal.summary).toContain("继承自上级项目（case_77）");
+    expect(zhRenewal.diagnosticTicket).toContain("继承自父级资源: case/case_77");
+    expect(zhRenewal.diagnosticTicket).toContain("临时授权到期时间: 2026-12-16T08:30:00Z");
+
+    const enRenewal = describeAuthzDenial(expiredPayload!, { locale: "en-US" });
+    expect(enRenewal.badgeLabel).toBe("Temporary Access Expired");
+    expect(enRenewal.requestButtonLabel).toBe("Renew Access");
+
+    // Multi-row batch store
+    let fetchCount = 0;
+    const batchStore = createBatchResourceAccessStore({
+      domainType: "case",
+      catalogPermissions: ["case:read", "report:write", "report:review"],
+    });
+    expect(batchStore.getSnapshot().status).toBe("idle");
+
+    await batchStore.load(["case_1", "case_2", "case_1"], async (ids) => {
+      fetchCount += 1;
+      expect(ids).toEqual(["case_1", "case_2"]);
+      return {
+        ok: true,
+        status: 200,
+        domainType: "case",
+        results: {
+          case_1: ["case:read", "report:write"],
+          case_2: ["case:read"],
+        },
+        permissionCatalogVersion: "v1.2",
+        permissionCatalogDigest: "digest-123",
+      };
+    });
+
+    expect(fetchCount).toBe(1);
+    expect(batchStore.getSnapshot().status).toBe("ready");
+    expect(batchStore.getSnapshot().permissionCatalogVersion).toBe("v1.2");
+    expect(batchStore.can("case_1", "report:write")).toBe(true);
+    expect(batchStore.can("case_2", "report:write")).toBe(false);
+    expect(batchStore.canAny("case_2", ["report:write", "case:read"])).toBe(true);
+    expect(batchStore.canAll("case_1", ["case:read", "report:write"])).toBe(true);
+    expect(batchStore.capabilitiesFor("case_2")).toEqual({
+      "case:read": true,
+      "report:write": false,
+      "report:review": false,
+    });
+  });
+
 });
