@@ -46,10 +46,12 @@ function canonicalPostrustUnit(): string {
 
 describe("systemd unit broker policy", () => {
   test("accepts the launcher-based Postrust unit without an environment file", () => {
+    const unit = canonicalPostrustUnit();
     expect(() => assertManagedSystemdUnitContent(
       "supacloud-postrust@.service",
-      canonicalPostrustUnit(),
+      unit,
     )).not.toThrow();
+    expect(unit).toContain('Environment="MALLOC_ARENA_MAX=2"');
   });
 
   test("requires start limits under Unit instead of Service", () => {

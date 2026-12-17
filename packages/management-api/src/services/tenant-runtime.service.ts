@@ -1866,6 +1866,7 @@ GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE=/auth/v1/verify
             || !currentPgrstUnit.includes("User=supacloud-%i")
             || !currentPgrstUnit.includes("Group=supacloud-%i")
             || !currentPgrstUnit.includes("/usr/local/libexec/supacloud/postrust-launcher %i")
+            || !currentPgrstUnit.includes('Environment="MALLOC_ARENA_MAX=2"')
             || currentPgrstUnit.includes("SUPACLOUD_POSTGREST_")
             || currentPgrstUnit.includes(`EnvironmentFile=${this.TENANT_CONFIG_DIR}/%i.env`)
             || !hasCanonicalStartLimitDirectives(currentPgrstUnit);

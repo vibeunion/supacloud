@@ -1075,6 +1075,7 @@ install_systemd_template() {
     if [ ! -f "$pgrst_unit" ] \
         || grep -Eq -- '-M30m|MemoryMax=45M|^User=nobody$|^EnvironmentFile=/etc/supabase/tenants/%i\.env$|GHCRTS=' "$pgrst_unit" \
         || grep -Fq '+RTS' "$pgrst_unit" \
+        || ! grep -Fq 'Environment="MALLOC_ARENA_MAX=2"' "$pgrst_unit" \
         || ! grep -Fq 'ExecStart=/usr/local/libexec/supacloud/postrust-launcher %i' "$pgrst_unit" \
         || ! systemd_unit_has_canonical_start_limits "$pgrst_unit"; then
         cat > "$pgrst_unit" <<EOF
@@ -1096,6 +1097,8 @@ Environment="SUPACLOUD_POSTRUST_CONFIG_DIR=${TENANT_CONFIG_DIR}"
 Environment="SUPACLOUD_POSTRUST_CONFIG_TRUST_ROOT=$(dirname "$TENANT_CONFIG_DIR")"
 Environment="SUPACLOUD_POSTRUST_BINARY_TRUST_ROOT=$(dirname "$(dirname "$POSTRUST_BIN")")"
 Environment="SUPACLOUD_POSTRUST_CONTROL_UID=0"
+# Keep glibc malloc arenas bounded; the launcher forwards this tuning variable.
+Environment="MALLOC_ARENA_MAX=2"
 ExecStart=/usr/local/libexec/supacloud/postrust-launcher %i
 Restart=on-failure
 RestartSec=5
