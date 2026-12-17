@@ -355,6 +355,37 @@ export async function runInstall(options: { forceYes?: boolean } = {}) {
     }
 }
 
+export async function runBootstrapPlanInstall(
+    plan: InstallInputValues,
+    selectedAddons: readonly string[],
+    options: { bundleRoot: string; configOutputPath: string },
+): Promise<void> {
+    const bundleRoot = path.resolve(options.bundleRoot);
+    const installerPath = path.join(bundleRoot, "install.sh");
+    if (!existsSync(installerPath)) {
+        throw new Error(`Offline bundle installer entrypoint not found: ${installerPath}`);
+    }
+    writeInstallInputAtomic(options.configOutputPath, plan);
+    const env: Record<string, string | undefined> = {
+        ...process.env,
+        SUPACLOUD_SELECTED_ADDONS: selectedAddons.join(","),
+    };
+    for (const [key, value] of Object.entries(plan)) {
+        if (value !== undefined) env[key] = value;
+    }
+    const proc = Bun.spawn(["bash", installerPath, "--non-interactive", "--config", options.configOutputPath], {
+        cwd: bundleRoot,
+        stdout: "inherit",
+        stderr: "inherit",
+        stdin: "inherit",
+        env,
+    });
+    const exitCode = await proc.exited;
+    if (exitCode !== 0) {
+        throw new Error(`Offline installer exited with code ${exitCode}`);
+    }
+}
+
 async function performPreFlightChecks(forceYes = false) {
     const s = getSpinner();
     s.start("Executing environment pre-flight checks");

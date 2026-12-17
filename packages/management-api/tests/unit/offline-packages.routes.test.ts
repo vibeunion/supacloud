@@ -21,6 +21,7 @@ async function buildSignedTarGzFixture(options: {
   fileName: string;
   privateKeyPem: string;
   tamperSignature?: boolean;
+  unsafeMember?: "extra" | "symlink";
 }): Promise<{ archiveBytes: Uint8Array; archiveSha256: string; bundleId: string }> {
   const payloadDir = path.join(options.workDir, "payload-build");
   await mkdir(path.join(payloadDir, "core"), { recursive: true });
@@ -50,6 +51,14 @@ async function buildSignedTarGzFixture(options: {
       supports_arm64_64k_page: true,
       systemd_unit: `supacloud-${id}.service`,
     });
+  }
+
+  if (options.unsafeMember === "extra") {
+    await writeFile(path.join(payloadDir, "evil.txt"), "unexpected", "utf8");
+    tarMembers.push("evil.txt");
+  } else if (options.unsafeMember === "symlink") {
+    await symlink("/etc/passwd", path.join(payloadDir, "evil-link"));
+    tarMembers.push("evil-link");
   }
 
   const bundleId = "supacloud-offline-v0.159.0-linux-amd64";
@@ -138,6 +147,18 @@ describe("offline package center routes", () => {
       lockPath,
       trustedPublicKeyPem: publicKeyPem,
       inspectDiskBytes: async () => 20 * 1024 * 1024 * 1024,
+      backupDatabase: async (backupDir) => {
+        const filePath = path.join(backupDir, "control-plane.dump");
+        const content = "PGDMP-test-backup";
+        await writeFile(filePath, content, "utf8");
+        return {
+          filePath,
+          sizeBytes: Buffer.byteLength(content),
+          sha256: createHash("sha256").update(content).digest("hex"),
+        };
+      },
+      activateRelease: async () => {},
+      controlAddonService: async (_addonId, enabled) => enabled ? "healthy" : "stopped",
       probeHost: async () =>
         resolveLinuxDistroCompatibility({
           osReleaseText: 'ID="openeuler"\nVERSION_ID="24.03"\nPRETTY_NAME="openEuler 24.03 LTS"\n',
@@ -276,6 +297,7 @@ describe("offline package center routes", () => {
     expect(txPollRes.status).toBe(200);
     const polledTx = (await txPollRes.json()) as { events: Array<{ stage: string }> };
     expect(polledTx.events.map((e) => e.stage)).toContain("class_b_snapshot");
+    expect(polledTx.events.map((e) => e.stage)).toContain("runtime_activation");
     expect(polledTx.events.map((e) => e.stage)).toContain("atomic_activate");
 
     const toggleRes = await app.handle(
@@ -349,5 +371,45 @@ describe("offline package center routes", () => {
     expect(completeRes.status).toBe(403);
     const errBody = (await completeRes.json()) as { code: string };
     expect(errBody.code).toBe("BUNDLE_SIGNATURE_INVALID");
+  });
+
+  test("rejects archives with unexpected members or symlink entries", async () => {
+    authSpy = spyOn(auth, "requireAdminAuth").mockResolvedValue(undefined);
+    const app = buildTestApp();
+    for (const unsafeMember of ["extra", "symlink"] as const) {
+      const fixture = await buildSignedTarGzFixture({
+        workDir: tmpRoot,
+        fileName: `unsafe-${unsafeMember}-v0.159.0-linux-amd64.tar.gz`,
+        privateKeyPem,
+        unsafeMember,
+      });
+      const initRes = await app.handle(
+        new Request("http://localhost/v1/system/offline-packages/uploads", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            file_name: `unsafe-${unsafeMember}-v0.159.0-linux-amd64.tar.gz`,
+            total_bytes: fixture.archiveBytes.byteLength,
+            total_chunks: 1,
+            expected_sha256: fixture.archiveSha256,
+          }),
+        }),
+      );
+      const session = (await initRes.json()) as { uploadId: string };
+      await app.handle(
+        new Request(`http://localhost/v1/system/offline-packages/uploads/${session.uploadId}/chunks/0`, {
+          method: "PUT",
+          body: fixture.archiveBytes,
+        }),
+      );
+      const completeRes = await app.handle(
+        new Request(`http://localhost/v1/system/offline-packages/uploads/${session.uploadId}/complete`, {
+          method: "POST",
+        }),
+      );
+      expect(completeRes.status).toBe(400);
+      const body = (await completeRes.json()) as { code: string };
+      expect(["UNEXPECTED_ARCHIVE_MEMBER", "UNSAFE_ARCHIVE_MEMBER_TYPE"]).toContain(body.code);
+    }
   });
 });

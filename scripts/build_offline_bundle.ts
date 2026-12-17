@@ -10,7 +10,7 @@
  *   - Hotfix Component:     patch-<comp>-v<ver>-linux-<arch>.tar.{zst,gz}
  */
 
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -20,7 +20,6 @@ import {
   OPTIONAL_OFFLINE_ADDONS,
   SUPPORTED_LINUX_DISTRO_FAMILIES,
   classifyComponentUpgradeRisk,
-  generateOfflineBundleSigningKeyPair,
   renderPortableBinarySystemdUnit,
   renderPortableContainerSystemdUnit,
   resolveSystemdAfterUnitsForDatabaseMode,
@@ -45,6 +44,7 @@ export interface BuildOfflineBundleOptions {
   minGlibcVersion?: string;
   artifactsSourceDir?: string;
   syntheticSmoke?: boolean;
+  arm64_64k_page_verified?: boolean;
   addonId?: string;
   targetComponent?: string;
   compression?: ArchiveCompression;
@@ -77,9 +77,9 @@ const CORE_ARTIFACT_SPECS: Readonly<
   >
 > = {
   postgres: {
-    relativePath: "core/images/supacloud-postgres-18.oci.tar",
+    relativePath: "core/images/supacloud-postgres-19.oci.tar",
     deliveryKind: "oci-image-archive",
-    defaultVersion: "18.7.0",
+    defaultVersion: "19.0.0",
     systemdUnit: "supacloud-postgres.service",
   },
   postrust: {
@@ -236,10 +236,10 @@ async function writePortableSystemdTemplates(stagingDir: string, releaseVersion:
 
   const pgUnit = renderPortableContainerSystemdUnit({
     unitName: "supacloud-postgres.service",
-    description: `SupaCloud PostgreSQL 18 Container Service (v${releaseVersion})`,
+    description: `SupaCloud PostgreSQL 19 Container Service (v${releaseVersion})`,
     runtimeExecutable: "/usr/bin/podman",
     containerName: "supacloud-db",
-    imageRef: "localhost/supacloud-postgres:18",
+    imageRef: "localhost/supacloud-postgres:19",
     networkName: "supacloud",
     envFiles: ["/etc/supabase/install.env"],
     volumes: [{ hostPath: "/var/lib/supacloud/pgdata", containerPath: "/var/lib/postgresql/data" }],
@@ -305,13 +305,29 @@ export async function buildOfflineBundle(
   const compression: ArchiveCompression =
     options.compression ?? ((await detectZstdAvailable()) ? "zstd" : "gzip");
 
-  let privateKeyPem = options.signingPrivateKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM"] ?? "";
-  let publicKeyPem = options.signingPublicKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM"] ?? "";
-  if (!privateKeyPem) {
-    const generated = generateOfflineBundleSigningKeyPair();
-    privateKeyPem = generated.privateKeyPem;
-    publicKeyPem = generated.publicKeyPem;
+  const privateKeyPem = options.signingPrivateKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM"] ?? "";
+  if (!privateKeyPem.trim()) {
+    throw new Error(
+      "Offline bundle signing requires an Ed25519 private key via signingPrivateKeyPem or SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM; refusing to generate an undisclosed ephemeral key",
+    );
   }
+  let derivedPublicKeyPem: string;
+  try {
+    derivedPublicKeyPem = createPublicKey(createPrivateKey(privateKeyPem))
+      .export({ format: "pem", type: "spki" })
+      .toString();
+  } catch (error: unknown) {
+    throw new Error(
+      `Invalid offline bundle Ed25519 signing private key: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const configuredPublicKeyPem =
+    options.signingPublicKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM"] ?? "";
+  if (configuredPublicKeyPem.trim() && configuredPublicKeyPem.trim() !== derivedPublicKeyPem.trim()) {
+    throw new Error("Configured offline bundle signing public key does not match the private key");
+  }
+  const publicKeyPem = derivedPublicKeyPem;
+  const supportsArm64_64kPage = options.arm64_64k_page_verified === true;
 
   const safeVerSlug = options.releaseVersion.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
   let bundleId = "";
@@ -365,7 +381,7 @@ export async function buildOfflineBundle(
           sha256: materialized.sha256,
           size_bytes: materialized.sizeBytes,
           requires_db_backup: riskClass === "class-b",
-          supports_arm64_64k_page: true,
+          supports_arm64_64k_page: supportsArm64_64kPage,
           systemd_unit: spec.systemdUnit,
         });
       }
@@ -440,7 +456,7 @@ export async function buildOfflineBundle(
         sha256: materialized.sha256,
         size_bytes: materialized.sizeBytes,
         requires_db_backup: false,
-        supports_arm64_64k_page: true,
+        supports_arm64_64k_page: supportsArm64_64kPage,
       });
     } else if (options.kind === "patch" && options.targetComponent) {
       const coreKey = options.targetComponent as CoreOfflineComponent;
@@ -467,7 +483,7 @@ export async function buildOfflineBundle(
         sha256: materialized.sha256,
         size_bytes: materialized.sizeBytes,
         requires_db_backup: riskClass === "class-b",
-        supports_arm64_64k_page: true,
+        supports_arm64_64k_page: supportsArm64_64kPage,
         ...(spec ? { systemd_unit: spec.systemdUnit } : {}),
       });
     }
@@ -564,6 +580,7 @@ if (import.meta.main) {
   const targetComponent = readCliFlag(cliArgs, "--target-component");
   const compressionFlag = readCliFlag(cliArgs, "--compression") as ArchiveCompression | undefined;
   const syntheticSmoke = cliArgs.includes("--synthetic-smoke");
+  const arm64_64k_page_verified = cliArgs.includes("--arm64-64k-page-verified");
 
   const built = await buildOfflineBundle({
     kind,
@@ -575,6 +592,7 @@ if (import.meta.main) {
     ...(targetComponent ? { targetComponent } : {}),
     ...(compressionFlag ? { compression: compressionFlag } : {}),
     syntheticSmoke,
+    arm64_64k_page_verified,
   });
 
   console.log(

@@ -2191,9 +2191,28 @@ run_legacy_supabase_compose_migration_if_requested() {
 
 
 
+validate_pigsty_pg_version_compatibility() {
+    local target_pigsty_version="${PIGSTY_VERSION:-v4.7.0}"
+    local target_pg_version="${PG_VERSION:-19}"
+    if [[ ! "$target_pg_version" =~ ^1[5-9]$ ]]; then
+        log_error "Unsupported PG_VERSION='${target_pg_version}'. Pigsty ${target_pigsty_version} supports PostgreSQL 15-19 (15-18 on EL8)."
+        return 1
+    fi
+    if [[ "$target_pg_version" == "19" && -f /etc/redhat-release ]] \
+        && grep -qEi 'release 8(\.[0-9]+)?|Stream 8' /etc/redhat-release 2>/dev/null; then
+        log_error "Pigsty ${target_pigsty_version} does not publish native PostgreSQL 19 packages for EL8; use EL9/EL10, Ubuntu 22.04/24.04/26.04, Debian 12/13, or set PG_VERSION=18 explicitly."
+        return 1
+    fi
+    return 0
+}
+
 install_pigsty() {
     log_step "Installing Pigsty..."
-    
+
+    # Validate target PostgreSQL compatibility before any repository, package,
+    # or versionlock mutation on the host.
+    validate_pigsty_pg_version_compatibility || return 1
+
     cd ~
     
     # OpenCloudOS Special Handling: Install ansible and dependencies first to avoid incompatible Rocky Linux repo in Pigsty bootstrap
@@ -2242,15 +2261,6 @@ install_pigsty() {
     
     local target_pigsty_version="${PIGSTY_VERSION:-v4.7.0}"
     local target_pg_version="${PG_VERSION:-19}"
-    if [[ ! "$target_pg_version" =~ ^1[5-9]$ ]]; then
-        log_error "Unsupported PG_VERSION='${target_pg_version}'. Pigsty ${target_pigsty_version} supports PostgreSQL 15-19 (15-18 on EL8)."
-        return 1
-    fi
-    if [[ "$target_pg_version" == "19" && -f /etc/redhat-release ]] \
-        && grep -qEi 'release 8(\.[0-9]+)?|Stream 8' /etc/redhat-release 2>/dev/null; then
-        log_error "Pigsty ${target_pigsty_version} does not publish native PostgreSQL 19 packages for EL8; use EL9/EL10, Ubuntu 22.04/24.04/26.04, Debian 12/13, or set PG_VERSION=18 explicitly."
-        return 1
-    fi
 
     # Download Pigsty (Check for bootstrap file rather than directory to avoid false skip)
     if [[ ! -f ~/pigsty/bootstrap ]]; then
@@ -5726,7 +5736,15 @@ main() {
     echo "  https://pigsty.cc/docs/app/supabase/"
     echo "============================================================"
     echo ""
-    
+
+    # Resolve read-only config/profile first so unsupported PG version/EL8
+    # combinations fail before any package, repository, or credential mutation.
+    load_install_config_layers
+    supacloud_resolve_deployment_profile || return 1
+    if [[ "${SUPACLOUD_DATABASE_PROVIDER:-}" != "podman-single-node" ]]; then
+        validate_pigsty_pg_version_compatibility || return 1
+    fi
+
     check_os_compatibility
     check_system
     install_base_dependencies
@@ -5749,6 +5767,9 @@ main() {
 
     configure_local_ansible
     check_config
+    if [[ "${SUPACLOUD_DATABASE_PROVIDER:-}" != "podman-single-node" ]]; then
+        validate_pigsty_pg_version_compatibility || return 1
+    fi
     setup_swap
     enable_ksm_optimization     # Kernel stack memory deduplication
     

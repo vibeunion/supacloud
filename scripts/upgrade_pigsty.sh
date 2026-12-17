@@ -24,33 +24,46 @@ ANALYTICS_COMPOSE_CMD=()
 
 detect_existing_live_pg_major() {
     local pg_version_file="${PGDATA_DIR}/PG_VERSION"
-    if [[ -f "$pg_version_file" && -r "$pg_version_file" ]]; then
-        local file_major
-        file_major="$(tr -d '[:space:]' < "$pg_version_file" 2>/dev/null || true)"
-        if [[ "$file_major" =~ ^1[5-9]$ ]]; then
-            printf '%s' "$file_major"
+    if [[ -e "$pg_version_file" ]]; then
+        local file_major=""
+        if [[ -r "$pg_version_file" ]]; then
+            file_major="$(tr -d '[:space:]' < "$pg_version_file" 2>/dev/null || true)"
+        elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+            file_major="$(sudo -n head -n 1 "$pg_version_file" 2>/dev/null | tr -d '[:space:]' || true)"
+        fi
+        if [[ -n "$file_major" ]]; then
+            if [[ "$file_major" =~ ^1[5-9]$ ]]; then
+                printf '%s' "$file_major"
+            else
+                printf 'unsupported:%s' "$file_major"
+            fi
             return 0
         fi
+        printf 'unknown'
+        return 0
     fi
-    if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1 && [[ -f "$pg_version_file" ]]; then
-        local sudo_file_major
-        sudo_file_major="$(sudo -n head -n 1 "$pg_version_file" 2>/dev/null | tr -d '[:space:]' || true)"
-        if [[ "$sudo_file_major" =~ ^1[5-9]$ ]]; then
-            printf '%s' "$sudo_file_major"
-            return 0
-        fi
-    fi
-    if command -v psql >/dev/null 2>&1; then
+
+    local psql_bin="${PSQL_BIN:-psql}"
+    if command -v "$psql_bin" >/dev/null 2>&1; then
         local server_version_num=""
         if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres true >/dev/null 2>&1; then
-            server_version_num="$(sudo -n -u postgres psql -Atqc 'SHOW server_version_num' 2>/dev/null || true)"
+            server_version_num="$(sudo -n -u postgres "$psql_bin" -Atqc 'SHOW server_version_num' 2>/dev/null || true)"
         else
-            server_version_num="$(psql -U postgres -Atqc 'SHOW server_version_num' 2>/dev/null || true)"
+            server_version_num="$("$psql_bin" -U postgres -Atqc 'SHOW server_version_num' 2>/dev/null || true)"
         fi
-        if [[ "$server_version_num" =~ ^(1[5-9])[0-9]{4}$ ]]; then
-            printf '%s' "${BASH_REMATCH[1]}"
+        if [[ "$server_version_num" =~ ^[0-9]{5,6}$ ]]; then
+            local server_major=$((10#$server_version_num / 10000))
+            if (( server_major >= 15 && server_major <= 19 )); then
+                printf '%s' "$server_major"
+            else
+                printf 'unsupported:%s' "$server_major"
+            fi
             return 0
         fi
+    fi
+
+    if [[ -d "$PGDATA_DIR" ]] && [[ -n "$(ls -A "$PGDATA_DIR" 2>/dev/null || true)" ]]; then
+        printf 'unknown'
     fi
     return 0
 }
@@ -79,6 +92,15 @@ resolve_upgrade_pg_version() {
     local inventory_major=""
     live_major="$(detect_existing_live_pg_major)"
     inventory_major="$(detect_inventory_pg_major "$backup_inventory")"
+
+    if [[ "$live_major" == unsupported:* ]]; then
+        echo "Error: Existing PostgreSQL cluster major '${live_major#unsupported:}' is unsupported by Pigsty v4.7.0 (supported majors: 15-19). Refusing to default or overwrite an existing cluster." >&2
+        return 1
+    fi
+    if [[ "$live_major" == "unknown" ]]; then
+        echo "Error: Existing PGDATA at ${PGDATA_DIR} exists but its PostgreSQL major cannot be determined safely. Refusing to default to PostgreSQL 19." >&2
+        return 1
+    fi
 
     if [[ -n "$EXPLICIT_PG_VERSION" ]]; then
         if [[ ! "$EXPLICIT_PG_VERSION" =~ ^1[5-9]$ ]]; then

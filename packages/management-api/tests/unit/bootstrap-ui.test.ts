@@ -267,4 +267,40 @@ describe("Stage-1 ephemeral bootstrap web setup wizard", () => {
     expect(execJson.databaseMode).toBe("external");
     expect(executedPlan?.SUPACLOUD_DEPLOYMENT_PROFILE).toBe("external");
   });
+
+  test("escapes dynamic HTML fields and refuses to report execute completed without a callback", async () => {
+    const configOut = path.join(tmpDir, "etc", "install.env");
+    const handler = createBootstrapSetupUiHandler({
+      bundleRoot: tmpDir,
+      configOutputPath: configOut,
+    });
+    const baseUrl = "http://localhost:9443";
+    const authHeaders = {
+      Authorization: `Bearer ${handler.token}`,
+      "Content-Type": "application/json",
+    };
+
+    const html = await (await handler.fetch(new Request(`${baseUrl}/?token=${handler.token}`))).text();
+    expect(html).toContain("function esc");
+    expect(html).toContain("esc(a)");
+    expect(html).toContain("esc(data.normalized.redactedDatabaseUrl)");
+
+    const exportRes = await handler.fetch(
+      new Request(`${baseUrl}/api/export-plan`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          tier: "starter",
+          internalIp: "127.0.0.1",
+          apiDomain: "api.localhost",
+          studioDomain: "studio.localhost",
+        }),
+      }),
+    );
+    expect(exportRes.status).toBe(200);
+    const execRes = await handler.fetch(
+      new Request(`${baseUrl}/api/execute`, { method: "POST", headers: authHeaders }),
+    );
+    expect(execRes.status).toBe(501);
+  });
 });

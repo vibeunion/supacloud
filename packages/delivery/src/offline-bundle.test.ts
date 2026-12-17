@@ -53,7 +53,7 @@ function makeCoreManifest(arch: "amd64" | "arm64" = "arm64"): OfflineBundleManif
     source_commit: "9ba0954d40000000000000000000000000000000",
     min_glibc_version: "2.28",
     supported_distro_families: ["debian", "ubuntu", "rhel", "openeuler", "anolis", "opencloudos"],
-    total_unpacked_bytes: 500 * 1024 * 1024,
+    total_unpacked_bytes: CORE_OFFLINE_COMPONENTS.length * 10 * 1024 * 1024,
     components,
   };
 }
@@ -185,6 +185,34 @@ describe("Ed25519 signing, Class A/B/C preflight, and portable non-Quadlet syste
     expect(preflight.signatureVerified).toBe(true);
     expect(preflight.highestRiskClass).toBe("class-b");
     expect(preflight.requiresPreUpgradeBackup).toBe(true);
+  });
+
+
+  test("blocks ARM64 64KB hosts when bundle components do not declare verified 64KB support", () => {
+    const keys = generateOfflineBundleSigningKeyPair();
+    const manifest = makeCoreManifest("arm64");
+    for (const component of manifest.components) {
+      component.supports_arm64_64k_page = false;
+    }
+    const sig = signOfflineBundleManifest(manifest, keys.privateKeyPem);
+    const host = resolveLinuxDistroCompatibility({
+      osReleaseText: 'ID="openEuler"\nVERSION_ID="22.03"\n',
+      unameMachine: "aarch64",
+      pageSizeBytes: 65536,
+      selinuxMode: "enforcing",
+      podmanVersion: "3.4.4",
+    });
+    const preflight = evaluateOfflineUpgradePreflight({
+      manifest,
+      signatureBase64: sig,
+      trustedPublicKeyPem: keys.publicKeyPem,
+      hostCompatibility: host,
+      availableDiskBytes: 5 * 1024 * 1024 * 1024,
+      installedComponentVersions: {},
+      artifactDigestsVerified: true,
+    });
+    expect(preflight.ready).toBe(false);
+    expect(preflight.blockers.join(" ")).toContain("Components incompatible with ARM64 64KB kernel page size");
   });
 
   test("validates Class-A single-component hot-patch bundle without requiring DB backup", () => {

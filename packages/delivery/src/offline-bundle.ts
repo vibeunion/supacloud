@@ -418,14 +418,19 @@ export function parseOfflineBundleManifest(input: unknown): OfflineBundleManifes
     throw new Error("Offline bundle manifest built_at must be a valid ISO-8601 timestamp");
   }
   const ids = new Set<string>();
+  let declaredComponentBytes = 0;
   for (const component of parsed.components) {
     if (ids.has(component.id)) {
       throw new Error(`Duplicate component '${component.id}' in offline bundle manifest`);
     }
     ids.add(component.id);
+    declaredComponentBytes += component.size_bytes;
     if (component.upgrade_class === "class-b" && !component.requires_db_backup) {
       throw new Error(`Class-B component '${component.id}' must declare requires_db_backup=true`);
     }
+  }
+  if (declaredComponentBytes !== parsed.total_unpacked_bytes) {
+    throw new Error("Offline bundle manifest total_unpacked_bytes must equal the sum of component sizes");
   }
   if (parsed.bundle_kind === "core") {
     for (const requiredCore of CORE_OFFLINE_COMPONENTS) {

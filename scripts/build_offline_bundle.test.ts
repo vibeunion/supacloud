@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -38,6 +38,10 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
     });
 
     expect(coreBundle.manifest.components.length).toBe(12);
+    const postgresComponent = coreBundle.manifest.components.find((component) => component.id === "postgres");
+    expect(postgresComponent?.version).toBe("19.0.0");
+    expect(postgresComponent?.relative_path).toBe("core/images/supacloud-postgres-19.oci.tar");
+    expect(postgresComponent?.supports_arm64_64k_page).toBe(false);
     expect(
       verifyOfflineBundleManifestSignature(
         coreBundle.manifest,
@@ -73,9 +77,23 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
     });
     expect(patchBundle.manifest.bundle_kind).toBe("patch");
     expect(patchBundle.manifest.components[0]?.upgrade_class).toBe("class-a");
+    expect(patchBundle.manifest.components[0]?.supports_arm64_64k_page).toBe(false);
   });
 
-  test("validates supacloudctl.sh default bundled DB install, external existing DB install, and offline upgrade/rollback", async () => {
+  test("fails closed when no offline signing private key is configured", async () => {
+    const outDir = path.join(tmpDir, "unsigned-dist");
+    await expect(buildOfflineBundle({
+      kind: "addon",
+      addonId: "addon-doc-media",
+      releaseVersion: "0.159.0",
+      architecture: "amd64",
+      outputDir: outDir,
+      compression: "gzip",
+      syntheticSmoke: true,
+    })).rejects.toThrow("refusing to generate an undisclosed ephemeral key");
+  });
+
+  test("validates signed bundles, rejects untrusted signatures, and supports bundled/external DB install, upgrade, and rollback", async () => {
     const scriptPath = path.resolve(import.meta.dir, "supacloudctl.sh");
     const syntaxProc = Bun.spawn(["bash", "-n", scriptPath], { stdout: "pipe", stderr: "pipe" });
     expect(await syntaxProc.exited).toBe(0);
@@ -101,6 +119,58 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
     });
     expect(await untarProc.exited).toBe(0);
 
+    const fakeBin = path.join(tmpDir, "fake-bin");
+    const systemdDir = path.join(tmpDir, "systemd");
+    await mkdir(fakeBin, { recursive: true });
+    await writeFile(
+      path.join(fakeBin, "podman"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--version" ]]; then echo "podman version 4.9.4"; exit 0; fi
+if [[ "\${1:-}" == "load" ]]; then exit 0; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    await writeFile(
+      path.join(fakeBin, "systemctl"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    await writeFile(
+      path.join(fakeBin, "pg_dump"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+out=""
+for arg in "$@"; do
+  case "$arg" in --file=*) out="\${arg#--file=}" ;; esac
+done
+if [[ -n "$out" ]]; then printf 'PGDMP-fake-backup\\n' > "$out"; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    await writeFile(
+      path.join(fakeBin, "pg_restore"),
+      `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-}" == "--list" ]]; then printf 'Archive created by pg_dump\\n'; fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+
+    const commonEnv = {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env["PATH"] ?? ""}`,
+      SUPACLOUD_SYSTEMD_DIR: systemdDir,
+      SUPACLOUD_SERVICE_HEALTH_ATTEMPTS: "1",
+      SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM: keys.publicKeyPem,
+    };
+
     // 1. Default install -> bundled PostgreSQL mode
     const bundledReleasesRoot = path.join(tmpDir, "bundled-opt");
     const bundledConfigDir = path.join(tmpDir, "bundled-etc");
@@ -108,7 +178,7 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
       ["bash", path.join(unpackedDir, "install.sh"), "--non-interactive"],
       {
         env: {
-          ...process.env,
+          ...commonEnv,
           SUPACLOUD_RELEASES_ROOT: bundledReleasesRoot,
           SUPACLOUD_OFFLINE_ROOT: path.join(tmpDir, "bundled-center"),
           SUPACLOUD_CONFIG_DIR: bundledConfigDir,
@@ -139,11 +209,12 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
     const extOfflineRoot = path.join(tmpDir, "ext-center");
     const extLock = path.join(tmpDir, "ext-upgrade.lock");
     const extEnv = {
-      ...process.env,
+      ...commonEnv,
       SUPACLOUD_RELEASES_ROOT: extReleasesRoot,
       SUPACLOUD_OFFLINE_ROOT: extOfflineRoot,
       SUPACLOUD_CONFIG_DIR: extConfigDir,
       SUPACLOUD_UPGRADE_LOCK_PATH: extLock,
+      CONTROL_PLANE_DATABASE_URL: "postgresql://user:pass@127.0.0.1:5432/supacloud",
     };
 
     const extInstallProc = Bun.spawn(
@@ -219,6 +290,16 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
       signingPrivateKeyPem: keys.privateKeyPem,
       signingPublicKeyPem: keys.publicKeyPem,
     });
+
+    const wrongKey = generateOfflineBundleSigningKeyPair();
+    const rejectedProc = Bun.spawn(["bash", scriptPath, "upgrade", builtNext.archivePath, "--yes"], {
+      env: { ...extEnv, SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM: wrongKey.publicKeyPem },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await rejectedProc.exited).not.toBe(0);
+    expect(await new Response(rejectedProc.stderr).text()).toContain("signature verification failed");
+    expect(path.basename(await readlink(path.join(extReleasesRoot, "current")))).toBe("v0.159.0");
 
     const upgradeProc = Bun.spawn(["bash", scriptPath, "upgrade", builtNext.archivePath, "--yes"], {
       env: extEnv,

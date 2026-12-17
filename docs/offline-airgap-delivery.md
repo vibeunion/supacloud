@@ -36,6 +36,13 @@ SupaCloud offline bundles target **Linux (`amd64` and `arm64`)** exclusively and
 
 ## 5. Three-Tier GitHub Actions CI Strategy (`.github/workflows/offline-bundle-release.yml`)
 
-- **Tier 1 (`pull_request`)**: Sub-minute contract, Ed25519 signature, route, UI, dual-DB-mode CLI, and `--synthetic-smoke` bundle verification.
-- **Tier 2 (`release` / `offline-v*` tags)**: Native dual-arch builds on `ubuntu-24.04` (`amd64`) and `ubuntu-24.04-arm` (`arm64`), Ed25519 manifest signing, SLSA build provenance attestation, and GitHub Release asset publishing.
-- **Tier 3 (`workflow_dispatch`)**: On-demand `core`, `addon`, or `patch` bundle generation for customer POCs and targeted air-gapped hotfixes.
+- **Tier 1 (`pull_request`)**: Sub-minute contract, Ed25519 signature, route, UI, dual-DB-mode CLI, and `--synthetic-smoke` bundle verification with a throwaway test key. `--synthetic-smoke` is forbidden for release builds.
+- **Tier 2 (`release` / `offline-v*` tags)**: Native dual-arch builds on `ubuntu-24.04` (`amd64`) and `ubuntu-24.04-arm` (`arm64`) compile/stage every declared core component, refuse missing artifacts and missing signing secrets, sign the manifest with `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM` (public key derived from the private key and checked when supplied), generate SLSA provenance, and publish GitHub Release assets.
+- **Tier 3 (`workflow_dispatch`)**: On-demand `core`, `addon`, or `patch` bundle generation for customer POCs and targeted air-gapped hotfixes. Unsupported addon payloads fail closed instead of fabricating stub artifacts.
+
+### Verification and activation boundaries
+
+- `supacloudctl` requires `SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM`, verifies the Ed25519 signature over the canonical manifest, validates the strict manifest schema, requires and verifies `SHA256SUMS`, rejects unsafe archive paths/links before extraction, and refuses Class-B cutover unless a verified `pg_dump`/`pg_restore` backup completes.
+- Core and patch application loads bundled OCI images, installs portable systemd units, runs `daemon-reload`, restarts services, and gates cutover on active-unit health checks; failures restore and reactivate the previous release. Optional addon toggles call allowlisted `systemctl enable/disable --now` operations rather than only mutating state files.
+- Components are marked `supports_arm64_64k_page: false` unless built with `--arm64-64k-page-verified`; 64KB Page ARM64 hosts reject bundles without that explicit verification.
+- The core offline bundle baseline is PostgreSQL 19 (`supacloud-postgres-19.oci.tar` / `localhost/supacloud-postgres:19`).

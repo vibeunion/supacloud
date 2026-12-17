@@ -176,6 +176,53 @@ describe("Pigsty upgrade acceptance gate", () => {
       const patchedYml = readFileSync(resolve(homeDir, "pigsty/pigsty.yml"), "utf8");
       expect(patchedYml).not.toContain("timescaledb");
       expect(patchedYml).toContain("172.17.0.0/16");
+
+      // 3. Unsupported existing PG14 and unreadable/empty PG_VERSION must fail closed before mutations.
+      writeFileSync(resolve(pgdata, "PG_VERSION"), "14\n");
+      writeFileSync(callsLog, "");
+      const unsupported = Bun.spawnSync({
+        cmd: ["bash", "-c", `printf 'y\\n' | bash "${resolve(repoRoot, "scripts/upgrade_pigsty.sh")}"`],
+        cwd: repoRoot,
+        env: {
+          ...cleanEnv,
+          HOME: homeDir,
+          PATH: `${binDir}:${process.env.PATH || ""}`,
+          FAKE_CALLS_LOG: callsLog,
+          SUPACLOUD_PGDATA_DIR: pgdata,
+          PSQL_BIN: resolve(binDir, "psql"),
+          PG_DUMP_BIN: "/usr/bin/true",
+          SUPACLOUD_MANAGEMENT_ENV_FILE: resolve(tempDir, "missing-management.env"),
+          PIGSTY_SUPABASE_ENV: resolve(tempDir, "missing-pigsty.env"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(unsupported.exitCode).not.toBe(0);
+      expect(unsupported.stderr.toString()).toContain("Existing PostgreSQL cluster major '14' is unsupported");
+      expect(readFileSync(callsLog, "utf8")).not.toContain("pigsty-get ");
+
+      writeFileSync(resolve(pgdata, "PG_VERSION"), "\n");
+      writeFileSync(callsLog, "");
+      const unknown = Bun.spawnSync({
+        cmd: ["bash", "-c", `printf 'y\\n' | bash "${resolve(repoRoot, "scripts/upgrade_pigsty.sh")}"`],
+        cwd: repoRoot,
+        env: {
+          ...cleanEnv,
+          HOME: homeDir,
+          PATH: `${binDir}:${process.env.PATH || ""}`,
+          FAKE_CALLS_LOG: callsLog,
+          SUPACLOUD_PGDATA_DIR: pgdata,
+          PSQL_BIN: resolve(binDir, "psql"),
+          PG_DUMP_BIN: "/usr/bin/true",
+          SUPACLOUD_MANAGEMENT_ENV_FILE: resolve(tempDir, "missing-management.env"),
+          PIGSTY_SUPABASE_ENV: resolve(tempDir, "missing-pigsty.env"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(unknown.exitCode).not.toBe(0);
+      expect(unknown.stderr.toString()).toContain("cannot be determined safely");
+      expect(readFileSync(callsLog, "utf8")).not.toContain("pigsty-get ");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
