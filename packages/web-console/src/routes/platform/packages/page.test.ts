@@ -29,6 +29,7 @@ describe("platform offline packages & add-on visual center", () => {
     expect(pageSource).toContain("/apply");
     expect(pageSource).toContain('"/v1/system/offline-packages/rollback"');
     expect(pageSource).toContain("/toggle");
+    expect(pageSource).toContain('accept=".xz,.zst,.gz,.tar.xz,.tar.zst,.tar.gz"');
   });
 
   test("maintains strict 1-to-1 zh and en i18n parity for PlatformPackages and Platform.offline_packages", () => {

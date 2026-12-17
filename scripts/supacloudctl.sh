@@ -66,10 +66,11 @@ Commands:
           [--db-host <host>] [--db-port <5432>] [--db-name <postgres>]
           [--db-user <postgres>] [--db-password <secret>] [--db-sslmode <prefer>]
   addon list                          List optional offline add-on packages and enablement state
-  addon install <addon.tar.zst>       Offline install an optional add-on archive
+  addon install <addon.tar.{xz,gz}>   Offline install an optional add-on archive
   addon enable <addon-id>             Enable an installed optional add-on service
   addon disable <addon-id>            Disable an optional add-on service without deleting data
-  upgrade <bundle.tar.zst>            Verify signature/SHA256, take Class-B backup, and atomically upgrade
+  upgrade <bundle.run|bundle.tar.{xz,gz}>
+                                      Verify signature/SHA256, take Class-B backup, and atomically upgrade
           [--dry-run] [--yes]
   rollback [--to <release-id>]        Atomically switch /opt/supacloud/current back to a retained release
   cleanup [--keep <N>]                Prune old retained releases while keeping active + N rollback targets
@@ -320,11 +321,18 @@ validate_tar_archive() {
   if [[ "$archive" == *.tar.zst ]]; then
     list_output="$(tar --zstd -tf "$archive")" || { log_error "Unreadable tar.zst archive: $archive"; exit 1; }
     verbose_output="$(tar --zstd -tvf "$archive")" || { log_error "Unreadable tar.zst archive: $archive"; exit 1; }
+  elif [[ "$archive" == *.tar.xz || "$archive" == *.txz ]]; then
+    if ! command -v xz >/dev/null 2>&1; then
+      log_error "xz is required to read .tar.xz archive: $archive (use the .run self-extracting bundle or install xz)"
+      exit 1
+    fi
+    list_output="$(xz -dc "$archive" | tar -tf -)" || { log_error "Unreadable tar.xz archive: $archive"; exit 1; }
+    verbose_output="$(xz -dc "$archive" | tar -tvf -)" || { log_error "Unreadable tar.xz archive: $archive"; exit 1; }
   elif [[ "$archive" == *.tar.gz || "$archive" == *.tgz ]]; then
     list_output="$(tar -tzf "$archive")" || { log_error "Unreadable tar.gz archive: $archive"; exit 1; }
     verbose_output="$(tar -tvzf "$archive")" || { log_error "Unreadable tar.gz archive: $archive"; exit 1; }
   else
-    log_error "Unsupported archive format: $archive (expected .tar.zst or .tar.gz)"
+    log_error "Unsupported archive format: $archive (expected .tar.xz, .tar.zst, or .tar.gz)"
     exit 1
   fi
 
@@ -368,10 +376,16 @@ extract_tar_archive() {
   mkdir -p "$dest"
   if [[ "$archive" == *.tar.zst ]]; then
     tar --zstd --no-same-owner -xf "$archive" -C "$dest"
+  elif [[ "$archive" == *.tar.xz || "$archive" == *.txz ]]; then
+    if ! command -v xz >/dev/null 2>&1; then
+      log_error "xz is required to extract .tar.xz archive: $archive (use the .run self-extracting bundle or install xz)"
+      exit 1
+    fi
+    xz -dc "$archive" | tar --no-same-owner -xf - -C "$dest"
   elif [[ "$archive" == *.tar.gz || "$archive" == *.tgz ]]; then
     tar --no-same-owner -xzf "$archive" -C "$dest"
   else
-    log_error "Unsupported archive format: $archive (expected .tar.zst or .tar.gz)"
+    log_error "Unsupported archive format: $archive (expected .tar.xz, .tar.zst, or .tar.gz)"
     exit 1
   fi
 }
@@ -1148,7 +1162,7 @@ cmd_install() {
   # Auto-discover optional add-on packages placed in addons/
   if [[ -d "$BUNDLE_ROOT/addons" ]]; then
     shopt -s nullglob
-    for addon_pkg in "$BUNDLE_ROOT/addons"/addon-*.tar.zst "$BUNDLE_ROOT/addons"/addon-*.tar.gz; do
+    for addon_pkg in "$BUNDLE_ROOT/addons"/addon-*.tar.xz "$BUNDLE_ROOT/addons"/addon-*.tar.zst "$BUNDLE_ROOT/addons"/addon-*.tar.gz; do
       log_info "Auto-discovered optional offline add-on: $(basename "$addon_pkg")"
       cmd_addon install "$addon_pkg"
     done
@@ -1173,7 +1187,7 @@ cmd_addon() {
       ;;
     install)
       local pkg="${1:-}"
-      [[ -z "$pkg" || ! -f "$pkg" ]] && { log_error "Usage: sc addon install <addon.tar.zst>"; exit 1; }
+      [[ -z "$pkg" || ! -f "$pkg" ]] && { log_error "Usage: sc addon install <addon.tar.{xz,gz}>"; exit 1; }
       local tmp_dir
       tmp_dir="$(mktemp -d)"
       trap 'rm -rf "$tmp_dir"' RETURN
@@ -1217,7 +1231,7 @@ cmd_upgrade() {
   done
 
   if [[ -z "$bundle_path" || ! -f "$bundle_path" ]]; then
-    log_error "Usage: sc upgrade <supacloud-offline-vX.Y.Z.tar.zst> [--dry-run] [--yes]"
+    log_error "Usage: sc upgrade <supacloud-offline-vX.Y.Z.run|.tar.{xz,gz}> [--dry-run] [--yes]"
     exit 1
   fi
 
@@ -1236,7 +1250,21 @@ cmd_upgrade() {
 
   local stage_dir
   stage_dir="$(mktemp -d)"
-  extract_tar_archive "$bundle_path" "$stage_dir"
+  if [[ "$bundle_path" == *.run ]]; then
+    if ! {
+      if [[ -x "$bundle_path" ]]; then
+        "$bundle_path" --extract-only "$stage_dir"
+      else
+        sh "$bundle_path" --extract-only "$stage_dir"
+      fi
+    } >/dev/null; then
+      log_error "Failed to extract self-extracting offline bundle: $bundle_path"
+      rm -rf "$stage_dir"
+      exit 1
+    fi
+  else
+    extract_tar_archive "$bundle_path" "$stage_dir"
+  fi
   verify_bundle_directory "$stage_dir"
 
   local bundle_kind="$VERIFIED_BUNDLE_KIND"

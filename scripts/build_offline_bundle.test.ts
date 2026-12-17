@@ -81,6 +81,53 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
     expect(patchBundle.manifest.components[0]?.supports_arm64_64k_page).toBe(false);
   });
 
+  test("builds a self-extracting .run with embedded unxz helper and metadata", async () => {
+    const xzPath = Bun.which("xz");
+    if (!xzPath) return;
+    const keys = generateOfflineBundleSigningKeyPair();
+    const outDir = path.join(tmpDir, "run-dist");
+    const helperPath = path.join(tmpDir, "unxz-wrapper");
+    await writeFile(helperPath, `#!/bin/sh\nexec "${xzPath}" "$@"\n`, { mode: 0o755 });
+    const built = await buildOfflineBundle({
+      kind: "core",
+      releaseVersion: "0.159.0",
+      architecture: "amd64",
+      outputDir: outDir,
+      compression: "xz",
+      unxzPath: helperPath,
+      syntheticSmoke: true,
+      signingPrivateKeyPem: keys.privateKeyPem,
+      signingPublicKeyPem: keys.publicKeyPem,
+    });
+
+    expect(built.archivePath).toBe(path.join(outDir, "supacloud-offline-v0.159.0-linux-amd64.tar.xz"));
+    expect(built.selfExtractingFileName).toBe("supacloud-offline-v0.159.0-linux-amd64.run");
+    expect(built.selfExtractingPath).toBe(path.join(outDir, "supacloud-offline-v0.159.0-linux-amd64.run"));
+    expect(built.selfExtractingSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(built.unxzSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(built.selfExtractingSizeBytes).toBeGreaterThan(built.archiveSizeBytes);
+
+    const sidecar = await readFile(`${built.selfExtractingPath}.sha256`, "utf8");
+    expect(sidecar).toBe(`${built.selfExtractingSha256}  ${built.selfExtractingFileName}\n`);
+    const metadata = JSON.parse(await readFile(built.selfExtractingMetadataPath!, "utf8"));
+    expect(metadata.schema).toBe("supacloud.offline-self-extracting.v1");
+    expect(metadata.helper.sha256).toBe(built.unxzSha256);
+    expect(metadata.helper.license).toBe("0BSD");
+    expect(metadata.archive.sha256).toBe(built.archiveSha256);
+
+    const extractDir = path.join(tmpDir, "run-extracted");
+    const extractProc = Bun.spawn([built.selfExtractingPath!, "--extract-only", extractDir], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if ((await extractProc.exited) !== 0) {
+      throw new Error(await new Response(extractProc.stderr).text());
+    }
+    expect(await readFile(path.join(extractDir, "SUPACLOUD-OFFLINE-BUNDLE.json"), "utf8")).toContain(
+      "supacloud.offline-bundle-manifest.v1",
+    );
+  });
+
   test("fails closed when no offline signing private key is configured", async () => {
     const outDir = path.join(tmpDir, "unsigned-dist");
     await expect(buildOfflineBundle({
@@ -281,19 +328,39 @@ exit 0
     expect(statusOut).not.toContain("MySecret");
 
     // 3. Upgrade preserves external database mode and decouples new release systemd units
+    const xzPath = Bun.which("xz");
+    const helperPath = path.join(tmpDir, "upgrade-unxz");
+    if (xzPath) {
+      await writeFile(helperPath, `#!/bin/sh\nexec "${xzPath}" "$@"\n`, { mode: 0o755 });
+    }
     const builtNext = await buildOfflineBundle({
       kind: "core",
       releaseVersion: "0.160.0",
       architecture: os.arch() === "arm64" ? "arm64" : "amd64",
       outputDir: outDir,
-      compression: "gzip",
+      compression: xzPath ? "xz" : "gzip",
+      ...(xzPath ? { unxzPath: helperPath } : {}),
       syntheticSmoke: true,
       signingPrivateKeyPem: keys.privateKeyPem,
       signingPublicKeyPem: keys.publicKeyPem,
     });
+    const upgradeBundlePath = builtNext.selfExtractingPath ?? builtNext.archivePath;
+    if (builtNext.selfExtractingPath) {
+      await chmod(upgradeBundlePath, 0o644);
+    }
+
+    const dryRunProc = Bun.spawn(["bash", scriptPath, "upgrade", upgradeBundlePath, "--dry-run"], {
+      env: extEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if ((await dryRunProc.exited) !== 0) {
+      throw new Error(await new Response(dryRunProc.stderr).text());
+    }
+    expect(path.basename(await readlink(path.join(extReleasesRoot, "current")))).toBe("v0.159.0");
 
     const wrongKey = generateOfflineBundleSigningKeyPair();
-    const rejectedProc = Bun.spawn(["bash", scriptPath, "upgrade", builtNext.archivePath, "--yes"], {
+    const rejectedProc = Bun.spawn(["bash", scriptPath, "upgrade", upgradeBundlePath, "--yes"], {
       env: { ...extEnv, SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM: wrongKey.publicKeyPem },
       stdout: "pipe",
       stderr: "pipe",
@@ -302,7 +369,7 @@ exit 0
     expect(await new Response(rejectedProc.stderr).text()).toContain("signature verification failed");
     expect(path.basename(await readlink(path.join(extReleasesRoot, "current")))).toBe("v0.159.0");
 
-    const upgradeProc = Bun.spawn(["bash", scriptPath, "upgrade", builtNext.archivePath, "--yes"], {
+    const upgradeProc = Bun.spawn(["bash", scriptPath, "upgrade", upgradeBundlePath, "--yes"], {
       env: extEnv,
       stdout: "pipe",
       stderr: "pipe",
@@ -365,6 +432,9 @@ describe("offline bundle official release publishing", () => {
     expect(offlineWorkflow).toContain("scripts/build-standalone.ts");
     expect(offlineWorkflow).toContain("scripts/build-compiled.ts");
     expect(offlineWorkflow).toContain("SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem");
+    expect(offlineWorkflow).toContain("scripts/build_offline_unxz.sh");
+    expect(offlineWorkflow).toContain("--compression xz");
+    expect(offlineWorkflow).toContain("--unxz");
     expect(offlineWorkflow).toContain(
       "TARGET_TAG: ${{ inputs.upload_release_tag || github.event.release.tag_name || github.ref_name }}",
     );
@@ -375,8 +445,10 @@ describe("offline bundle official release publishing", () => {
     }
     for (const text of [guide, guideZh]) {
       expect(text).toContain("https://github.com/vibeunion/supacloud/releases");
-      expect(text).toContain("supacloud-offline-v${VERSION}-linux-amd64.tar.zst");
+      expect(text).toContain("supacloud-offline-v${VERSION}-linux-amd64.run");
+      expect(text).toContain("supacloud-offline-v${VERSION}-linux-amd64.tar.xz");
       expect(text).toContain("SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem");
+      expect(text).toContain("sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --yes");
     }
   });
 });

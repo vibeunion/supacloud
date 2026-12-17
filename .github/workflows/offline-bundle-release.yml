@@ -11,6 +11,9 @@ on:
       - packages/web-console/src/routes/platform/packages/**
       - scripts/build_offline_bundle.ts
       - scripts/build_offline_bundle.test.ts
+      - scripts/build_offline_unxz.sh
+      - scripts/offline_bundle_self_extract.sh.in
+      - OFFLINE-UNXZ-NOTICE.txt
       - packages/management-api/tests/unit/offline-bundle-pipeline.test.ts
       - scripts/supacloudctl.sh
       - .github/workflows/offline-bundle-release.yml
@@ -47,7 +50,7 @@ on:
         default: ""
         type: string
       upload_release_tag:
-        description: "Optional existing GitHub Release tag to upload built .tar.zst assets"
+        description: "Optional existing GitHub Release tag to upload built .run / .tar.xz assets"
         required: false
         default: ""
         type: string
@@ -61,7 +64,7 @@ concurrency:
 
 jobs:
   # Tier 1: Fast PR Gate (~35s) — validates manifest contract, Ed25519 signing,
-  # supacloudctl CLI, management-api routes, and synthetic tar.zst/tar.gz assembly
+  # supacloudctl CLI, management-api routes, and synthetic .run/.tar.xz assembly
   pr-offline-contract-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -84,6 +87,7 @@ jobs:
       - name: Run offline delivery contract, API, UI, and builder tests
         run: |
           bash -n scripts/supacloudctl.sh
+          bash -n scripts/build_offline_unxz.sh
           bun test packages/delivery/src/offline-bundle.test.ts \
             packages/management-api/tests/unit/offline-packages.routes.test.ts \
             packages/management-api/tests/unit/offline-bundle-pipeline.test.ts \
@@ -93,11 +97,21 @@ jobs:
 
       - name: Dry-run dual-arch offline bundle assembly smoke
         run: |
+          set -euo pipefail
           bun -e 'import { writeFileSync } from "node:fs"; import { generateOfflineBundleSigningKeyPair } from "./packages/delivery/src/offline-bundle"; writeFileSync("/tmp/offline-smoke-key.pem", generateOfflineBundleSigningKeyPair().privateKeyPem);'
+          cat > /tmp/offline-smoke-unxz <<'EOF'
+          #!/bin/sh
+          exec xz "$@"
+          EOF
+          chmod 0755 /tmp/offline-smoke-unxz
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
-            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch amd64 --synthetic-smoke --output-dir dist/smoke
+            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch amd64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM="$(cat /tmp/offline-smoke-key.pem)" \
-            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch arm64 --synthetic-smoke --output-dir dist/smoke
+            bun run scripts/build_offline_bundle.ts --kind core --version 0.159.0 --arch arm64 --compression xz --unxz /tmp/offline-smoke-unxz --synthetic-smoke --output-dir dist/smoke
+          dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run --extract-only /tmp/supacloud-offline-smoke-extracted
+          test -x /tmp/supacloud-offline-smoke-extracted/install.sh
+          test -f /tmp/supacloud-offline-smoke-extracted/SUPACLOUD-OFFLINE-BUNDLE.json
+          test -f dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run.json
 
   # Tier 2 & Tier 3: Full Dual-Arch Native Build (ubuntu-24.04 amd64 + ubuntu-24.04-arm arm64)
   # Triggered ONLY on official releases, offline-v* tags, or explicit workflow_dispatch
@@ -169,7 +183,7 @@ jobs:
 
       - name: Install dependencies and build web-console + delivery
         run: |
-          sudo apt-get update && sudo apt-get install -y zstd podman patch xz-utils
+          sudo apt-get update && sudo apt-get install -y musl-tools podman patch xz-utils
           bun install --frozen-lockfile
           bash scripts/prepare_management_api_dependencies.sh
           (cd packages/edge-runtime && bun install --frozen-lockfile)
@@ -178,6 +192,12 @@ jobs:
           go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           bun run --cwd packages/web-console build
+
+      - name: Build embedded static unxz helper
+        run: |
+          bash scripts/build_offline_unxz.sh \
+            --arch "${{ matrix.arch }}" \
+            --output "${{ github.workspace }}/dist/offline-unxz/unxz-${{ matrix.arch }}"
 
       - name: Compile native Linux binaries & stage artifacts
         env:
@@ -265,7 +285,7 @@ jobs:
             test -s "$STAGE_DIR/$required" || { echo "Missing staged artifact: $required" >&2; exit 1; }
           done
 
-      - name: Assemble and sign offline bundle (.tar.zst + Ed25519 + SHA256SUMS)
+      - name: Assemble and sign offline bundle (.run + .tar.xz + Ed25519 + SHA256SUMS)
         env:
           SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM }}
           SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM: ${{ secrets.SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM }}
@@ -287,9 +307,11 @@ jobs:
             --version "${{ steps.meta.outputs.version }}" \
             --arch "${{ matrix.arch }}" \
             --artifacts-dir "${{ github.workspace }}/dist/staged-${{ matrix.arch }}" \
-            --compression zstd \
+            --compression xz \
+            --unxz "${{ github.workspace }}/dist/offline-unxz/unxz-${{ matrix.arch }}" \
             --output-dir "${{ github.workspace }}/release-offline-${{ matrix.arch }}" \
             "${EXTRA_ARGS[@]}"
+          cp OFFLINE-UNXZ-NOTICE.txt "${{ github.workspace }}/release-offline-${{ matrix.arch }}/OFFLINE-UNXZ-NOTICE.txt"
 
       - name: Generate SLSA build provenance attestation
         if: >-
@@ -301,7 +323,7 @@ jobs:
                       || startsWith(github.event.release.tag_name, 'supacloud-offline-v'))) }}
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: release-offline-${{ matrix.arch }}/*.tar.zst
+          subject-path: release-offline-${{ matrix.arch }}/*
 
       - name: Upload built offline bundle artifact
         uses: actions/upload-artifact@v7
@@ -347,7 +369,7 @@ jobs:
           TARGET_TAG: ${{ inputs.upload_release_tag || github.event.release.tag_name || github.ref_name }}
         run: |
           set -euo pipefail
-          NOTES="Self-contained Linux (amd64 and arm64) offline air-gap installation and upgrade bundles supporting Debian, Ubuntu, RHEL/Rocky/AlmaLinux, openEuler, Anolis OS, and OpenCloudOS. Verify the .sha256 file and follow docs/offline-airgap-delivery.md; install.sh and supacloudctl verify the Ed25519 manifest signature with SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem before extraction."
+          NOTES="Self-contained Linux (amd64 and arm64) offline air-gap installation and upgrade bundles supporting Debian, Ubuntu, RHEL/Rocky/AlmaLinux, openEuler, Anolis OS, and OpenCloudOS. Download the .run self-extracting installer (embedded static unxz, xz payload) and verify its .sha256 sidecar, or use the .tar.xz archive with xz installed. Follow docs/offline-airgap-delivery.md; install.sh and supacloudctl verify the Ed25519 manifest signature before extraction."
           if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TARGET_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
           else

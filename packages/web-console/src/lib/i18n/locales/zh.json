@@ -1705,8 +1705,8 @@
     "host_blocked": "存在环境阻断项",
     "zero_repo_mutation": "严格零源修改",
     "upload_title": "分片导入离线全量包 / Add-on 扩展包 / 单组件补丁包",
-    "upload_subtitle": "支持浏览器直传 .tar.zst 或 .tar.gz（4 MiB 分片，穿透堡垒机 WebSSH 大小限制），自动离线核验 Ed25519 签名与 SHA-256 清单。",
-    "select_bundle": "选择离线包 (.tar.zst / .tar.gz)",
+    "upload_subtitle": "支持浏览器直传 .tar.xz 或 .tar.gz（4 MiB 分片，穿透堡垒机 WebSSH 大小限制），自动离线核验 Ed25519 签名与 SHA-256 清单。",
+    "select_bundle": "选择离线包 (.tar.xz / .tar.gz)",
     "uploading_progress": "正在分片上传 ({done}/{total})...",
     "verifying_signature": "正在离线核验 Ed25519 签名与内部构件 SHA-256...",
     "upload_verified": "离线包上传并通过签名与完整性校验",
@@ -1737,7 +1737,7 @@
     "transactions_title": "离线升级与回滚事务账本",
     "no_transactions": "暂无离线升级或回滚事务记录。",
     "cli_hint_title": "内置命令行协同 (supacloudctl / sc)",
-    "cli_hint_desc": "所有控制台可视化操作与宿主机内置 CLI 共享同一事务锁与版本目录：可执行 sc status、sc preflight、sc upgrade <bundle.tar.zst> 或 sc rollback。"
+    "cli_hint_desc": "所有控制台可视化操作与宿主机内置 CLI 共享同一事务锁与版本目录：可执行 sc status、sc preflight、sc upgrade <bundle.run> 或 sc rollback。"
   },
   "Cache": {
     "title": "项目缓存",

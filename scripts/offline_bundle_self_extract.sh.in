@@ -1,0 +1,136 @@
+#!/bin/sh
+# SupaCloud self-extracting offline bundle.
+# Layout: this POSIX shell stub, embedded static unxz binary, then the .tar.xz payload.
+set -eu
+
+BUNDLE_ID='@BUNDLE_ID@'
+UNXZ_OFFSET=@UNXZ_OFFSET@
+UNXZ_SIZE=@UNXZ_SIZE@
+ARCHIVE_OFFSET=@ARCHIVE_OFFSET@
+UNXZ_SHA256=@UNXZ_SHA256@
+
+# The build script zero-pads numeric offsets to keep the stub length fixed;
+# strip leading zeros so POSIX tail/head do not read them as octal.
+for _numeric in UNXZ_OFFSET UNXZ_SIZE ARCHIVE_OFFSET; do
+  eval "_value=\$$_numeric"
+  while [ "${_value#0}" != "$_value" ]; do
+    _value="${_value#0}"
+  done
+  eval "$_numeric=\$_value"
+done
+unset _numeric _value
+
+usage() {
+  cat <<EOF
+Usage: $0 [--extract-only [DIRECTORY]] [install.sh arguments...]
+
+Extracts the self-contained SupaCloud offline bundle and runs its installer.
+The embedded unxz decompressor means the host does not need the xz command.
+
+Options:
+  --extract-only [DIR]  Extract the bundle only (default directory: ./$BUNDLE_ID)
+  -h, --help            Show this help message
+
+Examples:
+  sudo ./$BUNDLE_ID.run --ui
+  sudo ./$BUNDLE_ID.run --non-interactive --db-mode external --db-host 127.0.0.1
+  ./$BUNDLE_ID.run --extract-only ./supacloud-offline
+EOF
+}
+
+EXTRACT_ONLY=0
+EXTRACT_DIR=""
+case "${1:-}" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  --extract-only)
+    EXTRACT_ONLY=1
+    shift
+    if [ "$#" -gt 0 ]; then
+      case "$1" in
+        -*) ;;
+        *)
+          EXTRACT_DIR="$1"
+          shift
+          ;;
+      esac
+    fi
+    ;;
+  --extract-only=*)
+    EXTRACT_ONLY=1
+    EXTRACT_DIR="${1#--extract-only=}"
+    shift
+    ;;
+esac
+
+if [ "$EXTRACT_ONLY" -eq 1 ] && [ "$#" -gt 0 ]; then
+  echo "error: unexpected arguments after --extract-only" >&2
+  exit 2
+fi
+
+SELF="$0"
+if [ ! -f "$SELF" ] || [ ! -r "$SELF" ]; then
+  echo "error: cannot read self-extracting bundle: $SELF" >&2
+  exit 1
+fi
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/supacloud-offline.XXXXXX")"
+cleanup() {
+  rm -rf "$WORK_DIR"
+}
+trap cleanup 0 1 2 15
+
+UNXZ="$WORK_DIR/unxz"
+tail -c "+$UNXZ_OFFSET" "$SELF" | head -c "$UNXZ_SIZE" > "$UNXZ"
+chmod 0755 "$UNXZ"
+
+HELPER_SHA256=""
+if command -v sha256sum >/dev/null 2>&1; then
+  HELPER_SHA256="$(sha256sum "$UNXZ" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
+  HELPER_SHA256="$(shasum -a 256 "$UNXZ" | awk '{print $1}')"
+else
+  echo "warning: no sha256sum/shasum available; skipping embedded helper checksum check" >&2
+fi
+if [ -n "$HELPER_SHA256" ] && [ "$HELPER_SHA256" != "$UNXZ_SHA256" ]; then
+  echo "error: embedded unxz helper checksum mismatch" >&2
+  exit 1
+fi
+
+if [ "$EXTRACT_ONLY" -eq 1 ]; then
+  if [ -z "$EXTRACT_DIR" ]; then
+    EXTRACT_DIR="./$BUNDLE_ID"
+  fi
+  case "$EXTRACT_DIR" in
+    /*) ;;
+    *) EXTRACT_DIR="$(pwd)/$EXTRACT_DIR" ;;
+  esac
+  mkdir -p "$EXTRACT_DIR"
+  DEST="$EXTRACT_DIR"
+else
+  DEST="$WORK_DIR/bundle"
+  mkdir -p "$DEST"
+fi
+
+if ! tail -c "+$ARCHIVE_OFFSET" "$SELF" | "$UNXZ" -dc | tar -xf - -C "$DEST"; then
+  echo "error: failed to extract $BUNDLE_ID" >&2
+  exit 1
+fi
+
+if [ "$EXTRACT_ONLY" -eq 1 ]; then
+  echo "$DEST"
+  exit 0
+fi
+
+if [ ! -x "$DEST/install.sh" ]; then
+  echo "error: extracted bundle is missing executable install.sh" >&2
+  exit 1
+fi
+
+set +e
+"$DEST/install.sh" "$@"
+INSTALL_STATUS=$?
+set -e
+exit "$INSTALL_STATUS"

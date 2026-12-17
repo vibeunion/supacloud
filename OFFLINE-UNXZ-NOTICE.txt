@@ -1,0 +1,33 @@
+XZ Utils (unxz helper embedded in SupaCloud self-extracting offline bundles)
+=============================================================================
+
+Source: https://tukaani.org/xz/ (https://github.com/tukaani-project/xz)
+Pinned release: 5.8.4
+Source archive: xz-5.8.4.tar.xz
+Source archive SHA-256: 4ce24038fd4221e0d13bc1a2de7a4db56e90b92b3bf75321f6c14be73f65de4b
+License: BSD Zero Clause License (0BSD)
+
+The embedded unxz/xz command-line tool in xz-utils 5.8.4 is distributed under
+the BSD Zero Clause License (0BSD). liblzma is also distributed under 0BSD.
+The xz-utils COPYING file summary states that the command line tools xz, xzdec,
+lzmadec, and lzmainfo are under 0BSD except when GNU getopt_long is compiled
+and linked in from the lib directory (that file is LGPLv2.1+). musl provides
+getopt_long, so the helper built for SupaCloud does not include GNU getopt_long.
+
+This software includes code from XZ Utils <https://tukaani.org/xz/>.
+
+BSD Zero Clause License (0BSD)
+------------------------------
+
+Copyright (C) The XZ Utils authors and contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.

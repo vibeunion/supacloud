@@ -19,18 +19,21 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 
 吸收 OneinStack / LNMP「解压即自包含目录 + 同级扩展自动发现 + 内置管理命令」的直观体验，同时采用现代不可变原子目录 `/opt/supacloud/releases/<version>`：
 
-1. **核心全量离线底座包 (`supacloud-offline-v<ver>-linux-<arch>.tar.zst`)**
+1. **核心全量离线底座包 (`supacloud-offline-v<ver>-linux-<arch>.run` 与 `.tar.xz`)**
    - 内置全部 **12 个核心组件**：PostgreSQL 19（`supacloud-postgres-19.oci.tar`，含核心扩展）、Postrust、GoTrue、Realtime Gateway、Caddy、Management API、Edge Runtime、pgredis-runtime、Image Gateway、JIT Gateway、VictoriaLogs、Web Console。
    - 自带 `install.sh`、`bin/supacloudctl`、`systemd/*.service`（含 `systemd/external/*.service` 外部数据库单元模板）、`SUPACLOUD-OFFLINE-BUNDLE.json`、`SUPACLOUD-OFFLINE-BUNDLE.sig`（Ed25519 离线签名）与 `SHA256SUMS`。
-2. **可选热插拔扩展包 (`addon-*.tar.zst`，全部非必须)**
+   - 官方 `.run` 为单文件自解压安装包：内嵌静态 `unxz`（XZ Utils 5.8.4，0BSD 许可）与 `.tar.xz` 载荷，目标宿主机无需安装 `xz` 即可一条命令解压安装。
+2. **可选热插拔扩展包 (`addon-*.tar.xz` / `.tar.gz`，全部非必须)**
    - `addon-doc-media`（Office / 文档转换与媒体能力）
    - `addon-storage`（JuiceFS + MinIO 离线对象存储底座）
    - `addon-pipelines-realtime-elixir`（CDC 逻辑复制管道与 Elixir 兼容层）
    - `addon-runtime-podman`（宿主机无容器引擎时的静态 Podman 运行时）
    - `addon-pigsty-ha`（Patroni + pgBackRest 企业多节点高可用仓库包，单机离线部署完全无需安装）
    - 首次安装前放入解压目录 `addons/` 下即可自动识别勾选；运行期也可通过 `sc addon install` 或控制台 `/platform/packages` 在线热装。
-3. **单组件热补丁包 (`patch-<component>-v<ver>-linux-<arch>.tar.zst`)**
+3. **单组件热补丁包 (`patch-<component>-v<ver>-linux-<arch>.tar.xz` / `.tar.gz`)**
    - 仅数 MB 至数十 MB，无需重传 GB 级全量包即可在内网单独热替换 `postrust`、`management-api` 或 `web-console`。
+
+新构建不再产出 `.tar.zst` 包；旧版 `.tar.zst` 归档仍由 `supacloudctl`、Web Console 和 Management API 兼容读取。
 
 ## 3. 数据库部署双模式：默认内置安装 vs 对接已有数据库
 
@@ -52,26 +55,30 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 
 ### 一键安装
 
-将 `supacloud-offline-v<version>-linux-<arch>.tar.zst` 复制到目标 Linux 主机后，只需两条命令：
+将 `supacloud-offline-v<version>-linux-<arch>.run` 复制到目标 Linux 主机后，只需一条命令：
 
 ```bash
-mkdir -p sc && tar --zstd -xf supacloud-offline-v0.161.0-linux-amd64.tar.zst -C sc
+chmod +x supacloud-offline-v0.161.0-linux-amd64.run
+sudo ./supacloud-offline-v0.161.0-linux-amd64.run --non-interactive
+
+# 可选 .tar.xz 归档兜底（宿主机需安装 xz）：
+mkdir -p sc && tar -xJf supacloud-offline-v0.161.0-linux-amd64.tar.xz -C sc
 sudo ./sc/install.sh
 ```
 
-`./sc/install.sh` 默认使用内置 PostgreSQL 19 完成签名校验、服务安装、启动与健康检查，无需额外参数。可选模式：
+安装包默认使用内置 PostgreSQL 19 完成签名校验、服务安装、启动与健康检查，无需额外参数。可选模式：
 
 ```bash
 # 图形化向导：生成应急凭据、选择/测试数据库、一键离线安装
-sudo ./sc/install.sh --ui
+sudo ./supacloud-offline-v0.161.0-linux-amd64.run --ui
 
 # 对接已有 PostgreSQL（自动跳过本地 supacloud-postgres.service）
-sudo ./sc/install.sh --db-mode external \
+sudo ./supacloud-offline-v0.161.0-linux-amd64.run --db-mode external \
   --db-host 127.0.0.1 --db-port 5432 --db-name postgres \
   --db-user postgres --db-password '<DB_PASSWORD>'
 ```
 
-- 安装前把 `addon-*.tar.zst` 放入解压目录的 `addons/` 即可自动发现并安装可选扩展。
+- 安装前把 `addon-*.tar.xz` 或 `addon-*.tar.gz` 放入 `addons/` 即可自动发现并安装可选扩展（旧版 `.tar.zst` 仍兼容）。
 - 若通过跳板机访问 `--ui` 向导：`ssh -L 9443:127.0.0.1:9443 root@<内网IP>`，打开终端输出的带 Token URL。
 - 脚本内部默认使用与官方 Release 固定的信任公钥验证签名；自定义签名包可通过 `SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM` 覆盖。
 
@@ -80,9 +87,12 @@ sudo ./sc/install.sh --db-mode external \
 升级无需解压新包，直接一条命令；失败会自动恢复旧版本：
 
 ```bash
-sudo sc upgrade /path/to/supacloud-offline-v0.161.0-linux-amd64.tar.zst
+sudo sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --dry-run
+sudo sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.run --yes
 sudo sc rollback          # 一条命令回到上一保留版本
 ```
+
+`sc upgrade` 会自动调用 `.run --extract-only`（使用内嵌 `unxz`）解包，完成 Ed25519 签名与 `SHA256SUMS` 校验、Class-B 升级前 `pg_dump` 备份与校验，并原子切换 `/opt/supacloud/current`；同样接受 `supacloud-offline-v<version>-linux-<arch>.tar.xz` 归档。
 
 升级自动完成 Ed25519 签名与 SHA256 校验、Class A/B/C 风险判断、Class-B 升级前 `pg_dump` 备份与 `pg_restore --list` 校验、原子切换 `/opt/supacloud/current`、重启服务与健康探针；失败时自动回滚。
 
@@ -106,8 +116,10 @@ Web Console 登录后进入 **平台管理 → 离线包与组件 (`/platform/pa
 
 每次 Management API 发版都会自动触发 `.github/workflows/offline-bundle-release.yml` 构建带签名的核心全量离线包，并发布 `offline-v<management-api-version>` 的 GitHub Release（例如 `offline-v0.161.0`）。每个 Release 包含双架构完整包、校验文件与信任公钥：
 
-- `supacloud-offline-v<version>-linux-amd64.tar.zst` 与 `supacloud-offline-v<version>-linux-arm64.tar.zst`
-- 对应的 `*.tar.zst.sha256` 校验文件
+- `supacloud-offline-v<version>-linux-amd64.run` 与 `supacloud-offline-v<version>-linux-arm64.run`
+- 对应的 `*.run.sha256` 校验文件与 `*.run.json` 构建元数据（含内嵌 `unxz` 的 SHA-256）
+- `supacloud-offline-v<version>-linux-amd64.tar.xz` 与 `supacloud-offline-v<version>-linux-arm64.tar.xz`（及 `*.tar.xz.sha256`、`*.run.json`），供习惯直接解压归档的场景使用
+- `OFFLINE-UNXZ-NOTICE.txt`
 - `SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem` 信任公钥
 
 发布下载页：https://github.com/vibeunion/supacloud/releases
@@ -115,14 +127,23 @@ Web Console 登录后进入 **平台管理 → 离线包与组件 (`/platform/pa
 ```bash
 VERSION=0.161.0
 BASE="https://github.com/vibeunion/supacloud/releases/download/offline-v${VERSION}"
-curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst"
-curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
-sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
-mkdir -p sc && tar --zstd -xf "supacloud-offline-v${VERSION}-linux-amd64.tar.zst" -C sc
-sudo ./sc/install.sh
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.run"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.run.sha256"
+curl -fLO "${BASE}/SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem"
+sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.run.sha256"
+export SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$(cat SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem)"
+chmod +x "supacloud-offline-v${VERSION}-linux-amd64.run"
+sudo "./supacloud-offline-v${VERSION}-linux-amd64.run" --non-interactive
+
+# 可选 .tar.xz 归档兜底（宿主机需安装 xz）：
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.xz"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.xz.sha256"
+sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.xz.sha256"
 ```
 
-离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 内置的默认信任公钥与此发布密钥一致，因此通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。维护者也可通过 `workflow_dispatch` 传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 手工构建并发布定制的 core、addon 或 patch 包。
+`.run` 安装包仅依赖 POSIX `sh`、`tail`、`head`、`chmod`、`sha256sum`/`shasum` 与 `tar`；只解压不安装可运行 `./supacloud-offline-v${VERSION}-linux-amd64.run --extract-only <目录>`（省略目录默认解压到当前目录下的包名目录）。`.tar.xz` 归档仍保留给 `tar -xJf` 或 `supacloudctl` 使用，若宿主机缺少 `xz` 命令请优先使用 `.run`。
+
+`.run` 文件由脚本（stub + 内嵌 `unxz`）与 `.tar.xz` 载荷拼接而成，其 SHA-256 校验文件与元数据由构建脚本生成，并纳入 SLSA 构建溯源证明。离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 与 `supacloudctl` 内置的默认信任公钥与此发布密钥一致，因此命令行安装/升级及通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。维护者也可通过 `workflow_dispatch` 传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 手工构建并发布定制的 core、addon 或 patch 包。
 
 ## 7. GitHub Actions CI 三级构建策略 (`.github/workflows/offline-bundle-release.yml`)
 

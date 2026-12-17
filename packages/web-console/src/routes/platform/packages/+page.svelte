@@ -496,7 +496,7 @@
           <span>{$t("PlatformPackages.select_bundle")}</span>
           <input
             type="file"
-            accept=".zst,.gz,.tar.zst,.tar.gz"
+            accept=".xz,.zst,.gz,.tar.xz,.tar.zst,.tar.gz"
             class="hidden"
             disabled={isUploading}
             onchange={handleFileSelect}

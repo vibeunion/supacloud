@@ -5,9 +5,10 @@
  * Builds cryptographically signed (Ed25519) + SHA-256 verified self-contained
  * Linux offline delivery archives (`amd64` / `arm64`) targeting Debian, Ubuntu,
  * RHEL/Rocky/AlmaLinux, openEuler, Anolis OS, and OpenCloudOS:
- *   - Core Full Bundle:     supacloud-offline-v<ver>-linux-<arch>.tar.{zst,gz}
- *   - Optional Add-on Pack: addon-<id>-v<ver>-linux-<arch>.tar.{zst,gz}
- *   - Hotfix Component:     patch-<comp>-v<ver>-linux-<arch>.tar.{zst,gz}
+ *   - Core Full Bundle:     supacloud-offline-v<ver>-linux-<arch>.tar.{xz,gz}
+ *   - Self-extracting:      supacloud-offline-v<ver>-linux-<arch>.run (xz payload + embedded static unxz)
+ *   - Optional Add-on Pack: addon-<id>-v<ver>-linux-<arch>.tar.{xz,gz}
+ *   - Hotfix Component:     patch-<comp>-v<ver>-linux-<arch>.tar.{xz,gz}
  */
 
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
@@ -33,7 +34,7 @@ import {
   type OfflineComponentEntry,
 } from "../packages/delivery/src/offline-bundle";
 
-export type ArchiveCompression = "zstd" | "gzip";
+export type ArchiveCompression = "xz" | "gzip";
 
 export interface BuildOfflineBundleOptions {
   kind: OfflineBundleKind;
@@ -48,6 +49,7 @@ export interface BuildOfflineBundleOptions {
   addonId?: string;
   targetComponent?: string;
   compression?: ArchiveCompression;
+  unxzPath?: string;
   signingPrivateKeyPem?: string;
   signingPublicKeyPem?: string;
   repoRoot?: string;
@@ -63,6 +65,12 @@ export interface BuiltOfflineBundleArtifact {
   manifest: OfflineBundleManifest;
   signatureBase64: string;
   publicKeyPem: string;
+  selfExtractingFileName?: string;
+  selfExtractingPath?: string;
+  selfExtractingSha256?: string;
+  selfExtractingSizeBytes?: number;
+  selfExtractingMetadataPath?: string;
+  unxzSha256?: string;
 }
 
 const CORE_ARTIFACT_SPECS: Readonly<
@@ -154,9 +162,101 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function detectZstdAvailable(): Promise<boolean> {
-  const proc = Bun.spawn(["zstd", "--version"], { stdout: "ignore", stderr: "ignore" });
+async function detectCommandAvailable(command: string, args: readonly string[]): Promise<boolean> {
+  const proc = Bun.spawn([command, ...args], { stdout: "ignore", stderr: "ignore" });
   return (await proc.exited) === 0;
+}
+
+async function detectXzAvailable(): Promise<boolean> {
+  return detectCommandAvailable("xz", ["--version"]);
+}
+
+const SELF_EXTRACT_STUB_TEMPLATE_PATH = path.join(import.meta.dir, "offline_bundle_self_extract.sh.in");
+
+async function writeSelfExtractingBundle(options: {
+  bundleId: string;
+  archivePath: string;
+  archiveSha256: string;
+  unxzPath: string;
+  outputDir: string;
+}): Promise<{
+  runFileName: string;
+  runPath: string;
+  runSha256: string;
+  runSizeBytes: number;
+  metadataPath: string;
+  unxzSha256: string;
+}> {
+  const helperRaw = new Uint8Array(await readFile(options.unxzPath));
+  if (helperRaw.byteLength === 0) {
+    throw new Error(`Embedded unxz helper is empty: ${options.unxzPath}`);
+  }
+  const archiveRaw = new Uint8Array(await readFile(options.archivePath));
+  if (archiveRaw.byteLength === 0) {
+    throw new Error(`Offline bundle archive is empty: ${options.archivePath}`);
+  }
+  if (!/^[A-Za-z0-9._+-]+$/.test(options.bundleId)) {
+    throw new Error(`Unsafe bundle id for self-extracting stub: ${options.bundleId}`);
+  }
+  const helperSha256 = sha256Hex(helperRaw);
+  const template = await readFile(SELF_EXTRACT_STUB_TEMPLATE_PATH, "utf8");
+  const placeholder = (name: string) => `@${name}@`;
+  let stubText = template
+    .replaceAll(placeholder("BUNDLE_ID"), options.bundleId)
+    .replaceAll(placeholder("UNXZ_SHA256"), helperSha256);
+  for (const name of ["UNXZ_OFFSET", "UNXZ_SIZE", "ARCHIVE_OFFSET"]) {
+    stubText = stubText.replaceAll(placeholder(name), "00000000000000000000");
+  }
+  const sizedStub = Buffer.from(stubText, "utf8");
+  const helperOffset = sizedStub.byteLength;
+  const archiveOffset = helperOffset + helperRaw.byteLength;
+  const replacements: Record<string, number> = {
+    UNXZ_OFFSET: helperOffset + 1,
+    UNXZ_SIZE: helperRaw.byteLength,
+    ARCHIVE_OFFSET: archiveOffset + 1,
+  };
+  for (const [name, value] of Object.entries(replacements)) {
+    const pinned = String(value);
+    if (pinned.length > 20) throw new Error(`Self-extracting ${name} exceeds 20 digits`);
+    const pattern = new RegExp(`^${name}=0{20}$`, "m");
+    if (!pattern.test(stubText)) throw new Error(`Self-extracting stub is missing placeholder ${name}`);
+    stubText = stubText.replace(pattern, `${name}=${pinned.padStart(20, "0")}`);
+  }
+  const stubRaw = Buffer.from(stubText, "utf8");
+  if (stubRaw.byteLength !== sizedStub.byteLength) {
+    throw new Error("Self-extracting stub length changed after offset substitution");
+  }
+  const runFileName = `${options.bundleId}.run`;
+  const runPath = path.join(options.outputDir, runFileName);
+  const runRaw = Buffer.concat([stubRaw, Buffer.from(helperRaw), Buffer.from(archiveRaw)]);
+  await writeFile(runPath, runRaw, { mode: 0o755 });
+  await chmod(runPath, 0o755);
+  const runSha256 = sha256Hex(runRaw);
+  await writeFile(`${runPath}.sha256`, `${runSha256}  ${runFileName}
+`, "utf8");
+  const metadataPath = path.join(options.outputDir, `${runFileName}.json`);
+  const metadata = {
+    schema: "supacloud.offline-self-extracting.v1",
+    bundle_id: options.bundleId,
+    file_name: runFileName,
+    sha256: runSha256,
+    size_bytes: runRaw.byteLength,
+    archive: {
+      file_name: path.basename(options.archivePath),
+      sha256: options.archiveSha256,
+      size_bytes: archiveRaw.byteLength,
+    },
+    helper: {
+      file_name: "unxz",
+      sha256: helperSha256,
+      size_bytes: helperRaw.byteLength,
+      source: "xz-utils 5.8.4 (static musl build)",
+      license: "0BSD",
+    },
+  };
+  await writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}
+`, "utf8");
+  return { runFileName, runPath, runSha256, runSizeBytes: runRaw.byteLength, metadataPath, unxzSha256: helperSha256 };
 }
 
 async function resolveGitHeadCommit(repoRoot: string): Promise<string> {
@@ -303,7 +403,7 @@ export async function buildOfflineBundle(
   const syntheticSmoke = options.syntheticSmoke ?? false;
 
   const compression: ArchiveCompression =
-    options.compression ?? ((await detectZstdAvailable()) ? "zstd" : "gzip");
+    options.compression ?? ((await detectXzAvailable()) ? "xz" : "gzip");
 
   const privateKeyPem = options.signingPrivateKeyPem ?? process.env["SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM"] ?? "";
   if (!privateKeyPem.trim()) {
@@ -406,7 +506,7 @@ export async function buildOfflineBundle(
 
       await writeFile(
         path.join(stagingRoot, "addons", "README.txt"),
-        "Drop optional addon-*.tar.zst packages into this directory before running ./install.sh to auto-install them.\n",
+        "Drop optional addon-*.tar.xz or addon-*.tar.gz packages into this directory before running ./install.sh to auto-install them.\n",
         "utf8",
       );
 
@@ -525,13 +625,13 @@ export async function buildOfflineBundle(
     }
     await writeFile(path.join(stagingRoot, "SHA256SUMS"), `${checksumLines.join("\n")}\n`, "utf8");
 
-    const ext = compression === "zstd" ? "tar.zst" : "tar.gz";
+    const ext = compression === "xz" ? "tar.xz" : "tar.gz";
     const archiveFileName = `${bundleId}.${ext}`;
     const archivePath = path.join(outputDir, archiveFileName);
     const membersToPack = [...allFiles, "SHA256SUMS"];
     const tarArgs =
-      compression === "zstd"
-        ? ["tar", "--zstd", "-cf", archivePath, "-C", stagingRoot, ...membersToPack]
+      compression === "xz"
+        ? ["tar", "--xz", "-cf", archivePath, "-C", stagingRoot, ...membersToPack]
         : ["tar", "-czf", archivePath, "-C", stagingRoot, ...membersToPack];
 
     const tarProc = Bun.spawn(tarArgs, { stdout: "pipe", stderr: "pipe" });
@@ -545,6 +645,17 @@ export async function buildOfflineBundle(
     const archiveSha256 = sha256Hex(archiveRaw);
     await writeFile(`${archivePath}.sha256`, `${archiveSha256}  ${archiveFileName}\n`, "utf8");
 
+    const selfExtracting =
+      compression === "xz" && options.kind === "core" && options.unxzPath
+        ? await writeSelfExtractingBundle({
+          bundleId,
+          archivePath,
+          archiveSha256,
+          unxzPath: options.unxzPath,
+          outputDir,
+        })
+        : null;
+
     return {
       bundleId,
       bundleKind: options.kind,
@@ -555,6 +666,16 @@ export async function buildOfflineBundle(
       manifest,
       signatureBase64,
       publicKeyPem,
+      ...(selfExtracting
+        ? {
+          selfExtractingFileName: selfExtracting.runFileName,
+          selfExtractingPath: selfExtracting.runPath,
+          selfExtractingSha256: selfExtracting.runSha256,
+          selfExtractingSizeBytes: selfExtracting.runSizeBytes,
+          selfExtractingMetadataPath: selfExtracting.metadataPath,
+          unxzSha256: selfExtracting.unxzSha256,
+        }
+        : {}),
     };
   } finally {
     await rm(stagingRoot, { recursive: true, force: true });
@@ -579,6 +700,7 @@ if (import.meta.main) {
   const addonId = readCliFlag(cliArgs, "--addon-id");
   const targetComponent = readCliFlag(cliArgs, "--target-component");
   const compressionFlag = readCliFlag(cliArgs, "--compression") as ArchiveCompression | undefined;
+  const unxzPath = readCliFlag(cliArgs, "--unxz") ?? process.env["SUPACLOUD_OFFLINE_UNXZ_PATH"];
   const syntheticSmoke = cliArgs.includes("--synthetic-smoke");
   const arm64_64k_page_verified = cliArgs.includes("--arm64-64k-page-verified");
 
@@ -591,6 +713,7 @@ if (import.meta.main) {
     ...(addonId ? { addonId } : {}),
     ...(targetComponent ? { targetComponent } : {}),
     ...(compressionFlag ? { compression: compressionFlag } : {}),
+    ...(unxzPath ? { unxzPath } : {}),
     syntheticSmoke,
     arm64_64k_page_verified,
   });
@@ -603,6 +726,16 @@ if (import.meta.main) {
         archivePath: built.archivePath,
         archiveSha256: built.archiveSha256,
         archiveSizeBytes: built.archiveSizeBytes,
+        ...(built.selfExtractingFileName
+          ? {
+            selfExtractingFileName: built.selfExtractingFileName,
+            selfExtractingPath: built.selfExtractingPath,
+            selfExtractingSha256: built.selfExtractingSha256,
+            selfExtractingSizeBytes: built.selfExtractingSizeBytes,
+            selfExtractingMetadataPath: built.selfExtractingMetadataPath,
+            unxzSha256: built.unxzSha256,
+          }
+          : {}),
         componentCount: built.manifest.components.length,
       },
       null,

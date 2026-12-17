@@ -15,7 +15,7 @@ describe("Stage-1 ephemeral bootstrap web setup wizard", () => {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "supacloud-bootstrap-ui-"));
     await mkdir(path.join(tmpDir, "addons"), { recursive: true });
     await writeFile(
-      path.join(tmpDir, "addons", "addon-doc-media-v0.159.0-linux-amd64.tar.zst"),
+      path.join(tmpDir, "addons", "addon-doc-media-v0.159.0-linux-amd64.tar.xz"),
       "stub-addon",
       "utf8",
     );
@@ -78,7 +78,7 @@ describe("Stage-1 ephemeral bootstrap web setup wizard", () => {
     };
     expect(preflightJson.state.defaultDatabaseMode).toBe("bundled");
     expect(preflightJson.state.detectedAddons).toEqual([
-      "addon-doc-media-v0.159.0-linux-amd64.tar.zst",
+      "addon-doc-media-v0.159.0-linux-amd64.tar.xz",
     ]);
 
     const prematureExecRes = await handler.fetch(
@@ -98,7 +98,7 @@ describe("Stage-1 ephemeral bootstrap web setup wizard", () => {
           internalIp: "127.0.0.1",
           apiDomain: "api.localhost",
           studioDomain: "studio.localhost",
-          selectedAddons: ["addon-doc-media-v0.159.0-linux-amd64.tar.zst"],
+          selectedAddons: ["addon-doc-media-v0.159.0-linux-amd64.tar.xz"],
         }),
       }),
     );
@@ -114,7 +114,7 @@ describe("Stage-1 ephemeral bootstrap web setup wizard", () => {
     expect(exportPayload.installYaml).toContain("schema: supacloud.offline-install-plan.v1");
     expect(exportPayload.installYaml).toContain('mode: "bundled"');
     expect(exportPayload.installYaml).toContain('local_service: "supacloud-postgres.service"');
-    expect(exportPayload.installYaml).toContain('"addon-doc-media-v0.159.0-linux-amd64.tar.zst"');
+    expect(exportPayload.installYaml).toContain('"addon-doc-media-v0.159.0-linux-amd64.tar.xz"');
     expect(exportPayload.credentialsSummary).toContain("studio.localhost");
 
     const envFileText = await readFile(configOut, "utf8");
@@ -130,7 +130,7 @@ describe("Stage-1 ephemeral bootstrap web setup wizard", () => {
     );
     expect(execRes.status).toBe(200);
     expect(executedPlan).not.toBeNull();
-    expect(executedAddons).toEqual(["addon-doc-media-v0.159.0-linux-amd64.tar.zst"]);
+    expect(executedAddons).toEqual(["addon-doc-media-v0.159.0-linux-amd64.tar.xz"]);
 
     const teardownRes = await handler.fetch(
       new Request(`${baseUrl}/api/teardown`, {
