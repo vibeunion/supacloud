@@ -254,10 +254,7 @@ fn content_disposition_value(req: &ImgproxyRequest, content_type: &str) -> Optio
     };
     let derived_source_name = || -> Option<String> {
         let value = req.source.value.as_str();
-        let without_query = value
-            .split(|c| c == '?' || c == '#')
-            .next()
-            .unwrap_or(value);
+        let without_query = value.split(['?', '#']).next().unwrap_or(value);
         let tail = without_query.rsplit('/').next().unwrap_or("");
         let decoded = percent_encoding::percent_decode_str(tail)
             .decode_utf8()
