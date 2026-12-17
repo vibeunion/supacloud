@@ -395,7 +395,7 @@ exit 0
 });
 
 describe("offline bundle official release publishing", () => {
-  test("release-please dispatches the signed core bundle workflow and docs expose release downloads", async () => {
+  test("offline bundles are promoted deliberately and docs expose release downloads", async () => {
     const repoRoot = path.resolve(import.meta.dir, "..");
     const releaseWorkflow = await readFile(path.join(repoRoot, ".github/workflows/release-please.yml"), "utf8");
     const offlineWorkflow = await readFile(
@@ -414,17 +414,15 @@ describe("offline bundle official release publishing", () => {
     expect(guideZh).toContain("sudo ./sc/install.sh");
     expect(guide).toContain("sudo sc upgrade ");
     expect(guideZh).toContain("sudo sc upgrade ");
-    expect(releaseWorkflow).toContain("  dispatch-offline-bundle:\n");
-    expect(releaseWorkflow).toMatch(
-      /dispatch-offline-bundle:[\s\S]*?if: \$\{\{ needs\.release-please\.outputs\.management_api_released == 'true' \}\}/,
-    );
-    expect(releaseWorkflow).toMatch(/gh workflow run offline-bundle-release\.yml[\s\S]*?--ref main/);
-    expect(releaseWorkflow).toContain('-f bundle_kind=core');
-    expect(releaseWorkflow).toContain('-f upload_release_tag="offline-v${VERSION}"');
+    expect(guide).toContain("promoted deliberately");
+    expect(guideZh).toContain("按平台版本刻意发布");
+    expect(releaseWorkflow).not.toContain("  dispatch-offline-bundle:\n");
+    expect(releaseWorkflow).not.toMatch(/gh workflow run offline-bundle-release\.yml/);
 
     expect(offlineWorkflow).toMatch(
       /build-linux-offline-bundles:[\s\S]*?if: >-[\s\S]*?github\.event_name == 'workflow_dispatch'/,
     );
+    expect(offlineWorkflow).toMatch(/workflow_dispatch:/);
     expect(offlineWorkflow).toMatch(
       /publish-offline-release:[\s\S]*?if: >-[\s\S]*?inputs\.upload_release_tag != ''/,
     );
