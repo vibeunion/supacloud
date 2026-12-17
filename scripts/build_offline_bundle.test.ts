@@ -353,6 +353,9 @@ describe("offline bundle official release publishing", () => {
     expect(offlineWorkflow).toMatch(
       /publish-offline-release:[\s\S]*?if: >-[\s\S]*?inputs\.upload_release_tag != ''/,
     );
+    expect(offlineWorkflow).toContain("(cd packages/web-console && bun install --frozen-lockfile)");
+    expect(offlineWorkflow).toContain("scripts/build-standalone.ts");
+    expect(offlineWorkflow).toContain("scripts/build-compiled.ts");
     expect(offlineWorkflow).toContain("SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem");
     expect(offlineWorkflow).toContain(
       "TARGET_TAG: ${{ inputs.upload_release_tag || github.event.release.tag_name || github.ref_name }}",
