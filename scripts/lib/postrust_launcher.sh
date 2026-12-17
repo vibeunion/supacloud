@@ -299,4 +299,20 @@ while [[ $# -gt 0 ]]; do
     exit 1
 done
 
+# The launcher clears the inherited environment so tenant secrets cannot leak
+# into Postrust. Allocator tuning from the systemd unit is deliberate operator
+# configuration, though: dropping it lets glibc create one malloc arena per
+# tokio worker, and the freed arena heaps keep the tenant process above its
+# MemoryMax. Pass through only these numeric allocator knobs.
+for postrust_runtime_env in MALLOC_ARENA_MAX MALLOC_MMAP_THRESHOLD_ MALLOC_TRIM_THRESHOLD_; do
+    if [[ -n "${!postrust_runtime_env+x}" && -n "${!postrust_runtime_env}" ]]; then
+        postrust_runtime_value="${!postrust_runtime_env}"
+        [[ "$postrust_runtime_value" =~ ^[0-9]+$ ]] || {
+            echo "ERROR: Invalid ${postrust_runtime_env} value" >&2
+            exit 1
+        }
+        postrust_config_assignments+=("${postrust_runtime_env}=${postrust_runtime_value}")
+    fi
+done
+
 exec /usr/bin/env -i "${postrust_config_assignments[@]}" "$postrust_binary"
