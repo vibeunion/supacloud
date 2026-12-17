@@ -50,6 +50,31 @@ pub struct ImgproxyConfig {
     pub media_process_timeout_ms: u64,
     pub media_queue_timeout_ms: u64,
     pub media_max_concurrency: usize,
+    pub internal_cache_max_bytes: usize,
+    pub internal_cache_max_entry_bytes: usize,
+    pub internal_cache_ttl_secs: u64,
+    pub allow_bypass_cache: bool,
+    pub cache_tags_format: String,
+    pub prometheus_enabled: bool,
+    pub s3_endpoint: String,
+    pub s3_region: String,
+    pub s3_access_key_id: String,
+    pub s3_secret_access_key: String,
+    pub s3_session_token: String,
+    pub s3_path_style: bool,
+    pub s3_allowed_buckets: Vec<String>,
+    pub jxl_encoder_path: String,
+    pub gcs_endpoint: String,
+    pub gcs_access_token: String,
+    pub gcs_allowed_buckets: Vec<String>,
+    pub azure_endpoint: String,
+    pub azure_account: String,
+    pub azure_key: String,
+    pub azure_sas_token: String,
+    pub azure_allowed_containers: Vec<String>,
+    pub swift_endpoint: String,
+    pub swift_token: String,
+    pub swift_allowed_containers: Vec<String>,
     pub internal_source_max_bytes: usize,
     pub object_detection_model_path: String,
     pub classification_model_path: String,
@@ -72,6 +97,10 @@ pub struct ImgproxyConfig {
     pub object_detection_net_size: u32,
     pub object_detection_nms_threshold: f32,
     pub object_detection_swap_rb: bool,
+    pub object_detection_normalization: String,
+    pub object_detection_layout: String,
+    pub object_detection_letterbox: bool,
+    pub object_detection_output_schema: String,
     pub object_detection_fallback_to_smart_crop: bool,
     pub object_detection_classes_path: String,
     pub object_class_names: Vec<String>,
@@ -80,6 +109,7 @@ pub struct ImgproxyConfig {
     pub classification_threshold: f32,
     pub classification_normalization: String,
     pub classification_layout: String,
+    pub classification_output_type: String,
     pub classification_classes_path: String,
     pub classification_class_names: Vec<String>,
     pub watermark_path: String,
@@ -94,6 +124,8 @@ pub struct ImgproxyConfig {
     pub autoquality_min: f64,
     pub autoquality_max: f64,
     pub autoquality_allowed_error: f64,
+    pub autoquality_ml_fallback: bool,
+    pub autoquality_dssim_max_dimension: u32,
     pub max_chained_pipelines: usize,
     pub video_thumbnail_second: f64,
     pub video_thumbnail_keyframes: bool,
@@ -140,11 +172,36 @@ impl Default for ImgproxyConfig {
             media_process_timeout_ms: 30_000,
             media_queue_timeout_ms: 5_000,
             media_max_concurrency: 4,
+            internal_cache_max_bytes: 64 * 1024 * 1024,
+            internal_cache_max_entry_bytes: 16 * 1024 * 1024,
+            internal_cache_ttl_secs: 3600,
+            allow_bypass_cache: false,
+            cache_tags_format: "all".to_string(),
+            prometheus_enabled: false,
+            s3_endpoint: String::new(),
+            s3_region: "us-east-1".to_string(),
+            s3_access_key_id: String::new(),
+            s3_secret_access_key: String::new(),
+            s3_session_token: String::new(),
+            s3_path_style: true,
+            s3_allowed_buckets: Vec::new(),
+            jxl_encoder_path: "cjxl".to_string(),
+            gcs_endpoint: "https://storage.googleapis.com".to_string(),
+            gcs_access_token: String::new(),
+            gcs_allowed_buckets: Vec::new(),
+            azure_endpoint: String::new(),
+            azure_account: String::new(),
+            azure_key: String::new(),
+            azure_sas_token: String::new(),
+            azure_allowed_containers: Vec::new(),
+            swift_endpoint: String::new(),
+            swift_token: String::new(),
+            swift_allowed_containers: Vec::new(),
             internal_source_max_bytes: 256 * 1024 * 1024,
             object_detection_model_path: String::new(),
             classification_model_path: String::new(),
             onnx_threads: 1,
-            object_detection_confidence: 0.25,
+            object_detection_confidence: 0.2,
             keep_c2pa: false,
             watermark_font_path: None,
             allow_security_options: false,
@@ -162,6 +219,10 @@ impl Default for ImgproxyConfig {
             object_detection_net_size: 416,
             object_detection_nms_threshold: 0.4,
             object_detection_swap_rb: false,
+            object_detection_normalization: "half".to_string(),
+            object_detection_layout: "nchw".to_string(),
+            object_detection_letterbox: false,
+            object_detection_output_schema: "auto".to_string(),
             object_detection_fallback_to_smart_crop: true,
             object_detection_classes_path: String::new(),
             object_class_names: Vec::new(),
@@ -170,6 +231,7 @@ impl Default for ImgproxyConfig {
             classification_threshold: 0.5,
             classification_normalization: "none".to_string(),
             classification_layout: "nhwc".to_string(),
+            classification_output_type: "auto".to_string(),
             classification_classes_path: String::new(),
             classification_class_names: Vec::new(),
             watermark_path: String::new(),
@@ -184,6 +246,8 @@ impl Default for ImgproxyConfig {
             autoquality_min: 70.0,
             autoquality_max: 80.0,
             autoquality_allowed_error: 0.002,
+            autoquality_ml_fallback: false,
+            autoquality_dssim_max_dimension: 1024,
             max_chained_pipelines: 0,
             video_thumbnail_second: 0.0,
             video_thumbnail_keyframes: false,
@@ -574,6 +638,45 @@ impl ImgproxyConfig {
             media_queue_timeout_ms: (int_env("IMGPROXY_MEDIA_QUEUE_TIMEOUT_MS", 5_000).max(100)
                 as u64),
             media_max_concurrency: int_env("IMGPROXY_MEDIA_MAX_CONCURRENCY", 4).max(1) as usize,
+            internal_cache_max_bytes: int_env("IMGPROXY_INTERNAL_CACHE_MAX_BYTES", 64 * 1024 * 1024)
+                .max(0) as usize,
+            internal_cache_max_entry_bytes: int_env(
+                "IMGPROXY_INTERNAL_CACHE_MAX_ENTRY_BYTES",
+                16 * 1024 * 1024,
+            )
+            .max(0) as usize,
+            internal_cache_ttl_secs: int_env("IMGPROXY_INTERNAL_CACHE_TTL_SECONDS", 3600).max(1)
+                as u64,
+            allow_bypass_cache: bool_env("IMGPROXY_ALLOW_BYPASS_CACHE", false),
+            cache_tags_format: env_str("IMGPROXY_CACHE_TAGS_FORMAT", "all").to_ascii_lowercase(),
+            prometheus_enabled: bool_env("IMGPROXY_PROMETHEUS_ENABLED", false),
+            s3_endpoint: env_str("IMGPROXY_S3_ENDPOINT", ""),
+            s3_region: env_str("IMGPROXY_S3_REGION", "us-east-1"),
+            s3_access_key_id: env_str("IMGPROXY_S3_ACCESS_KEY_ID", ""),
+            s3_secret_access_key: env_str("IMGPROXY_S3_SECRET_ACCESS_KEY", ""),
+            s3_session_token: env_str("IMGPROXY_S3_SESSION_TOKEN", ""),
+            s3_path_style: bool_env("IMGPROXY_S3_PATH_STYLE", true),
+            s3_allowed_buckets: list_env("IMGPROXY_S3_ALLOWED_BUCKETS")
+                .into_iter()
+                .collect(),
+            jxl_encoder_path: env_str("IMGPROXY_JXL_ENCODER_PATH", "cjxl"),
+            gcs_endpoint: env_str("IMGPROXY_GCS_ENDPOINT", "https://storage.googleapis.com"),
+            gcs_access_token: env_str("IMGPROXY_GCS_ACCESS_TOKEN", ""),
+            gcs_allowed_buckets: list_env("IMGPROXY_GCS_ALLOWED_BUCKETS")
+                .into_iter()
+                .collect(),
+            azure_endpoint: env_str("IMGPROXY_AZURE_ENDPOINT", ""),
+            azure_account: env_str("IMGPROXY_AZURE_ACCOUNT", ""),
+            azure_key: env_str("IMGPROXY_AZURE_KEY", ""),
+            azure_sas_token: env_str("IMGPROXY_AZURE_SAS_TOKEN", ""),
+            azure_allowed_containers: list_env("IMGPROXY_AZURE_ALLOWED_CONTAINERS")
+                .into_iter()
+                .collect(),
+            swift_endpoint: env_str("IMGPROXY_SWIFT_ENDPOINT", ""),
+            swift_token: env_str("IMGPROXY_SWIFT_TOKEN", ""),
+            swift_allowed_containers: list_env("IMGPROXY_SWIFT_ALLOWED_CONTAINERS")
+                .into_iter()
+                .collect(),
             internal_source_max_bytes: {
                 let configured = int_env("IMGPROXY_INTERNAL_SOURCE_MAX_BYTES", 256 * 1024 * 1024)
                     .max(1024 * 1024) as usize;
@@ -621,6 +724,19 @@ impl ImgproxyConfig {
             ) as f32)
                 .clamp(0.01, 1.0),
             object_detection_swap_rb: bool_env("IMGPROXY_OBJECT_DETECTION_SWAP_RB", false),
+            object_detection_normalization: env_str(
+                "IMGPROXY_OBJECT_DETECTION_NORMALIZATION",
+                "half",
+            )
+            .to_ascii_lowercase(),
+            object_detection_layout: env_str("IMGPROXY_OBJECT_DETECTION_LAYOUT", "nchw")
+                .to_ascii_lowercase(),
+            object_detection_letterbox: bool_env("IMGPROXY_OBJECT_DETECTION_LETTERBOX", false),
+            object_detection_output_schema: env_str(
+                "IMGPROXY_OBJECT_DETECTION_OUTPUT_SCHEMA",
+                "auto",
+            )
+            .to_ascii_lowercase(),
             object_detection_fallback_to_smart_crop: bool_env(
                 "IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP",
                 true,
@@ -635,6 +751,8 @@ impl ImgproxyConfig {
             classification_normalization: env_str("IMGPROXY_CLASSIFICATION_NORMALIZATION", "none")
                 .to_ascii_lowercase(),
             classification_layout: env_str("IMGPROXY_CLASSIFICATION_LAYOUT", "nhwc")
+                .to_ascii_lowercase(),
+            classification_output_type: env_str("IMGPROXY_CLASSIFICATION_OUTPUT_TYPE", "auto")
                 .to_ascii_lowercase(),
             classification_classes_path,
             classification_class_names,
@@ -652,14 +770,28 @@ impl ImgproxyConfig {
             autoquality_max: float_env("IMGPROXY_AUTOQUALITY_MAX", 80.0).clamp(1.0, 100.0),
             autoquality_allowed_error: float_env("IMGPROXY_AUTOQUALITY_ALLOWED_ERROR", 0.002)
                 .max(0.0),
+            autoquality_ml_fallback: bool_env("IMGPROXY_AUTOQUALITY_ML_FALLBACK", false),
+            autoquality_dssim_max_dimension: int_env(
+                "IMGPROXY_AUTOQUALITY_DSSIM_MAX_DIMENSION",
+                1024,
+            )
+            .clamp(64, 4096) as u32,
             max_chained_pipelines: int_env("IMGPROXY_MAX_CHAINED_PIPELINES", 0).max(0) as usize,
             video_thumbnail_second: float_env("IMGPROXY_VIDEO_THUMBNAIL_SECOND", 0.0).max(0.0),
             video_thumbnail_keyframes: bool_env("IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES", false),
         };
-        if config.preserve_hdr {
+        if !matches!(
+            config.cache_tags_format.as_str(),
+            "all" | "cloudfront" | "cloudflare" | "none"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CACHE_TAGS_FORMAT: {} (expected all, cloudfront, cloudflare, or none)",
+                config.cache_tags_format
+            )));
+        }
+        if config.autoquality_method == "ml" && !config.autoquality_ml_fallback {
             return Err(ImgproxyConfigError(
-                "IMGPROXY_PRESERVE_HDR is not supported: HDR 10-bit preservation is unavailable"
-                    .to_string(),
+                "IMGPROXY_AUTOQUALITY_METHOD=ml requires a configured ML model; set IMGPROXY_AUTOQUALITY_ML_FALLBACK=true to opt into the DSSIM fallback".to_string(),
             ));
         }
         if !matches!(
@@ -678,6 +810,39 @@ impl ImgproxyConfig {
             return Err(ImgproxyConfigError(format!(
                 "Unsupported IMGPROXY_OBJECT_DETECTION_NET_TYPE: {}",
                 config.object_detection_net_type
+            )));
+        }
+        if !matches!(
+            config.object_detection_normalization.as_str(),
+            "none" | "half" | "full" | "imagenet"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_OBJECT_DETECTION_NORMALIZATION: {}",
+                config.object_detection_normalization
+            )));
+        }
+        if !matches!(config.object_detection_layout.as_str(), "nhwc" | "nchw") {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_OBJECT_DETECTION_LAYOUT: {}",
+                config.object_detection_layout
+            )));
+        }
+        if !matches!(
+            config.object_detection_output_schema.as_str(),
+            "auto" | "flat" | "matrix" | "yolox-raw"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_OBJECT_DETECTION_OUTPUT_SCHEMA: {}",
+                config.object_detection_output_schema
+            )));
+        }
+        if !matches!(
+            config.classification_output_type.as_str(),
+            "auto" | "logits" | "probabilities" | "pairs"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CLASSIFICATION_OUTPUT_TYPE: {}",
+                config.classification_output_type
             )));
         }
         if !matches!(
@@ -740,6 +905,18 @@ mod tests {
             "ffprobe"
         );
     }
+    #[test]
+    fn default_onnx_preprocess_and_confidence_match_env_defaults() {
+        let default = ImgproxyConfig::default();
+        assert_eq!(default.object_detection_confidence, 0.2);
+        assert_eq!(default.object_detection_normalization, "half");
+        assert_eq!(default.object_detection_layout, "nchw");
+        assert!(!default.object_detection_letterbox);
+        assert_eq!(default.object_detection_output_schema, "auto");
+        assert_eq!(default.classification_output_type, "auto");
+        assert_eq!(default.autoquality_dssim_max_dimension, 1024);
+    }
+
     #[test]
     fn onnx_requires_explicit_enable_even_with_model_paths() {
         let keys = [

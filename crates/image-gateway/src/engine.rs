@@ -445,7 +445,7 @@ pub fn decode_image(
     validate_dimensions(w, h, max_source_pixels)?;
 
     let source_color = dyn_img.color();
-    let bands = source_color.channel_count() as u8;
+    let bands = source_color.channel_count();
     let has_alpha = source_color.has_alpha();
     let sample_format = match source_color {
         ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16 => "ushort",
@@ -509,6 +509,10 @@ pub fn process_image(
         return Err(GatewayError::payload_too_large(format!(
             "Image exceeds maximum payload size of {MAX_PAYLOAD_BYTES} bytes"
         )));
+    }
+
+    if options.preserve_hdr {
+        return crate::hdr::process_hdr_image(input, options);
     }
 
     let c2pa_payload = if !options.is_meta && options.keep_c2pa {
@@ -579,6 +583,14 @@ pub fn process_image(
                     }
                 }
                 return Ok(encoded);
+            }
+
+            if let Some(aq) = options.auto_quality.as_ref() {
+                if matches!(aq.method.as_str(), "dssim" | "ml") {
+                    return Err(GatewayError::unprocessable(
+                        "autoquality:dssim/ml is not supported for animated output; use pages=1 or autoquality:size",
+                    ));
+                }
             }
 
             let mut selected: Vec<crate::animation::AnimationFrame> =
@@ -1076,6 +1088,19 @@ pub fn resize_rgba(
     })
 }
 
+#[cfg(feature = "onnx")]
+pub(crate) fn gateway_onnx_error(
+    context: &str,
+    error: supacloud_image_core::onnx::OnnxError,
+) -> GatewayError {
+    match error {
+        supacloud_image_core::onnx::OnnxError::Busy(reason) => {
+            GatewayError::service_unavailable(format!("{context}: {reason}")).with_retry_after(1)
+        }
+        other => GatewayError::unprocessable(format!("{context}: {other}")),
+    }
+}
+
 fn run_onnx_detections(
     img: &RgbaBuffer,
     options: &TransformOptions,
@@ -1092,9 +1117,9 @@ fn run_onnx_detections(
     #[cfg(not(feature = "onnx"))]
     {
         let _ = (img, model_path);
-        return Err(GatewayError::unprocessable(
+        Err(GatewayError::unprocessable(
             "object detection requires ONNX build (supacloud-image-onnx)",
-        ));
+        ))
     }
     #[cfg(feature = "onnx")]
     {
@@ -1112,9 +1137,13 @@ fn run_onnx_detections(
                 confidence_threshold: options.object_detection_confidence.unwrap_or(0.2),
                 nms_threshold: options.object_detection_nms_threshold,
                 swap_rb: options.object_detection_swap_rb,
+                normalization: &options.object_detection_normalization,
+                layout: &options.object_detection_layout,
+                letterbox: options.object_detection_letterbox,
+                output_schema: &options.object_detection_output_schema,
             },
         )
-        .map_err(|err| GatewayError::unprocessable(format!("Object detection failed: {err}")))?;
+        .map_err(|err| gateway_onnx_error("Object detection failed", err))?;
         Ok(detections
             .into_iter()
             .map(|d| crate::detections::DetectionBox {
@@ -2240,6 +2269,30 @@ fn flatten_rgba(mut img: RgbaBuffer, bg_str: Option<&str>) -> Result<RgbaBuffer,
     Ok(img)
 }
 
+fn rgba_to_cmyk(rgba: &[u8]) -> Vec<u8> {
+    let mut cmyk = Vec::with_capacity((rgba.len() / 4) * 4);
+    for px in rgba.chunks_exact(4) {
+        let r = px[0] as f64 / 255.0;
+        let g = px[1] as f64 / 255.0;
+        let b = px[2] as f64 / 255.0;
+        let k = 1.0 - r.max(g).max(b);
+        let (c, m, y) = if k >= 1.0 {
+            (0.0, 0.0, 0.0)
+        } else {
+            (
+                (1.0 - r - k) / (1.0 - k),
+                (1.0 - g - k) / (1.0 - k),
+                (1.0 - b - k) / (1.0 - k),
+            )
+        };
+        cmyk.push((c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        cmyk.push((m.clamp(0.0, 1.0) * 255.0).round() as u8);
+        cmyk.push((y.clamp(0.0, 1.0) * 255.0).round() as u8);
+        cmyk.push((k.clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    cmyk
+}
+
 fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
     for px in rgba.chunks_exact(4) {
@@ -2269,27 +2322,71 @@ fn resolve_quality_and_budget(
     (quality, target_bytes)
 }
 
-fn approximate_dssim(original: &RgbaBuffer, encoded: &[u8]) -> Result<f64, GatewayError> {
+fn dssim_against_encoded(
+    reference: &crate::dssim::DssimReference,
+    original: &RgbaBuffer,
+    encoded: &[u8],
+) -> Result<f64, GatewayError> {
     let decoded = decode_image(encoded, None, 0)?;
-    if decoded.width != original.width || decoded.height != original.height {
-        return Ok(1.0);
-    }
-    let pixels = (original.width as usize).saturating_mul(original.height as usize);
-    if pixels == 0 {
+    if decoded.width == original.width
+        && decoded.height == original.height
+        && decoded.rgba == original.data
+    {
         return Ok(0.0);
     }
-    let mut sum = 0.0_f64;
-    for (a, b) in original
-        .data
-        .chunks_exact(4)
-        .zip(decoded.rgba.chunks_exact(4))
-    {
-        for c in 0..3 {
-            let d = (a[c] as f64 - b[c] as f64) / 255.0;
-            sum += d * d;
+    let decoded = RgbaBuffer {
+        data: decoded.rgba,
+        width: decoded.width,
+        height: decoded.height,
+    };
+    reference
+        .compare(&decoded)
+        .map_err(|err| GatewayError::internal(format!("DSSIM comparison failed: {err}")))
+}
+
+/// Finds the smallest integer quality in [min_q, max_q] whose metric is at or
+/// below `limit`. Uses a bounded binary search (at most ceil(log2(range)) + 1
+/// encodes, independent of the five-point legacy stepping) and always honors
+/// the exact upper bound even when it is not aligned to five points.
+fn search_min_quality<F>(
+    min_q: u8,
+    max_q: u8,
+    limit: f64,
+    mut encode_and_measure: F,
+) -> Result<ProcessedImage, GatewayError>
+where
+    F: FnMut(u8) -> Result<(ProcessedImage, f64), GatewayError>,
+{
+    let (min_output, min_metric) = encode_and_measure(min_q)?;
+    if min_metric <= limit || min_q >= max_q {
+        return Ok(min_output);
+    }
+
+    let mut best: Option<ProcessedImage> = None;
+    let mut max_output: Option<ProcessedImage> = None;
+    let mut lo = min_q.saturating_add(1);
+    let mut hi = max_q;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let (output, metric) = encode_and_measure(mid)?;
+        if metric <= limit {
+            best = Some(output);
+            hi = mid.saturating_sub(1);
+        } else {
+            if mid == max_q {
+                max_output = Some(output);
+            }
+            lo = mid.saturating_add(1);
         }
     }
-    Ok(sum / (pixels as f64 * 3.0))
+    if let Some(output) = best {
+        return Ok(output);
+    }
+    if let Some(output) = max_output {
+        return Ok(output);
+    }
+    let (output, _) = encode_and_measure(max_q)?;
+    Ok(output)
 }
 
 fn encode_with_dssim_autoquality(
@@ -2298,19 +2395,31 @@ fn encode_with_dssim_autoquality(
     format: TargetFormat,
     aq: &AutoQualityOptions,
 ) -> Result<ProcessedImage, GatewayError> {
+    if options.max_bytes.is_some() {
+        return Err(GatewayError::unprocessable(
+            "max_bytes cannot be combined with autoquality:dssim/ml; choose a single output budget",
+        ));
+    }
+    if !format.supports_lossy_quality() {
+        return Err(GatewayError::unprocessable(format!(
+            "autoquality:{} is not supported for format {} without lossy quality control",
+            aq.method,
+            format.as_str()
+        )));
+    }
     let min_q = aq.min.clamp(1.0, 100.0).round() as u8;
     let max_q = aq.max.clamp(min_q as f64, 100.0).round() as u8;
-    let target = aq.target.max(0.0);
-    let allowed_error = aq.allowed_error.max(0.0);
-    let mut q = min_q;
-    loop {
+    let limit = (aq.target.max(0.0) + aq.allowed_error.max(0.0)).max(0.0);
+    let reference = crate::dssim::DssimReference::prepare_with_max_dimension(
+        img,
+        options.autoquality_dssim_max_dimension,
+    )
+    .map_err(|err| GatewayError::internal(format!("DSSIM preparation failed: {err}")))?;
+    search_min_quality(min_q, max_q, limit, |q| {
         let output = encode_format(img, options, format, q)?;
-        let dssim = approximate_dssim(img, &output.bytes)?;
-        if dssim <= target + allowed_error || q >= max_q {
-            return Ok(output);
-        }
-        q = (q + 5).min(max_q);
-    }
+        let dssim = dssim_against_encoded(&reference, img, &output.bytes)?;
+        Ok((output, dssim))
+    })
 }
 
 fn encode_animated_webp_with_budget(
@@ -2366,6 +2475,15 @@ fn encode_format(
     format: TargetFormat,
     quality: u8,
 ) -> Result<ProcessedImage, GatewayError> {
+    let cmyk_requested = options
+        .color_profile
+        .as_deref()
+        .is_some_and(|profile| profile.trim().eq_ignore_ascii_case("cmyk"));
+    if cmyk_requested && format != TargetFormat::Jpeg {
+        return Err(GatewayError::unprocessable(
+            "cp:cmyk is only supported for JPEG output",
+        ));
+    }
     let mut out = Vec::new();
     match format {
         TargetFormat::Webp => {
@@ -2384,6 +2502,35 @@ fn encode_format(
         }
         TargetFormat::Jpeg => {
             let flat = flatten_rgba(img.clone(), options.background.as_deref())?;
+            if cmyk_requested {
+                let cmyk = rgba_to_cmyk(&flat.data);
+                let mut encoder = jpeg_encoder::Encoder::new(&mut out, quality);
+                if let Some(jpeg_opts) = options.jpeg_options {
+                    if jpeg_opts.progressive {
+                        encoder.set_progressive(true);
+                    }
+                    if jpeg_opts.no_subsample {
+                        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+                    }
+                    if jpeg_opts.optimize_scans {
+                        encoder.set_optimized_huffman_tables(true);
+                    }
+                }
+                encoder
+                    .encode(
+                        &cmyk,
+                        flat.width as u16,
+                        flat.height as u16,
+                        jpeg_encoder::ColorType::Cmyk,
+                    )
+                    .map_err(|err| {
+                        GatewayError::internal(format!("CMYK JPEG encode failed: {err}"))
+                    })?;
+                return Ok(ProcessedImage {
+                    bytes: out,
+                    content_type: format.content_type(),
+                });
+            }
             let rgb = rgba_to_rgb(&flat.data);
             let use_custom = options.jpeg_options.is_some_and(|j| {
                 j.progressive
@@ -2484,12 +2631,75 @@ fn encode_format(
                 .write_image(&img.data, img.width, img.height, ExtendedColorType::Rgba8)
                 .map_err(|err| GatewayError::internal(err.to_string()))?;
         }
+        TargetFormat::Heic => {
+            let has_alpha = img.data.chunks_exact(4).any(|px| px[3] < 255);
+            let pixels: Vec<u16> = img.data.iter().map(|&b| u16::from(b)).collect();
+            let heif = heifer::Image::new(img.width, img.height, 8, has_alpha, pixels);
+            let encode_options = heifer::EncodeOptions::new().with_quality(quality);
+            out = heifer::encode(&heif, &encode_options)
+                .map_err(|err| GatewayError::internal(format!("HEIC encode failed: {err}")))?;
+        }
+        TargetFormat::Jxl => {
+            out = encode_jxl_via_cjxl(img, quality, &options.jxl_encoder_path)?;
+        }
     }
 
     Ok(ProcessedImage {
         bytes: out,
         content_type: format.content_type(),
     })
+}
+
+pub(crate) fn encode_jxl_png_via_cjxl(
+    png: &[u8],
+    quality: u8,
+    encoder_path: &str,
+) -> Result<Vec<u8>, GatewayError> {
+    let dir = tempfile::tempdir()
+        .map_err(|err| GatewayError::internal(format!("JXL temp dir failed: {err}")))?;
+    let input_path = dir.path().join("input.png");
+    let output_path = dir.path().join("output.jxl");
+    std::fs::write(&input_path, png)
+        .map_err(|err| GatewayError::internal(format!("JXL input write failed: {err}")))?;
+    let binary = if encoder_path.trim().is_empty() {
+        "cjxl"
+    } else {
+        encoder_path.trim()
+    };
+    let output = std::process::Command::new(binary)
+        .arg(&input_path)
+        .arg(&output_path)
+        .arg("-q")
+        .arg(quality.to_string())
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(err) => {
+            return Err(GatewayError::unprocessable(format!(
+                "JXL encoding requires cjxl (IMGPROXY_JXL_ENCODER_PATH): {err}"
+            )));
+        }
+    };
+    if !output.status.success() {
+        return Err(GatewayError::unprocessable(format!(
+            "cjxl failed to encode JXL: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    std::fs::read(&output_path)
+        .map_err(|err| GatewayError::internal(format!("JXL output read failed: {err}")))
+}
+
+fn encode_jxl_via_cjxl(
+    img: &RgbaBuffer,
+    quality: u8,
+    encoder_path: &str,
+) -> Result<Vec<u8>, GatewayError> {
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&img.data, img.width, img.height, ExtendedColorType::Rgba8)
+        .map_err(|err| GatewayError::internal(err.to_string()))?;
+    encode_jxl_png_via_cjxl(&png, quality, encoder_path)
 }
 
 fn quantize_rgba_for_png(img: &RgbaBuffer, colors: usize) -> (Vec<u8>, Option<Vec<u8>>, Vec<u8>) {
@@ -2708,5 +2918,55 @@ mod tests {
         let out = process_image(&png, &options, None).expect("encode gif");
         assert_eq!(out.content_type, "image/gif");
         assert!(out.bytes.starts_with(b"GIF8"));
+    }
+
+    #[test]
+    fn autoquality_search_honors_exact_threshold_and_allowed_error() {
+        let encode = |q: u8| {
+            let metric = (73 - q) as f64 / 73.0;
+            Ok((
+                ProcessedImage {
+                    bytes: vec![q],
+                    content_type: "image/jpeg",
+                },
+                metric,
+            ))
+        };
+        let out = search_min_quality(10, 73, 0.5, encode).expect("search");
+        assert_eq!(out.bytes, vec![37]);
+        let out = search_min_quality(10, 73, 0.5 + 0.1, encode).expect("search allowed");
+        assert_eq!(out.bytes, vec![30]);
+        let out = search_min_quality(10, 73, 0.9, encode).expect("search min");
+        assert_eq!(out.bytes, vec![10]);
+    }
+
+    #[test]
+    fn autoquality_search_returns_exact_max_when_target_unreachable() {
+        let mut calls = Vec::new();
+        let out = search_min_quality(10, 73, -1.0, |q| {
+            calls.push(q);
+            Ok((
+                ProcessedImage {
+                    bytes: vec![q],
+                    content_type: "image/jpeg",
+                },
+                (73 - q) as f64 / 73.0,
+            ))
+        })
+        .expect("search");
+        assert_eq!(out.bytes, vec![73]);
+        assert!(calls.len() <= 9, "search should be bounded: {calls:?}");
+        assert!(calls.contains(&73));
+        let out = search_min_quality(10, 73, 0.0, |q| {
+            Ok((
+                ProcessedImage {
+                    bytes: vec![q],
+                    content_type: "image/jpeg",
+                },
+                if q == 73 { 0.0 } else { 0.5 },
+            ))
+        })
+        .expect("search max aligned");
+        assert_eq!(out.bytes, vec![73]);
     }
 }

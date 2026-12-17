@@ -1004,7 +1004,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34cf19e8352168a2203d5cd4b803140c3f6e32fdc770a428f374b7ad808a0d29"
 dependencies = [
  "heifer-av1-dec",
+ "heifer-av1-enc",
  "heifer-hevc-dec",
+ "heifer-hevc-enc",
  "heifer-isobmff",
  "thiserror",
 ]
@@ -1019,11 +1021,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "heifer-av1-enc"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a4b00c8521cb3c9def96e26d08d2cb50e7ab6d8c17377d4e502586080a54e2e"
+dependencies = [
+ "heifer-av1-dec",
+ "thiserror",
+]
+
+[[package]]
 name = "heifer-hevc-dec"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a95f1f561ca711e678db95396a2bec64f8a1b9f07a7c2df0f49b2e0739642b01"
 dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "heifer-hevc-enc"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f71132142edc81a645bb4608ac86a412015165770937bfc4a95ff8735002a34d"
+dependencies = [
+ "heifer-hevc-dec",
  "thiserror",
 ]
 
@@ -2880,6 +2902,7 @@ dependencies = [
  "supacloud-runtime-core",
  "tempfile",
  "thiserror",
+ "thumbhash",
  "tiff",
  "tokio",
  "tower-http",
@@ -3018,6 +3041,12 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "thumbhash"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b7726e0245a7331bd0c9a1fb4fd99fd695bcd478ca569f0eda2ff2cb14e7a00"
 
 [[package]]
 name = "tiff"

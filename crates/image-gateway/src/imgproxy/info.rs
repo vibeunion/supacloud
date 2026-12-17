@@ -8,6 +8,8 @@ use supacloud_image_core::pixels::dominant_colors_rgba;
 
 use crate::config::ImgproxyConfig;
 use crate::engine::decode_image;
+#[cfg(feature = "onnx")]
+use crate::engine::gateway_onnx_error;
 use crate::error::GatewayError;
 use crate::types::{GravityType, InfoOptions};
 use image::codecs::png::PngEncoder;
@@ -172,64 +174,36 @@ fn encode_thumb_hash(rgba: &[u8], width: u32, height: u32) -> String {
     if width == 0 || height == 0 {
         return "0".repeat(50);
     }
-    // Compact deterministic 25-byte representation: average RGBA + 7x7
-    // perceptual/perceptual-chroma grid, hex-encoded like imgproxy.
-    let (r, g, b, a) = average_color(rgba, false);
-    let mut bytes = Vec::with_capacity(25);
-    bytes.extend_from_slice(&[r, g, b, a]);
-    let mut luma = [[0f64; 7]; 7];
-    let mut c1 = [[0f64; 7]; 7];
-    let mut c2 = [[0f64; 7]; 7];
-    for (y, row) in luma.iter_mut().enumerate() {
-        for (x, slot) in row.iter_mut().enumerate() {
-            let sx = ((x as f64 + 0.5) * width as f64 / 7.0)
-                .floor()
-                .clamp(0.0, (width - 1) as f64) as usize;
-            let sy = ((y as f64 + 0.5) * height as f64 / 7.0)
-                .floor()
-                .clamp(0.0, (height - 1) as f64) as usize;
-            let idx = (sy * width as usize + sx) * 4;
-            let rf = rgba[idx] as f64 / 255.0;
-            let gf = rgba[idx + 1] as f64 / 255.0;
-            let bf = rgba[idx + 2] as f64 / 255.0;
-            *slot = 0.299 * rf + 0.587 * gf + 0.114 * bf;
-            c1[y][x] = rf - gf;
-            c2[y][x] = gf - bf;
-        }
-    }
-    let pack = |rows: &[&[f64]], out: &mut Vec<u8>| {
-        for row in rows {
-            for &v in *row {
-                out.push(
-                    (v.clamp(-1.0, 1.0) * 127.0 + 128.0)
-                        .round()
-                        .clamp(0.0, 255.0) as u8,
-                );
-            }
-        }
+    // ThumbHash operates on images up to 100x100; downscale larger inputs first.
+    let (hash_width, hash_height, hash_rgba) = if width <= 100 && height <= 100 {
+        (width as usize, height as usize, rgba.to_vec())
+    } else {
+        let Some(image) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else {
+            return "0".repeat(50);
+        };
+        let scale = 100.0 / width.max(height) as f32;
+        let resized_width = ((width as f32 * scale).round() as u32).max(1);
+        let resized_height = ((height as f32 * scale).round() as u32).max(1);
+        let resized = image::imageops::resize(
+            &image,
+            resized_width,
+            resized_height,
+            image::imageops::FilterType::Triangle,
+        );
+        (
+            resized_width as usize,
+            resized_height as usize,
+            resized.into_raw(),
+        )
     };
-    // 4 + 49 = 53 bytes; keep compact 25-byte fingerprint by folding to 7x3.
-    let mut raw = Vec::new();
-    let mut folded_luma = [[0f64; 7]; 1];
-    folded_luma[0] = [
-        luma[0][0], luma[0][3], luma[0][6], luma[3][1], luma[3][3], luma[3][5], luma[6][3],
-    ];
-    pack(&[&folded_luma[0]], &mut raw);
-    let mut folded_c1 = [[0f64; 7]; 1];
-    folded_c1[0] = [
-        c1[0][0], c1[0][3], c1[0][6], c1[3][1], c1[3][3], c1[3][5], c1[6][3],
-    ];
-    pack(&[&folded_c1[0]], &mut raw);
-    let mut folded_c2 = [[0f64; 7]; 2];
-    folded_c2[0] = [
-        c2[0][0], c2[0][3], c2[0][6], c2[3][1], c2[3][3], c2[3][5], c2[6][3],
-    ];
-    folded_c2[1] = [
-        c2[1][1], c2[1][3], c2[1][5], c2[4][1], c2[4][3], c2[4][5], c2[6][1],
-    ];
-    pack(&[&folded_c2[0], &folded_c2[1]], &mut raw);
-    bytes.extend_from_slice(&raw[..21]);
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
+    if hash_rgba.len() != hash_width * hash_height * 4 {
+        return "0".repeat(50);
+    }
+    hex::encode_upper(thumbhash::rgba_to_thumb_hash(
+        hash_width,
+        hash_height,
+        &hash_rgba,
+    ))
 }
 
 fn hashsum_hex(bytes: &[u8], kind: &str) -> Option<String> {
@@ -316,11 +290,13 @@ fn crop_info_json(
                     confidence_threshold: config.object_detection_confidence,
                     nms_threshold: config.object_detection_nms_threshold,
                     swap_rb: config.object_detection_swap_rb,
+                    normalization: &config.object_detection_normalization,
+                    layout: &config.object_detection_layout,
+                    letterbox: config.object_detection_letterbox,
+                    output_schema: &config.object_detection_output_schema,
                 },
             )
-            .map_err(|err| {
-                GatewayError::unprocessable(format!("Object detection failed: {err}"))
-            })?;
+            .map_err(|err| gateway_onnx_error("Object detection failed", err))?;
             let classes = gravity.map(|g| g.classes.as_slice()).unwrap_or(&[]);
             let weights = gravity.map(|g| g.weights.as_slice()).unwrap_or(&[]);
             let mut wx = 0.0;
@@ -595,11 +571,9 @@ pub fn build_info_json(
         if pages > 1 {
             result.insert("pages".to_string(), serde_json::json!(pages));
         }
-    } else if decoded.format == "gif" || decoded.format == "webp" {
-        if pages > 1 {
-            result.insert("pages".to_string(), serde_json::json!(pages));
-            result.insert("animated".to_string(), serde_json::json!(true));
-        }
+    } else if (decoded.format == "gif" || decoded.format == "webp") && pages > 1 {
+        result.insert("pages".to_string(), serde_json::json!(pages));
+        result.insert("animated".to_string(), serde_json::json!(true));
     }
 
     if options.detect_objects {
@@ -611,7 +585,7 @@ pub fn build_info_json(
         #[cfg(feature = "onnx")]
         {
             let detections = supacloud_image_core::onnx::detect_with_config(
-                bytes,
+                &inference_bytes,
                 &supacloud_image_core::onnx::DetectConfig {
                     model_path: &config.object_detection_model_path,
                     net_type: &config.object_detection_net_type,
@@ -620,11 +594,13 @@ pub fn build_info_json(
                     confidence_threshold: config.object_detection_confidence,
                     nms_threshold: config.object_detection_nms_threshold,
                     swap_rb: config.object_detection_swap_rb,
+                    normalization: &config.object_detection_normalization,
+                    layout: &config.object_detection_layout,
+                    letterbox: config.object_detection_letterbox,
+                    output_schema: &config.object_detection_output_schema,
                 },
             )
-            .map_err(|err| {
-                GatewayError::unprocessable(format!("Object detection failed: {err}"))
-            })?;
+            .map_err(|err| gateway_onnx_error("Object detection failed", err))?;
             let wf = decoded.width.max(1) as f32;
             let hf = decoded.height.max(1) as f32;
             let objects: Vec<serde_json::Value> = detections
@@ -661,9 +637,10 @@ pub fn build_info_json(
                     threads: config.onnx_threads,
                     normalization: &config.classification_normalization,
                     layout: &config.classification_layout,
+                    output_type: &config.classification_output_type,
                 },
             )
-            .map_err(|err| GatewayError::unprocessable(format!("Classification failed: {err}")))?;
+            .map_err(|err| gateway_onnx_error("Classification failed", err))?;
             let mut filtered: Vec<(String, serde_json::Value)> = classes
                 .into_iter()
                 .filter(|c| c.score >= config.classification_threshold)

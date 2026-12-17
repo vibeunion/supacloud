@@ -236,6 +236,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         enlarge: Some(false),
         auto_rotate: Some(config.auto_rotate),
         strip_color_profile: Some(config.strip_color_profile),
+        preserve_hdr: config.preserve_hdr,
         strip_metadata: Some(config.strip_metadata),
         max_animation_frames: config.max_animation_frames,
         max_animation_frame_resolution: config.max_animation_frame_resolution,
@@ -250,6 +251,10 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         object_detection_net_size: config.object_detection_net_size,
         object_detection_nms_threshold: config.object_detection_nms_threshold,
         object_detection_swap_rb: config.object_detection_swap_rb,
+        object_detection_normalization: config.object_detection_normalization.clone(),
+        object_detection_layout: config.object_detection_layout.clone(),
+        object_detection_letterbox: config.object_detection_letterbox,
+        object_detection_output_schema: config.object_detection_output_schema.clone(),
         object_detection_fallback_to_smart_crop: config.object_detection_fallback_to_smart_crop,
         object_class_names: config.object_class_names.clone(),
         object_class_weights: config.object_class_weights.clone(),
@@ -259,6 +264,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         classification_threshold: config.classification_threshold,
         classification_normalization: config.classification_normalization.clone(),
         classification_layout: config.classification_layout.clone(),
+        classification_output_type: config.classification_output_type.clone(),
         classification_class_names: config.classification_class_names.clone(),
         unsharp_masking: (config.unsharp_masking_mode == "always").then(|| UnsharpMaskingOptions {
             mode: Some("always".to_string()),
@@ -272,6 +278,8 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
             max: config.autoquality_max,
             allowed_error: config.autoquality_allowed_error,
         }),
+        autoquality_dssim_max_dimension: config.autoquality_dssim_max_dimension,
+        jxl_encoder_path: config.jxl_encoder_path.clone(),
         ..TransformOptions::default()
     }
 }
@@ -371,7 +379,7 @@ pub fn parse_processing_options(
     }
     const HARD_MAX_CHAINED_PIPELINES: usize = 16;
     let chain_limit = if config.max_chained_pipelines > 0 {
-        (config.max_chained_pipelines as usize).min(HARD_MAX_CHAINED_PIPELINES)
+        config.max_chained_pipelines.min(HARD_MAX_CHAINED_PIPELINES)
     } else {
         HARD_MAX_CHAINED_PIPELINES
     };
@@ -426,6 +434,9 @@ fn parse_processing_segments(
         video_thumbnail_animation: None,
         page: 0,
         pdf_dpi: 150,
+        bypass_cache: false,
+        cache_tags: Vec::new(),
+        cache_key: None,
     };
 
     for segment in segments {
@@ -871,11 +882,7 @@ fn parse_processing_segments(
                 transform.keep_copyright = bool_val(arg_str(&args, 0), true);
             }
             "preserve_hdr" | "ph" => {
-                if bool_val(arg_str(&args, 0), false) {
-                    return Err(GatewayError::unprocessable(
-                        "preserve_hdr is not supported: HDR 10-bit preservation is unavailable",
-                    ));
-                }
+                transform.preserve_hdr = bool_val(arg_str(&args, 0), false);
             }
             "enforce_thumbnail" | "eth" => {
                 transform.enforce_thumbnail = bool_val(arg_str(&args, 0), false);
@@ -900,6 +907,7 @@ fn parse_processing_segments(
                             | "bt2020"
                             | "bt.2020"
                             | "rec2020"
+                            | "cmyk"
                     );
                     if !supported {
                         return Err(GatewayError::unprocessable(format!(
@@ -949,6 +957,11 @@ fn parse_processing_segments(
                     return Err(GatewayError::bad_request(format!(
                         "Unknown autoquality method: {method}"
                     )));
+                }
+                if method == "ml" && !config.autoquality_ml_fallback {
+                    return Err(GatewayError::unprocessable(
+                        "autoquality method 'ml' requires a configured ML model; set IMGPROXY_AUTOQUALITY_ML_FALLBACK=true to opt into the DSSIM fallback",
+                    ));
                 }
                 transform.auto_quality = Some(AutoQualityOptions {
                     method,
@@ -1048,7 +1061,22 @@ fn parse_processing_segments(
             "cachebuster" | "cb" => {
                 request.cachebuster = arg_str(&args, 0).map(str::to_string);
             }
-            "bypass_cache" | "bc" | "cache_tags" | "ct" => {}
+            "bypass_cache" | "bc" => {
+                let bypass = bool_val(arg_str(&args, 0), false);
+                if bypass && !config.allow_bypass_cache {
+                    return Err(GatewayError::unprocessable(
+                        "bypass_cache requires IMGPROXY_ALLOW_BYPASS_CACHE=true",
+                    ));
+                }
+                request.bypass_cache = bypass;
+            }
+            "cache_tags" | "ct" => {
+                request.cache_tags = args
+                    .iter()
+                    .filter(|tag| !tag.is_empty())
+                    .map(|tag| (*tag).to_string())
+                    .collect();
+            }
             "c2pa" => {
                 transform.keep_c2pa = bool_val(arg_str(&args, 0), true);
             }
@@ -1248,6 +1276,9 @@ pub fn create_info_request(source: SourceRef, config: &ImgproxyConfig) -> Imgpro
         video_thumbnail_animation: None,
         page: 0,
         pdf_dpi: 150,
+        bypass_cache: false,
+        cache_tags: Vec::new(),
+        cache_key: None,
     }
 }
 

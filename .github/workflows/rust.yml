@@ -106,8 +106,8 @@ jobs:
         run: cargo build --release --locked
 
       - name: Lint and test ONNX variant
-        if: matrix.crate == 'image-gateway'
-        working-directory: crates/image-gateway
+        if: matrix.crate == 'image-core' || matrix.crate == 'image-gateway'
+        working-directory: crates/${{ matrix.crate }}
         run: |
           cargo clippy --all-targets --locked --features onnx -- -D warnings
           cargo test --locked --features onnx
