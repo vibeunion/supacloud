@@ -7,10 +7,41 @@ import {
     MAX_CUSTOM_GATEWAY_PATHS,
     makeCorsSubroute,
     makeCustomGatewayRoute,
+    makeUpstreamErrorRoute,
     normalizeCustomGatewayRoute,
 } from "../../src/services/gateway-route-builders";
 
 describe("gateway route builders", () => {
+    test("renders structured retryable JSON for gateway-level upstream errors", () => {
+        const route = makeUpstreamErrorRoute();
+        expect(route["@id"]).toBe("route-supacloud-upstream-error");
+        expect(route.match).toEqual([{ expression: "{http.error.status_code} in [502, 503, 504]" }]);
+        expect(route.terminal).toBe(true);
+        expect(route.handle).toEqual([
+            {
+                handler: "headers",
+                response: {
+                    set: {
+                        "Content-Type": ["application/json; charset=utf-8"],
+                        "Cache-Control": ["no-store"],
+                        "Retry-After": ["1"],
+                        "Access-Control-Allow-Origin": ["*"],
+                    },
+                },
+            },
+            {
+                handler: "static_response",
+                status_code: "{http.error.status_code}",
+                body: JSON.stringify({
+                    message: "Upstream service temporarily unavailable",
+                    details: "The upstream service did not accept the connection.",
+                    hint: "Retry the request after a short delay.",
+                    code: "SUPACLOUD_UPSTREAM_UNAVAILABLE",
+                }),
+            },
+        ]);
+    });
+
     test("normalizes a proxy route without weakening host or path validation", () => {
         expect(normalizeCustomGatewayRoute({
             id: "reports",

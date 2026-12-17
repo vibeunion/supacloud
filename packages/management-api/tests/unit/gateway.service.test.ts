@@ -539,6 +539,12 @@ describe("CaddyGatewayProvider", () => {
         const server = load?.body?.apps?.http?.servers?.supacloud;
         expect(server).not.toHaveProperty("http3");
         expect(server?.tls_connection_policies).toEqual([{}]);
+        expect(server?.errors).toEqual({
+            routes: [expect.objectContaining({
+                "@id": "route-supacloud-upstream-error",
+                match: [{ expression: "{http.error.status_code} in [502, 503, 504]" }],
+            })],
+        });
         const noticeLog = load?.body?.logging?.logs?.supacloud_notice_do_not_edit_caddy_config_json_use_supacloud_cli_management_api_or_web_console;
         expect(noticeLog?.writer?.output).toBe("discard");
         expect(noticeLog?.level).toBe("INFO");

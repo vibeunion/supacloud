@@ -29,6 +29,8 @@ Environment="SUPACLOUD_POSTRUST_CONFIG_DIR=${options.tenantConfigDir}"
 Environment="SUPACLOUD_POSTRUST_CONFIG_TRUST_ROOT=${path.dirname(options.tenantConfigDir)}"
 Environment="SUPACLOUD_POSTRUST_BINARY_TRUST_ROOT=${path.dirname(path.dirname(options.postrustBinary))}"
 Environment="SUPACLOUD_POSTRUST_CONTROL_UID=0"
+# Keep glibc malloc arenas bounded; the launcher forwards this tuning variable.
+Environment="MALLOC_ARENA_MAX=2"
 ExecStart=/usr/local/libexec/supacloud/postrust-launcher %i
 Restart=on-failure
 RestartSec=5

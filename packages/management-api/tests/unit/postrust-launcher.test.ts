@@ -48,7 +48,7 @@ function createLauncherFixture(): LauncherFixture {
   return { root, configRoot, generationDirectory, generationPath, pointerPath, binaryPath };
 }
 
-function invokeLauncher(fixture: LauncherFixture) {
+function invokeLauncher(fixture: LauncherFixture, extraEnv: Record<string, string> = {}) {
   return spawnSync("bash", [launcher, projectRef, "+RTS", "-N1", "-RTS"], {
     encoding: "utf8",
     env: {
@@ -60,6 +60,7 @@ function invokeLauncher(fixture: LauncherFixture) {
       SUPACLOUD_POSTRUST_CONTROL_UID: String(process.getuid?.() ?? 0),
       PGRST_DB_URI: "must-not-reach-postrust",
       SUPABASE_SERVICE_ROLE_KEY: "must-not-reach-postrust",
+      ...extraEnv,
     },
   });
 }
@@ -84,6 +85,38 @@ describe("Postrust launcher", () => {
       expect(launched.stdout).not.toContain("ARG=");
       expect(launched.stdout).not.toContain("PGRST_DB_URI");
       expect(launched.stdout).not.toContain("SUPABASE_SERVICE_ROLE_KEY");
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test("forwards numeric allocator tuning while still clearing tenant secrets", () => {
+    const fixture = createLauncherFixture();
+    try {
+      const launched = invokeLauncher(fixture, {
+        MALLOC_ARENA_MAX: "2",
+        MALLOC_MMAP_THRESHOLD_: "131072",
+        MALLOC_TRIM_THRESHOLD_: "65536",
+      });
+
+      expect(launched.status).toBe(0);
+      expect(launched.stdout).toContain("MALLOC_ARENA_MAX=2");
+      expect(launched.stdout).toContain("MALLOC_MMAP_THRESHOLD_=131072");
+      expect(launched.stdout).toContain("MALLOC_TRIM_THRESHOLD_=65536");
+      expect(launched.stdout).not.toContain("PGRST_DB_URI");
+      expect(launched.stdout).not.toContain("SUPABASE_SERVICE_ROLE_KEY");
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects a non-numeric allocator tuning value", () => {
+    const fixture = createLauncherFixture();
+    try {
+      const launched = invokeLauncher(fixture, { MALLOC_ARENA_MAX: "2;env" });
+
+      expect(launched.status).not.toBe(0);
+      expect(launched.stdout).toBe("");
     } finally {
       rmSync(fixture.root, { recursive: true, force: true });
     }
