@@ -646,6 +646,7 @@ async fn imgproxy_metadata_keep_copyright_and_icc_writeback() {
             exif: Some(rich_exif),
             copyright_text: Some("ACME 2026".to_string()),
             artist_text: Some("Jane".to_string()),
+            dpi: None,
         },
     );
     let src = data_source(&rich_png, "image/png", "png");
@@ -990,4 +991,369 @@ async fn imgproxy_video_tile_animation_and_keyframes() {
     assert_eq!(st, StatusCode::OK);
     let vtk_dec = decode_image(&vtk_out, None, 0).expect("decode vtk keyframe");
     assert_eq!((vtk_dec.width, vtk_dec.height), (32, 24));
+}
+
+#[tokio::test]
+async fn imgproxy_info_extended_fields_pages_and_crop() {
+    let config = base_config();
+    let png = make_png(48, 36);
+    let src = data_source(&png, "image/png", "png");
+    let options =
+        "s:1/f:1/d:1/b:1/sf:1/pn:1/a:1:1/avg:1:0/p:4/th:1/phash:1/chs:md5:sha256/c:0.5:0.5";
+    let path = format!("/{options}/{src}");
+    let sig = sign_path(
+        &path,
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let info_path = format!("/info/{sig}{path}");
+    let (st, _, body) = exec(&config, Method::GET, &info_path, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let info: serde_json::Value = serde_json::from_slice(&body).expect("info json");
+    assert_eq!(info["bands"], 4);
+    assert_eq!(info["sample_format"], "uchar");
+    assert_eq!(info["pages_number"], 1);
+    assert_eq!(info["alpha"], true);
+    assert_eq!(info["has_transparency"], false);
+    assert!(info["average"]["R"].is_number());
+    assert!(info["palette"].as_array().is_some_and(|p| !p.is_empty()));
+    let thumb = info["thumb_hash"].as_str().expect("thumb_hash");
+    assert_eq!(thumb.len(), 50);
+    assert!(thumb.bytes().all(|b| b.is_ascii_hexdigit()));
+    let phash = info["perceptual_hash"].as_str().expect("perceptual_hash");
+    assert_eq!(phash.len(), 16);
+    assert!(phash.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(info["hashsums"]["md5"].as_str().map(str::len), Some(32));
+    assert_eq!(info["hashsums"]["sha256"].as_str().map(str::len), Some(64));
+    assert!((info["crop"]["width"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+    assert!((info["crop"]["height"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+    assert!((info["crop"]["left"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+    assert!((info["crop"]["top"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+
+    // Transparent PNG reports alpha channel and transparency flags.
+    let mut transparent = RgbaImage::new(4, 4);
+    for (x, y, px) in transparent.enumerate_pixels_mut() {
+        *px = if x == 0 && y == 0 {
+            Rgba([255, 0, 0, 0])
+        } else {
+            Rgba([10, 20, 30, 255])
+        };
+    }
+    let mut transparent_png = Vec::new();
+    PngEncoder::new(&mut transparent_png)
+        .write_image(&transparent, 4, 4, ColorType::Rgba8.into())
+        .expect("encode transparent png");
+    let tsrc = data_source(&transparent_png, "image/png", "png");
+    let tpath = format!("/a:1:1/{tsrc}");
+    let tsig = sign_path(
+        &tpath,
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let treq = format!("/info/{tsig}{tpath}");
+    let (st, _, tbody) = exec(&config, Method::GET, &treq, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let tinfo: serde_json::Value = serde_json::from_slice(&tbody).expect("transparent info");
+    assert_eq!(tinfo["alpha"], true);
+    assert_eq!(tinfo["has_transparency"], true);
+
+    // Multi-page GIF info page option selects the requested frame.
+    let gif = make_animated_gif_3frames(8, 8);
+    let gsrc = data_source(&gif, "image/gif", "gif");
+    let gpath = format!("/d:1/pg:1/{gsrc}");
+    let gsig = sign_path(
+        &gpath,
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let greq = format!("/info/{gsig}{gpath}");
+    let (st, _, gbody) = exec(&config, Method::GET, &greq, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let ginfo: serde_json::Value = serde_json::from_slice(&gbody).expect("gif info");
+    assert_eq!(ginfo["width"], 8);
+    assert_eq!(ginfo["height"], 8);
+}
+
+#[tokio::test]
+async fn imgproxy_onnx_dependent_options_require_explicit_onnx_enable() {
+    let mut config = base_config();
+    // Even when a model path is configured, ONNX is disabled unless explicitly enabled.
+    config.object_detection_model_path = "/tmp/nonexistent-model.onnx".to_string();
+    config.classification_model_path = "/tmp/nonexistent-classifier.onnx".to_string();
+    config.enable_onnx = false;
+    let png = make_png(24, 24);
+    let src = data_source(&png, "image/png", "png");
+
+    for options in ["g:obj", "g:objw:person:2", "c_obj:1.2", "bd:5", "dd:1"] {
+        let req = sign(&config, &format!("/{options}/f:png/{src}"));
+        let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected 422 for {options}"
+        );
+    }
+    for options in ["do:1", "cl:3"] {
+        let path = format!("/{options}/{src}");
+        let sig = sign_path(
+            &path,
+            &config.keys[0],
+            &config.salts[0],
+            config.signature_size,
+        );
+        let req = format!("/info/{sig}{path}");
+        let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected 422 for {options}"
+        );
+    }
+    // Disabling an ONNX option explicitly remains accepted.
+    let req = sign(&config, &format!("/dd:0/f:png/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn imgproxy_security_options_and_allow_lists() {
+    let png = make_png(40, 20);
+    let src = data_source(&png, "image/png", "png");
+
+    let config = base_config();
+    let req = sign(&config, &format!("/mrd:10/f:png/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let path = format!("/msfs:100/{src}");
+    let sig = sign_path(
+        &path,
+        &config.keys[0],
+        &config.salts[0],
+        config.signature_size,
+    );
+    let info_req = format!("/info/{sig}{path}");
+    let (st, _, _) = exec(&config, Method::GET, &info_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mut allowed_security = base_config();
+    allowed_security.allow_security_options = true;
+    let (st, _, body) = exec(&allowed_security, Method::GET, &req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let decoded = decode_image(&body, None, 0).expect("decode mrd");
+    assert_eq!(decoded.width, 10);
+    assert_eq!(decoded.height, 5);
+
+    let mut restricted = base_config();
+    restricted.allowed_processing_options = ["rs", "f"].into_iter().map(str::to_string).collect();
+    let (st, _, _) = exec(
+        &restricted,
+        Method::GET,
+        &sign(&restricted, &format!("/hue:90/f:png/{src}")),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let (st, _, _) = exec(
+        &restricted,
+        Method::GET,
+        &sign(&restricted, &format!("/rs:fit:8:8/f:png/{src}")),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let mut info_restricted = base_config();
+    info_restricted.allowed_info_options = ["s"].into_iter().map(str::to_string).collect();
+    let ok_path = format!("/s:1/{src}");
+    let ok_sig = sign_path(
+        &ok_path,
+        &info_restricted.keys[0],
+        &info_restricted.salts[0],
+        info_restricted.signature_size,
+    );
+    let (st, _, _) = exec(
+        &info_restricted,
+        Method::GET,
+        &format!("/info/{ok_sig}{ok_path}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let bad_path = format!("/d:1/{src}");
+    let bad_sig = sign_path(
+        &bad_path,
+        &info_restricted.keys[0],
+        &info_restricted.salts[0],
+        info_restricted.signature_size,
+    );
+    let (st, _, _) = exec(
+        &info_restricted,
+        Method::GET,
+        &format!("/info/{bad_sig}{bad_path}"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imgproxy_zoom_bipolar_crop_aspect_preferred_formats_and_chained_pipelines() {
+    let config = base_config();
+    let png = make_png(40, 20);
+    let src = data_source(&png, "image/png", "png");
+
+    // zoom:x:y affects width and height independently.
+    let base = sign(&config, &format!("/rs:force:10:10/f:png/{src}"));
+    let (_, _, base_body) = exec(&config, Method::GET, &base, HeaderMap::new()).await;
+    let base_dec = decode_image(&base_body, None, 0).expect("base");
+    assert_eq!((base_dec.width, base_dec.height), (10, 10));
+    let zoomed = sign(&config, &format!("/rs:force:10:10/z:2:4/f:png/{src}"));
+    let (st, _, zbody) = exec(&config, Method::GET, &zoomed, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let zdec = decode_image(&zbody, None, 0).expect("zoom");
+    assert_eq!((zdec.width, zdec.height), (20, 40));
+    let zoom_only = sign(&config, &format!("/z:2:1.5/f:png/{src}"));
+    let (st, _, zonly_body) = exec(&config, Method::GET, &zoom_only, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let zonly = decode_image(&zonly_body, None, 0).expect("zoom only");
+    assert_eq!((zonly.width, zonly.height), (80, 30));
+
+    // crop_aspect_ratio enlarge expands the smaller dimension.
+    let square = make_png(40, 40);
+    let ssrc = data_source(&square, "image/png", "png");
+    let small = sign(&config, &format!("/c:20:10/car:1:0/f:png/{ssrc}"));
+    let (_, _, small_body) = exec(&config, Method::GET, &small, HeaderMap::new()).await;
+    let small_dec = decode_image(&small_body, None, 0).expect("small crop");
+    assert_eq!((small_dec.width, small_dec.height), (10, 10));
+    let enlarged = sign(&config, &format!("/c:20:10/car:1:1/f:png/{ssrc}"));
+    let (_, _, large_body) = exec(&config, Method::GET, &enlarged, HeaderMap::new()).await;
+    let large_dec = decode_image(&large_body, None, 0).expect("enlarged crop");
+    assert_eq!((large_dec.width, large_dec.height), (20, 20));
+
+    // Chained pipelines apply sequentially.
+    let chain = sign(&config, &format!("/rs:fit:20:20/f:png/-/w:10/f:png/{src}"));
+    let (st, hdrs, chain_body) = exec(&config, Method::GET, &chain, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let chain_dec = decode_image(&chain_body, None, 0).expect("chained");
+    assert_eq!((chain_dec.width, chain_dec.height), (10, 5));
+
+    let mut limited = base_config();
+    limited.max_chained_pipelines = 1;
+    let chain_limited = sign(&limited, &format!("/rs:fit:20:20/f:png/-/w:10/f:png/{src}"));
+    let (st, _, _) = exec(&limited, Method::GET, &chain_limited, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Preferred formats choose webp for PNG sources when PNG is not preferred.
+    let raw_data = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+    let no_ext_src = URL_SAFE_NO_PAD.encode(raw_data.as_bytes());
+    let mut preferred = base_config();
+    preferred.preferred_formats = vec!["webp".to_string(), "jpeg".to_string()];
+    let pref_req = sign(&preferred, &format!("/w:10/{no_ext_src}"));
+    let (st, hdrs, _) = exec(&preferred, Method::GET, &pref_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+
+    // Auto WebP detection requires omitted extension/format.
+    let mut auto = base_config();
+    auto.auto_webp = true;
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("image/webp,image/png"));
+    let auto_req = sign(&auto, &format!("/w:10/{no_ext_src}"));
+    let (st, hdrs, _) = exec(&auto, Method::GET, &auto_req, headers.clone()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+    assert_eq!(
+        hdrs.get("vary").and_then(|v| v.to_str().ok()),
+        Some("Accept")
+    );
+
+    // Enforce WebP overrides an explicit output format.
+    let mut enforce = base_config();
+    enforce.enforce_webp = true;
+    let en_req = sign(&enforce, &format!("/w:10/f:png/{src}"));
+    let (st, hdrs, _) = exec(&enforce, Method::GET, &en_req, headers).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/webp")
+    );
+}
+
+#[tokio::test]
+async fn imgproxy_quality_zero_dpi_autoquality_watermark_config_and_explicit_gaps() {
+    let mut config = base_config();
+    config.quality = 55;
+    let png = make_png(32, 24);
+    let src = data_source(&png, "image/png", "png");
+
+    let default_jpg = sign(&config, &format!("/f:jpeg/{src}"));
+    let zero_q = sign(&config, &format!("/q:0/f:jpeg/{src}"));
+    let (_, _, a) = exec(&config, Method::GET, &default_jpg, HeaderMap::new()).await;
+    let (_, _, b) = exec(&config, Method::GET, &zero_q, HeaderMap::new()).await;
+    assert_eq!(a, b);
+
+    // DPI writes pHYs for PNG and JFIF density for JPEG.
+    let dpi_png_req = sign(&config, &format!("/dpi:300/f:png/{src}"));
+    let (st, _, dpi_png) = exec(&config, Method::GET, &dpi_png_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(dpi_png.windows(4).any(|w| w == b"pHYs"));
+    let dpi_jpg_req = sign(&config, &format!("/dpi:300/f:jpeg/{src}"));
+    let (st, _, dpi_jpg) = exec(&config, Method::GET, &dpi_jpg_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(dpi_jpg
+        .windows(5)
+        .any(|w| w == [0x01, 0x01, 0x2c, 0x01, 0x2c]));
+
+    // Autoquality dssim and ml fallback both succeed.
+    for method in ["dssim", "ml"] {
+        let aq_req = sign(&config, &format!("/aq:{method}:0.5:10:90:0.1/f:jpeg/{src}"));
+        let (st, _, _) = exec(&config, Method::GET, &aq_req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK, "autoquality {method}");
+    }
+    let bad_aq = sign(&config, &format!("/aq:unknown/f:jpeg/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &bad_aq, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Configured watermark image is applied when wm is requested.
+    let mut red = RgbaImage::new(8, 8);
+    for px in red.pixels_mut() {
+        *px = Rgba([255, 0, 0, 255]);
+    }
+    let mut red_png = Vec::new();
+    PngEncoder::new(&mut red_png)
+        .write_image(&red, 8, 8, ColorType::Rgba8.into())
+        .expect("red png");
+    let mut wm_config = base_config();
+    wm_config.watermark_data = Some(red_png);
+    wm_config.watermark_opacity = 0.5;
+    let wm_req = sign(&wm_config, &format!("/wm:1:ce/f:png/{src}"));
+    let (st, _, wm_out) = exec(&wm_config, Method::GET, &wm_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK);
+    let wm_dec = decode_image(&wm_out, None, 0).expect("watermark decode");
+    let center = ((wm_dec.height / 2) * wm_dec.width + wm_dec.width / 2) as usize * 4;
+    assert!(wm_dec.rgba[center] > wm_dec.rgba[center + 1] + 30);
+
+    // Unsupported explicit options fail loudly instead of silently ignoring.
+    for options in ["ph:1", "cp:cmyk", "cp:unknown-profile"] {
+        let req = sign(&config, &format!("/{options}/f:png/{src}"));
+        let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected 422 for {options}"
+        );
+    }
 }

@@ -3,6 +3,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{0}")]
 pub struct ImgproxyConfigError(pub String);
@@ -54,6 +57,46 @@ pub struct ImgproxyConfig {
     pub object_detection_confidence: f32,
     pub keep_c2pa: bool,
     pub watermark_font_path: Option<String>,
+    pub allow_security_options: bool,
+    pub allowed_processing_options: HashSet<String>,
+    pub allowed_info_options: HashSet<String>,
+    pub max_redirects: usize,
+    pub preferred_formats: Vec<String>,
+    pub auto_webp: bool,
+    pub enforce_webp: bool,
+    pub auto_avif: bool,
+    pub enforce_avif: bool,
+    pub preserve_hdr: bool,
+    pub enable_onnx: bool,
+    pub object_detection_net_type: String,
+    pub object_detection_net_size: u32,
+    pub object_detection_nms_threshold: f32,
+    pub object_detection_swap_rb: bool,
+    pub object_detection_fallback_to_smart_crop: bool,
+    pub object_detection_classes_path: String,
+    pub object_class_names: Vec<String>,
+    pub object_class_weights: Vec<f64>,
+    pub classification_net_size: u32,
+    pub classification_threshold: f32,
+    pub classification_normalization: String,
+    pub classification_layout: String,
+    pub classification_classes_path: String,
+    pub classification_class_names: Vec<String>,
+    pub watermark_path: String,
+    pub watermark_url: String,
+    pub watermark_data: Option<Vec<u8>>,
+    pub watermark_opacity: f64,
+    pub unsharp_masking_mode: String,
+    pub unsharp_masking_weight: f64,
+    pub unsharp_masking_divider: f64,
+    pub autoquality_method: String,
+    pub autoquality_target: f64,
+    pub autoquality_min: f64,
+    pub autoquality_max: f64,
+    pub autoquality_allowed_error: f64,
+    pub max_chained_pipelines: usize,
+    pub video_thumbnail_second: f64,
+    pub video_thumbnail_keyframes: bool,
 }
 
 impl Default for ImgproxyConfig {
@@ -104,6 +147,46 @@ impl Default for ImgproxyConfig {
             object_detection_confidence: 0.25,
             keep_c2pa: false,
             watermark_font_path: None,
+            allow_security_options: false,
+            allowed_processing_options: HashSet::new(),
+            allowed_info_options: HashSet::new(),
+            max_redirects: 10,
+            preferred_formats: vec!["jpeg".to_string(), "png".to_string(), "gif".to_string()],
+            auto_webp: false,
+            enforce_webp: false,
+            auto_avif: false,
+            enforce_avif: false,
+            preserve_hdr: false,
+            enable_onnx: false,
+            object_detection_net_type: "yolox".to_string(),
+            object_detection_net_size: 416,
+            object_detection_nms_threshold: 0.4,
+            object_detection_swap_rb: false,
+            object_detection_fallback_to_smart_crop: true,
+            object_detection_classes_path: String::new(),
+            object_class_names: Vec::new(),
+            object_class_weights: Vec::new(),
+            classification_net_size: 224,
+            classification_threshold: 0.5,
+            classification_normalization: "none".to_string(),
+            classification_layout: "nhwc".to_string(),
+            classification_classes_path: String::new(),
+            classification_class_names: Vec::new(),
+            watermark_path: String::new(),
+            watermark_url: String::new(),
+            watermark_data: None,
+            watermark_opacity: 1.0,
+            unsharp_masking_mode: "auto".to_string(),
+            unsharp_masking_weight: 1.0,
+            unsharp_masking_divider: 24.0,
+            autoquality_method: "none".to_string(),
+            autoquality_target: 0.02,
+            autoquality_min: 70.0,
+            autoquality_max: 80.0,
+            autoquality_allowed_error: 0.002,
+            max_chained_pipelines: 0,
+            video_thumbnail_second: 0.0,
+            video_thumbnail_keyframes: false,
         }
     }
 }
@@ -149,6 +232,74 @@ fn bool_env(name: &str, fallback: bool) -> bool {
         return fallback;
     }
     matches!(trimmed.as_str(), "1" | "t" | "true" | "yes" | "on")
+}
+
+fn env_str_any(names: &[&str], fallback: &str) -> String {
+    for name in names {
+        if let Ok(val) = env::var(name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+fn list_env(name: &str) -> HashSet<String> {
+    env_str(name, "")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn bool_env_opt(name: &str) -> Option<bool> {
+    let val = env::var(name).ok()?;
+    let trimmed = val.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(matches!(
+        trimmed.as_str(),
+        "1" | "t" | "true" | "yes" | "on"
+    ))
+}
+
+fn load_class_file(
+    name: &str,
+    path: &str,
+    with_weights: bool,
+) -> Result<(Vec<String>, Vec<f64>), ImgproxyConfigError> {
+    if path.trim().is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let content = fs::read_to_string(path)
+        .map_err(|err| ImgproxyConfigError(format!("Failed to read {name} ({path}): {err}")))?;
+    let mut names = Vec::new();
+    let mut weights = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if with_weights {
+            if let Some((label, weight)) = trimmed.rsplit_once('=') {
+                let parsed = weight.trim().parse::<f64>().ok();
+                if let Some(w) = parsed.filter(|v| v.is_finite() && *v > 0.0) {
+                    names.push(label.trim().to_string());
+                    weights.push(w);
+                    continue;
+                }
+            }
+            names.push(trimmed.to_string());
+            weights.push(1.0);
+        } else {
+            names.push(trimmed.to_string());
+        }
+    }
+    Ok((names, weights))
 }
 
 fn int_env(name: &str, fallback: i64) -> i64 {
@@ -297,7 +448,55 @@ impl ImgproxyConfig {
                     .then(|| candidate.to_string_lossy().to_string())
             });
 
-        Ok(Self {
+        let detection_net = env_str_any(
+            &[
+                "IMGPROXY_OBJECT_DETECTION_NET",
+                "IMGPROXY_OBJECT_DETECTION_MODEL",
+            ],
+            "",
+        );
+        let classification_net = env_str_any(
+            &[
+                "IMGPROXY_CLASSIFICATION_NET",
+                "IMGPROXY_CLASSIFICATION_MODEL",
+            ],
+            "",
+        );
+        let enable_onnx = bool_env_opt("IMGPROXY_ENABLE_ONNX").unwrap_or(false);
+        let object_detection_classes_path = env_str("IMGPROXY_OBJECT_DETECTION_CLASSES", "");
+        let (object_class_names, object_class_weights) = if enable_onnx {
+            load_class_file(
+                "IMGPROXY_OBJECT_DETECTION_CLASSES",
+                &object_detection_classes_path,
+                true,
+            )?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let classification_classes_path = env_str("IMGPROXY_CLASSIFICATION_CLASSES", "");
+        let (classification_class_names, _) = if enable_onnx {
+            load_class_file(
+                "IMGPROXY_CLASSIFICATION_CLASSES",
+                &classification_classes_path,
+                false,
+            )?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let watermark_data = {
+            let raw = env_str("IMGPROXY_WATERMARK_DATA", "");
+            if raw.trim().is_empty() {
+                None
+            } else {
+                Some(BASE64_STANDARD.decode(raw.trim()).map_err(|_| {
+                    ImgproxyConfigError(
+                        "IMGPROXY_WATERMARK_DATA must be Base64-encoded".to_string(),
+                    )
+                })?)
+            }
+        };
+
+        let config = Self {
             keys,
             salts,
             signature_size: int_env("IMGPROXY_SIGNATURE_SIZE", 32).clamp(1, 32) as usize,
@@ -381,21 +580,138 @@ impl ImgproxyConfig {
                 let max_src = int_env("IMGPROXY_MAX_SRC_FILE_SIZE", 0).max(0) as usize;
                 configured.max(max_src)
             },
-            object_detection_model_path: env_str("IMGPROXY_OBJECT_DETECTION_MODEL", ""),
-            classification_model_path: env_str("IMGPROXY_CLASSIFICATION_MODEL", ""),
+            object_detection_model_path: detection_net,
+            classification_model_path: classification_net,
             onnx_threads: int_env("IMGPROXY_ONNX_THREADS", 1).max(1) as usize,
-            object_detection_confidence: (float_env("IMGPROXY_OBJECT_DETECTION_CONFIDENCE", 0.25)
-                as f32)
+            object_detection_confidence: (float_env(
+                "IMGPROXY_OBJECT_DETECTION_CONFIDENCE_THRESHOLD",
+                float_env("IMGPROXY_OBJECT_DETECTION_CONFIDENCE", 0.2),
+            ) as f32)
                 .clamp(0.01, 1.0),
             keep_c2pa: bool_env("IMGPROXY_KEEP_C2PA", false),
             watermark_font_path,
-        })
+            allow_security_options: bool_env("IMGPROXY_ALLOW_SECURITY_OPTIONS", false),
+            allowed_processing_options: list_env("IMGPROXY_ALLOWED_PROCESSING_OPTIONS"),
+            allowed_info_options: list_env("IMGPROXY_ALLOWED_INFO_OPTIONS"),
+            max_redirects: int_env("IMGPROXY_MAX_REDIRECTS", 10).clamp(0, 50) as usize,
+            preferred_formats: env_str("IMGPROXY_PREFERRED_FORMATS", "jpeg,png,gif")
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect(),
+            auto_webp: bool_env("IMGPROXY_AUTO_WEBP", false)
+                || bool_env("IMGPROXY_ENABLE_WEBP_DETECTION", false),
+            enforce_webp: bool_env("IMGPROXY_ENFORCE_WEBP", false),
+            auto_avif: bool_env("IMGPROXY_AUTO_AVIF", false)
+                || bool_env("IMGPROXY_ENABLE_AVIF_DETECTION", false),
+            enforce_avif: bool_env("IMGPROXY_ENFORCE_AVIF", false),
+            preserve_hdr: bool_env("IMGPROXY_PRESERVE_HDR", false),
+            enable_onnx,
+            object_detection_net_type: env_str("IMGPROXY_OBJECT_DETECTION_NET_TYPE", "yolox")
+                .to_ascii_lowercase(),
+            object_detection_net_size: int_env(
+                "IMGPROXY_OBJECT_DETECTION_NET_SIZE",
+                int_env("IMGPROXY_OBJECT_DETECTION_INPUT_SIZE", 416),
+            )
+            .clamp(32, 4096) as u32,
+            object_detection_nms_threshold: (float_env(
+                "IMGPROXY_OBJECT_DETECTION_NMS_THRESHOLD",
+                0.4,
+            ) as f32)
+                .clamp(0.01, 1.0),
+            object_detection_swap_rb: bool_env("IMGPROXY_OBJECT_DETECTION_SWAP_RB", false),
+            object_detection_fallback_to_smart_crop: bool_env(
+                "IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP",
+                true,
+            ),
+            object_detection_classes_path,
+            object_class_names,
+            object_class_weights,
+            classification_net_size: int_env("IMGPROXY_CLASSIFICATION_NET_SIZE", 224)
+                .clamp(16, 4096) as u32,
+            classification_threshold: (float_env("IMGPROXY_CLASSIFICATION_THRESHOLD", 0.5) as f32)
+                .clamp(0.0, 1.0),
+            classification_normalization: env_str("IMGPROXY_CLASSIFICATION_NORMALIZATION", "none")
+                .to_ascii_lowercase(),
+            classification_layout: env_str("IMGPROXY_CLASSIFICATION_LAYOUT", "nhwc")
+                .to_ascii_lowercase(),
+            classification_classes_path,
+            classification_class_names,
+            watermark_path: env_str("IMGPROXY_WATERMARK_PATH", ""),
+            watermark_url: env_str("IMGPROXY_WATERMARK_URL", ""),
+            watermark_data,
+            watermark_opacity: float_env("IMGPROXY_WATERMARK_OPACITY", 1.0).clamp(0.0, 1.0),
+            unsharp_masking_mode: env_str("IMGPROXY_UNSHARP_MASKING_MODE", "auto")
+                .to_ascii_lowercase(),
+            unsharp_masking_weight: float_env("IMGPROXY_UNSHARP_MASKING_WEIGHT", 1.0).max(0.01),
+            unsharp_masking_divider: float_env("IMGPROXY_UNSHARP_MASKING_DIVIDER", 24.0).max(0.01),
+            autoquality_method: env_str("IMGPROXY_AUTOQUALITY_METHOD", "none").to_ascii_lowercase(),
+            autoquality_target: float_env("IMGPROXY_AUTOQUALITY_TARGET", 0.02).max(0.0),
+            autoquality_min: float_env("IMGPROXY_AUTOQUALITY_MIN", 70.0).clamp(1.0, 100.0),
+            autoquality_max: float_env("IMGPROXY_AUTOQUALITY_MAX", 80.0).clamp(1.0, 100.0),
+            autoquality_allowed_error: float_env("IMGPROXY_AUTOQUALITY_ALLOWED_ERROR", 0.002)
+                .max(0.0),
+            max_chained_pipelines: int_env("IMGPROXY_MAX_CHAINED_PIPELINES", 0).max(0) as usize,
+            video_thumbnail_second: float_env("IMGPROXY_VIDEO_THUMBNAIL_SECOND", 0.0).max(0.0),
+            video_thumbnail_keyframes: bool_env("IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES", false),
+        };
+        if config.preserve_hdr {
+            return Err(ImgproxyConfigError(
+                "IMGPROXY_PRESERVE_HDR is not supported: HDR 10-bit preservation is unavailable"
+                    .to_string(),
+            ));
+        }
+        if !matches!(
+            config.object_detection_net_type.as_str(),
+            "yolox"
+                | "yolov4"
+                | "yolov5"
+                | "yolov6"
+                | "yolov7"
+                | "yolov8"
+                | "yolov9"
+                | "yolov10"
+                | "yolov11"
+                | "yolo-nas"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_OBJECT_DETECTION_NET_TYPE: {}",
+                config.object_detection_net_type
+            )));
+        }
+        if !matches!(
+            config.classification_normalization.as_str(),
+            "none" | "half" | "full" | "imagenet"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CLASSIFICATION_NORMALIZATION: {}",
+                config.classification_normalization
+            )));
+        }
+        if !matches!(config.classification_layout.as_str(), "nhwc" | "nchw") {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CLASSIFICATION_LAYOUT: {}",
+                config.classification_layout
+            )));
+        }
+        Ok(config)
+    }
+}
+
+impl ImgproxyConfig {
+    pub fn object_detection_ready(&self) -> bool {
+        cfg!(feature = "onnx") && self.enable_onnx && !self.object_detection_model_path.is_empty()
+    }
+
+    pub fn classification_ready(&self) -> bool {
+        cfg!(feature = "onnx") && self.enable_onnx && !self.classification_model_path.is_empty()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_media_tool_path_with_dir;
+    use super::{resolve_media_tool_path_with_dir, ImgproxyConfig};
 
     #[test]
     fn resolves_bundled_media_tool_unless_explicit_override_is_set() {
@@ -423,5 +739,36 @@ mod tests {
             resolve_media_tool_path_with_dir(None, "ffprobe", &bundle_str, "bin/ffprobe"),
             "ffprobe"
         );
+    }
+    #[test]
+    fn onnx_requires_explicit_enable_even_with_model_paths() {
+        let keys = [
+            "IMGPROXY_OBJECT_DETECTION_NET",
+            "IMGPROXY_CLASSIFICATION_NET",
+            "IMGPROXY_ENABLE_ONNX",
+        ];
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("IMGPROXY_OBJECT_DETECTION_NET", "/tmp/model.onnx");
+        std::env::set_var("IMGPROXY_CLASSIFICATION_NET", "/tmp/classifier.onnx");
+        let disabled = ImgproxyConfig::from_env().expect("config");
+        assert!(!disabled.enable_onnx);
+        assert!(!disabled.object_detection_ready());
+        assert!(!disabled.classification_ready());
+
+        std::env::set_var("IMGPROXY_ENABLE_ONNX", "1");
+        let enabled = ImgproxyConfig::from_env().expect("config");
+        assert!(enabled.enable_onnx);
+        assert!(enabled.object_detection_ready() == cfg!(feature = "onnx"));
+        assert!(enabled.classification_ready() == cfg!(feature = "onnx"));
+
+        std::env::set_var("IMGPROXY_ENABLE_ONNX", "0");
+        let overridden = ImgproxyConfig::from_env().expect("config");
+        assert!(!overridden.enable_onnx);
+
+        for key in keys {
+            std::env::remove_var(key);
+        }
     }
 }

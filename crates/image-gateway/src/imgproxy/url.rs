@@ -46,7 +46,7 @@ pub fn parse_imgproxy_path(pathname: &str) -> Result<ParsedImgproxyUrl, GatewayE
 
     let mut options = Vec::new();
     let mut index = 0usize;
-    while index < rest.len() && rest[index].contains(':') {
+    while index < rest.len() && (rest[index].contains(':') || (!info && rest[index] == "-")) {
         options.push(rest[index].to_string());
         index += 1;
     }

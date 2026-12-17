@@ -6,12 +6,12 @@ use base64::Engine;
 use crate::config::ImgproxyConfig;
 use crate::error::GatewayError;
 use crate::types::{
-    AutoQualityOptions, AvifOptions, BlurArea, BlurDetectionsOptions, ColorizeOptions, CropOptions,
-    DrawDetectionsOptions, DuotoneOptions, Gravity, GravityType, Hashsum, ImgproxyRequest,
-    InfoOptions, JpegOptions, MonochromeOptions, PaddingOptions, PngOptions,
-    ProgressiveBlurOptions, ResizeFilter, ResizeType, SourceRef, TargetFormat, TransformOptions,
-    TrimOptions, UnsharpMaskingOptions, VideoThumbnailAnimationOptions, VideoThumbnailTileOptions,
-    WebpOptions,
+    AutoQualityOptions, AvifOptions, BlurArea, BlurDetectionsOptions, ColorizeOptions,
+    CropObjectsOptions, CropOptions, DrawDetectionsOptions, DuotoneOptions, Gravity, GravityType,
+    Hashsum, ImgproxyRequest, InfoOptions, JpegOptions, MonochromeOptions, PaddingOptions,
+    PngOptions, ProgressiveBlurOptions, ResizeFilter, ResizeType, SourceRef, TargetFormat,
+    TransformOptions, TrimOptions, UnsharpMaskingOptions, VideoThumbnailAnimationOptions,
+    VideoThumbnailTileOptions, WebpOptions,
 };
 
 fn split_option<'a>(segment: &'a str, separator: &str) -> (&'a str, Vec<&'a str>) {
@@ -56,6 +56,54 @@ fn decode_base64_url(value: &str) -> Result<String, GatewayError> {
         .decode(trimmed)
         .map_err(|_| GatewayError::bad_request("Invalid URL-safe Base64 value"))?;
     String::from_utf8(bytes).map_err(|_| GatewayError::bad_request("Invalid URL-safe Base64 value"))
+}
+
+fn require_object_detection(config: &ImgproxyConfig) -> Result<(), GatewayError> {
+    if config.object_detection_ready() {
+        Ok(())
+    } else {
+        Err(GatewayError::unprocessable(
+            "object detection requires ONNX build (supacloud-image-onnx), IMGPROXY_ENABLE_ONNX=1, and IMGPROXY_OBJECT_DETECTION_NET",
+        ))
+    }
+}
+
+fn validate_gravity(
+    gravity: Option<&Gravity>,
+    config: &ImgproxyConfig,
+) -> Result<(), GatewayError> {
+    if gravity.is_some_and(|g| matches!(g.kind, GravityType::Obj | GravityType::Objw)) {
+        require_object_detection(config)?;
+    }
+    Ok(())
+}
+
+fn check_allowed_options(
+    segments: &[String],
+    config: &ImgproxyConfig,
+    info: bool,
+) -> Result<(), GatewayError> {
+    let allowed = if info {
+        &config.allowed_info_options
+    } else {
+        &config.allowed_processing_options
+    };
+    if allowed.is_empty() {
+        return Ok(());
+    }
+    for segment in segments {
+        let (name, _) = split_option(segment, &config.args_separator);
+        if name.is_empty() || name == "-" || name == "preset" || name == "pr" {
+            continue;
+        }
+        if !allowed.contains(name) {
+            return Err(GatewayError::unprocessable(format!(
+                "{} option is not allowed: {name}",
+                if info { "Info" } else { "Processing" }
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn parse_gravity(args: &[&str], start_index: usize) -> Result<Option<Gravity>, GatewayError> {
@@ -182,7 +230,6 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         format_quality,
         watermark_x: crate::types::WatermarkAnchor::Center,
         watermark_y: crate::types::WatermarkAnchor::End,
-        watermark_opacity: 1.0,
         watermark_color: "#000000".to_string(),
         watermark_font_size: 16,
         resize_type: Some(ResizeType::Fit),
@@ -198,6 +245,33 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         onnx_threads: Some(config.onnx_threads),
         object_detection_confidence: Some(config.object_detection_confidence),
         watermark_font_path: config.watermark_font_path.clone(),
+        watermark_opacity: config.watermark_opacity,
+        object_detection_net_type: config.object_detection_net_type.clone(),
+        object_detection_net_size: config.object_detection_net_size,
+        object_detection_nms_threshold: config.object_detection_nms_threshold,
+        object_detection_swap_rb: config.object_detection_swap_rb,
+        object_detection_fallback_to_smart_crop: config.object_detection_fallback_to_smart_crop,
+        object_class_names: config.object_class_names.clone(),
+        object_class_weights: config.object_class_weights.clone(),
+        classification_model_path: (!config.classification_model_path.is_empty())
+            .then(|| config.classification_model_path.clone()),
+        classification_net_size: config.classification_net_size,
+        classification_threshold: config.classification_threshold,
+        classification_normalization: config.classification_normalization.clone(),
+        classification_layout: config.classification_layout.clone(),
+        classification_class_names: config.classification_class_names.clone(),
+        unsharp_masking: (config.unsharp_masking_mode == "always").then(|| UnsharpMaskingOptions {
+            mode: Some("always".to_string()),
+            weight: config.unsharp_masking_weight,
+            divider: config.unsharp_masking_divider,
+        }),
+        auto_quality: (config.autoquality_method != "none").then(|| AutoQualityOptions {
+            method: config.autoquality_method.clone(),
+            target: config.autoquality_target,
+            min: config.autoquality_min,
+            max: config.autoquality_max,
+            allowed_error: config.autoquality_allowed_error,
+        }),
         ..TransformOptions::default()
     }
 }
@@ -278,9 +352,54 @@ pub fn parse_processing_options(
     source: SourceRef,
     config: &ImgproxyConfig,
 ) -> Result<ImgproxyRequest, GatewayError> {
+    check_allowed_options(segments, config, false)?;
+    let expanded = apply_presets(segments, config, true)?;
+    let mut groups: Vec<Vec<String>> = vec![Vec::new()];
+    for segment in expanded {
+        if segment.trim() == "-" {
+            groups.push(Vec::new());
+        } else {
+            if let Some(last) = groups.last_mut() {
+                last.push(segment);
+            }
+        }
+    }
+    if groups.len() > 1 && groups.iter().any(Vec::is_empty) {
+        return Err(GatewayError::bad_request(
+            "Chained pipeline separator '-' must separate non-empty option groups",
+        ));
+    }
+    const HARD_MAX_CHAINED_PIPELINES: usize = 16;
+    let chain_limit = if config.max_chained_pipelines > 0 {
+        (config.max_chained_pipelines as usize).min(HARD_MAX_CHAINED_PIPELINES)
+    } else {
+        HARD_MAX_CHAINED_PIPELINES
+    };
+    if groups.len() > chain_limit {
+        return Err(GatewayError::unprocessable(format!(
+            "Too many chained pipelines: {} (max {})",
+            groups.len(),
+            chain_limit
+        )));
+    }
+    let mut requests = Vec::with_capacity(groups.len());
+    for group in groups {
+        requests.push(parse_processing_segments(group, source.clone(), config)?);
+    }
+    let mut first = requests.remove(0);
+    first.chained_pipelines = requests;
+    Ok(first)
+}
+
+fn parse_processing_segments(
+    segments: Vec<String>,
+    source: SourceRef,
+    config: &ImgproxyConfig,
+) -> Result<ImgproxyRequest, GatewayError> {
     let mut transform = default_transform(config);
     let mut request = ImgproxyRequest {
         transform: transform.clone(),
+        chained_pipelines: Vec::new(),
         extension: source.extension.clone(),
         source,
         info: false,
@@ -299,6 +418,7 @@ pub fn parse_processing_options(
         max_animation_frame_resolution: config.max_animation_frame_resolution,
         fallback_image_url: None,
         watermark_url: None,
+        watermark_requested: false,
         cachebuster: None,
         video_thumbnail_second: None,
         video_thumbnail_keyframes: false,
@@ -308,7 +428,7 @@ pub fn parse_processing_options(
         pdf_dpi: 150,
     };
 
-    for segment in apply_presets(segments, config, true)? {
+    for segment in segments {
         let (name, args) = split_option(&segment, &config.args_separator);
         match name {
             "resize" | "rs" => {
@@ -382,11 +502,13 @@ pub fn parse_processing_options(
                 transform.min_height = (mh > 0).then_some(mh as u32);
             }
             "zoom" | "z" => {
-                let zoom = float_val(arg_str(&args, 0), 1.0);
-                if zoom <= 0.0 {
+                let zoom_x = float_val(arg_str(&args, 0), 1.0);
+                let zoom_y = float_val(arg_str(&args, 1).or(arg_str(&args, 0)), zoom_x);
+                if zoom_x <= 0.0 || zoom_y <= 0.0 {
                     return Err(GatewayError::bad_request("zoom must be greater than 0"));
                 }
-                transform.zoom = Some(zoom);
+                transform.zoom = Some(zoom_x);
+                transform.zoom_y = Some(zoom_y);
             }
             "dpr" => {
                 let dpr = float_val(arg_str(&args, 0), 1.0);
@@ -400,29 +522,68 @@ pub fn parse_processing_options(
             }
             "extend" | "ex" => {
                 transform.extend = bool_val(arg_str(&args, 0), false);
-                transform.extend_gravity = parse_gravity(&args, 1)?;
+                let gravity = parse_gravity(&args, 1)?;
+                if gravity.as_ref().is_some_and(|g| {
+                    matches!(
+                        g.kind,
+                        GravityType::Sm | GravityType::Obj | GravityType::Objw
+                    )
+                }) {
+                    return Err(GatewayError::bad_request(
+                        "extend gravity does not support sm, obj, or objw",
+                    ));
+                }
+                transform.extend_gravity = gravity;
             }
             "extend_aspect_ratio" | "extend_ar" | "exar" => {
                 let flag = bool_val(arg_str(&args, 0), false);
                 transform.extend = flag;
                 transform.extend_aspect_ratio = flag;
-                transform.extend_gravity = parse_gravity(&args, 1)?;
+                let gravity = parse_gravity(&args, 1)?;
+                if gravity.as_ref().is_some_and(|g| {
+                    matches!(
+                        g.kind,
+                        GravityType::Sm | GravityType::Obj | GravityType::Objw
+                    )
+                }) {
+                    return Err(GatewayError::bad_request(
+                        "extend gravity does not support sm, obj, or objw",
+                    ));
+                }
+                transform.extend_gravity = gravity;
             }
             "gravity" | "g" => {
-                transform.gravity = parse_gravity(&args, 0)?;
+                let gravity = parse_gravity(&args, 0)?;
+                validate_gravity(gravity.as_ref(), config)?;
+                transform.gravity = gravity;
             }
             "objects_position" | "obj_pos" | "op" => {
-                transform.objects_position = parse_gravity(&args, 0)?;
+                let gravity = parse_gravity(&args, 0)?;
+                if gravity.as_ref().is_some_and(|g| {
+                    matches!(
+                        g.kind,
+                        GravityType::Sm | GravityType::Obj | GravityType::Objw
+                    )
+                }) {
+                    return Err(GatewayError::bad_request(
+                        "objects_position does not support sm, obj, or objw",
+                    ));
+                }
+                require_object_detection(config)?;
+                transform.objects_position = gravity;
             }
             "crop" | "c" => {
+                let gravity = parse_gravity(&args, 2)?;
+                validate_gravity(gravity.as_ref(), config)?;
                 transform.crop = Some(CropOptions {
                     width: float_val(arg_str(&args, 0), 0.0),
                     height: float_val(arg_str(&args, 1), 0.0),
-                    gravity: parse_gravity(&args, 2)?,
+                    gravity,
                 });
             }
             "crop_aspect_ratio" | "crop_ar" | "car" => {
                 transform.crop_aspect_ratio = Some(float_val(arg_str(&args, 0), 0.0));
+                transform.crop_aspect_ratio_enlarge = bool_val(arg_str(&args, 1), false);
             }
             "trim" | "t" => {
                 transform.trim = Some(TrimOptions {
@@ -532,9 +693,12 @@ pub fn parse_processing_options(
             }
             "unsharp_masking" | "ush" => {
                 transform.unsharp_masking = Some(UnsharpMaskingOptions {
-                    mode: arg_str(&args, 0).map(str::to_string),
-                    weight: float_val(arg_str(&args, 1), 1.0),
-                    divider: float_val(arg_str(&args, 2), 4.0),
+                    mode: arg_str(&args, 0)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| Some(config.unsharp_masking_mode.clone())),
+                    weight: float_val(arg_str(&args, 1), config.unsharp_masking_weight),
+                    divider: float_val(arg_str(&args, 2), config.unsharp_masking_divider),
                 });
             }
             "blur_areas" | "ba" => {
@@ -574,6 +738,9 @@ pub fn parse_processing_options(
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .collect();
+                if sigma > 0.0 {
+                    require_object_detection(config)?;
+                }
                 transform.blur_detections =
                     (sigma > 0.0).then_some(BlurDetectionsOptions { sigma, classes });
             }
@@ -587,11 +754,7 @@ pub fn parse_processing_options(
                     .map(str::to_string)
                     .collect();
                 if enabled {
-                    if !cfg!(feature = "onnx") || config.object_detection_model_path.is_empty() {
-                        return Err(GatewayError::unprocessable(
-                            "draw_detections requires ONNX build (supacloud-image-onnx) and IMGPROXY_OBJECT_DETECTION_MODEL",
-                        ));
-                    }
+                    require_object_detection(config)?;
                     transform.draw_detections = Some(DrawDetectionsOptions {
                         enabled: true,
                         classes,
@@ -601,12 +764,27 @@ pub fn parse_processing_options(
                 }
             }
             "crop_objects" | "c_obj" => {
-                transform.gravity = Some(Gravity {
-                    kind: GravityType::Obj,
-                    x: None,
-                    y: None,
-                    classes: Vec::new(),
-                    weights: Vec::new(),
+                require_object_detection(config)?;
+                let scale_factor = if args.is_empty() {
+                    1.0
+                } else {
+                    float_val(arg_str(&args, 0), 1.0)
+                };
+                if !scale_factor.is_finite() || scale_factor <= 0.0 {
+                    return Err(GatewayError::bad_request(
+                        "crop_objects scale_factor must be greater than 0",
+                    ));
+                }
+                let classes: Vec<String> = args
+                    .iter()
+                    .skip(1)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                transform.crop_objects = Some(CropObjectsOptions {
+                    scale_factor,
+                    classes,
                 });
             }
             "colorize" | "col" => {
@@ -626,6 +804,7 @@ pub fn parse_processing_options(
                 });
             }
             "watermark" | "wm" => {
+                request.watermark_requested = true;
                 let opacity = float_val(arg_str(&args, 0), 1.0);
                 let pos_str = arg_str(&args, 1).unwrap_or("ce");
                 transform.watermark_position =
@@ -634,15 +813,17 @@ pub fn parse_processing_options(
                 transform.watermark_offset_y = Some(float_val(arg_str(&args, 3), 0.0));
                 let scale = float_val(arg_str(&args, 4), 0.0);
                 transform.watermark_scale = (scale != 0.0).then_some(scale);
-                transform.watermark_opacity = opacity.clamp(0.0, 1.0);
+                transform.watermark_opacity = (config.watermark_opacity * opacity).clamp(0.0, 1.0);
             }
             "watermark_url" | "wmu" => {
+                request.watermark_requested = true;
                 request.watermark_url = Some(decode_base64_url(arg_str(&args, 0).unwrap_or(""))?);
                 if transform.watermark_position.is_none() {
                     transform.watermark_position = Some(GravityType::Ce);
                 }
             }
             "watermark_text" | "wmt" => {
+                request.watermark_requested = true;
                 transform.watermark_text =
                     Some(decode_base64_url(arg_str(&args, 0).unwrap_or(""))?);
                 transform.watermark_is_markup = true;
@@ -674,7 +855,14 @@ pub fn parse_processing_options(
                 transform.svg_style = Some(decode_base64_url(arg_str(&args, 0).unwrap_or(""))?);
             }
             "dpi" => {
-                request.pdf_dpi = int_val(arg_str(&args, 0), 150).clamp(36, 600) as u32;
+                let dpi = int_val(arg_str(&args, 0), 0).clamp(0, 1200);
+                if dpi > 0 {
+                    request.pdf_dpi = dpi.clamp(36, 600) as u32;
+                    transform.dpi = Some(dpi as u32);
+                } else {
+                    transform.dpi = None;
+                    request.pdf_dpi = 150;
+                }
             }
             "strip_metadata" | "sm" => {
                 transform.strip_metadata = Some(bool_val(arg_str(&args, 0), true));
@@ -682,18 +870,55 @@ pub fn parse_processing_options(
             "keep_copyright" | "kcr" => {
                 transform.keep_copyright = bool_val(arg_str(&args, 0), true);
             }
-            "preserve_hdr" | "ph" | "enforce_thumbnail" | "eth" => {}
+            "preserve_hdr" | "ph" => {
+                if bool_val(arg_str(&args, 0), false) {
+                    return Err(GatewayError::unprocessable(
+                        "preserve_hdr is not supported: HDR 10-bit preservation is unavailable",
+                    ));
+                }
+            }
+            "enforce_thumbnail" | "eth" => {
+                transform.enforce_thumbnail = bool_val(arg_str(&args, 0), false);
+            }
             "strip_color_profile" | "scp" => {
                 transform.strip_color_profile = Some(bool_val(arg_str(&args, 0), true));
             }
             "color_profile" | "cp" | "icc" => {
-                transform.color_profile = arg_str(&args, 0)
+                let profile = arg_str(&args, 0)
                     .map(|s| s.trim().to_ascii_lowercase())
                     .filter(|s| !s.is_empty());
+                if let Some(ref name) = profile {
+                    let supported = matches!(
+                        name.as_str(),
+                        "srgb"
+                            | "p3"
+                            | "display-p3"
+                            | "display_p3"
+                            | "adobe-rgb"
+                            | "adobe_rgb"
+                            | "adobergb"
+                            | "bt2020"
+                            | "bt.2020"
+                            | "rec2020"
+                    );
+                    if !supported {
+                        return Err(GatewayError::unprocessable(format!(
+                            "Unsupported color profile: {name}"
+                        )));
+                    }
+                }
+                transform.color_profile = profile;
             }
             "quality" | "q" => {
-                transform.quality =
-                    int_val(arg_str(&args, 0), config.quality as i64).clamp(1, 100) as u8;
+                let quality = int_val(arg_str(&args, 0), config.quality as i64);
+                transform.quality = if quality <= 0 {
+                    transform.quality_explicit = None;
+                    config.quality
+                } else {
+                    let resolved = quality.clamp(1, 100) as u8;
+                    transform.quality_explicit = Some(resolved);
+                    resolved
+                };
             }
             "format_quality" | "fq" => {
                 let mut idx = 0usize;
@@ -716,12 +941,21 @@ pub fn parse_processing_options(
                 }
             }
             "autoquality" | "aq" => {
+                let method = arg_str(&args, 0)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| config.autoquality_method.clone())
+                    .to_ascii_lowercase();
+                if !matches!(method.as_str(), "none" | "size" | "dssim" | "ml") {
+                    return Err(GatewayError::bad_request(format!(
+                        "Unknown autoquality method: {method}"
+                    )));
+                }
                 transform.auto_quality = Some(AutoQualityOptions {
-                    method: arg_str(&args, 0).unwrap_or("size").to_string(),
-                    target: float_val(arg_str(&args, 1), 0.0),
-                    min: float_val(arg_str(&args, 2), 10.0),
-                    max: float_val(arg_str(&args, 3), 80.0),
-                    allowed_error: float_val(arg_str(&args, 4), 0.001),
+                    method,
+                    target: float_val(arg_str(&args, 1), config.autoquality_target),
+                    min: float_val(arg_str(&args, 2), config.autoquality_min),
+                    max: float_val(arg_str(&args, 3), config.autoquality_max),
+                    allowed_error: float_val(arg_str(&args, 4), config.autoquality_allowed_error),
                 });
             }
             "max_bytes" | "mb" => {
@@ -840,18 +1074,43 @@ pub fn parse_processing_options(
                 });
             }
             "max_src_resolution" | "msr" => {
+                if !config.allow_security_options {
+                    return Err(GatewayError::unprocessable(
+                        "Security options are disabled; set IMGPROXY_ALLOW_SECURITY_OPTIONS=true to allow them",
+                    ));
+                }
                 request.max_src_resolution = float_val(arg_str(&args, 0), 0.0).max(0.0);
             }
             "max_src_file_size" | "msfs" => {
+                if !config.allow_security_options {
+                    return Err(GatewayError::unprocessable(
+                        "Security options are disabled; set IMGPROXY_ALLOW_SECURITY_OPTIONS=true to allow them",
+                    ));
+                }
                 request.max_src_file_size = int_val(arg_str(&args, 0), 0).max(0) as usize;
             }
             "max_animation_frames" | "maf" => {
+                if !config.allow_security_options {
+                    return Err(GatewayError::unprocessable(
+                        "Security options are disabled; set IMGPROXY_ALLOW_SECURITY_OPTIONS=true to allow them",
+                    ));
+                }
                 request.max_animation_frames = int_val(arg_str(&args, 0), 0).max(0) as u32;
             }
             "max_animation_frame_resolution" | "mafr" => {
+                if !config.allow_security_options {
+                    return Err(GatewayError::unprocessable(
+                        "Security options are disabled; set IMGPROXY_ALLOW_SECURITY_OPTIONS=true to allow them",
+                    ));
+                }
                 request.max_animation_frame_resolution = float_val(arg_str(&args, 0), 0.0).max(0.0);
             }
             "max_result_dimension" | "mrd" => {
+                if !config.allow_security_options {
+                    return Err(GatewayError::unprocessable(
+                        "Security options are disabled; set IMGPROXY_ALLOW_SECURITY_OPTIONS=true to allow them",
+                    ));
+                }
                 request.max_result_dimension = int_val(arg_str(&args, 0), 0).max(0) as u32;
             }
             "video_thumbnail_second" | "vts" => {
@@ -962,6 +1221,7 @@ pub fn create_info_request(source: SourceRef, config: &ImgproxyConfig) -> Imgpro
     }
     ImgproxyRequest {
         transform,
+        chained_pipelines: Vec::new(),
         extension: source.extension.clone(),
         source,
         info: true,
@@ -980,6 +1240,7 @@ pub fn create_info_request(source: SourceRef, config: &ImgproxyConfig) -> Imgpro
         max_animation_frame_resolution: config.max_animation_frame_resolution,
         fallback_image_url: None,
         watermark_url: None,
+        watermark_requested: false,
         cachebuster: None,
         video_thumbnail_second: None,
         video_thumbnail_keyframes: false,
@@ -994,6 +1255,7 @@ pub fn parse_info_options(
     segments: &[String],
     config: &ImgproxyConfig,
 ) -> Result<InfoOptions, GatewayError> {
+    check_allowed_options(segments, config, true)?;
     let mut options = InfoOptions::default();
     for segment in apply_presets(segments, config, false)? {
         let (name, args) = split_option(&segment, &config.args_separator);
@@ -1002,36 +1264,115 @@ pub fn parse_info_options(
             "size" | "s" => options.size = enabled,
             "format" | "f" => options.format = enabled,
             "dimensions" | "d" => options.dimensions = enabled,
-            "exif" => options.exif = enabled,
+            "exif" => {
+                options.exif = enabled;
+                options.exif_canonical_names = bool_val(arg_str(&args, 1), false);
+            }
             "iptc" => options.iptc = enabled,
             "xmp" => options.xmp = enabled,
             "video_meta" | "vm" => options.video_meta = enabled,
             "detect_objects" | "do" => {
                 if enabled {
-                    if !cfg!(feature = "onnx") || config.object_detection_model_path.is_empty() {
-                        return Err(GatewayError::unprocessable(
-                            "detect_objects requires imgproxy Pro object detection",
-                        ));
-                    }
+                    require_object_detection(config)?;
                     options.detect_objects = true;
                 } else {
                     options.detect_objects = false;
                 }
             }
             "classify" | "cl" => {
-                if enabled {
-                    if !cfg!(feature = "onnx") || config.classification_model_path.is_empty() {
+                let raw = arg_str(&args, 0).unwrap_or("").trim();
+                let top_k = if raw.is_empty() {
+                    1
+                } else if let Ok(n) = raw.parse::<i64>() {
+                    if n < 0 {
+                        return Err(GatewayError::bad_request(
+                            "classify top_k must be a non-negative integer",
+                        ));
+                    }
+                    n as u32
+                } else if matches!(raw.to_ascii_lowercase().as_str(), "t" | "true") {
+                    1
+                } else if matches!(raw.to_ascii_lowercase().as_str(), "f" | "false") {
+                    0
+                } else {
+                    return Err(GatewayError::bad_request(
+                        "classify top_k must be a non-negative integer",
+                    ));
+                };
+                if top_k > 0 {
+                    if !config.classification_ready() {
                         return Err(GatewayError::unprocessable(
-                            "classify requires imgproxy Pro classification",
+                            "classify requires ONNX build (supacloud-image-onnx), IMGPROXY_ENABLE_ONNX=1, and IMGPROXY_CLASSIFICATION_NET",
                         ));
                     }
                     options.classify = true;
+                    options.classify_top_k = top_k;
+                    options.classify_classes = args
+                        .iter()
+                        .skip(1)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
                 } else {
                     options.classify = false;
+                    options.classify_top_k = 0;
+                    options.classify_classes.clear();
                 }
             }
             "colorspace" | "cs" => options.colorspace = enabled,
-            "dominant_colors" | "dc" => options.dominant_colors = enabled,
+            "bands" | "b" => options.bands = enabled,
+            "sample_format" | "sf" => options.sample_format = enabled,
+            "pages_number" | "pn" => options.pages_number = enabled,
+            "alpha" | "a" => {
+                options.alpha = enabled;
+                options.alpha_check_transparency = bool_val(arg_str(&args, 1), false);
+            }
+            "crop" | "c" => {
+                let gravity = parse_gravity(&args, 2)?;
+                validate_gravity(gravity.as_ref(), config)?;
+                options.crop = Some(CropOptions {
+                    width: float_val(arg_str(&args, 0), 0.0),
+                    height: float_val(arg_str(&args, 1), 0.0),
+                    gravity,
+                });
+            }
+            "objects_position" | "obj_pos" | "op" => {
+                let gravity = parse_gravity(&args, 0)?;
+                if gravity.as_ref().is_some_and(|g| {
+                    matches!(
+                        g.kind,
+                        GravityType::Sm | GravityType::Obj | GravityType::Objw
+                    )
+                }) {
+                    return Err(GatewayError::bad_request(
+                        "objects_position does not support sm, obj, or objw",
+                    ));
+                }
+                require_object_detection(config)?;
+                options.objects_position = gravity;
+            }
+            "palette" | "p" => {
+                let colors = int_val(arg_str(&args, 0), 0);
+                if colors > 0 {
+                    if !(2..=256).contains(&colors) {
+                        return Err(GatewayError::bad_request(
+                            "palette colors must be between 2 and 256",
+                        ));
+                    }
+                    options.palette = Some(colors as u32);
+                } else {
+                    options.palette = None;
+                }
+            }
+            "average" | "avg" => {
+                options.average = bool_val(arg_str(&args, 0), true);
+                options.average_ignore_transparent = bool_val(arg_str(&args, 1), true);
+            }
+            "dominant_colors" | "dc" => {
+                options.dominant_colors = bool_val(arg_str(&args, 0), true);
+                options.dominant_build_missed = bool_val(arg_str(&args, 1), false);
+            }
             "blurhash" | "bh" => {
                 if args.is_empty() {
                     options.blurhash = Some((4, 3));
@@ -1061,6 +1402,73 @@ pub fn parse_info_options(
                     }
                 }
             }
+            "thumb_hash" | "th" => options.thumb_hash = enabled,
+            "perceptual_hash" | "phash" | "ph" => options.perceptual_hash = enabled,
+            "calc_hashsums" | "chs" => {
+                let mut kinds = Vec::new();
+                for kind in args.iter().map(|s| s.trim().to_ascii_lowercase()) {
+                    if kind.is_empty() {
+                        continue;
+                    }
+                    if !matches!(kind.as_str(), "md5" | "sha1" | "sha256" | "sha512") {
+                        return Err(GatewayError::bad_request(format!(
+                            "Unsupported hashsum type: {kind}"
+                        )));
+                    }
+                    kinds.push(kind);
+                }
+                options.calc_hashsums = kinds;
+            }
+            "page" | "pg" => {
+                let page = int_val(arg_str(&args, 0), 0);
+                if page < 0 {
+                    return Err(GatewayError::bad_request(
+                        "page must be a non-negative integer",
+                    ));
+                }
+                options.page = page as u32;
+            }
+            "video_thumbnail_second" | "vts" => {
+                let sec = float_val(arg_str(&args, 0), 0.0);
+                if sec < 0.0 {
+                    return Err(GatewayError::bad_request(
+                        "video_thumbnail_second must be non-negative",
+                    ));
+                }
+                options.video_thumbnail_second = Some(sec);
+            }
+            "video_thumbnail_keyframes" | "vtk" => {
+                options.video_thumbnail_keyframes = Some(bool_val(arg_str(&args, 0), true));
+            }
+            "cachebuster" | "cb" => {
+                options.cachebuster = arg_str(&args, 0).map(str::to_string);
+            }
+            "expires" | "exp" => {
+                options.expires = Some(int_val(arg_str(&args, 0), 0));
+            }
+            "hashsum" | "hs" => {
+                options.hashsum = Some(Hashsum {
+                    kind: arg_str(&args, 0).unwrap_or("none").to_ascii_lowercase(),
+                    hash: arg_str(&args, 1).unwrap_or("").to_string(),
+                });
+            }
+            "max_src_resolution" | "msr" => {
+                if !config.allow_security_options {
+                    return Err(GatewayError::unprocessable(
+                        "Security options are disabled; set IMGPROXY_ALLOW_SECURITY_OPTIONS=true to allow them",
+                    ));
+                }
+                options.max_src_resolution = Some(float_val(arg_str(&args, 0), 0.0).max(0.0));
+            }
+            "max_src_file_size" | "msfs" => {
+                if !config.allow_security_options {
+                    return Err(GatewayError::unprocessable(
+                        "Security options are disabled; set IMGPROXY_ALLOW_SECURITY_OPTIONS=true to allow them",
+                    ));
+                }
+                options.max_src_file_size = Some(int_val(arg_str(&args, 0), 0).max(0) as usize);
+            }
+            "preset" | "pr" => {}
             _ => {
                 return Err(GatewayError::bad_request(format!(
                     "Unknown info option: {name}"

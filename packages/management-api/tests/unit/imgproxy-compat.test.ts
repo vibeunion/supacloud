@@ -72,6 +72,7 @@ describe("imgproxy request handling", () => {
         gateway = await startImageGateway({
             IMGPROXY_KEY: TEST_KEY,
             IMGPROXY_SALT: TEST_SALT,
+            IMGPROXY_ALLOW_SECURITY_OPTIONS: "true",
         });
     });
 
