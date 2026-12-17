@@ -55,6 +55,7 @@ pub fn build_router(config: ImgproxyConfig) -> Result<Router, GatewayError> {
     Ok(Router::new()
         .route("/healthcheck", get(health_handler).post(health_handler))
         .route("/health", get(health_handler).post(health_handler))
+        .route("/metrics", get(metrics_handler))
         .route("/media/pdf/meta", post(media_pdf_meta_handler))
         .route("/media/pdf/page/{page}", post(media_pdf_page_handler))
         .route("/media/pdf/pages", post(media_pdf_pages_handler))
@@ -70,6 +71,19 @@ pub fn build_router(config: ImgproxyConfig) -> Result<Router, GatewayError> {
         .layer(DefaultBodyLimit::max(max_body))
         .layer(TraceLayer::new_for_http())
         .with_state(state))
+}
+
+async fn metrics_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    if !state.config.prometheus_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let body = crate::metrics::render();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    (StatusCode::OK, headers, body).into_response()
 }
 
 async fn health_handler(State(state): State<Arc<GatewayState>>) -> Response {

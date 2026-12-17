@@ -1,0 +1,6 @@
+CMYK-to-XYZ.icc
+
+Copied from typst-assets 0.15.1 (https://github.com/typst/typst-assets),
+licensed under the Apache License, Version 2.0.
+The file is distributed unmodified as the default CMYK output ICC profile for
+the imgproxy-compatible `cp:cmyk` JPEG output path.

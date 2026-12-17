@@ -74,6 +74,23 @@ async fn exec(
     (status, resp_headers, body)
 }
 
+async fn exec_with_state(
+    state: Arc<GatewayState>,
+    method: Method,
+    path: &str,
+    headers: HeaderMap,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let uri: Uri = path.parse().expect("valid uri");
+    let resp = handle_imgproxy_request(state, method, uri, headers).await;
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let body = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .expect("read body")
+        .to_vec();
+    (status, resp_headers, body)
+}
+
 #[tokio::test]
 async fn imgproxy_signature_auth_cors_and_expiration() {
     let mut config = base_config();
@@ -647,6 +664,8 @@ async fn imgproxy_metadata_keep_copyright_and_icc_writeback() {
             copyright_text: Some("ACME 2026".to_string()),
             artist_text: Some("Jane".to_string()),
             dpi: None,
+            xmp: None,
+            iptc: None,
         },
     );
     let src = data_source(&rich_png, "image/png", "png");
@@ -1362,7 +1381,7 @@ async fn imgproxy_quality_zero_dpi_autoquality_watermark_config_and_explicit_gap
     assert!(wm_dec.rgba[center] > wm_dec.rgba[center + 1] + 30);
 
     // Unsupported explicit options fail loudly instead of silently ignoring.
-    for options in ["ph:1", "cp:cmyk", "cp:unknown-profile"] {
+    for options in ["cp:unknown-profile"] {
         let req = sign(&config, &format!("/{options}/f:png/{src}"));
         let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
         assert_eq!(
@@ -1483,4 +1502,420 @@ async fn imgproxy_autoquality_dssim_trades_quality_against_real_ssim_metric() {
     let (st_single, _, single) = exec(&config, Method::GET, &single_req, HeaderMap::new()).await;
     assert_eq!(st_single, StatusCode::OK);
     assert!(single.starts_with(b"RIFF"));
+}
+
+#[tokio::test]
+async fn imgproxy_result_cache_etag_vary_cache_tags_and_bypass() {
+    let mut config = base_config();
+    config.allow_bypass_cache = true;
+    config.cache_tags_format = "all".to_string();
+    let png = make_png(24, 24);
+    let src = data_source(&png, "image/png", "png");
+    let state = Arc::new(GatewayState::from_config(config.clone()).expect("state"));
+
+    // bypass_cache must be denied by default.
+    let mut denied_config = base_config();
+    denied_config.allow_bypass_cache = false;
+    let denied_state = Arc::new(GatewayState::from_config(denied_config.clone()).expect("state"));
+    let denied_req = sign(&denied_config, &format!("/bc:1/f:jpeg/{src}"));
+    let (st, _, _) =
+        exec_with_state(denied_state, Method::GET, &denied_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Processed image result is cached; ETag supports conditional GET and HEAD.
+    let path = format!("/ct:alpha:beta/f:best/{src}");
+    let signed = sign(&config, &path);
+    let mut accept = HeaderMap::new();
+    accept.insert("accept", HeaderValue::from_static("image/webp"));
+    let (st, headers, body) =
+        exec_with_state(state.clone(), Method::GET, &signed, accept.clone()).await;
+    assert_eq!(st, StatusCode::OK);
+    let etag = headers
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .expect("etag")
+        .to_string();
+    assert!(etag.starts_with('"') && etag.ends_with('"'));
+    assert_eq!(
+        headers.get("vary").and_then(|v| v.to_str().ok()),
+        Some("Accept")
+    );
+    assert_eq!(
+        headers
+            .get("x-amz-meta-cache-tag")
+            .and_then(|v| v.to_str().ok()),
+        Some("alpha,beta")
+    );
+    assert_eq!(
+        headers.get("cache-tag").and_then(|v| v.to_str().ok()),
+        Some("alpha,beta")
+    );
+
+    let (st2, headers2, body2) =
+        exec_with_state(state.clone(), Method::GET, &signed, accept.clone()).await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(body2, body);
+    assert_eq!(
+        headers2.get("etag").and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        headers2
+            .get("x-amz-meta-cache-tag")
+            .and_then(|v| v.to_str().ok()),
+        Some("alpha,beta")
+    );
+
+    let mut conditional = accept.clone();
+    conditional.insert(
+        "if-none-match",
+        HeaderValue::from_str(&etag).expect("etag header"),
+    );
+    let (st304, headers304, body304) =
+        exec_with_state(state.clone(), Method::GET, &signed, conditional.clone()).await;
+    assert_eq!(st304, StatusCode::NOT_MODIFIED);
+    assert!(body304.is_empty());
+    assert_eq!(
+        headers304.get("etag").and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+
+    let (st_head, _, body_head) =
+        exec_with_state(state.clone(), Method::HEAD, &signed, accept).await;
+    assert_eq!(st_head, StatusCode::OK);
+    assert!(body_head.is_empty());
+
+    // Bypass cache still returns a fresh response and skips cache insertion.
+    let bypass_path = format!("/bc:1/f:jpeg/{src}");
+    let bypass_signed = sign(&config, &bypass_path);
+    let (st_bypass, _, _) =
+        exec_with_state(state.clone(), Method::GET, &bypass_signed, HeaderMap::new()).await;
+    assert_eq!(st_bypass, StatusCode::OK);
+
+    let metrics = supacloud_image_gateway::metrics::render();
+    assert!(metrics.contains("supacloud_image_cache_hits_total"));
+    assert!(metrics.contains("supacloud_image_cache_misses_total"));
+    assert!(metrics.contains("supacloud_image_requests_total"));
+}
+
+#[tokio::test]
+async fn imgproxy_s3_native_source_signs_requests_and_enforces_bucket_allowlist() {
+    let png = make_png(16, 16);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_handler = seen.clone();
+    let app = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
+        let png = png.clone();
+        let seen = seen_handler.clone();
+        async move {
+            let path = uri.path().to_string();
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            seen.lock().expect("seen").push(format!("{path}|{auth}"));
+            if auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIA_TEST_S3/") {
+                (StatusCode::OK, [("content-type", "image/png")], png)
+            } else {
+                (
+                    StatusCode::FORBIDDEN,
+                    [("content-type", "text/plain")],
+                    Vec::new(),
+                )
+            }
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock s3");
+    let addr = listener.local_addr().expect("mock addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut config = base_config();
+    config.allow_loopback = true;
+    config.s3_endpoint = format!("http://{addr}");
+    config.s3_region = "us-east-1".to_string();
+    config.s3_access_key_id = "AKIA_TEST_S3".to_string();
+    config.s3_secret_access_key = "test-secret".to_string();
+    config.s3_path_style = true;
+    config.s3_allowed_buckets = vec!["test-bucket".to_string()];
+
+    let source = format!(
+        "{}.png",
+        URL_SAFE_NO_PAD.encode(b"s3://test-bucket/dir/img.png")
+    );
+    let signed = sign(&config, &format!("/rs:fit:12:12/f:png/{source}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &signed, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "s3 fetch should succeed");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert!(body.starts_with(b"\x89PNG"));
+    let seen_entries = seen.lock().expect("seen").clone();
+    assert_eq!(seen_entries.len(), 1);
+    assert!(seen_entries[0]
+        .starts_with("/test-bucket/dir/img.png|AWS4-HMAC-SHA256 Credential=AKIA_TEST_S3/"));
+    assert!(seen_entries[0].contains("/us-east-1/s3/aws4_request"));
+    assert!(seen_entries[0].contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date"));
+
+    // Disallowed bucket and missing endpoint fail explicitly.
+    let disallowed_source = format!(
+        "{}.png",
+        URL_SAFE_NO_PAD.encode(b"s3://other-bucket/img.png")
+    );
+    let disabled = sign(&config, &format!("/rs:fit:12:12/f:png/{disallowed_source}"));
+    let (st, _, _) = exec(&config, Method::GET, &disabled, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let mut missing_endpoint = config.clone();
+    missing_endpoint.s3_endpoint.clear();
+    let signed_missing = sign(&missing_endpoint, &format!("/rs:fit:12:12/f:png/{source}"));
+    let (st, _, _) = exec(
+        &missing_endpoint,
+        Method::GET,
+        &signed_missing,
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imgproxy_heic_and_jxl_encoding_contracts() {
+    let mut config = base_config();
+    let src = data_source(&make_png(16, 16), "image/png", "png");
+
+    // Native HEIC encoder (heifer encoder feature).
+    let heic_req = sign(&config, &format!("/f:heic/{src}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &heic_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "heic encode");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/heic")
+    );
+    assert!(body.len() > 16 && &body[4..8] == b"ftyp");
+    let decoded = decode_image(&body, None, 0).expect("decode heic output");
+    assert_eq!((decoded.width, decoded.height), (16, 16));
+
+    // Missing cjxl fails explicitly.
+    config.jxl_encoder_path = "/definitely/not/cjxl".to_string();
+    let jxl_req = sign(&config, &format!("/f:jxl/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &jxl_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // External cjxl contract via a deterministic stub.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stub = dir.path().join("mock-cjxl");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nprintf 'JXL' > \"$2\"\n\"$2\" >/dev/null\nprintf 'JXL' > \"$2\"\n",
+    )
+    .expect("write stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    config.jxl_encoder_path = stub.to_string_lossy().to_string();
+    let jxl_req = sign(&config, &format!("/f:jxl/{src}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &jxl_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "jxl encode via cjxl contract");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/jxl")
+    );
+    assert!(body.starts_with(b"JXL"));
+}
+
+#[tokio::test]
+async fn imgproxy_gcs_azure_and_swift_native_sources() {
+    let png = make_png(16, 16);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_handler = seen.clone();
+    let app = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
+        let png = png.clone();
+        let seen = seen_handler.clone();
+        async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let token = headers
+                .get("x-auth-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            seen.lock()
+                .expect("seen")
+                .push(format!("{}|{auth}|{token}", uri.path()));
+            (StatusCode::OK, [("content-type", "image/png")], png)
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut config = base_config();
+    config.allow_loopback = true;
+    config.gcs_endpoint = format!("http://{addr}");
+    config.gcs_access_token = "gcs-token".to_string();
+    config.gcs_allowed_buckets = vec!["gcs-bucket".to_string()];
+    config.azure_endpoint = format!("http://{addr}");
+    config.azure_account = "acct".to_string();
+    config.azure_key = base64::engine::general_purpose::STANDARD.encode(b"azure-secret-key");
+    config.azure_allowed_containers = vec!["az-container".to_string()];
+    config.swift_endpoint = format!("http://{addr}");
+    config.swift_token = "swift-token".to_string();
+    config.swift_allowed_containers = vec!["swift-container".to_string()];
+
+    for (source, expected_path) in [
+        ("gs://gcs-bucket/img.png", "/gcs-bucket/img.png"),
+        ("az://az-container/img.png", "/az-container/img.png"),
+        (
+            "swift://swift-container/img.png",
+            "/swift-container/img.png",
+        ),
+    ] {
+        let src = format!("{}.png", URL_SAFE_NO_PAD.encode(source.as_bytes()));
+        let req = sign(&config, &format!("/rs:fit:12:12/f:png/{src}"));
+        let (st, _, body) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK, "source {source}");
+        assert!(body.starts_with(b"\x89PNG"));
+        let entries = seen.lock().expect("seen").clone();
+        let last = entries.last().expect("entry");
+        assert!(last.starts_with(expected_path), "last={last}");
+    }
+    let entries = seen.lock().expect("seen").clone();
+    assert!(entries[0].contains("Bearer gcs-token"));
+    assert!(entries[1].contains("SharedKey acct:"));
+    assert!(entries[2].contains("swift-token"));
+}
+
+#[tokio::test]
+async fn imgproxy_cmyk_jpeg_profile_and_hdr_preserve_paths() {
+    use std::io::Cursor;
+    let config = base_config();
+
+    // ---- CMYK JPEG output with embedded CMYK ICC profile ----
+    let mut red = RgbaImage::new(8, 8);
+    for px in red.pixels_mut() {
+        *px = Rgba([220, 30, 40, 255]);
+    }
+    let mut red_png = Vec::new();
+    PngEncoder::new(&mut red_png)
+        .write_image(&red, 8, 8, ColorType::Rgba8.into())
+        .unwrap();
+    let red_src = data_source(&red_png, "image/png", "png");
+    let cmyk_req = sign(&config, &format!("/cp:cmyk/f:jpeg/{red_src}"));
+    let (st, hdrs, cmyk_body) = exec(&config, Method::GET, &cmyk_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "cmyk jpeg");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/jpeg")
+    );
+    let _icc = supacloud_image_core::icc::extract_icc_profile(&cmyk_body).expect("cmyk icc");
+    let info = supacloud_image_core::icc::inspect_icc_profile(&cmyk_body).expect("inspect cmyk");
+    assert_eq!(info.colorspace, "cmyk");
+    let decoded = decode_image(&cmyk_body, None, 0).expect("decode cmyk jpeg");
+    assert!(
+        decoded.rgba[0] > decoded.rgba[1] + 40,
+        "red should survive cmyk"
+    );
+    let cmyk_png_req = sign(&config, &format!("/cp:cmyk/f:png/{red_src}"));
+    let (st, _, _) = exec(&config, Method::GET, &cmyk_png_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // ---- 16-bit PNG HDR path preserves 16-bit output ----
+    let width = 4_u32;
+    let height = 4_u32;
+    let mut raw16 = Vec::with_capacity((width * height * 8) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let r: u16 = ((x * 7777 + y * 1234) % 65536) as u16;
+            let g: u16 = ((x * 2345 + y * 9999) % 65536) as u16;
+            let b: u16 = ((x * 5555 + y * 3333) % 65536) as u16;
+            raw16.extend_from_slice(&r.to_be_bytes());
+            raw16.extend_from_slice(&g.to_be_bytes());
+            raw16.extend_from_slice(&b.to_be_bytes());
+            raw16.extend_from_slice(&65535u16.to_be_bytes());
+        }
+    }
+    let mut png16 = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png16, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Sixteen);
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(&raw16).unwrap();
+    }
+    let src16 = data_source(&png16, "image/png", "png");
+    let hdr_req = sign(&config, &format!("/ph:1/rs:fit:2:2/f:png/{src16}"));
+    let (st, hdrs, hdr_out) = exec(&config, Method::GET, &hdr_req, HeaderMap::new()).await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "hdr png16: {}",
+        String::from_utf8_lossy(&hdr_out)
+    );
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let decoder = png::Decoder::new(Cursor::new(&hdr_out));
+    let reader = decoder.read_info().expect("png16 output info");
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+    assert_eq!(reader.info().width, 2);
+    assert_eq!(reader.info().height, 2);
+
+    // preserve_hdr with JPEG output fails explicitly.
+    let bad_hdr = sign(&config, &format!("/ph:1/f:jpeg/{src16}"));
+    let (st, _, _) = exec(&config, Method::GET, &bad_hdr, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // ---- AVIF HDR gain-map roundtrip keeps headroom ----
+    let base = heifer::Image::new(
+        width,
+        height,
+        8,
+        false,
+        vec![128u16; (width * height * 4) as usize],
+    );
+    let hdr = heifer::HdrImage::new(
+        width,
+        height,
+        4.0,
+        vec![0.5_f32, 0.25, 0.125]
+            .into_iter()
+            .cycle()
+            .take((width * height * 3) as usize)
+            .collect(),
+    );
+    let hdr_avif = heifer::encode_hdr(
+        &base,
+        &hdr,
+        &heifer::EncodeOptions::new()
+            .with_quality(70)
+            .with_codec(heifer::EncodeCodec::Av1),
+    )
+    .expect("encode hdr avif fixture");
+    let hdr_src = data_source(&hdr_avif, "image/avif", "avif");
+    let hdr_avif_req = sign(&config, &format!("/ph:1/f:avif/{hdr_src}"));
+    let (st, hdrs, hdr_avif_out) =
+        exec(&config, Method::GET, &hdr_avif_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "hdr avif");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/avif")
+    );
+    let decoded_hdr = heifer::decode_hdr(&hdr_avif_out).expect("decode hdr avif output");
+    assert!(
+        decoded_hdr.headroom > 1.5,
+        "headroom={}",
+        decoded_hdr.headroom
+    );
 }

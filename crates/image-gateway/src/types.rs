@@ -12,11 +12,16 @@ pub enum TargetFormat {
     Bmp,
     Tiff,
     Ico,
+    Heic,
+    Jxl,
 }
 
 impl TargetFormat {
     pub fn supports_lossy_quality(self) -> bool {
-        matches!(self, Self::Jpeg | Self::Webp | Self::Avif)
+        matches!(
+            self,
+            Self::Jpeg | Self::Webp | Self::Avif | Self::Heic | Self::Jxl
+        )
     }
 
     pub fn from_str_normalized(value: &str) -> Option<Self> {
@@ -29,6 +34,8 @@ impl TargetFormat {
             "bmp" => Some(Self::Bmp),
             "tiff" | "tif" => Some(Self::Tiff),
             "ico" => Some(Self::Ico),
+            "heic" | "heif" => Some(Self::Heic),
+            "jxl" => Some(Self::Jxl),
             _ => None,
         }
     }
@@ -43,6 +50,8 @@ impl TargetFormat {
             Self::Bmp => "bmp",
             Self::Tiff => "tiff",
             Self::Ico => "ico",
+            Self::Heic => "heic",
+            Self::Jxl => "jxl",
         }
     }
 
@@ -56,13 +65,15 @@ impl TargetFormat {
             Self::Bmp => "image/bmp",
             Self::Tiff => "image/tiff",
             Self::Ico => "image/x-icon",
+            Self::Heic => "image/heic",
+            Self::Jxl => "image/jxl",
         }
     }
 
     pub fn supports_alpha(self) -> bool {
         matches!(
             self,
-            Self::Png | Self::Webp | Self::Avif | Self::Gif | Self::Tiff | Self::Ico
+            Self::Png | Self::Webp | Self::Avif | Self::Gif | Self::Tiff | Self::Ico | Self::Heic
         )
     }
 }
@@ -429,6 +440,7 @@ pub struct TransformOptions {
     pub classification_layout: String,
     pub classification_output_type: String,
     pub classification_class_names: Vec<String>,
+    pub jxl_encoder_path: String,
 }
 
 impl Default for TransformOptions {
@@ -556,6 +568,7 @@ impl Default for TransformOptions {
             classification_layout: "nhwc".to_string(),
             classification_output_type: "auto".to_string(),
             classification_class_names: Vec::new(),
+            jxl_encoder_path: "cjxl".to_string(),
         }
     }
 }
@@ -701,4 +714,7 @@ pub struct ImgproxyRequest {
     pub video_thumbnail_animation: Option<VideoThumbnailAnimationOptions>,
     pub page: u32,
     pub pdf_dpi: u32,
+    pub bypass_cache: bool,
+    pub cache_tags: Vec<String>,
+    pub cache_key: Option<String>,
 }

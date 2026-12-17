@@ -511,6 +511,10 @@ pub fn process_image(
         )));
     }
 
+    if options.preserve_hdr {
+        return crate::hdr::process_hdr_image(input, options);
+    }
+
     let c2pa_payload = if !options.is_meta && options.keep_c2pa {
         extract_c2pa_payload(input).map(|(_, data)| data)
     } else {
@@ -2265,6 +2269,30 @@ fn flatten_rgba(mut img: RgbaBuffer, bg_str: Option<&str>) -> Result<RgbaBuffer,
     Ok(img)
 }
 
+fn rgba_to_cmyk(rgba: &[u8]) -> Vec<u8> {
+    let mut cmyk = Vec::with_capacity((rgba.len() / 4) * 4);
+    for px in rgba.chunks_exact(4) {
+        let r = px[0] as f64 / 255.0;
+        let g = px[1] as f64 / 255.0;
+        let b = px[2] as f64 / 255.0;
+        let k = 1.0 - r.max(g).max(b);
+        let (c, m, y) = if k >= 1.0 {
+            (0.0, 0.0, 0.0)
+        } else {
+            (
+                (1.0 - r - k) / (1.0 - k),
+                (1.0 - g - k) / (1.0 - k),
+                (1.0 - b - k) / (1.0 - k),
+            )
+        };
+        cmyk.push((c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        cmyk.push((m.clamp(0.0, 1.0) * 255.0).round() as u8);
+        cmyk.push((y.clamp(0.0, 1.0) * 255.0).round() as u8);
+        cmyk.push((k.clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+    cmyk
+}
+
 fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity((rgba.len() / 4) * 3);
     for px in rgba.chunks_exact(4) {
@@ -2447,6 +2475,15 @@ fn encode_format(
     format: TargetFormat,
     quality: u8,
 ) -> Result<ProcessedImage, GatewayError> {
+    let cmyk_requested = options
+        .color_profile
+        .as_deref()
+        .is_some_and(|profile| profile.trim().eq_ignore_ascii_case("cmyk"));
+    if cmyk_requested && format != TargetFormat::Jpeg {
+        return Err(GatewayError::unprocessable(
+            "cp:cmyk is only supported for JPEG output",
+        ));
+    }
     let mut out = Vec::new();
     match format {
         TargetFormat::Webp => {
@@ -2465,6 +2502,35 @@ fn encode_format(
         }
         TargetFormat::Jpeg => {
             let flat = flatten_rgba(img.clone(), options.background.as_deref())?;
+            if cmyk_requested {
+                let cmyk = rgba_to_cmyk(&flat.data);
+                let mut encoder = jpeg_encoder::Encoder::new(&mut out, quality);
+                if let Some(jpeg_opts) = options.jpeg_options {
+                    if jpeg_opts.progressive {
+                        encoder.set_progressive(true);
+                    }
+                    if jpeg_opts.no_subsample {
+                        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+                    }
+                    if jpeg_opts.optimize_scans {
+                        encoder.set_optimized_huffman_tables(true);
+                    }
+                }
+                encoder
+                    .encode(
+                        &cmyk,
+                        flat.width as u16,
+                        flat.height as u16,
+                        jpeg_encoder::ColorType::Cmyk,
+                    )
+                    .map_err(|err| {
+                        GatewayError::internal(format!("CMYK JPEG encode failed: {err}"))
+                    })?;
+                return Ok(ProcessedImage {
+                    bytes: out,
+                    content_type: format.content_type(),
+                });
+            }
             let rgb = rgba_to_rgb(&flat.data);
             let use_custom = options.jpeg_options.is_some_and(|j| {
                 j.progressive
@@ -2565,12 +2631,75 @@ fn encode_format(
                 .write_image(&img.data, img.width, img.height, ExtendedColorType::Rgba8)
                 .map_err(|err| GatewayError::internal(err.to_string()))?;
         }
+        TargetFormat::Heic => {
+            let has_alpha = img.data.chunks_exact(4).any(|px| px[3] < 255);
+            let pixels: Vec<u16> = img.data.iter().map(|&b| u16::from(b)).collect();
+            let heif = heifer::Image::new(img.width, img.height, 8, has_alpha, pixels);
+            let encode_options = heifer::EncodeOptions::new().with_quality(quality);
+            out = heifer::encode(&heif, &encode_options)
+                .map_err(|err| GatewayError::internal(format!("HEIC encode failed: {err}")))?;
+        }
+        TargetFormat::Jxl => {
+            out = encode_jxl_via_cjxl(img, quality, &options.jxl_encoder_path)?;
+        }
     }
 
     Ok(ProcessedImage {
         bytes: out,
         content_type: format.content_type(),
     })
+}
+
+pub(crate) fn encode_jxl_png_via_cjxl(
+    png: &[u8],
+    quality: u8,
+    encoder_path: &str,
+) -> Result<Vec<u8>, GatewayError> {
+    let dir = tempfile::tempdir()
+        .map_err(|err| GatewayError::internal(format!("JXL temp dir failed: {err}")))?;
+    let input_path = dir.path().join("input.png");
+    let output_path = dir.path().join("output.jxl");
+    std::fs::write(&input_path, png)
+        .map_err(|err| GatewayError::internal(format!("JXL input write failed: {err}")))?;
+    let binary = if encoder_path.trim().is_empty() {
+        "cjxl"
+    } else {
+        encoder_path.trim()
+    };
+    let output = std::process::Command::new(binary)
+        .arg(&input_path)
+        .arg(&output_path)
+        .arg("-q")
+        .arg(quality.to_string())
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(err) => {
+            return Err(GatewayError::unprocessable(format!(
+                "JXL encoding requires cjxl (IMGPROXY_JXL_ENCODER_PATH): {err}"
+            )));
+        }
+    };
+    if !output.status.success() {
+        return Err(GatewayError::unprocessable(format!(
+            "cjxl failed to encode JXL: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    std::fs::read(&output_path)
+        .map_err(|err| GatewayError::internal(format!("JXL output read failed: {err}")))
+}
+
+fn encode_jxl_via_cjxl(
+    img: &RgbaBuffer,
+    quality: u8,
+    encoder_path: &str,
+) -> Result<Vec<u8>, GatewayError> {
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&img.data, img.width, img.height, ExtendedColorType::Rgba8)
+        .map_err(|err| GatewayError::internal(err.to_string()))?;
+    encode_jxl_png_via_cjxl(&png, quality, encoder_path)
 }
 
 fn quantize_rgba_for_png(img: &RgbaBuffer, colors: usize) -> (Vec<u8>, Option<Vec<u8>>, Vec<u8>) {

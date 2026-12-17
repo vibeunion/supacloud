@@ -236,6 +236,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         enlarge: Some(false),
         auto_rotate: Some(config.auto_rotate),
         strip_color_profile: Some(config.strip_color_profile),
+        preserve_hdr: config.preserve_hdr,
         strip_metadata: Some(config.strip_metadata),
         max_animation_frames: config.max_animation_frames,
         max_animation_frame_resolution: config.max_animation_frame_resolution,
@@ -278,6 +279,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
             allowed_error: config.autoquality_allowed_error,
         }),
         autoquality_dssim_max_dimension: config.autoquality_dssim_max_dimension,
+        jxl_encoder_path: config.jxl_encoder_path.clone(),
         ..TransformOptions::default()
     }
 }
@@ -432,6 +434,9 @@ fn parse_processing_segments(
         video_thumbnail_animation: None,
         page: 0,
         pdf_dpi: 150,
+        bypass_cache: false,
+        cache_tags: Vec::new(),
+        cache_key: None,
     };
 
     for segment in segments {
@@ -877,11 +882,7 @@ fn parse_processing_segments(
                 transform.keep_copyright = bool_val(arg_str(&args, 0), true);
             }
             "preserve_hdr" | "ph" => {
-                if bool_val(arg_str(&args, 0), false) {
-                    return Err(GatewayError::unprocessable(
-                        "preserve_hdr is not supported: HDR 10-bit preservation is unavailable",
-                    ));
-                }
+                transform.preserve_hdr = bool_val(arg_str(&args, 0), false);
             }
             "enforce_thumbnail" | "eth" => {
                 transform.enforce_thumbnail = bool_val(arg_str(&args, 0), false);
@@ -906,6 +907,7 @@ fn parse_processing_segments(
                             | "bt2020"
                             | "bt.2020"
                             | "rec2020"
+                            | "cmyk"
                     );
                     if !supported {
                         return Err(GatewayError::unprocessable(format!(
@@ -1059,7 +1061,22 @@ fn parse_processing_segments(
             "cachebuster" | "cb" => {
                 request.cachebuster = arg_str(&args, 0).map(str::to_string);
             }
-            "bypass_cache" | "bc" | "cache_tags" | "ct" => {}
+            "bypass_cache" | "bc" => {
+                let bypass = bool_val(arg_str(&args, 0), false);
+                if bypass && !config.allow_bypass_cache {
+                    return Err(GatewayError::unprocessable(
+                        "bypass_cache requires IMGPROXY_ALLOW_BYPASS_CACHE=true",
+                    ));
+                }
+                request.bypass_cache = bypass;
+            }
+            "cache_tags" | "ct" => {
+                request.cache_tags = args
+                    .iter()
+                    .filter(|tag| !tag.is_empty())
+                    .map(|tag| (*tag).to_string())
+                    .collect();
+            }
             "c2pa" => {
                 transform.keep_c2pa = bool_val(arg_str(&args, 0), true);
             }
@@ -1259,6 +1276,9 @@ pub fn create_info_request(source: SourceRef, config: &ImgproxyConfig) -> Imgpro
         video_thumbnail_animation: None,
         page: 0,
         pdf_dpi: 150,
+        bypass_cache: false,
+        cache_tags: Vec::new(),
+        cache_key: None,
     }
 }
 
