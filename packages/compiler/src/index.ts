@@ -2,6 +2,16 @@ export { analyzeProject } from "./analyze";
 export { createDeliveryPlan, planDeliveryProject, formatDeliveryPlan } from "./delivery-plan";
 export { buildDeliveryProject } from "./delivery-build";
 export { renderDeliveryFunctionEntry } from "./delivery-function";
+export {
+  bundleEdgeFunctionArtifact,
+  createEdgeRuntimePlugins,
+  sanitizeAndVerifyEdgeBundle,
+} from "./edge-bundle";
+export type {
+  EdgeBundleArtifact,
+  EdgeBundleOptions,
+  EdgeFileTypeMode,
+} from "./edge-bundle";
 export { readDeliveryMigrationArchive } from "./delivery-migration-archive";
 export type { DeliveryMigrationArchive } from "./delivery-migration-archive";
 export { DeliveryBuildManifestSchema, DeliveryBuildResultSchema, parseDeliveryBuildManifest, parseDeliveryBuildResult } from "./delivery-build-schema";

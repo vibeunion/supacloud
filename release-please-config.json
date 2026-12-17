@@ -209,6 +209,18 @@
       "component": "testing",
       "initial-version": "0.1.0",
       "changelog-path": "CHANGELOG.md"
+    },
+    "packages/approval": {
+      "release-type": "node",
+      "component": "approval",
+      "initial-version": "0.1.0",
+      "changelog-path": "CHANGELOG.md"
+    },
+    "packages/worker": {
+      "release-type": "node",
+      "component": "worker",
+      "initial-version": "0.1.0",
+      "changelog-path": "CHANGELOG.md"
     }
   },
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json"

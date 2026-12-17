@@ -1,7 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ApplicationDeployResult } from "@supacloud/delivery";
 import { HttpTransport } from "../transports/http";
-import { readProjectDeploymentStatus, runProjectDeployment } from "./project-deployment";
+import {
+    ensureApplicationRuntimeReady,
+    planStoppedRuntimeRecovery,
+    readProjectDeploymentStatus,
+    runProjectDeployment,
+} from "./project-deployment";
 import { mutationRequestFingerprint } from "../mutation-protocol";
 
 const mutationId = "11234567-89ab-4def-8123-456789abcdef";
@@ -191,4 +196,38 @@ test("status reads a queued task without publishing or manufacturing success", a
     expect(result.isError).not.toBe(true);
     expect(JSON.parse(result.content[0]!.text)).toMatchObject({ status: "pending", phase: "queued" });
     expect(f.calls.map(call => call.method)).toEqual(["GET"]);
+});
+
+test("ensureApplicationRuntimeReady re-activates a stopped committed runtime across host restarts", async () => {
+    const stoppedRuntime = {
+        project_ref: "demo",
+        application_id: "reviews",
+        environment_id: "test",
+        configuration_id: configurationId,
+        readiness: {
+            release_id: request.release_id,
+            activation_id: activationId,
+            ready: false,
+            targets: [{ target: "api", ready: false, code: "PROCESS_CHANGED", pid: 0 }],
+        },
+    };
+    expect(planStoppedRuntimeRecovery(stoppedRuntime)).toEqual({
+        releaseId: request.release_id,
+        configurationId,
+        expectedActivationId: activationId,
+        reasons: ["api:PROCESS_CHANGED(pid=0)"],
+    });
+
+    const f = transport({ ok: true, activation_id: "41234567-89ab-4def-8123-456789abcdef" }, stoppedRuntime);
+    const recovered = await ensureApplicationRuntimeReady(f.http, {
+        projectRef: "demo",
+        applicationId: "reviews",
+        environmentId: "test",
+    });
+    expect(recovered.recovered).toBe(true);
+    expect(recovered.reasons).toEqual(["api:PROCESS_CHANGED(pid=0)"]);
+    expect(f.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+        "GET /v1/projects/demo/applications/reviews/environments/test/runtime",
+        "POST /v1/projects/demo/applications/reviews/environments/test/activations",
+    ]);
 });

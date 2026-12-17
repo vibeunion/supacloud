@@ -1,4 +1,3 @@
-import { setup, transition } from 'xstate';
 import { Value } from 'typebox/value';
 import {
   ApprovalContractError, decodeApprovalDefinition, immutableData,
@@ -143,29 +142,16 @@ export function createApprovalModel<State extends string, Event extends string, 
     throw new Error('Approval guards must be synchronous functions');
   }
 
-  type MachineContext = { selected: number };
-  type MachineEdge = { target: string; guard: (args: { context: MachineContext }) => boolean };
-  const states: Record<string, { on: Record<string, MachineEdge[]> }> = Object.fromEntries(
-    definition.states.map(state => [state, { on: Object.create(null) as Record<string, MachineEdge[]> }]),
+  type MachineEdge = { readonly target: State; readonly index: number };
+  const stateTable = new Map<State, Map<string, MachineEdge[]>>(
+    definition.states.map(state => [state, new Map<string, MachineEdge[]>()]),
   );
   definition.transitions.forEach((edge, index) => {
-    const node = states[edge.from];
-    if (!node) throw new Error('Missing approval state');
-    (node.on[edge.event] ??= []).push({
-      target: `#approval.${edge.to}`,
-      guard: ({ context }) => context.selected === index,
-    });
-  });
-  const machine = setup({
-    types: {
-      context: {} as MachineContext,
-      events: {} as { type: string },
-    },
-  }).createMachine({
-    id: 'approval',
-    initial: definition.initial,
-    context: { selected: -1 },
-    states,
+    const events = stateTable.get(edge.from);
+    if (!events) throw new Error('Missing approval state');
+    const list = events.get(edge.event) ?? [];
+    list.push(Object.freeze({ target: edge.to, index }));
+    events.set(edge.event, list);
   });
 
   function evaluate(input: ApprovalInput<State, Event, Context>): ApprovalEvaluation<State> {
@@ -218,9 +204,8 @@ export function createApprovalModel<State extends string, Event extends string, 
     if (allowed.length !== 1) return block('ambiguous_transition');
     const selected = allowed[0];
     if (!selected) return block('guard_failed');
-    const current = machine.resolveState({ value: before.state, context: { selected: selected.index } });
-    const [next] = transition(machine, current, { type: input.event });
-    if (next.value !== selected.edge.to) return block('guard_failed');
+    const resolved = stateTable.get(before.state)?.get(input.event)?.find(item => item.index === selected.index);
+    if (!resolved || resolved.target !== selected.edge.to) return block('guard_failed');
     return Object.freeze({ ...base, kind: 'proposal', nextState: selected.edge.to });
   }
 

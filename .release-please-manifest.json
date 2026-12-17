@@ -20,5 +20,7 @@
   "packages/db": "0.35.0",
   "packages/testing": "0.12.1",
   "packages/db-zenstack": "0.5.2",
-  "packages/model-tooling": "0.1.4"
+  "packages/model-tooling": "0.1.4",
+  "packages/approval": "0.1.0",
+  "packages/worker": "0.1.0"
 }

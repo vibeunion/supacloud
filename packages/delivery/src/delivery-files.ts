@@ -67,18 +67,45 @@ export async function reserveOutput(project: string, requested: string) {
   if (!inside(project, requested)) throw new Error("Delivery output must be inside the application project.");
   const base = await realpath(project);
   const path = resolve(base, relative(project, requested));
-  if (relative(base, path).split(sep).some((part) => part === ".git" || part === "node_modules")) {
+  const outputRelative = relative(base, path).split(sep).join("/");
+  if (!outputRelative || outputRelative.split("/").some((part) => part === ".git" || part === "node_modules")) {
     throw new Error("Delivery output cannot use repository or dependency internals.");
   }
   await noLinks(base, path);
   await mkdir(path, { recursive: true });
   const marker = join(path, "owner.json");
-  const owner = canonical({ producer: "@supacloud/compiler/delivery-build-v1", project: base });
+  const producer = "@supacloud/compiler/delivery-build-v1";
+  const portableOwner = canonical({ output: outputRelative, producer });
+  const legacyAbsoluteOwner = canonical({ producer, project: base });
   if (!await exists(marker)) {
     if ((await readdir(path)).length > 0) throw new Error("Refusing to adopt an unowned delivery directory.");
-    await writeFile(marker, owner, { flag: "wx" });
-  } else if (new TextDecoder().decode(await readOwned(base, marker)) !== owner) {
-    throw new Error("Delivery output is owned by a different project or producer.");
+    await writeFile(marker, portableOwner, { flag: "wx" });
+  } else {
+    const existingRaw = new TextDecoder().decode(await readOwned(base, marker));
+    if (existingRaw !== portableOwner && existingRaw !== legacyAbsoluteOwner) {
+      let migratedLegacyWorktree = false;
+      try {
+        const parsed: unknown = JSON.parse(existingRaw);
+        if (
+          parsed !== null &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          (parsed as Record<string, unknown>)["producer"] === producer &&
+          typeof (parsed as Record<string, unknown>)["project"] === "string" &&
+          (parsed as Record<string, unknown>)["output"] === undefined
+        ) {
+          migratedLegacyWorktree = true;
+        }
+      } catch {
+        migratedLegacyWorktree = false;
+      }
+      if (!migratedLegacyWorktree) {
+        throw new Error("Delivery output is owned by a different project or producer.");
+      }
+      await writeFile(marker, portableOwner);
+    } else if (existingRaw === legacyAbsoluteOwner) {
+      await writeFile(marker, portableOwner);
+    }
   }
   const lockPath = join(path, "build.lock");
   await noLinks(base, lockPath);

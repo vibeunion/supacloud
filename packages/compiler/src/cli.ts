@@ -91,6 +91,7 @@ Usage:
   supacloud-compiler migration-assess [rootDir] [options]
   supacloud-compiler plan    [rootDir] [options]
   supacloud-compiler build-delivery [rootDir] [options]
+  supacloud-compiler bundle-edge <entrypoint> [--out <outfile>] [--slug <slug>] [--file-type <stub|memory-only>] [--no-minify] [--json]
   supacloud-compiler openapi-export <openapi-module> <output.json> [options]
   supacloud-compiler openapi-diff <base.json> <current.json> [options]
   supacloud-compiler fix     <fix.json> [options]
@@ -247,6 +248,58 @@ async function run(): Promise<void> {
   if (command === "release-evidence") {
     const { runReleaseEvidenceCommand } = await import("./release-evidence-cli");
     await runReleaseEvidenceCommand(args.slice(1));
+    return;
+  }
+  if (command === "bundle-edge") {
+    const entrypoint = args[1];
+    if (!entrypoint || entrypoint.startsWith("-")) {
+      throw new Error("bundle-edge requires <entrypoint> and optional --out, --slug, --file-type, --no-minify, --json");
+    }
+    let outfile: string | undefined;
+    let slug: string | undefined;
+    let fileTypeMode: "stub" | "memory-only" = "stub";
+    let minify = true;
+    let jsonOut = false;
+    for (let idx = 2; idx < args.length; idx += 1) {
+      const flag = args[idx];
+      if ((flag === "--out" || flag === "-o") && args[idx + 1] && !args[idx + 1]!.startsWith("-")) {
+        outfile = args[++idx];
+      } else if (flag === "--slug" && args[idx + 1] && !args[idx + 1]!.startsWith("-")) {
+        slug = args[++idx];
+      } else if (flag === "--file-type" && (args[idx + 1] === "stub" || args[idx + 1] === "memory-only")) {
+        fileTypeMode = args[++idx] as "stub" | "memory-only";
+      } else if (flag === "--no-minify") {
+        minify = false;
+      } else if (flag === "--minify") {
+        minify = true;
+      } else if (flag === "--json") {
+        jsonOut = true;
+      } else {
+        throw new Error(`Unsupported bundle-edge option: ${flag ?? ""}`);
+      }
+    }
+    const { bundleEdgeFunctionArtifact } = await import("./edge-bundle");
+    const built = await bundleEdgeFunctionArtifact({
+      entrypoint,
+      cwd: process.cwd(),
+      ...(slug === undefined ? {} : { slug }),
+      ...(outfile === undefined ? {} : { outfile }),
+      fileTypeMode,
+      minify,
+    });
+    if (jsonOut) {
+      console.log(JSON.stringify({
+        ok: true,
+        slug: built.slug,
+        bytes: built.bytes,
+        sha256: built.sha256,
+        ...(built.outfile === undefined ? {} : { outfile: built.outfile }),
+      }, null, 2));
+    } else if (built.outfile) {
+      console.log(`Edge Function bundle written: ${built.outfile} (${built.bytes} bytes, sha256=${built.sha256})`);
+    } else {
+      process.stdout.write(built.code);
+    }
     return;
   }
   if (command === "database-contracts") {
