@@ -1,7 +1,6 @@
 {
   "name": "@supacloud/worker",
   "version": "0.1.0",
-  "private": true,
   "description": "Project-scoped process worker integration for pgflow",
   "type": "module",
   "main": "./dist/index.js",
@@ -78,7 +77,13 @@
     "test:pdf-helper": "bun --no-env-file test tests/pdf-helper.test.ts",
     "check:runtime": "tsc -p tsconfig.runtime.json",
     "build": "tsc -p tsconfig.json",
-    "test": "bun test tests/worker.test.ts src/job-policy.test.ts src/job-policy-boundaries.test.ts src/outbox-and-sla.test.ts"
+    "test": "bun test tests/worker.test.ts src/job-policy.test.ts src/job-policy-boundaries.test.ts src/outbox-and-sla.test.ts",
+    "prepublishOnly": "bun run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vibeunion/supacloud.git",
+    "directory": "packages/worker"
   },
   "dependencies": {
     "@supacloud/delivery": "file:../delivery",

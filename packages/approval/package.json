@@ -1,7 +1,6 @@
 {
   "name": "@supacloud/approval",
   "version": "0.1.0",
-  "private": true,
   "description": "PostgreSQL durable approvals with shared schema validation and optional advisory models",
   "type": "module",
   "main": "./dist/index.js",
@@ -40,11 +39,11 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "bun check --no-script -p tsconfig.json",
     "typecheck:test": "bun check --no-script -p tsconfig.test.json",
-    "test": "bun test tests/approval.test.ts tests/compiler-bridge.test.ts"
+    "test": "bun test tests/approval.test.ts tests/compiler-bridge.test.ts",
+    "prepublishOnly": "bun run build"
   },
   "dependencies": {
-    "typebox": "1.4.7",
-    "xstate": "5.33.2"
+    "typebox": "1.4.7"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

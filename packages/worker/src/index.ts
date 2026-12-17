@@ -77,6 +77,8 @@ export interface ProcessWorkerOptions {
   polling?: import("./polling.js").AdaptivePollingOptions;
   /** One in-flight message per worker instance; not a distributed queue lock. */
   serial?: boolean;
+  /** Allow existing project-scoped queue/flow identifiers without the scw_ prefix. */
+  allowCustomPrefix?: boolean;
   /** Environment source used for startup validation; defaults to process.env. */
   environment?: Readonly<Record<string, string | undefined>>;
 }
@@ -87,6 +89,11 @@ export interface QueueWorkerOptions extends ProcessWorkerOptions, QueueBinding {
   serial?: boolean;
   /** Lifecycle supervision only. The upstream engine remains the sole scheduler. */
   supervise?: (run: (signal: AbortSignal) => Promise<void>, signal: AbortSignal, enqueuedAt: number | null) => Promise<void>;
+}
+function validWorkerIdentifier(name: string, allowCustomPrefix = false): boolean {
+  return allowCustomPrefix
+    ? /^[a-z][a-z0-9_]{1,62}$/.test(name)
+    : /^scw_[a-z0-9_]{1,40}$/.test(name);
 }
 let processClaimed = false;
 function integer(
@@ -161,7 +168,7 @@ export function createPgflowQueueWorker<T>(
   handler: TaskHandler<T>,
 ) {
   if (
-    !/^scw_[a-z0-9_]{1,40}$/.test(options.queueName) ||
+    !validWorkerIdentifier(options.queueName, options.allowCustomPrefix === true) ||
     !/^[a-z][a-z0-9_.-]{0,99}$/.test(options.taskKey)
   )
     throw new Error("WORKER_QUEUE_INVALID");
@@ -218,7 +225,7 @@ export function createPgflowWorker<TFlow extends AnyFlow>(
 ) {
   const flowConfig = { ...config(options), pollIntervalMs: adaptivePollInterval(options.polling) };
   const projectRef = options.projectRef;
-  if (!/^scw_[a-z0-9_]{1,40}$/.test(flow.slug))
+  if (!validWorkerIdentifier(flow.slug, options.allowCustomPrefix === true))
     throw new Error("WORKER_FLOW_INVALID");
   return createLifecycle(async () => {
     preflight(projectRef, options.environment);
