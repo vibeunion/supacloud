@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.160.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.159.0...management-api-v0.160.0) (2026-12-17)
+
+
+### Features
+
+* **frontend:** add explicit immutable release retention and prune ([#3185](https://github.com/vibeunion/supacloud/issues/3185)) ([caca46f](https://github.com/vibeunion/supacloud/commit/caca46fbcfffce7c0bae0879efd6e10a020cfe00))
+* **offline:** support external PostgreSQL mode and update SVAdmin UI ([#3181](https://github.com/vibeunion/supacloud/issues/3181)) ([ebf8538](https://github.com/vibeunion/supacloud/commit/ebf85389891090ba4f02df41010131ef744bc7d4))
+* **platform,delivery:** upgrade Pigsty baseline to v4.7.0 and add offline air-gap delivery ([#3177](https://github.com/vibeunion/supacloud/issues/3177)) ([3c2153b](https://github.com/vibeunion/supacloud/commit/3c2153b2fbdcbf6c42c447974e84993e22c6468a))
+
+
+### Bug Fixes
+
+* **frontend:** avoid full release verification during blob planning ([#3184](https://github.com/vibeunion/supacloud/issues/3184)) ([87bdd05](https://github.com/vibeunion/supacloud/commit/87bdd0500a4d0571eda7df278c0ca38b93cbd448))
+* **offline:** close air-gap delivery review gaps ([#3182](https://github.com/vibeunion/supacloud/issues/3182)) ([8663b59](https://github.com/vibeunion/supacloud/commit/8663b59dd49e79324d4047b6444108e6901fd150))
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.159.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.158.1...management-api-v0.159.0) (2026-12-16)
 
 

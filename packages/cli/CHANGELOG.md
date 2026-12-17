@@ -14,6 +14,24 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.147.0](https://github.com/vibeunion/supacloud/compare/cli-v0.146.1...cli-v0.147.0) (2026-12-17)
+
+
+### Features
+
+* **frontend:** add explicit immutable release retention and prune ([#3185](https://github.com/vibeunion/supacloud/issues/3185)) ([caca46f](https://github.com/vibeunion/supacloud/commit/caca46fbcfffce7c0bae0879efd6e10a020cfe00))
+* publish approval/worker packages and harden edge/deploy workflows ([#3187](https://github.com/vibeunion/supacloud/issues/3187)) ([168f5d0](https://github.com/vibeunion/supacloud/commit/168f5d0f5e5759da21aa050300a2c3258db1ee5e))
+
+
+### Bug Fixes
+
+* **frontend:** avoid full release verification during blob planning ([#3184](https://github.com/vibeunion/supacloud/issues/3184)) ([87bdd05](https://github.com/vibeunion/supacloud/commit/87bdd0500a4d0571eda7df278c0ca38b93cbd448))
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.146.1](https://github.com/vibeunion/supacloud/compare/cli-v0.146.0...cli-v0.146.1) (2026-12-16)
 
 

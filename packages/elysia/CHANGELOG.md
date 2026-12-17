@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.51.1](https://github.com/vibeunion/supacloud/compare/elysia-v0.51.0...elysia-v0.51.1) (2026-12-17)
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.51.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.50.0...elysia-v0.51.0) (2026-12-16)
 
 

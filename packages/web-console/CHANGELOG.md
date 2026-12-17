@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.68.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.67.0...web-console-v0.68.0) (2026-12-17)
+
+
+### Features
+
+* **offline:** support external PostgreSQL mode and update SVAdmin UI ([#3181](https://github.com/vibeunion/supacloud/issues/3181)) ([ebf8538](https://github.com/vibeunion/supacloud/commit/ebf85389891090ba4f02df41010131ef744bc7d4))
+* **platform,delivery:** upgrade Pigsty baseline to v4.7.0 and add offline air-gap delivery ([#3177](https://github.com/vibeunion/supacloud/issues/3177)) ([3c2153b](https://github.com/vibeunion/supacloud/commit/3c2153b2fbdcbf6c42c447974e84993e22c6468a))
+
 ## [0.67.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.66.1...web-console-v0.67.0) (2026-12-16)
 
 

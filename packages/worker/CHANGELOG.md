@@ -1,0 +1,34 @@
+# Changelog
+
+## [0.2.0](https://github.com/vibeunion/supacloud/compare/worker-v0.1.0...worker-v0.2.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **edge-runtime:** Edge functions that rely on `Deno.serve()`, `Deno.env`, `Deno.readTextFile()` or `import "https://deno.land/std/..."` no longer run. Author them as a default-exported handler and use `ctx.env`/`process.env`, Bun/Node APIs and npm specifiers instead. Stored function configs and version metadata that still carry `import_map` keep loading; the key is ignored.
+
+### Features
+
+* add Round-4 Vibecoding runtime consumers, golden enterprise template, and data-plane governance ([#3155](https://github.com/vibeunion/supacloud/issues/3155)) ([4859da7](https://github.com/vibeunion/supacloud/commit/4859da73b7c376ca6b97b7c0bded1659766c513d))
+* migrate image service to Rust gateway and add platform services suite ([#2996](https://github.com/vibeunion/supacloud/issues/2996)) ([8c20f7a](https://github.com/vibeunion/supacloud/commit/8c20f7afb3ea786ff081e094e9f02aa1c2a2522f))
+* **office:** add Rust supacloud-pdf-helper and extend OpenXML sanitize/extract/export-xlsx ([#3008](https://github.com/vibeunion/supacloud/issues/3008)) ([2dff42c](https://github.com/vibeunion/supacloud/commit/2dff42c14e8d4b387b7b8d581f2a31a31c6ff563))
+* **office:** expose @supacloud/js/office, OpenXML images/docxCells/validate, and office-converter release ([#3007](https://github.com/vibeunion/supacloud/issues/3007)) ([d6eb0da](https://github.com/vibeunion/supacloud/commit/d6eb0da460a98f00fd1879c47c405319121a08d2))
+* publish approval/worker packages and harden edge/deploy workflows ([#3187](https://github.com/vibeunion/supacloud/issues/3187)) ([168f5d0](https://github.com/vibeunion/supacloud/commit/168f5d0f5e5759da21aa050300a2c3258db1ee5e))
+* **worker:** add optional legacy office conversion ([#2870](https://github.com/vibeunion/supacloud/issues/2870)) ([aaea257](https://github.com/vibeunion/supacloud/commit/aaea257ed03fdd028889073651c26a2241b992af))
+
+
+### Bug Fixes
+
+* **release:** publish approval and worker packages to npm ([#3188](https://github.com/vibeunion/supacloud/issues/3188)) ([5bc37fa](https://github.com/vibeunion/supacloud/commit/5bc37fa64d6f1080f40cddbdb5b2d584112ebb67))
+
+
+### Elegance & Refactoring
+
+* **edge-runtime:** remove the Deno compatibility layer ([#2699](https://github.com/vibeunion/supacloud/issues/2699)) ([7db92d5](https://github.com/vibeunion/supacloud/commit/7db92d5dd630b644f8480674f46098616ca93f89))
+* **postrust:** replace PostgREST component naming ([#2914](https://github.com/vibeunion/supacloud/issues/2914)) ([d8b3bd0](https://github.com/vibeunion/supacloud/commit/d8b3bd004cee5ec447a06739ac87555ae7bae687))
+
+
+### Miscellaneous Chores
+
+* **deps:** upgrade Bun to 1.4.5 and Caddy to 2.11.9 ([#2726](https://github.com/vibeunion/supacloud/issues/2726)) ([e755c41](https://github.com/vibeunion/supacloud/commit/e755c41d512efed7b377aafc613683be8bb3b84c))
+* **deps:** upgrade TypeScript to 7.1.1-rc ([#2992](https://github.com/vibeunion/supacloud/issues/2992)) ([e2ec0db](https://github.com/vibeunion/supacloud/commit/e2ec0dbe3c2999cffccfd497ff64cb535d51906b))
