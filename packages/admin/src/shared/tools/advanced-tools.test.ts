@@ -250,4 +250,61 @@ describe("admin platform backup & Admin Key control-plane CLI", () => {
             },
         ]);
     });
+
+    test("dispatches platform runtime_reconcile and marks circuit-broken or failed sweeps as errors", async () => {
+        const calls: Array<{ path: string; body: unknown }> = [];
+        let shouldAbort = false;
+        const { callback } = platformTool({
+            post: async (path: string, body: unknown) => {
+                calls.push({ path, body });
+                return {
+                    ok: true,
+                    status: 200,
+                    data: {
+                        schema: "supacloud.system.runtime-reconcile.v1",
+                        dry_run: false,
+                        aborted: shouldAbort,
+                        abort_reason: shouldAbort ? "Canary failed" : null,
+                        restarted: shouldAbort ? 0 : 2,
+                        rolled_back: shouldAbort ? 1 : 0,
+                        errors: shouldAbort ? 1 : 0,
+                    },
+                };
+            },
+        });
+
+        const okResult = await callback({
+            action: "runtime_reconcile",
+            ref: "tenant-a",
+            refs: ["tenant-a", "tenant-b"],
+            components: ["postrust", "gotrue"],
+            canary_count: 1,
+            concurrency: 2,
+            soak_ms: 500,
+            max_failures: 1,
+        });
+        expect(okResult.isError).not.toBe(true);
+        expect(calls[0]).toEqual({
+            path: "/v1/system/runtimes/reconcile",
+            body: {
+                refs: ["tenant-a", "tenant-b"],
+                components: ["postrust", "gotrue"],
+                canary_count: 1,
+                concurrency: 2,
+                soak_ms: 500,
+                max_failures: 1,
+            },
+        });
+
+        shouldAbort = true;
+        const abortedResult = await callback({
+            action: "runtime_reconcile",
+            force: true,
+        });
+        expect(abortedResult.isError).toBe(true);
+        expect(calls[1]).toEqual({
+            path: "/v1/system/runtimes/reconcile",
+            body: { force: true },
+        });
+    });
 });

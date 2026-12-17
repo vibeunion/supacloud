@@ -21,8 +21,12 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
     applications: { read: ["list_releases", "get_release", "get_runtime", "get_deployment_evidence", "get_configuration", "get_release_transfer_plan", "get_promotion_plan", "get_promotion_status", "get_rollback_snapshot", "get_history", "get_deploy_plan", "logs", "get_preview_plan", "list_previews", "get_preview"],
         write: ["upload_release", "put_configuration", "deploy_application", "transfer_release", "promote_application", "reconcile_promotion", "create_preview", "reconcile_preview", "cleanup_preview", "preview_pull_request", "activate_release", "deploy_release", "rollback_release", "reconcile_activation", "retire_activation"] },
     project: {
-        read: ["get", "endpoints", "health", "logs", "api_keys", "settings", "tasks", "task_detail", "task_stats", "dlq", "background_settings"],
-        write: ["pause", "restore", "task_cancel", "task_retry", "update_background_settings"],
+        read: [
+            "get", "endpoints", "health", "logs", "api_keys", "settings",
+            "services", "runtime_snapshot",
+            "tasks", "task_detail", "task_stats", "dlq", "background_settings",
+        ],
+        write: ["pause", "restore", "service_control", "task_cancel", "task_retry", "update_background_settings"],
         local: ["list"],
     },
     logs: { read: ["logs"] },
@@ -193,6 +197,7 @@ export function executionMode(moduleName: string, action: string, args: Record<s
     if (moduleName === "remote-dev" && action === "migrate" && args.apply !== true) return "read";
     if (moduleName === "permissions" && action === "sync" && args.dry_run === true) return "read";
     if (moduleName === "frontend" && action === "prune_releases" && args.apply !== true) return "read";
+    if (moduleName === "project" && action === "service_control" && args.service_action === "status") return "read";
     return declaredMode(moduleName, action);
 }
 

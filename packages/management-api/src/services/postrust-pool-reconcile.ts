@@ -1,4 +1,7 @@
-import { canonicalPostrustConfig } from "./runtime-revision";
+import {
+  canonicalPostrustConfig,
+  SHA256_HEX_PATTERN,
+} from "./runtime-revision";
 
 const MANAGED_CONFIG_PREFIX = "# Managed by SupaCloud Management API.";
 const DB_POOL_LINE_PATTERN = /^(\s*db-pool\s*=\s*)(\d+)(\s*(?:#.*)?)$/gm;
@@ -62,6 +65,7 @@ interface PostrustPoolReconcileRequest extends PostrustReconcileRequestBase {
 
 export interface PostrustConfigReconcileRequest extends PostrustReconcileRequestBase {
   desiredContent: string;
+  forceRestart?: boolean;
 }
 
 export interface PostrustPoolGeneration {
@@ -130,6 +134,51 @@ export class PostrustPoolMigrationGate {
   recordFailure(desiredPool: number): void {
     assertDesiredPool(desiredPool);
     this.failedDesiredPool = desiredPool;
+    this.retryAt = this.now() + this.retryBackoffMs;
+    this.sweepBlocked = true;
+  }
+
+  canAttempt(): boolean {
+    return !this.sweepBlocked;
+  }
+}
+
+export interface PostrustSpecMigrationTarget {
+  desiredPool: number;
+  hostSpecSha256: string;
+}
+
+export class PostrustSpecMigrationGate {
+  private failedSpecKey: string | null = null;
+  private retryAt = 0;
+  private sweepBlocked = false;
+
+  constructor(
+    private readonly retryBackoffMs = POSTRUST_POOL_RETRY_BACKOFF_MS,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  private formatSpecKey(target: PostrustSpecMigrationTarget): string {
+    assertDesiredPool(target.desiredPool);
+    if (!SHA256_HEX_PATTERN.test(target.hostSpecSha256)) {
+      throw new Error("Postrust host spec digest must be a 64-character lowercase SHA-256 hex string");
+    }
+    return `${target.desiredPool}:${target.hostSpecSha256}`;
+  }
+
+  beginSweep(target: PostrustSpecMigrationTarget): boolean {
+    const specKey = this.formatSpecKey(target);
+    if (this.failedSpecKey !== specKey) {
+      this.failedSpecKey = null;
+      this.retryAt = 0;
+    }
+    this.sweepBlocked = this.failedSpecKey === specKey && this.now() < this.retryAt;
+    return !this.sweepBlocked;
+  }
+
+  recordFailure(target: PostrustSpecMigrationTarget): void {
+    const specKey = this.formatSpecKey(target);
+    this.failedSpecKey = specKey;
     this.retryAt = this.now() + this.retryBackoffMs;
     this.sweepBlocked = true;
   }
@@ -308,15 +357,26 @@ async function reconcileManagedPostrustContent(
   request: PostrustReconcileRequestBase,
   candidateContent: string | null | ((original: PostrustPoolGeneration) => string | null),
   rollbackError: PostrustReconcileRollbackError,
+  options: { forceRestart?: boolean } = {},
 ): Promise<PostrustPoolReconcileResult> {
   if (!isEligible(request)) return { state: "skipped" };
   const original = await request.operations.readCurrentGeneration();
   const resolvedCandidateContent = typeof candidateContent === "function"
     ? candidateContent(original)
     : candidateContent;
-  if (resolvedCandidateContent === null
-    || canonicalPostrustConfig(resolvedCandidateContent) === original.content) {
-    return { state: "unchanged" };
+  const contentUnchanged = resolvedCandidateContent === null
+    || canonicalPostrustConfig(resolvedCandidateContent) === original.content;
+  if (contentUnchanged) {
+    if (!options.forceRestart) {
+      return { state: "unchanged" };
+    }
+    await request.operations.validateGeneration(original);
+    const currentPointerTarget = await request.operations.currentPointerTarget();
+    if (currentPointerTarget !== original.pointerTarget) {
+      throw new Error("Postrust generation changed concurrently before runtime spec restart");
+    }
+    await request.operations.restartAndAttest(original.revision);
+    return { state: "updated" };
   }
   const candidate = request.operations.candidateGeneration(resolvedCandidateContent);
   try {
@@ -345,6 +405,7 @@ export async function reconcileManagedPostrustConfig(
     request,
     request.desiredContent,
     "POSTRUST_CONFIG_UPDATE_ROLLED_BACK",
+    { forceRestart: request.forceRestart },
   );
 }
 

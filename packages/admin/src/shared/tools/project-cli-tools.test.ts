@@ -1212,7 +1212,7 @@ describe("admin project services", () => {
         expect(schemaEnumValues(schema.action)).toContain("services");
         expect(schemaEnumValues(schema.action)).toContain("service_control");
         expect(schemaEnumValues(schema.service)).toEqual([
-            "postrust", "gotrue", "storage", "postgresql", "realtime", "gateway",
+            "postrust", "gotrue", "dataplane", "storage", "postgresql", "realtime", "gateway",
         ]);
         expect(schemaEnumValues(schema.service_action)).toEqual([
             "start", "stop", "restart", "pause", "resume", "status",
@@ -1248,6 +1248,46 @@ describe("admin project services", () => {
         expect(output.project_ref).toBe("project-ref");
         expect(output.services).toEqual(studioServiceInventory("project-ref", "Legacy_Owner"));
         expectNoRemoteResponseDetails(response.content[0].text);
+    });
+
+    test("accepts an optional 6th dataplane Studio service entry and rejects missing base services", async () => {
+        const sixServices = [
+            ...studioServiceInventory("project-ref", "Legacy_Owner"),
+            {
+                id: "dataplane",
+                name: "dataplane",
+                status: "INACTIVE",
+                healthy: false,
+                service_host_ids: ["project-ref-dataplane"],
+            },
+        ];
+        const projectCallback = captureAdminProjectTool({
+            get: async () => ({
+                ok: true,
+                status: 200,
+                data: sixServices.map((service) => ({
+                    ...service,
+                    last_error: REMOTE_RESPONSE_DETAILS[4],
+                    token: REMOTE_RESPONSE_DETAILS[0],
+                })),
+            }),
+        });
+        const response = await projectCallback({ action: "services", ref: "project-ref" });
+        expect(response.isError).not.toBe(true);
+        expect(JSON.parse(response.content[0].text).services).toEqual(sixServices);
+        expectNoRemoteResponseDetails(response.content[0].text);
+
+        const missingBaseWithDataplane = [
+            ...studioServiceInventory("project-ref").slice(0, 4),
+            {
+                id: "dataplane",
+                name: "dataplane",
+                status: "ACTIVE_HEALTHY",
+                healthy: true,
+                service_host_ids: ["project-ref-dataplane"],
+            },
+        ];
+        await expectInvalidInventory(missingBaseWithDataplane);
     });
 
     test("rejects secrets placed in every string-valued inventory field", async () => {
@@ -1403,7 +1443,8 @@ describe("admin project service control", () => {
         });
         const supportedActions = {
             postrust: ["start", "stop", "restart", "pause", "resume", "status"],
-            gotrue: ["start", "stop", "restart"],
+            gotrue: ["start", "stop", "restart", "status"],
+            dataplane: ["start", "stop", "restart", "pause", "status"],
             storage: ["start", "stop", "restart"],
             postgresql: ["start", "stop", "restart"],
             realtime: ["start", "stop", "restart"],
@@ -1422,9 +1463,112 @@ describe("admin project service control", () => {
             }
         }
 
-        expect(requestedPaths).toHaveLength(21);
+        expect(requestedPaths).toHaveLength(27);
         expect(requestedPaths).toContain("/v1/projects/project-ref/services/postrust/status");
+        expect(requestedPaths).toContain("/v1/projects/project-ref/services/gotrue/status");
+        expect(requestedPaths).toContain("/v1/projects/project-ref/services/dataplane/restart");
         expect(requestedPaths).toContain("/v1/projects/project-ref/services/gateway/restart");
+    });
+
+    test("projects validated closed-enum runtime status for gotrue and dataplane without reflecting free text", async () => {
+        const projectCallback = captureAdminProjectTool({
+            post: async (path: string) => {
+                if (path.endsWith("/gotrue/status")) {
+                    return {
+                        ok: true,
+                        status: 200,
+                        data: {
+                            service: "gotrue",
+                            action: "status",
+                            success: true,
+                            message: "GoTrue status succeeded",
+                            runtime: {
+                                component: "gotrue",
+                                desired: "stopped",
+                                actual: "running",
+                                health: "healthy",
+                                port: 9999,
+                                unit: "supacloud-gotrue@Legacy_Owner",
+                                runtime_mode: "shared",
+                                managed_by_ref: "Legacy_Owner",
+                                last_error: REMOTE_RESPONSE_DETAILS[4],
+                                token: REMOTE_RESPONSE_DETAILS[0],
+                            },
+                        },
+                    };
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    data: {
+                        service: "dataplane",
+                        action: "status",
+                        success: true,
+                        message: "Data plane status completed",
+                        runtime: {
+                            component: "dataplane",
+                            desired: "running",
+                            actual: "running",
+                            health: "healthy",
+                            port: 4101,
+                            unit: "supacloud-dataplane@project-ref.service",
+                            active_data_plane: "dataplane",
+                            last_error: REMOTE_RESPONSE_DETAILS[4],
+                            secret: REMOTE_RESPONSE_DETAILS[1],
+                        },
+                    },
+                };
+            },
+        });
+
+        const gotrueRes = await projectCallback({
+            action: "service_control",
+            ref: "project-ref",
+            service: "gotrue",
+            service_action: "status",
+        });
+        expect(gotrueRes.isError).not.toBe(true);
+        expect(JSON.parse(gotrueRes.content[0].text)).toEqual({
+            project_ref: "project-ref",
+            service: "gotrue",
+            action: "status",
+            success: true,
+            runtime: {
+                component: "gotrue",
+                desired: "stopped",
+                actual: "running",
+                health: "healthy",
+                port: 9999,
+                unit: "supacloud-gotrue@Legacy_Owner",
+                runtime_mode: "shared",
+                managed_by_ref: "Legacy_Owner",
+            },
+        });
+        expectNoRemoteResponseDetails(gotrueRes.content[0].text);
+
+        const dpRes = await projectCallback({
+            action: "service_control",
+            ref: "project-ref",
+            service: "dataplane",
+            service_action: "status",
+        });
+        expect(dpRes.isError).not.toBe(true);
+        expect(JSON.parse(dpRes.content[0].text)).toEqual({
+            project_ref: "project-ref",
+            service: "dataplane",
+            action: "status",
+            success: true,
+            runtime: {
+                component: "dataplane",
+                desired: "running",
+                actual: "running",
+                health: "healthy",
+                port: 4101,
+                unit: "supacloud-dataplane@project-ref.service",
+                active_data_plane: "dataplane",
+            },
+        });
+        expectNoRemoteResponseDetails(dpRes.content[0].text);
     });
 
     test("rejects unsupported service and action pairs before the request", async () => {

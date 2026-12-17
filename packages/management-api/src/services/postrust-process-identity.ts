@@ -26,10 +26,27 @@ const MAX_ENVIRONMENT_NAME_BYTES = 256;
 const MAX_PROCESS_START_ID_BYTES = 32;
 const SETPRIV_PATH = "/usr/bin/setpriv";
 const ENVIRONMENT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,255}$/;
+const ATTEST_DIGEST_VALUE_PATTERN = /^[a-f0-9]{64}$/;
+const ALLOWLISTED_ATTEST_ENV_KEYS = {
+  SUPACLOUD_ATTEST_CONFIG_DIGEST: "configDigest",
+  SUPACLOUD_ATTEST_LAUNCHER_SHA256: "launcherSha256",
+  SUPACLOUD_ATTEST_UNIT_SHA256: "unitTemplateSha256",
+} as const;
+const ALLOWED_ATTESTED_DIGEST_FIELDS = new Set<string>([
+  "configDigest",
+  "launcherSha256",
+  "unitTemplateSha256",
+]);
 
 export interface PostrustRuntimeIdentity {
   uid: number;
   gid: number;
+}
+
+export interface PostrustAttestedDigests {
+  configDigest?: string;
+  launcherSha256?: string;
+  unitTemplateSha256?: string;
 }
 
 export interface PostrustProcessIdentityProbeResult {
@@ -38,6 +55,7 @@ export interface PostrustProcessIdentityProbeResult {
   executable: string;
   commandLine: string[];
   environmentNames: string[];
+  attestedDigests?: PostrustAttestedDigests;
 }
 
 export interface PostrustProcessIdentity {
@@ -45,6 +63,7 @@ export interface PostrustProcessIdentity {
   executable: string;
   commandLine: string[];
   environmentNames: string[];
+  attestedDigests?: PostrustAttestedDigests;
 }
 
 export interface PostrustProcessIdentityCollectorOperations {
@@ -298,9 +317,14 @@ function commandLine(commandLineBytes: Buffer): string[] {
   });
 }
 
-function environmentNames(environmentBytes: Buffer): string[] {
+function parseProcessEnvironment(environmentBytes: Buffer): {
+  names: string[];
+  attestedDigests?: PostrustAttestedDigests;
+} {
   const entries = nulDelimitedEntries(environmentBytes, "process environment");
   if (entries.length > MAX_ENVIRONMENT_NAMES) throw new Error("Invalid process environment");
+  const digests: PostrustAttestedDigests = {};
+  let hasDigest = false;
   const names = entries.map((entry) => {
     const separator = entry.indexOf(0x3d);
     if (separator <= 0 || separator > MAX_ENVIRONMENT_NAME_BYTES) {
@@ -308,10 +332,19 @@ function environmentNames(environmentBytes: Buffer): string[] {
     }
     const name = decodeUtf8(entry.subarray(0, separator));
     if (!ENVIRONMENT_NAME_PATTERN.test(name)) throw new Error("Invalid process environment name");
+    if (Object.prototype.hasOwnProperty.call(ALLOWLISTED_ATTEST_ENV_KEYS, name)) {
+      const field = ALLOWLISTED_ATTEST_ENV_KEYS[name as keyof typeof ALLOWLISTED_ATTEST_ENV_KEYS];
+      const rawValue = decodeUtf8(entry.subarray(separator + 1));
+      if (!ATTEST_DIGEST_VALUE_PATTERN.test(rawValue)) {
+        throw new Error("Invalid Postrust process attestation digest");
+      }
+      digests[field] = rawValue;
+      hasDigest = true;
+    }
     return name;
   }).sort();
   if (new Set(names).size !== names.length) throw new Error("Duplicate process environment name");
-  return names;
+  return hasDigest ? { names, attestedDigests: digests } : { names };
 }
 
 function assertExecutablePath(executable: string): void {
@@ -342,13 +375,15 @@ export async function collectPostrustProcessIdentity(
   assertExactStatusIdentity(targetStatusAfter, identity, "Postrust process");
   if (startIdBefore !== startIdAfter) throw new Error("Postrust process changed during identity probe");
   assertExecutablePath(executable);
+  const parsedEnv = parseProcessEnvironment(environmentBytes);
 
   return {
     version: 1,
     startId: startIdAfter,
     executable,
     commandLine: commandLine(commandLineBytes),
-    environmentNames: environmentNames(environmentBytes),
+    environmentNames: parsedEnv.names,
+    ...(parsedEnv.attestedDigests ? { attestedDigests: parsedEnv.attestedDigests } : {}),
   };
 }
 
@@ -393,19 +428,29 @@ function boundedProbeArgument(candidate: unknown): candidate is string {
     && !candidate.includes("\0");
 }
 
+function validAttestedDigests(candidate: unknown): candidate is PostrustAttestedDigests {
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return false;
+  const record = candidate as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length === 0 || keys.some((key) => !ALLOWED_ATTESTED_DIGEST_FIELDS.has(key))) {
+    return false;
+  }
+  return keys.every((key) => typeof record[key] === "string" && ATTEST_DIGEST_VALUE_PATTERN.test(record[key]));
+}
+
 function strictProbeResult(candidate: unknown): PostrustProcessIdentityProbeResult {
   if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
     throw new Error("Invalid Postrust process identity probe output");
   }
   const probeOutput = candidate as Record<string, unknown>;
   const keys = Object.keys(probeOutput).sort();
-  if (JSON.stringify(keys) !== JSON.stringify([
-    "commandLine",
-    "environmentNames",
-    "executable",
-    "startId",
-    "version",
-  ])) {
+  const baseKeys = ["commandLine", "environmentNames", "executable", "startId", "version"];
+  const withDigestsKeys = ["attestedDigests", ...baseKeys].sort();
+  const hasDigests = JSON.stringify(keys) === JSON.stringify(withDigestsKeys);
+  if (!hasDigests && JSON.stringify(keys) !== JSON.stringify(baseKeys)) {
+    throw new Error("Invalid Postrust process identity probe output");
+  }
+  if (hasDigests && !validAttestedDigests(probeOutput["attestedDigests"])) {
     throw new Error("Invalid Postrust process identity probe output");
   }
   if (probeOutput["version"] !== 1
@@ -481,9 +526,13 @@ export function buildPostrustProcessIdentityProbeCommand(
     executable,
     POSTRUST_PROCESS_IDENTITY_PROBE_FLAG,
     String(pid),
-    String(identity.uid),
-    String(identity.gid),
+    String(UIDOrString(identity.uid)),
+    String(UIDOrString(identity.gid)),
   ];
+}
+
+function UIDOrString(id: number): number {
+  return id;
 }
 
 export function buildPostrustProcessIdentityTerminationCommand(

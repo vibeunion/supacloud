@@ -1,4 +1,5 @@
-import { realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import {
   readPostrustPointerTarget,
@@ -12,6 +13,10 @@ import {
   type PostrustProcessIdentity,
   type PostrustRuntimeIdentity,
 } from "./postrust-process-identity";
+import {
+  postrustRuntimeSpecRevision,
+  SHA256_HEX_PATTERN,
+} from "./runtime-revision";
 import { logger } from "../utils/logger";
 import { probePostrustHealth } from "./postrust-health";
 
@@ -25,6 +30,21 @@ export type PostrustAttestationState =
   | "stopped"
   | "unreachable";
 
+export type PostrustDriftReason =
+  | "config_revision_mismatch"
+  | "unit_template_mismatch"
+  | "launcher_mismatch"
+  | "binary_mismatch"
+  | "systemd_daemon_reload_required"
+  | "legacy_unattested_process";
+
+export interface PostrustDesiredRuntimeSpec {
+  specRevision: string;
+  unitTemplateSha256: string;
+  launcherSha256: string;
+  binarySha256: string;
+}
+
 export interface PostrustAttestation {
   desiredRevision: string | null;
   loadedRevision: string | null;
@@ -33,6 +53,10 @@ export interface PostrustAttestation {
   actual: "running" | "stopped" | "starting" | "error";
   health: "healthy" | "unhealthy" | "unknown";
   loadedAt: string | null;
+  desiredSpecRevision?: string;
+  loadedSpecRevision?: string | null;
+  loadedConfigRevision?: string | null;
+  driftReasons?: PostrustDriftReason[];
 }
 
 export type PostrustSystemdActivity =
@@ -49,6 +73,7 @@ export interface SystemdProcessIdentity {
   invocationId: string;
   startMonotonic: string;
   loadedAt: string | null;
+  needDaemonReload?: boolean;
 }
 
 export interface PostrustAttestationOperations {
@@ -56,6 +81,7 @@ export interface PostrustAttestationOperations {
   runtimeIdentity(projectRef: string): Promise<PostrustRuntimeIdentity>;
   processIdentity(pid: number, identity: PostrustRuntimeIdentity): Promise<PostrustProcessIdentity>;
   health(port: number): Promise<"healthy" | "unhealthy">;
+  binarySha256?(executablePath: string): Promise<string>;
 }
 
 export interface PostrustAttestationRequest {
@@ -66,6 +92,7 @@ export interface PostrustAttestationRequest {
   tenantDirectory: string;
   postrustBinary: string;
   controlOwnerUid?: number;
+  desiredRuntimeSpec?: PostrustDesiredRuntimeSpec;
 }
 
 type ValidatedGeneration = { path: string; revision: string; modifiedAtMs: number };
@@ -74,6 +101,58 @@ type ControlPointerObservation =
   | { kind: "absent" | "invalid" };
 
 const ID_PATH = "/usr/bin/id";
+const BINARY_HASH_CACHE_LIMIT = 16;
+const binarySha256Cache = new Map<string, string>();
+
+export async function computePostrustBinarySha256(binaryPath: string): Promise<string> {
+  const canonical = await realpath(binaryPath);
+  const metadata = await stat(canonical);
+  if (!metadata.isFile()) {
+    throw new Error(`Postrust binary is not a regular file: ${canonical}`);
+  }
+  const cacheKey = `${canonical}:${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`;
+  const cached = binarySha256Cache.get(cacheKey);
+  if (cached) return cached;
+
+  const stampPath = `${canonical}.postrust-version`;
+  try {
+    const stampStats = await stat(stampPath);
+    if (stampStats.isFile() && stampStats.size <= 256) {
+      const lines = (await readFile(stampPath, "utf8")).split(/\r?\n/);
+      const candidateDigest = (lines[1] ?? "").trim().toLowerCase();
+      if (SHA256_HEX_PATTERN.test(candidateDigest) && stampStats.mtimeMs >= metadata.mtimeMs) {
+        if (binarySha256Cache.size >= BINARY_HASH_CACHE_LIMIT) {
+          const oldest = binarySha256Cache.keys().next().value;
+          if (oldest !== undefined) binarySha256Cache.delete(oldest);
+        }
+        binarySha256Cache.set(cacheKey, candidateDigest);
+        return candidateDigest;
+      }
+    }
+  } catch {
+    // Fall back to hashing the binary directly when no version stamp exists.
+  }
+
+  const hash = createHash("sha256");
+  const handle = await open(canonical, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, null);
+      if (bytesRead === 0) break;
+      hash.update(chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    await handle.close();
+  }
+  const digest = hash.digest("hex");
+  if (binarySha256Cache.size >= BINARY_HASH_CACHE_LIMIT) {
+    const oldest = binarySha256Cache.keys().next().value;
+    if (oldest !== undefined) binarySha256Cache.delete(oldest);
+  }
+  binarySha256Cache.set(cacheKey, digest);
+  return digest;
+}
 
 function systemdTimestamp(rawTimestamp: string): string | null {
   if (!rawTimestamp || rawTimestamp === "n/a") return null;
@@ -109,12 +188,14 @@ export function parsePostrustSystemdShow(output: string): SystemdProcessIdentity
   if (activity === "inactive" && mainPid !== 0) {
     throw new Error("Inactive systemd unit reported a main process");
   }
+  const needDaemonReload = properties.get("NeedDaemonReload") === "yes";
   return {
     activity: activity as PostrustSystemdActivity,
     mainPid,
     invocationId,
     startMonotonic,
     loadedAt: systemdTimestamp(properties.get("ExecMainStartTimestamp") || ""),
+    ...(needDaemonReload ? { needDaemonReload: true } : {}),
   };
 }
 
@@ -142,6 +223,7 @@ const defaultOperations: PostrustAttestationOperations = {
       "--property=InvocationID",
       "--property=ExecMainStartTimestampMonotonic",
       "--property=ExecMainStartTimestamp",
+      "--property=NeedDaemonReload",
     ]));
   },
   async runtimeIdentity(projectRef) {
@@ -167,6 +249,9 @@ const defaultOperations: PostrustAttestationOperations = {
     // that finds the process already running still restarts it.
     const probe = await probePostrustHealth(port);
     return probe.healthy ? "healthy" : "unhealthy";
+  },
+  binarySha256(executablePath) {
+    return computePostrustBinarySha256(executablePath);
   },
 };
 
@@ -203,10 +288,12 @@ function sameProcess(
     && beforeSystemd.mainPid === afterSystemd.mainPid
     && beforeSystemd.invocationId === afterSystemd.invocationId
     && beforeSystemd.startMonotonic === afterSystemd.startMonotonic
+    && Boolean(beforeSystemd.needDaemonReload) === Boolean(afterSystemd.needDaemonReload)
     && beforeProcess.startId === afterProcess.startId
     && beforeProcess.executable === afterProcess.executable
     && JSON.stringify(beforeProcess.commandLine) === JSON.stringify(afterProcess.commandLine)
-    && JSON.stringify(beforeProcess.environmentNames) === JSON.stringify(afterProcess.environmentNames);
+    && JSON.stringify(beforeProcess.environmentNames) === JSON.stringify(afterProcess.environmentNames)
+    && JSON.stringify(beforeProcess.attestedDigests ?? null) === JSON.stringify(afterProcess.attestedDigests ?? null);
 }
 
 function actualState(health: "healthy" | "unhealthy" | "unknown"): "running" | "error" {
@@ -218,16 +305,43 @@ type FailureAttestationDetails = {
   loadedRevision?: string | null;
   matchesDesired?: boolean | null;
   actual?: PostrustAttestation["actual"];
+  desiredSpec?: PostrustDesiredRuntimeSpec;
+  loadedSpecRevision?: string | null;
+  loadedConfigRevision?: string | null;
+  driftReasons?: PostrustDriftReason[];
 };
 
+function attachSpecMetadata(
+  base: PostrustAttestation,
+  spec: PostrustDesiredRuntimeSpec | undefined,
+  extra: {
+    loadedSpecRevision: string | null;
+    loadedConfigRevision: string | null;
+    driftReasons: PostrustDriftReason[];
+  },
+): PostrustAttestation {
+  if (!spec) return base;
+  return {
+    ...base,
+    desiredSpecRevision: spec.specRevision,
+    loadedSpecRevision: extra.loadedSpecRevision,
+    loadedConfigRevision: extra.loadedConfigRevision,
+    driftReasons: extra.driftReasons,
+  };
+}
+
+function effectiveDesiredRevision(request: PostrustAttestationRequest): string | null {
+  return request.desiredRuntimeSpec ? request.desiredRuntimeSpec.specRevision : request.desiredRevision;
+}
+
 function failureAttestation(
-  desiredRevision: string | null,
+  request: PostrustAttestationRequest,
   state: "drifted" | "unverified_legacy" | "unreachable",
   health: "healthy" | "unhealthy" | "unknown",
   details: FailureAttestationDetails = {},
 ): PostrustAttestation {
-  return {
-    desiredRevision,
+  const base: PostrustAttestation = {
+    desiredRevision: effectiveDesiredRevision(request),
     loadedRevision: details.loadedRevision ?? null,
     attestationState: state,
     matchesDesired: details.matchesDesired ?? null,
@@ -235,6 +349,11 @@ function failureAttestation(
     health,
     loadedAt: details.loadedAt ?? null,
   };
+  return attachSpecMetadata(base, request.desiredRuntimeSpec, {
+    loadedSpecRevision: details.loadedSpecRevision ?? null,
+    loadedConfigRevision: details.loadedConfigRevision ?? null,
+    driftReasons: details.driftReasons ?? [],
+  });
 }
 
 async function controlPointerObservation(
@@ -328,8 +447,8 @@ function nonActiveAttestation(
 ): PostrustAttestation | null {
   if (systemd.activity === "active") return null;
   if (systemd.activity === "inactive") {
-    return {
-      desiredRevision: request.desiredRevision,
+    const base: PostrustAttestation = {
+      desiredRevision: effectiveDesiredRevision(request),
       loadedRevision: null,
       attestationState: pointer.kind === "invalid" ? "drifted" : "stopped",
       matchesDesired: null,
@@ -337,10 +456,15 @@ function nonActiveAttestation(
       health: "unknown",
       loadedAt: null,
     };
+    return attachSpecMetadata(base, request.desiredRuntimeSpec, {
+      loadedSpecRevision: null,
+      loadedConfigRevision: null,
+      driftReasons: pointer.kind === "invalid" ? ["config_revision_mismatch"] : [],
+    });
   }
   const failed = systemd.activity === "failed";
   return failureAttestation(
-    request.desiredRevision,
+    request,
     "unreachable",
     failed ? "unhealthy" : "unknown",
     { actual: failed ? "error" : "starting" },
@@ -356,6 +480,7 @@ type ActiveRuntimeObservation = {
   beforeProcess: PostrustProcessIdentity;
   afterProcess: PostrustProcessIdentity;
   expectedExecutable: string;
+  observedBinarySha256: string | null;
   health: "healthy" | "unhealthy";
   loaded: ValidatedGeneration | null;
 };
@@ -369,7 +494,7 @@ function changedUnitAttestation(
   const failed = systemd.activity === "failed";
   const actual = failed ? "error" : (systemd.activity === "inactive" ? "stopped" : "starting");
   return failureAttestation(
-    request.desiredRevision,
+    request,
     "unreachable",
     failed ? "unhealthy" : health,
     { actual },
@@ -382,42 +507,152 @@ function bindingFailure(
   matchesDesired: boolean | null,
 ): PostrustAttestation | null {
   const { request, pointerBefore, pointerAfter, systemdAfter, beforeProcess } = observation;
-  const details = { loadedAt: systemdAfter.loadedAt, loadedRevision, matchesDesired };
+  const details: FailureAttestationDetails = {
+    loadedAt: systemdAfter.loadedAt,
+    loadedRevision: request.desiredRuntimeSpec ? null : loadedRevision,
+    matchesDesired: request.desiredRuntimeSpec ? null : matchesDesired,
+    loadedConfigRevision: loadedRevision,
+  };
   if (!stableControlPointer(pointerBefore, pointerAfter)) {
-    return failureAttestation(request.desiredRevision, "drifted", observation.health, details);
+    return failureAttestation(request, "drifted", observation.health, details);
   }
   if (beforeProcess.executable !== observation.expectedExecutable
     || hasPostrustEnvironmentOverride(beforeProcess, observation.expectedExecutable)) {
-    return failureAttestation(request.desiredRevision, "drifted", observation.health, {
+    return failureAttestation(request, "drifted", observation.health, {
       loadedAt: systemdAfter.loadedAt,
+      driftReasons: beforeProcess.executable !== observation.expectedExecutable
+        ? ["binary_mismatch"]
+        : [],
     });
   }
   if (legacyCommandLine(request, beforeProcess.commandLine)) {
-    return failureAttestation(request.desiredRevision, "unverified_legacy", observation.health, {
+    return failureAttestation(request, "unverified_legacy", observation.health, {
       loadedAt: systemdAfter.loadedAt,
+      driftReasons: ["legacy_unattested_process"],
     });
   }
   return pointerAfter.kind !== "valid" || !observation.loaded
-    ? failureAttestation(request.desiredRevision, "drifted", observation.health, details)
+    ? failureAttestation(request, "drifted", observation.health, details)
     : null;
+}
+
+function specGenerationAttestation(
+  observation: ActiveRuntimeObservation,
+  spec: PostrustDesiredRuntimeSpec,
+): PostrustAttestation {
+  const loadedConfigRevision = observation.loaded?.revision || null;
+  const configMatches = loadedMatchesDesired(observation.request.desiredRevision, loadedConfigRevision);
+  const failure = bindingFailure(observation, loadedConfigRevision, configMatches);
+  if (failure) return failure;
+  const loaded = observation.loaded!;
+  if (!observation.request.desiredRevision) {
+    return failureAttestation(observation.request, "unreachable", observation.health, {
+      loadedAt: observation.systemdAfter.loadedAt,
+      loadedConfigRevision: loaded.revision,
+    });
+  }
+
+  const digests = observation.beforeProcess.attestedDigests;
+  const driftReasons: PostrustDriftReason[] = [];
+  if (loaded.revision !== observation.request.desiredRevision) {
+    driftReasons.push("config_revision_mismatch");
+  }
+  if (!observation.observedBinarySha256 || observation.observedBinarySha256 !== spec.binarySha256) {
+    driftReasons.push("binary_mismatch");
+  }
+  if (observation.systemdAfter.needDaemonReload === true) {
+    driftReasons.push("systemd_daemon_reload_required");
+  }
+
+  const hasCompleteDigests = Boolean(
+    digests?.configDigest && digests?.unitTemplateSha256 && digests?.launcherSha256,
+  );
+  if (!hasCompleteDigests) {
+    driftReasons.push("legacy_unattested_process");
+    return failureAttestation(observation.request, "unverified_legacy", observation.health, {
+      loadedAt: observation.systemdAfter.loadedAt,
+      loadedRevision: null,
+      matchesDesired: null,
+      loadedSpecRevision: null,
+      loadedConfigRevision: loaded.revision,
+      driftReasons,
+    });
+  }
+
+  if (digests!.unitTemplateSha256 !== spec.unitTemplateSha256) {
+    driftReasons.push("unit_template_mismatch");
+  }
+  if (digests!.launcherSha256 !== spec.launcherSha256) {
+    driftReasons.push("launcher_mismatch");
+  }
+
+  if (!observation.observedBinarySha256) {
+    return failureAttestation(observation.request, "unreachable", observation.health, {
+      loadedAt: observation.systemdAfter.loadedAt,
+      loadedConfigRevision: loaded.revision,
+      driftReasons,
+    });
+  }
+
+  const loadedSpecRevision = postrustRuntimeSpecRevision(observation.request.projectRef, {
+    configRevision: loaded.revision,
+    unitTemplateSha256: digests!.unitTemplateSha256!,
+    launcherSha256: digests!.launcherSha256!,
+    binarySha256: observation.observedBinarySha256,
+  });
+  const matchesDesired = loadedSpecRevision === spec.specRevision;
+
+  if (pointerRevision(observation.pointerAfter) !== loaded.revision && matchesDesired) {
+    return failureAttestation(observation.request, "drifted", observation.health, {
+      loadedAt: observation.systemdAfter.loadedAt,
+      loadedRevision: loadedSpecRevision,
+      matchesDesired: true,
+      loadedSpecRevision,
+      loadedConfigRevision: loaded.revision,
+      driftReasons: driftReasons.length > 0 ? driftReasons : ["config_revision_mismatch"],
+    });
+  }
+
+  const state: PostrustAttestationState = !matchesDesired
+    ? "stale"
+    : (observation.systemdAfter.needDaemonReload === true || observation.health !== "healthy")
+      ? "drifted"
+      : "loaded";
+
+  return {
+    desiredRevision: spec.specRevision,
+    loadedRevision: loadedSpecRevision,
+    attestationState: state,
+    matchesDesired,
+    actual: actualState(observation.health),
+    health: observation.health,
+    loadedAt: observation.systemdAfter.loadedAt,
+    desiredSpecRevision: spec.specRevision,
+    loadedSpecRevision,
+    loadedConfigRevision: loaded.revision,
+    driftReasons,
+  };
 }
 
 function generationAttestation(
   observation: ActiveRuntimeObservation,
 ): PostrustAttestation {
+  if (observation.request.desiredRuntimeSpec) {
+    return specGenerationAttestation(observation, observation.request.desiredRuntimeSpec);
+  }
   const loadedRevision = observation.loaded?.revision || null;
   const matchesDesired = loadedMatchesDesired(observation.request.desiredRevision, loadedRevision);
   const failure = bindingFailure(observation, loadedRevision, matchesDesired);
   if (failure) return failure;
   const loaded = observation.loaded!;
   if (!observation.request.desiredRevision) {
-    return failureAttestation(null, "unreachable", observation.health, {
+    return failureAttestation(observation.request, "unreachable", observation.health, {
       loadedAt: observation.systemdAfter.loadedAt,
       loadedRevision: loaded.revision,
     });
   }
   if (pointerRevision(observation.pointerAfter) !== loaded.revision && matchesDesired === true) {
-    return failureAttestation(observation.request.desiredRevision, "drifted", observation.health, {
+    return failureAttestation(observation.request, "drifted", observation.health, {
       loadedAt: observation.systemdAfter.loadedAt,
       loadedRevision: loaded.revision,
       matchesDesired: true,
@@ -432,6 +667,37 @@ function generationAttestation(
     health: observation.health,
     loadedAt: observation.systemdAfter.loadedAt,
   };
+}
+
+async function resolveLauncherLoadedGeneration(
+  request: PostrustAttestationRequest,
+  ownership: PostrustControlOwnership,
+  beforeProcess: PostrustProcessIdentity,
+  pointerAfter: ControlPointerObservation,
+  systemdAfter: SystemdProcessIdentity,
+): Promise<ValidatedGeneration | null> {
+  const attestedConfigDigest = beforeProcess.attestedDigests?.configDigest;
+  if (attestedConfigDigest) {
+    const attestedTarget = `${request.projectRef}_postrust.d/${attestedConfigDigest}.conf`;
+    try {
+      return await validatePostrustGenerationTarget(
+        resolve(request.tenantDirectory),
+        request.projectRef,
+        attestedTarget,
+        ownership,
+      );
+    } catch {
+      return null;
+    }
+  }
+  if (pointerAfter.kind === "valid" && systemdAfter.loadedAt) {
+    // Fallback for pre-attestation launcher processes that lack SUPACLOUD_ATTEST_CONFIG_DIGEST.
+    const startedAt = Date.parse(systemdAfter.loadedAt);
+    if (Number.isFinite(startedAt) && pointerAfter.generation.modifiedAtMs <= startedAt + 1_000) {
+      return pointerAfter.generation;
+    }
+  }
+  return null;
 }
 
 async function attestActivePostrustRuntime(
@@ -452,6 +718,11 @@ async function attestActivePostrustRuntime(
     beforeProcess = await operations.processIdentity(systemdBefore.mainPid, runtimeIdentity);
     phase = "executable";
     const expectedExecutable = await realpath(request.postrustBinary);
+    let observedBinarySha256: string | null = null;
+    if (request.desiredRuntimeSpec) {
+      const readBinarySha256 = operations.binarySha256 ?? computePostrustBinarySha256;
+      observedBinarySha256 = await readBinarySha256(beforeProcess.executable);
+    }
     phase = "health";
     health = await operations.health(request.port);
     phase = "pointer-after";
@@ -466,21 +737,21 @@ async function attestActivePostrustRuntime(
     systemdAfter = await operations.systemdMainProcess(request.unit);
     const changedUnit = changedUnitAttestation(request, systemdAfter, health);
     if (changedUnit) return changedUnit;
-    if (!loaded && !configArgument && isPostrustLauncherProcess(beforeProcess, expectedExecutable)
-      && pointerAfter.kind === "valid" && systemdAfter.loadedAt) {
-      // Postrust does not take the generation path as an argument. Accept the
-      // pointer only when the generation existed before this process started.
-      const startedAt = Date.parse(systemdAfter.loadedAt);
-      if (Number.isFinite(startedAt) && pointerAfter.generation.modifiedAtMs <= startedAt + 1_000) {
-        loaded = pointerAfter.generation;
-        loadedRevision = loaded.revision;
-      }
+    if (!loaded && !configArgument && isPostrustLauncherProcess(beforeProcess, expectedExecutable)) {
+      loaded = await resolveLauncherLoadedGeneration(
+        request,
+        ownership,
+        beforeProcess,
+        pointerAfter,
+        systemdAfter,
+      );
+      loadedRevision = loaded?.revision ?? null;
     }
     phase = "process-after";
     afterProcess = await operations.processIdentity(systemdAfter.mainPid, runtimeIdentity);
     phase = "compare";
     if (!sameProcess(systemdBefore, systemdAfter, beforeProcess, afterProcess)) {
-      return failureAttestation(request.desiredRevision, "unreachable", health);
+      return failureAttestation(request, "unreachable", health);
     }
     phase = "generation";
     return generationAttestation({
@@ -492,6 +763,7 @@ async function attestActivePostrustRuntime(
       beforeProcess,
       afterProcess,
       expectedExecutable,
+      observedBinarySha256,
       health,
       loaded,
     });
@@ -535,7 +807,7 @@ async function attestActivePostrustRuntime(
       health,
       error: error instanceof Error ? error.message : String(error),
     });
-    return failureAttestation(request.desiredRevision, "unreachable", "unknown");
+    return failureAttestation(request, "unreachable", "unknown");
   }
 }
 
@@ -552,7 +824,7 @@ export async function attestPostrustRuntime(
       runtimeGroupGid: runtimeIdentity.gid,
     };
   } catch {
-    return failureAttestation(request.desiredRevision, "unreachable", "unknown");
+    return failureAttestation(request, "unreachable", "unknown");
   }
 
   const pointerBefore = await controlPointerObservation(request, ownership);
@@ -560,7 +832,7 @@ export async function attestPostrustRuntime(
   try {
     systemdBefore = await operations.systemdMainProcess(request.unit);
   } catch {
-    return failureAttestation(request.desiredRevision, "unreachable", "unknown");
+    return failureAttestation(request, "unreachable", "unknown");
   }
   const nonActive = nonActiveAttestation(request, pointerBefore, systemdBefore);
   return nonActive ?? attestActivePostrustRuntime(
