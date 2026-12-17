@@ -44,6 +44,9 @@ pub fn encode_named_icc_profile(target: &str) -> Option<Vec<u8>> {
         "adobe-rgb" | "adobe_rgb" | "adobergb" => ColorProfile::new_adobe_rgb(),
         "bt2020" | "bt.2020" | "rec2020" => ColorProfile::new_bt2020(),
         "srgb" => ColorProfile::new_srgb(),
+        "cmyk" => {
+            return Some(include_bytes!("../assets/CMYK-to-XYZ.icc").to_vec());
+        }
         _ => return None,
     };
     profile.encode().ok()

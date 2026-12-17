@@ -5,6 +5,7 @@ pub mod detections;
 pub mod dssim;
 pub mod engine;
 pub mod error;
+pub mod hdr;
 pub mod imgproxy;
 pub mod info_meta;
 pub mod media;

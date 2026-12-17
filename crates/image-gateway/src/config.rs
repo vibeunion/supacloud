@@ -789,12 +789,6 @@ impl ImgproxyConfig {
                 config.cache_tags_format
             )));
         }
-        if config.preserve_hdr {
-            return Err(ImgproxyConfigError(
-                "IMGPROXY_PRESERVE_HDR is not supported: HDR 10-bit preservation is unavailable"
-                    .to_string(),
-            ));
-        }
         if config.autoquality_method == "ml" && !config.autoquality_ml_fallback {
             return Err(ImgproxyConfigError(
                 "IMGPROXY_AUTOQUALITY_METHOD=ml requires a configured ML model; set IMGPROXY_AUTOQUALITY_ML_FALLBACK=true to opt into the DSSIM fallback".to_string(),

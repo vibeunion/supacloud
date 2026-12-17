@@ -236,6 +236,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
         enlarge: Some(false),
         auto_rotate: Some(config.auto_rotate),
         strip_color_profile: Some(config.strip_color_profile),
+        preserve_hdr: config.preserve_hdr,
         strip_metadata: Some(config.strip_metadata),
         max_animation_frames: config.max_animation_frames,
         max_animation_frame_resolution: config.max_animation_frame_resolution,
@@ -881,11 +882,7 @@ fn parse_processing_segments(
                 transform.keep_copyright = bool_val(arg_str(&args, 0), true);
             }
             "preserve_hdr" | "ph" => {
-                if bool_val(arg_str(&args, 0), false) {
-                    return Err(GatewayError::unprocessable(
-                        "preserve_hdr is not supported: HDR 10-bit preservation is unavailable",
-                    ));
-                }
+                transform.preserve_hdr = bool_val(arg_str(&args, 0), false);
             }
             "enforce_thumbnail" | "eth" => {
                 transform.enforce_thumbnail = bool_val(arg_str(&args, 0), false);
@@ -910,6 +907,7 @@ fn parse_processing_segments(
                             | "bt2020"
                             | "bt.2020"
                             | "rec2020"
+                            | "cmyk"
                     );
                     if !supported {
                         return Err(GatewayError::unprocessable(format!(

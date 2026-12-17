@@ -1381,7 +1381,7 @@ async fn imgproxy_quality_zero_dpi_autoquality_watermark_config_and_explicit_gap
     assert!(wm_dec.rgba[center] > wm_dec.rgba[center + 1] + 30);
 
     // Unsupported explicit options fail loudly instead of silently ignoring.
-    for options in ["ph:1", "cp:cmyk", "cp:unknown-profile"] {
+    for options in ["cp:unknown-profile"] {
         let req = sign(&config, &format!("/{options}/f:png/{src}"));
         let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
         assert_eq!(
@@ -1794,4 +1794,128 @@ async fn imgproxy_gcs_azure_and_swift_native_sources() {
     assert!(entries[0].contains("Bearer gcs-token"));
     assert!(entries[1].contains("SharedKey acct:"));
     assert!(entries[2].contains("swift-token"));
+}
+
+#[tokio::test]
+async fn imgproxy_cmyk_jpeg_profile_and_hdr_preserve_paths() {
+    use std::io::Cursor;
+    let config = base_config();
+
+    // ---- CMYK JPEG output with embedded CMYK ICC profile ----
+    let mut red = RgbaImage::new(8, 8);
+    for px in red.pixels_mut() {
+        *px = Rgba([220, 30, 40, 255]);
+    }
+    let mut red_png = Vec::new();
+    PngEncoder::new(&mut red_png)
+        .write_image(&red, 8, 8, ColorType::Rgba8.into())
+        .unwrap();
+    let red_src = data_source(&red_png, "image/png", "png");
+    let cmyk_req = sign(&config, &format!("/cp:cmyk/f:jpeg/{red_src}"));
+    let (st, hdrs, cmyk_body) = exec(&config, Method::GET, &cmyk_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "cmyk jpeg");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/jpeg")
+    );
+    let _icc = supacloud_image_core::icc::extract_icc_profile(&cmyk_body).expect("cmyk icc");
+    let info = supacloud_image_core::icc::inspect_icc_profile(&cmyk_body).expect("inspect cmyk");
+    assert_eq!(info.colorspace, "cmyk");
+    let decoded = decode_image(&cmyk_body, None, 0).expect("decode cmyk jpeg");
+    assert!(
+        decoded.rgba[0] > decoded.rgba[1] + 40,
+        "red should survive cmyk"
+    );
+    let cmyk_png_req = sign(&config, &format!("/cp:cmyk/f:png/{red_src}"));
+    let (st, _, _) = exec(&config, Method::GET, &cmyk_png_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // ---- 16-bit PNG HDR path preserves 16-bit output ----
+    let width = 4_u32;
+    let height = 4_u32;
+    let mut raw16 = Vec::with_capacity((width * height * 8) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let r: u16 = ((x * 7777 + y * 1234) % 65536) as u16;
+            let g: u16 = ((x * 2345 + y * 9999) % 65536) as u16;
+            let b: u16 = ((x * 5555 + y * 3333) % 65536) as u16;
+            raw16.extend_from_slice(&r.to_be_bytes());
+            raw16.extend_from_slice(&g.to_be_bytes());
+            raw16.extend_from_slice(&b.to_be_bytes());
+            raw16.extend_from_slice(&65535u16.to_be_bytes());
+        }
+    }
+    let mut png16 = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png16, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Sixteen);
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(&raw16).unwrap();
+    }
+    let src16 = data_source(&png16, "image/png", "png");
+    let hdr_req = sign(&config, &format!("/ph:1/rs:fit:2:2/f:png/{src16}"));
+    let (st, hdrs, hdr_out) = exec(&config, Method::GET, &hdr_req, HeaderMap::new()).await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "hdr png16: {}",
+        String::from_utf8_lossy(&hdr_out)
+    );
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let decoder = png::Decoder::new(Cursor::new(&hdr_out));
+    let reader = decoder.read_info().expect("png16 output info");
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+    assert_eq!(reader.info().width, 2);
+    assert_eq!(reader.info().height, 2);
+
+    // preserve_hdr with JPEG output fails explicitly.
+    let bad_hdr = sign(&config, &format!("/ph:1/f:jpeg/{src16}"));
+    let (st, _, _) = exec(&config, Method::GET, &bad_hdr, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // ---- AVIF HDR gain-map roundtrip keeps headroom ----
+    let base = heifer::Image::new(
+        width,
+        height,
+        8,
+        false,
+        vec![128u16; (width * height * 4) as usize],
+    );
+    let hdr = heifer::HdrImage::new(
+        width,
+        height,
+        4.0,
+        vec![0.5_f32, 0.25, 0.125]
+            .into_iter()
+            .cycle()
+            .take((width * height * 3) as usize)
+            .collect(),
+    );
+    let hdr_avif = heifer::encode_hdr(
+        &base,
+        &hdr,
+        &heifer::EncodeOptions::new()
+            .with_quality(70)
+            .with_codec(heifer::EncodeCodec::Av1),
+    )
+    .expect("encode hdr avif fixture");
+    let hdr_src = data_source(&hdr_avif, "image/avif", "avif");
+    let hdr_avif_req = sign(&config, &format!("/ph:1/f:avif/{hdr_src}"));
+    let (st, hdrs, hdr_avif_out) =
+        exec(&config, Method::GET, &hdr_avif_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "hdr avif");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/avif")
+    );
+    let decoded_hdr = heifer::decode_hdr(&hdr_avif_out).expect("decode hdr avif output");
+    assert!(
+        decoded_hdr.headroom > 1.5,
+        "headroom={}",
+        decoded_hdr.headroom
+    );
 }

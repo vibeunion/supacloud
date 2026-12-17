@@ -22,7 +22,7 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 - **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染；Pro 的链式 pipeline、安全选项开关、允许选项白名单与 ONNX 显式开关均按协议对齐。
 - **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj` 等保持文档化的近似实现；`thumb_hash` 已切换为标准 ThumbHash，`autoquality:dssim` 已切换为自研多尺度 Lab SSIM/DSSIM 实现（兼容 imgproxy autoquality 参数协议；评分公式、感知权重和质量搜索策略独立实现，不保证与 imgproxy Pro 或 dssim-core 数值及输出质量完全一致）。
 
-明确不做 100% 的项目：HDR 10-bit 保留、CMYK 输出 profile 转换（`cp:cmyk` 显式返回 422）。内部结果缓存（含 `bypass_cache`/`cache_tags`/ETag/Vary）、Prometheus 指标、S3/MinIO/GCS/Azure/Swift 原生源、IPTC/XMP 写回、HEIC 编码与 JXL（外部 `cjxl`，`IMGPROXY_JXL_ENCODER_PATH`）均已内置；live 差分测试与 Supabase 边界契约测试也已加入仓库。
+明确不做 100% 的项目：数字相机 RAW 输入。内部结果缓存（含 `bypass_cache`/`cache_tags`/ETag/Vary）、Prometheus 指标、S3/MinIO/GCS/Azure/Swift 原生源、IPTC/XMP 写回、HEIC 编码、JXL（外部 `cjxl`，`IMGPROXY_JXL_ENCODER_PATH`）、`cp:cmyk` CMYK JPEG 输出（内置 Apache-2.0 `CMYK-to-XYZ.icc`，仅 JPEG 输出）、`preserve_hdr`（16-bit PNG / AVIF/HEIC HDR 线性光管线，支持 resize/format/quality 与 PNG16/AVIF/HEIC/JXL 输出）均已内置；live 差分测试与 Supabase 边界契约测试也已加入仓库。
 
 ## URL 与签名
 
@@ -206,8 +206,8 @@ const signature = createHmac("sha256", key)
 | `png_options` | 是 | 是 | 是 | 支持 Adam7 `interlaced` 与量化调色板（含二者组合） |
 | `webp_options` | 是 | 是 | 是 | 支持 `lossy`/`near_lossless`/`lossless`、effort、色调自适应及 preset |
 | `avif_options` | 是 | 是 | 部分 | 支持 4:2:0 子采样 |
-| `strip_metadata` / `strip_color_profile` / `color_profile` | 是 | 是 | 是 | 支持 EXIF 剥离与保留（含自动旋转方向归一化）、`keep_copyright`、源 ICC 保留（`scp:0`）及 Display P3/AdobeRGB/BT.2020/sRGB ICC 回写；`cp:cmyk` 等不支持的 profile 显式返回 422 |
-| `preserve_hdr` | 是 | 是 | 否 | HDR 10-bit 保留未实现：`ph:1` 与 `IMGPROXY_PRESERVE_HDR=true` 显式报错，`ph:0` 接受 |
+| `strip_metadata` / `strip_color_profile` / `color_profile` | 是 | 是 | 是 | 支持 EXIF 剥离与保留（含自动旋转方向归一化）、`keep_copyright`、源 ICC 保留（`scp:0`）、Display P3/AdobeRGB/BT.2020/sRGB ICC 回写及 `cp:cmyk` CMYK JPEG 输出（内嵌 CMYK ICC，非 JPEG 输出显式返回 422）；未知 profile 显式返回 422 |
+| `preserve_hdr` | 是 | 是 | 部分 | `ph:1` / `IMGPROXY_PRESERVE_HDR=true` 启用线性光 HDR 管线：支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出、resize；复杂滤镜/裁剪/水印与不支持的输出格式显式返回 422 |
 | `enforce_thumbnail` | 是 | 是 | 是 | 从 JPEG EXIF IFD1 提取内嵌缩略图；无缩略图时回退主图 |
 | 输出 `dpi` | 是 | 是 | 是 | 写入 PNG `pHYs` 与 JPEG JFIF density；PDF 仍用于栅格化 DPI |
 
@@ -310,7 +310,7 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_AUTO_WEBP` / `IMGPROXY_ENFORCE_WEBP` | `false` | 按 `Accept` 自动选择/强制 WebP；兼容旧别名 `IMGPROXY_ENABLE_WEBP_DETECTION` |
 | `IMGPROXY_AUTO_AVIF` / `IMGPROXY_ENFORCE_AVIF` | `false` | 按 `Accept` 自动选择/强制 AVIF；兼容旧别名 `IMGPROXY_ENABLE_AVIF_DETECTION` |
 | `IMGPROXY_MAX_CHAINED_PIPELINES` | `0` | 最大 pipeline 数量；0 使用安全上限 16（硬上限 16） |
-| `IMGPROXY_PRESERVE_HDR` | `false` | 未实现 HDR 保留；设置为 `true` 时启动失败并明确报错 |
+| `IMGPROXY_PRESERVE_HDR` | `false` | 启用 `preserve_hdr` 线性光 HDR 处理管线 |
 | `IMGPROXY_QUALITY` | `80` | 默认质量 |
 | `IMGPROXY_FORMAT_QUALITY` | 空 | 例如 `jpeg=75,webp=80` |
 | `IMGPROXY_AUTOQUALITY_METHOD` | `none` | `none`/`size`/`dssim`/`ml`（`ml` 需显式 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 才回退 `dssim`） |
@@ -495,8 +495,8 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
 
 以下能力当前不提供或仅提供近似实现，需要保留 imgproxy Pro 或在外围补齐：
 
-- 数字相机 RAW 输入；HDR 10-bit 与 CMYK 输出 profile 仍未实现。
-- HDR 10-bit 保留（`preserve_hdr` 已显式拒绝）、IPTC/XMP 元数据回写、CMYK 输出 profile 转换（`cp:cmyk` 显式返回 422）。
+- 数字相机 RAW 输入；`preserve_hdr` 不支持复杂滤镜/裁剪/水印（显式 422）。
+- HDR 10-bit 保留当前支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出，几何/滤镜能力有限（复杂变换显式 422）；`cp:cmyk` 支持 JPEG 输出（内嵌 CMYK ICC，非 JPEG 显式 422）。
 - `autoquality:dssim` 使用自研多尺度 CIE L*a*b* SSIM/DSSIM 实现（公式 `1/SSIM - 1`，基于 Wang et al. 2004 论文的 clean-room 实现，不包含或派生自 AGPL `dssim`/`dssim-core` 代码；与上游实现及 imgproxy Pro 不保证数值等价）；`thumb_hash` 使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
 - ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用；仓库已覆盖小模型 ORT 端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
 
