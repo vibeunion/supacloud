@@ -53,7 +53,8 @@ SupaCloud 离线包仅面向 **Linux (`amd64` / `arm64`)** 构建，严格遵循
 ### 阶段一：首次离线安装的临时 Web 安装向导 (`./install.sh --ui`)
 
 ```bash
-tar --zstd -xf supacloud-offline-v0.159.0-linux-amd64.tar.zst
+mkdir -p supacloud-offline-v0.159.0-linux-amd64
+tar --zstd -xf supacloud-offline-v0.159.0-linux-amd64.tar.zst -C supacloud-offline-v0.159.0-linux-amd64
 cd supacloud-offline-v0.159.0-linux-amd64
 
 # 方式 A：启动一次性 Token 保护的临时 Web 可视化向导（默认内置安装 PG，也可在界面一键切换并测试已有数据库）
@@ -103,9 +104,35 @@ sc cleanup --keep 2                                      # 清理旧版本目录
 - **Class B（前向兼容控制面/元数据迁移）**：涵盖 `management-api`、`gotrue`、`edge-runtime`、PostgreSQL 同大版本小版本补丁。升级事务在获取宿主机升级互斥锁后，强制先生成并校验 `pg_dump` 备份（自动兼容内置库或 `SUPACLOUD_DATABASE_URL` 外部库，`pg_restore --list` 可读、SHA-256 回执），失败立即中止；随后加载 OCI 镜像、安装 systemd 单元、`daemon-reload`、重启服务并做 active 健康探针，失败自动恢复并重启旧版本。
 - **Class C（跨大版本数据库引擎升级，如 PG 18 -> PG 19）**：预检自动拦截原位覆盖，引导进入独立的 `pg_upgrade --link --check` 集群大版本升级证据流。
 
-## 6. GitHub Actions CI 三级构建策略 (`.github/workflows/offline-bundle-release.yml`)
+## 6. 官方完整包发布与下载
+
+每次 Management API 发版都会自动触发 `.github/workflows/offline-bundle-release.yml` 构建带签名的核心全量离线包，并发布 `offline-v<management-api-version>` 的 GitHub Release（例如 `offline-v0.160.0`）。每个 Release 包含双架构完整包、校验文件与信任公钥：
+
+- `supacloud-offline-v<version>-linux-amd64.tar.zst` 与 `supacloud-offline-v<version>-linux-arm64.tar.zst`
+- 对应的 `*.tar.zst.sha256` 校验文件
+- `SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem` 信任公钥
+
+发布下载页：https://github.com/vibeunion/supacloud/releases
+
+```bash
+VERSION=0.160.0
+BASE="https://github.com/vibeunion/supacloud/releases/download/offline-v${VERSION}"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
+curl -fLO "${BASE}/SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem"
+sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
+export SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$(cat SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem)"
+mkdir -p "supacloud-offline-v${VERSION}-linux-amd64"
+tar --zstd -xf "supacloud-offline-v${VERSION}-linux-amd64.tar.zst" -C "supacloud-offline-v${VERSION}-linux-amd64"
+cd "supacloud-offline-v${VERSION}-linux-amd64"
+./install.sh --non-interactive
+```
+
+离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 内置的默认信任公钥与此发布密钥一致，因此通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。维护者也可通过 `workflow_dispatch` 传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 手工构建并发布定制的 core、addon 或 patch 包。
+
+## 7. GitHub Actions CI 三级构建策略 (`.github/workflows/offline-bundle-release.yml`)
 
 1. **PR 门禁级 (`pull_request`)**：不打数 GB 重包，35 秒内完成契约测试、Ed25519 验签测试、`supacloudctl.sh` 语法与双数据库模式校验及使用临时测试密钥的 `--synthetic-smoke` 双架构打包冒烟；正式发布禁止 `--synthetic-smoke`。
-2. **正式发版级 (`release` / `offline-v*` Tag)**：使用 GitHub 原生双架构 Runner（`ubuntu-24.04` 构建 `linux-amd64`，`ubuntu-24.04-arm` 原生构建 `linux-arm64`，零 QEMU 模拟开销），完整构建全部声明核心组件并拒绝缺失产物；强制注入 `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`（从私钥推导并校验公钥，不再自动生成临时密钥），完成 Ed25519 离线签名、SLSA 构建溯源证明（Sigstore Attestation），并自动挂载到 GitHub Release。
+2. **正式发版级（Management API 发版自动触发、`offline-v*` Tag 或 `release`）**：使用 GitHub 原生双架构 Runner（`ubuntu-24.04` 构建 `linux-amd64`，`ubuntu-24.04-arm` 原生构建 `linux-arm64`，零 QEMU 模拟开销），完整构建全部声明核心组件并拒绝缺失产物；强制注入 `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`（从私钥推导并校验公钥，不再自动生成临时密钥），完成 Ed25519 离线签名、SLSA 构建溯源证明（Sigstore Attestation），并自动挂载到 GitHub Release。
 3. **按需定制级 (`workflow_dispatch`)**：支持随时手动指定 `core`、`addon` 或 `patch` 构建政企 POC 定制包或几十 MB 的单组件紧急热补丁包；未提供真实组件产物时 fail closed，不再生成桩文件。
 4. **ARM64 64KB Page 说明**：未显式传入 `--arm64-64k-page-verified` 的构建默认将 `supports_arm64_64k_page` 标为 `false`，64KB 内核页宿主预检会阻断该包；仅在对真实 64KB 环境完成二进制验证后才可开启该标记。
