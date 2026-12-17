@@ -316,6 +316,7 @@ function hashStr(str: string): string {
 type CaddyServer = {
     listen: string[];
     tls_connection_policies?: Array<Record<string, unknown>>;
+    errors?: { routes: CaddyRoute[] };
     routes: CaddyRoute[];
 };
 
