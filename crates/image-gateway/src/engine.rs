@@ -445,7 +445,7 @@ pub fn decode_image(
     validate_dimensions(w, h, max_source_pixels)?;
 
     let source_color = dyn_img.color();
-    let bands = source_color.channel_count() as u8;
+    let bands = source_color.channel_count();
     let has_alpha = source_color.has_alpha();
     let sample_format = match source_color {
         ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16 => "ushort",
@@ -1092,9 +1092,9 @@ fn run_onnx_detections(
     #[cfg(not(feature = "onnx"))]
     {
         let _ = (img, model_path);
-        return Err(GatewayError::unprocessable(
+        Err(GatewayError::unprocessable(
             "object detection requires ONNX build (supacloud-image-onnx)",
-        ));
+        ))
     }
     #[cfg(feature = "onnx")]
     {
