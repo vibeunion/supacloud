@@ -48,6 +48,10 @@ function makeMockBlobServer() {
     let activeReleaseId: string | null = null;
     let activeActivationId: string | null = null;
     const putCalls: Array<{ sha256: string; size: number; maxChunkBytes: number }> = [];
+    const postRequestOptions: Array<{
+        path: string;
+        options?: { maxJsonBytes?: number; timeoutMs?: number; responseTimeoutMs?: number };
+    }> = [];
     let postBinaryCalls = 0;
     let failNextBlobPutStatus: number | null = null;
     let planUnsupportedStatus: number | null = null;
@@ -85,7 +89,12 @@ function makeMockBlobServer() {
             }
             return { ok: false, status: 404, data: { error: "Not found" } as T };
         },
-        async post<T = unknown>(path: string, body?: unknown) {
+        async post<T = unknown>(
+            path: string,
+            body?: unknown,
+            options?: { maxJsonBytes?: number; timeoutMs?: number; responseTimeoutMs?: number },
+        ) {
+            postRequestOptions.push({ path, options });
             if (path.includes("/releases/plan") || path.includes("/web-release/plan")) {
                 if (planUnsupportedStatus !== null) {
                     return {
@@ -327,6 +336,7 @@ function makeMockBlobServer() {
         http,
         storedBlobs,
         putCalls,
+        postRequestOptions,
         getPostBinaryCalls: () => postBinaryCalls,
         getActiveReleaseId: () => activeReleaseId,
         injectNextBlobPutFailure: (status: number) => {
@@ -424,6 +434,29 @@ describe("Slice 3 content-addressed frontend blob upload", () => {
             },
         ]);
         expect(server.getActiveReleaseId()).not.toBe(v1ActiveId);
+    });
+
+    test("grants blob plan and assemble requests the upload transport timeout", async () => {
+        const dir = await makeSiteDir();
+        await writeFile(join(dir, "index.html"), "<!doctype html><h1>timeout</h1>");
+        await writeFile(join(dir, "assets", "app.js"), "export const timeout = true;");
+
+        const server = makeMockBlobServer();
+        const manifest = await collectFrontendManifest(dir);
+        const published = await publishFrontendRelease(
+            server.http,
+            PROJECT_REF,
+            DEPLOYMENT_ID,
+            { manifest, createArchive: () => createFrontendArchive(dir) },
+            manifest.treeSha256,
+        );
+        expect(published.isError).toBeUndefined();
+
+        const plan = server.postRequestOptions.find(({ path }) => path.endsWith("/releases/plan"));
+        const assemble = server.postRequestOptions.find(({ path }) => path.endsWith("/releases/assemble"));
+        expect(plan?.options?.timeoutMs).toBe(10 * 60 * 1000);
+        expect(assemble?.options?.timeoutMs).toBe(10 * 60 * 1000);
+        expect(assemble?.options?.responseTimeoutMs).toBe(10 * 60 * 1000);
     });
 
     test("resumes an interrupted multi-blob upload without re-sending completed blobs", async () => {

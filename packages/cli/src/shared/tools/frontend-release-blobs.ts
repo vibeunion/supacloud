@@ -26,7 +26,7 @@ export interface FrontendBlobCapableHttp {
     post<T = unknown>(
         path: string,
         body?: unknown,
-        options?: { maxJsonBytes?: number; responseTimeoutMs?: number },
+        options?: { maxJsonBytes?: number; timeoutMs?: number; responseTimeoutMs?: number },
     ): Promise<HttpResult<T>>;
     putBinary?<T = unknown>(
         path: string,
@@ -421,7 +421,11 @@ export async function tryStageFrontendReleaseViaBlobs(input: {
     const planRes = await input.http.post(
         input.endpoints.planPath,
         { files: validatedFiles },
-        { maxJsonBytes: RESPONSE_MAX_BYTES, responseTimeoutMs: MUTATION_RESPONSE_TIMEOUT_MS },
+        {
+            maxJsonBytes: RESPONSE_MAX_BYTES,
+            timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
+            responseTimeoutMs: MUTATION_RESPONSE_TIMEOUT_MS,
+        },
     );
     if (!planRes.ok) {
         if (isCapabilityUnsupportedStatus(planRes.status, planRes.transportError)) {
@@ -477,7 +481,11 @@ export async function tryStageFrontendReleaseViaBlobs(input: {
     const assembleRes = await input.http.post(
         input.endpoints.assemblePath,
         { files: validatedFiles },
-        { maxJsonBytes: RESPONSE_MAX_BYTES, responseTimeoutMs: UPLOAD_REQUEST_TIMEOUT_MS },
+        {
+            maxJsonBytes: RESPONSE_MAX_BYTES,
+            timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
+            responseTimeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
+        },
     );
     if (!assembleRes.ok || (assembleRes.status !== 200 && assembleRes.status !== 201)) {
         return { kind: "failed", status: assembleRes.status, transportError: assembleRes.transportError === true };

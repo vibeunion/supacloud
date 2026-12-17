@@ -356,6 +356,11 @@ export class FrontendReleaseBlobStore {
     const releaseIds = await this.storage.retainedReleaseIds(projectRef, deploymentId);
     for (const releaseId of releaseIds) {
       if (active?.release_id === releaseId) continue;
+      const metadata = await this.storage.releaseRecordMetadata(projectRef, deploymentId, releaseId);
+      if (metadata.tree_sha256 !== treeSha256) continue;
+      // 元数据匹配后再做完整归档/构建树校验，避免逐个历史 release 重算摘要。
+      // 未命中的历史 release 由 inventory/GC/rollback 的完整校验负责，
+      // 不能让无关历史损坏阻塞新版本 plan/assemble。
       const record = await this.storage.releaseRecord(projectRef, deploymentId, releaseId);
       if (record.tree_sha256 === treeSha256) return record;
     }

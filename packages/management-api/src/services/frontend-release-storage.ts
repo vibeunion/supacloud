@@ -858,7 +858,7 @@ export class FrontendReleaseStorage implements FrontendReleaseStoragePort {
     await state.stagingDirBinding.handle.sync();
   }
 
-  async releaseRecord(
+  private async releaseMetadata(
     projectRef: string,
     deploymentId: string,
     releaseId: string,
@@ -885,6 +885,29 @@ export class FrontendReleaseStorage implements FrontendReleaseStoragePort {
         "Frontend release identity does not match its storage path",
       );
     }
+    return metadata;
+  }
+
+  /**
+   * 仅校验 release 目录绑定与 release.json 元数据，不重算归档/构建树摘要。
+   * 仅用于按 tree_sha256 定位候选 release；命中后必须再调用 releaseRecord 做完整完整性校验，
+   * 避免历史 release 较多时把每次 blob 协商都变成全量存储校验。
+   */
+  async releaseRecordMetadata(
+    projectRef: string,
+    deploymentId: string,
+    releaseId: string,
+  ): Promise<FrontendReleaseRecord> {
+    return this.releaseMetadata(projectRef, deploymentId, releaseId);
+  }
+
+  async releaseRecord(
+    projectRef: string,
+    deploymentId: string,
+    releaseId: string,
+  ): Promise<FrontendReleaseRecord> {
+    const metadata = await this.releaseMetadata(projectRef, deploymentId, releaseId);
+    const releaseDir = this.releaseDir(projectRef, deploymentId, releaseId);
     const archive = await openVerifiedFile(join(releaseDir, FRONTEND_ARCHIVE_FILENAME), metadata.size_bytes);
     let verified: VerifiedFrontendArchive;
     try {

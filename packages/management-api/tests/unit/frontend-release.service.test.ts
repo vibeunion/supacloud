@@ -1112,6 +1112,67 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     });
   });
 
+  test("blob planning scans release metadata and fully verifies only the active or matched release", async () => {
+    const prepared = await fixture("<!doctype html><title>first</title>");
+    const first = await createFixtureRelease(prepared.service, prepared);
+    const secondArchive = await createFrontendTarZstd(new Map([[
+      "index.html",
+      new TextEncoder().encode("<!doctype html><title>second</title>"),
+    ]]));
+    const secondSha = createHash("sha256").update(secondArchive).digest("hex");
+    const second = await prepared.service.createRelease(
+      PROJECT_REF,
+      DEPLOYMENT_ID,
+      await stagedArchive(prepared.service, secondArchive, secondSha),
+    );
+    expect(second.release_id).not.toBe(first.release_id);
+    await prepared.service.activateRelease(activation(prepared, { releaseId: second.release_id }));
+
+    const firstBuildFile = join(
+      prepared.root,
+      PROJECT_REF,
+      DEPLOYMENT_ID,
+      "releases",
+      first.release_id,
+      "build",
+      "index.html",
+    );
+    await chmod(firstBuildFile, 0o644);
+    await writeFile(firstBuildFile, "attacker-controlled");
+
+    const thirdBytes = new TextEncoder().encode("<!doctype html><title>third</title>");
+    const thirdManifest = [{
+      path: "index.html",
+      sha256: createHash("sha256").update(thirdBytes).digest("hex"),
+      size: thirdBytes.byteLength,
+    }];
+    const planned = await prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, thirdManifest);
+    expect(planned.existing_release_id).toBeNull();
+    expect(planned.missing_blobs).toEqual([{
+      sha256: thirdManifest[0]!.sha256,
+      size: thirdBytes.byteLength,
+    }]);
+    // 历史损坏仍必须由需要完整校验的读取和 GC 路径 fail closed。
+    await expect(prepared.service.listReleases(PROJECT_REF, DEPLOYMENT_ID))
+      .rejects.toMatchObject({ code: "FRONTEND_RELEASE_STORAGE_INVALID", statusCode: 500 });
+    await expect(prepared.service.gcUnreferencedBlobs(PROJECT_REF, DEPLOYMENT_ID))
+      .rejects.toMatchObject({ code: "FRONTEND_RELEASE_STORAGE_INVALID", statusCode: 500 });
+
+    const activeBuildFile = join(
+      prepared.root,
+      PROJECT_REF,
+      DEPLOYMENT_ID,
+      "releases",
+      second.release_id,
+      "build",
+      "index.html",
+    );
+    await chmod(activeBuildFile, 0o644);
+    await writeFile(activeBuildFile, "attacker-controlled");
+    await expect(prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, thirdManifest))
+      .rejects.toMatchObject({ code: "FRONTEND_RELEASE_STORAGE_INVALID", statusCode: 500 });
+  });
+
 });
 
 test("rejects invalid Slice 3 manifests before touching platform storage", async () => {
