@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.69.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.68.0...web-console-v0.69.0) (2026-12-17)
+
+
+### Features
+
+* **offline:** ship self-extracting .run bundles with embedded static unxz ([#3199](https://github.com/vibeunion/supacloud/issues/3199)) ([8fa8821](https://github.com/vibeunion/supacloud/commit/8fa88218e539b36c605bdd54bea9adca386850af))
+
 ## [0.68.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.67.0...web-console-v0.68.0) (2026-12-17)
 
 

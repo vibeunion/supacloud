@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.162.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.161.0...management-api-v0.162.0) (2026-12-17)
+
+
+### Features
+
+* **offline:** ship self-extracting .run bundles with embedded static unxz ([#3199](https://github.com/vibeunion/supacloud/issues/3199)) ([8fa8821](https://github.com/vibeunion/supacloud/commit/8fa88218e539b36c605bdd54bea9adca386850af))
+
+
+### Bug Fixes
+
+* **postrust,gateway:** preserve allocator tuning and return structured upstream errors ([#3195](https://github.com/vibeunion/supacloud/issues/3195)) ([8b1a3f8](https://github.com/vibeunion/supacloud/commit/8b1a3f85246269e0da21e7ee3398a9f854d877ad))
+
 ## [0.161.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.160.0...management-api-v0.161.0) (2026-12-17)
 
 
