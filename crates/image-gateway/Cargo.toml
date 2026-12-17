@@ -49,6 +49,7 @@ jxl-oxide = "0.12"
 resvg = "0.51"
 kamadak-exif = "0.6"
 exoquant = "0.2"
+thumbhash = "0.1"
 png = "0.17"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 tempfile = "3"

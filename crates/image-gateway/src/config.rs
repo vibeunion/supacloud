@@ -72,6 +72,10 @@ pub struct ImgproxyConfig {
     pub object_detection_net_size: u32,
     pub object_detection_nms_threshold: f32,
     pub object_detection_swap_rb: bool,
+    pub object_detection_normalization: String,
+    pub object_detection_layout: String,
+    pub object_detection_letterbox: bool,
+    pub object_detection_output_schema: String,
     pub object_detection_fallback_to_smart_crop: bool,
     pub object_detection_classes_path: String,
     pub object_class_names: Vec<String>,
@@ -80,6 +84,7 @@ pub struct ImgproxyConfig {
     pub classification_threshold: f32,
     pub classification_normalization: String,
     pub classification_layout: String,
+    pub classification_output_type: String,
     pub classification_classes_path: String,
     pub classification_class_names: Vec<String>,
     pub watermark_path: String,
@@ -94,6 +99,7 @@ pub struct ImgproxyConfig {
     pub autoquality_min: f64,
     pub autoquality_max: f64,
     pub autoquality_allowed_error: f64,
+    pub autoquality_ml_fallback: bool,
     pub max_chained_pipelines: usize,
     pub video_thumbnail_second: f64,
     pub video_thumbnail_keyframes: bool,
@@ -144,7 +150,7 @@ impl Default for ImgproxyConfig {
             object_detection_model_path: String::new(),
             classification_model_path: String::new(),
             onnx_threads: 1,
-            object_detection_confidence: 0.25,
+            object_detection_confidence: 0.2,
             keep_c2pa: false,
             watermark_font_path: None,
             allow_security_options: false,
@@ -162,6 +168,10 @@ impl Default for ImgproxyConfig {
             object_detection_net_size: 416,
             object_detection_nms_threshold: 0.4,
             object_detection_swap_rb: false,
+            object_detection_normalization: "half".to_string(),
+            object_detection_layout: "nchw".to_string(),
+            object_detection_letterbox: false,
+            object_detection_output_schema: "auto".to_string(),
             object_detection_fallback_to_smart_crop: true,
             object_detection_classes_path: String::new(),
             object_class_names: Vec::new(),
@@ -170,6 +180,7 @@ impl Default for ImgproxyConfig {
             classification_threshold: 0.5,
             classification_normalization: "none".to_string(),
             classification_layout: "nhwc".to_string(),
+            classification_output_type: "auto".to_string(),
             classification_classes_path: String::new(),
             classification_class_names: Vec::new(),
             watermark_path: String::new(),
@@ -184,6 +195,7 @@ impl Default for ImgproxyConfig {
             autoquality_min: 70.0,
             autoquality_max: 80.0,
             autoquality_allowed_error: 0.002,
+            autoquality_ml_fallback: false,
             max_chained_pipelines: 0,
             video_thumbnail_second: 0.0,
             video_thumbnail_keyframes: false,
@@ -621,6 +633,19 @@ impl ImgproxyConfig {
             ) as f32)
                 .clamp(0.01, 1.0),
             object_detection_swap_rb: bool_env("IMGPROXY_OBJECT_DETECTION_SWAP_RB", false),
+            object_detection_normalization: env_str(
+                "IMGPROXY_OBJECT_DETECTION_NORMALIZATION",
+                "half",
+            )
+            .to_ascii_lowercase(),
+            object_detection_layout: env_str("IMGPROXY_OBJECT_DETECTION_LAYOUT", "nchw")
+                .to_ascii_lowercase(),
+            object_detection_letterbox: bool_env("IMGPROXY_OBJECT_DETECTION_LETTERBOX", false),
+            object_detection_output_schema: env_str(
+                "IMGPROXY_OBJECT_DETECTION_OUTPUT_SCHEMA",
+                "auto",
+            )
+            .to_ascii_lowercase(),
             object_detection_fallback_to_smart_crop: bool_env(
                 "IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP",
                 true,
@@ -635,6 +660,8 @@ impl ImgproxyConfig {
             classification_normalization: env_str("IMGPROXY_CLASSIFICATION_NORMALIZATION", "none")
                 .to_ascii_lowercase(),
             classification_layout: env_str("IMGPROXY_CLASSIFICATION_LAYOUT", "nhwc")
+                .to_ascii_lowercase(),
+            classification_output_type: env_str("IMGPROXY_CLASSIFICATION_OUTPUT_TYPE", "auto")
                 .to_ascii_lowercase(),
             classification_classes_path,
             classification_class_names,
@@ -652,6 +679,7 @@ impl ImgproxyConfig {
             autoquality_max: float_env("IMGPROXY_AUTOQUALITY_MAX", 80.0).clamp(1.0, 100.0),
             autoquality_allowed_error: float_env("IMGPROXY_AUTOQUALITY_ALLOWED_ERROR", 0.002)
                 .max(0.0),
+            autoquality_ml_fallback: bool_env("IMGPROXY_AUTOQUALITY_ML_FALLBACK", false),
             max_chained_pipelines: int_env("IMGPROXY_MAX_CHAINED_PIPELINES", 0).max(0) as usize,
             video_thumbnail_second: float_env("IMGPROXY_VIDEO_THUMBNAIL_SECOND", 0.0).max(0.0),
             video_thumbnail_keyframes: bool_env("IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES", false),
@@ -660,6 +688,11 @@ impl ImgproxyConfig {
             return Err(ImgproxyConfigError(
                 "IMGPROXY_PRESERVE_HDR is not supported: HDR 10-bit preservation is unavailable"
                     .to_string(),
+            ));
+        }
+        if config.autoquality_method == "ml" && !config.autoquality_ml_fallback {
+            return Err(ImgproxyConfigError(
+                "IMGPROXY_AUTOQUALITY_METHOD=ml requires a configured ML model; set IMGPROXY_AUTOQUALITY_ML_FALLBACK=true to opt into the DSSIM fallback".to_string(),
             ));
         }
         if !matches!(
@@ -678,6 +711,39 @@ impl ImgproxyConfig {
             return Err(ImgproxyConfigError(format!(
                 "Unsupported IMGPROXY_OBJECT_DETECTION_NET_TYPE: {}",
                 config.object_detection_net_type
+            )));
+        }
+        if !matches!(
+            config.object_detection_normalization.as_str(),
+            "none" | "half" | "full" | "imagenet"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_OBJECT_DETECTION_NORMALIZATION: {}",
+                config.object_detection_normalization
+            )));
+        }
+        if !matches!(config.object_detection_layout.as_str(), "nhwc" | "nchw") {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_OBJECT_DETECTION_LAYOUT: {}",
+                config.object_detection_layout
+            )));
+        }
+        if !matches!(
+            config.object_detection_output_schema.as_str(),
+            "auto" | "flat" | "matrix" | "yolox-raw"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_OBJECT_DETECTION_OUTPUT_SCHEMA: {}",
+                config.object_detection_output_schema
+            )));
+        }
+        if !matches!(
+            config.classification_output_type.as_str(),
+            "auto" | "logits" | "probabilities" | "pairs"
+        ) {
+            return Err(ImgproxyConfigError(format!(
+                "Unsupported IMGPROXY_CLASSIFICATION_OUTPUT_TYPE: {}",
+                config.classification_output_type
             )));
         }
         if !matches!(
@@ -740,6 +806,17 @@ mod tests {
             "ffprobe"
         );
     }
+    #[test]
+    fn default_onnx_preprocess_and_confidence_match_env_defaults() {
+        let default = ImgproxyConfig::default();
+        assert_eq!(default.object_detection_confidence, 0.2);
+        assert_eq!(default.object_detection_normalization, "half");
+        assert_eq!(default.object_detection_layout, "nchw");
+        assert!(!default.object_detection_letterbox);
+        assert_eq!(default.object_detection_output_schema, "auto");
+        assert_eq!(default.classification_output_type, "auto");
+    }
+
     #[test]
     fn onnx_requires_explicit_enable_even_with_model_paths() {
         let keys = [

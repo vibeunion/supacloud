@@ -1019,7 +1019,12 @@ async fn imgproxy_info_extended_fields_pages_and_crop() {
     assert!(info["average"]["R"].is_number());
     assert!(info["palette"].as_array().is_some_and(|p| !p.is_empty()));
     let thumb = info["thumb_hash"].as_str().expect("thumb_hash");
-    assert_eq!(thumb.len(), 50);
+    assert!(
+        (42..=50).contains(&thumb.len()) && thumb.len().is_multiple_of(2),
+        "unexpected standard ThumbHash hex length: {} ({thumb})",
+        thumb.len()
+    );
+    assert!(thumb.chars().all(|ch| ch.is_ascii_hexdigit()));
     assert!(thumb.bytes().all(|b| b.is_ascii_hexdigit()));
     let phash = info["perceptual_hash"].as_str().expect("perceptual_hash");
     assert_eq!(phash.len(), 16);
@@ -1317,12 +1322,22 @@ async fn imgproxy_quality_zero_dpi_autoquality_watermark_config_and_explicit_gap
         .windows(5)
         .any(|w| w == [0x01, 0x01, 0x2c, 0x01, 0x2c]));
 
-    // Autoquality dssim and ml fallback both succeed.
-    for method in ["dssim", "ml"] {
-        let aq_req = sign(&config, &format!("/aq:{method}:0.5:10:90:0.1/f:jpeg/{src}"));
-        let (st, _, _) = exec(&config, Method::GET, &aq_req, HeaderMap::new()).await;
-        assert_eq!(st, StatusCode::OK, "autoquality {method}");
-    }
+    // Autoquality dssim succeeds; ml requires an explicit fallback opt-in.
+    let aq_req = sign(&config, &format!("/aq:dssim:0.5:10:90:0.1/f:jpeg/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &aq_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "autoquality dssim");
+    let ml_req = sign(&config, &format!("/aq:ml:0.5:10:90:0.1/f:jpeg/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &ml_req, HeaderMap::new()).await;
+    assert_eq!(
+        st,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "autoquality ml without fallback"
+    );
+    let mut ml_config = base_config();
+    ml_config.autoquality_ml_fallback = true;
+    let ml_req = sign(&ml_config, &format!("/aq:ml:0.5:10:90:0.1/f:jpeg/{src}"));
+    let (st, _, _) = exec(&ml_config, Method::GET, &ml_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "autoquality ml with fallback opt-in");
     let bad_aq = sign(&config, &format!("/aq:unknown/f:jpeg/{src}"));
     let (st, _, _) = exec(&config, Method::GET, &bad_aq, HeaderMap::new()).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
