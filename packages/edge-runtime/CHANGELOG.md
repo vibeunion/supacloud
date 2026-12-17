@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.45.1...edge-runtime-v0.45.2) (2026-12-17)
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.45.1](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.45.0...edge-runtime-v0.45.1) (2026-12-14)
 
 

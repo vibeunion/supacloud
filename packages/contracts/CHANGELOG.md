@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.2](https://github.com/vibeunion/supacloud/compare/contracts-v0.17.1...contracts-v0.17.2) (2026-12-17)
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.17.1](https://github.com/vibeunion/supacloud/compare/contracts-v0.17.0...contracts-v0.17.1) (2026-12-09)
 
 

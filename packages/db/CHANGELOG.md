@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.36.0](https://github.com/vibeunion/supacloud/compare/db-v0.35.0...db-v0.36.0) (2026-12-17)
+
+
+### Features
+
+* **authz:** add ReBAC v1.1 lifecycle triggers, group expansion, parent-domain RLS, and delegated access approval ([#3183](https://github.com/vibeunion/supacloud/issues/3183)) ([4ee511a](https://github.com/vibeunion/supacloud/commit/4ee511a96693cc1c40dcac9942e32dec3ac553b2))
+* **authz:** add ReBAC v1.2 batch check, reverse subject lookup, direct TTL grants, and static invariant analysis ([#3186](https://github.com/vibeunion/supacloud/issues/3186)) ([e54a66b](https://github.com/vibeunion/supacloud/commit/e54a66b524710419995ce0308198b52fa59449a8))
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.35.0](https://github.com/vibeunion/supacloud/compare/db-v0.34.0...db-v0.35.0) (2026-12-16)
 
 

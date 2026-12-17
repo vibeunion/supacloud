@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.80.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.79.0...compiler-v0.80.0) (2026-12-17)
+
+
+### Features
+
+* publish approval/worker packages and harden edge/deploy workflows ([#3187](https://github.com/vibeunion/supacloud/issues/3187)) ([168f5d0](https://github.com/vibeunion/supacloud/commit/168f5d0f5e5759da21aa050300a2c3258db1ee5e))
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.79.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.78.1...compiler-v0.79.0) (2026-12-16)
 
 

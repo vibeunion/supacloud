@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.4](https://github.com/vibeunion/supacloud/compare/function-adapter-v0.11.3...function-adapter-v0.11.4) (2026-12-17)
+
+
+### Miscellaneous Chores
+
+* remove FA project naming ([#3179](https://github.com/vibeunion/supacloud/issues/3179)) ([41c553c](https://github.com/vibeunion/supacloud/commit/41c553c21e66e04a8bfb703a96b72458fe294f61))
+
 ## [0.11.3](https://github.com/vibeunion/supacloud/compare/function-adapter-v0.11.2...function-adapter-v0.11.3) (2026-12-11)
 
 
