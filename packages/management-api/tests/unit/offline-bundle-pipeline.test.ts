@@ -30,7 +30,7 @@ describe("offline bundle upload, preflight, apply, and rollback pipeline", () =>
     }
   });
 
-  test("feeds a signed core bundle into offline preflight, atomic apply, and rollback", async () => {
+  test("feeds a signed xz core bundle into offline preflight, atomic apply, and rollback", async () => {
     const keys = generateOfflineBundleSigningKeyPair();
     const outDir = path.join(tmpDir, "dist");
     const coreBundle = await buildOfflineBundle({
@@ -38,7 +38,7 @@ describe("offline bundle upload, preflight, apply, and rollback pipeline", () =>
       releaseVersion: "0.159.0",
       architecture: "amd64",
       outputDir: outDir,
-      compression: "gzip",
+      compression: "xz",
       syntheticSmoke: true,
       signingPrivateKeyPem: keys.privateKeyPem,
       signingPublicKeyPem: keys.publicKeyPem,
@@ -83,6 +83,7 @@ describe("offline bundle upload, preflight, apply, and rollback pipeline", () =>
         }),
     };
 
+    expect(coreBundle.archiveFileName).toEndWith(".tar.xz");
     const rawBytes = new Uint8Array(await readFile(coreBundle.archivePath));
     const session = await initChunkedBundleUpload(
       {

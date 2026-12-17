@@ -560,7 +560,7 @@ export function createBootstrapSetupUiHandler(
         );
         const addonsDir = path.join(bundleRoot, "addons");
         const entries = await readdir(addonsDir).catch(() => []);
-        const detectedAddons = entries.filter((name) => name.endsWith(".tar.zst") || name.endsWith(".tar.gz"));
+        const detectedAddons = entries.filter((name) => name.endsWith(".tar.xz") || name.endsWith(".tar.zst") || name.endsWith(".tar.gz"));
         const fsInfo = await statfs(bundleRoot).catch(() => null);
         const freeDiskGb = fsInfo
           ? Number(((Number(fsInfo.bavail) * Number(fsInfo.bsize)) / 1024 / 1024 / 1024).toFixed(1))

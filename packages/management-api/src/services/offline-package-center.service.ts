@@ -49,7 +49,24 @@ export const DEFAULT_OFFLINE_ROOT = "/var/lib/supacloud/offline-center";
 export const DEFAULT_RELEASES_ROOT = "/opt/supacloud";
 export const DEFAULT_HOST_AGENT_SOCKET = "/run/supacloud/lifecycle.sock";
 
-const SAFE_ARCHIVE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{2,127}\.tar\.(?:zst|gz)$/;
+const SAFE_ARCHIVE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]{2,127}\.tar\.(?:xz|zst|gz)$/;
+
+function archiveCompressionFlag(archivePath: string): string | null {
+  if (archivePath.endsWith(".tar.zst")) return "--zstd";
+  if (archivePath.endsWith(".tar.xz")) return "--xz";
+  return null;
+}
+
+function archiveListFlags(archivePath: string, verb: "-tf" | "-tvf"): string[] {
+  const compression = archiveCompressionFlag(archivePath);
+  return compression ? [compression, verb, archivePath] : [verb === "-tf" ? "-tzf" : "-tvzf", archivePath];
+}
+
+function archiveExtractToStdoutFlags(archivePath: string, member: string): string[] {
+  const compression = archiveCompressionFlag(archivePath);
+  return compression ? [compression, "-xOf", archivePath, member] : ["-xOzf", archivePath, member];
+}
+
 const SAFE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -826,7 +843,7 @@ export async function initChunkedBundleUpload(
 ): Promise<ChunkedUploadSession> {
   if (!SAFE_ARCHIVE_NAME.test(input.fileName)) {
     throw new SystemOpsValidationError(
-      "fileName must match <name>.tar.zst or <name>.tar.gz without path separators",
+      "fileName must match <name>.tar.xz, <name>.tar.zst, or <name>.tar.gz without path separators",
       "INVALID_BUNDLE_FILENAME",
       400,
     );
@@ -911,8 +928,7 @@ async function extractTarTextMember(
   memberSuffix: string,
   runCommand: CommandRunner,
 ): Promise<string> {
-  const tarFlags = archivePath.endsWith(".tar.zst") ? ["--zstd", "-tf", archivePath] : ["-tzf", archivePath];
-  const listRes = await runCommand(["tar", ...tarFlags], 30_000);
+  const listRes = await runCommand(["tar", ...archiveListFlags(archivePath, "-tf")], 30_000);
   if (listRes.exitCode !== 0) {
     throw new SystemOpsValidationError(
       `Offline bundle archive is unreadable: ${redactLoggedSecrets(listRes.stderr.slice(-200))}`,
@@ -934,10 +950,7 @@ async function extractTarTextMember(
       400,
     );
   }
-  const extractFlags = archivePath.endsWith(".tar.zst")
-    ? ["--zstd", "-xOf", archivePath, matched]
-    : ["-xOzf", archivePath, matched];
-  const readRes = await runCommand(["tar", ...extractFlags], 30_000);
+  const readRes = await runCommand(["tar", ...archiveExtractToStdoutFlags(archivePath, matched)], 30_000);
   if (readRes.exitCode !== 0) {
     throw new SystemOpsValidationError(
       `Failed to read '${memberSuffix}' from offline bundle`,
@@ -953,8 +966,7 @@ async function verifyArchiveMemberDigests(
   manifest: OfflineBundleManifest,
   runCommand: CommandRunner,
 ): Promise<boolean> {
-  const tarListFlags = archivePath.endsWith(".tar.zst") ? ["--zstd", "-tf", archivePath] : ["-tzf", archivePath];
-  const listRes = await runCommand(["tar", ...tarListFlags], 30_000);
+  const listRes = await runCommand(["tar", ...archiveListFlags(archivePath, "-tf")], 30_000);
   if (listRes.exitCode !== 0) return false;
   const entries = listRes.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 
@@ -963,10 +975,7 @@ async function verifyArchiveMemberDigests(
       (entry) => entry === component.relative_path || entry.endsWith(`/${component.relative_path}`),
     );
     if (!matched) return false;
-    const extractFlags = archivePath.endsWith(".tar.zst")
-      ? ["--zstd", "-xOf", archivePath, matched]
-      : ["-xOzf", archivePath, matched];
-    const proc = Bun.spawn(["tar", ...extractFlags], { stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn(["tar", ...archiveExtractToStdoutFlags(archivePath, matched)], { stdout: "pipe", stderr: "pipe" });
     const hasher = createHash("sha256");
     let totalBytes = 0;
     for await (const chunk of proc.stdout) {
@@ -1023,8 +1032,7 @@ async function validateArchiveMembers(
   manifest: OfflineBundleManifest,
   runCommand: CommandRunner,
 ): Promise<void> {
-  const isZstd = archivePath.endsWith(".tar.zst");
-  const listRes = await runCommand(["tar", ...(isZstd ? ["--zstd", "-tf"] : ["-tzf"]), archivePath], 30_000);
+  const listRes = await runCommand(["tar", ...archiveListFlags(archivePath, "-tf")], 30_000);
   if (listRes.exitCode !== 0) {
     throw new SystemOpsValidationError(
       `Offline bundle archive is unreadable: ${redactLoggedSecrets(listRes.stderr.slice(-200))}`,
@@ -1041,7 +1049,7 @@ async function validateArchiveMembers(
     );
   }
   const verboseRes = await runCommand(
-    ["env", "LC_ALL=C", "tar", ...(isZstd ? ["--zstd", "-tvf"] : ["-tvzf"]), archivePath],
+    ["env", "LC_ALL=C", "tar", ...archiveListFlags(archivePath, "-tvf")],
     30_000,
   );
   if (verboseRes.exitCode !== 0) {
@@ -1463,8 +1471,9 @@ export async function applyStagedOfflineBundle(
       }
       await rm(targetReleaseDir, { recursive: true, force: true });
       await mkdir(targetReleaseDir, { recursive: true, mode: 0o755 });
-      const extractFlags = staged.archivePath.endsWith(".tar.zst")
-        ? ["--zstd", "--no-same-owner", "-xf", staged.archivePath, "-C", targetReleaseDir]
+      const compressionFlag = archiveCompressionFlag(staged.archivePath);
+      const extractFlags = compressionFlag
+        ? [compressionFlag, "--no-same-owner", "-xf", staged.archivePath, "-C", targetReleaseDir]
         : ["--no-same-owner", "-xzf", staged.archivePath, "-C", targetReleaseDir];
       const extractRes = await runCommand(["tar", ...extractFlags], 120_000);
       if (extractRes.exitCode !== 0) {

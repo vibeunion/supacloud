@@ -12,6 +12,10 @@ Third-party components, incorporated upstream code, and their copyright,
 license and attribution notices retain their original terms. This notice does
 not replace those terms or claim ownership of third-party work.
 
+Self-extracting offline bundles embed the XZ Utils xz/unxz command-line tool
+(version 5.8.4) under the BSD Zero Clause License (0BSD). Source, checksum,
+and license text are recorded in OFFLINE-UNXZ-NOTICE.txt.
+
 Previously released SupaCloud versions retain the permissions granted with
 those versions. See the historical license files and release notices where
 applicable.

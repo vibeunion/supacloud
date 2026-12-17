@@ -16,9 +16,9 @@ SupaCloud offline bundles target **Linux (`amd64` and `arm64`)** exclusively and
 
 ## 2. Layered `1 + N + Patch` Bundle Architecture
 
-1. **Core Full Bundle (`supacloud-offline-v<ver>-linux-<arch>.tar.zst`)**: Bundles all 12 core components (`postgres`, `postrust`, `gotrue`, `realtime-gateway`, `caddy`, `management-api`, `edge-runtime`, `pgredis-runtime`, `image-gateway`, `jit-gateway`, `victoria-logs`, `web-console`), `install.sh`, `bin/supacloudctl`, portable `systemd/*.service` templates (including `systemd/external/*.service` templates for external PostgreSQL), `SUPACLOUD-OFFLINE-BUNDLE.json`, `SUPACLOUD-OFFLINE-BUNDLE.sig` (Ed25519 signature), and `SHA256SUMS`.
-2. **Optional Hot-Plug Add-ons (`addon-*.tar.zst`, strictly optional)**: `addon-doc-media`, `addon-storage`, `addon-pipelines-realtime-elixir`, `addon-runtime-podman`, and `addon-pigsty-ha`. Drop into `addons/` before running `./install.sh` or install anytime later via `sc addon install` or Web Console `/platform/packages`.
-3. **Single-Component Hotfix Patches (`patch-<component>-v<ver>-linux-<arch>.tar.zst`)**: Lightweight delta archives (15–50 MB) for rapid air-gapped component hotfixes without transferring multi-gigabyte images.
+1. **Core Full Bundle (`supacloud-offline-v<ver>-linux-<arch>.run` and `.tar.xz`)**: Bundles all 12 core components (`postgres`, `postrust`, `gotrue`, `realtime-gateway`, `caddy`, `management-api`, `edge-runtime`, `pgredis-runtime`, `image-gateway`, `jit-gateway`, `victoria-logs`, `web-console`), `install.sh`, `bin/supacloudctl`, portable `systemd/*.service` templates (including `systemd/external/*.service` templates for external PostgreSQL), `SUPACLOUD-OFFLINE-BUNDLE.json`, `SUPACLOUD-OFFLINE-BUNDLE.sig` (Ed25519 signature), and `SHA256SUMS`. The official `.run` is a single-command self-extracting installer with an xz payload and an embedded static `unxz` helper (XZ Utils 5.8.4, 0BSD), so the target host does not need the `xz` package.
+2. **Optional Hot-Plug Add-ons (`addon-*.tar.xz` / `.tar.zst` / `.tar.gz`, strictly optional)**: `addon-doc-media`, `addon-storage`, `addon-pipelines-realtime-elixir`, `addon-runtime-podman`, and `addon-pigsty-ha`. Drop into `addons/` before running `./install.sh` or install anytime later via `sc addon install` or Web Console `/platform/packages`.
+3. **Single-Component Hotfix Patches (`patch-<component>-v<ver>-linux-<arch>.tar.xz` / `.tar.zst` / `.tar.gz`)**: Lightweight delta archives (15–50 MB) for rapid air-gapped component hotfixes without transferring multi-gigabyte images.
 
 ## 3. Dual Database Modes: Default Bundled PostgreSQL vs Existing External PostgreSQL
 
@@ -38,8 +38,10 @@ SupaCloud offline bundles target **Linux (`amd64` and `arm64`)** exclusively and
 
 Every Management API release automatically dispatches the signed core full-bundle build (`.github/workflows/offline-bundle-release.yml`) and publishes a GitHub Release tagged `offline-v<management-api-version>` (for example `offline-v0.160.0`). Each release contains dual-architecture complete bundles, their checksums, and the trusted public key:
 
-- `supacloud-offline-v<version>-linux-amd64.tar.zst` and `supacloud-offline-v<version>-linux-arm64.tar.zst`
-- matching `*.tar.zst.sha256` files
+- `supacloud-offline-v<version>-linux-amd64.run` and `supacloud-offline-v<version>-linux-arm64.run`
+- matching `*.run.sha256` sidecars and `*.run.json` build metadata (including the embedded `unxz` SHA-256)
+- `supacloud-offline-v<version>-linux-amd64.tar.xz` and `supacloud-offline-v<version>-linux-arm64.tar.xz` (plus `*.tar.xz.sha256` and `*.run.json`) for environments that prefer extracting an archive directly
+- `OFFLINE-UNXZ-NOTICE.txt`
 - `SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem`
 
 Release downloads: https://github.com/vibeunion/supacloud/releases
@@ -47,18 +49,23 @@ Release downloads: https://github.com/vibeunion/supacloud/releases
 ```bash
 VERSION=0.160.0
 BASE="https://github.com/vibeunion/supacloud/releases/download/offline-v${VERSION}"
-curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst"
-curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.run"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.run.sha256"
 curl -fLO "${BASE}/SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem"
-sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
+sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.run.sha256"
 export SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$(cat SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem)"
-mkdir -p "supacloud-offline-v${VERSION}-linux-amd64"
-tar --zstd -xf "supacloud-offline-v${VERSION}-linux-amd64.tar.zst" -C "supacloud-offline-v${VERSION}-linux-amd64"
-cd "supacloud-offline-v${VERSION}-linux-amd64"
-./install.sh --non-interactive
+chmod +x "supacloud-offline-v${VERSION}-linux-amd64.run"
+sudo "./supacloud-offline-v${VERSION}-linux-amd64.run" --non-interactive
+
+# Optional .tar.xz archive fallback (requires host xz):
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.xz"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.xz.sha256"
+sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.xz.sha256"
 ```
 
-The archive signature is produced from the repository secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`; `install.sh` and `supacloudctl` fail closed unless the manifest Ed25519 signature verifies against the trusted public key and every component matches `SHA256SUMS`. The default public key embedded in `@supacloud/delivery/offline-bundle` matches this release key, so Web Console uploads of official bundles verify without extra configuration. Keep the private key only in GitHub repository secrets. `workflow_dispatch` can also build and publish a custom core, addon, or patch bundle by supplying `bundle_kind`, `release_version`, and `upload_release_tag`.
+The `.run` installer only relies on POSIX `sh`, `tail`, `head`, `chmod`, `sha256sum`/`shasum`, and `tar`. To inspect or extract without installing, run `./supacloud-offline-v${VERSION}-linux-amd64.run --extract-only <dir>` (or `--extract-only` for the default bundle directory). The `.tar.xz` archive remains available for `tar -xJf` or `supacloudctl`; if a host lacks `xz`, prefer `.run`.
+
+The `.run` file is the stub, embedded `unxz`, and `.tar.xz` payload concatenated; its SHA-256 sidecar and metadata are generated by the build script and included in the SLSA attestation. The archive signature is produced from the repository secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`; `install.sh` and `supacloudctl` fail closed unless the manifest Ed25519 signature verifies against the trusted public key and every component matches `SHA256SUMS`. The default public key embedded in `@supacloud/delivery/offline-bundle` matches this release key, so Web Console uploads of official bundles verify without extra configuration. Keep the private key only in GitHub repository secrets. `workflow_dispatch` can also build and publish a custom core, addon, or patch bundle by supplying `bundle_kind`, `release_version`, and `upload_release_tag`.
 
 ## 6. Three-Tier GitHub Actions CI Strategy (`.github/workflows/offline-bundle-release.yml`)
 
