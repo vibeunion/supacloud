@@ -97,7 +97,10 @@ describe("current deployment only", () => {
             action: "release", ref: "test-ref", id: "orders", environment_id: "test",
             root: directory, format: "json",
         }]);
-        expect(api.requests).toEqual(["GET /v1/projects/test-ref/environments/test/deployments/protocol"]);
+        expect(api.requests).toEqual([
+            "GET /v1/projects/test-ref/environments/test/deployments/protocol",
+            "GET /v1/projects/test-ref/applications/orders/environments/test/runtime",
+        ]);
     });
 
     test("profile binding needs neither frontend configuration nor a local configuration revision", async () => {
@@ -274,6 +277,7 @@ describe("current deployment only", () => {
         expect(tool.calls[0]).not.toHaveProperty("web_release");
         expect(api.requests).toEqual([
             "GET /v1/projects/test-ref/environments/test/deployments/protocol",
+            "GET /v1/projects/test-ref/applications/orders/environments/test/runtime",
         ]);
         await expect(readFile(join(directory, "build-ran"))).rejects.toThrow();
     });
