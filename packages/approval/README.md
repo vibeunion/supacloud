@@ -13,9 +13,8 @@ The original entry point provides experimental, code-defined models built on XSt
 calculates **advisory state transitions** and compares them with normalized
 domain command outcomes. It does not execute approvals.
 
-The package is private until the API and a real consuming application's
-shadow results have been reviewed. No publishing or release automation is
-enabled.
+The package is published for evaluation, but the API and a real consuming
+application's shadow results have not yet been reviewed for production use.
 
 ## Ownership
 

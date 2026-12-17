@@ -26,6 +26,7 @@ export const PUBLISHED_PACKAGES = [
   'app',
   'app-svelte',
   'admin',
+  'approval',
   'cli',
   'commands',
   'compiler',
@@ -41,6 +42,7 @@ export const PUBLISHED_PACKAGES = [
   'supacloud-js',
   'supacloud-lite',
   'testing',
+  'worker',
 ];
 
 /** @param {string} directory */

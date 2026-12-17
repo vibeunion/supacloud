@@ -82,6 +82,24 @@ test('refuses YAML outside the supported subset instead of guessing', () => {
   );
 });
 
+test('publishes approval and worker runtimes through bootstrap publication', () => {
+  const approval = plan.steps.find((step) => step.packageDir === 'packages/approval');
+  const worker = plan.steps.find((step) => step.packageDir === 'packages/worker');
+  assert.ok(approval);
+  assert.ok(worker);
+  assert.equal(approval.gate, 'approval_released');
+  assert.equal(approval.auth, 'bootstrap-token');
+  assert.equal(worker.gate, 'worker_released');
+  assert.equal(worker.auth, 'bootstrap-token');
+  assert.deepEqual(worker.requires, ['publish_delivery']);
+  const outputs = readJobOutputs(workflow, 'release-please');
+  assert.match(outputs.approval_released, /packages\/approval--release_created/);
+  assert.match(outputs.worker_released, /packages\/worker--release_created/);
+  const delivery = plan.steps.findIndex((step) => step.name === 'Publish delivery contracts to NPM');
+  assert.ok(delivery < plan.steps.indexOf(approval));
+  assert.ok(delivery < plan.steps.indexOf(worker));
+});
+
 test('the workflow matches the declared publish plan', () => {
   assert.deepEqual(check(workflow), []);
 });

@@ -13,6 +13,22 @@
       "requires": []
     },
     {
+      "name": "Publish approval runtime to NPM",
+      "packageDir": "packages/approval",
+      "gate": "approval_released",
+      "auth": "bootstrap-token",
+      "provenance": true,
+      "requires": []
+    },
+    {
+      "name": "Publish worker runtime to NPM",
+      "packageDir": "packages/worker",
+      "gate": "worker_released",
+      "auth": "bootstrap-token",
+      "provenance": true,
+      "requires": ["publish_delivery"]
+    },
+    {
       "name": "Publish command contracts to NPM",
       "packageDir": "packages/contracts",
       "gate": "releases_created",

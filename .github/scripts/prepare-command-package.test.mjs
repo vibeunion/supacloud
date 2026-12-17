@@ -512,6 +512,28 @@ test('lite publication builds sibling command packages before typecheck', () => 
   assert.match(block, /bun run check/);
 });
 
+test('worker publication rewrites the local delivery dependency before build', () => {
+  /** @param {string} name */
+  const readPackage = (name) => JSON.parse(readFileSync(new URL(`../../packages/${name}/package.json`, import.meta.url), 'utf8'));
+  const names = ['delivery', 'approval', 'worker'];
+  const manifests = new Map(names.map((name) => {
+    const manifest = readPackage(name);
+    return [manifest.name, manifest];
+  }));
+  const worker = prepareCommandPackage(readPackage('worker'), manifests);
+  const dependencies = worker.package['dependencies'];
+  assert.ok(isRecord(dependencies));
+  assert.equal(dependencies['@supacloud/delivery'], manifests.get('@supacloud/delivery').version);
+  assert.deepEqual(worker.required, [`@supacloud/delivery@${manifests.get('@supacloud/delivery').version}`]);
+  const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
+  const delivery = workflow.indexOf('- name: Publish delivery contracts to NPM');
+  const workerStep = workflow.indexOf('- name: Publish worker runtime to NPM');
+  assert.ok(workerStep > delivery);
+  const block = workflow.slice(workerStep).split('\n      - name:')[0] ?? '';
+  assert.match(block, /steps\.publish_delivery\.outcome == 'success'/);
+  assert.match(block, /prepare-command-package\.mjs[\s\S]*bun install --lockfile-only[\s\S]*bun install --frozen-lockfile[\s\S]*bun run build[\s\S]*publish-npm-package\.mjs/);
+});
+
 test('later npm publish steps keep running after an earlier package fails', () => {
   const workflow = readFileSync(new URL('../workflows/release-please.yml', import.meta.url), 'utf8');
   for (const stepName of [
