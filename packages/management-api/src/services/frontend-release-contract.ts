@@ -10,6 +10,8 @@ import {
   FRONTEND_BLOB_GC_SCHEMA,
   FRONTEND_BLOB_MAX_BYTES,
   FRONTEND_BLOB_PLAN_SCHEMA,
+  FRONTEND_RELEASE_PRUNE_MAX_KEEP,
+  FRONTEND_RELEASE_PRUNE_SCHEMA,
   type FrontendBlobDescriptor,
   type FrontendManifestFileEntry,
 } from "@supacloud/delivery/frontend-archive";
@@ -153,6 +155,25 @@ export interface FrontendBlobGcReceipt {
   deleted_blobs: number;
   freed_bytes: number;
 }
+
+export interface FrontendReleasePruneReceipt {
+  schema: typeof FRONTEND_RELEASE_PRUNE_SCHEMA;
+  project_ref: string;
+  deployment_id: string;
+  dry_run: boolean;
+  keep: number;
+  active_release_id: string | null;
+  protected_release_ids: string[];
+  retained_release_ids: string[];
+  candidate_release_ids: string[];
+  pruned_release_ids: string[];
+  pruned_count: number;
+  blob_gc: FrontendBlobGcReceipt | null;
+  reclaimable_bytes: number;
+  freed_bytes: number;
+}
+
+export { FRONTEND_RELEASE_PRUNE_MAX_KEEP, FRONTEND_RELEASE_PRUNE_SCHEMA };
 
 export interface ActivateFrontendReleaseInput {
   projectRef: string;

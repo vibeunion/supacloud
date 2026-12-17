@@ -193,6 +193,9 @@ describe("CLI execution policy", () => {
         expect(executionMode("frontend", "list_releases", {})).toBe("read");
         expect(executionMode("frontend", "get_release", {})).toBe("read");
         expect(executionMode("frontend", "verify_release", {})).toBe("read");
+        expect(executionMode("frontend", "prune_releases", {})).toBe("read");
+        expect(executionMode("frontend", "prune_releases", { apply: false })).toBe("read");
+        expect(executionMode("frontend", "prune_releases", { apply: true })).toBe("write");
         expect(executionMode("frontend", "upload_release", {})).toBe("write");
         expect(executionMode("frontend", "activate_release", {})).toBe("write");
         expect(() => authorizeExecution("frontend", { action: "upload_release", ref: "prod-ref" }, {

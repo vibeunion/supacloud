@@ -251,6 +251,96 @@ describe("supacloud process contract", () => {
         expect(rolledBack.stdout + rolledBack.stderr).not.toContain("previous-rollback-test-token");
     });
 
+    test("prunes immutable frontend releases as dry-run by default and applies explicitly", async () => {
+        const workspace = mkdtempSync(join(tmpdir(), "supacloud-frontend-prune-"));
+        temporaryDirectories.push(workspace);
+        const projectRef = "abc123";
+        const deploymentId = "web";
+        const activeId = "a".repeat(64);
+        const calls: Array<{ method: string; path: string; body: unknown }> = [];
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            async fetch(request) {
+                const url = new URL(request.url);
+                const body = await request.json() as { keep: number; dry_run: boolean };
+                calls.push({ method: request.method, path: url.pathname, body });
+                return Response.json({
+                    schema: "supacloud.frontend-release-prune.v1",
+                    project_ref: projectRef,
+                    deployment_id: deploymentId,
+                    dry_run: body.dry_run,
+                    keep: body.keep,
+                    active_release_id: activeId,
+                    protected_release_ids: [activeId],
+                    retained_release_ids: [activeId],
+                    candidate_release_ids: [],
+                    pruned_release_ids: [],
+                    pruned_count: 0,
+                    blob_gc: body.dry_run ? null : {
+                        schema: "supacloud.frontend-blob-gc.v1",
+                        project_ref: projectRef,
+                        deployment_id: deploymentId,
+                        retained_blobs: 2,
+                        deleted_blobs: 1,
+                        freed_bytes: 128,
+                    },
+                    reclaimable_bytes: 0,
+                    freed_bytes: 0,
+                });
+            },
+        });
+        servers.push(server);
+        const env = {
+            SUPACLOUD_ENV: "test",
+            SUPACLOUD_API_URL: `http://127.0.0.1:${server.port}`,
+            SUPACLOUD_API_TOKEN: "frontend-prune-test-token",
+            SUPACLOUD_PROJECT_REF: projectRef,
+        };
+        const prunePath = `/v1/projects/${projectRef}/frontend/deployments/${deploymentId}/releases/prune`;
+
+        const preview = await runProjectCli([
+            "frontend", "prune_releases", "--ref", projectRef, "--id", deploymentId, "--keep", "20",
+        ], { ...env, SUPACLOUD_READ_ONLY: "true" }, workspace);
+        expect(preview.exitCode).toBe(0);
+        expect(JSON.parse(preview.stdout)).toMatchObject({
+            schema: "supacloud.frontend-release-prune.v1",
+            dry_run: true,
+            keep: 20,
+            blob_gc: null,
+        });
+
+        const readOnlyApply = await runProjectCli([
+            "frontend", "prune_releases", "--ref", projectRef, "--id", deploymentId,
+            "--keep", "20", "--apply",
+        ], { ...env, SUPACLOUD_READ_ONLY: "true" }, workspace);
+        expect(readOnlyApply.exitCode).toBe(1);
+        expect(readOnlyApply.stderr).toContain("blocked in read-only mode");
+
+        const productionApply = await runProjectCli([
+            "frontend", "prune_releases", "--ref", projectRef, "--id", deploymentId,
+            "--keep", "20", "--apply",
+        ], { ...env, SUPACLOUD_ENV: "production" }, workspace);
+        expect(productionApply.exitCode).toBe(1);
+        expect(productionApply.stderr).toContain(`--confirm-production ${projectRef}`);
+
+        const applied = await runProjectCli([
+            "frontend", "prune_releases", "--ref", projectRef, "--id", deploymentId,
+            "--keep", "20", "--apply",
+        ], env, workspace);
+        expect(applied.exitCode).toBe(0);
+        expect(JSON.parse(applied.stdout)).toMatchObject({
+            dry_run: false,
+            keep: 20,
+            blob_gc: { schema: "supacloud.frontend-blob-gc.v1", deleted_blobs: 1 },
+        });
+        expect(calls).toEqual([
+            { method: "POST", path: prunePath, body: { keep: 20, dry_run: true } },
+            { method: "POST", path: prunePath, body: { keep: 20, dry_run: false } },
+        ]);
+        expect(preview.stdout + applied.stdout).not.toContain("frontend-prune-test-token");
+    });
+
     test("prints the installed package version without project context", async () => {
         const response = await runProjectCli(["--version"]);
 
@@ -351,6 +441,7 @@ describe("supacloud process contract", () => {
         expect(response.stderr).toContain("get_release");
         expect(response.stderr).toContain("get_active_release");
         expect(response.stderr).toContain("rollback");
+        expect(response.stderr).toContain("prune_releases");
         expect(response.stderr).not.toContain("upload_release");
         expect(response.stderr).not.toContain("activate_release");
         expect(response.stderr).not.toContain("--archive_path");

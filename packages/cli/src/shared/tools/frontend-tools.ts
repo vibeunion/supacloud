@@ -9,6 +9,7 @@ import {
     getActiveFrontendRelease,
     getFrontendRelease,
     listFrontendReleases,
+    pruneFrontendReleases,
     rollbackFrontendRelease,
     verifyFrontendRelease,
 } from "./frontend-release-control";
@@ -39,7 +40,7 @@ export function registerFrontendTools(
     registerTool(server,
         "frontend",
         `Frontend hosting and immutable prebuilt releases. Supports: static, react, vue, svelte, sveltekit, sveltekit-static, nextjs, nuxt, astro.
-Actions: list, get, create, update, delete, build_logs, add_domain, remove_domain, set_env, list_frameworks, list_records, list_releases, get_active_release, get_release, verify_release, rollback. Publish with supacloud deploy.`,
+Actions: list, get, create, update, delete, build_logs, add_domain, remove_domain, set_env, list_frameworks, list_records, list_releases, get_active_release, get_release, verify_release, rollback, prune_releases. Publish with supacloud deploy.`,
         {
             action: withDescription(stringEnum([
                 "list", "get", "create", "update", "delete",
@@ -47,6 +48,7 @@ Actions: list, get, create, update, delete, build_logs, add_domain, remove_domai
                 "add_domain", "remove_domain", "set_env",
                 "list_frameworks", "list_records",
                 "list_releases", "get_active_release", "get_release", "verify_release", "rollback",
+                "prune_releases",
             ]), "Action"),
             ref: optional(Type.String(), "Project ref"),
             id: optional(Type.String(), "Deployment ID"),
@@ -67,11 +69,14 @@ Actions: list, get, create, update, delete, build_logs, add_domain, remove_domai
             release_id: optional(Type.String(), "[get_release] SHA-256 release ID; [rollback] optional, defaults to journal-verified previous release"),
             cursor: optional(Type.String(), "[list_releases] Last release SHA-256 cursor"),
             limit: optional(Type.Number(), "[list_releases] Page size, 1-100 (default 50)"),
+            keep: optional(Type.Number(), "[prune_releases] Number of newest immutable releases to retain (1-1000)"),
+            apply: optional(Type.Boolean(), "[prune_releases] Delete obsolete releases; omit for dry-run preview"),
         },
         async (args) => {
             const {
                 action, id, name, framework, domain, build_command, output_dir, install_command,
                 node_version, health_check_path, https_redirect, env_vars, release_id, cursor, limit,
+                keep, apply,
             } = args;
             const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref : defaultRef;
             const need: <T>(field: string, value: T) => asserts value is NonNullable<T> = (field, value) => {
@@ -151,6 +156,9 @@ Actions: list, get, create, update, delete, build_logs, add_domain, remove_domai
                 case "rollback":
                     need("ref", ref); need("id", id);
                     return rollbackFrontendRelease(http, ref, id, release_id);
+                case "prune_releases":
+                    need("ref", ref); need("id", id); need("keep", keep);
+                    return pruneFrontendReleases(http, ref, id, keep, apply === true);
                 default: text = `❌ Unknown action`;
             }
             return { content: [{ type: "text" as const, text }] };

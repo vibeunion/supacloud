@@ -557,6 +557,42 @@ export async function removeBoundDirectory(path: string): Promise<void> {
   await rm(path, { recursive: true, force: true });
 }
 
+async function directoryRegularFileBytes(root: string): Promise<number> {
+  const rootMetadata = await lstat(root);
+  if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory()) {
+    throw frontendReleaseError(
+      "FRONTEND_RELEASE_STORAGE_INVALID",
+      500,
+      "Frontend release directory is not a trusted directory",
+    );
+  }
+  let total = 0;
+  const entries = await readdir(root, { withFileTypes: true });
+  for (const entry of entries) {
+    const entryPath = join(root, entry.name);
+    const metadata = await lstat(entryPath);
+    if (metadata.isSymbolicLink()) {
+      throw frontendReleaseError(
+        "FRONTEND_RELEASE_STORAGE_INVALID",
+        500,
+        "Frontend release directory contains a symbolic link",
+      );
+    }
+    if (metadata.isDirectory()) {
+      total += await directoryRegularFileBytes(entryPath);
+    } else if (metadata.isFile()) {
+      total += metadata.size;
+    } else {
+      throw frontendReleaseError(
+        "FRONTEND_RELEASE_STORAGE_INVALID",
+        500,
+        "Frontend release directory contains a non-regular file",
+      );
+    }
+  }
+  return total;
+}
+
 async function publishImmutableDirectory(input: ImmutableDirectoryPublish): Promise<"published" | "exists"> {
   const destinationParent = dirname(input.finalDir);
   const destination = await openTrustedDirectory(destinationParent);
@@ -931,6 +967,103 @@ export class FrontendReleaseStorage implements FrontendReleaseStoragePort {
       );
     }
     return metadata;
+  }
+
+  async releaseStorageBytes(
+    projectRef: string,
+    deploymentId: string,
+    releaseId: string,
+  ): Promise<number> {
+    await this.releaseMetadata(projectRef, deploymentId, releaseId);
+    const releasesDir = this.releasesDir(projectRef, deploymentId);
+    const binding = await openTrustedDirectory(releasesDir);
+    try {
+      const boundPath = join(boundDirectoryPath(binding), releaseId);
+      const identity = await pathIdentity(boundPath, "directory");
+      await assertBoundEntry(releasesDir, binding, releaseId, identity, "directory");
+      return await directoryRegularFileBytes(boundPath);
+    } finally {
+      await binding.handle.close();
+    }
+  }
+
+  async deleteRelease(
+    projectRef: string,
+    deploymentId: string,
+    releaseId: string,
+  ): Promise<number> {
+    await this.releaseMetadata(projectRef, deploymentId, releaseId);
+    const releaseDir = this.releaseDir(projectRef, deploymentId, releaseId);
+    const releasesDir = this.releasesDir(projectRef, deploymentId);
+    const stagingDir = await this.stagingRoot(projectRef, deploymentId);
+    const binding = await openTrustedDirectory(releasesDir);
+    let stagingBinding: OpenDirectoryBinding | undefined;
+    try {
+      stagingBinding = await openTrustedDirectory(stagingDir);
+      const boundPath = join(boundDirectoryPath(binding), releaseId);
+      const identity = await pathIdentity(boundPath, "directory");
+      await assertBoundEntry(releasesDir, binding, releaseId, identity, "directory");
+      const freedBytes = await directoryRegularFileBytes(boundPath);
+      // 字节统计后再确认一次身份，随后原子移入私有隔离区再递归删除。
+      await assertBoundEntry(releasesDir, binding, releaseId, identity, "directory");
+      const originalMode = (await lstat(boundPath)).mode & 0o777;
+      // Linux requires write permission on the directory being renamed even when
+      // both parent directories are writable. The release is already read-only.
+      await chmod(boundPath, 0o700);
+      const quarantineName = `.quarantine-${releaseId}-${crypto.randomUUID()}`;
+      const boundQuarantinePath = join(boundDirectoryPath(stagingBinding), quarantineName);
+      try {
+        await rename(boundPath, boundQuarantinePath);
+      } catch (error: unknown) {
+        await chmod(boundPath, originalMode).catch(() => undefined);
+        throw error;
+      }
+      await binding.handle.sync();
+      await stagingBinding.handle.sync();
+      const movedIdentity = await pathIdentity(boundQuarantinePath, "directory");
+      if (!sameDirectory(identity, movedIdentity)) {
+        await chmod(boundQuarantinePath, originalMode).catch(() => undefined);
+        await rename(boundQuarantinePath, boundPath);
+        await binding.handle.sync();
+        await stagingBinding.handle.sync();
+        throw frontendReleaseError(
+          "FRONTEND_RELEASE_STORAGE_UNTRUSTED",
+          500,
+          "Frontend release path identity changed during removal",
+        );
+      }
+      await removeBoundDirectory(boundQuarantinePath);
+      await stagingBinding.handle.sync();
+      await assertDirectoryBinding(stagingDir, stagingBinding);
+      await binding.handle.sync();
+      await assertDirectoryBinding(releasesDir, binding);
+      const remaining = await lstat(releaseDir).catch((error: unknown) => {
+        if (nodeErrorCode(error) === "ENOENT") return null;
+        throw error;
+      });
+      if (remaining !== null) {
+        throw frontendReleaseError(
+          "FRONTEND_RELEASE_STORAGE_UNTRUSTED",
+          500,
+          "Frontend release path was not removed",
+        );
+      }
+      const quarantinedRemaining = await lstat(join(stagingDir, quarantineName)).catch((error: unknown) => {
+        if (nodeErrorCode(error) === "ENOENT") return null;
+        throw error;
+      });
+      if (quarantinedRemaining !== null) {
+        throw frontendReleaseError(
+          "FRONTEND_RELEASE_STORAGE_UNTRUSTED",
+          500,
+          "Frontend quarantined release path was not removed",
+        );
+      }
+      return freedBytes;
+    } finally {
+      await stagingBinding?.handle.close().catch(() => undefined);
+      await binding.handle.close();
+    }
   }
 
   async activeRelease(

@@ -1110,6 +1110,72 @@ describe("Frontend deployment upload routes", () => {
     }
   });
 
+  test("routes frontend release pruning with explicit keep and dry_run", async () => {
+    const releaseId = "a".repeat(64);
+    const receipt = {
+      schema: "supacloud.frontend-release-prune.v1" as const,
+      project_ref: "proj123",
+      deployment_id: "dep123",
+      dry_run: true,
+      keep: 10,
+      active_release_id: releaseId,
+      protected_release_ids: [releaseId],
+      retained_release_ids: [releaseId],
+      candidate_release_ids: [],
+      pruned_release_ids: [],
+      pruned_count: 0,
+      blob_gc: null,
+      reclaimable_bytes: 0,
+      freed_bytes: 0,
+    };
+    const prune = spyOn(frontendReleaseService, "pruneReleases").mockResolvedValue(receipt);
+    try {
+      const response = await app.handle(new Request(
+        "http://localhost/v1/projects/proj123/frontend/deployments/dep123/releases/prune",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keep: 10, dry_run: true }),
+        },
+      ));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(receipt);
+      expect(prune).toHaveBeenCalledWith("proj123", "dep123", { keep: 10, dryRun: true });
+
+      const invalid = await app.handle(new Request(
+        "http://localhost/v1/projects/proj123/frontend/deployments/dep123/releases/prune",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keep: 10 }),
+        },
+      ));
+      expect(invalid.status).toBe(422);
+      expect(prune).toHaveBeenCalledTimes(1);
+
+      prune.mockRejectedValueOnce(new FrontendReleaseError(
+        "FRONTEND_RELEASE_RETENTION_INVALID",
+        400,
+        "invalid retention",
+      ));
+      const rejected = await app.handle(new Request(
+        "http://localhost/v1/projects/proj123/frontend/deployments/dep123/releases/prune",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keep: 10, dry_run: false }),
+        },
+      ));
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toEqual({
+        code: "FRONTEND_RELEASE_RETENTION_INVALID",
+        error: "invalid retention",
+      });
+    } finally {
+      prune.mockRestore();
+    }
+  });
+
   test("gets one release and rejects non-raw or unbounded immutable uploads", async () => {
     const releaseId = "a".repeat(64);
     const release = {

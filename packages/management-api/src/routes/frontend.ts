@@ -8,6 +8,7 @@ import {
   FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FRONTEND_RELEASE_LIST_DEFAULT_LIMIT,
   FRONTEND_RELEASE_LIST_MAX_LIMIT,
+  FRONTEND_RELEASE_PRUNE_MAX_KEEP,
   FrontendReleaseError,
   frontendReleasePrincipal,
   frontendReleaseService,
@@ -376,6 +377,28 @@ export const frontendRoutes = new Elysia({ prefix: "/v1/projects/:ref/frontend" 
     async ({ params }) => {
       try {
         return await frontendReleaseService.gcUnreferencedBlobs(params.ref, params.id);
+      } catch (error: unknown) {
+        return releaseError(error);
+      }
+    }
+  )
+
+  .post(
+    "/deployments/:id/releases/prune",
+    {
+      params: t.Object({ ref: t.String(), id: t.String() }),
+      body: t.Object({
+        keep: t.Integer({ minimum: 1, maximum: FRONTEND_RELEASE_PRUNE_MAX_KEEP }),
+        dry_run: t.Boolean(),
+      }, { additionalProperties: false }),
+      detail: { tags: ["frontend"], summary: "Prune immutable frontend releases beyond the explicit retention count" },
+    },
+    async ({ params, body }) => {
+      try {
+        return await frontendReleaseService.pruneReleases(params.ref, params.id, {
+          keep: body.keep,
+          dryRun: body.dry_run,
+        });
       } catch (error: unknown) {
         return releaseError(error);
       }
