@@ -18,6 +18,14 @@ import {
 import { certificateService } from "../services/certificate.service";
 import { logger } from "../utils/logger";
 import { recordOrEmpty } from "../utils/record";
+import { parseFileSizeLimit } from "./storage-compat.helpers";
+import {
+  getOneShotPlatformMaxBytes,
+  getPlatformStorageCeilingBytes,
+  getTusPlatformMaxBytes,
+  invalidateProjectStorageLimitCache,
+  primeProjectStorageLimitCache,
+} from "../services/storage-upload-limits";
 import {
   OPENAPI_AUTH_CONFIG_RESPONSE_TEMPLATE,
   OPENAPI_CUSTOM_HOSTNAME_RESPONSE_TEMPLATE,
@@ -574,10 +582,22 @@ function buildStorageConfigResponse(raw: Record<string, unknown>) {
   ) as Record<string, unknown>;
   const features = recordOrEmpty(raw.features);
   const defaults = recordOrEmpty(response["features"]);
-
-  response["fileSizeLimit"] = Number(
-    raw.fileSizeLimit ?? raw.file_size_limit ?? response["fileSizeLimit"],
+  const customFileSizeLimit = parseFileSizeLimit(
+    raw.fileSizeLimit ?? raw.file_size_limit,
   );
+  const platformMaxUploadBytes = getPlatformStorageCeilingBytes();
+  const oneShotMaxUploadBytes = getOneShotPlatformMaxBytes();
+  const tusMaxSizeBytes = getTusPlatformMaxBytes();
+  const effectiveFileSizeLimit =
+    customFileSizeLimit !== null
+      ? Math.min(platformMaxUploadBytes, customFileSizeLimit)
+      : platformMaxUploadBytes;
+
+  response["fileSizeLimit"] = effectiveFileSizeLimit;
+  response["customFileSizeLimit"] = customFileSizeLimit;
+  response["platformMaxUploadBytes"] = platformMaxUploadBytes;
+  response["oneShotMaxUploadBytes"] = oneShotMaxUploadBytes;
+  response["tusMaxSizeBytes"] = tusMaxSizeBytes;
   response["features"] = {
     ...defaults,
     ...features,
@@ -640,6 +660,10 @@ function buildStorageConfigResponse(raw: Record<string, unknown>) {
     ...raw,
     ...response,
     fileSizeLimit: response["fileSizeLimit"],
+    customFileSizeLimit: response["customFileSizeLimit"],
+    platformMaxUploadBytes: response["platformMaxUploadBytes"],
+    oneShotMaxUploadBytes: response["oneShotMaxUploadBytes"],
+    tusMaxSizeBytes: response["tusMaxSizeBytes"],
     features: response.features,
     capabilities: response.capabilities,
     external: response.external,
@@ -1976,21 +2000,63 @@ export const projectConfigRoutes = new Elysia({ prefix: "/v1/projects" })
       body: t.Record(t.String(), t.Unknown()),
 
       detail: { tags: ["projects"], summary: "Update storage config" },
-},
+    },
     async ({ params, body }) => {
       const settings = await projectService.getProjectSettings(params.ref);
       if (!settings)
         return status(404, { message: "Project not found", code: "404" });
+      const bodyRecord =
+        typeof body === "object" && body !== null
+          ? (body as Record<string, unknown>)
+          : {};
       const current =
         ((settings as Record<string, unknown>).storage as Record<
           string,
           unknown
         >) || {};
-      const merged = { ...current, ...(typeof body === "object" ? body : {}) };
+      const merged: Record<string, unknown> = { ...current, ...bodyRecord };
+      let updatedCustomLimit: number | null | undefined;
+
+      if ("fileSizeLimit" in bodyRecord || "file_size_limit" in bodyRecord) {
+        const rawLimit =
+          "fileSizeLimit" in bodyRecord
+            ? bodyRecord.fileSizeLimit
+            : bodyRecord.file_size_limit;
+        if (rawLimit === null) {
+          delete merged.fileSizeLimit;
+          delete merged.file_size_limit;
+          updatedCustomLimit = null;
+        } else {
+          const parsedLimit = parseFileSizeLimit(rawLimit);
+          if (parsedLimit === null) {
+            return status(400, {
+              message:
+                "Invalid storage fileSizeLimit. Provide a positive byte integer or size string such as 500MiB or 1GiB.",
+              code: "STORAGE_CONFIG_INVALID",
+            });
+          }
+          const platformMax = getPlatformStorageCeilingBytes();
+          if (parsedLimit > platformMax) {
+            return status(400, {
+              message: `Project storage fileSizeLimit (${parsedLimit} bytes) exceeds platform maximum (${platformMax} bytes). Increase platform storage_upload_max_bytes first.`,
+              code: "STORAGE_LIMIT_EXCEEDS_PLATFORM_CEILING",
+              max_bytes: platformMax,
+            });
+          }
+          merged.fileSizeLimit = parsedLimit;
+          delete merged.file_size_limit;
+          updatedCustomLimit = parsedLimit;
+        }
+      }
+
       const updated = await projectService.updateProjectSettings(params.ref, {
         ...settings,
         storage: merged,
       });
+      invalidateProjectStorageLimitCache(params.ref);
+      if (updatedCustomLimit !== undefined) {
+        primeProjectStorageLimitCache(params.ref, updatedCustomLimit);
+      }
       const raw =
         ((updated as Record<string, unknown>).storage as Record<
           string,

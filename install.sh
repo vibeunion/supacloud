@@ -97,6 +97,7 @@ SUPACLOUD_INSTALL_KEYS=(
     S3_FORCE_PATH_STYLE
     EXTERNAL_S3_ENDPOINT EXTERNAL_S3_REGION EXTERNAL_S3_BUCKET
     EXTERNAL_S3_ACCESS_KEY EXTERNAL_S3_SECRET_KEY SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS EDGE_RUNTIME EDGE_RUNTIME_PORT EDGE_MAX_BODY_SIZE_MB
+    STORAGE_MAX_SIZE_MB STORAGE_UPLOAD_MAX_BYTES TUS_MAX_SIZE TUS_MAX_CHUNK_SIZE MANAGEMENT_API_MAX_REQUEST_BODY_SIZE
     SUPACLOUD_LOGS_ENABLED VICTORIALOGS_VERSION VICTORIALOGS_DATA_DIR VICTORIALOGS_RETENTION
     SUPACLOUD_PIPELINES_ENABLED SUPACLOUD_ETL_COMMIT SUPACLOUD_ETL_IMAGE
     JIT_DATABASE_GATEWAY_PUBLIC_HOST JIT_DATABASE_GATEWAY_PORT_RANGE
@@ -120,6 +121,8 @@ while [[ $# -gt 0 ]]; do
         --domain) SUPABASE_PUBLIC_DOMAIN="$2"; shift 2 ;;
         --studio) SUPABASE_STUDIO_DOMAIN="$2"; shift 2 ;;
         --s3)     S3_STORAGE_TYPE="$2"; shift 2 ;;
+        --storage-max-size-mb)
+            STORAGE_MAX_SIZE_MB="$2"; shift 2 ;;
         --edge-max-body-size-mb)
             EDGE_MAX_BODY_SIZE_MB="$2"; shift 2 ;;
         --password) 
@@ -142,6 +145,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --domain <domain>  Specify Supabase API domain"
             echo "  --studio <domain>  Specify Supabase Studio domain"
             echo "  --s3 <type>        Specify storage type (minio | juicefs)"
+            echo "  --storage-max-size-mb <mb>"
+            echo "                     Specify Storage max upload size in MiB (default: 1024)"
             echo "  --edge-max-body-size-mb <mb>"
             echo "                     Specify Edge Runtime max request body size in MB"
             echo "  --password <pass>  Set unified password for DB and dashboard"
@@ -495,6 +500,14 @@ recover_legacy_install_config() {
     apply_recovered_env_value POSTGRES_PASSWORD "$MANAGEMENT_ENV_FILE" PGPASSWORD
     apply_recovered_env_value JWT_SECRET "$MANAGEMENT_ENV_FILE" JWT_SECRET
     apply_recovered_env_value S3_STORAGE_TYPE "$MANAGEMENT_ENV_FILE" S3_STORAGE_TYPE
+    apply_recovered_env_value STORAGE_MAX_SIZE_MB "$MANAGEMENT_ENV_FILE" STORAGE_MAX_SIZE_MB
+    apply_recovered_env_value STORAGE_UPLOAD_MAX_BYTES "$MANAGEMENT_ENV_FILE" STORAGE_UPLOAD_MAX_BYTES
+    apply_recovered_env_value TUS_MAX_CHUNK_SIZE "$MANAGEMENT_ENV_FILE" TUS_MAX_CHUNK_SIZE
+    local recovered_tus_max_size
+    recovered_tus_max_size=$(supacloud_env_value "$MANAGEMENT_ENV_FILE" TUS_MAX_SIZE)
+    if [[ -n "$recovered_tus_max_size" && "$recovered_tus_max_size" != "524288000" ]]; then
+        TUS_MAX_SIZE="$recovered_tus_max_size"
+    fi
     apply_recovered_env_value EDGE_RUNTIME_PORT "$MANAGEMENT_ENV_FILE" EDGE_RUNTIME_PORT
     apply_recovered_env_value EDGE_MAX_BODY_SIZE_MB "$MANAGEMENT_ENV_FILE" EDGE_MAX_BODY_SIZE_MB
     apply_recovered_env_value SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS "$MANAGEMENT_ENV_FILE" SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS
@@ -3682,6 +3695,22 @@ install_management_api() {
     printf 'JIT_GATEWAY_CONTROL_TOKEN=%s\n' "$JIT_DATABASE_GATEWAY_CONTROL_TOKEN" > /etc/supabase/jit-gateway.env
     chmod 600 /etc/supabase/jit-gateway.env
 
+    local storage_max_size_mb="${STORAGE_MAX_SIZE_MB:-1024}"
+    if [[ ! "$storage_max_size_mb" =~ ^[0-9]+$ ]] || (( storage_max_size_mb < 1 )); then
+        storage_max_size_mb=1024
+    fi
+    local resolved_storage_upload_max_bytes="${STORAGE_UPLOAD_MAX_BYTES:-$(( storage_max_size_mb * 1024 * 1024 ))}"
+    local resolved_tus_max_size="${TUS_MAX_SIZE:-$resolved_storage_upload_max_bytes}"
+    local resolved_management_max_body_bytes="${MANAGEMENT_API_MAX_REQUEST_BODY_SIZE:-}"
+    if [[ -z "$resolved_management_max_body_bytes" && "$resolved_storage_upload_max_bytes" =~ ^[0-9]+$ ]]; then
+        local min_body_floor=$(( 1024 * 1024 * 1024 ))
+        local body_base="$resolved_storage_upload_max_bytes"
+        if (( body_base < min_body_floor )); then
+            body_base="$min_body_floor"
+        fi
+        resolved_management_max_body_bytes=$(( body_base + 2 * 1024 * 1024 ))
+    fi
+
     if ! supacloud_write_service_env_pairs "$MANAGEMENT_ENV_FILE" \
         PORT 9090 \
         MANAGEMENT_API_URL http://127.0.0.1:9090 \
@@ -3726,7 +3755,10 @@ install_management_api() {
         S3_ACCESS_KEY "${S3_ACCESS_KEY:-}" \
         S3_SECRET_KEY "${S3_SECRET_KEY:-}" \
         S3_FORCE_PATH_STYLE "${S3_FORCE_PATH_STYLE:-}" \
-        TUS_MAX_SIZE "${TUS_MAX_SIZE:-524288000}" \
+        STORAGE_MAX_SIZE_MB "$storage_max_size_mb" \
+        STORAGE_UPLOAD_MAX_BYTES "$resolved_storage_upload_max_bytes" \
+        MANAGEMENT_API_MAX_REQUEST_BODY_SIZE "$resolved_management_max_body_bytes" \
+        TUS_MAX_SIZE "$resolved_tus_max_size" \
         TUS_MAX_CHUNK_SIZE "${TUS_MAX_CHUNK_SIZE:-16777216}" \
         SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS "${SUPACLOUD_IMAGE_WATERMARK_ALLOWED_ORIGINS:-}" \
         JWT_SECRET "$JWT_SECRET" \

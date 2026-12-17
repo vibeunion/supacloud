@@ -121,8 +121,49 @@ describe("storage compatibility helpers", () => {
       .toEqual({ owner: "user-1", cacheControl: "max-age=60" });
     expect(normalizeListInteger("999", 10, 0, 100)).toBe(100);
     expect(parseFileSizeLimit("1.5mb")).toBe(1_572_864);
+    expect(parseFileSizeLimit("500MiB")).toBe(524_288_000);
+    expect(parseFileSizeLimit("1GiB")).toBe(1_073_741_824);
+    expect(parseFileSizeLimit("2tib")).toBe(2 * 1024 ** 4);
+    expect(parseFileSizeLimit("1024 bytes")).toBe(1024);
+    expect(parseFileSizeLimit(1_073_741_824)).toBe(1_073_741_824);
+    expect(parseFileSizeLimit(0)).toBeNull();
+    expect(parseFileSizeLimit(-5)).toBeNull();
+    expect(parseFileSizeLimit("0mb")).toBeNull();
+    expect(parseFileSizeLimit("invalid")).toBeNull();
     expect(isLoopbackHost("127.0.0.1")).toBe(true);
     expect(buildSignedPath("/object/sign/a.txt", 123, "token", { width: 64 }, "a.txt"))
       .toBe("/object/sign/a.txt?token=token&expiresAt=123&download=a.txt&width=64");
+  });
+
+  test("allows multipart envelope overhead while enforcing maxSize on extracted file payload", async () => {
+    const exactForm = new FormData();
+    exactForm.append("file", new Blob(["12345678"], { type: "text/plain" }), "exact.txt");
+    const exactRequest = new Request("http://localhost/storage/v1/object/avatars/exact.txt", {
+      method: "POST",
+      body: exactForm,
+    });
+    const exactContentType = exactRequest.headers.get("content-type") ?? undefined;
+    const rawMultipartBytes = Buffer.from(await exactRequest.clone().arrayBuffer());
+    expect(rawMultipartBytes.byteLength).toBeGreaterThan(8);
+
+    const parsed = await readUploadBody(
+      exactRequest,
+      exactContentType,
+      String(rawMultipartBytes.byteLength),
+      8,
+    );
+    expect(parsed.size).toBe(8);
+    expect(parsed.fileMimeType).toContain("text/plain");
+
+    const overForm = new FormData();
+    overForm.append("file", new Blob(["123456789"], { type: "text/plain" }), "over.txt");
+    const overRequest = new Request("http://localhost/storage/v1/object/avatars/over.txt", {
+      method: "POST",
+      body: overForm,
+    });
+    const overContentType = overRequest.headers.get("content-type") ?? undefined;
+    await expect(readUploadBody(overRequest, overContentType, undefined, 8)).rejects.toThrow(
+      "UPLOAD_TOO_LARGE",
+    );
   });
 });

@@ -18,6 +18,8 @@ type StorageAction =
     | "create_bucket"
     | "update_bucket"
     | "delete_bucket"
+    | "limits_get"
+    | "limits_set"
     | "config_get"
     | "config_set"
     | "config_probe"
@@ -84,6 +86,8 @@ const ACTION_ARGUMENTS: Record<StorageAction, ReadonlySet<string>> = {
     create_bucket: new Set(["action", "ref", "bucket", "public", "file_size_limit", "allowed_mime_types"]),
     update_bucket: new Set(["action", "ref", "bucket", "expected_revision", "public", "file_size_limit", "allowed_mime_types"]),
     delete_bucket: new Set(["action", "ref", "bucket", "expected_revision", "require_empty"]),
+    limits_get: new Set(["action", "ref"]),
+    limits_set: new Set(["action", "ref", "file_size_limit", "reset"]),
     config_get: new Set(["action", "ref"]),
     config_set: STORAGE_CONFIG_WRITE_ARGUMENTS,
     config_probe: new Set(["action", "ref"]),
@@ -126,10 +130,53 @@ const allowedMimeTypesSchema = Type.Optional(decodedSchema(
     }), { maxItems: MAX_MIME_TYPE_COUNT }),
     parseAllowedMimeTypes,
 ));
-const fileSizeLimitSchema = Type.Optional(Type.Integer({
-    minimum: 1,
-    maximum: Number.MAX_SAFE_INTEGER,
-}));
+export function parseStorageByteSize(value: unknown): number | null {
+    if (value === null || value === undefined || value === "") return null;
+    if (typeof value === "number") {
+        return Number.isSafeInteger(value) && value > 0 ? value : null;
+    }
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+        const numeric = Number(trimmed);
+        return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : null;
+    }
+    const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(b|bytes?|kb|kib|mb|mib|gb|gib|tb|tib)$/i);
+    if (!match) return null;
+    const amount = Number.parseFloat(match[1]!);
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    const unit = match[2]!.toLowerCase();
+    const multiplier =
+        unit === "kb" || unit === "kib"
+            ? 1024
+            : unit === "mb" || unit === "mib"
+                ? 1024 ** 2
+                : unit === "gb" || unit === "gib"
+                    ? 1024 ** 3
+                    : unit === "tb" || unit === "tib"
+                        ? 1024 ** 4
+                        : 1;
+    const bytes = Math.floor(amount * multiplier);
+    return Number.isFinite(bytes) && bytes > 0 && bytes <= Number.MAX_SAFE_INTEGER ? bytes : null;
+}
+
+function decodeFileSizeLimitInput(input: number | string): number {
+    const parsed = parseStorageByteSize(input);
+    if (parsed === null) {
+        throw new Error("Invalid file_size_limit: expected a positive safe integer in bytes or size string such as 500MiB or 1GiB");
+    }
+    return parsed;
+}
+
+const fileSizeLimitSchema = Type.Optional(decodedSchema(
+    Type.Union([
+        Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        Type.String(),
+    ]),
+    Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+    decodeFileSizeLimitInput,
+));
 
 function requiredText(args: Record<string, unknown>, field: string): string {
     const text = args[field];
@@ -999,6 +1046,95 @@ async function deleteBucket(http: HttpTransport, args: Record<string, unknown>):
     return receipt;
 }
 
+function extractSafeStorageLimitsSummary(candidate: unknown): {
+    file_size_limit: number;
+    custom_file_size_limit: number | null;
+    platform_max_upload_bytes: number | null;
+    one_shot_max_upload_bytes: number | null;
+    tus_max_size_bytes: number | null;
+} | null {
+    const raw = bucketRecord(candidate);
+    if (!raw || typeof raw.fileSizeLimit !== "number" || !Number.isSafeInteger(raw.fileSizeLimit) || raw.fileSizeLimit <= 0) {
+        return null;
+    }
+    const optionalPositiveInt = (val: unknown): number | null =>
+        typeof val === "number" && Number.isSafeInteger(val) && val > 0 ? val : null;
+    const custom = raw.customFileSizeLimit === null || raw.customFileSizeLimit === undefined
+        ? null
+        : optionalPositiveInt(raw.customFileSizeLimit);
+    if (raw.customFileSizeLimit !== undefined && raw.customFileSizeLimit !== null && custom === null) {
+        return null;
+    }
+    return {
+        file_size_limit: raw.fileSizeLimit,
+        custom_file_size_limit: custom,
+        platform_max_upload_bytes: optionalPositiveInt(raw.platformMaxUploadBytes),
+        one_shot_max_upload_bytes: optionalPositiveInt(raw.oneShotMaxUploadBytes),
+        tus_max_size_bytes: optionalPositiveInt(raw.tusMaxSizeBytes),
+    };
+}
+
+async function getProjectStorageLimits(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredProjectRef(args);
+    const response = await http.get(`/v1/projects/${encodeURIComponent(ref)}/config/storage`);
+    if (!response.ok) {
+        return releaseControlFailure(
+            "storage.limits_get",
+            "HTTP_ERROR",
+            response.transportError ? null : response.status,
+            { project_ref: ref },
+        );
+    }
+    const summary = extractSafeStorageLimitsSummary(response.data);
+    if (!summary) {
+        return releaseControlFailure("storage.limits_get", "INVALID_RESPONSE", response.status, { project_ref: ref });
+    }
+    return releaseControlSuccess("storage.limits_get", {
+        project_ref: ref,
+        ...summary,
+    });
+}
+
+async function setProjectStorageLimits(
+    http: HttpTransport,
+    args: Record<string, unknown>,
+): Promise<ReleaseControlToolResponse> {
+    const ref = requiredProjectRef(args);
+    const isReset = args.reset === true;
+    if (isReset && args.file_size_limit !== undefined) {
+        throw new Error("Pass either 'file_size_limit' or 'reset=true' for 'limits_set', not both");
+    }
+    if (!isReset && args.file_size_limit === undefined) {
+        throw new Error("'file_size_limit' (or 'reset=true') is required for 'limits_set'");
+    }
+    const desiredLimit = isReset ? null : (args.file_size_limit as number);
+    if (!isReset && !isFileSizeLimit(desiredLimit)) {
+        throw new Error("'file_size_limit' must be a positive safe integer or size string");
+    }
+    const path = `/v1/projects/${encodeURIComponent(ref)}/config/storage`;
+    const mutation = await http.patch(path, { fileSizeLimit: desiredLimit });
+    if (!mutation.ok) {
+        return releaseControlMutationFailure("storage.limits_set", mutation, { project_ref: ref });
+    }
+    const readback = await http.get(path);
+    const confirmed = readback.ok ? extractSafeStorageLimitsSummary(readback.data) : null;
+    if (!confirmed || (isReset ? confirmed.custom_file_size_limit !== null : confirmed.custom_file_size_limit !== desiredLimit)) {
+        return releaseControlFailure(
+            "storage.limits_set",
+            "OUTCOME_UNKNOWN",
+            readback.transportError ? null : readback.status,
+            { project_ref: ref },
+        );
+    }
+    return releaseControlSuccess("storage.limits_set", {
+        project_ref: ref,
+        ...confirmed,
+    });
+}
+
 type BucketActionHandler = (
     http: HttpTransport,
     args: Record<string, unknown>,
@@ -1010,6 +1146,8 @@ const BUCKET_ACTION_HANDLERS = {
     create_bucket: createBucket,
     update_bucket: updateBucket,
     delete_bucket: deleteBucket,
+    limits_get: getProjectStorageLimits,
+    limits_set: setProjectStorageLimits,
 } satisfies Record<string, BucketActionHandler>;
 
 type BucketAction = keyof typeof BUCKET_ACTION_HANDLERS;
@@ -1032,11 +1170,12 @@ export function registerStorageTools(
     const envSource = options.env ?? process.env;
     registerTool(server,
         "storage",
-        `S3/MinIO storage bucket & project-scoped S3 backend management.
-Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_bucket, config_get, config_set, config_probe, config_adoption_plan, config_adopt, list_files, upload_base64, delete_file, upload, upload_file`,
+        `S3/MinIO storage bucket, project upload limits & project-scoped S3 backend management.
+Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_bucket, limits_get, limits_set, config_get, config_set, config_probe, config_adoption_plan, config_adopt, list_files, upload_base64, delete_file, upload, upload_file`,
         {
             action: withDescription(stringEnum([
                 "status", "list_buckets", "get_bucket", "create_bucket", "update_bucket", "delete_bucket",
+                "limits_get", "limits_set",
                 "config_get", "config_set", "config_probe", "config_adoption_plan", "config_adopt",
                 "list_files", "upload_base64", "delete_file", "upload", "upload_file",
             ]), "Action"),
@@ -1057,7 +1196,8 @@ Actions: status, list_buckets, get_bucket, create_bucket, update_bucket, delete_
             session_token: optional(Type.String(), "[config_set/config_adopt] Optional S3 session token"),
             expected_fingerprint: optional(Type.String(), "[config_adopt] Optional adoption-plan fingerprint CAS guard"),
             public: optional(Type.Boolean(), "[create_bucket/update_bucket] Public bucket access"),
-            file_size_limit: withDescription(fileSizeLimitSchema, "[create_bucket/update_bucket] Positive safe-integer per-file size limit in bytes"),
+            file_size_limit: withDescription(fileSizeLimitSchema, "[create_bucket/update_bucket/limits_set] Per-file size limit in bytes or size string (e.g. 500MiB, 1GiB)"),
+            reset: optional(Type.Boolean(), "[limits_set] Reset custom project fileSizeLimit back to platform default"),
             allowed_mime_types: withDescription(allowedMimeTypesSchema, "[create_bucket/update_bucket] MIME types as a comma-separated or JSON array"),
             expected_revision: optional(Type.String({ pattern: COMBINED_EXPECTED_REVISION_PATTERN.source }), "[update_bucket/delete_bucket/config_set/config_adopt] Exact revision from readback ('absent' or UUID for config_set)"),
             require_empty: optional(Type.Boolean(), "[delete_bucket] Must be true; deletion never empties a bucket"),

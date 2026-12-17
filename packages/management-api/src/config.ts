@@ -300,9 +300,41 @@ function resolveCaddyTlsIssuer(explicitIssuer: string, listenAddress: string): C
   return isPrivateNetworkAddress(listenAddress) ? "internal" : "acme";
 }
 
+function parseConfiguredByteSetting(raw: string | undefined): number | null {
+  if (!raw || !raw.trim()) return null;
+  const match = raw.trim().match(/^(\d+(?:\.\d+)?)\s*(b|bytes?|kb|kib|mb|mib|gb|gib|tb|tib)?$/i);
+  if (!match) return null;
+  const amount = Number.parseFloat(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const unit = (match[2] || "bytes").toLowerCase();
+  const multiplier =
+    unit === "kb" || unit === "kib"
+      ? 1024
+      : unit === "mb" || unit === "mib"
+        ? 1024 ** 2
+        : unit === "gb" || unit === "gib"
+          ? 1024 ** 3
+          : unit === "tb" || unit === "tib"
+            ? 1024 ** 4
+            : 1;
+  const bytes = Math.floor(amount * multiplier);
+  return Number.isFinite(bytes) && bytes > 0 && bytes <= Number.MAX_SAFE_INTEGER ? bytes : null;
+}
+
+function resolveDefaultMaxRequestBodySize(): number {
+  const explicitRaw = process.env["MANAGEMENT_API_MAX_REQUEST_BODY_SIZE"];
+  if (explicitRaw !== undefined && explicitRaw.trim() !== "") {
+    return Number(explicitRaw);
+  }
+  const defaultStorageCeiling = 1024 * 1024 * 1024;
+  const multipartHeadroomBytes = 2 * 1024 * 1024;
+  const configuredStorageMax = parseConfiguredByteSetting(process.env["STORAGE_UPLOAD_MAX_BYTES"]);
+  return Math.max(defaultStorageCeiling, configuredStorageMax ?? 0) + multipartHeadroomBytes;
+}
+
 export const config: Config = {
   port,
-  maxRequestBodySize: Number(getEnv("MANAGEMENT_API_MAX_REQUEST_BODY_SIZE", String(1024 * 1024 * 1024))),
+  maxRequestBodySize: resolveDefaultMaxRequestBodySize(),
   databaseUrl: getEnv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres"),
   nodeEnv: getEnv("NODE_ENV", runtimeNodeEnv),
   isGithubActions,
