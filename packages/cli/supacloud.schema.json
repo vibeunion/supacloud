@@ -69,6 +69,10 @@
                 "type": ["string", "null"],
                 "description": "Per-environment frontend deployment ID override (null disables top-level frontend.id inheritance)."
               },
+              "frontend_name": {
+                "type": ["string", "null"],
+                "description": "Per-environment frontend display name override."
+              },
               "application_id": {
                 "type": ["string", "null"]
               },

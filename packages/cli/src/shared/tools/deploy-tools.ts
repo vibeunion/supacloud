@@ -15,7 +15,11 @@ import { registerTool, type ToolServer } from "../tool-server";
 import { publishFrontendRelease } from "./frontend-release-control";
 import { collectFrontendManifest } from "./frontend-release-blobs";
 import { DEPLOYMENT_UPGRADE } from "../deployment-upgrade";
-import { readProjectDeploymentStatus, requireProjectDeploymentProtocol } from "./project-deployment";
+import {
+    ensureApplicationRuntimeReady,
+    readProjectDeploymentStatus,
+    requireProjectDeploymentProtocol,
+} from "./project-deployment";
 import { initToolSchema, initializeProject } from "./developer-experience-tools";
 
 const MAX_SOURCE_BYTES = 256 * 1024 * 1024;
@@ -262,6 +266,9 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
         ? record(environments[resolvedEnvironmentName])
         : null;
     let environmentFrontendId: string | null | undefined;
+    let environmentFrontendName: string | undefined;
+    let environmentApplicationId: string | undefined;
+    let environmentApplicationEnvId: string | undefined;
     if (selectedEnvironment && Object.hasOwn(selectedEnvironment, "frontend_id")) {
         const rawFrontendId = selectedEnvironment.frontend_id;
         if (rawFrontendId === null) {
@@ -274,20 +281,38 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
             );
         }
     }
+    if (selectedEnvironment && Object.hasOwn(selectedEnvironment, "frontend_name") && selectedEnvironment.frontend_name !== null) {
+        environmentFrontendName = optionalText(
+            selectedEnvironment.frontend_name,
+            `context.environments.${resolvedEnvironmentName}.frontend_name`,
+        );
+    }
+    if (selectedEnvironment && Object.hasOwn(selectedEnvironment, "application_id") && selectedEnvironment.application_id !== null) {
+        environmentApplicationId = optionalText(
+            selectedEnvironment.application_id,
+            `context.environments.${resolvedEnvironmentName}.application_id`,
+        );
+    }
+    if (selectedEnvironment && Object.hasOwn(selectedEnvironment, "environment_id") && selectedEnvironment.environment_id !== null) {
+        environmentApplicationEnvId = optionalText(
+            selectedEnvironment.environment_id,
+            `context.environments.${resolvedEnvironmentName}.environment_id`,
+        );
+    }
     let parsedApplication: DeployConfig["application"];
-    if (application) {
-        const id = optionalText(application.id, "application.id");
-        const environmentId = optionalText(application.environmentId, "application.environmentId");
+    if (application || environmentApplicationId) {
+        const id = environmentApplicationId ?? optionalText(application?.id, "application.id");
+        const environmentId = environmentApplicationEnvId ?? optionalText(application?.environmentId, "application.environmentId");
         if (!id || !Value.Check(ApplicationIdSchema, id)
             || (environmentId !== undefined && !Value.Check(ApplicationIdSchema, environmentId))) {
             throw new Error("supacloud.json requires a valid application.id and optional application.environmentId");
         }
-        const configurationPath = optionalText(application.configurationPath, "application.configurationPath");
-        const configurationId = optionalText(application.configurationId, "application.configurationId");
+        const configurationPath = optionalText(application?.configurationPath, "application.configurationPath");
+        const configurationId = optionalText(application?.configurationId, "application.configurationId");
         if (configurationPath && configurationId) {
             throw new Error("supacloud.json application must set only one of application.configurationPath or application.configurationId");
         }
-        const manifestPath = optionalText(application.manifestPath, "application.manifestPath");
+        const manifestPath = optionalText(application?.manifestPath, "application.manifestPath");
         parsedApplication = {
             id,
             ...(environmentId ? { environmentId } : {}),
@@ -297,9 +322,11 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
         };
     }
     const topFrontendId = frontend ? optionalText(frontend.id, "frontend.id") : undefined;
+    const topFrontendName = frontend ? optionalText(frontend.name, "frontend.name") : undefined;
     const resolvedFrontendId = environmentFrontendId === null
         ? undefined
         : (environmentFrontendId ?? topFrontendId);
+    const resolvedFrontendName = environmentFrontendName ?? topFrontendName;
     return {
         defaultTarget: optionalText(config.defaultTarget, "defaultTarget"),
         ...(environmentFrontendId !== undefined ? { environmentFrontendId } : {}),
@@ -311,13 +338,14 @@ export async function readDeployConfig(configRoot: string, environmentName?: str
             : undefined,
         frontend: frontend ? {
             id: resolvedFrontendId,
-            name: optionalText(frontend.name, "frontend.name"),
+            name: resolvedFrontendName,
             root: optionalText(frontend.root, "frontend.root"),
             buildCommand: optionalText(frontend.buildCommand, "frontend.buildCommand"),
             outputDirectory: optionalText(frontend.outputDirectory, "frontend.outputDirectory"),
             buildEnv: optionalStringArray(frontend.buildEnv, "frontend.buildEnv"),
         } : (!targetValues && typeof environmentFrontendId === "string" ? {
             id: environmentFrontendId,
+            ...(resolvedFrontendName ? { name: resolvedFrontendName } : {}),
         } : undefined),
     };
 }
@@ -953,6 +981,11 @@ export function registerDeployTools(
                     throw new Error("Application profile must set only one of SUPACLOUD_APPLICATION_CONFIGURATION_PATH or SUPACLOUD_APPLICATION_CONFIGURATION_ID");
                 }
                 await requireProjectDeploymentProtocol(http, projectRef, environmentId);
+                await ensureApplicationRuntimeReady(http, {
+                    projectRef,
+                    applicationId: application.id,
+                    environmentId,
+                });
                 const result = await options.applicationRelease({
                     action: "release",
                     ref: projectRef,

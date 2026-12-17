@@ -515,6 +515,7 @@ export async function runHttpSmokeCheck(input: {
     smokePath: string;
     apiUrl: string | null;
     anonKey: string | null;
+    apiSmokePath?: string;
     skip: boolean;
 }): Promise<SmokeCheckResult> {
     if (input.skip) {
@@ -529,6 +530,9 @@ export async function runHttpSmokeCheck(input: {
     }
 
     const normalizedPath = input.smokePath.startsWith("/") ? input.smokePath : `/${input.smokePath}`;
+    const rawApiPath = input.apiSmokePath?.trim() || "/rest/v1/";
+    const normalizedApiPath = rawApiPath.startsWith("/") ? rawApiPath : `/${rawApiPath}`;
+    const isDefaultRestRoot = normalizedApiPath === "/rest/v1/" || normalizedApiPath === "/rest/v1";
     let frontendStatus: number | null = null;
     let apiStatus: number | null = null;
     const errors: string[] = [];
@@ -544,19 +548,19 @@ export async function runHttpSmokeCheck(input: {
         }
     }
 
-    if (input.apiUrl && input.anonKey) {
-        const restRoot = `${input.apiUrl.replace(/\/+$/, "")}/rest/v1/`;
+    if (input.apiUrl && (input.anonKey || !isDefaultRestRoot)) {
+        const apiTarget = `${input.apiUrl.replace(/\/+$/, "")}${normalizedApiPath}`;
         try {
-            const res = await input.fetchFn(restRoot, {
+            const res = await input.fetchFn(apiTarget, {
                 method: "GET",
-                headers: { apikey: input.anonKey },
+                ...(input.anonKey ? { headers: { apikey: input.anonKey } } : {}),
             });
             apiStatus = res.status;
-            if (!res.ok && !REACHABLE_API_SMOKE_STATUSES.has(res.status)) {
-                errors.push(`API smoke GET ${restRoot} returned HTTP ${res.status}`);
+            if (!res.ok && !(isDefaultRestRoot && REACHABLE_API_SMOKE_STATUSES.has(res.status))) {
+                errors.push(`API smoke GET ${apiTarget} returned HTTP ${res.status}`);
             }
         } catch (err) {
-            errors.push(`API smoke GET ${restRoot} failed: ${err instanceof Error ? err.message : String(err)}`);
+            errors.push(`API smoke GET ${apiTarget} failed: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 
@@ -875,6 +879,7 @@ async function runGraduationPipeline(input: {
     skipFrontend: boolean;
     allowRemove: boolean;
     smokePath: string;
+    apiSmokePath?: string;
     skipSmoke: boolean;
     json: boolean;
     environmentVariables?: Readonly<Record<string, string>>;
@@ -1114,6 +1119,7 @@ async function runGraduationPipeline(input: {
         smokePath: input.smokePath,
         apiUrl,
         anonKey,
+        ...(input.apiSmokePath ? { apiSmokePath: input.apiSmokePath } : {}),
         skip: input.skipSmoke,
     });
 
@@ -1394,6 +1400,7 @@ export function registerGraduationTools(
             skip_frontend: optional(Type.Boolean(), "[deploy] Publish backend migrations, storage buckets, functions, and schedules without building or publishing frontend assets"),
             allow_remove: optional(Type.Boolean(), "[deploy] Allow removing active Edge Functions omitted from backend.functions"),
             smoke_path: optional(Type.String(), "[deploy] Smoke check path on deployed frontend (default: /)"),
+            api_smoke_path: optional(Type.String(), "[deploy] Optional API health probe path on project API origin (default: /rest/v1/)"),
             skip_smoke: optional(Type.Boolean(), "[deploy] Skip post-deploy HTTP smoke checks"),
             format: optional(stringEnum(["text", "json"]), "[*] Output format (default: text)"),
         },
@@ -1468,6 +1475,9 @@ export function registerGraduationTools(
                 skipFrontend: args.skip_frontend === true,
                 allowRemove: args.allow_remove === true,
                 smokePath: typeof args.smoke_path === "string" && args.smoke_path.trim() ? args.smoke_path.trim() : "/",
+                ...(typeof args.api_smoke_path === "string" && args.api_smoke_path.trim()
+                    ? { apiSmokePath: args.api_smoke_path.trim() }
+                    : {}),
                 skipSmoke: args.skip_smoke === true,
                 json,
                 environmentVariables: options.environmentVariables,

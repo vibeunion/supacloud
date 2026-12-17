@@ -144,6 +144,104 @@ export async function runProjectDeployment(
     }
 }
 
+export interface StoppedRuntimeTargetSnapshot {
+    readonly target: string;
+    readonly ready: boolean;
+    readonly code?: string;
+    readonly pid?: number;
+}
+
+export interface ObservedApplicationRuntimeState {
+    readonly project_ref: string;
+    readonly application_id: string;
+    readonly environment_id: string;
+    readonly configuration_id?: string | null;
+    readonly readiness: null | {
+        readonly release_id: string;
+        readonly activation_id: string;
+        readonly ready: boolean;
+        readonly targets?: readonly StoppedRuntimeTargetSnapshot[];
+    };
+}
+
+export interface StoppedRuntimeRecoveryPlan {
+    readonly releaseId: string;
+    readonly configurationId: string;
+    readonly expectedActivationId: string;
+    readonly reasons: readonly string[];
+}
+
+/**
+ * Plans an in-place re-activation when a committed application unit stopped across
+ * a host reboot (`ready: false`, `PROCESS_CHANGED`, `pid: 0`), unblocking
+ * `ApplicationDeployPlans.read` without altering the active release or config.
+ */
+export function planStoppedRuntimeRecovery(
+    runtime: ObservedApplicationRuntimeState,
+    fallbackConfigurationId?: string | null,
+): StoppedRuntimeRecoveryPlan | null {
+    if (!runtime.readiness || runtime.readiness.ready) return null;
+    const configurationId = runtime.configuration_id?.trim() || fallbackConfigurationId?.trim() || "";
+    if (!configurationId) {
+        throw new Error(
+            `Active application runtime (${runtime.readiness.activation_id}) is unready without a recoverable configuration_id`,
+        );
+    }
+    const reasons = (runtime.readiness.targets ?? [])
+        .filter((entry) => !entry.ready)
+        .map((entry) => `${entry.target}:${entry.code ?? "UNREADY"}(pid=${entry.pid ?? 0})`);
+    return {
+        releaseId: runtime.readiness.release_id,
+        configurationId,
+        expectedActivationId: runtime.readiness.activation_id,
+        reasons: reasons.length > 0 ? reasons : ["ready=false"],
+    };
+}
+
+export async function ensureApplicationRuntimeReady(
+    http: Pick<HttpTransport, "get" | "post">,
+    scope: { readonly projectRef: string; readonly applicationId: string; readonly environmentId: string },
+): Promise<{ recovered: boolean; activationId: string | null; reasons?: readonly string[] }> {
+    const basePath = `/v1/projects/${encodeURIComponent(scope.projectRef)}/applications/${encodeURIComponent(scope.applicationId)}/environments/${encodeURIComponent(scope.environmentId)}`;
+    const runtimeRes = await http.get(`${basePath}/runtime`, { retry: false, totalTimeoutMs: 15_000, maxJsonBytes: 65_536 });
+    if (!runtimeRes.ok || runtimeRes.status !== 200 || !runtimeRes.data || typeof runtimeRes.data !== "object") {
+        return { recovered: false, activationId: null };
+    }
+    const runtime = runtimeRes.data as ObservedApplicationRuntimeState;
+    if (!runtime.readiness || runtime.readiness.ready) {
+        return { recovered: false, activationId: runtime.readiness?.activation_id ?? null };
+    }
+    let fallbackConfigId: string | null = null;
+    if (!runtime.configuration_id) {
+        const cfgRes = await http.get(`${basePath}/configuration`, { retry: false, totalTimeoutMs: 15_000, maxJsonBytes: 262_144 });
+        if (cfgRes.ok && cfgRes.data && typeof cfgRes.data === "object" && "configuration" in cfgRes.data) {
+            const cfg = (cfgRes.data as { configuration?: { configuration_id?: string } | null }).configuration;
+            fallbackConfigId = cfg?.configuration_id ?? null;
+        }
+    }
+    const plan = planStoppedRuntimeRecovery(runtime, fallbackConfigId);
+    if (!plan) {
+        return { recovered: false, activationId: runtime.readiness.activation_id };
+    }
+    const recoveryActivationId = crypto.randomUUID();
+    const activateRes = await http.post(
+        `${basePath}/activations`,
+        {
+            activation_id: recoveryActivationId,
+            release_id: plan.releaseId,
+            configuration_id: plan.configurationId,
+            expected_activation_id: plan.expectedActivationId,
+        },
+        { timeoutMs: 120_000, maxJsonBytes: 65_536, responseTimeoutMs: 30_000 },
+    );
+    if (!activateRes.ok || activateRes.status !== 200) {
+        throw new Error(
+            `Failed to recover unready application runtime (${plan.reasons.join(", ")}): HTTP ${activateRes.status}`,
+        );
+    }
+    return { recovered: true, activationId: recoveryActivationId, reasons: plan.reasons };
+}
+
 export async function readProjectDeploymentStatus(
     http: Pick<HttpTransport, "get">,
     projectRef: string, environmentId: string, deploymentId: string,
