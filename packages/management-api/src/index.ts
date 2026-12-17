@@ -1250,29 +1250,14 @@ async function bootstrap() {
       });
       process.exit(1);
     }
-  } else if (args.includes("start") || args.includes("up")) {
-    const { handleStart } = await import("./cli/lifecycle");
-    await handleStart();
-    process.exit(0);
-  } else if (args.includes("stop") || args.includes("down")) {
-    const { handleStop } = await import("./cli/lifecycle");
-    await handleStop();
-    process.exit(0);
-  } else if (args.includes("status") || args.includes("check")) {
-    const { handleStatus } = await import("./cli/lifecycle");
-    await handleStatus();
-    process.exit(0);
-  } else if (args[0] === "logs") {
-    const { handleLogs } = await import("./cli/lifecycle");
-    const serviceTarget =
-      args[1] && !args[1].startsWith("-") ? args[1] : undefined;
-    await handleLogs(serviceTarget);
-    process.exit(0);
   } else if (args[0] === "project") {
     const {
       handleProjectCreate,
       handleProjectList,
       handleProjectGet,
+      handleProjectServices,
+      handleProjectRuntimeSnapshot,
+      handleProjectServiceControl,
       handleProjectDelete,
       handleProjectPause,
       handleProjectRestore,
@@ -1302,6 +1287,25 @@ async function bootstrap() {
           process.exit(1);
         }
         await handleProjectGet(args[2]);
+        break;
+      case "services":
+        if (!args[2]) {
+          logger.error("Error: project ref required");
+          printProjectHelp();
+          process.exit(1);
+        }
+        await handleProjectServices(args[2], args.slice(3));
+        break;
+      case "runtime-snapshot":
+        if (!args[2]) {
+          logger.error("Error: project ref required");
+          printProjectHelp();
+          process.exit(1);
+        }
+        await handleProjectRuntimeSnapshot(args[2], args.slice(3));
+        break;
+      case "service":
+        await handleProjectServiceControl(args.slice(2));
         break;
       case "delete":
       case "rm":
@@ -1366,6 +1370,38 @@ async function bootstrap() {
         printProjectHelp();
         process.exit(0);
     }
+    process.exit(0);
+  } else if (args[0] === "runtime") {
+    const { handleRuntimeReconcile, printRuntimeHelp } = await import("./cli/runtime");
+    const subCommand = args[1];
+    if (!subCommand || subCommand === "--help" || subCommand === "-h") {
+      printRuntimeHelp();
+      process.exit(0);
+    }
+    if (subCommand === "reconcile") {
+      await handleRuntimeReconcile(args.slice(2));
+      process.exit(0);
+    }
+    logger.error(`Unknown runtime subcommand: ${subCommand}`);
+    printRuntimeHelp();
+    process.exit(1);
+  } else if (args.includes("start") || args.includes("up")) {
+    const { handleStart } = await import("./cli/lifecycle");
+    await handleStart();
+    process.exit(0);
+  } else if (args.includes("stop") || args.includes("down")) {
+    const { handleStop } = await import("./cli/lifecycle");
+    await handleStop();
+    process.exit(0);
+  } else if (args.includes("status") || args.includes("check")) {
+    const { handleStatus } = await import("./cli/lifecycle");
+    await handleStatus();
+    process.exit(0);
+  } else if (args[0] === "logs") {
+    const { handleLogs } = await import("./cli/lifecycle");
+    const serviceTarget =
+      args[1] && !args[1].startsWith("-") ? args[1] : undefined;
+    await handleLogs(serviceTarget);
     process.exit(0);
   } else if (args.includes("--version") || args.includes("-v")) {
     const pkg = await import("../package.json");

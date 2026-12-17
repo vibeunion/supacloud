@@ -25,7 +25,7 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
             "list_backups", "list_logical_backups", "network", "list_orgs", "get_org",
         ],
         write: [
-            "set_settings", "gc_apply", "upgrade_trigger",
+            "set_settings", "runtime_reconcile", "gc_apply", "upgrade_trigger",
             "db_switchover", "db_reload", "db_add_replica",
             "create_backup", "create_logical_backup", "restore_logical_backup", "update_network",
         ],
@@ -69,6 +69,7 @@ const REFLESS_WRITE_ACTIONS = new Set([
     "project.bootstrap",
     "platform.set_settings",
     "platform.service_control",
+    "platform.runtime_reconcile",
     "platform.gc_apply",
     "platform.upgrade_trigger",
     "platform.db_switchover",
@@ -81,6 +82,7 @@ const REFLESS_WRITE_ACTIONS = new Set([
 ]);
 const SSH_PROJECT_REF_ACTIONS = new Set(["tenant_manage", "tenant_inspect", "tenant_diagnose"]);
 const PLATFORM_PROJECT_REF_ACTIONS = new Set([
+    "runtime_reconcile",
     "list_backups", "create_backup",
     "list_logical_backups", "create_logical_backup", "restore_logical_backup",
     "network", "update_network",
@@ -127,6 +129,9 @@ export function executionMode(
 ): ExecutionMode | undefined {
     if ((moduleName === "project" || moduleName === "platform") && action === "service_control") {
         return serviceControlMode(args.service_action);
+    }
+    if (moduleName === "platform" && action === "runtime_reconcile" && args.dry_run === true) {
+        return "read";
     }
     if (moduleName === "ssh" && action === "tenant_manage") {
         return serviceControlMode(args.tenant_action);
