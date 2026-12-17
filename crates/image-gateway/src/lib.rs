@@ -1,6 +1,7 @@
 pub mod animation;
 pub mod config;
 pub mod detections;
+pub mod dssim;
 pub mod engine;
 pub mod error;
 pub mod imgproxy;

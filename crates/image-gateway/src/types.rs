@@ -15,6 +15,10 @@ pub enum TargetFormat {
 }
 
 impl TargetFormat {
+    pub fn supports_lossy_quality(self) -> bool {
+        matches!(self, Self::Jpeg | Self::Webp | Self::Avif)
+    }
+
     pub fn from_str_normalized(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "avif" => Some(Self::Avif),
@@ -371,6 +375,7 @@ pub struct TransformOptions {
     pub watermark_height: Option<u32>,
     pub auto_rotate: Option<bool>,
     pub auto_quality: Option<AutoQualityOptions>,
+    pub autoquality_dssim_max_dimension: u32,
     pub max_bytes: Option<usize>,
     pub format_quality: HashMap<TargetFormat, u8>,
     pub jpeg_options: Option<JpegOptions>,
@@ -497,6 +502,7 @@ impl Default for TransformOptions {
             watermark_height: None,
             auto_rotate: None,
             auto_quality: None,
+            autoquality_dssim_max_dimension: crate::dssim::DEFAULT_MAX_DIMENSION,
             max_bytes: None,
             format_quality: HashMap::new(),
             jpeg_options: None,
