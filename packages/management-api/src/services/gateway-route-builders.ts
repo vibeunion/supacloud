@@ -646,6 +646,45 @@ export function makeReverseProxy(
     return proxy;
 }
 
+/**
+ * Caddy's default error route answers a failed reverse-proxy dial with an
+ * empty 502/503 body. supabase-js turns an empty body into
+ * `{ message: "", details: "", hint: "", code: "" }`, so callers cannot tell
+ * a transient upstream restart from a real query failure. Return the
+ * PostgREST-shaped error object, with Retry-After, for gateway-level 5xx
+ * failures while leaving the upstream's own JSON responses untouched.
+ */
+export function makeUpstreamErrorRoute(): CaddyRoute {
+    return {
+        "@id": "route-supacloud-upstream-error",
+        match: [{ expression: "{http.error.status_code} in [502, 503, 504]" }],
+        handle: [
+            {
+                handler: "headers",
+                response: {
+                    set: {
+                        "Content-Type": ["application/json; charset=utf-8"],
+                        "Cache-Control": ["no-store"],
+                        "Retry-After": ["1"],
+                        "Access-Control-Allow-Origin": ["*"],
+                    },
+                },
+            },
+            {
+                handler: "static_response",
+                status_code: "{http.error.status_code}",
+                body: JSON.stringify({
+                    message: "Upstream service temporarily unavailable",
+                    details: "The upstream service did not accept the connection.",
+                    hint: "Retry the request after a short delay.",
+                    code: "SUPACLOUD_UPSTREAM_UNAVAILABLE",
+                }),
+            },
+        ],
+        terminal: true,
+    };
+}
+
 export function makeStaticFileServer(root: string): Record<string, unknown> {
     return {
         handler: "file_server",

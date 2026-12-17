@@ -54,6 +54,7 @@ import {
     makeEncodeHandler,
     makeReverseProxy,
     makeStaticFileServer,
+    makeUpstreamErrorRoute,
     normalizeCaddyHost,
     normalizeCustomGatewayRoutes,
     normalizeCustomUpstream,
@@ -568,6 +569,7 @@ export class CaddyGatewayProvider implements GatewayProvider {
                             listen: [":80", ":443"],
                             // Caddy JSON requires an explicit TLS policy to keep :443 in TLS mode after file reloads.
                             tls_connection_policies: [{}],
+                            errors: { routes: [makeUpstreamErrorRoute()] },
                             routes,
                         },
                     },
