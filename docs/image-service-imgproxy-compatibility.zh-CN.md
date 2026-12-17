@@ -12,15 +12,15 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 - 支持 JPEG、PNG、WebP、AVIF、GIF、BMP、TIFF、ICO 输出，支持 JPEG/PNG/WebP/AVIF/JXL/BMP/TIFF/ICO/SVG/GIF 输入。
 - 保留原有 Thumbor 风格 POST API 和管理 API，不改变现有调用方。
 
-它适合作为 imgproxy OSS 的日常替代，也已覆盖主要 imgproxy Pro 能力，尤其是“对象存储 + CDN + 签名缩略图”与音视频衍生处理场景。PDF 通过同一套 URL 协议和 storage 的认证 transform 路由提供（`pdftocairo` / `pdfinfo` 或按需配置的 PDFium），默认渲染第 0 页并支持 `/info` 返回页数。视频通过 `ffmpeg` / `ffprobe` 提供首帧与指定秒数截取（`vts`）、关键帧（`vtk`）、雪碧图拼图（`vtt`）、动图生成（`vta`）及 `/info` 视频元数据（`vm`）。构建提供 **标准版（`supacloud-image`，约 16MB，无 ONNX 依赖）** 与 **ONNX 完整版（`supacloud-image-onnx`，`--onnx` 开启）** 双变体，用户或部署可通过 `SUPACLOUD_IMAGE_VARIANT=onnx` 自由选择；默认构建下未配置 ONNX 能力时 `do:1`/`cl:1`/`dd:1` 显式返回 `422`。
+它适合作为 imgproxy OSS 的日常替代，也已覆盖主要 imgproxy Pro 能力，尤其是“对象存储 + CDN + 签名缩略图”与音视频衍生处理场景。PDF 通过同一套 URL 协议和 storage 的认证 transform 路由提供（`pdftocairo` / `pdfinfo` 或按需配置的 PDFium），默认渲染第 0 页并支持 `/info` 返回页数。视频通过 `ffmpeg` / `ffprobe` 提供首帧与指定秒数截取（`vts`）、关键帧（`vtk`）、雪碧图拼图（`vtt`）、动图生成（`vta`）及 `/info` 视频元数据（`vm`）。构建按 **标准版（`supacloud-image`，约 16MB，无 ONNX 依赖）** 与 **ONNX 完整版（`supacloud-image-onnx`，`--onnx` 开启）** 双变体发布，用户或部署可通过 `SUPACLOUD_IMAGE_VARIANT=onnx` 自由选择；标准版已经直接包含 imgproxy OSS 与 imgproxy Pro 除 ONNX 之外的能力（几何/水印/编码/PDF/视频/Info 等），ONNX 完整版只额外提供可选 ONNX 检测与分类，不再把 Pro 能力另拆一个版本。所有依赖 ONNX 的能力默认关闭，必须同时满足“ONNX 变体构建 + 显式启用 `IMGPROXY_ENABLE_ONNX=1` + 配置对应模型”才生效；仅配置模型路径不会自动开启 ONNX；其余情况下 `do`/`cl`/`dd`/`bd`/`crop_objects`/`g:obj`/`g:objw` 统一显式返回 `422`，不会静默回退为近似算法。
 
 ## 兼容目标分层
 
 “100% 兼容”只按下面三层验收，不承诺跟随 imgproxy 无限升级：
 
 - **协议 100%**：URL 形态、签名、鉴权、presets、`expires`/`hashsum`/`raw`/`skip_processing`、错误码。
-- **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染。
-- **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj`、`autoquality` 等保持文档化的近似实现。
+- **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染；Pro 的链式 pipeline、安全选项开关、允许选项白名单与 ONNX 显式开关均按协议对齐。
+- **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj`、`autoquality`、`thumb_hash` 等保持文档化的近似实现。
 
 明确不做 100% 的项目：云原生源（S3/GCS/Azure/Swift，使用预签名 URL 即可）、内部结果缓存/缓存标签/Prometheus、HDR 10-bit 保留、IPTC/XMP 回写（仅 `/info` 解析提取）、JXL/HEIC 编码。未支持项必须显式返回 `400`/`422`，不得静默忽略。
 
@@ -143,11 +143,13 @@ const signature = createHmac("sha256", key)
 | `enlarge` | 是 | 是 | 是 | |
 | `extend` / `extend_aspect_ratio` | 是 | 是 | 是 | |
 | `width` / `height` / `min-width` / `min-height` | 是 | 是 | 是 | |
-| `zoom` / `dpr` | 是 | 是 | 是 | |
+| `zoom` / `dpr` | 是 | 是 | 是 | 支持 `z:x` 与 `z:x:y` 独立缩放；`dpr` 影响尺寸与偏移 |
 | `gravity` 基础方向 | 是 | 是 | 是 | `no/so/ea/we/noea/nowe/soea/sowe/ce/fp` |
 | `gravity:sm` 智能裁剪 | 是 | 是 | 是 | 基于 saliency |
-| `gravity:obj` / `objw` | 否 | 是 | 近似 | 使用 saliency，不是 ONNX |
-| `crop` / `crop_aspect_ratio` | 是 | 是 | 是 | |
+| `gravity:obj` / `objw` | 否 | 是 | 按需（ONNX） | 需显式开启 ONNX 与检测模型；支持类别、权重、`all` 伪类与 `objects_position`；未开启返回 422，不再回退 saliency |
+| `crop` / `crop_aspect_ratio` | 是 | 是 | 是 | 支持 `crop_aspect_ratio` 的 `enlarge` 参数 |
+| `objects_position` | 否 | 是 | 按需（ONNX） | 调整检测对象在裁剪区域中的位置，缺省 `ce` |
+| 链式 pipeline（`-`） | 否 | 是 | 是 | 支持多段 `-` 分隔 pipeline 顺序处理；`IMGPROXY_MAX_CHAINED_PIPELINES` 可限制段数 |
 | `trim` | 是 | 是 | 近似 | 角点平均色作为背景 |
 | `padding` | 是 | 是 | 是 | |
 | `background` / `background_alpha` | 是 | 是 | 是 | |
@@ -169,11 +171,11 @@ const signature = createHmac("sha256", key)
 | `blur_areas` | 是 | 是 | 是 | 坐标为 0-1 相对值 |
 | `progressive_blur` | 视版本 | 是 | 是 | 方向 0-3，支持起止位置 |
 | `grayscale` / `invert` | 是 | 是 | 是 | |
-| 图片水印 | 是 | 是 | 是 | URL 或请求体 |
+| 图片水印 | 是 | 是 | 是 | URL、请求体及 `IMGPROXY_WATERMARK_DATA`/`_PATH`/`_URL` 配置；支持 `IMGPROXY_WATERMARK_OPACITY` 基础透明度 |
 | 文字水印 | 是 | 是 | 是 | 支持 Pango 富文本子集（`<b>`/`<i>`/`<u>`/`<s>`/`<tt>`/`<span>` 前景背景色、透明度、字号、字重、斜体） |
 | 水印位置/偏移/缩放/透明度 | 是 | 是 | 是 | |
 | 水印平铺 | 是 | 是 | 是 | `re` / `ch` |
-| 水印旋转 | 是 | 是 | 部分 | 90 度步进 |
+| 水印旋转 | 是 | 是 | 是 | 支持任意角度顺时针旋转（90 度倍数精确，其余角度双线性插值） |
 | 水印阴影 | 是 | 是 | 近似 | |
 | 水印宽高 | 是 | 是 | 是 | |
 | Pango 富文本水印 | 是 | 是 | 部分 | 通过 `cosmic-text` 原生支持常见 Pango 标签、字体属性与前景色/高亮背景 |
@@ -193,39 +195,47 @@ const signature = createHmac("sha256", key)
 | SVG 输入 | 是 | 是 | 是 | 可注入 CSS |
 | PDF 输入 | 否 | 是 | 是 | `pdftocairo` 栅格化；`page` 从 0 开始 |
 | 视频输入 | 是 | 是 | 是 | `ffmpeg` 提取首帧封面、`vts` 指定秒数、`vtk` 关键帧、`vtt` 雪碧图与 `vta` WebP/GIF 动图 |
-| `quality` / `format_quality` | 是 | 是 | 是 | |
-| `autoquality` | 是 | 是 | 部分 | 基于 `max_bytes` 的质量递减 |
+| `quality` / `format_quality` | 是 | 是 | 是 | `q:0` 回退到 `IMGPROXY_QUALITY`/`format_quality`；显式 `q` 优先生效 |
+| `autoquality` | 是 | 是 | 部分 | 支持 `none`/`size`/`dssim`/`ml`；`dssim` 使用近似误差模型，`ml` 在未配置 ONNX 模型时回退 `dssim` |
 | `max_bytes` | 是 | 是 | 是 | |
 | `jpeg_options` | 是 | 是 | 是 | 支持 `progressive`（SOF2）、`no_subsample`（4:4:4）、优化 Huffman 表及量化表 |
 | `png_options` | 是 | 是 | 是 | 支持 Adam7 `interlaced` 与量化调色板（含二者组合） |
 | `webp_options` | 是 | 是 | 是 | 支持 `lossy`/`near_lossless`/`lossless`、effort、色调自适应及 preset |
 | `avif_options` | 是 | 是 | 部分 | 支持 4:2:0 子采样 |
-| `strip_metadata` / `strip_color_profile` / `color_profile` | 是 | 是 | 是 | 支持 EXIF 剥离与保留（含自动旋转方向归一化）、`keep_copyright`、源 ICC 保留（`scp:0`）及 Display P3/AdobeRGB/BT.2020/sRGB ICC 回写 |
-| `preserve_hdr` | 是 | 是 | 否 | |
-| `dpi` / `keep_copyright` | 是 | 是 | 是 | `dpi` 用于 PDF 栅格化；`keep_copyright` 保留 EXIF Copyright/Artist 与 PNG `tEXt` |
+| `strip_metadata` / `strip_color_profile` / `color_profile` | 是 | 是 | 是 | 支持 EXIF 剥离与保留（含自动旋转方向归一化）、`keep_copyright`、源 ICC 保留（`scp:0`）及 Display P3/AdobeRGB/BT.2020/sRGB ICC 回写；`cp:cmyk` 等不支持的 profile 显式返回 422 |
+| `preserve_hdr` | 是 | 是 | 否 | HDR 10-bit 保留未实现：`ph:1` 与 `IMGPROXY_PRESERVE_HDR=true` 显式报错，`ph:0` 接受 |
+| `enforce_thumbnail` | 是 | 是 | 是 | 从 JPEG EXIF IFD1 提取内嵌缩略图；无缩略图时回退主图 |
+| 输出 `dpi` | 是 | 是 | 是 | 写入 PNG `pHYs` 与 JPEG JFIF density；PDF 仍用于栅格化 DPI |
 
 ### Info 接口
 
 | 能力 | imgproxy OSS | imgproxy Pro | SupaCloud | 说明 |
 | --- | --- | --- | --- | --- |
 | `size` / `format` / `dimensions` / `orientation` | 是 | 是 | 是 | |
-| `exif` | 是 | 是 | 是 | |
+| `exif` | 是 | 是 | 是 | 支持 `exif:1:1` 输出规范字段名 |
 | `colorspace` | 是 | 是 | 是 | 解析源图像 ICC 轮廓（`display-p3`、`adobe-rgb`、`bt2020`、`srgb` 等） |
 | `dominant_colors` | 是 | 是 | 是 | 量化近似 |
 | `iptc` / `xmp` | 视版本 | 是 | 是 | 解析 JPEG APP13/APP1、PNG `iTXt`/`tEXt`、WebP `XMP ` 与 TIFF IPTC 标签 |
 | `video_meta` | 否 | 是 | 是 | 通过 `ffprobe` 返回视频尺寸、封装格式、时长与编码 |
-| `detect_objects` / `classify` | 否 | 是 | 按需（`--onnx`） | `supacloud-image-onnx` 变体支持；标准版或未配置模型返回 422 |
+| `detect_objects` / `classify` | 否 | 是 | 按需（ONNX） | 需显式开启 ONNX 与模型；支持 `cl:top_k:class...`、分类阈值/归一化/布局及类别过滤；返回 `objects`（相对坐标 + `class_name`）与 `classes`；未开启返回 422 |
+| `bands` / `sample_format` / `pages_number` | 视版本 | 是 | 是 | 返回通道数、样本格式与页/动画帧数 |
+| `alpha` / `has_transparency` | 视版本 | 是 | 是 | `a:1` 检查 alpha 通道，`a:1:1` 额外检查实际透明像素 |
+| `crop` / `objects_position` | 否 | 是 | 是 | 返回相对裁剪坐标；`obj`/`objw` 需 ONNX |
+| `palette` / `average` | 视版本 | 是 | 是 | 调色板量化（2–256 色）与平均色（可忽略全透明像素） |
+| `thumb_hash` / `perceptual_hash` / `calc_hashsums` | 视版本 | 是 | 近似 / 是 | `thumb_hash` 为 25 字节十六进制近似实现；`perceptual_hash` 为 dHash；`chs` 支持 md5/sha1/sha256/sha512 |
+| `page` / `vts` / `vtk` / `expires` / `hashsum` / `max_*` | 视版本 | 是 | 是 | 支持多页 Info 选页、过期/哈希校验及安全选项开关限制 |
 | `blurhash` | 视版本 | 是 | 是 | 纯 Rust 实现 `bh` / `blurhash`（支持 `bh:1` 与 `bh:x:y` 1–9 分量） |
 
 ### imgproxy Pro 专属能力与构建变体
 
 | 能力 | SupaCloud | 行为 |
 | --- | --- | --- |
-| ONNX 物体检测 / 分类 | 按需（`--onnx`） | 使用 `bash scripts/build_supacloud_image.sh --all` 同时构建标准版与 `supacloud-image-onnx`，或设置 `SUPACLOUD_IMAGE_VARIANT=onnx`；未开启时返回 422 |
-| `gravity:obj` / `objw` | 是 / 近似 | ONNX 版按检测框与类别权重裁剪；无模型时降级为 saliency |
-| `crop_objects` | 是 / 近似 | ONNX 版聚焦检测对象，无模型时降级为 saliency |
-| `blur_detections` | 是 / 近似 | ONNX 版支持按类别仅模糊目标区域；无模型时全图模糊 |
-| `draw_detections` | 按需（`--onnx`） | ONNX 版支持按类别绘制边框与置信度标签；无模型返回 422 |
+| ONNX 物体检测 / 分类 | 按需且默认关闭 | 使用 `bash scripts/build_supacloud_image.sh --all` 构建 `supacloud-image-onnx`（或 `SUPACLOUD_IMAGE_VARIANT=onnx`），并显式设置 `IMGPROXY_ENABLE_ONNX=1` 后生效（仅配置 `IMGPROXY_OBJECT_DETECTION_NET` / `IMGPROXY_CLASSIFICATION_NET` 不会自动开启）；标准版、关闭开关或缺少模型均返回 422 |
+| `gravity:obj` / `objw` | 按需（ONNX） | 按检测框、类别权重与 `objects_position` 裁剪；支持 `all` 伪类与类别文件默认权重；未开启 ONNX 返回 422；无检测结果时按 `IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP` 回退 saliency/center |
+| `crop_objects` | 按需（ONNX） | 支持 `scale_factor` 与类别过滤，裁剪到所有检测对象包围盒；未开启 ONNX 返回 422 |
+| `blur_detections` | 按需（ONNX） | 仅模糊匹配类别的检测区域；未开启 ONNX 返回 422，无匹配对象时不修改图像 |
+| `draw_detections` | 按需（ONNX） | 按类别绘制边框、类别名与置信度标签；未开启 ONNX 返回 422 |
+| ONNX 检测模型类型 | 部分 | 支持 `yolox`（默认，flat N×6）、`yolov4`/`yolov5`/`yolov6`/`yolov7`/`yolov8`/`yolov9`/`yolov10`/`yolov11`/`yolo-nas` 常见矩阵输出；支持置信度阈值、NMS、`swap_rb`、类别文件 |
 | 视频生成（`vts` / `vtk` / `vtt` / `vta`） | 是 | 支持指定秒数、关键帧抽样、雪碧图拼图（`vtt`）与动图（`vta`） |
 | C2PA | 是 | 支持 `/info` 解析与处理保留 |
 | `max_animation_frames` / `max_animation_frame_resolution` | 是 | 强制限制帧数与单帧分辨率，超限返回 422 |
@@ -239,6 +249,18 @@ const signature = createHmac("sha256", key)
 | `page` / `pages` | 是 | `pg` 支持 PDF、多页 TIFF、GIF 与 WebP（0 基）；`pgs` 支持控制保留动画帧数（超范围或单页栅格图传 `pg>0` 返回 422） |
 | `disable_animation` | 是 | 输出单帧（默认第 0 帧或指定 `pg`） |
 | 多页 TIFF | 是 | 支持 `pg:N` 选择任意页并在 `/info` 中返回 `pages` |
+
+## ONNX 可选能力与显式开关
+
+ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或配置了环境变量而隐式启用：
+
+1. **构建隔离**：默认构建 `supacloud-image` 不编译 ONNX；完整版通过 `bash scripts/build_supacloud_image.sh --onnx`（或 `--all`）产出 `supacloud-image-onnx`。
+2. **运行时开关**：即使使用完整版，也必须显式设置 `IMGPROXY_ENABLE_ONNX=1`；仅配置 `IMGPROXY_OBJECT_DETECTION_NET` / `IMGPROXY_CLASSIFICATION_NET` 不会自动开启。显式设置 `IMGPROXY_ENABLE_ONNX=0` 或未设置均保持关闭。
+3. **能力独立**：物体检测与分类分别需要各自的模型路径；`do`/`cl`/`dd`/`bd`/`crop_objects`/`g:obj`/`g:objw`（及与它们联用的 `objects_position`）在对应能力未就绪时统一返回 `422`，不会降级为 saliency 或全图模糊。
+4. **推荐模型配置**（兼容 imgproxy Pro 环境变量名，同时保留旧别名 `IMGPROXY_OBJECT_DETECTION_MODEL` / `IMGPROXY_CLASSIFICATION_MODEL`）：
+   - 物体检测：`IMGPROXY_OBJECT_DETECTION_NET`、`IMGPROXY_OBJECT_DETECTION_NET_TYPE`（默认 `yolox`）、`IMGPROXY_OBJECT_DETECTION_NET_SIZE`（默认 `416`）、`IMGPROXY_OBJECT_DETECTION_CLASSES`（每行一个类名，可写 `person=2` 默认权重）、`IMGPROXY_OBJECT_DETECTION_CONFIDENCE_THRESHOLD`、`IMGPROXY_OBJECT_DETECTION_NMS_THRESHOLD`、`IMGPROXY_OBJECT_DETECTION_SWAP_RB`、`IMGPROXY_OBJECT_DETECTION_FALLBACK_TO_SMART_CROP`。
+   - 图像分类：`IMGPROXY_CLASSIFICATION_NET`、`IMGPROXY_CLASSIFICATION_CLASSES`、`IMGPROXY_CLASSIFICATION_NET_SIZE`、`IMGPROXY_CLASSIFICATION_THRESHOLD`、`IMGPROXY_CLASSIFICATION_NORMALIZATION`（`none`/`half`/`full`/`imagenet`）、`IMGPROXY_CLASSIFICATION_LAYOUT`（`nhwc`/`nchw`）。
+   - 公共：`IMGPROXY_ONNX_THREADS`；模型按路径缓存 session，按线程数共享。
 
 ## 配置项
 
@@ -267,8 +289,19 @@ const signature = createHmac("sha256", key)
 | `IMGPROXY_PRESETS_SEPARATOR` | `,` | 内联预设分隔符 |
 | `IMGPROXY_PRESETS_PATH` | 空 | 预设文件路径，每行 `name=options` |
 | `IMGPROXY_ONLY_PRESETS` | `false` | 只允许预设选项 |
+| `IMGPROXY_ALLOWED_PROCESSING_OPTIONS` | 空 | 允许的处理选项白名单（逗号分隔，预设内选项不受限） |
+| `IMGPROXY_ALLOWED_INFO_OPTIONS` | 空 | 允许的 Info 选项白名单（逗号分隔，预设内选项不受限） |
+| `IMGPROXY_ALLOW_SECURITY_OPTIONS` | `false` | 是否允许 URL 覆盖 `max_src_*`/`max_animation_*`/`max_result_dimension` 安全限制；默认拒绝 |
+| `IMGPROXY_MAX_REDIRECTS` | `10` | 源请求最大重定向次数 |
+| `IMGPROXY_PREFERRED_FORMATS` | `jpeg,png,gif` | 未显式指定输出格式时的优先格式列表 |
+| `IMGPROXY_AUTO_WEBP` / `IMGPROXY_ENFORCE_WEBP` | `false` | 按 `Accept` 自动选择/强制 WebP；兼容旧别名 `IMGPROXY_ENABLE_WEBP_DETECTION` |
+| `IMGPROXY_AUTO_AVIF` / `IMGPROXY_ENFORCE_AVIF` | `false` | 按 `Accept` 自动选择/强制 AVIF；兼容旧别名 `IMGPROXY_ENABLE_AVIF_DETECTION` |
+| `IMGPROXY_MAX_CHAINED_PIPELINES` | `0` | 最大 pipeline 数量；0 使用安全上限 16（硬上限 16） |
+| `IMGPROXY_PRESERVE_HDR` | `false` | 未实现 HDR 保留；设置为 `true` 时启动失败并明确报错 |
 | `IMGPROXY_QUALITY` | `80` | 默认质量 |
 | `IMGPROXY_FORMAT_QUALITY` | 空 | 例如 `jpeg=75,webp=80` |
+| `IMGPROXY_AUTOQUALITY_METHOD` | `none` | `none`/`size`/`dssim`/`ml`（`ml` 未配置模型时回退 `dssim`） |
+| `IMGPROXY_AUTOQUALITY_TARGET` / `_MIN` / `_MAX` / `_ALLOWED_ERROR` | `0.02` / `70` / `80` / `0.002` | Autoquality 默认参数 |
 | `IMGPROXY_MAX_SRC_RESOLUTION` | `0` | 源最大百万像素，0 表示不限制 |
 | `IMGPROXY_MAX_SRC_FILE_SIZE` | `0` | 源最大字节数 |
 | `IMGPROXY_MAX_RESULT_DIMENSION` | `0` | 结果最大宽高 |
@@ -283,6 +316,13 @@ const signature = createHmac("sha256", key)
 | `IMGPROXY_SKIP_PROCESSING_FORMATS` | 空 | 默认跳过处理的格式 |
 | `IMGPROXY_STRIP_METADATA` | `true` | 是否剥离 EXIF 等元数据 |
 | `IMGPROXY_STRIP_COLOR_PROFILE` | `true` | 是否将非 sRGB ICC 转回 sRGB 并剥离 ICC 轮廓 |
+| `IMGPROXY_ENABLE_ONNX` | `false` | ONNX 显式总开关；默认关闭，必须显式设为 `1` 才启用（仅配置模型路径不会开启） |
+| `IMGPROXY_OBJECT_DETECTION_NET` / `_NET_TYPE` / `_NET_SIZE` / `_CLASSES` / `_CONFIDENCE_THRESHOLD` / `_NMS_THRESHOLD` / `_SWAP_RB` / `_FALLBACK_TO_SMART_CROP` | 空 / `yolox` / `416` / 空 / `0.2` / `0.4` / `false` / `true` | ONNX 物体检测配置；旧别名 `IMGPROXY_OBJECT_DETECTION_MODEL`、`IMGPROXY_OBJECT_DETECTION_CONFIDENCE` 仍兼容 |
+| `IMGPROXY_CLASSIFICATION_NET` / `_CLASSES` / `_NET_SIZE` / `_THRESHOLD` / `_NORMALIZATION` / `_LAYOUT` | 空 / 空 / `224` / `0.5` / `none` / `nhwc` | ONNX 图像分类配置；旧别名 `IMGPROXY_CLASSIFICATION_MODEL` 仍兼容 |
+| `IMGPROXY_ONNX_THREADS` | `1` | ONNX Runtime intra-op 线程数 |
+| `IMGPROXY_WATERMARK_PATH` / `_URL` / `_DATA` / `_OPACITY` | 空 / 空 / 空 / `1` | 配置默认水印源与基础透明度；`wm` 的 opacity 与其相乘 |
+| `IMGPROXY_UNSHARP_MASKING_MODE` / `_WEIGHT` / `_DIVIDER` | `auto` / `1` / `24` | Unsharp masking 默认参数；`ush` 未传参时继承；默认行为保持关闭直至显式 `ush` 或 `mode=always` |
+| `IMGPROXY_VIDEO_THUMBNAIL_SECOND` / `_KEYFRAMES` | `0` / `false` | 视频缩略图默认秒数与关键帧模式（为兼容历史首帧语义默认 0） |
 
 ## 部署与路由
 
@@ -330,7 +370,7 @@ systemctl restart supacloud-image
 3. 保持签名算法和路径格式不变，现有 imgproxy 客户端通常无需改动。
 4. 用 `/info` 和签名 URL 做冒烟测试。
 5. 如果使用了 S3/GCS/Azure/Swift 原生源，改成预签名 URL，或保留 imgproxy 作为源适配层。
-6. 如果使用了视频、ONNX、C2PA，保留 imgproxy Pro 或增加对应适配器；PDF 单页缩略图可直接迁移。
+6. 如果使用了 S3/GCS/Azure/Swift 原生源或 JXL/HEIC 编码，保留 imgproxy Pro 或增加源适配层；ONNX 能力可切换到 `supacloud-image-onnx` 并显式启用模型，视频、C2PA、PDF 单页缩略图可直接迁移。
 
 ### 常用 URL
 
@@ -356,6 +396,9 @@ systemctl restart supacloud-image
 # 视频首帧封面（默认第 0 秒）与指定秒数截帧
 /<sig>/rs:fit:640:360/plain/http://example.com/a.mp4@webp
 /<sig>/vts:2.5/rs:fit:640:360/plain/http://example.com/a.mp4@jpg
+
+# 链式 pipeline：先等比缩到 500，再添加第二段水印
+/<sig>/rs:fit:500:500/-/wm:0.5:ce/plain/http://example.com/a.jpg@webp
 
 # 获取 Info / PDF 页数 / 视频元数据
 /info/<sig>/plain/http://example.com/a.jpg
@@ -420,11 +463,12 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
 
 ## 已知差距
 
-以下能力当前不提供，需要保留 imgproxy Pro 或在外围补齐：
+以下能力当前不提供或仅提供近似实现，需要保留 imgproxy Pro 或在外围补齐：
 
-- S3、GCS、Azure Blob、Swift 原生源适配。
-- 仅 HDR 10-bit 保留、IPTC/XMP 回写、内部结果缓存/Prometheus 指标与 JXL/HEIC 编码输出不在内置范围；动画 GIF/WebP、多页 TIFF、`jpgo`/`pngo`/`webpo`、`kcr`/`sm`/`scp`/`cp`、`blurhash`/`iptc`/`xmp`、Pango 富文本、视频 `vta`/`vtt`/`vtk` 及可选 `--onnx` 检测均已支持。
-- 内部结果缓存、缓存标签、Prometheus 指标。
-- Pango 富文本水印。
+- S3、GCS、Azure Blob、Swift 原生源适配（仍可通过预签名 URL 访问）。
+- JXL/HEIC 编码输出、数字相机 RAW 输入、内部结果缓存与缓存标签、Prometheus 指标。
+- HDR 10-bit 保留（`preserve_hdr` 已显式拒绝）、IPTC/XMP 元数据回写、CMYK 输出 profile 转换（`cp:cmyk` 显式返回 422）。
+- `thumb_hash` 与 `autoquality:dssim` 为文档化的近似实现；`ml` autoquality 未配置 ONNX 模型时回退 `dssim`。
+- ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用。
 
-这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片和 PDF 单页缩略图走 SupaCloud 图片服务，视频/ONNX 继续走 imgproxy Pro。
+这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info、链式 pipeline”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片和 PDF 单页缩略图走 SupaCloud 图片服务；需要 ONNX 时启用 `supacloud-image-onnx` 并显式配置模型，视频继续走现有媒体路径或 imgproxy Pro。

@@ -262,6 +262,12 @@ pub struct DrawDetectionsOptions {
     pub classes: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct CropObjectsOptions {
+    pub scale_factor: f64,
+    pub classes: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoThumbnailTileOptions {
     pub step: f64,
@@ -306,6 +312,7 @@ pub struct TransformOptions {
     pub flip_vertical: bool,
     pub format: Option<TargetFormat>,
     pub quality: u8,
+    pub quality_explicit: Option<u8>,
     pub blur_sigma: Option<f64>,
     pub sharpen_sigma: Option<f64>,
     pub contrast: Option<f64>,
@@ -393,6 +400,25 @@ pub struct TransformOptions {
     pub watermark_is_markup: bool,
     pub blur_detections: Option<BlurDetectionsOptions>,
     pub draw_detections: Option<DrawDetectionsOptions>,
+    pub zoom_y: Option<f64>,
+    pub crop_aspect_ratio_enlarge: bool,
+    pub crop_objects: Option<CropObjectsOptions>,
+    pub enforce_thumbnail: bool,
+    pub preserve_hdr: bool,
+    pub dpi: Option<u32>,
+    pub object_detection_net_type: String,
+    pub object_detection_net_size: u32,
+    pub object_detection_nms_threshold: f32,
+    pub object_detection_swap_rb: bool,
+    pub object_detection_fallback_to_smart_crop: bool,
+    pub object_class_names: Vec<String>,
+    pub object_class_weights: Vec<f64>,
+    pub classification_model_path: Option<String>,
+    pub classification_net_size: u32,
+    pub classification_threshold: f32,
+    pub classification_normalization: String,
+    pub classification_layout: String,
+    pub classification_class_names: Vec<String>,
 }
 
 impl Default for TransformOptions {
@@ -407,6 +433,7 @@ impl Default for TransformOptions {
             flip_vertical: false,
             format: None,
             quality: 80,
+            quality_explicit: None,
             blur_sigma: None,
             sharpen_sigma: None,
             contrast: None,
@@ -494,6 +521,25 @@ impl Default for TransformOptions {
             watermark_is_markup: false,
             blur_detections: None,
             draw_detections: None,
+            zoom_y: None,
+            crop_aspect_ratio_enlarge: false,
+            crop_objects: None,
+            enforce_thumbnail: false,
+            preserve_hdr: false,
+            dpi: None,
+            object_detection_net_type: "yolox".to_string(),
+            object_detection_net_size: 416,
+            object_detection_nms_threshold: 0.4,
+            object_detection_swap_rb: false,
+            object_detection_fallback_to_smart_crop: true,
+            object_class_names: Vec::new(),
+            object_class_weights: Vec::new(),
+            classification_model_path: None,
+            classification_net_size: 224,
+            classification_threshold: 0.5,
+            classification_normalization: "none".to_string(),
+            classification_layout: "nhwc".to_string(),
+            classification_class_names: Vec::new(),
         }
     }
 }
@@ -518,20 +564,45 @@ pub struct SourceRef {
     pub extension: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InfoOptions {
     pub size: bool,
     pub format: bool,
     pub dimensions: bool,
     pub exif: bool,
+    pub exif_canonical_names: bool,
     pub iptc: bool,
     pub xmp: bool,
     pub video_meta: bool,
     pub detect_objects: bool,
     pub classify: bool,
+    pub classify_top_k: u32,
+    pub classify_classes: Vec<String>,
     pub colorspace: bool,
+    pub bands: bool,
+    pub sample_format: bool,
+    pub pages_number: bool,
+    pub alpha: bool,
+    pub alpha_check_transparency: bool,
+    pub crop: Option<CropOptions>,
+    pub objects_position: Option<Gravity>,
+    pub palette: Option<u32>,
+    pub average: bool,
+    pub average_ignore_transparent: bool,
     pub dominant_colors: bool,
+    pub dominant_build_missed: bool,
     pub blurhash: Option<(u32, u32)>,
+    pub thumb_hash: bool,
+    pub perceptual_hash: bool,
+    pub calc_hashsums: Vec<String>,
+    pub page: u32,
+    pub video_thumbnail_second: Option<f64>,
+    pub video_thumbnail_keyframes: Option<bool>,
+    pub cachebuster: Option<String>,
+    pub expires: Option<i64>,
+    pub hashsum: Option<Hashsum>,
+    pub max_src_resolution: Option<f64>,
+    pub max_src_file_size: Option<usize>,
 }
 
 impl Default for InfoOptions {
@@ -541,14 +612,39 @@ impl Default for InfoOptions {
             format: true,
             dimensions: true,
             exif: true,
+            exif_canonical_names: false,
             iptc: false,
             xmp: false,
             video_meta: false,
             detect_objects: false,
             classify: false,
+            classify_top_k: 0,
+            classify_classes: Vec::new(),
             colorspace: true,
+            bands: false,
+            sample_format: false,
+            pages_number: false,
+            alpha: false,
+            alpha_check_transparency: false,
+            crop: None,
+            objects_position: None,
+            palette: None,
+            average: false,
+            average_ignore_transparent: true,
             dominant_colors: false,
+            dominant_build_missed: false,
             blurhash: None,
+            thumb_hash: false,
+            perceptual_hash: false,
+            calc_hashsums: Vec::new(),
+            page: 0,
+            video_thumbnail_second: None,
+            video_thumbnail_keyframes: None,
+            cachebuster: None,
+            expires: None,
+            hashsum: None,
+            max_src_resolution: None,
+            max_src_file_size: None,
         }
     }
 }
@@ -562,6 +658,7 @@ pub struct Hashsum {
 #[derive(Debug, Clone)]
 pub struct ImgproxyRequest {
     pub transform: TransformOptions,
+    pub chained_pipelines: Vec<ImgproxyRequest>,
     pub source: SourceRef,
     pub extension: Option<String>,
     pub info: bool,
@@ -580,6 +677,7 @@ pub struct ImgproxyRequest {
     pub max_animation_frame_resolution: f64,
     pub fallback_image_url: Option<String>,
     pub watermark_url: Option<String>,
+    pub watermark_requested: bool,
     pub cachebuster: Option<String>,
     pub video_thumbnail_second: Option<f64>,
     pub video_thumbnail_keyframes: bool,

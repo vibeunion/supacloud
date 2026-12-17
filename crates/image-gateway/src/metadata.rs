@@ -20,6 +20,7 @@ pub struct OutputMetadata {
     pub exif: Option<Vec<u8>>,
     pub copyright_text: Option<String>,
     pub artist_text: Option<String>,
+    pub dpi: Option<u32>,
 }
 
 impl OutputMetadata {
@@ -28,6 +29,7 @@ impl OutputMetadata {
             && self.exif.is_none()
             && self.copyright_text.is_none()
             && self.artist_text.is_none()
+            && self.dpi.is_none()
     }
 }
 
@@ -345,6 +347,70 @@ pub fn build_copyright_exif(copyright: Option<&str>, artist: Option<&str>) -> Op
     Some(out)
 }
 
+pub fn extract_embedded_jpeg_thumbnail(input: &[u8]) -> Option<Vec<u8>> {
+    if input.len() < 4 || input[0] != 0xFF || input[1] != 0xD8 {
+        return None;
+    }
+    let raw_exif = extract_raw_exif(input)?;
+    if raw_exif.len() < 8 {
+        return None;
+    }
+    let little = &raw_exif[..2] == b"II";
+    let read_u16 = |b: &[u8]| -> u16 {
+        if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        }
+    };
+    let read_u32 = |b: &[u8]| -> u32 {
+        if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        }
+    };
+    let ifd0_offset = read_u32(&raw_exif[4..8]) as usize;
+    if ifd0_offset + 2 > raw_exif.len() {
+        return None;
+    }
+    let entries0 = read_u16(&raw_exif[ifd0_offset..ifd0_offset + 2]) as usize;
+    let next_ifd_pos = ifd0_offset.checked_add(2 + entries0 * 12)?;
+    if next_ifd_pos + 4 > raw_exif.len() {
+        return None;
+    }
+    let ifd1_offset = read_u32(&raw_exif[next_ifd_pos..next_ifd_pos + 4]) as usize;
+    if ifd1_offset == 0 || ifd1_offset + 2 > raw_exif.len() {
+        return None;
+    }
+    let entries1 = read_u16(&raw_exif[ifd1_offset..ifd1_offset + 2]) as usize;
+    let mut thumb_offset: Option<usize> = None;
+    let mut thumb_len: Option<usize> = None;
+    for i in 0..entries1 {
+        let off = ifd1_offset + 2 + i * 12;
+        if off + 12 > raw_exif.len() {
+            break;
+        }
+        let tag = read_u16(&raw_exif[off..off + 2]);
+        let val = read_u32(&raw_exif[off + 8..off + 12]) as usize;
+        match tag {
+            0x0201 => thumb_offset = Some(val),
+            0x0202 => thumb_len = Some(val),
+            _ => {}
+        }
+    }
+    let (offset, length) = (thumb_offset?, thumb_len?);
+    if length < 4 || offset.checked_add(length)? > raw_exif.len() {
+        return None;
+    }
+    let thumb = &raw_exif[offset..offset + length];
+    if thumb[0] == 0xFF && thumb[1] == 0xD8 {
+        Some(thumb.to_vec())
+    } else {
+        None
+    }
+}
+
 pub fn resolve_output_metadata(
     source_bytes: &[u8],
     options: &TransformOptions,
@@ -365,6 +431,7 @@ pub fn resolve_output_metadata(
             exif,
             copyright_text,
             artist_text,
+            dpi: options.dpi,
         };
     }
 
@@ -376,6 +443,7 @@ pub fn resolve_output_metadata(
             exif,
             copyright_text,
             artist_text,
+            dpi: options.dpi,
         };
     }
 
@@ -384,6 +452,7 @@ pub fn resolve_output_metadata(
         exif: None,
         copyright_text: None,
         artist_text: None,
+        dpi: options.dpi,
     }
 }
 
@@ -456,6 +525,14 @@ pub fn inject_png_metadata(png_bytes: &[u8], meta: &OutputMetadata) -> Vec<u8> {
                 payload.extend(artist.as_bytes().iter().copied().filter(|&b| b != 0));
                 push_png_chunk(&mut out, b"tEXt", &payload);
             }
+            if let Some(dpi) = meta.dpi {
+                let ppm = ((dpi as f64) / 0.0254).round().max(1.0) as u32;
+                let mut payload = Vec::with_capacity(9);
+                payload.extend_from_slice(&ppm.to_be_bytes());
+                payload.extend_from_slice(&ppm.to_be_bytes());
+                payload.push(1); // pixels per meter
+                push_png_chunk(&mut out, b"pHYs", &payload);
+            }
         }
 
         pos = chunk_end;
@@ -476,15 +553,39 @@ pub fn inject_jpeg_metadata(jpeg_bytes: &[u8], meta: &OutputMetadata) -> Vec<u8>
     }
 
     let mut insert_at = 2usize;
+    let mut existing_jfif = false;
     if jpeg_bytes.len() >= 6 && jpeg_bytes[2] == 0xFF && jpeg_bytes[3] == 0xE0 {
         let app0_len = u16::from_be_bytes([jpeg_bytes[4], jpeg_bytes[5]]) as usize;
         if app0_len >= 2 && 4 + app0_len <= jpeg_bytes.len() {
             insert_at = 4 + app0_len;
+            if app0_len >= 16 && &jpeg_bytes[6..11] == b"JFIF\0" {
+                existing_jfif = true;
+            }
         }
     }
 
     let mut out = Vec::with_capacity(jpeg_bytes.len() + 2048);
     out.extend_from_slice(&jpeg_bytes[..insert_at]);
+    if let Some(dpi) = meta.dpi {
+        let density = dpi.clamp(1, 65535) as u16;
+        if existing_jfif {
+            let off = out.len() - insert_at + 13;
+            if off + 5 <= out.len() {
+                out[off] = 1; // dots per inch
+                out[off + 1..off + 3].copy_from_slice(&density.to_be_bytes());
+                out[off + 3..off + 5].copy_from_slice(&density.to_be_bytes());
+            }
+        } else {
+            let mut app0 = Vec::with_capacity(16);
+            app0.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]);
+            app0.extend_from_slice(b"JFIF\0");
+            app0.extend_from_slice(&[1, 1, 1]);
+            app0.extend_from_slice(&density.to_be_bytes());
+            app0.extend_from_slice(&density.to_be_bytes());
+            app0.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&app0);
+        }
+    }
 
     if let Some(ref exif) = meta.exif {
         let payload_len = 6 + exif.len();

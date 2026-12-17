@@ -26,7 +26,6 @@ use crate::engine::MAX_PAYLOAD_BYTES;
 use crate::error::GatewayError;
 use crate::types::{Hashsum, SourceKind, SourceRef};
 
-const MAX_REDIRECTS: usize = 5;
 const MAX_WATERMARK_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -540,7 +539,7 @@ async fn open_http_response(
 ) -> Result<(Response, Url), GatewayError> {
     let mut current_url = validate_http_url(url_str, config).await?;
 
-    for _hop in 0..=MAX_REDIRECTS {
+    for _hop in 0..=config.max_redirects {
         if check_allowed_sources
             && !is_source_allowed(current_url.as_str(), &config.allowed_sources)
         {

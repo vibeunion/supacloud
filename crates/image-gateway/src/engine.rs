@@ -9,7 +9,8 @@ use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{
-    ExtendedColorType, Frame as GifFrame, ImageEncoder, ImageFormat, ImageReader, RgbaImage,
+    ColorType, ExtendedColorType, Frame as GifFrame, ImageEncoder, ImageFormat, ImageReader,
+    RgbaImage,
 };
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
@@ -25,8 +26,8 @@ use supacloud_image_core::pixels::{
 
 use crate::error::GatewayError;
 use crate::types::{
-    Gravity, GravityType, PaddingOptions, ProcessedImage, ResizeFilter, ResizeType, TargetFormat,
-    TransformOptions,
+    AutoQualityOptions, Gravity, GravityType, PaddingOptions, ProcessedImage, ResizeFilter,
+    ResizeType, TargetFormat, TransformOptions,
 };
 use crate::watermark::{
     anchor_offset, composite_over, composite_tiled, render_rich_text_watermark,
@@ -48,6 +49,8 @@ pub struct DecodedImage {
     pub orientation: u32,
     pub exif: Option<serde_json::Value>,
     pub input: Vec<u8>,
+    pub bands: u8,
+    pub sample_format: String,
 }
 
 fn normalize_format_name(format: &str) -> String {
@@ -175,6 +178,13 @@ pub(crate) fn validate_dimensions(
 }
 
 pub(crate) fn extract_exif_metadata(input: &[u8]) -> (u32, Option<serde_json::Value>) {
+    extract_exif_metadata_with(input, false)
+}
+
+pub fn extract_exif_metadata_with(
+    input: &[u8],
+    canonical_names: bool,
+) -> (u32, Option<serde_json::Value>) {
     let mut cursor = Cursor::new(input);
     let Ok(exif_data) = exif::Reader::new().read_from_container(&mut cursor) else {
         return (1, None);
@@ -187,7 +197,11 @@ pub(crate) fn extract_exif_metadata(input: &[u8]) -> (u32, Option<serde_json::Va
 
     let mut map = serde_json::Map::new();
     for field in exif_data.fields() {
-        let key = format!("{}", field.tag);
+        let key = if canonical_names {
+            format!("{:?}", field.tag)
+        } else {
+            format!("{}", field.tag)
+        };
         let value = field.display_value().to_string();
         map.insert(key, serde_json::Value::String(value));
     }
@@ -270,6 +284,8 @@ pub fn decode_image(
             orientation: 1,
             exif: None,
             input: input.to_vec(),
+            bands: 4,
+            sample_format: "uchar".to_string(),
         });
     }
 
@@ -299,6 +315,8 @@ pub fn decode_image(
             orientation,
             exif,
             input: input.to_vec(),
+            bands: if decoded.has_alpha { 4 } else { 3 },
+            sample_format: "uchar".to_string(),
         });
     }
 
@@ -360,6 +378,8 @@ pub fn decode_image(
             orientation: 1,
             exif: None,
             input: input.to_vec(),
+            bands: ch.min(255) as u8,
+            sample_format: "float".to_string(),
         });
     }
 
@@ -389,6 +409,8 @@ pub fn decode_image(
                 orientation,
                 exif,
                 input: input.to_vec(),
+                bands: if has_alpha { 4 } else { 3 },
+                sample_format: "uchar".to_string(),
             });
         }
     }
@@ -422,7 +444,15 @@ pub fn decode_image(
     let h = dyn_img.height();
     validate_dimensions(w, h, max_source_pixels)?;
 
-    let has_alpha = dyn_img.color().has_alpha();
+    let source_color = dyn_img.color();
+    let bands = source_color.channel_count() as u8;
+    let has_alpha = source_color.has_alpha();
+    let sample_format = match source_color {
+        ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16 => "ushort",
+        ColorType::Rgb32F | ColorType::Rgba32F => "float",
+        _ => "uchar",
+    }
+    .to_string();
     let rgba = dyn_img.into_rgba8().into_raw();
     let format = match detected_fmt {
         Some(ImageFormat::Jpeg) => "jpeg",
@@ -444,6 +474,8 @@ pub fn decode_image(
                 orientation: 1,
                 exif: None,
                 input: input.to_vec(),
+                bands,
+                sample_format: sample_format.clone(),
             });
         }
         None => "unknown",
@@ -460,6 +492,8 @@ pub fn decode_image(
         orientation,
         exif,
         input: input.to_vec(),
+        bands,
+        sample_format,
     })
 }
 
@@ -607,20 +641,28 @@ pub fn process_image(
         }
     }
 
-    let mut decoded =
-        if !options.is_meta && crate::animation::looks_like_tiff(input) && options.page > 0 {
-            crate::animation::decode_tiff_page(
-                input,
-                options.page,
-                options.max_source_pixels.unwrap_or(0),
-            )?
-        } else {
-            decode_image(
-                input,
-                options.svg_style.as_deref(),
-                options.max_source_pixels.unwrap_or(0),
-            )?
-        };
+    let embedded_thumbnail = if !options.is_meta && options.enforce_thumbnail {
+        crate::metadata::extract_embedded_jpeg_thumbnail(input)
+    } else {
+        None
+    };
+    let decode_input = embedded_thumbnail.as_deref().unwrap_or(input);
+    let mut decoded = if !options.is_meta
+        && crate::animation::looks_like_tiff(decode_input)
+        && options.page > 0
+    {
+        crate::animation::decode_tiff_page(
+            decode_input,
+            options.page,
+            options.max_source_pixels.unwrap_or(0),
+        )?
+    } else {
+        decode_image(
+            decode_input,
+            options.svg_style.as_deref(),
+            options.max_source_pixels.unwrap_or(0),
+        )?
+    };
 
     if options.is_meta {
         let mut meta = serde_json::json!({
@@ -702,6 +744,11 @@ fn transform_rgba_frame(
 
     img = apply_icc_profiles(img, input, options)?;
 
+    if let Some(ref crop_objects) = options.crop_objects {
+        if let Some(rect) = crop_objects_rect(&img, crop_objects, options)? {
+            img = crop_rgba(&img, rect);
+        }
+    }
     if let Some(ref trim) = options.trim {
         img = apply_trim(img, trim)?;
     }
@@ -710,18 +757,40 @@ fn transform_rgba_frame(
         let mut ch = dimension_value(crop.height, img.height);
         if let Some(ar) = options.crop_aspect_ratio.filter(|&v| v > 0.0) {
             if (cw as f64 / ch as f64) > ar {
+                if options.crop_aspect_ratio_enlarge {
+                    ch = ((cw as f64 / ar).round() as u32).max(1);
+                } else {
+                    cw = ((ch as f64 * ar).round() as u32).max(1);
+                }
+            } else if options.crop_aspect_ratio_enlarge {
                 cw = ((ch as f64 * ar).round() as u32).max(1);
             } else {
                 ch = ((cw as f64 / ar).round() as u32).max(1);
             }
+            if options.crop_aspect_ratio_enlarge {
+                if cw > img.width {
+                    cw = img.width;
+                    ch = ((cw as f64 / ar).round() as u32).max(1);
+                }
+                if ch > img.height {
+                    ch = img.height;
+                    cw = ((ch as f64 * ar).round() as u32).max(1);
+                }
+                cw = cw.clamp(1, img.width);
+                ch = ch.clamp(1, img.height);
+            }
         }
-        let rect = gravity_rect(
-            img.width,
-            img.height,
-            cw,
-            ch,
-            crop.gravity.as_ref().or(options.gravity.as_ref()),
-        );
+        let crop_gravity = crop.gravity.as_ref().or(options.gravity.as_ref());
+        let rect = if crop_gravity
+            .is_some_and(|g| matches!(g.kind, GravityType::Obj | GravityType::Objw))
+        {
+            match object_focus_rect_for_size(&img, cw, ch, crop_gravity, options)? {
+                Some(rect) => rect,
+                None => gravity_rect(img.width, img.height, cw, ch, None),
+            }
+        } else {
+            gravity_rect(img.width, img.height, cw, ch, crop_gravity)
+        };
         img = crop_rgba(&img, rect);
     }
 
@@ -1007,27 +1076,46 @@ pub fn resize_rgba(
     })
 }
 
-#[cfg(feature = "onnx")]
 fn run_onnx_detections(
     img: &RgbaBuffer,
     options: &TransformOptions,
-) -> Option<Vec<crate::detections::DetectionBox>> {
-    let model_path = options.object_detection_model_path.as_deref()?;
-    let mut png_bytes = Vec::new();
-    PngEncoder::new(&mut png_bytes)
-        .write_image(&img.data, img.width, img.height, ExtendedColorType::Rgba8)
-        .ok()?;
-    let detections = supacloud_image_core::onnx::detect(
-        &png_bytes,
-        model_path,
-        640,
-        640,
-        options.onnx_threads.unwrap_or(1),
-        options.object_detection_confidence.unwrap_or(0.25),
-    )
-    .ok()?;
-    Some(
-        detections
+) -> Result<Vec<crate::detections::DetectionBox>, GatewayError> {
+    let model_path = options
+        .object_detection_model_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| {
+            GatewayError::unprocessable(
+                "object detection requires IMGPROXY_OBJECT_DETECTION_NET (and ONNX build)",
+            )
+        })?;
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = (img, model_path);
+        return Err(GatewayError::unprocessable(
+            "object detection requires ONNX build (supacloud-image-onnx)",
+        ));
+    }
+    #[cfg(feature = "onnx")]
+    {
+        let mut png_bytes = Vec::new();
+        PngEncoder::new(&mut png_bytes)
+            .write_image(&img.data, img.width, img.height, ExtendedColorType::Rgba8)
+            .map_err(|err| GatewayError::internal(err.to_string()))?;
+        let detections = supacloud_image_core::onnx::detect_with_config(
+            &png_bytes,
+            &supacloud_image_core::onnx::DetectConfig {
+                model_path,
+                net_type: &options.object_detection_net_type,
+                input_size: options.object_detection_net_size,
+                threads: options.onnx_threads.unwrap_or(1),
+                confidence_threshold: options.object_detection_confidence.unwrap_or(0.2),
+                nms_threshold: options.object_detection_nms_threshold,
+                swap_rb: options.object_detection_swap_rb,
+            },
+        )
+        .map_err(|err| GatewayError::unprocessable(format!("Object detection failed: {err}")))?;
+        Ok(detections
             .into_iter()
             .map(|d| crate::detections::DetectionBox {
                 x: d.x,
@@ -1037,16 +1125,96 @@ fn run_onnx_detections(
                 score: d.score,
                 class_id: d.class_id,
             })
-            .collect(),
-    )
+            .collect())
+    }
 }
 
-#[cfg(not(feature = "onnx"))]
-fn run_onnx_detections(
-    _img: &RgbaBuffer,
-    _options: &TransformOptions,
-) -> Option<Vec<crate::detections::DetectionBox>> {
-    None
+fn object_focus_rect_for_size(
+    img: &RgbaBuffer,
+    cw: u32,
+    ch: u32,
+    gravity: Option<&Gravity>,
+    options: &TransformOptions,
+) -> Result<Option<CropRect>, GatewayError> {
+    let cw = cw.clamp(1, img.width);
+    let ch = ch.clamp(1, img.height);
+    let detections = run_onnx_detections(img, options)?;
+    if detections.is_empty() {
+        return Ok(None);
+    }
+
+    let (classes, weights) = gravity
+        .map(|g| (g.classes.as_slice(), g.weights.as_slice()))
+        .unwrap_or((&[], &[]));
+
+    let mut wx = 0.0_f64;
+    let mut wy = 0.0_f64;
+    let mut total_w = 0.0_f64;
+    for det in detections {
+        let Some(class_w) = crate::detections::class_weight_for_gravity_with(
+            det.class_id,
+            classes,
+            weights,
+            &options.object_class_names,
+            &options.object_class_weights,
+        ) else {
+            continue;
+        };
+        let weight = (det.score as f64).max(0.01) * class_w;
+        wx += (det.x as f64 + det.width as f64 / 2.0) * weight;
+        wy += (det.y as f64 + det.height as f64 / 2.0) * weight;
+        total_w += weight;
+    }
+    if total_w <= 0.0 {
+        return Ok(None);
+    }
+    let cx = wx / total_w;
+    let cy = wy / total_w;
+
+    let fallback_pos = Gravity {
+        kind: GravityType::Ce,
+        x: None,
+        y: None,
+        classes: Vec::new(),
+        weights: Vec::new(),
+    };
+    let pos = options.objects_position.as_ref().unwrap_or(&fallback_pos);
+    let (anchor_x, anchor_y) = match pos.kind {
+        GravityType::Fp => (pos.x.unwrap_or(0.5), pos.y.unwrap_or(0.5)),
+        GravityType::No => (0.5, 0.0),
+        GravityType::So => (0.5, 1.0),
+        GravityType::Ea => (1.0, 0.5),
+        GravityType::We => (0.0, 0.5),
+        GravityType::Noea => (1.0, 0.0),
+        GravityType::Nowe => (0.0, 0.0),
+        GravityType::Soea => (1.0, 1.0),
+        GravityType::Sowe => (0.0, 1.0),
+        _ => (0.5, 0.5),
+    };
+    let ox = pos.x.unwrap_or(0.0);
+    let oy = pos.y.unwrap_or(0.0);
+    let mut x = cx - anchor_x * cw as f64;
+    let mut y = cy - anchor_y * ch as f64;
+    if ox != 0.0 {
+        x += if ox.abs() >= 1.0 {
+            ox
+        } else {
+            ox * (img.width.saturating_sub(cw)) as f64
+        };
+    }
+    if oy != 0.0 {
+        y += if oy.abs() >= 1.0 {
+            oy
+        } else {
+            oy * (img.height.saturating_sub(ch)) as f64
+        };
+    }
+    Ok(Some(CropRect {
+        x: x.round().clamp(0.0, img.width.saturating_sub(cw) as f64) as u32,
+        y: y.round().clamp(0.0, img.height.saturating_sub(ch) as f64) as u32,
+        width: cw,
+        height: ch,
+    }))
 }
 
 fn detect_object_focus_rect(
@@ -1054,12 +1222,7 @@ fn detect_object_focus_rect(
     target_w: u32,
     target_h: u32,
     options: &TransformOptions,
-) -> Option<CropRect> {
-    let detections = run_onnx_detections(img, options)?;
-    if detections.is_empty() {
-        return None;
-    }
-
+) -> Result<Option<CropRect>, GatewayError> {
     let target_aspect = target_w as f64 / target_h as f64;
     let orig_aspect = img.width as f64 / img.height as f64;
     let (cw, ch) = if orig_aspect > target_aspect {
@@ -1073,68 +1236,97 @@ fn detect_object_focus_rect(
             ((img.width as f64 / target_aspect).round() as u32).clamp(1, img.height),
         )
     };
+    object_focus_rect_for_size(img, cw, ch, options.gravity.as_ref(), options)
+}
 
-    let (classes, weights) = options
-        .gravity
-        .as_ref()
-        .map(|g| (g.classes.as_slice(), g.weights.as_slice()))
-        .unwrap_or((&[], &[]));
-
-    let mut wx = 0.0_f64;
-    let mut wy = 0.0_f64;
-    let mut total_w = 0.0_f64;
+fn crop_objects_rect(
+    img: &RgbaBuffer,
+    crop: &crate::types::CropObjectsOptions,
+    options: &TransformOptions,
+) -> Result<Option<CropRect>, GatewayError> {
+    let detections = run_onnx_detections(img, options)?;
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut matched = 0usize;
     for det in detections {
-        let Some(class_w) =
-            crate::detections::class_weight_for_gravity(det.class_id, classes, weights)
-        else {
+        if !crate::detections::matches_class_filter_with(
+            det.class_id,
+            &crop.classes,
+            &options.object_class_names,
+        ) {
             continue;
-        };
-        let weight = (det.score as f64).max(0.01) * class_w;
-        wx += (det.x as f64 + det.width as f64 / 2.0) * weight;
-        wy += (det.y as f64 + det.height as f64 / 2.0) * weight;
-        total_w += weight;
+        }
+        min_x = min_x.min(det.x as f64);
+        min_y = min_y.min(det.y as f64);
+        max_x = max_x.max((det.x + det.width) as f64);
+        max_y = max_y.max((det.y + det.height) as f64);
+        matched += 1;
     }
-    if total_w <= 0.0 {
-        return None;
+    if matched == 0 || !min_x.is_finite() || !min_y.is_finite() {
+        return Ok(None);
     }
-    let cx = wx / total_w;
-    let cy = wy / total_w;
-    Some(CropRect {
-        x: (cx - cw as f64 / 2.0)
-            .round()
-            .clamp(0.0, img.width.saturating_sub(cw) as f64) as u32,
-        y: (cy - ch as f64 / 2.0)
-            .round()
-            .clamp(0.0, img.height.saturating_sub(ch) as f64) as u32,
-        width: cw,
-        height: ch,
-    })
+    let cx = (min_x + max_x) / 2.0;
+    let cy = (min_y + max_y) / 2.0;
+    let bw = ((max_x - min_x) * crop.scale_factor).max(1.0);
+    let bh = ((max_y - min_y) * crop.scale_factor).max(1.0);
+    let w = bw.round().clamp(1.0, img.width as f64) as u32;
+    let h = bh.round().clamp(1.0, img.height as f64) as u32;
+    let x = (cx - w as f64 / 2.0)
+        .round()
+        .clamp(0.0, img.width.saturating_sub(w) as f64) as u32;
+    let y = (cy - h as f64 / 2.0)
+        .round()
+        .clamp(0.0, img.height.saturating_sub(h) as f64) as u32;
+    Ok(Some(CropRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }))
 }
 
 fn apply_resize(
     mut img: RgbaBuffer,
     options: &TransformOptions,
 ) -> Result<(RgbaBuffer, Option<(u32, u32)>), GatewayError> {
-    let zoom = options.zoom.unwrap_or(1.0);
+    let zoom_x = options.zoom.unwrap_or(1.0);
+    let zoom_y = options.zoom_y.unwrap_or(zoom_x);
     let dpr = options.dpr.unwrap_or(1.0);
+    if options.width.is_none() && options.height.is_none() {
+        if options.zoom.is_none() && options.zoom_y.is_none() {
+            return Ok((img, None));
+        }
+        let target_w = ((img.width as f64 * zoom_x * dpr).round() as u32).max(1);
+        let target_h = ((img.height as f64 * zoom_y * dpr).round() as u32).max(1);
+        if target_w == img.width && target_h == img.height {
+            return Ok((img, None));
+        }
+        let resized = resize_rgba(
+            &img,
+            target_w,
+            target_h,
+            options.resize_filter.unwrap_or(ResizeFilter::Lanczos3),
+        )?;
+        return Ok((resized, Some((target_w, target_h))));
+    }
     let mut target_w = options
         .width
-        .map(|w| (w as f64 * zoom * dpr).round() as u32)
+        .map(|w| (w as f64 * dpr).round() as u32)
         .unwrap_or(0);
     let mut target_h = options
         .height
-        .map(|h| (h as f64 * zoom * dpr).round() as u32)
+        .map(|h| (h as f64 * dpr).round() as u32)
         .unwrap_or(0);
-
-    if target_w == 0 && target_h == 0 {
-        return Ok((img, None));
-    }
     if target_w == 0 {
         target_w = ((img.width as f64 * target_h as f64 / img.height as f64).round() as u32).max(1);
     }
     if target_h == 0 {
         target_h = ((img.height as f64 * target_w as f64 / img.width as f64).round() as u32).max(1);
     }
+    target_w = ((target_w as f64 * zoom_x).round() as u32).max(1);
+    target_h = ((target_h as f64 * zoom_y).round() as u32).max(1);
 
     let rtype = options.resize_type.unwrap_or_else(|| {
         if options.fit_in {
@@ -1161,18 +1353,34 @@ fn apply_resize(
     });
 
     if rtype == ResizeType::Smart || smart_gravity {
-        let obj_rect = if options
+        let obj_gravity = options
             .gravity
             .as_ref()
-            .is_some_and(|g| matches!(g.kind, GravityType::Obj | GravityType::Objw))
-        {
-            detect_object_focus_rect(&img, target_w, target_h, options)
+            .is_some_and(|g| matches!(g.kind, GravityType::Obj | GravityType::Objw));
+        let obj_rect = if obj_gravity {
+            detect_object_focus_rect(&img, target_w, target_h, options)?
         } else {
             None
         };
 
         let rect = match obj_rect {
             Some(r) => r,
+            None if obj_gravity && !options.object_detection_fallback_to_smart_crop => {
+                let target_aspect = target_w as f64 / target_h as f64;
+                let orig_aspect = img.width as f64 / img.height as f64;
+                let (cw, ch) = if orig_aspect > target_aspect {
+                    (
+                        ((img.height as f64 * target_aspect).round() as u32).clamp(1, img.width),
+                        img.height,
+                    )
+                } else {
+                    (
+                        img.width,
+                        ((img.width as f64 / target_aspect).round() as u32).clamp(1, img.height),
+                    )
+                };
+                gravity_rect(img.width, img.height, cw, ch, None)
+            }
             None => {
                 let scale = 256.0 / img.width.max(img.height) as f64;
                 let sw = ((img.width as f64 * scale).round() as u32).max(1);
@@ -1438,6 +1646,66 @@ fn flip_rgba(img: &RgbaBuffer, horizontal: bool, vertical: bool) -> RgbaBuffer {
     }
 }
 
+fn rotate_rgba_arbitrary(img: &RgbaBuffer, degrees: f64) -> Result<RgbaBuffer, GatewayError> {
+    if img.width == 0 || img.height == 0 {
+        return Ok(img.clone());
+    }
+    let rad = degrees.to_radians();
+    let (sin, cos) = rad.sin_cos();
+    let w = img.width as f64;
+    let h = img.height as f64;
+    let out_w = (w * cos.abs() + h * sin.abs()).ceil().max(1.0) as u32;
+    let out_h = (w * sin.abs() + h * cos.abs()).ceil().max(1.0) as u32;
+    let mut out = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+    let cx_out = out_w as f64 / 2.0;
+    let cy_out = out_h as f64 / 2.0;
+    let cx_in = w / 2.0;
+    let cy_in = h / 2.0;
+    let sample = |x: i32, y: i32| -> [f64; 4] {
+        if x < 0 || y < 0 || x >= img.width as i32 || y >= img.height as i32 {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        let idx = ((y as usize) * (img.width as usize) + x as usize) * 4;
+        [
+            img.data[idx] as f64,
+            img.data[idx + 1] as f64,
+            img.data[idx + 2] as f64,
+            img.data[idx + 3] as f64,
+        ]
+    };
+    for oy in 0..out_h {
+        for ox in 0..out_w {
+            let dx = ox as f64 + 0.5 - cx_out;
+            let dy = oy as f64 + 0.5 - cy_out;
+            // inverse rotation
+            let sx = dx * cos + dy * sin + cx_in;
+            let sy = -dx * sin + dy * cos + cy_in;
+            let x0 = (sx - 0.5).floor();
+            let y0 = (sy - 0.5).floor();
+            let fx = sx - 0.5 - x0;
+            let fy = sy - 0.5 - y0;
+            let x0 = x0 as i32;
+            let y0 = y0 as i32;
+            let p00 = sample(x0, y0);
+            let p10 = sample(x0 + 1, y0);
+            let p01 = sample(x0, y0 + 1);
+            let p11 = sample(x0 + 1, y0 + 1);
+            let dst = ((oy as usize) * (out_w as usize) + ox as usize) * 4;
+            for c in 0..4 {
+                let top = p00[c] * (1.0 - fx) + p10[c] * fx;
+                let bottom = p01[c] * (1.0 - fx) + p11[c] * fx;
+                let v = top * (1.0 - fy) + bottom * fy;
+                out[dst + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Ok(RgbaBuffer {
+        data: out,
+        width: out_w,
+        height: out_h,
+    })
+}
+
 fn apply_orientation(mut img: RgbaBuffer, options: &TransformOptions) -> RgbaBuffer {
     let flip_combined = if options.flip_horizontal && options.flip_vertical {
         180
@@ -1543,11 +1811,17 @@ fn apply_filters(
     }
 
     if let Some(ref usm) = options.unsharp_masking {
-        let sigma = if usm.weight > 0.0 { usm.weight } else { 1.0 };
-        let threshold = if usm.divider > 0.0 { usm.divider } else { 1.0 };
-        let buf = RgbaImage::from_raw(img.width, img.height, img.data)
-            .ok_or_else(|| GatewayError::internal("invalid RGBA buffer"))?;
-        img.data = image::imageops::unsharpen(&buf, sigma as f32, threshold as i32).into_raw();
+        if !usm
+            .mode
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("none"))
+        {
+            let sigma = if usm.weight > 0.0 { usm.weight } else { 1.0 };
+            let threshold = if usm.divider > 0.0 { usm.divider } else { 1.0 };
+            let buf = RgbaImage::from_raw(img.width, img.height, img.data)
+                .ok_or_else(|| GatewayError::internal("invalid RGBA buffer"))?;
+            img.data = image::imageops::unsharpen(&buf, sigma as f32, threshold as i32).into_raw();
+        }
     } else if let Some(sigma) = options.sharpen_sigma {
         let buf = RgbaImage::from_raw(img.width, img.height, img.data)
             .ok_or_else(|| GatewayError::internal("invalid RGBA buffer"))?;
@@ -1573,38 +1847,39 @@ fn apply_filters(
     }
 
     if let Some(ref bd) = options.blur_detections {
-        let areas = if let Some(dets) = run_onnx_detections(&img, options) {
-            let matched: Vec<_> = dets
-                .into_iter()
-                .filter(|d| crate::detections::matches_class_filter(d.class_id, &bd.classes))
-                .collect();
-            crate::detections::detections_to_blur_areas(&matched, img.width, img.height)
-        } else {
-            vec![crate::types::BlurArea {
-                left: 0.0,
-                top: 0.0,
-                width: 1.0,
-                height: 1.0,
-            }]
-        };
+        let dets = run_onnx_detections(&img, options)?;
+        let matched: Vec<_> = dets
+            .into_iter()
+            .filter(|d| {
+                crate::detections::matches_class_filter_with(
+                    d.class_id,
+                    &bd.classes,
+                    &options.object_class_names,
+                )
+            })
+            .collect();
+        let areas = crate::detections::detections_to_blur_areas(&matched, img.width, img.height);
         apply_normalized_blur_areas(&mut img, &areas, bd.sigma.max(0.5) as f32)?;
     }
 
     if let Some(ref dd) = options.draw_detections {
         if dd.enabled {
-            let dets = run_onnx_detections(&img, options).ok_or_else(|| {
-                GatewayError::unprocessable(
-                    "draw_detections requires ONNX build (supacloud-image-onnx) and IMGPROXY_OBJECT_DETECTION_MODEL",
-                )
-            })?;
+            let dets = run_onnx_detections(&img, options)?;
             let matched: Vec<_> = dets
                 .into_iter()
-                .filter(|d| crate::detections::matches_class_filter(d.class_id, &dd.classes))
+                .filter(|d| {
+                    crate::detections::matches_class_filter_with(
+                        d.class_id,
+                        &dd.classes,
+                        &options.object_class_names,
+                    )
+                })
                 .collect();
-            crate::detections::draw_detection_boxes(
+            crate::detections::draw_detection_boxes_with_names(
                 &mut img,
                 &matched,
                 options.watermark_font_path.as_deref(),
+                &options.object_class_names,
             );
         }
     }
@@ -1826,25 +2101,30 @@ fn apply_imgproxy_watermark(
         return Ok(img);
     };
 
-    if options.watermark_width.is_some() || options.watermark_height.is_some() {
-        let max_w = options.watermark_width.unwrap_or(img.width);
-        let max_h = options.watermark_height.unwrap_or(img.height);
-        overlay = resize_inside(overlay, max_w, max_h)?;
-    } else if let Some(scale) = options.watermark_scale.filter(|&s| s > 0.0) {
+    if let Some(scale) = options.watermark_scale.filter(|&s| s > 0.0) {
         let max_w = ((img.width as f64 * scale).round() as u32).max(1);
         let max_h = ((img.height as f64 * scale).round() as u32).max(1);
+        overlay = resize_inside(overlay, max_w, max_h)?;
+    } else if options.watermark_width.is_some() || options.watermark_height.is_some() {
+        let max_w = options.watermark_width.unwrap_or(img.width);
+        let max_h = options.watermark_height.unwrap_or(img.height);
         overlay = resize_inside(overlay, max_w, max_h)?;
     } else {
         overlay = fit_overlay_inside(overlay, img.width, img.height)?;
     }
 
     if let Some(rot) = options.watermark_rotate {
-        let degrees = (rot.round() as i32).rem_euclid(360);
-        overlay = match degrees {
-            90 => rotate_rgba_90(&overlay),
-            180 => rotate_rgba_180(&overlay),
-            270 => rotate_rgba_270(&overlay),
-            _ => overlay,
+        let normalized = rot.rem_euclid(360.0);
+        let rounded = normalized.round() as i32;
+        overlay = if (normalized - rounded as f64).abs() < 0.01 && rounded % 90 == 0 {
+            match rounded.rem_euclid(360) {
+                90 => rotate_rgba_90(&overlay),
+                180 => rotate_rgba_180(&overlay),
+                270 => rotate_rgba_270(&overlay),
+                _ => overlay,
+            }
+        } else {
+            rotate_rgba_arbitrary(&overlay, normalized)?
         };
     }
 
@@ -1975,9 +2255,8 @@ fn resolve_quality_and_budget(
     format: TargetFormat,
 ) -> (u8, Option<usize>) {
     let quality = options
-        .format_quality
-        .get(&format)
-        .copied()
+        .quality_explicit
+        .or_else(|| options.format_quality.get(&format).copied())
         .unwrap_or(options.quality)
         .clamp(1, 100);
     let target_bytes = options.max_bytes.or_else(|| {
@@ -1988,6 +2267,50 @@ fn resolve_quality_and_budget(
             .map(|aq| aq.target.round() as usize)
     });
     (quality, target_bytes)
+}
+
+fn approximate_dssim(original: &RgbaBuffer, encoded: &[u8]) -> Result<f64, GatewayError> {
+    let decoded = decode_image(encoded, None, 0)?;
+    if decoded.width != original.width || decoded.height != original.height {
+        return Ok(1.0);
+    }
+    let pixels = (original.width as usize).saturating_mul(original.height as usize);
+    if pixels == 0 {
+        return Ok(0.0);
+    }
+    let mut sum = 0.0_f64;
+    for (a, b) in original
+        .data
+        .chunks_exact(4)
+        .zip(decoded.rgba.chunks_exact(4))
+    {
+        for c in 0..3 {
+            let d = (a[c] as f64 - b[c] as f64) / 255.0;
+            sum += d * d;
+        }
+    }
+    Ok(sum / (pixels as f64 * 3.0))
+}
+
+fn encode_with_dssim_autoquality(
+    img: &RgbaBuffer,
+    options: &TransformOptions,
+    format: TargetFormat,
+    aq: &AutoQualityOptions,
+) -> Result<ProcessedImage, GatewayError> {
+    let min_q = aq.min.clamp(1.0, 100.0).round() as u8;
+    let max_q = aq.max.clamp(min_q as f64, 100.0).round() as u8;
+    let target = aq.target.max(0.0);
+    let allowed_error = aq.allowed_error.max(0.0);
+    let mut q = min_q;
+    loop {
+        let output = encode_format(img, options, format, q)?;
+        let dssim = approximate_dssim(img, &output.bytes)?;
+        if dssim <= target + allowed_error || q >= max_q {
+            return Ok(output);
+        }
+        q = (q + 5).min(max_q);
+    }
 }
 
 fn encode_animated_webp_with_budget(
@@ -2017,6 +2340,11 @@ fn encode_image(
     let format = options
         .format
         .unwrap_or_else(|| default_output_format(source_format));
+    if let Some(aq) = options.auto_quality.as_ref() {
+        if matches!(aq.method.as_str(), "dssim" | "ml") {
+            return encode_with_dssim_autoquality(img, options, format, aq);
+        }
+    }
     let (quality, target_bytes) = resolve_quality_and_budget(options, format);
 
     if let Some(target) = target_bytes.filter(|&t| t > 0) {

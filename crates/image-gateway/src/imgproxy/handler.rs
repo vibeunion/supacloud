@@ -252,10 +252,25 @@ fn content_disposition_value(req: &ImgproxyRequest, content_type: &str) -> Optio
     } else {
         "inline"
     };
+    let derived_source_name = || -> Option<String> {
+        let value = req.source.value.as_str();
+        let without_query = value
+            .split(|c| c == '?' || c == '#')
+            .next()
+            .unwrap_or(value);
+        let tail = without_query.rsplit('/').next().unwrap_or("");
+        let decoded = percent_encoding::percent_decode_str(tail)
+            .decode_utf8()
+            .ok()?
+            .trim()
+            .to_string();
+        (!decoded.is_empty() && !decoded.contains(':')).then_some(decoded)
+    };
+    let fallback_name = derived_source_name();
     let raw_name = match req.filename {
         Some(ref name) => name.as_str(),
         None if content_type.contains("json") => "info.json",
-        None => "image",
+        None => fallback_name.as_deref().unwrap_or("image"),
     };
     let safe = sanitize_filename(raw_name);
     let encoded = utf8_percent_encode(&safe, ENCODE_URI_COMPONENT).to_string();
@@ -371,6 +386,9 @@ fn has_transform_options(options: &TransformOptions) -> bool {
         || options.webp_options.is_some()
         || options.blur_detections.is_some()
         || options.draw_detections.as_ref().is_some_and(|d| d.enabled)
+        || options.crop_objects.is_some()
+        || options.enforce_thumbnail
+        || options.dpi.is_some()
 }
 
 fn should_skip_processing(
@@ -378,7 +396,10 @@ fn should_skip_processing(
     config: &ImgproxyConfig,
     source_fmt: &str,
 ) -> bool {
-    if req.watermark_url.is_some() || has_transform_options(&req.transform) {
+    if !req.chained_pipelines.is_empty()
+        || req.watermark_url.is_some()
+        || has_transform_options(&req.transform)
+    {
         return false;
     }
     let Some(norm) = TargetFormat::from_str_normalized(source_fmt) else {
@@ -487,7 +508,36 @@ pub async fn handle_imgproxy_request(
     let req = if parsed.info {
         let mut r = create_info_request(parsed.source.clone(), &state.config);
         match parse_info_options(&parsed.options, &state.config) {
-            Ok(info_opts) => r.info_options = info_opts,
+            Ok(info_opts) => {
+                if info_opts.page > 0 {
+                    r.page = info_opts.page;
+                    r.transform.page = info_opts.page;
+                }
+                if let Some(expires) = info_opts.expires {
+                    r.expires = Some(expires);
+                }
+                if let Some(ref hashsum) = info_opts.hashsum {
+                    r.hashsum = Some(hashsum.clone());
+                }
+                if let Some(sec) = info_opts.video_thumbnail_second {
+                    r.video_thumbnail_second = Some(sec);
+                }
+                if let Some(kf) = info_opts.video_thumbnail_keyframes {
+                    r.video_thumbnail_keyframes = kf;
+                }
+                if let Some(ref cb) = info_opts.cachebuster {
+                    r.cachebuster = Some(cb.clone());
+                }
+                if let Some(msr) = info_opts.max_src_resolution {
+                    r.max_src_resolution = msr;
+                    r.transform.max_source_pixels =
+                        (msr > 0.0).then(|| (msr * 1_000_000.0).round() as u64);
+                }
+                if let Some(msfs) = info_opts.max_src_file_size {
+                    r.max_src_file_size = msfs;
+                }
+                r.info_options = info_opts;
+            }
             Err(err) => return err.with_cors(cors).into_response(),
         }
         r
@@ -777,7 +827,8 @@ pub async fn handle_imgproxy_request(
                 if let Some(vta) = req.video_thumbnail_animation {
                     let webp_bytes = match render_video_animation(
                         &fetched.bytes,
-                        req.video_thumbnail_second.unwrap_or(0.0),
+                        req.video_thumbnail_second
+                            .unwrap_or(state.config.video_thumbnail_second),
                         vta,
                         req.video_thumbnail_keyframes,
                         req.max_animation_frames,
@@ -816,7 +867,8 @@ pub async fn handle_imgproxy_request(
                 if let Some(vtt) = req.video_thumbnail_tile {
                     let png_bytes = match render_video_tile(
                         &fetched.bytes,
-                        req.video_thumbnail_second.unwrap_or(0.0),
+                        req.video_thumbnail_second
+                            .unwrap_or(state.config.video_thumbnail_second),
                         vtt,
                         req.video_thumbnail_keyframes,
                         req.transform.background.as_deref(),
@@ -854,8 +906,9 @@ pub async fn handle_imgproxy_request(
                 }
                 let png_bytes = match render_video_frame_with_keyframes(
                     &fetched.bytes,
-                    req.video_thumbnail_second.unwrap_or(0.0),
-                    req.video_thumbnail_keyframes,
+                    req.video_thumbnail_second
+                        .unwrap_or(state.config.video_thumbnail_second),
+                    req.video_thumbnail_keyframes || state.config.video_thumbnail_keyframes,
                     &state.config,
                     &state.media_semaphore,
                 )
@@ -1012,9 +1065,209 @@ async fn process_raster_payload(
 ) -> Response {
     let fallback_url = req.fallback_image_url.clone();
 
-    let watermark_bytes = if let Some(ref wm_url) = req.watermark_url {
-        match fetch_watermark(wm_url, &state.config, &state.http_client).await {
-            Ok(b) => Some(b),
+    let mut all_requests: Vec<ImgproxyRequest> = Vec::new();
+    all_requests.push(req.clone());
+    all_requests.extend(req.chained_pipelines.iter().cloned());
+
+    let accepted = accepted_formats(&req_headers);
+    let src_fmt_owned = source_fmt.clone();
+    let is_svg =
+        source_fmt == "svg" || source_content_type.is_some_and(|ct| ct.contains("image/svg+xml"));
+    let enforce_format = if state.config.enforce_avif && accepted.contains(&TargetFormat::Avif) {
+        Some(TargetFormat::Avif)
+    } else if state.config.enforce_webp && accepted.contains(&TargetFormat::Webp) {
+        Some(TargetFormat::Webp)
+    } else {
+        None
+    };
+    let auto_format = if state.config.auto_avif && accepted.contains(&TargetFormat::Avif) {
+        Some(TargetFormat::Avif)
+    } else if state.config.auto_webp && accepted.contains(&TargetFormat::Webp) {
+        Some(TargetFormat::Webp)
+    } else {
+        None
+    };
+    let preferred_formats = state.config.preferred_formats.clone();
+    let source_may_have_alpha = matches!(
+        src_fmt_owned.as_str(),
+        "png" | "gif" | "webp" | "avif" | "tiff" | "ico" | "svg"
+    );
+    let preferred_format_choice = if source_may_have_alpha {
+        preferred_formats
+            .iter()
+            .find_map(|f| TargetFormat::from_str_normalized(f).filter(|fmt| fmt.supports_alpha()))
+            .or_else(|| {
+                preferred_formats
+                    .iter()
+                    .find_map(|f| TargetFormat::from_str_normalized(f))
+            })
+    } else {
+        preferred_formats
+            .iter()
+            .find_map(|f| TargetFormat::from_str_normalized(f))
+    };
+
+    let last_idx = all_requests.len().saturating_sub(1);
+    let mut current_bytes = input_bytes;
+    for (idx, pipeline) in all_requests.iter().enumerate() {
+        let watermark_bytes = if let Some(ref wm_url) = pipeline.watermark_url {
+            match fetch_watermark(wm_url, &state.config, &state.http_client).await {
+                Ok(bytes) => Some(bytes),
+                Err(err) => {
+                    return fallback_or_error_response(
+                        err,
+                        &state,
+                        &method,
+                        &req_headers,
+                        cors,
+                        fallback_url.as_deref(),
+                        effective_max_size,
+                    )
+                    .await;
+                }
+            }
+        } else if pipeline.watermark_requested {
+            if let Some(data) = state.config.watermark_data.clone() {
+                Some(data)
+            } else if !state.config.watermark_path.trim().is_empty() {
+                std::fs::read(state.config.watermark_path.trim()).ok()
+            } else if !state.config.watermark_url.trim().is_empty() {
+                fetch_watermark(
+                    state.config.watermark_url.trim(),
+                    &state.config,
+                    &state.http_client,
+                )
+                .await
+                .ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if idx < last_idx {
+            let mut transform = pipeline.transform.clone();
+            transform.format = Some(TargetFormat::Png);
+            transform.best_format = false;
+            transform.auto_quality = None;
+            transform.max_bytes = None;
+            let current = std::mem::take(&mut current_bytes);
+            let processed = tokio::task::spawn_blocking(move || {
+                process_image(&current, &transform, watermark_bytes.as_deref())
+            })
+            .await
+            .map_err(|_| GatewayError::internal("Image processing task panicked"))
+            .and_then(|inner| inner);
+            match processed {
+                Ok(out) => {
+                    current_bytes = out.bytes;
+                    continue;
+                }
+                Err(err) => {
+                    return fallback_or_error_response(
+                        err,
+                        &state,
+                        &method,
+                        &req_headers,
+                        cors,
+                        fallback_url.as_deref(),
+                        effective_max_size,
+                    )
+                    .await;
+                }
+            }
+        }
+
+        let mut transform = pipeline.transform.clone();
+        let best_format = pipeline.best_format;
+        let accepted_for_last = accepted.clone();
+        let src_fmt_for_last = src_fmt_owned.clone();
+        let preferred_for_last = preferred_formats.clone();
+        let current = std::mem::take(&mut current_bytes);
+        let res: Result<(ProcessedImage, bool), GatewayError> =
+            tokio::task::spawn_blocking(move || {
+                transform.best_format = false;
+                if best_format {
+                    let candidates: Vec<TargetFormat> = if accepted_for_last.is_empty() {
+                        vec![TargetFormat::Avif, TargetFormat::Webp, TargetFormat::Jpeg]
+                    } else {
+                        accepted_for_last.iter().copied().take(3).collect()
+                    };
+                    let mut best: Option<ProcessedImage> = None;
+                    let mut last_err: Option<GatewayError> = None;
+                    for fmt in candidates {
+                        let mut candidate_opts = transform.clone();
+                        candidate_opts.format = Some(fmt);
+                        match process_image(&current, &candidate_opts, watermark_bytes.as_deref()) {
+                            Ok(out) => {
+                                let take = best
+                                    .as_ref()
+                                    .is_none_or(|b| out.bytes.len() < b.bytes.len());
+                                if take {
+                                    best = Some(out);
+                                }
+                            }
+                            Err(err) => last_err = Some(err),
+                        }
+                    }
+                    if let Some(winner) = best {
+                        return Ok((winner, true));
+                    }
+                    return Err(last_err.unwrap_or_else(|| {
+                        GatewayError::unprocessable("No supported output format available")
+                    }));
+                }
+
+                let mut vary_accept = false;
+                if let Some(enforced) = enforce_format {
+                    transform.format = Some(enforced);
+                    vary_accept = true;
+                } else if transform.format.is_none() {
+                    if let Some(auto) = auto_format {
+                        transform.format = Some(auto);
+                        vary_accept = true;
+                    } else if let Some(norm) = TargetFormat::from_str_normalized(&src_fmt_for_last)
+                    {
+                        if preferred_for_last.is_empty()
+                            || preferred_for_last
+                                .iter()
+                                .any(|f| TargetFormat::from_str_normalized(f) == Some(norm))
+                        {
+                            transform.format = Some(norm);
+                        } else {
+                            transform.format = preferred_format_choice.or(Some(norm));
+                        }
+                    } else if is_svg {
+                        transform.format = preferred_format_choice.or(Some(TargetFormat::Jpeg));
+                    } else if let Some(&first) = accepted_for_last.first() {
+                        transform.format = Some(first);
+                        vary_accept = true;
+                    } else {
+                        transform.format = preferred_format_choice;
+                        if transform.format.is_none() {
+                            transform.format = Some(default_output_format(&src_fmt_for_last));
+                        }
+                    }
+                }
+                let processed = process_image(&current, &transform, watermark_bytes.as_deref())?;
+                Ok((processed, vary_accept))
+            })
+            .await
+            .map_err(|_| GatewayError::internal("Image processing task panicked"))
+            .and_then(|inner| inner);
+
+        match res {
+            Ok((processed, vary_accept)) => {
+                let headers = build_success_headers(
+                    &req,
+                    &state.config,
+                    &req_headers,
+                    processed.content_type,
+                    vary_accept,
+                );
+                return finalize_bytes_response(&method, StatusCode::OK, headers, processed.bytes);
+            }
             Err(err) => {
                 return fallback_or_error_response(
                     err,
@@ -1028,93 +1281,15 @@ async fn process_raster_payload(
                 .await;
             }
         }
-    } else {
-        None
-    };
-
-    let accepted = accepted_formats(&req_headers);
-    let mut transform = req.transform.clone();
-    let best_format = req.best_format;
-    transform.best_format = false;
-    let src_fmt_owned = source_fmt.clone();
-    let is_svg =
-        source_fmt == "svg" || source_content_type.is_some_and(|ct| ct.contains("image/svg+xml"));
-
-    let res: Result<(ProcessedImage, bool), GatewayError> =
-        tokio::task::spawn_blocking(move || {
-            if best_format {
-                let candidates: Vec<TargetFormat> = if accepted.is_empty() {
-                    vec![TargetFormat::Avif, TargetFormat::Webp, TargetFormat::Jpeg]
-                } else {
-                    accepted.into_iter().take(3).collect()
-                };
-                let mut best: Option<ProcessedImage> = None;
-                let mut last_err: Option<GatewayError> = None;
-                for fmt in candidates {
-                    let mut candidate_opts = transform.clone();
-                    candidate_opts.format = Some(fmt);
-                    match process_image(&input_bytes, &candidate_opts, watermark_bytes.as_deref()) {
-                        Ok(out) => {
-                            let take = best
-                                .as_ref()
-                                .is_none_or(|b| out.bytes.len() < b.bytes.len());
-                            if take {
-                                best = Some(out);
-                            }
-                        }
-                        Err(err) => last_err = Some(err),
-                    }
-                }
-                if let Some(winner) = best {
-                    return Ok((winner, true));
-                }
-                return Err(last_err.unwrap_or_else(|| {
-                    GatewayError::unprocessable("No supported output format available")
-                }));
-            }
-
-            let mut vary_accept = false;
-            if transform.format.is_none() {
-                if let Some(norm) = TargetFormat::from_str_normalized(&src_fmt_owned) {
-                    transform.format = Some(norm);
-                } else if is_svg {
-                    transform.format = Some(TargetFormat::Jpeg);
-                } else if let Some(&first) = accepted.first() {
-                    transform.format = Some(first);
-                    vary_accept = true;
-                } else {
-                    transform.format = Some(default_output_format(&src_fmt_owned));
-                }
-            }
-            let processed = process_image(&input_bytes, &transform, watermark_bytes.as_deref())?;
-            Ok((processed, vary_accept))
-        })
-        .await
-        .map_err(|_| GatewayError::internal("Image processing task panicked"))
-        .and_then(|inner| inner);
-
-    match res {
-        Ok((processed, vary_accept)) => {
-            let headers = build_success_headers(
-                &req,
-                &state.config,
-                &req_headers,
-                processed.content_type,
-                vary_accept,
-            );
-            finalize_bytes_response(&method, StatusCode::OK, headers, processed.bytes)
-        }
-        Err(err) => {
-            fallback_or_error_response(
-                err,
-                &state,
-                &method,
-                &req_headers,
-                cors,
-                fallback_url.as_deref(),
-                effective_max_size,
-            )
-            .await
-        }
     }
+    fallback_or_error_response(
+        GatewayError::internal("No processing pipeline available"),
+        &state,
+        &method,
+        &req_headers,
+        cors,
+        fallback_url.as_deref(),
+        effective_max_size,
+    )
+    .await
 }

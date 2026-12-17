@@ -197,10 +197,24 @@ pub fn decode_tiff_page(
     let color_type = decoder.colortype().map_err(|err| {
         GatewayError::unsupported_media_type(format!("Unsupported TIFF color type: {err}"))
     })?;
+    let bands: u8 = match color_type {
+        TiffColorType::Gray(_) => 1,
+        TiffColorType::GrayA(_) => 2,
+        TiffColorType::RGB(_) => 3,
+        TiffColorType::RGBA(_) | TiffColorType::CMYK(_) => 4,
+        _ => 4,
+    };
     let pixel_count = (width as usize) * (height as usize);
     let decoding_result = decoder.read_image().map_err(|err| {
         GatewayError::unsupported_media_type(format!("Failed to decode TIFF page: {err}"))
     })?;
+    let sample_format = match &decoding_result {
+        DecodingResult::U16(_) => "ushort",
+        DecodingResult::F32(_) => "float",
+        DecodingResult::F64(_) => "float",
+        _ => "uchar",
+    }
+    .to_string();
 
     let (rgba, has_alpha) = match decoding_result {
         DecodingResult::U8(buf) => decode_tiff_samples_to_rgba(&buf, color_type, pixel_count)?,
@@ -233,6 +247,8 @@ pub fn decode_tiff_page(
         orientation,
         exif,
         input: input.to_vec(),
+        bands,
+        sample_format,
     })
 }
 

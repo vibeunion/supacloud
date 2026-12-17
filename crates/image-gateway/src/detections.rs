@@ -58,6 +58,64 @@ pub fn matches_class_filter(class_id: i64, classes: &[String]) -> bool {
     })
 }
 
+pub fn class_name_for(class_id: i64, names: &[String]) -> Option<String> {
+    let idx = usize::try_from(class_id).ok()?;
+    if let Some(name) = names.get(idx).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        return Some(name.to_string());
+    }
+    class_label(class_id).map(str::to_string)
+}
+
+fn class_matches_entry(class_id: i64, entry: &str, names: &[String]) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("all") || trimmed == class_id.to_string() {
+        return true;
+    }
+    class_name_for(class_id, names).is_some_and(|name| name.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn matches_class_filter_with(class_id: i64, classes: &[String], names: &[String]) -> bool {
+    if classes.is_empty() {
+        return true;
+    }
+    classes
+        .iter()
+        .any(|entry| class_matches_entry(class_id, entry, names))
+}
+
+pub fn class_weight_for_gravity_with(
+    class_id: i64,
+    classes: &[String],
+    weights: &[f64],
+    names: &[String],
+    default_weights: &[f64],
+) -> Option<f64> {
+    let default_weight = usize::try_from(class_id)
+        .ok()
+        .and_then(|idx| default_weights.get(idx).copied())
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .unwrap_or(1.0);
+    if classes.is_empty() {
+        return Some(default_weight);
+    }
+    let mut explicit_match: Option<f64> = None;
+    let mut all_match: Option<f64> = None;
+    for (idx, entry) in classes.iter().enumerate() {
+        if class_matches_entry(class_id, entry, names) {
+            let weight = weights.get(idx).copied().unwrap_or(1.0).max(0.01);
+            if entry.trim().eq_ignore_ascii_case("all") {
+                all_match.get_or_insert(weight);
+            } else {
+                explicit_match.get_or_insert(weight);
+            }
+        }
+    }
+    explicit_match.or(all_match)
+}
+
 pub fn class_weight_for_gravity(class_id: i64, classes: &[String], weights: &[f64]) -> Option<f64> {
     if classes.is_empty() {
         return Some(1.0);
@@ -104,6 +162,15 @@ fn fill_rect(img: &mut RgbaBuffer, x0: u32, y0: u32, x1: u32, y1: u32, rgba: [u8
 }
 
 pub fn draw_detection_boxes(img: &mut RgbaBuffer, boxes: &[DetectionBox], font_path: Option<&str>) {
+    draw_detection_boxes_with_names(img, boxes, font_path, &[]);
+}
+
+pub fn draw_detection_boxes_with_names(
+    img: &mut RgbaBuffer,
+    boxes: &[DetectionBox],
+    font_path: Option<&str>,
+    names: &[String],
+) {
     if img.width == 0 || img.height == 0 {
         return;
     }
@@ -127,9 +194,7 @@ pub fn draw_detection_boxes(img: &mut RgbaBuffer, boxes: &[DetectionBox], font_p
         fill_rect(img, x0, y0, (x0 + thickness).min(x1), y1, color);
         fill_rect(img, x1.saturating_sub(thickness).max(x0), y0, x1, y1, color);
 
-        let name = class_label(b.class_id)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("#{}", b.class_id));
+        let name = class_name_for(b.class_id, names).unwrap_or_else(|| format!("#{}", b.class_id));
         let pct = (b.score.clamp(0.0, 1.0) * 100.0).round() as i32;
         let label_text = format!("{name} {pct}%");
         let badge = render_text_watermark(&label_text, 12, [255, 255, 255, 255], 1.0, font_path);
