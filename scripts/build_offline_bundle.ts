@@ -158,6 +158,27 @@ const CORE_ARTIFACT_SPECS: Readonly<
   },
 };
 
+const OFFLINE_IMAGE_ONNX_COMPONENT_ID = "image-gateway-onnx";
+
+const EXTRA_CORE_ARTIFACT_SPECS: Readonly<
+  Record<
+    typeof OFFLINE_IMAGE_ONNX_COMPONENT_ID,
+    {
+      relativePath: string;
+      deliveryKind: OfflineArtifactDeliveryKind;
+      defaultVersion: string;
+      systemdUnit: string;
+    }
+  >
+> = {
+  [OFFLINE_IMAGE_ONNX_COMPONENT_ID]: {
+    relativePath: "core/bin/supacloud-image-onnx",
+    deliveryKind: "native-binary",
+    defaultVersion: "0.159.0",
+    systemdUnit: "supacloud-image.service",
+  },
+};
+
 function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -486,6 +507,33 @@ export async function buildOfflineBundle(
         });
       }
 
+      {
+        const spec = EXTRA_CORE_ARTIFACT_SPECS[OFFLINE_IMAGE_ONNX_COMPONENT_ID];
+        const materialized = await materializeComponentFile({
+          stagingDir: stagingRoot,
+          relativePath: spec.relativePath,
+          artifactsSourceDir: options.artifactsSourceDir,
+          syntheticSmoke,
+          componentId: OFFLINE_IMAGE_ONNX_COMPONENT_ID,
+          version: options.releaseVersion,
+          architecture: options.architecture,
+        });
+        totalUnpackedBytes += materialized.sizeBytes;
+        components.push({
+          id: OFFLINE_IMAGE_ONNX_COMPONENT_ID,
+          version: options.releaseVersion,
+          category: "core",
+          delivery_kind: spec.deliveryKind,
+          upgrade_class: "class-a",
+          relative_path: spec.relativePath,
+          sha256: materialized.sha256,
+          size_bytes: materialized.sizeBytes,
+          requires_db_backup: false,
+          supports_arm64_64k_page: supportsArm64_64kPage,
+          systemd_unit: spec.systemdUnit,
+        });
+      }
+
       // Bundle OneinStack-style install.sh, bin/supacloudctl, addons/ slot, and portable systemd units
       await mkdir(path.join(stagingRoot, "bin"), { recursive: true });
       await mkdir(path.join(stagingRoot, "addons"), { recursive: true });
@@ -560,7 +608,9 @@ export async function buildOfflineBundle(
       });
     } else if (options.kind === "patch" && options.targetComponent) {
       const coreKey = options.targetComponent as CoreOfflineComponent;
-      const spec = CORE_ARTIFACT_SPECS[coreKey];
+      const spec =
+        CORE_ARTIFACT_SPECS[coreKey] ??
+        EXTRA_CORE_ARTIFACT_SPECS[options.targetComponent as keyof typeof EXTRA_CORE_ARTIFACT_SPECS];
       const relPath = spec ? spec.relativePath : `core/bin/${options.targetComponent}`;
       const riskClass = classifyComponentUpgradeRisk(options.targetComponent);
       const materialized = await materializeComponentFile({

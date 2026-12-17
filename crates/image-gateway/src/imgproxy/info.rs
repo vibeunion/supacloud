@@ -595,11 +595,9 @@ pub fn build_info_json(
         if pages > 1 {
             result.insert("pages".to_string(), serde_json::json!(pages));
         }
-    } else if decoded.format == "gif" || decoded.format == "webp" {
-        if pages > 1 {
-            result.insert("pages".to_string(), serde_json::json!(pages));
-            result.insert("animated".to_string(), serde_json::json!(true));
-        }
+    } else if (decoded.format == "gif" || decoded.format == "webp") && pages > 1 {
+        result.insert("pages".to_string(), serde_json::json!(pages));
+        result.insert("animated".to_string(), serde_json::json!(true));
     }
 
     if options.detect_objects {

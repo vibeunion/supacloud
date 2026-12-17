@@ -371,7 +371,7 @@ pub fn parse_processing_options(
     }
     const HARD_MAX_CHAINED_PIPELINES: usize = 16;
     let chain_limit = if config.max_chained_pipelines > 0 {
-        (config.max_chained_pipelines as usize).min(HARD_MAX_CHAINED_PIPELINES)
+        config.max_chained_pipelines.min(HARD_MAX_CHAINED_PIPELINES)
     } else {
         HARD_MAX_CHAINED_PIPELINES
     };

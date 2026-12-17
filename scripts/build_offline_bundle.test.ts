@@ -38,7 +38,13 @@ describe("offline bundle builder & supacloudctl CLI integration", () => {
       signingPublicKeyPem: keys.publicKeyPem,
     });
 
-    expect(coreBundle.manifest.components.length).toBe(12);
+    expect(coreBundle.manifest.components.length).toBe(13);
+    const onnxImageComponent = coreBundle.manifest.components.find(
+      (component) => component.id === "image-gateway-onnx",
+    );
+    expect(onnxImageComponent?.relative_path).toBe("core/bin/supacloud-image-onnx");
+    expect(onnxImageComponent?.delivery_kind).toBe("native-binary");
+    expect(onnxImageComponent?.upgrade_class).toBe("class-a");
     const postgresComponent = coreBundle.manifest.components.find((component) => component.id === "postgres");
     expect(postgresComponent?.version).toBe("19.0.0");
     expect(postgresComponent?.relative_path).toBe("core/images/supacloud-postgres-19.oci.tar");

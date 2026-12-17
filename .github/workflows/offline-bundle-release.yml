@@ -111,6 +111,7 @@ jobs:
           dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run --extract-only /tmp/supacloud-offline-smoke-extracted
           test -x /tmp/supacloud-offline-smoke-extracted/install.sh
           test -f /tmp/supacloud-offline-smoke-extracted/SUPACLOUD-OFFLINE-BUNDLE.json
+          test -f /tmp/supacloud-offline-smoke-extracted/core/bin/supacloud-image-onnx
           test -f dist/smoke/supacloud-offline-v0.159.0-linux-amd64.run.json
 
   # Tier 2 & Tier 3: Full Dual-Arch Native Build (ubuntu-24.04 amd64 + ubuntu-24.04-arm arm64)
@@ -239,8 +240,9 @@ jobs:
 
           IMAGE_OUT="$(mktemp -d)"
           OUT_DIR="$IMAGE_OUT" SUPACLOUD_IMAGE_TARGET="$RUST_TARGET" SUPACLOUD_IMAGE_OUTFILE=supacloud-image \
-            bash scripts/build_supacloud_image.sh
+            bash scripts/build_supacloud_image.sh --all
           install -m 0755 "$IMAGE_OUT/supacloud-image" "$STAGE_DIR/core/bin/supacloud-image"
+          install -m 0755 "$IMAGE_OUT/supacloud-image-onnx" "$STAGE_DIR/core/bin/supacloud-image-onnx"
 
           JIT_OUT="$(mktemp -d)"
           OUT_DIR="$JIT_OUT" bash scripts/build_supacloud_jit_gateway.sh
@@ -280,7 +282,7 @@ jobs:
           for required in \
             core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
             core/bin/supacloud-caddy core/bin/supacloud-edge-runtime core/bin/supacloud-pgredis-runtime \
-            core/bin/supacloud-image core/bin/supacloud-jit-gateway core/bin/victoria-logs-prod \
+            core/bin/supacloud-image core/bin/supacloud-image-onnx core/bin/supacloud-jit-gateway core/bin/victoria-logs-prod \
             core/web-console/dist.tar core/images/supacloud-postgres-19.oci.tar; do
             test -s "$STAGE_DIR/$required" || { echo "Missing staged artifact: $required" >&2; exit 1; }
           done
