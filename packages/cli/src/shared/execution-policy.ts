@@ -58,8 +58,8 @@ const ACTION_POLICY: Record<string, ModulePolicy> = {
         write: ["create", "delete"],
     },
     storage: {
-        read: ["status", "list_buckets", "get_bucket", "list_files", "config_get", "config_probe", "config_adoption_plan"],
-        write: ["create_bucket", "update_bucket", "delete_bucket", "upload_base64", "delete_file", "upload", "upload_file", "config_set", "config_adopt"],
+        read: ["status", "list_buckets", "get_bucket", "list_files", "limits_get", "config_get", "config_probe", "config_adoption_plan"],
+        write: ["create_bucket", "update_bucket", "delete_bucket", "limits_set", "upload_base64", "delete_file", "upload", "upload_file", "config_set", "config_adopt"],
     },
     edge_functions: {
         read: ["list", "get_config", "source"],

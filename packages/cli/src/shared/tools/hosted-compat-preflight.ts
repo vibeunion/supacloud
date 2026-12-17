@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
+import { parseStorageByteSize } from "../storage-byte-size";
 import { validScheduledFunctionCron } from "./schedule-cron";
 import {
     reconcileMigrationDirectoryWithRemote,
@@ -80,6 +81,8 @@ export interface HostedCompatPreflightReport {
         backendBundlesDir: string | null;
         schedules: HostedCompatBackendSchedule[];
         schedulesManaged: boolean;
+        storageFileSizeLimit: number | null;
+        storageFileSizeLimitManaged: boolean;
         storageBuckets: HostedCompatStorageBucket[];
         storageBucketsManaged: boolean;
         backendRoots: {
@@ -510,7 +513,7 @@ function parseStorageBuckets(value: unknown): HostedCompatStorageBucket[] {
         );
         const fileSizeLimit = fileSizeLimitRaw === undefined
             ? undefined
-            : parsePositiveIntegerField(fileSizeLimitRaw, `storage.buckets[${index}].fileSizeLimit`);
+            : parseStorageByteSizeField(fileSizeLimitRaw, `storage.buckets[${index}].fileSizeLimit`);
         const allowedMimeTypesRaw = resolveAliasedField<unknown>(
             raw,
             "allowedMimeTypes",
@@ -536,6 +539,14 @@ function parseStorageBuckets(value: unknown): HostedCompatStorageBucket[] {
             ...(allowedMimeTypes === undefined ? {} : { allowedMimeTypes }),
         };
     });
+}
+
+function parseStorageByteSizeField(value: unknown, field: string): number {
+    const parsed = parseStorageByteSize(value);
+    if (parsed === null) {
+        throw new Error(`${field} must be a positive safe integer in bytes or size string (e.g. "500MiB", "1GiB")`);
+    }
+    return parsed;
 }
 
 function parseOAuthRedirectUriList(value: unknown, field: string): string[] {
@@ -645,8 +656,12 @@ async function resolveBackendConfig(
     backendBundlesDir: string | null;
     schedules: HostedCompatBackendSchedule[];
     schedulesManaged: boolean;
+    storageFileSizeLimit: number | null;
+    storageFileSizeLimitManaged: boolean;
     storageBuckets: HostedCompatStorageBucket[];
     storageBucketsManaged: boolean;
+    frontendBuildEnv: string[] | null;
+    configuredPublicVars: Record<string, string>;
     requireRls: boolean;
     requireSecrets: boolean;
     declaredEnvSecrets: string[];
@@ -662,8 +677,12 @@ async function resolveBackendConfig(
     let backendBundlesDir: string | null = null;
     let schedules: HostedCompatBackendSchedule[] = [];
     let schedulesManaged = false;
+    let storageFileSizeLimit: number | null = null;
+    let storageFileSizeLimitManaged = false;
     let storageBuckets: HostedCompatStorageBucket[] = [];
     let storageBucketsManaged = false;
+    let frontendBuildEnv: string[] | null = null;
+    const configuredPublicVars: Record<string, string> = {};
     let requireRls = true;
     let requireSecrets = false;
     const declaredEnvSecretsSet = new Set<string>();
@@ -728,7 +747,32 @@ async function resolveBackendConfig(
                                         );
                                     }
                                 }
+                                const envPublic = typedEnv["public"];
+                                if (envPublic && typeof envPublic === "object" && !Array.isArray(envPublic)) {
+                                    for (const [k, v] of Object.entries(envPublic as Record<string, unknown>)) {
+                                        if (typeof v === "string" && v.trim()) configuredPublicVars[k.trim()] = v;
+                                    }
+                                }
                             }
+                        }
+                    }
+
+                    const topVars = parsed["vars"];
+                    if (topVars && typeof topVars === "object" && !Array.isArray(topVars)) {
+                        for (const [k, v] of Object.entries(topVars as Record<string, unknown>)) {
+                            if (typeof v === "string" && v.trim() && !(k.trim() in configuredPublicVars)) {
+                                configuredPublicVars[k.trim()] = v;
+                            }
+                        }
+                    }
+
+                    const frontendRaw = parsed["frontend"];
+                    if (frontendRaw && typeof frontendRaw === "object" && !Array.isArray(frontendRaw)) {
+                        const buildEnvCandidate = (frontendRaw as Record<string, unknown>)["buildEnv"];
+                        if (Array.isArray(buildEnvCandidate)) {
+                            frontendBuildEnv = buildEnvCandidate
+                                .filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
+                                .map((item) => item.trim());
                         }
                     }
 
@@ -738,6 +782,21 @@ async function resolveBackendConfig(
                             throw new Error("storage must be an object");
                         }
                         const storageRecord = storage as Record<string, unknown>;
+                        for (const key of Object.keys(storageRecord)) {
+                            if (key !== "buckets" && key !== "fileSizeLimit" && key !== "file_size_limit") {
+                                throw new Error(`storage.${key} is not supported`);
+                            }
+                        }
+                        const projectLimitRaw = resolveAliasedField<unknown>(
+                            storageRecord,
+                            "fileSizeLimit",
+                            "file_size_limit",
+                            "storage",
+                        );
+                        if (projectLimitRaw !== undefined) {
+                            storageFileSizeLimit = parseStorageByteSizeField(projectLimitRaw, "storage.fileSizeLimit");
+                            storageFileSizeLimitManaged = true;
+                        }
                         if (storageRecord["buckets"] !== undefined) {
                             storageBucketsManaged = true;
                             storageBuckets = parseStorageBuckets(storageRecord["buckets"]);
@@ -855,8 +914,12 @@ async function resolveBackendConfig(
         backendBundlesDir,
         schedules,
         schedulesManaged,
+        storageFileSizeLimit,
+        storageFileSizeLimitManaged,
         storageBuckets,
         storageBucketsManaged,
+        frontendBuildEnv,
+        configuredPublicVars,
         requireRls,
         requireSecrets,
         declaredEnvSecrets: [...declaredEnvSecretsSet].sort(),
@@ -895,6 +958,259 @@ function stripSqlComments(sql: string): string {
     return sql
         .replace(/--[^\r\n]*/g, " ")
         .replace(/\/\*[\s\S]*?\*\//g, " ");
+}
+
+function stripTomlInlineComment(line: string): string {
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch === "\\" && inDouble) {
+            escaped = true;
+            continue;
+        }
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (ch === "#" && !inSingle && !inDouble) {
+            return line.slice(0, i);
+        }
+    }
+    return line;
+}
+
+function parseTomlScalar(rawValue: string): string | number | boolean | string[] | undefined {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return undefined;
+    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+        return trimmed.slice(1, -1);
+    }
+    if (trimmed === "true") return true;
+    if (trimmed === "false") return false;
+    if (/^[0-9][0-9_]*$/.test(trimmed)) {
+        const num = Number(trimmed.replaceAll("_", ""));
+        return Number.isSafeInteger(num) ? num : undefined;
+    }
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+        const inner = trimmed.slice(1, -1).trim();
+        if (!inner) return [];
+        const items: string[] = [];
+        for (const match of inner.matchAll(/(?:"([^"]*)"|'([^']*)')/g)) {
+            const val = (match[1] ?? match[2] ?? "").trim();
+            if (val) items.push(val);
+        }
+        return items;
+    }
+    return undefined;
+}
+
+function parseSupabaseConfigTomlStorage(tomlText: string): {
+    enabled: boolean;
+    fileSizeLimit: number | null;
+    buckets: HostedCompatStorageBucket[];
+    errors: string[];
+} {
+    let currentSection = "";
+    let enabled = true;
+    let fileSizeLimit: number | null = null;
+    const bucketMap = new Map<string, HostedCompatStorageBucket>();
+    const errors: string[] = [];
+
+    const lines = tomlText.split(/\r?\n/);
+    for (let idx = 0; idx < lines.length; idx++) {
+        const cleaned = stripTomlInlineComment(lines[idx]!).trim();
+        if (!cleaned) continue;
+        const sectionMatch = cleaned.match(/^\[([^\]]+)\]$/);
+        if (sectionMatch) {
+            currentSection = sectionMatch[1]!.trim();
+            const bucketSection = currentSection.match(/^storage\.buckets\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9._-]+))$/);
+            if (bucketSection) {
+                const bucketId = (bucketSection[1] ?? bucketSection[2] ?? bucketSection[3] ?? "").trim();
+                if (bucketId && SAFE_BUCKET_ID.test(bucketId) && !bucketMap.has(bucketId)) {
+                    bucketMap.set(bucketId, { id: bucketId, public: false });
+                }
+            }
+            continue;
+        }
+        const kvMatch = cleaned.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
+        if (!kvMatch) continue;
+        const key = kvMatch[1]!.trim();
+        const val = parseTomlScalar(kvMatch[2]!);
+        if (currentSection === "storage") {
+            if (key === "enabled" && typeof val === "boolean") {
+                enabled = val;
+            } else if (key === "file_size_limit") {
+                const parsed = parseStorageByteSize(val);
+                if (parsed === null) {
+                    errors.push(`supabase/config.toml [storage].file_size_limit is invalid: ${kvMatch[2]!.trim()}`);
+                } else {
+                    fileSizeLimit = parsed;
+                }
+            }
+            continue;
+        }
+        const bucketSection = currentSection.match(/^storage\.buckets\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9._-]+))$/);
+        if (bucketSection) {
+            const bucketId = (bucketSection[1] ?? bucketSection[2] ?? bucketSection[3] ?? "").trim();
+            const entry = bucketMap.get(bucketId);
+            if (!entry) continue;
+            if (key === "public" && typeof val === "boolean") {
+                entry.public = val;
+            } else if (key === "file_size_limit") {
+                const parsed = parseStorageByteSize(val);
+                if (parsed === null) {
+                    errors.push(`supabase/config.toml [storage.buckets.${bucketId}].file_size_limit is invalid: ${kvMatch[2]!.trim()}`);
+                } else {
+                    entry.fileSizeLimit = parsed;
+                }
+            } else if (key === "allowed_mime_types" && Array.isArray(val)) {
+                entry.allowedMimeTypes = val.filter((mime) => SAFE_MIME_TYPE.test(mime));
+            }
+        }
+    }
+
+    return {
+        enabled,
+        fileSizeLimit,
+        buckets: [...bucketMap.values()],
+        errors,
+    };
+}
+
+function evaluateSqlIntegerLiteral(expr: string): number | null {
+    const trimmed = expr.trim().replace(/^\(+|\)+$/g, "").replace(/::[a-zA-Z0-9_]+$/g, "").trim();
+    if (!trimmed || /^null$/i.test(trimmed)) return null;
+    if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+    if (/^\d+(?:\s*\*\s*\d+)+$/.test(trimmed)) {
+        let product = 1;
+        for (const factorText of trimmed.split("*")) {
+            const factor = Number(factorText.trim());
+            if (!Number.isSafeInteger(factor) || factor <= 0) return null;
+            product *= factor;
+            if (!Number.isSafeInteger(product)) return null;
+        }
+        return product > 0 ? product : null;
+    }
+    if ((trimmed.startsWith("'") && trimmed.endsWith("'")) && trimmed.length >= 2) {
+        return parseStorageByteSize(trimmed.slice(1, -1));
+    }
+    return null;
+}
+
+function splitSqlTopLevel(input: string, delimiter: string): string[] {
+    const parts: string[] = [];
+    let depth = 0;
+    let inQuote = false;
+    let start = 0;
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (ch === "'") {
+            if (inQuote && input[i + 1] === "'") {
+                i++;
+                continue;
+            }
+            inQuote = !inQuote;
+            continue;
+        }
+        if (inQuote) continue;
+        if (ch === "(") depth++;
+        else if (ch === ")") depth = Math.max(0, depth - 1);
+        else if (depth === 0 && ch === delimiter) {
+            parts.push(input.slice(start, i));
+            start = i + 1;
+        }
+    }
+    parts.push(input.slice(start));
+    return parts;
+}
+
+function extractSqlStorageBucketLimits(cleanedSql: string): Array<{ bucketId: string; fileSizeLimit: number }> {
+    const results: Array<{ bucketId: string; fileSizeLimit: number }> = [];
+    const insertRegex = /INSERT\s+INTO\s+(?:"?storage"?\s*\.\s*)?"?buckets"?\s*\(([^)]+)\)\s*VALUES\s*([\s\S]*?)(?:ON\s+CONFLICT[\s\S]*?)?;/gi;
+    for (const match of cleanedSql.matchAll(insertRegex)) {
+        const cols = splitSqlTopLevel(match[1]!, ",").map((col) => col.trim().replace(/^"|"$/g, "").toLowerCase());
+        const idIdx = cols.indexOf("id") !== -1 ? cols.indexOf("id") : cols.indexOf("name");
+        const limitIdx = cols.indexOf("file_size_limit");
+        if (idIdx === -1 || limitIdx === -1) continue;
+        for (const tupleRaw of splitSqlTopLevel(match[2]!, ",")) {
+            const trimmedTuple = tupleRaw.trim();
+            if (!trimmedTuple.startsWith("(") || !trimmedTuple.endsWith(")")) continue;
+            const fields = splitSqlTopLevel(trimmedTuple.slice(1, -1), ",");
+            const rawId = fields[idIdx]?.trim() ?? "";
+            const rawLimit = fields[limitIdx]?.trim() ?? "";
+            const idMatch = rawId.match(/^'([^']+)'$/);
+            const limitVal = evaluateSqlIntegerLiteral(rawLimit);
+            if (idMatch && idMatch[1] && limitVal !== null) {
+                results.push({ bucketId: idMatch[1], fileSizeLimit: limitVal });
+            }
+        }
+    }
+    const updateRegex = /UPDATE\s+(?:"?storage"?\s*\.\s*)?"?buckets"?\s+SET\s+([\s\S]*?)\s+WHERE\s+([\s\S]*?);/gi;
+    for (const match of cleanedSql.matchAll(updateRegex)) {
+        const setClause = match[1]!;
+        const whereClause = match[2]!;
+        const limitMatch = setClause.match(/\bfile_size_limit\s*=\s*([^,]+)/i);
+        const idMatch = whereClause.match(/\b(?:id|name)\s*=\s*'([^']+)'/i);
+        if (!limitMatch || !idMatch) continue;
+        const limitVal = evaluateSqlIntegerLiteral(limitMatch[1]!);
+        if (limitVal !== null && idMatch[1]) {
+            results.push({ bucketId: idMatch[1], fileSizeLimit: limitVal });
+        }
+    }
+    return results;
+}
+
+const AUTO_INJECTED_SUPABASE_PUBLIC_ENV = new Set([
+    "VITE_SUPABASE_URL",
+    "VITE_SUPABASE_ANON_KEY",
+    "VITE_SUPABASE_PUBLISHABLE_KEY",
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+    "PUBLIC_SUPABASE_URL",
+    "PUBLIC_SUPABASE_ANON_KEY",
+    "PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+    "NUXT_PUBLIC_SUPABASE_URL",
+    "NUXT_PUBLIC_SUPABASE_ANON_KEY",
+    "ASTRO_PUBLIC_SUPABASE_URL",
+    "ASTRO_PUBLIC_SUPABASE_ANON_KEY",
+]);
+
+function extractFrontendPublicEnvRefs(content: string): string[] {
+    const found = new Set<string>();
+    for (const m of content.matchAll(/import\.meta\.env\.((?:VITE|PUBLIC|NUXT_PUBLIC|ASTRO_PUBLIC)_[A-Z0-9_]+)\b/g)) {
+        if (m[1]) found.add(m[1]);
+    }
+    for (const m of content.matchAll(/import\.meta\.env\[\s*["|']((?:VITE|PUBLIC|NUXT_PUBLIC|ASTRO_PUBLIC)_[A-Z0-9_]+)["|']\s*\]/g)) {
+        if (m[1]) found.add(m[1]);
+    }
+    for (const m of content.matchAll(/process\.env\.((?:NEXT_PUBLIC|VITE|PUBLIC)_[A-Z0-9_]+)\b/g)) {
+        if (m[1]) found.add(m[1]);
+    }
+    for (const m of content.matchAll(/import\s*\{([^}]+)\}\s*from\s*["|']\$env\/static\/public["|']/g)) {
+        for (const token of (m[1] ?? "").split(",")) {
+            const name = token.trim().split(/\s+as\s+/)[0]?.trim() ?? "";
+            if (/^PUBLIC_[A-Z0-9_]+$/.test(name)) found.add(name);
+        }
+    }
+    return [...found].filter(
+        (name) =>
+            !AUTO_INJECTED_SUPABASE_PUBLIC_ENV.has(name)
+            && !/(?:SERVICE_ROLE|SECRET|PRIVATE_KEY|PASSWORD|ACCESS_TOKEN)/i.test(name),
+    );
 }
 
 async function listFunctionSlugs(projectDir: string, functionsRoot: string): Promise<Array<{ slug: string; files: string[] }>> {
@@ -1063,6 +1379,7 @@ export async function runHostedCompatPreflight(options: {
     http?: Pick<HttpTransport, "get">;
     projectRef?: string;
     fetchFn?: typeof fetch;
+    env?: Readonly<Record<string, string | undefined>>;
 }): Promise<HostedCompatPreflightReport> {
     const projectDir = resolve(options.projectDir);
     const findings: PreflightFinding[] = [];
@@ -1076,9 +1393,16 @@ export async function runHostedCompatPreflight(options: {
     const createdTables = new Map<string, string>();
     const rlsEnabledTables = new Set<string>();
     const droppedTables = new Set<string>();
+    const sqlBucketLimits = new Map<string, { fileSizeLimit: number; file: string }>();
 
     for (const mig of migrations) {
         const cleaned = stripSqlComments(mig.sql);
+        for (const sqlBucket of extractSqlStorageBucketLimits(cleaned)) {
+            sqlBucketLimits.set(sqlBucket.bucketId, {
+                fileSizeLimit: sqlBucket.fileSizeLimit,
+                file: mig.relPath,
+            });
+        }
         for (const match of cleaned.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)/gi)) {
             const table = normalizeTableRef(match[1]!);
             if (table.startsWith("public.") && !createdTables.has(table)) {
@@ -1179,7 +1503,12 @@ export async function runHostedCompatPreflight(options: {
         });
     }
 
-    // 2. supabase/config.toml checks
+    // 2. supabase/config.toml checks + Storage SSOT convergence & cross-source drift guardrails
+    let resolvedStorageLimit = backend.storageFileSizeLimit;
+    let resolvedStorageLimitManaged = backend.storageFileSizeLimitManaged;
+    let resolvedStorageBuckets = backend.storageBuckets;
+    let resolvedStorageBucketsManaged = backend.storageBucketsManaged;
+
     const configToml = await safeReadText(join(projectDir, "supabase", "config.toml"));
     if (configToml !== null) {
         if (/site_url\s*=\s*["']https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i.test(configToml)) {
@@ -1200,24 +1529,163 @@ export async function runHostedCompatPreflight(options: {
                 hint: "Review hosted GoTrue auth settings before promoting to production.",
             });
         }
+
+        const tomlStorage = parseSupabaseConfigTomlStorage(configToml);
+        for (const errMsg of tomlStorage.errors) {
+            findings.push({
+                severity: "blocker",
+                code: "storage_config_invalid",
+                file: "supabase/config.toml",
+                message: errMsg,
+                hint: "Use a positive byte count or human-readable size string such as \"500MiB\" or \"1GiB\".",
+            });
+        }
+        if (tomlStorage.enabled) {
+            if (tomlStorage.fileSizeLimit !== null) {
+                if (resolvedStorageLimitManaged && resolvedStorageLimit !== null) {
+                    if (resolvedStorageLimit !== tomlStorage.fileSizeLimit) {
+                        findings.push({
+                            severity: "blocker",
+                            code: "storage_config_limit_conflict",
+                            file: "supabase/config.toml",
+                            message: `supacloud.json storage.fileSizeLimit (${resolvedStorageLimit} bytes) conflicts with supabase/config.toml [storage].file_size_limit (${tomlStorage.fileSizeLimit} bytes).`,
+                            hint: "Configure Storage file_size_limit in one place or align both files to the same value.",
+                        });
+                    }
+                } else {
+                    resolvedStorageLimit = tomlStorage.fileSizeLimit;
+                    resolvedStorageLimitManaged = true;
+                }
+            }
+            if (tomlStorage.buckets.length > 0) {
+                if (!resolvedStorageBucketsManaged) {
+                    resolvedStorageBuckets = tomlStorage.buckets;
+                    resolvedStorageBucketsManaged = true;
+                } else {
+                    const byId = new Map(resolvedStorageBuckets.map((b) => [b.id, b] as const));
+                    for (const tb of tomlStorage.buckets) {
+                        const sb = byId.get(tb.id);
+                        if (sb && sb.fileSizeLimit !== undefined && tb.fileSizeLimit !== undefined && sb.fileSizeLimit !== tb.fileSizeLimit) {
+                            findings.push({
+                                severity: "blocker",
+                                code: "storage_config_limit_conflict",
+                                file: "supabase/config.toml",
+                                message: `Bucket '${tb.id}' fileSizeLimit in supacloud.json (${sb.fileSizeLimit} bytes) conflicts with supabase/config.toml (${tb.fileSizeLimit} bytes).`,
+                                hint: "Declare bucket file_size_limit in one place or align both configurations.",
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    // 3. Frontend & env service_role leak scan
+    const declaredBucketById = new Map(resolvedStorageBuckets.map((b) => [b.id, b] as const));
+    for (const bucket of resolvedStorageBuckets) {
+        if (resolvedStorageLimit !== null && bucket.fileSizeLimit !== undefined && bucket.fileSizeLimit > resolvedStorageLimit) {
+            findings.push({
+                severity: "blocker",
+                code: "storage_config_limit_conflict",
+                file: configToml !== null ? "supabase/config.toml" : "supacloud.json",
+                message: `Project Storage file_size_limit (${resolvedStorageLimit} bytes) is smaller than bucket '${bucket.id}' file_size_limit (${bucket.fileSizeLimit} bytes).`,
+                hint: "Raise project [storage].file_size_limit / storage.fileSizeLimit to at least the bucket limit (e.g. \"1GiB\").",
+            });
+        }
+    }
+    for (const [bucketId, sqlEntry] of sqlBucketLimits.entries()) {
+        const declaredBucket = declaredBucketById.get(bucketId);
+        if (declaredBucket?.fileSizeLimit !== undefined && declaredBucket.fileSizeLimit !== sqlEntry.fileSizeLimit) {
+            findings.push({
+                severity: "blocker",
+                code: "storage_config_limit_conflict",
+                file: sqlEntry.file,
+                message: `SQL migration bucket '${bucketId}' file_size_limit (${sqlEntry.fileSizeLimit} bytes) conflicts with declarative bucket config (${declaredBucket.fileSizeLimit} bytes).`,
+                hint: "Align the SQL migration and supacloud.json / supabase/config.toml bucket file_size_limit.",
+            });
+        }
+        if (resolvedStorageLimit !== null && sqlEntry.fileSizeLimit > resolvedStorageLimit) {
+            findings.push({
+                severity: "blocker",
+                code: "storage_config_limit_conflict",
+                file: sqlEntry.file,
+                message: `Project Storage file_size_limit (${resolvedStorageLimit} bytes) is smaller than SQL migration bucket '${bucketId}' file_size_limit (${sqlEntry.fileSizeLimit} bytes in ${sqlEntry.file}). Uploads above ${resolvedStorageLimit} bytes will be blocked.`,
+                hint: "Raise [storage].file_size_limit in supabase/config.toml (or storage.fileSizeLimit in supacloud.json) to match the SQL migration (e.g. \"1GiB\").",
+            });
+        }
+    }
+
+    if (options.http && options.projectRef) {
+        const hasAnyDeclaredStorageLimit =
+            resolvedStorageLimit !== null
+            || resolvedStorageBuckets.some((b) => b.fileSizeLimit !== undefined)
+            || sqlBucketLimits.size > 0;
+        if (hasAnyDeclaredStorageLimit) {
+            const storageCfgRes = await options.http
+                .get(`/v1/projects/${encodeURIComponent(options.projectRef)}/config/storage`)
+                .catch(() => null);
+            if (storageCfgRes?.ok && storageCfgRes.data && typeof storageCfgRes.data === "object" && !Array.isArray(storageCfgRes.data)) {
+                const cfgData = storageCfgRes.data as Record<string, unknown>;
+                const platformMax = typeof cfgData["platformMaxUploadBytes"] === "number" && cfgData["platformMaxUploadBytes"] > 0
+                    ? cfgData["platformMaxUploadBytes"]
+                    : (cfgData["customFileSizeLimit"] == null && typeof cfgData["fileSizeLimit"] === "number" && cfgData["fileSizeLimit"] > 0
+                        ? cfgData["fileSizeLimit"]
+                        : null);
+                if (platformMax !== null) {
+                    if (resolvedStorageLimit !== null && resolvedStorageLimit > platformMax) {
+                        findings.push({
+                            severity: "blocker",
+                            code: "storage_limit_exceeds_platform_ceiling",
+                            message: `Declared project Storage file_size_limit (${resolvedStorageLimit} bytes) exceeds cluster platform ceiling (${platformMax} bytes).`,
+                            hint: "Ask the platform operator to raise STORAGE_MAX_SIZE_MB / storage_upload_max_bytes or lower the project file_size_limit.",
+                        });
+                    }
+                    for (const bucket of resolvedStorageBuckets) {
+                        if (bucket.fileSizeLimit !== undefined && bucket.fileSizeLimit > platformMax) {
+                            findings.push({
+                                severity: "blocker",
+                                code: "storage_limit_exceeds_platform_ceiling",
+                                message: `Declared bucket '${bucket.id}' file_size_limit (${bucket.fileSizeLimit} bytes) exceeds cluster platform ceiling (${platformMax} bytes).`,
+                                hint: "Raise the cluster platform Storage ceiling or lower the bucket file_size_limit.",
+                            });
+                        }
+                    }
+                    for (const [bucketId, sqlEntry] of sqlBucketLimits.entries()) {
+                        if (sqlEntry.fileSizeLimit > platformMax) {
+                            findings.push({
+                                severity: "blocker",
+                                code: "storage_limit_exceeds_platform_ceiling",
+                                file: sqlEntry.file,
+                                message: `SQL migration bucket '${bucketId}' file_size_limit (${sqlEntry.fileSizeLimit} bytes) exceeds cluster platform ceiling (${platformMax} bytes).`,
+                                hint: "Raise the cluster platform Storage ceiling or lower the bucket file_size_limit.",
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Frontend & env service_role leak scan + public build env completeness check
     const frontendScanTargets: string[] = [];
     for (const dirName of ["src", "app", "pages", "public", "web"]) {
         frontendScanTargets.push(...(await collectSourceFiles(join(projectDir, dirName), 5)));
     }
+    const envCandidateFiles = [
+        ".env",
+        ".env.local",
+        ".env.production",
+        ".dev.vars",
+        "web/.env",
+        "web/.env.local",
+        "web/.env.production",
+        "web/.dev.vars",
+    ];
     for (const topFile of [
         "index.html",
         "web/index.html",
         "supacloud.json",
         "supacloud.jsonc",
-        ".env",
-        ".env.local",
-        ".env.production",
-        "web/.env",
-        "web/.env.local",
-        "web/.env.production",
+        ...envCandidateFiles,
     ]) {
         const candidate = join(projectDir, topFile);
         const info = await lstat(candidate).catch(() => null);
@@ -1226,9 +1694,11 @@ export async function runHostedCompatPreflight(options: {
         }
     }
 
+    const referencedPublicEnvByVar = new Map<string, string>();
     for (const filePath of [...new Set(frontendScanTargets)]) {
         if (!/\.(?:ts|tsx|js|jsx|svelte|vue|astro|html|json|jsonc|env(?:\.[a-z]+)?)$/i.test(filePath)
-            && !basename(filePath).startsWith(".env")) {
+            && !basename(filePath).startsWith(".env")
+            && basename(filePath) !== ".dev.vars") {
             continue;
         }
         const content = await safeReadText(filePath);
@@ -1241,6 +1711,60 @@ export async function runHostedCompatPreflight(options: {
                 file: rel,
                 message: `Potential service_role credential or env reference detected in frontend/public file "${rel}".`,
                 hint: "Remove service_role keys from frontend code/buildEnv; use anon/publishable keys on the client and Edge Functions for privileged operations.",
+            });
+        }
+        if (/\.(?:ts|tsx|js|jsx|svelte|vue|astro)$/i.test(filePath)) {
+            for (const envName of extractFrontendPublicEnvRefs(content)) {
+                if (!referencedPublicEnvByVar.has(envName)) {
+                    referencedPublicEnvByVar.set(envName, rel);
+                }
+            }
+        }
+    }
+
+    if (referencedPublicEnvByVar.size > 0) {
+        const availablePublicEnv = new Set<string>(Object.keys(backend.configuredPublicVars));
+        const envSource = options.env ?? process.env;
+        for (const [k, v] of Object.entries(envSource)) {
+            if (typeof v === "string" && v.trim()) availablePublicEnv.add(k);
+        }
+        for (const envRel of envCandidateFiles) {
+            const rawEnv = await safeReadText(join(projectDir, envRel));
+            if (!rawEnv) continue;
+            for (const rawLine of rawEnv.split(/\r?\n/)) {
+                const trimmedLine = rawLine.trim();
+                if (!trimmedLine || trimmedLine.startsWith("#")) continue;
+                const normalizedLine = trimmedLine.startsWith("export ") ? trimmedLine.slice(7).trim() : trimmedLine;
+                const envMatch = normalizedLine.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+                if (!envMatch || !envMatch[1] || envMatch[2] === undefined) continue;
+                const rawVal = envMatch[2].trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+                if (rawVal) availablePublicEnv.add(envMatch[1]);
+            }
+        }
+        const referencedVars = [...referencedPublicEnvByVar.keys()].sort();
+        if (backend.frontendBuildEnv !== null) {
+            const allowlist = new Set(backend.frontendBuildEnv);
+            const excluded = referencedVars.filter((name) => !allowlist.has(name));
+            if (excluded.length > 0) {
+                findings.push({
+                    severity: "warning",
+                    code: "frontend_public_env_excluded_by_build_env",
+                    file: "supacloud.json",
+                    message: `Frontend code references public variable(s) excluded by explicit frontend.buildEnv: ${excluded.join(", ")}. They will be stripped during build.`,
+                    hint: "Add these variable names to frontend.buildEnv in supacloud.json or omit frontend.buildEnv so all public VITE_*/PUBLIC_* variables pass through.",
+                });
+            }
+        }
+        const unsetPublicVars = referencedVars.filter((name) => !availablePublicEnv.has(name));
+        if (unsetPublicVars.length > 0) {
+            const firstUnset = unsetPublicVars[0];
+            const unsetFile = firstUnset ? referencedPublicEnvByVar.get(firstUnset) : undefined;
+            findings.push({
+                severity: "warning",
+                code: "frontend_public_env_unset",
+                ...(unsetFile !== undefined ? { file: unsetFile } : {}),
+                message: `Frontend code references public build variable(s) not set in .env*, process.env, or supacloud.json vars: ${unsetPublicVars.join(", ")}.`,
+                hint: "Set required frontend feature flags in supacloud.json (vars / context.environments.<env>.public), .env.production, or CI build environment before shipping.",
             });
         }
     }
@@ -1440,8 +1964,10 @@ export async function runHostedCompatPreflight(options: {
             backendBundlesDir: backend.backendBundlesDir,
             schedules: backend.schedules,
             schedulesManaged: backend.schedulesManaged,
-            storageBuckets: backend.storageBuckets,
-            storageBucketsManaged: backend.storageBucketsManaged,
+            storageFileSizeLimit: resolvedStorageLimit,
+            storageFileSizeLimitManaged: resolvedStorageLimitManaged,
+            storageBuckets: resolvedStorageBuckets,
+            storageBucketsManaged: resolvedStorageBucketsManaged,
             backendRoots: backend.roots,
             hasFrontend: frontendInfo.hasFrontend,
             frontendRoot: frontendInfo.frontendRoot,

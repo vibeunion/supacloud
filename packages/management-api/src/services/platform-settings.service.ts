@@ -1,6 +1,7 @@
 import type { SQL } from "bun";
 import { config } from "../config";
 import { sql } from "../db";
+import { DEFAULT_STORAGE_UPLOAD_MAX_BYTES, parseFileSizeLimit } from "../routes/storage-compat.helpers";
 import { decryptSecretIfNeeded, encryptSecretIfNeeded } from "../utils/secret-crypto";
 import {
   RootTrustAnchorImmutableError,
@@ -48,6 +49,8 @@ export interface EffectiveRuntimePlatformKnobs {
   autoGcLowDiskKeepLatest: number;
   autoGcLowDiskMaxAgeDays: number;
   autoCertRenewEnabled: boolean;
+  storageUploadMaxBytes: number;
+  tusMaxSizeBytes: number;
   logLevel: string;
   corsOrigins: string;
 }
@@ -72,6 +75,10 @@ const RUNTIME_KNOB_ALIASES: Readonly<Record<string, keyof EffectiveRuntimePlatfo
   auto_gc_low_disk_keep_latest: "autoGcLowDiskKeepLatest",
   auto_gc_low_disk_max_age_days: "autoGcLowDiskMaxAgeDays",
   auto_cert_renew_enabled: "autoCertRenewEnabled",
+  storage_upload_max_bytes: "storageUploadMaxBytes",
+  storage_max_file_size_bytes: "storageUploadMaxBytes",
+  tus_max_size: "tusMaxSizeBytes",
+  tus_max_size_bytes: "tusMaxSizeBytes",
   log_level: "logLevel",
   cors_origins: "corsOrigins",
 };
@@ -108,7 +115,21 @@ function boolOrFallback(raw: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
+function byteSizeOrFallback(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = parseFileSizeLimit(raw);
+  return parsed !== null ? parsed : fallback;
+}
+
 function buildEnvDefaultRuntimeKnobs(): EffectiveRuntimePlatformKnobs {
+  const storageUploadMaxBytes = byteSizeOrFallback(
+    process.env.STORAGE_UPLOAD_MAX_BYTES,
+    DEFAULT_STORAGE_UPLOAD_MAX_BYTES,
+  );
+  const tusMaxSizeBytes = byteSizeOrFallback(
+    process.env.TUS_MAX_SIZE,
+    storageUploadMaxBytes,
+  );
   return {
     managementApiRateLimitWindowMs: positiveIntOrFallback(
       process.env.MANAGEMENT_API_RATE_LIMIT_WINDOW_MS,
@@ -152,6 +173,8 @@ function buildEnvDefaultRuntimeKnobs(): EffectiveRuntimePlatformKnobs {
       3650,
     ),
     autoCertRenewEnabled: boolOrFallback(process.env.SUPACLOUD_AUTO_CERT_RENEW_ENABLED, true),
+    storageUploadMaxBytes,
+    tusMaxSizeBytes,
     logLevel: INITIAL_CONFIG_DEFAULTS.logLevel,
     corsOrigins: INITIAL_CONFIG_DEFAULTS.corsOrigins,
   };
@@ -270,6 +293,21 @@ function recomputeEffectiveRuntimeKnobs(): EffectiveRuntimePlatformKnobs {
       case "autoCertRenewEnabled":
         next.autoCertRenewEnabled = boolOrFallback(rawValue, next.autoCertRenewEnabled);
         break;
+      case "storageUploadMaxBytes": {
+        const parsed = byteSizeOrFallback(rawValue, next.storageUploadMaxBytes);
+        next.storageUploadMaxBytes = parsed;
+        if (
+          !runtimeOverrides.has("tus_max_size") &&
+          !runtimeOverrides.has("tus_max_size_bytes") &&
+          (process.env.TUS_MAX_SIZE === undefined || process.env.TUS_MAX_SIZE.trim() === "")
+        ) {
+          next.tusMaxSizeBytes = parsed;
+        }
+        break;
+      }
+      case "tusMaxSizeBytes":
+        next.tusMaxSizeBytes = byteSizeOrFallback(rawValue, next.tusMaxSizeBytes);
+        break;
       case "logLevel":
         if (rawValue.trim()) next.logLevel = rawValue.trim();
         break;
@@ -323,6 +361,13 @@ export function resetRuntimePlatformKnobsForTests(): void {
   runtimeOverrides.clear();
   lastRuntimeRefreshAt = 0;
   cachedRuntimeKnobs = recomputeEffectiveRuntimeKnobs();
+}
+
+export function setRuntimePlatformKnobsOverrideForTests(
+  inputs: readonly PlatformSettingInput[],
+): EffectiveRuntimePlatformKnobs {
+  applyRuntimeOverridesInline(inputs);
+  return cachedRuntimeKnobs;
 }
 
 function applyRuntimeOverridesInline(inputs: readonly PlatformSettingInput[]): void {

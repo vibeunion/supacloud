@@ -42,6 +42,14 @@ export interface DeployPlan {
         remote_only: string[];
         state: "present" | "unreadable";
     };
+    storage_config?: {
+        managed: boolean;
+        desired_file_size_limit: number | null;
+        remote_file_size_limit: number | null;
+        remote_custom_file_size_limit: number | null;
+        platform_max_upload_bytes: number | null;
+        action: "update" | "unchanged" | "unmanaged" | "unreadable";
+    };
     storage_buckets: {
         managed: boolean;
         create: string[];
@@ -134,6 +142,14 @@ async function describeDeployPlan(input: {
                 remote_only: [],
                 state: "unreadable",
             },
+        storage_config: {
+            managed: discovered.storageFileSizeLimitManaged,
+            desired_file_size_limit: discovered.storageFileSizeLimit,
+            remote_file_size_limit: null,
+            remote_custom_file_size_limit: null,
+            platform_max_upload_bytes: null,
+            action: discovered.storageFileSizeLimitManaged ? "unreadable" : "unmanaged",
+        },
         storage_buckets: {
             managed: discovered.storageBucketsManaged,
             create: [],
@@ -150,6 +166,28 @@ async function describeDeployPlan(input: {
             upload: "unknown", state: "not_configured",
         },
     };
+
+    if (discovered.storageFileSizeLimitManaged && discovered.storageFileSizeLimit !== null) {
+        const storageCfgRes = await http.get<unknown>(
+            `/v1/projects/${encodeURIComponent(projectRef)}/config/storage`,
+            { maxJsonBytes: 128 * 1024 },
+        ).catch(() => null);
+        const cfgObj = storageCfgRes?.ok ? record(storageCfgRes.data) : null;
+        if (cfgObj && typeof cfgObj["fileSizeLimit"] === "number") {
+            const remoteEffective = cfgObj["fileSizeLimit"];
+            const remoteCustom = typeof cfgObj["customFileSizeLimit"] === "number" ? cfgObj["customFileSizeLimit"] : null;
+            const platformMax = typeof cfgObj["platformMaxUploadBytes"] === "number" ? cfgObj["platformMaxUploadBytes"] : null;
+            const needsUpdate = remoteCustom !== discovered.storageFileSizeLimit && remoteEffective !== discovered.storageFileSizeLimit;
+            plan.storage_config = {
+                managed: true,
+                desired_file_size_limit: discovered.storageFileSizeLimit,
+                remote_file_size_limit: remoteEffective,
+                remote_custom_file_size_limit: remoteCustom,
+                platform_max_upload_bytes: platformMax,
+                action: needsUpdate ? "update" : "unchanged",
+            };
+        }
+    }
 
     if (discovered.storageBucketsManaged) {
         const bucketsRes = await http.get<unknown>(
@@ -382,6 +420,11 @@ export function formatDeployPlan(plan: DeployPlan): string {
             + (plan.migrations.checksum_drift.length > 0 ? `, drift ${plan.migrations.checksum_drift.join(", ")}` : "")
             + (plan.migrations.remote_only.length > 0 ? `, remote-only ${plan.migrations.remote_only.length}` : ""),
         );
+    }
+    if (plan.storage_config?.managed) {
+        lines.push(plan.storage_config.action === "unreadable"
+            ? "  Storage limit: skipped (project storage config unreadable)"
+            : `  Storage limit: ${plan.storage_config.action} (${String(plan.storage_config.desired_file_size_limit)} bytes)`);
     }
     if (plan.storage_buckets.managed) {
         lines.push(plan.storage_buckets.state === "present"
@@ -922,6 +965,25 @@ async function runGraduationPipeline(input: {
         };
     }
 
+    // 1a. Converge project-level Storage fileSizeLimit from supacloud.json / supabase/config.toml
+    let storageConfigStatus: { converged: boolean; file_size_limit: number } | null = null;
+    if (input.preflight.discovered.storageFileSizeLimitManaged && input.preflight.discovered.storageFileSizeLimit !== null) {
+        const patchRes = await input.http.patch(
+            `/v1/projects/${encodeURIComponent(input.targetRef)}/config/storage`,
+            { fileSizeLimit: input.preflight.discovered.storageFileSizeLimit },
+        );
+        if (!patchRes.ok) {
+            const detail = isRecord(patchRes.data) && typeof patchRes.data.message === "string"
+                ? patchRes.data.message
+                : `HTTP ${patchRes.status}`;
+            throw new Error(`Project Storage fileSizeLimit convergence failed: ${detail}`);
+        }
+        storageConfigStatus = {
+            converged: true,
+            file_size_limit: input.preflight.discovered.storageFileSizeLimit,
+        };
+    }
+
     // 1b. Converge declarative storage.buckets (idempotent create/update only; never deletes buckets)
     let storageBucketsStatus: StorageBucketConvergenceReceipt | null = null;
     if (input.preflight.discovered.storageBucketsManaged) {
@@ -1091,7 +1153,9 @@ async function runGraduationPipeline(input: {
                 deploymentName: frontendCfg?.name,
                 buildCommand: frontendCfg?.buildCommand,
                 outputDirectory: frontendCfg?.outputDirectory,
-                buildEnv: frontendCfg?.buildEnv ?? ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"],
+                buildEnv: frontendCfg?.buildEnv,
+                defaultBuildEnv: ["VITE_SUPABASE_URL", "VITE_SUPABASE_ANON_KEY"],
+                environmentName: input.environment ?? undefined,
                 skipBuild: input.skipBuild,
                 json: input.json,
                 environmentVariables: input.environmentVariables,
@@ -1132,6 +1196,7 @@ async function runGraduationPipeline(input: {
         preview_url: frontendReceipt.deploymentUrl,
         api_url: apiUrl,
         migrations: migrationsStatus,
+        ...(storageConfigStatus ? { storage_config: storageConfigStatus } : {}),
         ...(storageBucketsStatus ? { storage_buckets: storageBucketsStatus } : {}),
         functions: deployedFunctions,
         ...(scheduleStatus ? { schedules: scheduleStatus } : {}),
@@ -1159,6 +1224,10 @@ function formatGraduationReceiptText(receipt: Record<string, unknown>): string {
     const migrations = isRecord(receipt.migrations) ? receipt.migrations : null;
     if (migrations) {
         lines.push(`Migrations: ${String(migrations.count ?? 0)} (${migrations.pushed ? "pushed" : "none"})`);
+    }
+    const storageCfg = isRecord(receipt.storage_config) ? receipt.storage_config : null;
+    if (storageCfg && typeof storageCfg.file_size_limit === "number") {
+        lines.push(`Storage fileSizeLimit: ${storageCfg.file_size_limit} bytes`);
     }
     const storageBuckets = isRecord(receipt.storage_buckets) ? receipt.storage_buckets : null;
     if (storageBuckets) {

@@ -28,19 +28,25 @@ Limits are captured at construction; restart the worker or Lite runtime after
 changing configuration. URL parameters cannot override these operator limits.
 
 These are processing limits, not a universal Storage quota. Storage buckets
-still use their configured `file_size_limit`; when omitted, the Lite runtime
-default is 500 MiB. A bucket or upload gateway may therefore reject a file
-before a conversion or image transformation begins.
+still use their configured `file_size_limit`; when omitted, the unified Lite and
+Hosted Storage object upload default is **1 GiB** (`1073741824` bytes). A bucket
+or upload gateway may reject a file before a conversion or image transformation
+begins, or accept up to 1 GiB for raw object storage while image/document
+transformation keeps its 500 MiB processing limit.
 
-Configure the Lite project-wide upload default with `[storage].file_size_limit`
-(for example, `"500MiB"`) or the programmatic `storageFileSizeLimit` byte count.
-A bucket's explicit `file_size_limit` takes precedence over this default.
-The default applies to ordinary and resumable uploads and destination copy checks.
+Configure the project-wide upload ceiling in one place via
+`supabase/config.toml` (`[storage].file_size_limit`, for example `"1GiB"` or
+`"500MiB"`), `supacloud.json` (`storage.fileSizeLimit`), or the programmatic
+Lite `storageFileSizeLimit` byte count. `supacloud ship` and `supacloud preview`
+inherit `[storage].file_size_limit` and `[storage.buckets.*]` from
+`supabase/config.toml` automatically when omitted in `supacloud.json`, converge
+the Hosted project Storage config via `PATCH /v1/projects/:ref/config/storage`,
+and block deploys if `supabase/config.toml`, `supacloud.json`, and SQL migration
+`storage.buckets` limits conflict or exceed the platform ceiling.
 
 On upgrade, existing explicit project and bucket limits are preserved; no database
-migration rewrites bucket limits. Buckets without either setting use 500 MiB after
-the runtime restarts. To retain the previous implicit limit, configure
-`[storage].file_size_limit = "50MiB"` before upgrading.
+migration rewrites bucket limits. Buckets without an explicit limit use the
+project limit (or 1 GiB when unset) after the runtime restarts.
 
 The larger processing limit increases peak memory and temporary I/O risk.
 Operators should size worker memory, concurrency and admission controls for
@@ -76,8 +82,22 @@ source and `max_bytes` output filtering. Set
 67108864 to lower that limit for the service, then restart it. This is an
 operator limit; URL parameters cannot raise it.
 
-Management API standard Storage uploads also advertise and enforce a 500 MiB
-default. `STORAGE_UPLOAD_MAX_BYTES` can lower it; the effective value is never
-higher than `MANAGEMENT_API_MAX_REQUEST_BODY_SIZE`, because the HTTP listener
-must be able to receive the request. TUS uploads use the separate
-`TUS_MAX_SIZE` setting, whose default is also 500 MiB.
+Management API standard and TUS resumable Storage uploads advertise and enforce
+a unified **1 GiB** (`1073741824` bytes) default across three tiers:
+
+1. **Platform / cluster ceiling**: configured via `STORAGE_MAX_SIZE_MB` (default
+   `1024`, installer `--storage-max-size-mb` / `ssh` `storage_max_size_mb`),
+   `STORAGE_UPLOAD_MAX_BYTES`, `TUS_MAX_SIZE`, or live `platform_settings` keys
+   (`storage_upload_max_bytes`, `tus_max_size`). When
+   `MANAGEMENT_API_MAX_REQUEST_BODY_SIZE` is not set explicitly, the HTTP
+   listener automatically adds **2 MiB** of multipart envelope headroom above
+   the configured Storage ceiling so a full 1 GiB `multipart/form-data` upload
+   is not truncated by boundary headers before payload extraction.
+2. **Project ceiling**: configured via `supabase/config.toml`
+   `[storage].file_size_limit`, `supacloud.json` `storage.fileSizeLimit`,
+   `supacloud storage limits_set --file_size_limit 1GiB`, or
+   `PATCH /v1/projects/:ref/config/storage` (capped by the platform ceiling).
+3. **Bucket ceiling**: configured via `storage.buckets.file_size_limit`. The
+   effective per-object limit on every upload protocol (`POST`/`PUT`
+   `/storage/v1/object/*`, signed `PUT`, TUS resumable uploads, and Management
+   upload) is `min(platform, project, bucket)`.

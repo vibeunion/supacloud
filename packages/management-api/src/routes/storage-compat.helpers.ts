@@ -299,6 +299,9 @@ export function resolveDownloadContentType(
     return metadataType || responseType || "application/octet-stream";
 }
 
+export const DEFAULT_STORAGE_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
+export const MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024;
+
 export async function readUploadBody(
     request: Request,
     contentType: string | undefined,
@@ -311,15 +314,17 @@ export async function readUploadBody(
     customMetadata?: Record<string, unknown>;
 }> {
     const normalizedMime = contentType?.split(";")[0]?.trim() || "application/octet-stream";
+    const declaredMultipart = isMultipartContentType(contentType);
+    const outerMaxSize = declaredMultipart ? maxSize + MULTIPART_OVERHEAD_BYTES : maxSize;
     const declaredLength = parseContentLength(contentLengthHeader || request.headers.get("content-length"));
-    if (declaredLength !== null && declaredLength > maxSize) throw new Error("UPLOAD_TOO_LARGE");
+    if (declaredLength !== null && declaredLength > outerMaxSize) throw new Error("UPLOAD_TOO_LARGE");
 
-    if (!isMultipartContentType(contentType) && request.body && declaredLength !== null) {
+    if (!declaredMultipart && request.body && declaredLength !== null) {
         return { fileData: request.body, fileMimeType: normalizedMime, size: declaredLength };
     }
 
     let fileBuffer = Buffer.from(await request.arrayBuffer());
-    if (fileBuffer.byteLength > maxSize) throw new Error("UPLOAD_TOO_LARGE");
+    if (fileBuffer.byteLength > outerMaxSize) throw new Error("UPLOAD_TOO_LARGE");
     let fileMimeType = normalizedMime;
     let customMetadata: Record<string, unknown> | undefined;
 
@@ -327,7 +332,7 @@ export async function readUploadBody(
         && fileBuffer.subarray(0, 2).toString("utf-8") === "--"
         && fileBuffer.indexOf(Buffer.from("Content-Disposition: form-data;")) !== -1;
 
-    if (isMultipartContentType(contentType) || isActuallyMultipart) {
+    if (declaredMultipart || isActuallyMultipart) {
         const boundaryMatch = (contentType || "").match(/boundary=(?:"([^"]+)"|([^;]+))/i);
         let boundary = boundaryMatch?.[1] || boundaryMatch?.[2] || "";
         if (!boundary && isActuallyMultipart) {
@@ -345,23 +350,57 @@ export async function readUploadBody(
         customMetadata = extracted.metadata;
     }
 
+    if (fileBuffer.byteLength > maxSize) throw new Error("UPLOAD_TOO_LARGE");
+
     return { fileData: fileBuffer, fileMimeType, size: fileBuffer.byteLength, customMetadata };
 }
 
 export function parseFileSizeLimit(value: unknown): number | null {
     if (value === null || value === undefined || value === "") return null;
-    if (typeof value === "number" && Number.isFinite(value)) return Math.floor(value);
+    if (typeof value === "bigint") {
+        const numeric = Number(value);
+        return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : null;
+    }
+    if (typeof value === "number") {
+        if (!Number.isFinite(value)) return null;
+        const floored = Math.floor(value);
+        return floored > 0 && floored <= Number.MAX_SAFE_INTEGER ? floored : null;
+    }
     if (typeof value !== "string") return null;
 
-    const match = value.toLowerCase().match(/^(\d+(?:\.\d+)?)\s*(kb|mb|gb|bytes?)?$/i);
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(b|bytes?|kb|kib|mb|mib|gb|gib|tb|tib)?$/i);
     if (!match) return null;
     const amount = Number.parseFloat(match[1]);
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+
+    let multiplier = 1;
     switch ((match[2] || "bytes").toLowerCase()) {
-        case "kb": return Math.floor(amount * 1024);
-        case "mb": return Math.floor(amount * 1024 * 1024);
-        case "gb": return Math.floor(amount * 1024 * 1024 * 1024);
-        default: return Math.floor(amount);
+        case "kb":
+        case "kib":
+            multiplier = 1024;
+            break;
+        case "mb":
+        case "mib":
+            multiplier = 1024 ** 2;
+            break;
+        case "gb":
+        case "gib":
+            multiplier = 1024 ** 3;
+            break;
+        case "tb":
+        case "tib":
+            multiplier = 1024 ** 4;
+            break;
+        default:
+            multiplier = 1;
+            break;
     }
+
+    const bytes = Math.floor(amount * multiplier);
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > Number.MAX_SAFE_INTEGER) return null;
+    return bytes;
 }
 
 export function parseAllowedMimeTypes(value: unknown): string[] | null {
