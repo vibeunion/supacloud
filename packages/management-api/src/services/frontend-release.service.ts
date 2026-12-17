@@ -5,8 +5,11 @@ import { FrontendReleaseBlobStore } from "./frontend-release-blobs";
 import {
   assertFrontendIdentity,
   FRONTEND_RELEASE_LIST_DEFAULT_LIMIT,
+  FRONTEND_RELEASE_PRUNE_MAX_KEEP,
+  FRONTEND_RELEASE_PRUNE_SCHEMA,
   FrontendReleaseError,
   frontendReleaseError,
+  parseActivationCheckpoint,
   type ActivateFrontendReleaseInput,
   type FrontendBlobCommitReceipt,
   type FrontendBlobGcReceipt,
@@ -17,6 +20,7 @@ import {
   type FrontendReleaseGateway,
   type FrontendReleaseInventory,
   type FrontendReleaseListPage,
+  type FrontendReleasePruneReceipt,
   type FrontendReleaseRecord,
   type FrontendReleaseUploadSession,
   type FrontendRollbackSnapshot,
@@ -39,6 +43,7 @@ export {
   FRONTEND_RELEASE_BLOB_MAX_BYTES,
   FRONTEND_RELEASE_LIST_DEFAULT_LIMIT,
   FRONTEND_RELEASE_LIST_MAX_LIMIT,
+  FRONTEND_RELEASE_PRUNE_MAX_KEEP,
   FrontendReleaseError,
   type ActivateFrontendReleaseInput,
   type ExpectedActiveReleaseId,
@@ -49,6 +54,7 @@ export {
   type FrontendManifestFileEntry,
   type FrontendReleaseActivation,
   type FrontendReleaseInventory,
+  type FrontendReleasePruneReceipt,
   type FrontendReleaseRecord,
   type VerifiedStagedFrontendBlob,
 } from "./frontend-release-contract";
@@ -162,6 +168,143 @@ export class FrontendReleaseService {
 
   assertMutationSupported(projectRef: string, deploymentId: string): Promise<void> {
     return this.storage.assertMutationSupported(projectRef, deploymentId);
+  }
+
+  async pruneReleases(
+    projectRef: string,
+    deploymentId: string,
+    options: { keep: number; dryRun: boolean },
+  ): Promise<FrontendReleasePruneReceipt> {
+    assertFrontendIdentity(projectRef, deploymentId);
+    if (!Number.isSafeInteger(options.keep) || options.keep < 1
+      || options.keep > FRONTEND_RELEASE_PRUNE_MAX_KEEP) {
+      throw frontendReleaseError(
+        "FRONTEND_RELEASE_RETENTION_INVALID",
+        400,
+        `Frontend release retention keep must be between 1 and ${FRONTEND_RELEASE_PRUNE_MAX_KEEP}`,
+      );
+    }
+    if (typeof options.dryRun !== "boolean") {
+      throw frontendReleaseError(
+        "FRONTEND_RELEASE_RETENTION_INVALID",
+        400,
+        "Frontend release retention requires an explicit dry_run flag",
+      );
+    }
+    return this.deploymentLock(projectRef, deploymentId, async () => {
+      await this.storage.assertMutationSupported(projectRef, deploymentId);
+      if (await this.mutations.activeForDeployment(projectRef, deploymentId)) {
+        throw frontendReleaseError(
+          "FRONTEND_RELEASE_BUSY",
+          409,
+          "Frontend release activation remains unresolved",
+        );
+      }
+      await this.blobs.assertNoActiveBlobUploads(projectRef, deploymentId);
+      const releaseIds = await this.storage.retainedReleaseIds(projectRef, deploymentId);
+      const active = await this.storage.activeRelease(projectRef, deploymentId);
+      if (active && !releaseIds.includes(active.release_id)) {
+        throw frontendReleaseError(
+          "FRONTEND_RELEASE_AUTHORITY_INVALID",
+          500,
+          "Active frontend release is absent from retained inventory",
+        );
+      }
+      const protectedIds = new Set<string>();
+      let previousAuthority: { release_id: string; sha256: string; tree_sha256: string } | null = null;
+      if (active) {
+        protectedIds.add(active.release_id);
+        const mutation = await this.mutations.read(projectRef, active.mutation_id);
+        const checkpoint = mutation ? parseActivationCheckpoint(mutation.checkpoint) : null;
+        if (!mutation || !checkpoint || mutation.status !== "succeeded"
+          || mutation.operation !== "frontend.release.activate") {
+          throw frontendReleaseError(
+            "FRONTEND_RELEASE_OUTCOME_UNKNOWN",
+            503,
+            "Frontend release success journal is invalid",
+          );
+        }
+        if (checkpoint.previous_authority) {
+          previousAuthority = {
+            release_id: checkpoint.previous_authority.release_id,
+            sha256: checkpoint.previous_authority.sha256,
+            tree_sha256: checkpoint.previous_authority.tree_sha256,
+          };
+          if (!releaseIds.includes(previousAuthority.release_id)) {
+            throw frontendReleaseError(
+              "FRONTEND_RELEASE_AUTHORITY_INVALID",
+              500,
+              "Previous frontend rollback release is absent from retained inventory",
+            );
+          }
+          protectedIds.add(previousAuthority.release_id);
+        }
+      }
+      const records: FrontendReleaseRecord[] = [];
+      for (const releaseId of releaseIds) {
+        const record = await this.storage.releaseRecordMetadata(projectRef, deploymentId, releaseId);
+        if (previousAuthority?.release_id === releaseId
+          && (record.sha256 !== previousAuthority.sha256
+            || record.tree_sha256 !== previousAuthority.tree_sha256)) {
+          throw frontendReleaseError(
+            "FRONTEND_RELEASE_AUTHORITY_INVALID",
+            500,
+            "Previous frontend rollback release does not match its journal authority",
+          );
+        }
+        records.push(record);
+      }
+      const sorted = [...records].sort((left, right) =>
+        right.created_at.localeCompare(left.created_at)
+        || right.release_id.localeCompare(left.release_id));
+      const retainedSet = new Set(protectedIds);
+      for (const record of sorted.slice(0, options.keep)) {
+        retainedSet.add(record.release_id);
+      }
+      const retainedIds = releaseIds.filter((releaseId) => retainedSet.has(releaseId));
+      const candidateIds = releaseIds.filter((releaseId) => !retainedSet.has(releaseId));
+      let reclaimableBytes = 0;
+      let freedBytes = 0;
+      const prunedIds: string[] = [];
+      let blobGc: FrontendBlobGcReceipt | null = null;
+      if (options.dryRun) {
+        for (const releaseId of candidateIds) {
+          reclaimableBytes += await this.storage.releaseStorageBytes(projectRef, deploymentId, releaseId);
+        }
+      } else {
+        // 任何变更前先完整校验所有保留 release，避免删除候选后才发现保留对象损坏。
+        for (const releaseId of retainedIds) {
+          await this.storage.releaseRecord(projectRef, deploymentId, releaseId);
+        }
+        for (const releaseId of candidateIds) {
+          const bytes = await this.storage.deleteRelease(projectRef, deploymentId, releaseId);
+          reclaimableBytes += bytes;
+          freedBytes += bytes;
+          prunedIds.push(releaseId);
+        }
+        blobGc = await this.blobs.gcUnreferencedBlobs(
+          projectRef,
+          deploymentId,
+          async () => false,
+        );
+      }
+      return {
+        schema: FRONTEND_RELEASE_PRUNE_SCHEMA,
+        project_ref: projectRef,
+        deployment_id: deploymentId,
+        dry_run: options.dryRun,
+        keep: options.keep,
+        active_release_id: active?.release_id ?? null,
+        protected_release_ids: [...protectedIds].sort(),
+        retained_release_ids: retainedIds,
+        candidate_release_ids: candidateIds,
+        pruned_release_ids: prunedIds,
+        pruned_count: prunedIds.length,
+        blob_gc: blobGc,
+        reclaimable_bytes: reclaimableBytes,
+        freed_bytes: freedBytes,
+      };
+    });
   }
 
   release(

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { createFrontendTarZstd } from "@supacloud/delivery/frontend-archive";
@@ -271,6 +271,7 @@ interface Fixture {
 interface FixtureOptions {
   interruption?: (phase: "after_prepared" | "after_authority" | "after_route") => void;
   beforePublish?: (artifactDir: string, finalDir: string) => Promise<void> | void;
+  now?: () => Date;
 }
 
 function observeAuthorityWrites(
@@ -315,6 +316,19 @@ async function createFixtureRelease(service: FrontendReleaseService, source: Fix
   );
 }
 
+async function createReleaseWithContent(service: FrontendReleaseService, content: string) {
+  const archive = await createFrontendTarZstd(new Map([[
+    "index.html",
+    new TextEncoder().encode(content),
+  ]]));
+  const sha = createHash("sha256").update(archive).digest("hex");
+  return service.createRelease(
+    PROJECT_REF,
+    DEPLOYMENT_ID,
+    await stagedArchive(service, archive, sha),
+  );
+}
+
 async function archiveBytes(root: string, content: string): Promise<Uint8Array> {
   const archive = await createFrontendTarZstd(new Map([["index.html", new TextEncoder().encode(content)]]));
   await writeFile(join(root, "site.tar.zst"), archive);
@@ -356,7 +370,7 @@ async function fixture(
     gateway,
     mutations,
     deploymentLock: async (_projectRef, _deploymentId, operation) => operation(),
-    now: () => new Date(FIXED_TIME),
+    now: options.now ?? (() => new Date(FIXED_TIME)),
     ...(options.interruption === undefined ? {} : { interruption: options.interruption }),
     ...(options.beforePublish === undefined ? {} : { beforePublish: options.beforePublish }),
   });
@@ -1112,6 +1126,49 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     });
   });
 
+  test("detects active blob uploads from another management API instance", async () => {
+    const prepared = await fixture();
+    const other = new FrontendReleaseService({
+      baseDir: prepared.root,
+      gateway: prepared.gateway,
+      mutations: prepared.mutations,
+      deploymentLock: async (_projectRef, _deploymentId, operation) => operation(),
+      now: () => new Date(FIXED_TIME),
+    });
+    const bytes = new TextEncoder().encode("cross-instance blob");
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    const session = await other.prepareBlobUpload(
+      PROJECT_REF,
+      DEPLOYMENT_ID,
+      sha,
+      bytes.byteLength,
+    );
+    try {
+      await session.write(bytes);
+      await expect(prepared.service.gcUnreferencedBlobs(PROJECT_REF, DEPLOYMENT_ID))
+        .rejects.toMatchObject({ code: "FRONTEND_RELEASE_BLOB_UPLOAD_ACTIVE", statusCode: 409 });
+      await expect(prepared.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+        keep: 1,
+        dryRun: true,
+      })).rejects.toMatchObject({ code: "FRONTEND_RELEASE_BLOB_UPLOAD_ACTIVE", statusCode: 409 });
+
+      const stagingRoot = join(
+        prepared.root, PROJECT_REF, DEPLOYMENT_ID, "blobs", ".staging",
+      );
+      const [stagingName] = await readdir(stagingRoot);
+      if (!stagingName) throw new Error("Missing blob staging session");
+      const expired = new Date(Date.now() - 10 * 60_000);
+      await utimes(join(stagingRoot, stagingName, "upload-lease.json"), expired, expired);
+      const gc = await prepared.service.gcUnreferencedBlobs(PROJECT_REF, DEPLOYMENT_ID);
+      expect(gc.deleted_blobs).toBe(0);
+    } finally {
+      await session.abort();
+    }
+    expect(await readdir(join(
+      prepared.root, PROJECT_REF, DEPLOYMENT_ID, "blobs", ".staging",
+    ))).toEqual([]);
+  });
+
   test("blob planning scans release metadata and fully verifies only the active or matched release", async () => {
     const prepared = await fixture("<!doctype html><title>first</title>");
     const first = await createFixtureRelease(prepared.service, prepared);
@@ -1171,6 +1228,234 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
     await writeFile(activeBuildFile, "attacker-controlled");
     await expect(prepared.service.planBlobRelease(PROJECT_REF, DEPLOYMENT_ID, thirdManifest))
       .rejects.toMatchObject({ code: "FRONTEND_RELEASE_STORAGE_INVALID", statusCode: 500 });
+  });
+
+  test("prunes only releases beyond retention and protects active and rollback targets", async () => {
+    const times = [
+      "2026-08-10T00:00:00.000Z",
+      "2026-08-11T00:00:00.000Z",
+      "2026-08-12T00:00:00.000Z",
+      "2026-08-13T00:00:00.000Z",
+      "2026-08-14T00:00:00.000Z",
+    ];
+    let timeIndex = 0;
+    const prepared = await fixture("<!doctype html><title>seed</title>", {
+      now: () => new Date(times[Math.min(timeIndex, times.length - 1)] ?? FIXED_TIME),
+    });
+    const created = [];
+    for (const time of times) {
+      const archive = await createFrontendTarZstd(new Map([
+        ["index.html", new TextEncoder().encode(`<!doctype html><title>${time}</title>`)],
+      ]));
+      const sha = createHash("sha256").update(archive).digest("hex");
+      created.push(await prepared.service.createRelease(
+        PROJECT_REF,
+        DEPLOYMENT_ID,
+        await stagedArchive(prepared.service, archive, sha),
+      ));
+      timeIndex += 1;
+    }
+    const [first, second, third, fourth, fifth] = created;
+    if (!first || !second || !third || !fourth || !fifth) throw new Error("Expected five releases");
+    const releaseDir = (releaseId: string) => join(
+      prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", releaseId,
+    );
+
+    await prepared.service.activateRelease(activation(prepared, {
+      releaseId: third.release_id,
+      mutationId: MUTATION_ID,
+    }));
+    await prepared.service.activateRelease(activation(prepared, {
+      releaseId: fourth.release_id,
+      expectedActiveReleaseId: third.release_id,
+      expectedActivationId: MUTATION_ID,
+      mutationId: SECOND_MUTATION_ID,
+    }));
+
+    const dryRun = await prepared.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+      keep: 2,
+      dryRun: true,
+    });
+    expect(dryRun).toMatchObject({
+      schema: "supacloud.frontend-release-prune.v1",
+      dry_run: true,
+      keep: 2,
+      active_release_id: fourth.release_id,
+      pruned_count: 0,
+      blob_gc: null,
+      freed_bytes: 0,
+    });
+    expect([...dryRun.protected_release_ids].sort()).toEqual(
+      [third.release_id, fourth.release_id].sort(),
+    );
+    expect([...dryRun.retained_release_ids].sort()).toEqual(
+      [third.release_id, fourth.release_id, fifth.release_id].sort(),
+    );
+    expect([...dryRun.candidate_release_ids].sort()).toEqual(
+      [first.release_id, second.release_id].sort(),
+    );
+    expect(dryRun.reclaimable_bytes).toBeGreaterThan(0);
+    await expect(stat(releaseDir(first.release_id))).resolves.toBeDefined();
+    await expect(stat(releaseDir(second.release_id))).resolves.toBeDefined();
+
+    const applied = await prepared.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+      keep: 2,
+      dryRun: false,
+    });
+    expect(applied).toMatchObject({
+      dry_run: false,
+      pruned_count: 2,
+      reclaimable_bytes: dryRun.reclaimable_bytes,
+      freed_bytes: dryRun.reclaimable_bytes,
+      blob_gc: {
+        schema: "supacloud.frontend-blob-gc.v1",
+        project_ref: PROJECT_REF,
+        deployment_id: DEPLOYMENT_ID,
+      },
+    });
+    expect([...applied.pruned_release_ids].sort()).toEqual(
+      [first.release_id, second.release_id].sort(),
+    );
+    await expect(stat(releaseDir(first.release_id))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(releaseDir(second.release_id))).rejects.toMatchObject({ code: "ENOENT" });
+    for (const releaseId of [third.release_id, fourth.release_id, fifth.release_id]) {
+      await expect(stat(releaseDir(releaseId))).resolves.toBeDefined();
+    }
+    const inventory = await prepared.service.listReleases(PROJECT_REF, DEPLOYMENT_ID, { limit: 100 });
+    expect(inventory.releases.map((record) => record.release_id).sort()).toEqual(
+      [third.release_id, fourth.release_id, fifth.release_id].sort(),
+    );
+    expect(inventory.active_release_id).toBe(fourth.release_id);
+    const snapshot = await prepared.service.rollbackSnapshot(PROJECT_REF, DEPLOYMENT_ID);
+    expect(snapshot.previous_release?.release_id).toBe(third.release_id);
+    expect(await readdir(join(
+      prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", ".staging",
+    ))).toEqual([]);
+  });
+
+  test("fails retention closed when the previous rollback target is missing or mismatched", async () => {
+    for (const corruption of ["missing", "mismatch"] as const) {
+      const prepared = await fixture("<!doctype html><title>seed</title>");
+      const first = await createReleaseWithContent(
+        prepared.service,
+        "<!doctype html><title>first</title>",
+      );
+      const second = await createReleaseWithContent(
+        prepared.service,
+        "<!doctype html><title>second</title>",
+      );
+      await prepared.service.activateRelease(activation(prepared, {
+        releaseId: first.release_id,
+        mutationId: MUTATION_ID,
+      }));
+      await prepared.service.activateRelease(activation(prepared, {
+        releaseId: second.release_id,
+        expectedActiveReleaseId: first.release_id,
+        expectedActivationId: MUTATION_ID,
+        mutationId: SECOND_MUTATION_ID,
+      }));
+      const firstDir = join(
+        prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", first.release_id,
+      );
+      if (corruption === "missing") {
+        await rename(firstDir, join(prepared.root, `moved-${first.release_id}`));
+      } else {
+        const metadataPath = join(firstDir, "release.json");
+        const metadata = await Bun.file(metadataPath).json() as Record<string, unknown>;
+        await chmod(metadataPath, 0o644);
+        await writeFile(metadataPath, JSON.stringify({ ...metadata, tree_sha256: "d".repeat(64) }));
+      }
+      await expect(prepared.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+        keep: 1,
+        dryRun: true,
+      })).rejects.toMatchObject({ code: "FRONTEND_RELEASE_AUTHORITY_INVALID", statusCode: 500 });
+      await expect(stat(join(
+        prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", second.release_id,
+      ))).resolves.toBeDefined();
+    }
+  });
+
+  test("verifies retained releases before deleting any prune candidate", async () => {
+    const times = [
+      "2026-08-10T00:00:00.000Z",
+      "2026-08-11T00:00:00.000Z",
+      "2026-08-12T00:00:00.000Z",
+    ];
+    let slot = 0;
+    const prepared = await fixture("<!doctype html><title>seed</title>", {
+      now: () => new Date(times[slot] ?? FIXED_TIME),
+    });
+    const first = await createReleaseWithContent(
+      prepared.service,
+      "<!doctype html><title>first</title>",
+    );
+    slot = 1;
+    const second = await createReleaseWithContent(
+      prepared.service,
+      "<!doctype html><title>second</title>",
+    );
+    slot = 2;
+    const third = await createReleaseWithContent(
+      prepared.service,
+      "<!doctype html><title>third</title>",
+    );
+    await prepared.service.activateRelease(activation(prepared, {
+      releaseId: third.release_id,
+      mutationId: MUTATION_ID,
+    }));
+    const secondBuildFile = join(
+      prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", second.release_id, "build", "index.html",
+    );
+    await chmod(secondBuildFile, 0o644);
+    await writeFile(secondBuildFile, "attacker-controlled");
+
+    await expect(prepared.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+      keep: 2,
+      dryRun: false,
+    })).rejects.toMatchObject({ code: "FRONTEND_RELEASE_STORAGE_INVALID", statusCode: 500 });
+    await expect(stat(join(
+      prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", first.release_id,
+    ))).resolves.toBeDefined();
+    expect(await readdir(join(
+      prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", ".staging",
+    ))).toEqual([]);
+  });
+
+  test("rejects invalid frontend release retention requests", async () => {
+    const prepared = await fixture();
+    for (const keep of [0, 1_001]) {
+      await expect(prepared.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+        keep,
+        dryRun: true,
+      })).rejects.toMatchObject({ code: "FRONTEND_RELEASE_RETENTION_INVALID", statusCode: 400 });
+    }
+    const upload = await prepared.service.prepareBlobUpload(
+      PROJECT_REF,
+      DEPLOYMENT_ID,
+      "c".repeat(64),
+      1,
+    );
+    try {
+      await expect(prepared.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+        keep: 1,
+        dryRun: true,
+      })).rejects.toMatchObject({ code: "FRONTEND_RELEASE_BLOB_UPLOAD_ACTIVE", statusCode: 409 });
+    } finally {
+      await upload.abort();
+    }
+
+    const unresolved = await fixture("<!doctype html><title>unresolved</title>", {
+      interruption: (phase) => {
+        if (phase === "after_prepared") throw new Error("simulated process crash");
+      },
+    });
+    await createFixtureRelease(unresolved.service, unresolved);
+    await expect(unresolved.service.activateRelease(activation(unresolved)))
+      .rejects.toMatchObject({ code: "FRONTEND_RELEASE_ACTIVATION_RETRYABLE" });
+    await expect(unresolved.service.pruneReleases(PROJECT_REF, DEPLOYMENT_ID, {
+      keep: 1,
+      dryRun: true,
+    })).rejects.toMatchObject({ code: "FRONTEND_RELEASE_BUSY", statusCode: 409 });
   });
 
 });

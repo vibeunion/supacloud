@@ -4,6 +4,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
     FRONTEND_ARCHIVE_CONTENT_TYPE, FRONTEND_ARCHIVE_FORMAT, FRONTEND_ARCHIVE_RELEASE_SCHEMA,
+    FRONTEND_RELEASE_PRUNE_MAX_KEEP, FRONTEND_RELEASE_PRUNE_SCHEMA,
 } from "@supacloud/delivery/frontend-archive";
 import type { HttpResult } from "../transports/http";
 import { DEPLOYMENT_UPGRADE } from "../deployment-upgrade";
@@ -92,6 +93,32 @@ interface FrontendReleaseInventory {
     active_activation_id: string | null;
     releases: FrontendReleaseRecord[];
     next_cursor: string | null;
+}
+
+interface FrontendBlobGcReceipt {
+    schema: "supacloud.frontend-blob-gc.v1";
+    project_ref: string;
+    deployment_id: string;
+    retained_blobs: number;
+    deleted_blobs: number;
+    freed_bytes: number;
+}
+
+export interface FrontendReleasePruneReceipt {
+    schema: typeof FRONTEND_RELEASE_PRUNE_SCHEMA;
+    project_ref: string;
+    deployment_id: string;
+    dry_run: boolean;
+    keep: number;
+    active_release_id: string | null;
+    protected_release_ids: string[];
+    retained_release_ids: string[];
+    candidate_release_ids: string[];
+    pruned_release_ids: string[];
+    pruned_count: number;
+    blob_gc: FrontendBlobGcReceipt | null;
+    reclaimable_bytes: number;
+    freed_bytes: number;
 }
 
 type ActiveReleaseSnapshot =
@@ -189,6 +216,86 @@ function canonicalTimestamp(candidate: unknown): candidate is string {
 function nullableIdentity(candidate: unknown, pattern: RegExp): string | null | undefined {
     if (candidate === null) return null;
     return typeof candidate === "string" && pattern.test(candidate) ? candidate : undefined;
+}
+
+function releaseIdentityList(candidate: unknown): string[] | null {
+    if (!Array.isArray(candidate)) return null;
+    if (candidate.some((value) => typeof value !== "string" || !RELEASE_ID_PATTERN.test(value))) return null;
+    const ids = candidate as string[];
+    return new Set(ids).size === ids.length ? [...ids] : null;
+}
+
+function blobGcReceipt(
+    candidate: unknown,
+    expected: { projectRef: string; deploymentId: string },
+): FrontendBlobGcReceipt | null {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+    const record = candidate as Record<string, unknown>;
+    const keys = [
+        "schema", "project_ref", "deployment_id", "retained_blobs", "deleted_blobs", "freed_bytes",
+    ] as const;
+    if (!exactKeys(record, keys) || record.schema !== "supacloud.frontend-blob-gc.v1"
+        || record.project_ref !== expected.projectRef || record.deployment_id !== expected.deploymentId
+        || !Number.isSafeInteger(record.retained_blobs) || Number(record.retained_blobs) < 0
+        || !Number.isSafeInteger(record.deleted_blobs) || Number(record.deleted_blobs) < 0
+        || !Number.isSafeInteger(record.freed_bytes) || Number(record.freed_bytes) < 0) return null;
+    return {
+        schema: "supacloud.frontend-blob-gc.v1",
+        project_ref: expected.projectRef,
+        deployment_id: expected.deploymentId,
+        retained_blobs: Number(record.retained_blobs),
+        deleted_blobs: Number(record.deleted_blobs),
+        freed_bytes: Number(record.freed_bytes),
+    };
+}
+
+function pruneReceipt(
+    candidate: unknown,
+    expected: { projectRef: string; deploymentId: string; keep: number; dryRun: boolean },
+): FrontendReleasePruneReceipt | null {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+    const record = candidate as Record<string, unknown>;
+    const keys = [
+        "schema", "project_ref", "deployment_id", "dry_run", "keep", "active_release_id",
+        "protected_release_ids", "retained_release_ids", "candidate_release_ids",
+        "pruned_release_ids", "pruned_count", "blob_gc", "reclaimable_bytes", "freed_bytes",
+    ] as const;
+    const activeReleaseId = nullableIdentity(record.active_release_id, RELEASE_ID_PATTERN);
+    const protectedIds = releaseIdentityList(record.protected_release_ids);
+    const retainedIds = releaseIdentityList(record.retained_release_ids);
+    const candidateIds = releaseIdentityList(record.candidate_release_ids);
+    const prunedIds = releaseIdentityList(record.pruned_release_ids);
+    const blobGc = expected.dryRun
+        ? (record.blob_gc === null ? null : undefined)
+        : blobGcReceipt(record.blob_gc, expected);
+    if (!exactKeys(record, keys) || record.schema !== FRONTEND_RELEASE_PRUNE_SCHEMA
+        || record.project_ref !== expected.projectRef || record.deployment_id !== expected.deploymentId
+        || record.dry_run !== expected.dryRun || record.keep !== expected.keep
+        || activeReleaseId === undefined || protectedIds === null || retainedIds === null
+        || candidateIds === null || prunedIds === null || blobGc === undefined
+        || (!expected.dryRun && blobGc === null)
+        || !Number.isSafeInteger(record.pruned_count) || Number(record.pruned_count) !== prunedIds.length
+        || !Number.isSafeInteger(record.reclaimable_bytes) || Number(record.reclaimable_bytes) < 0
+        || !Number.isSafeInteger(record.freed_bytes) || Number(record.freed_bytes) < 0) return null;
+    if (retainedIds.some((id) => candidateIds.includes(id))
+        || prunedIds.some((id) => !candidateIds.includes(id))
+        || (expected.dryRun && (prunedIds.length > 0 || Number(record.freed_bytes) !== 0))) return null;
+    return {
+        schema: FRONTEND_RELEASE_PRUNE_SCHEMA,
+        project_ref: expected.projectRef,
+        deployment_id: expected.deploymentId,
+        dry_run: expected.dryRun,
+        keep: expected.keep,
+        active_release_id: activeReleaseId,
+        protected_release_ids: protectedIds,
+        retained_release_ids: retainedIds,
+        candidate_release_ids: candidateIds,
+        pruned_release_ids: prunedIds,
+        pruned_count: prunedIds.length,
+        blob_gc: blobGc,
+        reclaimable_bytes: Number(record.reclaimable_bytes),
+        freed_bytes: Number(record.freed_bytes),
+    };
 }
 
 function releaseInventory(
@@ -324,6 +431,39 @@ export async function listFrontendReleases(
         return releaseReadFailure("frontend.list_releases", response);
     }
     return toolResponse(inventory);
+}
+
+export async function pruneFrontendReleases(
+    http: FrontendReleaseHttp,
+    projectRef: string,
+    deploymentId: string,
+    keep: number,
+    apply = false,
+): Promise<ToolResponse> {
+    if (!Number.isSafeInteger(keep) || keep < 1 || keep > FRONTEND_RELEASE_PRUNE_MAX_KEEP) {
+        throw new Error(`'keep' must be an integer between 1 and ${FRONTEND_RELEASE_PRUNE_MAX_KEEP}`);
+    }
+    const dryRun = apply !== true;
+    const response = await http.post(`${releaseEndpoint(projectRef, deploymentId)}/prune`, {
+        keep,
+        dry_run: dryRun,
+    }, {
+        maxJsonBytes: RESPONSE_MAX_BYTES,
+        timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
+        responseTimeoutMs: UPLOAD_REQUEST_TIMEOUT_MS,
+    });
+    if (!response.ok || response.status !== 200) {
+        if (response.status >= 400 && response.status < 500 && response.status !== 408
+            && !response.transportError) {
+            return releaseFailure("frontend.prune_releases", "HTTP_ERROR", response.status);
+        }
+        return releaseFailure("frontend.prune_releases", "OUTCOME_UNKNOWN", response.status);
+    }
+    const receipt = pruneReceipt(response.data, { projectRef, deploymentId, keep, dryRun });
+    if (!receipt) {
+        return releaseFailure("frontend.prune_releases", "INVALID_RESPONSE", response.status);
+    }
+    return toolResponse(receipt);
 }
 
 export async function getFrontendRelease(

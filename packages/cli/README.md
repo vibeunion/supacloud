@@ -419,7 +419,15 @@ supacloud frontend get_active_release --ref abc123 --id web
 supacloud frontend get_release --ref abc123 --id web --release_id <sha256>
 supacloud frontend rollback --ref abc123 --id web --release_id <retained-sha256>
 supacloud frontend rollback --ref abc123 --id web
+supacloud frontend prune_releases --ref abc123 --id web --keep 20
+supacloud frontend prune_releases --ref abc123 --id web --keep 20 --apply
 ```
+
+`prune_releases` defaults to a dry-run preview. It keeps the newest `--keep` releases
+plus the active release and the journal-recorded rollback target, refuses to run while
+an activation or blob upload is unresolved, and with `--apply` deletes obsolete release
+directories and garbage-collects unreferenced blobs. Production `--apply` requires
+`--confirm-production <ref>`; read-only mode blocks it.
 
 `deploy_git`, `deploy_upload`, `redeploy`, `upload_release` and `activate_release`
 have been removed from `frontend`. Old invocations fail with an upgrade message,

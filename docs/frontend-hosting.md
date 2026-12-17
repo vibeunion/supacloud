@@ -430,6 +430,31 @@ window.addEventListener("supacloud:frontend-update-available", (event) => {
 
 Legacy 静态部署、SSR 和反向代理部署没有不可变 `release_id`，不会暴露该指针。
 
+## 不可变发布保留与清理
+
+不可变 release 默认持续保留；需要回收历史存储时使用受控清理接口，而不是手工删除目录：
+
+```text
+POST /v1/projects/:ref/frontend/deployments/:id/releases/prune
+Content-Type: application/json
+
+{"keep":20,"dry_run":true}
+```
+
+`keep` 为 1–1000 的整数，`dry_run` 必须显式提供且省略时不会被推断。清理始终保留当前生效
+release、激活 journal 记录的上一次回滚目标，以及按创建时间最新的 `keep` 个 release；
+存在未完成激活或进行中的 blob 上传（包括其他 Management API 实例通过 staging lease 持有的上传）时返回 409；
+崩溃残留的过期 staging 租约不会永久阻塞清理。`dry_run: true` 只返回候选 release 与可回收
+字节数；`dry_run: false` 会先完整校验保留 release，删除候选 release 目录，再回收不再被
+任何保留 release 引用的 blob，并在回执的 `blob_gc` 中返回 GC 结果。
+
+CLI 默认即 dry-run，只有显式 `--apply` 才会执行删除：
+
+```bash
+supacloud frontend prune_releases --ref abc123 --id web --keep 20
+supacloud frontend prune_releases --ref abc123 --id web --keep 20 --apply
+```
+
 ## 目录结构
 
 ```

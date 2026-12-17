@@ -13,6 +13,8 @@ export const FRONTEND_ARCHIVE_MAX_TAR_BYTES = FRONTEND_ARCHIVE_MAX_SOURCE_BYTES 
 export const FRONTEND_BLOB_CONTENT_TYPE = "application/octet-stream" as const;
 export const FRONTEND_BLOB_PLAN_SCHEMA = "supacloud.frontend-blob-plan.v1" as const;
 export const FRONTEND_BLOB_GC_SCHEMA = "supacloud.frontend-blob-gc.v1" as const;
+export const FRONTEND_RELEASE_PRUNE_SCHEMA = "supacloud.frontend-release-prune.v1" as const;
+export const FRONTEND_RELEASE_PRUNE_MAX_KEEP = 1_000;
 export const FRONTEND_BLOB_MAX_BYTES = FRONTEND_ARCHIVE_MAX_SOURCE_BYTES;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 

@@ -9,6 +9,7 @@ import {
   rename,
   rmdir,
   unlink,
+  utimes,
 } from "node:fs/promises";
 import { once } from "node:events";
 import { basename, join } from "node:path";
@@ -57,6 +58,9 @@ import {
 
 const BLOB_STREAM_CHUNK_BYTES = 64 * 1024;
 const STAGED_BLOB_FILENAME = "blob";
+const BLOB_UPLOAD_LEASE_FILENAME = "upload-lease.json";
+const BLOB_UPLOAD_LEASE_TTL_MS = 5 * 60_000;
+const BLOB_UPLOAD_LEASE_HEARTBEAT_MS = 30_000;
 
 interface PreparedBlobState {
   projectRef: string;
@@ -74,6 +78,7 @@ interface PreparedBlobState {
   written: number;
   status: "open" | "finished" | "consuming" | "closed";
   releaseActiveCount: () => void;
+  leaseHeartbeat: ReturnType<typeof setInterval> | null;
 }
 
 export function parseValidatedFrontendManifest(
@@ -287,6 +292,74 @@ export class FrontendReleaseBlobStore {
     return (this.activeUploads.get(this.deploymentKey(projectRef, deploymentId)) ?? 0) > 0;
   }
 
+  async assertNoActiveBlobUploads(projectRef: string, deploymentId: string): Promise<void> {
+    if (this.hasActiveBlobUpload(projectRef, deploymentId)) {
+      throw frontendReleaseError(
+        "FRONTEND_RELEASE_BLOB_UPLOAD_ACTIVE",
+        409,
+        "Cannot mutate frontend blobs while a blob upload is active",
+      );
+    }
+    const stagingRoot = join(this.blobsDir(projectRef, deploymentId), ".staging");
+    const stagingStat = await lstat(stagingRoot).catch((error: unknown) => {
+      if (nodeErrorCode(error) === "ENOENT") return null;
+      throw error;
+    });
+    if (!stagingStat) return;
+    const stagingBinding = await openTrustedDirectory(stagingRoot);
+    try {
+      const boundStagingRoot = boundDirectoryPath(stagingBinding);
+      const entries = await readdir(boundStagingRoot, { withFileTypes: true });
+      const nowMs = Date.now();
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !entry.name.startsWith("blob-")) {
+          throw frontendReleaseError(
+            "FRONTEND_RELEASE_STORAGE_INVALID",
+            500,
+            "Frontend blob staging entry is invalid",
+          );
+        }
+        const entryPath = join(boundStagingRoot, entry.name);
+        const leasePath = join(entryPath, BLOB_UPLOAD_LEASE_FILENAME);
+        const leaseStat = await lstat(leasePath).catch((error: unknown) => {
+          if (nodeErrorCode(error) === "ENOENT") return null;
+          throw error;
+        });
+        let heartbeatMs: number;
+        if (leaseStat !== null) {
+          if (!leaseStat.isFile() || leaseStat.isSymbolicLink()) {
+            throw frontendReleaseError(
+              "FRONTEND_RELEASE_STORAGE_UNTRUSTED",
+              500,
+              "Frontend blob upload lease is invalid",
+            );
+          }
+          heartbeatMs = leaseStat.mtimeMs;
+        } else {
+          const directoryStat = await lstat(entryPath);
+          if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {
+            throw frontendReleaseError(
+              "FRONTEND_RELEASE_STORAGE_UNTRUSTED",
+              500,
+              "Frontend blob upload staging entry is invalid",
+            );
+          }
+          heartbeatMs = directoryStat.mtimeMs;
+        }
+        if (nowMs - heartbeatMs <= BLOB_UPLOAD_LEASE_TTL_MS) {
+          throw frontendReleaseError(
+            "FRONTEND_RELEASE_BLOB_UPLOAD_ACTIVE",
+            409,
+            "Cannot mutate frontend blobs while a blob upload is active",
+          );
+        }
+      }
+      await assertDirectoryBinding(stagingRoot, stagingBinding);
+    } finally {
+      await stagingBinding.handle.close();
+    }
+  }
+
   private async ensureBlobsDirs(projectRef: string, deploymentId: string): Promise<{
     blobsDir: string;
     stagingRoot: string;
@@ -484,7 +557,24 @@ export class FrontendReleaseBlobStore {
       const stagingDirIdentity = await pathIdentity(boundStagingDir, "directory");
       stagingDirBinding = await openTrustedDirectory(stagingDir);
       await assertBoundEntry(stagingRoot, stagingRootBinding, stagingDirName, stagingDirIdentity, "directory");
-      const blobPath = join(boundDirectoryPath(stagingDirBinding), STAGED_BLOB_FILENAME);
+      const boundStagingDirPath = boundDirectoryPath(stagingDirBinding);
+      const leasePath = join(boundStagingDirPath, BLOB_UPLOAD_LEASE_FILENAME);
+      const leaseHandle = await open(
+        leasePath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+      try {
+        await leaseHandle.writeFile(JSON.stringify({
+          schema: "supacloud.frontend-blob-upload-lease.v1",
+          pid: process.pid,
+          created_at: new Date().toISOString(),
+        }), "utf8");
+        await leaseHandle.sync();
+      } finally {
+        await leaseHandle.close();
+      }
+      const blobPath = join(boundStagingDirPath, STAGED_BLOB_FILENAME);
       blobHandle = await open(
         blobPath,
         fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
@@ -506,7 +596,13 @@ export class FrontendReleaseBlobStore {
         written: 0,
         status: "open",
         releaseActiveCount,
+        leaseHeartbeat: null,
       };
+      const leaseHeartbeat = setInterval(() => {
+        void utimes(leasePath, new Date(), new Date()).catch(() => undefined);
+      }, BLOB_UPLOAD_LEASE_HEARTBEAT_MS);
+      if (typeof leaseHeartbeat.unref === "function") leaseHeartbeat.unref();
+      state.leaseHeartbeat = leaseHeartbeat;
       return Object.freeze({
         write: (chunk: Uint8Array) => writeBlobChunk(state, chunk),
         finish: async (expectedSha256: string) => {
@@ -535,6 +631,10 @@ export class FrontendReleaseBlobStore {
   }
 
   private async removePreparedBlob(state: PreparedBlobState): Promise<void> {
+    if (state.leaseHeartbeat) {
+      clearInterval(state.leaseHeartbeat);
+      state.leaseHeartbeat = null;
+    }
     try {
       const boundStagingDir = boundDirectoryPath(state.stagingDirBinding);
       const entries = await readdir(boundStagingDir, { withFileTypes: true }).catch(() => []);
@@ -720,13 +820,7 @@ export class FrontendReleaseBlobStore {
   ): Promise<FrontendBlobGcReceipt> {
     assertFrontendIdentity(projectRef, deploymentId);
     await this.storage.assertMutationSupported(projectRef, deploymentId);
-    if (this.hasActiveBlobUpload(projectRef, deploymentId)) {
-      throw frontendReleaseError(
-        "FRONTEND_RELEASE_BLOB_UPLOAD_ACTIVE",
-        409,
-        "Cannot garbage-collect frontend blobs while a blob upload is active",
-      );
-    }
+    await this.assertNoActiveBlobUploads(projectRef, deploymentId);
     if (await hasActiveMutation()) {
       throw frontendReleaseError(
         "FRONTEND_RELEASE_BUSY",

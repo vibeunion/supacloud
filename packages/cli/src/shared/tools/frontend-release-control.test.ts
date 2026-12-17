@@ -12,6 +12,7 @@ import {
     getActiveFrontendRelease,
     getFrontendRelease,
     listFrontendReleases,
+    pruneFrontendReleases,
     readFrontendReleaseAuthority,
     rollbackFrontendRelease,
     verifyFrontendRelease,
@@ -644,6 +645,88 @@ describe("immutable frontend release control", () => {
         const read = await getFrontendRelease(http as never, PROJECT_REF, DEPLOYMENT_ID, RELEASE_ID);
         expect(parsed(listed).releases).toEqual([expect.objectContaining({ release_id: RELEASE_ID })]);
         expect((parsed(read).release as Record<string, unknown>).tree_sha256).toBe(TREE_SHA);
+    });
+
+    test("prunes releases only with explicit retention and dry-run/apply receipts", async () => {
+        const calls: Array<{ path: string; body: unknown; options: unknown }> = [];
+        const receipt = (dryRun: boolean) => ({
+            schema: "supacloud.frontend-release-prune.v1",
+            project_ref: PROJECT_REF,
+            deployment_id: DEPLOYMENT_ID,
+            dry_run: dryRun,
+            keep: 5,
+            active_release_id: RELEASE_ID,
+            protected_release_ids: [RELEASE_ID],
+            retained_release_ids: [RELEASE_ID],
+            candidate_release_ids: [],
+            pruned_release_ids: [],
+            pruned_count: 0,
+            blob_gc: dryRun ? null : {
+                schema: "supacloud.frontend-blob-gc.v1",
+                project_ref: PROJECT_REF,
+                deployment_id: DEPLOYMENT_ID,
+                retained_blobs: 1,
+                deleted_blobs: 0,
+                freed_bytes: 0,
+            },
+            reclaimable_bytes: 0,
+            freed_bytes: 0,
+        });
+        const http = {
+            post: async (path: string, body: { dry_run: boolean }, options: unknown) => {
+                calls.push({ path, body, options });
+                return { ok: true, status: 200, data: receipt(body.dry_run) };
+            },
+        };
+
+        const preview = await pruneFrontendReleases(http as never, PROJECT_REF, DEPLOYMENT_ID, 5);
+        expect(preview.isError).not.toBe(true);
+        expect(parsed(preview)).toMatchObject({
+            schema: "supacloud.frontend-release-prune.v1",
+            dry_run: true,
+            keep: 5,
+            blob_gc: null,
+        });
+        const applied = await pruneFrontendReleases(http as never, PROJECT_REF, DEPLOYMENT_ID, 5, true);
+        expect(applied.isError).not.toBe(true);
+        expect(parsed(applied)).toMatchObject({
+            dry_run: false,
+            blob_gc: { schema: "supacloud.frontend-blob-gc.v1", deleted_blobs: 0 },
+        });
+        expect(calls).toEqual([
+            {
+                path: `/v1/projects/${PROJECT_REF}/frontend/deployments/${DEPLOYMENT_ID}/releases/prune`,
+                body: { keep: 5, dry_run: true },
+                options: expect.objectContaining({
+                    timeoutMs: 10 * 60_000,
+                    responseTimeoutMs: 10 * 60_000,
+                }),
+            },
+            {
+                path: `/v1/projects/${PROJECT_REF}/frontend/deployments/${DEPLOYMENT_ID}/releases/prune`,
+                body: { keep: 5, dry_run: false },
+                options: expect.objectContaining({
+                    timeoutMs: 10 * 60_000,
+                    responseTimeoutMs: 10 * 60_000,
+                }),
+            },
+        ]);
+        await expect(pruneFrontendReleases(http as never, PROJECT_REF, DEPLOYMENT_ID, 0))
+            .rejects.toThrow("between 1 and 1000");
+
+        const malformed = await pruneFrontendReleases({
+            post: async () => ({ ok: true, status: 200, data: { ...receipt(false), blob_gc: null } }),
+        } as never, PROJECT_REF, DEPLOYMENT_ID, 5, true);
+        expect(malformed.isError).toBe(true);
+        expect(parsed(malformed)).toMatchObject({ error: { code: "INVALID_RESPONSE" } });
+
+        const rejected = await pruneFrontendReleases({
+            post: async () => ({ ok: false, status: 409, data: null }),
+        } as never, PROJECT_REF, DEPLOYMENT_ID, 5, true);
+        expect(rejected.isError).toBe(true);
+        expect(parsed(rejected)).toMatchObject({
+            error: { code: "HTTP_ERROR", http_status: 409 },
+        });
     });
 
     test("uploads raw verified bytes and requires exact immutable readback", async () => {
