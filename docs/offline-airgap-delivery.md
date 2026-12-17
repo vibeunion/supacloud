@@ -36,7 +36,7 @@ SupaCloud offline bundles target **Linux (`amd64` and `arm64`)** exclusively and
 
 ## 5. Official Complete Bundle Releases and Downloads
 
-Every Management API release automatically dispatches the signed core full-bundle build (`.github/workflows/offline-bundle-release.yml`) and publishes a GitHub Release tagged `offline-v<management-api-version>` (for example `offline-v0.160.0`). Each release contains dual-architecture complete bundles, their checksums, and the trusted public key:
+Every Management API release automatically dispatches the signed core full-bundle build (`.github/workflows/offline-bundle-release.yml`) and publishes a GitHub Release tagged `offline-v<management-api-version>` (for example `offline-v0.161.0`). Each release contains dual-architecture complete bundles, their checksums, and the trusted public key:
 
 - `supacloud-offline-v<version>-linux-amd64.tar.zst` and `supacloud-offline-v<version>-linux-arm64.tar.zst`
 - matching `*.tar.zst.sha256` files
@@ -45,7 +45,7 @@ Every Management API release automatically dispatches the signed core full-bundl
 Release downloads: https://github.com/vibeunion/supacloud/releases
 
 ```bash
-VERSION=0.160.0
+VERSION=0.161.0
 BASE="https://github.com/vibeunion/supacloud/releases/download/offline-v${VERSION}"
 curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst"
 curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"

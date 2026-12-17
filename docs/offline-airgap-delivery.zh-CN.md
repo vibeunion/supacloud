@@ -92,8 +92,8 @@ sc preflight --db-mode external                          # 执行 Linux / 国产
 sc test-db --db-host 127.0.0.1 --db-user postgres        # 离线探测已有 PostgreSQL 连通性与版本
 sc addon list                                            # 查看已装可选组件
 sc addon install ./addon-doc-media-v0.159.0-linux-amd64.tar.zst
-sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.tar.zst --dry-run
-sc upgrade ./supacloud-offline-v0.160.0-linux-amd64.tar.zst --yes
+sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.tar.zst --dry-run
+sc upgrade ./supacloud-offline-v0.161.0-linux-amd64.tar.zst --yes
 sc rollback --to v0.159.0                                # 5 秒内原子回滚至上一版本目录
 sc cleanup --keep 2                                      # 清理旧版本目录，保留当前版本 + 最近 2 个回滚点
 ```
@@ -106,7 +106,7 @@ sc cleanup --keep 2                                      # 清理旧版本目录
 
 ## 6. 官方完整包发布与下载
 
-每次 Management API 发版都会自动触发 `.github/workflows/offline-bundle-release.yml` 构建带签名的核心全量离线包，并发布 `offline-v<management-api-version>` 的 GitHub Release（例如 `offline-v0.160.0`）。每个 Release 包含双架构完整包、校验文件与信任公钥：
+每次 Management API 发版都会自动触发 `.github/workflows/offline-bundle-release.yml` 构建带签名的核心全量离线包，并发布 `offline-v<management-api-version>` 的 GitHub Release（例如 `offline-v0.161.0`）。每个 Release 包含双架构完整包、校验文件与信任公钥：
 
 - `supacloud-offline-v<version>-linux-amd64.tar.zst` 与 `supacloud-offline-v<version>-linux-arm64.tar.zst`
 - 对应的 `*.tar.zst.sha256` 校验文件
@@ -115,7 +115,7 @@ sc cleanup --keep 2                                      # 清理旧版本目录
 发布下载页：https://github.com/vibeunion/supacloud/releases
 
 ```bash
-VERSION=0.160.0
+VERSION=0.161.0
 BASE="https://github.com/vibeunion/supacloud/releases/download/offline-v${VERSION}"
 curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst"
 curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
