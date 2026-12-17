@@ -167,9 +167,9 @@ describe('trusted review workflow', () => {
       }
       if (contents === releaseWorkflow) {
         // Every publish step that rewrites sibling manifests regenerates the
-        // lockfile; the umbrella publish now waits for CLI and admin and adds
-        // one more.
-        assert.deepEqual(lockfileGenerationLines, Array.from({ length: 13 }, () =>
+        // lockfile, including approval and worker; the umbrella publish waits
+        // for CLI and admin and adds one more.
+        assert.deepEqual(lockfileGenerationLines, Array.from({ length: 15 }, () =>
           '          bun install --lockfile-only --registry https://registry.npmjs.org',
         ));
       } else {
@@ -180,7 +180,7 @@ describe('trusted review workflow', () => {
     assert.match(releaseWorkflow, /npm --version/);
     assert.equal(
       releaseWorkflow.match(/node (?:"\$GITHUB_WORKSPACE\/|\.\.\/\.\.\/)\.github\/scripts\/publish-npm-package\.mjs"?/g)?.length,
-      18,
+      20,
       'all npm packages must use the retry-safe publisher',
     );
     assert.doesNotMatch(releaseWorkflow, /^\s+npm publish/m);

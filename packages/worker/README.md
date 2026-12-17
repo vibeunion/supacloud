@@ -57,7 +57,7 @@ Managed execution groups add versioned routing, bounded resources, atomic
 admission and a report-export integration sample. See
 [`worker-execution-groups.md`](../../docs/worker-execution-groups.md) for the
 systemd backend, operator budgets, migration/grants, limits and local acceptance.
-The package remains private; this is not a production capacity claim.
+Publication of this package is not a production capacity claim.
 
 ## Ownership
 
@@ -250,4 +250,4 @@ artifact checks, pinned-package imports and local boundary/lifecycle tests.
 Set `PGFLOW_DATABASE_ACCEPTANCE=1` to additionally exercise the full migrations,
 task API projection and actual process kill/restart recovery in a disposable
 database. This does not prove Supabase Edge compatibility, OCR throughput,
-Realtime network delivery, or production rollout. The package remains private.
+Realtime network delivery, or production rollout. The package is published for evaluation, not as a production rollout guarantee.

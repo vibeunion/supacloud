@@ -52,7 +52,7 @@ Scenario: An installation selects an engine
 
 Import `@supacloud/worker/document-conversion` only in trusted server/Worker
 code. The subpath does not load pgflow or start anything at import time.
-`@supacloud/worker` remains private; this is not an npm availability claim.
+`@supacloud/worker` is published independently of this optional helper; publication does not enable it by default.
 
 `createDocumentConverterFromEnvironment(environment)` reads an explicit
 environment map (it does not implicitly read process globals):
