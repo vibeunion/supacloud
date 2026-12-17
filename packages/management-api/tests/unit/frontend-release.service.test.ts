@@ -1358,6 +1358,7 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
         prepared.root, PROJECT_REF, DEPLOYMENT_ID, "releases", first.release_id,
       );
       if (corruption === "missing") {
+        await chmod(firstDir, 0o700);
         await rename(firstDir, join(prepared.root, `moved-${first.release_id}`));
       } else {
         const metadataPath = join(firstDir, "release.json");

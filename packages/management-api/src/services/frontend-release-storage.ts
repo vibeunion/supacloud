@@ -1006,13 +1006,23 @@ export class FrontendReleaseStorage implements FrontendReleaseStoragePort {
       const freedBytes = await directoryRegularFileBytes(boundPath);
       // 字节统计后再确认一次身份，随后原子移入私有隔离区再递归删除。
       await assertBoundEntry(releasesDir, binding, releaseId, identity, "directory");
+      const originalMode = (await lstat(boundPath)).mode & 0o777;
+      // Linux requires write permission on the directory being renamed even when
+      // both parent directories are writable. The release is already read-only.
+      await chmod(boundPath, 0o700);
       const quarantineName = `.quarantine-${releaseId}-${crypto.randomUUID()}`;
       const boundQuarantinePath = join(boundDirectoryPath(stagingBinding), quarantineName);
-      await rename(boundPath, boundQuarantinePath);
+      try {
+        await rename(boundPath, boundQuarantinePath);
+      } catch (error: unknown) {
+        await chmod(boundPath, originalMode).catch(() => undefined);
+        throw error;
+      }
       await binding.handle.sync();
       await stagingBinding.handle.sync();
       const movedIdentity = await pathIdentity(boundQuarantinePath, "directory");
       if (!sameDirectory(identity, movedIdentity)) {
+        await chmod(boundQuarantinePath, originalMode).catch(() => undefined);
         await rename(boundQuarantinePath, boundPath);
         await binding.handle.sync();
         await stagingBinding.handle.sync();
