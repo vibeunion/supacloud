@@ -139,6 +139,32 @@ jobs:
           node --test .github/scripts/resolve-release-outputs.test.mjs .github/scripts/validate-release-identity.test.mjs .github/scripts/wait-for-npm-tarball.test.mjs .github/scripts/verify-npm-release-graph.test.mjs
           node .github/scripts/resolve-release-outputs.mjs
 
+  dispatch-offline-bundle:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.management_api_released == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch signed offline air-gap bundle release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANAGEMENT_API_TAG: ${{ needs.release-please.outputs.management_api_tag_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${MANAGEMENT_API_TAG#management-api-v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unsupported Management API release tag: ${MANAGEMENT_API_TAG}" >&2
+            exit 1
+          fi
+          gh workflow run offline-bundle-release.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f bundle_kind=core \
+            -f release_version="$VERSION" \
+            -f upload_release_tag="offline-v${VERSION}"
+
   publish-management-api-binaries:
     needs: release-please
     if: ${{ needs.release-please.outputs.management_api_released == 'true' }}

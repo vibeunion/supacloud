@@ -13,6 +13,7 @@
 - [Project Bootstrap Example](./project-bootstrap.yml.example) - Minimal project provisioning input
 - [Self-Hosted Stable Baseline](./self-hosted-stable-baseline.md) - Primary product boundary, supported profile, acceptance gates, and evidence states
 - [Deployment Profiles](./deployment-profiles.md) - Solo, Podman single-node, Pigsty and cluster boundaries
+- [Offline Air-Gap Delivery](./offline-airgap-delivery.md) - Signed complete Linux amd64/arm64 bundles, external PostgreSQL mode, release downloads, upgrades and rollback ([中文](./offline-airgap-delivery.zh-CN.md))
 - [Podman Single-Node to Cluster Migration](./podman-cluster-migration.md) - Quadlet boundary and cluster handoff
 - [SupaCloud vs Supabase](./supacloud-vs-supabase.md) - Product positioning and feature comparison
 - [Database Environment Promotion](./database-environment-promotion.md) - Local, preview, staging, and production migration workflow

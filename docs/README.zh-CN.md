@@ -12,6 +12,7 @@
 - [配置文件示例](./supacloud.yml.example) - 部署与运行配置文件示例
 - [自托管稳定基线](./self-hosted-stable-baseline.zh-CN.md) - 主产品边界、首要支持组合、验收门与证据状态
 - [部署档次](./deployment-profiles.zh-CN.md) - Solo、Podman 单机、Pigsty 与集群边界
+- [内网离线安装与升级](./offline-airgap-delivery.zh-CN.md) - Linux amd64/arm64 签名完整离线包、外部 PostgreSQL 模式、发布下载、升级与回滚 ([English](./offline-airgap-delivery.md))
 - [Podman 单机到集群迁移](./podman-cluster-migration.zh-CN.md) - Quadlet 单机边界与集群交接
 - [SupaCloud 与 Supabase 对比](./supacloud-vs-supabase.md) - 产品定位与核心特性差异对比
 - [数据库环境晋级](./database-environment-promotion.md) - 本地、预览、Staging 与生产环境迁移流

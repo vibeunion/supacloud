@@ -47,6 +47,7 @@ Son límites complementarios, no ediciones intercambiables:
 | Construir una aplicación tipada con IA | [Application starter](docs/application-starter.md) | `@supacloud/app`, compilador, adaptador Elysia, contratos generados y ciclo local. |
 | Ejecutar un backend local-first o pequeño | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite, un proyecto por proceso y su propio límite de almacenamiento y recuperación. |
 | Operar muchos proyectos aislados | [Operaciones de plataforma](docs/platform-operations.md) | Pigsty, Management API, Web Console, ciclo de vida, entrega y recuperación operativa. |
+| Instalar en un host Linux con air-gap | [Entrega offline air-gap](docs/offline-airgap-delivery.md) | Paquetes completos firmados para amd64/arm64, PostgreSQL incluido o externo, actualizaciones y rollback offline. |
 
 Usa la plataforma completa cuando necesites un plano de control compartido o un
 runtime GoTrue independiente. Usa Lite cuando un solo proceso sea el límite
@@ -107,6 +108,11 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh |
 
 El bootstrap procede directamente del repositorio oficial. Un proxy configurado explícitamente solo es un fallback para las descargas posteriores de Release/API. Los artefactos de Release de red requieren verificación de checksum y procedencia.
 
+Para hosts Linux con air-gap, descarga el paquete completo offline firmado desde
+[GitHub Releases](https://github.com/vibeunion/supacloud/releases)
+(activos `offline-v<version>` para `linux-amd64` y `linux-arm64`, con checksums `.sha256` y la clave pública de confianza) y sigue la
+[guía de entrega offline air-gap](docs/offline-airgap-delivery.md). Cada paquete completo incluye los 12 componentes principales, el instalador y `supacloudctl`.
+
 ### Construir una aplicación
 
 Usa una versión publicada de la CLI que incluya `app init` y las versiones del framework que genera. La [guía del starter](docs/application-starter.md) distingue la aceptación local de paquetes empaquetados de la publicación en npm.
@@ -148,7 +154,7 @@ Usa la clave anónima con `@supabase/supabase-js`; nunca pongas la clave service
 | `supacloud-admin` | Operadores: instalación, actualizaciones, diagnósticos SSH y ciclo de vida de proyectos de toda la plataforma. |
 | `supacloudctl` | Dispatcher local opcional; no es el binario del servidor. |
 
-`supacloud` está reservado para el binario de servidor compilado en `/usr/local/bin/supacloud`, no es un alias de la CLI de proyectos. Consulta la [guía de la CLI](docs/cli-guide.md) y la [guía de operaciones](docs/platform-operations.md) para la configuración de conexión y la invocación explícita con Bun.
+`supacloud` está reservado para el binario de servidor compilado en `/usr/local/bin/supacloud`, no es un alias de la CLI de proyectos. Instala ambas CLI locales tras un solo comando con `npm install -g supacloud` (expone `supacloudctl`). Consulta la [guía de la CLI](docs/cli-guide.md) y la [guía de operaciones](docs/platform-operations.md) para la configuración de conexión y la invocación explícita con Bun.
 
 <!-- section:architecture -->
 ## Arquitectura
@@ -191,7 +197,7 @@ cambio sin tráfico.
 | Área | Empieza con |
 | --- | --- |
 | Desarrollo de aplicaciones con IA | [Rutas doradas](docs/vibecoding-golden-paths.md) · [Application starter](docs/application-starter.md) · [Guía del framework](docs/application-framework.md) |
-| Operaciones de plataforma | [Baseline estable](docs/self-hosted-stable-baseline.md) · [Operaciones](docs/platform-operations.md) · [Guía CLI](docs/cli-guide.md) |
+| Operaciones de plataforma | [Baseline estable](docs/self-hosted-stable-baseline.md) · [Operaciones](docs/platform-operations.md) · [Entrega offline air-gap](docs/offline-airgap-delivery.md) · [Guía CLI](docs/cli-guide.md) |
 | Elección de runtime | [SupaCloud Lite](packages/supacloud-lite/README.md) · [Edge Runtime](docs/edge-runtime-guide.md) · [Funciones en segundo plano](docs/background-functions.md) |
 | Datos y entrega | [Gobernanza de base de datos](docs/database-governance.md) · [S3 por proyecto](docs/project-scoped-s3.md) · [Alojamiento frontend](docs/frontend-hosting.md) |
 | Fiabilidad y recuperación | [Observabilidad](docs/observability.en.md) · [Backups y PITR](docs/pigsty-backup-operations.md) · [Evidencia de release](docs/release-evidence.md) |

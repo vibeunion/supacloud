@@ -34,10 +34,36 @@ SupaCloud offline bundles target **Linux (`amd64` and `arm64`)** exclusively and
 - **Stage 2 — Web Console Offline Package & Add-on Center (`/platform/packages`)**: Supports 4 MiB chunked browser uploads (bypassing bastion WebSSH transfer caps), offline Ed25519 signature & SHA-256 verification, Class A/B/C preflight diffs, optional add-on toggles, live transaction ledger polling, and 1-click atomic `/opt/supacloud/current` rollback.
 - **Built-in Host CLI (`supacloudctl` / `sc`)**: Provides full parity via `sc status`, `sc preflight`, `sc install` (`--db-mode bundled|external`), `sc test-db`, `sc addon`, `sc upgrade` (preserving active `bundled`/`external` DB mode across upgrades), `sc rollback`, and `sc cleanup`.
 
-## 5. Three-Tier GitHub Actions CI Strategy (`.github/workflows/offline-bundle-release.yml`)
+## 5. Official Complete Bundle Releases and Downloads
+
+Every Management API release automatically dispatches the signed core full-bundle build (`.github/workflows/offline-bundle-release.yml`) and publishes a GitHub Release tagged `offline-v<management-api-version>` (for example `offline-v0.160.0`). Each release contains dual-architecture complete bundles, their checksums, and the trusted public key:
+
+- `supacloud-offline-v<version>-linux-amd64.tar.zst` and `supacloud-offline-v<version>-linux-arm64.tar.zst`
+- matching `*.tar.zst.sha256` files
+- `SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem`
+
+Release downloads: https://github.com/vibeunion/supacloud/releases
+
+```bash
+VERSION=0.160.0
+BASE="https://github.com/vibeunion/supacloud/releases/download/offline-v${VERSION}"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst"
+curl -fLO "${BASE}/supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
+curl -fLO "${BASE}/SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem"
+sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.zst.sha256"
+export SUPACLOUD_OFFLINE_TRUSTED_PUBLIC_KEY_PEM="$(cat SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem)"
+mkdir -p "supacloud-offline-v${VERSION}-linux-amd64"
+tar --zstd -xf "supacloud-offline-v${VERSION}-linux-amd64.tar.zst" -C "supacloud-offline-v${VERSION}-linux-amd64"
+cd "supacloud-offline-v${VERSION}-linux-amd64"
+./install.sh --non-interactive
+```
+
+The archive signature is produced from the repository secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`; `install.sh` and `supacloudctl` fail closed unless the manifest Ed25519 signature verifies against the trusted public key and every component matches `SHA256SUMS`. The default public key embedded in `@supacloud/delivery/offline-bundle` matches this release key, so Web Console uploads of official bundles verify without extra configuration. Keep the private key only in GitHub repository secrets. `workflow_dispatch` can also build and publish a custom core, addon, or patch bundle by supplying `bundle_kind`, `release_version`, and `upload_release_tag`.
+
+## 6. Three-Tier GitHub Actions CI Strategy (`.github/workflows/offline-bundle-release.yml`)
 
 - **Tier 1 (`pull_request`)**: Sub-minute contract, Ed25519 signature, route, UI, dual-DB-mode CLI, and `--synthetic-smoke` bundle verification with a throwaway test key. `--synthetic-smoke` is forbidden for release builds.
-- **Tier 2 (`release` / `offline-v*` tags)**: Native dual-arch builds on `ubuntu-24.04` (`amd64`) and `ubuntu-24.04-arm` (`arm64`) compile/stage every declared core component, refuse missing artifacts and missing signing secrets, sign the manifest with `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM` (public key derived from the private key and checked when supplied), generate SLSA provenance, and publish GitHub Release assets.
+- **Tier 2 (automatic Management API release dispatch, `offline-v*` tags, or `release`)**: Native dual-arch builds on `ubuntu-24.04` (`amd64`) and `ubuntu-24.04-arm` (`arm64`) compile/stage every declared core component, refuse missing artifacts and missing signing secrets, sign the manifest with `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM` (public key derived from the private key and checked when supplied), generate SLSA provenance, and publish GitHub Release assets.
 - **Tier 3 (`workflow_dispatch`)**: On-demand `core`, `addon`, or `patch` bundle generation for customer POCs and targeted air-gapped hotfixes. Unsupported addon payloads fail closed instead of fabricating stub artifacts.
 
 ### Verification and activation boundaries

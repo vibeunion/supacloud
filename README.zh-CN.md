@@ -39,6 +39,7 @@ SupaCloud 面向希望获得 AI 开发速度、同时不让 Agent 在每次任�
 | 你要做什么 | 从这里开始 | 它负责什么 |
 | --- | --- | --- |
 | 不使用 Pigsty 在单机运行 | [部署档次](docs/deployment-profiles.zh-CN.md) | `solo` 或 `podman` 档次、本地 provider、显式外部数据库绑定和恢复边界。 |
+| 在物理隔离的 Linux 主机离线安装 | [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) | amd64/arm64 签名的完整核心离线包、内置或外部 PostgreSQL、离线升级与回滚。 |
 | 在自有服务器上管理多个项目 | [完整平台运维](docs/platform-operations.zh-CN.md) | 包括 Pigsty 基础设施、Management API、Web Console、项目生命周期与运维职责。 |
 | 开发类型明确、模块化的业务应用 | [应用模板](docs/application-starter.md) | 可选开发层；演示不提供生产身份、持久化或自动部署。 |
 | 运行本地优先或小型单项目后端 | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite；每个进程一个项目；不提供多项目控制面或 Supabase Studio。 |
@@ -100,6 +101,11 @@ curl -fsSL https://raw.githubusercontent.com/vibeunion/supacloud/main/setup.sh |
 新安装在没有明确选择 Pigsty 或外部数据库时默认使用 Podman 单机档次。请阅读[部署档次](docs/deployment-profiles.zh-CN.md)
 和 [Podman 单机指南](podman/self-host/README.md)，了解 Quadlet/systemd 边界。
 
+对于物理隔离的 Linux 主机，请从
+[GitHub Releases](https://github.com/vibeunion/supacloud/releases)
+下载带签名的完整离线包（`offline-v<version>` 下的 `linux-amd64` 与 `linux-arm64` 资产，附带 `.sha256` 校验文件和信任公钥），并按
+[内网离线交付指南](docs/offline-airgap-delivery.zh-CN.md) 安装。每个完整包均包含全部 12 个核心组件、安装脚本与 `supacloudctl`。
+
 ### 开发应用
 
 使用已发布且包含 `app init` 的 CLI，以及它生成的框架版本组合。[应用模板指南](docs/application-starter.md)区分了本地打包验收与 npm 正式发布。
@@ -141,7 +147,7 @@ bunx supacloud-lite keys
 | `supacloud-admin` | 平台运维者：安装、升级、SSH 诊断和平台级项目生命周期管理。 |
 | `supacloudctl` | 可选的本地统一分发入口，不是服务端二进制。 |
 
-`supacloud` 名称保留给 `/usr/local/bin/supacloud` 服务端二进制，不是项目 CLI 的别名。连接配置和显式 Bun 调用方式见 [CLI 指南](docs/cli-guide.md)与[运维指南](docs/platform-operations.zh-CN.md)。
+`supacloud` 名称保留给 `/usr/local/bin/supacloud` 服务端二进制，不是项目 CLI 的别名。需要一次安装两个本地 CLI 时使用 `npm install -g supacloud`（提供统一入口 `supacloudctl`）。连接配置和显式 Bun 调用方式见 [CLI 指南](docs/cli-guide.md)与[运维指南](docs/platform-operations.zh-CN.md)。
 
 <!-- section:architecture -->
 ## 架构设计
@@ -180,7 +186,7 @@ bunx supacloud-lite keys
 
 | 主题 | 从这里开始 |
 | --- | --- |
-| 快速入门 | [稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [部署档次](docs/deployment-profiles.zh-CN.md) · [安装与升级](docs/platform-operations.zh-CN.md) · [应用模板](docs/application-starter.md) · [Lite](packages/supacloud-lite/README.md) |
+| 快速入门 | [稳定基线](docs/self-hosted-stable-baseline.zh-CN.md) · [部署档次](docs/deployment-profiles.zh-CN.md) · [内网离线交付](docs/offline-airgap-delivery.zh-CN.md) · [安装与升级](docs/platform-operations.zh-CN.md) · [应用模板](docs/application-starter.md) · [Lite](packages/supacloud-lite/README.md) |
 | 应用工程 | [推荐开发路径](docs/vibecoding-golden-paths.zh-CN.md) · [应用框架](docs/application-framework.md) · [工程目标](docs/engineering-goals.zh-CN.md) |
 | 平台与存储 | [多租户架构](docs/architecture-multi-tenant.md) · [项目级 S3](docs/project-scoped-s3.md) · [网关](docs/gateway-customization.md) |
 | 交付与执行 | [CLI](docs/cli-guide.md) · [前端托管](docs/frontend-hosting.md) · [后台函数](docs/background-functions.md) · [Edge Runtime](docs/edge-runtime-guide.md) |

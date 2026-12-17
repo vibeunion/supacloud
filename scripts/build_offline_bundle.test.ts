@@ -325,3 +325,47 @@ exit 0
     expect(path.basename(await readlink(path.join(extReleasesRoot, "current")))).toBe("v0.159.0");
   });
 });
+
+describe("offline bundle official release publishing", () => {
+  test("release-please dispatches the signed core bundle workflow and docs expose release downloads", async () => {
+    const repoRoot = path.resolve(import.meta.dir, "..");
+    const releaseWorkflow = await readFile(path.join(repoRoot, ".github/workflows/release-please.yml"), "utf8");
+    const offlineWorkflow = await readFile(
+      path.join(repoRoot, ".github/workflows/offline-bundle-release.yml"),
+      "utf8",
+    );
+    const readme = await readFile(path.join(repoRoot, "README.md"), "utf8");
+    const readmeZh = await readFile(path.join(repoRoot, "README.zh-CN.md"), "utf8");
+    const guide = await readFile(path.join(repoRoot, "docs/offline-airgap-delivery.md"), "utf8");
+    const guideZh = await readFile(path.join(repoRoot, "docs/offline-airgap-delivery.zh-CN.md"), "utf8");
+
+    expect(releaseWorkflow).toContain("  dispatch-offline-bundle:\n");
+    expect(releaseWorkflow).toMatch(
+      /dispatch-offline-bundle:[\s\S]*?if: \$\{\{ needs\.release-please\.outputs\.management_api_released == 'true' \}\}/,
+    );
+    expect(releaseWorkflow).toMatch(/gh workflow run offline-bundle-release\.yml[\s\S]*?--ref main/);
+    expect(releaseWorkflow).toContain('-f bundle_kind=core');
+    expect(releaseWorkflow).toContain('-f upload_release_tag="offline-v${VERSION}"');
+
+    expect(offlineWorkflow).toMatch(
+      /build-linux-offline-bundles:[\s\S]*?if: >-[\s\S]*?github\.event_name == 'workflow_dispatch'/,
+    );
+    expect(offlineWorkflow).toMatch(
+      /publish-offline-release:[\s\S]*?if: >-[\s\S]*?inputs\.upload_release_tag != ''/,
+    );
+    expect(offlineWorkflow).toContain("SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem");
+    expect(offlineWorkflow).toContain(
+      "TARGET_TAG: ${{ inputs.upload_release_tag || github.event.release.tag_name || github.ref_name }}",
+    );
+
+    for (const text of [readme, readmeZh]) {
+      expect(text).toContain("https://github.com/vibeunion/supacloud/releases");
+      expect(text).toContain("docs/offline-airgap-delivery");
+    }
+    for (const text of [guide, guideZh]) {
+      expect(text).toContain("https://github.com/vibeunion/supacloud/releases");
+      expect(text).toContain("supacloud-offline-v${VERSION}-linux-amd64.tar.zst");
+      expect(text).toContain("SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem");
+    }
+  });
+});

@@ -44,6 +44,7 @@ These are complementary boundaries, not interchangeable editions:
 | What you are doing | Start here | What it owns |
 | --- | --- | --- |
 | Run a small single-node server without Pigsty | [Deployment profiles](docs/deployment-profiles.md) | `solo` or `podman` profiles, local providers, explicit external database binding and recovery boundaries. |
+| Install on an air-gapped Linux host | [Offline air-gap delivery](docs/offline-airgap-delivery.md) | Signed complete core bundles for amd64/arm64, bundled or external PostgreSQL, offline upgrades and rollback. |
 | Operate multiple projects on your own servers | [Full platform operations](docs/platform-operations.md) | Pigsty infrastructure, Management API, Web Console, project lifecycle and operator responsibilities. |
 | Build a typed, modular business application | [Application starter](docs/application-starter.md) | Optional development layer; the demo does not supply production identity, persistence or deployment. |
 | Run a local-first or small single-project backend | [SupaCloud Lite](packages/supacloud-lite/README.md) | Bun + PGlite; one project per process; no multi-project control plane or Supabase Studio. |
@@ -110,6 +111,13 @@ Fresh installs default to the Podman single-node profile when Pigsty or an exter
 database is not explicitly selected. See the [deployment profiles](docs/deployment-profiles.md)
 and [Podman single-node guide](podman/self-host/README.md) for Quadlet/systemd boundaries.
 
+For air-gapped Linux hosts, download the signed complete offline bundle from
+[GitHub Releases](https://github.com/vibeunion/supacloud/releases)
+(`offline-v<version>` assets for `linux-amd64` and `linux-arm64`, with `.sha256`
+checksums and the trusted public key) and follow the
+[offline air-gap delivery guide](docs/offline-airgap-delivery.md). Each complete
+bundle includes all 12 core components, the installer and `supacloudctl`.
+
 ### Build an application
 
 Use a published CLI release containing `app init` and the framework versions it generates. The [starter guide](docs/application-starter.md) distinguishes local packed-package acceptance from npm publication.
@@ -152,8 +160,9 @@ Use the anonymous key with `@supabase/supabase-js`; never place the service-role
 | `supacloudctl` | Optional local dispatcher; not the server binary. |
 
 `supacloud` is the project CLI on developer machines. The compiled server binary
-at `/usr/local/bin/supacloud` is a separate managed-host installation. See the
-[CLI guide](docs/cli-guide.md) and [operations guide](docs/platform-operations.md).
+at `/usr/local/bin/supacloud` is a separate managed-host installation. Install
+both local CLIs behind one command with `npm install -g supacloud` (exposes
+`supacloudctl`); see the [CLI guide](docs/cli-guide.md) and [operations guide](docs/platform-operations.md).
 
 <!-- section:architecture -->
 ## Architecture
@@ -194,7 +203,7 @@ procedure and a quiesced cutover window.
 
 | Area | Start with |
 | --- | --- |
-| Getting started | [Stable baseline](docs/self-hosted-stable-baseline.md) · [Deployment profiles](docs/deployment-profiles.md) · [Installation and upgrades](docs/platform-operations.md) · [Application starter](docs/application-starter.md) · [Lite](packages/supacloud-lite/README.md) |
+| Getting started | [Stable baseline](docs/self-hosted-stable-baseline.md) · [Deployment profiles](docs/deployment-profiles.md) · [Offline air-gap delivery](docs/offline-airgap-delivery.md) · [Installation and upgrades](docs/platform-operations.md) · [Application starter](docs/application-starter.md) · [Lite](packages/supacloud-lite/README.md) |
 | Application engineering | [Golden paths](docs/vibecoding-golden-paths.md) · [Framework](docs/application-framework.md) · [Engineering goals](docs/engineering-goals.md) |
 | Platform and storage | [Multi-tenant architecture](docs/architecture-multi-tenant.md) · [Project-scoped S3](docs/project-scoped-s3.md) · [Gateway](docs/gateway-customization.md) |
 | Delivery and execution | [CLI](docs/cli-guide.md) · [Frontend hosting](docs/frontend-hosting.md) · [Background functions](docs/background-functions.md) · [Edge runtime](docs/edge-runtime-guide.md) |

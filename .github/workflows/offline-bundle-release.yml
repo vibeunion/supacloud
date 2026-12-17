@@ -103,7 +103,13 @@ jobs:
   # Triggered ONLY on official releases, offline-v* tags, or explicit workflow_dispatch
   build-linux-offline-bundles:
     needs: pr-offline-contract-smoke
-    if: ${{ github.event_name != 'pull_request' }}
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+          || startsWith(github.ref, 'refs/tags/offline-v')
+          || startsWith(github.ref, 'refs/tags/supacloud-offline-v')
+          || (github.event_name == 'release'
+              && (startsWith(github.event.release.tag_name, 'offline-v')
+                  || startsWith(github.event.release.tag_name, 'supacloud-offline-v'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -283,7 +289,13 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
       - name: Generate SLSA build provenance attestation
-        if: ${{ github.event_name == 'release' || startsWith(github.ref, 'refs/tags/') }}
+        if: >-
+          ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_release_tag != '')
+              || startsWith(github.ref, 'refs/tags/offline-v')
+              || startsWith(github.ref, 'refs/tags/supacloud-offline-v')
+              || (github.event_name == 'release'
+                  && (startsWith(github.event.release.tag_name, 'offline-v')
+                      || startsWith(github.event.release.tag_name, 'supacloud-offline-v'))) }}
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: release-offline-${{ matrix.arch }}/*.tar.zst
@@ -297,7 +309,13 @@ jobs:
 
   publish-offline-release:
     needs: build-linux-offline-bundles
-    if: ${{ github.event_name == 'release' || startsWith(github.ref, 'refs/tags/offline-v') || startsWith(github.ref, 'refs/tags/supacloud-offline-v') || (github.event_name == 'workflow_dispatch' && inputs.upload_release_tag != '') }}
+    if: >-
+      ${{ (github.event_name == 'workflow_dispatch' && inputs.upload_release_tag != '')
+          || startsWith(github.ref, 'refs/tags/offline-v')
+          || startsWith(github.ref, 'refs/tags/supacloud-offline-v')
+          || (github.event_name == 'release'
+              && (startsWith(github.event.release.tag_name, 'offline-v')
+                  || startsWith(github.event.release.tag_name, 'supacloud-offline-v'))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -309,16 +327,29 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Stage trusted offline signing public key
+        env:
+          SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM: ${{ secrets.SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM:-}" ]]; then
+            echo "SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM secret is required for offline release publication" >&2
+            exit 1
+          fi
+          printf '%s\n' "$SUPACLOUD_OFFLINE_SIGNING_PUBLIC_KEY_PEM" > release-assets/SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem
+
       - name: Publish offline bundles to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_TAG: ${{ inputs.upload_release_tag || github.ref_name }}
+          TARGET_TAG: ${{ inputs.upload_release_tag || github.event.release.tag_name || github.ref_name }}
         run: |
+          set -euo pipefail
+          NOTES="Self-contained Linux (amd64 and arm64) offline air-gap installation and upgrade bundles supporting Debian, Ubuntu, RHEL/Rocky/AlmaLinux, openEuler, Anolis OS, and OpenCloudOS. Verify the .sha256 file and follow docs/offline-airgap-delivery.md; install.sh and supacloudctl verify the Ed25519 manifest signature with SUPACLOUD-OFFLINE-TRUSTED-PUBLIC-KEY.pem before extraction."
           if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TARGET_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TARGET_TAG" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "SupaCloud Offline Air-Gap Bundle ($TARGET_TAG)" \
-              --notes "Self-contained Linux (amd64 & arm64) offline air-gap installation & upgrade bundles supporting Debian, Ubuntu, RHEL/Rocky/AlmaLinux, openEuler, Anolis OS, and OpenCloudOS."
+              --notes "$NOTES"
           fi
