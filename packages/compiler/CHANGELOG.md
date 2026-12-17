@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.81.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.80.0...compiler-v0.81.0) (2026-12-17)
+
+
+### Features
+
+* **storage,cli:** unify 1GiB storage SSOT limits and preserve frontend public build env ([#3189](https://github.com/vibeunion/supacloud/issues/3189)) ([8e42844](https://github.com/vibeunion/supacloud/commit/8e4284429f5faac52650c0d3aa43f9f644e96b2a))
+
 ## [0.80.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.79.0...compiler-v0.80.0) (2026-12-17)
 
 
