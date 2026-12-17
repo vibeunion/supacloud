@@ -1206,7 +1206,11 @@ function extractFrontendPublicEnvRefs(content: string): string[] {
             if (/^PUBLIC_[A-Z0-9_]+$/.test(name)) found.add(name);
         }
     }
-    return [...found].filter((name) => !AUTO_INJECTED_SUPABASE_PUBLIC_ENV.has(name));
+    return [...found].filter(
+        (name) =>
+            !AUTO_INJECTED_SUPABASE_PUBLIC_ENV.has(name)
+            && !/(?:SERVICE_ROLE|SECRET|PRIVATE_KEY|PASSWORD|ACCESS_TOKEN)/i.test(name),
+    );
 }
 
 async function listFunctionSlugs(projectDir: string, functionsRoot: string): Promise<Array<{ slug: string; files: string[] }>> {
