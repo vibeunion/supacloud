@@ -278,6 +278,7 @@ fn default_transform(config: &ImgproxyConfig) -> TransformOptions {
             allowed_error: config.autoquality_allowed_error,
         }),
         autoquality_dssim_max_dimension: config.autoquality_dssim_max_dimension,
+        jxl_encoder_path: config.jxl_encoder_path.clone(),
         ..TransformOptions::default()
     }
 }

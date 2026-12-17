@@ -664,6 +664,8 @@ async fn imgproxy_metadata_keep_copyright_and_icc_writeback() {
             copyright_text: Some("ACME 2026".to_string()),
             artist_text: Some("Jane".to_string()),
             dpi: None,
+            xmp: None,
+            iptc: None,
         },
     );
     let src = data_source(&rich_png, "image/png", "png");
@@ -1678,4 +1680,118 @@ async fn imgproxy_s3_native_source_signs_requests_and_enforces_bucket_allowlist(
     )
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn imgproxy_heic_and_jxl_encoding_contracts() {
+    let mut config = base_config();
+    let src = data_source(&make_png(16, 16), "image/png", "png");
+
+    // Native HEIC encoder (heifer encoder feature).
+    let heic_req = sign(&config, &format!("/f:heic/{src}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &heic_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "heic encode");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/heic")
+    );
+    assert!(body.len() > 16 && &body[4..8] == b"ftyp");
+    let decoded = decode_image(&body, None, 0).expect("decode heic output");
+    assert_eq!((decoded.width, decoded.height), (16, 16));
+
+    // Missing cjxl fails explicitly.
+    config.jxl_encoder_path = "/definitely/not/cjxl".to_string();
+    let jxl_req = sign(&config, &format!("/f:jxl/{src}"));
+    let (st, _, _) = exec(&config, Method::GET, &jxl_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // External cjxl contract via a deterministic stub.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stub = dir.path().join("mock-cjxl");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\nprintf 'JXL' > \"$2\"\n\"$2\" >/dev/null\nprintf 'JXL' > \"$2\"\n",
+    )
+    .expect("write stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    config.jxl_encoder_path = stub.to_string_lossy().to_string();
+    let jxl_req = sign(&config, &format!("/f:jxl/{src}"));
+    let (st, hdrs, body) = exec(&config, Method::GET, &jxl_req, HeaderMap::new()).await;
+    assert_eq!(st, StatusCode::OK, "jxl encode via cjxl contract");
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/jxl")
+    );
+    assert!(body.starts_with(b"JXL"));
+}
+
+#[tokio::test]
+async fn imgproxy_gcs_azure_and_swift_native_sources() {
+    let png = make_png(16, 16);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_handler = seen.clone();
+    let app = Router::new().fallback(get(move |uri: Uri, headers: HeaderMap| {
+        let png = png.clone();
+        let seen = seen_handler.clone();
+        async move {
+            let auth = headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let token = headers
+                .get("x-auth-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            seen.lock()
+                .expect("seen")
+                .push(format!("{}|{auth}|{token}", uri.path()));
+            (StatusCode::OK, [("content-type", "image/png")], png)
+        }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut config = base_config();
+    config.allow_loopback = true;
+    config.gcs_endpoint = format!("http://{addr}");
+    config.gcs_access_token = "gcs-token".to_string();
+    config.gcs_allowed_buckets = vec!["gcs-bucket".to_string()];
+    config.azure_endpoint = format!("http://{addr}");
+    config.azure_account = "acct".to_string();
+    config.azure_key = base64::engine::general_purpose::STANDARD.encode(b"azure-secret-key");
+    config.azure_allowed_containers = vec!["az-container".to_string()];
+    config.swift_endpoint = format!("http://{addr}");
+    config.swift_token = "swift-token".to_string();
+    config.swift_allowed_containers = vec!["swift-container".to_string()];
+
+    for (source, expected_path) in [
+        ("gs://gcs-bucket/img.png", "/gcs-bucket/img.png"),
+        ("az://az-container/img.png", "/az-container/img.png"),
+        (
+            "swift://swift-container/img.png",
+            "/swift-container/img.png",
+        ),
+    ] {
+        let src = format!("{}.png", URL_SAFE_NO_PAD.encode(source.as_bytes()));
+        let req = sign(&config, &format!("/rs:fit:12:12/f:png/{src}"));
+        let (st, _, body) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(st, StatusCode::OK, "source {source}");
+        assert!(body.starts_with(b"\x89PNG"));
+        let entries = seen.lock().expect("seen").clone();
+        let last = entries.last().expect("entry");
+        assert!(last.starts_with(expected_path), "last={last}");
+    }
+    let entries = seen.lock().expect("seen").clone();
+    assert!(entries[0].contains("Bearer gcs-token"));
+    assert!(entries[1].contains("SharedKey acct:"));
+    assert!(entries[2].contains("swift-token"));
 }

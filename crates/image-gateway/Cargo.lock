@@ -1005,6 +1005,7 @@ checksum = "34cf19e8352168a2203d5cd4b803140c3f6e32fdc770a428f374b7ad808a0d29"
 dependencies = [
  "heifer-av1-dec",
  "heifer-hevc-dec",
+ "heifer-hevc-enc",
  "heifer-isobmff",
  "thiserror",
 ]
@@ -1024,6 +1025,16 @@ version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a95f1f561ca711e678db95396a2bec64f8a1b9f07a7c2df0f49b2e0739642b01"
 dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "heifer-hevc-enc"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f71132142edc81a645bb4608ac86a412015165770937bfc4a95ff8735002a34d"
+dependencies = [
+ "heifer-hevc-dec",
  "thiserror",
 ]
 

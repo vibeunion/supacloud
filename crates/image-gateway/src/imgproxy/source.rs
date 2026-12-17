@@ -903,6 +903,276 @@ async fn fetch_s3_source(
     read_bounded_response(response, &object_url, max_bytes).await
 }
 
+fn parse_object_source(url_str: &str, schemes: &[&str]) -> Result<(String, String), GatewayError> {
+    let rest = schemes
+        .iter()
+        .find_map(|scheme| url_str.strip_prefix(scheme))
+        .ok_or_else(|| GatewayError::bad_request("Invalid object storage source URL"))?;
+    let (bucket, key) = rest
+        .split_once('/')
+        .filter(|(bucket, key)| !bucket.is_empty() && !key.is_empty())
+        .ok_or_else(|| GatewayError::bad_request("Object source requires bucket and key"))?;
+    let decoded_key = percent_decode_str(key)
+        .decode_utf8()
+        .map_err(|_| GatewayError::bad_request("Invalid UTF-8 in object key"))?;
+    if decoded_key.is_empty() {
+        return Err(GatewayError::bad_request("Object key is empty"));
+    }
+    Ok((bucket.to_string(), decoded_key.into_owned()))
+}
+
+fn object_url_with_path(base: &Url, path: &str) -> Result<(Url, String), GatewayError> {
+    let mut url = base.clone();
+    let base_path = url.path().trim_end_matches('/');
+    let canonical = format!("{base_path}{path}");
+    url.set_path(&canonical);
+    url.set_query(None);
+    Ok((url, canonical))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_flat_object_source(
+    url_str: &str,
+    schemes: &[&str],
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+    endpoint: &str,
+    token_header: Option<(&str, &str)>,
+    allowed: &[String],
+    endpoint_missing_error: &str,
+    token_missing_error: &str,
+) -> Result<FetchedSource, GatewayError> {
+    let (container, key) = parse_object_source(url_str, schemes)?;
+    if !allowed.is_empty()
+        && !allowed
+            .iter()
+            .any(|allowed_name| allowed_name == &container)
+    {
+        return Err(GatewayError::forbidden(
+            "Object storage container is not allowed",
+        ));
+    }
+    if endpoint.trim().is_empty() {
+        return Err(GatewayError::unprocessable(
+            endpoint_missing_error.to_string(),
+        ));
+    }
+    let token_header = token_header.filter(|(_, token)| !token.is_empty());
+    if token_header.is_none() && token_missing_error != "none" {
+        return Err(GatewayError::unprocessable(token_missing_error.to_string()));
+    }
+    let base = validate_http_url(endpoint.trim(), config).await?;
+    let encoded_key = key
+        .split('/')
+        .map(|segment| s3_uri_encode(segment, false))
+        .collect::<Vec<_>>()
+        .join("/");
+    let (object_url, _) = object_url_with_path(
+        &base,
+        &format!("/{}/{}", s3_uri_encode(&container, false), encoded_key),
+    )?;
+    let mut request = client.get(object_url.clone());
+    if let Some((name, token)) = token_header {
+        request = request.header(name, token);
+    }
+    let response = request.send().await.map_err(|err| {
+        let msg = err.to_string();
+        if msg.contains("Blocked source IP address") {
+            GatewayError::forbidden("Blocked source IP address")
+        } else if err.is_timeout() {
+            GatewayError::unprocessable("Timed out fetching object storage source")
+        } else {
+            GatewayError::not_found(format!("Failed to fetch object storage source: {err}"))
+        }
+    })?;
+    if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
+        return Err(GatewayError::not_found(
+            "Object storage source returned 404",
+        ));
+    }
+    if !response.status().is_success() {
+        return Err(GatewayError::unprocessable(format!(
+            "Object storage source returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    read_bounded_response(response, &object_url, max_bytes).await
+}
+
+async fn fetch_gcs_source(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<FetchedSource, GatewayError> {
+    fetch_flat_object_source(
+        url_str,
+        &["gs://"],
+        config,
+        client,
+        max_bytes,
+        &config.gcs_endpoint,
+        Some((
+            "authorization",
+            &format!("Bearer {}", config.gcs_access_token),
+        )),
+        &config.gcs_allowed_buckets,
+        "GCS source requires IMGPROXY_GCS_ENDPOINT",
+        "GCS source requires IMGPROXY_GCS_ACCESS_TOKEN",
+    )
+    .await
+}
+
+async fn fetch_swift_source(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<FetchedSource, GatewayError> {
+    fetch_flat_object_source(
+        url_str,
+        &["swift://"],
+        config,
+        client,
+        max_bytes,
+        &config.swift_endpoint,
+        Some(("x-auth-token", &config.swift_token)),
+        &config.swift_allowed_containers,
+        "Swift source requires IMGPROXY_SWIFT_ENDPOINT",
+        "Swift source requires IMGPROXY_SWIFT_TOKEN",
+    )
+    .await
+}
+
+fn rfc1123_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (year, month, day) = utc_civil_from_days(days);
+    let weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let weekday = weekdays[((days + 4).rem_euclid(7)) as usize];
+    let month_name = months[(month.saturating_sub(1) as usize).min(11)];
+    format!(
+        "{weekday}, {day:02} {month_name} {year:04} {:02}:{:02}:{:02} GMT",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+async fn fetch_azure_source(
+    url_str: &str,
+    config: &ImgproxyConfig,
+    client: &Client,
+    max_bytes: usize,
+) -> Result<FetchedSource, GatewayError> {
+    let (container, key) = parse_object_source(url_str, &["az://", "azure://"])?;
+    if !config.azure_allowed_containers.is_empty()
+        && !config
+            .azure_allowed_containers
+            .iter()
+            .any(|name| name == &container)
+    {
+        return Err(GatewayError::forbidden(
+            "Azure container is not in IMGPROXY_AZURE_ALLOWED_CONTAINERS",
+        ));
+    }
+    let endpoint = if config.azure_endpoint.trim().is_empty() {
+        if config.azure_account.trim().is_empty() {
+            return Err(GatewayError::unprocessable(
+                "Azure source requires IMGPROXY_AZURE_ENDPOINT or IMGPROXY_AZURE_ACCOUNT",
+            ));
+        }
+        format!(
+            "https://{}.blob.core.windows.net",
+            config.azure_account.trim()
+        )
+    } else {
+        config.azure_endpoint.trim().to_string()
+    };
+    let base = validate_http_url(&endpoint, config).await?;
+    let encoded_key = key
+        .split('/')
+        .map(|segment| s3_uri_encode(segment, false))
+        .collect::<Vec<_>>()
+        .join("/");
+    let container_encoded = s3_uri_encode(&container, false);
+    let (mut object_url, canonical_path) =
+        object_url_with_path(&base, &format!("/{container_encoded}/{encoded_key}"))?;
+    let mut request = client.get(object_url.clone());
+    if !config.azure_sas_token.trim().is_empty() {
+        let sas = config.azure_sas_token.trim().trim_start_matches('?');
+        let prefix = object_url
+            .query()
+            .map(|q| format!("{q}&"))
+            .unwrap_or_default();
+        let query = format!("{prefix}{sas}");
+        object_url.set_query(Some(&query));
+        request = client.get(object_url.clone());
+    } else {
+        if config.azure_account.trim().is_empty() || config.azure_key.trim().is_empty() {
+            return Err(GatewayError::unprocessable(
+                "Azure SharedKey auth requires IMGPROXY_AZURE_ACCOUNT and IMGPROXY_AZURE_KEY",
+            ));
+        }
+        let date = rfc1123_now();
+        let version = "2021-12-02";
+        let canonical_headers = format!("x-ms-date:{date}\nx-ms-version:{version}\n");
+        let canonical_resource = format!(
+            "/{}/{}{}",
+            config.azure_account.trim(),
+            container_encoded,
+            if encoded_key.is_empty() {
+                String::new()
+            } else {
+                format!("/{encoded_key}")
+            }
+        );
+        let string_to_sign =
+            format!("GET\n\n\n\n\n\n\n\n\n\n\n\n{canonical_headers}{canonical_resource}");
+        let key_bytes = base64::engine::general_purpose::STANDARD
+            .decode(config.azure_key.trim())
+            .map_err(|_| GatewayError::unprocessable("IMGPROXY_AZURE_KEY must be valid Base64"))?;
+        let signature = base64::engine::general_purpose::STANDARD
+            .encode(hmac_sha256(&key_bytes, string_to_sign.as_bytes()));
+        request = request
+            .header("x-ms-date", date)
+            .header("x-ms-version", version)
+            .header(
+                "authorization",
+                format!("SharedKey {}:{signature}", config.azure_account.trim()),
+            );
+        let _ = canonical_path;
+    }
+    let response = request.send().await.map_err(|err| {
+        let msg = err.to_string();
+        if msg.contains("Blocked source IP address") {
+            GatewayError::forbidden("Blocked source IP address")
+        } else if err.is_timeout() {
+            GatewayError::unprocessable("Timed out fetching Azure blob")
+        } else {
+            GatewayError::not_found(format!("Failed to fetch Azure blob: {err}"))
+        }
+    })?;
+    if response.status().as_u16() == 404 || response.status().as_u16() == 410 {
+        return Err(GatewayError::not_found("Azure blob returned 404"));
+    }
+    if !response.status().is_success() {
+        return Err(GatewayError::unprocessable(format!(
+            "Azure blob returned HTTP {}",
+            response.status().as_u16()
+        )));
+    }
+    read_bounded_response(response, &object_url, max_bytes).await
+}
+
 pub async fn fetch_source(
     source: &SourceRef,
     config: &ImgproxyConfig,
@@ -922,6 +1192,12 @@ pub async fn fetch_source(
         read_local_file(&resolved, config, max_bytes).await?
     } else if resolved.starts_with("s3://") {
         fetch_s3_source(&resolved, config, client, max_bytes).await?
+    } else if resolved.starts_with("gs://") {
+        fetch_gcs_source(&resolved, config, client, max_bytes).await?
+    } else if resolved.starts_with("az://") || resolved.starts_with("azure://") {
+        fetch_azure_source(&resolved, config, client, max_bytes).await?
+    } else if resolved.starts_with("swift://") {
+        fetch_swift_source(&resolved, config, client, max_bytes).await?
     } else {
         let (response, final_url) = open_http_response(&resolved, config, client, true).await?;
         read_bounded_response(response, &final_url, max_bytes).await?
@@ -954,7 +1230,12 @@ pub async fn fetch_raw_stream(
         return Err(GatewayError::forbidden("Source URL is not allowed"));
     }
 
-    if resolved.starts_with("s3://") {
+    if resolved.starts_with("s3://")
+        || resolved.starts_with("gs://")
+        || resolved.starts_with("az://")
+        || resolved.starts_with("azure://")
+        || resolved.starts_with("swift://")
+    {
         let fetched = fetch_source(source, config, client, max_file_size, hashsum).await?;
         return Ok(RawSourceStream::Buffered(fetched));
     }

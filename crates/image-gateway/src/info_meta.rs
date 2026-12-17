@@ -182,7 +182,7 @@ fn strip_xml_tags(raw: &str) -> String {
     unescape_xml(out.trim())
 }
 
-fn extract_raw_xmp_xml(input: &[u8]) -> Option<String> {
+pub(crate) fn extract_raw_xmp_xml(input: &[u8]) -> Option<String> {
     if input.len() >= 4 && input[0] == 0xFF && input[1] == 0xD8 {
         let mut pos = 2usize;
         while pos + 1 < input.len() {
@@ -492,7 +492,7 @@ fn iptc_tag_name(dataset: u8) -> Option<(&'static str, bool)> {
     }
 }
 
-fn extract_jpeg_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn extract_jpeg_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
     if input.len() < 4 || input[0] != 0xFF || input[1] != 0xD8 {
         return None;
     }
@@ -564,7 +564,7 @@ fn extract_jpeg_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-fn extract_tiff_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn extract_tiff_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
     if input.len() < 8 {
         return None;
     }
@@ -619,7 +619,7 @@ fn extract_tiff_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-fn extract_png_raw_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn extract_png_raw_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
     if !input.starts_with(&PNG_SIG) {
         return None;
     }
@@ -668,6 +668,12 @@ fn extract_png_raw_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
         pos = data_end + 4;
     }
     None
+}
+
+pub(crate) fn extract_raw_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
+    extract_jpeg_iptc_iim(input)
+        .or_else(|| extract_tiff_iptc_iim(input))
+        .or_else(|| extract_png_raw_iptc_iim(input))
 }
 
 pub fn extract_iptc_json(input: &[u8]) -> Option<serde_json::Value> {

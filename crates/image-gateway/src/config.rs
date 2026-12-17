@@ -63,6 +63,18 @@ pub struct ImgproxyConfig {
     pub s3_session_token: String,
     pub s3_path_style: bool,
     pub s3_allowed_buckets: Vec<String>,
+    pub jxl_encoder_path: String,
+    pub gcs_endpoint: String,
+    pub gcs_access_token: String,
+    pub gcs_allowed_buckets: Vec<String>,
+    pub azure_endpoint: String,
+    pub azure_account: String,
+    pub azure_key: String,
+    pub azure_sas_token: String,
+    pub azure_allowed_containers: Vec<String>,
+    pub swift_endpoint: String,
+    pub swift_token: String,
+    pub swift_allowed_containers: Vec<String>,
     pub internal_source_max_bytes: usize,
     pub object_detection_model_path: String,
     pub classification_model_path: String,
@@ -173,6 +185,18 @@ impl Default for ImgproxyConfig {
             s3_session_token: String::new(),
             s3_path_style: true,
             s3_allowed_buckets: Vec::new(),
+            jxl_encoder_path: "cjxl".to_string(),
+            gcs_endpoint: "https://storage.googleapis.com".to_string(),
+            gcs_access_token: String::new(),
+            gcs_allowed_buckets: Vec::new(),
+            azure_endpoint: String::new(),
+            azure_account: String::new(),
+            azure_key: String::new(),
+            azure_sas_token: String::new(),
+            azure_allowed_containers: Vec::new(),
+            swift_endpoint: String::new(),
+            swift_token: String::new(),
+            swift_allowed_containers: Vec::new(),
             internal_source_max_bytes: 256 * 1024 * 1024,
             object_detection_model_path: String::new(),
             classification_model_path: String::new(),
@@ -633,6 +657,24 @@ impl ImgproxyConfig {
             s3_session_token: env_str("IMGPROXY_S3_SESSION_TOKEN", ""),
             s3_path_style: bool_env("IMGPROXY_S3_PATH_STYLE", true),
             s3_allowed_buckets: list_env("IMGPROXY_S3_ALLOWED_BUCKETS")
+                .into_iter()
+                .collect(),
+            jxl_encoder_path: env_str("IMGPROXY_JXL_ENCODER_PATH", "cjxl"),
+            gcs_endpoint: env_str("IMGPROXY_GCS_ENDPOINT", "https://storage.googleapis.com"),
+            gcs_access_token: env_str("IMGPROXY_GCS_ACCESS_TOKEN", ""),
+            gcs_allowed_buckets: list_env("IMGPROXY_GCS_ALLOWED_BUCKETS")
+                .into_iter()
+                .collect(),
+            azure_endpoint: env_str("IMGPROXY_AZURE_ENDPOINT", ""),
+            azure_account: env_str("IMGPROXY_AZURE_ACCOUNT", ""),
+            azure_key: env_str("IMGPROXY_AZURE_KEY", ""),
+            azure_sas_token: env_str("IMGPROXY_AZURE_SAS_TOKEN", ""),
+            azure_allowed_containers: list_env("IMGPROXY_AZURE_ALLOWED_CONTAINERS")
+                .into_iter()
+                .collect(),
+            swift_endpoint: env_str("IMGPROXY_SWIFT_ENDPOINT", ""),
+            swift_token: env_str("IMGPROXY_SWIFT_TOKEN", ""),
+            swift_allowed_containers: list_env("IMGPROXY_SWIFT_ALLOWED_CONTAINERS")
                 .into_iter()
                 .collect(),
             internal_source_max_bytes: {

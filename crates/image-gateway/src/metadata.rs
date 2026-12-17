@@ -21,6 +21,8 @@ pub struct OutputMetadata {
     pub copyright_text: Option<String>,
     pub artist_text: Option<String>,
     pub dpi: Option<u32>,
+    pub xmp: Option<Vec<u8>>,
+    pub iptc: Option<Vec<u8>>,
 }
 
 impl OutputMetadata {
@@ -30,6 +32,8 @@ impl OutputMetadata {
             && self.copyright_text.is_none()
             && self.artist_text.is_none()
             && self.dpi.is_none()
+            && self.xmp.is_none()
+            && self.iptc.is_none()
     }
 }
 
@@ -426,12 +430,16 @@ pub fn resolve_output_metadata(
             }
         }
         let (copyright_text, artist_text) = extract_copyright_and_artist(source_bytes);
+        let xmp = crate::info_meta::extract_raw_xmp_xml(source_bytes).map(String::into_bytes);
+        let iptc = crate::info_meta::extract_raw_iptc_iim(source_bytes);
         return OutputMetadata {
             icc,
             exif,
             copyright_text,
             artist_text,
             dpi: options.dpi,
+            xmp,
+            iptc,
         };
     }
 
@@ -444,6 +452,8 @@ pub fn resolve_output_metadata(
             copyright_text,
             artist_text,
             dpi: options.dpi,
+            xmp: None,
+            iptc: None,
         };
     }
 
@@ -453,7 +463,13 @@ pub fn resolve_output_metadata(
         copyright_text: None,
         artist_text: None,
         dpi: options.dpi,
+        xmp: None,
+        iptc: None,
     }
+}
+
+fn png_chunk_starts_with(chunk: &[u8], chunk_type: &[u8; 4], prefix: &[u8]) -> bool {
+    chunk.len() >= 8 && &chunk[4..8] == chunk_type && chunk[8..].starts_with(prefix)
 }
 
 fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
@@ -494,7 +510,21 @@ pub fn inject_png_metadata(png_bytes: &[u8], meta: &OutputMetadata) -> Vec<u8> {
         let chunk_end = data_end + 4;
 
         let skip = (chunk_type == b"iCCP" && meta.icc.is_some())
-            || (chunk_type == b"eXIf" && meta.exif.is_some());
+            || (chunk_type == b"eXIf" && meta.exif.is_some())
+            || (chunk_type == b"iTXt"
+                && meta.xmp.is_some()
+                && png_chunk_starts_with(
+                    &png_bytes[pos..chunk_end],
+                    b"iTXt",
+                    b"XML:com.adobe.xmp\0",
+                ))
+            || (chunk_type == b"tEXt"
+                && meta.iptc.is_some()
+                && png_chunk_starts_with(
+                    &png_bytes[pos..chunk_end],
+                    b"tEXt",
+                    b"Raw profile type iptc\0",
+                ));
         if !skip {
             out.extend_from_slice(&png_bytes[pos..chunk_end]);
         }
@@ -514,6 +544,19 @@ pub fn inject_png_metadata(png_bytes: &[u8], meta: &OutputMetadata) -> Vec<u8> {
             }
             if let Some(ref exif) = meta.exif {
                 push_png_chunk(&mut out, b"eXIf", exif);
+            }
+            if let Some(ref xmp) = meta.xmp {
+                let mut payload = b"XML:com.adobe.xmp\0".to_vec();
+                payload.extend_from_slice(&[0, 0, 0, 0]);
+                payload.extend_from_slice(xmp);
+                push_png_chunk(&mut out, b"iTXt", &payload);
+            }
+            if let Some(ref iptc) = meta.iptc {
+                let hex_str = hex::encode(iptc);
+                let payload_text = format!("iptc\n{}\n{hex_str}\n", iptc.len());
+                let mut payload = b"Raw profile type iptc\0".to_vec();
+                payload.extend_from_slice(payload_text.as_bytes());
+                push_png_chunk(&mut out, b"tEXt", &payload);
             }
             if let Some(ref copyright) = meta.copyright_text {
                 let mut payload = b"Copyright\0".to_vec();
@@ -596,6 +639,33 @@ pub fn inject_jpeg_metadata(jpeg_bytes: &[u8], meta: &OutputMetadata) -> Vec<u8>
             out.extend_from_slice(exif);
         }
     }
+    if let Some(ref xmp) = meta.xmp {
+        const XMP_PREFIX: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+        let payload_len = XMP_PREFIX.len() + xmp.len();
+        if payload_len + 2 <= u16::MAX as usize {
+            out.extend_from_slice(&[0xFF, 0xE1]);
+            out.extend_from_slice(&((payload_len + 2) as u16).to_be_bytes());
+            out.extend_from_slice(XMP_PREFIX);
+            out.extend_from_slice(xmp);
+        }
+    }
+    if let Some(ref iptc) = meta.iptc {
+        const PS_PREFIX: &[u8] = b"Photoshop 3.0\0";
+        let mut payload = PS_PREFIX.to_vec();
+        payload.extend_from_slice(b"8BIM");
+        payload.extend_from_slice(&0x0404_u16.to_be_bytes());
+        payload.extend_from_slice(&[0, 0]);
+        payload.extend_from_slice(&(iptc.len() as u32).to_be_bytes());
+        payload.extend_from_slice(iptc);
+        if iptc.len() % 2 == 1 {
+            payload.push(0);
+        }
+        if payload.len() + 2 <= u16::MAX as usize {
+            out.extend_from_slice(&[0xFF, 0xED]);
+            out.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            out.extend_from_slice(&payload);
+        }
+    }
 
     if let Some(ref icc) = meta.icc {
         let chunks: Vec<&[u8]> = icc.chunks(MAX_JPEG_ICC_CHUNK_PAYLOAD).collect();
@@ -666,7 +736,7 @@ pub fn inject_webp_metadata(
             if let Ok(dims) = payload[4..10].try_into() {
                 orig_dim_bytes = Some(dims);
             }
-        } else if &tag != b"ICCP" && &tag != b"EXIF" {
+        } else if &tag != b"ICCP" && &tag != b"EXIF" && &tag != b"XMP " {
             chunks.push((tag, payload));
         }
         pos = data_end.saturating_add(size & 1);
@@ -693,6 +763,9 @@ pub fn inject_webp_metadata(
     if meta.exif.is_some() {
         flags |= 0x08;
     }
+    if meta.xmp.is_some() {
+        flags |= 0x04;
+    }
 
     let dims = orig_dim_bytes.unwrap_or_else(|| {
         let wm1 = (width - 1).to_le_bytes();
@@ -716,6 +789,9 @@ pub fn inject_webp_metadata(
     }
     if let Some(ref exif) = meta.exif {
         write_riff_chunk(&mut out, b"EXIF", exif);
+    }
+    if let Some(ref xmp) = meta.xmp {
+        write_riff_chunk(&mut out, b"XMP ", xmp);
     }
 
     let riff_size = (out.len() - 8) as u32;
@@ -980,5 +1056,46 @@ mod tests {
             .get_field(exif::Tag::Orientation, exif::In::PRIMARY)
             .and_then(|f| f.value.get_uint(0));
         assert_eq!(orientation, Some(1));
+    }
+    #[test]
+    fn preserves_xmp_and_iptc_on_jpeg_png_and_webp() {
+        let mut png = Vec::new();
+        png.extend_from_slice(&PNG_SIG);
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&1u32.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&1u32.to_be_bytes());
+        ihdr[8] = 8;
+        ihdr[9] = 6;
+        push_png_chunk(&mut png, b"IHDR", &ihdr);
+        push_png_chunk(&mut png, b"IDAT", &[]);
+        push_png_chunk(&mut png, b"IEND", &[]);
+        let xmp = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'>hello</x:xmpmeta>";
+        let iptc = b"\x1c\x02\x05\x00\x03abc";
+        let meta = OutputMetadata {
+            xmp: Some(xmp.to_vec()),
+            iptc: Some(iptc.to_vec()),
+            ..Default::default()
+        };
+        let out_png = inject_png_metadata(&png, &meta);
+        assert_eq!(
+            crate::info_meta::extract_raw_xmp_xml(&out_png).as_deref(),
+            Some(std::str::from_utf8(xmp).unwrap())
+        );
+        assert_eq!(
+            crate::info_meta::extract_raw_iptc_iim(&out_png).as_deref(),
+            Some(iptc.as_slice())
+        );
+
+        // Minimal JPEG SOI + SOS + EOI to exercise segment injection.
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9];
+        let out_jpg = inject_jpeg_metadata(&jpeg, &meta);
+        assert_eq!(
+            crate::info_meta::extract_raw_xmp_xml(&out_jpg).as_deref(),
+            Some(std::str::from_utf8(xmp).unwrap())
+        );
+        assert_eq!(
+            crate::info_meta::extract_raw_iptc_iim(&out_jpg).as_deref(),
+            Some(iptc.as_slice())
+        );
     }
 }

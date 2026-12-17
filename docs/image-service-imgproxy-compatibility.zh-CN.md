@@ -22,7 +22,7 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 - **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染；Pro 的链式 pipeline、安全选项开关、允许选项白名单与 ONNX 显式开关均按协议对齐。
 - **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj` 等保持文档化的近似实现；`thumb_hash` 已切换为标准 ThumbHash，`autoquality:dssim` 已切换为自研多尺度 Lab SSIM/DSSIM 实现（兼容 imgproxy autoquality 参数协议；评分公式、感知权重和质量搜索策略独立实现，不保证与 imgproxy Pro 或 dssim-core 数值及输出质量完全一致）。
 
-明确不做 100% 的项目：GCS/Azure/Swift 原生源（S3/MinIO 已原生支持，其余仍可用预签名 URL）、HDR 10-bit 保留、IPTC/XMP 回写（仅 `/info` 解析提取）、JXL 编码（HEIC 输出受平台支持限制）。内部结果缓存（含 `bypass_cache`/`cache_tags`/ETag/Vary）与 Prometheus 指标已内置。未支持项必须显式返回 `400`/`422`，不得静默忽略。
+明确不做 100% 的项目：HDR 10-bit 保留、CMYK 输出 profile 转换（`cp:cmyk` 显式返回 422）。内部结果缓存（含 `bypass_cache`/`cache_tags`/ETag/Vary）、Prometheus 指标、S3/MinIO/GCS/Azure/Swift 原生源、IPTC/XMP 写回、HEIC 编码与 JXL（外部 `cjxl`，`IMGPROXY_JXL_ENCODER_PATH`）均已内置；live 差分测试与 Supabase 边界契约测试也已加入仓库。
 
 ## URL 与签名
 
@@ -318,13 +318,17 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_AUTOQUALITY_DSSIM_MAX_DIMENSION` | `1024` | DSSIM 比较金字塔最长边上限（64–4096），在进入编码循环前只准备一次原图参考金字塔 |
 | `IMGPROXY_INTERNAL_CACHE_MAX_BYTES` / `_MAX_ENTRY_BYTES` / `_TTL_SECONDS` | `67108864` / `16777216` / `3600` | 内部结果缓存预算、单条上限与 TTL；`0` 关闭缓存 |
 | `IMGPROXY_ALLOW_BYPASS_CACHE` | `false` | 是否允许 URL `bc`/`bypass_cache` 选项 |
-| `IMGPROXY_CACHE_TAGS_FORMAT` | `all` | `all`/`cloudfront`/`cloudflare`/`none` |
-| `IMGPROXY_PROMETHEUS_ENABLED` | `true` | 是否暴露 `/metrics` |
 | `IMGPROXY_S3_ENDPOINT` | 空 | S3/MinIO endpoint，如 `http://minio:9000` 或 `https://s3.amazonaws.com` |
 | `IMGPROXY_S3_REGION` | `us-east-1` | SigV4 region |
 | `IMGPROXY_S3_ACCESS_KEY_ID` / `_SECRET_ACCESS_KEY` / `_SESSION_TOKEN` | 空 | S3 凭据 |
 | `IMGPROXY_S3_PATH_STYLE` | `true` | `true` 为 MinIO path-style，`false` 为 virtual-host style |
 | `IMGPROXY_S3_ALLOWED_BUCKETS` | 空 | 允许的 bucket 白名单（逗号分隔），空为允许所有已配置凭据可访问的 bucket |
+| `IMGPROXY_GCS_ENDPOINT` / `_ACCESS_TOKEN` / `_ALLOWED_BUCKETS` | 默认 GCS endpoint / 空 / 空 | GCS `gs://` 原生源，Bearer token 鉴权 |
+| `IMGPROXY_AZURE_ENDPOINT` / `_ACCOUNT` / `_KEY` / `_SAS_TOKEN` / `_ALLOWED_CONTAINERS` | 空 / 空 / 空 / 空 / 空 | Azure Blob `az://` 原生源，SharedKey 或 SAS 鉴权 |
+| `IMGPROXY_SWIFT_ENDPOINT` / `_TOKEN` / `_ALLOWED_CONTAINERS` | 空 / 空 / 空 | OpenStack Swift `swift://` 原生源，`X-Auth-Token` |
+| `IMGPROXY_JXL_ENCODER_PATH` | `cjxl` | JXL 编码器可执行文件路径；缺失时显式返回 422 |
+| `IMGPROXY_CACHE_TAGS_FORMAT` | `all` | `all`/`cloudfront`/`cloudflare`/`none` |
+| `IMGPROXY_PROMETHEUS_ENABLED` | `true` | 是否暴露 `/metrics` |
 | `IMGPROXY_MAX_SRC_RESOLUTION` | `0` | 源最大百万像素，0 表示不限制 |
 | `IMGPROXY_MAX_SRC_FILE_SIZE` | `0` | 源最大字节数 |
 | `IMGPROXY_MAX_RESULT_DIMENSION` | `0` | 结果最大宽高 |
@@ -491,8 +495,7 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
 
 以下能力当前不提供或仅提供近似实现，需要保留 imgproxy Pro 或在外围补齐：
 
-- GCS、Azure Blob、Swift 原生源适配（S3/MinIO 已原生支持，其余仍可通过预签名 URL 访问）。
-- JXL 编码输出、HEIC 编码平台限制、数字相机 RAW 输入。
+- 数字相机 RAW 输入；HDR 10-bit 与 CMYK 输出 profile 仍未实现。
 - HDR 10-bit 保留（`preserve_hdr` 已显式拒绝）、IPTC/XMP 元数据回写、CMYK 输出 profile 转换（`cp:cmyk` 显式返回 422）。
 - `autoquality:dssim` 使用自研多尺度 CIE L*a*b* SSIM/DSSIM 实现（公式 `1/SSIM - 1`，基于 Wang et al. 2004 论文的 clean-room 实现，不包含或派生自 AGPL `dssim`/`dssim-core` 代码；与上游实现及 imgproxy Pro 不保证数值等价）；`thumb_hash` 使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
 - ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用；仓库已覆盖小模型 ORT 端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
