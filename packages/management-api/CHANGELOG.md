@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.163.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.162.0...management-api-v0.163.0) (2026-12-17)
+
+
+### Features
+
+* **image-gateway:** deepen imgproxy and Pro compatibility with gated ONNX ([#3203](https://github.com/vibeunion/supacloud/issues/3203)) ([fd6af83](https://github.com/vibeunion/supacloud/commit/fd6af83a9960eeb35360051bff0c4bca6050538f))
+
 ## [0.162.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.161.0...management-api-v0.162.0) (2026-12-17)
 
 
