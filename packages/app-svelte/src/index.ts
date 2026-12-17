@@ -38,6 +38,7 @@ export {
 } from "./vibecoding";
 
 export {
+  createBatchResourceAccessStore,
   createResourceAccessStore,
   describeAuthzDenial,
   formatAuthzDiagnosticTicket,
@@ -46,6 +47,11 @@ export {
   type AccessRequestSubmission,
   type AccessRequestUiStatus,
   type AuthzDenialView,
+  type BatchResourceAccessPayload,
+  type BatchResourceAccessState,
+  type BatchResourceAccessStatus,
+  type BatchResourceAccessStore,
+  type CreateBatchResourceAccessStoreOptions,
   type CreateResourceAccessStoreOptions,
   type PermissionBoundaryProps,
   type ResourceAccessState,
@@ -53,6 +59,7 @@ export {
   type ResourceAccessStore,
   type SvelteAuthzDenyReason,
   type SvelteAuthzExplanation,
+  type SvelteAuthzInheritedResourceRef,
   type SvelteAuthzLabelOptions,
   type SvelteAuthzLocale,
 } from "./authz";

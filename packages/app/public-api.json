@@ -76,12 +76,27 @@
     {
       "name": "AuthzAccessExplanation",
       "kind": "type",
-      "signature": "export interface AuthzAccessExplanation {\n    readonly allowed: boolean;\n    readonly status: 200 | 401 | 403 | 404;\n    readonly denyReason: AuthzDenyReason;\n    readonly permission: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly resourceExistsInTenant: boolean;\n    readonly permissions: readonly string[];\n    readonly capabilities: Readonly<Record<string, boolean>>;\n    readonly activeRoles: readonly string[];\n    readonly matchedRelations: readonly string[];\n    readonly requiredRelations: readonly string[];\n    readonly requiredRoles: readonly string[];\n    readonly grantableByRoles: readonly string[];\n    readonly grantableByRelations?: readonly string[];\n    readonly permissionCatalogVersion?: string;\n    readonly permissionCatalogDigest?: string;\n    readonly requestId?: string;\n}"
+      "signature": "export interface AuthzAccessExplanation {\n    readonly allowed: boolean;\n    readonly status: 200 | 401 | 403 | 404;\n    readonly denyReason: AuthzDenyReason;\n    readonly permission: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly resourceExistsInTenant: boolean;\n    readonly permissions: readonly string[];\n    readonly capabilities: Readonly<Record<string, boolean>>;\n    readonly activeRoles: readonly string[];\n    readonly matchedRelations: readonly string[];\n    readonly requiredRelations: readonly string[];\n    readonly requiredRoles: readonly string[];\n    readonly grantableByRoles: readonly string[];\n    readonly grantableByRelations?: readonly string[];\n    readonly permissionCatalogVersion?: string;\n    readonly permissionCatalogDigest?: string;\n    readonly expiredGrantAt?: string;\n    readonly inheritedFrom?: AuthzInheritedResourceRef;\n    readonly requestId?: string;\n}"
     },
     {
       "name": "AuthzAuthenticationRequiredError",
       "kind": "both",
       "signature": "export declare class AuthzAuthenticationRequiredError extends Error {\n    readonly _tag: \"AUTHENTICATION_REQUIRED\";\n    readonly status: 401;\n    readonly code: string;\n    readonly requestId?: string;\n    constructor(message?: string, code?: string, requestId?: string);\n}"
+    },
+    {
+      "name": "AuthzBatchCheckOutcome",
+      "kind": "type",
+      "signature": "export interface AuthzBatchCheckOutcome {\n    readonly ok: boolean;\n    readonly status: 200 | 401 | 403;\n    readonly denyReason?: AuthzDenyReason;\n    readonly domainType: string;\n    readonly results: Readonly<Record<string, readonly string[]>>;\n    readonly permissionCatalogVersion?: string;\n    readonly permissionCatalogDigest?: string;\n    readonly requestId?: string;\n    can(domainId: string, permissionName: string): boolean;\n    canAny(domainId: string, permissionNames: readonly string[]): boolean;\n    canAll(domainId: string, permissionNames: readonly string[]): boolean;\n}"
+    },
+    {
+      "name": "AuthzBatchCheckPort",
+      "kind": "type",
+      "signature": "export interface AuthzBatchCheckPort {\n    batchCheckAccess(request: AuthzBatchCheckRequest): Promise<unknown>;\n}"
+    },
+    {
+      "name": "AuthzBatchCheckRequest",
+      "kind": "type",
+      "signature": "export interface AuthzBatchCheckRequest {\n    readonly domainType: string;\n    readonly domainIds: readonly string[];\n    readonly permissions?: readonly string[];\n    readonly requestId?: string;\n}"
     },
     {
       "name": "AuthzDeniedError",
@@ -124,9 +139,19 @@
       "signature": "export interface AuthzGuardOutcome {\n    readonly explanation: AuthzAccessExplanation;\n    readonly capabilities: Readonly<Record<string, boolean>>;\n    can(permissionName: string): boolean;\n    canAny(permissionNames: readonly string[]): boolean;\n    canAll(permissionNames: readonly string[]): boolean;\n}"
     },
     {
+      "name": "AuthzInheritedResourceRef",
+      "kind": "type",
+      "signature": "export interface AuthzInheritedResourceRef {\n    readonly domainType: string;\n    readonly domainId: string;\n}"
+    },
+    {
       "name": "AuthzInputInvalidError",
       "kind": "both",
       "signature": "export declare class AuthzInputInvalidError extends Error {\n    readonly _tag: \"COMMAND_INPUT_INVALID\";\n    readonly status: 400;\n    readonly code: string;\n    readonly requestId?: string;\n    constructor(message: string, code?: string, requestId?: string);\n}"
+    },
+    {
+      "name": "AuthzListResourceSubjectsRequest",
+      "kind": "type",
+      "signature": "export interface AuthzListResourceSubjectsRequest {\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly permission?: string;\n    readonly requestId?: string;\n}"
     },
     {
       "name": "AuthzLocale",
@@ -139,9 +164,29 @@
       "signature": "export type AuthzPrincipalKind = \"user\" | \"service\";"
     },
     {
+      "name": "AuthzResourceDenyEntry",
+      "kind": "type",
+      "signature": "export interface AuthzResourceDenyEntry {\n    readonly subjectMembershipId: string;\n    readonly relation: string;\n    readonly permissionOverride: string;\n    readonly domainId: string;\n    readonly expiresAt: string | null;\n    readonly sourceRef: string | null;\n}"
+    },
+    {
       "name": "AuthzResourceNotFoundError",
       "kind": "both",
       "signature": "export declare class AuthzResourceNotFoundError extends Error {\n    readonly _tag: \"FEATURE_NOT_FOUND\";\n    readonly status: 404;\n    readonly code: string;\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly requestId?: string;\n    constructor(domainType: string, domainId: string, code?: string, message?: string, requestId?: string);\n}"
+    },
+    {
+      "name": "AuthzResourceSubjectEntry",
+      "kind": "type",
+      "signature": "export interface AuthzResourceSubjectEntry {\n    readonly membershipId: string;\n    readonly principalKind: AuthzPrincipalKind;\n    readonly principalSubject: string;\n    readonly roles: readonly string[];\n    readonly relations: readonly string[];\n    readonly sources: readonly string[];\n    readonly permissions: readonly string[];\n    readonly expiresAt: string | null;\n}"
+    },
+    {
+      "name": "AuthzResourceSubjectsPort",
+      "kind": "type",
+      "signature": "export interface AuthzResourceSubjectsPort {\n    listResourceSubjects(request: AuthzListResourceSubjectsRequest): Promise<unknown>;\n}"
+    },
+    {
+      "name": "AuthzResourceSubjectsSnapshot",
+      "kind": "type",
+      "signature": "export interface AuthzResourceSubjectsSnapshot {\n    readonly domainType: string;\n    readonly domainId: string;\n    readonly effectiveDomainType: string;\n    readonly effectiveDomainId: string;\n    readonly subjects: readonly AuthzResourceSubjectEntry[];\n    readonly denies: readonly AuthzResourceDenyEntry[];\n}"
     },
     {
       "name": "AuthzUnavailableError",
@@ -339,6 +384,11 @@
       "signature": "export declare function createApplicationEventStream<T>(options?: ApplicationEventStreamOptions): ApplicationEventStream<T>;"
     },
     {
+      "name": "createBatchResourcePermissionChecker",
+      "kind": "value",
+      "signature": "export declare function createBatchResourcePermissionChecker(port: AuthzBatchCheckPort): (request: AuthzBatchCheckRequest) => Promise<AuthzBatchCheckOutcome>;"
+    },
+    {
       "name": "createBearerAuthInterceptor",
       "kind": "value",
       "signature": "export declare function createBearerAuthInterceptor(tokenOrGetter: string | (() => string | Promise<string>)): HttpInterceptorFn;"
@@ -384,9 +434,19 @@
       "signature": "export declare function createRoutePermissionResolver(entries: readonly RoutePermissionBindingLike[]): (method: string, pathname: string) => RoutePermissionResolution | undefined;"
     },
     {
+      "name": "createSqlBatchAuthzPort",
+      "kind": "value",
+      "signature": "export declare function createSqlBatchAuthzPort(executor: SqlAuthzQueryExecutor, options?: SqlBatchAuthzPortOptions): AuthzBatchCheckPort;"
+    },
+    {
       "name": "createSqlExplainAuthzPort",
       "kind": "value",
       "signature": "export declare function createSqlExplainAuthzPort(executor: SqlAuthzQueryExecutor, options?: SqlExplainAuthzPortOptions): AuthzExplainPort;"
+    },
+    {
+      "name": "createSqlResourceSubjectsPort",
+      "kind": "value",
+      "signature": "export declare function createSqlResourceSubjectsPort(executor: SqlAuthzQueryExecutor, options?: SqlResourceSubjectsPortOptions): AuthzResourceSubjectsPort;"
     },
     {
       "name": "createTimeoutInterceptor",
@@ -1189,9 +1249,19 @@
       "signature": "export interface NavigationExtras {\n    status?: number;\n    skipLocationChange?: boolean;\n    queryParams?: Record<string, unknown>;\n    headers?: Record<string, string>;\n}"
     },
     {
+      "name": "normalizeAuthzBatchCheck",
+      "kind": "value",
+      "signature": "export declare function normalizeAuthzBatchCheck(raw: unknown, context?: {\n    readonly requestId?: string;\n}): AuthzBatchCheckOutcome;"
+    },
+    {
       "name": "normalizeAuthzExplanation",
       "kind": "value",
       "signature": "export declare function normalizeAuthzExplanation(raw: unknown, context?: {\n    readonly requestId?: string;\n    readonly catalogPermissions?: readonly string[];\n}): AuthzAccessExplanation;"
+    },
+    {
+      "name": "normalizeAuthzResourceSubjects",
+      "kind": "value",
+      "signature": "export declare function normalizeAuthzResourceSubjects(raw: unknown, context?: {\n    readonly requestId?: string;\n}): AuthzResourceSubjectsSnapshot;"
     },
     {
       "name": "normalizePath",
@@ -1469,9 +1539,19 @@
       "signature": "export declare function resource<T, R = unknown>(options: ResourceOptions<T, R>): ResourceRef<T>;"
     },
     {
+      "name": "RESOURCE_AUTHZ_BATCH_PORT",
+      "kind": "value",
+      "signature": "export declare const RESOURCE_AUTHZ_BATCH_PORT: InjectionToken<AuthzBatchCheckPort>;"
+    },
+    {
       "name": "RESOURCE_AUTHZ_EXPLAIN_PORT",
       "kind": "value",
       "signature": "export declare const RESOURCE_AUTHZ_EXPLAIN_PORT: any;"
+    },
+    {
+      "name": "RESOURCE_AUTHZ_SUBJECTS_PORT",
+      "kind": "value",
+      "signature": "export declare const RESOURCE_AUTHZ_SUBJECTS_PORT: InjectionToken<AuthzResourceSubjectsPort>;"
     },
     {
       "name": "ResourceLoaderParams",
@@ -1714,9 +1794,19 @@
       "signature": "export type SqlAuthzQueryExecutor = <TRow = Record<string, unknown>>(sql: string, params?: readonly unknown[]) => Promise<{\n    readonly rows: readonly TRow[];\n}>;"
     },
     {
+      "name": "SqlBatchAuthzPortOptions",
+      "kind": "type",
+      "signature": "export interface SqlBatchAuthzPortOptions {\n    readonly schema?: string;\n    readonly functionName?: string;\n}"
+    },
+    {
       "name": "SqlExplainAuthzPortOptions",
       "kind": "type",
       "signature": "export interface SqlExplainAuthzPortOptions {\n    readonly schema?: string;\n    readonly functionName?: string;\n}"
+    },
+    {
+      "name": "SqlResourceSubjectsPortOptions",
+      "kind": "type",
+      "signature": "export interface SqlResourceSubjectsPortOptions {\n    readonly schema?: string;\n    readonly functionName?: string;\n}"
     },
     {
       "name": "STANDARD_GOVERNANCE_ERRORS",

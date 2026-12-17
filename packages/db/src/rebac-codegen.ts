@@ -231,6 +231,30 @@ export interface RebacAccessExplanationRow {
   readonly grantableByRelations?: readonly string[];
   readonly permissionCatalogVersion?: string;
   readonly permissionCatalogDigest?: string;
+  readonly expiredGrantAt?: string;
+  readonly inheritedFrom?: RebacInheritedResourceRef;
+}
+
+export interface RebacInheritedResourceRef {
+  readonly domainType: string;
+  readonly domainId: string;
+}
+
+export type RebacSpecDiagnosticCode =
+  | "unreachable_relation_permission"
+  | "unreachable_rls_permission"
+  | "unindexed_duty_scope_permission"
+  | "orphan_grantable_relation"
+  | "orphan_default_requested_relation";
+
+export interface RebacSpecDiagnostic {
+  readonly severity: "error" | "warning";
+  readonly code: RebacSpecDiagnosticCode;
+  readonly message: string;
+  readonly domainType?: string;
+  readonly permission?: string;
+  readonly relation?: string;
+  readonly role?: string;
 }
 
 export interface EmittedRebacModule {
@@ -366,6 +390,141 @@ export function computeRebacCatalogDigest(input: {
     permissions: sorted,
   });
   return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+/**
+ * Static compile-time verifier inspired by Cedar policy analysis and SpiceDB `zed validate`.
+ * Detects unreachable RBAC ∩ ReBAC permissions, dead RLS policy permissions, and orphan
+ * delegated/default relation references before emitting or applying SQL migrations.
+ */
+export function analyzeRebacSpecInvariants(
+  spec: RebacModuleSpec,
+): readonly RebacSpecDiagnostic[] {
+  const diagnostics: RebacSpecDiagnostic[] = [];
+  const allRolePerms = new Set<string>();
+  const permsByRole = new Map<string, ReadonlySet<string>>();
+
+  for (const [role, perms] of Object.entries(spec.roles.rolePermissions)) {
+    const set = new Set<string>(perms);
+    permsByRole.set(role, set);
+    for (const p of perms) allRolePerms.add(p);
+  }
+
+  const dutyPermsByDomain = new Map<string, Set<string>>();
+  for (const [role, domMap] of Object.entries(spec.roles.dutyScopePermissions ?? {})) {
+    const roleSet = permsByRole.get(role);
+    for (const [domType, perms] of Object.entries(domMap)) {
+      let dSet = dutyPermsByDomain.get(domType);
+      if (!dSet) {
+        dSet = new Set<string>();
+        dutyPermsByDomain.set(domType, dSet);
+      }
+      for (const p of perms) {
+        dSet.add(p);
+        if (!roleSet || !roleSet.has(p)) {
+          diagnostics.push({
+            severity: "warning",
+            code: "unindexed_duty_scope_permission",
+            role,
+            domainType: domType,
+            permission: p,
+            message: `Duty-scope permission "${p}" for role "${role}" on domain "${domType}" is not listed in rolePermissions["${role}"].`,
+          });
+        }
+      }
+    }
+  }
+
+  const relPermsByDomain = new Map<string, Set<string>>();
+  const knownRelsByDomain = new Map<string, Set<string>>();
+
+  for (const dom of spec.domains) {
+    const dPerms = new Set<string>();
+    const dRels = new Set<string>();
+    if (dom.ownerColumn) {
+      dRels.add(dom.ownerRelation ?? "owner");
+    }
+    for (const [rel, perms] of Object.entries(dom.relationPermissions ?? {})) {
+      dRels.add(rel);
+      for (const p of perms) {
+        dPerms.add(p);
+        if (!allRolePerms.has(p)) {
+          diagnostics.push({
+            severity: "error",
+            code: "unreachable_relation_permission",
+            domainType: dom.domainType,
+            relation: rel,
+            permission: p,
+            message: `Relation "${rel}" on domain "${dom.domainType}" grants "${p}", which no role in rolePermissions possesses (unreachable under RBAC ∩ ReBAC).`,
+          });
+        }
+      }
+    }
+    relPermsByDomain.set(dom.domainType, dPerms);
+    knownRelsByDomain.set(dom.domainType, dRels);
+  }
+
+  const defaultRel = spec.defaultRequestedRelation ?? "viewer";
+  const globalGrantableRels = spec.roles.grantableByRelations ?? [];
+
+  for (const dom of spec.domains) {
+    const effectiveDomType = dom.parentDomain ? dom.parentDomain.domainType : dom.domainType;
+    const knownRels = knownRelsByDomain.get(effectiveDomType) ?? new Set<string>();
+    const grantableOnDom = new Set<string>([
+      ...globalGrantableRels,
+      ...(dom.grantableByRelations ?? []),
+    ]);
+
+    if (!dom.parentDomain) {
+      for (const gRel of grantableOnDom) {
+        if (!knownRels.has(gRel)) {
+          diagnostics.push({
+            severity: "warning",
+            code: "orphan_grantable_relation",
+            domainType: dom.domainType,
+            relation: gRel,
+            message: `grantableByRelations references "${gRel}" on domain "${dom.domainType}", which is neither ownerRelation nor declared in relationPermissions.`,
+          });
+        }
+      }
+      if (knownRels.size > 0 && !knownRels.has(defaultRel) && spec.defaultRequestedRelation !== undefined) {
+        diagnostics.push({
+          severity: "warning",
+          code: "orphan_default_requested_relation",
+          domainType: dom.domainType,
+          relation: defaultRel,
+          message: `defaultRequestedRelation "${defaultRel}" is not declared in relationPermissions on domain "${dom.domainType}".`,
+        });
+      }
+    }
+
+    const reachableOnTarget = new Set<string>([
+      ...(relPermsByDomain.get(effectiveDomType) ?? []),
+      ...(dutyPermsByDomain.get(effectiveDomType) ?? []),
+    ]);
+
+    for (const pol of dom.rlsPolicies ?? []) {
+      const polPerms =
+        pol.command === "insert"
+          ? [pol.checkPermission]
+          : pol.command === "update"
+            ? [pol.usingPermission, pol.checkPermission]
+            : [pol.usingPermission];
+      for (const p of polPerms) {
+        if (!allRolePerms.has(p) || !reachableOnTarget.has(p)) {
+          diagnostics.push({
+            severity: "error",
+            code: "unreachable_rls_permission",
+            domainType: dom.domainType,
+            permission: p,
+            message: `RLS policy ("${pol.command}") on domain "${dom.domainType}" requires "${p}", which can never be produced on effective domain "${effectiveDomType}".`,
+          });
+        }
+      }
+    }
+  }
+
+  return Object.freeze(diagnostics);
 }
 
 function quoteIdent(name: string): string {
@@ -1481,6 +1640,48 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     })
     .join("\n    UNION ALL\n    ");
 
+  const resolvableDomainUnionSql = normalizedDomains
+    .map((domDef) => {
+      if (!domDef.parentDomain) {
+        const tRef = `${quoteIdent(domDef.tableSchema)}.${quoteIdent(domDef.table)}`;
+        const ownerExpr = domDef.ownerColumn
+          ? `NULLIF(pg_catalog.btrim(t.${quoteIdent(domDef.ownerColumn)}::TEXT), '')`
+          : `NULL::TEXT`;
+        return [
+          `SELECT`,
+          `      ${sqlLiteral(domDef.domainType)}::TEXT AS domain_type,`,
+          `      t.${quoteIdent(domDef.pkColumn)}::TEXT AS domain_id,`,
+          `      ${sqlLiteral(domDef.domainType)}::TEXT AS effective_domain_type,`,
+          `      t.${quoteIdent(domDef.pkColumn)}::TEXT AS effective_domain_id,`,
+          `      t.${quoteIdent(domDef.tenantColumn)}::TEXT AS tenant_id,`,
+          `      ${ownerExpr} AS owner_membership_id,`,
+          `      ${sqlLiteral(domDef.ownerRelation)}::TEXT AS owner_relation,`,
+          `      FALSE AS is_inherited`,
+          `    FROM ${tRef} AS t`,
+        ].join("\n");
+      }
+      const parentDef = domainByType.get(domDef.parentDomain.domainType)!;
+      const cRef = `${quoteIdent(domDef.tableSchema)}.${quoteIdent(domDef.table)}`;
+      const pRef = `${quoteIdent(parentDef.tableSchema)}.${quoteIdent(parentDef.table)}`;
+      const ownerExpr = parentDef.ownerColumn
+        ? `NULLIF(pg_catalog.btrim(p.${quoteIdent(parentDef.ownerColumn)}::TEXT), '')`
+        : `NULL::TEXT`;
+      return [
+        `SELECT`,
+        `      ${sqlLiteral(domDef.domainType)}::TEXT AS domain_type,`,
+        `      c.${quoteIdent(domDef.pkColumn)}::TEXT AS domain_id,`,
+        `      ${sqlLiteral(parentDef.domainType)}::TEXT AS effective_domain_type,`,
+        `      p.${quoteIdent(parentDef.pkColumn)}::TEXT AS effective_domain_id,`,
+        `      p.${quoteIdent(parentDef.tenantColumn)}::TEXT AS tenant_id,`,
+        `      ${ownerExpr} AS owner_membership_id,`,
+        `      ${sqlLiteral(parentDef.ownerRelation)}::TEXT AS owner_relation,`,
+        `      TRUE AS is_inherited`,
+        `    FROM ${cRef} AS c`,
+        `    INNER JOIN ${pRef} AS p ON c.${quoteIdent(domDef.parentDomain.foreignKeyColumn)}::TEXT = p.${quoteIdent(parentDef.pkColumn)}::TEXT`,
+      ].join("\n");
+    })
+    .join("\n    UNION ALL\n    ");
+
   const viewStmt = [
     `CREATE OR REPLACE VIEW ${schemaIdent}."effective_permission_grants" AS`,
     `WITH role_permission_catalog(role_name, permission_name) AS (`,
@@ -1787,6 +1988,9 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `  v_tenant_id TEXT;`,
     `  v_roles TEXT[] := ARRAY[]::TEXT[];`,
     `  v_resource_exists BOOLEAN := FALSE;`,
+    `  v_eff_domain_type TEXT;`,
+    `  v_eff_domain_id TEXT;`,
+    `  v_is_inherited BOOLEAN := FALSE;`,
     `  v_owner_id TEXT;`,
     `  v_owner_rel TEXT;`,
     `  v_effective_perms TEXT[] := ARRAY[]::TEXT[];`,
@@ -1796,6 +2000,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `  v_grantable_rels TEXT[] := ARRAY[]::TEXT[];`,
     `  v_role_capable BOOLEAN := FALSE;`,
     `  v_explicitly_denied BOOLEAN := FALSE;`,
+    `  v_expired_at TIMESTAMPTZ;`,
+    `  v_extra JSONB := '{}'::JSONB;`,
     `BEGIN`,
     `  v_claims := (SELECT "auth"."jwt"());`,
     `  IF v_claims IS NULL OR pg_catalog.jsonb_typeof(v_claims) <> 'object' THEN`,
@@ -1909,12 +2115,12 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `      ${catalogMetaPairsSql}`,
     `    );`,
     `  END IF;`,
-    `  WITH domain_resources AS (`,
-    `    ${domainUnionSql}`,
+    `  WITH resolvable_resources AS (`,
+    `    ${resolvableDomainUnionSql}`,
     `  )`,
-    `  SELECT TRUE, dr.owner_membership_id, dr.owner_relation`,
-    `  INTO v_resource_exists, v_owner_id, v_owner_rel`,
-    `  FROM domain_resources AS dr`,
+    `  SELECT TRUE, dr.effective_domain_type, dr.effective_domain_id, dr.is_inherited, dr.owner_membership_id, dr.owner_relation`,
+    `  INTO v_resource_exists, v_eff_domain_type, v_eff_domain_id, v_is_inherited, v_owner_id, v_owner_rel`,
+    `  FROM resolvable_resources AS dr`,
     `  WHERE dr.domain_type = requested_domain_type`,
     `    AND dr.domain_id = requested_domain_id`,
     `    AND dr.tenant_id = v_tenant_id`,
@@ -1928,15 +2134,18 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `      ${catalogMetaPairsSql}`,
     `    );`,
     `  END IF;`,
-    `  SELECT COALESCE(pg_catalog.array_agg(epg.permission_name ORDER BY epg.permission_name), ARRAY[]::TEXT[])`,
+    `  IF v_is_inherited THEN`,
+    `    v_extra := v_extra || pg_catalog.jsonb_build_object('inheritedFrom', pg_catalog.jsonb_build_object('domainType', v_eff_domain_type, 'domainId', v_eff_domain_id));`,
+    `  END IF;`,
+    `  SELECT COALESCE(pg_catalog.array_agg(DISTINCT epg.permission_name ORDER BY epg.permission_name), ARRAY[]::TEXT[])`,
     `  INTO v_effective_perms`,
     `  FROM ${schemaIdent}."effective_permission_grants" AS epg`,
     `  WHERE epg.principal_kind = v_kind`,
     `    AND epg.principal_issuer = v_issuer`,
     `    AND epg.principal_subject = v_subject`,
     `    AND epg.application_id = ${appLit}`,
-    `    AND epg.domain_type = requested_domain_type`,
-    `    AND epg.domain_id = requested_domain_id;`,
+    `    AND epg.domain_type = v_eff_domain_type`,
+    `    AND epg.domain_id = v_eff_domain_id;`,
     `  SELECT COALESCE(pg_catalog.array_agg(DISTINCT rel_name ORDER BY rel_name), ARRAY[]::TEXT[])`,
     `  INTO v_matched_rels`,
     `  FROM (`,
@@ -1946,8 +2155,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `    FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
     `    WHERE g."application_id" = ${appLit}`,
     `      AND g."tenant_id" = v_tenant_id`,
-    `      AND g."domain_type" = requested_domain_type`,
-    `      AND (g."domain_id" = '*' OR g."domain_id" = requested_domain_id)`,
+    `      AND g."domain_type" = v_eff_domain_type`,
+    `      AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id)`,
     `      AND g."effect" = 'allow'`,
     `      AND g."revoked_at" IS NULL`,
     `      AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP)`,
@@ -1975,13 +2184,13 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `  SELECT COALESCE(pg_catalog.array_agg(DISTINCT rel.relation_name ORDER BY rel.relation_name), ARRAY[]::TEXT[])`,
     `  INTO v_required_rels`,
     `  FROM relation_permission_catalog AS rel`,
-    `  WHERE rel.domain_type = requested_domain_type`,
+    `  WHERE rel.domain_type = v_eff_domain_type`,
     `    AND rel.permission_name = requested_permission;`,
     `  WITH domain_grantable_relations(domain_type, relation_name) AS (${grantableRelCte.sql})`,
     `  SELECT COALESCE(pg_catalog.array_agg(DISTINCT dgr.relation_name ORDER BY dgr.relation_name), ARRAY[]::TEXT[])`,
     `  INTO v_grantable_rels`,
     `  FROM domain_grantable_relations AS dgr`,
-    `  WHERE dgr.domain_type = requested_domain_type;`,
+    `  WHERE dgr.domain_type = v_eff_domain_type;`,
     `  IF requested_permission = ANY(v_effective_perms) THEN`,
     `    RETURN pg_catalog.jsonb_build_object(`,
     `      'allowed', TRUE, 'status', 200, 'denyReason', 'granted',`,
@@ -1995,7 +2204,7 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `      'grantableByRoles', pg_catalog.to_jsonb(${grantableByArraySql}),`,
     `      'grantableByRelations', pg_catalog.to_jsonb(v_grantable_rels),`,
     `      ${catalogMetaPairsSql}`,
-    `    );`,
+    `    ) || v_extra;`,
     `  END IF;`,
     `  WITH relation_permission_catalog(domain_type, relation_name, permission_name) AS (${relationPermCte.sql})`,
     `  SELECT EXISTS (`,
@@ -2007,8 +2216,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `     AND rel_perm.domain_type = g."domain_type"`,
     `    WHERE g."application_id" = ${appLit}`,
     `      AND g."tenant_id" = v_tenant_id`,
-    `      AND g."domain_type" = requested_domain_type`,
-    `      AND (g."domain_id" = '*' OR g."domain_id" = requested_domain_id)`,
+    `      AND g."domain_type" = v_eff_domain_type`,
+    `      AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id)`,
     `      AND g."effect" = 'deny'`,
     `      AND g."revoked_at" IS NULL`,
     `      AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP)`,
@@ -2027,6 +2236,40 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `      AND ((g."permission_override" <> '*' AND g."permission_override" = requested_permission)`,
     `           OR (g."permission_override" = '*' AND rel_perm.permission_name = requested_permission))`,
     `  ) INTO v_explicitly_denied;`,
+    `  IF NOT v_explicitly_denied AND v_role_capable THEN`,
+    `    WITH relation_permission_catalog(domain_type, relation_name, permission_name) AS (${relationPermCte.sql})`,
+    `    SELECT pg_catalog.max(g."expires_at")`,
+    `    INTO v_expired_at`,
+    `    FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
+    `    LEFT JOIN relation_permission_catalog AS rel_perm`,
+    `      ON g."permission_override" = '*'`,
+    `     AND rel_perm.relation_name = g."relation"`,
+    `     AND rel_perm.domain_type = g."domain_type"`,
+    `    WHERE g."application_id" = ${appLit}`,
+    `      AND ((g."permission_override" <> '*' AND g."permission_override" = requested_permission) OR (g."permission_override" = '*' AND rel_perm.permission_name = requested_permission))`,
+    `      AND g."tenant_id" = v_tenant_id`,
+    `      AND g."domain_type" = v_eff_domain_type`,
+    `      AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id)`,
+    `      AND g."effect" = 'allow'`,
+    `      AND g."revoked_at" IS NULL`,
+    `      AND g."expires_at" IS NOT NULL`,
+    `      AND g."expires_at" <= CURRENT_TIMESTAMP`,
+    `      AND (`,
+    `        g."subject_membership_id" = v_membership_id`,
+    `        OR EXISTS (`,
+    `          SELECT 1`,
+    `          FROM ${schemaIdent}."supacloud_group_memberships" AS gm`,
+    `          WHERE gm."application_id" = ${appLit}`,
+    `            AND gm."tenant_id" = v_tenant_id`,
+    `            AND gm."membership_id" = v_membership_id`,
+    `            AND gm."status" = 'active'`,
+    `            AND g."subject_membership_id" = ('group:' || gm."group_type" || ':' || gm."group_id")`,
+    `        )`,
+    `      );`,
+    `    IF v_expired_at IS NOT NULL THEN`,
+    `      v_extra := v_extra || pg_catalog.jsonb_build_object('expiredGrantAt', v_expired_at);`,
+    `    END IF;`,
+    `  END IF;`,
     `  RETURN pg_catalog.jsonb_build_object(`,
     `    'allowed', FALSE, 'status', 403,`,
     `    'denyReason', CASE WHEN v_explicitly_denied THEN 'explicit_deny' WHEN NOT v_role_capable THEN 'missing_role_capability' ELSE 'missing_resource_relation' END,`,
@@ -2040,7 +2283,7 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `    'grantableByRoles', pg_catalog.to_jsonb(${grantableByArraySql}),`,
     `    'grantableByRelations', pg_catalog.to_jsonb(v_grantable_rels),`,
     `    ${catalogMetaPairsSql}`,
-    `  );`,
+    `  ) || v_extra;`,
     `END;`,
     `$fn$;`,
   ].join("\n");
@@ -2070,6 +2313,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `  v_subject TEXT;`,
     `  v_membership_id TEXT;`,
     `  v_tenant_id TEXT;`,
+    `  v_target_domain_type TEXT;`,
+    `  v_target_domain_id TEXT;`,
     `  v_rel TEXT;`,
     `  v_req_id BIGINT;`,
     `BEGIN`,
@@ -2082,6 +2327,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `  IF v_status <> 403 OR v_deny_reason <> 'missing_resource_relation' THEN`,
     `    RETURN pg_catalog.jsonb_build_object('ok', FALSE, 'status', 'ineligible', 'httpStatus', v_status, 'denyReason', v_deny_reason);`,
     `  END IF;`,
+    `  v_target_domain_type := COALESCE(v_explain #>> '{inheritedFrom,domainType}', p_domain_type);`,
+    `  v_target_domain_id := COALESCE(v_explain #>> '{inheritedFrom,domainId}', p_domain_id);`,
     `  v_claims := (SELECT "auth"."jwt"());`,
     `  v_kind := COALESCE(v_claims -> 'app_metadata' -> 'authorization_context' ->> 'kind', 'user');`,
     `  v_issuer := v_claims ->> 'iss';`,
@@ -2095,8 +2342,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `  FROM ${schemaIdent}."supacloud_access_requests" AS r`,
     `  WHERE r."application_id" = ${appLit}`,
     `    AND r."tenant_id" = v_tenant_id`,
-    `    AND r."domain_type" = p_domain_type`,
-    `    AND r."domain_id" = p_domain_id`,
+    `    AND r."domain_type" = v_target_domain_type`,
+    `    AND r."domain_id" = v_target_domain_id`,
     `    AND r."requester_membership_id" = v_membership_id`,
     `    AND r."requested_permission" = p_permission`,
     `    AND r."status" = 'pending'`,
@@ -2108,12 +2355,12 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `      "requester_membership_id", "requested_permission", "requested_relation",`,
     `      "reason", "deny_reason", "request_trace_id", "status"`,
     `    ) VALUES (`,
-    `      v_tenant_id, ${appLit}, p_domain_type, p_domain_id,`,
+    `      v_tenant_id, ${appLit}, v_target_domain_type, v_target_domain_id,`,
     `      v_membership_id, p_permission, v_rel,`,
     `      NULLIF(pg_catalog.btrim(p_reason), ''), v_deny_reason, NULLIF(pg_catalog.btrim(p_trace_id), ''), 'pending'`,
     `    ) RETURNING "id" INTO v_req_id;`,
     `  END IF;`,
-    `  RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'status', 'pending', 'requestId', v_req_id, 'requestedRelation', v_rel);`,
+    `  RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'status', 'pending', 'requestId', v_req_id, 'requestedRelation', v_rel, 'targetDomainType', v_target_domain_type, 'targetDomainId', v_target_domain_id);`,
     `END;`,
     `$fn$;`,
   ].join("\n");
@@ -2122,7 +2369,8 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `CREATE OR REPLACE FUNCTION ${schemaIdent}."supacloud_decide_resource_access"(`,
     `  p_request_id BIGINT,`,
     `  p_decision TEXT,`,
-    `  p_comment TEXT DEFAULT NULL`,
+    `  p_comment TEXT DEFAULT NULL,`,
+    `  p_expires_at TIMESTAMPTZ DEFAULT NULL`,
     `)`,
     `RETURNS JSONB`,
     `LANGUAGE plpgsql`,
@@ -2145,6 +2393,9 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `BEGIN`,
     `  IF p_decision NOT IN ('approved', 'rejected') THEN`,
     `    RAISE EXCEPTION 'Invalid access request decision: %', p_decision USING ERRCODE = '22023';`,
+    `  END IF;`,
+    `  IF p_expires_at IS NOT NULL AND p_expires_at <= CURRENT_TIMESTAMP THEN`,
+    `    RAISE EXCEPTION 'Access grant expiration timestamp must be in the future' USING ERRCODE = '22023';`,
     `  END IF;`,
     `  v_claims := (SELECT "auth"."jwt"());`,
     `  IF v_claims IS NULL THEN`,
@@ -2229,16 +2480,508 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `    INSERT INTO ${schemaIdent}."supacloud_resource_grants" (`,
     `      "tenant_id", "application_id", "domain_type", "domain_id",`,
     `      "subject_membership_id", "relation", "effect", "permission_override",`,
-    `      "granted_by", "source_ref"`,
+    `      "granted_by", "source_ref", "expires_at"`,
     `    ) VALUES (`,
     `      v_req."tenant_id", ${appLit}, v_req."domain_type", v_req."domain_id",`,
     `      v_req."requester_membership_id", v_req."requested_relation", 'allow', '*',`,
-    `      v_actor_id, 'access_request:' || p_request_id::TEXT`,
+    `      v_actor_id, 'access_request:' || p_request_id::TEXT, p_expires_at`,
     `    )`,
     `    ON CONFLICT ("application_id", "domain_type", "domain_id", "subject_membership_id", "relation", "effect", "permission_override")`,
-    `    DO UPDATE SET "revoked_at" = NULL, "granted_by" = EXCLUDED."granted_by", "source_ref" = EXCLUDED."source_ref";`,
+    `    DO UPDATE SET "revoked_at" = NULL, "granted_by" = EXCLUDED."granted_by", "source_ref" = EXCLUDED."source_ref", "expires_at" = EXCLUDED."expires_at";`,
     `  END IF;`,
-    `  RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'status', p_decision, 'requestId', p_request_id);`,
+    `  RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'status', p_decision, 'requestId', p_request_id, 'expiresAt', p_expires_at);`,
+    `END;`,
+    `$fn$;`,
+  ].join("\n");
+
+  const grantAccessFnStmt = [
+    `CREATE OR REPLACE FUNCTION ${schemaIdent}."supacloud_grant_resource_access"(`,
+    `  p_domain_type TEXT,`,
+    `  p_domain_id TEXT,`,
+    `  p_subject_membership_id TEXT,`,
+    `  p_relation TEXT,`,
+    `  p_effect TEXT DEFAULT 'allow',`,
+    `  p_permission_override TEXT DEFAULT '*',`,
+    `  p_expires_at TIMESTAMPTZ DEFAULT NULL,`,
+    `  p_reason TEXT DEFAULT NULL`,
+    `)`,
+    `RETURNS JSONB`,
+    `LANGUAGE plpgsql`,
+    `VOLATILE`,
+    `SECURITY DEFINER`,
+    `SET search_path = ''`,
+    `AS $fn$`,
+    `DECLARE`,
+    `  v_claims JSONB;`,
+    `  v_kind TEXT;`,
+    `  v_issuer TEXT;`,
+    `  v_subject TEXT;`,
+    `  v_actor_id TEXT;`,
+    `  v_actor_tenant TEXT;`,
+    `  v_actor_roles TEXT[] := ARRAY[]::TEXT[];`,
+    `  v_grantable TEXT[] := ${grantableByArraySql};`,
+    `  v_is_admin BOOLEAN := FALSE;`,
+    `  v_grantable_rels TEXT[] := ARRAY[]::TEXT[];`,
+    `  v_has_rel_authority BOOLEAN := FALSE;`,
+    `  v_eff_domain_type TEXT;`,
+    `  v_eff_domain_id TEXT;`,
+    `  v_subject_clean TEXT;`,
+    `  v_grant_id BIGINT;`,
+    `BEGIN`,
+    `  IF p_effect NOT IN ('allow', 'deny') THEN`,
+    `    RAISE EXCEPTION 'Invalid grant effect: %', p_effect USING ERRCODE = '22023';`,
+    `  END IF;`,
+    `  IF p_expires_at IS NOT NULL AND p_expires_at <= CURRENT_TIMESTAMP THEN`,
+    `    RAISE EXCEPTION 'Access grant expiration timestamp must be in the future' USING ERRCODE = '22023';`,
+    `  END IF;`,
+    `  v_subject_clean := NULLIF(pg_catalog.btrim(p_subject_membership_id), '');`,
+    `  IF v_subject_clean IS NULL OR NULLIF(pg_catalog.btrim(p_relation), '') IS NULL THEN`,
+    `    RAISE EXCEPTION 'Grant subject and relation are required' USING ERRCODE = '22023';`,
+    `  END IF;`,
+    `  v_claims := (SELECT "auth"."jwt"());`,
+    `  IF v_claims IS NULL THEN`,
+    `    RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';`,
+    `  END IF;`,
+    `  v_kind := COALESCE(v_claims -> 'app_metadata' -> 'authorization_context' ->> 'kind', 'user');`,
+    `  v_issuer := v_claims ->> 'iss';`,
+    `  v_subject := CASE WHEN v_kind = 'service' THEN v_claims -> 'app_metadata' -> 'authorization_context' ->> 'subject' ELSE v_claims ->> 'sub' END;`,
+    `  SELECT m."id", m."tenant_id", m."roles"`,
+    `  INTO v_actor_id, v_actor_tenant, v_actor_roles`,
+    `  FROM ${schemaIdent}."supacloud_memberships" AS m`,
+    `  WHERE m."application_id" = ${appLit} AND m."principal_kind" = v_kind AND m."principal_issuer" = v_issuer AND m."principal_subject" = v_subject AND m."principal_active" = TRUE AND m."status" = 'active'`,
+    `  LIMIT 1;`,
+    `  IF v_actor_id IS NULL THEN`,
+    `    RAISE EXCEPTION 'Actor is not authorized to grant resource access' USING ERRCODE = '42501';`,
+    `  END IF;`,
+    `  v_is_admin := (v_actor_roles && v_grantable);`,
+    `  IF p_domain_id = '*' THEN`,
+    `    IF NOT v_is_admin THEN`,
+    `      RAISE EXCEPTION 'Wildcard domain grants require tenant grantable role authority' USING ERRCODE = '42501';`,
+    `    END IF;`,
+    `    v_eff_domain_type := p_domain_type;`,
+    `    v_eff_domain_id := '*';`,
+    `  ELSE`,
+    `    WITH resolvable_resources AS (`,
+    `      ${resolvableDomainUnionSql}`,
+    `    )`,
+    `    SELECT dr.effective_domain_type, dr.effective_domain_id`,
+    `    INTO v_eff_domain_type, v_eff_domain_id`,
+    `    FROM resolvable_resources AS dr`,
+    `    WHERE dr.domain_type = p_domain_type AND dr.domain_id = p_domain_id AND dr.tenant_id = v_actor_tenant`,
+    `    LIMIT 1;`,
+    `    IF v_eff_domain_type IS NULL THEN`,
+    `      RAISE EXCEPTION 'Target resource not found in tenant' USING ERRCODE = 'P0002';`,
+    `    END IF;`,
+    `  END IF;`,
+    `  IF NOT v_is_admin THEN`,
+    `    IF p_effect <> 'allow' OR COALESCE(p_permission_override, '*') <> '*' OR v_subject_clean = v_actor_id THEN`,
+    `      RAISE EXCEPTION 'Delegated resource approvers cannot issue deny overrides, permission overrides, or self-grants' USING ERRCODE = '42501';`,
+    `    END IF;`,
+    `    WITH domain_grantable_relations(domain_type, relation_name) AS (${grantableRelCte.sql})`,
+    `    SELECT COALESCE(pg_catalog.array_agg(DISTINCT dgr.relation_name), ARRAY[]::TEXT[])`,
+    `    INTO v_grantable_rels`,
+    `    FROM domain_grantable_relations AS dgr`,
+    `    WHERE dgr.domain_type = v_eff_domain_type;`,
+    `    IF pg_catalog.cardinality(v_grantable_rels) > 0 THEN`,
+    `      WITH domain_resources AS (`,
+    `        ${domainUnionSql}`,
+    `      )`,
+    `      SELECT EXISTS (`,
+    `        SELECT 1 FROM domain_resources AS dr`,
+    `        WHERE dr.domain_type = v_eff_domain_type AND dr.domain_id = v_eff_domain_id AND dr.tenant_id = v_actor_tenant AND dr.owner_membership_id = v_actor_id AND dr.owner_relation = ANY(v_grantable_rels)`,
+    `        UNION ALL`,
+    `        SELECT 1 FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
+    `        WHERE g."application_id" = ${appLit} AND g."tenant_id" = v_actor_tenant AND g."domain_type" = v_eff_domain_type AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id) AND g."relation" = ANY(v_grantable_rels) AND g."effect" = 'allow' AND g."revoked_at" IS NULL AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP) AND (g."subject_membership_id" = v_actor_id OR EXISTS (SELECT 1 FROM ${schemaIdent}."supacloud_group_memberships" AS gm WHERE gm."application_id" = ${appLit} AND gm."tenant_id" = v_actor_tenant AND gm."membership_id" = v_actor_id AND gm."status" = 'active' AND g."subject_membership_id" = ('group:' || gm."group_type" || ':' || gm."group_id")))`,
+    `      ) INTO v_has_rel_authority;`,
+    `    END IF;`,
+    `    IF NOT COALESCE(v_has_rel_authority, FALSE) THEN`,
+    `      RAISE EXCEPTION 'Actor is not authorized to grant resource access' USING ERRCODE = '42501';`,
+    `    END IF;`,
+    `  END IF;`,
+    `  IF v_subject_clean NOT LIKE 'group:%:%' THEN`,
+    `    IF NOT EXISTS (SELECT 1 FROM ${schemaIdent}."supacloud_memberships" AS sm WHERE sm."id" = v_subject_clean AND sm."application_id" = ${appLit} AND sm."tenant_id" = v_actor_tenant) THEN`,
+    `      RAISE EXCEPTION 'Target subject membership not found in tenant' USING ERRCODE = 'P0002';`,
+    `    END IF;`,
+    `  END IF;`,
+    `  INSERT INTO ${schemaIdent}."supacloud_resource_grants" (`,
+    `    "tenant_id", "application_id", "domain_type", "domain_id",`,
+    `    "subject_membership_id", "relation", "effect", "permission_override",`,
+    `    "granted_by", "source_ref", "expires_at"`,
+    `  ) VALUES (`,
+    `    v_actor_tenant, ${appLit}, v_eff_domain_type, v_eff_domain_id,`,
+    `    v_subject_clean, pg_catalog.btrim(p_relation), p_effect, COALESCE(NULLIF(pg_catalog.btrim(p_permission_override), ''), '*'),`,
+    `    v_actor_id, COALESCE('direct_grant:' || NULLIF(pg_catalog.btrim(p_reason), ''), 'direct_grant:' || v_actor_id), p_expires_at`,
+    `  )`,
+    `  ON CONFLICT ("application_id", "domain_type", "domain_id", "subject_membership_id", "relation", "effect", "permission_override")`,
+    `  DO UPDATE SET "revoked_at" = NULL, "granted_by" = EXCLUDED."granted_by", "source_ref" = EXCLUDED."source_ref", "expires_at" = EXCLUDED."expires_at"`,
+    `  RETURNING "id" INTO v_grant_id;`,
+    `  RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'grantId', v_grant_id, 'domainType', v_eff_domain_type, 'domainId', v_eff_domain_id, 'subjectMembershipId', v_subject_clean, 'relation', pg_catalog.btrim(p_relation), 'effect', p_effect, 'expiresAt', p_expires_at);`,
+    `END;`,
+    `$fn$;`,
+  ].join("\n");
+
+  const revokeAccessFnStmt = [
+    `CREATE OR REPLACE FUNCTION ${schemaIdent}."supacloud_revoke_resource_access"(`,
+    `  p_domain_type TEXT,`,
+    `  p_domain_id TEXT,`,
+    `  p_subject_membership_id TEXT,`,
+    `  p_relation TEXT DEFAULT NULL,`,
+    `  p_effect TEXT DEFAULT 'allow'`,
+    `)`,
+    `RETURNS JSONB`,
+    `LANGUAGE plpgsql`,
+    `VOLATILE`,
+    `SECURITY DEFINER`,
+    `SET search_path = ''`,
+    `AS $fn$`,
+    `DECLARE`,
+    `  v_claims JSONB;`,
+    `  v_kind TEXT;`,
+    `  v_issuer TEXT;`,
+    `  v_subject TEXT;`,
+    `  v_actor_id TEXT;`,
+    `  v_actor_tenant TEXT;`,
+    `  v_actor_roles TEXT[] := ARRAY[]::TEXT[];`,
+    `  v_grantable TEXT[] := ${grantableByArraySql};`,
+    `  v_is_admin BOOLEAN := FALSE;`,
+    `  v_grantable_rels TEXT[] := ARRAY[]::TEXT[];`,
+    `  v_has_rel_authority BOOLEAN := FALSE;`,
+    `  v_eff_domain_type TEXT;`,
+    `  v_eff_domain_id TEXT;`,
+    `  v_revoked_count INTEGER := 0;`,
+    `BEGIN`,
+    `  IF p_effect NOT IN ('allow', 'deny') THEN`,
+    `    RAISE EXCEPTION 'Invalid grant effect: %', p_effect USING ERRCODE = '22023';`,
+    `  END IF;`,
+    `  v_claims := (SELECT "auth"."jwt"());`,
+    `  IF v_claims IS NULL THEN`,
+    `    RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';`,
+    `  END IF;`,
+    `  v_kind := COALESCE(v_claims -> 'app_metadata' -> 'authorization_context' ->> 'kind', 'user');`,
+    `  v_issuer := v_claims ->> 'iss';`,
+    `  v_subject := CASE WHEN v_kind = 'service' THEN v_claims -> 'app_metadata' -> 'authorization_context' ->> 'subject' ELSE v_claims ->> 'sub' END;`,
+    `  SELECT m."id", m."tenant_id", m."roles"`,
+    `  INTO v_actor_id, v_actor_tenant, v_actor_roles`,
+    `  FROM ${schemaIdent}."supacloud_memberships" AS m`,
+    `  WHERE m."application_id" = ${appLit} AND m."principal_kind" = v_kind AND m."principal_issuer" = v_issuer AND m."principal_subject" = v_subject AND m."principal_active" = TRUE AND m."status" = 'active'`,
+    `  LIMIT 1;`,
+    `  IF v_actor_id IS NULL THEN`,
+    `    RAISE EXCEPTION 'Actor is not authorized to revoke resource access' USING ERRCODE = '42501';`,
+    `  END IF;`,
+    `  v_is_admin := (v_actor_roles && v_grantable);`,
+    `  IF p_domain_id = '*' THEN`,
+    `    IF NOT v_is_admin THEN`,
+    `      RAISE EXCEPTION 'Wildcard domain revocations require tenant grantable role authority' USING ERRCODE = '42501';`,
+    `    END IF;`,
+    `    v_eff_domain_type := p_domain_type;`,
+    `    v_eff_domain_id := '*';`,
+    `  ELSE`,
+    `    WITH resolvable_resources AS (`,
+    `      ${resolvableDomainUnionSql}`,
+    `    )`,
+    `    SELECT dr.effective_domain_type, dr.effective_domain_id`,
+    `    INTO v_eff_domain_type, v_eff_domain_id`,
+    `    FROM resolvable_resources AS dr`,
+    `    WHERE dr.domain_type = p_domain_type AND dr.domain_id = p_domain_id AND dr.tenant_id = v_actor_tenant`,
+    `    LIMIT 1;`,
+    `    IF v_eff_domain_type IS NULL THEN`,
+    `      RAISE EXCEPTION 'Target resource not found in tenant' USING ERRCODE = 'P0002';`,
+    `    END IF;`,
+    `  END IF;`,
+    `  IF NOT v_is_admin THEN`,
+    `    IF p_effect <> 'allow' THEN`,
+    `      RAISE EXCEPTION 'Delegated resource approvers cannot revoke deny rules' USING ERRCODE = '42501';`,
+    `    END IF;`,
+    `    WITH domain_grantable_relations(domain_type, relation_name) AS (${grantableRelCte.sql})`,
+    `    SELECT COALESCE(pg_catalog.array_agg(DISTINCT dgr.relation_name), ARRAY[]::TEXT[])`,
+    `    INTO v_grantable_rels`,
+    `    FROM domain_grantable_relations AS dgr`,
+    `    WHERE dgr.domain_type = v_eff_domain_type;`,
+    `    IF pg_catalog.cardinality(v_grantable_rels) > 0 THEN`,
+    `      WITH domain_resources AS (`,
+    `        ${domainUnionSql}`,
+    `      )`,
+    `      SELECT EXISTS (`,
+    `        SELECT 1 FROM domain_resources AS dr`,
+    `        WHERE dr.domain_type = v_eff_domain_type AND dr.domain_id = v_eff_domain_id AND dr.tenant_id = v_actor_tenant AND dr.owner_membership_id = v_actor_id AND dr.owner_relation = ANY(v_grantable_rels)`,
+    `        UNION ALL`,
+    `        SELECT 1 FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
+    `        WHERE g."application_id" = ${appLit} AND g."tenant_id" = v_actor_tenant AND g."domain_type" = v_eff_domain_type AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id) AND g."relation" = ANY(v_grantable_rels) AND g."effect" = 'allow' AND g."revoked_at" IS NULL AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP) AND (g."subject_membership_id" = v_actor_id OR EXISTS (SELECT 1 FROM ${schemaIdent}."supacloud_group_memberships" AS gm WHERE gm."application_id" = ${appLit} AND gm."tenant_id" = v_actor_tenant AND gm."membership_id" = v_actor_id AND gm."status" = 'active' AND g."subject_membership_id" = ('group:' || gm."group_type" || ':' || gm."group_id")))`,
+    `      ) INTO v_has_rel_authority;`,
+    `    END IF;`,
+    `    IF NOT COALESCE(v_has_rel_authority, FALSE) THEN`,
+    `      RAISE EXCEPTION 'Actor is not authorized to revoke resource access' USING ERRCODE = '42501';`,
+    `    END IF;`,
+    `  END IF;`,
+    `  UPDATE ${schemaIdent}."supacloud_resource_grants"`,
+    `  SET "revoked_at" = CURRENT_TIMESTAMP`,
+    `  WHERE "application_id" = ${appLit}`,
+    `    AND "tenant_id" = v_actor_tenant`,
+    `    AND "domain_type" = v_eff_domain_type`,
+    `    AND "domain_id" = v_eff_domain_id`,
+    `    AND "subject_membership_id" = pg_catalog.btrim(p_subject_membership_id)`,
+    `    AND "effect" = p_effect`,
+    `    AND (p_relation IS NULL OR "relation" = pg_catalog.btrim(p_relation))`,
+    `    AND "revoked_at" IS NULL;`,
+    `  GET DIAGNOSTICS v_revoked_count = ROW_COUNT;`,
+    `  RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'revokedCount', v_revoked_count, 'domainType', v_eff_domain_type, 'domainId', v_eff_domain_id);`,
+    `END;`,
+    `$fn$;`,
+  ].join("\n");
+
+  const batchCheckFnStmt = [
+    `CREATE OR REPLACE FUNCTION ${schemaIdent}."supacloud_batch_check_access"(`,
+    `  p_domain_type TEXT,`,
+    `  p_domain_ids TEXT[],`,
+    `  p_permissions TEXT[] DEFAULT NULL`,
+    `)`,
+    `RETURNS JSONB`,
+    `LANGUAGE plpgsql`,
+    `STABLE`,
+    `SECURITY DEFINER`,
+    `SET search_path = ''`,
+    `AS $fn$`,
+    `DECLARE`,
+    `  v_claims JSONB;`,
+    `  v_kind TEXT;`,
+    `  v_issuer TEXT;`,
+    `  v_subject TEXT;`,
+    `  v_app_valid BOOLEAN := FALSE;`,
+    `  v_active_count INTEGER := 0;`,
+    `  v_tenant_id TEXT;`,
+    `  v_results JSONB := '{}'::JSONB;`,
+    `BEGIN`,
+    `  v_claims := (SELECT "auth"."jwt"());`,
+    `  IF v_claims IS NULL OR pg_catalog.jsonb_typeof(v_claims) <> 'object' THEN`,
+    `    RETURN pg_catalog.jsonb_build_object('ok', FALSE, 'status', 401, 'denyReason', 'unauthenticated', 'domainType', COALESCE(p_domain_type, ''), 'results', '{}'::JSONB, ${catalogMetaPairsSql});`,
+    `  END IF;`,
+    `  WITH jwt_context AS (SELECT v_claims AS claims),`,
+    `  cp AS (`,
+    `    SELECT`,
+    `      COALESCE(claims -> 'app_metadata' -> 'authorization_context' ->> 'kind', 'user') AS principal_kind,`,
+    `      claims ->> 'iss' AS principal_issuer,`,
+    `      CASE WHEN claims -> 'app_metadata' -> 'authorization_context' ->> 'kind' = 'service'`,
+    `           THEN claims -> 'app_metadata' -> 'authorization_context' ->> 'subject'`,
+    `           ELSE claims ->> 'sub' END AS principal_subject,`,
+    `      ${appClaimSql.columnsSql}`,
+    `    FROM jwt_context`,
+    `  )`,
+    `  SELECT cp.principal_kind, cp.principal_issuer, cp.principal_subject, (${appClaimSql.validExprSql})`,
+    `  INTO v_kind, v_issuer, v_subject, v_app_valid`,
+    `  FROM cp;`,
+    `  IF v_kind NOT IN ('user', 'service') OR v_issuer IS NULL OR v_subject IS NULL THEN`,
+    `    RETURN pg_catalog.jsonb_build_object('ok', FALSE, 'status', 401, 'denyReason', 'unauthenticated', 'domainType', COALESCE(p_domain_type, ''), 'results', '{}'::JSONB, ${catalogMetaPairsSql});`,
+    `  END IF;`,
+    `  IF NOT COALESCE(v_app_valid, FALSE) THEN`,
+    `    RETURN pg_catalog.jsonb_build_object('ok', FALSE, 'status', 403, 'denyReason', 'cross_application', 'domainType', COALESCE(p_domain_type, ''), 'results', '{}'::JSONB, ${catalogMetaPairsSql});`,
+    `  END IF;`,
+    `  SELECT pg_catalog.count(*)::INTEGER, pg_catalog.min(m."tenant_id")`,
+    `  INTO v_active_count, v_tenant_id`,
+    `  FROM ${schemaIdent}."supacloud_memberships" AS m`,
+    `  WHERE m."application_id" = ${appLit} AND m."principal_kind" = v_kind AND m."principal_issuer" = v_issuer AND m."principal_subject" = v_subject AND m."principal_active" = TRUE AND m."status" = 'active' AND pg_catalog.cardinality(m."roles") > 0;`,
+    `  IF v_active_count <> 1 THEN`,
+    `    RETURN pg_catalog.jsonb_build_object('ok', FALSE, 'status', 403, 'denyReason', CASE WHEN v_active_count > 1 THEN 'ambiguous_membership' ELSE 'no_membership' END, 'domainType', COALESCE(p_domain_type, ''), 'results', '{}'::JSONB, ${catalogMetaPairsSql});`,
+    `  END IF;`,
+    `  IF p_domain_ids IS NULL OR pg_catalog.cardinality(p_domain_ids) = 0 THEN`,
+    `    RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'status', 200, 'domainType', COALESCE(p_domain_type, ''), 'results', '{}'::JSONB, ${catalogMetaPairsSql});`,
+    `  END IF;`,
+    `  WITH requested_ids AS (`,
+    `    SELECT DISTINCT req_id FROM pg_catalog.unnest(p_domain_ids) AS req_id WHERE req_id IS NOT NULL AND pg_catalog.btrim(req_id) <> ''`,
+    `  ),`,
+    `  resolvable_resources AS (`,
+    `    ${resolvableDomainUnionSql}`,
+    `  ),`,
+    `  tenant_targets AS (`,
+    `    SELECT r.req_id AS domain_id, dr.effective_domain_type, dr.effective_domain_id`,
+    `    FROM requested_ids AS r`,
+    `    INNER JOIN resolvable_resources AS dr`,
+    `      ON dr.domain_type = p_domain_type AND dr.domain_id = r.req_id AND dr.tenant_id = v_tenant_id`,
+    `  ),`,
+    `  per_target AS (`,
+    `    SELECT`,
+    `      tt.domain_id,`,
+    `      COALESCE(`,
+    `        pg_catalog.array_agg(DISTINCT epg.permission_name ORDER BY epg.permission_name) FILTER (WHERE epg.permission_name IS NOT NULL),`,
+    `        ARRAY[]::TEXT[]`,
+    `      ) AS permissions`,
+    `    FROM tenant_targets AS tt`,
+    `    LEFT JOIN ${schemaIdent}."effective_permission_grants" AS epg`,
+    `      ON epg.principal_kind = v_kind`,
+    `     AND epg.principal_issuer = v_issuer`,
+    `     AND epg.principal_subject = v_subject`,
+    `     AND epg.application_id = ${appLit}`,
+    `     AND epg.domain_type = tt.effective_domain_type`,
+    `     AND epg.domain_id = tt.effective_domain_id`,
+    `     AND (p_permissions IS NULL OR pg_catalog.cardinality(p_permissions) = 0 OR epg.permission_name = ANY(p_permissions))`,
+    `    GROUP BY tt.domain_id`,
+    `  )`,
+    `  SELECT COALESCE(pg_catalog.jsonb_object_agg(pt.domain_id, pg_catalog.to_jsonb(pt.permissions)), '{}'::JSONB)`,
+    `  INTO v_results`,
+    `  FROM per_target AS pt;`,
+    `  RETURN pg_catalog.jsonb_build_object('ok', TRUE, 'status', 200, 'domainType', p_domain_type, 'results', v_results, ${catalogMetaPairsSql});`,
+    `END;`,
+    `$fn$;`,
+  ].join("\n");
+
+  const listSubjectsFnStmt = [
+    `CREATE OR REPLACE FUNCTION ${schemaIdent}."supacloud_list_resource_subjects"(`,
+    `  p_domain_type TEXT,`,
+    `  p_domain_id TEXT,`,
+    `  p_permission TEXT DEFAULT NULL`,
+    `)`,
+    `RETURNS JSONB`,
+    `LANGUAGE plpgsql`,
+    `STABLE`,
+    `SECURITY DEFINER`,
+    `SET search_path = ''`,
+    `AS $fn$`,
+    `DECLARE`,
+    `  v_claims JSONB;`,
+    `  v_kind TEXT;`,
+    `  v_issuer TEXT;`,
+    `  v_subject TEXT;`,
+    `  v_actor_id TEXT;`,
+    `  v_actor_tenant TEXT;`,
+    `  v_actor_roles TEXT[] := ARRAY[]::TEXT[];`,
+    `  v_grantable TEXT[] := ${grantableByArraySql};`,
+    `  v_grantable_rels TEXT[] := ARRAY[]::TEXT[];`,
+    `  v_has_rel_authority BOOLEAN := FALSE;`,
+    `  v_eff_domain_type TEXT;`,
+    `  v_eff_domain_id TEXT;`,
+    `  v_is_inherited BOOLEAN := FALSE;`,
+    `  v_owner_id TEXT;`,
+    `  v_owner_rel TEXT;`,
+    `  v_subjects JSONB := '[]'::JSONB;`,
+    `  v_denies JSONB := '[]'::JSONB;`,
+    `BEGIN`,
+    `  v_claims := (SELECT "auth"."jwt"());`,
+    `  IF v_claims IS NULL THEN`,
+    `    RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';`,
+    `  END IF;`,
+    `  v_kind := COALESCE(v_claims -> 'app_metadata' -> 'authorization_context' ->> 'kind', 'user');`,
+    `  v_issuer := v_claims ->> 'iss';`,
+    `  v_subject := CASE WHEN v_kind = 'service' THEN v_claims -> 'app_metadata' -> 'authorization_context' ->> 'subject' ELSE v_claims ->> 'sub' END;`,
+    `  SELECT m."id", m."tenant_id", m."roles"`,
+    `  INTO v_actor_id, v_actor_tenant, v_actor_roles`,
+    `  FROM ${schemaIdent}."supacloud_memberships" AS m`,
+    `  WHERE m."application_id" = ${appLit} AND m."principal_kind" = v_kind AND m."principal_issuer" = v_issuer AND m."principal_subject" = v_subject AND m."principal_active" = TRUE AND m."status" = 'active'`,
+    `  LIMIT 1;`,
+    `  IF v_actor_id IS NULL THEN`,
+    `    RAISE EXCEPTION 'Actor is not authorized to inspect resource subjects' USING ERRCODE = '42501';`,
+    `  END IF;`,
+    `  WITH resolvable_resources AS (`,
+    `    ${resolvableDomainUnionSql}`,
+    `  )`,
+    `  SELECT dr.effective_domain_type, dr.effective_domain_id, dr.is_inherited, dr.owner_membership_id, dr.owner_relation`,
+    `  INTO v_eff_domain_type, v_eff_domain_id, v_is_inherited, v_owner_id, v_owner_rel`,
+    `  FROM resolvable_resources AS dr`,
+    `  WHERE dr.domain_type = p_domain_type AND dr.domain_id = p_domain_id AND dr.tenant_id = v_actor_tenant`,
+    `  LIMIT 1;`,
+    `  IF v_eff_domain_type IS NULL THEN`,
+    `    RAISE EXCEPTION 'Target resource not found in tenant' USING ERRCODE = 'P0002';`,
+    `  END IF;`,
+    `  WITH domain_grantable_relations(domain_type, relation_name) AS (${grantableRelCte.sql})`,
+    `  SELECT COALESCE(pg_catalog.array_agg(DISTINCT dgr.relation_name), ARRAY[]::TEXT[])`,
+    `  INTO v_grantable_rels`,
+    `  FROM domain_grantable_relations AS dgr`,
+    `  WHERE dgr.domain_type = v_eff_domain_type;`,
+    `  IF pg_catalog.cardinality(v_grantable_rels) > 0 THEN`,
+    `    SELECT (`,
+    `      (v_owner_id = v_actor_id AND v_owner_rel = ANY(v_grantable_rels))`,
+    `      OR EXISTS (`,
+    `        SELECT 1 FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
+    `        WHERE g."application_id" = ${appLit} AND g."tenant_id" = v_actor_tenant AND g."domain_type" = v_eff_domain_type AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id) AND g."relation" = ANY(v_grantable_rels) AND g."effect" = 'allow' AND g."revoked_at" IS NULL AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP) AND (g."subject_membership_id" = v_actor_id OR EXISTS (SELECT 1 FROM ${schemaIdent}."supacloud_group_memberships" AS gm WHERE gm."application_id" = ${appLit} AND gm."tenant_id" = v_actor_tenant AND gm."membership_id" = v_actor_id AND gm."status" = 'active' AND g."subject_membership_id" = ('group:' || gm."group_type" || ':' || gm."group_id")))`,
+    `      )`,
+    `    ) INTO v_has_rel_authority;`,
+    `  END IF;`,
+    `  IF NOT (v_actor_roles && v_grantable) AND NOT COALESCE(v_has_rel_authority, FALSE) THEN`,
+    `    RAISE EXCEPTION 'Actor is not authorized to inspect resource subjects' USING ERRCODE = '42501';`,
+    `  END IF;`,
+    `  WITH duty_scope_catalog(role_name, domain_type, permission_name) AS (${dutyScopeCte.sql}),`,
+    `  subject_sources AS (`,
+    `    SELECT v_owner_id AS membership_id, v_owner_rel AS relation_name, 'owner'::TEXT AS grant_source, NULL::TIMESTAMPTZ AS expires_at`,
+    `    WHERE v_owner_id IS NOT NULL`,
+    `    UNION ALL`,
+    `    SELECT g."subject_membership_id" AS membership_id, g."relation" AS relation_name, 'direct_grant'::TEXT AS grant_source, g."expires_at"`,
+    `    FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
+    `    WHERE g."application_id" = ${appLit} AND g."tenant_id" = v_actor_tenant AND g."domain_type" = v_eff_domain_type AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id) AND g."effect" = 'allow' AND g."revoked_at" IS NULL AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP) AND g."subject_membership_id" NOT LIKE 'group:%'`,
+    `    UNION ALL`,
+    `    SELECT gm."membership_id" AS membership_id, g."relation" AS relation_name, g."subject_membership_id" AS grant_source, g."expires_at"`,
+    `    FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
+    `    INNER JOIN ${schemaIdent}."supacloud_group_memberships" AS gm`,
+    `      ON gm."application_id" = ${appLit} AND gm."tenant_id" = g."tenant_id" AND gm."status" = 'active' AND g."subject_membership_id" = ('group:' || gm."group_type" || ':' || gm."group_id")`,
+    `    WHERE g."application_id" = ${appLit} AND g."tenant_id" = v_actor_tenant AND g."domain_type" = v_eff_domain_type AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id) AND g."effect" = 'allow' AND g."revoked_at" IS NULL AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP)`,
+    `    UNION ALL`,
+    `    SELECT m."id" AS membership_id, 'duty_scope'::TEXT AS relation_name, ('role:' || dsc.role_name)::TEXT AS grant_source, NULL::TIMESTAMPTZ AS expires_at`,
+    `    FROM ${schemaIdent}."supacloud_memberships" AS m`,
+    `    INNER JOIN duty_scope_catalog AS dsc ON dsc.domain_type = v_eff_domain_type AND dsc.role_name = ANY(m."roles")`,
+    `    WHERE m."application_id" = ${appLit} AND m."tenant_id" = v_actor_tenant AND m."principal_active" = TRUE AND m."status" = 'active'`,
+    `  ),`,
+    `  effective_by_member AS (`,
+    `    SELECT`,
+    `      m."id" AS membership_id,`,
+    `      m."principal_kind",`,
+    `      m."principal_subject",`,
+    `      m."roles",`,
+    `      COALESCE(pg_catalog.array_agg(DISTINCT epg.permission_name ORDER BY epg.permission_name), ARRAY[]::TEXT[]) AS permissions`,
+    `    FROM ${schemaIdent}."supacloud_memberships" AS m`,
+    `    INNER JOIN ${schemaIdent}."effective_permission_grants" AS epg`,
+    `      ON epg.application_id = ${appLit} AND epg.principal_kind = m."principal_kind" AND epg.principal_issuer = m."principal_issuer" AND epg.principal_subject = m."principal_subject" AND epg.domain_type = v_eff_domain_type AND epg.domain_id = v_eff_domain_id`,
+    `    WHERE m."application_id" = ${appLit} AND m."tenant_id" = v_actor_tenant AND m."principal_active" = TRUE AND m."status" = 'active'`,
+    `      AND (p_permission IS NULL OR pg_catalog.btrim(p_permission) = '' OR epg.permission_name = p_permission)`,
+    `    GROUP BY m."id", m."principal_kind", m."principal_subject", m."roles"`,
+    `  ),`,
+    `  source_agg AS (`,
+    `    SELECT`,
+    `      ss.membership_id,`,
+    `      COALESCE(pg_catalog.array_agg(DISTINCT ss.relation_name ORDER BY ss.relation_name), ARRAY[]::TEXT[]) AS relations,`,
+    `      COALESCE(pg_catalog.array_agg(DISTINCT ss.grant_source ORDER BY ss.grant_source), ARRAY[]::TEXT[]) AS sources,`,
+    `      CASE WHEN pg_catalog.bool_or(ss.expires_at IS NULL) THEN NULL ELSE pg_catalog.max(ss.expires_at) END AS expires_at`,
+    `    FROM subject_sources AS ss`,
+    `    GROUP BY ss.membership_id`,
+    `  )`,
+    `  SELECT COALESCE(`,
+    `    pg_catalog.jsonb_agg(`,
+    `      pg_catalog.jsonb_build_object(`,
+    `        'membershipId', ebm.membership_id,`,
+    `        'principalKind', ebm.principal_kind,`,
+    `        'principalSubject', ebm.principal_subject,`,
+    `        'roles', pg_catalog.to_jsonb(ebm.roles),`,
+    `        'relations', pg_catalog.to_jsonb(COALESCE(sa.relations, ARRAY[]::TEXT[])),`,
+    `        'sources', pg_catalog.to_jsonb(COALESCE(sa.sources, ARRAY[]::TEXT[])),`,
+    `        'permissions', pg_catalog.to_jsonb(ebm.permissions),`,
+    `        'expiresAt', sa.expires_at`,
+    `      ) ORDER BY ebm.membership_id`,
+    `    ),`,
+    `    '[]'::JSONB`,
+    `  )`,
+    `  INTO v_subjects`,
+    `  FROM effective_by_member AS ebm`,
+    `  LEFT JOIN source_agg AS sa ON sa.membership_id = ebm.membership_id;`,
+    `  SELECT COALESCE(`,
+    `    pg_catalog.jsonb_agg(`,
+    `      pg_catalog.jsonb_build_object(`,
+    `        'subjectMembershipId', g."subject_membership_id",`,
+    `        'relation', g."relation",`,
+    `        'permissionOverride', g."permission_override",`,
+    `        'domainId', g."domain_id",`,
+    `        'expiresAt', g."expires_at",`,
+    `        'sourceRef', g."source_ref"`,
+    `      ) ORDER BY g."id"`,
+    `    ),`,
+    `    '[]'::JSONB`,
+    `  )`,
+    `  INTO v_denies`,
+    `  FROM ${schemaIdent}."supacloud_resource_grants" AS g`,
+    `  WHERE g."application_id" = ${appLit} AND g."tenant_id" = v_actor_tenant AND g."domain_type" = v_eff_domain_type AND (g."domain_id" = '*' OR g."domain_id" = v_eff_domain_id) AND g."effect" = 'deny' AND g."revoked_at" IS NULL AND (g."expires_at" IS NULL OR g."expires_at" > CURRENT_TIMESTAMP);`,
+    `  RETURN pg_catalog.jsonb_build_object(`,
+    `    'domainType', p_domain_type,`,
+    `    'domainId', p_domain_id,`,
+    `    'effectiveDomainType', v_eff_domain_type,`,
+    `    'effectiveDomainId', v_eff_domain_id,`,
+    `    'subjects', v_subjects,`,
+    `    'denies', v_denies`,
+    `  );`,
     `END;`,
     `$fn$;`,
   ].join("\n");
@@ -2252,10 +2995,27 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
     `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_request_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;`,
     `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_request_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) FROM anon;`,
     `GRANT EXECUTE ON FUNCTION ${schemaIdent}."supacloud_request_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated;`,
+    `DROP FUNCTION IF EXISTS ${schemaIdent}."supacloud_decide_resource_access"(BIGINT, TEXT, TEXT);`,
     decideAccessFnStmt,
-    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_decide_resource_access"(BIGINT, TEXT, TEXT) FROM PUBLIC;`,
-    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_decide_resource_access"(BIGINT, TEXT, TEXT) FROM anon;`,
-    `GRANT EXECUTE ON FUNCTION ${schemaIdent}."supacloud_decide_resource_access"(BIGINT, TEXT, TEXT) TO authenticated;`,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_decide_resource_access"(BIGINT, TEXT, TEXT, TIMESTAMPTZ) FROM PUBLIC;`,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_decide_resource_access"(BIGINT, TEXT, TEXT, TIMESTAMPTZ) FROM anon;`,
+    `GRANT EXECUTE ON FUNCTION ${schemaIdent}."supacloud_decide_resource_access"(BIGINT, TEXT, TEXT, TIMESTAMPTZ) TO authenticated;`,
+    grantAccessFnStmt,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_grant_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) FROM PUBLIC;`,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_grant_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) FROM anon;`,
+    `GRANT EXECUTE ON FUNCTION ${schemaIdent}."supacloud_grant_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) TO authenticated;`,
+    revokeAccessFnStmt,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_revoke_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;`,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_revoke_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT) FROM anon;`,
+    `GRANT EXECUTE ON FUNCTION ${schemaIdent}."supacloud_revoke_resource_access"(TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated;`,
+    batchCheckFnStmt,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_batch_check_access"(TEXT, TEXT[], TEXT[]) FROM PUBLIC;`,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_batch_check_access"(TEXT, TEXT[], TEXT[]) FROM anon;`,
+    `GRANT EXECUTE ON FUNCTION ${schemaIdent}."supacloud_batch_check_access"(TEXT, TEXT[], TEXT[]) TO authenticated;`,
+    listSubjectsFnStmt,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_list_resource_subjects"(TEXT, TEXT, TEXT) FROM PUBLIC;`,
+    `REVOKE ALL ON FUNCTION ${schemaIdent}."supacloud_list_resource_subjects"(TEXT, TEXT, TEXT) FROM anon;`,
+    `GRANT EXECUTE ON FUNCTION ${schemaIdent}."supacloud_list_resource_subjects"(TEXT, TEXT, TEXT) TO authenticated;`,
   ];
 
   const projectionStatements = [
@@ -2324,7 +3084,7 @@ export function emitRebacModuleSql(spec: RebacModuleSpec): EmittedRebacModule {
       id: `rebac_explain:${schema}.supacloud_explain_access`,
       kind: "rebac",
       targetTable: `${schema}.supacloud_access_requests`,
-      signature: `rebac_explain:v2:${schema}:${applicationId}:${catalogVersion}:${catalogDigest}:${grantableByRoles.join(",")}:${JSON.stringify(domainGrantableRelRows)}`,
+      signature: `rebac_explain:v3:${schema}:${applicationId}:${catalogVersion}:${catalogDigest}:${grantableByRoles.join(",")}:${JSON.stringify(domainGrantableRelRows)}`,
       statements: explainStatements,
       sql: explainSql,
     },

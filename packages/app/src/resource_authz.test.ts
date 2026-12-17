@@ -14,9 +14,14 @@ import {
   Controller,
   Get,
   RequirePermission,
+  createBatchResourcePermissionChecker,
   createCommandAuthzAuthorizer,
   createResourcePermissionGuard,
+  createSqlBatchAuthzPort,
   createSqlExplainAuthzPort,
+  createSqlResourceSubjectsPort,
+  normalizeAuthzExplanation,
+  normalizeAuthzResourceSubjects,
   formatAuthzDenyRemediation,
   getRequiredPermissionMeta,
   mapGovernanceError,
@@ -373,4 +378,126 @@ describe("resource_authz (@supacloud/app + @supauth/authorization-core)", () => 
     const attached = scope["authz"] as AuthzGuardOutcome | undefined;
     expect(attached?.can("case:assign_owner")).toBe(true);
   });
+
+  test("ReBAC v1.2: formats expiredGrantAt & inheritedFrom remediation, executes 1-roundtrip batch checks, and normalizes reverse subject snapshots", async () => {
+    const expiredChildExp = normalizeAuthzExplanation({
+      allowed: false,
+      status: 403,
+      denyReason: "missing_resource_relation",
+      permission: "case:read",
+      domainType: "sample",
+      domainId: "smp_01",
+      resourceExistsInTenant: true,
+      permissions: [],
+      activeRoles: ["lab_operator"],
+      matchedRelations: [],
+      requiredRelations: ["viewer"],
+      requiredRoles: ["lab_operator"],
+      grantableByRoles: ["example_admin"],
+      expiredGrantAt: "2026-12-16T12:00:00Z",
+      inheritedFrom: { domainType: "case", domainId: CASE_ID },
+      requestId: "req-expired-01",
+    });
+    expect(expiredChildExp.expiredGrantAt).toBe("2026-12-16T12:00:00Z");
+    expect(expiredChildExp.inheritedFrom).toEqual({ domainType: "case", domainId: CASE_ID });
+
+    const zhMsg = formatAuthzDenyRemediation(expiredChildExp, {
+      locale: "zh-CN",
+      domainLabels: { sample: "样品", case: "项目" },
+    });
+    expect(zhMsg).toContain("临时访问授权已于 2026-12-16T12:00:00Z 到期");
+    expect(zhMsg).toContain(`权限继承自上级项目：${CASE_ID}`);
+
+    const enMsg = formatAuthzDenyRemediation(expiredChildExp, { locale: "en-US" });
+    expect(enMsg).toContain("expired at 2026-12-16T12:00:00Z");
+    expect(enMsg).toContain(`governed by parent case (${CASE_ID})`);
+
+    // BatchCheck SQL port & checker
+    let batchSqlCalls = 0;
+    const batchPort = createSqlBatchAuthzPort(
+      async <TRow>(sql: string, params?: readonly unknown[]) => {
+        batchSqlCalls += 1;
+        expect(sql).toBe(`SELECT "example_authz"."supacloud_batch_check_access"($1, $2, $3) AS batch`);
+        expect(params).toEqual(["case", ["case_1", "case_2"], ["case:read", "report:write"]]);
+        return {
+          rows: [
+            {
+              batch: {
+                ok: true,
+                status: 200,
+                domainType: "case",
+                results: {
+                  case_1: ["case:read", "report:write"],
+                  case_2: ["case:read"],
+                },
+                permissionCatalogVersion: "example-authz-v1.2",
+              },
+            } as unknown as TRow,
+          ],
+        };
+      },
+      { schema: "example_authz" },
+    );
+    const checkBatch = createBatchResourcePermissionChecker(batchPort);
+    const batchOut = await checkBatch({
+      domainType: "case",
+      domainIds: ["case_1", "case_2"],
+      permissions: ["case:read", "report:write"],
+    });
+    expect(batchSqlCalls).toBe(1);
+    expect(batchOut.can("case_1", "report:write")).toBe(true);
+    expect(batchOut.can("case_2", "report:write")).toBe(false);
+    expect(batchOut.canAll("case_1", ["case:read", "report:write"])).toBe(true);
+    expect(batchOut.canAny("case_2", ["case:read", "report:write"])).toBe(true);
+    expect(batchOut.can("case_other_tenant", "case:read")).toBe(false);
+
+    // Reverse Subject Lookup SQL port
+    const subjectsPort = createSqlResourceSubjectsPort(
+      async <TRow>(sql: string, params?: readonly unknown[]) => {
+        expect(sql).toBe(`SELECT "example_authz"."supacloud_list_resource_subjects"($1, $2, $3) AS snapshot`);
+        expect(params).toEqual(["sample", "smp_01", null]);
+        return {
+          rows: [
+            {
+              snapshot: {
+                domainType: "sample",
+                domainId: "smp_01",
+                effectiveDomainType: "case",
+                effectiveDomainId: CASE_ID,
+                subjects: [
+                  {
+                    membershipId: "m_owner",
+                    principalKind: "user",
+                    principalSubject: "u_owner",
+                    roles: ["lab_operator"],
+                    relations: ["owner"],
+                    sources: ["owner"],
+                    permissions: ["case:read", "report:write"],
+                    expiresAt: null,
+                  },
+                ],
+                denies: [
+                  {
+                    subjectMembershipId: "m_blocked",
+                    relation: "*",
+                    permissionOverride: "report:write",
+                    domainId: CASE_ID,
+                    expiresAt: null,
+                    sourceRef: "direct_grant:Freeze",
+                  },
+                ],
+              },
+            } as unknown as TRow,
+          ],
+        };
+      },
+      { schema: "example_authz" },
+    );
+    const rawSnap = await subjectsPort.listResourceSubjects({ domainType: "sample", domainId: "smp_01" });
+    const snap = normalizeAuthzResourceSubjects(rawSnap);
+    expect(snap.effectiveDomainId).toBe(CASE_ID);
+    expect(snap.subjects[0]?.membershipId).toBe("m_owner");
+    expect(snap.denies[0]?.permissionOverride).toBe("report:write");
+  });
+
 });
