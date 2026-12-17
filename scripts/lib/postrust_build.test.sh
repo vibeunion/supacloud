@@ -57,7 +57,8 @@ src="${work}/postrust-${SUPACLOUD_POSTRUST_UPSTREAM_VERSION#v}"
 patch -p1 --forward --dry-run -d "$src" -i "$patch_file" >/dev/null
 patch -p1 --forward --batch -d "$src" -i "$patch_file" >/dev/null
 grep -Fq 'if v.is_null()' "${src}/crates/postrust-core/src/plan/call_plan.rs"
-grep -Fq 'NULL::' "${src}/crates/postrust-core/src/query/builder.rs"
+grep -Fq 'SqlParam::Null' "${src}/crates/postrust-core/src/query/builder.rs"
+grep -Fq 'push_typed_param(SqlParam::Null' "${src}/crates/postrust-core/src/query/builder.rs"
 grep -Fq "value.replace('+', \" \")" "${src}/crates/postrust-core/src/api_request/query_params.rs"
 grep -Fq 'test_parse_select_decodes_plus_as_space' "${src}/crates/postrust-core/src/api_request/query_params.rs"
 grep -Fq 'sqlx = { version = "0.9.1"' "${src}/Cargo.toml"
@@ -81,6 +82,9 @@ trap 'rm -rf "$work" "$work_temp"' EXIT
 tar -xzf "$archive" -C "$work_temp"
 src_temp="${work_temp}/postrust-${SUPACLOUD_POSTRUST_UPSTREAM_VERSION#v}"
 patch -p1 --forward --batch -d "$src_temp" -i "$temp_patch" >/dev/null
+grep -Fq 'SqlParam::Null' "${src_temp}/crates/postrust-core/src/query/builder.rs"
+grep -Fq 'GRAPHQL_TYPE_PREFIX' "${src_temp}/crates/postrust-graphql/src/types.rs"
+grep -Fq 'The PostgreSQL `{}` type.' "${src_temp}/crates/postrust-graphql/src/handler.rs"
 patch -p1 --forward --batch -d "$src_temp" -i "$sqlx_patch" >/dev/null
 awk '/^name = "sqlx"$/{getline; if ($0 == "version = \"0.9.1\"") found=1} END{exit !found}' "${src_temp}/Cargo.lock"
 

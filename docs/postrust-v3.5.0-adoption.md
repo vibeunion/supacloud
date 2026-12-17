@@ -20,10 +20,12 @@ binary.
 ### Host installer and tenant runtime default
 
 The host installer and tenant runtime default to the published temporary layer
-`v3.5.0+supacloud.1`. It is built from the pinned v3.5.0 source plus
+`v3.5.0+supacloud.1`. It was built from the pinned v3.5.0 source plus an earlier
+revision of
 [`docs/patches/postrust-v3.5.0-temporary-fixes.patch`](./patches/postrust-v3.5.0-temporary-fixes.patch).
-The installer downloads the release asset and verifies the layer SHA-256 and the
-binary SHA-256 before installing `/usr/local/bin/postrust`.
+The current revision of that patch carries the upstream PR follow-ups for
+`v3.5.0+supacloud.2`. The installer downloads the release asset and verifies the
+layer SHA-256 and the binary SHA-256 before installing `/usr/local/bin/postrust`.
 
 | Item | Value |
 | --- | --- |
@@ -33,7 +35,7 @@ binary SHA-256 before installing `/usr/local/bin/postrust`.
 | Layer SHA256 | `6effe24d78562bac5642ac5cbde4bea0c654b3bad2a0e94acbe43d63395583ff` |
 | Layer member | `usr/local/bin/postrust` |
 | Binary SHA256 | `917525d89f2fdd74ab2de9280c7066c07b6fe6216623a04f2e083ad62b144760` |
-| Patch | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` |
+| Patch | `docs/patches/postrust-v3.5.0-temporary-fixes.patch` (current revision targets `v3.5.0+supacloud.2`) |
 | Rebuild | `scripts/build_postrust_temporary_fixes.sh` and `.github/workflows/postrust-temporary-fixes.yml` |
 | Rebuild Rustc | 1.94.1 |
 
@@ -61,7 +63,7 @@ apply the GraphQL type-name patch.
 | Source SHA256 | `0faba77399e71d9ca1861063d7872c970f2a0187165c8ea07e01d7dbb51057b9` |
 | Patch | `docs/patches/postrust-v3.5.0-null-rpc-plus-query.patch` |
 | Patch id | `postrust-v3.5.0-null-rpc-plus-query` |
-| Patch SHA256 | `ccc712814e32b7514e5fe3b31a7017c8bd294c8d7ef376b930712c31df4d6db1` |
+| Patch SHA256 | `d8680932859334a2f05a4e8bcf3f67e850dbb238d58e14f52d24547cb8ada79d` |
 | Rustc | 1.98.1 |
 | Package and features | `postrust-server` with `admin-ui,otel` |
 | Build script | `scripts/build_supacloud_postrust.sh` |
@@ -86,7 +88,10 @@ The source build is the arm64 path. The temporary layer is linux/amd64 only.
 The official v3.5.0 binary still binds a JSON `null` named RPC argument as the
 empty string. PostgreSQL cannot parse `''` as `uuid`, `timestamptz` and similar
 types, so a call PostgREST accepts fails with SQLSTATE 22P02. The patch
-represents the value as `Option<String>` and renders `NULL::<declared type>`.
+represents the value as `Option<String>` and binds it as a typed null parameter
+(`SqlParam::Null` / `$n::<declared type>`), keeping one statement shape for
+prepared statements. A JSON `null` for a `json`/`jsonb` parameter now arrives as
+SQL NULL, matching PostgREST's `json_to_record` behavior.
 
 ### Form-encoded query strings
 
@@ -100,7 +105,10 @@ step, so `select=id%2C+name` fails as a column named `+name`. The patch decodes
 A schema-qualified PostgreSQL type such as `public.example_cases` is not a GraphQL
 name. The patch sanitizes it to `pg_type__public_example_cases`. The `pg_type__`
 prefix is reserved: a table whose generated type name would start with it gets a
-`t_` prefix instead, so the scalar cannot replace a table object type.
+`t_` prefix instead, so the scalar cannot replace a table object type, and a real
+PostgreSQL type that already starts with that prefix is prefixed again. Scalar
+descriptions keep the original PostgreSQL type name (`public.example_cases`) and
+names that would start with `__` are made safe as well.
 
 ### `sqlx` 0.9.1 connection pool and prepared-statement fixes
 
@@ -132,14 +140,19 @@ The upstream proposals are
 
 ## Temporary patched artifact
 
-`v3.5.0+supacloud.1` is built with:
+`v3.5.0+supacloud.1` was built from the earlier revision of the temporary-fixes
+patch. The current `docs/patches/postrust-v3.5.0-temporary-fixes.patch` carries
+the upstream PR follow-ups (typed null parameters, real PostgreSQL type names in
+GraphQL scalar descriptions, and the reserved-prefix edge cases) for the next
+`v3.5.0+supacloud.2` layer:
 
 ```sh
 bash scripts/build_postrust_temporary_fixes.sh
 ```
 
 The script downloads the pinned v3.5.0 source, checks its SHA-256, applies
-`docs/patches/postrust-v3.5.0-temporary-fixes.patch`, builds
+`docs/patches/postrust-v3.5.0-temporary-fixes.patch` and
+`docs/patches/postrust-v3.5.0-sqlx-0.9.1.patch`, builds
 `postrust-server --features admin-ui,otel`, and verifies the binary and
 deterministic layer digests. It requires Rust 1.94.1, `curl`, `patch`, GNU tar,
 and gzip. `.github/workflows/postrust-temporary-fixes.yml` runs the same script
