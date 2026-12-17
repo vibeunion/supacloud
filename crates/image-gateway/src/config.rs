@@ -100,6 +100,7 @@ pub struct ImgproxyConfig {
     pub autoquality_max: f64,
     pub autoquality_allowed_error: f64,
     pub autoquality_ml_fallback: bool,
+    pub autoquality_dssim_max_dimension: u32,
     pub max_chained_pipelines: usize,
     pub video_thumbnail_second: f64,
     pub video_thumbnail_keyframes: bool,
@@ -196,6 +197,7 @@ impl Default for ImgproxyConfig {
             autoquality_max: 80.0,
             autoquality_allowed_error: 0.002,
             autoquality_ml_fallback: false,
+            autoquality_dssim_max_dimension: 1024,
             max_chained_pipelines: 0,
             video_thumbnail_second: 0.0,
             video_thumbnail_keyframes: false,
@@ -680,6 +682,11 @@ impl ImgproxyConfig {
             autoquality_allowed_error: float_env("IMGPROXY_AUTOQUALITY_ALLOWED_ERROR", 0.002)
                 .max(0.0),
             autoquality_ml_fallback: bool_env("IMGPROXY_AUTOQUALITY_ML_FALLBACK", false),
+            autoquality_dssim_max_dimension: int_env(
+                "IMGPROXY_AUTOQUALITY_DSSIM_MAX_DIMENSION",
+                1024,
+            )
+            .clamp(64, 4096) as u32,
             max_chained_pipelines: int_env("IMGPROXY_MAX_CHAINED_PIPELINES", 0).max(0) as usize,
             video_thumbnail_second: float_env("IMGPROXY_VIDEO_THUMBNAIL_SECOND", 0.0).max(0.0),
             video_thumbnail_keyframes: bool_env("IMGPROXY_VIDEO_THUMBNAIL_KEYFRAMES", false),
@@ -815,6 +822,7 @@ mod tests {
         assert!(!default.object_detection_letterbox);
         assert_eq!(default.object_detection_output_schema, "auto");
         assert_eq!(default.classification_output_type, "auto");
+        assert_eq!(default.autoquality_dssim_max_dimension, 1024);
     }
 
     #[test]

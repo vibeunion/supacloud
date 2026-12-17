@@ -20,7 +20,7 @@ SupaCloud 图片服务已经实现 imgproxy 的核心 URL 协议和绝大多数�
 
 - **协议 100%**：URL 形态、签名、鉴权、presets、`expires`/`hashsum`/`raw`/`skip_processing`、错误码。
 - **语义 100%**：核心几何、滤镜、水印、编码/质量、Info 核心字段、PDF 页面渲染；Pro 的链式 pipeline、安全选项开关、允许选项白名单与 ONNX 显式开关均按协议对齐。
-- **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj`、`autoquality` 等保持文档化的近似实现；`thumb_hash` 已切换为标准 ThumbHash。
+- **像素 100%**：只覆盖缩放、裁剪、旋转、格式转换、质量这五类；`fill-down`、`trim`、`gravity:obj` 等保持文档化的近似实现；`thumb_hash` 已切换为标准 ThumbHash，`autoquality:dssim` 已切换为自研多尺度 Lab SSIM/DSSIM 实现（兼容 imgproxy autoquality 参数协议；评分公式、感知权重和质量搜索策略独立实现，不保证与 imgproxy Pro 或 dssim-core 数值及输出质量完全一致）。
 
 明确不做 100% 的项目：云原生源（S3/GCS/Azure/Swift，使用预签名 URL 即可）、内部结果缓存/缓存标签/Prometheus、HDR 10-bit 保留、IPTC/XMP 回写（仅 `/info` 解析提取）、JXL/HEIC 编码。未支持项必须显式返回 `400`/`422`，不得静默忽略。
 
@@ -196,7 +196,7 @@ const signature = createHmac("sha256", key)
 | PDF 输入 | 否 | 是 | 是 | `pdftocairo` 栅格化；`page` 从 0 开始 |
 | 视频输入 | 是 | 是 | 是 | `ffmpeg` 提取首帧封面、`vts` 指定秒数、`vtk` 关键帧、`vtt` 雪碧图与 `vta` WebP/GIF 动图 |
 | `quality` / `format_quality` | 是 | 是 | 是 | `q:0` 回退到 `IMGPROXY_QUALITY`/`format_quality`；显式 `q` 优先生效 |
-| `autoquality` | 是 | 是 | 部分 | 支持 `none`/`size`/`dssim`/`ml`；`dssim` 使用近似误差模型；`ml` 默认显式返回 `422`，仅在设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 时显式回退 `dssim` |
+| `autoquality` | 是 | 是 | 部分 | 支持 `none`/`size`/`dssim`/`ml`；`dssim` 使用自研多尺度 CIE L*a*b* SSIM/DSSIM（`1/SSIM-1`，不引入 AGPL 依赖，采用线性光分数重叠降采样、8×8 裁剪/归一化盒窗口、L/a/b/alpha 权重与二分质量搜索；与 imgproxy Pro/dssim-core 不保证数值等价）。`dssim`/`ml` 仅支持 JPEG/WebP/AVIF，动画多帧、PNG/GIF/BMP/TIFF/ICO 与 `mb` 组合显式返回 `422`；显式 `q`/`fq` 被 aq 覆盖；二分搜索保留精确 `min`/`max` 边界；`ml` 默认显式返回 `422`，仅在设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 时显式回退 `dssim` |
 | `max_bytes` | 是 | 是 | 是 | |
 | `jpeg_options` | 是 | 是 | 是 | 支持 `progressive`（SOF2）、`no_subsample`（4:4:4）、优化 Huffman 表及量化表 |
 | `png_options` | 是 | 是 | 是 | 支持 Adam7 `interlaced` 与量化调色板（含二者组合） |
@@ -310,7 +310,8 @@ ONNX 推理不进入核心默认依赖，也不会仅因为存在模型文件或
 | `IMGPROXY_QUALITY` | `80` | 默认质量 |
 | `IMGPROXY_FORMAT_QUALITY` | 空 | 例如 `jpeg=75,webp=80` |
 | `IMGPROXY_AUTOQUALITY_METHOD` | `none` | `none`/`size`/`dssim`/`ml`（`ml` 需显式 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 才回退 `dssim`） |
-| `IMGPROXY_AUTOQUALITY_TARGET` / `_MIN` / `_MAX` / `_ALLOWED_ERROR` | `0.02` / `70` / `80` / `0.002` | Autoquality 默认参数 |
+| `IMGPROXY_AUTOQUALITY_TARGET` / `_MIN` / `_MAX` / `_ALLOWED_ERROR` | `0.02` / `70` / `80` / `0.002` | Autoquality 默认参数；`dssim`/`ml` 接受 `metric <= target + allowed_error` 的最小整数质量 |
+| `IMGPROXY_AUTOQUALITY_DSSIM_MAX_DIMENSION` | `1024` | DSSIM 比较金字塔最长边上限（64–4096），在进入编码循环前只准备一次原图参考金字塔 |
 | `IMGPROXY_MAX_SRC_RESOLUTION` | `0` | 源最大百万像素，0 表示不限制 |
 | `IMGPROXY_MAX_SRC_FILE_SIZE` | `0` | 源最大字节数 |
 | `IMGPROXY_MAX_RESULT_DIMENSION` | `0` | 结果最大宽高 |
@@ -480,7 +481,7 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
 - S3、GCS、Azure Blob、Swift 原生源适配（仍可通过预签名 URL 访问）。
 - JXL/HEIC 编码输出、数字相机 RAW 输入、内部结果缓存与缓存标签、Prometheus 指标。
 - HDR 10-bit 保留（`preserve_hdr` 已显式拒绝）、IPTC/XMP 元数据回写、CMYK 输出 profile 转换（`cp:cmyk` 显式返回 422）。
-- `autoquality:dssim` 为文档化的近似实现；`thumb_hash` 已使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
+- `autoquality:dssim` 使用自研多尺度 CIE L*a*b* SSIM/DSSIM 实现（公式 `1/SSIM - 1`，基于 Wang et al. 2004 论文的 clean-room 实现，不包含或派生自 AGPL `dssim`/`dssim-core` 代码；与上游实现及 imgproxy Pro 不保证数值等价）；`thumb_hash` 使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
 - ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用；仓库已覆盖小模型 ORT 端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
 
 这些差距不影响最常见的“缩放、裁剪、格式转换、质量、水印、签名、Info、链式 pipeline”工作流。若业务强依赖上述 Pro 能力，建议按路由分流：普通图片和 PDF 单页缩略图走 SupaCloud 图片服务；需要 ONNX 时启用 `supacloud-image-onnx` 并显式配置模型，视频继续走现有媒体路径或 imgproxy Pro。

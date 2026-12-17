@@ -1372,3 +1372,115 @@ async fn imgproxy_quality_zero_dpi_autoquality_watermark_config_and_explicit_gap
         );
     }
 }
+
+#[tokio::test]
+async fn imgproxy_autoquality_dssim_trades_quality_against_real_ssim_metric() {
+    let config = base_config();
+    let width = 40_u32;
+    let height = 40_u32;
+    let mut img = RgbaImage::new(width, height);
+    let mut state = 0x1234_5678_u32;
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let r = (state >> 24) as u8;
+        let g = (state >> 16) as u8;
+        let b = (state >> 8) as u8;
+        // Mix sharp structure with noise so quality changes are measurable.
+        let checker = if ((state & 8) == 0) ^ (((x / 4) + (y / 4)) % 2 == 0) {
+            255
+        } else {
+            0
+        };
+        *px = Rgba([
+            r / 2 + checker / 2,
+            g / 2 + checker / 2,
+            b / 2 + checker / 2,
+            255,
+        ]);
+    }
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&img, width, height, ColorType::Rgba8.into())
+        .expect("encode noisy png");
+    let src = data_source(&png, "image/png", "png");
+
+    let high_req = sign(
+        &config,
+        &format!("/aq:dssim:0.005:10:95:0.005/f:jpeg/{src}"),
+    );
+    let low_req = sign(&config, &format!("/aq:dssim:0.35:10:95:0.02/f:jpeg/{src}"));
+    let (st_high, _, high) = exec(&config, Method::GET, &high_req, HeaderMap::new()).await;
+    let (st_low, _, low) = exec(&config, Method::GET, &low_req, HeaderMap::new()).await;
+    assert_eq!(st_high, StatusCode::OK);
+    assert_eq!(st_low, StatusCode::OK);
+    assert!(
+        high.len() > low.len(),
+        "strict DSSIM target should keep more detail than loose target (high={} low={})",
+        high.len(),
+        low.len()
+    );
+
+    // Minimum quality is respected even when the target is already met.
+    let min_req = sign(&config, &format!("/aq:dssim:5.0:70:80:0.01/f:jpeg/{src}"));
+    let (st_min, _, min_body) = exec(&config, Method::GET, &min_req, HeaderMap::new()).await;
+    assert_eq!(st_min, StatusCode::OK);
+    let plain_req = sign(&config, &format!("/q:70/f:jpeg/{src}"));
+    let (_, _, plain) = exec(&config, Method::GET, &plain_req, HeaderMap::new()).await;
+    assert_eq!(
+        min_body, plain,
+        "min quality should match exact q=70 output"
+    );
+
+    // aq:dssim owns quality selection: explicit q is ignored, and q:max is
+    // respected exactly even when the target is unreachable and max is not
+    // aligned to the legacy five-point stepping.
+    let high_with_q = sign(
+        &config,
+        &format!("/q:10/aq:dssim:0.005:10:95:0.005/f:jpeg/{src}"),
+    );
+    let (st_q, _, with_q) = exec(&config, Method::GET, &high_with_q, HeaderMap::new()).await;
+    assert_eq!(st_q, StatusCode::OK);
+    assert_eq!(with_q, high, "autoquality should override explicit q");
+
+    let unreachable_req = sign(
+        &config,
+        &format!("/aq:dssim:0.0000001:10:73:0/f:jpeg/{src}"),
+    );
+    let (st_unreach, _, unreach) =
+        exec(&config, Method::GET, &unreachable_req, HeaderMap::new()).await;
+    assert_eq!(st_unreach, StatusCode::OK);
+    let q73_req = sign(&config, &format!("/q:73/f:jpeg/{src}"));
+    let (_, _, q73) = exec(&config, Method::GET, &q73_req, HeaderMap::new()).await;
+    assert_eq!(unreach, q73, "unreachable target should return exact q=max");
+
+    // Conflicting or unsupported combinations must fail explicitly rather
+    // than silently ignoring a budget/format/animation option.
+    for path in [
+        format!("/aq:dssim:0.1:10:90:0.01/mb:1000/f:jpeg/{src}"),
+        format!("/aq:dssim:0.1:10:90:0.01/f:png/{src}"),
+        format!("/aq:ml:0.1:10:90:0.01/f:png/{src}"),
+    ] {
+        let req = sign(&config, &path);
+        let (st, _, _) = exec(&config, Method::GET, &req, HeaderMap::new()).await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected 422 for {path}"
+        );
+    }
+
+    let gif_src = data_source(&make_animated_gif_3frames(8, 8), "image/gif", "gif");
+    let animated_req = sign(
+        &config,
+        &format!("/aq:dssim:0.1:10:90:0.01/f:webp/{gif_src}"),
+    );
+    let (st_anim, _, _) = exec(&config, Method::GET, &animated_req, HeaderMap::new()).await;
+    assert_eq!(st_anim, StatusCode::UNPROCESSABLE_ENTITY);
+    let single_req = sign(
+        &config,
+        &format!("/pg:1/aq:dssim:0.1:10:90:0.01/f:webp/{gif_src}"),
+    );
+    let (st_single, _, single) = exec(&config, Method::GET, &single_req, HeaderMap::new()).await;
+    assert_eq!(st_single, StatusCode::OK);
+    assert!(single.starts_with(b"RIFF"));
+}
