@@ -97,7 +97,6 @@ jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
   cd "$source_dir"
   CC=musl-gcc \
   CFLAGS="${CFLAGS:--Os}" \
-  LDFLAGS="${LDFLAGS:--static -s}" \
     ./configure \
       --disable-shared \
       --enable-static \
@@ -107,7 +106,9 @@ jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
       --disable-xzdec \
       --disable-lzmadec \
       --disable-lzmainfo
-  make -j"$jobs"
+  # libtool treats -static as "no shared libtool libraries" and can still
+  # emit a dynamically linked PIE; -all-static forces a fully static link.
+  make -j"$jobs" LDFLAGS="${LDFLAGS:--all-static -s}"
 )
 
 built_helper="$source_dir/src/xz/xz"
