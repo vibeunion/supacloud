@@ -129,7 +129,7 @@ const signature = createHmac("sha256", key)
 | `presets` / `IMGPROXY_ONLY_PRESETS` | 是 | 是 | 是 | 支持 `default` 预设 |
 | `raw` | 是 | 是 | 是 | 流式返回源文件 |
 | `skip_processing` | 是 | 是 | 是 | 按源格式跳过 |
-| `cachebuster` | 是 | 是 | 是 | 参与签名，不做缓存键 |
+| `cachebuster` | 是 | 是 | 是 | 参与签名并进入内部缓存键 |
 | `bypass_cache` / `cache_tags` | 是 | 是 | 是 | 需 `IMGPROXY_ALLOW_BYPASS_CACHE=true` 才允许 `bypass_cache` |
 | `Cache-Control` | 是 | 是 | 是 | `IMGPROXY_CACHE_CONTROL` |
 | 内部结果缓存 | 是 | 是 | 是 | 内存 LRU（默认 64MiB），支持 ETag/`If-None-Match`/Vary |
@@ -496,7 +496,7 @@ Management API 在兼容层与原生 `/v1/storage/:ref/transform/*` 提供了完
 以下能力当前不提供或仅提供近似实现，需要保留 imgproxy Pro 或在外围补齐：
 
 - 数字相机 RAW 输入；`preserve_hdr` 不支持复杂滤镜/裁剪/水印（显式 422）。
-- HDR 10-bit 保留当前支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出（保留 alpha 与元数据），几何/滤镜能力有限（复杂变换显式 422）；`cp:cmyk` 支持 JPEG 输出（GCR 数学分色 + 内嵌内置 `CMYK-to-XYZ.icc`，非完整 ICC CMM 设备链接转换；非 JPEG 显式 422）。
+- HDR 10-bit 保留当前支持 16-bit PNG、AVIF/HEIC HDR 输入与 PNG16/AVIF/HEIC/JXL 输出（保留 alpha；PNG16 完整写回可解析元数据，AVIF/HEIC 写回 EXIF/XMP/IPTC/ICC），几何/滤镜能力有限（复杂变换显式 422）；`cp:cmyk` 支持 JPEG 输出（GCR 数学分色 + 内嵌内置 `CMYK-to-XYZ.icc`，非完整 ICC CMM 设备链接转换；非 JPEG 显式 422）。
 - `autoquality:dssim` 使用自研多尺度 CIE L*a*b* SSIM/DSSIM 实现（公式 `1/SSIM - 1`，基于 Wang et al. 2004 论文的 clean-room 实现，不包含或派生自 AGPL `dssim`/`dssim-core` 代码；与上游实现及 imgproxy Pro 不保证数值等价）；`thumb_hash` 使用标准 ThumbHash；`ml` autoquality 默认显式拒绝，需设置 `IMGPROXY_AUTOQUALITY_ML_FALLBACK=true` 显式回退 `dssim`。
 - ONNX 推理仅支持列出的 YOLO/分类模型家族；其他模型输出布局会显式报错。ONNX 默认关闭，需单独构建并显式启用；仓库已覆盖小模型 ORT 端到端回归，但真实预训练权重验收仍需独立模型包/测试环境。
 

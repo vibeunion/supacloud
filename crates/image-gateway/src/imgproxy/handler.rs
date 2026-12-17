@@ -565,13 +565,18 @@ pub async fn handle_imgproxy_request(
 ) -> Response {
     metrics::request_started();
     let started = Instant::now();
+    let is_head = method == Method::HEAD;
     let response = handle_imgproxy_request_inner(state, method, uri, req_headers).await;
-    let bytes_out = response
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
+    let bytes_out = if is_head {
+        0
+    } else {
+        response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
     metrics::request_finished(response.status().as_u16(), started.elapsed(), bytes_out);
     response
 }

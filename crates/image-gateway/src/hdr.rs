@@ -72,16 +72,16 @@ fn linear_to_srgb16(v: f32) -> u16 {
     (s.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
 
-fn decode_png16(input: &[u8]) -> Result<Option<HdrBuffer>, GatewayError> {
+fn decode_png16(input: &[u8], max_pixels: usize) -> Result<Option<HdrBuffer>, GatewayError> {
     let decoder = png::Decoder::new(Cursor::new(input));
     let mut reader = decoder
         .read_info()
         .map_err(|err| GatewayError::bad_request(format!("Invalid PNG: {err}")))?;
     let header_w = reader.info().width;
     let header_h = reader.info().height;
-    let _ = validate_hdr_dims(header_w, header_h, MAX_HDR_PIXELS)?;
+    let header_pixels = validate_hdr_dims(header_w, header_h, max_pixels)?;
     let buffer_size = reader.output_buffer_size();
-    if buffer_size > MAX_HDR_PIXELS * 8 * 2 {
+    if buffer_size > header_pixels.saturating_mul(8).saturating_mul(2) {
         return Err(GatewayError::unprocessable(
             "16-bit PNG decoded buffer exceeds HDR size limit",
         ));
@@ -159,7 +159,7 @@ fn looks_like_heif(input: &[u8]) -> bool {
 fn decode_hdr_input(input: &[u8], max_pixels: usize) -> Result<HdrBuffer, GatewayError> {
     let is_png = input.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
     if is_png {
-        if let Some(hdr) = decode_png16(input)? {
+        if let Some(hdr) = decode_png16(input, max_pixels)? {
             let pixels = validate_hdr_dims(hdr.width, hdr.height, max_pixels)?;
             if hdr.rgb.len() != pixels * 3 {
                 return Err(GatewayError::bad_request("Truncated HDR RGB buffer"));
@@ -168,36 +168,46 @@ fn decode_hdr_input(input: &[u8], max_pixels: usize) -> Result<HdrBuffer, Gatewa
         }
     }
     if looks_like_heif(input) {
-        if let Ok(hdr) = heifer::decode_hdr(input) {
-            let pixels = validate_hdr_dims(hdr.width, hdr.height, max_pixels)?;
-            if hdr.data.len() != pixels * 3 {
-                return Err(GatewayError::bad_request("Truncated HDR RGB buffer"));
-            }
-            let info = heifer::read_info(input).ok();
-            let bit_depth = info.as_ref().map(|i| i.bit_depth.max(8)).unwrap_or(10);
-            let alpha = if info.as_ref().is_some_and(|i| i.has_alpha) {
-                heifer::decode(input).ok().and_then(|base| {
+        let info = heifer::read_info(input)
+            .map_err(|err| GatewayError::bad_request(format!("Invalid HEIF image: {err}")))?;
+        validate_hdr_dims(info.width, info.height, max_pixels)?;
+        let opts = heifer::Options::new()
+            .with_max_pixels(max_pixels as u64)
+            .with_max_memory_bytes((max_pixels as u64).saturating_mul(24));
+        let hdr = heifer::decode_hdr_with_options(input, &opts, heifer::APPLE_MAX_HEADROOM)
+            .map_err(|err| GatewayError::bad_request(format!("Invalid HDR HEIF image: {err}")))?;
+        let pixels = validate_hdr_dims(hdr.width, hdr.height, max_pixels)?;
+        if hdr.data.len() != pixels * 3 {
+            return Err(GatewayError::bad_request("Truncated HDR RGB buffer"));
+        }
+        let bit_depth = info.bit_depth.max(8);
+        let alpha = if info.has_alpha {
+            heifer::decode_with_options(input, &opts)
+                .ok()
+                .and_then(|base| {
                     (base.data.len() == pixels * 4).then(|| {
+                        let max = u32::from(base.max_value()).max(1);
                         base.data
                             .chunks_exact(4)
-                            .map(|px| px[3])
+                            .map(|px| {
+                                ((u32::from(px[3]) * 65535 + max / 2) / max).min(65535) as u16
+                            })
                             .collect::<Vec<u16>>()
                     })
                 })
-            } else {
-                None
-            };
-            return Ok(HdrBuffer {
-                width: hdr.width,
-                height: hdr.height,
-                bit_depth,
-                headroom: hdr.headroom.max(1.0),
-                rgb: hdr.data,
-                alpha,
-            });
-        }
+        } else {
+            None
+        };
+        return Ok(HdrBuffer {
+            width: hdr.width,
+            height: hdr.height,
+            bit_depth,
+            headroom: hdr.headroom.max(1.0),
+            rgb: hdr.data,
+            alpha,
+        });
     }
-    let decoded = decode_image(input, None, 0)?;
+    let decoded = decode_image(input, None, max_pixels as u64)?;
     let pixel_count = validate_hdr_dims(decoded.width, decoded.height, max_pixels)?;
     let mut rgb = Vec::with_capacity(pixel_count * 3);
     let mut alpha = Vec::with_capacity(pixel_count);
@@ -391,9 +401,14 @@ fn crop_alpha(
 }
 
 fn resize_hdr(mut buf: HdrBuffer, options: &TransformOptions) -> Result<HdrBuffer, GatewayError> {
+    let max_pixels = options
+        .max_source_pixels
+        .map(|v| (v as usize).min(MAX_HDR_PIXELS))
+        .unwrap_or(MAX_HDR_PIXELS);
     let Some((tw, th, fill)) = target_dimensions(buf.width, buf.height, options) else {
         return Ok(buf);
     };
+    validate_hdr_dims(tw, th, max_pixels)?;
     if options
         .max_result_dimension
         .is_some_and(|max| tw > max || th > max)
@@ -406,10 +421,10 @@ fn resize_hdr(mut buf: HdrBuffer, options: &TransformOptions) -> Result<HdrBuffe
     let sh = buf.height as usize;
     let (rw, rh) = if fill {
         let scale = (tw as f64 / sw as f64).max(th as f64 / sh as f64);
-        (
-            ((sw as f64 * scale).round() as usize).max(tw as usize),
-            ((sh as f64 * scale).round() as usize).max(th as usize),
-        )
+        let rw = (sw as f64 * scale).round() as u32;
+        let rh = (sh as f64 * scale).round() as u32;
+        validate_hdr_dims(rw.max(tw), rh.max(th), max_pixels)?;
+        (rw.max(tw) as usize, rh.max(th) as usize)
     } else {
         (tw as usize, th as usize)
     };
@@ -503,6 +518,20 @@ fn encode_heif_hdr(
     );
     let bit_depth = if buf.bit_depth > 8 { 10 } else { 8 };
     let base = hdr.to_srgb(bit_depth);
+    let base = if let Some(alpha) = buf
+        .alpha
+        .as_ref()
+        .filter(|a| a.len() == (buf.width as usize).saturating_mul(buf.height as usize))
+    {
+        let max = u32::from(base.max_value()).max(1);
+        let mut data = base.data.clone();
+        for (px, &a) in data.chunks_exact_mut(4).zip(alpha.iter()) {
+            px[3] = ((u32::from(a) * max + 32767) / 65535).min(max) as u16;
+        }
+        heifer::Image::new(base.width, base.height, base.bit_depth, true, data)
+    } else {
+        base
+    };
     let mut opts = heifer::EncodeOptions::new().with_quality(quality);
     match format {
         TargetFormat::Avif => opts = opts.with_codec(heifer::EncodeCodec::Av1),

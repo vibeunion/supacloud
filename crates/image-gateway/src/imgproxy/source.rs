@@ -697,7 +697,7 @@ fn parse_s3_source(url_str: &str) -> Result<(String, String), GatewayError> {
         .split_once('/')
         .filter(|(bucket, key)| !bucket.is_empty() && !key.is_empty())
         .ok_or_else(|| GatewayError::bad_request("s3:// source requires bucket and key"))?;
-    if bucket.contains('?') || bucket.contains('#') {
+    if bucket.contains('?') || bucket.contains('#') || bucket == "." || bucket == ".." {
         return Err(GatewayError::bad_request("Invalid S3 bucket name"));
     }
     let decoded_key = percent_decode_str(key)
@@ -920,6 +920,9 @@ fn parse_object_source(url_str: &str, schemes: &[&str]) -> Result<(String, Strin
         .split_once('/')
         .filter(|(bucket, key)| !bucket.is_empty() && !key.is_empty())
         .ok_or_else(|| GatewayError::bad_request("Object source requires bucket and key"))?;
+    if bucket == "." || bucket == ".." || bucket.contains('?') || bucket.contains('#') {
+        return Err(GatewayError::bad_request("Invalid object container name"));
+    }
     let decoded_key = percent_decode_str(key)
         .decode_utf8()
         .map_err(|_| GatewayError::bad_request("Invalid UTF-8 in object key"))?;
@@ -1141,7 +1144,7 @@ async fn fetch_azure_source(
         let date = rfc1123_now();
         let version = "2021-12-02";
         let canonical_headers = format!("x-ms-date:{date}\nx-ms-version:{version}\n");
-        let canonical_resource = format!("/{}/{}/{}", config.azure_account.trim(), container, key);
+        let canonical_resource = format!("/{}{}", config.azure_account.trim(), canonical_path);
         let string_to_sign =
             format!("GET\n\n\n\n\n\n\n\n\n\n\n\n{canonical_headers}{canonical_resource}");
         let key_bytes = base64::engine::general_purpose::STANDARD
@@ -1156,7 +1159,6 @@ async fn fetch_azure_source(
                 "authorization",
                 format!("SharedKey {}:{signature}", config.azure_account.trim()),
             );
-        let _ = canonical_path;
     }
     let response = request.send().await.map_err(|err| {
         let msg = err.to_string();

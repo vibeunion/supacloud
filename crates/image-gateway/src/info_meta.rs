@@ -603,16 +603,23 @@ pub(crate) fn extract_tiff_iptc_iim(input: &[u8]) -> Option<Vec<u8>> {
         let tag = read_u16(&input[entry..entry + 2]);
         let ftype = read_u16(&input[entry + 2..entry + 4]);
         let vcount = read_u32(&input[entry + 4..entry + 8]) as usize;
-        if tag == 0x83BB && vcount > 4 {
+        if tag == 0x83BB && vcount > 0 {
             let elem_bytes = match ftype {
                 1 | 2 | 7 => 1usize,
                 4 => 4usize,
                 _ => 1usize,
             };
             let total_bytes = vcount.saturating_mul(elem_bytes);
-            let off = read_u32(&input[entry + 8..entry + 12]) as usize;
-            if off.saturating_add(total_bytes) <= input.len() {
-                return Some(input[off..off + total_bytes].to_vec());
+            if total_bytes <= 4 {
+                let start = entry + 8;
+                if start + total_bytes <= input.len() {
+                    return Some(input[start..start + total_bytes].to_vec());
+                }
+            } else {
+                let off = read_u32(&input[entry + 8..entry + 12]) as usize;
+                if off.saturating_add(total_bytes) <= input.len() {
+                    return Some(input[off..off + total_bytes].to_vec());
+                }
             }
         }
     }
