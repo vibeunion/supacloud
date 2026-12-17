@@ -303,7 +303,7 @@ function resolveCaddyTlsIssuer(explicitIssuer: string, listenAddress: string): C
 function parseConfiguredByteSetting(raw: string | undefined): number | null {
   if (!raw || !raw.trim()) return null;
   const match = raw.trim().match(/^(\d+(?:\.\d+)?)\s*(b|bytes?|kb|kib|mb|mib|gb|gib|tb|tib)?$/i);
-  if (!match) return null;
+  if (!match || !match[1]) return null;
   const amount = Number.parseFloat(match[1]);
   if (!Number.isFinite(amount) || amount <= 0) return null;
   const unit = (match[2] || "bytes").toLowerCase();

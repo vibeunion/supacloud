@@ -1,13 +1,12 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findProjectConfigFile, parseJsonc } from "../jsonc";
-import { parseDotEnv } from "../local-vars";
+import { parseStorageByteSize } from "../storage-byte-size";
 import { validScheduledFunctionCron } from "./schedule-cron";
 import {
     reconcileMigrationDirectoryWithRemote,
     type MigrationLedgerReconciliation,
 } from "./database-tools";
-import { parseStorageByteSize } from "./storage-tools";
 import type { HttpTransport } from "../transports/http";
 
 export type PreflightSeverity = "blocker" | "warning";
@@ -1728,8 +1727,14 @@ export async function runHostedCompatPreflight(options: {
         for (const envRel of envCandidateFiles) {
             const rawEnv = await safeReadText(join(projectDir, envRel));
             if (!rawEnv) continue;
-            for (const [k, v] of Object.entries(parseDotEnv(rawEnv))) {
-                if (v.trim()) availablePublicEnv.add(k);
+            for (const rawLine of rawEnv.split(/\r?\n/)) {
+                const trimmedLine = rawLine.trim();
+                if (!trimmedLine || trimmedLine.startsWith("#")) continue;
+                const normalizedLine = trimmedLine.startsWith("export ") ? trimmedLine.slice(7).trim() : trimmedLine;
+                const envMatch = normalizedLine.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+                if (!envMatch || !envMatch[1] || envMatch[2] === undefined) continue;
+                const rawVal = envMatch[2].trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+                if (rawVal) availablePublicEnv.add(envMatch[1]);
             }
         }
         const referencedVars = [...referencedPublicEnvByVar.keys()].sort();
@@ -1748,10 +1753,12 @@ export async function runHostedCompatPreflight(options: {
         }
         const unsetPublicVars = referencedVars.filter((name) => !availablePublicEnv.has(name));
         if (unsetPublicVars.length > 0) {
+            const firstUnset = unsetPublicVars[0];
+            const unsetFile = firstUnset ? referencedPublicEnvByVar.get(firstUnset) : undefined;
             findings.push({
                 severity: "warning",
                 code: "frontend_public_env_unset",
-                file: referencedPublicEnvByVar.get(unsetPublicVars[0]!),
+                ...(unsetFile !== undefined ? { file: unsetFile } : {}),
                 message: `Frontend code references public build variable(s) not set in .env*, process.env, or supacloud.json vars: ${unsetPublicVars.join(", ")}.`,
                 hint: "Set required frontend feature flags in supacloud.json (vars / context.environments.<env>.public), .env.production, or CI build environment before shipping.",
             });
