@@ -1152,6 +1152,11 @@ describe.skipIf(process.platform !== "linux")("FrontendReleaseService", () => {
       sha256: thirdManifest[0]!.sha256,
       size: thirdBytes.byteLength,
     }]);
+    // 历史损坏仍必须由需要完整校验的读取和 GC 路径 fail closed。
+    await expect(prepared.service.listReleases(PROJECT_REF, DEPLOYMENT_ID))
+      .rejects.toMatchObject({ code: "FRONTEND_RELEASE_STORAGE_INVALID", statusCode: 500 });
+    await expect(prepared.service.gcUnreferencedBlobs(PROJECT_REF, DEPLOYMENT_ID))
+      .rejects.toMatchObject({ code: "FRONTEND_RELEASE_STORAGE_INVALID", statusCode: 500 });
 
     const activeBuildFile = join(
       prepared.root,
