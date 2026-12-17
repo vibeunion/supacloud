@@ -114,7 +114,7 @@ Web Console 登录后进入 **平台管理 → 离线包与组件 (`/platform/pa
 
 ## 6. 官方完整包发布与下载
 
-每次 Management API 发版都会自动触发 `.github/workflows/offline-bundle-release.yml` 构建带签名的核心全量离线包，并发布 `offline-v<management-api-version>` 的 GitHub Release（例如 `offline-v0.161.0`）。每个 Release 包含双架构完整包、校验文件与信任公钥：
+离线包版本跟随 Management API 控制面版本线（`offline-v<management-api-version>`，例如 `offline-v0.161.0`），但官方完整包采用**按平台版本刻意发布**策略，不在每次软件包发版时自动重建。待所选 Management API 版本通过验收后，再通过 `.github/workflows/offline-bundle-release.yml`（`workflow_dispatch` 或 `offline-v*` Tag）构建并发布。每个 Release 包含双架构完整包、校验文件与信任公钥：
 
 - `supacloud-offline-v<version>-linux-amd64.run` 与 `supacloud-offline-v<version>-linux-arm64.run`
 - 对应的 `*.run.sha256` 校验文件与 `*.run.json` 构建元数据（含内嵌 `unxz` 的 SHA-256）
@@ -143,11 +143,11 @@ sha256sum -c "supacloud-offline-v${VERSION}-linux-amd64.tar.xz.sha256"
 
 `.run` 安装包仅依赖 POSIX `sh`、`tail`、`head`、`chmod`、`sha256sum`/`shasum` 与 `tar`；只解压不安装可运行 `./supacloud-offline-v${VERSION}-linux-amd64.run --extract-only <目录>`（省略目录默认解压到当前目录下的包名目录）。`.tar.xz` 归档仍保留给 `tar -xJf` 或 `supacloudctl` 使用，若宿主机缺少 `xz` 命令请优先使用 `.run`。
 
-`.run` 文件由脚本（stub + 内嵌 `unxz`）与 `.tar.xz` 载荷拼接而成，其 SHA-256 校验文件与元数据由构建脚本生成，并纳入 SLSA 构建溯源证明。离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 与 `supacloudctl` 内置的默认信任公钥与此发布密钥一致，因此命令行安装/升级及通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。维护者也可通过 `workflow_dispatch` 传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 手工构建并发布定制的 core、addon 或 patch 包。
+`.run` 文件由脚本（stub + 内嵌 `unxz`）与 `.tar.xz` 载荷拼接而成，其 SHA-256 校验文件与元数据由构建脚本生成，并纳入 SLSA 构建溯源证明。离线包签名使用仓库 Secret `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`；`install.sh` 与 `supacloudctl` 强制校验 manifest 的 Ed25519 签名与 `SHA256SUMS`，校验失败立即终止。`@supacloud/delivery/offline-bundle` 与 `supacloudctl` 内置的默认信任公钥与此发布密钥一致，因此命令行安装/升级及通过 Web Console 上传官方离线包无需额外配置公钥。私钥只保存在 GitHub Repository Secrets，禁止写入仓库。`workflow_dispatch` 是发布平台正式完整包以及定制 core、addon 或 patch 包的常规入口，传入 `bundle_kind`、`release_version` 和 `upload_release_tag` 即可。
 
 ## 7. GitHub Actions CI 三级构建策略 (`.github/workflows/offline-bundle-release.yml`)
 
 1. **PR 门禁级 (`pull_request`)**：不打数 GB 重包，35 秒内完成契约测试、Ed25519 验签测试、`supacloudctl.sh` 语法与双数据库模式校验及使用临时测试密钥的 `--synthetic-smoke` 双架构打包冒烟；正式发布禁止 `--synthetic-smoke`。
-2. **正式发版级（Management API 发版自动触发、`offline-v*` Tag 或 `release`）**：使用 GitHub 原生双架构 Runner（`ubuntu-24.04` 构建 `linux-amd64`，`ubuntu-24.04-arm` 原生构建 `linux-arm64`，零 QEMU 模拟开销），完整构建全部声明核心组件并拒绝缺失产物；强制注入 `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`（从私钥推导并校验公钥，不再自动生成临时密钥），完成 Ed25519 离线签名、SLSA 构建溯源证明（Sigstore Attestation），并自动挂载到 GitHub Release。
+2. **正式发版级（按平台版本刻意发布：`offline-v*` Tag、`release` 或 `workflow_dispatch`）**：使用 GitHub 原生双架构 Runner（`ubuntu-24.04` 构建 `linux-amd64`，`ubuntu-24.04-arm` 原生构建 `linux-arm64`，零 QEMU 模拟开销），完整构建全部声明核心组件并拒绝缺失产物；强制注入 `SUPACLOUD_OFFLINE_SIGNING_PRIVATE_KEY_PEM`（从私钥推导并校验公钥，不再自动生成临时密钥），完成 Ed25519 离线签名、SLSA 构建溯源证明（Sigstore Attestation），并自动挂载到 GitHub Release。
 3. **按需定制级 (`workflow_dispatch`)**：支持随时手动指定 `core`、`addon` 或 `patch` 构建政企 POC 定制包或几十 MB 的单组件紧急热补丁包；未提供真实组件产物时 fail closed，不再生成桩文件。
 4. **ARM64 64KB Page 说明**：未显式传入 `--arm64-64k-page-verified` 的构建默认将 `supports_arm64_64k_page` 标为 `false`，64KB 内核页宿主预检会阻断该包；仅在对真实 64KB 环境完成二进制验证后才可开启该标记。
