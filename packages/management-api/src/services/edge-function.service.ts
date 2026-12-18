@@ -1657,6 +1657,17 @@ async function migrateProjectImmutableVersions(ref: string): Promise<number> {
   return migrated;
 }
 
+async function ensureLegacyZeroRuntimeEntry(
+  versionDir: string,
+  runtimeCode: string,
+): Promise<void> {
+  const sourceDir = path.join(versionDir, "src");
+  await fs.mkdir(sourceDir, { recursive: true, mode: 0o755 });
+  const runtimeEntry = path.join(sourceDir, BUNDLED_SOURCE_RUNTIME_ENTRY);
+  await Bun.write(runtimeEntry, runtimeCode);
+  await fs.chmod(runtimeEntry, 0o444);
+}
+
 async function snapshotFrozenLegacyVersion(
   snapshot: LegacyVersionSnapshotRequest,
 ): Promise<EdgeFunctionConfig> {
@@ -1679,6 +1690,7 @@ async function snapshotFrozenLegacyVersion(
       snapshot.version,
       stageDir,
     );
+    await ensureLegacyZeroRuntimeEntry(stageDir, runtimeCode);
     await writeFunctionVersionMetadata(
       stageDir,
       functionVersionMetadata(snapshot.version, snapshotConfig, artifact.artifactSha256),
@@ -1734,6 +1746,7 @@ async function completeFrozenLegacyVersionSnapshot(
       snapshot.version,
       versionDir,
     );
+    await ensureLegacyZeroRuntimeEntry(versionDir, runtimeCode);
     await replaceFunctionVersionMetadata(
       versionDir,
       functionVersionMetadata(snapshot.version, snapshotConfig, artifact.artifactSha256),
@@ -1791,12 +1804,31 @@ async function ensureLegacyVersionZeroSnapshot(
     );
   }
   try {
-    await assertHostRuntimeCompatSupported(versionZeroConfig);
+    const snapshotCompatInput = {
+      ...(versionZeroConfig.compat_epoch === undefined
+        ? {}
+        : { compat_epoch: versionZeroConfig.compat_epoch }),
+      ...(versionZeroConfig.compat_flags === undefined
+        ? {}
+        : { compat_flags: versionZeroConfig.compat_flags }),
+    };
+    if (versionZeroConfig.compat_epoch !== undefined
+      || versionZeroConfig.compat_flags !== undefined) {
+      await assertHostRuntimeCompatSupported(versionZeroConfig);
+    } else {
+      // Unannotated legacy Functions do not require host compatibility
+      // advertisement, but if the upgraded host advertises a window that has
+      // already retired epoch 1, keep the snapshot on disk without attempting
+      // to activate it before the replacement.
+      const hostWindow = await readRuntimeHostCompatWindow();
+      if (hostWindow) resolveEdgeRuntimeCompat(snapshotCompatInput, hostWindow);
+    }
   } catch (error: unknown) {
-    if (error instanceof ServiceUnavailableError) {
-      // The legacy epoch is retired (or host compatibility is unavailable): keep the
-      // immutable version 0 snapshot on disk without fencing the Function onto an
-      // epoch the current host would reject before the replacement activates.
+    if (error instanceof ServiceUnavailableError || error instanceof EdgeRuntimeCompatError) {
+      // The legacy epoch is retired (or explicit compatibility is unavailable):
+      // keep the immutable version 0 snapshot on disk without fencing the
+      // Function onto an epoch the current host would reject before the
+      // replacement activates.
       return { ...snapshot.currentState, config: versionZeroConfig };
     }
     throw error;

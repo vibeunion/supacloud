@@ -58,7 +58,14 @@ describe("active function version validation", () => {
       activeVersion: "12",
       responseVersion: "12",
     });
+    expect(resolveFunctionVersionBinding("0", "0")).toEqual({
+      activeVersion: "0",
+      responseVersion: null,
+    });
     expect(() => resolveFunctionVersionBinding("0", "12")).toThrow(
+      "Function version must be a canonical positive safe integer",
+    );
+    expect(() => resolveFunctionVersionBinding("0", null)).toThrow(
       "Function version must be a canonical positive safe integer",
     );
     expect(() => resolveFunctionVersionBinding(undefined, "01")).toThrow(

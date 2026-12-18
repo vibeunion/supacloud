@@ -35,7 +35,7 @@ Unlike perpetual emulation of unbounded historical epochs, every `@supacloud/edg
 - `EDGE_RUNTIME_MAX_COMPAT_EPOCH` (default: `2`)
 - `EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH` (default: `2`)
 
-The advertised maximum cannot exceed the binary's `CURRENT_EDGE_RUNTIME_COMPAT_EPOCH`; a host that configures a future maximum fails startup validation instead of claiming semantics it does not implement. Management activation preflight fails closed with HTTP `503` when the Edge Runtime does not expose a valid `/internal/runtime-compat` descriptor (for example during an old-runtime rolling upgrade), so compatibility-annotated artifacts can never be activated behind an endpoint that ignores them.
+The advertised maximum cannot exceed the binary's `CURRENT_EDGE_RUNTIME_COMPAT_EPOCH`; a host that configures a future maximum fails startup validation instead of claiming semantics it does not implement. Management activation preflight fails closed with HTTP `503` when the Edge Runtime does not expose a valid `/internal/runtime-compat` descriptor for compatibility-annotated Functions (for example during an old-runtime rolling upgrade), so compatibility-annotated artifacts can never be activated behind an endpoint that ignores them; unannotated legacy Functions keep their pre-existing deployment path.
 
 Admission rules enforced identically in `@supacloud/management-api` (`commitFunctionActivation`, `prepareProjectReleaseMembers`) and `@supacloud/edge-runtime` (`beginFunctionActivation`, `preheat`, `dispatch`):
 

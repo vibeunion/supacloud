@@ -333,7 +333,7 @@ describe("edgeFunctionService runtime compatibility epochs and flags", () => {
     expect(deployed.success).toBe(true);
     expect(deployed.config?.compat_epoch).toBeUndefined();
     expect(deployed.config?.compat_flags).toBeUndefined();
-    expect(runtime.calls).toContain("/internal/runtime-compat");
+    expect(runtime.calls).not.toContain("/internal/runtime-compat");
     const persisted = await edgeFunctionService.getConfig(ref, slug);
     expect(persisted.compat_epoch).toBeUndefined();
     expect(persisted.compat_flags).toBeUndefined();
@@ -435,9 +435,9 @@ describe("edgeFunctionService runtime compatibility epochs and flags", () => {
     runtime.compatUnavailable = true;
     const deployed = await deployConditional(runtime, {
       ref: "proj_runtime_compat_missing_descriptor",
-      slug: "legacy-fn",
+      slug: "compat-fn",
       code: "export default { fetch: () => new Response('ok') };",
-      config: { verify_jwt: true },
+      config: { verify_jwt: true, compat_epoch: 2 },
     });
     expect(deployed.success).toBe(false);
     expect(deployed.error_status).toBe(503);

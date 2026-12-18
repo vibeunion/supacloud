@@ -29,9 +29,15 @@ export function resolveFunctionVersionBinding(
   requestedVersion: string | null | undefined,
   configuredVersion: string | null,
 ): { activeVersion: string | null; responseVersion: string | null } {
-  assertCanonicalPositiveFunctionVersion(requestedVersion);
+  const requestedIsLegacyZero = requestedVersion === "0";
+  if (!requestedIsLegacyZero) {
+    assertCanonicalPositiveFunctionVersion(requestedVersion);
+  }
   if (configuredVersion !== null) {
     assertCanonicalConfiguredFunctionVersion(configuredVersion);
+  }
+  if (requestedIsLegacyZero && configuredVersion !== "0") {
+    throw new Error("Function version must be a canonical positive safe integer");
   }
   const activeVersion = requestedVersion ?? configuredVersion;
   if (activeVersion === "0") return { activeVersion, responseVersion: null };

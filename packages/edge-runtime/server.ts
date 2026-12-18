@@ -614,8 +614,6 @@ async function resolvedFunctionPath(
       throw new Error("Runtime environment changed before artifact resolution");
     }
   }
-  const compat = extractFunctionCompatConfig(resolvedConfig);
-  const resolvedCompat = resolveEdgeRuntimeCompat(compat, HOST_RUNTIME_COMPAT_WINDOW);
   const versionBindingResolver = request.versionBindingResolver ?? resolveFunctionVersionBinding;
   const { activeVersion, responseVersion } = versionBindingResolver(
     request.requestedVersion,
@@ -653,6 +651,8 @@ async function resolvedFunctionPath(
     if (authoritative && artifact.sha256 !== resolvedConfig.artifactSha256) {
       throw new Error("Function artifact SHA-256 does not match activation authority");
     }
+    const compat = extractFunctionCompatConfig(resolvedConfig);
+    const resolvedCompat = resolveEdgeRuntimeCompat(compat, HOST_RUNTIME_COMPAT_WINDOW);
     return {
       functionPath: candidate,
       projectRoot,
