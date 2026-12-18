@@ -60,9 +60,9 @@ export function preparePostrustLauncherActivation(request: {
   return prepareEmbeddedPrivilegedHelperActivation({
     helper: POSTRUST_LAUNCHER,
     staged: request.staged,
-    targetPath: request.targetPath,
-    runId: request.runId,
-    owner: request.owner,
+    ...(request.targetPath === undefined ? {} : { targetPath: request.targetPath }),
+    ...(request.runId === undefined ? {} : { runId: request.runId }),
+    ...(request.owner === undefined ? {} : { owner: request.owner }),
     expectedPrevious: request.expectedPrevious,
   });
 }

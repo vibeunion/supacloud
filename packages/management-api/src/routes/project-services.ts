@@ -274,6 +274,24 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
     },
   )
 
+  // GoTrue runtime status (effective authority runtime status and mode)
+  .get(
+    "/:ref/services/gotrue/status",
+    {
+      params: t.Object({ ref: t.String() }),
+      detail: { tags: ["projects"], summary: "Get GoTrue runtime status" },
+    },
+    async ({ params, request }) => {
+      const authError = await requireProjectOrAdminAuth(request, params.ref);
+      if (authError) return status(authError.status, authError.body);
+      const project = await projectService.getProject(params.ref);
+      if (!project) {
+        return status(404, { message: "Project not found" });
+      }
+      return tenantRuntimeService.statusGotrue(params.ref);
+    },
+  )
+
   // Protected proxy for the tenant-local Postrust admin listener. It is never
   // rendered into a public Caddy route.
   .get(
@@ -521,6 +539,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
         authRuntime.mode === "owner"
         && auth.role !== "admin"
         && (service === "gotrue" || service === "auth")
+        && action !== "status"
       ) {
         return status(403, {
           message: "Admin privileges required to control the SupAuth owner runtime",
@@ -559,7 +578,7 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
         return status(403, { message: "Admin privileges required for shared services", code: "403" });
       }
 
-      if (service === "gotrue" || service === "auth") {
+      if ((service === "gotrue" || service === "auth") && action !== "status") {
         const managedError = getAuthRuntimeManagedError(ref, "service_control");
         if (managedError) return status(409, managedError);
       }
@@ -617,6 +636,40 @@ export const projectServiceRoutes = new Elysia({ prefix: "/v1/projects" })
           set.status = 500;
           return {
             message: `Failed to ${action} data plane: ${err instanceof Error ? err.message : String(err)}`,
+            code: "500",
+          };
+        }
+      }
+
+      if (service === "gotrue" || service === "auth") {
+        if (action === "pause" || action === "resume") {
+          set.status = 400;
+          return {
+            message: `Action ${action} is not supported for ${service}`,
+            code: "400",
+          };
+        }
+        try {
+          const runtime =
+            action === "stop"
+              ? await tenantRuntimeService.pauseGotrue(ref)
+              : action === "start"
+                ? await tenantRuntimeService.resumeGotrue(ref)
+                : action === "restart"
+                  ? await tenantRuntimeService.restartGotrue(ref)
+                  : await tenantRuntimeService.statusGotrue(ref);
+
+          return {
+            service,
+            action,
+            success: action === "status" || runtime.actual !== "error",
+            runtime,
+            message: `GoTrue ${action} ${runtime.actual === "error" && action !== "status" ? "failed" : "succeeded"}`,
+          };
+        } catch (err: unknown) {
+          set.status = 500;
+          return {
+            message: `Failed to ${action} GoTrue: ${err instanceof Error ? err.message : String(err)}`,
             code: "500",
           };
         }

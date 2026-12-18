@@ -40,13 +40,17 @@ import {
 } from "./project-bootstrap";
 
 const PROJECT_SERVICE_NAMES = [
-    "postrust", "gotrue", "storage", "postgresql", "realtime", "gateway",
+    "postrust", "gotrue", "dataplane", "storage", "postgresql", "realtime", "gateway",
 ] as const;
 const PROJECT_SERVICE_CONTROL_ACTIONS = [
     "start", "stop", "restart", "pause", "resume", "status",
 ] as const;
-const STUDIO_PROJECT_SERVICE_NAMES = [
+const BASE_STUDIO_PROJECT_SERVICE_NAMES = [
     "db", "rest", "auth", "realtime", "storage",
+] as const;
+const STUDIO_PROJECT_SERVICE_NAMES = [
+    ...BASE_STUDIO_PROJECT_SERVICE_NAMES,
+    "dataplane",
 ] as const;
 const STUDIO_PROJECT_SERVICE_STATUSES = [
     "ACTIVE_HEALTHY", "COMING_UP", "UNHEALTHY",
@@ -79,7 +83,8 @@ const SUPPORTED_PROJECT_SERVICE_ACTIONS: Record<
     readonly ProjectServiceControlAction[]
 > = {
     postrust: ["start", "stop", "restart", "pause", "resume", "status"],
-    gotrue: ["start", "stop", "restart"],
+    gotrue: ["start", "stop", "restart", "status"],
+    dataplane: ["start", "stop", "restart", "pause", "status"],
     storage: ["start", "stop", "restart"],
     postgresql: ["start", "stop", "restart"],
     realtime: ["start", "stop", "restart"],
@@ -372,7 +377,9 @@ function hasValidStudioServiceHealth(
     status: unknown,
     healthy: unknown,
 ): status is StudioProjectServiceStatus {
-    if (status === "INACTIVE") return serviceId === "auth" && healthy === false;
+    if (status === "INACTIVE") {
+        return (serviceId === "auth" || serviceId === "dataplane") && healthy === false;
+    }
     const knownStatus = STUDIO_PROJECT_SERVICE_STATUSES.some((allowedStatus) => status === allowedStatus);
     return knownStatus && healthy === (status === "ACTIVE_HEALTHY");
 }
@@ -412,14 +419,22 @@ function projectServicesResponse(
     response: HttpResult<unknown>,
 ): ProjectToolResponse {
     if (!response.ok) return failedProjectServiceHttpResponse(response);
-    if (!SAFE_PROJECT_REF.test(projectRef) || !Array.isArray(response.data) || response.data.length !== 5) {
+    if (
+        !SAFE_PROJECT_REF.test(projectRef)
+        || !Array.isArray(response.data)
+        || (response.data.length !== BASE_STUDIO_PROJECT_SERVICE_NAMES.length
+            && response.data.length !== STUDIO_PROJECT_SERVICE_NAMES.length)
+    ) {
         return failedProjectServiceResponse("Project service inventory response is invalid");
     }
     if (!response.data.every((service) => isProjectServiceStatus(service, projectRef))) {
         return failedProjectServiceResponse("Project service inventory response is invalid");
     }
     const serviceIds = new Set(response.data.map((service) => service.id));
-    if (serviceIds.size !== STUDIO_PROJECT_SERVICE_NAMES.length) {
+    if (
+        serviceIds.size !== response.data.length
+        || !BASE_STUDIO_PROJECT_SERVICE_NAMES.every((baseId) => serviceIds.has(baseId))
+    ) {
         return failedProjectServiceResponse("Project service inventory response is invalid");
     }
     const services = response.data.map(projectServiceStatusOutput);
@@ -467,6 +482,106 @@ function projectServiceReceiptError(
     return null;
 }
 
+const SERVICE_RUNTIME_DESIRED_STATES = ["running", "stopped"] as const;
+const SERVICE_RUNTIME_ACTUAL_STATES = ["running", "stopped", "starting", "error"] as const;
+const SERVICE_RUNTIME_HEALTH_STATES = ["healthy", "unhealthy", "unknown"] as const;
+const GOTRUE_RUNTIME_MODES = ["local", "owner", "shared"] as const;
+const ACTIVE_DATA_PLANES = ["postrust", "dataplane"] as const;
+
+interface SafeServiceRuntimeProjection {
+    component: "postrust" | "gotrue" | "dataplane";
+    desired: typeof SERVICE_RUNTIME_DESIRED_STATES[number];
+    actual: typeof SERVICE_RUNTIME_ACTUAL_STATES[number];
+    health: typeof SERVICE_RUNTIME_HEALTH_STATES[number];
+    port: number | null;
+    unit: string;
+    runtime_mode?: typeof GOTRUE_RUNTIME_MODES[number];
+    managed_by_ref?: string | null;
+    active_data_plane?: typeof ACTIVE_DATA_PLANES[number];
+}
+
+function hasValidServiceUnit(
+    service: "postrust" | "gotrue" | "dataplane",
+    projectRef: string,
+    unit: unknown,
+): unit is string {
+    if (typeof unit !== "string") return false;
+    if (service === "postrust") {
+        return unit === `supacloud-postrust@${projectRef}`
+            || unit === `supacloud-postrust@${projectRef}.service`;
+    }
+    if (service === "dataplane") {
+        return unit === `supacloud-dataplane@${projectRef}`
+            || unit === `supacloud-dataplane@${projectRef}.service`;
+    }
+    const match = /^supacloud-gotrue@([A-Za-z0-9_-]{1,20})(?:\.service)?$/.exec(unit);
+    return Boolean(match && SAFE_AUTHORITY_PROJECT_REF.test(match[1]!));
+}
+
+function parseServiceRuntimeProjection(
+    candidate: unknown,
+    service: ProjectServiceName,
+    projectRef: string,
+): SafeServiceRuntimeProjection | null {
+    if (service !== "postrust" && service !== "gotrue" && service !== "dataplane") return null;
+    if (!isRecordPayload(candidate) || candidate.component !== service) return null;
+    const desired = candidate.desired;
+    const actual = candidate.actual;
+    const health = candidate.health;
+    const port = candidate.port;
+    if (
+        typeof desired !== "string"
+        || !SERVICE_RUNTIME_DESIRED_STATES.some((state) => state === desired)
+        || typeof actual !== "string"
+        || !SERVICE_RUNTIME_ACTUAL_STATES.some((state) => state === actual)
+        || typeof health !== "string"
+        || !SERVICE_RUNTIME_HEALTH_STATES.some((state) => state === health)
+        || !(port === null || (typeof port === "number" && Number.isSafeInteger(port) && port >= 1 && port <= 65_535))
+        || !hasValidServiceUnit(service, projectRef, candidate.unit)
+    ) {
+        return null;
+    }
+    const projection: SafeServiceRuntimeProjection = {
+        component: service,
+        desired: desired as SafeServiceRuntimeProjection["desired"],
+        actual: actual as SafeServiceRuntimeProjection["actual"],
+        health: health as SafeServiceRuntimeProjection["health"],
+        port,
+        unit: candidate.unit,
+    };
+    if (service === "gotrue") {
+        if (candidate.runtime_mode !== undefined) {
+            if (
+                typeof candidate.runtime_mode !== "string"
+                || !GOTRUE_RUNTIME_MODES.some((mode) => mode === candidate.runtime_mode)
+            ) {
+                return null;
+            }
+            projection.runtime_mode = candidate.runtime_mode as SafeServiceRuntimeProjection["runtime_mode"];
+        }
+        if (candidate.managed_by_ref !== undefined) {
+            if (
+                candidate.managed_by_ref !== null
+                && (typeof candidate.managed_by_ref !== "string"
+                    || !SAFE_AUTHORITY_PROJECT_REF.test(candidate.managed_by_ref))
+            ) {
+                return null;
+            }
+            projection.managed_by_ref = candidate.managed_by_ref;
+        }
+    }
+    if (service === "dataplane" && candidate.active_data_plane !== undefined) {
+        if (
+            typeof candidate.active_data_plane !== "string"
+            || !ACTIVE_DATA_PLANES.some((plane) => plane === candidate.active_data_plane)
+        ) {
+            return null;
+        }
+        projection.active_data_plane = candidate.active_data_plane as SafeServiceRuntimeProjection["active_data_plane"];
+    }
+    return projection;
+}
+
 function projectServiceControlResponse(
     projectRef: string,
     requestedService: ProjectServiceName,
@@ -476,11 +591,28 @@ function projectServiceControlResponse(
     if (!response.ok) return failedProjectServiceHttpResponse(response);
     const receiptError = projectServiceReceiptError(response.data, requestedService, requestedAction);
     if (receiptError) return failedProjectServiceResponse(receiptError);
+    let runtimeProjection: SafeServiceRuntimeProjection | undefined;
+    if (
+        requestedAction === "status"
+        && isRecordPayload(response.data)
+        && response.data.runtime !== undefined
+    ) {
+        const parsedRuntime = parseServiceRuntimeProjection(
+            response.data.runtime,
+            requestedService,
+            projectRef,
+        );
+        if (!parsedRuntime) {
+            return failedProjectServiceResponse("Project service control response is invalid");
+        }
+        runtimeProjection = parsedRuntime;
+    }
     return projectToolResponse(JSON.stringify({
         project_ref: projectRef,
         service: requestedService,
         action: requestedAction,
         success: true,
+        ...(runtimeProjection ? { runtime: runtimeProjection } : {}),
     }, null, 2));
 }
 

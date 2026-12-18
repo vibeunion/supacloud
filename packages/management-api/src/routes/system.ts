@@ -9,9 +9,10 @@ import {
   SystemOpsValidationError,
   systemAutoOpsService,
 } from "../services/system-auto-ops.service";
+import { executeCoordinatedRuntimeReconcile } from "../workers/runtime-reconcile.worker";
 
 /**
- * System Info, Platform Logs, Service Control, Automated GC, and Host Upgrade Broker Routes
+ * System Info, Platform Logs, Service Control, Automated GC, Runtime Reconcile, and Host Upgrade Broker Routes
  */
 export const systemRoutes = new Elysia({ name: "system" })
 
@@ -145,6 +146,51 @@ export const systemRoutes = new Elysia({ name: "system" })
       return status(500, {
         code: "SYSTEM_SERVICE_CONTROL_FAILED",
         message: "Platform service control failed",
+      });
+    }
+  })
+
+  // Coordinated tenant runtime reconciliation (4D spec attestation + canary + circuit-broken rolling wave)
+  .post("/v1/system/runtimes/reconcile", {
+    body: t.Optional(t.Object({
+      refs: t.Optional(t.Array(t.String({ pattern: "^[a-z0-9-]{1,64}$" }), { maxItems: 500 })),
+      components: t.Optional(t.Array(t.Union([
+        t.Literal("postrust"),
+        t.Literal("gotrue"),
+        t.Literal("dataplane"),
+      ]), { minItems: 1, maxItems: 3 })),
+      dry_run: t.Optional(t.Boolean()),
+      force: t.Optional(t.Boolean()),
+      canary_count: t.Optional(t.Integer({ minimum: 0, maximum: 50 })),
+      concurrency: t.Optional(t.Integer({ minimum: 1, maximum: 4 })),
+      soak_ms: t.Optional(t.Integer({ minimum: 0, maximum: 30_000 })),
+      max_failures: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
+    })),
+    detail: {
+      tags: ["maintenance"],
+      summary: "Reconcile tenant runtime services with 4D spec attestation and canary gating",
+    },
+  }, async ({ body, request }) => {
+    const authError = await auth.requireAdminAuth(request);
+    if (authError) return status(authError.status, authError.body);
+    try {
+      return await executeCoordinatedRuntimeReconcile({
+        refs: body?.refs,
+        components: body?.components,
+        dryRun: body?.dry_run === true,
+        forceRestart: body?.force === true,
+        canaryCount: body?.canary_count,
+        concurrency: body?.concurrency,
+        soakMs: body?.soak_ms,
+        maxFailures: body?.max_failures,
+      });
+    } catch (error: unknown) {
+      logger.error("[SystemRuntimeReconcile] Runtime reconciliation failed", {
+        error: redactLoggedSecrets(error instanceof Error ? error.message : String(error)),
+      });
+      return status(500, {
+        code: "SYSTEM_RUNTIME_RECONCILE_FAILED",
+        message: "Platform tenant runtime reconciliation failed",
       });
     }
   })

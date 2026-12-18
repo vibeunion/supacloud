@@ -46,7 +46,7 @@ describe("Admin execution policy", () => {
             write: [
                 "project.create", "project.delete", "project.pause", "project.restore",
                 "project.restart", "project.update_settings",
-                "platform.set_settings", "platform.gc_apply", "platform.upgrade_trigger",
+                "platform.set_settings", "platform.runtime_reconcile", "platform.gc_apply", "platform.upgrade_trigger",
                 "platform.db_switchover", "platform.db_reload", "platform.db_add_replica",
                 "platform.create_backup", "platform.create_logical_backup",
                 "platform.restore_logical_backup", "platform.update_network",
@@ -75,6 +75,9 @@ describe("Admin execution policy", () => {
         expect(executionMode("platform", "service_control", { service_action: "reload" })).toBe("write");
         expect(executionMode("ssh", "tenant_manage", { tenant_action: "status" })).toBe("read");
         expect(executionMode("ssh", "tenant_manage", { tenant_action: "stop" })).toBe("write");
+        expect(executionMode("platform", "runtime_reconcile", { dry_run: true })).toBe("read");
+        expect(executionMode("platform", "runtime_reconcile", { dry_run: false })).toBe("write");
+        expect(executionMode("platform", "runtime_reconcile", {})).toBe("write");
     });
 
     test("blocks every classified remote write in read-only mode", () => {
@@ -121,6 +124,30 @@ describe("Admin execution policy", () => {
         })).not.toThrow();
     });
 
+    test("allows platform.runtime_reconcile dry_run as a read and binds --ref writes to the project ref", () => {
+        expect(() => authorizeExecution("platform", {
+            action: "runtime_reconcile",
+            dry_run: true,
+        }, {
+            context: productionContext({ readOnly: true }),
+        })).not.toThrow();
+
+        expect(() => authorizeExecution("platform", {
+            action: "runtime_reconcile",
+            ref: "prod-ref",
+        }, {
+            context: productionContext(),
+        })).toThrow("--confirm-production prod-ref");
+
+        expect(() => authorizeExecution("platform", {
+            action: "runtime_reconcile",
+            ref: "prod-ref",
+        }, {
+            context: productionContext(),
+            confirmProduction: "prod-ref",
+        })).not.toThrow();
+    });
+
     test.each(["create_logical_backup", "restore_logical_backup"])(
         "requires exact production project confirmation for platform.%s",
         (action) => {
@@ -138,6 +165,7 @@ describe("Admin execution policy", () => {
     test.each([
         { action: "set_settings", setting_key: "log_level", setting_value: "debug" },
         { action: "service_control", service: "edge_runtime", service_action: "restart" },
+        { action: "runtime_reconcile" },
         { action: "gc_apply" },
         { action: "upgrade_trigger", version: "0.139.3" },
         { action: "db_switchover" },

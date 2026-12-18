@@ -2,6 +2,91 @@ import * as p from "@clack/prompts";
 import { config } from "../config";
 
 const API_URL = config.supacloudApiUrl;
+const SAFE_PROJECT_REF_PATTERN = /^[a-z0-9-]{1,20}$/;
+
+export const HOST_PROJECT_SERVICE_NAMES = [
+    "postrust",
+    "gotrue",
+    "dataplane",
+    "storage",
+    "postgresql",
+    "realtime",
+    "gateway",
+] as const;
+
+export type HostProjectServiceName = typeof HOST_PROJECT_SERVICE_NAMES[number];
+
+export const HOST_PROJECT_SERVICE_ACTIONS: Record<
+    HostProjectServiceName,
+    readonly string[]
+> = {
+    postrust: ["start", "stop", "restart", "pause", "resume", "status"],
+    gotrue: ["start", "stop", "restart", "status"],
+    dataplane: ["start", "stop", "restart", "pause", "status"],
+    storage: ["start", "stop", "restart"],
+    postgresql: ["start", "stop", "restart"],
+    realtime: ["start", "stop", "restart"],
+    gateway: ["start", "stop", "restart"],
+};
+
+export interface ParsedProjectServiceCliArgs {
+    ref: string;
+    service: HostProjectServiceName;
+    action: string;
+    json: boolean;
+}
+
+export function normalizeHostProjectServiceName(raw: string): HostProjectServiceName {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === "rest") return "postrust";
+    if (normalized === "auth") return "gotrue";
+    if (normalized === "caddy") return "gateway";
+    if ((HOST_PROJECT_SERVICE_NAMES as readonly string[]).includes(normalized)) {
+        return normalized as HostProjectServiceName;
+    }
+    throw new Error(
+        `Unsupported service '${raw}'. Expected one of: ${HOST_PROJECT_SERVICE_NAMES.join(", ")}`,
+    );
+}
+
+export function parseProjectServiceCliArgs(
+    args: readonly string[],
+): ParsedProjectServiceCliArgs {
+    let json = false;
+    const positional: string[] = [];
+
+    for (const arg of args) {
+        if (arg === "--json") {
+            json = true;
+            continue;
+        }
+        if (arg.startsWith("-")) {
+            throw new Error(`Unknown flag '${arg}' for 'supacloud project service'`);
+        }
+        positional.push(arg);
+    }
+
+    const [ref, rawService, rawAction] = positional;
+    if (!ref || !rawService || !rawAction || positional.length > 3) {
+        throw new Error(
+            "Usage: supacloud project service <ref> <postrust|gotrue|dataplane|storage|postgresql|realtime|gateway> <start|stop|restart|pause|resume|status> [--json]",
+        );
+    }
+    if (!SAFE_PROJECT_REF_PATTERN.test(ref)) {
+        throw new Error(`Invalid project ref '${ref}'`);
+    }
+
+    const service = normalizeHostProjectServiceName(rawService);
+    const action = rawAction.trim().toLowerCase();
+    const allowedActions = HOST_PROJECT_SERVICE_ACTIONS[service];
+    if (!allowedActions.includes(action)) {
+        throw new Error(
+            `Action '${rawAction}' is not supported for service '${service}'. Supported: ${allowedActions.join(", ")}`,
+        );
+    }
+
+    return { ref, service, action, json };
+}
 
 async function getMasterToken(): Promise<string> {
     if (config.masterToken && config.masterToken !== "dev-master-token") {
@@ -72,7 +157,7 @@ export async function handleProjectCreate(args: string[]) {
 
     let projectName: string | undefined = name;
     let projectDomain: string | undefined = domain;
-    let projectRegion: string | undefined = region;
+    const projectRegion: string | undefined = region;
 
     if (!projectName) {
         const input = await p.text({
@@ -296,6 +381,141 @@ export async function handleProjectRestart(ref: string) {
     }
 }
 
+export async function handleProjectServiceControl(args: string[]) {
+    let parsed: ParsedProjectServiceCliArgs;
+    try {
+        parsed = parseProjectServiceCliArgs(args);
+    } catch (error: unknown) {
+        console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+    }
+
+    const encodedRef = encodeURIComponent(parsed.ref);
+    const encodedService = encodeURIComponent(parsed.service);
+    const encodedAction = encodeURIComponent(parsed.action);
+
+    if (!parsed.json) {
+        p.intro(`🔧 Project service control: ${parsed.ref} (${parsed.service} -> ${parsed.action})`);
+    }
+    const s = parsed.json ? null : p.spinner();
+    s?.start(`Executing ${parsed.action} on ${parsed.service}...`);
+
+    try {
+        const result = await apiRequest(
+            "POST",
+            `/v1/projects/${encodedRef}/services/${encodedService}/${encodedAction}`,
+        ) as Record<string, unknown>;
+        s?.stop(String(result.message || `${parsed.service} ${parsed.action} completed`));
+
+        if (parsed.json) {
+            console.log(JSON.stringify(result, null, 2));
+        } else {
+            const runtime = result.runtime && typeof result.runtime === "object"
+                ? result.runtime as Record<string, unknown>
+                : null;
+            if (runtime) {
+                console.log("");
+                console.log(`  Unit:    ${String(runtime.unit ?? "N/A")}`);
+                console.log(`  Desired: ${String(runtime.desired ?? "N/A")}`);
+                console.log(`  Actual:  ${String(runtime.actual ?? "N/A")}`);
+                console.log(`  Health:  ${String(runtime.health ?? "N/A")}`);
+                if (runtime.port !== undefined && runtime.port !== null) {
+                    console.log(`  Port:    ${String(runtime.port)}`);
+                }
+                if (typeof runtime.active_data_plane === "string") {
+                    console.log(`  Active Data Plane: ${runtime.active_data_plane}`);
+                }
+                if (typeof runtime.runtime_mode === "string") {
+                    console.log(`  Auth Mode: ${runtime.runtime_mode}${typeof runtime.managed_by_ref === "string" ? ` (owner: ${runtime.managed_by_ref})` : ""}`);
+                }
+                console.log("");
+            }
+            p.outro(result.success === false ? `❌ ${parsed.service} ${parsed.action} failed` : "Done");
+        }
+
+        if (result.success === false) {
+            process.exit(1);
+        }
+    } catch (error: unknown) {
+        s?.stop(`Failed to ${parsed.action} ${parsed.service}`);
+        const message = error instanceof Error ? error.message : String(error);
+        if (parsed.json) {
+            console.error(JSON.stringify({ ok: false, error: message }));
+        } else {
+            p.log.error(message);
+        }
+        process.exit(1);
+    }
+}
+
+export async function handleProjectServices(ref: string, args: string[] = []) {
+    if (!SAFE_PROJECT_REF_PATTERN.test(ref)) {
+        console.error(`Error: Invalid project ref '${ref}'`);
+        process.exit(1);
+    }
+    const json = args.includes("--json");
+    const s = json ? null : p.spinner();
+    if (!json) p.intro(`🩺 Project services: ${ref}`);
+    s?.start("Fetching service statuses...");
+    try {
+        const result = await apiRequest(
+            "GET",
+            `/v1/projects/${encodeURIComponent(ref)}/services`,
+        ) as Array<Record<string, unknown>>;
+        s?.stop(`Retrieved ${result.length} service(s)`);
+        if (json) {
+            console.log(JSON.stringify({ project_ref: ref, services: result }, null, 2));
+            return;
+        }
+        console.log("");
+        for (const item of result) {
+            console.log(`  • ${String(item.id ?? "")}: ${String(item.status ?? "")}${item.unit ? ` (${String(item.unit)})` : ""}`);
+        }
+        console.log("");
+        p.outro("Done");
+    } catch (error: unknown) {
+        s?.stop("Failed to fetch project services");
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+    }
+}
+
+export async function handleProjectRuntimeSnapshot(ref: string, args: string[] = []) {
+    if (!SAFE_PROJECT_REF_PATTERN.test(ref)) {
+        console.error(`Error: Invalid project ref '${ref}'`);
+        process.exit(1);
+    }
+    const json = args.includes("--json");
+    const s = json ? null : p.spinner();
+    if (!json) p.intro(`📸 Project runtime snapshot: ${ref}`);
+    s?.start("Attesting live runtime state...");
+    try {
+        const snapshot = await apiRequest(
+            "GET",
+            `/v1/projects/${encodeURIComponent(ref)}/runtime-snapshot`,
+        ) as Record<string, unknown>;
+        s?.stop("Runtime snapshot captured");
+        if (json) {
+            console.log(JSON.stringify(snapshot, null, 2));
+            return;
+        }
+        const postrust = (snapshot.postrust ?? {}) as Record<string, unknown>;
+        const secrets = (snapshot.secrets ?? {}) as Record<string, unknown>;
+        console.log("");
+        console.log(`  Postrust State:    ${String(postrust.attestation_state ?? "N/A")} (matches_desired=${String(postrust.matches_desired)})`);
+        console.log(`  Postrust Health:   ${String(postrust.actual ?? "N/A")} / ${String(postrust.health ?? "N/A")} (${String(postrust.unit ?? "")})`);
+        console.log(`  Desired Spec Rev:  ${String(postrust.desired_revision ?? "N/A")}`);
+        console.log(`  Loaded Spec Rev:   ${String(postrust.loaded_revision ?? "null")}`);
+        console.log(`  Secrets State:     ${String(secrets.load_state ?? "N/A")} (matches_desired=${String(secrets.matches_desired)})`);
+        console.log("");
+        p.outro("Done");
+    } catch (error: unknown) {
+        s?.stop("Failed to capture runtime snapshot");
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+    }
+}
+
 export async function handleProjectKeys(ref: string) {
     p.intro(`🔑 Getting API keys for project: ${ref}`);
 
@@ -404,6 +624,12 @@ export function printProjectHelp() {
                               Create a new project
       supacloud project list    List all projects
       supacloud project get <ref>    Get project details
+      supacloud project services <ref> [--json]
+                              List project service statuses
+      supacloud project runtime-snapshot <ref> [--json]
+                              Capture 4D attested runtime snapshot
+      supacloud project service <ref> <service> <action> [--json]
+                              Control a single service (postrust|gotrue|dataplane|storage|postgresql|realtime|gateway)
       supacloud project delete <ref> [--yes] Delete a project
       supacloud project pause <ref>  Pause a project
       supacloud project restore <ref> Restore a paused project
@@ -418,11 +644,13 @@ export function printProjectHelp() {
       --domain <domain> Custom domain (e.g., example.com)
                         API will be at api.<domain>, Studio at studio.<domain>
       --region <region> Project region (default: local)
+      --json            Emit machine-readable JSON output
       --yes, -y         Skip confirmation prompts
     
     Examples:
       supacloud project create --name myapp --domain example.com
-      supacloud project list
+      supacloud project service abcdefghijklmnopqrst postrust restart
+      supacloud project service abcdefghijklmnopqrst gotrue status --json
       supacloud project delete abc123 --yes
   `);
 }

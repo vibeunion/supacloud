@@ -15,6 +15,344 @@ import {
     projectEndpointListRead,
     projectEndpointRead,
 } from "./project-endpoint-read";
+import { parseProjectRuntimeSnapshot } from "./project-runtime-snapshot";
+
+const USER_PROJECT_SERVICE_NAMES = ["postrust", "gotrue", "dataplane"] as const;
+const ADMIN_PROJECT_SERVICE_NAMES = [
+    "postrust", "gotrue", "dataplane", "storage", "postgresql", "realtime", "gateway",
+] as const;
+const PROJECT_SERVICE_CONTROL_ACTIONS = [
+    "start", "stop", "restart", "pause", "resume", "status",
+] as const;
+const BASE_STUDIO_PROJECT_SERVICE_NAMES = [
+    "db", "rest", "auth", "realtime", "storage",
+] as const;
+const STUDIO_PROJECT_SERVICE_NAMES = [
+    ...BASE_STUDIO_PROJECT_SERVICE_NAMES,
+    "dataplane",
+] as const;
+const STUDIO_PROJECT_SERVICE_STATUSES = [
+    "ACTIVE_HEALTHY", "COMING_UP", "UNHEALTHY",
+] as const;
+const AUTH_RUNTIME_MANAGED_BY_OWNER = "AUTH_RUNTIME_MANAGED_BY_OWNER";
+const AUTH_SERVICE_HOST_SUFFIX = "-auth";
+const SAFE_PROJECT_REF = /^[a-z0-9-]{1,20}$/;
+const SAFE_AUTHORITY_PROJECT_REF = /^[A-Za-z0-9_-]{1,20}$/;
+const MAX_SERVICE_CONTROL_MESSAGE_LENGTH = 256;
+const MAX_RUNTIME_SNAPSHOT_BYTES = 64 * 1024;
+const SERVICE_RUNTIME_DESIRED_STATES = ["running", "stopped"] as const;
+const SERVICE_RUNTIME_ACTUAL_STATES = ["running", "stopped", "starting", "error"] as const;
+const SERVICE_RUNTIME_HEALTH_STATES = ["healthy", "unhealthy", "unknown"] as const;
+const GOTRUE_RUNTIME_MODES = ["local", "owner", "shared"] as const;
+const ACTIVE_DATA_PLANES = ["postrust", "dataplane"] as const;
+
+type AdminProjectServiceName = typeof ADMIN_PROJECT_SERVICE_NAMES[number];
+type UserProjectServiceName = typeof USER_PROJECT_SERVICE_NAMES[number];
+type ProjectServiceControlAction = typeof PROJECT_SERVICE_CONTROL_ACTIONS[number];
+type StudioProjectServiceName = typeof STUDIO_PROJECT_SERVICE_NAMES[number];
+type StudioProjectServiceStatus = typeof STUDIO_PROJECT_SERVICE_STATUSES[number] | "INACTIVE";
+
+interface ProjectServiceStatus {
+    id: StudioProjectServiceName;
+    name: StudioProjectServiceName;
+    status: StudioProjectServiceStatus;
+    healthy: boolean;
+    service_host_ids: [string];
+}
+
+interface SafeServiceRuntimeProjection {
+    component: UserProjectServiceName;
+    desired: typeof SERVICE_RUNTIME_DESIRED_STATES[number];
+    actual: typeof SERVICE_RUNTIME_ACTUAL_STATES[number];
+    health: typeof SERVICE_RUNTIME_HEALTH_STATES[number];
+    port: number | null;
+    unit: string;
+    runtime_mode?: typeof GOTRUE_RUNTIME_MODES[number];
+    managed_by_ref?: string | null;
+    active_data_plane?: typeof ACTIVE_DATA_PLANES[number];
+}
+
+type ProjectToolResponse = {
+    content: Array<{ type: "text"; text: string }>;
+    isError?: boolean;
+};
+
+const SUPPORTED_PROJECT_SERVICE_ACTIONS: Record<
+    AdminProjectServiceName,
+    readonly ProjectServiceControlAction[]
+> = {
+    postrust: ["start", "stop", "restart", "pause", "resume", "status"],
+    gotrue: ["start", "stop", "restart", "status"],
+    dataplane: ["start", "stop", "restart", "pause", "status"],
+    storage: ["start", "stop", "restart"],
+    postgresql: ["start", "stop", "restart"],
+    realtime: ["start", "stop", "restart"],
+    gateway: ["start", "stop", "restart"],
+};
+
+function projectToolResponse(text: string): ProjectToolResponse {
+    return { content: [{ type: "text", text }] };
+}
+
+function failedProjectServiceResponse(message: string): ProjectToolResponse {
+    return {
+        content: [{ type: "text", text: `❌ ${message}` }],
+        isError: true,
+    };
+}
+
+function isRecordPayload(payload: unknown): payload is Record<string, unknown> {
+    return typeof payload === "object" && payload !== null && !Array.isArray(payload);
+}
+
+function failedProjectServiceHttpResponse(response: HttpResult<unknown>): ProjectToolResponse {
+    if (
+        response.status === 409
+        && isRecordPayload(response.data)
+        && response.data.code === AUTH_RUNTIME_MANAGED_BY_OWNER
+        && typeof response.data.authority_project_ref === "string"
+        && SAFE_AUTHORITY_PROJECT_REF.test(response.data.authority_project_ref)
+    ) {
+        const ownerBoundary = {
+            status: response.status,
+            code: AUTH_RUNTIME_MANAGED_BY_OWNER,
+            authority_project_ref: response.data.authority_project_ref,
+        };
+        return failedProjectServiceResponse(JSON.stringify(ownerBoundary));
+    }
+    return failedProjectServiceResponse(`Failed (${response.status})`);
+}
+
+function isStudioProjectServiceName(name: unknown): name is StudioProjectServiceName {
+    return typeof name === "string"
+        && STUDIO_PROJECT_SERVICE_NAMES.some((allowedName) => allowedName === allowedName && allowedName === name);
+}
+
+function hasValidStudioServiceHealth(
+    serviceId: StudioProjectServiceName,
+    status: unknown,
+    healthy: unknown,
+): status is StudioProjectServiceStatus {
+    if (status === "INACTIVE") {
+        return (serviceId === "auth" || serviceId === "dataplane") && healthy === false;
+    }
+    const knownStatus = STUDIO_PROJECT_SERVICE_STATUSES.some((allowedStatus) => status === allowedStatus);
+    return knownStatus && healthy === (status === "ACTIVE_HEALTHY");
+}
+
+function hasValidStudioServiceHost(
+    serviceId: StudioProjectServiceName,
+    projectRef: string,
+    hostIds: unknown,
+): hostIds is [string] {
+    if (!Array.isArray(hostIds) || hostIds.length !== 1 || typeof hostIds[0] !== "string") return false;
+    if (serviceId === "auth") {
+        if (!hostIds[0].endsWith(AUTH_SERVICE_HOST_SUFFIX)) return false;
+        return SAFE_AUTHORITY_PROJECT_REF.test(hostIds[0].slice(0, -AUTH_SERVICE_HOST_SUFFIX.length));
+    }
+    return hostIds[0] === `${projectRef}-${serviceId}`;
+}
+
+function isProjectServiceStatus(payload: unknown, projectRef: string): payload is ProjectServiceStatus {
+    if (!isRecordPayload(payload)) return false;
+    if (!isStudioProjectServiceName(payload.id) || payload.name !== payload.id) return false;
+    return hasValidStudioServiceHealth(payload.id, payload.status, payload.healthy)
+        && hasValidStudioServiceHost(payload.id, projectRef, payload.service_host_ids);
+}
+
+function projectServiceStatusOutput(status: ProjectServiceStatus): ProjectServiceStatus {
+    return {
+        id: status.id,
+        name: status.name,
+        status: status.status,
+        healthy: status.healthy,
+        service_host_ids: [status.service_host_ids[0]],
+    };
+}
+
+function projectServicesResponse(
+    projectRef: string,
+    response: HttpResult<unknown>,
+): ProjectToolResponse {
+    if (!response.ok) return failedProjectServiceHttpResponse(response);
+    if (
+        !SAFE_PROJECT_REF.test(projectRef)
+        || !Array.isArray(response.data)
+        || (response.data.length !== BASE_STUDIO_PROJECT_SERVICE_NAMES.length
+            && response.data.length !== STUDIO_PROJECT_SERVICE_NAMES.length)
+    ) {
+        return failedProjectServiceResponse("Project service inventory response is invalid");
+    }
+    if (!response.data.every((service) => isProjectServiceStatus(service, projectRef))) {
+        return failedProjectServiceResponse("Project service inventory response is invalid");
+    }
+    const serviceIds = new Set(response.data.map((service) => service.id));
+    if (
+        serviceIds.size !== response.data.length
+        || !BASE_STUDIO_PROJECT_SERVICE_NAMES.every((baseId) => serviceIds.has(baseId))
+    ) {
+        return failedProjectServiceResponse("Project service inventory response is invalid");
+    }
+    const services = response.data.map(projectServiceStatusOutput);
+    return projectToolResponse(JSON.stringify({ project_ref: projectRef, services }, null, 2));
+}
+
+function projectRuntimeSnapshotResponse(
+    projectRef: string,
+    response: HttpResult<unknown>,
+): ProjectToolResponse {
+    if (response.responseReadError) {
+        return failedProjectServiceResponse("Project runtime snapshot response is invalid");
+    }
+    if (!response.ok) return failedProjectServiceHttpResponse(response);
+    const snapshot = parseProjectRuntimeSnapshot(response.data, projectRef);
+    return snapshot
+        ? projectToolResponse(JSON.stringify(snapshot, null, 2))
+        : failedProjectServiceResponse("Project runtime snapshot response is invalid");
+}
+
+function supportsProjectServiceAction(
+    service: AdminProjectServiceName,
+    action: ProjectServiceControlAction,
+): boolean {
+    return SUPPORTED_PROJECT_SERVICE_ACTIONS[service].includes(action);
+}
+
+function hasValidServiceUnit(
+    service: UserProjectServiceName,
+    projectRef: string,
+    unit: unknown,
+): unit is string {
+    if (typeof unit !== "string") return false;
+    if (service === "postrust") {
+        return unit === `supacloud-postrust@${projectRef}`
+            || unit === `supacloud-postrust@${projectRef}.service`;
+    }
+    if (service === "dataplane") {
+        return unit === `supacloud-dataplane@${projectRef}`
+            || unit === `supacloud-dataplane@${projectRef}.service`;
+    }
+    const match = /^supacloud-gotrue@([A-Za-z0-9_-]{1,20})(?:\.service)?$/.exec(unit);
+    return Boolean(match && SAFE_AUTHORITY_PROJECT_REF.test(match[1]!));
+}
+
+function parseServiceRuntimeProjection(
+    candidate: unknown,
+    service: AdminProjectServiceName,
+    projectRef: string,
+): SafeServiceRuntimeProjection | null {
+    if (service !== "postrust" && service !== "gotrue" && service !== "dataplane") return null;
+    if (!isRecordPayload(candidate) || candidate.component !== service) return null;
+    const desired = candidate.desired;
+    const actual = candidate.actual;
+    const health = candidate.health;
+    const port = candidate.port;
+    if (
+        typeof desired !== "string"
+        || !SERVICE_RUNTIME_DESIRED_STATES.some((state) => state === desired)
+        || typeof actual !== "string"
+        || !SERVICE_RUNTIME_ACTUAL_STATES.some((state) => state === actual)
+        || typeof health !== "string"
+        || !SERVICE_RUNTIME_HEALTH_STATES.some((state) => state === health)
+        || !(port === null || (typeof port === "number" && Number.isSafeInteger(port) && port >= 1 && port <= 65_535))
+        || !hasValidServiceUnit(service, projectRef, candidate.unit)
+    ) {
+        return null;
+    }
+    const projection: SafeServiceRuntimeProjection = {
+        component: service,
+        desired: desired as SafeServiceRuntimeProjection["desired"],
+        actual: actual as SafeServiceRuntimeProjection["actual"],
+        health: health as SafeServiceRuntimeProjection["health"],
+        port,
+        unit: candidate.unit,
+    };
+    if (service === "gotrue") {
+        if (candidate.runtime_mode !== undefined) {
+            if (
+                typeof candidate.runtime_mode !== "string"
+                || !GOTRUE_RUNTIME_MODES.some((mode) => mode === candidate.runtime_mode)
+            ) {
+                return null;
+            }
+            projection.runtime_mode = candidate.runtime_mode as SafeServiceRuntimeProjection["runtime_mode"];
+        }
+        if (candidate.managed_by_ref !== undefined) {
+            if (
+                candidate.managed_by_ref !== null
+                && (typeof candidate.managed_by_ref !== "string"
+                    || !SAFE_AUTHORITY_PROJECT_REF.test(candidate.managed_by_ref))
+            ) {
+                return null;
+            }
+            projection.managed_by_ref = candidate.managed_by_ref;
+        }
+    }
+    if (service === "dataplane" && candidate.active_data_plane !== undefined) {
+        if (
+            typeof candidate.active_data_plane !== "string"
+            || !ACTIVE_DATA_PLANES.some((plane) => plane === candidate.active_data_plane)
+        ) {
+            return null;
+        }
+        projection.active_data_plane = candidate.active_data_plane as SafeServiceRuntimeProjection["active_data_plane"];
+    }
+    return projection;
+}
+
+function projectServiceReceiptError(
+    receipt: unknown,
+    requestedService: AdminProjectServiceName,
+    requestedAction: ProjectServiceControlAction,
+): string | null {
+    if (!isRecordPayload(receipt)) return "Project service control response is invalid";
+    if (receipt.service !== requestedService || receipt.action !== requestedAction) {
+        return "Project service control response does not match the request";
+    }
+    if (receipt.success === false) return "Project service control failed";
+    if (
+        receipt.success !== true
+        || typeof receipt.message !== "string"
+        || receipt.message.length > MAX_SERVICE_CONTROL_MESSAGE_LENGTH
+    ) {
+        return "Project service control response is invalid";
+    }
+    return null;
+}
+
+function projectServiceControlResponse(
+    projectRef: string,
+    requestedService: AdminProjectServiceName,
+    requestedAction: ProjectServiceControlAction,
+    response: HttpResult<unknown>,
+): ProjectToolResponse {
+    if (!response.ok) return failedProjectServiceHttpResponse(response);
+    const receiptError = projectServiceReceiptError(response.data, requestedService, requestedAction);
+    if (receiptError) return failedProjectServiceResponse(receiptError);
+    let runtimeProjection: SafeServiceRuntimeProjection | undefined;
+    if (
+        requestedAction === "status"
+        && isRecordPayload(response.data)
+        && response.data.runtime !== undefined
+    ) {
+        const parsedRuntime = parseServiceRuntimeProjection(
+            response.data.runtime,
+            requestedService,
+            projectRef,
+        );
+        if (!parsedRuntime) {
+            return failedProjectServiceResponse("Project service control response is invalid");
+        }
+        runtimeProjection = parsedRuntime;
+    }
+    return projectToolResponse(JSON.stringify({
+        project_ref: projectRef,
+        service: requestedService,
+        action: requestedAction,
+        success: true,
+        ...(runtimeProjection ? { runtime: runtimeProjection } : {}),
+    }, null, 2));
+}
 
 function projectReadResponse(readResult: ProjectReadResult) {
     return {
@@ -301,21 +639,30 @@ export function registerUserProjectCliTools(
     registerTool(server,
         "project",
         `Project-scoped inspection and developer operations.
-Actions: list (Admin guidance), get, endpoints, pause, restore, health, logs, api_keys, settings, tasks, task_detail, task_cancel, task_retry, task_stats, dlq, background_settings, update_background_settings`,
+Actions: list (Admin guidance), get, endpoints, pause, restore, health, logs, api_keys, settings, services, runtime_snapshot, service_control, tasks, task_detail, task_cancel, task_retry, task_stats, dlq, background_settings, update_background_settings`,
         {
             action: withDescription(stringEnum([
                 "list", "get", "endpoints", "pause", "restore", "health", "logs", "api_keys", "settings",
+                "services", "runtime_snapshot", "service_control",
                 "tasks", "task_detail", "task_cancel", "task_retry", "task_stats", "dlq",
                 "background_settings", "update_background_settings",
             ]), "Action to perform"),
             ref: optional(Type.String(), projectRef ? "Optional override when not auto-linked" : "Project ref"),
             log_type: optional(stringEnum(["all", "auth", "database", "api"]), "[logs] Filter by service"),
+            service: optional(
+                stringEnum(USER_PROJECT_SERVICE_NAMES),
+                "[service_control] Project-owned service name (postrust, gotrue, dataplane)",
+            ),
+            service_action: optional(
+                stringEnum(PROJECT_SERVICE_CONTROL_ACTIONS),
+                "[service_control] Action to run on the selected project service",
+            ),
             task_id: optional(Type.String(), "[task_detail/task_cancel/task_retry] Task ID"),
             limit: optional(Type.Number(), "[tasks/dlq] Max items to return"),
             concurrency: optional(Type.Number(), "[update_background_settings] Max concurrent background tasks"),
             max_attempts: optional(Type.Number(), "[update_background_settings] Max attempts for background tasks"),
         },
-        async ({ action, ref, log_type, task_id, limit, concurrency, max_attempts }) => {
+        async ({ action, ref, log_type, service, service_action, task_id, limit, concurrency, max_attempts }) => {
             if (action === "list") {
                 return {
                     isError: true,
@@ -367,6 +714,37 @@ Actions: list (Admin guidance), get, endpoints, pause, restore, health, logs, ap
                 case "settings":
                     text = ok(await http.get(`/v1/projects/${resolvedRef}/settings`));
                     break;
+                case "services":
+                    return projectServicesResponse(
+                        resolvedRef,
+                        await http.get(`/v1/projects/${encodeURIComponent(resolvedRef)}/services`),
+                    );
+                case "runtime_snapshot":
+                    return projectRuntimeSnapshotResponse(
+                        resolvedRef,
+                        await http.get(
+                            `/v1/projects/${encodeURIComponent(resolvedRef)}/runtime-snapshot`,
+                            { maxJsonBytes: MAX_RUNTIME_SNAPSHOT_BYTES },
+                        ),
+                    );
+                case "service_control": {
+                    if (!service) throw new Error("'service' is required for service_control");
+                    if (!service_action) throw new Error("'service_action' is required for service_control");
+                    if (!supportsProjectServiceAction(service, service_action)) {
+                        throw new Error(`'${service_action}' is not supported for service '${service}'`);
+                    }
+                    const encodedRef = encodeURIComponent(resolvedRef);
+                    const encodedService = encodeURIComponent(service);
+                    const encodedAction = encodeURIComponent(service_action);
+                    return projectServiceControlResponse(
+                        resolvedRef,
+                        service,
+                        service_action,
+                        await http.post(
+                            `/v1/projects/${encodedRef}/services/${encodedService}/${encodedAction}`,
+                        ),
+                    );
+                }
                 case "tasks": {
                     const params: Record<string, string> = {};
                     if (limit) params.limit = String(limit);
@@ -439,12 +817,12 @@ export function registerAdminProjectCliTools(server: ToolServer, http: HttpTrans
     registerTool(server,
         "project",
         `Platform-level project lifecycle management.
-Actions: list, list_endpoints, create, get, endpoints, delete, pause, restore, restart, settings, update_settings, api_keys, health, logs, tasks, task_detail, task_cancel, task_retry, task_stats, dlq, background_settings, update_background_settings`,
+Actions: list, list_endpoints, create, get, endpoints, delete, pause, restore, restart, settings, update_settings, api_keys, health, logs, services, runtime_snapshot, service_control, tasks, task_detail, task_cancel, task_retry, task_stats, dlq, background_settings, update_background_settings`,
         {
             action: withDescription(stringEnum([
                 "list", "list_endpoints", "create", "get", "endpoints", "delete", "pause", "restore",
                 "restart", "settings", "update_settings", "api_keys",
-                "health", "logs",
+                "health", "logs", "services", "runtime_snapshot", "service_control",
                 "tasks", "task_detail", "task_cancel", "task_retry", "task_stats", "dlq",
                 "background_settings", "update_background_settings",
             ]), "Action to perform"),
@@ -458,6 +836,11 @@ Actions: list, list_endpoints, create, get, endpoints, delete, pause, restore, r
             studio_domain: optional(Type.String(), "[create] Explicit Studio domain"),
             settings: optional(Type.Record(Type.String(), Type.Unknown()), "[update_settings] Config fields to update"),
             log_type: optional(stringEnum(["all", "auth", "database", "api"]), "[logs] Filter by service"),
+            service: optional(stringEnum(ADMIN_PROJECT_SERVICE_NAMES), "[service_control] Canonical service name"),
+            service_action: optional(
+                stringEnum(PROJECT_SERVICE_CONTROL_ACTIONS),
+                "[service_control] Supported action for the selected service",
+            ),
             task_id: optional(Type.String(), "[task_detail/task_cancel/task_retry] Task ID"),
             limit: optional(Type.Number(), "[tasks/dlq] Max items to return"),
             concurrency: optional(Type.Number(), "[update_background_settings] Max concurrent background tasks"),
@@ -475,6 +858,8 @@ Actions: list, list_endpoints, create, get, endpoints, delete, pause, restore, r
             studio_domain,
             settings,
             log_type,
+            service,
+            service_action,
             task_id,
             limit,
             concurrency,
@@ -563,6 +948,42 @@ Actions: list, list_endpoints, create, get, endpoints, delete, pause, restore, r
                     const type = log_type || "all";
                     text = ok(await http.get(buildProjectLogsPath(resolvedRef, type)));
                     break;
+                }
+                case "services": {
+                    const resolvedRef = resolveRef(ref);
+                    return projectServicesResponse(
+                        resolvedRef,
+                        await http.get(`/v1/projects/${encodeURIComponent(resolvedRef)}/services`),
+                    );
+                }
+                case "runtime_snapshot": {
+                    const resolvedRef = resolveRef(ref);
+                    return projectRuntimeSnapshotResponse(
+                        resolvedRef,
+                        await http.get(
+                            `/v1/projects/${encodeURIComponent(resolvedRef)}/runtime-snapshot`,
+                            { maxJsonBytes: MAX_RUNTIME_SNAPSHOT_BYTES },
+                        ),
+                    );
+                }
+                case "service_control": {
+                    const resolvedRef = resolveRef(ref);
+                    if (!service) throw new Error("'service' is required for service_control");
+                    if (!service_action) throw new Error("'service_action' is required for service_control");
+                    if (!supportsProjectServiceAction(service, service_action)) {
+                        throw new Error(`'${service_action}' is not supported for service '${service}'`);
+                    }
+                    const encodedRef = encodeURIComponent(resolvedRef);
+                    const encodedService = encodeURIComponent(service);
+                    const encodedAction = encodeURIComponent(service_action);
+                    return projectServiceControlResponse(
+                        resolvedRef,
+                        service,
+                        service_action,
+                        await http.post(
+                            `/v1/projects/${encodedRef}/services/${encodedService}/${encodedAction}`,
+                        ),
+                    );
                 }
                 case "tasks": {
                     const resolvedRef = resolveRef(ref);

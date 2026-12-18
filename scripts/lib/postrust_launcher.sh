@@ -117,6 +117,7 @@ assert_binary || {
 pointer_path="${config_root}/${project_ref}_postrust.current"
 legacy_path="${config_root}/${project_ref}.conf"
 config_path=""
+postrust_attest_config_digest=""
 
 if [[ -e "$pointer_path" || -L "$pointer_path" ]]; then
     assert_regular_file "$pointer_path" "$control_uid" "$runtime_gid" 440 || {
@@ -129,11 +130,12 @@ if [[ -e "$pointer_path" || -L "$pointer_path" ]]; then
         echo "ERROR: Empty Postrust generation pointer" >&2
         exit 1
     }
-    [[ "$pointer_target" =~ ^${project_ref}_postrust\.d/[a-f0-9]{64}\.conf$ \
+    [[ "$pointer_target" =~ ^${project_ref}_postrust\.d/([a-f0-9]{64})\.conf$ \
         && "$pointer_bytes" -eq $((${#pointer_target} + 1)) ]] || {
         echo "ERROR: Invalid Postrust generation pointer" >&2
         exit 1
     }
+    postrust_attest_config_digest="${BASH_REMATCH[1]}"
     [[ "$(file_metadata "$pointer_path")" = "$pointer_identity_before" ]] || {
         echo "ERROR: Postrust generation pointer changed while loading" >&2
         exit 1
@@ -314,5 +316,39 @@ for postrust_runtime_env in MALLOC_ARENA_MAX MALLOC_MMAP_THRESHOLD_ MALLOC_TRIM_
         postrust_config_assignments+=("${postrust_runtime_env}=${postrust_runtime_value}")
     fi
 done
+
+compute_launcher_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$1" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$1" | awk '{print tolower($1)}'
+    else
+        openssl dgst -sha256 -- "$1" | awk '{print tolower($NF)}'
+    fi
+}
+
+launcher_self_path=$(canonical_path "${BASH_SOURCE[0]}")
+[[ -n "$launcher_self_path" && -f "$launcher_self_path" && ! -L "$launcher_self_path" ]] || {
+    echo "ERROR: Unable to resolve canonical Postrust launcher path" >&2
+    exit 1
+}
+postrust_launcher_sha256=$(compute_launcher_sha256 "$launcher_self_path")
+[[ "$postrust_launcher_sha256" =~ ^[0-9a-f]{64}$ ]] || {
+    echo "ERROR: Unable to compute Postrust launcher SHA-256" >&2
+    exit 1
+}
+postrust_config_assignments+=("SUPACLOUD_ATTEST_LAUNCHER_SHA256=${postrust_launcher_sha256}")
+
+if [[ -n "$postrust_attest_config_digest" ]]; then
+    postrust_config_assignments+=("SUPACLOUD_ATTEST_CONFIG_DIGEST=${postrust_attest_config_digest}")
+fi
+
+if [[ -n "${SUPACLOUD_POSTRUST_UNIT_SHA256+x}" && -n "${SUPACLOUD_POSTRUST_UNIT_SHA256}" ]]; then
+    [[ "${SUPACLOUD_POSTRUST_UNIT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || {
+        echo "ERROR: Invalid SUPACLOUD_POSTRUST_UNIT_SHA256 value" >&2
+        exit 1
+    }
+    postrust_config_assignments+=("SUPACLOUD_ATTEST_UNIT_SHA256=${SUPACLOUD_POSTRUST_UNIT_SHA256}")
+fi
 
 exec /usr/bin/env -i "${postrust_config_assignments[@]}" "$postrust_binary"

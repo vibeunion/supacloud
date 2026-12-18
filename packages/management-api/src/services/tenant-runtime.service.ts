@@ -64,14 +64,25 @@ import {
 import { authConfigChangesPostrustVerifier } from "./auth-runtime-impact";
 import { runtimeCacheService } from "./runtime-cache.service";
 import { projectControlSecretsService } from "./project-control-secrets.service";
+import {
+    EMBEDDED_POSTRUST_LAUNCHER_SHA256,
+    verifyInstalledPostrustLauncher,
+} from "../embedded-postrust-launcher";
 import { hasCanonicalStartLimitDirectives, installManagedSystemdUnit } from "./systemd-unit-broker";
-import { renderPostrustSystemdTemplate } from "./postrust-systemd-template";
+import {
+    computePostrustSystemdTemplateSha256,
+    extractPostrustSystemdTemplateSha256,
+    renderPostrustSystemdTemplate,
+    type PostrustSystemdTemplateOptions,
+} from "./postrust-systemd-template";
 import {
     PostrustPoolMigrationGate,
+    PostrustSpecMigrationGate,
     reconcileManagedPostrustConfig,
     type PostrustPoolGeneration,
     type PostrustPoolReconcileOperations,
     type PostrustPoolReconcileResult,
+    type PostrustSpecMigrationTarget,
 } from "./postrust-pool-reconcile";
 import {
     activatePostrustGeneration,
@@ -88,12 +99,33 @@ import { completePostrustActivation } from "./postrust-activation";
 import { probePostrustHealth } from "./postrust-health";
 import {
     attestPostrustRuntime,
+    computePostrustBinarySha256,
     type PostrustAttestation,
+    type PostrustDesiredRuntimeSpec,
 } from "./postrust-runtime-attestation";
 import {
     canonicalPostrustConfig,
     postrustConfigRevision,
+    postrustHostSpecSha256,
+    postrustRuntimeSpecRevision,
+    type PostrustHostRuntimeSpec,
 } from "./runtime-revision";
+import {
+    executeTenantRuntimeReconciliation,
+    type ReconcilableRuntimeComponent,
+    type ReconcileTenantRuntimesOptions,
+    type TenantRuntimeReconcileItem,
+    type TenantRuntimeReconcileItemOutcome,
+    type TenantRuntimeReconcileReport,
+} from "./tenant-runtime-reconcile";
+
+export type {
+    ReconcilableRuntimeComponent,
+    ReconcileTenantRuntimesOptions,
+    TenantRuntimeReconcileItem,
+    TenantRuntimeReconcileItemOutcome,
+    TenantRuntimeReconcileReport,
+};
 
 export {
     renderGoTrueAuthEnv,
@@ -146,7 +178,8 @@ type RenderedPostrustGenerationRequest = {
     expectedPreviousPointerTarget?: string;
 };
 type AuthoritativePostrustDesired = {
-    revision: string;
+    configRevision: string;
+    runtimeSpec: PostrustDesiredRuntimeSpec;
     desired: RuntimeDesiredState;
     port: number;
 };
@@ -551,6 +584,8 @@ export interface GotrueRuntimeStatus {
     last_error: string | null;
     updated_at: string | null;
     last_reconciled_at: string | null;
+    runtime_mode?: AuthRuntimeMode | "external";
+    managed_by_ref?: string;
 }
 
 type AppliedGotrueAuthConfig = {
@@ -704,6 +739,7 @@ class TenantRuntimeService {
     private readonly gotrueController = new GotrueRuntimeController();
     private readonly tenantConfigLocks = new Map<string, Promise<void>>();
     private readonly postrustPoolMigrationGate = new PostrustPoolMigrationGate();
+    private readonly postrustSpecMigrationGate = new PostrustSpecMigrationGate();
 
     private async withTenantConfigLock<T>(ref: string, operation: () => Promise<T>): Promise<T> {
         const predecessor = this.tenantConfigLocks.get(ref) || Promise.resolve();
@@ -720,14 +756,50 @@ class TenantRuntimeService {
         }
     }
 
+    private postrustSystemdTemplateOptions(): PostrustSystemdTemplateOptions {
+        return {
+            postrustRts: this.POSTRUST_RTS,
+            postrustBinary: this.POSTRUST_BIN,
+            tenantConfigDir: this.TENANT_CONFIG_DIR,
+            memoryMax: this.POSTRUST_MEMORY_MAX,
+            cpuWeight: this.POSTRUST_CPU_WEIGHT,
+        };
+    }
+
+    private async desiredPostrustHostSpec(): Promise<PostrustHostRuntimeSpec> {
+        return {
+            unitTemplateSha256: computePostrustSystemdTemplateSha256(
+                this.postrustSystemdTemplateOptions(),
+            ),
+            launcherSha256: EMBEDDED_POSTRUST_LAUNCHER_SHA256,
+            binarySha256: await computePostrustBinarySha256(this.POSTRUST_BIN),
+        };
+    }
+
+    private async desiredPostrustRuntimeSpec(
+        ref: string,
+        configRevision: string,
+    ): Promise<PostrustDesiredRuntimeSpec> {
+        const hostSpec = await this.desiredPostrustHostSpec();
+        return {
+            ...hostSpec,
+            specRevision: postrustRuntimeSpecRevision(ref, {
+                configRevision,
+                ...hostSpec,
+            }),
+        };
+    }
+
     private async livePostrustAttestation(
         ref: string,
         port: number,
         desiredRevision: string,
     ): Promise<PostrustAttestation> {
+        const desiredRuntimeSpec = await this.desiredPostrustRuntimeSpec(ref, desiredRevision);
         return attestPostrustRuntime({
             projectRef: ref,
             desiredRevision,
+            desiredRuntimeSpec,
             port,
             unit: this.postrustController.unit(ref),
             tenantDirectory: this.TENANT_CONFIG_DIR,
@@ -745,7 +817,8 @@ class TenantRuntimeService {
             throw new Error(`Postrust did not become healthy for ${ref}`);
         }
         const attestation = await this.livePostrustAttestation(ref, port, expectedRevision);
-        this.assertLoadedPostrustGeneration(ref, expectedRevision, attestation);
+        const expectedSpecRevision = attestation.desiredSpecRevision ?? expectedRevision;
+        this.assertLoadedPostrustGeneration(ref, expectedSpecRevision, attestation);
         return status;
     }
 
@@ -979,8 +1052,9 @@ class TenantRuntimeService {
                         pgrstPort,
                         generation.revision,
                     );
+                    const expectedSpecRevision = current.desiredSpecRevision ?? generation.revision;
                     if (current.attestationState === "loaded"
-                        && current.loadedRevision === generation.revision
+                        && current.loadedRevision === expectedSpecRevision
                         && current.health === "healthy") {
                         return this.postrustController.waitForHealthy(ref, pgrstPort, 1, 0);
                     }
@@ -1556,8 +1630,11 @@ class TenantRuntimeService {
             credentials,
             databaseSchemas,
         );
+        const configRevision = postrustConfigRevision(ref, content);
+        const runtimeSpec = await this.desiredPostrustRuntimeSpec(ref, configRevision);
         return {
-            revision: postrustConfigRevision(ref, content),
+            configRevision,
+            runtimeSpec,
             desired: this.getPostrustDesiredState({
                 status: credentials.projectStatus,
                 postrust_desired: credentials.postrustDesired,
@@ -1572,7 +1649,8 @@ class TenantRuntimeService {
         for (let attempt = 0; attempt < 3; attempt += 1) {
             const before = await this.readAuthoritativePostrustDesired(ref);
             const after = await this.readAuthoritativePostrustDesired(ref);
-            if (before.revision === after.revision
+            if (before.configRevision === after.configRevision
+                && before.runtimeSpec.specRevision === after.runtimeSpec.specRevision
                 && before.desired === after.desired
                 && before.port === after.port) {
                 return after;
@@ -1585,18 +1663,19 @@ class TenantRuntimeService {
         const desired = await this.stableAuthoritativePostrustDesired(ref);
         const attestation = await attestPostrustRuntime({
             projectRef: ref,
-            desiredRevision: desired.revision,
+            desiredRevision: desired.configRevision,
+            desiredRuntimeSpec: desired.runtimeSpec,
             port: desired.port,
             unit: this.postrustController.unit(ref),
             tenantDirectory: this.TENANT_CONFIG_DIR,
             postrustBinary: this.POSTRUST_BIN,
         });
-        if (attestation.desiredRevision !== desired.revision) {
+        if (attestation.desiredRevision !== desired.runtimeSpec.specRevision) {
             throw new Error(`Postrust attestation lost authoritative revision for ${ref}`);
         }
         return {
             ...attestation,
-            desiredRevision: desired.revision,
+            desiredRevision: desired.runtimeSpec.specRevision,
             desired: desired.desired,
             port: desired.port,
             unit: this.postrustController.unit(ref),
@@ -1856,7 +1935,8 @@ GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE=/auth/v1/verify
         const pgrstUnitPath = "/etc/systemd/system/supacloud-postrust@.service";
         const gotrueUnitPath = "/etc/systemd/system/supacloud-gotrue@.service";
 
-        // Avoid redundant disk IO unless upgrading the old 30 MB Postrust unit.
+        const templateOptions = this.postrustSystemdTemplateOptions();
+        const expectedUnitSha256 = computePostrustSystemdTemplateSha256(templateOptions);
         const pgrstExists = await Bun.file(pgrstUnitPath).exists();
         const currentPgrstUnit = pgrstExists
             ? await Bun.file(pgrstUnitPath).text().catch(() => "")
@@ -1869,15 +1949,10 @@ GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE=/auth/v1/verify
             || !currentPgrstUnit.includes('Environment="MALLOC_ARENA_MAX=2"')
             || currentPgrstUnit.includes("SUPACLOUD_POSTGREST_")
             || currentPgrstUnit.includes(`EnvironmentFile=${this.TENANT_CONFIG_DIR}/%i.env`)
-            || !hasCanonicalStartLimitDirectives(currentPgrstUnit);
+            || !hasCanonicalStartLimitDirectives(currentPgrstUnit)
+            || extractPostrustSystemdTemplateSha256(currentPgrstUnit) !== expectedUnitSha256;
         if (shouldWritePgrstUnit) {
-            const pgrstUnit = renderPostrustSystemdTemplate({
-                postrustRts: this.POSTRUST_RTS,
-                postrustBinary: this.POSTRUST_BIN,
-                tenantConfigDir: this.TENANT_CONFIG_DIR,
-                memoryMax: this.POSTRUST_MEMORY_MAX,
-                cpuWeight: this.POSTRUST_CPU_WEIGHT,
-            });
+            const pgrstUnit = renderPostrustSystemdTemplate({ ...templateOptions });
             await installManagedSystemdUnit("supacloud-postrust@.service", pgrstUnit);
         }
 
@@ -2747,6 +2822,106 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         return this.readPostrustRuntimeStatus(ref, { persistObservation: true });
     }
 
+    public async statusGotrue(ref: string): Promise<GotrueRuntimeStatus> {
+        const [project] = await metaSql`
+          SELECT status, postrust_desired, config, updated_at
+          FROM projects
+          WHERE ref = ${ref} AND deleted_at IS NULL
+          LIMIT 1
+        `;
+        const authRuntime = getAuthRuntimeDescriptor(ref);
+        const updatedAt = project?.updated_at ? new Date(project.updated_at).toISOString() : null;
+        const localPort = await this.getTenantPort(ref, "gotrue");
+
+        if (authRuntime.mode === "shared") {
+            const ownerPort = await this.effectiveGoTruePort(ref, localPort);
+            const observation = await this.gotrueController.observe(
+                authRuntime.authority_project_ref,
+                ownerPort,
+            );
+            return {
+                component: "gotrue",
+                desired: "running",
+                actual: observation.actual,
+                port: ownerPort,
+                unit: this.gotrueController.unit(authRuntime.authority_project_ref),
+                health: observation.health,
+                last_error: observation.last_error,
+                updated_at: updatedAt,
+                last_reconciled_at: null,
+                runtime_mode: "shared",
+                managed_by_ref: authRuntime.authority_project_ref,
+            };
+        }
+
+        const externalAuth = authRuntime.mode === "local"
+            ? resolveProjectExternalAuthEndpointConfig(project?.config)
+            : null;
+        const desired: RuntimeDesiredState = externalAuth
+            ? "stopped"
+            : this.getPostrustDesiredState({
+                status: project?.status,
+                postrust_desired: project?.postrust_desired,
+                config: project?.config,
+            });
+        const observation = await this.gotrueController.observe(ref, localPort);
+        return {
+            component: "gotrue",
+            desired,
+            actual: observation.actual,
+            port: localPort,
+            unit: this.gotrueController.unit(ref),
+            health: observation.health,
+            last_error: observation.last_error,
+            updated_at: updatedAt,
+            last_reconciled_at: null,
+            runtime_mode: externalAuth ? "external" : authRuntime.mode,
+        };
+    }
+
+    public async pauseGotrue(ref: string): Promise<GotrueRuntimeStatus> {
+        const authRuntime = getAuthRuntimeDescriptor(ref);
+        if (authRuntime.mode === "shared") {
+            throw new Error(`Auth runtime for ${ref} is managed by ${authRuntime.authority_project_ref}`);
+        }
+        await this.gotrueController.stopAndDisable(ref);
+        logger.info(`GoTrue stopped for ${ref}`);
+        const status = await this.statusGotrue(ref);
+        return { ...status, desired: "stopped" };
+    }
+
+    private async startOrRestartManagedGotrue(
+        ref: string,
+        mode: "repair" | "restart",
+    ): Promise<GotrueRuntimeStatus> {
+        const authRuntime = getAuthRuntimeDescriptor(ref);
+        if (authRuntime.mode === "shared") {
+            throw new Error(`Auth runtime for ${ref} is managed by ${authRuntime.authority_project_ref}`);
+        }
+        await this.ensureGotrueBinary();
+        await this.installSystemdTemplate("checked");
+        const pgrstPort = await this.getTenantPort(ref, "pgrst");
+        const gotruePort = await this.getTenantPort(ref, "gotrue");
+        await this.writeTenantRuntimeEnvironment(ref, pgrstPort, gotruePort, "checked");
+        if (!(await this.gotrueController.isActive(ref))) {
+            await this.ensureAuthSchema(ref);
+        }
+        await this.gotrueController.startOrRepair(ref, gotruePort, mode, 20, 500);
+        if (mode === "restart" && authRuntime.mode === "owner") {
+            await this.refreshSharedAuthDependents(ref);
+        }
+        logger.info(`GoTrue ${mode === "restart" ? "restarted" : "started"} for ${ref}`);
+        return this.statusGotrue(ref);
+    }
+
+    public async resumeGotrue(ref: string): Promise<GotrueRuntimeStatus> {
+        return this.startOrRestartManagedGotrue(ref, "repair");
+    }
+
+    public async restartGotrue(ref: string): Promise<GotrueRuntimeStatus> {
+        return this.startOrRestartManagedGotrue(ref, "restart");
+    }
+
     private mapPostrustServiceStatus(
         ref: string,
         runtime: PostrustRuntimeStatus,
@@ -3070,6 +3245,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         ref: string,
         projectStatus: string,
         desired: RuntimeDesiredState,
+        options: { forceRestart?: boolean } = {},
     ): Promise<PostrustPoolReconcileResult> {
         return this.withTenantConfigLock(ref, async () => {
             const runtimeUser = await this.ensureTenantRuntimeUser(ref);
@@ -3091,6 +3267,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 desiredContent,
                 projectStatus,
                 desiredState: desired,
+                ...(options.forceRestart === undefined ? {} : { forceRestart: options.forceRestart }),
                 operations: this.postrustPoolOperations(context),
             });
         });
@@ -3208,171 +3385,181 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
         return { status: "stopped", port, gotruePort, health: "unknown" };
     }
 
-    public async reconcileInactiveRuntimes(): Promise<{ checked: number; stopped: number; started: number; updated: number; errors: number }> {
-        const projects = await metaSql`
+    private async listReconcileProjects(): Promise<Record<string, unknown>[]> {
+        const rows = await metaSql`
           SELECT ref, status, postrust_desired, config
           FROM projects
           WHERE deleted_at IS NULL
         `;
-        const projectByRef = new Map<string, Record<string, unknown>>(
-            projects.map((project: Record<string, unknown>) => [
-                String(project["ref"]),
-                project,
-            ]),
-        );
-        const projectStatus = new Map<string, string>(
-            projects.map((project: Record<string, unknown>) => [
-                String(project["ref"]),
-                String(project["status"] || ""),
-            ]),
-        );
+        return rows as Record<string, unknown>[];
+    }
 
-        const units = await $`systemctl list-units 'supacloud-postrust@*' 'supacloud-gotrue@*' --plain --no-pager`
+    private async listManagedTenantRuntimeUnitOutput(): Promise<string> {
+        const units = await $`systemctl list-units ${MANAGED_TENANT_RUNTIME_UNIT_LIST_PATTERNS} --plain --no-pager`
             .nothrow()
             .quiet();
-        const unitOutput = units.text();
-        const serviceRegex = /supacloud-(?:gotrue|pgrst)@([^.]+)\.service/g;
-        const refs = new Set<string>();
-        let match: RegExpExecArray | null;
+        return units.text();
+    }
 
-        while ((match = serviceRegex.exec(unitOutput)) !== null) {
-            const ref = match[1];
-            if (ref !== undefined) refs.add(ref);
+    private async prepareReconcilePostrustHost(dryRun: boolean): Promise<string | null> {
+        try {
+            if (!dryRun) {
+                await this.ensurePostrustBinary();
+                verifyInstalledPostrustLauncher();
+                await this.installSystemdTemplate("checked");
+            }
+            const hostSpec = await this.desiredPostrustHostSpec();
+            return postrustHostSpecSha256(hostSpec);
+        } catch (error: unknown) {
+            if (!dryRun) throw error;
+            return null;
         }
-        for (const project of projects as Record<string, unknown>[]) {
-            refs.add(String(project["ref"]));
+    }
+
+    private async inspectPostrustAttestationForReconcile(
+        ref: string,
+    ): Promise<PostrustRuntimeSnapshot | null> {
+        try {
+            return await this.runtimeSnapshotPostrust(ref);
+        } catch {
+            return null;
         }
+    }
 
-        let stopped = 0;
-        let started = 0;
-        let updated = 0;
-        let errors = 0;
-        this.postrustPoolMigrationGate.beginSweep(this.POSTRUST_DB_POOL);
-        for (const ref of refs) {
-            const status = projectStatus.get(ref);
-            const project = projectByRef.get(ref);
-
-            try {
-                if (!project) {
-                    await this.stopRuntime(ref);
-                    stopped++;
-                    continue;
+    public async reconcileTenantRuntimes(
+        options: ReconcileTenantRuntimesOptions = {},
+    ): Promise<TenantRuntimeReconcileReport> {
+        return executeTenantRuntimeReconciliation({
+            listProjects: () => this.listReconcileProjects(),
+            listManagedUnitRefs: async () =>
+                parseManagedTenantRuntimeUnitRefs(await this.listManagedTenantRuntimeUnitOutput()),
+            authMode: (ref, projectConfig) => {
+                const descriptor = getAuthRuntimeDescriptor(ref);
+                if (descriptor.mode === "local" && resolveProjectExternalAuthEndpointConfig(projectConfig)) {
+                    return "external";
                 }
-
-                if (status !== "active" && status !== "creating") {
-                    await this.pauseProjectRuntime(ref);
-                    // Also pause GoTrue for inactive projects
-                    await this.pauseGoTrueRuntime(ref);
-                    stopped++;
-                    continue;
+                return descriptor.mode;
+            },
+            desiredPostrustState: (project) => this.getPostrustDesiredState(project),
+            preparePostrustHost: (dryRun) => this.prepareReconcilePostrustHost(dryRun),
+            beginPostrustMigrationSweep: (hostSpecSha256) => {
+                this.postrustPoolMigrationGate.beginSweep(this.POSTRUST_DB_POOL);
+                if (!hostSpecSha256) return null;
+                const target: PostrustSpecMigrationTarget = {
+                    desiredPool: this.POSTRUST_DB_POOL,
+                    hostSpecSha256,
+                };
+                this.postrustSpecMigrationGate.beginSweep(target);
+                return target;
+            },
+            canAttemptPostrustMigration: (target, forceRestart) => {
+                if (forceRestart) return true;
+                if (!this.postrustPoolMigrationGate.canAttempt()) return false;
+                if (target && !this.postrustSpecMigrationGate.canAttempt()) return false;
+                return true;
+            },
+            recordPostrustMigrationFailure: (target) => {
+                this.postrustPoolMigrationGate.recordFailure(this.POSTRUST_DB_POOL);
+                if (target) this.postrustSpecMigrationGate.recordFailure(target);
+            },
+            stopOrphanRuntime: (ref) => this.stopRuntime(ref),
+            pauseInactiveProject: async (ref, includeDataPlane) => {
+                await this.pauseProjectRuntime(ref);
+                await this.pauseGoTrueRuntime(ref);
+                if (includeDataPlane) {
+                    await dataPlaneRuntimeService.stop(ref).catch(() => {});
                 }
-
-                const desired = this.getPostrustDesiredState(project);
-                let actual = await this.statusPostrust(ref);
-                let postrustPoolError: string | null = null;
-
-                // --- Postrust reconcile ---
-                if (desired === "stopped" && actual.actual !== "stopped") {
-                    await this.pausePostrust(ref);
-                    stopped++;
-                    continue;
-                }
-
-                if (desired === "running" && status === "active" && actual.health !== "healthy") {
-                    actual = await this.resumePostrust(ref);
-                    started++;
-                }
-
-                if (
-                    desired === "running"
-                    && status === "active"
-                    && actual.health === "healthy"
-                    && this.postrustPoolMigrationGate.canAttempt()
-                ) {
-                    let poolReconcile: PostrustPoolReconcileResult;
-                    try {
-                        poolReconcile = await this.reconcilePostrustConfig(ref, status, desired);
-                    } catch (error: unknown) {
-                        this.postrustPoolMigrationGate.recordFailure(this.POSTRUST_DB_POOL);
-                        throw error;
-                    }
-                    if (poolReconcile.state === "updated" || poolReconcile.state === "rolled_back") {
-                        actual = await this.statusPostrust(ref);
-                    }
-                    if (poolReconcile.state === "rolled_back") {
-                        this.postrustPoolMigrationGate.recordFailure(this.POSTRUST_DB_POOL);
-                        postrustPoolError = poolReconcile.error;
-                        logger.error(`[TenantRuntime] Postrust pool update rolled back for ${ref}`, {
-                            error: poolReconcile.error,
-                        });
-                    }
-                }
-
-                // --- GoTrue reconcile ---
-                const sharedAuthRuntime = isSharedAuthRuntime(ref);
-                const gotrueActive = await this.gotrueController.isActive(ref);
-                const gotruePort = await this.getTenantPort(ref, "gotrue");
-                const gotrueObserved = await this.gotrueController.observe(ref, gotruePort);
-
-                if (desired === "running" && status === "active") {
-                    if (sharedAuthRuntime) {
-                        if (gotrueActive) await this.gotrueController.stopAndDisable(ref);
-                        await this.setPostrustDesiredState(ref, desired);
-                        await this.recordPostrustObservation(ref, {
-                            actual: actual.actual,
-                            health: actual.health,
-                            port: actual.port,
-                            last_error: postrustPoolError
-                                || (actual.health === "healthy" ? null : actual.last_error),
-                        }, { reconciled: true });
-                        updated++;
-                        continue;
-                    }
-                    // Active project: ensure GoTrue is running and healthy
-                    if (!gotrueActive || gotrueObserved.health !== "healthy") {
-                        // Ensure config exists before starting
-                        const gotrueEnvPath = path.join(this.TENANT_CONFIG_DIR, `${ref}_gotrue.env`);
-                        if (!(await Bun.file(gotrueEnvPath).exists())) {
-                            const pgrstPort = await this.getTenantPort(ref, "pgrst");
-                            await this.writeTenantRuntimeEnvironment(ref, pgrstPort, gotruePort);
-                        }
-                        // Ensure systemd template is installed
-                        await this.installSystemdTemplate();
-                        await this.gotrueController.startOrRepair(ref, gotruePort, "repair");
-                        logger.info(`[TenantRuntime] GoTrue reconciled and started for ${ref}`);
-                        started++;
-                    }
-                } else if (desired === "stopped") {
-                    // Stopped project: ensure GoTrue is stopped
-                    if (gotrueActive) {
-                        await this.pauseGoTrueRuntime(ref);
-                        stopped++;
-                    }
-                }
-
+            },
+            statusPostrust: (ref) => this.statusPostrust(ref),
+            inspectPostrustSnapshot: (ref) => this.inspectPostrustAttestationForReconcile(ref),
+            pausePostrust: (ref) => this.pausePostrust(ref),
+            resumePostrust: (ref) => this.resumePostrust(ref),
+            reconcilePostrustConfig: (ref, { forceRestart }) =>
+                this.reconcilePostrustConfig(ref, "active", "running", { forceRestart }),
+            recordPostrustReconciled: async (ref, desired, status, overrideError) => {
                 await this.setPostrustDesiredState(ref, desired);
                 await this.recordPostrustObservation(ref, {
-                    actual: actual.actual,
-                    health: actual.health,
-                    port: actual.port,
-                    last_error: postrustPoolError
-                        || (actual.health === "healthy" ? null : actual.last_error),
+                    actual: status.actual,
+                    health: status.health,
+                    port: status.port,
+                    last_error: overrideError !== undefined
+                        ? overrideError
+                        : (status.health === "healthy" ? null : status.last_error),
                 }, { reconciled: true });
-                updated++;
-            } catch (error: unknown) {
-                errors++;
-                if (status) {
-                    await this.recordPostrustFailure(ref, error, { reconciled: true }).catch(() => {});
+            },
+            recordPostrustFailure: async (ref, error) => {
+                await this.recordPostrustFailure(ref, error, { reconciled: true });
+            },
+            observeGotrue: async (ref) => {
+                const active = await this.gotrueController.isActive(ref);
+                if (!active) {
+                    return { active: false, actual: "stopped", health: "unknown" };
                 }
-                const message = error instanceof Error ? error.message : String(error);
-                logger.warn(`[TenantRuntime] Failed to reconcile runtime ${ref}`, {
-                    status: status || "missing",
-                    error: message,
-                });
-            }
-        }
+                const port = await this.getTenantPort(ref, "gotrue");
+                const observed = await this.gotrueController.observe(ref, port);
+                return {
+                    active: true,
+                    actual: observed.actual,
+                    health: observed.health,
+                };
+            },
+            pauseGotrue: (ref) => this.pauseGoTrueRuntime(ref),
+            repairOrRestartGotrue: async (ref, mode) => {
+                const gotruePort = await this.getTenantPort(ref, "gotrue");
+                const gotrueEnvPath = path.join(this.TENANT_CONFIG_DIR, `${ref}_gotrue.env`);
+                if (mode === "restart" || !(await Bun.file(gotrueEnvPath).exists())) {
+                    const pgrstPort = await this.getTenantPort(ref, "pgrst");
+                    await this.writeTenantRuntimeEnvironment(ref, pgrstPort, gotruePort);
+                }
+                await this.installSystemdTemplate();
+                await this.gotrueController.startOrRepair(ref, gotruePort, mode);
+            },
+            observeDataPlane: async (ref, projectConfig) => {
+                const configured = config.dataPlaneEnabled
+                    || resolveDataPlanePort(projectConfig) !== undefined
+                    || resolveActiveDataPlane(projectConfig) === "dataplane";
+                if (!configured) {
+                    return {
+                        configured: false,
+                        desired: "stopped",
+                        actual: "stopped",
+                        health: "unknown",
+                    };
+                }
+                const dp = await dataPlaneRuntimeService.status(ref, { persistObservation: false });
+                return {
+                    configured: true,
+                    desired: dp.desired,
+                    actual: dp.actual,
+                    health: dp.health,
+                    activeDataPlane: dp.active_data_plane,
+                };
+            },
+            controlDataPlane: async (ref, action) => {
+                if (action === "start") await dataPlaneRuntimeService.start(ref);
+                else if (action === "restart") await dataPlaneRuntimeService.restart(ref);
+                else await dataPlaneRuntimeService.stop(ref);
+            },
+        }, options);
+    }
 
-        return { checked: refs.size, stopped, started, updated, errors };
+    public async reconcileInactiveRuntimes(): Promise<{ checked: number; stopped: number; started: number; updated: number; errors: number }> {
+        const report = await this.reconcileTenantRuntimes({
+            components: ["postrust", "gotrue"],
+            dryRun: false,
+            forceRestart: false,
+            canaryCount: 1,
+            concurrency: 1,
+            soakMs: 0,
+            maxFailures: 1,
+        });
+        return {
+            checked: report.checked,
+            stopped: report.stopped,
+            started: report.started,
+            updated: report.updated,
+            errors: report.errors,
+        };
     }
 
     private async pauseGoTrueRuntime(ref: string): Promise<void> {
@@ -3400,6 +3587,27 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
     }): Promise<void> {
         return tenantOAuthService.updateGoTrueCustomOAuth(ref, config);
     }
+}
+
+export const MANAGED_TENANT_RUNTIME_UNIT_LIST_PATTERNS = [
+    "supacloud-postrust@*",
+    "supacloud-pgrst@*",
+    "supacloud-gotrue@*",
+] as const;
+
+const MANAGED_TENANT_RUNTIME_UNIT_NAME =
+    /^supacloud-(?:gotrue|postrust|pgrst)@([a-z0-9-]{1,64})\.service$/;
+
+export function parseManagedTenantRuntimeUnitRefs(unitOutput: string): string[] {
+    const refs = new Set<string>();
+    for (const rawLine of unitOutput.split(/\r?\n/)) {
+        const unitColumn = rawLine.trim().split(/\s+/)[0] ?? "";
+        const match = unitColumn.match(MANAGED_TENANT_RUNTIME_UNIT_NAME);
+        if (match?.[1]) {
+            refs.add(match[1]);
+        }
+    }
+    return [...refs];
 }
 
 export const tenantRuntimeService = new TenantRuntimeService();

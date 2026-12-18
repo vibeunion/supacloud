@@ -36,6 +36,12 @@ const PLATFORM_LOG_SOURCES = [
     "journald",
 ] as const;
 
+const PLATFORM_RUNTIME_RECONCILE_COMPONENTS = [
+    "postrust",
+    "gotrue",
+    "dataplane",
+] as const;
+
 function formatJsonResult(response: HttpResult<unknown>): {
     content: Array<{ type: "text"; text: string }>;
     isError?: boolean;
@@ -230,13 +236,13 @@ Actions: list, upsert, delete`,
     // ═══ Platform (Admin Key HTTP control plane: settings, logs, services, GC, upgrades, HA maintenance, backups, network, orgs) ═══
     registerTool(server,
         "platform",
-        `Platform administration via Admin Key HTTP API (dynamic settings, system logs, shared service control, disk GC, out-of-process upgrades, DB HA maintenance, backups, network, and organizations).
-Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_settings, logs, service_control, gc_plan, gc_apply, upgrade_trigger, upgrade_inspect, db_switchover, db_reload, db_add_replica, list_backups, create_backup, list_logical_backups, create_logical_backup, restore_logical_backup, network, update_network, list_orgs, get_org`,
+        `Platform administration via Admin Key HTTP API (dynamic settings, system logs, shared service control, tenant runtime reconciliation, disk GC, out-of-process upgrades, DB HA maintenance, backups, network, and organizations).
+Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_settings, logs, service_control, runtime_reconcile, gc_plan, gc_apply, upgrade_trigger, upgrade_inspect, db_switchover, db_reload, db_add_replica, list_backups, create_backup, list_logical_backups, create_logical_backup, restore_logical_backup, network, update_network, list_orgs, get_org`,
         {
             action: withDescription(stringEnum([
                 "doctor", "metrics",
                 "list_settings", "get_setting", "effective_settings", "set_settings",
-                "logs", "service_control",
+                "logs", "service_control", "runtime_reconcile",
                 "gc_plan", "gc_apply",
                 "upgrade_trigger", "upgrade_inspect",
                 "db_switchover", "db_reload", "db_add_replica",
@@ -285,6 +291,17 @@ Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_se
             confirmation: optional(Type.String(), "[restore_logical_backup] Exact RESTORE_PROJECT:<ref>:<backup_id>:<sha256> confirmation"),
             slug: optional(Type.String(), "[get_org] Organization slug"),
             allowed_cidrs: optional(Type.Array(Type.String()), "[update_network] Allowed CIDRs"),
+            refs: optional(Type.Array(Type.String()), "[runtime_reconcile] Optional target project refs"),
+            components: optional(
+                Type.Array(stringEnum(PLATFORM_RUNTIME_RECONCILE_COMPONENTS)),
+                "[runtime_reconcile] Tenant runtime components to reconcile (default: postrust, gotrue)",
+            ),
+            dry_run: optional(Type.Boolean(), "[runtime_reconcile] Scan 4D runtime spec drift without restarting services"),
+            force: optional(Type.Boolean(), "[runtime_reconcile] Force rolling restart even when runtime spec matches"),
+            canary_count: optional(Type.Integer({ minimum: 0, maximum: 50 }), "[runtime_reconcile] Sequential canary batch size"),
+            concurrency: optional(Type.Integer({ minimum: 1, maximum: 4 }), "[runtime_reconcile] Bounded rolling wave concurrency (1..4)"),
+            soak_ms: optional(Type.Integer({ minimum: 0, maximum: 30_000 }), "[runtime_reconcile] Canary health soak window in ms"),
+            max_failures: optional(Type.Integer({ minimum: 1, maximum: 50 }), "[runtime_reconcile] Circuit-breaker failure threshold"),
         },
         async (args) => {
             const {
@@ -296,6 +313,7 @@ Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_se
                 cluster, candidate, node_ip,
                 backup_type, backup_id, expected_sha256,
                 confirmation, slug, allowed_cidrs,
+                refs, components, dry_run, force, canary_count, concurrency, soak_ms, max_failures,
             } = args;
             function need<T>(f: string, v: T): asserts v is NonNullable<T> {
                 if (v === undefined || v === null || v === "") {
@@ -401,6 +419,42 @@ Actions: doctor, metrics, list_settings, get_setting, effective_settings, set_se
                         };
                     }
                     return {
+                        content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+                    };
+                }
+                case "runtime_reconcile": {
+                    const mergedRefs = Array.from(new Set([
+                        ...(ref ? [ref] : []),
+                        ...(refs ?? []),
+                    ].map((candidate) => candidate.trim()).filter(Boolean)));
+                    const body: Record<string, unknown> = {};
+                    if (mergedRefs.length > 0) body.refs = mergedRefs;
+                    if (components && components.length > 0) body.components = components;
+                    if (dry_run !== undefined) body.dry_run = dry_run;
+                    if (force !== undefined) body.force = force;
+                    if (canary_count !== undefined) body.canary_count = canary_count;
+                    if (concurrency !== undefined) body.concurrency = concurrency;
+                    if (soak_ms !== undefined) body.soak_ms = soak_ms;
+                    if (max_failures !== undefined) body.max_failures = max_failures;
+                    const response = await http.post("/v1/system/runtimes/reconcile", body);
+                    if (!response.ok) return formatJsonResult(response);
+                    const payload = response.data && typeof response.data === "object" && !Array.isArray(response.data)
+                        ? response.data as Record<string, unknown>
+                        : null;
+                    if (!payload) {
+                        return {
+                            isError: true,
+                            content: [{
+                                type: "text" as const,
+                                text: "❌ Invalid runtime reconcile response",
+                            }],
+                        };
+                    }
+                    const hasFailures = payload.aborted === true
+                        || (typeof payload.errors === "number" && payload.errors > 0)
+                        || (typeof payload.rolled_back === "number" && payload.rolled_back > 0);
+                    return {
+                        ...(hasFailures ? { isError: true } : {}),
                         content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
                     };
                 }
