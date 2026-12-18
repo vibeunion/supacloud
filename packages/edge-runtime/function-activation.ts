@@ -1,4 +1,10 @@
 import { resolve } from "node:path";
+import {
+  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  parseEdgeRuntimeCompatConfig,
+  type EdgeRuntimeCompatConfig,
+  type EdgeRuntimeCompatFlag,
+} from "@supacloud/delivery/runtime-compat";
 import { readFunctionFile } from "./trusted-function-files";
 import { functionBytecodeMode } from "./function-bytecode-contract";
 
@@ -36,6 +42,8 @@ export type EdgeFunctionActivationConfig = {
   bytecode: "off" | "auto" | "required";
   framework: "fetch" | "elysia" | "hono" | "sveltekit-function";
   version: string | null;
+  compat_epoch?: number;
+  compat_flags?: EdgeRuntimeCompatFlag[];
   capabilities: {
     secrets?: string[];
     outbound_hosts?: string[];
@@ -112,6 +120,47 @@ function parseAuthority(candidate: unknown): EdgeFunctionActivationAuthority {
   return candidate as EdgeFunctionActivationAuthority;
 }
 
+export function parseFunctionCompatFields(
+  document: Record<string, unknown>,
+): Pick<EdgeFunctionActivationConfig, "compat_epoch" | "compat_flags"> {
+  if (document.compat_epoch === undefined && document.compat_flags === undefined) {
+    return {};
+  }
+  let parsed: EdgeRuntimeCompatConfig;
+  try {
+    parsed = parseEdgeRuntimeCompatConfig({
+      compat_epoch: document.compat_epoch ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+      ...(document.compat_flags === undefined ? {} : { compat_flags: document.compat_flags }),
+    });
+  } catch (error) {
+    throw new Error(
+      error instanceof Error
+        ? `Function activation config contains invalid runtime compatibility settings: ${error.message}`
+        : "Function activation config contains invalid runtime compatibility settings",
+    );
+  }
+  return {
+    ...(document.compat_epoch !== undefined ? { compat_epoch: parsed.compat_epoch } : {}),
+    ...(parsed.compat_flags && parsed.compat_flags.length > 0
+      ? { compat_flags: parsed.compat_flags }
+      : {}),
+  };
+}
+
+export function extractFunctionCompatConfig(
+  config: Pick<EdgeFunctionActivationConfig, "compat_epoch" | "compat_flags">,
+): EdgeRuntimeCompatConfig | undefined {
+  if (config.compat_epoch === undefined && config.compat_flags === undefined) {
+    return undefined;
+  }
+  return {
+    compat_epoch: config.compat_epoch ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+    ...(config.compat_flags && config.compat_flags.length > 0
+      ? { compat_flags: [...config.compat_flags] }
+      : {}),
+  };
+}
+
 function parseConfig(document: Record<string, unknown>): EdgeFunctionActivationConfig {
   const rawVersion = document.version;
   if (rawVersion !== undefined
@@ -125,11 +174,13 @@ function parseConfig(document: Record<string, unknown>): EdgeFunctionActivationC
     && framework !== "sveltekit-function") {
     throw new Error("Function activation config contains an unsupported framework");
   }
+  const compatFields = parseFunctionCompatFields(document);
   return {
     verify_jwt: document.verify_jwt !== false,
     bytecode: functionBytecodeMode(document.bytecode),
     framework,
     version: rawVersion ?? null,
+    ...compatFields,
     capabilities: parseCapabilities(document.capabilities),
     limits: parseLimits(document.limits),
   };

@@ -93,6 +93,8 @@ export type EdgeOutboundPolicyOptions = {
   trustedOrigins?: string[];
   allowPrivate?: boolean;
   maxRedirects?: number;
+  strictFetchRedirectError?: boolean;
+  strictFetchCacheMode?: boolean;
   lookupImpl?: (hostname: string) => Promise<Array<{ address: string }>>;
 };
 
@@ -227,20 +229,57 @@ export async function validateEdgeOutboundUrl(
   return url;
 }
 
+const DISALLOWED_SHARED_FETCH_CACHE_MODES = new Set<string>([
+  "force-cache",
+  "only-if-cached",
+]);
+
+function extractRequestCacheMode(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+): string | undefined {
+  if (init?.cache !== undefined) return init.cache;
+  if (typeof input === "object" && !(input instanceof URL) && "cache" in input) {
+    return typeof input.cache === "string" ? input.cache : undefined;
+  }
+  return undefined;
+}
+
+function extractRequestRedirectMode(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+): RequestRedirect | undefined {
+  if (init?.redirect !== undefined) return init.redirect;
+  if (typeof input === "object" && !(input instanceof URL) && "redirect" in input) {
+    return input.redirect;
+  }
+  return undefined;
+}
+
 export function createEdgeOutboundFetch(
   originalFetch: FetchLike,
   options: EdgeOutboundPolicyOptions,
 ): FetchLike {
   const maxRedirects = options.maxRedirects ?? 5;
   return (async (input, init) => {
+    if (options.strictFetchCacheMode === true) {
+      const cacheMode = extractRequestCacheMode(input, init);
+      if (cacheMode !== undefined && DISALLOWED_SHARED_FETCH_CACHE_MODES.has(cacheMode)) {
+        throw new TypeError(
+          `Unsupported shared fetch cache mode in multi-tenant Edge Runtime: ${cacheMode}`,
+        );
+      }
+    }
+
     const initialUrl = typeof input === "string"
       ? input
       : input instanceof URL
         ? input.href
         : input.url;
 
-    const requestedManual = init?.redirect === "manual"
-      || (typeof input === "object" && "redirect" in input && input.redirect === "manual");
+    const redirectMode = extractRequestRedirectMode(input, init);
+    const requestedManual = redirectMode === "manual";
+    const requestedError = options.strictFetchRedirectError === true && redirectMode === "error";
 
     let currentUrl = initialUrl;
     let currentInit = init;
@@ -255,14 +294,19 @@ export function createEdgeOutboundFetch(
           : { ...currentInit, redirect: "manual" },
       );
 
-      if (!requestedManual && hop < maxRedirects && response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
-        if (!location) return response;
-        currentUrl = new URL(location, currentUrl).toString();
-        if (response.status === 303 && currentInit?.method && currentInit.method.toUpperCase() !== "HEAD") {
-          currentInit = { ...currentInit, method: "GET", body: undefined };
+      if (response.status >= 300 && response.status < 400) {
+        if (requestedError) {
+          throw new TypeError("Outbound redirect blocked by redirect: 'error' policy");
         }
-        continue;
+        if (!requestedManual && hop < maxRedirects) {
+          const location = response.headers.get("location");
+          if (!location) return response;
+          currentUrl = new URL(location, currentUrl).toString();
+          if (response.status === 303 && currentInit?.method && currentInit.method.toUpperCase() !== "HEAD") {
+            currentInit = { ...currentInit, method: "GET", body: undefined };
+          }
+          continue;
+        }
       }
       return response;
     }

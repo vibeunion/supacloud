@@ -1,8 +1,17 @@
 import { heapStats } from "bun:jsc";
+import {
+  edgeRuntimeCompatWindowFromEnv,
+  parseEdgeRuntimeCompatConfig,
+  resolveEdgeRuntimeCompat,
+  type EdgeRuntimeCompatConfig,
+  type EdgeRuntimeCompatFlag,
+  type ResolvedEdgeRuntimeCompat,
+  type ResolvedEdgeRuntimeCompatFlags,
+} from "@supacloud/delivery/runtime-compat";
 import { BodyLimitError, positiveBytes, prepareResponseBody } from "./body-transfer";
 import path from "path";
 import { fileURLToPath } from "node:url";
-import { isFrameworkRouterHandler, toFunctionLocalUrl, type FrameworkRouterHandler } from "./function-routing";
+import { isFrameworkRouterHandler, toFunctionLocalUrl } from "./function-routing";
 import {
   init as initModuleLexer,
   parse as parseModuleImports,
@@ -90,6 +99,7 @@ type PreheatMessage = {
   moduleVersion?: string;
   envProof?: string;
   artifactSha256?: string;
+  compat?: EdgeRuntimeCompatConfig;
   bytecode?: "off" | "auto" | "required";
   bytecodeArtifact?: FunctionBytecodeArtifact;
   attestation?: EdgeRuntimePreheatIdentity;
@@ -197,6 +207,7 @@ type ModuleIdentity = {
   moduleVersion: string;
   envProof: string;
   artifactSha256: string;
+  compatFingerprint: string;
 };
 
 function buildModuleCacheKey(identity: ModuleIdentity): string {
@@ -206,6 +217,7 @@ function buildModuleCacheKey(identity: ModuleIdentity): string {
     identity.moduleVersion,
     identity.envProof,
     identity.artifactSha256,
+    identity.compatFingerprint,
   ].join("\n");
 }
 
@@ -214,6 +226,7 @@ function buildModuleImportUrl(identity: ModuleIdentity): string {
     version: identity.moduleVersion,
     env_proof: identity.envProof,
     artifact_sha256: identity.artifactSha256,
+    compat: identity.compatFingerprint,
   });
   return `${identity.functionPath}?${query.toString()}`;
 }
@@ -388,6 +401,8 @@ async function assertTenantModuleGraphSafe(
 
 const originalProcessEnv = process.env;
 const hostProcessEnv: Record<string, string | undefined> = { ...process.env };
+const workerCompatWindow = edgeRuntimeCompatWindowFromEnv(hostProcessEnv);
+const defaultCompatFingerprint = resolveEdgeRuntimeCompat(undefined, workerCompatWindow).fingerprint;
 const bunRuntime = (globalThis as unknown as { Bun?: { env: Record<string, string | undefined> } }).Bun;
 const originalBunEnv = bunRuntime ? { ...bunRuntime.env } : null;
 let envSnapshotActive: boolean = false;
@@ -446,7 +461,14 @@ const originalConsole = {
 };
 
 const edgeRuntimeGlobal = globalThis as typeof globalThis & {
-  EdgeRuntime?: { waitUntil(promise: unknown): void };
+  EdgeRuntime?: {
+    waitUntil(promise: unknown): void;
+    readonly compat: {
+      readonly epoch: number;
+      readonly flags: ResolvedEdgeRuntimeCompatFlags;
+      readonly rawFlags: readonly EdgeRuntimeCompatFlag[];
+    };
+  };
 };
 
 function setupConsoleCapture(functionId: string) {
@@ -485,9 +507,18 @@ function runCleanup(cleanup: () => void): void {
   }
 }
 
-function setupEdgeRuntimeCompat(backgroundAllowed = true) {
+function setupEdgeRuntimeCompat(
+  backgroundAllowed = true,
+  resolvedCompat: ResolvedEdgeRuntimeCompat,
+) {
   currentWaitUntilTasks = [];
+  const compatDescriptor = Object.freeze({
+    epoch: resolvedCompat.compatEpoch,
+    flags: Object.freeze({ ...resolvedCompat.resolvedFlags }),
+    rawFlags: Object.freeze([...resolvedCompat.compatFlags]),
+  });
   edgeRuntimeGlobal.EdgeRuntime = {
+    compat: compatDescriptor,
     waitUntil(promise: PromiseLike<unknown> | unknown) {
       if (!backgroundAllowed) {
         throw new Error("EdgeRuntime.waitUntil is not enabled by the Function capability policy");
@@ -525,6 +556,7 @@ async function loadModule(input: {
   projectRef: string;
   envProof?: string;
   artifactSha256?: string;
+  compatFingerprint?: string;
   bytecodeArtifact?: FunctionBytecodeArtifact;
   bytecode?: "off" | "auto" | "required";
 }): Promise<LoadModuleResult> {
@@ -545,6 +577,7 @@ async function loadModule(input: {
     moduleVersion: input.moduleVersion || "unversioned",
     envProof: input.envProof || "unverified-env",
     artifactSha256: input.artifactSha256 || "unverified-artifact",
+    compatFingerprint: input.compatFingerprint || defaultCompatFingerprint,
   };
   const cacheKey = `${buildModuleCacheKey(identity)}\n${derived?.path ?? ""}\n${derived?.sha256 ?? ""}`;
   const cached = moduleCache.get(cacheKey);
@@ -596,31 +629,36 @@ async function loadModule(input: {
   return { handler, cacheHit: false, moduleCacheSize: moduleCache.size };
 }
 
-async function executeFunction(handler: unknown, request: Request): Promise<Response> {
+function coerceFunctionResult(result: unknown, strictResponseType: boolean): Response {
+  if (result instanceof Response) return result;
+  if (strictResponseType) {
+    throw new TypeError("Function handler must return a Response instance");
+  }
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+async function executeFunction(
+  handler: unknown,
+  request: Request,
+  compatFlags: ResolvedEdgeRuntimeCompatFlags,
+): Promise<Response> {
   if (typeof handler === "function") {
     const result = await handler(request);
-    if (result instanceof Response) return result;
-    return new Response(JSON.stringify(result), {
-      headers: { "Content-Type": "application/json" },
-    });
+    return coerceFunctionResult(result, compatFlags.strictResponseType);
   }
 
   if (handler && typeof handler === "object") {
     const objectHandler = handler as Record<string, unknown>;
     if (typeof objectHandler.handle === "function") {
       const result = await objectHandler.handle(request);
-      if (result instanceof Response) return result;
-      return new Response(JSON.stringify(result), {
-        headers: { "Content-Type": "application/json" },
-      });
+      return coerceFunctionResult(result, compatFlags.strictResponseType);
     }
 
     if (typeof objectHandler.fetch === "function") {
       const result = await objectHandler.fetch(request);
-      if (result instanceof Response) return result;
-      return new Response(JSON.stringify(result), {
-        headers: { "Content-Type": "application/json" },
-      });
+      return coerceFunctionResult(result, compatFlags.strictResponseType);
     }
   }
 
@@ -652,6 +690,15 @@ function isTlsPolicy(candidate: unknown): candidate is EdgeFetchTlsPolicy {
     && (policy.rejectUnauthorized === undefined || typeof policy.rejectUnauthorized === "boolean");
 }
 
+function isValidCompatConfig(candidate: unknown): candidate is EdgeRuntimeCompatConfig {
+  try {
+    parseEdgeRuntimeCompatConfig(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function hasPreheatArtifactFields(candidate: Record<string, unknown>): boolean {
   if (candidate.artifactSha256 !== undefined
     && !isCanonicalArtifactSha256(candidate.artifactSha256)) return false;
@@ -667,6 +714,7 @@ function hasPreheatFields(candidate: Record<string, unknown>): boolean {
     && typeof candidate.projectRef === "string"
     && (candidate.moduleVersion === undefined || typeof candidate.moduleVersion === "string")
     && (candidate.envProof === undefined || typeof candidate.envProof === "string")
+    && (candidate.compat === undefined || isValidCompatConfig(candidate.compat))
     && (candidate.bytecode === undefined || candidate.bytecode === "off"
       || candidate.bytecode === "auto" || candidate.bytecode === "required")
     && (candidate.bytecodeArtifact === undefined || isFunctionBytecodeArtifact(candidate.bytecodeArtifact))
@@ -765,6 +813,7 @@ function installOutboundHostPolicy(
   env: Record<string, string>,
   egressPolicy?: EdgeProjectEgressPolicy,
   hostTrustedOrigins?: readonly string[],
+  compatFlags?: ResolvedEdgeRuntimeCompatFlags,
 ): () => void {
   const originalFetch = globalThis.fetch;
   const envAllowPrivate = hostProcessEnv.SUPACLOUD_EDGE_ALLOW_PRIVATE_EGRESS === "true"
@@ -784,6 +833,8 @@ function installOutboundHostPolicy(
       : {}),
     trustedOrigins: mergeTrustedOrigins(env, hostTrustedOrigins),
     allowPrivate,
+    strictFetchRedirectError: compatFlags?.strictFetchRedirectError === true,
+    strictFetchCacheMode: compatFlags?.strictFetchCacheMode === true,
   });
   return () => {
     globalThis.fetch = originalFetch;
@@ -831,6 +882,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
 
   if (msg.type === "preheat") {
     try {
+      const resolvedCompat = resolveEdgeRuntimeCompat(msg.compat, workerCompatWindow);
       const env = msg.env || {};
       setProjectRoot(msg.projectRoot || path.dirname(msg.functionPath));
       injectEnv(env);
@@ -847,6 +899,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
           projectRef: msg.projectRef,
           envProof: msg.envProof,
           artifactSha256: msg.artifactSha256,
+          compatFingerprint: resolvedCompat.fingerprint,
           bytecodeArtifact: msg.bytecodeArtifact,
           bytecode: msg.bytecode,
         });
@@ -914,10 +967,11 @@ async function onParentMessage(msg: unknown): Promise<void> {
       : undefined,
   }, async () => {
     try {
+      const resolvedCompat = resolveEdgeRuntimeCompat(msg.compat, workerCompatWindow);
       setProjectRoot(projectRoot || path.dirname(functionPath));
       injectEnv(env);
       setupConsoleCapture(functionId);
-      setupEdgeRuntimeCompat(msg.capabilities?.background !== false);
+      setupEdgeRuntimeCompat(msg.capabilities?.background !== false, resolvedCompat);
       restoreFetchTlsPolicy = installEdgeFetchTlsPolicy(
         await resolveMessageTlsPolicy(tlsPolicy),
       );
@@ -926,6 +980,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
         env,
         msg.egressPolicy,
         msg.trustedEgressOrigins,
+        resolvedCompat.resolvedFlags,
       );
       const moduleLoad = await loadModule({
         functionId,
@@ -935,6 +990,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
         projectRef,
         envProof: msg.envProof,
         artifactSha256: msg.artifactSha256,
+        compatFingerprint: resolvedCompat.fingerprint,
         bytecodeArtifact: msg.bytecodeArtifact,
         bytecode: msg.bytecode,
       });
@@ -971,7 +1027,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
             signal: requestAbortController.signal,
           });
 
-          const result = await executeFunction(handler, req);
+          const result = await executeFunction(handler, req, resolvedCompat.resolvedFlags);
           const response = trace ? new Response(result.body, {
             status: result.status, statusText: result.statusText,
             headers: traceHeaders(trace, result.headers),

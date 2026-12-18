@@ -22,6 +22,17 @@ import {
   type ValidatedEdgeRuntimePreheat,
 } from "./edge-runtime-preheat-attestation";
 import {
+  EdgeRuntimeCompatError,
+  edgeRuntimeCompatWindowFromEnv,
+  parseEdgeRuntimeCompatConfig,
+  parseEdgeRuntimeHostCompatDescriptor,
+  resolveEdgeRuntimeCompat,
+  type EdgeRuntimeCompatDeprecationStatus,
+  type EdgeRuntimeCompatFlag,
+  type EdgeRuntimeCompatWindow,
+  type ResolvedEdgeRuntimeCompatFlags,
+} from "@supacloud/delivery/runtime-compat";
+import {
   EDGE_FUNCTION_ACTIVATION_ID_PATTERN,
   EDGE_FUNCTION_ACTIVATION_SCHEMA,
   EdgeFunctionActivationDurabilityError,
@@ -37,6 +48,8 @@ import {
 export interface EdgeFunctionConfig {
   verify_jwt: boolean;
   bytecode?: "off" | "auto" | "required";
+  compat_epoch?: number;
+  compat_flags?: EdgeRuntimeCompatFlag[];
   /** Runtime adapter profile. `fetch` preserves legacy functions. */
   framework?: EdgeFunctionFramework;
   entrypoint?: string;
@@ -143,7 +156,7 @@ export interface EdgeFunctionActivationResult {
 
 export type EdgeFunctionDeploymentConfig = Pick<
   Partial<EdgeFunctionConfig>,
-  "verify_jwt" | "bytecode" | "background_routes" | "framework" | "capabilities" | "limits"
+  "verify_jwt" | "bytecode" | "compat_epoch" | "compat_flags" | "background_routes" | "framework" | "capabilities" | "limits"
 >;
 
 type EdgeFunctionReleaseBase = {
@@ -707,6 +720,17 @@ function validatedFunctionConfig(
     throw new Error("Function config contains an unsupported framework");
   }
   validatedFunctionBytecode(functionConfig.bytecode);
+  const compatFields = validatedFunctionCompatFields(nativeConfig);
+  if (compatFields.compat_epoch !== undefined) {
+    functionConfig.compat_epoch = compatFields.compat_epoch;
+  } else {
+    delete functionConfig.compat_epoch;
+  }
+  if (compatFields.compat_flags !== undefined) {
+    functionConfig.compat_flags = compatFields.compat_flags;
+  } else {
+    delete functionConfig.compat_flags;
+  }
   if (functionConfig.version !== undefined) {
     functionConfig.version = canonicalFunctionVersion(functionConfig.version);
   }
@@ -717,6 +741,22 @@ function validatedFunctionConfig(
     functionConfig.limits = validatedFunctionLimits(functionConfig.limits);
   }
   return functionConfig;
+}
+
+function validatedFunctionCompatFields(
+  record: Record<string, unknown>,
+): Pick<EdgeFunctionConfig, "compat_epoch" | "compat_flags"> {
+  if (record["compat_epoch"] === undefined && record["compat_flags"] === undefined) {
+    return {};
+  }
+  const parsed = parseEdgeRuntimeCompatConfig({
+    ...(record["compat_epoch"] === undefined ? {} : { compat_epoch: record["compat_epoch"] }),
+    ...(record["compat_flags"] === undefined ? {} : { compat_flags: record["compat_flags"] }),
+  });
+  return {
+    ...(parsed.compat_epoch === undefined ? {} : { compat_epoch: parsed.compat_epoch }),
+    ...(parsed.compat_flags === undefined ? {} : { compat_flags: parsed.compat_flags }),
+  };
 }
 
 const MAX_FUNCTION_TIMEOUT_MS = 900_000;
@@ -1054,6 +1094,8 @@ type FunctionVersionMetadata = {
   version: string;
   verify_jwt: boolean;
   bytecode?: "off" | "auto" | "required";
+  compat_epoch?: number;
+  compat_flags?: EdgeRuntimeCompatFlag[];
   artifact_sha256: string | null;
   background_routes: string[];
   entrypoint: string | null;
@@ -1304,10 +1346,15 @@ function functionVersionMetadata(
   if (!backgroundRoutes.every((route) => typeof route === "string" && route.trim().length > 0)) {
     throw new Error("Function version config contains invalid background routes");
   }
+  const compatFields = validatedFunctionCompatFields({
+    compat_epoch: functionConfig.compat_epoch,
+    compat_flags: functionConfig.compat_flags,
+  });
   return {
     version,
     verify_jwt: functionConfig.verify_jwt,
     bytecode: validatedFunctionBytecode(functionConfig.bytecode),
+    ...compatFields,
     artifact_sha256: artifactSha256,
     background_routes: backgroundRoutes,
     entrypoint: functionConfig.entrypoint ?? null,
@@ -1408,10 +1455,12 @@ async function readFunctionVersionMetadata(
     )) {
     throw new Error("Function version metadata contains invalid background routes");
   }
+  const compatFields = validatedFunctionCompatFields(metadataRecord);
   const metadata: FunctionVersionMetadata = {
     version,
     verify_jwt: metadataRecord["verify_jwt"],
     bytecode: validatedFunctionBytecode(metadataRecord["bytecode"]),
+    ...compatFields,
     artifact_sha256: typeof metadataRecord["artifact_sha256"] === "string"
       ? metadataRecord["artifact_sha256"]
       : null,
@@ -2538,6 +2587,10 @@ function restoredFunctionConfig(
     framework: metadata.framework,
     bytecode: validatedFunctionBytecode(metadata.bytecode),
   };
+  if (metadata.compat_epoch !== undefined) restored.compat_epoch = metadata.compat_epoch;
+  else delete restored.compat_epoch;
+  if (metadata.compat_flags !== undefined) restored.compat_flags = metadata.compat_flags;
+  else delete restored.compat_flags;
   if (metadata.capabilities) restored.capabilities = metadata.capabilities;
   else delete restored.capabilities;
   if (metadata.limits) restored.limits = metadata.limits;
@@ -2724,9 +2777,61 @@ async function abortPreparedFunctionActivation(
   return acknowledgement.state;
 }
 
+async function fetchHostRuntimeCompatWindow(): Promise<EdgeRuntimeCompatWindow> {
+  const fallbackWindow = edgeRuntimeCompatWindowFromEnv(process.env);
+  try {
+    const response = await fetch(`http://${config.edgeRuntimeInternal}/internal/runtime-compat`, {
+      headers: runtimeInternalHeaders(),
+      redirect: "error",
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (!response.ok) return fallbackWindow;
+    const payload = await readRuntimeControlBody(response);
+    const descriptor = parseEdgeRuntimeHostCompatDescriptor(payload);
+    return {
+      minSupportedEpoch: descriptor.min_supported_epoch,
+      maxSupportedEpoch: descriptor.max_supported_epoch,
+      currentEpoch: descriptor.current_epoch,
+      deprecatedBelowEpoch: descriptor.deprecated_below_epoch,
+    };
+  } catch {
+    return fallbackWindow;
+  }
+}
+
+function hasExplicitRuntimeCompat(config: Pick<EdgeFunctionConfig, "compat_epoch" | "compat_flags">): boolean {
+  return config.compat_epoch !== undefined || config.compat_flags !== undefined;
+}
+
+async function resolveHostCompatWindow(config: Pick<EdgeFunctionConfig, "compat_epoch" | "compat_flags">): Promise<EdgeRuntimeCompatWindow> {
+  return hasExplicitRuntimeCompat(config)
+    ? fetchHostRuntimeCompatWindow()
+    : edgeRuntimeCompatWindowFromEnv(process.env);
+}
+
+async function assertHostRuntimeCompatSupported(nextConfig: EdgeFunctionConfig): Promise<void> {
+  const compatInput = {
+    ...(nextConfig.compat_epoch === undefined ? {} : { compat_epoch: nextConfig.compat_epoch }),
+    ...(nextConfig.compat_flags === undefined ? {} : { compat_flags: nextConfig.compat_flags }),
+  };
+  const hostWindow = await resolveHostCompatWindow(nextConfig);
+  try {
+    resolveEdgeRuntimeCompat(compatInput, hostWindow);
+  } catch (error: unknown) {
+    if (error instanceof EdgeRuntimeCompatError
+      && (error.code === "COMPAT_EPOCH_TOO_NEW" || error.code === "COMPAT_EPOCH_RETIRED")) {
+      throw new ServiceUnavailableError("Edge Runtime compatibility window", error.message);
+    }
+    throw error;
+  }
+}
+
 async function commitFunctionActivation(
   commit: FunctionActivationCommit,
 ): Promise<{ config: EdgeFunctionConfigSnapshot; preheat: EdgeFunctionPreheatResult | null }> {
+  if (commit.artifactSha256 !== null) {
+    await assertHostRuntimeCompatSupported(commit.nextConfig);
+  }
   const activation = await preparedFunctionActivation(commit);
   let preheat: EdgeFunctionPreheatResult | null = null;
   let published = false;
@@ -2949,6 +3054,7 @@ export async function prepareProjectReleaseMembers(
         throw new Error("Release artifact does not match immutable metadata");
       }
       const nextConfig = validatedFunctionConfig({ ...restoredFunctionConfig({ verify_jwt: true }, metadata) });
+      await assertHostRuntimeCompatSupported(nextConfig);
       return { entry, state, nextConfig, artifactSha256: metadata.artifact_sha256 };
     },
   );
@@ -3183,6 +3289,21 @@ export const edgeFunctionService = {
     runtime_healthy: boolean;
     preheat_ok: boolean;
     preheat_status?: number;
+    runtime_compat?: {
+      effective_epoch: number;
+      explicit_epoch: boolean;
+      compat_flags: EdgeRuntimeCompatFlag[];
+      resolved_flags: ResolvedEdgeRuntimeCompatFlags;
+      fingerprint: string;
+      deprecation_status: EdgeRuntimeCompatDeprecationStatus;
+      deprecation_warning?: string;
+      host_window: {
+        min_supported_epoch: number;
+        max_supported_epoch: number;
+        current_epoch: number;
+        deprecated_below_epoch: number;
+      };
+    };
     deploy_metrics: EdgeFunctionDeployMetrics;
     error?: string;
   }> {
@@ -3204,6 +3325,46 @@ export const edgeFunctionService = {
       runtimeHealthy = healthRes.ok;
     } catch {
       runtimeHealthy = false;
+    }
+
+    const hostWindow = await resolveHostCompatWindow(cfg);
+    let runtimeCompatReport: {
+      effective_epoch: number;
+      explicit_epoch: boolean;
+      compat_flags: EdgeRuntimeCompatFlag[];
+      resolved_flags: ResolvedEdgeRuntimeCompatFlags;
+      fingerprint: string;
+      deprecation_status: EdgeRuntimeCompatDeprecationStatus;
+      deprecation_warning?: string;
+      host_window: {
+        min_supported_epoch: number;
+        max_supported_epoch: number;
+        current_epoch: number;
+        deprecated_below_epoch: number;
+      };
+    } | undefined;
+    try {
+      const resolvedCompat = resolveEdgeRuntimeCompat({
+        ...(cfg.compat_epoch === undefined ? {} : { compat_epoch: cfg.compat_epoch }),
+        ...(cfg.compat_flags === undefined ? {} : { compat_flags: cfg.compat_flags }),
+      }, hostWindow);
+      runtimeCompatReport = {
+        effective_epoch: resolvedCompat.compatEpoch,
+        explicit_epoch: resolvedCompat.explicitEpoch,
+        compat_flags: resolvedCompat.compatFlags,
+        resolved_flags: resolvedCompat.resolvedFlags,
+        fingerprint: resolvedCompat.fingerprint,
+        deprecation_status: resolvedCompat.deprecationStatus,
+        ...(resolvedCompat.deprecationWarning === null ? {} : { deprecation_warning: resolvedCompat.deprecationWarning }),
+        host_window: {
+          min_supported_epoch: hostWindow.minSupportedEpoch,
+          max_supported_epoch: hostWindow.maxSupportedEpoch,
+          current_epoch: hostWindow.currentEpoch,
+          deprecated_below_epoch: hostWindow.deprecatedBelowEpoch,
+        },
+      };
+    } catch {
+      runtimeCompatReport = undefined;
     }
 
     try {
@@ -3229,6 +3390,7 @@ export const edgeFunctionService = {
         runtime_healthy: runtimeHealthy,
         preheat_ok: readiness.summary.ok,
         ...(readiness.summary.status === undefined ? {} : { preheat_status: readiness.summary.status }),
+        ...(runtimeCompatReport === undefined ? {} : { runtime_compat: runtimeCompatReport }),
         deploy_metrics: snapshotDeployMetrics(),
         ...(readiness.summary.error ? { error: readiness.summary.error } : {}),
       };
@@ -3240,6 +3402,7 @@ export const edgeFunctionService = {
         artifact_exists: artifactExists,
         runtime_healthy: runtimeHealthy,
         preheat_ok: false,
+        ...(runtimeCompatReport === undefined ? {} : { runtime_compat: runtimeCompatReport }),
         deploy_metrics: snapshotDeployMetrics(),
         error: err instanceof Error ? err.message : String(err),
       };

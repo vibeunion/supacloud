@@ -2,6 +2,14 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import {
+  CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+  parseEdgeRuntimeCompatConfig,
+  resolveEdgeRuntimeCompatFlagsForEpoch,
+  type EdgeRuntimeCompatConfig,
+  type EdgeRuntimeCompatFlag,
+  type ResolvedEdgeRuntimeCompatFlags,
+} from "./runtime-compat";
 
 const MODULE_STUB = "supacloud-edge:module-stub";
 const MODULE_STUB_NAMESPACE = "supacloud-edge-module-stub";
@@ -26,6 +34,13 @@ export interface EdgeBundleOptions {
   /** Minify output bundle (defaults to `true`). */
   readonly minify?: boolean;
   /**
+   * Discrete Edge Runtime compatibility epoch stamped onto the built artifact metadata.
+   * Defaults to `CURRENT_EDGE_RUNTIME_COMPAT_EPOCH` for newly compiled bundles.
+   */
+  readonly compatEpoch?: number;
+  /** Optional explicit Edge Runtime compatibility flags overriding the epoch defaults. */
+  readonly compatFlags?: readonly EdgeRuntimeCompatFlag[];
+  /**
    * How to handle `file-type` in the multi-tenant Edge Runtime:
    * - `"stub"` (default): replaces `fileTypeFromBlob` with an inert `undefined` resolver.
    * - `"memory-only"`: preserves in-memory/Blob MIME detection while stripping dynamic filesystem `import()`.
@@ -44,6 +59,8 @@ export interface EdgeBundleArtifact {
   readonly code: string;
   readonly bytes: number;
   readonly sha256: string;
+  readonly runtimeCompat: EdgeRuntimeCompatConfig;
+  readonly resolvedCompatFlags: ResolvedEdgeRuntimeCompatFlags;
   readonly outfile?: string;
 }
 
@@ -252,9 +269,19 @@ export function sanitizeAndVerifyEdgeBundle(rawCode: string, slug: string): stri
 
 /**
  * Bundles a TypeScript/JavaScript Function entrypoint into a verified single-file
- * Edge Runtime artifact with deterministic SHA-256 metadata.
+ * Edge Runtime artifact with deterministic SHA-256 and compatibility epoch metadata.
  */
 export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Promise<EdgeBundleArtifact> {
+  const runtimeCompat = parseEdgeRuntimeCompatConfig({
+    compat_epoch: options.compatEpoch ?? CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+    ...(options.compatFlags && options.compatFlags.length > 0
+      ? { compat_flags: [...options.compatFlags] }
+      : {}),
+  });
+  const resolvedCompatFlags = resolveEdgeRuntimeCompatFlagsForEpoch(
+    runtimeCompat.compat_epoch,
+    runtimeCompat.compat_flags,
+  );
   const baseDir = options.cwd ? resolve(options.cwd) : dirname(resolve(options.entrypoint));
   const entrypointPath = resolve(baseDir, options.entrypoint);
   const slug = options.slug?.trim() || "function";
@@ -309,6 +336,8 @@ export async function bundleEdgeFunctionArtifact(options: EdgeBundleOptions): Pr
     code,
     bytes,
     sha256,
+    runtimeCompat,
+    resolvedCompatFlags,
     ...(resolvedOutfile === undefined ? {} : { outfile: resolvedOutfile }),
   };
 }

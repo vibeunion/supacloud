@@ -1,4 +1,12 @@
 import { memoryUsage as jscMemoryUsage } from "bun:jsc";
+import {
+  EdgeRuntimeCompatError,
+  buildEdgeRuntimeHostCompatDescriptor,
+  edgeRuntimeCompatWindowFromEnv,
+  resolveEdgeRuntimeCompat,
+  type EdgeRuntimeCompatConfig,
+  type EdgeRuntimeCompatFlag,
+} from "@supacloud/delivery/runtime-compat";
 import { bodyBufferBudget, positiveBytes, responseBufferBudget } from "./body-transfer";
 import { createEdgeOtlpSpanExporter } from "./otlp-exporter";
 import { traceSampleRate } from "./tracing";
@@ -68,8 +76,10 @@ import {
   activationFenceKey,
   activationState,
   assertActivationSuccessor,
+  extractFunctionCompatConfig,
   isEdgeFunctionActivationId,
   parseEdgeFunctionActivationManifest,
+  parseFunctionCompatFields,
   readEdgeFunctionActivationGeneration,
   type EdgeFunctionActivationFence,
   type EdgeFunctionActivationManifest,
@@ -125,6 +135,7 @@ const WORKER_REPLACEMENT_BUDGET_OPTIONS = WORKER_REPLACEMENT_BUDGET === undefine
   : { maxWorkerReplacementsBeforeRecycle: WORKER_REPLACEMENT_BUDGET };
 const PROJECT_WORKER_CACHE_OPTIONS = resolveProjectWorkerCacheOptions(process.env);
 const TENANT_CAPACITY = tenantCapacityFromEnvironment(process.env);
+const HOST_RUNTIME_COMPAT_WINDOW = edgeRuntimeCompatWindowFromEnv(process.env);
 const MAX_CONCURRENT_EXECUTIONS = resolveMaxConcurrentExecutions(POOL_SIZE, process.env);
 const INTERNAL_TOKEN = process.env.EDGE_RUNTIME_MASTER_KEY || process.env.MASTER_TOKEN || "";
 const PLATFORM_CAPABILITY_SECRET = process.env.SUPACLOUD_PLATFORM_CAPABILITY_SECRET?.trim()
@@ -150,7 +161,7 @@ const projectEgressPolicyCache = new Map<string, CachedEgressPolicy>();
 
 async function loadEdgeProjectEgressPolicy(
   projectRef: string,
-  capabilityHosts?: string[],
+  _capabilityHosts?: string[],
 ): Promise<EdgeProjectEgressPolicy> {
   const now = Date.now();
   let cached = projectEgressPolicyCache.get(projectRef);
@@ -323,6 +334,15 @@ function bumpProjectModuleEpoch(projectRef: string): number {
   const next = getProjectModuleEpoch(projectRef) + 1;
   projectModuleEpoch.set(projectRef, next);
   return next;
+}
+
+function sameCompatFlags(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  const a = left ?? [];
+  const b = right ?? [];
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 function authFailureKey(
@@ -513,6 +533,8 @@ type FunctionActivationSnapshot = {
   verifyJwt: boolean;
   bytecode: "off" | "auto" | "required";
   framework: "fetch" | "elysia" | "hono" | "sveltekit-function";
+  compat?: EdgeRuntimeCompatConfig;
+  compatFingerprint: string;
   capabilities: FunctionCapabilities;
   limits: FunctionLimits;
   moduleVersion: string;
@@ -585,11 +607,15 @@ async function resolvedFunctionPath(
       || currentAuthority.artifact_sha256 !== resolvedConfig.artifactSha256
       || currentManifest.config.version !== resolvedConfig.version
       || currentManifest.config.verify_jwt !== resolvedConfig.verify_jwt
-      || currentManifest.config.bytecode !== resolvedConfig.bytecode) {
+      || currentManifest.config.bytecode !== resolvedConfig.bytecode
+      || currentManifest.config.compat_epoch !== resolvedConfig.compat_epoch
+      || !sameCompatFlags(currentManifest.config.compat_flags, resolvedConfig.compat_flags)) {
       configCache.delete(`${request.projectRef}/${request.functionName}`);
       throw new Error("Runtime environment changed before artifact resolution");
     }
   }
+  const compat = extractFunctionCompatConfig(resolvedConfig);
+  const resolvedCompat = resolveEdgeRuntimeCompat(compat, HOST_RUNTIME_COMPAT_WINDOW);
   const versionBindingResolver = request.versionBindingResolver ?? resolveFunctionVersionBinding;
   const { activeVersion, responseVersion } = versionBindingResolver(
     request.requestedVersion,
@@ -635,6 +661,8 @@ async function resolvedFunctionPath(
       verifyJwt: resolvedConfig.verify_jwt,
       bytecode: resolvedConfig.bytecode,
       framework: resolvedConfig.framework,
+      ...(compat === undefined ? {} : { compat }),
+      compatFingerprint: resolvedCompat.fingerprint,
       capabilities: resolvedConfig.capabilities,
       limits: resolvedConfig.limits,
       artifactSha256: artifact.sha256,
@@ -644,6 +672,7 @@ async function resolvedFunctionPath(
       moduleVersion: [
         `active:${activeVersion || "legacy"}`,
         `activation:${resolvedConfig.activationId ?? "legacy"}`,
+        `compat:${resolvedCompat.fingerprint}`,
         `env:${getProjectModuleEpoch(request.projectRef)}`,
         `mtime:${artifact.metadata.mtimeMs}`,
         `ctime:${artifact.metadata.ctimeMs}`,
@@ -695,6 +724,19 @@ function functionDispatchError(
   error: unknown,
   setHeaders: Record<string, string>,
 ): Response {
+  if (error instanceof EdgeRuntimeCompatError) {
+    setHeaders["x-relay-error"] = "true";
+    return new Response(JSON.stringify({
+      error: error.message,
+      code: error.code,
+    }), {
+      status: 503,
+      headers: {
+        "Content-Type": "application/json",
+        "x-relay-error": "true",
+      },
+    });
+  }
   const message = error instanceof Error ? error.message : "Internal Error";
   setHeaders["x-relay-error"] = "true";
   const statusCode = message.includes("not found") || message.includes("ENOENT")
@@ -765,6 +807,7 @@ async function dispatchFunction(
       projectRef,
       framework: activation.framework,
       egressPolicy,
+      compat: activation.compat,
       bytecode: activation.bytecode,
       capabilities: activation.capabilities,
       limits: activation.limits,
@@ -949,6 +992,8 @@ type FunctionConfig = {
   bytecode: "off" | "auto" | "required";
   framework: "fetch" | "elysia" | "hono" | "sveltekit-function";
   version: string | null;
+  compat_epoch?: number;
+  compat_flags?: EdgeRuntimeCompatFlag[];
   activationId: string | null;
   targetState: "active" | "absent" | null;
   artifactSha256: string | null;
@@ -1048,6 +1093,8 @@ async function getFunctionConfig(
       verify_jwt: cached.verify_jwt,
       bytecode: cached.bytecode,
       framework: cached.framework,
+      ...(cached.compat_epoch === undefined ? {} : { compat_epoch: cached.compat_epoch }),
+      ...(cached.compat_flags === undefined ? {} : { compat_flags: cached.compat_flags }),
       capabilities: cached.capabilities,
       limits: cached.limits,
       version: cached.version,
@@ -1063,7 +1110,7 @@ async function getFunctionConfig(
     throw new Error("Function config path escapes project root");
   }
   const manifest = await readFunctionActivationManifest(configPath, projectRoot);
-  const config = manifest === null
+  const config: FunctionConfig = manifest === null
     ? {
         verify_jwt: true,
         bytecode: "off" as const,
@@ -1085,6 +1132,8 @@ async function getFunctionConfig(
           ? manifest.config.framework
           : "fetch" as const,
         version: manifest.config.version,
+        ...(manifest.config.compat_epoch === undefined ? {} : { compat_epoch: manifest.config.compat_epoch }),
+        ...(manifest.config.compat_flags === undefined ? {} : { compat_flags: manifest.config.compat_flags }),
         activationId: activationAuthorityId(manifest),
         targetState: manifest.authority?.target_state ?? null,
         artifactSha256: manifest.authority?.artifact_sha256 ?? null,
@@ -1119,6 +1168,7 @@ async function immutableVersionConfig(
     || typeof record.artifact_sha256 !== "string") {
     throw new Error("Function version metadata does not match its immutable version");
   }
+  const compatFields = parseFunctionCompatFields(record);
   return {
     verify_jwt: record.verify_jwt,
     bytecode: functionBytecodeMode(record.bytecode),
@@ -1128,6 +1178,7 @@ async function immutableVersionConfig(
       ? record.framework
       : "fetch",
     version,
+    ...compatFields,
     activationId: null,
     targetState: "active",
     artifactSha256: record.artifact_sha256,
@@ -1150,12 +1201,15 @@ async function assertDispatchAuthorityCurrent(
         functionName,
         activation.activeVersion!,
       );
+  const currentCompat = extractFunctionCompatConfig(current);
   if (current.authorityKind !== activation.authorityKind
     || current.activationId !== activation.activationId
     || current.version !== activation.activeVersion
     || current.verify_jwt !== activation.verifyJwt
     || current.bytecode !== activation.bytecode
     || current.framework !== activation.framework
+    || currentCompat?.compat_epoch !== activation.compat?.compat_epoch
+    || !sameCompatFlags(currentCompat?.compat_flags, activation.compat?.compat_flags)
     || JSON.stringify(current.capabilities) !== JSON.stringify(activation.capabilities)
     || JSON.stringify(current.limits) !== JSON.stringify(activation.limits)
     || current.targetState !== "active"
@@ -1179,6 +1233,8 @@ async function activeFunctionConfig(
     bytecode: manifest.config.bytecode,
     framework: manifest.config.framework,
     version: manifest.config.version,
+    ...(manifest.config.compat_epoch === undefined ? {} : { compat_epoch: manifest.config.compat_epoch }),
+    ...(manifest.config.compat_flags === undefined ? {} : { compat_flags: manifest.config.compat_flags }),
     activationId: activationAuthorityId(manifest),
     targetState: manifest.authority?.target_state ?? null,
     artifactSha256: manifest.authority?.artifact_sha256 ?? null,
@@ -1510,6 +1566,12 @@ async function beginFunctionActivation(
     functionSlug,
     activationId,
   );
+  if (candidate.authority.target_state === "active") {
+    resolveEdgeRuntimeCompat(
+      extractFunctionCompatConfig(candidate.config),
+      HOST_RUNTIME_COMPAT_WINDOW,
+    );
+  }
   const current = await activeActivationManifest(projectRoot, functionSlug);
   assertActivationSuccessor(candidate, current);
   const key = activationFenceKey(projectRef, functionSlug);
@@ -1757,6 +1819,7 @@ const app = new Elysia()
             functionPath: activation.functionPath, projectRoot: activation.projectRoot,
             projectRef: ref, moduleVersion: activation.moduleVersion, env: functionEnv,
             envProof: proof, attestation,
+            compat: activation.compat,
             bytecode: activation.bytecode,
             limits: activation.limits,
             ...(profile === "background" ? { maxWorkers: resolveBackgroundPreheatWorkers() } : {}),
@@ -1946,6 +2009,12 @@ const app = new Elysia()
     return runtimeEnvObservation(c.params.ref);
   })
 
+  .get("/internal/runtime-compat", (c) => {
+    const authError = requireInternalAuth(c.request);
+    if (authError) return authError;
+    return buildEdgeRuntimeHostCompatDescriptor(HOST_RUNTIME_COMPAT_WINDOW);
+  })
+
   .get("/internal/runtime-activation-epoch", (c) => {
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
@@ -2040,6 +2109,7 @@ const app = new Elysia()
               moduleVersion,
               envProof: foregroundModuleEnvProof || undefined,
               attestation: foregroundAttestation ?? undefined,
+              compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
             }),
@@ -2052,6 +2122,7 @@ const app = new Elysia()
               moduleVersion,
               envProof: backgroundModuleEnvProof || undefined,
               attestation: backgroundAttestation ?? undefined,
+              compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
               maxWorkers: resolveBackgroundPreheatWorkers(),
@@ -2063,6 +2134,7 @@ const app = new Elysia()
               moduleVersion,
               envProof: foregroundModuleEnvProof || undefined,
               attestation: foregroundAttestation ?? undefined,
+              compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
             }),
@@ -2071,6 +2143,7 @@ const app = new Elysia()
               moduleVersion,
               envProof: backgroundModuleEnvProof || undefined,
               attestation: backgroundAttestation ?? undefined,
+              compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
               maxWorkers: resolveBackgroundPreheatWorkers(),

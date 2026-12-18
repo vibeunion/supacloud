@@ -21,6 +21,14 @@ import {
   type EdgeFunctionFramework,
 } from "../services/edge-function.service";
 import { EDGE_FUNCTION_ACTIVATION_ID_PATTERN } from "../services/edge-function-activation-manifest";
+import {
+  EDGE_RUNTIME_COMPAT_FLAGS,
+  MAX_EDGE_RUNTIME_COMPAT_EPOCH,
+  edgeRuntimeCompatWindowFromEnv,
+  normalizeEdgeRuntimeCompatFlags,
+  resolveEdgeRuntimeCompat,
+  type EdgeRuntimeCompatFlag,
+} from "@supacloud/delivery/runtime-compat";
 
 const CANONICAL_FUNCTION_VERSION_PATTERN = /^(?:0|[1-9][0-9]*)$/;
 const POSITIVE_FUNCTION_VERSION_PATTERN = /^[1-9][0-9]*$/;
@@ -70,6 +78,9 @@ const functionLimitsSchema = t.Object({
   max_heap_bytes: t.Optional(t.Integer({ minimum: 1, maximum: 512 * 1024 * 1024 })),
 }, { additionalProperties: false });
 const functionBytecodeSchema = t.Union([t.Literal("off"), t.Literal("auto"), t.Literal("required")]);
+const functionCompatEpochSchema = t.Integer({ minimum: 1, maximum: MAX_EDGE_RUNTIME_COMPAT_EPOCH });
+const functionCompatFlagSchema = t.Union(EDGE_RUNTIME_COMPAT_FLAGS.map((flag) => t.Literal(flag)));
+const functionCompatFlagsSchema = t.Array(functionCompatFlagSchema, { maxItems: EDGE_RUNTIME_COMPAT_FLAGS.length });
 
 async function requireFunctionManagementAuth(request: Request, ref: string) {
   const authError = await requireProjectOrAdminAuth(request, ref);
@@ -104,6 +115,8 @@ function deploymentConfig(
   capabilities?: EdgeFunctionCapabilities,
   limits?: EdgeFunctionLimits,
   bytecode?: EdgeFunctionConfigSnapshot["bytecode"],
+  compatEpoch?: number,
+  compatFlags?: EdgeRuntimeCompatFlag[],
 ): EdgeFunctionDeploymentConfig {
   return {
     ...(typeof verifyJwt === "boolean" ? { verify_jwt: verifyJwt } : {}),
@@ -112,6 +125,36 @@ function deploymentConfig(
     ...(capabilities ? { capabilities } : {}),
     ...(limits ? { limits } : {}),
     ...(bytecode ? { bytecode } : {}),
+    ...(compatEpoch === undefined ? {} : { compat_epoch: compatEpoch }),
+    ...(compatFlags === undefined ? {} : { compat_flags: normalizeEdgeRuntimeCompatFlags(compatFlags) }),
+  };
+}
+
+function functionCompatProjection(config: EdgeFunctionConfigSnapshot): {
+  compat_epoch?: number;
+  compat_flags?: EdgeRuntimeCompatFlag[];
+  compat_deprecation?: string;
+} {
+  if (config.compat_epoch === undefined && config.compat_flags === undefined) {
+    return {};
+  }
+  let deprecationWarning: string | null = null;
+  try {
+    const resolved = resolveEdgeRuntimeCompat(
+      {
+        ...(config.compat_epoch === undefined ? {} : { compat_epoch: config.compat_epoch }),
+        ...(config.compat_flags === undefined ? {} : { compat_flags: config.compat_flags }),
+      },
+      edgeRuntimeCompatWindowFromEnv(process.env),
+    );
+    deprecationWarning = resolved.deprecationWarning;
+  } catch {
+    deprecationWarning = null;
+  }
+  return {
+    ...(config.compat_epoch === undefined ? {} : { compat_epoch: config.compat_epoch }),
+    ...(config.compat_flags === undefined ? {} : { compat_flags: config.compat_flags }),
+    ...(deprecationWarning === null ? {} : { compat_deprecation: deprecationWarning }),
   };
 }
 
@@ -119,6 +162,7 @@ function functionConfigProjection(config: EdgeFunctionConfigSnapshot) {
   return {
     verify_jwt: config.verify_jwt,
     bytecode: config.bytecode ?? "off",
+    ...functionCompatProjection(config),
     framework: config.framework ?? "fetch",
     background_routes: config.background_routes ?? [],
     ...(config.version === undefined ? {} : { version: config.version }),
@@ -298,6 +342,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
       config: t.Optional(t.Object({
         verify_jwt: t.Optional(t.Boolean()), framework: t.Optional(t.Union(EDGE_FUNCTION_FRAMEWORKS.map((value) => t.Literal(value)))),
         bytecode: t.Optional(functionBytecodeSchema),
+        compat_epoch: t.Optional(functionCompatEpochSchema),
+        compat_flags: t.Optional(functionCompatFlagsSchema),
         background_routes: t.Optional(t.Array(t.String(), { maxItems: 128 })),
         capabilities: t.Optional(functionCapabilitiesSchema), limits: t.Optional(functionLimitsSchema),
       }, { additionalProperties: false })),
@@ -358,6 +404,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         verify_jwt?: boolean;
         background_routes?: string[];
         framework?: EdgeFunctionFramework;
+        compat_epoch?: number;
+        compat_flags?: EdgeRuntimeCompatFlag[];
         capabilities?: EdgeFunctionCapabilities;
         limits?: EdgeFunctionLimits;
         name?: string;
@@ -427,7 +475,16 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         expectedActivationId: expectedId,
         files: fileMap,
         entrypoint,
-        config: deploymentConfig(metadata.verify_jwt, backgroundRoutes, framework, metadata.capabilities, metadata.limits),
+        config: deploymentConfig(
+          metadata.verify_jwt,
+          backgroundRoutes,
+          framework,
+          metadata.capabilities,
+          metadata.limits,
+          undefined,
+          metadata.compat_epoch,
+          metadata.compat_flags,
+        ),
       });
       const failure = deploymentFailure(deployment);
       if (failure) return failure;
@@ -961,6 +1018,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         })),
         verify_jwt: t.Optional(t.Boolean()),
         bytecode: t.Optional(functionBytecodeSchema),
+        compat_epoch: t.Optional(functionCompatEpochSchema),
+        compat_flags: t.Optional(functionCompatFlagsSchema),
         background_routes: t.Optional(t.Array(t.String())),
         framework: t.Optional(t.Union(EDGE_FUNCTION_FRAMEWORKS.map((value) => t.Literal(value)))),
         capabilities: t.Optional(functionCapabilitiesSchema),
@@ -994,6 +1053,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
           body.capabilities,
           body.limits,
           body.bytecode,
+          body.compat_epoch,
+          body.compat_flags,
         ),
       });
       const failure = deploymentFailure(deployment);
@@ -1035,6 +1096,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         code: t.Optional(t.String()),
         verify_jwt: t.Optional(t.Boolean()),
         bytecode: t.Optional(functionBytecodeSchema),
+        compat_epoch: t.Optional(functionCompatEpochSchema),
+        compat_flags: t.Optional(functionCompatFlagsSchema),
         background_routes: t.Optional(t.Array(t.String())),
         framework: t.Optional(t.Union(EDGE_FUNCTION_FRAMEWORKS.map((value) => t.Literal(value)))),
         capabilities: t.Optional(functionCapabilitiesSchema),
@@ -1068,6 +1131,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         body.capabilities,
         body.limits,
         body.bytecode,
+        body.compat_epoch,
+        body.compat_flags,
       );
       const expectedId = expectedActivationId(body.expected_activation_id);
       if (expectedId === null) return invalidExpectedActivationId();
@@ -1149,6 +1214,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         minify: t.Optional(t.Boolean()),
         verify_jwt: t.Optional(t.Boolean()),
         bytecode: t.Optional(functionBytecodeSchema),
+        compat_epoch: t.Optional(functionCompatEpochSchema),
+        compat_flags: t.Optional(functionCompatFlagsSchema),
         background_routes: t.Optional(t.Array(t.String())),
         framework: t.Optional(t.Union(EDGE_FUNCTION_FRAMEWORKS.map((value) => t.Literal(value)))),
         capabilities: t.Optional(functionCapabilitiesSchema),
@@ -1180,6 +1247,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
           body.capabilities,
           body.limits,
           body.bytecode,
+          body.compat_epoch,
+          body.compat_flags,
         ),
       });
       const failure = deploymentFailure(deployment);
@@ -1353,6 +1422,8 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
       body: t.Object({
         verify_jwt: t.Optional(t.Boolean()),
         bytecode: t.Optional(functionBytecodeSchema),
+        compat_epoch: t.Optional(functionCompatEpochSchema),
+        compat_flags: t.Optional(functionCompatFlagsSchema),
         background_routes: t.Optional(t.Array(t.String())),
         framework: t.Optional(t.Union(EDGE_FUNCTION_FRAMEWORKS.map((value) => t.Literal(value)))),
         capabilities: t.Optional(functionCapabilitiesSchema),
@@ -1372,7 +1443,16 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         const updated = await edgeFunctionService.updateConfig(
           params.ref,
           params.slug,
-          deploymentConfig(body.verify_jwt, body.background_routes, body.framework, body.capabilities, body.limits, body.bytecode),
+          deploymentConfig(
+            body.verify_jwt,
+            body.background_routes,
+            body.framework,
+            body.capabilities,
+            body.limits,
+            body.bytecode,
+            body.compat_epoch,
+            body.compat_flags,
+          ),
           expectedId,
         );
         return {

@@ -1,3 +1,10 @@
+import {
+    MAX_EDGE_RUNTIME_COMPAT_EPOCH,
+    isEdgeRuntimeCompatFlag,
+    normalizeEdgeRuntimeCompatFlags,
+    type EdgeRuntimeCompatFlag,
+} from "@supacloud/delivery/runtime-compat";
+
 const CANONICAL_VERSION_PATTERN = /^(?:0|[1-9][0-9]*)$/;
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ACTIVATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -31,6 +38,8 @@ const LIST_BOOLEAN_FIELDS = ["verify_jwt"] as const;
 export type FunctionConfigInput = {
     verify_jwt?: boolean;
     bytecode?: "off" | "auto" | "required";
+    compat_epoch?: number;
+    compat_flags?: EdgeRuntimeCompatFlag[];
     background_routes?: string[];
     framework?: FunctionFramework;
     capabilities?: FunctionCapabilities;
@@ -44,6 +53,9 @@ export type FunctionIdentityResponse = {
     activation_id: string;
     verify_jwt: boolean;
     bytecode?: FunctionConfigInput["bytecode"];
+    compat_epoch?: number;
+    compat_flags?: EdgeRuntimeCompatFlag[];
+    compat_deprecation?: string;
     background_routes: string[];
     framework?: FunctionFramework;
     version?: string;
@@ -79,6 +91,26 @@ function canonicalVersion(candidate: unknown): candidate is string {
 
 function stringRoutes(candidate: unknown): candidate is string[] {
     return Array.isArray(candidate) && candidate.every((route) => typeof route === "string");
+}
+
+export function projectedCompatEpoch(candidate: unknown): number | null {
+    return typeof candidate === "number"
+        && Number.isSafeInteger(candidate)
+        && candidate >= 1
+        && candidate <= MAX_EDGE_RUNTIME_COMPAT_EPOCH
+        ? candidate
+        : null;
+}
+
+export function projectedCompatFlags(candidate: unknown): EdgeRuntimeCompatFlag[] | null {
+    if (!Array.isArray(candidate) || candidate.some((entry) => !isEdgeRuntimeCompatFlag(entry))) {
+        return null;
+    }
+    try {
+        return normalizeEdgeRuntimeCompatFlags(candidate);
+    } catch {
+        return null;
+    }
 }
 
 export function projectedFunctionCapabilities(candidate: unknown): FunctionCapabilities | null {
@@ -148,14 +180,22 @@ function projectedFunctionListEntry(candidate: unknown): Record<string, unknown>
         || (functionRecord.framework !== undefined
             && !FUNCTION_FRAMEWORKS.includes(functionRecord.framework as FunctionFramework))
         || (functionRecord.background_routes !== undefined
-            && !stringRoutes(functionRecord.background_routes))) return null;
+            && !stringRoutes(functionRecord.background_routes))
+        || (functionRecord.compat_deprecation !== undefined
+            && typeof functionRecord.compat_deprecation !== "string")) return null;
+    const compatEpoch = functionRecord.compat_epoch === undefined
+        ? undefined
+        : projectedCompatEpoch(functionRecord.compat_epoch);
+    const compatFlags = functionRecord.compat_flags === undefined
+        ? undefined
+        : projectedCompatFlags(functionRecord.compat_flags);
     const capabilities = functionRecord.capabilities === undefined
         ? undefined
         : projectedFunctionCapabilities(functionRecord.capabilities);
     const limits = functionRecord.limits === undefined
         ? undefined
         : projectedFunctionLimits(functionRecord.limits);
-    if (capabilities === null || limits === null) return null;
+    if (compatEpoch === null || compatFlags === null || capabilities === null || limits === null) return null;
     const projected: Record<string, unknown> = {
         slug: functionRecord.slug,
         version: functionRecord.version,
@@ -166,6 +206,11 @@ function projectedFunctionListEntry(candidate: unknown): Record<string, unknown>
     }
     if (functionRecord.background_routes !== undefined) {
         projected.background_routes = functionRecord.background_routes;
+    }
+    if (compatEpoch !== undefined) projected.compat_epoch = compatEpoch;
+    if (compatFlags !== undefined) projected.compat_flags = compatFlags;
+    if (typeof functionRecord.compat_deprecation === "string") {
+        projected.compat_deprecation = functionRecord.compat_deprecation;
     }
     if (capabilities !== undefined) projected.capabilities = capabilities;
     if (limits !== undefined) projected.limits = limits;
@@ -216,9 +261,18 @@ export function projectedFunctionIdentity(
         || (response.active_version !== "absent" && !canonicalVersion(response.active_version))
         || !validObservedFunctionActivationId(response.activation_id)
         || typeof response.verify_jwt !== "boolean"
-        || !stringRoutes(response.background_routes)) return null;
+        || !stringRoutes(response.background_routes)
+        || (response.compat_deprecation !== undefined
+            && typeof response.compat_deprecation !== "string")) return null;
     if (response.bytecode !== undefined
         && !["off", "auto", "required"].includes(response.bytecode as string)) return null;
+    const compatEpoch = response.compat_epoch === undefined
+        ? undefined
+        : projectedCompatEpoch(response.compat_epoch);
+    const compatFlags = response.compat_flags === undefined
+        ? undefined
+        : projectedCompatFlags(response.compat_flags);
+    if (compatEpoch === null || compatFlags === null) return null;
     const optionalFields = optionalConfigFields(response);
     if (!optionalFields
         || !coherentFunctionVersion(response.active_version as string, optionalFields.version)) return null;
@@ -237,6 +291,9 @@ export function projectedFunctionIdentity(
         active_version: response.active_version as string,
         verify_jwt: response.verify_jwt,
         ...(response.bytecode === undefined ? {} : { bytecode: response.bytecode as "off" | "auto" | "required" }),
+        ...(compatEpoch === undefined ? {} : { compat_epoch: compatEpoch }),
+        ...(compatFlags === undefined ? {} : { compat_flags: compatFlags }),
+        ...(typeof response.compat_deprecation === "string" ? { compat_deprecation: response.compat_deprecation } : {}),
         background_routes: response.background_routes,
         ...(framework === undefined ? {} : { framework: framework as FunctionFramework }),
         ...optionalFields,
@@ -267,7 +324,20 @@ function configMatchesExpectation(
     }
     if (response.framework !== undefined && !FUNCTION_FRAMEWORKS.includes(response.framework as FunctionFramework)) return false;
     if (response.bytecode !== undefined && !["off", "auto", "required"].includes(response.bytecode as string)) return false;
+    if (response.compat_epoch !== undefined && projectedCompatEpoch(response.compat_epoch) === null) return false;
+    const observedCompatFlags = response.compat_flags === undefined ? undefined : projectedCompatFlags(response.compat_flags);
+    if (observedCompatFlags === null) return false;
     if (expected.bytecode !== undefined && response.bytecode !== expected.bytecode) return false;
+    if (expected.compat_epoch !== undefined && response.compat_epoch !== expected.compat_epoch) return false;
+    if (expected.compat_flags !== undefined) {
+        let expectedFlags: EdgeRuntimeCompatFlag[];
+        try {
+            expectedFlags = normalizeEdgeRuntimeCompatFlags(expected.compat_flags);
+        } catch {
+            return false;
+        }
+        if (JSON.stringify(observedCompatFlags) !== JSON.stringify(expectedFlags)) return false;
+    }
     if (expected.verify_jwt !== undefined && response.verify_jwt !== expected.verify_jwt) return false;
     if (expected.framework !== undefined && response.framework !== expected.framework) return false;
     if (expected.capabilities !== undefined && JSON.stringify(response.capabilities) !== JSON.stringify(expected.capabilities)) return false;
@@ -283,14 +353,21 @@ export function confirmedFunctionConfigMutation(
     const response = objectRecord(payload);
     if (!response
         || !mutationIdentityMatches(response, expectation)
-        || !configMatchesExpectation(response, expectation.config)) return null;
+        || !configMatchesExpectation(response, expectation.config)
+        || (response.compat_deprecation !== undefined && typeof response.compat_deprecation !== "string")) return null;
+    const compatEpoch = response.compat_epoch === undefined
+        ? undefined
+        : projectedCompatEpoch(response.compat_epoch);
+    const compatFlags = response.compat_flags === undefined
+        ? undefined
+        : projectedCompatFlags(response.compat_flags);
     const capabilities = response.capabilities === undefined
         ? undefined
         : projectedFunctionCapabilities(response.capabilities);
     const limits = response.limits === undefined
         ? undefined
         : projectedFunctionLimits(response.limits);
-    if (capabilities === null || limits === null) return null;
+    if (compatEpoch === null || compatFlags === null || capabilities === null || limits === null) return null;
     const optionalFields = optionalConfigFields(response);
     if (!optionalFields) return null;
     return {
@@ -302,6 +379,9 @@ export function confirmedFunctionConfigMutation(
         background_routes: response.background_routes,
         ...(response.framework === undefined ? {} : { framework: response.framework as FunctionFramework }),
         ...(response.bytecode === undefined ? {} : { bytecode: response.bytecode }),
+        ...(compatEpoch === undefined ? {} : { compat_epoch: compatEpoch }),
+        ...(compatFlags === undefined ? {} : { compat_flags: compatFlags }),
+        ...(typeof response.compat_deprecation === "string" ? { compat_deprecation: response.compat_deprecation } : {}),
         ...optionalFields,
         ...(capabilities === undefined ? {} : { capabilities }),
         ...(limits === undefined ? {} : { limits }),
