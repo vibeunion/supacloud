@@ -1,0 +1,421 @@
+import type { DataCatalogDocument } from "./data-catalog";
+import { featureTransitionForRoute } from "./feature";
+import type { ApplicationGraph, CommandNode, ControllerNode, ModuleNode, RouteNode } from "./types";
+import { joinRoutePaths } from "./util";
+
+export type AgentActionSideEffect = "read" | "write" | "destructive";
+
+export interface AgentOperationSemantics {
+  readonly sideEffect: AgentActionSideEffect;
+  readonly readOnlyHint: boolean;
+  readonly destructiveHint: boolean;
+  readonly idempotentHint: boolean;
+  readonly requiresConfirmation: boolean;
+  readonly permission: string | null;
+}
+
+export interface ClassifyAgentOperationInput {
+  readonly method: string;
+  readonly path: string;
+  readonly handler?: string;
+  readonly commandName?: string;
+  readonly permission?: string;
+  readonly idempotency?: "required" | "none";
+}
+
+export interface ModelContextPropertySchema {
+  readonly type: string;
+  readonly description?: string;
+  readonly enum?: readonly string[];
+  readonly required?: boolean;
+}
+
+export interface ModelContextInputSchema {
+  readonly type: "object";
+  readonly properties: Readonly<Record<string, ModelContextPropertySchema>>;
+  readonly required?: readonly string[];
+  readonly additionalProperties: false;
+}
+
+export interface ModelContextToolDescriptor {
+  readonly name: string;
+  readonly description: string;
+  readonly method: string;
+  readonly path: string;
+  readonly module: string;
+  readonly command: string | null;
+  readonly inputSchema: ModelContextInputSchema;
+  readonly annotations: AgentOperationSemantics;
+}
+
+export interface ModelContextResourceDescriptor {
+  readonly name: string;
+  readonly table: string;
+  readonly schema: string;
+  readonly filterableFields: readonly string[];
+  readonly operations: readonly ("read" | "create" | "update" | "delete")[];
+}
+
+export interface ModelContextManifest {
+  readonly schemaVersion: "2026-11";
+  readonly name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly llmsTxtPath: string;
+  readonly openapiPath?: string;
+  readonly tools: readonly ModelContextToolDescriptor[];
+  readonly resources: readonly ModelContextResourceDescriptor[];
+}
+
+export interface AgentSurfaceOptions {
+  readonly name?: string;
+  readonly version?: string;
+  readonly description?: string;
+  readonly llmsTxtPath?: string;
+  readonly openapiPath?: string;
+  readonly catalog?: DataCatalogDocument;
+  /** Optional granted permissions whitelist used to prune unauthorized operations at runtime. */
+  readonly allowedPermissions?: readonly string[];
+}
+
+const DESTRUCTIVE_ACTION_PATTERN = /(?:^|[_./:-])(delete|remove|destroy|purge|revoke|drop|approve|reject|sign|publish|archive)(?:$|[_./:-]|[A-Z])/i;
+
+function isPermissionAllowed(
+  requiredPermission: string | undefined,
+  allowedPermissions: readonly string[] | undefined,
+): boolean {
+  if (!requiredPermission || allowedPermissions === undefined) return true;
+  for (const granted of allowedPermissions) {
+    if (granted === "*" || granted === requiredPermission) return true;
+    if (granted.endsWith(":*") || granted.endsWith(".*")) {
+      const prefix = granted.slice(0, -2);
+      if (requiredPermission.startsWith(`${prefix}:`) || requiredPermission.startsWith(`${prefix}.`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Derives deterministic agent execution and confirmation semantics from HTTP method,
+ * route/command identifiers, idempotency contract, and permission boundary.
+ */
+export function classifyAgentOperationSemantics(
+  input: ClassifyAgentOperationInput,
+): AgentOperationSemantics {
+  const upperMethod = input.method.toUpperCase();
+  const permission = input.permission ?? null;
+  const isReadHttp = upperMethod === "GET" || upperMethod === "HEAD" || upperMethod === "OPTIONS";
+
+  if (isReadHttp && !input.commandName) {
+    return {
+      sideEffect: "read",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      requiresConfirmation: false,
+      permission,
+    };
+  }
+
+  const combinedTokens = [input.path, input.handler ?? "", input.commandName ?? ""].join(" ");
+  const isDestructive = upperMethod === "DELETE" || DESTRUCTIVE_ACTION_PATTERN.test(combinedTokens);
+  const idempotentHint = upperMethod === "DELETE"
+    || upperMethod === "PUT"
+    || input.idempotency === "required";
+
+  if (isDestructive) {
+    return {
+      sideEffect: "destructive",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint,
+      requiresConfirmation: true,
+      permission,
+    };
+  }
+
+  return {
+    sideEffect: "write",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint,
+    requiresConfirmation: Boolean(input.commandName || permission),
+    permission,
+  };
+}
+
+function sanitizeToolIdentifier(parts: readonly string[]): string {
+  return parts
+    .join("_")
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+}
+
+interface ResolvedRouteSurface {
+  readonly module: ModuleNode;
+  readonly controller: ControllerNode;
+  readonly route: RouteNode;
+  readonly fullPath: string;
+  readonly command: CommandNode | undefined;
+  readonly commandRef: string | undefined;
+  readonly permission: string | undefined;
+  readonly idempotency: "required" | "none";
+  readonly semantics: AgentOperationSemantics;
+}
+
+function collectResolvedRoutes(
+  graph: ApplicationGraph,
+  allowedPermissions?: readonly string[],
+): readonly ResolvedRouteSurface[] {
+  const commandByKey = new Map<string, CommandNode>();
+  for (const mod of graph.modules) {
+    for (const cmd of mod.commands) {
+      commandByKey.set(`${mod.name}:${cmd.className}`, cmd);
+      commandByKey.set(`${mod.name}:${cmd.name}`, cmd);
+      commandByKey.set(cmd.className, cmd);
+      commandByKey.set(cmd.name, cmd);
+    }
+  }
+
+  const items: ResolvedRouteSurface[] = [];
+  for (const mod of graph.modules) {
+    for (const ctrl of mod.controllers) {
+      for (const route of ctrl.routes) {
+        const openapiData = route.data?.["openapi"];
+        if (openapiData !== null && typeof openapiData === "object" && "hide" in openapiData && openapiData.hide === true) {
+          continue;
+        }
+        const fullPath = joinRoutePaths(ctrl.path, route.path);
+        const transition = featureTransitionForRoute(mod, ctrl, route);
+        const commandRef = route.command ?? transition?.command;
+        const command = commandRef
+          ? (commandByKey.get(`${mod.name}:${commandRef}`) ?? commandByKey.get(commandRef))
+          : undefined;
+        const permission = route.permission ?? command?.permission ?? transition?.permission;
+        if (!isPermissionAllowed(permission, allowedPermissions)) {
+          continue;
+        }
+        const idempotency = route.idempotency ?? command?.idempotency ?? transition?.idempotency ?? "none";
+        const resolvedCommandName = command?.name ?? commandRef;
+        const semantics = classifyAgentOperationSemantics({
+          method: route.method,
+          path: fullPath,
+          handler: route.handler,
+          ...(resolvedCommandName !== undefined ? { commandName: resolvedCommandName } : {}),
+          ...(permission !== undefined ? { permission } : {}),
+          idempotency,
+        });
+        items.push({
+          module: mod,
+          controller: ctrl,
+          route,
+          fullPath,
+          command,
+          commandRef,
+          permission,
+          idempotency,
+          semantics,
+        });
+      }
+    }
+  }
+
+  items.sort((a, b) =>
+    a.fullPath.localeCompare(b.fullPath)
+    || a.route.method.localeCompare(b.route.method)
+    || a.controller.className.localeCompare(b.controller.className)
+    || a.route.handler.localeCompare(b.route.handler));
+  return items;
+}
+
+function buildRouteToolSchema(item: ResolvedRouteSurface): ModelContextInputSchema {
+  const properties: Record<string, ModelContextPropertySchema> = {};
+  const required: string[] = [];
+
+  const pathParams = new Set<string>([
+    ...(item.fullPath.match(/:([A-Za-z0-9_]+)/g) ?? []).map((token) => token.slice(1)),
+    ...(item.route.pathParams ?? []),
+  ]);
+  for (const param of [...pathParams].sort()) {
+    if (!param) continue;
+    properties[param] = {
+      type: "string",
+      description: `URL path parameter '${param}'`,
+    };
+    required.push(param);
+  }
+
+  const queryParams = new Set<string>([
+    ...(item.route.queryBindings ?? []),
+    ...(item.route.handlerParams ?? [])
+      .filter((hp): hp is typeof hp & { bindingName: string } => hp.kind === "query" && hp.bindingName !== undefined)
+      .map((hp) => hp.bindingName),
+  ]);
+  for (const queryName of [...queryParams].sort()) {
+    if (!queryName || properties[queryName] !== undefined) continue;
+    properties[queryName] = {
+      type: "string",
+      description: `URL query parameter '${queryName}'`,
+    };
+  }
+
+  if (item.route.body !== undefined) {
+    properties["body"] = {
+      type: "object",
+      description: `JSON request payload conforming to schema '${item.route.body}'`,
+    };
+    required.push("body");
+  }
+
+  if (item.idempotency === "required") {
+    properties["idempotencyKey"] = {
+      type: "string",
+      description: "Client-generated idempotency key sent in the Idempotency-Key header",
+    };
+    required.push("idempotencyKey");
+  }
+
+  return {
+    type: "object",
+    properties,
+    ...(required.length > 0 ? { required } : {}),
+    additionalProperties: false,
+  };
+}
+
+function extractCatalogResources(catalog: DataCatalogDocument | undefined): readonly ModelContextResourceDescriptor[] {
+  if (!catalog) return [];
+  const resources: ModelContextResourceDescriptor[] = [];
+  for (const model of catalog.models) {
+    if (model.ignored) continue;
+    const filterableFields = model.fields
+      .filter((field) => !field.ignored && (field.kind === "scalar" || field.kind === "enum") && field.typeName !== "Json")
+      .map((field) => field.name);
+    resources.push({
+      name: model.name,
+      table: model.table,
+      schema: model.schema,
+      filterableFields,
+      operations: ["read", "create", "update", "delete"],
+    });
+  }
+  resources.sort((a, b) => a.table.localeCompare(b.table));
+  return resources;
+}
+
+/**
+ * Generates a machine-readable `/.well-known/model-context.json` discovery manifest
+ * from the compiled `ApplicationGraph` and optional `DataCatalogDocument`.
+ */
+export function buildCompilerModelContextManifest(
+  graph: ApplicationGraph,
+  options: AgentSurfaceOptions = {},
+): ModelContextManifest {
+  const name = options.name ?? "SupaCloud Application";
+  const version = options.version ?? "1.0.0";
+  const description = options.description ?? `${name} agent-ready capability and route manifest`;
+  const llmsTxtPath = options.llmsTxtPath ?? "/llms.txt";
+  const resolvedRoutes = collectResolvedRoutes(graph, options.allowedPermissions);
+  const usedToolNames = new Set<string>();
+
+  const tools: ModelContextToolDescriptor[] = resolvedRoutes.map((item) => {
+    const controllerBase = item.controller.className.replace(/Controller$/, "") || item.module.name;
+    const baseName = sanitizeToolIdentifier([item.module.name, controllerBase, item.route.handler]);
+    let toolName = baseName || "operation";
+    let suffix = 2;
+    while (usedToolNames.has(toolName)) {
+      toolName = `${baseName}_${suffix}`;
+      suffix += 1;
+    }
+    usedToolNames.add(toolName);
+
+    const summary = item.route.title ?? `${item.route.method} ${item.fullPath}`;
+    return {
+      name: toolName,
+      description: summary,
+      method: item.route.method,
+      path: item.fullPath,
+      module: item.module.name,
+      command: item.command?.name ?? item.commandRef ?? null,
+      inputSchema: buildRouteToolSchema(item),
+      annotations: item.semantics,
+    };
+  });
+
+  return {
+    schemaVersion: "2026-11",
+    name,
+    version,
+    description,
+    llmsTxtPath,
+    ...(options.openapiPath !== undefined ? { openapiPath: options.openapiPath } : {}),
+    tools,
+    resources: extractCatalogResources(options.catalog),
+  };
+}
+
+/**
+ * Renders a curated `/llms.txt` Markdown map (llmstxt.org v2 format) summarizing
+ * data resources, URL filter conventions, governed endpoints, and agent safety rules.
+ */
+export function renderCompilerLlmsTxt(
+  graph: ApplicationGraph,
+  options: AgentSurfaceOptions = {},
+): string {
+  const manifest = buildCompilerModelContextManifest(graph, options);
+  const lines: string[] = [
+    `# ${manifest.name}`,
+    "",
+    `> ${manifest.description}`,
+    "",
+    "## Machine-Readable Contracts",
+    "- Static tool & resource manifest: `/.well-known/model-context.json`",
+    ...(manifest.openapiPath ? [`- OpenAPI 3.1 specification: \`${manifest.openapiPath}\``] : []),
+    "- Live in-browser tools: `document.modelContext` (WebMCP) and `window.__SVADMIN_AGENT__`",
+    "",
+  ];
+
+  if (manifest.resources.length > 0) {
+    lines.push(
+      "## Data Resources & URL Filter Parameters",
+      "- Standard list query convention: `?page=1&pageSize=20&sort=<field>&order=asc|desc&q=<keyword>&<field>=<exactValue>`",
+    );
+    for (const res of manifest.resources) {
+      const filters = res.filterableFields.length > 0 ? res.filterableFields.join(", ") : "none";
+      lines.push(`- \`${res.table}\` (model \`${res.name}\`, schema \`${res.schema}\`): filterable fields = ${filters}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("## Governed Operations");
+  if (manifest.tools.length === 0) {
+    lines.push("- No accessible operations.");
+  } else {
+    for (const tool of manifest.tools) {
+      const safetyBadge = tool.annotations.readOnlyHint
+        ? "[read-only]"
+        : tool.annotations.destructiveHint
+          ? "[destructive: confirm-required]"
+          : tool.annotations.requiresConfirmation
+            ? "[write: confirm-required]"
+            : "[write]";
+      const permNote = tool.annotations.permission ? ` perm=\`${tool.annotations.permission}\`` : "";
+      const cmdNote = tool.command ? ` cmd=\`${tool.command}\`` : "";
+      lines.push(`- \`${tool.method} ${tool.path}\` (${tool.name}) ${safetyBadge}${cmdNote}${permNote} — ${tool.description}`);
+    }
+  }
+  lines.push(
+    "",
+    "## Agent Interaction Guidelines",
+    "- Navigate directly via URL query parameters for filtering/sorting instead of simulating filter box clicks.",
+    "- Separate form prefill (`fill_form`) from mutation commit (`submit_form`).",
+    "- Never auto-execute operations marked `confirm-required` without explicit user approval.",
+    "",
+  );
+
+  return lines.join("\n");
+}

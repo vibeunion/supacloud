@@ -19,6 +19,7 @@ import {
   joinRoutePaths,
   relativeImportPath,
 } from "./util";
+import { classifyAgentOperationSemantics } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
 import { renderPiiRedactorsModule } from "./pii-codegen";
@@ -2884,6 +2885,17 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ...(route.contract === undefined ? {} : { contract: route.contract }),
           ...(route.data === undefined ? {} : { data: route.data }),
           ...(requiresAuth ? { requiresAuth: true } : {}),
+          agent: (() => {
+            const effectiveCommandName = governedCommand?.name ?? route.command ?? featureTransition?.command;
+            return classifyAgentOperationSemantics({
+              method: route.method,
+              path: fullPath,
+              handler: route.handler,
+              ...(effectiveCommandName !== undefined ? { commandName: effectiveCommandName } : {}),
+              ...(permission === undefined ? {} : { permission }),
+              idempotency: idempotencyMode,
+            });
+          })(),
         };
         definitions.push(definition);
       }
@@ -2963,6 +2975,7 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "  allowDeleteBody?: true;",
     "  data?: Record<string, unknown>;",
     "  requiresAuth?: boolean;",
+    "  agent: Record<string, unknown>;",
     "};",
     "",
     "const OPENAPI_SCHEMA_REGISTRY = {",
@@ -3260,6 +3273,7 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
     "      ...(definition.parse ? { parse: definition.parse } : {}),",
     "      ...(definition.allowDeleteBody ? { allowDeleteBody: true } : {}),",
     "      ...(definition.data ? { data: definition.data } : {}),",
+    "      agent: definition.agent,",
     "    },",
     "  };",
     "  return operation;",
