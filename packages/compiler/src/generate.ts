@@ -2885,16 +2885,17 @@ export function renderOpenApi(graph: ApplicationGraph, options?: GenerateOptions
           ...(route.contract === undefined ? {} : { contract: route.contract }),
           ...(route.data === undefined ? {} : { data: route.data }),
           ...(requiresAuth ? { requiresAuth: true } : {}),
-          agent: classifyAgentOperationSemantics({
-            method: route.method,
-            path: fullPath,
-            handler: route.handler,
-            ...(governedCommand?.name ?? route.command ?? featureTransition?.command
-              ? { commandName: governedCommand?.name ?? route.command ?? featureTransition?.command }
-              : {}),
-            ...(permission === undefined ? {} : { permission }),
-            idempotency: idempotencyMode,
-          }),
+          agent: (() => {
+            const effectiveCommandName = governedCommand?.name ?? route.command ?? featureTransition?.command;
+            return classifyAgentOperationSemantics({
+              method: route.method,
+              path: fullPath,
+              handler: route.handler,
+              ...(effectiveCommandName !== undefined ? { commandName: effectiveCommandName } : {}),
+              ...(permission === undefined ? {} : { permission }),
+              idempotency: idempotencyMode,
+            });
+          })(),
         };
         definitions.push(definition);
       }

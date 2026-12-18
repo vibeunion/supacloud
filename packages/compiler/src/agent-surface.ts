@@ -200,12 +200,13 @@ function collectResolvedRoutes(
           continue;
         }
         const idempotency = route.idempotency ?? command?.idempotency ?? transition?.idempotency ?? "none";
+        const resolvedCommandName = command?.name ?? commandRef;
         const semantics = classifyAgentOperationSemantics({
           method: route.method,
           path: fullPath,
           handler: route.handler,
-          ...(command?.name ?? commandRef ? { commandName: command?.name ?? commandRef } : {}),
-          ...(permission ? { permission } : {}),
+          ...(resolvedCommandName !== undefined ? { commandName: resolvedCommandName } : {}),
+          ...(permission !== undefined ? { permission } : {}),
           idempotency,
         });
         items.push({
