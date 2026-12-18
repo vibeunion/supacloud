@@ -405,7 +405,7 @@ export async function reconcileManagedPostrustConfig(
     request,
     request.desiredContent,
     "POSTRUST_CONFIG_UPDATE_ROLLED_BACK",
-    { forceRestart: request.forceRestart },
+    request.forceRestart === undefined ? {} : { forceRestart: request.forceRestart },
   );
 }
 

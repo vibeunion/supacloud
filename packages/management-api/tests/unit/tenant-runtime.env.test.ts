@@ -632,7 +632,7 @@ describe("TenantRuntimeService auth-only apply boundary", () => {
       "utf8",
     );
 
-    expect(workerSource).toContain("if (reconciliationInFlight) return reconciliationInFlight");
+    expect(workerSource).toContain("if (periodicReconciliationInFlight) return periodicReconciliationInFlight");
     expect(workerSource).toContain("performRuntimeReconciliation().finally");
   });
 });

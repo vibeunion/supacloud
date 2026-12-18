@@ -3267,7 +3267,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog;
                 desiredContent,
                 projectStatus,
                 desiredState: desired,
-                forceRestart: options.forceRestart,
+                ...(options.forceRestart === undefined ? {} : { forceRestart: options.forceRestart }),
                 operations: this.postrustPoolOperations(context),
             });
         });
