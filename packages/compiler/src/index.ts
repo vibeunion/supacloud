@@ -463,3 +463,19 @@ export type {
   ProjectedSupacloudDeployManifest,
 } from "./vibecoding-generators";
 export type { JobScheduleNode } from "./types";
+export {
+  buildCompilerModelContextManifest,
+  classifyAgentOperationSemantics,
+  renderCompilerLlmsTxt,
+} from "./agent-surface";
+export type {
+  AgentActionSideEffect,
+  AgentOperationSemantics,
+  AgentSurfaceOptions,
+  ClassifyAgentOperationInput,
+  ModelContextInputSchema,
+  ModelContextManifest,
+  ModelContextPropertySchema,
+  ModelContextResourceDescriptor,
+  ModelContextToolDescriptor,
+} from "./agent-surface";
