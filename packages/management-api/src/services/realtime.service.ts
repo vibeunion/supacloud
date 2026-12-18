@@ -1,8 +1,14 @@
 import { readFileSync } from "node:fs";
+import type { JWK } from "jose";
 import { config } from "../config";
-import { sql, resolveSlotName } from "../db";
-import { buildRealtimeTenantPayload } from "./realtime-tenant-payload";
-import { resolveProjectJwtVerificationMaterial } from "../utils/project-jwt";
+import { sql, resolveDbName, resolveSlotName } from "../db";
+import { revealProjectSecrets } from "../repositories/project-secret-at-rest";
+import { getAuthRuntimeDescriptor } from "./auth-runtime.service";
+import { buildRealtimeTenantPayload, normalizeRealtimeJwtJwks } from "./realtime-tenant-payload";
+import {
+    buildSharedProjectJwtVerificationMaterial,
+    resolveProjectJwtVerificationMaterial,
+} from "../utils/project-jwt";
 /**
  * RealtimeService - Manages Supabase Realtime tenant registration
  * 
@@ -114,6 +120,136 @@ const PG_HOST = realtimeDatabaseHost({
 });
 const PG_PORT = String(config.pgPort);
 
+const SAFE_PG_IDENTIFIER_PATTERN = /^[A-Za-z0-9_]+$/;
+
+/**
+ * Parse a PostgreSQL `GUC_LIST_INPUT | GUC_LIST_QUOTE` setting value
+ * (such as `output_plugin_libraries` in `pg_settings`).
+ *
+ * Double-quoted elements preserve embedded commas as a single identifier, so a
+ * misquoted `ALTER SYSTEM SET output_plugin_libraries = 'pgoutput, test_decoding, wal2json'`
+ * yields `["pgoutput, test_decoding, wal2json"]` rather than enabling `wal2json`.
+ */
+export function parsePostgresGucIdentifierList(
+    raw: string | null | undefined,
+): string[] {
+    if (typeof raw !== "string" || raw.length === 0) return [];
+    const items: string[] = [];
+    let index = 0;
+
+    while (index < raw.length) {
+        while (index < raw.length) {
+            const ch = raw[index];
+            if (ch === "," || ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        if (index >= raw.length) break;
+
+        if (raw[index] === '"') {
+            index += 1;
+            let token = "";
+            let closed = false;
+            while (index < raw.length) {
+                const ch = raw[index];
+                if (ch === '"') {
+                    if (raw[index + 1] === '"') {
+                        token += '"';
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    closed = true;
+                    break;
+                }
+                token += ch;
+                index += 1;
+            }
+            let malformed = false;
+            while (index < raw.length) {
+                const ch = raw[index];
+                if (ch === "," || ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+                    break;
+                }
+                malformed = true;
+                index += 1;
+            }
+            if (!closed || malformed) {
+                token = `"${token}`;
+            }
+            if (token.length > 0) items.push(token);
+        } else {
+            const start = index;
+            while (index < raw.length) {
+                const ch = raw[index];
+                if (ch === "," || ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+                    break;
+                }
+                index += 1;
+            }
+            const token = raw.slice(start, index).trim();
+            if (token.length > 0) items.push(token);
+        }
+    }
+
+    return items;
+}
+
+export function buildAllowedOutputPluginLibrariesSqlLiterals(
+    existingSetting: string | null | undefined,
+): string {
+    const parsed = parsePostgresGucIdentifierList(existingSetting).filter((entry) =>
+        SAFE_PG_IDENTIFIER_PATTERN.test(entry),
+    );
+    const ordered: string[] = [];
+    for (const plugin of parsed) {
+        if (!ordered.includes(plugin)) {
+            ordered.push(plugin);
+        }
+    }
+    if (!ordered.includes("wal2json")) {
+        ordered.push("wal2json");
+    }
+    return ordered.map((plugin) => `'${plugin}'`).join(", ");
+}
+
+export function resolveRealtimeProjectJwtJwks(input: {
+    projectRef: string;
+    jwtSecret: string;
+    projectConfig: unknown;
+    ownerProjectRef?: string | null;
+    ownerConfig?: unknown;
+}): { keys: JWK[] } | null {
+    const ownerRef =
+        input.ownerProjectRef !== undefined
+            ? (input.ownerProjectRef?.trim() || null)
+            : getAuthRuntimeDescriptor(input.projectRef).owner_project_ref;
+
+    if (ownerRef && ownerRef !== input.projectRef) {
+        if (input.ownerConfig === undefined || input.ownerConfig === null) {
+            throw new Error(`Shared-auth owner configuration is unavailable for ${ownerRef}`);
+        }
+        const material = buildSharedProjectJwtVerificationMaterial({
+            projectJwtSecret: input.jwtSecret,
+            projectConfig: input.projectConfig,
+            ownerConfig: input.ownerConfig,
+        });
+        if (!normalizeRealtimeJwtJwks(material.jwtJwks)) {
+            throw new Error(
+                `Shared-auth owner ${ownerRef} has no public verification key with a kid`,
+            );
+        }
+        return material.jwtJwks;
+    }
+
+    return resolveProjectJwtVerificationMaterial(
+        input.projectConfig,
+        input.jwtSecret,
+    ).jwtJwks;
+}
+
 interface RealtimeTenantConfig {
     projectRef: string;
     dbName: string;
@@ -124,13 +260,91 @@ interface RealtimeTenantConfig {
     jwtJwks?: unknown;
 }
 
+export interface RealtimeTenantProjectRow {
+    ref: string;
+    db_name: string | null;
+    db_user?: string | null;
+    db_password: string | null;
+    db_password_encrypted?: string | null;
+    jwt_secret: string | null;
+    jwt_secret_encrypted?: string | null;
+    config?: unknown;
+    status?: string | null;
+}
+
+export interface RealtimeTenantReconcileReport {
+    total: number;
+    created: number;
+    updated: number;
+    skipped: number;
+    gatewayReachable: boolean;
+    failed: Array<{ ref: string; error: string }>;
+}
+
+export interface RealtimeTenantReconcileOptions {
+    onlyMissing?: boolean;
+    waitForReady?: boolean;
+    loadProjects?: () => Promise<RealtimeTenantProjectRow[]>;
+    resolveDbNameFn?: (ref: string) => Promise<string>;
+}
+
+export interface RealtimeCdcSqlAdapter {
+    readWalLevel(): Promise<string>;
+    readOutputPluginLibraries(): Promise<{ supported: boolean; setting: string | null }>;
+    readSupabaseAdminRole(): Promise<{ exists: boolean; hasReplication: boolean }>;
+    createSupabaseAdminRole(password: string): Promise<void>;
+    grantSupabaseAdminReplication(): Promise<void>;
+    setOutputPluginLibraries(sqlLiterals: string): Promise<void>;
+}
+
+const defaultCdcSqlAdapter: RealtimeCdcSqlAdapter = {
+    async readWalLevel() {
+        const walRows = await sql`SELECT setting FROM pg_settings WHERE name = 'wal_level' LIMIT 1`;
+        return String(walRows[0]?.setting || "unknown");
+    },
+    async readOutputPluginLibraries() {
+        const rows = await sql`SELECT setting FROM pg_settings WHERE name = 'output_plugin_libraries' LIMIT 1`;
+        if (rows.length === 0) {
+            return { supported: false, setting: null };
+        }
+        return { supported: true, setting: String(rows[0]?.setting ?? "") };
+    },
+    async readSupabaseAdminRole() {
+        const roleRows = await sql`
+          SELECT rolname, rolreplication
+          FROM pg_roles
+          WHERE rolname = 'supabase_admin'
+          LIMIT 1
+        `;
+        return {
+            exists: roleRows.length > 0,
+            hasReplication: Boolean(roleRows[0]?.rolreplication),
+        };
+    },
+    async createSupabaseAdminRole(password: string) {
+        await sql`CREATE ROLE supabase_admin LOGIN BYPASSRLS REPLICATION PASSWORD ${password}`;
+    },
+    async grantSupabaseAdminReplication() {
+        await sql`ALTER ROLE supabase_admin WITH REPLICATION`;
+    },
+    async setOutputPluginLibraries(sqlLiterals: string) {
+        await sql.unsafe(`ALTER SYSTEM SET output_plugin_libraries = ${sqlLiterals}`);
+        const reloadRows = await sql<Array<{ ok?: boolean }>>`SELECT pg_reload_conf() AS ok`;
+        if (!reloadRows[0]?.ok) {
+            throw new Error("pg_reload_conf() did not reload the PostgreSQL configuration");
+        }
+    },
+};
+
 export interface RealtimeCdcPrerequisites {
     ok: boolean;
     walLevel: string;
+    outputPluginLibraries: string | null;
     supabaseAdminExists: boolean;
     supabaseAdminHasReplication: boolean;
     checks: {
         walLevelLogical: boolean;
+        wal2jsonOutputPluginAllowed: boolean;
         roleExists: boolean;
         roleReplication: boolean;
     };
@@ -178,10 +392,15 @@ export class RealtimeService {
 
     private async authoritativeTenantPayload(tenantConfig: RealtimeTenantConfig) {
         const globalConfig = (await import("../config")).config;
-        const jwtMaterial = resolveProjectJwtVerificationMaterial(
-            tenantConfig.projectConfig,
-            tenantConfig.jwtSecret,
-        );
+        const resolvedJwks =
+            tenantConfig.jwtJwks !== undefined
+                ? tenantConfig.jwtJwks
+                : tenantConfig.projectConfig !== undefined
+                    ? resolveProjectJwtVerificationMaterial(
+                        tenantConfig.projectConfig,
+                        tenantConfig.jwtSecret,
+                    ).jwtJwks
+                    : undefined;
         return buildRealtimeTenantPayload({
             projectRef: tenantConfig.projectRef,
             dbHost: PG_HOST,
@@ -189,9 +408,7 @@ export class RealtimeService {
             dbName: tenantConfig.dbName,
             adminDbPassword: globalConfig.pgPassword || tenantConfig.dbPassword || "postgres",
             jwtSecret: tenantConfig.jwtSecret,
-            jwtJwks: tenantConfig.projectConfig !== undefined
-                ? jwtMaterial.jwtJwks
-                : tenantConfig.jwtJwks,
+            jwtJwks: resolvedJwks,
             slotName: resolveSlotName(tenantConfig.projectRef),
         });
     }
@@ -343,33 +560,279 @@ export class RealtimeService {
     }
 
     /**
+     * List currently registered tenant identifiers from the Realtime Admin API.
+     * Supports both top-level JSON arrays (native Rust gateway) and `{ data: [...] }` envelopes.
+     */
+    async listRegisteredTenantIds(): Promise<Set<string> | null> {
+        try {
+            const res = await fetch(`${this.adminUrl}/api/tenants`, {
+                method: "GET",
+                headers: await this.authHeaders(),
+            });
+            if (!res.ok) return null;
+            const payload: unknown = await res.json();
+            const entries: unknown[] | null = Array.isArray(payload)
+                ? payload
+                : payload && typeof payload === "object" && "data" in payload && Array.isArray((payload as { data?: unknown }).data)
+                    ? ((payload as { data: unknown[] }).data)
+                    : null;
+            if (!entries) return null;
+
+            const ids = new Set<string>();
+            for (const item of entries) {
+                if (!item || typeof item !== "object") continue;
+                const record = item as Record<string, unknown>;
+                const candidate =
+                    typeof record["external_id"] === "string" && record["external_id"].trim()
+                        ? record["external_id"].trim()
+                        : typeof record["id"] === "string" && record["id"].trim()
+                            ? record["id"].trim()
+                            : "";
+                if (candidate) ids.add(candidate);
+            }
+            return ids;
+        } catch {
+            return null;
+        }
+    }
+
+    private async waitForAdminReady(): Promise<Set<string> | null> {
+        const readPositive = (raw: string | undefined, fallback: number): number => {
+            const parsed = Number(raw);
+            return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+        };
+        const maxAttempts = Math.max(
+            1,
+            readPositive(process.env["REALTIME_RECONCILE_READY_MAX_ATTEMPTS"], 25),
+        );
+        const intervalMs = Math.max(
+            1,
+            readPositive(process.env["REALTIME_RECONCILE_READY_INTERVAL_MS"], 200),
+        );
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+            const ids = await this.listRegisteredTenantIds();
+            if (ids !== null) return ids;
+            if (attempt < maxAttempts) {
+                await new Promise((resolve) => setTimeout(resolve, intervalMs));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Reconcile active control-plane projects into the Realtime tenant registry.
+     * Used at Management API startup, systemd `ExecStartPost`, platform service restarts,
+     * and periodic health checks so in-memory `TenantRegistry` resets self-heal automatically.
+     */
+    async reconcileTenants(
+        options: RealtimeTenantReconcileOptions = {},
+    ): Promise<RealtimeTenantReconcileReport> {
+        const initialRegisteredIds = options.waitForReady
+            ? await this.waitForAdminReady()
+            : options.onlyMissing
+                ? await this.listRegisteredTenantIds()
+                : null;
+
+        if ((options.onlyMissing || options.waitForReady) && initialRegisteredIds === null) {
+            return {
+                total: 0,
+                created: 0,
+                updated: 0,
+                skipped: 0,
+                gatewayReachable: false,
+                failed: [],
+            };
+        }
+
+        const loadProjectsSql = sql<RealtimeTenantProjectRow[]>`
+            SELECT ref, db_name, db_user, db_password, db_password_encrypted,
+                   jwt_secret, jwt_secret_encrypted, config, status
+            FROM projects
+            WHERE deleted_at IS NULL
+              AND (status IS NULL OR lower(status) = 'active')
+            ORDER BY ref
+        `;
+        const rawRows = options.loadProjects ? await options.loadProjects() : await loadProjectsSql;
+        const eligibleRows = rawRows.filter((row) =>
+            row.status === undefined ||
+            row.status === null ||
+            String(row.status).toLowerCase() === "active",
+        );
+
+        const ownerRef = config.authRuntimeOwnerRef.trim() || null;
+        let ownerConfig: unknown = eligibleRows.find((project) => project.ref === ownerRef)?.config;
+        if (ownerRef && ownerConfig === undefined && !options.loadProjects) {
+            const ownerRows = await sql<Array<{ config?: unknown }>>`
+                SELECT config
+                FROM projects
+                WHERE ref = ${ownerRef}
+                  AND deleted_at IS NULL
+                  AND (status IS NULL OR lower(status) = 'active')
+                LIMIT 1
+            `;
+            ownerConfig = ownerRows[0]?.config;
+        }
+
+        const resolveDb = options.resolveDbNameFn ?? resolveDbName;
+        let created = 0;
+        let updated = 0;
+        let skipped = 0;
+        const failed: Array<{ ref: string; error: string }> = [];
+
+        for (const rawProject of eligibleRows) {
+            if (options.onlyMissing && initialRegisteredIds?.has(rawProject.ref)) {
+                skipped += 1;
+                continue;
+            }
+
+            let tenantPassword = "";
+            try {
+                // Re-read each project in production so a slow reconciliation cannot
+                // resurrect a deleted project or restore rotated credentials.
+                let currentRaw = rawProject;
+                if (!options.loadProjects) {
+                    const freshRows = await sql<RealtimeTenantProjectRow[]>`
+                        SELECT ref, db_name, db_user, db_password, db_password_encrypted,
+                               jwt_secret, jwt_secret_encrypted, config, status
+                        FROM projects
+                        WHERE ref = ${rawProject.ref}
+                          AND deleted_at IS NULL
+                          AND (status IS NULL OR lower(status) = 'active')
+                        LIMIT 1
+                    `;
+                    const freshProject = freshRows[0];
+                    if (!freshProject) {
+                        skipped += 1;
+                        continue;
+                    }
+                    currentRaw = freshProject;
+                }
+
+                const project = revealProjectSecrets(currentRaw);
+                const dbName = project.db_name || (await resolveDb(project.ref));
+                const dbPassword = config.pgPassword || project.db_password || "";
+                const jwtSecret = project.jwt_secret || "";
+                tenantPassword = project.db_password || "";
+                if (!dbPassword || !jwtSecret) {
+                    failed.push({
+                        ref: project.ref,
+                        error: "missing credentials (db_password/jwt_secret)",
+                    });
+                    continue;
+                }
+
+                let projectOwnerConfig = ownerConfig;
+                if (ownerRef && ownerRef !== project.ref && !options.loadProjects) {
+                    const freshOwnerRows = await sql<Array<{ config?: unknown }>>`
+                        SELECT config
+                        FROM projects
+                        WHERE ref = ${ownerRef}
+                          AND deleted_at IS NULL
+                          AND (status IS NULL OR lower(status) = 'active')
+                        LIMIT 1
+                    `;
+                    projectOwnerConfig = freshOwnerRows[0]?.config;
+                }
+
+                const jwtJwks = resolveRealtimeProjectJwtJwks({
+                    projectRef: project.ref,
+                    jwtSecret,
+                    projectConfig: project.config,
+                    ownerProjectRef: ownerRef,
+                    ownerConfig: projectOwnerConfig,
+                });
+
+                const tenantInput: RealtimeTenantConfig = {
+                    projectRef: project.ref,
+                    dbName,
+                    dbPassword,
+                    jwtSecret,
+                    jwtJwks,
+                };
+
+                if (options.onlyMissing) {
+                    const ok = await this.registerTenant(tenantInput);
+                    if (ok) {
+                        created += 1;
+                    } else {
+                        failed.push({ ref: project.ref, error: "registerTenant failed" });
+                    }
+                    continue;
+                }
+
+                const exists = initialRegisteredIds
+                    ? initialRegisteredIds.has(project.ref)
+                    : await this.getTenant(project.ref);
+                if (exists) {
+                    const ok = await this.updateTenant(tenantInput);
+                    if (ok) {
+                        updated += 1;
+                    } else {
+                        failed.push({ ref: project.ref, error: "updateTenant failed" });
+                    }
+                } else {
+                    const ok = await this.registerTenant(tenantInput);
+                    if (ok) {
+                        created += 1;
+                    } else {
+                        failed.push({ ref: project.ref, error: "registerTenant failed" });
+                    }
+                }
+            } catch (err: unknown) {
+                const rawMsg = err instanceof Error ? err.message : String(err);
+                failed.push({
+                    ref: rawProject.ref,
+                    error: loggedRealtimeError(rawMsg, tenantPassword),
+                });
+            }
+        }
+
+        return {
+            total: eligibleRows.length,
+            created,
+            updated,
+            skipped,
+            gatewayReachable: true,
+            failed,
+        };
+    }
+
+    /**
      * Check Postgres prerequisites required by official Realtime CDC:
      * 1) wal_level must be logical
-     * 2) supabase_admin role must exist
-     * 3) supabase_admin must have REPLICATION attribute
+     * 2) PostgreSQL 18+ output_plugin_libraries must allow wal2json as a distinct entry
+     * 3) supabase_admin role must exist
+     * 4) supabase_admin must have REPLICATION attribute
      */
-    async checkCdcPrerequisites(): Promise<RealtimeCdcPrerequisites> {
+    async checkCdcPrerequisites(
+        adapter: RealtimeCdcSqlAdapter = defaultCdcSqlAdapter,
+    ): Promise<RealtimeCdcPrerequisites> {
         const messages: string[] = [];
         try {
-            const walRows = await sql`SELECT setting FROM pg_settings WHERE name = 'wal_level' LIMIT 1`;
-            const walLevel = String(walRows[0]?.setting || "unknown");
-
-            const roleRows = await sql`
-              SELECT rolname, rolreplication
-              FROM pg_roles
-              WHERE rolname = 'supabase_admin'
-              LIMIT 1
-            `;
-
-            const supabaseAdminExists = roleRows.length > 0;
-            const supabaseAdminHasReplication = Boolean(roleRows[0]?.rolreplication);
+            const [walLevel, outputPlugins, role] = await Promise.all([
+                adapter.readWalLevel(),
+                adapter.readOutputPluginLibraries(),
+                adapter.readSupabaseAdminRole(),
+            ]);
 
             const walLevelLogical = walLevel === "logical";
-            const roleExists = supabaseAdminExists;
-            const roleReplication = supabaseAdminHasReplication;
-            const ok = walLevelLogical && roleExists && roleReplication;
+            const wal2jsonOutputPluginAllowed = outputPlugins.supported
+                ? parsePostgresGucIdentifierList(outputPlugins.setting).includes("wal2json")
+                : true;
+            const roleExists = role.exists;
+            const roleReplication = role.hasReplication;
+            const ok =
+                walLevelLogical &&
+                wal2jsonOutputPluginAllowed &&
+                roleExists &&
+                roleReplication;
 
             if (!walLevelLogical) messages.push(`wal_level is '${walLevel}', expected 'logical'`);
+            if (!wal2jsonOutputPluginAllowed) {
+                messages.push(
+                    `output_plugin_libraries is '${outputPlugins.setting ?? ""}', expected distinct 'wal2json' entry`,
+                );
+            }
             if (!roleExists) messages.push("role 'supabase_admin' does not exist");
             if (roleExists && !roleReplication) messages.push("role 'supabase_admin' is missing REPLICATION");
             if (ok) messages.push("Realtime CDC prerequisites are satisfied");
@@ -377,10 +840,12 @@ export class RealtimeService {
             return {
                 ok,
                 walLevel,
-                supabaseAdminExists,
-                supabaseAdminHasReplication,
+                outputPluginLibraries: outputPlugins.supported ? (outputPlugins.setting ?? "") : null,
+                supabaseAdminExists: roleExists,
+                supabaseAdminHasReplication: roleReplication,
                 checks: {
                     walLevelLogical,
+                    wal2jsonOutputPluginAllowed,
                     roleExists,
                     roleReplication,
                 },
@@ -390,10 +855,12 @@ export class RealtimeService {
             return {
                 ok: false,
                 walLevel: "unknown",
+                outputPluginLibraries: null,
                 supabaseAdminExists: false,
                 supabaseAdminHasReplication: false,
                 checks: {
                     walLevelLogical: false,
+                    wal2jsonOutputPluginAllowed: false,
                     roleExists: false,
                     roleReplication: false,
                 },
@@ -403,36 +870,64 @@ export class RealtimeService {
     }
 
     /**
-     * Ensure supabase_admin exists and has REPLICATION attribute.
-     * Note: wal_level=logical is cluster-level and still needs postgresql.conf/reload.
+     * Ensure supabase_admin exists with REPLICATION and PostgreSQL 18+ output_plugin_libraries
+     * allowlists wal2json as a distinct plugin identifier.
+     * Note: wal_level=logical requires a PostgreSQL restart and is configured via postgresql.conf / Patroni DCS.
      */
-    async ensureSupabaseAdminReplication(): Promise<{ success: boolean; changed: boolean; error?: string }> {
+    async ensureSupabaseAdminReplication(
+        adapter: RealtimeCdcSqlAdapter = defaultCdcSqlAdapter,
+    ): Promise<{ success: boolean; changed: boolean; error?: string }> {
+        let changed = false;
         try {
-            const before = await sql`
-              SELECT rolreplication
-              FROM pg_roles
-              WHERE rolname = 'supabase_admin'
-              LIMIT 1
-            `;
+            const [roleBefore, outputPlugins] = await Promise.all([
+                adapter.readSupabaseAdminRole(),
+                adapter.readOutputPluginLibraries(),
+            ]);
 
-            const beforeExists = before.length > 0;
-            const beforeReplication = Boolean(before[0]?.rolreplication);
-
-            if (!beforeExists) {
+            if (!roleBefore.exists) {
                 const { config: globalConfig } = await import("../config");
                 const password = globalConfig.pgPassword || "postgres";
-                await sql`CREATE ROLE supabase_admin LOGIN BYPASSRLS REPLICATION PASSWORD ${password}`;
-            }
-            if (!beforeReplication) {
-                await sql`ALTER ROLE supabase_admin WITH REPLICATION`;
+                await adapter.createSupabaseAdminRole(password);
+                changed = true;
+            } else if (!roleBefore.hasReplication) {
+                await adapter.grantSupabaseAdminReplication();
+                changed = true;
             }
 
-            const changed = !beforeExists || !beforeReplication;
+            if (
+                outputPlugins.supported &&
+                !parsePostgresGucIdentifierList(outputPlugins.setting).includes("wal2json")
+            ) {
+                const literals = buildAllowedOutputPluginLibrariesSqlLiterals(
+                    outputPlugins.setting,
+                );
+                await adapter.setOutputPluginLibraries(literals);
+                changed = true;
+                let effectiveAllowed = false;
+                for (let attempt = 0; attempt < 5; attempt += 1) {
+                    const effective = await adapter.readOutputPluginLibraries();
+                    if (effective.supported && parsePostgresGucIdentifierList(effective.setting).includes("wal2json")) {
+                        effectiveAllowed = true;
+                        break;
+                    }
+                    if (attempt < 4) {
+                        await new Promise((resolve) => setTimeout(resolve, 20));
+                    }
+                }
+                if (!effectiveAllowed) {
+                    return {
+                        success: false,
+                        changed,
+                        error: "output_plugin_libraries reload did not enable wal2json",
+                    };
+                }
+            }
+
             return { success: true, changed };
         } catch (err: unknown) {
             return {
                 success: false,
-                changed: false,
+                changed,
                 error: redactLoggedSecrets(
                     err instanceof Error ? err.message : String(err),
                     [config.pgPassword],
