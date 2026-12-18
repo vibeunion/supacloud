@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.0](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.45.2...edge-runtime-v0.46.0) (2026-12-18)
+
+
+### Features
+
+* **edge-runtime,delivery:** add compatibility epochs, bidirectional flags, and host window gates ([#3215](https://github.com/vibeunion/supacloud/issues/3215)) ([93eec44](https://github.com/vibeunion/supacloud/commit/93eec44da123f76215472bc877d2a0780f09b975))
+
 ## [0.45.2](https://github.com/vibeunion/supacloud/compare/edge-runtime-v0.45.1...edge-runtime-v0.45.2) (2026-12-17)
 
 
