@@ -68,6 +68,15 @@ export async function handleRealtimeReconcile(
     process.exit(1);
   }
 
+  const originalLog = console.log;
+  if (parsed.json) {
+    // Keep stdout a single JSON document; route progress logs emitted by the
+    // service to stderr while the machine-readable report is being generated.
+    console.log = (...args: unknown[]) => {
+      console.error(...args);
+    };
+  }
+
   let report: RealtimeTenantReconcileReport;
   try {
     report = await realtimeService.reconcileTenants({
@@ -75,6 +84,7 @@ export async function handleRealtimeReconcile(
       waitForReady: true,
     });
   } catch (error: unknown) {
+    console.log = originalLog;
     const message = error instanceof Error ? error.message : String(error);
     if (parsed.json) {
       console.error(JSON.stringify({ ok: false, error: message }));
@@ -84,11 +94,12 @@ export async function handleRealtimeReconcile(
     await closeDb().catch(() => undefined);
     process.exit(1);
   } finally {
+    console.log = originalLog;
     await closeDb().catch(() => undefined);
   }
 
   if (parsed.json) {
-    console.log(JSON.stringify(report, null, 2));
+    originalLog(JSON.stringify(report, null, 2));
   } else {
     logger.info("[RealtimeReconcile] complete", {
       total: report.total,

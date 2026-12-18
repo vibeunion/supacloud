@@ -584,7 +584,13 @@ export async function controlPlatformService(
         ? undefined
         : async () => {
             const { realtimeService } = await import("./realtime.service");
-            await realtimeService.reconcileTenants({ waitForReady: true });
+            const report = await realtimeService.reconcileTenants({ onlyMissing: true, waitForReady: true });
+            if (!report.gatewayReachable || report.failed.length > 0) {
+              logger.warn("[SystemServices] Post-start Realtime tenant reconciliation incomplete", {
+                gatewayReachable: report.gatewayReachable,
+                failed: report.failed.length,
+              });
+            }
           });
     if (reconcileRealtime) {
       try {

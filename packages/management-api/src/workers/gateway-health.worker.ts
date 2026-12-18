@@ -18,10 +18,12 @@ let initialDelayTimer: Timer | null = null;
 // Internal reachability state: detects "unreachable -> reachable" edge transitions. Exported only for test resets.
 let lastSeenReachable = false;
 let lastRouteReconcileAt = 0;
+let realtimeReconcileInFlight: Promise<void> | null = null;
 
 export function resetGatewayHealthState(): void {
     lastSeenReachable = false;
     lastRouteReconcileAt = 0;
+    realtimeReconcileInFlight = null;
 }
 
 export interface HealthCheckDeps {
@@ -45,22 +47,31 @@ export async function runGatewayHealthCheck(deps?: HealthCheckDeps): Promise<boo
         if (deps?.reconcileAll) {
             return;
         }
-        try {
-            const { realtimeService } = await import("../services/realtime.service");
-            const report = await realtimeService.reconcileTenants({ onlyMissing: true });
-            if (report.created > 0 || report.failed.length > 0) {
-                logger.info("[GatewayHealth] Reconciled missing Realtime tenants", {
-                    total: report.total,
-                    created: report.created,
-                    skipped: report.skipped,
-                    failed: report.failed.length,
+        if (realtimeReconcileInFlight) {
+            return realtimeReconcileInFlight;
+        }
+        const run = (async () => {
+            try {
+                const { realtimeService } = await import("../services/realtime.service");
+                const report = await realtimeService.reconcileTenants({ onlyMissing: true });
+                if (report.created > 0 || report.failed.length > 0) {
+                    logger.info("[GatewayHealth] Reconciled missing Realtime tenants", {
+                        total: report.total,
+                        created: report.created,
+                        skipped: report.skipped,
+                        failed: report.failed.length,
+                    });
+                }
+            } catch (error: unknown) {
+                logger.warn("[GatewayHealth] Realtime tenant reconciliation failed (non-fatal)", {
+                    error: error instanceof Error ? error.message : String(error),
                 });
             }
-        } catch (error: unknown) {
-            logger.warn("[GatewayHealth] Realtime tenant reconciliation failed (non-fatal)", {
-                error: error instanceof Error ? error.message : String(error),
-            });
-        }
+        })().finally(() => {
+            if (realtimeReconcileInFlight === run) realtimeReconcileInFlight = null;
+        });
+        realtimeReconcileInFlight = run;
+        await run;
     };
 
     const reconcile = async (reason: "recovered" | "periodic"): Promise<boolean> => {

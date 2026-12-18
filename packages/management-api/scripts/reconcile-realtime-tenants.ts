@@ -3,6 +3,7 @@ import { sql, closeDb, resolveDbName, resolveSlotName } from "../src/db";
 import { buildRealtimeTenantPayload } from "../src/services/realtime-tenant-payload";
 import { resolveRealtimeProjectJwtJwks } from "../src/services/realtime.service";
 import { logger } from "../src/utils/logger";
+import { redactLoggedSecrets } from "../src/services/secret-log-redaction";
 import { createHmac } from "node:crypto";
 import { revealProjectSecrets } from "../src/repositories/project-secret-at-rest";
 
@@ -138,7 +139,7 @@ async function registerTenant(
 
   if (!res.ok && res.status !== 409) {
     const body = await res.text();
-    throw new Error(`register failed (${res.status}): ${body}`);
+    throw new Error(`register failed (${res.status}): ${redactLoggedSecrets(body, [config.pgPassword, config.jwtSecret, config.realtimeApiSecret])}`);
   }
 
   const host = pickRoutingHost(project.ref, project.config);
@@ -161,7 +162,7 @@ async function updateTenant(
 
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`update failed (${res.status}): ${body}`);
+    throw new Error(`update failed (${res.status}): ${redactLoggedSecrets(body, [config.pgPassword, config.jwtSecret, config.realtimeApiSecret])}`);
   }
 
   const host = pickRoutingHost(project.ref, project.config);
@@ -191,7 +192,7 @@ async function main() {
              jwt_secret, jwt_secret_encrypted, config
       FROM projects
       WHERE deleted_at IS NULL
-        AND (status IS NULL OR status <> 'deleted')
+        AND (status IS NULL OR lower(status) = 'active')
       ORDER BY ref
     `;
 
@@ -210,9 +211,10 @@ async function main() {
     const failed: Array<{ ref: string; error: string }> = [];
 
     for (const rawProject of rows) {
-      // Runtime credentials are sealed at rest; the plaintext columns can be null.
-      const project = revealProjectSecrets(rawProject);
       try {
+        // Runtime credentials are sealed at rest; decrypt per project so one corrupt
+        // ciphertext cannot block reconciliation of the remaining tenants.
+        const project = revealProjectSecrets(rawProject);
         const action = await upsertTenant(project, ownerConfig);
         if (action === "created") {
           created += 1;
@@ -220,11 +222,16 @@ async function main() {
           updated += 1;
         }
       } catch (error) {
-        const message =
+        const rawMessage =
           error instanceof Error ? error.message : String(error);
-        failed.push({ ref: project.ref, error: message });
+        const message = redactLoggedSecrets(rawMessage, [
+          config.pgPassword,
+          config.jwtSecret,
+          config.realtimeApiSecret,
+        ]);
+        failed.push({ ref: rawProject.ref, error: message });
         logger.error("[RealtimeReconcile] tenant registration failed", {
-          projectRef: project.ref,
+          projectRef: rawProject.ref,
           error: message,
         });
       }

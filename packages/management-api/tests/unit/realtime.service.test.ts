@@ -10,6 +10,7 @@ import {
   buildAllowedOutputPluginLibrariesSqlLiterals,
   parsePostgresGucIdentifierList,
   realtimeDatabaseHost,
+  resolveRealtimeProjectJwtJwks,
   RealtimeService,
   type RealtimeCdcSqlAdapter,
   validateRealtimeSecretConfiguration,
@@ -374,6 +375,8 @@ describe("PostgreSQL 18+ output_plugin_libraries CDC guardrails", () => {
     expect(
       parsePostgresGucIdentifierList('"pgoutput, test_decoding, wal2json"').includes("wal2json"),
     ).toBe(false);
+    expect(parsePostgresGucIdentifierList('" wal2json "').includes("wal2json")).toBe(false);
+    expect(parsePostgresGucIdentifierList('"wal2json').includes("wal2json")).toBe(false);
   });
 
   test("normalizes output_plugin_libraries SQL literals without single-string misquoting", () => {
@@ -381,8 +384,9 @@ describe("PostgreSQL 18+ output_plugin_libraries CDC guardrails", () => {
       "'pgoutput', 'test_decoding', 'wal2json'",
     );
     expect(buildAllowedOutputPluginLibrariesSqlLiterals('"pgoutput, test_decoding, wal2json"')).toBe(
-      "'pgoutput', 'test_decoding', 'wal2json'",
+      "'wal2json'",
     );
+    expect(buildAllowedOutputPluginLibrariesSqlLiterals("")).toBe("'wal2json'");
     expect(buildAllowedOutputPluginLibrariesSqlLiterals("pgoutput, custom_decoder")).toBe(
       "'pgoutput', 'custom_decoder', 'wal2json'",
     );
@@ -411,7 +415,7 @@ describe("PostgreSQL 18+ output_plugin_libraries CDC guardrails", () => {
 
     const ensured = await service.ensureSupabaseAdminReplication(adapter);
     expect(ensured).toEqual({ success: true, changed: true });
-    expect(appliedLiterals).toEqual(["'pgoutput', 'test_decoding', 'wal2json'"]);
+    expect(appliedLiterals).toEqual(["'wal2json'"]);
 
     const after = await service.checkCdcPrerequisites(adapter);
     expect(after.ok).toBe(true);
@@ -533,6 +537,70 @@ describe("Realtime in-memory tenant registry reconciliation", () => {
     expect(postedBody.tenant.jwt_secret).toBe("dependent-jwt-secret-at-least-32-characters-long");
     expect(postedBody.tenant.jwt_jwks?.keys).toHaveLength(1);
     expect(postedBody.tenant.jwt_jwks?.keys[0]?.kid).toBe(ownerOidc.key_id);
+    config.authRuntimeOwnerRef = "";
+  });
+
+  test("shared-auth fails closed when the owner configuration is missing", () => {
+    expect(() => resolveRealtimeProjectJwtJwks({
+      projectRef: "dep",
+      jwtSecret: "dependent-jwt-secret-at-least-32-characters",
+      projectConfig: {},
+      ownerProjectRef: "owner",
+      ownerConfig: undefined,
+    })).toThrow("Shared-auth owner configuration is unavailable");
+  });
+
+  test("reconcile isolates corrupt project ciphertext and skips non-active projects", async () => {
+    config.authRuntimeOwnerRef = "";
+    const sealed = sealProjectSecrets({
+      db_password: "good-db-password",
+      jwt_secret: "good-jwt-secret-at-least-32-characters-long",
+      anon_key: "anon",
+      service_role_key: "service",
+    });
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if ((init?.method || "GET") === "GET" && url.endsWith("/api/tenants")) {
+        return Response.json([]);
+      }
+      return new Response("{}", { status: 201 });
+    }) as typeof fetch;
+    const corruptedCiphertext = `${sealed.db_password_encrypted.slice(0, -6)}AAAAAA`;
+    const service = new RealtimeService();
+    const report = await service.reconcileTenants({
+      onlyMissing: true,
+      loadProjects: async () => [
+        {
+          ref: "badref",
+          db_name: "supa_badref",
+          db_password: null,
+          db_password_encrypted: corruptedCiphertext,
+          jwt_secret: null,
+          jwt_secret_encrypted: sealed.jwt_secret_encrypted,
+          status: "active",
+        },
+        {
+          ref: "goodref",
+          db_name: "supa_goodref",
+          db_password: null,
+          db_password_encrypted: sealed.db_password_encrypted,
+          jwt_secret: null,
+          jwt_secret_encrypted: sealed.jwt_secret_encrypted,
+          status: "active",
+        },
+        {
+          ref: "pausedref",
+          db_name: "supa_pausedref",
+          db_password: "db-password",
+          jwt_secret: "jwt-secret-paused-at-least-32-chars",
+          status: "paused",
+        },
+      ],
+    });
+    expect(report.total).toBe(2);
+    expect(report.created).toBe(1);
+    expect(report.skipped).toBe(0);
+    expect(report.failed.map((entry) => entry.ref)).toContain("badref");
   });
 
   test("waitForReady retries initial connection errors and updates/creates tenants authoritatively", async () => {

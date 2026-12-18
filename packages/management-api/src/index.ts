@@ -333,18 +333,27 @@ async function reconcileGatewayBeforeServe(): Promise<void> {
     frontends: state.frontends.configured,
   });
   try {
-    const { realtimeService } = await import("./services/realtime.service");
-    const realtimeReport = await realtimeService.reconcileTenants({ onlyMissing: true });
-    if (realtimeReport.gatewayReachable) {
-      logger.info("[Bootstrap] Realtime tenant registry reconciliation completed", {
-        total: realtimeReport.total,
-        created: realtimeReport.created,
-        skipped: realtimeReport.skipped,
-        failed: realtimeReport.failed.length,
+    // Do not block Management API startup on Realtime; the health worker and
+    // service-control hooks also reconcile missing tenants once the gateway is ready.
+    void import("./services/realtime.service")
+      .then(({ realtimeService }) => realtimeService.reconcileTenants({ onlyMissing: true }))
+      .then((realtimeReport) => {
+        if (realtimeReport.gatewayReachable) {
+          logger.info("[Bootstrap] Realtime tenant registry reconciliation completed", {
+            total: realtimeReport.total,
+            created: realtimeReport.created,
+            skipped: realtimeReport.skipped,
+            failed: realtimeReport.failed.length,
+          });
+        } else {
+          logger.warn("[Bootstrap] Realtime gateway not yet reachable during startup; health worker will reconcile on recovery");
+        }
+      })
+      .catch((err: unknown) => {
+        logger.warn("[Bootstrap] Realtime tenant reconciliation deferred (non-fatal)", {
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
-    } else {
-      logger.warn("[Bootstrap] Realtime gateway not yet reachable during startup; health worker will reconcile on recovery");
-    }
   } catch (err: unknown) {
     logger.warn("[Bootstrap] Realtime tenant reconciliation deferred (non-fatal)", {
       error: err instanceof Error ? err.message : String(err),
