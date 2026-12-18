@@ -13,6 +13,7 @@ EnvironmentFile=-/etc/supabase/realtime-gateway.env
 EnvironmentFile=-/etc/supabase/management-api.env
 ExecStartPre=/bin/sh -ec 'test -x "$${REALTIME_GATEWAY_BINARY}"'
 ExecStart=/bin/sh -ec 'exec "$${REALTIME_GATEWAY_BINARY}"'
+ExecStartPost=-/bin/sh -ec 'if [ -x /usr/local/bin/supacloud ]; then exec /usr/local/bin/supacloud realtime reconcile; elif [ -x /usr/local/bin/supacloud-realtime-reconcile ]; then exec /usr/local/bin/supacloud-realtime-reconcile; fi'
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

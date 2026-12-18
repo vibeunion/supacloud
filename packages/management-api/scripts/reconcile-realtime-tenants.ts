@@ -1,9 +1,10 @@
 import { config } from "../src/config";
-import { sql, resolveDbName, resolveSlotName } from "../src/db";
+import { sql, closeDb, resolveDbName, resolveSlotName } from "../src/db";
 import { buildRealtimeTenantPayload } from "../src/services/realtime-tenant-payload";
+import { resolveRealtimeProjectJwtJwks } from "../src/services/realtime.service";
 import { logger } from "../src/utils/logger";
+import { redactLoggedSecrets } from "../src/services/secret-log-redaction";
 import { createHmac } from "node:crypto";
-import { resolveProjectJwtVerificationMaterial } from "../src/utils/project-jwt";
 import { revealProjectSecrets } from "../src/repositories/project-secret-at-rest";
 
 type ProjectRow = {
@@ -91,17 +92,27 @@ function pickRoutingHost(projectRef: string, projectConfig: unknown): string {
   return host;
 }
 
-async function authoritativeTenantPayload(project: ProjectRow) {
+async function authoritativeTenantPayload(
+  project: ProjectRow,
+  ownerConfig?: unknown,
+) {
   const dbName = project.db_name || (await resolveDbName(project.ref));
   const dbPassword = config.pgPassword || project.db_password;
   const jwtSecret = project.jwt_secret;
-  const jwtMaterial = resolveProjectJwtVerificationMaterial(project.config, jwtSecret || "");
 
   if (!dbPassword || !jwtSecret) {
     throw new Error(
       `missing credentials for ${project.ref} (db_password/jwt_secret)`,
     );
   }
+
+  const jwtJwks = resolveRealtimeProjectJwtJwks({
+    projectRef: project.ref,
+    jwtSecret,
+    projectConfig: project.config,
+    ownerProjectRef: config.authRuntimeOwnerRef.trim() || null,
+    ownerConfig,
+  });
 
   return buildRealtimeTenantPayload({
     projectRef: project.ref,
@@ -110,13 +121,16 @@ async function authoritativeTenantPayload(project: ProjectRow) {
     dbName,
     adminDbPassword: dbPassword,
     jwtSecret,
-    jwtJwks: jwtMaterial.jwtJwks,
+    jwtJwks,
     slotName: resolveSlotName(project.ref),
   });
 }
 
-async function registerTenant(project: ProjectRow): Promise<void> {
-  const payload = await authoritativeTenantPayload(project);
+async function registerTenant(
+  project: ProjectRow,
+  ownerConfig?: unknown,
+): Promise<void> {
+  const payload = await authoritativeTenantPayload(project, ownerConfig);
 
   const res = await realtimeFetch("/api/tenants", {
     method: "POST",
@@ -125,7 +139,7 @@ async function registerTenant(project: ProjectRow): Promise<void> {
 
   if (!res.ok && res.status !== 409) {
     const body = await res.text();
-    throw new Error(`register failed (${res.status}): ${body}`);
+    throw new Error(`register failed (${res.status}): ${redactLoggedSecrets(body, [config.pgPassword, config.jwtSecret, config.realtimeApiSecret, project.db_password ?? "", project.jwt_secret ?? ""])}`);
   }
 
   const host = pickRoutingHost(project.ref, project.config);
@@ -135,8 +149,11 @@ async function registerTenant(project: ProjectRow): Promise<void> {
   });
 }
 
-async function updateTenant(project: ProjectRow): Promise<void> {
-  const payload = await authoritativeTenantPayload(project);
+async function updateTenant(
+  project: ProjectRow,
+  ownerConfig?: unknown,
+): Promise<void> {
+  const payload = await authoritativeTenantPayload(project, ownerConfig);
 
   const res = await realtimeFetch(`/api/tenants/${project.ref}`, {
     method: "PUT",
@@ -145,7 +162,7 @@ async function updateTenant(project: ProjectRow): Promise<void> {
 
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`update failed (${res.status}): ${body}`);
+    throw new Error(`update failed (${res.status}): ${redactLoggedSecrets(body, [config.pgPassword, config.jwtSecret, config.realtimeApiSecret, project.db_password ?? "", project.jwt_secret ?? ""])}`);
   }
 
   const host = pickRoutingHost(project.ref, project.config);
@@ -155,71 +172,124 @@ async function updateTenant(project: ProjectRow): Promise<void> {
   });
 }
 
-async function upsertTenant(project: ProjectRow): Promise<"created" | "updated"> {
+async function upsertTenant(
+  project: ProjectRow,
+  ownerConfig?: unknown,
+): Promise<"created" | "updated"> {
   const exists = await getTenant(project.ref);
   if (exists) {
-    await updateTenant(project);
+    await updateTenant(project, ownerConfig);
     return "updated";
   }
-  await registerTenant(project);
+  await registerTenant(project, ownerConfig);
   return "created";
 }
 
 async function main() {
-  const rows = await sql<ProjectRow[]>`
-    SELECT ref, db_name, db_user, db_password, db_password_encrypted,
-           jwt_secret, jwt_secret_encrypted, config
-    FROM projects
-    WHERE status IS NULL OR status <> 'deleted'
-    ORDER BY ref
-  `;
+  try {
+    const rows = await sql<ProjectRow[]>`
+      SELECT ref, db_name, db_user, db_password, db_password_encrypted,
+             jwt_secret, jwt_secret_encrypted, config
+      FROM projects
+      WHERE deleted_at IS NULL
+        AND (status IS NULL OR lower(status) = 'active')
+      ORDER BY ref
+    `;
 
-  logger.info("[RealtimeReconcile] scanning projects", {
-    total: rows.length,
-    realtimeAdminUrl: config.realtimeAdminUrl,
-  });
+    logger.info("[RealtimeReconcile] scanning projects", {
+      total: rows.length,
+      realtimeAdminUrl: config.realtimeAdminUrl,
+    });
 
-  let created = 0;
-  let updated = 0;
-  const failed: Array<{ ref: string; error: string }> = [];
+    const ownerRef = config.authRuntimeOwnerRef.trim() || null;
 
-  for (const rawProject of rows) {
-    // Runtime credentials are sealed at rest; the plaintext columns can be null.
-    const project = revealProjectSecrets(rawProject);
-    try {
-      const action = await upsertTenant(project);
-      if (action === "created") {
-        created += 1;
-      } else {
-        updated += 1;
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    const failed: Array<{ ref: string; error: string }> = [];
+
+    for (const rawProject of rows) {
+      let project: ProjectRow | null = null;
+      try {
+        const freshRows = await sql<ProjectRow[]>`
+          SELECT ref, db_name, db_user, db_password, db_password_encrypted,
+                 jwt_secret, jwt_secret_encrypted, config
+          FROM projects
+          WHERE ref = ${rawProject.ref}
+            AND deleted_at IS NULL
+            AND (status IS NULL OR lower(status) = 'active')
+          LIMIT 1
+        `;
+        const freshRow = freshRows[0];
+        if (!freshRow) {
+          skipped += 1;
+          continue;
+        }
+        // Runtime credentials are sealed at rest; decrypt per project so one corrupt
+        // ciphertext cannot block reconciliation of the remaining tenants.
+        project = revealProjectSecrets(freshRow);
+
+        let ownerConfig: unknown;
+        if (ownerRef) {
+          const ownerRows = await sql<Array<{ config?: unknown }>>`
+            SELECT config
+            FROM projects
+            WHERE ref = ${ownerRef}
+              AND deleted_at IS NULL
+              AND (status IS NULL OR lower(status) = 'active')
+            LIMIT 1
+          `;
+          ownerConfig = ownerRows[0]?.config;
+        }
+
+        const action = await upsertTenant(project, ownerConfig);
+        if (action === "created") {
+          created += 1;
+        } else {
+          updated += 1;
+        }
+      } catch (error) {
+        const rawMessage =
+          error instanceof Error ? error.message : String(error);
+        const message = redactLoggedSecrets(rawMessage, [
+          config.pgPassword,
+          config.jwtSecret,
+          config.realtimeApiSecret,
+          project?.db_password ?? "",
+          project?.jwt_secret ?? "",
+        ]);
+        failed.push({ ref: rawProject.ref, error: message });
+        logger.error("[RealtimeReconcile] tenant registration failed", {
+          projectRef: rawProject.ref,
+          error: message,
+        });
       }
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : String(error);
-      failed.push({ ref: project.ref, error: message });
-      logger.error("[RealtimeReconcile] tenant registration failed", {
-        projectRef: project.ref,
-        error: message,
-      });
     }
-  }
 
-  logger.info("[RealtimeReconcile] complete", {
-    created,
-    updated,
-    failed: failed.length,
-  });
+    logger.info("[RealtimeReconcile] complete", {
+      created,
+      updated,
+      skipped,
+      failed: failed.length,
+    });
 
-  if (failed.length > 0) {
-    console.error(JSON.stringify({ failed }, null, 2));
-    process.exit(1);
+    if (failed.length > 0) {
+      console.error(JSON.stringify({ failed }, null, 2));
+      await closeDb().catch(() => undefined);
+      process.exit(1);
+    }
+  } finally {
+    await closeDb().catch(() => undefined);
   }
 }
 
 if (import.meta.main) {
   main().catch((error) => {
     logger.error("[RealtimeReconcile] fatal", {
-      error: error instanceof Error ? error.message : String(error),
+      error: redactLoggedSecrets(
+        error instanceof Error ? error.message : String(error),
+        [config.pgPassword, config.jwtSecret, config.realtimeApiSecret],
+      ),
     });
     process.exit(1);
   });
