@@ -3,9 +3,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bundleEdgeFunctionArtifact, sanitizeAndVerifyEdgeBundle } from "./edge-bundle";
+import { CURRENT_EDGE_RUNTIME_COMPAT_EPOCH } from "./runtime-compat";
 
 describe("@supacloud/compiler Edge Runtime bundler", () => {
-  test("stubs node:module, pg, file-type, and @noble/hashes/cryptoNode cleanly", async () => {
+  test("stubs node:module, pg, file-type, and @noble/hashes/cryptoNode cleanly and stamps default compat epoch", async () => {
     const dir = await mkdtemp(join(tmpdir(), "compiler-edge-bundle-"));
     try {
       await writeFile(
@@ -41,9 +42,44 @@ describe("@supacloud/compiler Edge Runtime bundler", () => {
 
       expect(artifact.bytes).toBeGreaterThan(50);
       expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(artifact.runtimeCompat).toEqual({
+        compat_epoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH,
+      });
+      expect(artifact.resolvedCompatFlags).toEqual({
+        strictFetchRedirectError: true,
+        strictFetchCacheMode: true,
+        strictResponseType: true,
+      });
       expect(artifact.code).not.toContain('from "node:module"');
       expect(artifact.code).not.toContain("import.meta.require");
       expect(await readFile(outfile, "utf8")).toBe(artifact.code);
+
+      const legacyCompatArtifact = await bundleEdgeFunctionArtifact({
+        entrypoint: "index.ts",
+        cwd: dir,
+        slug: "test-edge-fn-legacy",
+        compatEpoch: 1,
+        compatFlags: ["strict_response_type"],
+      });
+      expect(legacyCompatArtifact.runtimeCompat).toEqual({
+        compat_epoch: 1,
+        compat_flags: ["strict_response_type"],
+      });
+      expect(legacyCompatArtifact.resolvedCompatFlags).toEqual({
+        strictFetchRedirectError: false,
+        strictFetchCacheMode: false,
+        strictResponseType: true,
+      });
+
+      await expect(
+        bundleEdgeFunctionArtifact({
+          entrypoint: "index.ts",
+          cwd: dir,
+          slug: "conflict-fn",
+          compatEpoch: 2,
+          compatFlags: ["strict_response_type", "legacy_json_response_coercion"],
+        }),
+      ).rejects.toThrow(/mutually exclusive/);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

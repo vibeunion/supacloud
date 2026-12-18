@@ -23,6 +23,7 @@ import {
 import type { EmittedTraceSpan } from "./otlp-exporter";
 import { EMBEDDED_WORKER_HASH, EMBEDDED_WORKER_SOURCE } from "./generated/embedded-worker";
 import { assertCanonicalPositiveFunctionVersion } from "./function-version";
+import type { EdgeRuntimeCompatConfig } from "@supacloud/delivery/runtime-compat";
 import {
   edgeTenantAdmission,
   edgeTenantQueueAdmission,
@@ -60,6 +61,7 @@ interface DispatchOptions {
   moduleVersion?: string;
   envProof?: string;
   artifactSha256?: string;
+  compat?: EdgeRuntimeCompatConfig;
   bytecode?: "off" | "auto" | "required";
   env: Record<string, string>;
   internalBindings?: Omit<PgredisRuntimeBindingConfig, "signal">;
@@ -283,10 +285,13 @@ type PreheatOptions = {
   moduleVersion?: string;
   envProof?: string;
   attestation?: EdgeRuntimePreheatIdentity;
+  compat?: EdgeRuntimeCompatConfig;
   bytecode?: "off" | "auto" | "required";
   bytecodeArtifact?: FunctionBytecodeArtifact;
   maxWorkers?: number;
   limits?: DispatchOptions["limits"];
+  capabilities?: DispatchOptions["capabilities"];
+  egressPolicy?: EdgeProjectEgressPolicy;
 };
 
 type BulkPreheatRequest = {
@@ -322,9 +327,12 @@ export type VersionedPreheatRequest = {
   moduleVersion: string;
   envProof?: string;
   attestation?: EdgeRuntimePreheatIdentity;
+  compat?: EdgeRuntimeCompatConfig;
   bytecode?: "off" | "auto" | "required";
   maxWorkers?: number;
   limits?: DispatchOptions["limits"];
+  capabilities?: DispatchOptions["capabilities"];
+  egressPolicy?: EdgeProjectEgressPolicy;
 };
 
 type WorkerPreheatFailure = {
@@ -1223,7 +1231,7 @@ export class WorkerPool {
         projectRoot: opts.projectRoot, projectRef: opts.projectRef,
         framework: opts.framework, capabilities: opts.capabilities, limits: opts.limits,
         moduleVersion: opts.moduleVersion, envProof: opts.envProof,
-        artifactSha256: opts.artifactSha256, bytecode: opts.bytecode,
+        artifactSha256: opts.artifactSha256, compat: opts.compat, bytecode: opts.bytecode,
         bytecodeArtifact: functionBytecodeCache.lookup(opts), env: opts.env,
         maxHeapBytes: this.heapBudget(opts.limits),
         internalBindings: opts.internalBindings,
@@ -1788,12 +1796,16 @@ export class WorkerPool {
       moduleVersion: request.options.moduleVersion,
       envProof: request.options.envProof,
       artifactSha256: request.options.attestation?.artifact_sha256,
+      compat: request.options.compat,
       bytecode: request.options.bytecode,
       bytecodeArtifact: request.options.bytecodeArtifact,
       attestation: request.options.attestation,
       maxHeapBytes: this.heapBudget(request.options.limits),
       env: request.env,
       tlsPolicy,
+      capabilities: request.options.capabilities,
+      egressPolicy: request.options.egressPolicy,
+      trustedEgressOrigins: this.resolveTrustedEgressOrigins(),
     });
   }
 
@@ -1920,7 +1932,8 @@ export class WorkerPool {
             options: {
               projectRef: request.projectRef, moduleVersion: request.moduleVersion,
               envProof: request.envProof, attestation: request.attestation,
-              bytecode: request.bytecode, limits: request.limits,
+              compat: request.compat, bytecode: request.bytecode, limits: request.limits,
+              capabilities: request.capabilities, egressPolicy: request.egressPolicy,
             },
           }, workers), start);
           if (result.succeeded !== workers.length || result.attestation === null) {
@@ -1950,9 +1963,12 @@ export class WorkerPool {
         moduleVersion: request.moduleVersion,
         envProof: request.envProof,
         attestation: request.attestation,
+        compat: request.compat,
         bytecode: request.bytecode,
         maxWorkers: request.maxWorkers,
         limits: request.limits,
+        capabilities: request.capabilities,
+        egressPolicy: request.egressPolicy,
       },
     });
     return { ...preheat, rotation };

@@ -1,5 +1,10 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import {
+  DeliveryFunctionRuntimeCompatSchema,
+  parseDeliveryFunctionRuntimeCompat,
+  type DeliveryFunctionRuntimeCompat,
+} from "./runtime-compat";
 import { WorkerExecutionSchema, WorkerExecutionGroupSchema, ComputeResourcesSchema, validateWorkerExecution } from "./worker-execution";
 
 const objectOptions = { additionalProperties: false } as const;
@@ -21,6 +26,7 @@ const functionTarget = Type.Object({
   entrypoint: DeliveryFilePathSchema,
   verifyJwt: Type.Boolean(),
   databaseSecret: Type.Optional(functionDatabaseSecret),
+  runtimeCompat: Type.Optional(DeliveryFunctionRuntimeCompatSchema),
 }, objectOptions);
 
 /** Convenience declaration expanded into a module-owned Function target. */
@@ -31,6 +37,7 @@ const automaticFunction = Type.Object({
   entrypoint: DeliveryFilePathSchema,
   verifyJwt: Type.Boolean(),
   databaseSecret: Type.Optional(functionDatabaseSecret),
+  runtimeCompat: Type.Optional(DeliveryFunctionRuntimeCompatSchema),
 }, objectOptions);
 
 export const DeliveryOptionsSchema = Type.Object({
@@ -39,6 +46,7 @@ export const DeliveryOptionsSchema = Type.Object({
     Type.Literal("function-data-plane"),
     Type.Literal("model-command"),
   ])),
+  runtimeCompat: Type.Optional(DeliveryFunctionRuntimeCompatSchema),
   execution: Type.Optional(WorkerExecutionSchema),
   targets: Type.Optional(Type.Array(Type.Object({
     name: targetName,
@@ -181,9 +189,21 @@ export class DeliveryConfigurationError extends Error {
   }
 }
 
+function normalizeOptionalDeliveryCompat(
+  compat: DeliveryFunctionRuntimeCompat | undefined,
+): DeliveryFunctionRuntimeCompat | undefined {
+  if (compat === undefined) return undefined;
+  try {
+    return parseDeliveryFunctionRuntimeCompat(compat);
+  } catch {
+    throw new DeliveryConfigurationError();
+  }
+}
+
 export function parseDeliveryOptions(value: unknown): DeliveryOptions {
   if (value === undefined) return { version: 1 };
   if (!Value.Check(DeliveryOptionsSchema, value)) throw new DeliveryConfigurationError();
+  const defaultRuntimeCompat = normalizeOptionalDeliveryCompat(value.runtimeCompat);
   if (value.targets?.some(target => target.compute && target.isolation === "shared")) {
     throw new DeliveryConfigurationError();
   }
@@ -195,6 +215,7 @@ export function parseDeliveryOptions(value: unknown): DeliveryOptions {
         || (target.function.databaseSecret !== undefined && target.modules === undefined)
       : target.modules === undefined || target.function !== undefined;
     if (invalidShape) throw new DeliveryConfigurationError();
+    normalizeOptionalDeliveryCompat(target.function?.runtimeCompat);
   }
   const targetNames = new Set((value.targets ?? []).map(target => target.name));
   const functionSlugs = new Set<string>();
@@ -205,6 +226,7 @@ export function parseDeliveryOptions(value: unknown): DeliveryOptions {
     if (target.function !== undefined) functionSlugs.add(target.function.slug);
   }
   for (const declared of value.functions ?? []) {
+    normalizeOptionalDeliveryCompat(declared.runtimeCompat);
     const name = declared.name ?? declared.slug;
     if (targetNames.has(name) || functionSlugs.has(declared.slug)) {
       throw new DeliveryConfigurationError();
@@ -221,9 +243,27 @@ export function parseDeliveryOptions(value: unknown): DeliveryOptions {
       || !/\.sql$/i.test(item.source) || item.source.split("/").includes("node_modules"))) {
     throw new DeliveryConfigurationError();
   }
-  if (value.functions === undefined || value.functions.length === 0) return value;
-  const targets = [...(value.targets ?? [])];
-  for (const declared of value.functions) {
+  const normalizedTargets = value.targets?.map((target) => {
+    if (target.kind !== "function" || target.function === undefined) return target;
+    const effectiveCompat = normalizeOptionalDeliveryCompat(target.function.runtimeCompat) ?? defaultRuntimeCompat;
+    if (effectiveCompat === undefined) return target;
+    return {
+      ...target,
+      function: {
+        ...target.function,
+        runtimeCompat: effectiveCompat,
+      },
+    };
+  });
+  const normalizedBase: DeliveryOptions = {
+    ...value,
+    ...(defaultRuntimeCompat === undefined ? {} : { runtimeCompat: defaultRuntimeCompat }),
+    ...(normalizedTargets === undefined ? {} : { targets: normalizedTargets }),
+  };
+  if (normalizedBase.functions === undefined || normalizedBase.functions.length === 0) return normalizedBase;
+  const targets = [...(normalizedBase.targets ?? [])];
+  for (const declared of normalizedBase.functions) {
+    const effectiveCompat = normalizeOptionalDeliveryCompat(declared.runtimeCompat) ?? defaultRuntimeCompat;
     targets.push({
       name: declared.name ?? declared.slug,
       kind: "function",
@@ -233,10 +273,11 @@ export function parseDeliveryOptions(value: unknown): DeliveryOptions {
         entrypoint: declared.entrypoint,
         verifyJwt: declared.verifyJwt,
         ...(declared.databaseSecret === undefined ? {} : { databaseSecret: declared.databaseSecret }),
+        ...(effectiveCompat === undefined ? {} : { runtimeCompat: effectiveCompat }),
       },
     });
   }
-  const { functions: _expandedFunctions, ...rest } = value;
+  const { functions: _expandedFunctions, ...rest } = normalizedBase;
   return { ...rest, targets };
 }
 

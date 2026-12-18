@@ -330,3 +330,122 @@ test("stops before staging when the manifest omits an active member", async () =
         rmSync(root, { recursive: true, force: true });
     }
 });
+
+test("preserves runtime compatibility fields from the release manifest when staging", async () => {
+    const root = mkdtempSync(join(tmpdir(), "supacloud-function-release-compat-"));
+    writeFileSync(join(root, "alpha.js"), "export default () => new Response('alpha');\n");
+    const manifest = join(root, "release.json");
+    writeFileSync(manifest, JSON.stringify({
+        functions: [{
+            slug: "alpha",
+            entrypoint: "alpha.ts",
+            verify_jwt: false,
+            compat_epoch: 2,
+            compat_flags: ["legacy_json_response_coercion"],
+        }],
+    }));
+    const stageBodies: Array<Record<string, unknown>> = [];
+    const http = {
+        get: async (path: string) => {
+            if (path.endsWith("/function-releases")) {
+                return {
+                    ok: true, status: 200,
+                    data: { project_ref: "proj", active_release_id: null, functions: [] },
+                };
+            }
+            return {
+                ok: true, status: 200,
+                data: {
+                    project_ref: "proj", slug: "alpha", active_version: "absent",
+                    activation_id: ALPHA_ACTIVATION, verify_jwt: false, background_routes: [],
+                },
+            };
+        },
+        postReleaseMutation: async (path: string, body: unknown) => {
+            if (path.endsWith("/alpha/stage")) {
+                stageBodies.push((body as { config?: Record<string, unknown> }).config ?? {});
+                return { ok: true, status: 200, data: { version: "1", artifact_sha256: ALPHA_ARTIFACT } };
+            }
+            return {
+                ok: true, status: 200,
+                data: {
+                    project_ref: "proj", active_release_id: MUTATION_ID, generation: 1,
+                    functions: [{ slug: "alpha", version: "1", activation_id: RELEASED_ALPHA_ACTIVATION }],
+                    mutation: { mutation_id: MUTATION_ID, status: "succeeded" },
+                },
+            };
+        },
+    } as unknown as HttpTransport;
+    try {
+        const response = await deployFunctionManifest(http, {
+            ref: "proj", manifest, "bundles-dir": root, atomic: true,
+            "allow-remove": true, "mutation-id": MUTATION_ID,
+        });
+        expect(response.isError).toBeUndefined();
+        expect(stageBodies).toEqual([{
+            verify_jwt: false,
+            compat_epoch: 2,
+            compat_flags: ["legacy_json_response_coercion"],
+        }]);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test("forwards explicit empty compat_flags so manifest deployments can clear flags", async () => {
+    const root = mkdtempSync(join(tmpdir(), "supacloud-function-release-clear-"));
+    writeFileSync(join(root, "alpha.js"), "export default () => new Response('alpha');\n");
+    const manifest = join(root, "release.json");
+    writeFileSync(manifest, JSON.stringify({
+        functions: [{
+            slug: "alpha",
+            entrypoint: "alpha.ts",
+            verify_jwt: false,
+            compat_epoch: 2,
+            compat_flags: [],
+        }],
+    }));
+    const stageBodies: Array<Record<string, unknown>> = [];
+    const http = {
+        get: async (path: string) => path.endsWith("/function-releases")
+            ? {
+                ok: true, status: 200,
+                data: { project_ref: "proj", active_release_id: null, functions: [] },
+            }
+            : {
+                ok: true, status: 200,
+                data: {
+                    project_ref: "proj", slug: "alpha", active_version: "absent",
+                    activation_id: ALPHA_ACTIVATION, verify_jwt: false, background_routes: [],
+                },
+            },
+        postReleaseMutation: async (path: string, body: unknown) => {
+            if (path.endsWith("/alpha/stage")) {
+                stageBodies.push((body as { config?: Record<string, unknown> }).config ?? {});
+                return { ok: true, status: 200, data: { version: "1", artifact_sha256: ALPHA_ARTIFACT } };
+            }
+            return {
+                ok: true, status: 200,
+                data: {
+                    project_ref: "proj", active_release_id: MUTATION_ID, generation: 1,
+                    functions: [{ slug: "alpha", version: "1", activation_id: RELEASED_ALPHA_ACTIVATION }],
+                    mutation: { mutation_id: MUTATION_ID, status: "succeeded" },
+                },
+            };
+        },
+    } as unknown as HttpTransport;
+    try {
+        const response = await deployFunctionManifest(http, {
+            ref: "proj", manifest, "bundles-dir": root, atomic: true,
+            "allow-remove": true, "mutation-id": MUTATION_ID,
+        });
+        expect(response.isError).toBeUndefined();
+        expect(stageBodies).toEqual([{
+            verify_jwt: false,
+            compat_epoch: 2,
+            compat_flags: [],
+        }]);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});

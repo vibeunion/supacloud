@@ -711,12 +711,12 @@
     {
       "name": "EdgeBundleArtifact",
       "kind": "type",
-      "signature": "export interface EdgeBundleArtifact {\n    readonly slug: string;\n    readonly code: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly outfile?: string;\n}"
+      "signature": "export interface EdgeBundleArtifact {\n    readonly slug: string;\n    readonly code: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly runtimeCompat: EdgeRuntimeCompatConfig;\n    readonly resolvedCompatFlags: ResolvedEdgeRuntimeCompatFlags;\n    readonly outfile?: string;\n}"
     },
     {
       "name": "EdgeBundleOptions",
       "kind": "type",
-      "signature": "export interface EdgeBundleOptions {\n    readonly entrypoint: string;\n    readonly slug?: string;\n    readonly cwd?: string;\n    readonly minify?: boolean;\n    readonly fileTypeMode?: EdgeFileTypeMode;\n    readonly stubPgDriver?: boolean;\n    readonly plugins?: readonly Bun.BunPlugin[];\n    readonly outfile?: string;\n}"
+      "signature": "export interface EdgeBundleOptions {\n    readonly entrypoint: string;\n    readonly slug?: string;\n    readonly cwd?: string;\n    readonly minify?: boolean;\n    readonly compatEpoch?: number;\n    readonly compatFlags?: readonly EdgeRuntimeCompatFlag[];\n    readonly fileTypeMode?: EdgeFileTypeMode;\n    readonly stubPgDriver?: boolean;\n    readonly plugins?: readonly Bun.BunPlugin[];\n    readonly outfile?: string;\n}"
     },
     {
       "name": "EdgeFileTypeMode",
