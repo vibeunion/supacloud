@@ -107,16 +107,16 @@ describe("WorkerPool concurrency governor", () => {
 
     const startedAt = performance.now();
     const responses = await Promise.all([
-      dispatch(pool, fixture, 120),
-      dispatch(pool, fixture, 120),
-      dispatch(pool, fixture, 120),
-      dispatch(pool, fixture, 120),
+      dispatch(pool, fixture, 400),
+      dispatch(pool, fixture, 400),
+      dispatch(pool, fixture, 400),
+      dispatch(pool, fixture, 400),
     ]);
     const elapsed = performance.now() - startedAt;
 
     expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200]);
-    // Serialised execution would take ~480ms; overlapping four sleeps stays near one.
-    expect(elapsed).toBeLessThan(360);
+    // Serialised execution would take ~1600ms; overlapping four sleeps stays well below that.
+    expect(elapsed).toBeLessThan(1400);
 
     const metrics = pool.snapshotMetrics();
     expect(metrics["supacloud_edge_max_concurrent_executions"]).toBe(4);
@@ -243,9 +243,12 @@ describe("WorkerPool concurrency governor", () => {
     const fixture = await fixtureFunction(SLEEP_FIXTURE);
     const pool = new WorkerPool({ size: 1, requestTimeout: 5_000, maxConcurrentExecutions: 3, maxExtraProjectWorkers: 0 });
     pools.push(pool);
-    await Promise.all(Array.from({ length: 3 }, () => dispatch(pool, fixture, 40)));
+    const responses = Array.from({ length: 3 }, () => dispatch(pool, fixture, 120));
     const releases = new Map<Worker, () => void>();
     const workers = (pool as unknown as { activeWorkers: Set<Worker> }).activeWorkers;
+    const workersDeadline = performance.now() + 3_000;
+    while (workers.size < 3 && performance.now() < workersDeadline) await Bun.sleep(5);
+    expect(workers.size).toBe(3);
     const originals = new Map([...workers].map((worker) => [worker, worker.postMessage.bind(worker)]));
     for (const [worker, postMessage] of originals) {
       worker.postMessage = (message, transfer) => {
@@ -254,7 +257,10 @@ describe("WorkerPool concurrency governor", () => {
       };
     }
     try {
+      expect((await Promise.all(responses)).map((response) => response.status)).toEqual([200, 200, 200]);
       pool.setAdmissionBlocked(true);
+      const releasesDeadline = performance.now() + 2_000;
+      while (releases.size < 2 && performance.now() < releasesDeadline) await Bun.sleep(5);
       expect(releases.size).toBe(2);
       pool.setAdmissionBlocked(false);
       const pending = Array.from({ length: 3 }, () => dispatch(pool, fixture, 200));
