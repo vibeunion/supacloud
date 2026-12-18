@@ -19,7 +19,8 @@ import {
   joinRoutePaths,
   relativeImportPath,
 } from "./util";
-import { classifyAgentOperationSemantics } from "./agent-surface";
+import { classifyAgentOperationSemantics, buildCompilerModelContextManifest, renderCompilerLlmsTxt } from "./agent-surface";
+import type { AgentSurfaceOptions } from "./agent-surface";
 import { buildContractManifest, type ContractManifest } from "./contract-manifest";
 import { buildHealthCheckGraph, renderHealthGraphModule } from "./health-graph";
 import { renderPiiRedactorsModule } from "./pii-codegen";
@@ -553,6 +554,8 @@ export interface RenderedArtifacts {
   officeContractsCode?: string;
   aiDigestMarkdown?: string;
   contractSnapshotJson?: string;
+  llmsTxt?: string;
+  modelContextManifestJson?: string;
 }
 
 /** Render application.ts and app.manifest.json content without file I/O. */
@@ -943,6 +946,19 @@ export function renderApplication(
     openapi: openApiCode !== undefined,
     permissions: permissionsCode !== undefined,
   });
+  const agentSurfaceOptions: AgentSurfaceOptions = {
+    ...(options.openApi?.title === undefined ? {} : { name: options.openApi.title }),
+    ...(options.openApi?.version === undefined ? {} : { version: options.openApi.version }),
+    ...(options.openApi?.description === undefined ? {} : { description: options.openApi.description }),
+    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
+    ...(openApiCode === undefined ? {} : { openapiPath: "/openapi.json" }),
+  };
+  const modelContextManifestJson = openApiCode === undefined
+    ? undefined
+    : `${JSON.stringify(buildCompilerModelContextManifest(graph, agentSurfaceOptions), null, 2)}\n`;
+  const llmsTxt = openApiCode === undefined
+    ? undefined
+    : renderCompilerLlmsTxt(graph, agentSurfaceOptions);
 
   return {
     applicationCode: code,
@@ -976,6 +992,8 @@ export function renderApplication(
     ...(officeContractsCode === undefined ? {} : { officeContractsCode }),
     ...(aiDigestMarkdown === undefined ? {} : { aiDigestMarkdown }),
     ...(contractSnapshotJson === undefined ? {} : { contractSnapshotJson }),
+    ...(llmsTxt === undefined ? {} : { llmsTxt }),
+    ...(modelContextManifestJson === undefined ? {} : { modelContextManifestJson }),
   };
 }
 
@@ -1010,6 +1028,14 @@ export async function writeRenderedApplication(
   }
   if (rendered.openApiCode) {
     writeCandidates.push({ path: join(options.outDir, "openapi.ts"), content: rendered.openApiCode });
+  }
+  if (rendered.llmsTxt) {
+    writeCandidates.push({ path: join(options.outDir, "llms.txt"), content: rendered.llmsTxt });
+  }
+  if (rendered.modelContextManifestJson) {
+    const modelContextDir = join(options.outDir, ".well-known");
+    await mkdir(modelContextDir, { recursive: true });
+    writeCandidates.push({ path: join(modelContextDir, "model-context.json"), content: rendered.modelContextManifestJson });
   }
   if (rendered.permissionsCode) {
     writeCandidates.push({ path: join(options.outDir, "permissions.ts"), content: rendered.permissionsCode });

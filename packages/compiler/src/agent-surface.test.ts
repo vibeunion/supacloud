@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,7 +16,7 @@ import {
   PUBLIC_GRAPHQL_CONTRACT,
   type DataCatalogDocument,
 } from "./data-catalog";
-import { renderOpenApi } from "./generate";
+import { renderApplication, renderOpenApi, writeRenderedApplication } from "./generate";
 import type { ApplicationGraph } from "./types";
 
 function createSampleGraph(options?: { includeBodyRef?: boolean }): ApplicationGraph {
@@ -356,6 +356,58 @@ describe("agent-surface compiler contracts", () => {
       });
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("includes wildcard path parameters and supports overriding browser runtime tools", () => {
+    const base = createSampleGraph();
+    const graph: ApplicationGraph = {
+      ...base,
+      modules: base.modules.map((module, moduleIndex) => moduleIndex !== 0 ? module : {
+        ...module,
+        controllers: module.controllers.map((controller) => ({
+          ...controller,
+          routes: [...controller.routes, { method: "GET", path: "/files/*", handler: "listFiles" }],
+        })),
+      }),
+    };
+    const manifest = buildCompilerModelContextManifest(graph);
+    const wildcardTool = manifest.tools.find((tool) => tool.path === "/orders/files/*");
+    expect(wildcardTool?.inputSchema.properties["*"]).toBeDefined();
+    expect(wildcardTool?.inputSchema.required).toContain("*");
+
+    const llmsTxt = renderCompilerLlmsTxt(graph, { browserRuntimeTools: [] });
+    expect(llmsTxt).not.toContain("Host-provided browser runtime tools:");
+    expect(llmsTxt).toContain("`GET /orders/files/*`");
+  });
+
+  test("writes llms.txt and .well-known/model-context.json with application artifacts", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "supacloud-agent-surface-"));
+    try {
+      const options = {
+        rootDir: tempRoot,
+        outDir: join(tempRoot, "generated"),
+        generateOpenApi: true,
+        openApi: { title: "Order Service", version: "2.1.0", description: "Orders agent surface" },
+      };
+      const rendered = renderApplication(createSampleGraph(), options);
+      expect(rendered.llmsTxt).toContain("# Order Service");
+      expect(rendered.modelContextManifestJson).toContain("\"openapiPath\": \"/openapi.json\"");
+
+      const written = await writeRenderedApplication(rendered, options);
+      expect(written).toContain(join(options.outDir, "llms.txt"));
+      expect(written).toContain(join(options.outDir, ".well-known", "model-context.json"));
+      expect(readFileSync(join(options.outDir, "llms.txt"), "utf8")).toContain("# Order Service");
+      const manifest = JSON.parse(readFileSync(join(options.outDir, ".well-known", "model-context.json"), "utf8")) as {
+        name: string;
+        version: string;
+        openapiPath?: string;
+      };
+      expect(manifest.name).toBe("Order Service");
+      expect(manifest.version).toBe("2.1.0");
+      expect(manifest.openapiPath).toBe("/openapi.json");
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 });

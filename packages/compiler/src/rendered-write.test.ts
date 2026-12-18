@@ -22,7 +22,7 @@ for (const optionalArtifacts of [false, true]) {
       };
       const compiled = await compileProject(options);
       expect(compiled.diagnostics).toEqual([]);
-      expect(compiled.written).toHaveLength(optionalArtifacts ? 7 : 3);
+      expect(compiled.written).toHaveLength(optionalArtifacts ? 9 : 3);
       const expected = await Promise.all(compiled.written.map((path) => readFile(path, "utf8")));
       await rm(options.outDir, { recursive: true });
       expect(await generateApplication(compiled.graph, options)).toEqual(compiled.written);

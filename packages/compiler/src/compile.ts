@@ -162,6 +162,8 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
       "application.ts": rendered.applicationCode,
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
+      "llms.txt": rendered.llmsTxt,
+      ".well-known/model-context.json": rendered.modelContextManifestJson,
       "permissions.ts": rendered.permissionsCode,
       "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
@@ -312,6 +314,8 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
       "application.ts": rendered.applicationCode,
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
+      "llms.txt": rendered.llmsTxt,
+      ".well-known/model-context.json": rendered.modelContextManifestJson,
       "permissions.ts": rendered.permissionsCode,
       "permissions.manifest.json": rendered.permissionsManifestJson,
       "health.ts": rendered.healthCode,
@@ -344,6 +348,12 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   }
   if (rendered.openApiCode) {
     expectedFiles["openapi.ts"] = rendered.openApiCode;
+  }
+  if (rendered.llmsTxt) {
+    expectedFiles["llms.txt"] = rendered.llmsTxt;
+  }
+  if (rendered.modelContextManifestJson) {
+    expectedFiles[".well-known/model-context.json"] = rendered.modelContextManifestJson;
   }
   if (rendered.permissionsCode) {
     expectedFiles["permissions.ts"] = rendered.permissionsCode;
