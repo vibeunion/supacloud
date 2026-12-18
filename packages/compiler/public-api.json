@@ -4,6 +4,21 @@
   "entrypoint": ".",
   "exports": [
     {
+      "name": "AgentActionSideEffect",
+      "kind": "type",
+      "signature": "export type AgentActionSideEffect = \"read\" | \"write\" | \"destructive\";"
+    },
+    {
+      "name": "AgentOperationSemantics",
+      "kind": "type",
+      "signature": "export interface AgentOperationSemantics {\n    readonly sideEffect: AgentActionSideEffect;\n    readonly readOnlyHint: boolean;\n    readonly destructiveHint: boolean;\n    readonly idempotentHint: boolean;\n    readonly requiresConfirmation: boolean;\n    readonly permission: string | null;\n}"
+    },
+    {
+      "name": "AgentSurfaceOptions",
+      "kind": "type",
+      "signature": "export interface AgentSurfaceOptions {\n    readonly name?: string;\n    readonly version?: string;\n    readonly description?: string;\n    readonly llmsTxtPath?: string;\n    readonly openapiPath?: string;\n    readonly catalog?: DataCatalogDocument;\n    readonly allowedPermissions?: readonly string[];\n    readonly browserRuntimeTools?: readonly string[];\n}"
+    },
+    {
       "name": "analyzeProject",
       "kind": "value",
       "signature": "export declare function analyzeProject(rootDir: string, include?: readonly string[], cache?: DependencyGraphCache, changedPaths?: string[], effectOptions?: EffectCompilerOptions): Promise<ApplicationGraph>;"
@@ -179,6 +194,11 @@
       "signature": "export interface AsyncApiOptions {\n    readonly title?: string;\n    readonly version?: string;\n    readonly serverUrl?: string;\n    readonly catalog?: DataCatalogDocument;\n}"
     },
     {
+      "name": "buildCompilerModelContextManifest",
+      "kind": "value",
+      "signature": "export declare function buildCompilerModelContextManifest(graph: ApplicationGraph, options?: AgentSurfaceOptions): ModelContextManifest;"
+    },
+    {
       "name": "buildContractManifest",
       "kind": "value",
       "signature": "export declare function buildContractManifest(graph: ApplicationGraph, artifacts: Pick<ContractManifest[\"artifacts\"], \"client\" | \"openapi\" | \"permissions\">): ContractManifest;"
@@ -227,6 +247,16 @@
       "name": "CheckProjectResult",
       "kind": "type",
       "signature": "export interface CheckProjectResult {\n    upToDate: boolean;\n    mismatches: string[];\n    diagnostics: Diagnostic[];\n    graph: ApplicationGraph;\n}"
+    },
+    {
+      "name": "ClassifyAgentOperationInput",
+      "kind": "type",
+      "signature": "export interface ClassifyAgentOperationInput {\n    readonly method: string;\n    readonly path: string;\n    readonly handler?: string;\n    readonly commandName?: string;\n    readonly permission?: string;\n    readonly idempotency?: \"required\" | \"none\";\n}"
+    },
+    {
+      "name": "classifyAgentOperationSemantics",
+      "kind": "value",
+      "signature": "export declare function classifyAgentOperationSemantics(input: ClassifyAgentOperationInput): AgentOperationSemantics;"
     },
     {
       "name": "CLEAN_ARCHITECTURE_RULES",
@@ -1494,6 +1524,31 @@
       "signature": "export type MigrationRenderMode = \"unspecified\" | \"browser\" | \"ssr\" | \"edge\" | \"trusted-server\";"
     },
     {
+      "name": "ModelContextInputSchema",
+      "kind": "type",
+      "signature": "export interface ModelContextInputSchema {\n    readonly type: \"object\";\n    readonly properties: Readonly<Record<string, ModelContextPropertySchema>>;\n    readonly required?: readonly string[];\n    readonly additionalProperties: false;\n}"
+    },
+    {
+      "name": "ModelContextManifest",
+      "kind": "type",
+      "signature": "export interface ModelContextManifest {\n    readonly schemaVersion: \"2026-11\";\n    readonly name: string;\n    readonly version: string;\n    readonly description: string;\n    readonly llmsTxtPath: string;\n    readonly openapiPath?: string;\n    readonly tools: readonly ModelContextToolDescriptor[];\n    readonly resources: readonly ModelContextResourceDescriptor[];\n}"
+    },
+    {
+      "name": "ModelContextPropertySchema",
+      "kind": "type",
+      "signature": "export interface ModelContextPropertySchema {\n    readonly type: string;\n    readonly description?: string;\n    readonly enum?: readonly string[];\n    readonly required?: boolean;\n}"
+    },
+    {
+      "name": "ModelContextResourceDescriptor",
+      "kind": "type",
+      "signature": "export interface ModelContextResourceDescriptor {\n    readonly name: string;\n    readonly table: string;\n    readonly schema: string;\n    readonly filterableFields: readonly string[];\n    readonly operations: readonly (\"read\" | \"create\" | \"update\" | \"delete\")[];\n}"
+    },
+    {
+      "name": "ModelContextToolDescriptor",
+      "kind": "type",
+      "signature": "export interface ModelContextToolDescriptor {\n    readonly name: string;\n    readonly description: string;\n    readonly method: string;\n    readonly path: string;\n    readonly module: string;\n    readonly command: string | null;\n    readonly inputSchema: ModelContextInputSchema;\n    readonly annotations: AgentOperationSemantics;\n}"
+    },
+    {
       "name": "ModelEquivalenceEnumMismatch",
       "kind": "type",
       "signature": "export interface ModelEquivalenceEnumMismatch {\n    name: string;\n    reason: string;\n}"
@@ -1824,6 +1879,11 @@
       "signature": "export declare function renderClient(graph: ApplicationGraph, options?: GenerateOptions): string;"
     },
     {
+      "name": "renderCompilerLlmsTxt",
+      "kind": "value",
+      "signature": "export declare function renderCompilerLlmsTxt(graph: ApplicationGraph, options?: AgentSurfaceOptions): string;"
+    },
+    {
       "name": "renderDataCatalog",
       "kind": "value",
       "signature": "export declare function renderDataCatalog(document: DataCatalogDocument): string;"
@@ -1836,7 +1896,7 @@
     {
       "name": "RenderedArtifacts",
       "kind": "type",
-      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    clientCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n    permissionsManifestJson?: string;\n    healthCode?: string;\n    piiCode?: string;\n    modelsSchemaCode?: string;\n    txCode?: string;\n    envCode?: string;\n    featureManifestCode?: string;\n    slicesCode?: string;\n    commandsCode?: string;\n    factoriesCode?: string;\n    uiCatalogCode?: string;\n    rlsMatrixCode?: string;\n    fsmCode?: string;\n    hybridSearchCode?: string;\n    devPersonasCode?: string;\n    cacheTagsCode?: string;\n    queryBridgeCode?: string;\n    outboxEventsCode?: string;\n    approvalsCode?: string;\n    apiSmokeCode?: string;\n    i18nCode?: string;\n    officeContractsCode?: string;\n    aiDigestMarkdown?: string;\n    contractSnapshotJson?: string;\n}"
+      "signature": "export interface RenderedArtifacts {\n    applicationCode: string;\n    manifestJson: string;\n    executionPlan: CompiledExecutionManifest;\n    contractsManifestJson: string;\n    clientCode?: string;\n    openApiCode?: string;\n    permissionsCode?: string;\n    permissionsManifestJson?: string;\n    healthCode?: string;\n    piiCode?: string;\n    modelsSchemaCode?: string;\n    txCode?: string;\n    envCode?: string;\n    featureManifestCode?: string;\n    slicesCode?: string;\n    commandsCode?: string;\n    factoriesCode?: string;\n    uiCatalogCode?: string;\n    rlsMatrixCode?: string;\n    fsmCode?: string;\n    hybridSearchCode?: string;\n    devPersonasCode?: string;\n    cacheTagsCode?: string;\n    queryBridgeCode?: string;\n    outboxEventsCode?: string;\n    approvalsCode?: string;\n    apiSmokeCode?: string;\n    i18nCode?: string;\n    officeContractsCode?: string;\n    aiDigestMarkdown?: string;\n    contractSnapshotJson?: string;\n    llmsTxt?: string;\n    modelContextManifestJson?: string;\n}"
     },
     {
       "name": "renderExpandedStaticPipeline",

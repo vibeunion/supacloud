@@ -35,6 +35,21 @@ environment["BUN_TMPDIR"] = join(temporary, "bun-tmp");
 async function run(args: string[], cwd = project, success = true): Promise<string> {
     return runStarterCommand(args, { cwd, env: environment, signal: interruption.signal, success, timeoutMs: 180_000 });
 }
+async function snapshotGeneratedArtifacts(): Promise<Map<string, string>> {
+    const artifacts = new Map<string, string>();
+    async function collect(directory: string, prefix = ""): Promise<void> {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+            const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+            if (entry.isDirectory()) {
+                await collect(join(directory, entry.name), relative);
+            } else {
+                artifacts.set(relative, await readFile(join(directory, entry.name), "utf8"));
+            }
+        }
+    }
+    await collect(join(project, "generated"));
+    return artifacts;
+}
 
 try {
     await mkdir(runner, { recursive: true });
@@ -283,10 +298,7 @@ console.log("Built consumer factory: original and generated routes served togeth
 
     const configPath = join(project, "supacloud.config.ts");
     const originalConfig = await readFile(configPath, "utf8");
-    const preservedArtifacts = new Map<string, string>();
-    for (const file of await readdir(join(project, "generated"))) {
-        preservedArtifacts.set(file, await readFile(join(project, "generated", file), "utf8"));
-    }
+    const preservedArtifacts = await snapshotGeneratedArtifacts();
     async function assertMissingCapability(): Promise<void> {
         for (const action of ["compile", "check"]) {
             const blocked = JSON.parse(await run([cli, "app", action, "--format", "json"], project, false));
