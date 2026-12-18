@@ -88,7 +88,7 @@
     "@supacloud/contracts": "file:../contracts",
     "@supacloud/compiler": "file:../compiler",
     "@supacloud/elysia": "file:../elysia",
-    "@supabase/supabase-js": "2.118.0",
+    "@supabase/supabase-js": "2.120.1",
     "@types/bun": "^1.4.5",
     "effect": "4.2.0",
     "elysia": "2.0.0-rc.7",
