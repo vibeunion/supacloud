@@ -336,7 +336,7 @@ function configMatchesExpectation(
         } catch {
             return false;
         }
-        if (JSON.stringify(observedCompatFlags) !== JSON.stringify(expectedFlags)) return false;
+        if (JSON.stringify(observedCompatFlags ?? []) !== JSON.stringify(expectedFlags)) return false;
     }
     if (expected.verify_jwt !== undefined && response.verify_jwt !== expected.verify_jwt) return false;
     if (expected.framework !== undefined && response.framework !== expected.framework) return false;

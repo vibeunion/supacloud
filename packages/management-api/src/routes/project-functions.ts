@@ -24,6 +24,7 @@ import {
 import { EDGE_FUNCTION_ACTIVATION_ID_PATTERN } from "../services/edge-function-activation-manifest";
 import {
   EDGE_RUNTIME_COMPAT_FLAGS,
+  EdgeRuntimeCompatError,
   MAX_EDGE_RUNTIME_COMPAT_EPOCH,
   normalizeEdgeRuntimeCompatFlags,
   resolveEdgeRuntimeCompat,
@@ -147,8 +148,8 @@ async function functionCompatProjection(config: EdgeFunctionConfigSnapshot): Pro
         hostWindow,
       );
       deprecationWarning = resolved.deprecationWarning;
-    } catch {
-      deprecationWarning = null;
+    } catch (error: unknown) {
+      deprecationWarning = error instanceof EdgeRuntimeCompatError ? error.message : null;
     }
   }
   return {

@@ -1807,6 +1807,10 @@ const app = new Elysia()
       const requests = await Promise.all(functions.map(async entry => {
         const activation = await preheatActivationSnapshot(ref, entry.slug, entry.version, null);
         const functionEnv = projectFunctionEnvironment(tenantEnvLoad.env, activation.capabilities);
+        const egressPolicy = await loadEdgeProjectEgressPolicy(
+          ref,
+          activation.capabilities.outbound_hosts,
+        );
         const requestFor = (profile: TenantEnvExecutionProfile) => {
           const proof = tenantEnvModuleProof(ref, tenantEnvLoad.env, tenantEnvLoad, profile);
           const attestation = runtimePreheatIdentity({
@@ -1822,6 +1826,8 @@ const app = new Elysia()
             compat: activation.compat,
             bytecode: activation.bytecode,
             limits: activation.limits,
+            capabilities: activation.capabilities,
+            egressPolicy,
             ...(profile === "background" ? { maxWorkers: resolveBackgroundPreheatWorkers() } : {}),
           };
         };

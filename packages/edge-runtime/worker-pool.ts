@@ -1933,6 +1933,7 @@ export class WorkerPool {
               projectRef: request.projectRef, moduleVersion: request.moduleVersion,
               envProof: request.envProof, attestation: request.attestation,
               compat: request.compat, bytecode: request.bytecode, limits: request.limits,
+              capabilities: request.capabilities, egressPolicy: request.egressPolicy,
             },
           }, workers), start);
           if (result.succeeded !== workers.length || result.attestation === null) {
@@ -1966,6 +1967,8 @@ export class WorkerPool {
         bytecode: request.bytecode,
         maxWorkers: request.maxWorkers,
         limits: request.limits,
+        capabilities: request.capabilities,
+        egressPolicy: request.egressPolicy,
       },
     });
     return { ...preheat, rotation };

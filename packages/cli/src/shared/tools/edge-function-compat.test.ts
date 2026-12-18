@@ -91,4 +91,24 @@ describe("CLI Edge Function runtime compatibility projection & CAS confirmation"
             compat_flags: ["strict_response_type"],
         }]);
     });
+
+    test("confirms clearing compat_flags when the server omits empty flags", () => {
+        const confirmed = confirmedFunctionConfigMutation({
+            success: true,
+            project_ref: "proj_demo",
+            slug: "hello",
+            expected_activation_id: "11111111-1111-4111-8111-111111111111",
+            activation_id: "22222222-2222-4222-8222-222222222222",
+            verify_jwt: true,
+            compat_epoch: 2,
+            background_routes: [],
+        }, {
+            projectRef: "proj_demo",
+            slug: "hello",
+            expectedActivationId: "11111111-1111-4111-8111-111111111111",
+            config: { compat_epoch: 2, compat_flags: [] },
+        });
+        expect(confirmed).not.toBeNull();
+        expect(confirmed?.compat_flags).toBeUndefined();
+    });
 });

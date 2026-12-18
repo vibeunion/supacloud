@@ -24,7 +24,10 @@ import {
 import {
   EdgeRuntimeCompatError,
   LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  edgeRuntimeCompatFingerprint,
+  normalizeEdgeRuntimeCompatFlags,
   parseEdgeRuntimeCompatConfig,
+  resolveEdgeRuntimeCompatFlagsForEpoch,
   parseEdgeRuntimeHostCompatDescriptor,
   resolveEdgeRuntimeCompat,
   type EdgeRuntimeCompatDeprecationStatus,
@@ -1787,6 +1790,17 @@ async function ensureLegacyVersionZeroSnapshot(
       ),
     );
   }
+  try {
+    await assertHostRuntimeCompatSupported(versionZeroConfig);
+  } catch (error: unknown) {
+    if (error instanceof ServiceUnavailableError) {
+      // The legacy epoch is retired (or host compatibility is unavailable): keep the
+      // immutable version 0 snapshot on disk without fencing the Function onto an
+      // epoch the current host would reject before the replacement activates.
+      return { ...snapshot.currentState, config: versionZeroConfig };
+    }
+    throw error;
+  }
   await commitFunctionActivation({
     ref: snapshot.ref,
     slug: snapshot.slug,
@@ -3382,8 +3396,31 @@ export const edgeFunctionService = {
             deprecated_below_epoch: hostWindow.deprecatedBelowEpoch,
           },
         };
-      } catch {
-        runtimeCompatReport = undefined;
+      } catch (error: unknown) {
+        if (error instanceof EdgeRuntimeCompatError) {
+          const effectiveEpoch = error.requestedEpoch
+            ?? cfg.compat_epoch
+            ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH;
+          const compatFlags = normalizeEdgeRuntimeCompatFlags(cfg.compat_flags);
+          const resolvedFlags = resolveEdgeRuntimeCompatFlagsForEpoch(effectiveEpoch, compatFlags);
+          runtimeCompatReport = {
+            effective_epoch: effectiveEpoch,
+            explicit_epoch: cfg.compat_epoch !== undefined,
+            compat_flags: compatFlags,
+            resolved_flags: resolvedFlags,
+            fingerprint: edgeRuntimeCompatFingerprint(effectiveEpoch, resolvedFlags),
+            deprecation_status: error.code === "COMPAT_EPOCH_RETIRED" ? "deprecated" : "current",
+            deprecation_warning: error.message,
+            host_window: {
+              min_supported_epoch: hostWindow.minSupportedEpoch,
+              max_supported_epoch: hostWindow.maxSupportedEpoch,
+              current_epoch: hostWindow.currentEpoch,
+              deprecated_below_epoch: hostWindow.deprecatedBelowEpoch,
+            },
+          };
+        } else {
+          runtimeCompatReport = undefined;
+        }
       }
     }
 

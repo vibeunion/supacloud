@@ -1,11 +1,12 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import {
   buildEdgeRuntimeHostCompatDescriptor,
   resolveEdgeRuntimeCompatWindow,
+  type EdgeRuntimeCompatFlag,
 } from "@supacloud/delivery/runtime-compat";
 
 const functionsRoot = await mkdtemp(join(homedir(), ".supacloud-function-runtime-compat-"));
@@ -238,7 +239,7 @@ async function deployConditional(
     config?: {
       verify_jwt?: boolean;
       compat_epoch?: number;
-      compat_flags?: string[];
+      compat_flags?: EdgeRuntimeCompatFlag[];
     };
   },
 ) {
@@ -441,5 +442,70 @@ describe("edgeFunctionService runtime compatibility epochs and flags", () => {
     expect(deployed.success).toBe(false);
     expect(deployed.error_status).toBe(503);
     expect(deployed.error).toContain("compatibility descriptor");
+  });
+
+  test("upgrades an unversioned legacy Function to epoch 2 after epoch 1 is retired", async () => {
+    const runtime = new FakeCompatRuntime();
+    runtime.hostWindow = resolveEdgeRuntimeCompatWindow({
+      minSupportedEpoch: 2,
+      maxSupportedEpoch: 2,
+      currentEpoch: 2,
+      deprecatedBelowEpoch: 2,
+    });
+    const ref = "proj_runtime_compat_legacy_retired";
+    const slug = "legacy-upgrade";
+    await mkdir(join(functionsRoot, ref), { recursive: true });
+    await writeFile(
+      join(functionsRoot, ref, `${slug}.js`),
+      "export default { fetch: () => new Response('legacy') };\n",
+    );
+    await writeFile(
+      join(functionsRoot, ref, `${slug}.config.json`),
+      JSON.stringify({ verify_jwt: true }),
+    );
+    globalThis.fetch = runtime.fetch;
+    const current = await edgeFunctionService.getConfig(ref, slug);
+    const deployed = await edgeFunctionService.deployRelease({
+      ref,
+      slug,
+      code: "export default { fetch: () => new Response('epoch2') };",
+      config: { verify_jwt: true, compat_epoch: 2 },
+      expectedActiveVersion: "0",
+      expectedActivationId: current.activation_id,
+    });
+    expect(deployed.success).toBe(true);
+    expect(deployed.config?.compat_epoch).toBe(2);
+    const persisted = await activeDocument(ref, slug);
+    expect(persisted?.compat_epoch).toBe(2);
+  });
+
+  test("updates config on an unversioned legacy Function while retiring epoch 1", async () => {
+    const runtime = new FakeCompatRuntime();
+    runtime.hostWindow = resolveEdgeRuntimeCompatWindow({
+      minSupportedEpoch: 2,
+      maxSupportedEpoch: 2,
+      currentEpoch: 2,
+      deprecatedBelowEpoch: 2,
+    });
+    const ref = "proj_runtime_compat_legacy_config";
+    const slug = "legacy-config-update";
+    await mkdir(join(functionsRoot, ref), { recursive: true });
+    await writeFile(
+      join(functionsRoot, ref, `${slug}.js`),
+      "export default { fetch: () => new Response('legacy') };\n",
+    );
+    await writeFile(
+      join(functionsRoot, ref, `${slug}.config.json`),
+      JSON.stringify({ verify_jwt: true }),
+    );
+    globalThis.fetch = runtime.fetch;
+    const before = await edgeFunctionService.getConfig(ref, slug);
+    const updated = await edgeFunctionService.updateConfig(
+      ref,
+      slug,
+      { compat_epoch: 2 },
+      before.activation_id,
+    );
+    expect(updated.compat_epoch).toBe(2);
   });
 });

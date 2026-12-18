@@ -51,7 +51,7 @@ describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () 
         headers: { location: "https://example.com/next" },
       })) as unknown as typeof globalThis.fetch;
 
-    const legacyUpstream: typeof globalThis.fetch = (async (input) => {
+    const legacyUpstream: typeof globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
       if (String(input) === "https://example.com/start") {
         return new Response(null, {
           status: 302,

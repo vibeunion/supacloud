@@ -183,9 +183,9 @@ function parseManifest(path: string): ManifestEntry[] {
                 }
                 return {
                     ...(value.compat_epoch === undefined ? {} : { compat_epoch: parsed.compat_epoch }),
-                    ...(parsed.compat_flags && parsed.compat_flags.length > 0
-                        ? { compat_flags: parsed.compat_flags }
-                        : {}),
+                    ...(value.compat_flags === undefined
+                        ? {}
+                        : { compat_flags: parsed.compat_flags ?? [] }),
                 };
             })();
         return {

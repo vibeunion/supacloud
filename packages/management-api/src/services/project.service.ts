@@ -29,6 +29,7 @@ import { logger } from "../utils/logger";
 import { publishGraphqlAllowlistInvalidation } from "./graphql-allowlist-invalidation.service";
 import { config } from "../config";
 import {
+  EdgeRuntimeCompatError,
   resolveEdgeRuntimeCompat,
   type EdgeRuntimeCompatFlag,
 } from "@supacloud/delivery/runtime-compat";
@@ -932,8 +933,11 @@ export class ProjectService {
           if (resolved.deprecationWarning !== null) {
             compatDeprecation = resolved.deprecationWarning;
           }
-        } catch {
-          // Reporting must still list the Function when host compatibility is unavailable.
+        } catch (error: unknown) {
+          // Surface compatibility failures instead of hiding blocked Functions.
+          if (error instanceof EdgeRuntimeCompatError) {
+            compatDeprecation = error.message;
+          }
         }
       }
       results.push({
