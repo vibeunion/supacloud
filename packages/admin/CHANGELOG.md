@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/vibeunion/supacloud/compare/admin-v0.39.0...admin-v0.40.0) (2026-12-18)
+
+
+### Features
+
+* **postrust:** reconcile project runtime services and add runtime controls ([#3210](https://github.com/vibeunion/supacloud/issues/3210)) ([3b1ede1](https://github.com/vibeunion/supacloud/commit/3b1ede16683a10eeb455428d43cbd1ee6a6513cb))
+
 ## [0.39.0](https://github.com/vibeunion/supacloud/compare/admin-v0.38.1...admin-v0.39.0) (2026-12-17)
 
 
