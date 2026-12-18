@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.165.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.164.1...management-api-v0.165.0) (2026-12-18)
+
+
+### Features
+
+* **edge-runtime,delivery:** add compatibility epochs, bidirectional flags, and host window gates ([#3215](https://github.com/vibeunion/supacloud/issues/3215)) ([93eec44](https://github.com/vibeunion/supacloud/commit/93eec44da123f76215472bc877d2a0780f09b975))
+
 ## [0.164.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.164.0...management-api-v0.164.1) (2026-12-18)
 
 
