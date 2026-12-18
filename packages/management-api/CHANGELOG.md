@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.164.1](https://github.com/vibeunion/supacloud/compare/management-api-v0.164.0...management-api-v0.164.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **realtime:** self-heal in-memory tenant registry and PG18 wal2json output_plugin_libraries ([#3212](https://github.com/vibeunion/supacloud/issues/3212)) ([dfb8147](https://github.com/vibeunion/supacloud/commit/dfb8147d49c00787b490b22627ed1f95ad5230a8))
+
 ## [0.164.0](https://github.com/vibeunion/supacloud/compare/management-api-v0.163.0...management-api-v0.164.0) (2026-12-18)
 
 
