@@ -246,7 +246,7 @@ describe("RealtimeService tenant payloads", () => {
       'import { buildRealtimeTenantPayload } from "../src/services/realtime-tenant-payload"',
     );
     expect(reconcileSource).toContain("return buildRealtimeTenantPayload({");
-    expect(reconcileSource).toContain("revealProjectSecrets(rawProject)");
+    expect(reconcileSource).toContain("revealProjectSecrets(freshRow)");
     expect(reconcileSource).toContain("db_password_encrypted");
     expect(reconcileSource).toContain("jwt_secret_encrypted");
     expect(reconcileSource).not.toContain("function tenantPayload(");
@@ -403,7 +403,7 @@ describe("PostgreSQL 18+ output_plugin_libraries CDC guardrails", () => {
       grantSupabaseAdminReplication: async () => undefined,
       setOutputPluginLibraries: async (sqlLiterals: string) => {
         appliedLiterals.push(sqlLiterals);
-        currentPlugins = "pgoutput, test_decoding, wal2json";
+        currentPlugins = sqlLiterals.replaceAll("'", "");
       },
     };
 
@@ -564,7 +564,7 @@ describe("Realtime in-memory tenant registry reconciliation", () => {
         return Response.json([]);
       }
       return new Response("{}", { status: 201 });
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
     const corruptedCiphertext = `${sealed.db_password_encrypted.slice(0, -6)}AAAAAA`;
     const service = new RealtimeService();
     const report = await service.reconcileTenants({

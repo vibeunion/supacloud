@@ -87,7 +87,8 @@ export async function handleRealtimeReconcile(
     console.log = originalLog;
     const message = error instanceof Error ? error.message : String(error);
     if (parsed.json) {
-      console.error(JSON.stringify({ ok: false, error: message }));
+      console.error(message);
+      originalLog(JSON.stringify({ ok: false, error: message }));
     } else {
       logger.error("[RealtimeReconcile] fatal", { error: message });
     }

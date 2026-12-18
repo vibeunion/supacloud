@@ -4,7 +4,7 @@ import { config } from "../config";
 import { sql, resolveDbName, resolveSlotName } from "../db";
 import { revealProjectSecrets } from "../repositories/project-secret-at-rest";
 import { getAuthRuntimeDescriptor } from "./auth-runtime.service";
-import { buildRealtimeTenantPayload } from "./realtime-tenant-payload";
+import { buildRealtimeTenantPayload, normalizeRealtimeJwtJwks } from "./realtime-tenant-payload";
 import {
     buildSharedProjectJwtVerificationMaterial,
     resolveProjectJwtVerificationMaterial,
@@ -167,15 +167,16 @@ export function parsePostgresGucIdentifierList(
                 token += ch;
                 index += 1;
             }
+            let malformed = false;
             while (index < raw.length) {
                 const ch = raw[index];
                 if (ch === "," || ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
                     break;
                 }
-                token += ch;
+                malformed = true;
                 index += 1;
             }
-            if (!closed) {
+            if (!closed || malformed) {
                 token = `"${token}`;
             }
             if (token.length > 0) items.push(token);
@@ -230,11 +231,17 @@ export function resolveRealtimeProjectJwtJwks(input: {
         if (input.ownerConfig === undefined || input.ownerConfig === null) {
             throw new Error(`Shared-auth owner configuration is unavailable for ${ownerRef}`);
         }
-        return buildSharedProjectJwtVerificationMaterial({
+        const material = buildSharedProjectJwtVerificationMaterial({
             projectJwtSecret: input.jwtSecret,
             projectConfig: input.projectConfig,
             ownerConfig: input.ownerConfig,
-        }).jwtJwks;
+        });
+        if (!normalizeRealtimeJwtJwks(material.jwtJwks)) {
+            throw new Error(
+                `Shared-auth owner ${ownerRef} has no public verification key with a kid`,
+            );
+        }
+        return material.jwtJwks;
     }
 
     return resolveProjectJwtVerificationMaterial(
@@ -322,7 +329,10 @@ const defaultCdcSqlAdapter: RealtimeCdcSqlAdapter = {
     },
     async setOutputPluginLibraries(sqlLiterals: string) {
         await sql.unsafe(`ALTER SYSTEM SET output_plugin_libraries = ${sqlLiterals}`);
-        await sql`SELECT pg_reload_conf()`;
+        const reloadRows = await sql<Array<{ ok?: boolean }>>`SELECT pg_reload_conf() AS ok`;
+        if (!reloadRows[0]?.ok) {
+            throw new Error("pg_reload_conf() did not reload the PostgreSQL configuration");
+        }
     },
 };
 
@@ -675,6 +685,7 @@ export class RealtimeService {
                 continue;
             }
 
+            let tenantPassword = "";
             try {
                 // Re-read each project in production so a slow reconciliation cannot
                 // resurrect a deleted project or restore rotated credentials.
@@ -701,6 +712,7 @@ export class RealtimeService {
                 const dbName = project.db_name || (await resolveDb(project.ref));
                 const dbPassword = config.pgPassword || project.db_password || "";
                 const jwtSecret = project.jwt_secret || "";
+                tenantPassword = project.db_password || "";
                 if (!dbPassword || !jwtSecret) {
                     failed.push({
                         ref: project.ref,
@@ -709,12 +721,25 @@ export class RealtimeService {
                     continue;
                 }
 
+                let projectOwnerConfig = ownerConfig;
+                if (ownerRef && ownerRef !== project.ref && !options.loadProjects) {
+                    const freshOwnerRows = await sql<Array<{ config?: unknown }>>`
+                        SELECT config
+                        FROM projects
+                        WHERE ref = ${ownerRef}
+                          AND deleted_at IS NULL
+                          AND (status IS NULL OR lower(status) = 'active')
+                        LIMIT 1
+                    `;
+                    projectOwnerConfig = freshOwnerRows[0]?.config;
+                }
+
                 const jwtJwks = resolveRealtimeProjectJwtJwks({
                     projectRef: project.ref,
                     jwtSecret,
                     projectConfig: project.config,
                     ownerProjectRef: ownerRef,
-                    ownerConfig,
+                    ownerConfig: projectOwnerConfig,
                 });
 
                 const tenantInput: RealtimeTenantConfig = {
@@ -757,7 +782,7 @@ export class RealtimeService {
                 const rawMsg = err instanceof Error ? err.message : String(err);
                 failed.push({
                     ref: rawProject.ref,
-                    error: loggedRealtimeError(rawMsg),
+                    error: loggedRealtimeError(rawMsg, tenantPassword),
                 });
             }
         }
@@ -878,8 +903,18 @@ export class RealtimeService {
                 );
                 await adapter.setOutputPluginLibraries(literals);
                 changed = true;
-                const effective = await adapter.readOutputPluginLibraries();
-                if (!effective.supported || !parsePostgresGucIdentifierList(effective.setting).includes("wal2json")) {
+                let effectiveAllowed = false;
+                for (let attempt = 0; attempt < 5; attempt += 1) {
+                    const effective = await adapter.readOutputPluginLibraries();
+                    if (effective.supported && parsePostgresGucIdentifierList(effective.setting).includes("wal2json")) {
+                        effectiveAllowed = true;
+                        break;
+                    }
+                    if (attempt < 4) {
+                        await new Promise((resolve) => setTimeout(resolve, 20));
+                    }
+                }
+                if (!effectiveAllowed) {
                     return {
                         success: false,
                         changed,
