@@ -332,6 +332,24 @@ async function reconcileGatewayBeforeServe(): Promise<void> {
     tenants: state.tenants.updated,
     frontends: state.frontends.configured,
   });
+  try {
+    const { realtimeService } = await import("./services/realtime.service");
+    const realtimeReport = await realtimeService.reconcileTenants({ onlyMissing: true });
+    if (realtimeReport.gatewayReachable) {
+      logger.info("[Bootstrap] Realtime tenant registry reconciliation completed", {
+        total: realtimeReport.total,
+        created: realtimeReport.created,
+        skipped: realtimeReport.skipped,
+        failed: realtimeReport.failed.length,
+      });
+    } else {
+      logger.warn("[Bootstrap] Realtime gateway not yet reachable during startup; health worker will reconcile on recovery");
+    }
+  } catch (err: unknown) {
+    logger.warn("[Bootstrap] Realtime tenant reconciliation deferred (non-fatal)", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 let routeProjectionSource: Pick<AnyElysia, "routes"> | undefined;
@@ -1384,6 +1402,20 @@ async function bootstrap() {
     }
     logger.error(`Unknown runtime subcommand: ${subCommand}`);
     printRuntimeHelp();
+    process.exit(1);
+  } else if (args[0] === "realtime") {
+    const { handleRealtimeReconcile, printRealtimeHelp } = await import("./cli/realtime");
+    const subCommand = args[1];
+    if (!subCommand || subCommand === "--help" || subCommand === "-h") {
+      printRealtimeHelp();
+      process.exit(0);
+    }
+    if (subCommand === "reconcile") {
+      await handleRealtimeReconcile(args.slice(2));
+      process.exit(0);
+    }
+    logger.error(`Unknown realtime subcommand: ${subCommand}`);
+    printRealtimeHelp();
     process.exit(1);
   } else if (args.includes("start") || args.includes("up")) {
     const { handleStart } = await import("./cli/lifecycle");

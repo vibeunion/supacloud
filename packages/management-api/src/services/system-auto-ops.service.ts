@@ -409,6 +409,7 @@ export async function controlPlatformService(
     edgeRuntimePort?: number;
     runCommand?: CommandRunner;
     probeEdgeHealth?: (port: number) => Promise<boolean>;
+    reconcileRealtimeTenants?: () => Promise<void>;
     embeddedEdge?: {
       start: () => Promise<void>;
       stop: () => void;
@@ -572,6 +573,31 @@ export async function controlPlatformService(
   }
 
   const controlRes = await runCommand(["systemctl", action, unit], 30_000);
+  if (
+    controlRes.exitCode === 0 &&
+    service === "realtime" &&
+    (action === "start" || action === "restart" || action === "reload")
+  ) {
+    const reconcileRealtime =
+      deps.reconcileRealtimeTenants ??
+      (deps.runCommand
+        ? undefined
+        : async () => {
+            const { realtimeService } = await import("./realtime.service");
+            await realtimeService.reconcileTenants({ waitForReady: true });
+          });
+    if (reconcileRealtime) {
+      try {
+        await reconcileRealtime();
+      } catch (error: unknown) {
+        logger.warn("[SystemServices] Post-start Realtime tenant reconciliation failed (non-fatal)", {
+          unit,
+          action,
+          error: sanitizeLogText(error instanceof Error ? error.message : String(error)),
+        });
+      }
+    }
+  }
   return {
     service,
     action,

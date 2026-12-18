@@ -1,7 +1,21 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { config } from "../../src/config";
+import { parseRealtimeReconcileCliArgs } from "../../src/cli/realtime";
+import { sealProjectSecrets } from "../../src/repositories/project-secret-at-rest";
+import { controlPlatformService } from "../../src/services/system-auto-ops.service";
+import { generateOidcJwtKeyMaterial } from "../../src/utils/project-jwt";
 import { logger } from "../../src/utils/logger";
-import { assertRealtimeSecretAlignment, realtimeDatabaseHost, RealtimeService, validateRealtimeSecretConfiguration } from "../../src/services/realtime.service";
+import {
+  assertRealtimeSecretAlignment,
+  buildAllowedOutputPluginLibrariesSqlLiterals,
+  parsePostgresGucIdentifierList,
+  realtimeDatabaseHost,
+  RealtimeService,
+  type RealtimeCdcSqlAdapter,
+  validateRealtimeSecretConfiguration,
+} from "../../src/services/realtime.service";
 import { buildRealtimeTenantPayload } from "../../src/services/realtime-tenant-payload";
+import { resetGatewayHealthState, runGatewayHealthCheck } from "../../src/workers/gateway-health.worker";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -339,5 +353,291 @@ describe("RealtimeService registration retry", () => {
     expect(ok).toBe(false);
     expect(JSON.stringify(error.mock.calls)).not.toContain(secret);
     error.mockRestore();
+  });
+});
+
+describe("PostgreSQL 18+ output_plugin_libraries CDC guardrails", () => {
+  test("parses unquoted, multi-quoted, and misquoted GUC identifier lists accurately", () => {
+    expect(parsePostgresGucIdentifierList("pgoutput, test_decoding, wal2json")).toEqual([
+      "pgoutput",
+      "test_decoding",
+      "wal2json",
+    ]);
+    expect(parsePostgresGucIdentifierList('"pgoutput", "test_decoding", "wal2json"')).toEqual([
+      "pgoutput",
+      "test_decoding",
+      "wal2json",
+    ]);
+    expect(parsePostgresGucIdentifierList('"pgoutput, test_decoding, wal2json"')).toEqual([
+      "pgoutput, test_decoding, wal2json",
+    ]);
+    expect(
+      parsePostgresGucIdentifierList('"pgoutput, test_decoding, wal2json"').includes("wal2json"),
+    ).toBe(false);
+  });
+
+  test("normalizes output_plugin_libraries SQL literals without single-string misquoting", () => {
+    expect(buildAllowedOutputPluginLibrariesSqlLiterals("pgoutput, test_decoding")).toBe(
+      "'pgoutput', 'test_decoding', 'wal2json'",
+    );
+    expect(buildAllowedOutputPluginLibrariesSqlLiterals('"pgoutput, test_decoding, wal2json"')).toBe(
+      "'pgoutput', 'test_decoding', 'wal2json'",
+    );
+    expect(buildAllowedOutputPluginLibrariesSqlLiterals("pgoutput, custom_decoder")).toBe(
+      "'pgoutput', 'custom_decoder', 'wal2json'",
+    );
+  });
+
+  test("checkCdcPrerequisites and ensureSupabaseAdminReplication repair missing or misquoted wal2json on PG 18+", async () => {
+    const appliedLiterals: string[] = [];
+    let currentPlugins = '"pgoutput, test_decoding, wal2json"';
+    const adapter: RealtimeCdcSqlAdapter = {
+      readWalLevel: async () => "logical",
+      readOutputPluginLibraries: async () => ({ supported: true, setting: currentPlugins }),
+      readSupabaseAdminRole: async () => ({ exists: true, hasReplication: true }),
+      createSupabaseAdminRole: async () => undefined,
+      grantSupabaseAdminReplication: async () => undefined,
+      setOutputPluginLibraries: async (sqlLiterals: string) => {
+        appliedLiterals.push(sqlLiterals);
+        currentPlugins = "pgoutput, test_decoding, wal2json";
+      },
+    };
+
+    const service = new RealtimeService();
+    const before = await service.checkCdcPrerequisites(adapter);
+    expect(before.ok).toBe(false);
+    expect(before.checks.wal2jsonOutputPluginAllowed).toBe(false);
+    expect(before.messages.some((msg) => msg.includes("output_plugin_libraries"))).toBe(true);
+
+    const ensured = await service.ensureSupabaseAdminReplication(adapter);
+    expect(ensured).toEqual({ success: true, changed: true });
+    expect(appliedLiterals).toEqual(["'pgoutput', 'test_decoding', 'wal2json'"]);
+
+    const after = await service.checkCdcPrerequisites(adapter);
+    expect(after.ok).toBe(true);
+    expect(after.checks.wal2jsonOutputPluginAllowed).toBe(true);
+  });
+
+  test("checkCdcPrerequisites stays compatible with PostgreSQL <= 17 without output_plugin_libraries", async () => {
+    const adapter: RealtimeCdcSqlAdapter = {
+      readWalLevel: async () => "logical",
+      readOutputPluginLibraries: async () => ({ supported: false, setting: null }),
+      readSupabaseAdminRole: async () => ({ exists: true, hasReplication: true }),
+      createSupabaseAdminRole: async () => undefined,
+      grantSupabaseAdminReplication: async () => undefined,
+      setOutputPluginLibraries: async () => {
+        throw new Error("must not run ALTER SYSTEM on PG <= 17");
+      },
+    };
+
+    const service = new RealtimeService();
+    const status = await service.checkCdcPrerequisites(adapter);
+    expect(status.ok).toBe(true);
+    expect(status.outputPluginLibraries).toBeNull();
+    expect(status.checks.wal2jsonOutputPluginAllowed).toBe(true);
+
+    const ensured = await service.ensureSupabaseAdminReplication(adapter);
+    expect(ensured).toEqual({ success: true, changed: false });
+  });
+});
+
+describe("Realtime in-memory tenant registry reconciliation", () => {
+  const originalOwnerRef = config.authRuntimeOwnerRef;
+
+  afterEach(() => {
+    config.authRuntimeOwnerRef = originalOwnerRef;
+  });
+
+  test("reconcileTenants decrypts sealed secrets, skips existing tenants in onlyMissing mode, and propagates shared-auth owner JWKS", async () => {
+    const ownerOidc = await generateOidcJwtKeyMaterial(
+      "owner-jwt-secret-at-least-32-characters-long",
+    );
+    const ownerSealed = sealProjectSecrets({
+      db_password: "owner-db-password",
+      jwt_secret: "owner-jwt-secret-at-least-32-characters-long",
+      anon_key: "anon-owner",
+      service_role_key: "service-owner",
+    });
+    const dependentSealed = sealProjectSecrets({
+      db_password: "dependent-db-password",
+      jwt_secret: "dependent-jwt-secret-at-least-32-characters-long",
+      anon_key: "anon-dependent",
+      service_role_key: "service-dependent",
+    });
+
+    config.authRuntimeOwnerRef = "ownerref";
+
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method || "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      calls.push({ method, url, body });
+      if (method === "GET" && url.endsWith("/api/tenants")) {
+        return Response.json([{ id: "ownerref" }]);
+      }
+      if (method === "POST" && url.endsWith("/api/tenants")) {
+        return new Response("{}", { status: 201 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const service = new RealtimeService();
+    const report = await service.reconcileTenants({
+      onlyMissing: true,
+      loadProjects: async () => [
+        {
+          ref: "ownerref",
+          db_name: "supa_ownerref",
+          db_password: null,
+          db_password_encrypted: ownerSealed.db_password_encrypted,
+          jwt_secret: null,
+          jwt_secret_encrypted: ownerSealed.jwt_secret_encrypted,
+          config: {
+            auth: {
+              oauth_server: {
+                enabled: true,
+                signing_alg: ownerOidc.signing_alg,
+                jwt_keys: ownerOidc.jwt_keys,
+                jwt_jwks: ownerOidc.jwt_jwks,
+              },
+            },
+          },
+        },
+        {
+          ref: "depproj1",
+          db_name: "supa_depproj1",
+          db_password: null,
+          db_password_encrypted: dependentSealed.db_password_encrypted,
+          jwt_secret: null,
+          jwt_secret_encrypted: dependentSealed.jwt_secret_encrypted,
+          config: {},
+        },
+      ],
+    });
+
+    expect(report).toEqual({
+      total: 2,
+      created: 1,
+      updated: 0,
+      skipped: 1,
+      gatewayReachable: true,
+      failed: [],
+    });
+    const postCalls = calls.filter((entry) => entry.method === "POST");
+    expect(postCalls).toHaveLength(1);
+    const postedBody = postCalls[0]?.body as {
+      tenant: { external_id: string; jwt_secret: string; jwt_jwks: { keys: Array<{ kid?: string }> } | null };
+    };
+    expect(postedBody.tenant.external_id).toBe("depproj1");
+    expect(postedBody.tenant.jwt_secret).toBe("dependent-jwt-secret-at-least-32-characters-long");
+    expect(postedBody.tenant.jwt_jwks?.keys).toHaveLength(1);
+    expect(postedBody.tenant.jwt_jwks?.keys[0]?.kid).toBe(ownerOidc.key_id);
+  });
+
+  test("waitForReady retries initial connection errors and updates/creates tenants authoritatively", async () => {
+    const origInterval = process.env.REALTIME_RECONCILE_READY_INTERVAL_MS;
+    process.env.REALTIME_RECONCILE_READY_INTERVAL_MS = "1";
+    try {
+      let listAttempts = 0;
+      const methods: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method || "GET";
+        methods.push(`${method} ${new URL(url).pathname}`);
+        if (method === "GET" && url.endsWith("/api/tenants")) {
+          listAttempts += 1;
+          if (listAttempts < 2) {
+            throw new Error("ECONNREFUSED");
+          }
+          return Response.json({ data: [{ external_id: "existingref" }] });
+        }
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch;
+
+      const service = new RealtimeService();
+      const report = await service.reconcileTenants({
+        waitForReady: true,
+        loadProjects: async () => [
+          {
+            ref: "existingref",
+            db_name: "supa_existingref",
+            db_password: "db-password-1",
+            jwt_secret: "jwt-secret-existing-at-least-32-chars",
+          },
+          {
+            ref: "missingref",
+            db_name: "supa_missingref",
+            db_password: "db-password-2",
+            jwt_secret: "jwt-secret-missing-at-least-32-chars",
+          },
+        ],
+      });
+
+      expect(report).toEqual({
+        total: 2,
+        created: 1,
+        updated: 1,
+        skipped: 0,
+        gatewayReachable: true,
+        failed: [],
+      });
+      expect(listAttempts).toBe(2);
+      expect(methods).toContain("PUT /api/tenants/existingref");
+      expect(methods).toContain("POST /api/tenants");
+    } finally {
+      if (origInterval === undefined) delete process.env.REALTIME_RECONCILE_READY_INTERVAL_MS;
+      else process.env.REALTIME_RECONCILE_READY_INTERVAL_MS = origInterval;
+    }
+  });
+
+  test("systemd unit, CLI parser, gateway health check, and platform service restart wire Realtime reconciliation", async () => {
+    expect(parseRealtimeReconcileCliArgs(["--only-missing", "--json"])).toEqual({
+      onlyMissing: true,
+      json: true,
+    });
+    expect(() => parseRealtimeReconcileCliArgs(["--unknown"])).toThrow("Unknown argument");
+
+    const unitText = readFileSync(
+      join(import.meta.dir, "../../../../infrastructure/systemd/supacloud-realtime-gateway.service"),
+      "utf8",
+    );
+    expect(unitText).toContain("ExecStartPost=-/bin/sh -ec");
+    expect(unitText).toContain("/usr/local/bin/supacloud realtime reconcile");
+
+    let realtimeReconcileCount = 0;
+    const receipt = await controlPlatformService("realtime", "restart", {
+      runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      reconcileRealtimeTenants: async () => {
+        realtimeReconcileCount += 1;
+      },
+    });
+    expect(receipt.success).toBe(true);
+    expect(realtimeReconcileCount).toBe(1);
+
+    globalThis.fetch = (async () => Response.json({})) as typeof fetch;
+    resetGatewayHealthState();
+    let healthRealtimeChecks = 0;
+    await runGatewayHealthCheck({
+      reconcileAll: async () => ({
+        tenants: { success: true, updated: 1, errors: [] },
+        hostedAuth: { success: true },
+        frontends: { total: 0, configured: 0, skipped: 0, errors: [] },
+      }),
+      reconcileRealtime: async () => {
+        healthRealtimeChecks += 1;
+      },
+    });
+    await runGatewayHealthCheck({
+      reconcileAll: async () => ({
+        tenants: { success: true, updated: 1, errors: [] },
+        hostedAuth: { success: true },
+        frontends: { total: 0, configured: 0, skipped: 0, errors: [] },
+      }),
+      reconcileRealtime: async () => {
+        healthRealtimeChecks += 1;
+      },
+    });
+    expect(healthRealtimeChecks).toBe(2);
   });
 });

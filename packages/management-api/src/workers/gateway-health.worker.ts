@@ -24,8 +24,9 @@ export function resetGatewayHealthState(): void {
     lastRouteReconcileAt = 0;
 }
 
-interface HealthCheckDeps {
+export interface HealthCheckDeps {
     reconcileAll?: () => Promise<CanonicalGatewayReconcileState>;
+    reconcileRealtime?: () => Promise<void>;
     // Tests may inject clock and interval; production uses environment configuration.
     now?: () => number;
     reconcileIntervalMs?: number;
@@ -35,6 +36,32 @@ interface HealthCheckDeps {
 export async function runGatewayHealthCheck(deps?: HealthCheckDeps): Promise<boolean> {
     const now = deps?.now?.() ?? Date.now();
     const reconcileIntervalMs = Math.max(0, deps?.reconcileIntervalMs ?? ROUTE_RECONCILE_INTERVAL_MS);
+
+    const reconcileRealtimeIfConfigured = async (): Promise<void> => {
+        if (deps?.reconcileRealtime) {
+            await deps.reconcileRealtime();
+            return;
+        }
+        if (deps?.reconcileAll) {
+            return;
+        }
+        try {
+            const { realtimeService } = await import("../services/realtime.service");
+            const report = await realtimeService.reconcileTenants({ onlyMissing: true });
+            if (report.created > 0 || report.failed.length > 0) {
+                logger.info("[GatewayHealth] Reconciled missing Realtime tenants", {
+                    total: report.total,
+                    created: report.created,
+                    skipped: report.skipped,
+                    failed: report.failed.length,
+                });
+            }
+        } catch (error: unknown) {
+            logger.warn("[GatewayHealth] Realtime tenant reconciliation failed (non-fatal)", {
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+    };
 
     const reconcile = async (reason: "recovered" | "periodic"): Promise<boolean> => {
         const state = await (deps?.reconcileAll
@@ -64,6 +91,7 @@ export async function runGatewayHealthCheck(deps?: HealthCheckDeps): Promise<boo
             logger.info("[GatewayHealth] Caddy reachable; reconciling the canonical gateway state");
             const reconciled = await reconcile("recovered");
             lastSeenReachable = true;
+            await reconcileRealtimeIfConfigured();
             return reconciled;
         }
 
@@ -71,9 +99,12 @@ export async function runGatewayHealthCheck(deps?: HealthCheckDeps): Promise<boo
         // (for example by a restart hook or an operator patch). Periodically
         // compare the persisted tenant routes against both live and durable config.
         if (reconcileIntervalMs === 0 || now - lastRouteReconcileAt >= reconcileIntervalMs) {
-            return reconcile("periodic");
+            const reconciled = await reconcile("periodic");
+            await reconcileRealtimeIfConfigured();
+            return reconciled;
         }
 
+        await reconcileRealtimeIfConfigured();
         return false;
     } catch (error: unknown) {
         logger.warn("[GatewayHealth] Health check failed", {
