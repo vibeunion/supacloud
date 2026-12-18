@@ -76,7 +76,14 @@ export interface AgentSurfaceOptions {
   readonly catalog?: DataCatalogDocument;
   /** Optional granted permissions whitelist used to prune unauthorized operations at runtime. */
   readonly allowedPermissions?: readonly string[];
+  /** Host-provided browser runtime tool names advertised in llms.txt; defaults to the svadmin/WebMCP surface. */
+  readonly browserRuntimeTools?: readonly string[];
 }
+
+const DEFAULT_BROWSER_RUNTIME_TOOLS: readonly string[] = [
+  "`document.modelContext` (WebMCP)",
+  "`window.__SVADMIN_AGENT__`",
+];
 
 const DESTRUCTIVE_ACTION_PATTERN = /(?:^|[_./:-])(delete|remove|destroy|purge|revoke|drop|approve|reject|sign|publish|archive)(?:$|[_./:-]|[A-Z])/i;
 
@@ -238,6 +245,7 @@ function buildRouteToolSchema(item: ResolvedRouteSurface): ModelContextInputSche
 
   const pathParams = new Set<string>([
     ...(item.fullPath.match(/:([A-Za-z0-9_]+)/g) ?? []).map((token) => token.slice(1)),
+    ...(item.fullPath.endsWith("/*") ? ["*"] : []),
     ...(item.route.pathParams ?? []),
   ]);
   for (const param of [...pathParams].sort()) {
@@ -367,6 +375,7 @@ export function renderCompilerLlmsTxt(
   options: AgentSurfaceOptions = {},
 ): string {
   const manifest = buildCompilerModelContextManifest(graph, options);
+  const browserRuntimeTools = options.browserRuntimeTools ?? DEFAULT_BROWSER_RUNTIME_TOOLS;
   const lines: string[] = [
     `# ${manifest.name}`,
     "",
@@ -375,7 +384,9 @@ export function renderCompilerLlmsTxt(
     "## Machine-Readable Contracts",
     "- Static tool & resource manifest: `/.well-known/model-context.json`",
     ...(manifest.openapiPath ? [`- OpenAPI 3.1 specification: \`${manifest.openapiPath}\``] : []),
-    "- Live in-browser tools: `document.modelContext` (WebMCP) and `window.__SVADMIN_AGENT__`",
+    ...(browserRuntimeTools.length > 0
+      ? [`- Host-provided browser runtime tools: ${browserRuntimeTools.join(", ")}`]
+      : []),
     "",
   ];
 
