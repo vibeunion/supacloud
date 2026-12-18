@@ -1,8 +1,11 @@
 import { heapStats } from "bun:jsc";
 import {
+  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  edgeRuntimeCompatFingerprint,
   edgeRuntimeCompatWindowFromEnv,
   parseEdgeRuntimeCompatConfig,
   resolveEdgeRuntimeCompat,
+  resolveEdgeRuntimeCompatFlagsForEpoch,
   type EdgeRuntimeCompatConfig,
   type EdgeRuntimeCompatFlag,
   type ResolvedEdgeRuntimeCompat,
@@ -107,6 +110,13 @@ type PreheatMessage = {
   env: Record<string, string>;
   tlsPolicy?: EdgeFetchTlsPolicy;
   trustedEgressOrigins?: string[];
+  egressPolicy?: EdgeProjectEgressPolicy;
+  capabilities?: {
+    secrets?: string[];
+    outbound_hosts?: string[];
+    bindings?: string[];
+    background?: boolean;
+  };
 };
 type ExecuteMessage = Omit<PreheatMessage, "type"> & {
   type?: undefined;
@@ -402,7 +412,10 @@ async function assertTenantModuleGraphSafe(
 const originalProcessEnv = process.env;
 const hostProcessEnv: Record<string, string | undefined> = { ...process.env };
 const workerCompatWindow = edgeRuntimeCompatWindowFromEnv(hostProcessEnv);
-const defaultCompatFingerprint = resolveEdgeRuntimeCompat(undefined, workerCompatWindow).fingerprint;
+const defaultCompatFingerprint = edgeRuntimeCompatFingerprint(
+  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+  resolveEdgeRuntimeCompatFlagsForEpoch(LEGACY_EDGE_RUNTIME_COMPAT_EPOCH),
+);
 const bunRuntime = (globalThis as unknown as { Bun?: { env: Record<string, string | undefined> } }).Bun;
 const originalBunEnv = bunRuntime ? { ...bunRuntime.env } : null;
 let envSnapshotActive: boolean = false;
@@ -725,6 +738,7 @@ function hasPreheatFields(candidate: Record<string, unknown>): boolean {
     && hasPreheatArtifactFields(candidate)
     && isStringRecord(candidate.env)
     && (candidate.tlsPolicy === undefined || isTlsPolicy(candidate.tlsPolicy))
+    && (candidate.egressPolicy === undefined || isEgressPolicy(candidate.egressPolicy))
     && (candidate.trustedEgressOrigins === undefined
       || (Array.isArray(candidate.trustedEgressOrigins)
         && candidate.trustedEgressOrigins.every((origin) => typeof origin === "string")));
@@ -881,15 +895,25 @@ async function onParentMessage(msg: unknown): Promise<void> {
   }
 
   if (msg.type === "preheat") {
+    let restoreFetchTlsPolicy = () => {};
+    let restoreOutboundHostPolicy = () => {};
     try {
       const resolvedCompat = resolveEdgeRuntimeCompat(msg.compat, workerCompatWindow);
       const env = msg.env || {};
       setProjectRoot(msg.projectRoot || path.dirname(msg.functionPath));
       injectEnv(env);
-      const restoreFetchTlsPolicy = installEdgeFetchTlsPolicy(
+      setupEdgeRuntimeCompat(msg.capabilities?.background !== false, resolvedCompat);
+      restoreFetchTlsPolicy = installEdgeFetchTlsPolicy(
         await resolveMessageTlsPolicy(msg.tlsPolicy),
       );
       try {
+        restoreOutboundHostPolicy = installOutboundHostPolicy(
+          msg.capabilities?.outbound_hosts,
+          env,
+          msg.egressPolicy,
+          msg.trustedEgressOrigins,
+          resolvedCompat.resolvedFlags,
+        );
         await assertAttestedArtifact(msg.functionPath, msg.attestation);
         const moduleLoad = await loadModule({
           functionId: msg.functionId,
@@ -904,6 +928,7 @@ async function onParentMessage(msg: unknown): Promise<void> {
           bytecode: msg.bytecode,
         });
         await assertAttestedArtifact(msg.functionPath, msg.attestation);
+        await flushWaitUntilTasks(msg.functionId);
         postToParent({
           type: "preheat_done",
           ...memorySnapshot(true, msg.maxHeapBytes),
@@ -915,7 +940,9 @@ async function onParentMessage(msg: unknown): Promise<void> {
             : undefined,
         });
       } finally {
-        restoreFetchTlsPolicy();
+        runCleanup(restoreOutboundHostPolicy);
+        runCleanup(restoreFetchTlsPolicy);
+        runCleanup(clearEdgeRuntimeCompat);
       }
     } catch (err: unknown) {
       postToParent({

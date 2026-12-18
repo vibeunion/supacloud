@@ -158,6 +158,7 @@ class FakeCompatRuntime {
   readonly calls: string[] = [];
   readonly fenced = new Set<string>();
   hostWindow = resolveEdgeRuntimeCompatWindow();
+  compatUnavailable = false;
 
   fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (init?.redirect !== "error") {
@@ -168,6 +169,7 @@ class FakeCompatRuntime {
     const activationId = headers.get("x-supacloud-activation-id")!;
     this.calls.push(url.pathname);
     if (url.pathname === "/internal/runtime-compat") {
+      if (this.compatUnavailable) return new Response("Not Found", { status: 404 });
       return Response.json(buildEdgeRuntimeHostCompatDescriptor(this.hostWindow));
     }
     if (url.pathname.includes("/internal/function-activation/")) {
@@ -330,7 +332,7 @@ describe("edgeFunctionService runtime compatibility epochs and flags", () => {
     expect(deployed.success).toBe(true);
     expect(deployed.config?.compat_epoch).toBeUndefined();
     expect(deployed.config?.compat_flags).toBeUndefined();
-    expect(runtime.calls).not.toContain("/internal/runtime-compat");
+    expect(runtime.calls).toContain("/internal/runtime-compat");
     const persisted = await edgeFunctionService.getConfig(ref, slug);
     expect(persisted.compat_epoch).toBeUndefined();
     expect(persisted.compat_flags).toBeUndefined();
@@ -400,5 +402,44 @@ describe("edgeFunctionService runtime compatibility epochs and flags", () => {
     expect(failure?.message).toContain("exceeds this Edge Runtime host maximum");
     const unchanged = await edgeFunctionService.getConfig(ref, slug);
     expect(unchanged.compat_epoch).toBeUndefined();
+  });
+
+  test("accepts flags-only config updates and keeps subsequent reads manageable", async () => {
+    const runtime = new FakeCompatRuntime();
+    const ref = "proj_runtime_compat_flags_only";
+    const slug = "flags-only-fn";
+    const deployed = await deployConditional(runtime, {
+      ref,
+      slug,
+      code: "export default { fetch: () => new Response('ok') };",
+      config: { verify_jwt: true },
+    });
+    expect(deployed.success).toBe(true);
+    const before = await edgeFunctionService.getConfig(ref, slug);
+    const updated = await edgeFunctionService.updateConfig(
+      ref,
+      slug,
+      { compat_flags: ["strict_response_type"] },
+      before.activation_id,
+    );
+    expect(updated.compat_epoch).toBeUndefined();
+    expect(updated.compat_flags).toEqual(["strict_response_type"]);
+    const reread = await edgeFunctionService.getConfig(ref, slug);
+    expect(reread.compat_epoch).toBeUndefined();
+    expect(reread.compat_flags).toEqual(["strict_response_type"]);
+  });
+
+  test("fails closed with 503 when the runtime does not advertise a compatibility window", async () => {
+    const runtime = new FakeCompatRuntime();
+    runtime.compatUnavailable = true;
+    const deployed = await deployConditional(runtime, {
+      ref: "proj_runtime_compat_missing_descriptor",
+      slug: "legacy-fn",
+      code: "export default { fetch: () => new Response('ok') };",
+      config: { verify_jwt: true },
+    });
+    expect(deployed.success).toBe(false);
+    expect(deployed.error_status).toBe(503);
+    expect(deployed.error).toContain("compatibility descriptor");
   });
 });

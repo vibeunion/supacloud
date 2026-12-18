@@ -18,13 +18,13 @@ import {
   type EdgeFunctionDeploymentConfig,
   type EdgeFunctionDeployResult,
   EDGE_FUNCTION_FRAMEWORKS,
+  readRuntimeHostCompatWindow,
   type EdgeFunctionFramework,
 } from "../services/edge-function.service";
 import { EDGE_FUNCTION_ACTIVATION_ID_PATTERN } from "../services/edge-function-activation-manifest";
 import {
   EDGE_RUNTIME_COMPAT_FLAGS,
   MAX_EDGE_RUNTIME_COMPAT_EPOCH,
-  edgeRuntimeCompatWindowFromEnv,
   normalizeEdgeRuntimeCompatFlags,
   resolveEdgeRuntimeCompat,
   type EdgeRuntimeCompatFlag,
@@ -130,26 +130,26 @@ function deploymentConfig(
   };
 }
 
-function functionCompatProjection(config: EdgeFunctionConfigSnapshot): {
+async function functionCompatProjection(config: EdgeFunctionConfigSnapshot): Promise<{
   compat_epoch?: number;
   compat_flags?: EdgeRuntimeCompatFlag[];
   compat_deprecation?: string;
-} {
-  if (config.compat_epoch === undefined && config.compat_flags === undefined) {
-    return {};
-  }
+}> {
+  const hostWindow = await readRuntimeHostCompatWindow();
   let deprecationWarning: string | null = null;
-  try {
-    const resolved = resolveEdgeRuntimeCompat(
-      {
-        ...(config.compat_epoch === undefined ? {} : { compat_epoch: config.compat_epoch }),
-        ...(config.compat_flags === undefined ? {} : { compat_flags: config.compat_flags }),
-      },
-      edgeRuntimeCompatWindowFromEnv(process.env),
-    );
-    deprecationWarning = resolved.deprecationWarning;
-  } catch {
-    deprecationWarning = null;
+  if (hostWindow) {
+    try {
+      const resolved = resolveEdgeRuntimeCompat(
+        {
+          ...(config.compat_epoch === undefined ? {} : { compat_epoch: config.compat_epoch }),
+          ...(config.compat_flags === undefined ? {} : { compat_flags: config.compat_flags }),
+        },
+        hostWindow,
+      );
+      deprecationWarning = resolved.deprecationWarning;
+    } catch {
+      deprecationWarning = null;
+    }
   }
   return {
     ...(config.compat_epoch === undefined ? {} : { compat_epoch: config.compat_epoch }),
@@ -158,11 +158,11 @@ function functionCompatProjection(config: EdgeFunctionConfigSnapshot): {
   };
 }
 
-function functionConfigProjection(config: EdgeFunctionConfigSnapshot) {
+async function functionConfigProjection(config: EdgeFunctionConfigSnapshot) {
   return {
     verify_jwt: config.verify_jwt,
     bytecode: config.bytecode ?? "off",
-    ...functionCompatProjection(config),
+    ...await functionCompatProjection(config),
     framework: config.framework ?? "fetch",
     background_routes: config.background_routes ?? [],
     ...(config.version === undefined ? {} : { version: config.version }),
@@ -1409,7 +1409,7 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
         project_ref: params.ref,
         slug: params.slug,
         active_version: state.active_version,
-        ...functionConfigProjection(state.config),
+        ...await functionConfigProjection(state.config),
         activation_id: state.config.activation_id,
       };
     },
@@ -1460,7 +1460,7 @@ export const projectFunctionsRoutes = new Elysia({ prefix: "/v1/projects" })
           project_ref: params.ref,
           slug: params.slug,
           expected_activation_id: expectedId,
-          ...functionConfigProjection(updated),
+          ...await functionConfigProjection(updated),
           activation_id: updated.activation_id,
         };
       } catch (error) {

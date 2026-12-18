@@ -307,6 +307,12 @@ export function resolveEdgeRuntimeCompatWindow(
     ? null
     : assertValidCompatEpochInteger(rawDeprecatedBelow, "deprecatedBelowEpoch");
 
+  if (maxSupportedEpoch > CURRENT_EDGE_RUNTIME_COMPAT_EPOCH) {
+    throw new EdgeRuntimeCompatError(
+      "COMPAT_CONFIG_INVALID",
+      `maxSupportedEpoch (${maxSupportedEpoch}) cannot exceed this Edge Runtime implementation's current epoch (${CURRENT_EDGE_RUNTIME_COMPAT_EPOCH})`,
+    );
+  }
   if (minSupportedEpoch > maxSupportedEpoch) {
     throw new EdgeRuntimeCompatError(
       "COMPAT_CONFIG_INVALID",

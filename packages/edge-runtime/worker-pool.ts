@@ -290,6 +290,8 @@ type PreheatOptions = {
   bytecodeArtifact?: FunctionBytecodeArtifact;
   maxWorkers?: number;
   limits?: DispatchOptions["limits"];
+  capabilities?: DispatchOptions["capabilities"];
+  egressPolicy?: EdgeProjectEgressPolicy;
 };
 
 type BulkPreheatRequest = {
@@ -329,6 +331,8 @@ export type VersionedPreheatRequest = {
   bytecode?: "off" | "auto" | "required";
   maxWorkers?: number;
   limits?: DispatchOptions["limits"];
+  capabilities?: DispatchOptions["capabilities"];
+  egressPolicy?: EdgeProjectEgressPolicy;
 };
 
 type WorkerPreheatFailure = {
@@ -1799,6 +1803,9 @@ export class WorkerPool {
       maxHeapBytes: this.heapBudget(request.options.limits),
       env: request.env,
       tlsPolicy,
+      capabilities: request.options.capabilities,
+      egressPolicy: request.options.egressPolicy,
+      trustedEgressOrigins: this.resolveTrustedEgressOrigins(),
     });
   }
 

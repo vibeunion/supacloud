@@ -13,6 +13,11 @@ import {
     projectedFunctionIdentity,
     validObservedFunctionActivationId,
 } from "./edge-function-response";
+import {
+    LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+    parseEdgeRuntimeCompatConfig,
+    type EdgeRuntimeCompatFlag,
+} from "@supacloud/delivery/runtime-compat";
 
 const SAFE_SLUG_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const RELEASE_ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -42,6 +47,8 @@ type ManifestEntry = {
     entrypoint: string;
     verify_jwt?: boolean;
     bytecode?: "off" | "auto" | "required";
+    compat_epoch?: number;
+    compat_flags?: EdgeRuntimeCompatFlag[];
     background_routes?: string[];
     framework?: FunctionFramework;
     capabilities?: FunctionCapabilities;
@@ -160,11 +167,33 @@ function parseManifest(path: string): ManifestEntry[] {
         const backgroundRoutes = validStringArray(value.backgroundRoutes ?? value.background_routes, "background_routes");
         const capabilities = functionCapabilities(value.capabilities);
         const limits = functionLimits(value.limits);
+        const compatFields = (value.compat_epoch === undefined && value.compat_flags === undefined)
+            ? {}
+            : (() => {
+                let parsed;
+                try {
+                    parsed = parseEdgeRuntimeCompatConfig({
+                        compat_epoch: value.compat_epoch ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
+                        ...(value.compat_flags === undefined ? {} : { compat_flags: value.compat_flags }),
+                    });
+                } catch (error) {
+                    throw new Error(
+                        `Manifest runtime compatibility is invalid for '${slug}': ${error instanceof Error ? error.message : String(error)}`,
+                    );
+                }
+                return {
+                    ...(value.compat_epoch === undefined ? {} : { compat_epoch: parsed.compat_epoch }),
+                    ...(parsed.compat_flags && parsed.compat_flags.length > 0
+                        ? { compat_flags: parsed.compat_flags }
+                        : {}),
+                };
+            })();
         return {
             slug,
             entrypoint,
             ...(verifyJwt === undefined ? {} : { verify_jwt: verifyJwt }),
             ...(bytecode === undefined ? {} : { bytecode: bytecode as ManifestEntry["bytecode"] }),
+            ...compatFields,
             ...(backgroundRoutes === undefined ? {} : { background_routes: backgroundRoutes }),
             ...(framework === undefined ? {} : { framework: framework as FunctionFramework }),
             ...(capabilities === undefined ? {} : { capabilities }),
@@ -265,6 +294,8 @@ function stageConfig(entry: ManifestEntry): Record<string, unknown> {
     return {
         ...(entry.verify_jwt === undefined ? {} : { verify_jwt: entry.verify_jwt }),
         ...(entry.bytecode === undefined ? {} : { bytecode: entry.bytecode }),
+        ...(entry.compat_epoch === undefined ? {} : { compat_epoch: entry.compat_epoch }),
+        ...(entry.compat_flags === undefined ? {} : { compat_flags: entry.compat_flags }),
         ...(entry.background_routes === undefined ? {} : { background_routes: entry.background_routes }),
         ...(entry.framework === undefined ? {} : { framework: entry.framework }),
         ...(entry.capabilities === undefined ? {} : { capabilities: entry.capabilities }),

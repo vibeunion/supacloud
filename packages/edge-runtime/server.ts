@@ -2068,6 +2068,10 @@ const app = new Elysia()
       }
       const tenantEnv = tenantEnvLoad.env;
       const functionEnv = projectFunctionEnvironment(tenantEnv, activation.capabilities);
+      const preheatEgressPolicy = await loadEdgeProjectEgressPolicy(
+        c.params.ref,
+        activation.capabilities.outbound_hosts,
+      );
       const foregroundModuleEnvProof = tenantEnvModuleProof(
         c.params.ref,
         tenantEnv,
@@ -2112,6 +2116,8 @@ const app = new Elysia()
               compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
+              capabilities: activation.capabilities,
+              egressPolicy: preheatEgressPolicy,
             }),
             backgroundPool.preheatVersionedIdleWorkers({
               functionId,
@@ -2125,6 +2131,8 @@ const app = new Elysia()
               compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
+              capabilities: activation.capabilities,
+              egressPolicy: preheatEgressPolicy,
               maxWorkers: resolveBackgroundPreheatWorkers(),
             }),
           ])
@@ -2137,6 +2145,8 @@ const app = new Elysia()
               compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
+              capabilities: activation.capabilities,
+              egressPolicy: preheatEgressPolicy,
             }),
             backgroundPool.preheatIdleWorkers(functionId, functionPath, projectRoot, functionEnv, {
               projectRef: c.params.ref,
@@ -2146,6 +2156,8 @@ const app = new Elysia()
               compat: activation.compat,
               bytecode: activation.bytecode,
               limits: activation.limits,
+              capabilities: activation.capabilities,
+              egressPolicy: preheatEgressPolicy,
               maxWorkers: resolveBackgroundPreheatWorkers(),
             }),
           ]);

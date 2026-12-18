@@ -35,6 +35,8 @@ Unlike perpetual emulation of unbounded historical epochs, every `@supacloud/edg
 - `EDGE_RUNTIME_MAX_COMPAT_EPOCH` (default: `2`)
 - `EDGE_RUNTIME_DEPRECATED_BELOW_COMPAT_EPOCH` (default: `2`)
 
+The advertised maximum cannot exceed the binary's `CURRENT_EDGE_RUNTIME_COMPAT_EPOCH`; a host that configures a future maximum fails startup validation instead of claiming semantics it does not implement. Management activation preflight fails closed with HTTP `503` when the Edge Runtime does not expose a valid `/internal/runtime-compat` descriptor (for example during an old-runtime rolling upgrade), so compatibility-annotated artifacts can never be activated behind an endpoint that ignores them.
+
 Admission rules enforced identically in `@supacloud/management-api` (`commitFunctionActivation`, `prepareProjectReleaseMembers`) and `@supacloud/edge-runtime` (`beginFunctionActivation`, `preheat`, `dispatch`):
 
 - **Upper-bound fail-fast (`compat_epoch > max_supported_epoch`)**: Rejected with `COMPAT_EPOCH_TOO_NEW` (HTTP `503` / `blocked-safely`), preventing an older host binary from silently executing a newer artifact with downgraded semantics.
@@ -44,4 +46,6 @@ Admission rules enforced identically in `@supacloud/management-api` (`commitFunc
 ## Worker Isolation & Runtime Introspection
 
 - **Module Cache & Import Isolation**: `worker-executor.ts` incorporates `compatFingerprint` (`e<epoch>-c<0|1>-r<0|1>-t<0|1>`) into `ModuleIdentity` (`buildModuleCacheKey`, `buildModuleImportUrl`) and `server.ts` incorporates `compat:<fingerprint>` into `moduleVersion`, ensuring changing `compat_epoch` or `compat_flags` rotates cached ESM modules deterministically.
-- **In-Worker Introspection**: Running Functions can inspect frozen `globalThis.EdgeRuntime.compat` (`{ epoch, flags, rawFlags }`).
+- **In-Worker Introspection**: Running Functions can inspect frozen `globalThis.EdgeRuntime.compat` (`{ epoch, flags, rawFlags }`). Preheat installs the same compatibility runtime and outbound fetch policy before evaluating the module, so initialization-time inspection and captured `fetch` bindings match dispatch semantics.
+- **Consistent Reporting**: `GET /v1/projects/:ref/functions/:slug/check`, the `config` projection, and `GET /v1/projects/:ref/functions` resolve deprecation warnings against the live host descriptor (falling back to no warning only when the host is unreachable for read-only reporting), and list entries include effective `compat_epoch`, configured `compat_flags`, and `compat_deprecation`.
+- **Manifest Deployments**: `edge_functions.deploy_manifest` parses, validates, and forwards `compat_epoch` / `compat_flags` per Function when staging immutable versions.

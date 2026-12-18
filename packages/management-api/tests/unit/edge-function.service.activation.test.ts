@@ -19,6 +19,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { buildEdgeRuntimeHostCompatDescriptor } from "@supacloud/delivery/runtime-compat";
 
 const functionsRoot = await mkdtemp(join(homedir(), ".supacloud-function-activation-"));
 const canonicalTemporaryRoot = await realpath(tmpdir());
@@ -203,6 +204,9 @@ class FakeActivationRuntime {
     const url = new URL(String(input));
     const headers = new Headers(init?.headers);
     const activationId = headers.get("x-supacloud-activation-id")!;
+    if (url.pathname === "/internal/runtime-compat") {
+      return Response.json(buildEdgeRuntimeHostCompatDescriptor());
+    }
     this.calls.push(url.pathname);
     if (url.pathname.includes("/internal/function-activation/")) {
       return this.activationControl(url, activationId);
@@ -351,6 +355,9 @@ function startRedirectTarget(capture: RedirectCapture): ReturnType<typeof Bun.se
 }
 
 function controlFallbackResponse(request: Request): Response {
+  if (new URL(request.url).pathname === "/internal/runtime-compat") {
+    return Response.json(buildEdgeRuntimeHostCompatDescriptor());
+  }
   const activationId = request.headers.get("x-supacloud-activation-id")!;
   const action = new URL(request.url).pathname.split("/").at(-1);
   return Response.json(activationControlAck(

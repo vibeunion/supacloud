@@ -129,9 +129,9 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
   test("blocks artifacts targeting a retired compat_epoch below host minSupportedEpoch", () => {
     const window = resolveEdgeRuntimeCompatWindow({
       minSupportedEpoch: 2,
-      maxSupportedEpoch: 3,
-      currentEpoch: 3,
-      deprecatedBelowEpoch: 3,
+      maxSupportedEpoch: 2,
+      currentEpoch: 2,
+      deprecatedBelowEpoch: 2,
     });
     const admission = evaluateEdgeRuntimeCompatAdmission({ compat_epoch: 1 }, window);
     expect(admission.status).toBe("blocked-safely");
@@ -139,8 +139,19 @@ describe("Edge Runtime compatibility epoch & flags contract", () => {
       expect(admission.code).toBe("COMPAT_EPOCH_RETIRED");
       expect(admission.requestedEpoch).toBe(1);
       expect(admission.minSupportedEpoch).toBe(2);
-      expect(admission.maxSupportedEpoch).toBe(3);
+      expect(admission.maxSupportedEpoch).toBe(2);
     }
+  });
+
+  test("rejects host windows that advertise unimplemented future epochs", () => {
+    expect(() => resolveEdgeRuntimeCompatWindow({
+      minSupportedEpoch: 1,
+      maxSupportedEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
+      currentEpoch: CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1,
+    })).toThrow(/cannot exceed this Edge Runtime implementation/);
+    expect(() => edgeRuntimeCompatWindowFromEnv({
+      EDGE_RUNTIME_MAX_COMPAT_EPOCH: String(CURRENT_EDGE_RUNTIME_COMPAT_EPOCH + 1),
+    })).toThrow(EdgeRuntimeCompatError);
   });
 
   test("parses host window from environment and round-trips host descriptor", () => {

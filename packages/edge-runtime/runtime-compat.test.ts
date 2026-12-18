@@ -215,4 +215,76 @@ describe("Edge Runtime compatibility epoch & ResolvedCompatFlags execution", () 
     expect(futurePreheat.succeeded).toBe(0);
     expect(futurePreheat.error).toContain("exceeds this Edge Runtime host maximum");
   });
+
+  test("initializes EdgeRuntime.compat before module evaluation during preheat", async () => {
+    const projectRoot = mkdtempSync(path.join(tmpdir(), "edge-compat-preheat-"));
+    tempDirs.push(projectRoot);
+    const fnPath = path.join(projectRoot, "handler.ts");
+    writeFileSync(
+      fnPath,
+      [
+        "const initCompat = (globalThis as unknown as { EdgeRuntime?: { compat?: { epoch: number } } }).EdgeRuntime?.compat?.epoch ?? null;",
+        "export default function handler() {",
+        "  const currentCompat = (globalThis as unknown as { EdgeRuntime?: { compat?: { epoch: number } } }).EdgeRuntime?.compat?.epoch ?? null;",
+        "  return Response.json({ initCompat, currentCompat });",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    const pool = new WorkerPool({ size: 1, requestTimeout: 5_000 });
+    pools.push(pool);
+    const functionId = "proj_preheat_compat";
+    const preheated = await pool.preheatIdleWorkers(
+      functionId,
+      fnPath,
+      projectRoot,
+      {},
+      { projectRef: "proj_preheat", compat: { compat_epoch: 2 } },
+    );
+    expect(preheated.succeeded).toBe(1);
+    const response = await pool.dispatch({
+      functionId,
+      functionPath: fnPath,
+      projectRoot,
+      projectRef: "proj_preheat",
+      compat: { compat_epoch: 2 },
+      env: {},
+      request: new Request("http://edge.local/"),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ initCompat: 2, currentCompat: 2 });
+  });
+
+  test("starts workers when the legacy epoch is retired and runs epoch 2", async () => {
+    const projectRoot = mkdtempSync(path.join(tmpdir(), "edge-compat-retired-"));
+    tempDirs.push(projectRoot);
+    const fnPath = path.join(projectRoot, "handler.ts");
+    writeFileSync(
+      fnPath,
+      "export default function handler() { return new Response('epoch-2'); }\n",
+      "utf8",
+    );
+    const previousMin = process.env.EDGE_RUNTIME_MIN_COMPAT_EPOCH;
+    process.env.EDGE_RUNTIME_MIN_COMPAT_EPOCH = "2";
+    const pool = new WorkerPool({ size: 1, requestTimeout: 5_000 });
+    try {
+      pools.push(pool);
+      const response = await pool.dispatch({
+        functionId: "proj_retired_epoch",
+        functionPath: fnPath,
+        projectRoot,
+        projectRef: "proj_retired",
+        compat: { compat_epoch: 2 },
+        env: {},
+        request: new Request("http://edge.local/"),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("epoch-2");
+    } finally {
+      await pool.shutdown();
+      pools.pop();
+      if (previousMin === undefined) delete process.env.EDGE_RUNTIME_MIN_COMPAT_EPOCH;
+      else process.env.EDGE_RUNTIME_MIN_COMPAT_EPOCH = previousMin;
+    }
+  });
 });

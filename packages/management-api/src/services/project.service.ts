@@ -18,6 +18,7 @@ import {
   activeFunctionVersionNumber,
   edgeFunctionService,
   getVersionedArtifactPath,
+  readRuntimeHostCompatWindow,
   type EdgeFunctionActivationId,
   type EdgeFunctionActivationResult,
   type EdgeFunctionDeploymentRequest,
@@ -27,6 +28,10 @@ import {
 import { logger } from "../utils/logger";
 import { publishGraphqlAllowlistInvalidation } from "./graphql-allowlist-invalidation.service";
 import { config } from "../config";
+import {
+  resolveEdgeRuntimeCompat,
+  type EdgeRuntimeCompatFlag,
+} from "@supacloud/delivery/runtime-compat";
 import * as fs from "node:fs/promises";
 import { projectLogService } from "./project-logs.service";
 import { projectOpsService } from "./project-ops.service";
@@ -139,6 +144,9 @@ export interface FunctionResponse {
   activation_id: string;
   verify_jwt: boolean;
   framework: "fetch" | "elysia" | "hono" | "sveltekit-function";
+  compat_epoch?: number;
+  compat_flags?: EdgeRuntimeCompatFlag[];
+  compat_deprecation?: string;
   background_routes?: string[];
   capabilities?: EdgeFunctionCapabilities;
   limits?: EdgeFunctionLimits;
@@ -891,6 +899,7 @@ export class ProjectService {
     if (!project) return [];
 
     const slugs = await edgeFunctionService.list(ref);
+    const hostWindow = await readRuntimeHostCompatWindow();
     const results: FunctionResponse[] = [];
     for (const slug of slugs) {
       const snapshot = await edgeFunctionService.getState(ref, slug);
@@ -906,6 +915,27 @@ export class ProjectService {
       const fileStat = await fs.stat(activePath);
       const updated_at = fileStat.mtime.toISOString();
       const created_at = fileStat.birthtime.toISOString();
+      let compatEpoch = cfg.compat_epoch ?? 1;
+      let compatFlags: EdgeRuntimeCompatFlag[] | undefined = cfg.compat_flags;
+      let compatDeprecation: string | undefined;
+      if (hostWindow) {
+        try {
+          const resolved = resolveEdgeRuntimeCompat(
+            {
+              ...(cfg.compat_epoch === undefined ? {} : { compat_epoch: cfg.compat_epoch }),
+              ...(cfg.compat_flags === undefined ? {} : { compat_flags: cfg.compat_flags }),
+            },
+            hostWindow,
+          );
+          compatEpoch = resolved.compatEpoch;
+          compatFlags = resolved.compatFlags.length > 0 ? [...resolved.compatFlags] : undefined;
+          if (resolved.deprecationWarning !== null) {
+            compatDeprecation = resolved.deprecationWarning;
+          }
+        } catch {
+          // Reporting must still list the Function when host compatibility is unavailable.
+        }
+      }
       results.push({
         id: slug,
         slug,
@@ -915,6 +945,9 @@ export class ProjectService {
         activation_id: cfg.activation_id,
         verify_jwt: cfg.verify_jwt,
         framework: cfg.framework ?? "fetch",
+        compat_epoch: compatEpoch,
+        ...(compatFlags === undefined ? {} : { compat_flags: compatFlags }),
+        ...(compatDeprecation === undefined ? {} : { compat_deprecation: compatDeprecation }),
         background_routes: cfg.background_routes || [],
         capabilities: cfg.capabilities ?? {},
         limits: cfg.limits ?? {},

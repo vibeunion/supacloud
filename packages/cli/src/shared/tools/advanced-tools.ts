@@ -548,6 +548,9 @@ function parseCompatFlagsInput(input: string | EdgeRuntimeCompatFlag[]): EdgeRun
             if (!(error instanceof SyntaxError)) throw error;
             throw new Error("Invalid compat_flags JSON array");
         }
+        if (!Array.isArray(parsed)) {
+            throw new Error("Invalid compat_flags JSON array");
+        }
         return normalizeEdgeRuntimeCompatFlags(parsed);
     }
     const entries = trimmed.split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);

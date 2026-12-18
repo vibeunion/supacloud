@@ -23,7 +23,7 @@ import {
 } from "./edge-runtime-preheat-attestation";
 import {
   EdgeRuntimeCompatError,
-  edgeRuntimeCompatWindowFromEnv,
+  LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
   parseEdgeRuntimeCompatConfig,
   parseEdgeRuntimeHostCompatDescriptor,
   resolveEdgeRuntimeCompat,
@@ -750,12 +750,14 @@ function validatedFunctionCompatFields(
     return {};
   }
   const parsed = parseEdgeRuntimeCompatConfig({
-    ...(record["compat_epoch"] === undefined ? {} : { compat_epoch: record["compat_epoch"] }),
+    compat_epoch: record["compat_epoch"] ?? LEGACY_EDGE_RUNTIME_COMPAT_EPOCH,
     ...(record["compat_flags"] === undefined ? {} : { compat_flags: record["compat_flags"] }),
   });
   return {
-    ...(parsed.compat_epoch === undefined ? {} : { compat_epoch: parsed.compat_epoch }),
-    ...(parsed.compat_flags === undefined ? {} : { compat_flags: parsed.compat_flags }),
+    ...(record["compat_epoch"] === undefined ? {} : { compat_epoch: parsed.compat_epoch }),
+    ...(parsed.compat_flags === undefined || parsed.compat_flags.length === 0
+      ? {}
+      : { compat_flags: parsed.compat_flags }),
   };
 }
 
@@ -2778,14 +2780,26 @@ async function abortPreparedFunctionActivation(
 }
 
 async function fetchHostRuntimeCompatWindow(): Promise<EdgeRuntimeCompatWindow> {
-  const fallbackWindow = edgeRuntimeCompatWindowFromEnv(process.env);
+  let response: Response;
   try {
-    const response = await fetch(`http://${config.edgeRuntimeInternal}/internal/runtime-compat`, {
+    response = await fetch(`http://${config.edgeRuntimeInternal}/internal/runtime-compat`, {
       headers: runtimeInternalHeaders(),
       redirect: "error",
       signal: AbortSignal.timeout(2_000),
     });
-    if (!response.ok) return fallbackWindow;
+  } catch {
+    throw new ServiceUnavailableError(
+      "Edge Runtime compatibility window",
+      "Edge Runtime compatibility descriptor is unavailable; upgrade supacloud-edge-runtime before activating compatibility-annotated Functions",
+    );
+  }
+  if (!response.ok) {
+    throw new ServiceUnavailableError(
+      "Edge Runtime compatibility window",
+      `Edge Runtime compatibility descriptor request failed (${response.status}); upgrade supacloud-edge-runtime before activating compatibility-annotated Functions`,
+    );
+  }
+  try {
     const payload = await readRuntimeControlBody(response);
     const descriptor = parseEdgeRuntimeHostCompatDescriptor(payload);
     return {
@@ -2794,19 +2808,23 @@ async function fetchHostRuntimeCompatWindow(): Promise<EdgeRuntimeCompatWindow> 
       currentEpoch: descriptor.current_epoch,
       deprecatedBelowEpoch: descriptor.deprecated_below_epoch,
     };
-  } catch {
-    return fallbackWindow;
+  } catch (error: unknown) {
+    throw new ServiceUnavailableError(
+      "Edge Runtime compatibility window",
+      error instanceof Error
+        ? `Edge Runtime compatibility descriptor is invalid: ${error.message}`
+        : "Edge Runtime compatibility descriptor is invalid",
+    );
   }
 }
 
-function hasExplicitRuntimeCompat(config: Pick<EdgeFunctionConfig, "compat_epoch" | "compat_flags">): boolean {
-  return config.compat_epoch !== undefined || config.compat_flags !== undefined;
-}
-
-async function resolveHostCompatWindow(config: Pick<EdgeFunctionConfig, "compat_epoch" | "compat_flags">): Promise<EdgeRuntimeCompatWindow> {
-  return hasExplicitRuntimeCompat(config)
-    ? fetchHostRuntimeCompatWindow()
-    : edgeRuntimeCompatWindowFromEnv(process.env);
+/** Best-effort host compatibility window for read-only reporting endpoints. */
+export async function readRuntimeHostCompatWindow(): Promise<EdgeRuntimeCompatWindow | undefined> {
+  try {
+    return await fetchHostRuntimeCompatWindow();
+  } catch {
+    return undefined;
+  }
 }
 
 async function assertHostRuntimeCompatSupported(nextConfig: EdgeFunctionConfig): Promise<void> {
@@ -2814,7 +2832,7 @@ async function assertHostRuntimeCompatSupported(nextConfig: EdgeFunctionConfig):
     ...(nextConfig.compat_epoch === undefined ? {} : { compat_epoch: nextConfig.compat_epoch }),
     ...(nextConfig.compat_flags === undefined ? {} : { compat_flags: nextConfig.compat_flags }),
   };
-  const hostWindow = await resolveHostCompatWindow(nextConfig);
+  const hostWindow = await fetchHostRuntimeCompatWindow();
   try {
     resolveEdgeRuntimeCompat(compatInput, hostWindow);
   } catch (error: unknown) {
@@ -3166,7 +3184,7 @@ export const edgeFunctionService = {
         slug,
         currentState: expectedState,
       });
-      const merged = { ...currentState.config, ...configPatch };
+      const merged = validatedFunctionConfig({ ...currentState.config, ...configPatch });
       const activation = await commitFunctionActivation({
         ref,
         slug,
@@ -3292,7 +3310,7 @@ export const edgeFunctionService = {
     runtime_compat?: {
       effective_epoch: number;
       explicit_epoch: boolean;
-      compat_flags: EdgeRuntimeCompatFlag[];
+      compat_flags: readonly EdgeRuntimeCompatFlag[];
       resolved_flags: ResolvedEdgeRuntimeCompatFlags;
       fingerprint: string;
       deprecation_status: EdgeRuntimeCompatDeprecationStatus;
@@ -3301,7 +3319,7 @@ export const edgeFunctionService = {
         min_supported_epoch: number;
         max_supported_epoch: number;
         current_epoch: number;
-        deprecated_below_epoch: number;
+        deprecated_below_epoch: number | null;
       };
     };
     deploy_metrics: EdgeFunctionDeployMetrics;
@@ -3327,11 +3345,11 @@ export const edgeFunctionService = {
       runtimeHealthy = false;
     }
 
-    const hostWindow = await resolveHostCompatWindow(cfg);
+    const hostWindow = await readRuntimeHostCompatWindow();
     let runtimeCompatReport: {
       effective_epoch: number;
       explicit_epoch: boolean;
-      compat_flags: EdgeRuntimeCompatFlag[];
+      compat_flags: readonly EdgeRuntimeCompatFlag[];
       resolved_flags: ResolvedEdgeRuntimeCompatFlags;
       fingerprint: string;
       deprecation_status: EdgeRuntimeCompatDeprecationStatus;
@@ -3340,31 +3358,33 @@ export const edgeFunctionService = {
         min_supported_epoch: number;
         max_supported_epoch: number;
         current_epoch: number;
-        deprecated_below_epoch: number;
+        deprecated_below_epoch: number | null;
       };
     } | undefined;
-    try {
-      const resolvedCompat = resolveEdgeRuntimeCompat({
-        ...(cfg.compat_epoch === undefined ? {} : { compat_epoch: cfg.compat_epoch }),
-        ...(cfg.compat_flags === undefined ? {} : { compat_flags: cfg.compat_flags }),
-      }, hostWindow);
-      runtimeCompatReport = {
-        effective_epoch: resolvedCompat.compatEpoch,
-        explicit_epoch: resolvedCompat.explicitEpoch,
-        compat_flags: resolvedCompat.compatFlags,
-        resolved_flags: resolvedCompat.resolvedFlags,
-        fingerprint: resolvedCompat.fingerprint,
-        deprecation_status: resolvedCompat.deprecationStatus,
-        ...(resolvedCompat.deprecationWarning === null ? {} : { deprecation_warning: resolvedCompat.deprecationWarning }),
-        host_window: {
-          min_supported_epoch: hostWindow.minSupportedEpoch,
-          max_supported_epoch: hostWindow.maxSupportedEpoch,
-          current_epoch: hostWindow.currentEpoch,
-          deprecated_below_epoch: hostWindow.deprecatedBelowEpoch,
-        },
-      };
-    } catch {
-      runtimeCompatReport = undefined;
+    if (hostWindow) {
+      try {
+        const resolvedCompat = resolveEdgeRuntimeCompat({
+          ...(cfg.compat_epoch === undefined ? {} : { compat_epoch: cfg.compat_epoch }),
+          ...(cfg.compat_flags === undefined ? {} : { compat_flags: cfg.compat_flags }),
+        }, hostWindow);
+        runtimeCompatReport = {
+          effective_epoch: resolvedCompat.compatEpoch,
+          explicit_epoch: resolvedCompat.explicitEpoch,
+          compat_flags: resolvedCompat.compatFlags,
+          resolved_flags: resolvedCompat.resolvedFlags,
+          fingerprint: resolvedCompat.fingerprint,
+          deprecation_status: resolvedCompat.deprecationStatus,
+          ...(resolvedCompat.deprecationWarning === null ? {} : { deprecation_warning: resolvedCompat.deprecationWarning }),
+          host_window: {
+            min_supported_epoch: hostWindow.minSupportedEpoch,
+            max_supported_epoch: hostWindow.maxSupportedEpoch,
+            current_epoch: hostWindow.currentEpoch,
+            deprecated_below_epoch: hostWindow.deprecatedBelowEpoch,
+          },
+        };
+      } catch {
+        runtimeCompatReport = undefined;
+      }
     }
 
     try {

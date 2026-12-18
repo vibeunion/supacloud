@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
+import { buildEdgeRuntimeHostCompatDescriptor } from "@supacloud/delivery/runtime-compat";
 
 const functionsRoot = await mkdtemp(join(homedir(), ".supacloud-edge-functions-"));
 const originalFunctionsDir = process.env.EDGE_FUNCTIONS_DIR;
@@ -316,6 +317,9 @@ class TestActivationRuntime {
 
   readonly fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = new URL(String(input));
+    if (url.pathname === "/internal/runtime-compat") {
+      return Response.json(buildEdgeRuntimeHostCompatDescriptor());
+    }
     if (url.pathname.includes("/preheat/")) return this.preheatResponder(url.href, init);
     if (!url.pathname.includes("/internal/function-activation/")) {
       throw new Error(`Unexpected runtime request: ${url.pathname}`);
@@ -465,7 +469,11 @@ describe("edgeFunctionService bundle metadata", () => {
       let readinessRequests = 0;
       globalThis.fetch = (async (input, init) => {
         const url = String(input);
-        if (new URL(url).pathname === "/health") return new Response("ok");
+        const pathname = new URL(url).pathname;
+        if (pathname === "/health") return new Response("ok");
+        if (pathname === "/internal/runtime-compat") {
+          return Response.json(buildEdgeRuntimeHostCompatDescriptor());
+        }
         readinessRequests++;
         const headers = new Headers(init?.headers);
         expect(headers.has("x-supacloud-function-version")).toBe(false);
