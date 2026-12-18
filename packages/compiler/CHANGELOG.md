@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.83.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.82.0...compiler-v0.83.0) (2026-12-18)
+
+
+### Features
+
+* **compiler:** emit /llms.txt, /.well-known/model-context.json, and x-supacloud.agent OpenAPI metadata ([#3245](https://github.com/vibeunion/supacloud/issues/3245)) ([9336e74](https://github.com/vibeunion/supacloud/commit/9336e74b46011d8a4a302c8d68f0d4da656f8c6c))
+
+
+### Bug Fixes
+
+* **compiler:** emit agent surface artifacts and cover wildcard routes ([#3246](https://github.com/vibeunion/supacloud/issues/3246)) ([f6771ed](https://github.com/vibeunion/supacloud/commit/f6771ed38a5e50c602009ffd5e4d8c0559594061))
+
 ## [0.82.0](https://github.com/vibeunion/supacloud/compare/compiler-v0.81.0...compiler-v0.82.0) (2026-12-18)
 
 
