@@ -689,11 +689,12 @@ export class RealtimeService {
                           AND (status IS NULL OR lower(status) = 'active')
                         LIMIT 1
                     `;
-                    if (freshRows.length === 0) {
+                    const freshProject = freshRows[0];
+                    if (!freshProject) {
                         skipped += 1;
                         continue;
                     }
-                    currentRaw = freshRows[0];
+                    currentRaw = freshProject;
                 }
 
                 const project = revealProjectSecrets(currentRaw);
