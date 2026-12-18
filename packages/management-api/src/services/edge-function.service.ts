@@ -2842,6 +2842,11 @@ export async function readRuntimeHostCompatWindow(): Promise<EdgeRuntimeCompatWi
 }
 
 async function assertHostRuntimeCompatSupported(nextConfig: EdgeFunctionConfig): Promise<void> {
+  // Legacy, unannotated Functions retain their existing behavior and do not
+  // require a compatibility endpoint from an upgraded Edge Runtime.
+  if (nextConfig.compat_epoch === undefined && nextConfig.compat_flags === undefined) {
+    return;
+  }
   const compatInput = {
     ...(nextConfig.compat_epoch === undefined ? {} : { compat_epoch: nextConfig.compat_epoch }),
     ...(nextConfig.compat_flags === undefined ? {} : { compat_flags: nextConfig.compat_flags }),
