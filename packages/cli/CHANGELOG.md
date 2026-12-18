@@ -14,6 +14,13 @@
 * **functions:** bound release mutation response reads and report uncertain outcomes without response content
 * **cli:** honor explicit project refs consistently while preventing production cross-ref writes
 
+## [0.149.0](https://github.com/vibeunion/supacloud/compare/cli-v0.148.1...cli-v0.149.0) (2026-12-18)
+
+
+### Features
+
+* **postrust:** reconcile project runtime services and add runtime controls ([#3210](https://github.com/vibeunion/supacloud/issues/3210)) ([3b1ede1](https://github.com/vibeunion/supacloud/commit/3b1ede16683a10eeb455428d43cbd1ee6a6513cb))
+
 ## [0.148.1](https://github.com/vibeunion/supacloud/compare/cli-v0.148.0...cli-v0.148.1) (2026-12-17)
 
 
