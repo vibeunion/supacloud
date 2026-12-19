@@ -12,6 +12,7 @@ import {
   compilePrecompiledTypeBoxValidator,
   compileTypeBoxStaticValidator,
   createPrecompiledTypeBoxCheck,
+  renderInlineTypeBoxValidatorsBlock,
   renderTypeBoxValidatorsModule,
 } from "./typebox-aot";
 
@@ -295,6 +296,88 @@ describe("TypeBox precompiled & static AOT validators", () => {
         expect(run.stdout.trim()).toBe("aot-static-validator-ok");
       } finally {
         rmSync(isolated, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("selfContained mode and renderInlineTypeBoxValidatorsBlock emit zero external imports and typecheck with types: []", async () => {
+    const FormatHeavySchema = Type.Object({
+      id: Type.String({ format: "uuid" }),
+      email: Type.String({ format: "email" }),
+      createdAt: Type.String({ format: "date-time" }),
+      ip: Type.String({ format: "ipv4" }),
+      tags: Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true }),
+      evenCount: Type.Integer({ minimum: 2, multipleOf: 2 }),
+    }, { additionalProperties: false });
+
+    const inlineBlock = renderInlineTypeBoxValidatorsBlock([
+      { exportName: "__aotValidate_FormatHeavy", schema: FormatHeavySchema },
+    ]);
+    const selfContainedModule = renderTypeBoxValidatorsModule(
+      [{ exportName: "validateFormatHeavy", schema: FormatHeavySchema }],
+      { registryExportName: "ROUTE_VALIDATORS", selfContained: true },
+    );
+
+    expect(inlineBlock).not.toContain('from "typebox');
+    expect(selfContainedModule).not.toContain('from "typebox');
+    expect(inlineBlock).toContain("aotFormatIsUuid");
+    expect(inlineBlock).toContain("aotHashValue");
+    expect(inlineBlock).toContain("aotIsMultipleOf");
+
+    const diagnostics = await scanGeneratedArtifacts({
+      "inline.ts": inlineBlock,
+      "validators.ts": selfContainedModule,
+    }, true);
+    expect(diagnostics).toEqual([]);
+
+    const dir = mkdtempSync(join(tmpdir(), "supacloud-tb-self-contained-"));
+    try {
+      writeFileSync(join(dir, "validators.ts"), selfContainedModule);
+      writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noImplicitAny: true,
+          noUncheckedIndexedAccess: true,
+          noPropertyAccessFromIndexSignature: true,
+          exactOptionalPropertyTypes: true,
+          types: [],
+          lib: ["ES2023", "DOM"],
+          noEmit: true,
+          target: "ES2022",
+          module: "ESNext",
+          moduleResolution: "Bundler",
+        },
+        include: ["validators.ts"],
+      }, null, 2));
+      const tscBin = resolve(import.meta.dir, "../node_modules/.bin/tsc");
+      const tc = spawnSync(tscBin, ["-p", join(dir, "tsconfig.json")], { encoding: "utf8" });
+      expect(tc.status, `${tc.stdout}\n${tc.stderr}`).toBe(0);
+
+      const mod = await import(pathToFileURL(join(dir, "validators.ts")).href) as {
+        validateFormatHeavy: (v: unknown) => boolean;
+      };
+      const validSample = {
+        id: "550e8400-e29b-41d4-a716-446655440000",
+        email: "ops@example.com",
+        createdAt: "2026-12-19T12:00:00Z",
+        ip: "192.168.1.10",
+        tags: ["aot", "bun"],
+        evenCount: 4,
+      };
+      const invalidSamples: unknown[] = [
+        { ...validSample, id: "not-uuid" },
+        { ...validSample, email: "bad-email" },
+        { ...validSample, createdAt: "2026-02-30T99:00:00Z" },
+        { ...validSample, ip: "999.1.1.1" },
+        { ...validSample, tags: ["dup", "dup"] },
+        { ...validSample, evenCount: 3 },
+      ];
+      expect(mod.validateFormatHeavy(validSample)).toBe(Value.Check(FormatHeavySchema, validSample));
+      for (const sample of invalidSamples) {
+        expect(mod.validateFormatHeavy(sample)).toBe(Value.Check(FormatHeavySchema, sample));
+        expect(mod.validateFormatHeavy(sample)).toBe(false);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

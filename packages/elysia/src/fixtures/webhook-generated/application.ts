@@ -4,6 +4,18 @@ import { WebhookHeadersSchema, WebhookInputSchema, WebhookKeySchema, WebhookLook
 import { UpdateWebhook } from "../webhook/update.command";
 import { WebhookController } from "../webhook/webhook.controller";
 
+export type CompiledValueValidator = (value: unknown) => boolean;
+
+export interface CompiledRouteValidators {
+  readonly body?: CompiledValueValidator;
+  readonly params?: CompiledValueValidator;
+  readonly query?: CompiledValueValidator;
+  readonly headers?: CompiledValueValidator;
+  readonly cookie?: CompiledValueValidator;
+  readonly response?: CompiledValueValidator;
+  readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+}
+
 export interface CompiledRoute {
   parse?: "none";
   allowDeleteBody?: true;
@@ -15,16 +27,31 @@ export interface CompiledRoute {
   query?: unknown;
   headers?: unknown;
   cookie?: unknown;
+  inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
   responses?: Record<string | number, unknown>;
+  /** Optional build-time static TypeBox Code() guards for zero-eval AOT hosts. */
+  validators?: CompiledRouteValidators;
   effect?: {
     required: true;
-    errors?: Array<{ tag: string; status: number; code: string; message?: string }>;
+    errors?: Array<{
+      tag: string;
+      status: number;
+      code: string;
+      message?: string;
+      codeFromError?: boolean;
+      messageFromError?: boolean;
+      statusFromError?: boolean;
+      retryable?: boolean;
+      outcomeUnknown?: boolean;
+    }>;
     dependencies?: string[];
     retry?: "none" | "explicit";
     maxAttempts?: number;
     timeoutMs?: number;
   };
+  /** Simple route profile; no Effect interpreter or error mapping is required. */
+  effectMode?: "simple";
   /** Compile-time ownership and transport classification for the route boundary. */
   contract?: {
     body?: "framework" | "domain";
@@ -36,6 +63,10 @@ export interface CompiledRoute {
   /** True when the handler returns a native Response rather than a framework value. */
   nativeResponse?: boolean;
   command?: string;
+  /** Required built-in permission declared on the route or its governed command. */
+  permission?: string;
+  /** Explicit auth classification for this route. */
+  auth?: "public" | "authenticated" | "permission";
   /** Transport-level idempotency contract, independent of route command binding. */
   idempotency?: "required" | "none";
   guards?: string[];
@@ -342,6 +373,43 @@ export function destroyServiceInstances(
 }
 
 
+function aotIsRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function aotCodePointCount(value: string): number {
+  let result = 0;
+  let index = 0;
+  let prev = 0;
+  while (index < value.length) {
+    const next = value.charCodeAt(index++) >> 0x0a;
+    if (((prev << 8) | next) !== 0x3637) result += 1;
+    prev = next;
+  }
+  return result;
+}
+
+const aot_0_check_0 = ((value: unknown): boolean => (aotIsRecord(value) && ((("id" in value && "enabled" in value) && Object.getOwnPropertyNames(value).length === 2) && ((typeof value["id"] === "string" && ((value["id"]["length"] >= 2 || (value["id"]["length"] >= 1 && aotCodePointCount(value["id"]) >= 1)) && (value["id"]["length"] <= 200 || (value["id"]["length"] <= 400 && aotCodePointCount(value["id"]) <= 200)))) && typeof value["enabled"] === "boolean"))));
+const aot_1_check_0 = ((value: unknown): boolean => (aotIsRecord(value) && (value["idempotency-key"] === undefined || (!("idempotency-key" in value) || (typeof value["idempotency-key"] === "string" && (value["idempotency-key"]["length"] <= 512 || (value["idempotency-key"]["length"] <= 1024 && aotCodePointCount(value["idempotency-key"]) <= 512)))))));
+const aot_2_check_0 = ((value: unknown): boolean => (aotIsRecord(value) && ((((((((("tenantId" in value && "actorId" in value) && "command" in value) && "operationId" in value) && "dispatchKey" in value) && "status" in value) && "audit" in value) && "result" in value) && Object.getOwnPropertyNames(value).length === 8) && (((((((typeof value["tenantId"] === "string" && typeof value["actorId"] === "string") && (typeof value["command"] === "string" && value["command"] === "webhook.update.v1")) && typeof value["operationId"] === "string") && typeof value["dispatchKey"] === "string") && (typeof value["status"] === "string" && value["status"] === "confirmed")) && (typeof value["audit"] === "string" && value["audit"] === "complete")) && (aotIsRecord(value["result"]) && ((("id" in value["result"] && "enabled" in value["result"]) && Object.getOwnPropertyNames(value["result"]).length === 2) && ((typeof value["result"]["id"] === "string" && ((value["result"]["id"]["length"] >= 2 || (value["result"]["id"]["length"] >= 1 && aotCodePointCount(value["result"]["id"]) >= 1)) && (value["result"]["id"]["length"] <= 200 || (value["result"]["id"]["length"] <= 400 && aotCodePointCount(value["result"]["id"]) <= 200)))) && typeof value["result"]["enabled"] === "boolean")))))));
+const aot_3_check_0 = ((value: unknown): boolean => (aotIsRecord(value) && ("key" in value && (typeof value["key"] === "string" && ((value["key"]["length"] >= 2 || (value["key"]["length"] >= 1 && aotCodePointCount(value["key"]) >= 1)) && (value["key"]["length"] <= 200 || (value["key"]["length"] <= 400 && aotCodePointCount(value["key"]) <= 200)))))));
+const aot_4_check_0 = ((value: unknown): boolean => (aotIsRecord(value) && (("receipt" in value && Object.getOwnPropertyNames(value).length === 1) && ((aotIsRecord(value["receipt"]) && ((((((((("tenantId" in value["receipt"] && "actorId" in value["receipt"]) && "command" in value["receipt"]) && "operationId" in value["receipt"]) && "dispatchKey" in value["receipt"]) && "status" in value["receipt"]) && "audit" in value["receipt"]) && "result" in value["receipt"]) && Object.getOwnPropertyNames(value["receipt"]).length === 8) && (((((((typeof value["receipt"]["tenantId"] === "string" && typeof value["receipt"]["actorId"] === "string") && (typeof value["receipt"]["command"] === "string" && value["receipt"]["command"] === "webhook.update.v1")) && typeof value["receipt"]["operationId"] === "string") && typeof value["receipt"]["dispatchKey"] === "string") && (typeof value["receipt"]["status"] === "string" && value["receipt"]["status"] === "confirmed")) && (typeof value["receipt"]["audit"] === "string" && value["receipt"]["audit"] === "complete")) && (aotIsRecord(value["receipt"]["result"]) && ((("id" in value["receipt"]["result"] && "enabled" in value["receipt"]["result"]) && Object.getOwnPropertyNames(value["receipt"]["result"]).length === 2) && ((typeof value["receipt"]["result"]["id"] === "string" && ((value["receipt"]["result"]["id"]["length"] >= 2 || (value["receipt"]["result"]["id"]["length"] >= 1 && aotCodePointCount(value["receipt"]["result"]["id"]) >= 1)) && (value["receipt"]["result"]["id"]["length"] <= 200 || (value["receipt"]["result"]["id"]["length"] <= 400 && aotCodePointCount(value["receipt"]["result"]["id"]) <= 200)))) && typeof value["receipt"]["result"]["enabled"] === "boolean")))))) || value["receipt"] === null))));
+
+function __aotValidate_WebhookInputSchema(value: unknown): boolean {
+  return aot_0_check_0(value);
+}
+function __aotValidate_WebhookHeadersSchema(value: unknown): boolean {
+  return aot_1_check_0(value);
+}
+function __aotValidate_WebhookReceiptSchema(value: unknown): boolean {
+  return aot_2_check_0(value);
+}
+function __aotValidate_WebhookKeySchema(value: unknown): boolean {
+  return aot_3_check_0(value);
+}
+function __aotValidate_WebhookLookupSchema(value: unknown): boolean {
+  return aot_4_check_0(value);
+}
+
 export type CompiledApplicationModule = Omit<CompiledModule, "name" | "createServices"> & (
   | { name: "webhook"; createServices: typeof createWebhookServices }
 );
@@ -358,7 +426,7 @@ export function createCompiledModules(): CompiledApplicationModule[] {
         path: "/webhooks",
         serviceKey: "webhookController",
         scope: "request",
-        routes: [{ method: "POST", path: "/update", handler: "update", body: WebhookInputSchema, headers: WebhookHeadersSchema, responses: { "200": WebhookReceiptSchema }, invoker: (ctrl: unknown, req: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown; headers?: Record<string, unknown>; cookie?: Record<string, unknown>; context?: unknown }) => { if (!isRecord(ctrl)) throw new TypeError("Route controller is not an object"); const handler = ctrl["update"]; if (!isFunction(handler)) throw new TypeError("Route handler update is not callable"); return handler.call(ctrl, req.body, req.headers?.["idempotency-key"]); }, executionMode: "pipeline", schemaKinds: {"body":"declared","headers":"declared","response":"declared"} }, { method: "GET", path: "/receipts/:key", handler: "receipt", params: WebhookKeySchema, responses: { "200": WebhookLookupSchema }, invoker: (ctrl: unknown, req: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown; headers?: Record<string, unknown>; cookie?: Record<string, unknown>; context?: unknown }) => { if (!isRecord(ctrl)) throw new TypeError("Route controller is not an object"); const handler = ctrl["receipt"]; if (!isFunction(handler)) throw new TypeError("Route handler receipt is not callable"); return handler.call(ctrl, (req.params?.["key"] !== undefined ? req.params?.["key"] : undefined)); }, executionMode: "pipeline", schemaKinds: {"params":"declared","response":"declared"} }],
+        routes: [{ method: "POST", path: "/update", handler: "update", body: WebhookInputSchema, headers: WebhookHeadersSchema, responses: { "200": WebhookReceiptSchema }, auth: "public", inputFields: ["body","headers"], invoker: (ctrl: unknown, req: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown; headers?: Record<string, unknown>; cookie?: Record<string, unknown>; context?: unknown }) => { if (!isRecord(ctrl)) throw new TypeError("Route controller is not an object"); const handler = ctrl["update"]; if (!isFunction(handler)) throw new TypeError("Route handler update is not callable"); return handler.call(ctrl, req.body, req.headers?.["idempotency-key"]); }, executionMode: "pipeline", schemaKinds: {"body":"declared","headers":"declared","response":"declared"}, validators: { body: __aotValidate_WebhookInputSchema, headers: __aotValidate_WebhookHeadersSchema, responses: { "200": __aotValidate_WebhookReceiptSchema } } }, { method: "GET", path: "/receipts/:key", handler: "receipt", params: WebhookKeySchema, responses: { "200": WebhookLookupSchema }, auth: "public", inputFields: ["params"], invoker: (ctrl: unknown, req: { params?: Record<string, unknown>; query?: Record<string, unknown>; body?: unknown; headers?: Record<string, unknown>; cookie?: Record<string, unknown>; context?: unknown }) => { if (!isRecord(ctrl)) throw new TypeError("Route controller is not an object"); const handler = ctrl["receipt"]; if (!isFunction(handler)) throw new TypeError("Route handler receipt is not callable"); return handler.call(ctrl, (req.params?.["key"] !== undefined ? req.params?.["key"] : undefined)); }, executionMode: "pipeline", schemaKinds: {"params":"declared","response":"declared"}, validators: { params: __aotValidate_WebhookKeySchema, responses: { "200": __aotValidate_WebhookLookupSchema } } }],
       }
     ],
       registerRoutes(register) {

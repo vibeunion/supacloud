@@ -193,6 +193,7 @@ export async function buildDeliveryProject(
               : host?.kind === "function" ? renderDeliveryFunctionEntry(generatedDirectory, host.path, target.function?.databaseSecret) : "");
         generated = {
           "application.ts": applicationCode,
+          ...(rendered!.validatorsCode === undefined ? {} : { "validators.ts": rendered!.validatorsCode }),
           ...(rendered!.clientCode === undefined ? {} : { "client.ts": rendered!.clientCode }),
           ...(rendered!.permissionsCode === undefined ? {} : { "permissions.ts": rendered!.permissionsCode }),
           ...(rendered!.permissionsManifestJson === undefined ? {} : { "permissions.manifest.json": rendered!.permissionsManifestJson }),
