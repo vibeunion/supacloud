@@ -1,3 +1,4 @@
+// @supacloud-test-isolate — spies on shared auth middleware and mutates cutover env flags.
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { Elysia } from "elysia";
 import { RELEASE_CONTRACT_SCHEMA } from "@supacloud/delivery/release-contract";

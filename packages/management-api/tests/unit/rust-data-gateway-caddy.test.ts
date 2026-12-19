@@ -1,3 +1,4 @@
+// @supacloud-test-isolate — overrides globalThis.fetch and shared gateway config flags.
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { DATA_PLANE_SNAPSHOT_SCHEMA } from "@supacloud/delivery/release-saga-contract";
 import { config } from "../../src/config";
@@ -162,9 +163,10 @@ describe("Rust data-gateway Caddy routing, reserved ports, and snapshot sync", (
             const storageProxy = proxyOf(storage);
             const storageResumableProxy = proxyOf(storageResumable);
 
+            expect(originalRustDataGatewayEnabled).toBe(true);
+            expect(config.dataGatewayEngine).toBe("rust");
             expect(functionsProxy["upstreams"]).toEqual([
                 { dial: config.rustDataGatewayInternal },
-                { dial: config.edgeRuntimeInternal },
             ]);
             expect(storageProxy["upstreams"]).toEqual([
                 { dial: config.rustDataGatewayInternal },
@@ -203,7 +205,6 @@ describe("Rust data-gateway Caddy routing, reserved ports, and snapshot sync", (
 
             expect(proxyOf(functions)["upstreams"]).toEqual([
                 { dial: config.rustDataGatewayInternal },
-                { dial: config.edgeRuntimeInternal },
             ]);
             expect(proxyOf(storage)["upstreams"]).toEqual([{ dial: "127.0.0.1:9125" }]);
             expect(requestHeadersOf(proxyOf(storage))["x-supacloud-project-ref"]).toBeUndefined();
@@ -290,5 +291,22 @@ describe("Rust data-gateway Caddy routing, reserved ports, and snapshot sync", (
         expect(result.status).toBe(200);
         expect(result.publish.ok).toBe(true);
         expect(result.reload?.ok).toBe(true);
+
+        const reconciled = await service.reconcileTenantsFromDatabase({
+            loadProjects: async () => [
+                {
+                    ref: "testref123",
+                    status: "active",
+                    config: { pgrst_port: 3109, background_routes: { orders: ["/async/*"] } },
+                    publishable_key: "sb_publishable_live_abc",
+                    secret_key_hash: "a".repeat(64),
+                },
+            ],
+        });
+        expect(reconciled.ok).toBe(true);
+        expect(reconciled.tenantCount).toBe(1);
+        const postrustReload = await service.reloadPostrustSchema("testref123");
+        expect(postrustReload.ok).toBe(true);
+        expect(calls.at(-1)?.url.endsWith("/v1/projects/testref123/postrust/reload")).toBe(true);
     });
 });

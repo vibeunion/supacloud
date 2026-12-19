@@ -688,19 +688,12 @@ describe("CaddyGatewayProvider", () => {
         expect(functions?.match?.[0]?.path).toEqual(["/functions/v1*"]);
         const functionsProxy = functions?.handle?.find((h: any) => h.handler === "reverse_proxy");
         expect(functionsProxy?.upstreams).toEqual([
-            { dial: "127.0.0.1:9090" },
-            { dial: config.edgeRuntimeInternal },
+            { dial: config.rustDataGatewayInternal },
         ]);
-        expect(functionsProxy?.load_balancing).toEqual({
-            selection_policy: { policy: "first" },
-            retries: 1,
-        });
-        expect(functionsProxy?.health_checks?.passive).toEqual({
-            fail_duration: "1s",
-            max_fails: 1,
-        });
+        expect(functionsProxy?.load_balancing).toBeUndefined();
+        expect(functionsProxy?.headers?.request?.set?.["x-supacloud-project-ref"]).toEqual(["testref123"]);
         expect(storageProxy?.upstreams).toEqual([
-            { dial: "127.0.0.1:9090" },
+            { dial: config.rustDataGatewayInternal },
             { dial: config.storageDataPlaneInternal },
         ]);
         expect(storageResumable?.handle?.find((handler: { handler?: string }) => handler.handler === "reverse_proxy")?.upstreams)

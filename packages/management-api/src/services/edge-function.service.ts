@@ -10,6 +10,7 @@ import path from "path";
 import fs from "fs/promises";
 import type { Dirent } from "node:fs";
 import { acquireSupaCloudUpgradeLock, type SupaCloudUpgradeLock } from "../upgrade-lock";
+import { rustOpsdService } from "./rust-opsd.service";
 import {
   parseProjectRelease, PROJECT_RELEASE_FILE, PROJECT_RELEASE_SLUG,
   type ProjectReleaseSnapshot, type ReleaseMember,
@@ -2929,6 +2930,7 @@ async function commitFunctionActivation(
       else throw error;
     }
   }
+  rustOpsdService.scheduleBackgroundReconcile();
   return {
     config: {
       ...activation.nextConfig,

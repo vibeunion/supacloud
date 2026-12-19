@@ -5527,10 +5527,91 @@ deploy_service_containers() {
         log_info "Native Rust Realtime gateway is active on port 4000"
     fi
 
-    # --- 3. Atomically merge management API container references ---
+    # --- 3. Deploy native Rust Autonomous Ops & Data-Plane services (single-track default) ---
+    if [[ "${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}" != "legacy-bun" ]]; then
+        if ! deploy_rust_ops_services; then
+            log_error "Rust Autonomous Ops / Data-Plane services failed to start. Set SUPACLOUD_DATA_GATEWAY_ENGINE=legacy-bun only for emergency rollback."
+            return 1
+        fi
+        log_info "Native Rust opsd (:9110), data-gateway (:9112), and worker-supervisor (:9114) are active"
+    fi
+
+    # --- 4. Atomically merge management API container references ---
     log_info "Container endpoints merged into $MANAGEMENT_ENV_FILE"
 
     log_info "Service containers deployed successfully!"
+}
+
+install_single_rust_ops_binary() {
+    local svc="$1"
+    local target="/usr/local/bin/${svc}"
+    local arch
+    case "$(uname -m)" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        *)
+            log_error "Unsupported architecture for ${svc}: $(uname -m)"
+            return 1
+            ;;
+    esac
+
+    supacloud_resolve_artifact_policy || return 1
+    if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
+        local release_candidate="${SCRIPT_DIR}/dist/${svc}-linux-${arch}"
+        if [[ ! -f "$release_candidate" ]] || ! supacloud_validate_binary "$release_candidate" "$(basename "$release_candidate")"; then
+            log_error "Release artifact policy requires a valid $(basename "$release_candidate")"
+            return 1
+        fi
+        install -m 0755 "$release_candidate" "$target"
+        log_info "Installed ${svc} binary from ${release_candidate}"
+        return 0
+    fi
+
+    local candidate=""
+    if [[ -f "${SCRIPT_DIR}/dist/${svc}-linux-${arch}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/${svc}-linux-${arch}"
+    elif [[ -f "${SCRIPT_DIR}/dist/${svc}" ]]; then
+        candidate="${SCRIPT_DIR}/dist/${svc}"
+    fi
+    if [[ -n "$candidate" ]]; then
+        install -m 0755 "$candidate" "$target"
+        log_info "Installed ${svc} binary from ${candidate}"
+        return 0
+    fi
+    if [[ -x "$target" ]]; then
+        log_info "${svc} already installed at ${target}"
+        return 0
+    fi
+    return 1
+}
+
+deploy_rust_ops_services() {
+    log_info "Deploying native Rust Autonomous Ops & Data-Plane services..."
+    local svc
+    for svc in supacloud-opsd supacloud-data-gateway supacloud-worker-supervisor; do
+        if ! install_single_rust_ops_binary "$svc"; then
+            log_error "Missing prebuilt ${svc} binary (compiled in GitHub Actions)"
+            return 1
+        fi
+        local unit_src="${SCRIPT_DIR}/infrastructure/systemd/${svc}.service"
+        if [[ -f "$unit_src" ]]; then
+            install -m 0644 "$unit_src" "/etc/systemd/system/${svc}.service"
+        fi
+    done
+
+    mkdir -p /var/lib/supacloud/functions /var/lib/supacloud/runtime
+    /usr/local/bin/supacloud-opsd cutover migrate \
+        --functions-root /var/lib/supacloud/functions \
+        --snapshot-dir /var/lib/supacloud/runtime || return 1
+
+    systemctl daemon-reload
+    systemctl enable --now supacloud-opsd supacloud-worker-supervisor supacloud-data-gateway || return 1
+    local scheme="http"
+    local loopback="127.0.0.1"
+    supacloud_wait_http_health "${scheme}://${loopback}:9110/health" || return 1
+    supacloud_wait_http_health "${scheme}://${loopback}:9114/health" || return 1
+    supacloud_wait_http_health "${scheme}://${loopback}:9112/health" || return 1
+    return 0
 }
 
 # ========== Repair Stale Projects ==========

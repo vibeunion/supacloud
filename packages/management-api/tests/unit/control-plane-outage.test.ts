@@ -174,12 +174,33 @@ afterAll(async () => {
 });
 
 test("authenticated data-plane routes survive a closed Management API listener", async () => {
+    const defaultCalls: Array<{ url: string; method: string; body: unknown }> = [];
+    const restoreDefaultFetch = captureFetch(defaultCalls);
+    try {
+        const defaultProvider = new CaddyGatewayProvider();
+        const defaultSetup = await defaultProvider.setupUpstream(PROJECT_REF, PGRST_PORT, GOTRUE_PORT);
+        expect(defaultSetup.success).toBe(true);
+        const defaultLoad = defaultCalls
+            .filter((call) => call.method === "POST" && String(call.url).endsWith("/load"))
+            .at(-1);
+        const defaultRoutes = ((defaultLoad?.body as { apps?: { http?: { servers?: { supacloud?: { routes?: Array<Record<string, unknown>> } } } } })
+            ?.apps?.http?.servers?.supacloud?.routes) || [];
+        const defaultFunctions = routeById(defaultRoutes, `route-project-${PROJECT_REF}-functions`);
+        const defaultStorage = routeById(defaultRoutes, `route-project-${PROJECT_REF}-storage`);
+        expect(dialPort(defaultFunctions, 0)).toBe(config.rustDataGatewayPort);
+        expect(dialPort(defaultStorage, 0)).toBe(config.rustDataGatewayPort);
+    } finally {
+        restoreDefaultFetch();
+    }
+
     const calls: Array<{ url: string; method: string; body: unknown }> = [];
     const restoreFetch = captureFetch(calls);
     let routes: Array<Record<string, unknown>>;
     try {
         const provider = new CaddyGatewayProvider();
-        const setup = await provider.setupUpstream(PROJECT_REF, PGRST_PORT, GOTRUE_PORT);
+        const setup = await provider.setupUpstream(PROJECT_REF, PGRST_PORT, GOTRUE_PORT, {
+            rust_data_gateway_enabled: false,
+        });
         expect(setup.success).toBe(true);
         const load = calls.filter((call) => call.method === "POST" && String(call.url).endsWith("/load")).at(-1);
         routes = ((load?.body as { apps?: { http?: { servers?: { supacloud?: { routes?: Array<Record<string, unknown>> } } } } })

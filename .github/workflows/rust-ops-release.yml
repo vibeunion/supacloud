@@ -1,8 +1,9 @@
-name: Rust Autonomous Ops & Data-Plane Release
+name: Rust Autonomous Ops & Data-Plane CI
 
-# Builds precompiled Linux amd64 & arm64 binaries for supacloud-opsd,
-# supacloud-data-gateway, and supacloud-worker-supervisor in GitHub Actions so
-# target servers never require a local Rust/Cargo toolchain during cutover.
+# Cross-compiles Linux amd64 & arm64 binaries for supacloud-opsd,
+# supacloud-data-gateway, and supacloud-worker-supervisor in GitHub Actions
+# and smoke-tests zero-Rust preflight. Official release publishing is unified
+# into release-please.yml (management-api-v*) and offline-bundle-release.yml.
 
 on:
   pull_request:
@@ -19,17 +20,9 @@ on:
       - "infrastructure/systemd/supacloud-worker-supervisor.service"
       - "scripts/build_supacloud_rust_ops.sh"
       - "scripts/cutover_rust_ops.sh"
+      - "install.sh"
       - ".github/workflows/rust-ops-release.yml"
-  push:
-    tags:
-      - "rust-ops-v*"
   workflow_dispatch:
-    inputs:
-      upload_release_tag:
-        description: "Optional GitHub Release tag (e.g. rust-ops-v0.1.0) to publish attested binaries"
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
@@ -122,45 +115,3 @@ jobs:
           name: supacloud-rust-ops-release
           path: release-assets/
           if-no-files-found: error
-
-  publish-rust-ops-release:
-    needs: build-rust-ops
-    if: >-
-      ${{ startsWith(github.ref, 'refs/tags/rust-ops-v')
-          || (github.event_name == 'workflow_dispatch' && inputs.upload_release_tag != '') }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: supacloud-rust-ops-release
-          path: release-assets
-
-      - name: Attest SLSA build provenance
-        id: attest
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: release-assets/*
-
-      - name: Stage offline attestation bundle
-        env:
-          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: install -m 0600 "$ATTESTATION_BUNDLE" release-assets/SUPACLOUD-RUST-OPS.attestation.jsonl
-
-      - name: Publish prebuilt binaries to GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_TAG: ${{ inputs.upload_release_tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          if gh release view "$TARGET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TARGET_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$TARGET_TAG" release-assets/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "SupaCloud Rust Ops & Data-Plane ($TARGET_TAG)" \
-              --notes "Prebuilt Linux amd64 & arm64 release binaries and systemd bundles for supacloud-opsd, supacloud-data-gateway, and supacloud-worker-supervisor."
-          fi

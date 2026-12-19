@@ -1,5 +1,6 @@
 import { getVerifiedRequestPrincipal } from "../middleware/auth";
 import type { MutationPrincipal } from "./project-mutation.service";
+import { rustOpsdService } from "./rust-opsd.service";
 import { FrontendReleaseActivationService } from "./frontend-release-activation";
 import { FrontendReleaseBlobStore } from "./frontend-release-blobs";
 import {
@@ -368,7 +369,9 @@ export class FrontendReleaseService {
   async activateRelease(input: ActivateFrontendReleaseInput): Promise<FrontendReleaseActivation> {
     return this.deploymentLock(input.projectRef, input.deploymentId, async () => {
       await this.storage.assertMutationSupported(input.projectRef, input.deploymentId);
-      return this.activation.activate(input);
+      const activated = await this.activation.activate(input);
+      rustOpsdService.scheduleBackgroundReconcile();
+      return activated;
     });
   }
 }

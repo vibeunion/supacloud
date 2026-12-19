@@ -67,6 +67,14 @@ export async function runGatewayHealthCheck(deps?: HealthCheckDeps): Promise<boo
                     error: error instanceof Error ? error.message : String(error),
                 });
             }
+            try {
+                const { rustOpsdService } = await import("../services/rust-opsd.service");
+                await rustOpsdService.reconcileTenantsFromDatabase();
+            } catch (error: unknown) {
+                logger.warn("[GatewayHealth] Rust data-gateway snapshot reconciliation failed (non-fatal)", {
+                    error: error instanceof Error ? error.message : String(error),
+                });
+            }
         })().finally(() => {
             if (realtimeReconcileInFlight === run) realtimeReconcileInFlight = null;
         });

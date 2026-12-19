@@ -58,6 +58,7 @@ import { runDatabaseRoleCheck } from "../services/database-role-check.service";
 import { readDatabaseRoleMatrix } from "../services/database-role-matrix.service";
 import { readRpcCatalog } from "../services/database-rpc-catalog.service";
 import { explainRlsAccess, explainRlsDatabaseError } from "../services/rls-explanation";
+import { rustOpsdService } from "../services/rust-opsd.service";
 
 export type MigrationBody =
   | { query: string; version?: number | string }
@@ -2174,6 +2175,7 @@ export const databaseRoutes = new Elysia({ prefix: "/v1/projects/:ref/database" 
                     set.status = 409;
                     return { message: "Migration already applied", code: "409", version, name, checksum: result.checksum, stripped_transaction_statements: result.strippedTransactionWrappers };
                 }
+                rustOpsdService.schedulePostrustReload(params.ref);
                 return { version, ...(isStructuredFormat ? { name } : {}), statements, checksum: result.checksum, stripped_transaction_statements: result.strippedTransactionWrappers };
             } catch (error: unknown) {
                 const failure = migrationRouteFailure(error);

@@ -824,6 +824,13 @@ activate_release_runtime() {
       log_error "systemctl is required to activate and health-check release services"
       return 1
     }
+    if [[ -x "$release_dir/bin/supacloud-opsd" ]]; then
+      local data_root="${SC_DATA_ROOT:-/var/lib/supacloud}"
+      mkdir -p "$data_root/functions" "$data_root/runtime" 2>/dev/null || true
+      "$release_dir/bin/supacloud-opsd" cutover migrate \
+        --functions-root "$data_root/functions" \
+        --snapshot-dir "$data_root/runtime" >/dev/null 2>&1 || true
+    fi
     systemctl daemon-reload || { log_error "systemctl daemon-reload failed"; return 1; }
     for unit in "${units[@]}"; do
       systemctl enable "$unit" >/dev/null 2>&1 || { log_error "Failed to enable $unit"; return 1; }

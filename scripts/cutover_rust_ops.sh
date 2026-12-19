@@ -194,9 +194,9 @@ set_env_flag() {
 }
 
 if [[ "$MODE" == "rollback" ]]; then
-    echo "=== [Rollback] Restoring pre-cutover service state ==="
+    echo "=== [Rollback] Restoring emergency legacy-bun fallback state ==="
     set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
-    set_env_flag "SUPACLOUD_RUST_DATA_GATEWAY_ENABLED" "false"
+    set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "legacy-bun"
     run_step systemctl stop supacloud-data-gateway.service supacloud-opsd.service supacloud-worker-supervisor.service || true
     run_step systemctl restart supacloud.service
     echo "=== [Rollback] Completed ==="
@@ -243,7 +243,7 @@ if [[ "$MODE" == "dry-run" ]]; then
 else
     curl -fsS -X POST "${DGW_ENDPOINT}/internal/snapshot/reload" >/dev/null
 fi
-set_env_flag "SUPACLOUD_RUST_DATA_GATEWAY_ENABLED" "true"
+set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "rust"
 
 echo "=== Step 6/6: Lift quiesce barrier & reconcile Caddy routes onto Rust data-gateway (:9112) ==="
 set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
