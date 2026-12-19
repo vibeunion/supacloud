@@ -116,16 +116,17 @@ Realtime 仍进入 Management API。本地契约、边界和唯一一次实测�
 
 ### 交付优化边界
 
-单机基线在受管 Caddy 网关启用安全的交付默认值。现有路由契约允许时使用协商的
-`zstd`/`gzip` 压缩；版本化前端资源使用 Caddy `cache-handler` 和 Badger 存储模块
-缓存。只有 `GET`/`HEAD` 可以进入该缓存，并通过 `Cache-Status` 暴露命中与未命中。
-HTML、发布指针、API/Auth、上传、带 Cookie 响应和其他私有流量保持不缓存。
+单机基线在受管 Caddy 网关启用安全的交付默认值，不再挂载网关层 HTTP 磁盘缓存插件。
+现有路由契约允许时使用协商的 `zstd`/`gzip` 压缩；静态前端资源直接由 Caddy
+`file_server`（配合 `br`/`zstd`/`gzip` 预压缩产物与操作系统 Page Cache）提供服务，
+并通过显式 `Cache-Control` 响应头控制客户端与上游 CDN 缓存策略。HTML（`no-cache`）、
+缺失静态资源 `404`（`no-cache`）、发布指针（`no-store`）、API/Auth、上传、带 Cookie
+响应和其他私有流量在网关层保持重验证或不缓存。
 
 项目可以在 Web Console 的“交付优化”设置中选择 `disabled`、`public_versioned` 或
-`public` 资源缓存。缓存位于单台主机的 Caddy 状态目录，不是多节点共享缓存。要支持
-分布式缓存，还需要单独的容量、失效和恢复证据；这些证据完成前不扩大单机基线的部署范围。
-SupaCloud 不依赖 Imagor，也不隐式执行请求时图片变换；存在预构建的 AVIF/WebP sidecar
-时才提供对应变体。
+`public` 浏览器 `Cache-Control` 策略。SupaCloud 不依赖 Imagor，也不对静态前端隐式
+执行请求时图片变换；存在预构建的 `.avif`/`.webp` sidecar 时按 `Vary: Accept` 与对应
+`Cache-Control` 策略提供变体。
 
 ### 基础设施
 

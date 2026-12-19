@@ -175,6 +175,29 @@ impl Session {
         }
     }
 
+    /// ABI v2 fast-path: decode a raw Phoenix v2 binary `userBroadcastPush` frame (`[0x03, ...]`)
+    /// directly from bytes without intermediate JSON command wrapping or mutating the sender's
+    /// negotiated wire serializer (`Vsn::V1` vs `Vsn::V2`).
+    pub fn handle_binary_broadcast_v2(
+        &mut self,
+        connection_id: &str,
+        raw_frame: &[u8],
+    ) -> Result<String, String> {
+        if connection_id.is_empty() {
+            return Err("binary frame requires connection_id".into());
+        }
+        let mut parsed = Frame::decode_user_broadcast_push(raw_frame).map_err(|e| e.to_string())?;
+        let sender_vsn = self
+            .connections
+            .get(connection_id)
+            .map(|c| c.vsn)
+            .unwrap_or(Vsn::V2);
+        parsed.vsn = sender_vsn;
+        let mut out = Outcome::default();
+        self.on_broadcast(connection_id, parsed, &mut out)?;
+        Ok(out.into_json().to_string())
+    }
+
     pub fn handle(&mut self, request: &str) -> Result<Outcome, String> {
         let value: Value =
             serde_json::from_str(request).map_err(|e| format!("invalid request JSON: {e}"))?;
@@ -623,7 +646,7 @@ impl Session {
             private,
         });
 
-        if ack {
+        if ack && frame.reference.is_some() {
             out.frames.push(OutgoingFrame {
                 connection_id: connection_id.to_string(),
                 frame: Frame::ok(vsn, frame.join_ref, frame.reference, topic, json!({}))

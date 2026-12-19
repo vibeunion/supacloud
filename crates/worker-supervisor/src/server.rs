@@ -1,3 +1,7 @@
+use crate::async_scheduler::{
+    ActiveTaskAbortRegistry, AsyncSchedulerMetrics, AsyncSchedulerRuntime,
+};
+use crate::crypto::constant_time_token_eq;
 use crate::pool::{SupervisorError, WorkerPoolSupervisor};
 use axum::{
     extract::{Path, RawQuery, State},
@@ -7,7 +11,7 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use supacloud_runtime_core::{health_payload, BoundaryManifest};
 use tower_http::trace::TraceLayer;
@@ -18,8 +22,10 @@ pub const WORKER_SUPERVISOR_ROUTES: &[&str] = &[
     "GET /manifest",
     "GET /internal/runtime-compat",
     "GET /internal/pool-metrics",
+    "GET /internal/scheduler-metrics",
     "POST /internal/preheat-batch",
     "POST /internal/retire-worker",
+    "POST /internal/tasks/:task_id/cancel",
     "POST /dispatch/:project_ref/:slug",
     "GET /dispatch/:project_ref/:slug",
     "POST /dispatch/:project_ref/:slug/*rest",
@@ -30,6 +36,11 @@ pub struct SupervisorHttpState {
     pub pool: Arc<WorkerPoolSupervisor>,
     pub bun_worker_url: String,
     pub http: reqwest::Client,
+    pub scheduler_metrics: Arc<AsyncSchedulerMetrics>,
+    pub task_aborts: Arc<ActiveTaskAbortRegistry>,
+    pub scheduler_runtime: Option<Arc<AsyncSchedulerRuntime>>,
+    pub log_pipeline_metrics: Option<Arc<crate::log_pipeline::LogPipelineMetrics>>,
+    pub internal_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,6 +61,11 @@ pub struct RetireWorkerRequest {
     pub worker_id: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct CancelTaskRequest {
+    pub attempt: Option<i32>,
+}
+
 pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -57,8 +73,10 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
         .route("/manifest", get(manifest))
         .route("/internal/runtime-compat", get(runtime_compat))
         .route("/internal/pool-metrics", get(pool_metrics))
+        .route("/internal/scheduler-metrics", get(scheduler_metrics))
         .route("/internal/preheat-batch", post(preheat_batch))
         .route("/internal/retire-worker", post(retire_worker))
+        .route("/internal/tasks/{task_id}/cancel", post(cancel_active_task))
         .route("/dispatch/{project_ref}/{slug}", any(dispatch_root))
         .route(
             "/dispatch/{project_ref}/{slug}/{*rest}",
@@ -68,14 +86,23 @@ pub fn build_supervisor_router(state: Arc<SupervisorHttpState>) -> Router {
         .with_state(state)
 }
 
-async fn health() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        Json(health_payload(
-            "supacloud-worker-supervisor/rust",
-            env!("CARGO_PKG_VERSION"),
-        )),
-    )
+async fn health(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoResponse {
+    let mut base = serde_json::to_value(health_payload(
+        "supacloud-worker-supervisor/rust",
+        env!("CARGO_PKG_VERSION"),
+    ))
+    .unwrap_or_else(|_| json!({ "status": "healthy" }));
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert(
+            "asyncSchedulerEnabled".to_owned(),
+            Value::Bool(state.scheduler_runtime.is_some()),
+        );
+        obj.insert(
+            "logPipelineEnabled".to_owned(),
+            Value::Bool(state.log_pipeline_metrics.is_some()),
+        );
+    }
+    (StatusCode::OK, Json(base))
 }
 
 async fn manifest() -> impl IntoResponse {
@@ -85,6 +112,10 @@ async fn manifest() -> impl IntoResponse {
         "pid-quarantine-fence".to_owned(),
         "tenant-fair-share-backpressure".to_owned(),
         "edge-runtime-compat-v1".to_owned(),
+        "async-background-edge-function-worker".to_owned(),
+        "timezone-cron-and-oneshot-scheduler".to_owned(),
+        "outbound-webhook-hmac-dispatcher".to_owned(),
+        "victorialogs-and-log-drain-pipeline".to_owned(),
     ]);
     m.routes
         .extend(WORKER_SUPERVISOR_ROUTES.iter().map(|r| (*r).to_owned()));
@@ -106,6 +137,73 @@ async fn runtime_compat(State(state): State<Arc<SupervisorHttpState>>) -> impl I
 
 async fn pool_metrics(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoResponse {
     (StatusCode::OK, Json(state.pool.metrics()))
+}
+
+async fn scheduler_metrics(State(state): State<Arc<SupervisorHttpState>>) -> impl IntoResponse {
+    {
+        let mut val =
+            serde_json::to_value(state.scheduler_metrics.snapshot()).unwrap_or_else(|_| json!({}));
+        if let (Some(obj), Some(lp)) = (val.as_object_mut(), state.log_pipeline_metrics.as_ref()) {
+            obj.insert("log_pipeline".to_owned(), lp.snapshot());
+        }
+        (StatusCode::OK, Json(val))
+    }
+}
+
+fn verify_internal_request(state: &SupervisorHttpState, headers: &HeaderMap) -> bool {
+    let Some(expected) = state.internal_token.as_deref().filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if let Some(raw) = headers
+        .get("x-supacloud-internal-auth")
+        .and_then(|v| v.to_str().ok())
+    {
+        let cand = raw.strip_prefix("Bearer ").unwrap_or(raw).trim();
+        if constant_time_token_eq(cand, expected) {
+            return true;
+        }
+    }
+    if let Some(raw) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+    {
+        if constant_time_token_eq(raw.trim(), expected) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn cancel_active_task(
+    State(state): State<Arc<SupervisorHttpState>>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    body: Option<Json<CancelTaskRequest>>,
+) -> Response {
+    if !verify_internal_request(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let expected_attempt = body.and_then(|Json(b)| b.attempt);
+    let aborted_local = state.task_aborts.abort(&task_id, expected_attempt);
+    let db_cancelled = if let Some(ref rt) = state.scheduler_runtime {
+        rt.cancel_task(&task_id).await.unwrap_or(false)
+    } else {
+        false
+    };
+    (
+        StatusCode::OK,
+        Json(json!({
+            "cancelled": aborted_local || db_cancelled,
+            "aborted_in_flight": aborted_local,
+            "persisted": db_cancelled,
+        })),
+    )
+        .into_response()
 }
 
 async fn preheat_batch(

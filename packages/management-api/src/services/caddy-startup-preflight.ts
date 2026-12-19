@@ -2,7 +2,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const CADDY_STARTUP_MARKER = "serving initial configuration";
-// The production gateway can contain several thousand routes and cache
+// The production gateway can contain several thousand routes and rate-limit
 // handlers. A fixed five-second deadline caused false failures while Caddy
 // was still starting successfully on a busy host.
 const CADDY_STARTUP_TIMEOUT_MS = 30_000;
@@ -33,36 +33,6 @@ function recordOf(candidateValue: unknown): Record<string, unknown> | undefined 
         : undefined;
 }
 
-/**
- * Caddy's Badger-backed cache opens an exclusive directory lock. Validation
- * and isolated startup checks must never point at the live gateway cache,
- * because the production Caddy process may be holding that lock.
- * Routes sharing a live cache must also share one isolated cache.
- */
-export function isolateCaddyCachePaths(candidateConfig: unknown, cacheRoot: string): Record<string, unknown> {
-    const isolatedConfig = structuredClone(candidateConfig) as Record<string, unknown>;
-    const isolatedPaths = new Map<string, string>();
-    const visit = (value: unknown): void => {
-        if (Array.isArray(value)) {
-            value.forEach((entry) => visit(entry));
-            return;
-        }
-        const record = recordOf(value);
-        if (!record) return;
-        for (const [childKey, childValue] of Object.entries(record)) {
-            if (childKey === "path" && typeof childValue === "string" && childValue.includes("http-cache")) {
-                const isolatedPath = isolatedPaths.get(childValue) ?? join(cacheRoot, String(isolatedPaths.size));
-                isolatedPaths.set(childValue, isolatedPath);
-                record[childKey] = isolatedPath;
-            } else {
-                visit(childValue);
-            }
-        }
-    };
-    visit(isolatedConfig);
-    return isolatedConfig;
-}
-
 function collectCaddyIds(caddyNode: unknown, location: string, seen: Map<string, string>): void {
     if (Array.isArray(caddyNode)) {
         caddyNode.forEach((entry, index) => collectCaddyIds(entry, `${location}/${index}`, seen));
@@ -85,7 +55,7 @@ export function assertUniqueCaddyIds(candidateConfig: unknown): void {
 }
 
 function isolatedStartupConfig(candidateConfig: unknown, storageRoot: string): Record<string, unknown> {
-    const isolatedConfig = isolateCaddyCachePaths(candidateConfig, join(storageRoot, "http-cache"));
+    const isolatedConfig = structuredClone(candidateConfig) as Record<string, unknown>;
     isolatedConfig["admin"] = { disabled: true };
     isolatedConfig["storage"] = { module: "file_system", root: storageRoot };
 

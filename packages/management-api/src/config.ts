@@ -103,6 +103,7 @@ export interface Config {
   scriptsPath: string;
   pigstyPath: string;
   tenantConfigDir: string;
+  pgredisEngine: "rust" | "legacy-bun";
   pgredisTenantConfigDir: string;
   pgredisTenantConfigOwner: string;
   pgredisRuntimeInternalUrl: string;
@@ -199,6 +200,8 @@ export interface Config {
   rustDataGatewayInternal: string;
   rustOpsdPort: number;
   rustWorkerSupervisorPort: number;
+  rustWorkerSupervisorInternal: string;
+  pgWakeProxyEngine: "rust" | "legacy-bun";
   storageDataPlanePort: number;
   storageDataPlaneInternal: string;
   edgeRuntimeMasterKey: string;
@@ -271,12 +274,27 @@ const rustDataGatewayPort = Number(getEnv("DATA_GATEWAY_PORT", "9112"));
 const rustDataGatewayInternal = getEnv("DATA_GATEWAY_INTERNAL", `127.0.0.1:${rustDataGatewayPort}`);
 const rustOpsdPort = Number(getEnv("OPSD_PORT", "9110"));
 const rustWorkerSupervisorPort = Number(getEnv("WORKER_SUPERVISOR_PORT", "9114"));
+const rustWorkerSupervisorInternal = getEnv(
+  "WORKER_SUPERVISOR_INTERNAL",
+  `127.0.0.1:${rustWorkerSupervisorPort}`,
+);
 const rawDataGatewayEngine = getEnv("SUPACLOUD_DATA_GATEWAY_ENGINE", "").trim().toLowerCase();
 const legacyDataGatewayRollback =
   rawDataGatewayEngine === "legacy-bun"
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "false"
   || getEnv("SUPACLOUD_RUST_DATA_GATEWAY_ENABLED") === "0";
 const dataGatewayEngine: "rust" | "legacy-bun" = legacyDataGatewayRollback ? "legacy-bun" : "rust";
+const rawPgredisEngine = getEnv("SUPACLOUD_PGREDIS_ENGINE", "").trim().toLowerCase();
+const pgredisEngine: "rust" | "legacy-bun" =
+  rawPgredisEngine === "legacy-bun" || legacyDataGatewayRollback ? "legacy-bun" : "rust";
+const jitDatabaseGatewayEngine: "rust" | "internal" =
+  getEnv("JIT_DATABASE_GATEWAY_ENGINE", "rust") === "internal" ? "internal" : "rust";
+const rawPgWakeProxyEngine = getEnv("SUPACLOUD_PG_WAKE_PROXY_ENGINE", "").trim().toLowerCase();
+const pgWakeProxyEngine: "rust" | "legacy-bun" =
+  rawPgWakeProxyEngine === "legacy-bun" || jitDatabaseGatewayEngine === "internal" ? "legacy-bun" : "rust";
+const defaultPgredisRuntimeInternalUrl = pgredisEngine === "rust"
+  ? `http://${rustDataGatewayInternal}`
+  : `http://127.0.0.1:${getEnv("PGREDIS_RUNTIME_PORT", "9010")}`;
 const dockerHostIp = getEnv("DOCKER_HOST_IP").trim()
   || getEnv("INTERNAL_IP").trim()
   || "127.0.0.1";
@@ -404,7 +422,7 @@ export const config: Config = {
   tenantConfigDir: getEnv("TENANT_CONFIG_DIR", "/etc/supabase/tenants"),
   pgredisTenantConfigDir: getEnv("PGREDIS_TENANT_CONFIG_DIR", "/etc/supabase/pgredis-tenants"),
   pgredisTenantConfigOwner: getEnv("PGREDIS_TENANT_CONFIG_OWNER", ""),
-  pgredisRuntimeInternalUrl: getEnv("PGREDIS_RUNTIME_INTERNAL_URL", "http://127.0.0.1:9010"),
+  pgredisRuntimeInternalUrl: getEnv("PGREDIS_RUNTIME_INTERNAL_URL", defaultPgredisRuntimeInternalUrl),
   pgredisRuntimeInternalToken: getEnv("PGREDIS_RUNTIME_INTERNAL_TOKEN", ""),
   pgredisRuntimeInternalTimeoutMs: Number(getEnv("PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS", "5000")),
   mqttEnabled: getEnv("MQTT_ENABLED", "false") === "true",
@@ -443,7 +461,7 @@ export const config: Config = {
   jitDatabaseGatewayBindHost: getEnv("JIT_DATABASE_GATEWAY_BIND_HOST", "::"),
   jitDatabaseGatewayPublicHost: getEnv("JIT_DATABASE_GATEWAY_PUBLIC_HOST", pgHost),
   jitDatabaseGatewayPortRange: getEnv("JIT_DATABASE_GATEWAY_PORT_RANGE", "6600-6699"),
-  jitDatabaseGatewayEngine: getEnv("JIT_DATABASE_GATEWAY_ENGINE", "rust") === "internal" ? "internal" : "rust",
+  jitDatabaseGatewayEngine,
   jitDatabaseGatewayControlUrl: getEnv("JIT_DATABASE_GATEWAY_CONTROL_URL", "http://127.0.0.1:9012"),
   jitDatabaseGatewayControlToken: getEnv("JIT_DATABASE_GATEWAY_CONTROL_TOKEN", ""),
   minDiskGb: Number(getEnv("MIN_DISK_GB", "10")),
@@ -504,12 +522,15 @@ export const config: Config = {
   edgeRuntimePort,
   edgeRuntimeInternal,
   edgeRuntimeBackgroundInternal: getEnv("EDGE_RUNTIME_BACKGROUND_INTERNAL", edgeRuntimeInternal),
+  pgredisEngine,
   dataGatewayEngine,
   rustDataGatewayEnabled: dataGatewayEngine === "rust",
   rustDataGatewayPort,
   rustDataGatewayInternal,
   rustOpsdPort,
   rustWorkerSupervisorPort,
+  rustWorkerSupervisorInternal,
+  pgWakeProxyEngine,
   storageDataPlanePort,
   storageDataPlaneInternal,
   edgeRuntimeMasterKey: getEnv(
@@ -588,6 +609,9 @@ function validateConfig() {
   }
   if (!Number.isInteger(config.rustDataGatewayPort) || config.rustDataGatewayPort <= 0 || config.rustDataGatewayPort > 65535) {
     throw new Error("Invalid DATA_GATEWAY_PORT configuration. Must be a TCP port.");
+  }
+  if (!Number.isInteger(config.rustWorkerSupervisorPort) || config.rustWorkerSupervisorPort <= 0 || config.rustWorkerSupervisorPort > 65535) {
+    throw new Error("Invalid WORKER_SUPERVISOR_PORT configuration. Must be a TCP port.");
   }
   if (!Number.isInteger(config.postrustDbPool) || config.postrustDbPool <= 0) {
     throw new Error("Invalid POSTRUST_DB_POOL configuration. Must be a positive integer.");

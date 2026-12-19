@@ -1,17 +1,19 @@
 [package]
 name = "supacloud-realtime-core"
 version = "0.1.0"
-edition = "2021"
-description = "Embeddable, transport-agnostic SupaCloud Realtime protocol core exposed over a C ABI"
-license = "Apache-2.0"
+edition.workspace = true
+license.workspace = true
+description = "Embeddable, transport-agnostic SupaCloud Realtime protocol & Yrs CRDT core exposed over rlib and C ABI"
 
 [lib]
 name = "supacloud_realtime_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
+yrs.workspace = true
+base64.workspace = true
 
 [features]
 default = []

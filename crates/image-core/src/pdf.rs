@@ -1,7 +1,12 @@
 use crate::{MAX_IMAGE_HEIGHT, MAX_IMAGE_PIXELS, MAX_IMAGE_WIDTH};
+use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_syntax::Pdf;
+use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use image::ImageEncoder;
+use pdfium_render::prelude::*;
 use serde::Serialize;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PdfError {
@@ -38,412 +43,259 @@ pub struct RenderedPdfPages {
     pub pages: Vec<RenderedPdfPage>,
 }
 
-#[cfg(unix)]
-mod imp {
-    use super::*;
-    use std::ffi::{c_char, c_int, c_ulong, c_void, CString};
-    use std::ptr;
+fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, PdfError> {
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|error| PdfError::EncodeFailed(error.to_string()))?;
+    Ok(png)
+}
 
-    type FpdfDocument = *mut c_void;
-    type FpdfPage = *mut c_void;
-    type FpdfBitmap = *mut c_void;
-
-    const FPDF_ERR_PASSWORD: c_ulong = 4;
-
-    struct PdfiumFns {
-        init_library: unsafe extern "C" fn(),
-        load_mem_document:
-            unsafe extern "C" fn(*const c_void, c_int, *const c_char) -> FpdfDocument,
-        get_last_error: Option<unsafe extern "C" fn() -> c_ulong>,
-        get_page_count: unsafe extern "C" fn(FpdfDocument) -> c_int,
-        load_page: unsafe extern "C" fn(FpdfDocument, c_int) -> FpdfPage,
-        get_page_width_f: unsafe extern "C" fn(FpdfPage) -> f32,
-        get_page_height_f: unsafe extern "C" fn(FpdfPage) -> f32,
-        bitmap_create_ex:
-            unsafe extern "C" fn(c_int, c_int, c_int, *mut c_void, c_int) -> FpdfBitmap,
-        bitmap_fill_rect: unsafe extern "C" fn(FpdfBitmap, c_int, c_int, c_int, c_int, u32),
-        render_page_bitmap:
-            unsafe extern "C" fn(FpdfBitmap, FpdfPage, c_int, c_int, c_int, c_int, c_int, c_int),
-        bitmap_destroy: unsafe extern "C" fn(FpdfBitmap),
-        close_page: unsafe extern "C" fn(FpdfPage),
-        close_document: unsafe extern "C" fn(FpdfDocument),
+fn resolve_explicit_pdfium_path(explicit_path: Option<&str>) -> Option<String> {
+    if let Some(p) = explicit_path.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(p.to_owned());
     }
+    std::env::var("IMGPROXY_PDFIUM_LIBRARY_PATH")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
 
-    // `PdfiumFns` only contains function pointers loaded from a process-global
-    // dynamic library handle and is accessed strictly behind a Mutex.
-    unsafe impl Send for PdfiumFns {}
-    unsafe impl Sync for PdfiumFns {}
-
-    static PDFIUM_LOCK: OnceLock<Mutex<Option<(&'static str, PdfiumFns)>>> = OnceLock::new();
-
-    unsafe fn resolve_sym<T>(handle: *mut c_void, name: &[u8]) -> Option<T> {
-        let ptr = libc::dlsym(handle, name.as_ptr().cast::<c_char>());
-        if ptr.is_null() {
-            return None;
-        }
-        Some(std::mem::transmute_copy(&ptr))
+/// Pure-Rust `hayro` rasterizer is always available with zero external C shared libraries;
+/// if an explicit `libpdfium` path is supplied, verifies that `pdfium-render` can bind it.
+pub fn is_pdfium_available(explicit_path: Option<&str>) -> bool {
+    if let Some(path) = resolve_explicit_pdfium_path(explicit_path) {
+        Pdfium::bind_to_library(path).is_ok()
+    } else {
+        true
     }
+}
 
-    fn candidate_paths(explicit: Option<&str>) -> Vec<String> {
-        let mut paths = Vec::new();
-        if let Some(path) = explicit.map(str::trim).filter(|p| !p.is_empty()) {
-            paths.push(path.to_string());
-            return paths;
-        }
-        if let Ok(env_path) = std::env::var("IMGPROXY_PDFIUM_LIBRARY_PATH") {
-            let trimmed = env_path.trim();
-            if !trimmed.is_empty() {
-                paths.push(trimmed.to_string());
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            paths.push("libpdfium.dylib".to_string());
-            paths.push("/opt/homebrew/lib/libpdfium.dylib".to_string());
-            paths.push("/usr/local/lib/libpdfium.dylib".to_string());
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            if let Ok(bundle_dir) = std::env::var("SUPACLOUD_MEDIA_TOOLS_DIR") {
-                let trimmed = bundle_dir.trim().trim_end_matches('/');
-                if !trimmed.is_empty() {
-                    paths.push(format!("{trimmed}/lib/libpdfium.so"));
-                }
-            }
-            paths.push("/opt/supacloud/media-tools/lib/libpdfium.so".to_string());
-            paths.push("libpdfium.so".to_string());
-            paths.push("/usr/lib/libpdfium.so".to_string());
-            paths.push("/usr/local/lib/libpdfium.so".to_string());
-        }
-        paths
+fn parse_hayro_pdf(input: &[u8]) -> Result<Pdf, PdfError> {
+    if input.is_empty() {
+        return Err(PdfError::InvalidInput("PDF input is empty".to_string()));
     }
-
-    fn try_load(path: &str) -> Option<PdfiumFns> {
-        let c_path = CString::new(path).ok()?;
-        unsafe {
-            let handle = libc::dlopen(c_path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
-            if handle.is_null() {
-                return None;
-            }
-            let fns = PdfiumFns {
-                init_library: resolve_sym(handle, b"FPDF_InitLibrary\0")?,
-                load_mem_document: resolve_sym(handle, b"FPDF_LoadMemDocument\0")?,
-                get_last_error: resolve_sym(handle, b"FPDF_GetLastError\0"),
-                get_page_count: resolve_sym(handle, b"FPDF_GetPageCount\0")?,
-                load_page: resolve_sym(handle, b"FPDF_LoadPage\0")?,
-                get_page_width_f: resolve_sym(handle, b"FPDF_GetPageWidthF\0")?,
-                get_page_height_f: resolve_sym(handle, b"FPDF_GetPageHeightF\0")?,
-                bitmap_create_ex: resolve_sym(handle, b"FPDFBitmap_CreateEx\0")?,
-                bitmap_fill_rect: resolve_sym(handle, b"FPDFBitmap_FillRect\0")?,
-                render_page_bitmap: resolve_sym(handle, b"FPDF_RenderPageBitmap\0")?,
-                bitmap_destroy: resolve_sym(handle, b"FPDFBitmap_Destroy\0")?,
-                close_page: resolve_sym(handle, b"FPDF_ClosePage\0")?,
-                close_document: resolve_sym(handle, b"FPDF_CloseDocument\0")?,
-            };
-            (fns.init_library)();
-            Some(fns)
+    if input.windows(8).any(|w| w == b"/Encrypt") {
+        // Hayro may reject encrypted PDFs at parse time; surface dedicated password error if parse fails.
+        match Pdf::new(Arc::new(input.to_vec())) {
+            Ok(pdf) => return Ok(pdf),
+            Err(_) => return Err(PdfError::PasswordRequired),
         }
     }
+    Pdf::new(Arc::new(input.to_vec()))
+        .map_err(|err| PdfError::InvalidInput(format!("failed to parse PDF document: {err:?}")))
+}
 
-    fn with_pdfium<T>(
-        explicit_path: Option<&str>,
-        op: impl FnOnce(&PdfiumFns) -> Result<T, PdfError>,
-    ) -> Result<T, PdfError> {
-        let lock = PDFIUM_LOCK.get_or_init(|| Mutex::new(None));
-        let mut guard = lock.lock().map_err(|_| PdfError::RenderFailed)?;
-
-        if let Some(explicit) = explicit_path.map(str::trim).filter(|p| !p.is_empty()) {
-            let already = guard
-                .as_ref()
-                .is_some_and(|(loaded, _)| *loaded == explicit);
-            if !already {
-                let fns = try_load(explicit).ok_or(PdfError::LibraryNotFound)?;
-                let leaked: &'static str = Box::leak(explicit.to_string().into_boxed_str());
-                *guard = Some((leaked, fns));
-            }
-        } else if guard.is_none() {
-            for candidate in candidate_paths(None) {
-                if let Some(fns) = try_load(&candidate) {
-                    let leaked: &'static str = Box::leak(candidate.into_boxed_str());
-                    *guard = Some((leaked, fns));
-                    break;
-                }
-            }
-        }
-
-        let (_, fns) = guard.as_ref().ok_or(PdfError::LibraryNotFound)?;
-        op(fns)
+pub fn inspect_pdf(input: &[u8], explicit_path: Option<&str>) -> Result<PdfMetadata, PdfError> {
+    if input.is_empty() {
+        return Err(PdfError::InvalidInput("PDF input is empty".to_string()));
     }
-
-    pub fn is_pdfium_available(explicit_path: Option<&str>) -> bool {
-        with_pdfium(explicit_path, |_| Ok(())).is_ok()
-    }
-
-    unsafe fn load_pdfium_document(
-        fns: &PdfiumFns,
-        input: &[u8],
-        len: c_int,
-    ) -> Result<FpdfDocument, PdfError> {
-        let doc = (fns.load_mem_document)(input.as_ptr().cast::<c_void>(), len, ptr::null());
-        if doc.is_null() {
-            if let Some(get_err) = fns.get_last_error {
-                if get_err() == FPDF_ERR_PASSWORD {
-                    return Err(PdfError::PasswordRequired);
-                }
+    if let Some(lib_path) = resolve_explicit_pdfium_path(explicit_path) {
+        let bindings = Pdfium::bind_to_library(lib_path).map_err(|_| PdfError::LibraryNotFound)?;
+        let pdfium = Pdfium::new(bindings);
+        let doc = pdfium.load_pdf_from_byte_slice(input, None).map_err(|e| {
+            if e.to_string().to_ascii_lowercase().contains("password") {
+                PdfError::PasswordRequired
+            } else {
+                PdfError::InvalidInput(format!("failed to parse PDF document: {e}"))
             }
+        })?;
+        let count = doc.pages().len() as u32;
+        if count == 0 {
             return Err(PdfError::InvalidInput(
-                "failed to parse PDF document".to_string(),
+                "PDF document contains no pages".to_string(),
             ));
         }
-        Ok(doc)
+        return Ok(PdfMetadata { pages: count });
     }
 
-    pub fn inspect_pdf(input: &[u8], explicit_path: Option<&str>) -> Result<PdfMetadata, PdfError> {
-        if input.is_empty() {
-            return Err(PdfError::InvalidInput("PDF input is empty".to_string()));
+    let pdf = parse_hayro_pdf(input)?;
+    let count = pdf.pages().len() as u32;
+    if count == 0 {
+        return Err(PdfError::InvalidInput(
+            "PDF document contains no pages".to_string(),
+        ));
+    }
+    Ok(PdfMetadata { pages: count })
+}
+
+fn render_hayro_pages(
+    input: &[u8],
+    pages_1based: &[u32],
+    safe_dpi: u32,
+) -> Result<RenderedPdfPages, PdfError> {
+    let pdf = parse_hayro_pdf(input)?;
+    let all_pages = pdf.pages();
+    let total_pages = all_pages.len() as u32;
+    if total_pages == 0 {
+        return Err(PdfError::InvalidInput(
+            "PDF document contains no pages".to_string(),
+        ));
+    }
+    for &p in pages_1based {
+        if p == 0 || p > total_pages {
+            return Err(PdfError::InvalidPage(p));
         }
-        let len = c_int::try_from(input.len())
-            .map_err(|_| PdfError::InvalidInput("PDF payload exceeds c_int limit".to_string()))?;
-        with_pdfium(explicit_path, |fns| unsafe {
-            let doc = load_pdfium_document(fns, input, len)?;
-            let count = (fns.get_page_count)(doc);
-            (fns.close_document)(doc);
-            if count < 1 {
-                return Err(PdfError::InvalidInput(
-                    "PDF document contains no pages".to_string(),
-                ));
-            }
-            Ok(PdfMetadata {
-                pages: count as u32,
-            })
-        })
     }
 
-    unsafe fn render_loaded_page_rgba(
-        fns: &PdfiumFns,
-        doc: FpdfDocument,
-        page_1based: u32,
-        page_count: c_int,
-        safe_dpi: u32,
-    ) -> Result<(u32, u32, Vec<u8>), PdfError> {
-        let page_idx = (page_1based - 1) as c_int;
-        if page_count < 1 || page_idx >= page_count {
-            return Err(PdfError::InvalidPage(page_1based));
-        }
-        let page = (fns.load_page)(doc, page_idx);
-        if page.is_null() {
+    let cache = RenderCache::new();
+    let interp = InterpreterSettings::default();
+    let render_settings = RenderSettings::default();
+    let scale = ((safe_dpi as f32) / 72.0).max(0.05);
+
+    let mut out_pages = Vec::with_capacity(pages_1based.len());
+    for &page_num in pages_1based {
+        let page = all_pages
+            .get((page_num - 1) as usize)
+            .ok_or(PdfError::InvalidPage(page_num))?;
+        let (pw, ph) = page.render_dimensions();
+        if pw <= 0.0 || ph <= 0.0 {
             return Err(PdfError::RenderFailed);
         }
+        let est_w = (pw * scale).round().max(1.0) as u32;
+        let est_h = (ph * scale).round().max(1.0) as u32;
+        validate_render_dimensions(est_w, est_h)?;
 
-        let width_pts = (fns.get_page_width_f)(page).max(1.0);
-        let height_pts = (fns.get_page_height_f)(page).max(1.0);
-        let width = ((width_pts as f64 / 72.0) * safe_dpi as f64)
-            .round()
-            .max(1.0) as u32;
-        let height = ((height_pts as f64 / 72.0) * safe_dpi as f64)
-            .round()
-            .max(1.0) as u32;
-        if let Err(err) = validate_render_dimensions(width, height) {
-            (fns.close_page)(page);
-            return Err(err);
-        }
-
-        let stride = (width as usize) * 4;
-        let mut buffer = vec![0u8; stride * (height as usize)];
-        const FPDF_BITMAP_BGRA: c_int = 4;
-        const FPDF_ANNOT: c_int = 0x01;
-        let bitmap = (fns.bitmap_create_ex)(
-            width as c_int,
-            height as c_int,
-            FPDF_BITMAP_BGRA,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            stride as c_int,
-        );
-        if bitmap.is_null() {
-            (fns.close_page)(page);
-            return Err(PdfError::RenderFailed);
-        }
-        (fns.bitmap_fill_rect)(bitmap, 0, 0, width as c_int, height as c_int, 0xFFFF_FFFF);
-        (fns.render_page_bitmap)(
-            bitmap,
+        let pixmap = render(
             page,
-            0,
-            0,
-            width as c_int,
-            height as c_int,
-            0,
-            FPDF_ANNOT,
+            &cache,
+            &interp,
+            &render_settings,
+            &PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: WHITE,
+            },
         );
-        (fns.bitmap_destroy)(bitmap);
-        (fns.close_page)(page);
-
-        bgra_to_rgba_in_place(&mut buffer);
-        Ok((width, height, buffer))
+        let width = u32::from(pixmap.width());
+        let height = u32::from(pixmap.height());
+        if width == 0 || height == 0 {
+            return Err(PdfError::RenderFailed);
+        }
+        validate_render_dimensions(width, height)?;
+        let png = encode_rgba_png(pixmap.data_as_u8_slice(), width, height)?;
+        out_pages.push(RenderedPdfPage {
+            page: page_num,
+            png,
+        });
     }
 
-    fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, PdfError> {
-        let mut png = Vec::new();
-        image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-            .map_err(|error| PdfError::EncodeFailed(error.to_string()))?;
-        Ok(png)
-    }
-
-    pub fn render_pdf_page_with_count(
-        input: &[u8],
-        page_1based: u32,
-        dpi: u32,
-        explicit_path: Option<&str>,
-    ) -> Result<(Vec<u8>, u32), PdfError> {
-        if input.is_empty() {
-            return Err(PdfError::InvalidInput("PDF input is empty".to_string()));
-        }
-        if page_1based < 1 {
-            return Err(PdfError::InvalidPage(page_1based));
-        }
-        let safe_dpi = dpi.clamp(36, 600);
-        let len = c_int::try_from(input.len())
-            .map_err(|_| PdfError::InvalidInput("PDF payload exceeds c_int limit".to_string()))?;
-
-        let (total_pages, width, height, mut rgba) = with_pdfium(explicit_path, |fns| unsafe {
-            let doc = load_pdfium_document(fns, input, len)?;
-            let page_count = (fns.get_page_count)(doc);
-            if page_count < 1 {
-                (fns.close_document)(doc);
-                return Err(PdfError::InvalidInput(
-                    "PDF document contains no pages".to_string(),
-                ));
-            }
-            let rendered = render_loaded_page_rgba(fns, doc, page_1based, page_count, safe_dpi);
-            (fns.close_document)(doc);
-            let (width, height, buffer) = rendered?;
-            Ok((page_count as u32, width, height, buffer))
-        })?;
-
-        let png = encode_rgba_png(&rgba, width, height)?;
-        rgba.clear();
-        Ok((png, total_pages))
-    }
-
-    pub fn render_pdf_page_png(
-        input: &[u8],
-        page_1based: u32,
-        dpi: u32,
-        explicit_path: Option<&str>,
-    ) -> Result<Vec<u8>, PdfError> {
-        render_pdf_page_with_count(input, page_1based, dpi, explicit_path).map(|(png, _)| png)
-    }
-
-    pub fn render_pdf_pages_png(
-        input: &[u8],
-        pages_1based: &[u32],
-        dpi: u32,
-        explicit_path: Option<&str>,
-    ) -> Result<RenderedPdfPages, PdfError> {
-        if input.is_empty() {
-            return Err(PdfError::InvalidInput("PDF input is empty".to_string()));
-        }
-        if pages_1based.is_empty() {
-            return Err(PdfError::InvalidInput(
-                "PDF pages list must not be empty".to_string(),
-            ));
-        }
-        for &page in pages_1based {
-            if page < 1 {
-                return Err(PdfError::InvalidPage(page));
-            }
-        }
-        let safe_dpi = dpi.clamp(36, 600);
-        let len = c_int::try_from(input.len())
-            .map_err(|_| PdfError::InvalidInput("PDF payload exceeds c_int limit".to_string()))?;
-
-        let (total_pages, rendered_buffers) = with_pdfium(explicit_path, |fns| unsafe {
-            let doc = load_pdfium_document(fns, input, len)?;
-            let page_count = (fns.get_page_count)(doc);
-            if page_count < 1 {
-                (fns.close_document)(doc);
-                return Err(PdfError::InvalidInput(
-                    "PDF document contains no pages".to_string(),
-                ));
-            }
-            for &page_1based in pages_1based {
-                if page_1based > page_count as u32 {
-                    (fns.close_document)(doc);
-                    return Err(PdfError::InvalidPage(page_1based));
-                }
-            }
-            let mut buffers = Vec::with_capacity(pages_1based.len());
-            for &page_1based in pages_1based {
-                match render_loaded_page_rgba(fns, doc, page_1based, page_count, safe_dpi) {
-                    Ok((width, height, rgba)) => buffers.push((page_1based, width, height, rgba)),
-                    Err(err) => {
-                        (fns.close_document)(doc);
-                        return Err(err);
-                    }
-                }
-            }
-            (fns.close_document)(doc);
-            Ok((page_count as u32, buffers))
-        })?;
-
-        let mut pages = Vec::with_capacity(rendered_buffers.len());
-        for (page, width, height, mut rgba) in rendered_buffers {
-            let png = encode_rgba_png(&rgba, width, height)?;
-            rgba.clear();
-            pages.push(RenderedPdfPage { page, png });
-        }
-
-        Ok(RenderedPdfPages { total_pages, pages })
-    }
+    Ok(RenderedPdfPages {
+        total_pages,
+        pages: out_pages,
+    })
 }
 
-#[cfg(not(unix))]
-mod imp {
-    use super::*;
-
-    pub fn is_pdfium_available(_explicit_path: Option<&str>) -> bool {
-        false
+fn render_pdfium_pages(
+    input: &[u8],
+    pages_1based: &[u32],
+    safe_dpi: u32,
+    lib_path: &str,
+) -> Result<RenderedPdfPages, PdfError> {
+    let bindings = Pdfium::bind_to_library(lib_path).map_err(|_| PdfError::LibraryNotFound)?;
+    let pdfium = Pdfium::new(bindings);
+    let doc = pdfium.load_pdf_from_byte_slice(input, None).map_err(|e| {
+        if e.to_string().to_ascii_lowercase().contains("password") {
+            PdfError::PasswordRequired
+        } else {
+            PdfError::InvalidInput(format!("failed to parse PDF document: {e}"))
+        }
+    })?;
+    let total_pages = doc.pages().len() as u32;
+    if total_pages == 0 {
+        return Err(PdfError::InvalidInput(
+            "PDF document contains no pages".to_string(),
+        ));
+    }
+    for &p in pages_1based {
+        if p == 0 || p > total_pages {
+            return Err(PdfError::InvalidPage(p));
+        }
     }
 
-    pub fn inspect_pdf(
-        _input: &[u8],
-        _explicit_path: Option<&str>,
-    ) -> Result<PdfMetadata, PdfError> {
-        Err(PdfError::LibraryNotFound)
+    let mut out_pages = Vec::with_capacity(pages_1based.len());
+    for &page_num in pages_1based {
+        let idx = u16::try_from(page_num - 1).map_err(|_| PdfError::InvalidPage(page_num))?;
+        let page = doc
+            .pages()
+            .get(idx.into())
+            .map_err(|_| PdfError::InvalidPage(page_num))?;
+        let width = ((page.width().value as f64 / 72.0) * safe_dpi as f64)
+            .round()
+            .max(1.0) as u32;
+        let height = ((page.height().value as f64 / 72.0) * safe_dpi as f64)
+            .round()
+            .max(1.0) as u32;
+        validate_render_dimensions(width, height)?;
+
+        let cfg = PdfRenderConfig::new()
+            .set_target_width(width as i32)
+            .set_target_height(height as i32);
+        let bitmap = page
+            .render_with_config(&cfg)
+            .map_err(|_| PdfError::RenderFailed)?;
+        let rgba = bitmap
+            .as_image()
+            .map_err(|_| PdfError::RenderFailed)?
+            .to_rgba8();
+        let png = encode_rgba_png(rgba.as_raw(), rgba.width(), rgba.height())?;
+        out_pages.push(RenderedPdfPage {
+            page: page_num,
+            png,
+        });
     }
 
-    pub fn render_pdf_page_with_count(
-        _input: &[u8],
-        _page_1based: u32,
-        _dpi: u32,
-        _explicit_path: Option<&str>,
-    ) -> Result<(Vec<u8>, u32), PdfError> {
-        Err(PdfError::LibraryNotFound)
-    }
-
-    pub fn render_pdf_page_png(
-        _input: &[u8],
-        _page_1based: u32,
-        _dpi: u32,
-        _explicit_path: Option<&str>,
-    ) -> Result<Vec<u8>, PdfError> {
-        Err(PdfError::LibraryNotFound)
-    }
-
-    pub fn render_pdf_pages_png(
-        _input: &[u8],
-        _pages_1based: &[u32],
-        _dpi: u32,
-        _explicit_path: Option<&str>,
-    ) -> Result<RenderedPdfPages, PdfError> {
-        Err(PdfError::LibraryNotFound)
-    }
+    Ok(RenderedPdfPages {
+        total_pages,
+        pages: out_pages,
+    })
 }
 
-pub use imp::{
-    inspect_pdf, is_pdfium_available, render_pdf_page_png, render_pdf_page_with_count,
-    render_pdf_pages_png,
-};
+pub fn render_pdf_pages_png(
+    input: &[u8],
+    pages_1based: &[u32],
+    dpi: u32,
+    explicit_path: Option<&str>,
+) -> Result<RenderedPdfPages, PdfError> {
+    if input.is_empty() {
+        return Err(PdfError::InvalidInput("PDF input is empty".to_string()));
+    }
+    if pages_1based.is_empty() {
+        return Err(PdfError::InvalidInput(
+            "PDF pages list must not be empty".to_string(),
+        ));
+    }
+    for &page in pages_1based {
+        if page < 1 {
+            return Err(PdfError::InvalidPage(page));
+        }
+    }
+    let safe_dpi = dpi.clamp(36, 600);
+    if let Some(lib_path) = resolve_explicit_pdfium_path(explicit_path) {
+        return render_pdfium_pages(input, pages_1based, safe_dpi, &lib_path);
+    }
+    render_hayro_pages(input, pages_1based, safe_dpi)
+}
+
+pub fn render_pdf_page_with_count(
+    input: &[u8],
+    page_1based: u32,
+    dpi: u32,
+    explicit_path: Option<&str>,
+) -> Result<(Vec<u8>, u32), PdfError> {
+    let mut res = render_pdf_pages_png(input, &[page_1based], dpi, explicit_path)?;
+    let first = res.pages.pop().ok_or(PdfError::RenderFailed)?;
+    Ok((first.png, res.total_pages))
+}
+
+pub fn render_pdf_page_png(
+    input: &[u8],
+    page_1based: u32,
+    dpi: u32,
+    explicit_path: Option<&str>,
+) -> Result<Vec<u8>, PdfError> {
+    render_pdf_page_with_count(input, page_1based, dpi, explicit_path).map(|(png, _)| png)
+}
 
 pub(crate) fn validate_render_dimensions(width: u32, height: u32) -> Result<(), PdfError> {
     if width > MAX_IMAGE_WIDTH
@@ -455,6 +307,7 @@ pub(crate) fn validate_render_dimensions(width: u32, height: u32) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn bgra_to_rgba_in_place(buffer: &mut [u8]) {
     for px in buffer.chunks_exact_mut(4) {
         px.swap(0, 2);
@@ -497,5 +350,31 @@ mod tests {
 
         let zero_page = render_pdf_pages_png(b"%PDF-1.4\n", &[1, 0], 120, None).unwrap_err();
         assert!(matches!(zero_page, PdfError::InvalidPage(0)));
+    }
+
+    #[test]
+    fn pure_rust_hayro_renders_minimal_pdf_without_external_shared_library() {
+        let minimal_pdf = b"%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Contents 4 0 R >> endobj\n\
+4 0 obj << /Length 26 >> stream\n0.9 0.1 0.1 rg 0 0 72 72 re f\nendstream endobj\n\
+xref\n0 5\n\
+0000000000 65535 f \n\
+0000000009 00000 n \n\
+0000000058 00000 n \n\
+0000000115 00000 n \n\
+0000000196 00000 n \n\
+trailer << /Size 5 /Root 1 0 R >>\n\
+startxref\n271\n%%EOF\n";
+
+        assert!(is_pdfium_available(None));
+        let meta = inspect_pdf(minimal_pdf, None).expect("hayro inspect_pdf");
+        assert_eq!(meta.pages, 1);
+
+        let (png, count) = render_pdf_page_with_count(minimal_pdf, 1, 72, None)
+            .expect("hayro render_pdf_page_with_count");
+        assert_eq!(count, 1);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

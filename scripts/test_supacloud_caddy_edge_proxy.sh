@@ -54,7 +54,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$functions_dir/$PROJECT_REF" "$tenants_dir" "$static_dir"
-printf 'supacloud-static-cache-smoke\n' >"$static_dir/app.js"
+printf 'supacloud-static-delivery-smoke\n' >"$static_dir/app.js"
 cancel_started_path="$(cd "$functions_dir/$PROJECT_REF" && pwd -P)/slow-request-started"
 cat >"$tenants_dir/$PROJECT_REF.env" <<EOF
 CANCEL_STARTED_PATH=$cancel_started_path
@@ -98,25 +98,18 @@ cat >"$work_dir/caddy.json" <<EOF
             "match": [{ "host": ["static.edge.test"], "path": ["/*"] }],
             "handle": [
               {
-                "handler": "cache",
-                "Configuration": {
-                  "DefaultCache": {
-                    "allowed_http_verbs": ["GET", "HEAD"],
-                    "cache_name": "supacloud-static",
-                    "default_cache_control": "public, max-age=31536000, immutable",
-                    "ttl": "31536000s",
-                    "stale": "3600s",
-                    "badger": {
-                      "found": true,
-                      "path": "$work_dir/http-cache"
-                    },
-                    "key": {
-                      "headers": ["Accept", "Accept-Encoding"]
-                    }
+                "handler": "headers",
+                "response": {
+                  "set": {
+                    "Cache-Control": ["public, max-age=31536000, immutable"]
                   }
                 }
               },
-              { "handler": "file_server", "root": "$static_dir" }
+              {
+                "handler": "file_server",
+                "root": "$static_dir",
+                "precompressed": { "br": {}, "zstd": {}, "gzip": {} }
+              }
             ],
             "terminal": true
           }, {
@@ -224,11 +217,11 @@ curl -fsS --max-time 5 -D "$work_dir/static-first.headers" -o "$work_dir/static-
   -H "Host: static.edge.test" "http://127.0.0.1:$CADDY_PORT/app.js"
 curl -fsS --max-time 5 -D "$work_dir/static-second.headers" -o "$work_dir/static-second.body" \
   -H "Host: static.edge.test" "http://127.0.0.1:$CADDY_PORT/app.js"
-if ! grep -qi '^Cache-Status: .*fwd=uri-miss' "$work_dir/static-first.headers" \
-  || ! grep -qi '^Cache-Status: .*hit' "$work_dir/static-second.headers" \
+if grep -qi '^Cache-Status:' "$work_dir/static-first.headers" \
+  || ! grep -qi '^Cache-Control: public, max-age=31536000, immutable' "$work_dir/static-first.headers" \
   || ! grep -qi '^Cache-Control: public, max-age=31536000, immutable' "$work_dir/static-second.headers" \
   || ! cmp -s "$work_dir/static-first.body" "$work_dir/static-second.body"; then
-  echo "Caddy Badger static cache did not produce the expected MISS/HIT contract" >&2
+  echo "Caddy static file_server did not produce the expected immutable Cache-Control contract" >&2
   cat "$work_dir/static-first.headers" >&2
   cat "$work_dir/static-second.headers" >&2
   cat "$caddy_log" >&2
@@ -319,4 +312,4 @@ if [[ "$probe_failed" == true ]]; then
   exit 1
 fi
 
-echo "Caddy Badger static cache, rate limiting, disconnect cancellation, and 12 concurrent Edge Runtime round-trips passed"
+echo "Caddy static file delivery, rate limiting, disconnect cancellation, and 12 concurrent Edge Runtime round-trips passed"

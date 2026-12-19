@@ -1,21 +1,18 @@
 /**
  * `bun:ffi` binding for the embeddable SupaCloud Realtime core.
  *
- * The core is a small `cdylib` that owns only the Phoenix protocol state
- * machine: frame codec, `postgres_changes` matching, presence bookkeeping and
- * channel/broadcast transitions. It never opens a socket or a database, so the
- * Bun host keeps PGlite and RLS authority while sharing the exact same contract
- * as the standalone Rust gateway.
- *
- * The ABI is JSON-in / JSON-out over opaque handles:
- *
- * ```ts
- * const core = loadRealtimeCore(path)
- * core.call({ op: 'frame', connection_id: 'c1', frame: ['1','1','phoenix','heartbeat',{}] })
- * core.close()
- * ```
+ * The core is a small `cdylib` that owns the Phoenix protocol state machine
+ * (frame codec, `postgres_changes` matching, presence bookkeeping and
+ * channel/broadcast transitions) plus ABI v2 binary fast paths:
+ * - `sc_realtime_core_handle_binary_v2`: direct Phoenix v2 binary `userBroadcastPush`
+ *   (`[0x03, ...]`) ingestion without caller-side JSON stringification.
+ * - `sc_realtime_core_yrs_merge_v2`: zero-JSON, zero-Base64 conflict-free Yjs v1
+ *   CRDT update merging and compaction powered by `yrs`.
  */
 import { dlopen, FFIType, ptr, toArrayBuffer, type Pointer } from 'bun:ffi'
+
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
 
 /** A frame the host must serialize and send to one client socket. */
 export interface CoreFrame {
@@ -39,6 +36,27 @@ export function corePayloadRef(id: string): Record<string, string> {
   return { [CORE_PAYLOAD_REF_KEY]: id }
 }
 
+/**
+ * Pack multiple raw Yjs v1 binary updates into the length-prefixed ABI v2 stream
+ * (`[u32_le_len][yjs_v1_update_bytes]...`) consumed by `sc_realtime_core_yrs_merge_v2`.
+ */
+export function packYrsUpdates(updates: readonly Uint8Array[]): Uint8Array {
+  let totalBytes = 0
+  for (const update of updates) {
+    totalBytes += 4 + update.byteLength
+  }
+  const packed = new Uint8Array(totalBytes)
+  const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
+  let offset = 0
+  for (const update of updates) {
+    view.setUint32(offset, update.byteLength, true)
+    offset += 4
+    packed.set(update, offset)
+    offset += update.byteLength
+  }
+  return packed
+}
+
 /** Work the Bun host must perform because it owns the database. */
 export type CoreEffect =
   | {
@@ -56,7 +74,7 @@ export type CoreEffect =
       private: boolean
     }
 
-/** Response envelope returned by `sc_realtime_core_handle`. */
+/** Response envelope returned by `sc_realtime_core_handle` and `sc_realtime_core_handle_binary_v2`. */
 export interface CoreResponse {
   frames: CoreFrame[]
   effects: CoreEffect[]
@@ -98,8 +116,25 @@ export type CoreRequest =
 export interface RealtimeCore {
   /** ABI version reported by the loaded library. */
   readonly abiVersion: number
-  /** Execute one command and decode the JSON response. */
+  /** Whether the loaded library exports the Binary FFI v2 fast-path symbols. */
+  readonly supportsBinaryV2: boolean
+  /** Execute one JSON command and decode the JSON response. */
   call(request: CoreRequest): CoreResponse
+  /**
+   * Execute a raw Phoenix v2 binary `userBroadcastPush` frame (`[0x03, ...]`, JSON encoding=1)
+   * directly over `sc_realtime_core_handle_binary_v2` without caller-side JSON stringification.
+   */
+  callBinaryFrame(connectionId: string, frame: Uint8Array): CoreResponse
+  /**
+   * Merge and compact multiple Yjs v1 CRDT binary updates into a single minimal
+   * Yjs v1 state update over `sc_realtime_core_yrs_merge_v2` (zero JSON / Base64).
+   */
+  mergeYrsUpdates(updates: readonly Uint8Array[]): Uint8Array
+  /**
+   * Merge an already-packed `[u32_le_len][yjs_v1_update_bytes]...` byte stream
+   * directly over `sc_realtime_core_yrs_merge_v2`.
+   */
+  mergePackedYrsUpdates(packed: Uint8Array): Uint8Array
   /** Release the native session. Safe to call more than once. */
   close(): void
 }
@@ -114,7 +149,7 @@ export class RealtimeCoreUnavailableError extends Error {
 
 export const REALTIME_CORE_ABI_VERSION = 1
 
-const symbols = {
+const v1Symbols = {
   sc_realtime_core_abi_version: { args: [], returns: FFIType.u32 },
   sc_realtime_core_new: { args: [FFIType.ptr, FFIType.u64], returns: FFIType.ptr },
   sc_realtime_core_handle: {
@@ -126,6 +161,18 @@ const symbols = {
   sc_realtime_core_buffer_len: { args: [FFIType.ptr], returns: FFIType.u64 },
   sc_realtime_core_buffer_free: { args: [FFIType.ptr], returns: FFIType.void },
   sc_realtime_core_last_error: { args: [], returns: FFIType.ptr },
+} as const
+
+const v2Symbols = {
+  ...v1Symbols,
+  sc_realtime_core_handle_binary_v2: {
+    args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64],
+    returns: FFIType.ptr,
+  },
+  sc_realtime_core_yrs_merge_v2: {
+    args: [FFIType.ptr, FFIType.u64],
+    returns: FFIType.ptr,
+  },
 } as const
 
 /** Platform-specific file name of the core library. */
@@ -145,9 +192,20 @@ interface CoreSymbols {
   sc_realtime_core_new(config: Pointer | null, len: number | bigint): Pointer | null
   sc_realtime_core_handle(
     session: Pointer,
-    request: Pointer,
+    request: Pointer | null,
     len: number | bigint
   ): Pointer | null
+  sc_realtime_core_handle_binary_v2?: (
+    session: Pointer,
+    connId: Pointer | null,
+    connIdLen: number | bigint,
+    frame: Pointer | null,
+    frameLen: number | bigint
+  ) => Pointer | null
+  sc_realtime_core_yrs_merge_v2?: (
+    packed: Pointer | null,
+    packedLen: number | bigint
+  ) => Pointer | null
   sc_realtime_core_free(session: Pointer): void
   sc_realtime_core_buffer_data(buffer: Pointer): Pointer
   sc_realtime_core_buffer_len(buffer: Pointer): number | bigint
@@ -160,35 +218,76 @@ interface LoadedCoreLibrary {
   close(): void
 }
 
-function readOwnedBuffer(ffi: CoreSymbols, pointer: Pointer | null): string {
+function readOwnedString(ffi: CoreSymbols, pointer: Pointer | null): string {
   if (!pointer) return ''
   const data = ffi.sc_realtime_core_buffer_data(pointer)
   const length = Number(ffi.sc_realtime_core_buffer_len(pointer))
   try {
     if (!data || length === 0) return ''
-    return new TextDecoder().decode(
-      new Uint8Array(toArrayBuffer(data, 0, length))
-    )
+    return utf8Decoder.decode(new Uint8Array(toArrayBuffer(data, 0, length)))
   } finally {
     ffi.sc_realtime_core_buffer_free(pointer)
+  }
+}
+
+function readOwnedBytes(ffi: CoreSymbols, pointer: Pointer | null): Uint8Array {
+  if (!pointer) return new Uint8Array(0)
+  const data = ffi.sc_realtime_core_buffer_data(pointer)
+  const length = Number(ffi.sc_realtime_core_buffer_len(pointer))
+  try {
+    if (!data || length === 0) return new Uint8Array(0)
+    // Copy out of Rust-owned memory before freeing the ScBuffer handle.
+    return new Uint8Array(toArrayBuffer(data, 0, length)).slice()
+  } finally {
+    ffi.sc_realtime_core_buffer_free(pointer)
+  }
+}
+
+function readLastErrorMessage(ffi: CoreSymbols): string {
+  const raw = readOwnedString(ffi, ffi.sc_realtime_core_last_error())
+  if (!raw) return 'unknown error'
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return typeof parsed === 'string' && parsed.length > 0 ? parsed : raw
+  } catch {
+    return raw
+  }
+}
+
+function decodeCoreResponse(ffi: CoreSymbols, reply: Pointer | null): CoreResponse {
+  if (!reply) {
+    throw new Error(`realtime core rejected request: ${readLastErrorMessage(ffi)}`)
+  }
+  const json = readOwnedString(ffi, reply)
+  const decoded = JSON.parse(json) as CoreResponse
+  return {
+    frames: Array.isArray(decoded.frames) ? decoded.frames : [],
+    effects: Array.isArray(decoded.effects) ? decoded.effects : [],
+    errors: Array.isArray(decoded.errors) ? decoded.errors : [],
   }
 }
 
 /**
  * Load the core from an explicit path.
  *
- * Callers are expected to resolve a verified path first (standalone extraction
- * or a local build dir); this function never searches the C library path, so a
- * stray system-wide library cannot be picked up by accident.
+ * Probes Binary FFI v2 symbols (`sc_realtime_core_handle_binary_v2`,
+ * `sc_realtime_core_yrs_merge_v2`) first and gracefully degrades to ABI v1 only
+ * if an older prebuilt library without v2 exports is explicitly supplied.
  */
 export function loadRealtimeCore(path: string): RealtimeCore {
   let library: LoadedCoreLibrary
+  let supportsBinaryV2 = true
   try {
-    library = dlopen(path, symbols) as unknown as LoadedCoreLibrary
-  } catch (error) {
-    throw new RealtimeCoreUnavailableError(
-      `failed to load realtime core at ${path}: ${(error as Error).message}`
-    )
+    library = dlopen(path, v2Symbols) as unknown as LoadedCoreLibrary
+  } catch (v2Error) {
+    supportsBinaryV2 = false
+    try {
+      library = dlopen(path, v1Symbols) as unknown as LoadedCoreLibrary
+    } catch {
+      throw new RealtimeCoreUnavailableError(
+        `failed to load realtime core at ${path}: ${(v2Error as Error).message}`
+      )
+    }
   }
 
   const ffi = library.symbols
@@ -202,8 +301,7 @@ export function loadRealtimeCore(path: string): RealtimeCore {
 
   const session = ffi.sc_realtime_core_new(null, 0)
   if (!session) {
-    const message =
-      readOwnedBuffer(ffi, ffi.sc_realtime_core_last_error()) || 'unknown error'
+    const message = readLastErrorMessage(ffi)
     library.close()
     throw new RealtimeCoreUnavailableError(
       `failed to create realtime core session: ${message}`
@@ -211,31 +309,64 @@ export function loadRealtimeCore(path: string): RealtimeCore {
   }
 
   let released = false
+  const ensureOpen = () => {
+    if (released) {
+      throw new RealtimeCoreUnavailableError('realtime core session is closed')
+    }
+  }
+
+  const mergePackedYrsUpdates = (packed: Uint8Array): Uint8Array => {
+    ensureOpen()
+    if (!supportsBinaryV2 || !ffi.sc_realtime_core_yrs_merge_v2) {
+      throw new RealtimeCoreUnavailableError(
+        'loaded realtime core does not support sc_realtime_core_yrs_merge_v2'
+      )
+    }
+    const reply = ffi.sc_realtime_core_yrs_merge_v2(
+      packed.byteLength > 0 ? ptr(packed) : null,
+      BigInt(packed.byteLength)
+    )
+    if (!reply) {
+      throw new Error(
+        `realtime core failed to merge Yrs updates: ${readLastErrorMessage(ffi)}`
+      )
+    }
+    return readOwnedBytes(ffi, reply)
+  }
+
   return {
     abiVersion,
+    supportsBinaryV2,
     call(request: CoreRequest): CoreResponse {
-      if (released) {
-        throw new RealtimeCoreUnavailableError('realtime core session is closed')
-      }
-      const payload = Buffer.from(JSON.stringify(request), 'utf8')
+      ensureOpen()
+      const payload = utf8Encoder.encode(JSON.stringify(request))
       const reply = ffi.sc_realtime_core_handle(
         session,
-        ptr(payload),
+        payload.byteLength > 0 ? ptr(payload) : null,
         BigInt(payload.byteLength)
       )
-      if (!reply) {
-        const message =
-          readOwnedBuffer(ffi, ffi.sc_realtime_core_last_error()) ||
-          'unknown error'
-        throw new Error(`realtime core rejected request: ${message}`)
+      return decodeCoreResponse(ffi, reply)
+    },
+    callBinaryFrame(connectionId: string, frame: Uint8Array): CoreResponse {
+      ensureOpen()
+      if (!supportsBinaryV2 || !ffi.sc_realtime_core_handle_binary_v2) {
+        throw new RealtimeCoreUnavailableError(
+          'loaded realtime core does not support sc_realtime_core_handle_binary_v2'
+        )
       }
-      const json = readOwnedBuffer(ffi, reply)
-      const decoded = JSON.parse(json) as CoreResponse
-      return {
-        frames: Array.isArray(decoded.frames) ? decoded.frames : [],
-        effects: Array.isArray(decoded.effects) ? decoded.effects : [],
-        errors: Array.isArray(decoded.errors) ? decoded.errors : [],
-      }
+      const connBytes = utf8Encoder.encode(connectionId)
+      const reply = ffi.sc_realtime_core_handle_binary_v2(
+        session,
+        connBytes.byteLength > 0 ? ptr(connBytes) : null,
+        BigInt(connBytes.byteLength),
+        frame.byteLength > 0 ? ptr(frame) : null,
+        BigInt(frame.byteLength)
+      )
+      return decodeCoreResponse(ffi, reply)
+    },
+    mergePackedYrsUpdates,
+    mergeYrsUpdates(updates: readonly Uint8Array[]): Uint8Array {
+      return mergePackedYrsUpdates(packYrsUpdates(updates))
     },
     close() {
       if (released) return

@@ -1,6 +1,6 @@
 use crate::safe_fs::{
-    atomic_remove_if_exists, atomic_write_durable, ensure_real_directory, read_regular_no_follow,
-    validate_safe_segment, FsAuthorityError,
+    atomic_remove_confined, atomic_write_confined, read_confined_regular, validate_safe_segment,
+    FsAuthorityError,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -92,9 +92,13 @@ impl FunctionAuthorityStore {
         &self,
         project_ref: &str,
     ) -> Result<Option<StoredFunctionReleaseAuthority>, FsAuthorityError> {
-        let dir = self.project_dir(project_ref)?;
-        let path = dir.join(PROJECT_FUNCTION_RELEASE_FILE);
-        let Some(bytes) = read_regular_no_follow(&path)? else {
+        validate_safe_segment(project_ref, "project_ref")?;
+        let Some(bytes) = read_confined_regular(
+            &self.functions_root,
+            Path::new(project_ref),
+            PROJECT_FUNCTION_RELEASE_FILE,
+        )?
+        else {
             return Ok(None);
         };
         let parsed: StoredFunctionReleaseAuthority =
@@ -115,16 +119,14 @@ impl FunctionAuthorityStore {
         &self,
         snapshot: &StoredFunctionReleaseAuthority,
     ) -> Result<PathBuf, FsAuthorityError> {
-        let gen_dir = self
-            .project_dir(&snapshot.project_ref)?
-            .join(".generations");
-        ensure_real_directory(&gen_dir, 0o750)?;
+        validate_safe_segment(&snapshot.project_ref, "project_ref")?;
+        let rel_gen = Path::new(&snapshot.project_ref).join(".generations");
         let filename = format!("{}.json", snapshot.mutation_id);
         let mut encoded = serde_json::to_vec_pretty(snapshot).map_err(|err| {
             FsAuthorityError::DigestMismatch(format!("generation serialize failed: {err}"))
         })?;
         encoded.push(b'\n');
-        atomic_write_durable(&gen_dir, &filename, &encoded, 0o440)
+        atomic_write_confined(&self.functions_root, &rel_gen, &filename, &encoded, 0o440)
     }
 
     pub fn compare_and_swap_active(
@@ -155,12 +157,17 @@ impl FunctionAuthorityStore {
             });
         }
         self.write_generation(next)?;
-        let dir = self.project_dir(&next.project_ref)?;
         let mut encoded = serde_json::to_vec_pretty(next).map_err(|err| {
             FsAuthorityError::DigestMismatch(format!("authority serialize failed: {err}"))
         })?;
         encoded.push(b'\n');
-        atomic_write_durable(&dir, PROJECT_FUNCTION_RELEASE_FILE, &encoded, 0o640)
+        atomic_write_confined(
+            &self.functions_root,
+            Path::new(&next.project_ref),
+            PROJECT_FUNCTION_RELEASE_FILE,
+            &encoded,
+            0o640,
+        )
     }
 }
 
@@ -204,8 +211,12 @@ impl FrontendAuthorityStore {
         project_ref: &str,
         deployment_id: &str,
     ) -> Result<Option<StoredFrontendActiveAuthority>, FsAuthorityError> {
-        let dir = self.deployment_dir(project_ref, deployment_id)?;
-        let Some(bytes) = read_regular_no_follow(&dir.join(FRONTEND_ACTIVE_RELEASE_FILE))? else {
+        validate_safe_segment(project_ref, "project_ref")?;
+        validate_safe_segment(deployment_id, "deployment_id")?;
+        let rel = Path::new(project_ref).join(deployment_id);
+        let Some(bytes) =
+            read_confined_regular(&self.frontend_root, &rel, FRONTEND_ACTIVE_RELEASE_FILE)?
+        else {
             return Ok(None);
         };
         let parsed: StoredFrontendActiveAuthority =
@@ -255,7 +266,7 @@ impl FrontendAuthorityStore {
             });
         }
 
-        let dir = self.deployment_dir(project_ref, deployment_id)?;
+        let rel = Path::new(project_ref).join(deployment_id);
         match next {
             Some(record) => {
                 let mut encoded = serde_json::to_vec_pretty(record).map_err(|err| {
@@ -264,10 +275,16 @@ impl FrontendAuthorityStore {
                     ))
                 })?;
                 encoded.push(b'\n');
-                atomic_write_durable(&dir, FRONTEND_ACTIVE_RELEASE_FILE, &encoded, 0o640)?;
+                atomic_write_confined(
+                    &self.frontend_root,
+                    &rel,
+                    FRONTEND_ACTIVE_RELEASE_FILE,
+                    &encoded,
+                    0o640,
+                )?;
             }
             None => {
-                atomic_remove_if_exists(&dir, FRONTEND_ACTIVE_RELEASE_FILE)?;
+                atomic_remove_confined(&self.frontend_root, &rel, FRONTEND_ACTIVE_RELEASE_FILE)?;
             }
         }
         Ok(())
@@ -292,7 +309,8 @@ impl PostrustPointerStore {
     ) -> Result<Option<String>, FsAuthorityError> {
         validate_safe_segment(project_ref, "project_ref")?;
         let pointer_name = format!("{project_ref}_postrust.current");
-        let Some(bytes) = read_regular_no_follow(&self.tenant_dir.join(pointer_name))? else {
+        let Some(bytes) = read_confined_regular(&self.tenant_dir, Path::new(""), &pointer_name)?
+        else {
             return Ok(None);
         };
         let raw = String::from_utf8(bytes).map_err(|_| {
@@ -346,14 +364,21 @@ impl PostrustPointerStore {
         hasher.update(config_content.as_bytes());
         let digest = hex::encode(hasher.finalize());
 
-        let gen_dir = self.tenant_dir.join(format!("{project_ref}_postrust.d"));
+        let rel_gen = format!("{project_ref}_postrust.d");
         let gen_file = format!("{digest}.conf");
-        atomic_write_durable(&gen_dir, &gen_file, config_content.as_bytes(), 0o440)?;
+        atomic_write_confined(
+            &self.tenant_dir,
+            Path::new(&rel_gen),
+            &gen_file,
+            config_content.as_bytes(),
+            0o440,
+        )?;
 
         let pointer_target = format!("{project_ref}_postrust.d/{gen_file}");
         let pointer_name = format!("{project_ref}_postrust.current");
-        atomic_write_durable(
+        atomic_write_confined(
             &self.tenant_dir,
+            Path::new(""),
             &pointer_name,
             format!("{pointer_target}\n").as_bytes(),
             0o440,
@@ -388,14 +413,22 @@ impl SnapshotFileStore {
             FsAuthorityError::DigestMismatch(format!("snapshot serialize failed: {err}"))
         })?;
         encoded.push(b'\n');
-        atomic_write_durable(&self.state_dir, DATA_PLANE_SNAPSHOT_FILE, &encoded, 0o640)
+        atomic_write_confined(
+            &self.state_dir,
+            Path::new(""),
+            DATA_PLANE_SNAPSHOT_FILE,
+            &encoded,
+            0o640,
+        )
     }
 
     pub fn load_verified(
         &self,
         signing_key: &[u8],
     ) -> Result<Option<DataPlaneSnapshot>, FsAuthorityError> {
-        let Some(bytes) = read_regular_no_follow(&self.snapshot_path())? else {
+        let Some(bytes) =
+            read_confined_regular(&self.state_dir, Path::new(""), DATA_PLANE_SNAPSHOT_FILE)?
+        else {
             return Ok(None);
         };
         let snapshot: DataPlaneSnapshot = serde_json::from_slice(&bytes).map_err(|err| {

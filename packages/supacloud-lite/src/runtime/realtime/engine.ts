@@ -1,11 +1,13 @@
 /**
  * Realtime engine speaking the Phoenix-channel protocol that
- * @supabase/realtime-js uses (vsn=1.0.0 JSON serialization): channel
- * join/leave, heartbeat, broadcast, presence, and postgres_changes fed by
- * the trigger-based CDC pipeline in the database layer.
+ * @supabase/realtime-js uses (vsn=1.0.0 JSON objects and vsn=2.0.0 JSON arrays,
+ * plus Phoenix v2 binary userBroadcastPush / userBroadcast frames): channel
+ * join/leave, heartbeat, broadcast, presence, Yrs CRDT binary update compaction
+ * with PostgreSQL persistence & cold-start recovery (`realtime.crdt_snapshots`),
+ * and postgres_changes fed by the trigger-based CDC pipeline in the database layer.
  *
  * Transport-agnostic: sockets are anything with send()/close(), so the same
- * engine works over Node WebSockets today and an in-process pair in the
+ * engine works over Node/Bun WebSockets today and an in-process pair in the
  * browser.
  */
 import type { CdcEvent, Database } from '../db/database.js'
@@ -15,26 +17,85 @@ import { verifyJwt } from '../jwt.js'
 import type { RequestContext } from '../types.js'
 import { corePayloadRef, type CoreRequest, type CoreResponse } from './core-ffi.js'
 
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
+
+const DEFAULT_CRDT_PERSIST_DEBOUNCE_MS = 20
+
+const ENSURE_CRDT_SNAPSHOTS_SQL = `
+create schema if not exists realtime;
+create table if not exists realtime.crdt_snapshots (
+  topic text primary key,
+  snapshot bytea not null,
+  byte_length integer not null default 0,
+  revision bigint not null default 1,
+  inserted_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+`
+
 /**
  * The subset of the embedded Realtime core the engine needs. Keeping this
  * structural lets tests inject a fake and keeps `bun:ffi` out of the engine's
  * runtime imports.
  */
 export interface RealtimeProtocolCore {
+  /** Whether the loaded core exposes ABI v2 binary symbols. */
+  readonly supportsBinaryV2?: boolean
   call(request: CoreRequest): CoreResponse
+  /**
+   * Optional ABI v2 binary fast path (`sc_realtime_core_handle_binary_v2`):
+   * ingests Phoenix v2 binary `userBroadcastPush` (`[0x03, ...]`, JSON `encoding === 1`)
+   * directly without JS JSON stringification.
+   */
+  callBinaryFrame?: (connectionId: string, frame: Uint8Array) => CoreResponse
+  /**
+   * Optional ABI v2 Yrs CRDT merger (`sc_realtime_core_yrs_merge_v2`):
+   * merges and compacts raw Yjs v1 binary updates in zero-JSON / zero-Base64 mode.
+   */
+  mergeYrsUpdates?: (updates: readonly Uint8Array[]) => Uint8Array
   /** Release native resources when the owning backend shuts down. */
   close?: () => void | Promise<void>
+}
+
+/** PostgreSQL persistence and cold-start recovery configuration for Yrs CRDT rooms. */
+export interface RealtimeCrdtPersistenceOptions {
+  /** Persist compacted Yrs CRDT room snapshots to `realtime.crdt_snapshots`. Default: `true`. */
+  enabled?: boolean
+  /**
+   * Coalesce rapid updates on the same topic for this many milliseconds before
+   * writing to PostgreSQL (`0` schedules an immediate async flush). Default: `20`.
+   */
+  debounceMs?: number
+  /** Eagerly hydrate all persisted CRDT room snapshots during `start()`. Default: `true`. */
+  recoverOnStart?: boolean
+}
+
+/** Metadata and payload of one persisted row in `realtime.crdt_snapshots`. */
+export interface PersistedCrdtSnapshotRecord {
+  topic: string
+  snapshot: Uint8Array
+  byteLength: number
+  revision: number
+  updatedAt: string
 }
 
 export interface RealtimeEngineOptions {
   /**
    * Opt-in Rust protocol core. When present, frame parsing, channel state,
-   * broadcast fan-out, presence and CDC matching move to the core; JWT, RLS,
-   * CDC triggers, binary broadcasts and column metadata stay in Bun.
+   * JSON + Phoenix v2 binary broadcast fan-out, Yrs CRDT compaction, presence
+   * and CDC matching move to the core; JWT, RLS, CDC triggers, raw binary
+   * payload framing (`encoding === 0`) and column metadata stay in Bun.
    */
   core?: RealtimeProtocolCore
   /** Whether this engine owns the core and should release it on stop. */
   ownsCore?: boolean
+  /**
+   * PostgreSQL persistence and cold-start recovery for Yrs CRDT room snapshots
+   * (`realtime.crdt_snapshots`). Enabled by default whenever `db.engine.query`
+   * is available.
+   */
+  crdtPersistence?: boolean | RealtimeCrdtPersistenceOptions
 }
 
 /** Events handled by the Rust core when it is injected. */
@@ -111,6 +172,8 @@ interface Channel {
   presenceKey: string
   /** whether the client opted into presence tracking */
   presenceEnabled: boolean
+  /** whether the client enabled Yrs CRDT binary update compaction on this topic */
+  crdtEnabled: boolean
   /** server-assigned ref for this connection's currently tracked meta */
   presenceRef?: string
   /** subscriber auth (from the join's access_token), used to filter by RLS */
@@ -150,6 +213,28 @@ export class RealtimeEngine {
   private phxRefCounter = 1
   /** topic → key → metas */
   private presence = new Map<string, Map<string, PresenceMetas>>()
+  /** topic → compacted Yjs v1 CRDT state update maintained via `sc_realtime_core_yrs_merge_v2` */
+  private crdtSnapshots = new Map<string, Uint8Array>()
+  /** Topics whose initial state has been reconciled with `realtime.crdt_snapshots`. */
+  private crdtHydratedTopics = new Set<string>()
+  /** Singleflight map for per-topic lazy recovery queries. */
+  private crdtHydratingTopics = new Map<string, Promise<Uint8Array | null>>()
+  /** Monotonic dirty version per topic incremented on every in-memory CRDT update. */
+  private crdtVersions = new Map<string, number>()
+  /** Latest version per topic durably written to `realtime.crdt_snapshots`. */
+  private crdtPersistedVersions = new Map<string, number>()
+  /** Monotonic epoch bumped on `deleteCrdtSnapshot` so an older flush never resurrects a deleted room. */
+  private crdtTopicEpochs = new Map<string, number>()
+  /** Active debounce timers for write-behind CRDT snapshot persistence. */
+  private crdtPersistTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Active in-flight SQL flush promises per topic, drained on `flushCrdtSnapshots()` / `stop()`. */
+  private crdtInFlightFlushes = new Map<string, Promise<void>>()
+  private crdtTableReady: Promise<boolean> | null = null
+  private crdtCatalogRecovered = false
+  private crdtCatalogRecovering: Promise<number> | null = null
+  private readonly crdtPersistenceEnabled: boolean
+  private readonly crdtPersistDebounceMs: number
+  private readonly crdtRecoverOnStart: boolean
   private stopCdc: EngineUnsubscribe | null = null
   private stopDbBroadcast: EngineUnsubscribe | null = null
   private readonly core: RealtimeProtocolCore | undefined
@@ -175,6 +260,358 @@ export class RealtimeEngine {
   ) {
     this.core = options.core
     this.ownsCore = options.ownsCore ?? false
+    const persistOpt = options.crdtPersistence
+    if (typeof persistOpt === 'boolean') {
+      this.crdtPersistenceEnabled = persistOpt
+      this.crdtPersistDebounceMs = DEFAULT_CRDT_PERSIST_DEBOUNCE_MS
+      this.crdtRecoverOnStart = persistOpt
+    } else {
+      this.crdtPersistenceEnabled = persistOpt?.enabled ?? true
+      this.crdtPersistDebounceMs = Math.max(
+        0,
+        persistOpt?.debounceMs ?? DEFAULT_CRDT_PERSIST_DEBOUNCE_MS
+      )
+      this.crdtRecoverOnStart = persistOpt?.recoverOnStart ?? true
+    }
+  }
+
+  /**
+   * Merge and compact multiple Yjs v1 CRDT binary updates into a single minimal
+   * state update via `sc_realtime_core_yrs_merge_v2` (zero JSON / Base64).
+   */
+  mergeCrdtUpdates(updates: readonly Uint8Array[]): Uint8Array {
+    if (!this.core?.mergeYrsUpdates || this.core.supportsBinaryV2 === false) {
+      throw new Error('Yrs CRDT merge requires the Rust Realtime core ABI v2 (sc_realtime_core_yrs_merge_v2)')
+    }
+    return this.core.mergeYrsUpdates(updates)
+  }
+
+  /**
+   * Apply a raw Yjs v1 binary update into a channel's compacted CRDT room state
+   * via `sc_realtime_core_yrs_merge_v2`, schedule write-behind PostgreSQL
+   * persistence to `realtime.crdt_snapshots`, and return the updated snapshot.
+   */
+  applyCrdtUpdate(topic: string, update: Uint8Array): Uint8Array {
+    const existing = this.crdtSnapshots.get(topic)
+    const merged = this.mergeCrdtUpdates(existing ? [existing, update] : [update])
+    this.crdtSnapshots.set(topic, merged)
+    this.markCrdtDirty(topic)
+    return merged
+  }
+
+  /** Return the current in-memory compacted Yjs v1 CRDT snapshot for `topic`, if present. */
+  getCrdtSnapshot(topic: string): Uint8Array | null {
+    return this.crdtSnapshots.get(topic) ?? null
+  }
+
+  /** Return sorted topic names currently holding compacted CRDT snapshots in memory. */
+  listCrdtTopics(): string[] {
+    return [...this.crdtSnapshots.keys()].sort()
+  }
+
+  /**
+   * Cold-start recovery pass: loads all persisted CRDT room snapshots from
+   * `realtime.crdt_snapshots` into memory, conflict-free merging with any
+   * concurrent in-memory updates via `sc_realtime_core_yrs_merge_v2`.
+   */
+  async recoverCrdtSnapshots(): Promise<number> {
+    if (!this.canPersistCrdt()) return 0
+    if (this.crdtCatalogRecovering) return this.crdtCatalogRecovering
+    const task = (async (): Promise<number> => {
+      if (!(await this.ensureCrdtTable())) return 0
+      const res = await this.db.engine.query<{ topic: string; snapshot_hex: string }>(
+        `select topic, encode(snapshot, 'hex') as snapshot_hex
+         from realtime.crdt_snapshots
+         order by updated_at asc`
+      )
+      for (const row of res.rows) {
+        if (typeof row.topic !== 'string' || typeof row.snapshot_hex !== 'string') continue
+        this.reconcileRecoveredCrdtBytes(row.topic, hexToBytes(row.snapshot_hex))
+      }
+      this.crdtCatalogRecovered = true
+      return res.rows.length
+    })().finally(() => {
+      if (this.crdtCatalogRecovering === task) this.crdtCatalogRecovering = null
+    })
+    this.crdtCatalogRecovering = task
+    return task
+  }
+
+  /**
+   * Lazy per-topic cold-start recovery: ensures `topic` has been hydrated from
+   * `realtime.crdt_snapshots` (merging conflict-free if in-memory updates exist)
+   * and returns the resulting snapshot.
+   */
+  async loadCrdtSnapshot(topic: string): Promise<Uint8Array | null> {
+    if (this.crdtHydratedTopics.has(topic) || !this.canPersistCrdt()) {
+      return this.crdtSnapshots.get(topic) ?? null
+    }
+    const inFlight = this.crdtHydratingTopics.get(topic)
+    if (inFlight) return inFlight
+
+    const epochAtStart = this.crdtTopicEpochs.get(topic) ?? 0
+    const task = (async (): Promise<Uint8Array | null> => {
+      if (!(await this.ensureCrdtTable())) return this.crdtSnapshots.get(topic) ?? null
+      const res = await this.db.engine.query<{ snapshot_hex: string }>(
+        `select encode(snapshot, 'hex') as snapshot_hex
+         from realtime.crdt_snapshots
+         where topic = $1
+         limit 1`,
+        [topic]
+      )
+      // If deleteCrdtSnapshot ran while this SELECT was in flight, discard stale disk bytes.
+      if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epochAtStart) {
+        return this.crdtSnapshots.get(topic) ?? null
+      }
+      const row = res.rows[0]
+      if (row && typeof row.snapshot_hex === 'string') {
+        this.reconcileRecoveredCrdtBytes(topic, hexToBytes(row.snapshot_hex))
+      } else {
+        this.crdtHydratedTopics.add(topic)
+      }
+      return this.crdtSnapshots.get(topic) ?? null
+    })().finally(() => {
+      if (this.crdtHydratingTopics.get(topic) === task) {
+        this.crdtHydratingTopics.delete(topic)
+      }
+    })
+    this.crdtHydratingTopics.set(topic, task)
+    return task
+  }
+
+  /** Read the persisted row for `topic` directly from `realtime.crdt_snapshots`. */
+  async getPersistedCrdtSnapshot(topic: string): Promise<PersistedCrdtSnapshotRecord | null> {
+    if (!this.canPersistCrdt() || !(await this.ensureCrdtTable())) return null
+    const res = await this.db.engine.query<{
+      topic: string
+      snapshot_hex: string
+      byte_length: number | string
+      revision: number | string
+      updated_at: string | Date
+    }>(
+      `select topic,
+              encode(snapshot, 'hex') as snapshot_hex,
+              byte_length,
+              revision,
+              updated_at
+       from realtime.crdt_snapshots
+       where topic = $1
+       limit 1`,
+      [topic]
+    )
+    const row = res.rows[0]
+    if (!row) return null
+    const snapshot = hexToBytes(row.snapshot_hex)
+    return {
+      topic: row.topic,
+      snapshot,
+      byteLength: Number(row.byte_length ?? snapshot.byteLength),
+      revision: Number(row.revision ?? 1),
+      updatedAt:
+        row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+    }
+  }
+
+  /**
+   * Immediately flush all pending debounced CRDT room snapshots to PostgreSQL
+   * and wait for every in-flight write to settle.
+   */
+  async flushCrdtSnapshots(): Promise<void> {
+    for (const [topic, timer] of [...this.crdtPersistTimers.entries()]) {
+      clearTimeout(timer)
+      this.crdtPersistTimers.delete(topic)
+      void this.flushTopicCrdt(topic)
+    }
+    for (const [topic, version] of this.crdtVersions.entries()) {
+      if ((this.crdtPersistedVersions.get(topic) ?? 0) < version) {
+        void this.flushTopicCrdt(topic)
+      }
+    }
+    while (this.crdtInFlightFlushes.size > 0) {
+      await Promise.all([...this.crdtInFlightFlushes.values()])
+    }
+  }
+
+  /**
+   * Delete a CRDT room snapshot from both memory and `realtime.crdt_snapshots`,
+   * fencing any in-flight write so stale bytes cannot be resurrected.
+   */
+  async deleteCrdtSnapshot(topic: string): Promise<boolean> {
+    const nextEpoch = (this.crdtTopicEpochs.get(topic) ?? 0) + 1
+    this.crdtTopicEpochs.set(topic, nextEpoch)
+
+    const timer = this.crdtPersistTimers.get(topic)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.crdtPersistTimers.delete(topic)
+    }
+    const hadInMemory = this.crdtSnapshots.delete(topic)
+    this.crdtVersions.delete(topic)
+    this.crdtPersistedVersions.delete(topic)
+    this.crdtHydratedTopics.add(topic)
+
+    const inFlight = this.crdtInFlightFlushes.get(topic)
+    if (inFlight) await inFlight.catch(() => {})
+
+    if (!this.canPersistCrdt() || !(await this.ensureCrdtTable())) {
+      return hadInMemory
+    }
+    const res = await this.db.engine.query<{ topic: string }>(
+      `delete from realtime.crdt_snapshots where topic = $1 returning topic`,
+      [topic]
+    )
+    return hadInMemory || res.rows.length > 0
+  }
+
+  private canPersistCrdt(): boolean {
+    return (
+      this.crdtPersistenceEnabled &&
+      typeof (this.db?.engine as { query?: unknown } | undefined)?.query === 'function'
+    )
+  }
+
+  private ensureCrdtTable(): Promise<boolean> {
+    if (!this.canPersistCrdt()) return Promise.resolve(false)
+    if (this.crdtTableReady) return this.crdtTableReady
+    this.crdtTableReady = (async () => {
+      try {
+        if (typeof (this.db.engine as { exec?: unknown }).exec === 'function') {
+          await this.db.engine.exec(ENSURE_CRDT_SNAPSHOTS_SQL)
+        }
+        await this.db.engine.query(`select 1 from realtime.crdt_snapshots limit 0`)
+        return true
+      } catch {
+        this.crdtTableReady = null
+        return false
+      }
+    })()
+    return this.crdtTableReady
+  }
+
+  private reconcileRecoveredCrdtBytes(topic: string, diskBytes: Uint8Array): void {
+    if (diskBytes.byteLength === 0) {
+      this.crdtHydratedTopics.add(topic)
+      return
+    }
+    const current = this.crdtSnapshots.get(topic)
+    if (!current) {
+      this.crdtSnapshots.set(topic, diskBytes)
+      this.crdtHydratedTopics.add(topic)
+      return
+    }
+    if (uint8ArraysEqual(current, diskBytes)) {
+      this.crdtHydratedTopics.add(topic)
+      return
+    }
+    // An update arrived in memory before hydration finished: merge conflict-free
+    // and schedule write-back so the persisted row reflects the union.
+    if (this.core?.mergeYrsUpdates && this.core.supportsBinaryV2 !== false) {
+      const merged = this.mergeCrdtUpdates([diskBytes, current])
+      this.crdtSnapshots.set(topic, merged)
+      this.crdtHydratedTopics.add(topic)
+      if (!uint8ArraysEqual(merged, diskBytes)) {
+        this.markCrdtDirty(topic)
+      }
+      return
+    }
+    this.crdtHydratedTopics.add(topic)
+  }
+
+  private markCrdtDirty(topic: string): void {
+    if (!this.canPersistCrdt()) return
+    const nextVersion = (this.crdtVersions.get(topic) ?? 0) + 1
+    this.crdtVersions.set(topic, nextVersion)
+    if (this.crdtPersistDebounceMs <= 0) {
+      void this.flushTopicCrdt(topic)
+      return
+    }
+    if (this.crdtPersistTimers.has(topic)) return
+    const timer = setTimeout(() => {
+      this.crdtPersistTimers.delete(topic)
+      void this.flushTopicCrdt(topic)
+    }, this.crdtPersistDebounceMs)
+    timer.unref?.()
+    this.crdtPersistTimers.set(topic, timer)
+  }
+
+  private flushTopicCrdt(topic: string): Promise<void> {
+    if (!this.canPersistCrdt()) return Promise.resolve()
+    const existing = this.crdtInFlightFlushes.get(topic)
+    if (existing) return existing
+
+    const task = (async () => {
+      if (!(await this.ensureCrdtTable())) return
+      while ((this.crdtPersistedVersions.get(topic) ?? 0) < (this.crdtVersions.get(topic) ?? 0)) {
+        const epoch = this.crdtTopicEpochs.get(topic) ?? 0
+        const targetVersion = this.crdtVersions.get(topic) ?? 0
+        let snapshot = this.crdtSnapshots.get(topic)
+        if (!snapshot) break
+
+        // If the engine was never hydrated for `topic` before this write, read
+        // any pre-existing row first and merge conflict-free so a cold write
+        // never clobbers persisted collaborative edits.
+        if (!this.crdtHydratedTopics.has(topic)) {
+          const prior = await this.db.engine.query<{ snapshot_hex: string }>(
+            `select encode(snapshot, 'hex') as snapshot_hex
+             from realtime.crdt_snapshots
+             where topic = $1
+             limit 1`,
+            [topic]
+          )
+          if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
+          const priorHex = prior.rows[0]?.snapshot_hex
+          if (
+            typeof priorHex === 'string' &&
+            priorHex.length > 0 &&
+            this.core?.mergeYrsUpdates &&
+            this.core.supportsBinaryV2 !== false
+          ) {
+            const diskBytes = hexToBytes(priorHex)
+            const latestInMemory = this.crdtSnapshots.get(topic) ?? snapshot
+            if (!uint8ArraysEqual(diskBytes, latestInMemory)) {
+              snapshot = this.mergeCrdtUpdates([diskBytes, latestInMemory])
+              this.crdtSnapshots.set(topic, snapshot)
+            }
+          }
+          this.crdtHydratedTopics.add(topic)
+        }
+
+        if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
+        snapshot = this.crdtSnapshots.get(topic)
+        if (!snapshot) break
+
+        await this.db.engine.query(
+          `insert into realtime.crdt_snapshots (topic, snapshot, byte_length, revision, inserted_at, updated_at)
+           values ($1, decode($2, 'hex'), $3, 1, now(), now())
+           on conflict (topic) do update set
+             snapshot = excluded.snapshot,
+             byte_length = excluded.byte_length,
+             revision = realtime.crdt_snapshots.revision + 1,
+             updated_at = now()`,
+          [topic, bytesToHex(snapshot), snapshot.byteLength]
+        )
+
+        if ((this.crdtTopicEpochs.get(topic) ?? 0) !== epoch) break
+        this.crdtPersistedVersions.set(
+          topic,
+          Math.max(this.crdtPersistedVersions.get(topic) ?? 0, targetVersion)
+        )
+      }
+    })().finally(() => {
+      if (this.crdtInFlightFlushes.get(topic) === task) {
+        this.crdtInFlightFlushes.delete(topic)
+      }
+      // If another update bumped crdtVersions right as the loop exited, re-trigger.
+      if (
+        (this.crdtPersistedVersions.get(topic) ?? 0) < (this.crdtVersions.get(topic) ?? 0) &&
+        !this.crdtPersistTimers.has(topic)
+      ) {
+        void this.flushTopicCrdt(topic)
+      }
+    })
+
+    this.crdtInFlightFlushes.set(topic, task)
+    return task
   }
 
   /** Resolve a subscriber's access token to a role/claims context. */
@@ -250,12 +687,12 @@ export class RealtimeEngine {
       if (typeof message.topic !== 'string') throw new Error('broadcast topic must be a string')
       if (typeof message.event !== 'string') throw new Error('broadcast event must be a string')
       const topic = normalizeBroadcastTopic(message.topic)
-      if (new TextEncoder().encode(topic).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_TOPIC_BYTES) {
+      if (utf8Encoder.encode(topic).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_TOPIC_BYTES) {
         throw new Error('broadcast topic is too large')
       }
       const event = message.event.trim()
       if (!event) throw new Error('broadcast event is required')
-      if (new TextEncoder().encode(event).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_EVENT_BYTES) {
+      if (utf8Encoder.encode(event).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_EVENT_BYTES) {
         throw new Error('broadcast event is too large')
       }
       let payloadText: string
@@ -264,7 +701,7 @@ export class RealtimeEngine {
       } catch {
         throw new Error('broadcast payload must be JSON serializable')
       }
-      if (new TextEncoder().encode(payloadText).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_PAYLOAD_BYTES) {
+      if (utf8Encoder.encode(payloadText).byteLength > RealtimeEngine.MAX_HTTP_BROADCAST_PAYLOAD_BYTES) {
         throw new Error('broadcast payload is too large')
       }
       if (message.private === true) {
@@ -291,8 +728,14 @@ export class RealtimeEngine {
     }
   }
 
-  /** Wire up the CDC and database-broadcast listeners; idempotent once started. */
+  /**
+   * Wire up cold-start CRDT snapshot recovery, CDC, and database-broadcast
+   * listeners; idempotent once started.
+   */
   async start(): Promise<void> {
+    if (this.crdtRecoverOnStart && this.canPersistCrdt() && !this.crdtCatalogRecovered) {
+      await this.recoverCrdtSnapshots()
+    }
     if (this.stopCdc) return
     this.stopCdc = await this.db.onCdcEvent((e) => this.dispatchCdc(e))
     // broadcast-from-database: realtime.send() → pg_notify → fan out to topic
@@ -305,8 +748,15 @@ export class RealtimeEngine {
     })
   }
 
-  /** Detach listeners and close every open socket (server shutdown). */
+  /** Flush pending CRDT snapshots, detach listeners, and close every open socket (server shutdown). */
   async stop(): Promise<void> {
+    let firstError: unknown
+    try {
+      await this.flushCrdtSnapshots()
+    } catch (error) {
+      firstError ??= error
+    }
+
     const stopCdc = this.stopCdc
     const stopDbBroadcast = this.stopDbBroadcast
     this.stopCdc = null
@@ -323,13 +773,17 @@ export class RealtimeEngine {
     this.coreConnectionIds.clear()
     this.corePendingJoins.clear()
     this.corePendingAuthz.clear()
+    this.crdtSnapshots.clear()
+    this.crdtHydratedTopics.clear()
+    this.crdtVersions.clear()
+    this.crdtPersistedVersions.clear()
+    this.crdtCatalogRecovered = false
     this.connections.clear()
     const [cdcStop, broadcastStop] = await Promise.allSettled([
       Promise.resolve().then(() => stopCdc?.()),
       Promise.resolve().then(() => stopDbBroadcast?.()),
     ])
-    let firstError: unknown
-    if (cdcStop.status === 'rejected') firstError = cdcStop.reason
+    if (cdcStop.status === 'rejected') firstError ??= cdcStop.reason
     if (broadcastStop.status === 'rejected') firstError ??= broadcastStop.reason
     if (this.ownsCore) {
       try {
@@ -513,8 +967,8 @@ export class RealtimeEngine {
       await this.handleCoreJoin(conn, connectionId, msg)
       return
     }
-    // Phoenix binary broadcasts carry arbitrary bytes; the JSON core stays out
-    // of that path and the TypeScript fallback keeps framing them.
+    // Raw binary broadcast payloads (`Uint8Array`, encoding=0) are framed as
+    // Phoenix binary kind-4 `userBroadcast` frames in Bun.
     if (msg.event === 'broadcast' && (msg.payload as { payload?: unknown })?.payload instanceof Uint8Array) {
       this.handleBroadcast(conn, msg)
       return
@@ -584,6 +1038,7 @@ export class RealtimeEngine {
       private?: boolean
       broadcast?: { self?: boolean; ack?: boolean }
       presence?: { key?: string; enabled?: boolean }
+      crdt?: { enabled?: boolean }
       postgres_changes?: { event?: string; schema?: string; table?: string; filter?: string }[]
     }
 
@@ -627,9 +1082,16 @@ export class RealtimeEngine {
       broadcastAck: config.broadcast?.ack ?? false,
       presenceKey: config.presence?.key || crypto.randomUUID(),
       presenceEnabled: config.presence?.enabled ?? true,
+      crdtEnabled: config.crdt?.enabled === true,
       ctx,
       private: isPrivate,
       canBroadcast: !isPrivate,
+    }
+
+    // Public CRDT channels hydrate any persisted snapshot before committing join
+    // (private CRDT channels hydrate only after RLS read authorization passes).
+    if (channel.crdtEnabled && !isPrivate) {
+      await this.loadCrdtSnapshot(channel.topic)
     }
 
     const key = this.corePendingKey(connectionId, msg.topic)
@@ -714,6 +1176,10 @@ export class RealtimeEngine {
     const authz = this.db.engine.minimalBootstrap
       ? { read: true, write: true }
       : await this.authorizePrivate(sub, pending.channel.ctx)
+    pending.channel.canBroadcast = authz.write
+    if (authz.read && pending.channel.crdtEnabled) {
+      await this.loadCrdtSnapshot(pending.channel.topic)
+    }
     const response = this.core.call({
       op: 'authorize_result',
       connection_id: effect.connection_id,
@@ -733,6 +1199,7 @@ export class RealtimeEngine {
     if (existing?.expiryTimer) clearTimeout(existing.expiryTimer)
     conn.channels.set(channel.topic, channel)
     this.scheduleExternalExpiry(conn, channel)
+    this.replayCrdtSnapshotIfPresent(conn, channel)
 
     if (channel.bindings.length > 0) {
       this.send(conn, {
@@ -746,6 +1213,17 @@ export class RealtimeEngine {
         },
         ref: null,
       })
+    }
+  }
+
+  private replayCrdtSnapshotIfPresent(conn: Connection, channel: Channel): void {
+    if (!channel.crdtEnabled) return
+    const snapshot = this.crdtSnapshots.get(channel.topic)
+    if (!snapshot || snapshot.byteLength === 0) return
+    try {
+      conn.socket.send(encodeUserBroadcast(channel.topic, 'crdt_state', snapshot))
+    } catch {
+      // transport already closed
     }
   }
 
@@ -798,6 +1276,7 @@ export class RealtimeEngine {
       private?: boolean
       broadcast?: { self?: boolean; ack?: boolean }
       presence?: { key?: string; enabled?: boolean }
+      crdt?: { enabled?: boolean }
       postgres_changes?: { event?: string; schema?: string; table?: string; filter?: string }[]
     }
 
@@ -856,9 +1335,13 @@ export class RealtimeEngine {
       broadcastAck: config.broadcast?.ack ?? false,
       presenceKey: config.presence?.key || crypto.randomUUID(),
       presenceEnabled: config.presence?.enabled ?? true,
+      crdtEnabled: config.crdt?.enabled === true,
       ctx,
       private: isPrivate,
       canBroadcast,
+    }
+    if (channel.crdtEnabled) {
+      await this.loadCrdtSnapshot(msg.topic)
     }
     this.leaveChannel(conn, msg.topic)
     conn.channels.set(msg.topic, channel)
@@ -884,6 +1367,8 @@ export class RealtimeEngine {
         ref: null,
       })
     }
+
+    this.replayCrdtSnapshotIfPresent(conn, channel)
 
     // postgres_changes readiness signal (realtime-js listens for this)
     if (bindings.length > 0) {
@@ -952,11 +1437,54 @@ export class RealtimeEngine {
    */
   private handleBinary(conn: Connection, bytes: Uint8Array): void {
     if (bytes.length < 7 || bytes[0] !== 3) return
-    const [, joinRefLen = 0, refLen = 0, topicLen = 0, eventLen = 0, metaLen = 0, encoding = 0] = bytes
+    const joinRefLen = bytes[1] ?? 0
+    const refLen = bytes[2] ?? 0
+    const topicLen = bytes[3] ?? 0
+    const eventLen = bytes[4] ?? 0
+    const metaLen = bytes[5] ?? 0
+    const encoding = bytes[6] ?? 0
+    const payloadOffset = 7 + joinRefLen + refLen + topicLen + eventLen + metaLen
+    if (bytes.length < payloadOffset) return
+
+    // ABI v2 fast path: route JSON-encoded binary broadcast pushes directly
+    // into `sc_realtime_core_handle_binary_v2` without JS JSON parsing/stringifying.
+    if (
+      encoding === 1 &&
+      this.core?.callBinaryFrame &&
+      this.core.supportsBinaryV2 !== false
+    ) {
+      const connectionId = this.coreConnections.get(conn)
+      if (connectionId) {
+        const payloadByteLength = bytes.byteLength - payloadOffset
+        try {
+          if (payloadByteLength >= CORE_PAYLOAD_REF_MIN_BYTES) {
+            const rawJson = utf8Decoder.decode(bytes.subarray(payloadOffset))
+            const parsed = safeJsonParse(rawJson)
+            if (parsed !== null && typeof parsed === 'object') {
+              const id = `${this.corePayloadNonce}${this.corePayloadCounter++}`
+              this.corePayloads.set(id, rawJson.trim())
+              const markerBytes = utf8Encoder.encode(JSON.stringify(corePayloadRef(id)))
+              const markerFrame = new Uint8Array(payloadOffset + markerBytes.byteLength)
+              markerFrame.set(bytes.subarray(0, payloadOffset), 0)
+              markerFrame.set(markerBytes, payloadOffset)
+              const response = this.core.callBinaryFrame(connectionId, markerFrame)
+              void this.consumeCoreOutcome(response)
+              return
+            }
+          }
+          const response = this.core.callBinaryFrame(connectionId, bytes)
+          void this.consumeCoreOutcome(response)
+          return
+        } catch {
+          // Malformed JSON or UTF-8 inside binary frame: fall back to safeJsonParse
+          // so wire behaviour matches the TypeScript engine (`payload: null`).
+        }
+      }
+    }
+
     let offset: number = 7
-    const decoder = new TextDecoder()
     const read = (len: number) => {
-      const out = decoder.decode(bytes.subarray(offset, offset + len))
+      const out = utf8Decoder.decode(bytes.subarray(offset, offset + len))
       offset += len
       return out
     }
@@ -967,18 +1495,40 @@ export class RealtimeEngine {
     read(metaLen) // metadata - not relayed
     const payloadBytes = bytes.subarray(offset)
 
+    if (encoding === 0) {
+      const sender = conn.channels.get(topic)
+      if (
+        sender &&
+        sender.crdtEnabled &&
+        (!sender.private || sender.canBroadcast) &&
+        this.core?.mergeYrsUpdates &&
+        this.core.supportsBinaryV2 !== false
+      ) {
+        try {
+          this.applyCrdtUpdate(topic, payloadBytes)
+        } catch {
+          // Non-Yjs raw binary frame on a CRDT-enabled topic: still relay raw bytes.
+        }
+      }
+    }
+
     const payload: Record<string, unknown> = {
       type: 'broadcast',
       event: userEvent,
-      payload: encoding === 1 ? safeJsonParse(decoder.decode(payloadBytes)) : payloadBytes,
+      payload: encoding === 1 ? safeJsonParse(utf8Decoder.decode(payloadBytes)) : payloadBytes,
     }
-    this.handleBroadcast(conn, {
+    const msg: PhoenixMessage = {
       topic,
       event: 'broadcast',
       payload,
       ref: ref || null,
       join_ref: joinRef || null,
-    })
+    }
+    if (encoding === 1 && this.core) {
+      void this.handleCoreMessage(conn, msg)
+      return
+    }
+    this.handleBroadcast(conn, msg)
   }
 
   private handleBroadcast(conn: Connection, msg: PhoenixMessage): void {
@@ -1228,6 +1778,37 @@ export class RealtimeEngine {
   }
 }
 
+const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0')
+)
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = ''
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    out += HEX_TABLE[bytes[i]!]!
+  }
+  return out
+}
+
+function hexToBytes(rawHex: string): Uint8Array {
+  const clean = rawHex.startsWith('\\x') ? rawHex.slice(2) : rawHex.trim()
+  if (clean.length === 0) return new Uint8Array(0)
+  const len = Math.floor(clean.length / 2)
+  const out = new Uint8Array(len)
+  for (let i = 0; i < len; i += 1) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16)
+  }
+  return out
+}
+
+function uint8ArraysEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false
+  for (let i = 0; i < left.byteLength; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
 /** Topic of an already-encoded Phoenix frame (v1 object or v2 array). */
 function coreFrameTopic(frame: unknown): string | undefined {
   if (Array.isArray(frame)) {
@@ -1306,9 +1887,8 @@ function safeJsonParse(text: string): unknown {
  * [4, topicLen, eventLen, metaLen, encoding, topic, event, meta, payloadBytes]
  */
 function encodeUserBroadcast(topic: string, event: string, payload: Uint8Array): Uint8Array {
-  const enc = new TextEncoder()
-  const topicBytes = enc.encode(topic)
-  const eventBytes = enc.encode(event)
+  const topicBytes = utf8Encoder.encode(topic)
+  const eventBytes = utf8Encoder.encode(event)
   const out = new Uint8Array(5 + topicBytes.length + eventBytes.length + payload.length)
   out[0] = 4
   out[1] = topicBytes.length

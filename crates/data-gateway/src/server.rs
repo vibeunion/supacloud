@@ -1,12 +1,28 @@
+use crate::ai_gateway::{
+    dispatch_ai_gateway_request, AiEndpointKind, AiGatewayRegistry, ProjectAiGatewayConfig,
+};
+use crate::capability::{
+    is_valid_project_ref, verify_internal_auth_header, verify_pgredis_capability,
+    verify_platform_capability, PgredisCapabilityScope,
+};
+use crate::frontend_plane::FrontendReleaseServer;
 use crate::gateway::{
-    authenticate_credential, current_epoch_ms, enforce_storage_object_quota, format_sse_tail_frame,
-    is_background_invocation, BackgroundQueueItem, BackgroundQueuePort, DataGatewayError,
-    DevSessionRegistry, RegisterDevSessionInput, SnapshotRegistry, TailTelemetryEvent,
-    TelemetryHub,
+    authenticate_credential_with_verifier, current_epoch_ms, enforce_storage_object_quota,
+    format_sse_tail_frame, is_background_invocation, BackgroundQueueItem, BackgroundQueuePort,
+    DataGatewayError, DevSessionRegistry, RegisterDevSessionInput, SnapshotRegistry,
+    TailTelemetryEvent, TelemetryHub,
+};
+use crate::locks::{
+    AcquireLockInput, DistributedLockPort, IdempotencyBeginInput, IdempotencyCompleteInput,
+    IdempotencyFailInput, LockError, ReleaseLockInput, RenewLockInput,
+};
+use crate::pgredis::{
+    execute_cache_payload, execute_ratelimit_payload, PgredisError, TenantCacheRegistry,
+    PGREDIS_NAMESPACE,
 };
 use axum::{
     body::Body,
-    extract::{Path, Query, RawQuery, State},
+    extract::{Path, Query, RawQuery, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{any, delete, get, post},
@@ -15,11 +31,13 @@ use axum::{
 use bytes::Bytes;
 use futures_util::{stream, StreamExt};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use supacloud_contracts::ApiPrincipalRole;
+use supacloud_runtime_core::jwt::UnifiedJwtVerifier;
+use supacloud_runtime_core::rate_limit::TenantGcraRateLimiter;
 use supacloud_runtime_core::{health_payload, BoundaryManifest};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -30,6 +48,20 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "GET /manifest",
     "POST /internal/snapshot/reload",
     "GET /internal/projects/:ref/slo-window",
+    "POST /internal/v1/cache",
+    "POST /internal/v1/ratelimit",
+    "GET /internal/v1/admin/status",
+    "GET /internal/v1/admin/metrics",
+    "GET /internal/v1/admin/projects/:ref/status",
+    "POST /internal/v1/admin/projects/:ref/refresh",
+    "POST /internal/v1/admin/cache",
+    "POST /internal/v1/admin/ratelimit",
+    "POST /v1/projects/:ref/locks/acquire",
+    "POST /v1/projects/:ref/locks/renew",
+    "POST /v1/projects/:ref/locks/release",
+    "POST /v1/projects/:ref/idempotency/begin",
+    "POST /v1/projects/:ref/idempotency/complete",
+    "POST /v1/projects/:ref/idempotency/fail",
     "GET /v1/projects/:ref/tail",
     "POST /v1/projects/:ref/dev-sessions",
     "POST /v1/projects/:ref/dev-sessions/:session_id/heartbeat",
@@ -39,6 +71,13 @@ pub const DATA_GATEWAY_ROUTES: &[&str] = &[
     "ANY /storage/v1",
     "ANY /storage/v1/",
     "ANY /storage/v1/*rest",
+    "GET /internal/v1/projects/:ref/ai/config",
+    "POST /internal/v1/projects/:ref/ai/config",
+    "POST /ai/v1/projects/:ref/chat/completions",
+    "POST /ai/v1/projects/:ref/embeddings",
+    "GET /frontend/v1/projects/:ref/deployments/:deployment_id",
+    "GET /frontend/v1/projects/:ref/deployments/:deployment_id/",
+    "GET /frontend/v1/projects/:ref/deployments/:deployment_id/*asset_path",
 ];
 
 pub struct DataGatewayState {
@@ -46,10 +85,18 @@ pub struct DataGatewayState {
     pub queue: Arc<dyn BackgroundQueuePort>,
     pub telemetry: Arc<TelemetryHub>,
     pub dev_sessions: Arc<DevSessionRegistry>,
+    pub pgredis: Arc<TenantCacheRegistry>,
+    pub locks: Arc<dyn DistributedLockPort>,
+    pub rate_limiter: Arc<TenantGcraRateLimiter>,
+    pub jwt_verifier: Arc<UnifiedJwtVerifier>,
+    pub ai_gateway: Arc<AiGatewayRegistry>,
+    pub frontend_plane: Arc<FrontendReleaseServer>,
     pub worker_supervisor_url: String,
     pub storage_upstream_url: String,
+    pub storage_cfg: crate::storage_plane::StorageDataPlaneConfig,
     pub jwt_secret_fallback: Option<Vec<u8>>,
     pub internal_token: Option<String>,
+    pub platform_capability_secret: Option<String>,
     pub http: reqwest::Client,
 }
 
@@ -66,6 +113,50 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .route("/manifest", get(manifest))
         .route("/internal/snapshot/reload", post(reload_snapshot))
         .route("/internal/projects/{ref}/slo-window", get(get_slo_window))
+        .route("/internal/v1/cache", post(handle_pgredis_cache))
+        .route("/internal/v1/ratelimit", post(handle_pgredis_ratelimit))
+        .route(
+            "/internal/v1/admin/status",
+            get(handle_pgredis_admin_status),
+        )
+        .route(
+            "/internal/v1/admin/metrics",
+            get(handle_pgredis_admin_metrics),
+        )
+        .route(
+            "/internal/v1/admin/projects/{ref}/status",
+            get(handle_pgredis_admin_project_status),
+        )
+        .route(
+            "/internal/v1/admin/projects/{ref}/refresh",
+            post(handle_pgredis_admin_project_refresh),
+        )
+        .route("/internal/v1/admin/cache", post(handle_pgredis_admin_cache))
+        .route(
+            "/internal/v1/admin/ratelimit",
+            post(handle_pgredis_admin_ratelimit),
+        )
+        .route(
+            "/v1/projects/{ref}/locks/acquire",
+            post(handle_lock_acquire),
+        )
+        .route("/v1/projects/{ref}/locks/renew", post(handle_lock_renew))
+        .route(
+            "/v1/projects/{ref}/locks/release",
+            post(handle_lock_release),
+        )
+        .route(
+            "/v1/projects/{ref}/idempotency/begin",
+            post(handle_idempotency_begin),
+        )
+        .route(
+            "/v1/projects/{ref}/idempotency/complete",
+            post(handle_idempotency_complete),
+        )
+        .route(
+            "/v1/projects/{ref}/idempotency/fail",
+            post(handle_idempotency_fail),
+        )
         .route("/v1/projects/{ref}/tail", get(stream_tail))
         .route("/v1/projects/{ref}/dev-sessions", post(create_dev_session))
         .route(
@@ -84,18 +175,60 @@ pub fn build_data_gateway_router(state: Arc<DataGatewayState>) -> Router {
         .route("/storage/v1", any(proxy_storage_root))
         .route("/storage/v1/", any(proxy_storage_root))
         .route("/storage/v1/{*rest}", any(proxy_storage))
+        .route(
+            "/internal/v1/projects/{ref}/ai/config",
+            get(handle_get_ai_config).post(handle_upsert_ai_config),
+        )
+        .route(
+            "/ai/v1/projects/{ref}/chat/completions",
+            post(handle_ai_chat_completions),
+        )
+        .route(
+            "/ai/v1/projects/{ref}/embeddings",
+            post(handle_ai_embeddings),
+        )
+        .route(
+            "/frontend/v1/projects/{ref}/deployments/{deployment_id}",
+            get(handle_frontend_root).head(handle_frontend_root),
+        )
+        .route(
+            "/frontend/v1/projects/{ref}/deployments/{deployment_id}/",
+            get(handle_frontend_root).head(handle_frontend_root),
+        )
+        .route(
+            "/frontend/v1/projects/{ref}/deployments/{deployment_id}/{*asset_path}",
+            get(handle_frontend_asset).head(handle_frontend_asset),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
-async fn health() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        Json(health_payload(
-            "supacloud-data-gateway/rust",
-            env!("CARGO_PKG_VERSION"),
-        )),
-    )
+fn pgredis_extension_policy() -> Value {
+    json!({
+        "required": [],
+        "recommended": ["pg_stat_statements", "pg_cron"],
+        "optional": ["pg_ivm"],
+    })
+}
+
+async fn health(State(state): State<Arc<DataGatewayState>>) -> impl IntoResponse {
+    let mut base = serde_json::to_value(health_payload(
+        "supacloud-data-gateway/rust",
+        env!("CARGO_PKG_VERSION"),
+    ))
+    .unwrap_or_else(|_| json!({ "status": "ok", "service": "supacloud-data-gateway/rust" }));
+    let active_tenants = state.pgredis.active_count().await;
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("ok".to_owned(), Value::Bool(true));
+        obj.insert("l1".to_owned(), Value::Bool(true));
+        obj.insert("queue".to_owned(), Value::Bool(false));
+        obj.insert("rateLimit".to_owned(), Value::Bool(false));
+        obj.insert("appRateLimitPrimitives".to_owned(), Value::Bool(true));
+        obj.insert("locksAndIdempotency".to_owned(), Value::Bool(true));
+        obj.insert("extensions".to_owned(), pgredis_extension_policy());
+        obj.insert("activeTenants".to_owned(), json!(active_tenants));
+    }
+    (StatusCode::OK, Json(base))
 }
 
 async fn manifest() -> impl IntoResponse {
@@ -106,10 +239,544 @@ async fn manifest() -> impl IntoResponse {
         "background-pgmq-admission".to_owned(),
         "realtime-invocation-tail".to_owned(),
         "ssh-free-dev-remote".to_owned(),
+        "pgredis-l1-l2-kv-ratelimit".to_owned(),
+        "distributed-locks-fencing-idempotency".to_owned(),
+        "streaming-storage-data-plane".to_owned(),
+        "governor-gcra-tenant-rate-limit".to_owned(),
+        "unified-jwks-jwt-verifier".to_owned(),
+        "ai-gateway-sse-streaming-proxy".to_owned(),
+        "cap-std-static-frontend-plane".to_owned(),
     ]);
     m.routes
         .extend(DATA_GATEWAY_ROUTES.iter().map(|r| (*r).to_owned()));
     Json(m)
+}
+
+fn map_pgredis_err(err: PgredisError) -> Response {
+    let status = StatusCode::from_u16(err.status_code()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    (status, Json(json!({ "error": err.to_string() }))).into_response()
+}
+
+fn raw_json_bytes_response(bytes: Bytes) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn verify_pgredis_admin(state: &DataGatewayState, headers: &HeaderMap) -> bool {
+    let internal_hdr = headers
+        .get("x-supacloud-internal-auth")
+        .and_then(|v| v.to_str().ok());
+    let auth_hdr = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if !state.pgredis.config.admin_token.is_empty()
+        && verify_internal_auth_header(internal_hdr, auth_hdr, &state.pgredis.config.admin_token)
+    {
+        return true;
+    }
+    if let Some(ref fallback) = state.internal_token {
+        if verify_internal_auth_header(internal_hdr, auth_hdr, fallback) {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_pgredis_capability_project(
+    state: &DataGatewayState,
+    headers: &HeaderMap,
+    required_scope: PgredisCapabilityScope,
+) -> Result<String, Response> {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let claims = verify_pgredis_capability(
+        bearer,
+        &state.pgredis.config.signing_secret,
+        current_epoch_ms(),
+        state.pgredis.config.capability_max_ttl_ms,
+    )
+    .map_err(|_| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response()
+    })?;
+    if !claims.scope.allows(required_scope) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response());
+    }
+    Ok(claims.project_ref)
+}
+
+async fn handle_pgredis_cache(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let project_ref =
+        match extract_pgredis_capability_project(&state, &headers, PgredisCapabilityScope::Cache) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    match execute_cache_payload(&state.pgredis, &project_ref, &parsed, false).await {
+        Ok(raw) => raw_json_bytes_response(raw),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_ratelimit(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let project_ref = match extract_pgredis_capability_project(
+        &state,
+        &headers,
+        PgredisCapabilityScope::Ratelimit,
+    ) {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    match execute_ratelimit_payload(&state.pgredis, &project_ref, &parsed).await {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_status(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let snap = state.pgredis.snapshot().await;
+    let mut payload = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("ok".to_owned(), Value::Bool(true));
+        obj.insert(
+            "service".to_owned(),
+            Value::String("pgredis-runtime".to_owned()),
+        );
+        obj.insert(
+            "engine".to_owned(),
+            Value::String("supacloud-data-gateway/rust".to_owned()),
+        );
+        obj.insert(
+            "namespace".to_owned(),
+            Value::String(PGREDIS_NAMESPACE.to_owned()),
+        );
+        obj.insert("queue".to_owned(), Value::Bool(false));
+        obj.insert("rateLimit".to_owned(), Value::Bool(false));
+        obj.insert("appRateLimitPrimitives".to_owned(), Value::Bool(true));
+        obj.insert("extensions".to_owned(), pgredis_extension_policy());
+    }
+    (StatusCode::OK, Json(payload)).into_response()
+}
+
+async fn handle_pgredis_admin_metrics(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let snap = state.pgredis.snapshot().await;
+    let (in_flight, limit) = state
+        .pgredis
+        .budget
+        .as_ref()
+        .map_or((0, 0), |b| (b.in_flight(), b.limit));
+    let body = state.pgredis.metrics.render_prometheus(
+        &snap,
+        state.pgredis.config.cross_instance_invalidation,
+        in_flight,
+        limit,
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4",
+        )
+        .body(Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn handle_pgredis_admin_project_status(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if !is_valid_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    }
+    match state.pgredis.project_status(&project_ref).await {
+        Ok(st) => (StatusCode::OK, Json(st)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_project_refresh(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if !is_valid_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    }
+    if let Err(err) = state.pgredis.acquire(&project_ref).await {
+        return map_pgredis_err(err);
+    }
+    match state.pgredis.project_status(&project_ref).await {
+        Ok(st) => (StatusCode::OK, Json(st)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_cache(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    let Some(project_ref) = parsed
+        .as_object()
+        .and_then(|o| o.get("projectRef"))
+        .and_then(Value::as_str)
+        .filter(|r| is_valid_project_ref(r))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    };
+    match execute_cache_payload(&state.pgredis, project_ref, &parsed, true).await {
+        Ok(raw) => raw_json_bytes_response(raw),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+async fn handle_pgredis_admin_ratelimit(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "Invalid cache request" })),
+            )
+                .into_response()
+        }
+    };
+    let Some(project_ref) = parsed
+        .as_object()
+        .and_then(|o| o.get("projectRef"))
+        .and_then(Value::as_str)
+        .filter(|r| is_valid_project_ref(r))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid cache request" })),
+        )
+            .into_response();
+    };
+    match execute_ratelimit_payload(&state.pgredis, project_ref, &parsed).await {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(err) => map_pgredis_err(err),
+    }
+}
+
+fn authorize_project_locks(
+    state: &DataGatewayState,
+    headers: &HeaderMap,
+    project_ref: &str,
+    now_ms: u64,
+) -> Result<(), Response> {
+    if !is_valid_project_ref(project_ref) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "VALIDATION_ERROR",
+                "message": "Invalid project reference",
+                "error": "Invalid project reference",
+            })),
+        )
+            .into_response());
+    }
+
+    if let Some(cap_token) = headers
+        .get("x-supacloud-capability")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let secret = state.platform_capability_secret.as_deref().unwrap_or("");
+        return match verify_platform_capability(
+            cap_token,
+            secret,
+            Some(project_ref),
+            "locks",
+            now_ms,
+        ) {
+            Ok(_) => Ok(()),
+            Err(err) => Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "code": "UNAUTHORIZED",
+                    "message": err,
+                    "error": err,
+                })),
+            )
+                .into_response()),
+        };
+    }
+
+    if verify_pgredis_admin(state, headers) {
+        return Ok(());
+    }
+
+    let raw_cred = extract_raw_credential(headers).unwrap_or("");
+    if raw_cred.is_empty() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "code": "UNAUTHORIZED",
+                "message": "Authentication required",
+                "error": "Authentication required",
+            })),
+        )
+            .into_response());
+    }
+    let tenant = state
+        .snapshots
+        .resolve_active_tenant(project_ref)
+        .map_err(map_gateway_err)?;
+    let role = authenticate_credential_with_verifier(
+        &tenant,
+        raw_cred,
+        &state.jwt_verifier,
+        state.jwt_secret_fallback.as_deref(),
+        now_ms,
+    )
+    .map_err(map_gateway_err)?;
+    if role != ApiPrincipalRole::ServiceRole {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "code": "FORBIDDEN",
+                "message": "Service role or platform capability required for distributed locks",
+                "error": "Service role or platform capability required for distributed locks",
+            })),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+fn map_lock_err(err: LockError) -> Response {
+    let (status, code) = match &err {
+        LockError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
+        LockError::ProjectNotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+        LockError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE"),
+    };
+    let msg = err.to_string();
+    (
+        status,
+        Json(json!({
+            "code": code,
+            "message": msg,
+            "error": msg,
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_lock_acquire(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<AcquireLockInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.acquire(&project_ref, input, now_ms).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_lock_renew(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<RenewLockInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.renew(&project_ref, input, now_ms).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_lock_release(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<ReleaseLockInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.release(&project_ref, input).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_idempotency_begin(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<IdempotencyBeginInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state
+        .locks
+        .begin_idempotency(&project_ref, input, now_ms)
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_idempotency_complete(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<IdempotencyCompleteInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.complete_idempotency(&project_ref, input).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
+}
+
+async fn handle_idempotency_fail(
+    State(state): State<Arc<DataGatewayState>>,
+    headers: HeaderMap,
+    Path(project_ref): Path<String>,
+    Json(input): Json<IdempotencyFailInput>,
+) -> Response {
+    let now_ms = current_epoch_ms();
+    if let Err(resp) = authorize_project_locks(&state, &headers, &project_ref, now_ms) {
+        return resp;
+    }
+    match state.locks.fail_idempotency(&project_ref, input).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(err) => map_lock_err(err),
+    }
 }
 
 fn map_gateway_err(err: DataGatewayError) -> Response {
@@ -120,6 +787,7 @@ fn map_gateway_err(err: DataGatewayError) -> Response {
         ),
         DataGatewayError::TenantUnavailable(_) => (StatusCode::NOT_FOUND, "PROJECT_UNAVAILABLE"),
         DataGatewayError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "UNAUTHORIZED"),
+        DataGatewayError::RateLimited { .. } => (StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED"),
         DataGatewayError::PayloadTooLarge { .. } => {
             (StatusCode::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE")
         }
@@ -239,11 +907,15 @@ async fn reload_snapshot(
     headers: HeaderMap,
 ) -> Response {
     if let Some(expected) = &state.internal_token {
-        let ok = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .is_some_and(|t| t == expected);
+        let ok = verify_internal_auth_header(
+            headers
+                .get("x-supacloud-internal-auth")
+                .and_then(|v| v.to_str().ok()),
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+            expected,
+        );
         if !ok {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -426,13 +1098,26 @@ async fn handle_function_dispatch(
     if method == Method::OPTIONS {
         return build_cors_preflight_response(&headers);
     }
+    if !state
+        .rate_limiter
+        .check_rps(&project_ref, tenant.rate_limit_rps)
+    {
+        return map_gateway_err(DataGatewayError::RateLimited {
+            project_ref,
+            limit_rps: tenant.rate_limit_rps,
+        });
+    }
     let raw_cred = extract_raw_credential(&headers).unwrap_or("");
-    let role =
-        match authenticate_credential(&tenant, raw_cred, state.jwt_secret_fallback.as_deref(), now)
-        {
-            Ok(r) => r,
-            Err(err) => return map_gateway_err(err),
-        };
+    let role = match authenticate_credential_with_verifier(
+        &tenant,
+        raw_cred,
+        &state.jwt_verifier,
+        state.jwt_secret_fallback.as_deref(),
+        now,
+    ) {
+        Ok(r) => r,
+        Err(err) => return map_gateway_err(err),
+    };
 
     let query_suffix = query
         .as_deref()
@@ -578,7 +1263,7 @@ async fn handle_function_dispatch(
     }
 }
 
-const DEFAULT_CORS_ALLOW_HEADERS: &str = "authorization, apikey, content-type, x-client-info, x-upsert, tus-resumable, upload-length, upload-offset, upload-metadata, upload-defer-length, upload-concat, range, cache-control, x-supacloud-dev-session";
+const DEFAULT_CORS_ALLOW_HEADERS: &str = "authorization, apikey, content-type, x-client-info, x-upsert, tus-resumable, upload-length, upload-offset, upload-metadata, upload-defer-length, upload-concat, range, cache-control, x-supacloud-dev-session, x-supacloud-capability";
 const DEFAULT_CORS_EXPOSE_HEADERS: &str = "tus-resumable, upload-offset, upload-length, upload-expires, location, content-range, x-supacloud-request-id";
 
 fn build_cors_preflight_response(headers: &HeaderMap) -> Response {
@@ -645,33 +1330,31 @@ fn is_public_or_presigned_storage_request(
 
 async fn proxy_storage_root(
     State(state): State<Arc<DataGatewayState>>,
-    method: Method,
-    headers: HeaderMap,
     RawQuery(query): RawQuery,
-    body: Bytes,
+    req: Request,
 ) -> Response {
-    handle_storage_proxy(state, method, headers, String::new(), query, body).await
+    handle_storage_proxy_streaming(state, String::new(), query, req).await
 }
 
 async fn proxy_storage(
     State(state): State<Arc<DataGatewayState>>,
-    method: Method,
-    headers: HeaderMap,
     Path(rest): Path<String>,
     RawQuery(query): RawQuery,
-    body: Bytes,
+    req: Request,
 ) -> Response {
-    handle_storage_proxy(state, method, headers, rest, query, body).await
+    handle_storage_proxy_streaming(state, rest, query, req).await
 }
 
-async fn handle_storage_proxy(
+pub async fn handle_storage_proxy_streaming(
     state: Arc<DataGatewayState>,
-    method: Method,
-    headers: HeaderMap,
     rest: String,
     query: Option<String>,
-    body: Bytes,
+    req: Request,
 ) -> Response {
+    let (parts, req_body) = req.into_parts();
+    let method = parts.method;
+    let headers = parts.headers;
+
     let project_ref = match resolve_project_ref_header(&headers) {
         Ok(r) => r,
         Err(err) => return map_gateway_err(err),
@@ -684,14 +1367,17 @@ async fn handle_storage_proxy(
         return build_cors_preflight_response(&headers);
     }
     let raw_cred = extract_raw_credential(&headers).unwrap_or("");
+    let trimmed_rest = rest.trim_start_matches('/');
     let role = if raw_cred.is_empty()
-        && is_public_or_presigned_storage_request(&method, &rest, query.as_deref())
+        && (is_public_or_presigned_storage_request(&method, trimmed_rest, query.as_deref())
+            || (method == Method::GET && trimmed_rest == "status"))
     {
         ApiPrincipalRole::Anon
     } else {
-        match authenticate_credential(
+        match authenticate_credential_with_verifier(
             &tenant,
             raw_cred,
+            &state.jwt_verifier,
             state.jwt_secret_fallback.as_deref(),
             current_epoch_ms(),
         ) {
@@ -700,11 +1386,17 @@ async fn handle_storage_proxy(
         }
     };
 
+    if method == Method::GET && trimmed_rest == "status" {
+        return Json(
+            crate::storage_plane::serve_storage_status(&state.storage_cfg, &state.http).await,
+        )
+        .into_response();
+    }
+
     let content_len = headers
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok())
-        .or(Some(body.len() as u64));
+        .and_then(|v| v.parse::<u64>().ok());
     if let Err(err) = enforce_storage_object_quota(&tenant, content_len) {
         return map_gateway_err(err);
     }
@@ -716,12 +1408,25 @@ async fn handle_storage_proxy(
         return map_gateway_err(err);
     }
 
+    // Fast-path: zero-copy Rust filesystem streaming for public objects with Range & ETag support
+    if let Some(direct_resp) = crate::storage_plane::try_direct_public_object_stream(
+        &state,
+        &method,
+        &headers,
+        &project_ref,
+        trimmed_rest,
+        query.as_deref(),
+    )
+    .await
+    {
+        return direct_resp;
+    }
+
     let query_suffix = query
         .as_deref()
         .filter(|q| !q.is_empty())
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let trimmed_rest = rest.trim_start_matches('/');
     let url = if trimmed_rest.is_empty() {
         format!(
             "{}/storage/v1{}",
@@ -746,14 +1451,18 @@ async fn handle_storage_proxy(
         role.as_claim_str(),
         &request_id,
     )
-    .body(body.to_vec());
+    .body(reqwest::Body::wrap_stream(req_body.into_data_stream()));
+
     match outbound.send().await {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let resp_headers = resp.headers().clone();
-            let out_bytes = resp.bytes().await.unwrap_or_default();
-            let mut out = (status, out_bytes).into_response();
+            let stream_body = Body::from_stream(resp.bytes_stream());
+            let mut out = Response::builder()
+                .status(status)
+                .body(stream_body)
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
             copy_upstream_response_headers(&resp_headers, &mut out);
             out
         }
@@ -761,153 +1470,166 @@ async fn handle_storage_proxy(
     }
 }
 
-#[cfg(test)]
-mod single_track_gateway_tests {
-    use super::*;
-    use std::collections::BTreeMap;
-    use supacloud_contracts::{
-        hash_opaque_api_key, DataPlaneSnapshot, OpaqueKeyDigestEntry, TenantDataPlaneProjection,
-        TenantServingStatus,
-    };
-    use supacloud_fs_authority::SnapshotFileStore;
-    use tempfile::TempDir;
+async fn handle_get_ai_config(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(state.ai_gateway.redacted_view(&project_ref)),
+    )
+        .into_response()
+}
 
-    struct NoopQueue;
-    impl BackgroundQueuePort for NoopQueue {
-        fn enqueue_background_invocation(
-            &self,
-            item: BackgroundQueueItem,
-            _payload: String,
-        ) -> crate::gateway::BoxFuture<'_, Result<String, DataGatewayError>> {
-            Box::pin(async move { Ok(item.task_id) })
+async fn handle_upsert_ai_config(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+    Json(cfg): Json<ProjectAiGatewayConfig>,
+) -> Response {
+    if !verify_pgredis_admin(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Unauthorized" })),
+        )
+            .into_response();
+    }
+    if !is_valid_project_ref(&project_ref) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid project_ref" })),
+        )
+            .into_response();
+    }
+    state.ai_gateway.upsert_config(&project_ref, cfg);
+    (
+        StatusCode::OK,
+        Json(state.ai_gateway.redacted_view(&project_ref)),
+    )
+        .into_response()
+}
+
+async fn authorize_ai_project_call(
+    state: &DataGatewayState,
+    project_ref: &str,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if verify_pgredis_admin(state, headers) {
+        return Ok(());
+    }
+    if let (Some(cap_hdr), Some(secret)) = (
+        headers
+            .get("x-supacloud-capability")
+            .and_then(|v| v.to_str().ok()),
+        state.platform_capability_secret.as_deref(),
+    ) {
+        if verify_platform_capability(cap_hdr, secret, Some(project_ref), "ai", current_epoch_ms())
+            .is_ok()
+        {
+            return Ok(());
         }
     }
-
-    fn test_gateway_state(tmp: &TempDir, storage_upstream_url: String) -> Arc<DataGatewayState> {
-        let key = b"test-signing-key-32-bytes-minimum!".to_vec();
-        let mut tenants = BTreeMap::new();
-        tenants.insert(
-            "vxmnblbzsxzutzrjntyu".to_owned(),
-            TenantDataPlaneProjection {
-                project_ref: "vxmnblbzsxzutzrjntyu".to_owned(),
-                status: TenantServingStatus::Active,
-                postrust_port: 3101,
-                rate_limit_rps: 200,
-                storage_max_object_bytes: 1024 * 1024 * 1024,
-                opaque_keys: vec![OpaqueKeyDigestEntry {
-                    key_id: "k1".to_owned(),
-                    digest_sha256: hash_opaque_api_key("sb_publishable_demo"),
-                    role: ApiPrincipalRole::Anon,
-                    expires_at_ms: None,
-                }],
-                jwks_public_keys: Vec::new(),
-                background_routes: BTreeMap::new(),
-                active_function_release_id: None,
-                active_frontend_release_id: None,
-            },
-        );
-        let mut snap = DataPlaneSnapshot::unsigned(1, "2026-12-19T00:00:00Z", false, tenants);
-        let store = SnapshotFileStore::new(tmp.path());
-        store.publish_signed(&mut snap, &key).unwrap();
-        let closed_loopback = format!("{}://127.0.0.1:9", "http");
-        Arc::new(DataGatewayState {
-            snapshots: Arc::new(SnapshotRegistry::new(store, key, snap)),
-            queue: Arc::new(NoopQueue),
-            telemetry: Arc::new(TelemetryHub::new(64)),
-            dev_sessions: Arc::new(DevSessionRegistry::default()),
-            worker_supervisor_url: closed_loopback,
-            storage_upstream_url,
-            jwt_secret_fallback: None,
-            internal_token: None,
-            http: reqwest::Client::new(),
-        })
+    let tenant = state
+        .snapshots
+        .resolve_active_tenant(project_ref)
+        .map_err(map_gateway_err)?;
+    if !state
+        .rate_limiter
+        .check_rps(project_ref, tenant.rate_limit_rps)
+    {
+        return Err(map_gateway_err(DataGatewayError::RateLimited {
+            project_ref: project_ref.to_owned(),
+            limit_rps: tenant.rate_limit_rps,
+        }));
     }
-
-    #[tokio::test]
-    async fn options_preflight_public_storage_and_tus_upload_length_quota_work_single_track() {
-        let storage_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let storage_addr = storage_listener.local_addr().unwrap();
-        let mock_storage = Router::new().route(
-            "/storage/v1/{*rest}",
-            any(|headers: HeaderMap, Path(rest): Path<String>| async move {
-                let role = headers
-                    .get("x-supacloud-role")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("missing")
-                    .to_owned();
-                (StatusCode::OK, Json(json!({ "rest": rest, "role": role })))
-            }),
-        );
-        tokio::spawn(async move {
-            let _ = axum::serve(storage_listener, mock_storage).await;
-        });
-
-        let tmp = TempDir::new().unwrap();
-        let storage_base = format!("{}://{}", "http", storage_addr);
-        let router = build_data_gateway_router(test_gateway_state(&tmp, storage_base));
-        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gw_addr = gw_listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(gw_listener, router).await;
-        });
-
-        let gw_base = format!("{}://{}", "http", gw_addr);
-        let origin_val = format!("{}://app.local.invalid", "https");
-        let client = reqwest::Client::new();
-
-        let resp = client
-            .request(
-                reqwest::Method::OPTIONS,
-                format!("{gw_base}/storage/v1/upload/resumable"),
-            )
-            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
-            .header("origin", origin_val.as_str())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
-        assert_eq!(
-            resp.headers().get("access-control-allow-origin").unwrap(),
-            origin_val.as_str()
-        );
-        assert!(resp
-            .headers()
-            .get("access-control-allow-headers")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains("tus-resumable"));
-
-        let public_resp = client
-            .get(format!(
-                "{gw_base}/storage/v1/object/public/avatars/logo.png"
-            ))
-            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(public_resp.status(), reqwest::StatusCode::OK);
-        let public_json: serde_json::Value = public_resp.json().await.unwrap();
-        assert_eq!(public_json["role"], "anon");
-
-        let quota_resp = client
-            .post(format!("{gw_base}/storage/v1/upload/resumable"))
-            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
-            .header("apikey", "sb_publishable_demo")
-            .header("upload-length", (1024_u64 * 1024 * 1024 + 1).to_string())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(quota_resp.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
-
-        let unauth_resp = client
-            .get(format!(
-                "{gw_base}/storage/v1/object/authenticated/private/doc.pdf"
-            ))
-            .header("x-supacloud-project-ref", "vxmnblbzsxzutzrjntyu")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(unauth_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
-    }
+    let raw_cred = extract_raw_credential(headers).unwrap_or("");
+    authenticate_credential_with_verifier(
+        &tenant,
+        raw_cred,
+        &state.jwt_verifier,
+        state.jwt_secret_fallback.as_deref(),
+        current_epoch_ms(),
+    )
+    .map(|_| ())
+    .map_err(map_gateway_err)
 }
+
+async fn handle_ai_chat_completions(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = authorize_ai_project_call(&state, &project_ref, &headers).await {
+        return resp;
+    }
+    dispatch_ai_gateway_request(&state, &project_ref, AiEndpointKind::ChatCompletions, body).await
+}
+
+async fn handle_ai_embeddings(
+    State(state): State<Arc<DataGatewayState>>,
+    Path(project_ref): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = authorize_ai_project_call(&state, &project_ref, &headers).await {
+        return resp;
+    }
+    dispatch_ai_gateway_request(&state, &project_ref, AiEndpointKind::Embeddings, body).await
+}
+
+async fn handle_frontend_root(
+    State(state): State<Arc<DataGatewayState>>,
+    method: Method,
+    headers: HeaderMap,
+    Path((project_ref, deployment_id)): Path<(String, String)>,
+) -> Response {
+    if let Ok(tenant) = state.snapshots.resolve_active_tenant(&project_ref) {
+        if !state
+            .rate_limiter
+            .check_rps(&project_ref, tenant.rate_limit_rps)
+        {
+            return map_gateway_err(DataGatewayError::RateLimited {
+                project_ref,
+                limit_rps: tenant.rate_limit_rps,
+            });
+        }
+    }
+    state
+        .frontend_plane
+        .serve_asset(&method, &headers, &project_ref, &deployment_id, "")
+}
+
+async fn handle_frontend_asset(
+    State(state): State<Arc<DataGatewayState>>,
+    method: Method,
+    headers: HeaderMap,
+    Path((project_ref, deployment_id, asset_path)): Path<(String, String, String)>,
+) -> Response {
+    if let Ok(tenant) = state.snapshots.resolve_active_tenant(&project_ref) {
+        if !state
+            .rate_limiter
+            .check_rps(&project_ref, tenant.rate_limit_rps)
+        {
+            return map_gateway_err(DataGatewayError::RateLimited {
+                project_ref,
+                limit_rps: tenant.rate_limit_rps,
+            });
+        }
+    }
+    state
+        .frontend_plane
+        .serve_asset(&method, &headers, &project_ref, &deployment_id, &asset_path)
+}
+
+#[cfg(test)]
+#[path = "server_tests.rs"]
+mod single_track_gateway_tests;

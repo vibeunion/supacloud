@@ -1,87 +1,99 @@
-//! Lightweight Prometheus text metrics for the standalone image gateway.
+//! Lock-free atomic + `metrics` facade Prometheus instrumentation for `supacloud-image-gateway`.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 #[derive(Default)]
-struct State {
-    requests_by_status: BTreeMap<u16, u64>,
-    requests_total: u64,
-    cache_hits: u64,
-    cache_misses: u64,
-    bytes_out: u64,
-    image_process_count: u64,
-    image_process_nanos: u64,
-    inflight: i64,
+struct AtomicMetricsState {
+    requests_by_status: RwLock<BTreeMap<u16, AtomicU64>>,
+    requests_total: AtomicU64,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
+    bytes_out: AtomicU64,
+    image_process_count: AtomicU64,
+    image_process_nanos: AtomicU64,
+    inflight: AtomicI64,
 }
 
-fn state() -> &'static Mutex<State> {
-    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(State::default()))
+fn state() -> &'static AtomicMetricsState {
+    static STATE: OnceLock<AtomicMetricsState> = OnceLock::new();
+    STATE.get_or_init(AtomicMetricsState::default)
 }
 
 pub fn request_started() {
-    if let Ok(mut state) = state().lock() {
-        state.inflight += 1;
-    }
+    let cur = state().inflight.fetch_add(1, Ordering::Relaxed) + 1;
+    metrics::gauge!("supacloud_image_inflight_requests").set(cur.max(0) as f64);
 }
 
-pub fn request_finished(status: u16, _duration: Duration, bytes_out: u64) {
-    if let Ok(mut state) = state().lock() {
-        state.inflight = (state.inflight - 1).max(0);
-        state.requests_total = state.requests_total.saturating_add(1);
-        *state.requests_by_status.entry(status).or_insert(0) += 1;
-        state.bytes_out = state.bytes_out.saturating_add(bytes_out);
+pub fn request_finished(status: u16, duration: Duration, bytes_out: u64) {
+    let s = state();
+    let cur = s.inflight.fetch_sub(1, Ordering::Relaxed) - 1;
+    s.requests_total.fetch_add(1, Ordering::Relaxed);
+    s.bytes_out.fetch_add(bytes_out, Ordering::Relaxed);
+
+    let incremented = s
+        .requests_by_status
+        .read()
+        .ok()
+        .and_then(|map| map.get(&status).map(|c| c.fetch_add(1, Ordering::Relaxed)))
+        .is_some();
+    if !incremented {
+        if let Ok(mut map) = s.requests_by_status.write() {
+            map.entry(status)
+                .or_insert_with(|| AtomicU64::new(0))
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
+
+    let status_label = status.to_string();
+    metrics::gauge!("supacloud_image_inflight_requests").set(cur.max(0) as f64);
+    metrics::counter!("supacloud_image_requests_total").increment(1);
+    metrics::counter!("supacloud_image_requests_by_status_total", "status" => status_label.clone())
+        .increment(1);
+    metrics::counter!("supacloud_image_bytes_out_total").increment(bytes_out);
+    metrics::histogram!("supacloud_image_request_duration_seconds", "status" => status_label)
+        .record(duration.as_secs_f64());
 }
 
 pub fn cache_hit() {
-    if let Ok(mut state) = state().lock() {
-        state.cache_hits = state.cache_hits.saturating_add(1);
-    }
+    state().cache_hits.fetch_add(1, Ordering::Relaxed);
+    metrics::counter!("supacloud_image_cache_hits_total").increment(1);
 }
 
 pub fn cache_miss() {
-    if let Ok(mut state) = state().lock() {
-        state.cache_misses = state.cache_misses.saturating_add(1);
-    }
+    state().cache_misses.fetch_add(1, Ordering::Relaxed);
+    metrics::counter!("supacloud_image_cache_misses_total").increment(1);
 }
 
 pub fn image_processed(duration: Duration) {
-    if let Ok(mut state) = state().lock() {
-        state.image_process_count = state.image_process_count.saturating_add(1);
-        let nanos = duration.as_nanos().min(u64::MAX as u128) as u64;
-        state.image_process_nanos = state.image_process_nanos.saturating_add(nanos);
-    }
+    let s = state();
+    s.image_process_count.fetch_add(1, Ordering::Relaxed);
+    let nanos = duration.as_nanos().min(u64::MAX as u128) as u64;
+    s.image_process_nanos.fetch_add(nanos, Ordering::Relaxed);
+    metrics::histogram!("supacloud_image_process_seconds").record(duration.as_secs_f64());
 }
 
 pub fn render() -> String {
-    let state = state().lock().map(|s| {
-        (
-            s.requests_total,
-            s.requests_by_status.clone(),
-            s.cache_hits,
-            s.cache_misses,
-            s.bytes_out,
-            s.image_process_count,
-            s.image_process_nanos,
-            s.inflight.max(0),
-        )
-    });
-    let Ok((
-        requests_total,
-        requests_by_status,
-        cache_hits,
-        cache_misses,
-        bytes_out,
-        image_process_count,
-        image_process_nanos,
-        inflight,
-    )) = state
-    else {
-        return String::new();
-    };
+    let s = state();
+    let requests_total = s.requests_total.load(Ordering::Relaxed);
+    let cache_hits = s.cache_hits.load(Ordering::Relaxed);
+    let cache_misses = s.cache_misses.load(Ordering::Relaxed);
+    let bytes_out = s.bytes_out.load(Ordering::Relaxed);
+    let image_process_count = s.image_process_count.load(Ordering::Relaxed);
+    let image_process_nanos = s.image_process_nanos.load(Ordering::Relaxed);
+    let inflight = s.inflight.load(Ordering::Relaxed).max(0);
+    let requests_by_status: Vec<(u16, u64)> = s
+        .requests_by_status
+        .read()
+        .map(|map| {
+            map.iter()
+                .map(|(&code, count)| (code, count.load(Ordering::Relaxed)))
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut out = String::new();
     out.push_str("# HELP supacloud_image_requests_total Total HTTP requests handled.\n");
     out.push_str("# TYPE supacloud_image_requests_total counter\n");

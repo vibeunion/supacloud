@@ -4,6 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - crates/Cargo.toml
+      - crates/Cargo.lock
       - crates/office-converter/**
       - scripts/build_supacloud_office.sh
       - scripts/install_supacloud_office.sh
@@ -45,6 +47,12 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Check formatting and clippy
+        working-directory: crates/office-converter
+        run: |
+          cargo fmt --package supacloud-office-converter -- --check
+          cargo clippy --all-targets --locked -- -D warnings
 
       - name: Build supacloud-office-converter
         env:

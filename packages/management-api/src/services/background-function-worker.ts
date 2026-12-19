@@ -254,6 +254,22 @@ async function requestRuntimeCancellation(taskId: string): Promise<boolean> {
   } catch { return false; }
 }
 
+async function requestSupervisorTaskCancellation(taskId: string): Promise<void> {
+  if (!config.masterToken) return;
+  try {
+    await fetch(
+      `http://${config.rustWorkerSupervisorInternal}/internal/tasks/${encodeURIComponent(taskId)}/cancel`,
+      {
+        method: "POST",
+        headers: { "x-supacloud-internal-auth": `Bearer ${config.masterToken}` },
+        signal: AbortSignal.timeout(2_000),
+      },
+    );
+  } catch {
+    // Durable cancellation is committed in PostgreSQL and observed by worker-supervisor heartbeat.
+  }
+}
+
 export function buildInvocationRequest(task: ProjectTask, signal?: AbortSignal): Request {
   const payload = (task.payload || {}) as InvocationEnvelope;
   const headers = new Headers(payload.headers || {});
@@ -553,6 +569,7 @@ export class BackgroundFunctionWorker {
       if (!receipt) return false;
       const active = this.activeAttempts.get(task.id);
       if (active?.attempt === receipt.attempt) active.controller.abort(new Error("Cancelled by user"));
+      void requestSupervisorTaskCancellation(task.id);
       // This confirms durable acceptance, not provider termination. A worker on
       // another node observes the flag via its heartbeat. The API returns the
       // actual task state (running + cancel_requested_at until acknowledged).

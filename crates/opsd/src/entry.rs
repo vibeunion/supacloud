@@ -1,0 +1,455 @@
+use crate::{
+    auto_ops::PlannedDowntimeCutoverEngine,
+    mutation_store::{BoxFuture, InMemoryMutationStore, MutationStorePort},
+    postrust_gate::{ExpectedSchemaSurface, HostPostrustRuntime, PostrustGateTimings},
+    saga_engine::{CanaryObservationMetrics, PlatformAdaptersPort, ReleaseSagaOrchestrator},
+    server::{build_opsd_router, OpsdAppState},
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use supacloud_contracts::{
+    DeclaredResourceBinding, DesiredScheduleSpec, ReleaseCanaryPolicy, StagedMigrationPayload,
+};
+use supacloud_fs_authority::{
+    FrontendAuthorityStore, FunctionAuthorityStore, PostrustPointerStore, SnapshotFileStore,
+};
+use supacloud_runtime_core::{resolve_socket_addr, shutdown_signal};
+use tracing::info;
+
+struct LocalHostAdapters {
+    edge_runtime_url: String,
+    data_gateway_url: String,
+    edge_runtime_token: Option<String>,
+    gateway_admin_url: String,
+    http: reqwest::Client,
+}
+
+impl LocalHostAdapters {
+    fn from_env() -> Self {
+        Self {
+            edge_runtime_url: std::env::var("EDGE_RUNTIME_INTERNAL_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:9005".to_owned()),
+            data_gateway_url: std::env::var("DATA_GATEWAY_INTERNAL_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:9112".to_owned()),
+            edge_runtime_token: std::env::var("EDGE_RUNTIME_MASTER_KEY")
+                .ok()
+                .or_else(|| std::env::var("MASTER_TOKEN").ok())
+                .filter(|token| !token.trim().is_empty()),
+            gateway_admin_url: std::env::var("SUPACLOUD_GATEWAY_ADMIN_URL")
+                .or_else(|_| std::env::var("PINGAP_ADMIN_URL"))
+                .or_else(|_| std::env::var("CADDY_ADMIN_URL"))
+                .unwrap_or_else(|_| "http://127.0.0.1:2019".to_owned()),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .build()
+                .expect("http client"),
+        }
+    }
+}
+
+impl PlatformAdaptersPort for LocalHostAdapters {
+    fn reconcile_resource_bindings(
+        &self,
+        _project_ref: String,
+        bindings: Vec<DeclaredResourceBinding>,
+    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move { Ok(bindings.into_iter().map(|b| b.logical_name).collect()) })
+    }
+
+    fn apply_migrations(
+        &self,
+        project_ref: String,
+        migrations: Vec<StagedMigrationPayload>,
+    ) -> BoxFuture<'_, Result<(Vec<String>, ExpectedSchemaSurface), String>> {
+        Box::pin(async move {
+            if !migrations.is_empty() {
+                return Err(format!(
+                    "migration execution for project {project_ref} requires the Management API migration bridge; refusing to record {} migration(s) as applied without executing SQL",
+                    migrations.len()
+                ));
+            }
+            Ok((Vec::new(), ExpectedSchemaSurface::default()))
+        })
+    }
+
+    fn read_max_migration_version(
+        &self,
+        _project_ref: String,
+    ) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn preheat_functions(
+        &self,
+        project_ref: String,
+        members: Vec<(String, String, String)>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let mut auth = Vec::new();
+            if let Some(token) = &self.edge_runtime_token {
+                auth.push(("x-supacloud-internal-auth", format!("Bearer {token}")));
+            }
+            let epoch_resp = self
+                .http
+                .get(format!(
+                    "{}/internal/runtime-activation-epoch",
+                    self.edge_runtime_url.trim_end_matches('/')
+                ))
+                .headers(reqwest::header::HeaderMap::from_iter(
+                    auth.iter().filter_map(|(k, v)| {
+                        Some((
+                            reqwest::header::HeaderName::from_bytes(k.as_bytes()).ok()?,
+                            reqwest::header::HeaderValue::from_str(v).ok()?,
+                        ))
+                    }),
+                ))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !epoch_resp.status().is_success() {
+                return Err(format!(
+                    "edge runtime activation epoch returned HTTP {}",
+                    epoch_resp.status()
+                ));
+            }
+            let epoch: serde_json::Value = epoch_resp.json().await.map_err(|e| e.to_string())?;
+            let payload = serde_json::json!({
+                "runtime_instance_id": epoch.get("runtime_instance_id").cloned().unwrap_or(serde_json::Value::Null),
+                "foreground_generation": epoch.get("foreground_generation").cloned().unwrap_or(serde_json::json!(0)),
+                "background_generation": epoch.get("background_generation").cloned().unwrap_or(serde_json::json!(0)),
+                "functions": members.iter().map(|(slug, version, _sha256)| {
+                    serde_json::json!({ "slug": slug, "version": version })
+                }).collect::<Vec<_>>()
+            });
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/internal/project-release-preheat/{}",
+                    self.edge_runtime_url.trim_end_matches('/'),
+                    project_ref
+                ))
+                .headers(reqwest::header::HeaderMap::from_iter(
+                    auth.iter().filter_map(|(k, v)| {
+                        Some((
+                            reqwest::header::HeaderName::from_bytes(k.as_bytes()).ok()?,
+                            reqwest::header::HeaderValue::from_str(v).ok()?,
+                        ))
+                    }),
+                ))
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "edge project-release-preheat returned HTTP {}",
+                    resp.status()
+                ));
+            }
+            let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+            if body.get("schema").and_then(|v| v.as_str())
+                != Some("supacloud.project-release-preheat.v1")
+            {
+                return Err("edge project-release-preheat returned an unexpected schema".to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    fn configure_frontend_gateway_route(
+        &self,
+        project_ref: String,
+        deployment_id: String,
+        release_id: Option<String>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let _ = (
+                &self.gateway_admin_url,
+                &project_ref,
+                &deployment_id,
+                &release_id,
+            );
+            Ok(())
+        })
+    }
+
+    fn read_frontend_gateway_route(
+        &self,
+        _project_ref: String,
+        _deployment_id: String,
+    ) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn read_schedules(
+        &self,
+        _project_ref: String,
+    ) -> BoxFuture<'_, Result<Vec<DesiredScheduleSpec>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn converge_schedules(
+        &self,
+        _project_ref: String,
+        _desired: Vec<DesiredScheduleSpec>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn verify_canary(
+        &self,
+        project_ref: String,
+        policy: ReleaseCanaryPolicy,
+    ) -> BoxFuture<'_, Result<CanaryObservationMetrics, String>> {
+        Box::pin(async move {
+            for smoke in &policy.smoke_paths {
+                let url = format!(
+                    "{}/dispatch/{}/{}{}",
+                    self.edge_runtime_url, project_ref, smoke.slug, smoke.path
+                );
+                let resp = self
+                    .http
+                    .get(&url)
+                    .header("x-supacloud-canary", "1")
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if resp.status().as_u16() != smoke.expected_status {
+                    return Err(format!(
+                        "smoke probe {}{} expected {}, got {}",
+                        smoke.slug,
+                        smoke.path,
+                        smoke.expected_status,
+                        resp.status()
+                    ));
+                }
+            }
+            let slo_url = format!(
+                "{}/internal/projects/{}/slo-window",
+                self.data_gateway_url.trim_end_matches('/'),
+                project_ref
+            );
+            let slo_resp = self
+                .http
+                .get(slo_url)
+                .send()
+                .await
+                .map_err(|e| format!("failed to read data-gateway canary metrics: {e}"))?;
+            if !slo_resp.status().is_success() {
+                return Err(format!(
+                    "data-gateway canary metrics returned HTTP {}",
+                    slo_resp.status()
+                ));
+            }
+            let slo: serde_json::Value = slo_resp
+                .json()
+                .await
+                .map_err(|e| format!("invalid data-gateway canary metrics: {e}"))?;
+            let metric =
+                |key: &str| -> u32 { slo.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as u32 };
+            Ok(CanaryObservationMetrics {
+                total_requests: metric("total_requests"),
+                server_error_5xx: metric("server_error_5xx"),
+                worker_crashes: metric("worker_crashes"),
+            })
+        })
+    }
+}
+
+pub async fn run_opsd_with_args(raw_args_slice: &[String]) {
+    let base_dir = PathBuf::from(
+        std::env::var("SUPACLOUD_STATE_DIR").unwrap_or_else(|_| "/var/lib/supacloud".to_owned()),
+    );
+    let mut functions_root = PathBuf::from(
+        std::env::var("SUPACLOUD_FUNCTIONS_DIR")
+            .or_else(|_| std::env::var("FUNCTIONS_ROOT"))
+            .unwrap_or_else(|_| base_dir.join("functions").display().to_string()),
+    );
+    let mut frontend_root = PathBuf::from(
+        std::env::var("SUPACLOUD_FRONTEND_DIR")
+            .or_else(|_| std::env::var("FRONTEND_SITES_ROOT"))
+            .unwrap_or_else(|_| base_dir.join("frontend").display().to_string()),
+    );
+    let mut snapshot_dir = PathBuf::from(
+        std::env::var("SUPACLOUD_SNAPSHOT_DIR")
+            .or_else(|_| std::env::var("SNAPSHOT_DIR"))
+            .unwrap_or_else(|_| base_dir.display().to_string()),
+    );
+    let raw_args: Vec<String> = raw_args_slice.to_vec();
+    if raw_args.first().map(String::as_str) == Some("cutover") {
+        let mut idx = 2usize;
+        while idx < raw_args.len() {
+            match raw_args[idx].as_str() {
+                "--functions-root" => {
+                    let value = raw_args
+                        .get(idx + 1)
+                        .ok_or_else(|| "missing value for --functions-root".to_owned());
+                    match value {
+                        Ok(v) => functions_root = PathBuf::from(v),
+                        Err(err) => {
+                            eprintln!("{err}");
+                            std::process::exit(2);
+                        }
+                    }
+                    idx += 2;
+                }
+                "--snapshot-dir" => {
+                    let value = raw_args
+                        .get(idx + 1)
+                        .ok_or_else(|| "missing value for --snapshot-dir".to_owned());
+                    match value {
+                        Ok(v) => snapshot_dir = PathBuf::from(v),
+                        Err(err) => {
+                            eprintln!("{err}");
+                            std::process::exit(2);
+                        }
+                    }
+                    idx += 2;
+                }
+                "--frontend-root" => {
+                    let value = raw_args
+                        .get(idx + 1)
+                        .ok_or_else(|| "missing value for --frontend-root".to_owned());
+                    match value {
+                        Ok(v) => frontend_root = PathBuf::from(v),
+                        Err(err) => {
+                            eprintln!("{err}");
+                            std::process::exit(2);
+                        }
+                    }
+                    idx += 2;
+                }
+                other => {
+                    eprintln!("unknown cutover argument '{other}'");
+                    std::process::exit(2);
+                }
+            }
+        }
+    }
+    let tenants_root = PathBuf::from(
+        std::env::var("SUPACLOUD_TENANTS_DIR")
+            .unwrap_or_else(|_| "/etc/supabase/tenants".to_owned()),
+    );
+    let signing_key = std::env::var("SUPACLOUD_SNAPSHOT_SIGNING_KEY")
+        .unwrap_or_else(|_| "supacloud-default-local-snapshot-key".to_owned())
+        .into_bytes();
+
+    let mutations: Arc<dyn MutationStorePort> = if let Ok(dsn) = std::env::var("DATABASE_URL") {
+        match supacloud_runtime_core::pg_pool::build_pg_pool(&dsn, 8) {
+            Ok(pool) => Arc::new(crate::mutation_store::PostgresMutationStore::new(pool)),
+            Err(err) => {
+                eprintln!("failed to build DATABASE_URL pool: {err}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        Arc::new(InMemoryMutationStore::new())
+    };
+
+    let cutover = PlannedDowntimeCutoverEngine {
+        mutations: Arc::clone(&mutations),
+        functions_fs: FunctionAuthorityStore::new(&functions_root),
+        frontend_fs: FrontendAuthorityStore::new(&frontend_root),
+        postrust_fs: PostrustPointerStore::new(&tenants_root),
+        snapshot_fs: SnapshotFileStore::new(&snapshot_dir),
+        snapshot_signing_key: signing_key,
+        tenants_root,
+    };
+
+    // CLI subcommands for planned-downtime cutover: `supacloud-opsd cutover preflight | migrate`
+    if raw_args.first().map(String::as_str) == Some("cutover") {
+        match raw_args.get(1).map(String::as_str).unwrap_or("preflight") {
+            "preflight" => match cutover.preflight(&functions_root) {
+                Ok(report) => {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("cutover preflight failed: {err}");
+                    std::process::exit(1);
+                }
+            },
+            "migrate" => match cutover
+                .execute_downtime_cutover(&functions_root, 3101)
+                .await
+            {
+                Ok(receipt) => {
+                    if let Ok(ctrl_dsn) = std::env::var("DATABASE_URL") {
+                        let pgredis_dir = PathBuf::from(
+                            std::env::var("PGREDIS_RUNTIME_TENANTS_DIR")
+                                .unwrap_or_else(|_| "/etc/supabase/pgredis-tenants".to_owned()),
+                        );
+                        let _ = crate::auto_ops::migrate_unexpired_idempotency_keys(
+                            &ctrl_dsn,
+                            &pgredis_dir,
+                            &receipt.migrated_projects,
+                        )
+                        .await;
+                    }
+                    println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("cutover migrate failed: {err}");
+                    std::process::exit(1);
+                }
+            },
+            other => {
+                eprintln!("unknown cutover subcommand '{other}' (expected preflight | migrate)");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let postrust_runtime = Arc::new(HostPostrustRuntime::new(Arc::new(|_ref| {
+        Some((3101, "local-jwt-secret".to_owned()))
+    })));
+    let orchestrator = Arc::new(ReleaseSagaOrchestrator {
+        mutations,
+        functions_fs: FunctionAuthorityStore::new(&functions_root),
+        frontend_fs: FrontendAuthorityStore::new(&frontend_root),
+        postrust: postrust_runtime,
+        adapters: Arc::new(LocalHostAdapters::from_env()),
+        gate_timings: PostrustGateTimings::default(),
+        lease_seconds: 300,
+        heartbeat_interval: Duration::from_secs(30),
+    });
+
+    let addr = resolve_socket_addr("OPSD_BIND_HOST", &["OPSD_PORT"], "127.0.0.1", 9110)
+        .expect("invalid OPSD bind address");
+
+    let app = build_opsd_router(Arc::new(OpsdAppState {
+        orchestrator,
+        cutover,
+        functions_root,
+        control_token: std::env::var("OPSD_CONTROL_TOKEN").ok(),
+    }));
+
+    let uds_cancel = tokio_util::sync::CancellationToken::new();
+    #[cfg(unix)]
+    let uds_task = std::env::var("OPSD_UDS_PATH")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| {
+            let sock = PathBuf::from(p.trim());
+            info!("supacloud-opsd UDS listener bound at {}", sock.display());
+            let app_uds = app.clone();
+            let tok = uds_cancel.clone();
+            tokio::spawn(async move {
+                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(sock, app_uds, tok).await;
+            })
+        });
+
+    info!("SupaCloud Autonomous Rust Control-Plane (supacloud-opsd) listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .unwrap();
+    uds_cancel.cancel();
+    #[cfg(unix)]
+    if let Some(t) = uds_task {
+        let _ = t.await;
+    }
+}

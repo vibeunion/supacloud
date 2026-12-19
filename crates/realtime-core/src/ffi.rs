@@ -219,6 +219,107 @@ pub extern "C" fn sc_realtime_core_last_error() -> *mut ScBuffer {
     ScBuffer::from_vec(serde_json::to_vec(&message).unwrap_or_else(|_| b"\"\"".to_vec()))
 }
 
+/// ABI v2 fast-path: processes a raw Realtime v2 binary broadcast push frame (`[0x03, ...]`)
+/// directly without caller-side JSON stringification.
+///
+/// # Safety
+/// `session` must be valid; `conn_id` and `frame` must point to `conn_id_len` / `frame_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_realtime_core_handle_binary_v2(
+    session: *mut Session,
+    conn_id: *const u8,
+    conn_id_len: usize,
+    frame: *const u8,
+    frame_len: usize,
+) -> *mut ScBuffer {
+    if session.is_null() {
+        set_last_error("session pointer is null");
+        return ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let cid = request_str(conn_id, conn_id_len)?;
+        let raw_frame = request_bytes(frame, frame_len)?;
+        let session = &mut *session;
+        Ok::<_, String>(
+            session
+                .handle_binary_broadcast_v2(cid, raw_frame)?
+                .into_bytes(),
+        )
+    }));
+
+    match result {
+        Ok(Ok(bytes)) => ScBuffer::from_vec(bytes),
+        Ok(Err(message)) => {
+            set_last_error(message);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            set_last_error("panic while handling binary v2 realtime frame");
+            ptr::null_mut()
+        }
+    }
+}
+
+/// ABI v2 zero-JSON Yrs CRDT merger: accepts packed `[u32_le_len][yjs_v1_update_bytes]...`
+/// directly from `Uint8Array` across `bun:ffi` and returns the compacted Yjs v1 state update bytes.
+///
+/// # Safety
+/// `packed` must point to `packed_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sc_realtime_core_yrs_merge_v2(
+    packed: *const u8,
+    packed_len: usize,
+) -> *mut ScBuffer {
+    use yrs::updates::decoder::Decode;
+    use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let buf = request_bytes(packed, packed_len)?;
+        let doc = Doc::new();
+        let mut offset = 0usize;
+        {
+            let mut txn = doc.transact_mut();
+            while offset + 4 <= buf.len() {
+                let len = u32::from_le_bytes([
+                    buf[offset],
+                    buf[offset + 1],
+                    buf[offset + 2],
+                    buf[offset + 3],
+                ]) as usize;
+                offset += 4;
+                if offset + len > buf.len() {
+                    return Err("truncated packed Yjs update frame".to_owned());
+                }
+                let slice = &buf[offset..offset + len];
+                offset += len;
+                let update =
+                    Update::decode_v1(slice).map_err(|e| format!("invalid Yjs v1 update: {e}"))?;
+                txn.apply_update(update)
+                    .map_err(|e| format!("failed to apply Yjs v1 update: {e}"))?;
+            }
+            if offset != buf.len() {
+                return Err("trailing bytes in packed Yjs update stream".to_owned());
+            }
+        }
+        let compacted = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        Ok::<_, String>(compacted)
+    }));
+
+    match result {
+        Ok(Ok(bytes)) => ScBuffer::from_vec(bytes),
+        Ok(Err(message)) => {
+            set_last_error(message);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            set_last_error("panic while merging Yrs updates over binary ABI v2");
+            ptr::null_mut()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +359,136 @@ mod tests {
         let out = handle(session, r#"{"op":"nope"}"#);
         assert_eq!(out["frames"].as_array().unwrap().len(), 0);
         assert_eq!(out["errors"].as_array().unwrap().len(), 1);
+        unsafe { sc_realtime_core_free(session) };
+    }
+
+    #[test]
+    fn binary_v2_yrs_merge_compacts_without_json_or_base64() {
+        use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact};
+        let d1 = Doc::with_client_id(11);
+        let u1 = {
+            let txt = d1.get_or_insert_text("body");
+            let mut txn = d1.transact_mut();
+            txt.insert(&mut txn, 0, "Rust");
+            txn.encode_state_as_update_v1(&StateVector::default())
+        };
+        let d2 = Doc::with_client_id(22);
+        let u2 = {
+            let txt = d2.get_or_insert_text("body");
+            let mut txn = d2.transact_mut();
+            txt.insert(&mut txn, 0, "FFI");
+            txn.encode_state_as_update_v1(&StateVector::default())
+        };
+        let mut packed = Vec::new();
+        for u in [&u1, &u2] {
+            packed.extend_from_slice(&(u.len() as u32).to_le_bytes());
+            packed.extend_from_slice(u);
+        }
+        let merged_bytes = unsafe {
+            let buf = sc_realtime_core_yrs_merge_v2(packed.as_ptr(), packed.len());
+            assert!(!buf.is_null());
+            let slice = slice::from_raw_parts(
+                sc_realtime_core_buffer_data(buf),
+                sc_realtime_core_buffer_len(buf),
+            )
+            .to_vec();
+            sc_realtime_core_buffer_free(buf);
+            slice
+        };
+        let verify_doc = Doc::new();
+        let txt = verify_doc.get_or_insert_text("body");
+        {
+            use yrs::updates::decoder::Decode;
+            let mut txn = verify_doc.transact_mut();
+            txn.apply_update(yrs::Update::decode_v1(&merged_bytes).unwrap())
+                .unwrap();
+        }
+        let final_str = txt.get_string(&verify_doc.transact());
+        assert!(final_str.contains("Rust") && final_str.contains("FFI"));
+    }
+
+    #[test]
+    fn binary_v2_broadcast_preserves_sender_v1_and_subscriber_v2_serializers() {
+        let session = unsafe { sc_realtime_core_new(ptr::null(), 0) };
+        assert!(!session.is_null());
+
+        // c1 joins with V1 object serializer (self=true, ack=true)
+        let _ = handle(
+            session,
+            r#"{"op":"frame","connection_id":"c1","frame":{"join_ref":"1","ref":"1","topic":"realtime:bin","event":"phx_join","payload":{"config":{"broadcast":{"self":true,"ack":true}}}}}"#,
+        );
+        // c2 joins with V2 array serializer
+        let _ = handle(
+            session,
+            r#"{"op":"frame","connection_id":"c2","frame":["1","1","realtime:bin","phx_join",{"config":{}}]}"#,
+        );
+
+        let topic = b"realtime:bin";
+        let event = b"cursor";
+        let reference = b"9";
+        let payload = br#"{"x":42}"#;
+        let mut raw =
+            Vec::with_capacity(7 + reference.len() + topic.len() + event.len() + payload.len());
+        raw.extend_from_slice(&[
+            3,
+            0,
+            reference.len() as u8,
+            topic.len() as u8,
+            event.len() as u8,
+            0,
+            1,
+        ]);
+        raw.extend_from_slice(reference);
+        raw.extend_from_slice(topic);
+        raw.extend_from_slice(event);
+        raw.extend_from_slice(payload);
+
+        let out: serde_json::Value = unsafe {
+            let buf = sc_realtime_core_handle_binary_v2(
+                session,
+                b"c1".as_ptr(),
+                2,
+                raw.as_ptr(),
+                raw.len(),
+            );
+            assert!(!buf.is_null());
+            let slice = slice::from_raw_parts(
+                sc_realtime_core_buffer_data(buf),
+                sc_realtime_core_buffer_len(buf),
+            )
+            .to_vec();
+            sc_realtime_core_buffer_free(buf);
+            serde_json::from_slice(&slice).unwrap()
+        };
+
+        let frames = out["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 3);
+        let c1_broadcast = frames
+            .iter()
+            .find(|f| {
+                f["connection_id"] == "c1"
+                    && f["frame"].is_object()
+                    && f["frame"]["event"] == "broadcast"
+            })
+            .expect("c1 should receive V1 object broadcast");
+        assert_eq!(c1_broadcast["frame"]["payload"]["payload"]["x"], 42);
+
+        let c1_ack = frames
+            .iter()
+            .find(|f| {
+                f["connection_id"] == "c1"
+                    && f["frame"].is_object()
+                    && f["frame"]["event"] == "phx_reply"
+            })
+            .expect("c1 should receive V1 object phx_reply ack");
+        assert_eq!(c1_ack["frame"]["ref"], "9");
+
+        let c2_broadcast = frames
+            .iter()
+            .find(|f| f["connection_id"] == "c2" && f["frame"].is_array())
+            .expect("c2 should receive V2 array broadcast");
+        assert_eq!(c2_broadcast["frame"][4]["payload"]["x"], 42);
+
         unsafe { sc_realtime_core_free(session) };
     }
 }

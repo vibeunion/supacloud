@@ -1,0 +1,140 @@
+[workspace]
+resolver = "2"
+members = [
+    "contracts",
+    "fs-authority",
+    "runtime-core",
+    "realtime-core",
+    "realtime-gateway",
+    "jit-gateway",
+    "opsd",
+    "data-gateway",
+    "worker-supervisor",
+    "pingap-edge",
+    "platformd",
+    "image-core",
+    "image-gateway",
+    "pdf-helper",
+    "office-converter",
+]
+default-members = [
+    "contracts",
+    "fs-authority",
+    "runtime-core",
+    "realtime-core",
+    "realtime-gateway",
+    "jit-gateway",
+    "opsd",
+    "data-gateway",
+    "worker-supervisor",
+    "pingap-edge",
+    "platformd",
+    "image-core",
+    "image-gateway",
+    "pdf-helper",
+    "office-converter",
+]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+supacloud-contracts = { path = "contracts" }
+supacloud-fs-authority = { path = "fs-authority" }
+supacloud-runtime-core = { path = "runtime-core" }
+supacloud-realtime-core = { path = "realtime-core" }
+supacloud-image-core = { path = "image-core" }
+supacloud-pdf-helper = { path = "pdf-helper" }
+supacloud-office-converter = { path = "office-converter" }
+supacloud-opsd = { path = "opsd" }
+supacloud-data-gateway = { path = "data-gateway" }
+supacloud-worker-supervisor = { path = "worker-supervisor" }
+supacloud-jit-gateway = { path = "jit-gateway" }
+supacloud-pingap-edge = { path = "pingap-edge" }
+http = "1"
+regex = "1"
+
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt", "io"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1"] }
+deadpool-postgres = { version = "0.15", features = ["rt_tokio_1", "with-serde_json-1", "with-uuid-1"] }
+moka = { version = "0.12", features = ["future", "sync"] }
+arc-swap = "1.7"
+dashmap = "6.1"
+smallvec = { version = "1.13", features = ["union", "const_generics"] }
+governor = { version = "0.8", default-features = false, features = ["std", "dashmap", "jitter"] }
+cap-std = "3.4"
+rustix = { version = "1.0", default-features = false, features = ["std", "fs", "process"] }
+sqlparser = { version = "0.55", default-features = false, features = ["std"] }
+object_store = { version = "0.12", default-features = false, features = ["aws", "gcp", "azure", "http", "fs"] }
+async-trait = "0.1"
+globset = "0.4"
+img-parts = "0.3"
+ciborium = "0.2"
+coset = "0.3"
+headers = "0.4"
+jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+croner = { version = "5.1", default-features = false, features = ["std", "jiff"] }
+yrs = "0.28"
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
+backon = "1.7"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json", "http2"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ring = "0.17"
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+subtle = "2"
+base64 = "0.23"
+hex = "0.4"
+bytes = "1"
+url = "2"
+percent-encoding = "2"
+ipnet = "2.10"
+uuid = { version = "1", features = ["v4", "fast-rng"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
+libc = "0.2"
+tempfile = "3"
+
+# Unified Media, Document & Office Crates
+image = { version = "0.25", default-features = false, features = ["avif", "bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+fast_image_resize = { version = "6", default-features = false, features = ["std", "image"] }
+webp = { version = "0.3", default-features = false }
+heifer = { version = "1.2", default-features = false, features = ["avif", "heic", "encoder", "avif-encoder"] }
+jxl-oxide = "0.12"
+resvg = "0.51"
+kamadak-exif = "0.6"
+exoquant = "0.2"
+thumbhash = "0.1"
+png = "0.18.1"
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+tiff = "0.11"
+flate2 = "1"
+crc32fast = "1.5"
+moxcms = "0.8"
+jpeg-encoder = "0.7"
+ab_glyph = "0.2"
+hayro = { version = "0.10.0", features = ["embed-fonts", "embed-cmaps"] }
+lopdf = "0.48.0"
+pdf_oxide = "0.3.78"
+pdfium-render = "0.9.7"
+office_oxide = "0.1.17"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,18 +1,32 @@
 [package]
 name = "supacloud-jit-gateway"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "supacloud_jit_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "supacloud-jit-gateway"
+path = "src/main.rs"
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
-tokio = { version = "1", features = ["full"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-ipnet = "2.10"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tower-http = { version = "0.6", features = ["trace"] }
-parking_lot = "0.12"
-thiserror = "2"
-supacloud-runtime-core = { path = "../runtime-core" }
-schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-postgres.workspace = true
+deadpool-postgres.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ipnet.workspace = true
+url.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tower-http.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+supacloud-runtime-core.workspace = true
+schemars.workspace = true

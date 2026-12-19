@@ -233,6 +233,17 @@ create table if not exists supabase_migrations.seed_files (
   hash text,
   applied_at timestamptz default now()
 );
+
+create schema if not exists realtime;
+
+create table if not exists realtime.crdt_snapshots (
+  topic text primary key,
+  snapshot bytea not null,
+  byte_length integer not null default 0,
+  revision bigint not null default 1,
+  inserted_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
 `
 
 /**
@@ -789,6 +800,20 @@ alter table realtime.messages enable row level security;
 
 grant usage on schema realtime to anon, authenticated, service_role;
 grant all on realtime.messages to anon, authenticated, service_role;
+
+create table if not exists realtime.crdt_snapshots (
+  topic text primary key,
+  snapshot bytea not null,
+  byte_length integer not null default 0,
+  revision bigint not null default 1,
+  inserted_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists crdt_snapshots_updated_at_idx
+  on realtime.crdt_snapshots (updated_at desc);
+alter table realtime.crdt_snapshots enable row level security;
+revoke all on realtime.crdt_snapshots from public, anon, authenticated;
+grant all on realtime.crdt_snapshots to service_role;
 
 -- the topic currently being authorized/broadcast (set per operation)
 create or replace function realtime.topic() returns text

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use supacloud_realtime_core::protocol::{Frame, Vsn};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -10,7 +11,18 @@ pub enum ProtocolError {
     Serialization(#[from] serde_json::Error),
 }
 
-/// Phoenix V2 wire message frame: `[join_ref, ref, topic, event, payload]`
+/// Decoded Phoenix v2 binary `userBroadcastPush` (`0x03`, raw binary `encoding = 0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawBinaryBroadcastPush {
+    pub join_ref: Option<String>,
+    pub reference: Option<String>,
+    pub topic: String,
+    pub event: String,
+    pub payload: Vec<u8>,
+}
+
+/// Phoenix wire message frame backed by `supacloud_realtime_core::protocol::Frame`,
+/// with optional raw binary WebSocket frame pass-through (`0x04` `userBroadcast`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoenixV2Message {
     pub join_ref: Option<String>,
@@ -18,9 +30,35 @@ pub struct PhoenixV2Message {
     pub topic: String,
     pub event: String,
     pub payload: Value,
+    pub raw_binary: Option<Vec<u8>>,
+}
+
+impl From<Frame> for PhoenixV2Message {
+    fn from(frame: Frame) -> Self {
+        Self {
+            join_ref: frame.join_ref,
+            reference: frame.reference,
+            topic: frame.topic,
+            event: frame.event,
+            payload: frame.payload,
+            raw_binary: None,
+        }
+    }
 }
 
 impl PhoenixV2Message {
+    fn to_core_frame(&self, vsn: Vsn) -> Frame {
+        Frame {
+            join_ref: self.join_ref.clone(),
+            reference: self.reference.clone(),
+            topic: self.topic.clone(),
+            event: self.event.clone(),
+            payload: self.payload.clone(),
+            vsn,
+            emit_join_ref: true,
+        }
+    }
+
     pub fn new(
         join_ref: Option<String>,
         reference: Option<String>,
@@ -34,10 +72,88 @@ impl PhoenixV2Message {
             topic: topic.into(),
             event: event.into(),
             payload,
+            raw_binary: None,
         }
     }
 
-    /// Construct a Phoenix reply frame `phx_reply`
+    /// Encode a Phoenix binary serializer kind-4 `userBroadcast` frame:
+    /// `[4, topicLen, eventLen, 0, 0, topicBytes, eventBytes, payloadBytes]`,
+    /// matching `packages/supacloud-lite/src/runtime/realtime/engine.ts`.
+    pub fn binary_user_broadcast(
+        topic: impl Into<String>,
+        user_event: impl Into<String>,
+        payload: &[u8],
+    ) -> Self {
+        let topic = topic.into();
+        let user_event = user_event.into();
+        let topic_bytes = topic.as_bytes();
+        let event_bytes = user_event.as_bytes();
+        let mut raw = Vec::with_capacity(5 + topic_bytes.len() + event_bytes.len() + payload.len());
+        raw.push(4);
+        raw.push(u8::try_from(topic_bytes.len()).unwrap_or(u8::MAX));
+        raw.push(u8::try_from(event_bytes.len()).unwrap_or(u8::MAX));
+        raw.push(0);
+        raw.push(0);
+        raw.extend_from_slice(topic_bytes);
+        raw.extend_from_slice(event_bytes);
+        raw.extend_from_slice(payload);
+        Self {
+            join_ref: None,
+            reference: None,
+            topic,
+            event: "broadcast".to_owned(),
+            payload: Value::Null,
+            raw_binary: Some(raw),
+        }
+    }
+
+    /// Decode a Phoenix binary kind-3 `userBroadcastPush` frame carrying raw binary
+    /// bytes (`encoding == 0`, used for Yjs v1 CRDT binary updates).
+    pub fn decode_raw_binary_broadcast_push(
+        bytes: &[u8],
+    ) -> Result<RawBinaryBroadcastPush, ProtocolError> {
+        if bytes.len() < 7 || bytes[0] != 3 || bytes[6] != 0 {
+            return Err(ProtocolError::InvalidFrameFormat);
+        }
+        let join_len = bytes[1] as usize;
+        let ref_len = bytes[2] as usize;
+        let topic_len = bytes[3] as usize;
+        let event_len = bytes[4] as usize;
+        let meta_len = bytes[5] as usize;
+        let header_end = 7_usize
+            .checked_add(join_len)
+            .and_then(|n| n.checked_add(ref_len))
+            .and_then(|n| n.checked_add(topic_len))
+            .and_then(|n| n.checked_add(event_len))
+            .and_then(|n| n.checked_add(meta_len))
+            .ok_or(ProtocolError::InvalidFrameFormat)?;
+        if bytes.len() < header_end {
+            return Err(ProtocolError::InvalidFrameFormat);
+        }
+        let mut offset = 7;
+        let mut read_str = |len: usize| -> Result<String, ProtocolError> {
+            let s = std::str::from_utf8(&bytes[offset..offset + len])
+                .map_err(|_| ProtocolError::InvalidFrameFormat)?;
+            offset += len;
+            Ok(s.to_owned())
+        };
+        let join_ref_raw = read_str(join_len)?;
+        let ref_raw = read_str(ref_len)?;
+        let topic = read_str(topic_len)?;
+        let event = read_str(event_len)?;
+        if topic.is_empty() || event.is_empty() {
+            return Err(ProtocolError::InvalidFrameFormat);
+        }
+        offset += meta_len;
+        Ok(RawBinaryBroadcastPush {
+            join_ref: (!join_ref_raw.is_empty()).then_some(join_ref_raw),
+            reference: (!ref_raw.is_empty()).then_some(ref_raw),
+            topic,
+            event,
+            payload: bytes[offset..].to_vec(),
+        })
+    }
+
     pub fn reply(
         join_ref: Option<String>,
         reference: Option<String>,
@@ -45,233 +161,70 @@ impl PhoenixV2Message {
         status: &str,
         response: Value,
     ) -> Self {
-        let payload = serde_json::json!({
-            "status": status,
-            "response": response
-        });
-        Self {
-            join_ref,
-            reference,
-            topic: topic.into(),
-            event: "phx_reply".to_string(),
-            payload,
-        }
+        Frame::reply(Vsn::V2, join_ref, reference, topic, status, response).into()
     }
 
-    /// Construct an error reply
     pub fn error_reply(
         join_ref: Option<String>,
         reference: Option<String>,
         topic: impl Into<String>,
         reason: &str,
     ) -> Self {
-        let payload = serde_json::json!({
-            "status": "error",
-            "response": { "reason": reason }
-        });
-        Self {
-            join_ref,
-            reference,
-            topic: topic.into(),
-            event: "phx_reply".to_string(),
-            payload,
-        }
+        Frame::error(Vsn::V2, join_ref, reference, topic, reason).into()
     }
 
-    /// Construct a broadcast message frame
     pub fn broadcast(topic: impl Into<String>, payload: Value) -> Self {
-        Self {
-            join_ref: None,
-            reference: None,
-            topic: topic.into(),
-            event: "broadcast".to_string(),
-            payload,
-        }
+        Frame::event(topic, "broadcast", payload).into()
     }
 
-    /// Construct a postgres_changes event frame
     pub fn postgres_changes(topic: impl Into<String>, payload: Value) -> Self {
-        Self {
-            join_ref: None,
-            reference: None,
-            topic: topic.into(),
-            event: "postgres_changes".to_string(),
-            payload,
-        }
+        Frame::event(topic, "postgres_changes", payload).into()
     }
 
-    /// Construct a presence_diff event frame
     pub fn presence_diff(topic: impl Into<String>, joins: Value, leaves: Value) -> Self {
-        let payload = serde_json::json!({
-            "joins": joins,
-            "leaves": leaves
-        });
-        Self {
-            join_ref: None,
-            reference: None,
-            topic: topic.into(),
-            event: "presence_diff".to_string(),
-            payload,
-        }
+        Frame::event(
+            topic,
+            "presence_diff",
+            serde_json::json!({ "joins": joins, "leaves": leaves }),
+        )
+        .into()
     }
 
-    /// Construct a presence_state event frame
     pub fn presence_state(topic: impl Into<String>, state: Value) -> Self {
-        Self {
-            join_ref: None,
-            reference: None,
-            topic: topic.into(),
-            event: "presence_state".to_string(),
-            payload: state,
-        }
+        Frame::event(topic, "presence_state", state).into()
     }
 
-    /// Encode message to Phoenix V2 JSON string array
     pub fn encode(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
+        serde_json::to_string(&self.to_core_frame(Vsn::V2).encode(Vsn::V2))
     }
 
-    /// Decode Phoenix V2 JSON string array into PhoenixV2Message
     pub fn decode(raw: &str) -> Result<Self, ProtocolError> {
-        serde_json::from_str(raw).map_err(|_| ProtocolError::InvalidFrameFormat)
+        let frame = Frame::decode(raw).map_err(|_| ProtocolError::InvalidFrameFormat)?;
+        if frame.vsn != Vsn::V2 {
+            return Err(ProtocolError::InvalidFrameFormat);
+        }
+        Ok(frame.into())
     }
 
-    /// Decode the frame a supabase-js client actually sends.
-    ///
-    /// `vsn=2.0.0` is a 5-element array. `vsn=1.0.0` is a JSON object
-    /// `{join_ref, ref, topic, event, payload}`. Official compliance runs both.
     pub fn decode_client_frame(raw: &str) -> Result<Self, ProtocolError> {
-        let value: Value =
-            serde_json::from_str(raw).map_err(|_| ProtocolError::InvalidFrameFormat)?;
-        if value.is_array() {
-            return serde_json::from_value(value).map_err(|_| ProtocolError::InvalidFrameFormat);
-        }
-        if !value.is_object() {
-            return Err(ProtocolError::InvalidFrameFormat);
-        }
-        let topic = value
-            .get("topic")
-            .and_then(Value::as_str)
-            .ok_or(ProtocolError::InvalidFrameFormat)?
-            .to_string();
-        let event = value
-            .get("event")
-            .and_then(Value::as_str)
-            .ok_or(ProtocolError::InvalidFrameFormat)?
-            .to_string();
-        let payload = value
-            .get("payload")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Default::default()));
-        Ok(Self {
-            join_ref: optional_frame_ref(value.get("join_ref")),
-            reference: optional_frame_ref(value.get("ref")),
-            topic,
-            event,
-            payload,
-        })
+        Frame::decode(raw)
+            .map(Into::into)
+            .map_err(|_| ProtocolError::InvalidFrameFormat)
     }
 
-    /// Encode for the serializer selected by the client's `vsn` query parameter.
     pub fn encode_for_client(&self, vsn: &str) -> Result<String, serde_json::Error> {
-        if client_uses_phoenix_v2(vsn) {
-            self.encode()
+        let target_vsn = if vsn.split('.').next() == Some("2") {
+            Vsn::V2
         } else {
-            serde_json::to_string(&serde_json::json!({
-                "join_ref": self.join_ref,
-                "ref": self.reference,
-                "topic": self.topic,
-                "event": self.event,
-                "payload": self.payload,
-            }))
-        }
+            Vsn::V1
+        };
+        serde_json::to_string(&self.to_core_frame(target_vsn).encode(target_vsn))
     }
-}
 
-fn client_uses_phoenix_v2(vsn: &str) -> bool {
-    vsn.split('.').next() == Some("2")
-}
-
-/// `realtime-js` v2 sends broadcast pushes as a binary frame (kind 3), not a
-/// JSON array. The layout matches `Serializer._encodeUserBroadcastPush`.
-const USER_BROADCAST_PUSH_KIND: u8 = 3;
-const USER_BROADCAST_JSON_ENCODING: u8 = 1;
-
-impl PhoenixV2Message {
     pub fn decode_user_broadcast_push(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        if bytes.first() != Some(&USER_BROADCAST_PUSH_KIND) || bytes.len() < 7 {
-            return Err(ProtocolError::InvalidFrameFormat);
-        }
-        let join_len = bytes[1] as usize;
-        let ref_len = bytes[2] as usize;
-        let topic_len = bytes[3] as usize;
-        let event_len = bytes[4] as usize;
-        let metadata_len = bytes[5] as usize;
-        let encoding = bytes[6];
-        if encoding != USER_BROADCAST_JSON_ENCODING {
-            return Err(ProtocolError::InvalidFrameFormat);
-        }
-        let mut offset = 7;
-        let join_ref = read_counted_string(bytes, &mut offset, join_len)?;
-        let reference = read_counted_string(bytes, &mut offset, ref_len)?;
-        let topic = read_counted_string(bytes, &mut offset, topic_len)?;
-        let user_event = read_counted_string(bytes, &mut offset, event_len)?;
-        let metadata_end = offset
-            .checked_add(metadata_len)
-            .ok_or(ProtocolError::InvalidFrameFormat)?;
-        if metadata_end > bytes.len() {
-            return Err(ProtocolError::InvalidFrameFormat);
-        }
-        let metadata = &bytes[offset..metadata_end];
-        offset = metadata_end;
-        let user_payload: Value = serde_json::from_slice(&bytes[offset..])
-            .map_err(|_| ProtocolError::InvalidFrameFormat)?;
-        let topic = topic.ok_or(ProtocolError::InvalidFrameFormat)?;
-        let user_event = user_event.ok_or(ProtocolError::InvalidFrameFormat)?;
-        let mut payload = serde_json::json!({
-            "event": user_event,
-            "payload": user_payload,
-        });
-        if !metadata.is_empty() {
-            payload["meta"] =
-                serde_json::from_slice(metadata).map_err(|_| ProtocolError::InvalidFrameFormat)?;
-        }
-        Ok(Self {
-            join_ref,
-            reference,
-            topic,
-            event: "broadcast".to_string(),
-            payload,
-        })
-    }
-}
-
-fn read_counted_string(
-    bytes: &[u8],
-    offset: &mut usize,
-    length: usize,
-) -> Result<Option<String>, ProtocolError> {
-    let end = offset
-        .checked_add(length)
-        .ok_or(ProtocolError::InvalidFrameFormat)?;
-    if end > bytes.len() {
-        return Err(ProtocolError::InvalidFrameFormat);
-    }
-    let text =
-        std::str::from_utf8(&bytes[*offset..end]).map_err(|_| ProtocolError::InvalidFrameFormat)?;
-    *offset = end;
-    Ok(if text.is_empty() {
-        None
-    } else {
-        Some(text.to_string())
-    })
-}
-
-fn optional_frame_ref(value: Option<&Value>) -> Option<String> {
-    match value {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(text.clone()),
-        Some(other) => Some(other.to_string()),
+        Frame::decode_user_broadcast_push(bytes)
+            .map(Into::into)
+            .map_err(|_| ProtocolError::InvalidFrameFormat)
     }
 }
 
@@ -280,14 +233,9 @@ impl Serialize for PhoenixV2Message {
     where
         S: Serializer,
     {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(5))?;
-        seq.serialize_element(&self.join_ref)?;
-        seq.serialize_element(&self.reference)?;
-        seq.serialize_element(&self.topic)?;
-        seq.serialize_element(&self.event)?;
-        seq.serialize_element(&self.payload)?;
-        seq.end()
+        self.to_core_frame(Vsn::V2)
+            .encode(Vsn::V2)
+            .serialize(serializer)
     }
 }
 
@@ -296,49 +244,15 @@ impl<'de> Deserialize<'de> for PhoenixV2Message {
     where
         D: Deserializer<'de>,
     {
-        let arr = Vec::<Value>::deserialize(deserializer)?;
-        if arr.len() != 5 {
+        let val = Value::deserialize(deserializer)?;
+        if !val.is_array() {
             return Err(serde::de::Error::custom(
                 "expected array of 5 elements: [join_ref, ref, topic, event, payload]",
             ));
         }
-
-        let mut it = arr.into_iter();
-        let join_ref_val = it.next().unwrap();
-        let ref_val = it.next().unwrap();
-        let topic_val = it.next().unwrap();
-        let event_val = it.next().unwrap();
-        let payload_val = it.next().unwrap();
-
-        let join_ref = match join_ref_val {
-            Value::String(s) => Some(s),
-            Value::Null => None,
-            other => Some(other.to_string()),
-        };
-
-        let reference = match ref_val {
-            Value::String(s) => Some(s),
-            Value::Null => None,
-            other => Some(other.to_string()),
-        };
-
-        let topic = match topic_val {
-            Value::String(s) => s,
-            _ => return Err(serde::de::Error::custom("expected topic to be a string")),
-        };
-
-        let event = match event_val {
-            Value::String(s) => s,
-            _ => return Err(serde::de::Error::custom("expected event to be a string")),
-        };
-
-        Ok(PhoenixV2Message {
-            join_ref,
-            reference,
-            topic,
-            event,
-            payload: payload_val,
-        })
+        Frame::from_value(val)
+            .map(Into::into)
+            .map_err(|e| serde::de::Error::custom(e.to_string()))
     }
 }
 
@@ -396,8 +310,6 @@ mod tests {
 
     #[test]
     fn test_v2_binary_broadcast_push_decodes_to_a_broadcast_message() {
-        // Kind 3 frame produced the same way as realtime-js
-        // Serializer._encodeUserBroadcastPush for a JSON user payload.
         let join_ref = "3";
         let reference = "9";
         let topic = "realtime:room";
@@ -427,51 +339,33 @@ mod tests {
             decoded.payload,
             json!({"event": user_event, "payload": {"message": "test"}})
         );
-
-        let metadata = br#"{"replay":true}"#;
-        let mut with_meta = vec![
-            3,
-            0,
-            reference.len() as u8,
-            topic.len() as u8,
-            user_event.len() as u8,
-            metadata.len() as u8,
-            1,
-        ];
-        with_meta.extend_from_slice(reference.as_bytes());
-        with_meta.extend_from_slice(topic.as_bytes());
-        with_meta.extend_from_slice(user_event.as_bytes());
-        with_meta.extend_from_slice(metadata);
-        with_meta.extend_from_slice(user_payload);
-        let decoded = PhoenixV2Message::decode_user_broadcast_push(&with_meta).unwrap();
-        assert_eq!(decoded.join_ref, None);
-        assert_eq!(decoded.payload["meta"]["replay"], true);
-
         assert!(PhoenixV2Message::decode_user_broadcast_push(&[4, 0, 0, 0, 0, 0, 1]).is_err());
     }
 
     #[test]
-    fn test_v2_client_still_uses_the_array_serializer() {
-        let msg = PhoenixV2Message::reply(None, Some("hb".to_string()), "phoenix", "ok", json!({}));
-        let encoded = msg.encode_for_client("2.0.0").unwrap();
-        assert!(encoded.starts_with('['));
-        assert_eq!(
-            PhoenixV2Message::decode_client_frame(&encoded).unwrap(),
-            msg
-        );
-    }
+    fn test_raw_binary_broadcast_push_and_kind4_user_broadcast_frame() {
+        let topic = "realtime:doc-1";
+        let event = "yjs_update";
+        let payload = [1_u8, 2, 3, 4];
+        let mut push = vec![3, 1, 2, topic.len() as u8, event.len() as u8, 0, 0];
+        push.extend_from_slice(b"1");
+        push.extend_from_slice(b"42");
+        push.extend_from_slice(topic.as_bytes());
+        push.extend_from_slice(event.as_bytes());
+        push.extend_from_slice(&payload);
 
-    #[test]
-    fn test_reply_generation() {
-        let reply = PhoenixV2Message::reply(
-            Some("1".to_string()),
-            Some("10".to_string()),
-            "realtime:chat",
-            "ok",
-            json!({"postgres_changes": []}),
-        );
-        assert_eq!(reply.event, "phx_reply");
-        assert_eq!(reply.payload["status"], "ok");
-        assert_eq!(reply.payload["response"]["postgres_changes"], json!([]));
+        let decoded = PhoenixV2Message::decode_raw_binary_broadcast_push(&push).unwrap();
+        assert_eq!(decoded.join_ref.as_deref(), Some("1"));
+        assert_eq!(decoded.reference.as_deref(), Some("42"));
+        assert_eq!(decoded.topic, topic);
+        assert_eq!(decoded.event, event);
+        assert_eq!(decoded.payload, payload);
+
+        let outbound = PhoenixV2Message::binary_user_broadcast(topic, "crdt_state", &payload);
+        let raw = outbound.raw_binary.unwrap();
+        assert_eq!(raw[0], 4);
+        assert_eq!(raw[1] as usize, topic.len());
+        assert_eq!(raw[2] as usize, "crdt_state".len());
+        assert!(raw.ends_with(&payload));
     }
 }

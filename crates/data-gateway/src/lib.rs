@@ -1,5 +1,185 @@
+pub mod ai_gateway;
+pub mod capability;
+pub mod frontend_plane;
 pub mod gateway;
+pub mod locks;
+pub mod pgredis;
 pub mod server;
+pub mod storage_plane;
+
+pub async fn run_data_gateway_from_env() {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use supacloud_contracts::DataPlaneSnapshot;
+    use supacloud_fs_authority::SnapshotFileStore;
+    use supacloud_runtime_core::lifecycle::DaemonLifecycle;
+    use supacloud_runtime_core::{init_tracing, resolve_socket_addr, shutdown_signal};
+
+    init_tracing("info,supacloud_data_gateway=debug");
+    let _ = supacloud_runtime_core::observability::global_prometheus_handle();
+    let lifecycle = DaemonLifecycle::new();
+
+    let state_dir = PathBuf::from(
+        std::env::var("SUPACLOUD_STATE_DIR").unwrap_or_else(|_| "/var/lib/supacloud".to_owned()),
+    );
+    let signing_key = std::env::var("SUPACLOUD_SNAPSHOT_SIGNING_KEY")
+        .unwrap_or_else(|_| "supacloud-default-local-snapshot-key".to_owned())
+        .into_bytes();
+
+    let snap_store = SnapshotFileStore::new(&state_dir);
+    let initial_snapshot = snap_store
+        .load_verified(&signing_key)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            DataPlaneSnapshot::unsigned(0, "2026-12-19T00:00:00.000Z", false, BTreeMap::new())
+        });
+
+    let snapshots = Arc::new(gateway::SnapshotRegistry::new(
+        snap_store,
+        signing_key,
+        initial_snapshot,
+    ));
+
+    let control_db_dsn = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    let queue: Arc<dyn gateway::BackgroundQueuePort> = if let Some(ref dsn) = control_db_dsn {
+        match gateway::PostgresPgmqQueue::from_dsn(dsn, 8) {
+            Ok(q) => Arc::new(q),
+            Err(_) => Arc::new(gateway::InMemoryBackgroundQueue::default()),
+        }
+    } else {
+        Arc::new(gateway::InMemoryBackgroundQueue::default())
+    };
+
+    let internal_token = std::env::var("DATA_GATEWAY_INTERNAL_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("MASTER_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+
+    let pgredis_cfg = pgredis::PgredisConfig::from_env(internal_token.as_deref());
+    let pgredis = Arc::new(pgredis::TenantCacheRegistry::new(pgredis_cfg, None));
+    let locks: Arc<dyn locks::DistributedLockPort> = Arc::new(locks::TenantPostgresLockStore::new(
+        pgredis.clone(),
+        control_db_dsn,
+    ));
+
+    {
+        let sweeper = pgredis.clone();
+        let cancel = lifecycle.child_token();
+        lifecycle.spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let _ = sweeper.sweep_expired(500).await;
+                    }
+                }
+            }
+        });
+    }
+
+    let platform_capability_secret = std::env::var("PLATFORM_CAPABILITY_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| internal_token.clone());
+
+    let addr = resolve_socket_addr(
+        "DATA_GATEWAY_BIND_HOST",
+        &["DATA_GATEWAY_PORT"],
+        "127.0.0.1",
+        9112,
+    )
+    .expect("invalid DATA_GATEWAY bind address");
+
+    let storage_cfg = storage_plane::StorageDataPlaneConfig::from_env();
+    // Default storage upstream to MANAGEMENT_API_URL (:9090) so the standalone :9108 Bun process is unneeded!
+    let storage_upstream_url = std::env::var("STORAGE_UPSTREAM_URL")
+        .or_else(|_| std::env::var("MANAGEMENT_API_URL"))
+        .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
+
+    let jwt_secret_str = std::env::var("JWT_SECRET").ok().filter(|s| !s.is_empty());
+    let shared_state = Arc::new(server::DataGatewayState {
+        snapshots,
+        queue,
+        telemetry: Arc::new(gateway::TelemetryHub::new(2048)),
+        dev_sessions: Arc::new(gateway::DevSessionRegistry::default()),
+        pgredis,
+        locks,
+        rate_limiter: Arc::new(supacloud_runtime_core::rate_limit::TenantGcraRateLimiter::new()),
+        jwt_verifier: Arc::new(supacloud_runtime_core::jwt::UnifiedJwtVerifier::new(
+            jwt_secret_str.clone(),
+        )),
+        ai_gateway: Arc::new(ai_gateway::AiGatewayRegistry::from_env()),
+        frontend_plane: Arc::new(frontend_plane::FrontendReleaseServer::from_env(&state_dir)),
+        worker_supervisor_url: std::env::var("WORKER_SUPERVISOR_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:9114".to_owned()),
+        storage_upstream_url,
+        storage_cfg: storage_cfg.clone(),
+        jwt_secret_fallback: jwt_secret_str.map(String::into_bytes),
+        internal_token,
+        platform_capability_secret,
+        http: reqwest::Client::builder()
+            .timeout(Duration::from_secs(300))
+            .build()
+            .expect("http client"),
+    });
+
+    if let Some(compat_port) = storage_cfg.compat_bind_port {
+        if compat_port != addr.port() {
+            let compat_addr_str = format!("{}:{compat_port}", storage_cfg.compat_bind_host);
+            if let Ok(compat_listener) = tokio::net::TcpListener::bind(&compat_addr_str).await {
+                let compat_app = storage_plane::build_storage_compat_router(shared_state.clone());
+                let cancel = lifecycle.child_token();
+                tracing::info!("SupaCloud Rust Storage Data-Plane compat listener active on http://{compat_addr_str}");
+                lifecycle.spawn(async move {
+                    let _ = axum::serve(compat_listener, compat_app)
+                        .with_graceful_shutdown(async move { cancel.cancelled().await })
+                        .await;
+                });
+            }
+        }
+    }
+
+    let app = server::build_data_gateway_router(shared_state);
+    #[cfg(unix)]
+    if let Ok(uds_raw) = std::env::var("DATA_GATEWAY_UDS_PATH") {
+        let uds_trimmed = uds_raw.trim().to_owned();
+        if !uds_trimmed.is_empty() {
+            let uds_app = app.clone();
+            let cancel = lifecycle.child_token();
+            tracing::info!(
+                "SupaCloud Rust Data-Plane Gateway UDS listener active on {uds_trimmed}"
+            );
+            lifecycle.spawn(async move {
+                let _ = supacloud_runtime_core::uds::serve_axum_over_uds(
+                    PathBuf::from(&uds_trimmed),
+                    uds_app,
+                    cancel,
+                )
+                .await;
+            });
+        }
+    }
+    tracing::info!("SupaCloud Rust Data-Plane Gateway listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .unwrap();
+
+    let _ = lifecycle.shutdown_and_drain(Duration::from_secs(5)).await;
+}
 
 #[cfg(test)]
 mod tests {
@@ -33,6 +213,8 @@ mod tests {
                         .replace("{ref}", ":ref")
                         .replace("{slug}", ":slug")
                         .replace("{session_id}", ":session_id")
+                        .replace("{deployment_id}", ":deployment_id")
+                        .replace("{*asset_path}", "*asset_path")
                         .replace("{*rest}", "*rest");
                     registered.push(normalized);
                 }
@@ -227,5 +409,95 @@ mod tests {
         assert_eq!(slo.total_requests, 1);
         assert_eq!(slo.server_error_5xx, 1);
         assert_eq!(slo.worker_crashes, 1);
+    }
+
+    #[tokio::test]
+    async fn pgredis_l1_pause_on_disconnect_notify_coherency_and_tenant_config_security_guards_work(
+    ) {
+        use crate::pgredis::{
+            load_tenant_database_config, DatabaseBudget, L1Lookup, PgredisError, TenantL1Cache,
+            TenantL1Options, PGREDIS_NAMESPACE,
+        };
+        use bytes::Bytes;
+
+        let l1 = TenantL1Cache::new(
+            TenantL1Options {
+                max_entries: 16,
+                ttl_ms: 10_000,
+                negative_ttl_ms: 5_000,
+                max_bytes: 65_536,
+                max_entry_bytes: 4_096,
+            },
+            false,
+        );
+        l1.put("k1", Bytes::from_static(b"{\"ok\":1}"), None, 1_000, None);
+        assert!(matches!(l1.get("k1", 1_500), L1Lookup::Hit(Some(_))));
+
+        // Own instance notification is ignored
+        let self_payload = serde_json::json!({
+            "v": 1,
+            "namespace": PGREDIS_NAMESPACE,
+            "senderId": l1.instance_id(),
+            "op": "delete",
+            "key": "k1",
+        })
+        .to_string();
+        assert!(!l1.handle_notification(&self_payload));
+        assert!(matches!(l1.get("k1", 1_500), L1Lookup::Hit(Some(_))));
+
+        // Remote instance notification invalidates key
+        let remote_payload = serde_json::json!({
+            "v": 1,
+            "namespace": PGREDIS_NAMESPACE,
+            "senderId": "remote-node-2",
+            "op": "delete",
+            "key": "k1",
+        })
+        .to_string();
+        assert!(l1.handle_notification(&remote_payload));
+        assert!(matches!(l1.get("k1", 1_500), L1Lookup::Miss { .. }));
+
+        // Pause-on-disconnect clears and suppresses L1 until resume()
+        l1.put("k2", Bytes::from_static(b"42"), None, 2_000, None);
+        l1.pause();
+        assert!(l1.stats(2_100).paused);
+        assert!(matches!(l1.get("k2", 2_100), L1Lookup::Miss { .. }));
+        l1.resume();
+        assert!(!l1.stats(2_200).paused);
+        assert!(matches!(l1.get("k2", 2_200), L1Lookup::Miss { .. }));
+
+        // Tenant config security guards: role mismatch & symlink rejection
+        let dir = tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("vxmnblbzsxzutzrjntyu_pgredis.env"),
+            "PGREDIS_DATABASE_URL=postgresql://postgres:secret@127.0.0.1:5432/supa_vxmnblbzsxzutzrjntyu\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            load_tenant_database_config(dir.path(), "vxmnblbzsxzutzrjntyu"),
+            Err(PgredisError::Unavailable(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("real.env");
+            std::fs::write(
+                &target,
+                "PGREDIS_DATABASE_URL=postgresql://role_symref:secret@127.0.0.1:5432/supa_symref\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&target, dir.path().join("symref_pgredis.env")).unwrap();
+            assert!(matches!(
+                load_tenant_database_config(dir.path(), "symref"),
+                Err(PgredisError::Unavailable(_))
+            ));
+        }
+
+        // DatabaseBudget concurrency guard
+        let budget = DatabaseBudget::new(1);
+        let permit = budget.acquire().await.expect("first permit");
+        assert_eq!(budget.in_flight(), 1);
+        drop(permit);
+        assert_eq!(budget.in_flight(), 0);
     }
 }
