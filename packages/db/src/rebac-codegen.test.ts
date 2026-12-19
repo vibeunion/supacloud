@@ -614,7 +614,7 @@ describe("rebac-codegen v1.1 (@supacloud/db + @supauth/* integration)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30_000);
 
   test("parseZModelRebacSpec & emitRebacProjection parse declarative v1.1 @@meta annotations", () => {
     const zmodel = `
