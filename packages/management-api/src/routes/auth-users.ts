@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Elysia, t, status } from "elysia";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   authUserRoutePrefix, createAuthUserPath, inviteAuthUserPath,
   createAuthUserSchema, inviteAuthUserSchema, authUserResultSchema,
 } from "../contracts/auth-user-mutations";
+
+const checkAuthUserResult = createPrecompiledTypeBoxCheck(authUserResultSchema);
 import { config } from "../config";
 import { logger } from "../utils/logger";
 import { projectService } from "../services";
@@ -552,7 +554,7 @@ export const userManagementRoutes = new Elysia({ prefix: authUserRoutePrefix })
       }
 
       const result: unknown = await res.json().catch(() => null);
-      if (!Value.Check(authUserResultSchema, result)) {
+      if (!checkAuthUserResult(result)) {
         return status(502, { message: "Invalid auth user response", code: "502" });
       }
       return result;
@@ -599,7 +601,7 @@ export const userManagementRoutes = new Elysia({ prefix: authUserRoutePrefix })
       }
 
       const result: unknown = await res.json().catch(() => null);
-      if (!Value.Check(authUserResultSchema, result)) {
+      if (!checkAuthUserResult(result)) {
         return status(502, { message: "Invalid auth user response", code: "502" });
       }
       return result;

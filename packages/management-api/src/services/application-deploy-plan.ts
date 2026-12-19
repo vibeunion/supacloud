@@ -3,7 +3,10 @@ import {
   parseApplicationDeployPlan, parseApplicationReadinessReport, parseApplicationReleaseRecord,
   type ApplicationDeployPlan, type ApplicationReleaseRecord,
 } from "@supacloud/delivery";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
+
+const checkApplicationReleaseId = createPrecompiledTypeBoxCheck(ApplicationReleaseIdSchema);
+const checkApplicationConfigurationId = createPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema);
 import {
   applicationActivationMutations, parseApplicationActiveRecord, parseSuccessfulApplicationActivation,
   type ApplicationActivationMutations, type ApplicationActiveRecord,
@@ -83,8 +86,8 @@ export class ApplicationDeployPlans {
     const scope = { projectRef, applicationId, environmentId };
     try {
       assertApplicationConfigurationScope(scope);
-      if (!Value.Check(ApplicationReleaseIdSchema, releaseId)
-        || !Value.Check(ApplicationConfigurationIdSchema, configurationId)) throw new Error("Invalid candidate");
+      if (!checkApplicationReleaseId(releaseId)
+        || !checkApplicationConfigurationId(configurationId)) throw new Error("Invalid candidate");
     } catch { throw new ApplicationDeployPlanError("APPLICATION_DEPLOY_PLAN_IDENTITY_INVALID", 400); }
     try {
       await this.assertIdle(scope);

@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { isRecord } from "./project-config";
 
 export const logDrainTypeSchema = Type.Union([
@@ -16,6 +16,7 @@ export const logDrainSchema = Type.Object({
 });
 export type LogDrainType = Static<typeof logDrainTypeSchema>;
 export type LogDrainConfig = Static<typeof logDrainSchema>;
+const checkLogDrain = createPrecompiledTypeBoxCheck(logDrainSchema);
 
 export class InvalidLogDrainConfig extends Error {
   constructor() {
@@ -37,7 +38,7 @@ export function readLogDrains(projectConfig: unknown): LogDrainConfig[] {
   const entries: unknown[] = raw;
   const ids = new Set<string>();
   return Array.from(entries, (entry) => {
-    if (!Value.Check(logDrainSchema, entry) || ids.has(entry.id) || !entry.name.trim()) {
+    if (!checkLogDrain(entry) || ids.has(entry.id) || !entry.name.trim()) {
       throw new InvalidLogDrainConfig();
     }
     ids.add(entry.id);
