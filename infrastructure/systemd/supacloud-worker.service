@@ -7,7 +7,7 @@
 [Unit]
 Description=SupaCloud Heavy & Queue Worker Runtime
 Documentation=https://github.com/supacloud/supacloud
-After=network.target patroni.service supacloud-pgredis-runtime.service
+After=network.target patroni.service supacloud-data-gateway.service
 Wants=patroni.service
 StartLimitBurst=5
 StartLimitIntervalSec=60

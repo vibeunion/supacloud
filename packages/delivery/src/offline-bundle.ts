@@ -43,7 +43,6 @@ export const CORE_OFFLINE_COMPONENTS = [
   "caddy",
   "management-api",
   "edge-runtime",
-  "pgredis-runtime",
   "image-gateway",
   "jit-gateway",
   "opsd",

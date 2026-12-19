@@ -272,18 +272,17 @@ read_env_file_value() {
 }
 
 if [[ "$MODE" == "rollback" ]]; then
-    echo "=== [Rollback] Restoring emergency legacy-bun fallback state ==="
+    echo "=== [Rollback] Restoring emergency legacy-bun storage/wake fallback state (pgredis stays on Rust data-gateway) ==="
     set_env_flag "SUPACLOUD_CUTOVER_QUIESCED" "0"
     set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "legacy-bun"
-    set_env_flag "SUPACLOUD_PGREDIS_ENGINE" "legacy-bun"
     set_env_flag "SUPACLOUD_PG_WAKE_PROXY_ENGINE" "legacy-bun"
-    set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${SCHEME}://${LOOPBACK}:9011"
+    set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
     if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then
-        set_env_file_flag "$EDGE_ENV_FILE" "PGREDIS_RUNTIME_INTERNAL_URL" "${SCHEME}://${LOOPBACK}:9011"
+        set_env_file_flag "$EDGE_ENV_FILE" "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
         set_env_file_flag "$EDGE_ENV_FILE" "LOCKS_DATA_GATEWAY_URL" ""
     fi
-    run_step systemctl stop supacloud-data-gateway.service supacloud-opsd.service supacloud-worker-supervisor.service || true
-    run_step systemctl enable --now supacloud-pgredis-runtime.service || true
+    run_step systemctl stop supacloud-opsd.service supacloud-worker-supervisor.service || true
+    run_step systemctl enable --now supacloud-data-gateway.service || true
     run_step systemctl enable --now supacloud-storage-data-plane.service || true
     run_step systemctl try-restart supacloud-edge-runtime.service || true
     run_step systemctl restart supacloud.service
@@ -347,7 +346,6 @@ else
     curl -fsS -X POST -H "x-supacloud-internal-auth: Bearer ${INTERNAL_TOKEN}" "${DGW_ENDPOINT}/internal/snapshot/reload" >/dev/null
 fi
 set_env_flag "SUPACLOUD_DATA_GATEWAY_ENGINE" "rust"
-set_env_flag "SUPACLOUD_PGREDIS_ENGINE" "rust"
 set_env_flag "SUPACLOUD_PG_WAKE_PROXY_ENGINE" "rust"
 set_env_flag "PGREDIS_RUNTIME_INTERNAL_URL" "${DGW_ENDPOINT}"
 if [[ -f "$EDGE_ENV_FILE" || "$MODE" == "dry-run" ]]; then

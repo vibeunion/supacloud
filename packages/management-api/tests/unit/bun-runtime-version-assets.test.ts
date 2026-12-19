@@ -12,7 +12,6 @@ const packageDirectories = [
   "edge-runtime",
   "function-adapter",
   "management-api",
-  "pgredis-runtime",
   "supacloud-js",
   "supacloud-lite",
   "supacloud",
@@ -21,13 +20,10 @@ const packageDirectories = [
 const runtimeDockerfiles = [
   "docker/self-host/edge-runtime.Dockerfile",
   "docker/self-host/management-api.Dockerfile",
-  "docker/self-host/pgredis-runtime.Dockerfile",
   "packages/edge-runtime/Dockerfile",
   "packages/management-api/Dockerfile",
-  "packages/pgredis-runtime/Dockerfile",
   "podman/self-host/edge-runtime.Containerfile",
   "podman/self-host/management-api.Containerfile",
-  "podman/self-host/pgredis-runtime.Containerfile",
 ] as const;
 
 describe("Bun runtime version assets", () => {

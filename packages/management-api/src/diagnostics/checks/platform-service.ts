@@ -37,7 +37,7 @@ function localPortFromUrl(value: string, fallback: number): number {
 registerCheck({
   id: "platform-service-status",
   name: "Platform Services",
-  description: "Check critical systemd services: supacloud, gateway, edge-runtime, pgredis-runtime",
+  description: "Check critical systemd services: supacloud, gateway, edge-runtime, data-gateway",
   category: "service",
   scope: "platform",
   severity: "critical",
@@ -48,7 +48,7 @@ registerCheck({
     const services = [
       { unit: "supacloud", label: "Management API" },
       gateway,
-      { unit: "supacloud-pgredis-runtime", label: "pgredis Runtime" },
+      { unit: "supacloud-data-gateway", label: "Data Gateway (PgRedis/Locks)" },
     ];
     const optionalSkipped: string[] = [];
 
@@ -103,7 +103,7 @@ registerCheck({
 registerCheck({
   id: "platform-port-listeners",
   name: "Port Listeners",
-  description: "Verify expected ports are listening: 9090 (API), 80/443 (Gateway), configured Edge Runtime and pgredis runtime",
+  description: "Verify expected ports are listening: 9090 (API), 80/443 (Gateway), configured Edge Runtime and Rust Data Gateway",
   category: "service",
   scope: "platform",
   severity: "critical",
@@ -116,7 +116,7 @@ registerCheck({
       { port: 80, label: "Gateway HTTP" },
       { port: 443, label: "Gateway HTTPS" },
       { port: config.edgeRuntimePort, label: "Edge Runtime" },
-      { port: localPortFromUrl(config.pgredisRuntimeInternalUrl, 9010), label: "pgredis Runtime" },
+      { port: localPortFromUrl(config.pgredisRuntimeInternalUrl, 9112), label: "Data Gateway (PgRedis)" },
     ];
     const skipped: string[] = [];
 

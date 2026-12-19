@@ -1,8 +1,8 @@
 [Unit]
-PartOf=supacloud.target supacloud-management-api.service supacloud-pgredis-runtime.service
+PartOf=supacloud.target supacloud-management-api.service supacloud-data-gateway.service
 Description=SupaCloud Edge Runtime
-Requires=supacloud-management-api.service supacloud-pgredis-runtime.service
-After=supacloud-management-api.service supacloud-pgredis-runtime.service
+Requires=supacloud-management-api.service supacloud-data-gateway.service
+After=supacloud-management-api.service supacloud-data-gateway.service
 
 [Container]
 Image=localhost/supacloud-edge-runtime:local

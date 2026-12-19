@@ -31,8 +31,9 @@ def render(config_dir: Path) -> None:
             if key.startswith("GOTRUE_") or key == "API_EXTERNAL_URL"
         },
         "postrust": {key: value for key, value in values.items() if key.startswith("PGRST_")},
-        "pgredis-runtime": {
-            key: value for key, value in values.items() if key.startswith("PGREDIS_RUNTIME_")
+        "data-gateway": {
+            key: value for key, value in values.items()
+            if key.startswith(("PGREDIS_RUNTIME_", "DATA_GATEWAY_"))
         },
         "edge-runtime": {
             key: value for key, value in values.items()
