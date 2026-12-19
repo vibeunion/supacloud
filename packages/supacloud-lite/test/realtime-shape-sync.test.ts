@@ -285,23 +285,66 @@ describe('SupaCloud Lite Shape Stream & RLS Snapshot Engine + @supacloud/js PGli
       expect(restoredAliceStore.offset).toBe(persistedAliceOffset)
       expect(restoredAliceStore.entries().map(([k]) => k)).toEqual(['a-1', 'a-3', 'a-4'])
 
-      // Offline write while Alice is disconnected, then resume from `restoredAliceStore.offset`!
+      // Offline writes + offline ownership-transfer UPDATE (`a-3` -> Bob) while Alice is disconnected,
+      // then resume from `restoredAliceStore.offset` via `syncShapeRealtime`!
       await backend.db.query(
         `update public.org_tasks set title = 'Alice 1 Updated Offline' where id = 'a-1'`
       )
-      const alicePullDelta = await aliceClient.pullRealtime<TaskRecord>('alpha-tasks', {
-        since_offset: restoredAliceStore.offset,
-      })
-      expect(alicePullDelta.snapshot).toBeUndefined()
-      expect(alicePullDelta.cache_action).toBe('append')
-      restoredAliceStore.applyPullResponse(alicePullDelta)
-      await restoredAliceStore.flushPersistence()
+      await backend.db.query(
+        `update public.org_tasks set owner_id = $1, title = 'Offline Transferred a-3' where id = 'a-3'`,
+        [BOB_ID]
+      )
+      await aliceClient.syncShapeRealtime<TaskRecord>('alpha-tasks', restoredAliceStore)
       expect(restoredAliceStore.get('a-1')?.title).toBe('Alice 1 Updated Offline')
+      expect(restoredAliceStore.has('a-3')).toBe(false)
+      expect((await alicePgAdapter.load('alpha-tasks'))?.rows.map((r) => r.key)).toEqual([
+        'a-1',
+        'a-4',
+      ])
+
+      // 7. Compact ring buffer past Alice's old offset (`max_buffer: 16`) + multi-chunk `must_refetch`
+      //    recovery (`pageSize: 2`) into `PostgresShapePersistenceAdapter`!
+      const staleOffsetBeforeBurst = restoredAliceStore.offset
+      await backend.realtime.shapes.registerShape('local', {
+        shape_key: 'alpha-tasks',
+        schema: 'public',
+        table: 'org_tasks',
+        where_eq: { org_id: 'org-alpha' },
+        columns: ['id', 'owner_id', 'org_id', 'title'],
+        max_buffer: 16,
+      })
+      for (let i = 1; i <= 18; i += 1) {
+        await backend.db.query(
+          `insert into public.org_tasks (id, owner_id, org_id, title)
+           values ($1, $2, 'org-alpha', $3)`,
+          [`b-burst-${i}`, BOB_ID, `Bob Burst ${i}`]
+        )
+      }
+      await backend.db.query(
+        `insert into public.org_tasks (id, owner_id, org_id, title)
+         values ('a-5', $1, 'org-alpha', 'Alice Post-Compact 5')`,
+        [ALICE_ID]
+      )
+      await waitUntil(async () => {
+        const shapes = await backend.realtime.shapes.listShapes('local')
+        return (shapes[0]?.min_retained_offset ?? 0) > staleOffsetBeforeBurst
+      }, 5000)
+
+      await aliceClient.syncShapeRealtime<TaskRecord>('alpha-tasks', restoredAliceStore, {
+        pageSize: 2,
+      })
+      expect(restoredAliceStore.recoveryCount).toBe(1)
+      expect(restoredAliceStore.entries().map(([k]) => k)).toEqual(['a-1', 'a-4', 'a-5'])
+      expect((await alicePgAdapter.load('alpha-tasks'))?.rows.map((r) => r.key)).toEqual([
+        'a-1',
+        'a-4',
+        'a-5',
+      ])
     } finally {
       await clientPglite.close()
       await backend.close()
     }
-  })
+  }, 20_000)
 
   test('persists realtime.shape_streams & events across cold restarts, auto-recovers expired offsets, and supports Bun.serve WebSocket upgrades when network binding is available', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'supacloud-lite-shape-cold-'))
@@ -424,5 +467,5 @@ describe('SupaCloud Lite Shape Stream & RLS Snapshot Engine + @supacloud/js PGli
     } finally {
       await rm(dataDir, { recursive: true, force: true })
     }
-  })
+  }, 20_000)
 })

@@ -158,10 +158,16 @@ async fn filter_deltas_for_subscriber_rls(
                 vset.insert(ev.key.clone());
             }
             filtered.push(ev);
-        } else if let Some(vset) = visible_keys.as_deref_mut() {
-            if vset.remove(&ev.key) {
-                // Row previously belonged to this subscriber and an UPDATE moved it
-                // outside their RLS policy -> emit synthetic delete eviction!
+        } else {
+            let was_tracked = visible_keys
+                .as_deref_mut()
+                .is_some_and(|vset| vset.remove(&ev.key));
+            let may_be_cached_offline =
+                !seeded_from_snapshot && !ev.op.eq_ignore_ascii_case("insert");
+            if was_tracked || may_be_cached_offline {
+                // Row previously belonged to this subscriber (or may reside in a resumed
+                // persistent client cache) and an UPDATE moved it outside their RLS policy
+                // -> emit synthetic delete eviction!
                 filtered.push(ShapeChangeEvent {
                     offset: ev.offset,
                     op: "delete".to_owned(),

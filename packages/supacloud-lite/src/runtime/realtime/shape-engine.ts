@@ -1029,8 +1029,13 @@ export class LiteShapeStreamEngine {
       } else if (visibleKeys.has(ch.key)) {
         knownVisibleKeys?.add(ch.key)
         out.push(ch)
-      } else if (knownVisibleKeys !== null && knownVisibleKeys.delete(ch.key)) {
-        // Row was previously visible to this subscriber, and an UPDATE moved it outside RLS visibility!
+      } else if (
+        (knownVisibleKeys !== null && knownVisibleKeys.delete(ch.key)) ||
+        (knownVisibleKeys === null && ch.op !== 'insert')
+      ) {
+        // Row was previously visible (or may be cached offline when `knownVisibleKeys === null`
+        // on stateless HTTP `/pull` or resumed `offset > 0` backlog replay) and an UPDATE
+        // moved it outside RLS visibility!
         out.push({
           offset: ch.offset,
           op: 'delete',
@@ -1657,14 +1662,12 @@ export class LiteShapeStreamEngine {
             const snap = await this.captureConsistentTableSnapshot(entry, params.ctx)
             sub.visibleKeys = new Set(snap.rows.map((r) => r.key))
           }
-        } else if (enforceRls) {
-          // Resuming from valid `offset > 0` without resending snapshot: seed `sub.visibleKeys`
-          // with currently visible keys so future UPDATE ownership transfers still evict accurately!
-          const snap = await this.captureConsistentTableSnapshot(entry, params.ctx)
-          sub.visibleKeys = new Set(snap.rows.map((r) => r.key))
         }
 
-        // Replay retained backlog deltas strictly newer than `highWaterOffset`
+        // Replay retained backlog deltas strictly newer than `highWaterOffset`.
+        // When resuming from `offset > 0` without a snapshot (`sub.visibleKeys === null`),
+        // pass `null` first so offline ownership-transfer UPDATEs emit synthetic `delete`
+        // tombstones, then seed `sub.visibleKeys` for subsequent live CDC fan-out!
         const backlog = entry.events.filter((ev) => ev.offset > highWaterOffset)
         if (backlog.length > 0) {
           const filteredBacklog = await this.filterDeltasForSubscriberRls(
@@ -1680,6 +1683,11 @@ export class LiteShapeStreamEngine {
           highWaterOffset = backlog[backlog.length - 1]!.offset
         } else {
           highWaterOffset = Math.max(highWaterOffset, entry.nextOffset - 1)
+        }
+
+        if (enforceRls && sub.visibleKeys === null) {
+          const snap = await this.captureConsistentTableSnapshot(entry, params.ctx)
+          sub.visibleKeys = new Set(snap.rows.map((r) => r.key))
         }
 
         // Drain any live CDC events queued while initial snapshot + backlog were streaming
