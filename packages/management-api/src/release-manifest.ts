@@ -22,7 +22,7 @@ export const RELEASE_BUNDLE_SIZE_LIMITS = {
   edgeRuntimeBinary: 160 * MEBIBYTE,
   webConsole: 64 * MEBIBYTE,
   caddy: 96 * MEBIBYTE,
-  total: 512 * MEBIBYTE,
+  total: 384 * MEBIBYTE,
 } as const;
 
 export type ReleaseComponent = "management-api" | "edge-runtime";
