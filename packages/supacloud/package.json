@@ -34,7 +34,7 @@
   },
   "dependencies": {
     "@supacloud/cli": "^0.150.1",
-    "@supacloud/admin": "^0.40.0"
+    "@supacloud/admin": "^0.40.2"
   },
   "overrides": {
     "deepmerge-ts": "8.0.2",
