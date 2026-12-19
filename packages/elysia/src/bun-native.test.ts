@@ -1,0 +1,458 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Effect } from "effect";
+import { Type } from "typebox";
+import {
+  BunNativeApplicationError,
+  createBunNativeApplication,
+  type BunNativeCompiledModule,
+  type BunNativeCompiledRoute,
+  type BunNativeRouteRegistrar,
+} from "./bun-native";
+
+describe("createBunNativeApplication (zero-Elysia native Bun.serve host)", () => {
+  test("dispatches static, parameterized, wildcard, and HEAD routes without Elysia runtime", async () => {
+    const controller = {
+      prefix: "item:",
+      health() {
+        return { ok: true };
+      },
+      readItem(id: unknown, page: unknown) {
+        return { id: `${this.prefix}${String(id)}`, page };
+      },
+      readWildcard(rest: unknown) {
+        return { path: rest };
+      },
+    };
+
+    const routes: BunNativeCompiledRoute[] = [
+      {
+        method: "GET",
+        path: "/health",
+        handler: "health",
+        executionMode: "direct",
+        directInvoker: (ctrl) => ctrl["health"]!(),
+        directInvokerFast: (ctrl, fn) => fn.call(ctrl),
+      },
+      {
+        method: "GET",
+        path: "/items/:id",
+        handler: "readItem",
+        paramTransforms: { id: "number" },
+        queryTransforms: { page: "number" },
+        queryDefaults: { page: 1 },
+        validators: {
+          params: (v): boolean =>
+            typeof v === "object" && v !== null && typeof (v as Record<string, unknown>)["id"] === "number"
+            && Number.isInteger((v as Record<string, unknown>)["id"]) && ((v as Record<string, unknown>)["id"] as number) > 0,
+          query: (v): boolean =>
+            typeof v === "object" && v !== null && typeof (v as Record<string, unknown>)["page"] === "number"
+            && ((v as Record<string, unknown>)["page"] as number) >= 1,
+        },
+        executionMode: "direct",
+        directInvoker: () => {
+          throw new Error("expected directInvokerFast");
+        },
+        directInvokerFast: (ctrl, fn, ctx) => {
+          const context = ctx as { params: Record<string, unknown>; query: Record<string, unknown> };
+          return fn.call(ctrl, context.params["id"], context.query["page"]);
+        },
+      },
+      {
+        method: "GET",
+        path: "/files/*",
+        handler: "readWildcard",
+        invoker: (ctrl, req) => ctrl["readWildcard"]!(req.params?.["*"]),
+      },
+    ];
+
+    const app = createBunNativeApplication({
+      modules: [{
+        name: "native-core",
+        createServices: () => ({ controller }),
+        registerRoutes(register: BunNativeRouteRegistrar) {
+          for (const route of routes) {
+            register(this.controllers[0]!, route, route.path);
+          }
+        },
+        controllers: [{ path: "", serviceKey: "controller", scope: "application", routes }],
+      }],
+    });
+
+    await app.initialize();
+    expect(app.initialized).toBe(true);
+
+    // Native Bun.serve({ routes }) table contains exact & :param routes, while /* stays on fallback fetch.
+    expect(Object.keys(app.routes)).toEqual(["/health", "/items/:id"]);
+
+    const health = await app.fetch(new Request("http://localhost/health"));
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true });
+
+    const headHealth = await app.fetch(new Request("http://localhost/health", { method: "HEAD" }));
+    expect(headHealth.status).toBe(200);
+    expect(await headHealth.text()).toBe("");
+
+    const item = await app.fetch(new Request("http://localhost/items/42?page=3"));
+    expect(item.status).toBe(200);
+    expect(await item.json()).toEqual({ id: "item:42", page: 3 });
+
+    // Direct invocation through the `Bun.serve({ routes })` handler with native `request.params` populated.
+    const bunRequest = Object.assign(new Request("http://localhost/items/7"), { params: { id: "7" } });
+    const viaNativeTable = await app.routes["/items/:id"]!["GET"]!(bunRequest);
+    expect(viaNativeTable.status).toBe(200);
+    expect(await viaNativeTable.json()).toEqual({ id: "item:7", page: 1 });
+
+    const badParam = await app.fetch(new Request("http://localhost/items/0"));
+    expect(badParam.status).toBe(422);
+    expect(await badParam.json()).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });
+
+    const wildcard = await app.fetch(new Request("http://localhost/files/docs/2026/guide.pdf"));
+    expect(wildcard.status).toBe(200);
+    expect(await wildcard.json()).toEqual({ path: "docs/2026/guide.pdf" });
+
+    const missing = await app.fetch(new Request("http://localhost/unknown"));
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toMatchObject({ ok: false, code: "NOT_FOUND" });
+
+    await app.destroy();
+    expect(app.destroyed).toBe(true);
+  });
+
+  test("enforces static & TypeBox body/response contracts, 400 PARSE_ERROR, 422 VALIDATION_ERROR, and 500 RESPONSE_CONTRACT_UNDECLARED", async () => {
+    const BodySchema = Type.Object({ amount: Type.Integer({ minimum: 1 }) }, { additionalProperties: false });
+    const OkSchema = Type.Object({ accepted: Type.Boolean() }, { additionalProperties: false });
+
+    const routes: BunNativeCompiledRoute[] = [
+      {
+        method: "POST",
+        path: "/orders",
+        handler: "create",
+        body: BodySchema,
+        responses: { 200: OkSchema },
+        invoker: (_ctrl, req) => {
+          const body = req.body as { amount: number };
+          return body.amount === 999 ? ({ wrongShape: true } as unknown) : { accepted: true };
+        },
+      },
+      {
+        method: "POST",
+        path: "/undeclared",
+        handler: "undeclared",
+        responses: { 201: OkSchema },
+        invoker: () => ({ accepted: true }),
+      },
+    ];
+
+    const app = createBunNativeApplication({
+      modules: [{
+        name: "contracts",
+        createServices: () => ({ controller: {} }),
+        registerRoutes(register: BunNativeRouteRegistrar) {
+          for (const route of routes) register(this.controllers[0]!, route, route.path);
+        },
+        controllers: [{ path: "", serviceKey: "controller", scope: "application", routes }],
+      }],
+    });
+
+    try {
+      const ok = await app.fetch(new Request("http://localhost/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ amount: 10 }),
+      }));
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ accepted: true });
+
+      const malformed = await app.fetch(new Request("http://localhost/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{bad-json",
+      }));
+      expect(malformed.status).toBe(400);
+      expect(await malformed.json()).toMatchObject({ ok: false, code: "PARSE_ERROR" });
+
+      const invalidInput = await app.fetch(new Request("http://localhost/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ amount: 0 }),
+      }));
+      expect(invalidInput.status).toBe(422);
+      expect(await invalidInput.json()).toMatchObject({ ok: false, code: "VALIDATION_ERROR" });
+
+      const invalidOutput = await app.fetch(new Request("http://localhost/orders", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ amount: 999 }),
+      }));
+      expect(invalidOutput.status).toBe(500);
+      expect(await invalidOutput.json()).toMatchObject({ ok: false, code: "RESPONSE_VALIDATION_ERROR" });
+
+      const undeclared = await app.fetch(new Request("http://localhost/undeclared", { method: "POST" }));
+      expect(undeclared.status).toBe(500);
+      expect(await undeclared.json()).toMatchObject({ ok: false, code: "RESPONSE_CONTRACT_UNDECLARED" });
+    } finally {
+      await app.destroy();
+    }
+  });
+
+  test("preserves governed pipeline: request scopes, aspects, commandGovernance, Idempotency-Key, and Effect programs", async () => {
+    const trace: string[] = [];
+    const route: BunNativeCompiledRoute = {
+      method: "POST",
+      path: "/approve",
+      handler: "approve",
+      command: "ApproveCommand",
+      idempotency: "required",
+      executionMode: "direct",
+      directInvoker: () => {
+        throw new Error("directInvoker must not bypass command governance");
+      },
+      effect: {
+        required: true,
+        errors: [{ tag: "DomainConflict", status: 409, code: "ORDER_CONFLICT", message: "Order already approved" }],
+      },
+      aspects: [
+        async (_ctx, next) => {
+          trace.push("route-aspect:before");
+          const out = await next();
+          trace.push("route-aspect:after");
+          return out;
+        },
+      ],
+      invoker: (ctrl, req) => ctrl["approve"]!(req.body),
+    };
+
+    const mod: BunNativeCompiledModule = {
+      name: "governed",
+      createServices: () => ({}),
+      createRequestScope: () => {
+        trace.push("scope:create");
+        return {
+          controller: {
+            approve(body: unknown) {
+              trace.push("handler");
+              const payload = body as { conflict?: boolean };
+              if (payload?.conflict) {
+                return Effect.fail({ _tag: "DomainConflict" });
+              }
+              return Effect.succeed({ status: "approved" });
+            },
+          },
+        };
+      },
+      destroyRequestScope: async () => {
+        trace.push("scope:destroy");
+      },
+      aspects: [
+        async (_ctx, next) => {
+          trace.push("module-aspect");
+          return next();
+        },
+      ],
+      commands: [{
+        className: "ApproveCommand",
+        name: "orders.approve",
+        permission: "orders:approve",
+        transaction: "required",
+        idempotency: "required",
+        audit: "orders.approved",
+      }],
+      registerRoutes(register) {
+        register(this.controllers[0]!, route, route.path);
+      },
+      controllers: [{ path: "", serviceKey: "controller", scope: "request", routes: [route] }],
+    };
+
+    const app = createBunNativeApplication({
+      modules: [mod],
+      commandGovernance: {
+        authorize: async (inv) => {
+          trace.push(`authorize:${inv.command.permission}`);
+          const ctx = inv.requestContext as { identity?: { authenticated?: boolean } };
+          if (!ctx.identity?.authenticated) {
+            throw new BunNativeApplicationError("Unauthorized", { status: 401, code: "AUTHENTICATION_REQUIRED" });
+          }
+        },
+        idempotency: async (_inv, next) => {
+          trace.push("idempotency");
+          return next();
+        },
+        transaction: async (_inv, next) => {
+          trace.push("transaction");
+          return next();
+        },
+        audit: {
+          succeeded: async () => {
+            trace.push("audit:succeeded");
+          },
+          failed: async () => {
+            trace.push("audit:failed");
+          },
+        },
+      },
+    });
+
+    try {
+      // Missing Idempotency-Key -> 400 before command execution.
+      const missingKey = await app.fetch(new Request("http://localhost/approve", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-supacloud-jwt-sub": "user-1",
+          authorization: "Bearer token-1",
+        },
+        body: JSON.stringify({ conflict: false }),
+      }));
+      expect(missingKey.status).toBe(400);
+      expect(await missingKey.json()).toMatchObject({ code: "IDEMPOTENCY_KEY_REQUIRED" });
+
+      // Valid governed invocation.
+      trace.length = 0;
+      const approved = await app.fetch(new Request("http://localhost/approve", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-supacloud-jwt-sub": "user-1",
+          authorization: "Bearer token-1",
+          "idempotency-key": "idem-001",
+        },
+        body: JSON.stringify({ conflict: false }),
+      }));
+      expect(approved.status).toBe(200);
+      expect(await approved.json()).toEqual({ status: "approved" });
+      expect(trace).toEqual([
+        "scope:create",
+        "authorize:orders:approve",
+        "idempotency",
+        "transaction",
+        "module-aspect",
+        "route-aspect:before",
+        "handler",
+        "route-aspect:after",
+        "audit:succeeded",
+        "scope:destroy",
+      ]);
+
+      // Mapped Effect domain error triggers audit:failed and 409 status.
+      trace.length = 0;
+      const conflict = await app.fetch(new Request("http://localhost/approve", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-supacloud-jwt-sub": "user-1",
+          authorization: "Bearer token-1",
+          "idempotency-key": "idem-002",
+        },
+        body: JSON.stringify({ conflict: true }),
+      }));
+      expect(conflict.status).toBe(409);
+      expect(await conflict.json()).toMatchObject({ ok: false, code: "ORDER_CONFLICT" });
+      expect(trace).toContain("audit:failed");
+      expect(trace).toContain("scope:destroy");
+    } finally {
+      await app.destroy();
+    }
+  });
+
+  test("compiles to a zero-Elysia Bun 1.5 AOT native binary via bun build --compile --aot --trim", () => {
+    const dir = mkdtempSync(join(tmpdir(), "supacloud-bun-native-aot-"));
+    try {
+      symlinkSync(resolve(import.meta.dir, "../node_modules"), join(dir, "node_modules"));
+      const bunNativeSource = resolve(import.meta.dir, "bun-native.ts");
+      const entry = join(dir, "aot-entry.ts");
+      writeFileSync(
+        entry,
+        [
+          `import { createBunNativeApplication } from ${JSON.stringify(bunNativeSource)};`,
+          `const checkOrder = (value: unknown): boolean =>`,
+          `  typeof value === "object" && value !== null && !Array.isArray(value)`,
+          `  && typeof (value as Record<string, unknown>)["sku"] === "string"`,
+          `  && typeof (value as Record<string, unknown>)["qty"] === "number"`,
+          `  && Number.isInteger((value as Record<string, unknown>)["qty"])`,
+          `  && ((value as Record<string, unknown>)["qty"] as number) >= 1;`,
+          `const app = createBunNativeApplication({`,
+          `  modules: [{`,
+          `    name: "aot-native",`,
+          `    createServices: () => ({`,
+          `      orders: {`,
+          `        create(body: unknown) { return { ok: true, received: body }; },`,
+          `      },`,
+          `    }),`,
+          `    registerRoutes(register) {`,
+          `      register(this.controllers[0]!, this.controllers[0]!.routes[0]!, "/orders");`,
+          `    },`,
+          `    controllers: [{`,
+          `      path: "",`,
+          `      serviceKey: "orders",`,
+          `      scope: "application",`,
+          `      routes: [{`,
+          `        method: "POST",`,
+          `        path: "/orders",`,
+          `        handler: "create",`,
+          `        validators: { body: checkOrder },`,
+          `        executionMode: "direct",`,
+          `        directInvoker: (ctrl, ctx) => ctrl["create"]!((ctx as { body: unknown }).body),`,
+          `        directInvokerFast: (ctrl, fn, ctx) => fn.call(ctrl, (ctx as { body: unknown }).body),`,
+          `      }],`,
+          `    }],`,
+          `  }],`,
+          `});`,
+          `await app.initialize();`,
+          `const okRes = await app.fetch(new Request("http://localhost/orders", {`,
+          `  method: "POST",`,
+          `  headers: { "content-type": "application/json" },`,
+          `  body: JSON.stringify({ sku: "SC-AOT", qty: 5 }),`,
+          `}));`,
+          `const badRes = await app.fetch(new Request("http://localhost/orders", {`,
+          `  method: "POST",`,
+          `  headers: { "content-type": "application/json" },`,
+          `  body: JSON.stringify({ sku: "SC-AOT", qty: 0 }),`,
+          `}));`,
+          `if (okRes.status !== 200 || badRes.status !== 422) {`,
+          `  console.error("unexpected statuses", okRes.status, badRes.status);`,
+          `  process.exit(1);`,
+          `}`,
+          `const payload = await okRes.json() as { ok: boolean; received: { qty: number } };`,
+          `await app.destroy();`,
+          `console.log(JSON.stringify({ status: okRes.status, bad: badRes.status, qty: payload.received.qty }));`,
+        ].join("\n"),
+      );
+
+      // Verify JS bundle of the entrypoint contains zero Elysia runtime code.
+      const bundleOut = join(dir, "bundle.js");
+      const jsBuild = spawnSync(
+        process.execPath,
+        ["build", entry, "--target=bun", "--outfile", bundleOut],
+        { cwd: dir, encoding: "utf8" },
+      );
+      expect(jsBuild.status, `${jsBuild.stdout}\n${jsBuild.stderr}`).toBe(0);
+      const bundledText = readFileSync(bundleOut, "utf8");
+      expect(bundledText).not.toContain("ElysiaAdapter");
+      expect(bundledText).not.toContain("composeGeneralHandler");
+
+      // Compile into a true Bun 1.5 AOT trimmed executable and run in an empty directory.
+      const binary = join(dir, "bun-native-aot-bin");
+      const aotBuild = spawnSync(
+        process.execPath,
+        ["build", entry, "--compile", "--aot", "--trim", "--outfile", binary],
+        { cwd: dir, encoding: "utf8" },
+      );
+      expect(aotBuild.status, `${aotBuild.stdout}\n${aotBuild.stderr}`).toBe(0);
+
+      const isolated = mkdtempSync(join(tmpdir(), "supacloud-bun-native-aot-run-"));
+      try {
+        const run = spawnSync(binary, [], { cwd: isolated, encoding: "utf8" });
+        expect(run.status, run.stderr).toBe(0);
+        expect(JSON.parse(run.stdout.trim())).toEqual({ status: 200, bad: 422, qty: 5 });
+      } finally {
+        rmSync(isolated, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

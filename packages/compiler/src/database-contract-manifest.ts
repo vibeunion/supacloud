@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./typebox-aot";
 
 export interface DatabaseContractManifest {
   readonly version: 1;
@@ -19,10 +19,11 @@ const databaseContractManifestSchema = Type.Object({
   migrationOrder: Type.Array(Type.String({ minLength: 1 })),
   outputs: Type.Record(Type.String({ minLength: 1 }), Type.String({ pattern: "^[a-f0-9]{64}$" })),
 });
+const checkDatabaseContractManifest = createPrecompiledTypeBoxCheck(databaseContractManifestSchema);
 
 export function parseDatabaseContractManifest(value: unknown): DatabaseContractManifest {
-  if (!Value.Check(databaseContractManifestSchema, value)) {
+  if (!checkDatabaseContractManifest(value)) {
     throw new TypeError("Invalid database contract manifest");
   }
-  return value as DatabaseContractManifest;
+  return value;
 }

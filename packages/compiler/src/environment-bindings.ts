@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./typebox-aot";
 import type { ApplicationGraph, InfraResourceKind } from "./types";
 
 /** Static binding references only; this never proves runtime availability or permissions. */
@@ -74,6 +74,7 @@ const documentSchema = Type.Object({
     Type.Object({ bindings: Type.Record(resourceName, reference) }, { additionalProperties: false }),
   ),
 }, { additionalProperties: false });
+const checkEnvironmentBindingsDocument = createPrecompiledTypeBoxCheck(documentSchema);
 const referencePattern = new RegExp(ENVIRONMENT_BINDING_REFERENCE_PATTERN);
 
 function sortedKeys(value: Record<string, unknown>): string[] {
@@ -84,13 +85,13 @@ function sortedKeys(value: Record<string, unknown>): string[] {
 export function parseEnvironmentBindings(value: unknown): EnvironmentBindingsDocument {
   const invalid = () => new EnvironmentBindingError("ENVIRONMENT_BINDINGS_INVALID");
   try {
-    if (!Value.Check(documentSchema, value)) throw invalid();
+    if (!checkEnvironmentBindingsDocument(value)) throw invalid();
     const serialized = JSON.stringify(value);
     if (Buffer.byteLength(serialized, "utf8") > 4 * 1024 * 1024) {
       throw new EnvironmentBindingError("ENVIRONMENT_BINDINGS_TOO_LARGE");
     }
     const document: unknown = JSON.parse(serialized);
-    if (!Value.Check(documentSchema, document)) throw invalid();
+    if (!checkEnvironmentBindingsDocument(document)) throw invalid();
     if (Object.keys(document.environments).length > ENVIRONMENT_BINDINGS_LIMITS.environments) {
       throw new EnvironmentBindingError("ENVIRONMENT_BINDINGS_TOO_LARGE");
     }

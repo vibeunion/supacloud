@@ -158,6 +158,18 @@ export type { SupaCloudFrameworkOptions } from "./framework";
 // Compiled module contract (mirrors @supacloud/compiler output)
 // ---------------------------------------------------------------------------
 
+export type CompiledValueValidator = (value: unknown) => boolean;
+
+export interface CompiledRouteValidators {
+  readonly body?: CompiledValueValidator;
+  readonly params?: CompiledValueValidator;
+  readonly query?: CompiledValueValidator;
+  readonly headers?: CompiledValueValidator;
+  readonly cookie?: CompiledValueValidator;
+  readonly response?: CompiledValueValidator;
+  readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+}
+
 export interface CompiledRoute {
   parse?: "none";
   allowDeleteBody?: true;
@@ -175,6 +187,8 @@ export interface CompiledRoute {
   query?: unknown;
   headers?: unknown;
   cookie?: unknown;
+  /** Optional build-time static TypeBox Code() guards for zero-eval AOT hosts. */
+  validators?: CompiledRouteValidators;
   /** Compiler-selected request fields passed to positional route invokers. */
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   /** @deprecated Use `responses` with an explicit HTTP status map. */
@@ -1325,7 +1339,7 @@ export function createModulePlugin<
   // Reject options we cannot preserve instead of silently dropping native hooks.
   const supportedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
   const supportedFields = new Set([
-    "method", "path", "handler", "body", "params", "query", "headers", "cookie",
+    "method", "path", "handler", "body", "params", "query", "headers", "cookie", "validators",
     "response", "responses", "contract", "schemaKinds", "nativeResponse", "inputFields", "invoker",
     "effectMode",
     "effect",

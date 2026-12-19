@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { DeliveryDiagnosticSchema, DeliveryFilePathSchema, DeliveryPlanSchema } from "./delivery-schema";
 import { canonical, digest as hash } from "./delivery-files";
 import { validateWorkerExecution, workerShardCount } from "./worker-execution";
@@ -68,8 +68,11 @@ export function deliveryObjectDigest(object: Pick<DeliveryObject, "inputDigest" 
   }));
 }
 
+const checkDeliveryBuildManifest = createPrecompiledTypeBoxCheck(DeliveryBuildManifestSchema);
+const checkDeliveryBuildResult = createPrecompiledTypeBoxCheck(DeliveryBuildResultSchema);
+
 export function parseDeliveryBuildManifest(value: unknown): DeliveryBuildManifest {
-  if (!Value.Check(DeliveryBuildManifestSchema, value)) throw new Error("Invalid delivery build manifest.");
+  if (!checkDeliveryBuildManifest(value)) throw new Error("Invalid delivery build manifest.");
   validateWorkerExecution(value.plan.targets.flatMap(target => target.execution ? [target.execution] : []));
   if (value.plan.targets.reduce((count, target) => count + (target.execution
     ? (target.execution.replicas ?? 1) * workerShardCount(target.execution) : 1), 0) > 256) {
@@ -122,7 +125,7 @@ export function parseDeliveryBuildManifest(value: unknown): DeliveryBuildManifes
 }
 
 export function parseDeliveryBuildResult(value: unknown): DeliveryBuildResult {
-  if (!Value.Check(DeliveryBuildResultSchema, value)) throw new Error("Invalid delivery build result.");
+  if (!checkDeliveryBuildResult(value)) throw new Error("Invalid delivery build result.");
   if (value.ok) parseDeliveryBuildManifest(value.manifest);
   return value;
 }

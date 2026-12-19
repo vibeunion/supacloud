@@ -119,7 +119,19 @@ function normalizedResponseEntries(
   return result;
 }
 
-const INTERFACES = `export interface CompiledRoute {
+const INTERFACES = `export type CompiledValueValidator = (value: unknown) => boolean;
+
+export interface CompiledRouteValidators {
+  readonly body?: CompiledValueValidator;
+  readonly params?: CompiledValueValidator;
+  readonly query?: CompiledValueValidator;
+  readonly headers?: CompiledValueValidator;
+  readonly cookie?: CompiledValueValidator;
+  readonly response?: CompiledValueValidator;
+  readonly responses?: Readonly<Record<string | number, CompiledValueValidator>>;
+}
+
+export interface CompiledRoute {
   parse?: "none";
   allowDeleteBody?: true;
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
@@ -133,6 +145,8 @@ const INTERFACES = `export interface CompiledRoute {
   inputFields?: readonly ("body" | "params" | "query" | "headers" | "cookie" | "context")[];
   response?: unknown;
   responses?: Record<string | number, unknown>;
+  /** Optional build-time static TypeBox Code() guards for zero-eval AOT hosts. */
+  validators?: CompiledRouteValidators;
   effect?: {
     required: true;
     errors?: Array<{

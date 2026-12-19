@@ -65,7 +65,7 @@ try {
   );
 
   // Precompile the fixed runtime bundle; tenant function modules remain runtime-loaded.
-  await $`bun build cli.ts --compile --bytecode --format=esm --target=${target} --outfile=${outfile}`.cwd(root);
+  await $`bun build cli.ts --compile --bytecode --trim --format=esm --target=${target} --outfile=${outfile}`.cwd(root);
 } finally {
   await writeFile(generatedPath, originalGenerated);
   rmSync(tmpDir, { recursive: true, force: true });

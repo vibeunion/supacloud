@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import {
   DeliveryFunctionRuntimeCompatSchema,
   parseDeliveryFunctionRuntimeCompat,
@@ -200,9 +200,12 @@ function normalizeOptionalDeliveryCompat(
   }
 }
 
+const checkDeliveryOptions = createPrecompiledTypeBoxCheck(DeliveryOptionsSchema);
+const checkDeliveryPlanResult = createPrecompiledTypeBoxCheck(DeliveryPlanResultSchema);
+
 export function parseDeliveryOptions(value: unknown): DeliveryOptions {
   if (value === undefined) return { version: 1 };
-  if (!Value.Check(DeliveryOptionsSchema, value)) throw new DeliveryConfigurationError();
+  if (!checkDeliveryOptions(value)) throw new DeliveryConfigurationError();
   const defaultRuntimeCompat = normalizeOptionalDeliveryCompat(value.runtimeCompat);
   if (value.targets?.some(target => target.compute && target.isolation === "shared")) {
     throw new DeliveryConfigurationError();
@@ -283,6 +286,6 @@ export function parseDeliveryOptions(value: unknown): DeliveryOptions {
 
 /** Validate plans received from files/messages before using their typed contract. */
 export function parseDeliveryPlanResult(value: unknown): DeliveryPlanResult {
-  if (!Value.Check(DeliveryPlanResultSchema, value)) throw new Error("Invalid delivery plan result.");
+  if (!checkDeliveryPlanResult(value)) throw new Error("Invalid delivery plan result.");
   return value;
 }
