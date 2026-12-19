@@ -1,7 +1,7 @@
 import path from "node:path";
 import { lstat, readlink } from "node:fs/promises";
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { dateSchema } from "./date-schema";
 
 const text = Type.String({ minLength: 1, pattern: "^[^\\u0000-\\u001f\\u007f]+(?![\\s\\S])" });
@@ -36,6 +36,11 @@ export type DeployConfig = Static<typeof deployConfigSchema>;
 export type HooksConfig = Static<typeof hooksSchema>;
 export type RetentionConfig = Static<typeof retentionSchema>;
 export type DeployRequest = Static<typeof deployRequestSchema>;
+
+const checkStaticTarget = createPrecompiledTypeBoxCheck(staticSchema);
+const checkSsrTarget = createPrecompiledTypeBoxCheck(ssrSchema);
+const checkDeployConfig = createPrecompiledTypeBoxCheck(deployConfigSchema);
+const checkDeployRequest = createPrecompiledTypeBoxCheck(deployRequestSchema);
 
 export class InvalidDeploymentRecordError extends Error {
   constructor() {
@@ -81,16 +86,16 @@ export function readDeployConfig(value: unknown): DeployConfig {
   if (typeof candidate === "string") {
     try { candidate = JSON.parse(candidate); } catch { throw new InvalidDeploymentRecordError(); }
   }
-  if (!Value.Check(deployConfigSchema, candidate)) throw new InvalidDeploymentRecordError();
+  if (!checkDeployConfig(candidate)) throw new InvalidDeploymentRecordError();
   const targets = new Set<string>();
   const staticTargets = candidate.static === undefined ? undefined : Array.from(candidate.static, target => {
-    if (!Value.Check(staticSchema, target)) throw new InvalidDeploymentRecordError();
+    if (!checkStaticTarget(target)) throw new InvalidDeploymentRecordError();
     if (targets.has(target.target)) throw new InvalidDeploymentRecordError();
     targets.add(target.target);
     return copyTarget(target);
   });
   const ssrTargets = candidate.ssr === undefined ? undefined : Array.from(candidate.ssr, target => {
-    if (!Value.Check(ssrSchema, target) || targets.has(target.target)) throw new InvalidDeploymentRecordError();
+    if (!checkSsrTarget(target) || targets.has(target.target)) throw new InvalidDeploymentRecordError();
     targets.add(target.target);
     if (!/^[A-Za-z0-9][A-Za-z0-9@_.:-]*(?![\s\S])/.test(target.service)) throw new InvalidDeploymentRecordError();
     const env = target.env === undefined ? undefined : Object.fromEntries(Object.entries(target.env));
@@ -117,7 +122,7 @@ export function readDeployConfig(value: unknown): DeployConfig {
 }
 
 export function readDeployRequest(value: unknown): DeployRequest {
-  if (!Value.Check(deployRequestSchema, value)) throw new InvalidDeploymentRecordError();
+  if (!checkDeployRequest(value)) throw new InvalidDeploymentRecordError();
   const config = readDeployConfig(value.config);
   if (config.app !== value.app || config.tenant !== value.tenant
     || value.artifact.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}(?![\s\S])/.test(value.artifact)
@@ -132,12 +137,13 @@ const rowSchema = Type.Object({
   status: Type.Union([Type.Literal("success"), Type.Literal("failed"), Type.Literal("rolled_back")]),
   deployed_at: dateSchema, triggered_by: text, config: Type.Unknown(),
 });
+const checkDeploymentRow = createPrecompiledTypeBoxCheck(rowSchema);
 
 export function readDeploymentRows(value: unknown, expected: { app?: string; version?: string; status?: string } = {}) {
   if (!Array.isArray(value)) throw new InvalidDeploymentRecordError();
   const ids = new Set<string>();
   return Array.from(value, (raw: unknown) => {
-    if (!Value.Check(rowSchema, raw) || ids.has(raw.id)
+    if (!checkDeploymentRow(raw) || ids.has(raw.id)
       || (expected.app !== undefined && raw.app !== expected.app)
       || (expected.version !== undefined && raw.version !== expected.version)
       || (expected.status !== undefined && raw.status !== expected.status)

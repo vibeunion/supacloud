@@ -1,6 +1,6 @@
 import { $ } from "bun";
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import { getProjectDb, resolveDbName } from "../db";
 import { notifyPostrustSchemaReload } from "./database-schema-notify";
 import { assertExtensionMutation, extensionIdentifier, ExtensionOperationError } from "./extension-policy";
@@ -28,6 +28,7 @@ const ExtensionInfoSchema = Type.Object({
 });
 export type ExtensionInfo = Static<typeof ExtensionInfoSchema>;
 const ExtensionResultSchema = Type.Array(ExtensionInfoSchema, { minItems: 1, maxItems: 1 });
+const checkExtensionResult = createPrecompiledTypeBoxCheck(ExtensionResultSchema);
 
 export function parsePigExtensionList(text: string): SystemExtensionInfo[] {
     const hasStatusVersionHeader = text
@@ -168,7 +169,7 @@ export class ExtensionService {
                     installed_version IS NOT NULL AS is_installed
                 FROM pg_available_extensions WHERE name = ${extension}
             `;
-            if (!Value.Check(ExtensionResultSchema, rows)) {
+            if (!checkExtensionResult(rows)) {
                 throw new Error(`Invalid installed extension state: ${extension}`);
             }
             const result = rows[0];
@@ -196,7 +197,7 @@ export class ExtensionService {
                 installed_version IS NOT NULL AS is_installed
             FROM pg_available_extensions WHERE name = ${extension}
         `;
-        if (!Value.Check(ExtensionResultSchema, rows)) throw new ExtensionOperationError("Extension removal could not be confirmed");
+        if (!checkExtensionResult(rows)) throw new ExtensionOperationError("Extension removal could not be confirmed");
         const result = rows[0];
         if (!result || result.name !== extension || result.is_installed || result.installed_version !== null) {
             throw new ExtensionOperationError("Extension removal could not be confirmed");

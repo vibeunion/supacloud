@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import type { ProjectTaskAttempt } from "../db";
 import { InvalidTaskRecordError, decodeTaskJson } from "../db/contracts/task-row";
 import { isRecord } from "./project-config";
@@ -37,17 +37,20 @@ const attemptSchema = Type.Object({
   created_at: dateSchema, updated_at: dateSchema,
 });
 
+const checkAttempt = createPrecompiledTypeBoxCheck(attemptSchema);
+const checkAttemptLogs = createPrecompiledTypeBoxCheck(attemptLogsSchema);
+
 export function parseTaskAttemptRecord(value: unknown): ProjectTaskAttempt {
   if (!isRecord(value)) throw new InvalidTaskRecordError();
   const record = { ...value, logs: decodeTaskJson(value["logs"]) };
-  if (!Value.Check(attemptSchema, record)) throw new InvalidTaskRecordError();
+  if (!checkAttempt(record)) throw new InvalidTaskRecordError();
   if (record.logs?.some((entry) => !Number.isFinite(Date.parse(entry.timestamp)))) throw new InvalidTaskRecordError();
   return structuredClone(record);
 }
 
 export function parseTaskAttemptLogs(value: unknown) {
   const logs = decodeTaskJson(value);
-  if (!Value.Check(attemptLogsSchema, logs)
+  if (!checkAttemptLogs(logs)
     || logs.some((entry) => !Number.isFinite(Date.parse(entry.timestamp)))) throw new InvalidTaskRecordError();
   return logs;
 }

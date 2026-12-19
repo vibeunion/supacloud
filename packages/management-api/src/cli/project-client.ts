@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 
 type ProjectFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 export interface ProjectCliTransport {
@@ -131,6 +131,7 @@ const projectSchema = Type.Object({
   database: Type.Optional(Type.Object({ host: Type.Optional(text), name: Type.Optional(text) })),
   anon_key: Type.Optional(text),
 });
+const checkCliProject = createPrecompiledTypeBoxCheck(projectSchema);
 
 function projectUrl(project: Static<typeof projectSchema>, key: "api" | "studio"): string {
   const candidates = key === "api"
@@ -151,7 +152,7 @@ function projectUrl(project: Static<typeof projectSchema>, key: "api" | "studio"
 }
 
 export function readCliProject(value: unknown, expectedRef?: string) {
-  if (!Value.Check(projectSchema, value) || (expectedRef !== undefined && value.ref !== expectedRef)) {
+  if (!checkCliProject(value) || (expectedRef !== undefined && value.ref !== expectedRef)) {
     throw new InvalidProjectCliReceiptError();
   }
   if (value.created_at !== undefined && !Number.isFinite(Date.parse(value.created_at))) {
@@ -174,9 +175,10 @@ export function readCliProject(value: unknown, expectedRef?: string) {
 const createSchema = Type.Object({
   credentials: Type.Object({ service_role_key: Type.String({ minLength: 32, pattern: printablePattern }) }),
 });
+const checkCliProjectCreate = createPrecompiledTypeBoxCheck(createSchema);
 export function readCliProjectCreate(value: unknown, expected: { name: string; region?: string }) {
   const project = readCliProject(value);
-  if (!Value.Check(createSchema, value) || project.name !== expected.name
+  if (!checkCliProjectCreate(value) || project.name !== expected.name
     || (expected.region !== undefined && project.region !== expected.region)
     || /^\*+$/.test(value.credentials.service_role_key)) throw new InvalidProjectCliReceiptError();
   return { ...project, serviceRoleKey: value.credentials.service_role_key };
@@ -201,6 +203,12 @@ const keySchema = Type.Object({
 });
 const jwtKeysSchema = Type.Object({ anon_key: text, service_role_key: Type.String({ pattern: printablePattern }) });
 const opaqueKeysSchema = Type.Object({ publishable_key: text, secret_key: text });
+const restartSchema = Type.Object({ ref: text, message: text });
+const checkCreateInput = createPrecompiledTypeBoxCheck(createInputSchema);
+const checkApiKeyEntry = createPrecompiledTypeBoxCheck(keySchema);
+const checkJwtKeys = createPrecompiledTypeBoxCheck(jwtKeysSchema);
+const checkOpaqueKeys = createPrecompiledTypeBoxCheck(opaqueKeysSchema);
+const checkRestartReceipt = createPrecompiledTypeBoxCheck(restartSchema);
 
 export class ProjectCliClient {
   constructor(private readonly transport: ProjectCliTransport) {}
@@ -223,7 +231,7 @@ export class ProjectCliClient {
   }
 
   async create(input: ProjectCliCreateInput) {
-    if (!Value.Check(createInputSchema, input)) throw new Error("Invalid project create input");
+    if (!checkCreateInput(input)) throw new Error("Invalid project create input");
     const snapshot = {
       name: input.name,
       ...(input.domain === undefined ? {} : { domain: input.domain }),
@@ -261,8 +269,7 @@ export class ProjectCliClient {
 
   async restart(ref: string) {
     return this.request("POST", `${projectPath(ref)}/restart`, value => {
-      const schema = Type.Object({ ref: text, message: text });
-      if (!Value.Check(schema, value) || value.ref !== ref) throw new InvalidProjectCliReceiptError();
+      if (!checkRestartReceipt(value) || value.ref !== ref) throw new InvalidProjectCliReceiptError();
       return { ref: value.ref, message: value.message };
     });
   }
@@ -272,7 +279,7 @@ export class ProjectCliClient {
       if (!Array.isArray(value) || value.length !== 4) throw new InvalidProjectCliReceiptError();
       const keys = new Map<string, string>();
       for (const key of value) {
-        if (!Value.Check(keySchema, key) || keys.has(key.name)) throw new InvalidProjectCliReceiptError();
+        if (!checkApiKeyEntry(key) || keys.has(key.name)) throw new InvalidProjectCliReceiptError();
         keys.set(key.name, key.api_key);
       }
       const publishable = keys.get("publishable"), secret = keys.get("secret");
@@ -286,14 +293,14 @@ export class ProjectCliClient {
 
   async rotateKeys(ref: string) {
     return this.request("POST", `${projectPath(ref)}/api-keys/rotate`, value => {
-      if (!Value.Check(jwtKeysSchema, value)) throw new InvalidProjectCliReceiptError();
+      if (!checkJwtKeys(value)) throw new InvalidProjectCliReceiptError();
       return { anon_key: value.anon_key, service_role_key: value.service_role_key };
     });
   }
 
   async rotateOpaqueKeys(ref: string) {
     return this.request("POST", `${projectPath(ref)}/api-keys/rotate-opaque`, value => {
-      if (!Value.Check(opaqueKeysSchema, value) || /^\*+$/.test(value.secret_key)) throw new InvalidProjectCliReceiptError();
+      if (!checkOpaqueKeys(value) || /^\*+$/.test(value.secret_key)) throw new InvalidProjectCliReceiptError();
       return { publishable_key: value.publishable_key, secret_key: value.secret_key };
     });
   }

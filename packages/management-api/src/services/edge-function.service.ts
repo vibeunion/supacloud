@@ -3,7 +3,7 @@ import { config } from "../config";
 import { ConflictError, isAppError, ServiceUnavailableError } from "../utils/errors";
 import { mapWithConcurrency } from "../utils/concurrency";
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import { normalizeEdgeRuntimeBundle } from "./edge-runtime-bundle";
 import { denoRuntimeUsageError } from "./edge-runtime-deno-usage";
 import path from "path";
@@ -1023,6 +1023,12 @@ async function buildFunctionCode(request: BundleFunctionRequest): Promise<string
     // Tenant macros run with management-process privileges during bundling, before
     // runtime capability checks. Disable them for the entire dependency graph.
     macros: false,
+    // Prevent Bun 1.5+ bundler from constant-folding host NODE_ENV or process.env
+    // into tenant Edge Function artifacts at deploy time.
+    env: "disable",
+    define: {
+      "process.env.NODE_ENV": "process.env.NODE_ENV",
+    },
     entrypoints: [request.entrypoint],
     outdir: request.outdir,
     naming: "index.[ext]",
@@ -3080,15 +3086,27 @@ export async function withProjectFunctionReleaseLock<T>(
   }
 }
 
+const releaseEpochSchema = Type.Object({
+  runtime_instance_id: Type.String({ pattern: EDGE_FUNCTION_ACTIVATION_ID_PATTERN.source }),
+  foreground_generation: Type.Integer({ minimum: 0 }),
+  background_generation: Type.Integer({ minimum: 0 }),
+});
+const checkReleaseEpoch = createPrecompiledTypeBoxCheck(releaseEpochSchema);
+
+const releaseBatchEnvelopeSchema = Type.Object({
+  ...releaseEpochSchema.properties,
+  schema: Type.Literal("supacloud.project-release-preheat.v1"),
+  project_ref: Type.String({ minLength: 1 }),
+  members: Type.Array(Type.Object({ slug: Type.String(), result: Type.Unknown() }), {
+    minItems: 0, maxItems: 128,
+  }),
+});
+const checkReleaseBatchEnvelope = createPrecompiledTypeBoxCheck(releaseBatchEnvelopeSchema);
+
 export async function prepareProjectReleaseMembers(
   ref: string,
   functions: Array<{ slug: string; version: string; expected_activation_id: string }>,
 ): Promise<Record<string, ReleaseMember>> {
-  const epochSchema = Type.Object({
-    runtime_instance_id: Type.String({ pattern: EDGE_FUNCTION_ACTIVATION_ID_PATTERN.source }),
-    foreground_generation: Type.Integer({ minimum: 0 }),
-    background_generation: Type.Integer({ minimum: 0 }),
-  });
   const epoch = async () => {
     const response = await fetch(`http://${config.edgeRuntimeInternal}/internal/runtime-activation-epoch`, {
       headers: runtimeInternalHeaders(), redirect: "error", signal: AbortSignal.timeout(5000),
@@ -3096,7 +3114,7 @@ export async function prepareProjectReleaseMembers(
     const body = await readRuntimeControlBody(response);
     if (!response.ok || body["project_release_schema"] !== "supacloud.project-function-release.v1"
       || body["project_preheat_schema"] !== "supacloud.project-release-preheat.v1"
-      || !Value.Check(epochSchema, body)) {
+      || !checkReleaseEpoch(body)) {
       throw new Error("Edge Runtime does not support batch project release readiness");
     }
     return body;
@@ -3140,15 +3158,8 @@ export async function prepareProjectReleaseMembers(
     }),
   });
   const batch = await readRuntimeControlBody(response, MAX_PROJECT_PREHEAT_BYTES);
-  const batchSchema = Type.Object({
-    ...epochSchema.properties,
-    schema: Type.Literal("supacloud.project-release-preheat.v1"),
-    project_ref: Type.Literal(ref),
-    members: Type.Array(Type.Object({ slug: Type.String(), result: Type.Unknown() }), {
-      minItems: 0, maxItems: 128,
-    }),
-  });
-  if (!response.ok || !Value.Check(batchSchema, batch)
+  if (!response.ok || !checkReleaseBatchEnvelope(batch)
+    || batch.project_ref !== ref
     || batch.members.length !== prepared.length
     || batch.runtime_instance_id !== before.runtime_instance_id
     || batch.foreground_generation !== before.foreground_generation + 1

@@ -1,9 +1,11 @@
 import { isIP } from "node:net";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   CreateBindingRequest,
   type CreateBindingRequest as JitCreateBindingRequest,
 } from "../contracts/rust/jit-gateway";
+
+const checkCreateBindingRequest = createPrecompiledTypeBoxCheck(CreateBindingRequest);
 import { logger } from "../utils/logger";
 
 const MAX_ALLOWED_CIDRS = 64;
@@ -259,7 +261,7 @@ export class JitDatabaseGateway {
         const headers: Record<string, string> = { "Content-Type": "application/json" };
         if (this.controlToken) headers.Authorization = `Bearer ${this.controlToken}`;
         const body = jitGatewayBindingRequest(binding);
-        if (!Value.Check(CreateBindingRequest, body)) {
+        if (!checkCreateBindingRequest(body)) {
           throw new Error("JIT gateway binding does not match the Rust control contract");
         }
         const res = await fetch(`${this.controlUrl}/v1/bindings`, {

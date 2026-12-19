@@ -4,7 +4,12 @@ import {
   parseApplicationReleaseRecord, type ApplicationBackendReceipt, type ApplicationDeployRequest,
   type ApplicationDeployResult,
 } from "@supacloud/delivery";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
+
+const checkApplicationId = createPrecompiledTypeBoxCheck(ApplicationIdSchema);
+const checkApplicationConfigurationId = createPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema);
+const checkApplicationReleaseId = createPrecompiledTypeBoxCheck(ApplicationReleaseIdSchema);
+const checkApplicationDeployRequest = createPrecompiledTypeBoxCheck(ApplicationDeployRequestSchema);
 import type { FrontendReleaseService } from "./frontend-release.service";
 import type { ApplicationDeploymentService } from "./application-deployment";
 import type { ApplicationDeployPlans } from "./application-deploy-plan";
@@ -224,11 +229,11 @@ export class ApplicationDeploymentOrchestrator {
     if (state.projectRef !== projectRef || state.mutationId !== mutationId
       || state.checkpoint["schema"] !== CHECKPOINT_SCHEMA || state.checkpoint["mutation_id"] !== mutationId
       || !requestRecord || requestRecord["project_ref"] !== projectRef || requestRecord["mutation_id"] !== mutationId
-      || !Value.Check(ApplicationIdSchema, requestRecord["application_id"])
-      || !Value.Check(ApplicationIdSchema, requestRecord["environment_id"])
-      || !Value.Check(ApplicationConfigurationIdSchema, requestRecord["configuration_id"])
-      || !Value.Check(ApplicationReleaseIdSchema, requestRecord["release_id"])
-      || !Value.Check(ApplicationReleaseIdSchema, requestRecord["plan_sha256"])) {
+      || !checkApplicationId(requestRecord["application_id"])
+      || !checkApplicationId(requestRecord["environment_id"])
+      || !checkApplicationConfigurationId(requestRecord["configuration_id"])
+      || !checkApplicationReleaseId(requestRecord["release_id"])
+      || !checkApplicationReleaseId(requestRecord["plan_sha256"])) {
       throw new ApplicationDeploymentOrchestrationError("APPLICATION_DEPLOY_CHECKPOINT_INVALID", 503);
     }
     const request = {
@@ -241,7 +246,7 @@ export class ApplicationDeploymentOrchestrator {
       }),
       ...(requestRecord["web_release"] === null ? {} : { web_release: requestRecord["web_release"] }),
     };
-    if (!Value.Check(ApplicationDeployRequestSchema, request)) {
+    if (!checkApplicationDeployRequest(request)) {
       throw new ApplicationDeploymentOrchestrationError("APPLICATION_DEPLOY_CHECKPOINT_INVALID", 503);
     }
     const phaseValue = state.checkpoint["phase"];
@@ -273,7 +278,7 @@ export class ApplicationDeploymentOrchestrator {
 
   async execute(input: ApplicationDeploymentOrchestrationInput): Promise<ApplicationDeployResult> {
     const request = structuredClone(input.request);
-    if (!Value.Check(ApplicationDeployRequestSchema, request)) {
+    if (!checkApplicationDeployRequest(request)) {
       throw new ApplicationDeploymentOrchestrationError("APPLICATION_DEPLOY_REQUEST_INVALID", 400);
     }
     if (!this.dependencies.postrustStatus) {

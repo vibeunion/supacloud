@@ -1,5 +1,7 @@
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import { TenantRegistrationEnvelope } from "../contracts/rust/realtime-gateway";
+
+const checkTenantRegistrationEnvelope = createPrecompiledTypeBoxCheck(TenantRegistrationEnvelope);
 
 interface RealtimeTenantPayloadInput {
     projectRef: string;
@@ -87,7 +89,7 @@ export function buildRealtimeTenantPayload(input: RealtimeTenantPayloadInput): T
             }],
         },
     };
-    if (!Value.Check(TenantRegistrationEnvelope, payload)) {
+    if (!checkTenantRegistrationEnvelope(payload)) {
         throw new Error("Realtime tenant payload does not match the Rust gateway contract");
     }
     return payload;

@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import { sql } from "../db";
 import { AppError } from "../utils/errors";
 import { dateSchema } from "../utils/date-schema";
@@ -16,9 +16,10 @@ const receiptSchema = Type.Array(Type.Object({
   nonce: Type.String({ minLength: 1, maxLength: 128 }),
   expires_at: dateSchema,
 }), { maxItems: 1 });
+const checkProofNonceReceipt = createPrecompiledTypeBoxCheck(receiptSchema);
 
 export function parseProofNonceReceipt(value: unknown, nonce: string, expiresAt: Date): boolean {
-  if (!Value.Check(receiptSchema, value)) throw new ProofNonceUnavailableError();
+  if (!checkProofNonceReceipt(value)) throw new ProofNonceUnavailableError();
   if (value.length === 0) return false;
   const row = value[0];
   if (!row || row.nonce !== nonce || row.expires_at.getTime() !== expiresAt.getTime()) {
