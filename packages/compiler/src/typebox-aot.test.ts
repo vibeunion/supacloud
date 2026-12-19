@@ -187,6 +187,72 @@ describe("TypeBox precompiled & static AOT validators", () => {
     }
   });
 
+  test("renderTypeBoxValidatorsModule preserves non-identifier keys, check_N names, contains callbacks, and numeric-looking literals under strict TS", async () => {
+    const TrickySchema = Type.Object({
+      "foo-bar": Type.Object({
+        id: Type.Integer({ minimum: 0 }),
+        "child-a": Type.String(),
+      }),
+      "check_0": Type.String(),
+      items: Type.Array(Type.Union([Type.String(), Type.Number()]), {
+        contains: Type.String(),
+        minContains: 1,
+      }),
+      label: Type.Literal("value >= 1"),
+    }, { additionalProperties: false });
+
+    const code = renderTypeBoxValidatorsModule([
+      { exportName: "checkTricky", schema: TrickySchema },
+    ]);
+    expect(code).toContain('"check_0"');
+    expect(code).not.toContain('"v0_check_0"');
+    expect(code).not.toContain("isNumericGe(value, 1)");
+
+    const diagnostics = await scanGeneratedArtifacts({ "validators.ts": code }, true);
+    expect(diagnostics).toEqual([]);
+
+    const dir = mkdtempSync(join(tmpdir(), "supacloud-tb-aot-tricky-"));
+    try {
+      symlinkSync(resolve(import.meta.dir, "../node_modules"), join(dir, "node_modules"));
+      writeFileSync(join(dir, "validators.ts"), code);
+      writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noImplicitAny: true,
+          noUncheckedIndexedAccess: true,
+          noPropertyAccessFromIndexSignature: true,
+          exactOptionalPropertyTypes: true,
+          noEmit: true,
+          target: "ES2022",
+          module: "ESNext",
+          moduleResolution: "Bundler",
+        },
+        include: ["validators.ts"],
+      }, null, 2));
+
+      const tscBin = resolve(import.meta.dir, "../node_modules/.bin/tsc");
+      const tc = spawnSync(tscBin, ["-p", join(dir, "tsconfig.json")], { encoding: "utf8" });
+      expect(tc.status, `${tc.stdout}\n${tc.stderr}`).toBe(0);
+
+      const mod = await import(pathToFileURL(join(dir, "validators.ts")).href) as {
+        checkTricky: (value: unknown) => boolean;
+      };
+      const samples: unknown[] = [
+        { "foo-bar": { id: 0, "child-a": "ok" }, "check_0": "x", items: ["a", 1], label: "value >= 1" },
+        { "foo-bar": { id: 1, "child-a": "ok" }, "check_0": "x", items: [1, 2], label: "value >= 1" },
+        { "foo-bar": { id: -1, "child-a": "ok" }, "check_0": "x", items: ["a"], label: "value >= 1" },
+        { "foo-bar": { id: 1, "child-a": "ok" }, "check_0": "x", items: ["a"], label: "value < 1" },
+        { "foo-bar": { id: 1, "child-a": "ok" }, "v0_check_0": "x", items: ["a"], label: "value >= 1" },
+        null,
+      ];
+      for (const sample of samples) {
+        expect(mod.checkTricky(sample)).toBe(Value.Check(TrickySchema, sample));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("compileTypeBoxStaticValidator fails closed on runtime closure refinements", () => {
     const Refined = Type.Refine(
       Type.String(),
