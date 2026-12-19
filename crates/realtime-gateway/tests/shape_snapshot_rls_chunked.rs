@@ -924,3 +924,247 @@ async fn pgv3_wire_verifies_pg_export_snapshot_set_transaction_snapshot_rls_role
 
     pg_task.abort();
 }
+
+#[tokio::test]
+async fn live_cdc_websocket_and_http_pull_enforce_per_subscriber_rls_and_evict_ownership_transfers()
+{
+    let (port, shape_hub, snap, task) = boot_memory_gateway("t-live-rls", 64).await;
+    snap.set_rls_owner_column("t-live-rls", "public", "tasks", "owner_id");
+    snap.set_current_lsn(Some("0/4000"));
+
+    // Pre-seed one Alice row `a1` and one Bob row `b1`
+    snap.upsert_row(
+        "t-live-rls",
+        "public",
+        "tasks",
+        "a1",
+        json!({"id": "a1", "title": "Alice Initial", "org_id": "org-1", "owner_id": "u-alice"}),
+    );
+    snap.upsert_row(
+        "t-live-rls",
+        "public",
+        "tasks",
+        "b1",
+        json!({"id": "b1", "title": "Bob Initial", "org_id": "org-1", "owner_id": "u-bob"}),
+    );
+
+    let alice_jwt = sign_jwt("authenticated", "u-alice");
+    let bob_jwt = sign_jwt("authenticated", "u-bob");
+
+    let (mut alice_ws, _) = connect_async(format!(
+        "ws://127.0.0.1:{port}/realtime/v1/shapes/t-live-rls/org1-tasks?apikey={alice_jwt}&offset=0"
+    ))
+    .await
+    .unwrap();
+    let (mut bob_ws, _) = connect_async(format!(
+        "ws://127.0.0.1:{port}/realtime/v1/shapes/t-live-rls/org1-tasks?apikey={bob_jwt}&offset=0"
+    ))
+    .await
+    .unwrap();
+
+    // Drain initial `shape_snapshot` + `shape_up_to_date` on both connections
+    for (ws, expected_key) in [(&mut alice_ws, "a1"), (&mut bob_ws, "b1")] {
+        let snap_frame: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(snap_frame["event"], "shape_snapshot");
+        assert_eq!(snap_frame["row_count"], 1);
+        assert_eq!(snap_frame["rows"][0]["key"], expected_key);
+
+        let up_frame: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(up_frame["event"], "shape_up_to_date");
+    }
+
+    // 1. Live INSERT of Bob's row `b2`: Bob receives `upsert`, Alice receives NOTHING!
+    snap.upsert_row(
+        "t-live-rls",
+        "public",
+        "tasks",
+        "b2",
+        json!({"id": "b2", "title": "Bob Secret Live", "org_id": "org-1", "owner_id": "u-bob"}),
+    );
+    shape_hub
+        .ingest_wal_change(
+            "t-live-rls",
+            &json!({
+                "_lsn": "0/4100",
+                "action": "I",
+                "schema": "public",
+                "table": "tasks",
+                "columns": [
+                    {"name": "id", "type": "text", "value": "b2"},
+                    {"name": "title", "type": "text", "value": "Bob Secret Live"},
+                    {"name": "org_id", "type": "text", "value": "org-1"},
+                    {"name": "owner_id", "type": "text", "value": "u-bob"}
+                ],
+                "pk": [{"name": "id", "type": "text"}]
+            }),
+        )
+        .await
+        .unwrap();
+
+    let bob_insert: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_insert["event"], "shape_change");
+    assert_eq!(bob_insert["change"]["key"], "b2");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), alice_ws.next())
+            .await
+            .is_err(),
+        "Alice must never receive Bob's RLS-restricted live INSERT"
+    );
+
+    // 2. Live UPDATE transferring `a1` ownership from `u-alice` -> `u-bob`:
+    //    Alice MUST receive a synthetic `op = "delete"` eviction (with empty `record`),
+    //    while Bob simultaneously receives `op = "update"`!
+    snap.upsert_row(
+        "t-live-rls",
+        "public",
+        "tasks",
+        "a1",
+        json!({"id": "a1", "title": "Transferred to Bob", "org_id": "org-1", "owner_id": "u-bob"}),
+    );
+    shape_hub
+        .ingest_wal_change(
+            "t-live-rls",
+            &json!({
+                "_lsn": "0/4200",
+                "action": "U",
+                "schema": "public",
+                "table": "tasks",
+                "columns": [
+                    {"name": "id", "type": "text", "value": "a1"},
+                    {"name": "title", "type": "text", "value": "Transferred to Bob"},
+                    {"name": "org_id", "type": "text", "value": "org-1"},
+                    {"name": "owner_id", "type": "text", "value": "u-bob"}
+                ],
+                "identity": [{"name": "id", "type": "text", "value": "a1"}],
+                "pk": [{"name": "id", "type": "text"}]
+            }),
+        )
+        .await
+        .unwrap();
+
+    let alice_evict: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), alice_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(alice_evict["event"], "shape_change");
+    assert_eq!(alice_evict["change"]["op"], "delete");
+    assert_eq!(alice_evict["change"]["key"], "a1");
+    assert_eq!(alice_evict["change"]["record"], json!({}));
+
+    let bob_gain: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_gain["event"], "shape_change");
+    assert_eq!(bob_gain["change"]["op"], "update");
+    assert_eq!(bob_gain["change"]["key"], "a1");
+    assert_eq!(bob_gain["change"]["record"]["title"], "Transferred to Bob");
+
+    // 3. Live DELETE of Bob's `b1` (even under REPLICA IDENTITY FULL carrying `title`):
+    //    Bob receives stripped `op = "delete"`, Alice receives NOTHING!
+    snap.remove_row("t-live-rls", "public", "tasks", "b1");
+    shape_hub
+        .ingest_wal_change(
+            "t-live-rls",
+            &json!({
+                "_lsn": "0/4300",
+                "action": "D",
+                "schema": "public",
+                "table": "tasks",
+                "identity": [
+                    {"name": "id", "type": "text", "value": "b1"},
+                    {"name": "title", "type": "text", "value": "Bob Private Title"}
+                ],
+                "pk": [{"name": "id", "type": "text"}]
+            }),
+        )
+        .await
+        .unwrap();
+
+    let bob_del: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(3), bob_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bob_del["event"], "shape_change");
+    assert_eq!(bob_del["change"]["op"], "delete");
+    assert_eq!(bob_del["change"]["key"], "b1");
+    assert_eq!(bob_del["change"]["record"], json!({}));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), alice_ws.next())
+            .await
+            .is_err(),
+        "Alice must never receive Bob's RLS-isolated DELETE"
+    );
+
+    // 4. HTTP incremental `/pull?offset=0&snapshot=never` with Alice's `X-Subscriber-Jwt`
+    //    must NEVER leak Bob's live `b2` or `a1` upserts!
+    let http = reqwest::Client::new();
+    let alice_inc_pull: Value = http
+        .get(format!(
+            "http://127.0.0.1:{port}/api/tenants/t-live-rls/shapes/org1-tasks/pull?offset=0&snapshot=never"
+        ))
+        .bearer_auth(CONTROL_TOKEN)
+        .header("x-subscriber-jwt", &alice_jwt)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for ch in alice_inc_pull["changes"].as_array().unwrap() {
+        assert_eq!(
+            ch["op"], "delete",
+            "Alice incremental HTTP pull must not expose Bob's upserts: {ch}"
+        );
+        assert_eq!(ch["record"], json!({}));
+    }
+
+    let _ = alice_ws.close(None).await;
+    let _ = bob_ws.close(None).await;
+    task.abort();
+}

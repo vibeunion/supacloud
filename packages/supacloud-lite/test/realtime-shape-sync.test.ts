@@ -1,0 +1,428 @@
+import { describe, expect, test } from 'bun:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PGlite } from '@electric-sql/pglite'
+import {
+  PostgresShapePersistenceAdapter,
+  SupaCloudSyncClient,
+  type MinimalShapeWebSocket,
+  type PostgresShapeDriver,
+} from '../../supacloud-js/src/sync.js'
+import { createLiteBackend, serveBun, signJwt } from '../src/index.js'
+import type { RealtimeSocketLike } from '../src/runtime/index.js'
+
+interface TaskRecord extends Record<string, unknown> {
+  id: string
+  owner_id: string
+  org_id: string
+  title: string
+}
+
+const JWT_SECRET = 'supacloud-lite-shape-rls-secret-32chars-minimum!!'
+const ALICE_ID = '11111111-1111-4111-8111-111111111111'
+const BOB_ID = '22222222-2222-4222-8222-222222222222'
+
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 5000,
+  label = 'condition'
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
+
+function createInProcessShapeWebSocketFactory(
+  backend: Awaited<ReturnType<typeof createLiteBackend>>
+): (url: string) => MinimalShapeWebSocket {
+  return (rawUrl: string): MinimalShapeWebSocket => {
+    const parsed = new URL(rawUrl)
+    const match = parsed.pathname.match(/^\/realtime\/v1\/shapes\/([^/]+)\/([^/]+)\/?$/)
+    if (!match) {
+      throw new Error(`Unexpected shape ws url: ${rawUrl}`)
+    }
+    const tenantId = decodeURIComponent(match[1]!)
+    const shapeKey = decodeURIComponent(match[2]!)
+    const token = parsed.searchParams.get('apikey') ?? undefined
+    const offsetRaw = parsed.searchParams.get('offset')
+    const chunkRaw = parsed.searchParams.get('chunk_size')
+    const snapRaw = parsed.searchParams.get('snapshot')
+
+    let session: { onMessage: (d: string | Uint8Array) => void; onClose: () => void } | null =
+      null
+    let closed = false
+
+    const ws: MinimalShapeWebSocket = {
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      close(code?: number, reason?: string) {
+        if (closed) return
+        closed = true
+        session?.onClose()
+        ws.onclose?.({ code, reason })
+      },
+    }
+
+    const socketLike: RealtimeSocketLike = {
+      send(data: string | Uint8Array) {
+        if (closed) return
+        const text = typeof data === 'string' ? data : new TextDecoder().decode(data)
+        queueMicrotask(() => {
+          if (!closed) ws.onmessage?.({ data: text })
+        })
+      },
+      close(code?: number, reason?: string) {
+        ws.close(code, reason)
+      },
+    }
+
+    void backend.realtime
+      .authorizeShapeUpgrade({ tenantId, shapeKey, token })
+      .then((ctx) => {
+        if (closed) return
+        session = backend.realtime.connectShape(socketLike, {
+          tenantId,
+          shapeKey,
+          ctx,
+          ...(offsetRaw !== null ? { offset: Number.parseInt(offsetRaw, 10) } : {}),
+          ...(chunkRaw !== null ? { chunkSize: Number.parseInt(chunkRaw, 10) } : {}),
+          ...(snapRaw === 'auto' || snapRaw === 'always' || snapRaw === 'never'
+            ? { snapshot: snapRaw }
+            : {}),
+        })
+      })
+      .catch((err: unknown) => {
+        ws.onerror?.(err instanceof Error ? err : new Error(String(err)))
+        ws.close(4401, 'unauthorized')
+      })
+
+    return ws
+  }
+}
+
+describe('SupaCloud Lite Shape Stream & RLS Snapshot Engine + @supacloud/js PGlite Sync E2E', () => {
+  test('enforces per-subscriber RLS across multi-chunk initial snapshots, live CDC fan-out, ownership-transfer eviction, and client WASM PGlite persistence', async () => {
+    const backend = await createLiteBackend({
+      memory: true,
+      jwtSecret: JWT_SECRET,
+      migrations: [
+        {
+          name: '2026121901_rls_tasks',
+          sql: `
+            create table public.org_tasks (
+              id text primary key,
+              owner_id uuid not null,
+              org_id text not null,
+              title text not null,
+              secret_note text not null default 'classified'
+            );
+            grant select, insert, update, delete on public.org_tasks to authenticated;
+            alter table public.org_tasks enable row level security;
+            create policy org_tasks_owner_isolation on public.org_tasks
+              for all
+              to authenticated
+              using (owner_id::text = current_setting('request.jwt.claim.sub', true))
+              with check (owner_id::text = current_setting('request.jwt.claim.sub', true));
+          `,
+        },
+      ],
+    })
+
+    const clientPglite = new PGlite()
+    await clientPglite.waitReady
+
+    try {
+      // Seed 3 rows for Alice and 2 rows for Bob in org-alpha, plus 1 row in org-beta
+      await backend.db.query(
+        `insert into public.org_tasks (id, owner_id, org_id, title, secret_note)
+         values
+           ('a-1', $1, 'org-alpha', 'Alice Task 1', 's1'),
+           ('a-2', $1, 'org-alpha', 'Alice Task 2', 's2'),
+           ('a-3', $1, 'org-alpha', 'Alice Task 3', 's3'),
+           ('b-1', $2, 'org-alpha', 'Bob Task 1', 'sb1'),
+           ('b-2', $2, 'org-alpha', 'Bob Task 2', 'sb2'),
+           ('a-other-org', $1, 'org-beta', 'Alice Beta', 'sbeta')`,
+        [ALICE_ID, BOB_ID]
+      )
+
+      const now = Math.floor(Date.now() / 1000)
+      const aliceJwt = await signJwt(
+        { role: 'authenticated', sub: ALICE_ID, email: 'alice@supacloud.test', iat: now, exp: now + 3600 },
+        JWT_SECRET
+      )
+      const bobJwt = await signJwt(
+        { role: 'authenticated', sub: BOB_ID, email: 'bob@supacloud.test', iat: now, exp: now + 3600 },
+        JWT_SECRET
+      )
+
+      const wsFactory = createInProcessShapeWebSocketFactory(backend)
+
+      const adminSync = new SupaCloudSyncClient({
+        managementApiUrl: 'http://lite.local',
+        projectRef: 'local',
+        getAccessToken: () => backend.serviceRoleKey,
+        transport: backend.fetch,
+      })
+
+      // Register Shape with column projection (`secret_note` excluded!) and `where_eq: { org_id: 'org-alpha' }`
+      await backend.realtime.shapes.registerShape('local', {
+        shape_key: 'alpha-tasks',
+        schema: 'public',
+        table: 'org_tasks',
+        where_eq: { org_id: 'org-alpha' },
+        columns: ['id', 'owner_id', 'org_id', 'title'],
+        max_buffer: 64,
+      })
+
+      const listed = await adminSync.listShapes()
+      expect(listed.shapes.length).toBe(1)
+
+      const alicePgAdapter = new PostgresShapePersistenceAdapter<TaskRecord>(
+        clientPglite as unknown as PostgresShapeDriver
+      )
+
+      const aliceClient = new SupaCloudSyncClient({
+        managementApiUrl: 'http://lite.local',
+        realtimeUrl: 'http://lite.local',
+        projectRef: 'local',
+        getAccessToken: () => aliceJwt,
+        getSubscriberJwt: () => aliceJwt,
+        transport: backend.fetch,
+        webSocketFactory: wsFactory,
+      })
+      const bobClient = new SupaCloudSyncClient({
+        managementApiUrl: 'http://lite.local',
+        realtimeUrl: 'http://lite.local',
+        projectRef: 'local',
+        getAccessToken: () => bobJwt,
+        getSubscriberJwt: () => bobJwt,
+        transport: backend.fetch,
+        webSocketFactory: wsFactory,
+      })
+
+      // 1. Multi-chunk HTTP `/snapshot` lease RLS isolation: Bob cannot hijack Alice's `snapshot_id` (`403`)!
+      const alicePage0 = await aliceClient.pullSnapshot<TaskRecord>('alpha-tasks', { limit: 2 })
+      expect(alicePage0.snapshot?.has_more).toBe(true)
+      expect(alicePage0.snapshot?.rows.map((r) => r.key)).toEqual(['a-1', 'a-2'])
+      expect(alicePage0.snapshot?.rows[0]?.record['secret_note']).toBeUndefined()
+
+      await expect(
+        bobClient.pullSnapshot<TaskRecord>('alpha-tasks', {
+          limit: 2,
+          cursor: alicePage0.snapshot?.next_cursor ?? null,
+          snapshot_id: alicePage0.snapshot?.snapshot_id ?? null,
+        })
+      ).rejects.toThrow()
+
+      // 2. Live WebSocket Shape streams for Alice (backed by WASM PGlite persistence!) and Bob
+      const aliceSub = await aliceClient.subscribeShapeStream<TaskRecord>('alpha-tasks', {
+        persistence: alicePgAdapter,
+        chunkSize: 2,
+      })
+      const bobSub = await bobClient.subscribeShapeStream<TaskRecord>('alpha-tasks', {
+        chunkSize: 2,
+      })
+
+      await waitUntil(() => aliceSub.store.isUpToDate && bobSub.store.isUpToDate, 5000, 'initial WS sync')
+      expect(aliceSub.store.entries().map(([k]) => k)).toEqual(['a-1', 'a-2', 'a-3'])
+      expect(bobSub.store.entries().map(([k]) => k)).toEqual(['b-1', 'b-2'])
+
+      // 3. Automatic live SQL DML -> CDC trigger -> RLS-filtered Shape fan-out (no manual `/ingest`!)
+      await backend.db.query(
+        `insert into public.org_tasks (id, owner_id, org_id, title)
+         values ('a-4', $1, 'org-alpha', 'Alice Live 4'),
+                ('b-3', $2, 'org-alpha', 'Bob Live 3')`,
+        [ALICE_ID, BOB_ID]
+      )
+
+      await waitUntil(
+        () => aliceSub.store.has('a-4') && bobSub.store.has('b-3'),
+        5000,
+        'live INSERT CDC fan-out'
+      )
+      // Strict RLS isolation: Alice never received `b-3` and Bob never received `a-4`!
+      expect(aliceSub.store.has('b-3')).toBe(false)
+      expect(bobSub.store.has('a-4')).toBe(false)
+
+      // 4. Ownership-transfer UPDATE (`a-2` transferred from Alice to Bob):
+      //    Alice must receive a synthetic `delete` eviction frame while Bob receives the live `update`!
+      await backend.db.query(
+        `update public.org_tasks
+         set owner_id = $1, title = 'Transferred to Bob'
+         where id = 'a-2'`,
+        [BOB_ID]
+      )
+
+      await waitUntil(
+        () => !aliceSub.store.has('a-2') && bobSub.store.get('a-2')?.title === 'Transferred to Bob',
+        5000,
+        'ownership-transfer eviction & delivery'
+      )
+      expect(aliceSub.store.entries().map(([k]) => k)).toEqual(['a-1', 'a-3', 'a-4'])
+      expect(bobSub.store.entries().map(([k]) => k).sort()).toEqual(['a-2', 'b-1', 'b-2', 'b-3'])
+
+      // 5. Bob deletes `b-1`: Bob's store evicts `b-1`; Alice never sees Bob's delete or attributes
+      const aliceOffsetBeforeBobDelete = aliceSub.store.offset
+      await backend.db.query(`delete from public.org_tasks where id = 'b-1'`)
+      await waitUntil(() => !bobSub.store.has('b-1'), 5000, 'Bob DELETE delivery')
+      expect(aliceSub.store.offset).toBe(aliceOffsetBeforeBobDelete)
+
+      await aliceSub.store.flushPersistence()
+      const persistedAliceOffset = aliceSub.store.offset
+      aliceSub.close()
+      bobSub.close()
+
+      // 6. Client cold restart from WASM `@electric-sql/pglite` via `PostgresShapePersistenceAdapter`!
+      const restoredAliceStore = await aliceClient.createPersistentShapeStore<TaskRecord>(
+        'alpha-tasks',
+        alicePgAdapter
+      )
+      expect(restoredAliceStore.offset).toBe(persistedAliceOffset)
+      expect(restoredAliceStore.entries().map(([k]) => k)).toEqual(['a-1', 'a-3', 'a-4'])
+
+      // Offline write while Alice is disconnected, then resume from `restoredAliceStore.offset`!
+      await backend.db.query(
+        `update public.org_tasks set title = 'Alice 1 Updated Offline' where id = 'a-1'`
+      )
+      const alicePullDelta = await aliceClient.pullRealtime<TaskRecord>('alpha-tasks', {
+        since_offset: restoredAliceStore.offset,
+      })
+      expect(alicePullDelta.snapshot).toBeUndefined()
+      expect(alicePullDelta.cache_action).toBe('append')
+      restoredAliceStore.applyPullResponse(alicePullDelta)
+      await restoredAliceStore.flushPersistence()
+      expect(restoredAliceStore.get('a-1')?.title).toBe('Alice 1 Updated Offline')
+    } finally {
+      await clientPglite.close()
+      await backend.close()
+    }
+  })
+
+  test('persists realtime.shape_streams & events across cold restarts, auto-recovers expired offsets, and supports Bun.serve WebSocket upgrades when network binding is available', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'supacloud-lite-shape-cold-'))
+    try {
+      // Boot 1: register shape on persistent PGlite dataDir and generate > max_buffer deltas
+      const backend1 = await createLiteBackend({
+        dataDir,
+        jwtSecret: JWT_SECRET,
+        migrations: [
+          {
+            name: '2026121902_items',
+            sql: `
+              create table public.sync_items (
+                id text primary key,
+                label text not null
+              );
+              grant select, insert, update, delete on public.sync_items to anon, authenticated;
+            `,
+          },
+        ],
+      })
+
+      await backend1.realtime.shapes.registerShape('local', {
+        shape_key: 'items-shape',
+        schema: 'public',
+        table: 'sync_items',
+        max_buffer: 16,
+      })
+
+      for (let i = 1; i <= 22; i += 1) {
+        await backend1.db.query(`insert into public.sync_items (id, label) values ($1, $2)`, [
+          `item-${String(i).padStart(2, '0')}`,
+          `Label ${i}`,
+        ])
+      }
+      await waitUntil(async () => {
+        const list = await backend1.realtime.shapes.listShapes('local')
+        return (list[0]?.next_offset ?? 0) >= 23
+      }, 5000)
+      await backend1.realtime.shapes.flush()
+      await backend1.close()
+
+      // Boot 2: cold start on same PGlite `dataDir` recovers shape definition, `next_offset`, and ring buffer!
+      const backend2 = await createLiteBackend({
+        dataDir,
+        jwtSecret: JWT_SECRET,
+      })
+      try {
+        const recoveredShapes = await backend2.realtime.shapes.listShapes('local')
+        expect(recoveredShapes.length).toBe(1)
+        expect(recoveredShapes[0]?.shape_key).toBe('items-shape')
+        expect(recoveredShapes[0]?.next_offset).toBe(23)
+        expect(recoveredShapes[0]?.min_retained_offset).toBe(7)
+
+        // Client with expired cursor `offset = 2` (`< min_retained_offset = 7`) automatically recovers via snapshot!
+        const syncClient = new SupaCloudSyncClient({
+          managementApiUrl: 'http://lite.local',
+          realtimeUrl: 'http://lite.local',
+          projectRef: 'local',
+          getAccessToken: () => backend2.anonKey,
+          transport: backend2.fetch,
+          webSocketFactory: createInProcessShapeWebSocketFactory(backend2),
+        })
+
+        const staleStore = syncClient.createShapeStore<{ id: string; label: string }>({
+          rows: [{ key: 'ghost-row', record: { id: 'ghost-row', label: 'Stale' } }],
+          offset: 2,
+        })
+
+        const recoveredPull = await syncClient.pullRealtime<{ id: string; label: string }>(
+          'items-shape',
+          { since_offset: staleStore.offset }
+        )
+        expect(recoveredPull.must_refetch).toBe(true)
+        expect(recoveredPull.recovered_via_snapshot).toBe(true)
+        expect(recoveredPull.cache_action).toBe('replace')
+        expect(recoveredPull.snapshot?.mode).toBe('refetch')
+
+        staleStore.applyPullResponse(recoveredPull)
+        expect(staleStore.has('ghost-row')).toBe(false)
+        expect(staleStore.size).toBe(22)
+        expect(staleStore.recoveryCount).toBe(1)
+
+        // Optional real TCP `serveBun` WebSocket upgrade smoke if loopback port bind is permitted
+        let running: Awaited<ReturnType<typeof serveBun>> | null = null
+        try {
+          running = await serveBun(backend2, { host: '127.0.0.1', port: 0 })
+        } catch {
+          running = null
+        }
+        if (running) {
+          try {
+            // Unauthenticated upgrade returns HTTP 401
+            const badRes = await fetch(
+              `${running.url}/realtime/v1/shapes/local/items-shape`,
+              { headers: { upgrade: 'websocket' } }
+            )
+            expect(badRes.status).toBe(401)
+
+            const tcpClient = new SupaCloudSyncClient({
+              managementApiUrl: running.url,
+              realtimeUrl: running.url,
+              projectRef: 'local',
+              getAccessToken: () => backend2.anonKey,
+            })
+            const tcpSub = await tcpClient.subscribeShapeStream<{ id: string; label: string }>(
+              'items-shape',
+              { chunkSize: 10 }
+            )
+            await waitUntil(() => tcpSub.store.isUpToDate, 5000, 'TCP Bun.serve WS sync')
+            expect(tcpSub.store.size).toBe(22)
+            tcpSub.close()
+          } finally {
+            await running.close()
+          }
+        }
+      } finally {
+        await backend2.close()
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  })
+})

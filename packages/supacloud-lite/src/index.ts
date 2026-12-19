@@ -6,6 +6,8 @@ export {
   inspectDb,
   inspectSchemaRlsSummary,
   inspectTableRls,
+  LiteShapeError,
+  LiteShapeStreamEngine,
   RlsDiagnosticBuffer,
   runLocalRlsMatrix,
   signJwt,
@@ -14,6 +16,14 @@ export {
 } from './runtime/index.js'
 export type {
   BackendConfig as SupaCloudLiteConfig,
+  LiteShapeChangeEvent,
+  LiteShapeConnectParams,
+  LiteShapeDefinition,
+  LiteShapePullResponse,
+  LiteShapeSnapshotMode,
+  LiteShapeSnapshotPayload,
+  LiteShapeSnapshotRow,
+  LiteShapeSummary,
   LocalRlsMatrixCellResult,
   LocalRlsMatrixProbe,
   LocalRlsMatrixReport,

@@ -18,6 +18,10 @@ import { installPgredisShim, PgredisCache } from './functions/pgredis.js'
 import { Database } from './db/database.js'
 import { mintProjectApiKeys, signJwt, verifyJwt, type JwtClaims } from './jwt.js'
 import { RealtimeEngine } from './realtime/engine.js'
+import {
+  handleLiteShapeHttpRequest,
+  isLiteShapeHttpPath,
+} from './realtime/shape-http.js'
 import { RestHandler } from './rest/handler.js'
 import { MemoryStorageDriver } from './storage/driver.js'
 import { StorageHandler } from './storage/handler.js'
@@ -84,6 +88,18 @@ export {
   type RealtimeCrdtPersistenceOptions,
   type RealtimeSocketLike,
 } from './realtime/engine.js'
+export {
+  LiteShapeError,
+  LiteShapeStreamEngine,
+  type LiteShapeChangeEvent,
+  type LiteShapeConnectParams,
+  type LiteShapeDefinition,
+  type LiteShapePullResponse,
+  type LiteShapeSnapshotMode,
+  type LiteShapeSnapshotPayload,
+  type LiteShapeSnapshotRow,
+  type LiteShapeSummary,
+} from './realtime/shape-engine.js'
 export { signJwt, verifyJwt, verifyJwtWithKeys, decodeJwt } from './jwt.js'
 export {
   FunctionsHandler,
@@ -190,7 +206,7 @@ const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD',
   'access-control-allow-headers':
-    'authorization, apikey, content-type, prefer, accept, accept-profile, content-profile, range, x-upsert, x-client-info, x-supabase-api-version, cache-control, x-amz-content-sha256, x-amz-date, x-amz-security-token, x-amz-copy-source, x-amz-metadata-directive, x-amz-sdk-checksum-algorithm, x-amz-checksum-mode',
+    'authorization, apikey, x-subscriber-jwt, x-supacloud-capability, content-type, prefer, accept, accept-profile, content-profile, range, x-upsert, x-client-info, x-supabase-api-version, cache-control, x-amz-content-sha256, x-amz-date, x-amz-security-token, x-amz-copy-source, x-amz-metadata-directive, x-amz-sdk-checksum-algorithm, x-amz-checksum-mode',
   'access-control-expose-headers': 'content-range, range-unit, content-profile, etag, x-amz-request-id, x-amz-version-id',
   'access-control-max-age': '86400',
 }
@@ -1301,6 +1317,72 @@ export async function createBackend(config: BackendConfig = {}): Promise<SupaClo
       if (functionName && functionVerifyJwt[functionName] === false) {
         return withCors(await functions.handle(req, { role: 'anon', claims: null }, url))
       }
+    }
+
+    if (isLiteShapeHttpPath(path)) {
+      const authz = req.headers.get('authorization')
+      const bearer = authz?.toLowerCase().startsWith('bearer ') ? authz.slice(7).trim() : null
+      const shapeToken =
+        bearer ??
+        req.headers.get('apikey') ??
+        req.headers.get('x-supacloud-capability') ??
+        url.searchParams.get('apikey')
+      if (!shapeToken) {
+        return withCors(
+          Response.json({ message: 'No API key found in request' }, { status: 401 })
+        )
+      }
+      let shapeClaims = await verifyJwt(shapeToken, jwtSecret)
+      if (config.externalIdentity && shapeToken !== anonKey && shapeToken !== serviceRoleKey) {
+        try {
+          shapeClaims = validateExternalIdentityClaims(await config.externalIdentity(req))
+        } catch (error) {
+          const status =
+            error instanceof ApiError && [401, 403, 503].includes(error.status) ? error.status : 503
+          return withCors(
+            Response.json(
+              {
+                message:
+                  status === 503 ? 'Identity verification unavailable' : 'External access denied',
+              },
+              { status }
+            )
+          )
+        }
+      }
+      if (!shapeClaims) {
+        return withCors(Response.json({ message: 'Invalid API key' }, { status: 401 }))
+      }
+      const shapeRole = typeof shapeClaims.role === 'string' ? shapeClaims.role : 'anon'
+      if (!['anon', 'authenticated', 'service_role', 'supabase_admin'].includes(shapeRole)) {
+        return withCors(
+          Response.json({ message: `Invalid role: ${shapeRole}` }, { status: 401 })
+        )
+      }
+      const resolveSub = config.externalIdentity
+        ? async (subToken: string): Promise<RequestContext | null> => {
+            if (subToken === anonKey || subToken === serviceRoleKey) {
+              const c = await verifyJwt(subToken, jwtSecret)
+              return c ? { role: typeof c.role === 'string' ? c.role : 'anon', claims: c } : null
+            }
+            const subReq = new Request(req.url, {
+              headers: { authorization: `Bearer ${subToken}` },
+            })
+            const extClaims = validateExternalIdentityClaims(await config.externalIdentity!(subReq))
+            const r = typeof extClaims.role === 'string' ? extClaims.role : 'authenticated'
+            return { role: r, claims: extClaims }
+          }
+        : undefined
+      return withCors(
+        await handleLiteShapeHttpRequest({
+          req,
+          url,
+          ctx: { role: shapeRole, claims: shapeClaims },
+          shapes: realtime.shapes,
+          jwtSecret,
+          resolveSubscriberToken: resolveSub,
+        })
+      )
     }
 
     const ctx = await resolveContext(req, url)

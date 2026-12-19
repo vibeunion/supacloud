@@ -1,5 +1,11 @@
 import { SupaCloudApiError } from "./api-error.js";
 import type { FetchTransport } from "./bounded-rpc-fetch.js";
+import type {
+  PersistedShapeCacheState,
+  ShapePersistenceAdapter,
+} from "./shape-persistence.js";
+
+export * from "./shape-persistence.js";
 
 export interface SupaCloudSyncClientOptions {
   managementApiUrl: string;
@@ -152,11 +158,24 @@ export interface ShapeStoreState<
   rows: TRecord[];
 }
 
+export interface AttachShapePersistenceOptions {
+  /**
+   * Load persisted rows/offset into the store immediately when attaching.
+   * Defaults to `true`.
+   */
+  hydrate?: boolean;
+  /**
+   * Invoked if a background write-behind persistence operation fails.
+   */
+  onError?: (error: Error) => void;
+}
+
 /**
  * Local-first materialized Shape cache that atomically stages single- or multi-chunk
  * `shape_snapshot` streams, automatically replaces stale local cache state on initial
  * subscribe (`offset = 0`) and expired-cursor recovery (`mode = "refetch"` /
- * `recovered_via_snapshot = true`), and applies post-snapshot WAL-aligned deltas.
+ * `recovered_via_snapshot = true`), applies post-snapshot WAL-aligned deltas, and
+ * optionally persists state to local PostgreSQL / PGlite or browser IndexedDB.
  */
 export class SupaCloudShapeStore<
   TRecord extends Record<string, unknown> = Record<string, unknown>,
@@ -177,11 +196,19 @@ export class SupaCloudShapeStore<
   private stagingMustRefetch = false;
   private countedCurrentRecovery = false;
 
+  private persistenceTail: Promise<void> = Promise.resolve();
+  private detachPersistenceFn: (() => void) | null = null;
+
   private readonly listeners = new Set<
     (event: ShapeStoreUpdateEvent<TRecord>, state: ShapeStoreState<TRecord>) => void
   >();
 
-  constructor(initial?: { rows?: Array<ShapeSnapshotRow<TRecord>>; offset?: number; lsn?: string }) {
+  constructor(initial?: {
+    rows?: Array<ShapeSnapshotRow<TRecord>>;
+    offset?: number;
+    lsn?: string | null;
+    rlsRole?: string | null;
+  }) {
     if (initial?.rows) {
       for (const item of initial.rows) {
         if (item.key) this.rows.set(item.key, item.record);
@@ -192,6 +219,9 @@ export class SupaCloudShapeStore<
     }
     if (initial?.lsn) {
       this.currentLsn = initial.lsn;
+    }
+    if (initial?.rlsRole) {
+      this.currentRlsRole = initial.rlsRole;
     }
   }
 
@@ -235,6 +265,14 @@ export class SupaCloudShapeStore<
     return Array.from(this.rows.entries());
   }
 
+  snapshotRows(): Array<ShapeSnapshotRow<TRecord>> {
+    const list: Array<ShapeSnapshotRow<TRecord>> = [];
+    for (const [key, record] of this.rows.entries()) {
+      list.push({ key, record });
+    }
+    return list;
+  }
+
   snapshotState(): ShapeStoreState<TRecord> {
     return {
       offset: this.currentOffset,
@@ -245,6 +283,124 @@ export class SupaCloudShapeStore<
       size: this.rows.size,
       rows: this.values(),
     };
+  }
+
+  /**
+   * Hydrates the in-memory store directly from a persisted snapshot state
+   * loaded via {@link ShapePersistenceAdapter.load}.
+   */
+  hydrateFromPersisted(state: PersistedShapeCacheState<TRecord>): void {
+    const hydrated = new Map<string, TRecord>();
+    for (const item of state.rows) {
+      if (item.key) {
+        hydrated.set(item.key, item.record);
+      }
+    }
+    this.rows = hydrated;
+    this.currentOffset = Math.max(0, Math.trunc(state.offset));
+    this.currentLsn = state.lsn;
+    this.currentRlsRole = state.rlsRole;
+    this.stagingRows = null;
+  }
+
+  /**
+   * Binds a {@link ShapePersistenceAdapter} (such as {@link PostgresShapePersistenceAdapter}
+   * backed by WASM `@electric-sql/pglite` or server PostgreSQL, or
+   * {@link IndexedDbShapePersistenceAdapter}) to this store.
+   *
+   * On attach, hydrates persisted rows & offset so subsequent `subscribeShapeStream`
+   * or `pullRealtime` calls resume seamlessly from `store.offset` without a cold table scan.
+   * Multi-chunk snapshots remain isolated in memory until `snapshot_replaced` fires on the
+   * final chunk, guaranteeing atomic disk replacement.
+   */
+  async attachPersistence(
+    shapeKey: string,
+    adapter: ShapePersistenceAdapter<TRecord>,
+    options: AttachShapePersistenceOptions = {},
+  ): Promise<() => void> {
+    this.detachPersistenceFn?.();
+    this.detachPersistenceFn = null;
+
+    if (options.hydrate !== false) {
+      const persisted = await adapter.load(shapeKey);
+      if (persisted) {
+        this.hydrateFromPersisted(persisted);
+      }
+    }
+
+    let detached = false;
+    const enqueue = (task: () => Promise<void>) => {
+      const next = this.persistenceTail.then(async () => {
+        if (detached) return;
+        await task();
+      });
+      this.persistenceTail = next.catch((err: unknown) => {
+        options.onError?.(err instanceof Error ? err : new Error(String(err)));
+      });
+    };
+
+    const unsub = this.subscribe((event) => {
+      if (detached) return;
+      if (event.kind === "snapshot_replaced") {
+        const rows = this.snapshotRows();
+        const offset = event.offset;
+        const lsn = event.lsn;
+        const rlsRole = event.rlsRole;
+        enqueue(() =>
+          adapter.replaceSnapshot({
+            shapeKey,
+            offset,
+            lsn,
+            rlsRole,
+            rows,
+          }),
+        );
+      } else if (event.kind === "delta_applied") {
+        const change = event.change;
+        const offset = event.offset;
+        const lsn = this.currentLsn;
+        const rlsRole = this.currentRlsRole;
+        enqueue(() =>
+          adapter.applyDelta({
+            shapeKey,
+            change,
+            offset,
+            lsn,
+            rlsRole,
+          }),
+        );
+      } else if (event.kind === "up_to_date") {
+        const offset = event.offset;
+        const lsn = this.currentLsn;
+        const rlsRole = this.currentRlsRole;
+        enqueue(() =>
+          adapter.saveCheckpoint({
+            shapeKey,
+            offset,
+            lsn,
+            rlsRole,
+          }),
+        );
+      }
+    });
+
+    const detach = () => {
+      if (detached) return;
+      detached = true;
+      unsub();
+      if (this.detachPersistenceFn === detach) {
+        this.detachPersistenceFn = null;
+      }
+    };
+    this.detachPersistenceFn = detach;
+    return detach;
+  }
+
+  /**
+   * Waits for all queued write-behind persistence operations to settle.
+   */
+  async flushPersistence(): Promise<void> {
+    await this.persistenceTail;
   }
 
   subscribe(
@@ -443,6 +599,7 @@ export interface SubscribeShapeStreamOptions<
   TRecord extends Record<string, unknown> = Record<string, unknown>,
 > {
   store?: SupaCloudShapeStore<TRecord>;
+  persistence?: ShapePersistenceAdapter<TRecord>;
   apikey?: string;
   realtimeUrl?: string;
   snapshot?: "auto" | "always" | "never";
@@ -558,9 +715,28 @@ export class SupaCloudSyncClient {
   >(initial?: {
     rows?: Array<ShapeSnapshotRow<TRecord>>;
     offset?: number;
-    lsn?: string;
+    lsn?: string | null;
+    rlsRole?: string | null;
   }): SupaCloudShapeStore<TRecord> {
     return new SupaCloudShapeStore<TRecord>(initial);
+  }
+
+  /**
+   * Creates a {@link SupaCloudShapeStore} backed by PostgreSQL / PGlite
+   * ({@link PostgresShapePersistenceAdapter}) or browser IndexedDB
+   * ({@link IndexedDbShapePersistenceAdapter}), hydrating any persisted rows & offset
+   * before returning so cold starts resume from the exact persisted cursor.
+   */
+  async createPersistentShapeStore<
+    TRecord extends Record<string, unknown> = Record<string, unknown>,
+  >(
+    shapeKey: string,
+    adapter: ShapePersistenceAdapter<TRecord>,
+    options?: AttachShapePersistenceOptions,
+  ): Promise<SupaCloudShapeStore<TRecord>> {
+    const store = new SupaCloudShapeStore<TRecord>();
+    await store.attachPersistence(shapeKey, adapter, options);
+    return store;
   }
 
   listShapes(
@@ -722,6 +898,8 @@ export class SupaCloudSyncClient {
       snapshotId = snap.snapshot_id;
     }
 
+    await store.flushPersistence();
+
     if (options.clientId) {
       await this.ackCheckpoint(
         {
@@ -748,6 +926,12 @@ export class SupaCloudSyncClient {
     options: SubscribeShapeStreamOptions<TRecord> = {},
   ): Promise<ShapeStreamSubscription<TRecord>> {
     const store = options.store ?? new SupaCloudShapeStore<TRecord>();
+    let detachPersistence: (() => void) | null = null;
+    if (options.persistence) {
+      detachPersistence = await store.attachPersistence(shapeKey, options.persistence, {
+        ...(options.onError ? { onError: options.onError } : {}),
+      });
+    }
     const unsubListener = options.onUpdate ? store.subscribe(options.onUpdate) : null;
 
     const token =
@@ -756,6 +940,7 @@ export class SupaCloudSyncClient {
       (this.options.getAccessToken ? await this.options.getAccessToken() : null);
     if (!token) {
       unsubListener?.();
+      detachPersistence?.();
       throw new Error("subscribeShapeStream requires apikey, getSubscriberJwt, or getAccessToken");
     }
 
@@ -796,9 +981,14 @@ export class SupaCloudSyncClient {
         store.applyStreamFrame(frame);
 
         if (frame.event === "shape_up_to_date" && options.onCheckpoint) {
-          void Promise.resolve(options.onCheckpoint(store.offset, store.lsn)).catch((err: unknown) =>
-            options.onError?.(err instanceof Error ? err : new Error(String(err))),
-          );
+          const offsetAtCheckpoint = store.offset;
+          const lsnAtCheckpoint = store.lsn;
+          void store
+            .flushPersistence()
+            .then(() => options.onCheckpoint?.(offsetAtCheckpoint, lsnAtCheckpoint))
+            .catch((err: unknown) =>
+              options.onError?.(err instanceof Error ? err : new Error(String(err))),
+            );
         } else if (
           frame.event === "shape_offset_expired" &&
           options.autoHealExpiredOffset !== false
@@ -829,6 +1019,7 @@ export class SupaCloudSyncClient {
         if (closed) return;
         closed = true;
         unsubListener?.();
+        detachPersistence?.();
         try {
           socket.close();
         } catch {

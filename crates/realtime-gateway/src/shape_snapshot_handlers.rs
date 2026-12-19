@@ -23,7 +23,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tracing::debug;
@@ -86,6 +86,93 @@ pub(crate) fn align_raw_snapshot_with_slot(
         rows: raw.rows,
     };
     (payload, post_events, next_offset, min_retained_offset)
+}
+
+/// Filters a batch of incremental `ShapeChangeEvent`s against a subscriber's
+/// `SnapshotRlsContext` using `ShapeSnapshotProvider::filter_visible_keys`:
+/// - `Ok(None)` (RLS disabled on table or `rls.bypasses_rls()`): zero-overhead pass-through.
+/// - `Ok(Some(allowed_keys))`:
+///   - Upserts (`insert` / `update` / `upsert`): delivered if `key` is in `allowed_keys`
+///     (recording `key` in `visible_keys`); if `key` is NOT in `allowed_keys` AND was
+///     previously in `visible_keys`, emits a synthetic `op = "delete"` eviction (`record: {}`)
+///     so ownership/ACL revocation purges the subscriber's stale local cache immediately!
+///   - Deletes (`delete`): when `seeded_from_snapshot` is true, delivered (with `record: {}`)
+///     strictly if `visible_keys` contained `key`; otherwise delivered stripped to `record: {}`.
+async fn filter_deltas_for_subscriber_rls(
+    provider: Option<&Arc<dyn ShapeSnapshotProvider>>,
+    tenant_id: &str,
+    definition: &crate::shape_stream::ShapeDefinition,
+    events: Vec<ShapeChangeEvent>,
+    rls: Option<&SnapshotRlsContext>,
+    mut visible_keys: Option<&mut HashSet<String>>,
+    seeded_from_snapshot: bool,
+) -> Result<Vec<ShapeChangeEvent>, String> {
+    if events.is_empty() {
+        return Ok(events);
+    }
+    let (Some(provider), Some(rls_ctx)) = (provider, rls) else {
+        return Ok(events);
+    };
+    if rls_ctx.bypasses_rls() {
+        return Ok(events);
+    }
+
+    let mut candidate_keys: Vec<String> = Vec::new();
+    for ev in &events {
+        if !ev.op.eq_ignore_ascii_case("delete")
+            && !ev.key.is_empty()
+            && !candidate_keys.contains(&ev.key)
+        {
+            candidate_keys.push(ev.key.clone());
+        }
+    }
+
+    // Probe table RLS status + visible candidate keys in one batched read-only query.
+    let allowed_opt = provider
+        .filter_visible_keys(tenant_id, definition, &candidate_keys, rls_ctx)
+        .await?;
+    let Some(allowed_keys) = allowed_opt else {
+        // Table does not have RLS enabled (`relrowsecurity = false`).
+        return Ok(events);
+    };
+
+    let mut filtered = Vec::with_capacity(events.len());
+    for mut ev in events {
+        if ev.op.eq_ignore_ascii_case("delete") {
+            let should_emit = match visible_keys.as_deref_mut() {
+                Some(vset) if seeded_from_snapshot => vset.remove(&ev.key),
+                Some(vset) => {
+                    vset.remove(&ev.key);
+                    true
+                }
+                None => true,
+            };
+            if should_emit {
+                // Strip non-PK columns on RLS-enabled DELETEs so `REPLICA IDENTITY FULL`
+                // payloads never leak confidential columns across subscribers.
+                ev.record = json!({});
+                filtered.push(ev);
+            }
+        } else if allowed_keys.contains(&ev.key) {
+            if let Some(vset) = visible_keys.as_deref_mut() {
+                vset.insert(ev.key.clone());
+            }
+            filtered.push(ev);
+        } else if let Some(vset) = visible_keys.as_deref_mut() {
+            if vset.remove(&ev.key) {
+                // Row previously belonged to this subscriber and an UPDATE moved it
+                // outside their RLS policy -> emit synthetic delete eviction!
+                filtered.push(ShapeChangeEvent {
+                    offset: ev.offset,
+                    op: "delete".to_owned(),
+                    key: ev.key,
+                    record: json!({}),
+                    ts_ms: ev.ts_ms,
+                });
+            }
+        }
+    }
+    Ok(filtered)
 }
 
 fn seed_slot_known_keys(slot: &Arc<ShapeSlot>, raw: &RawTableSnapshot) {
@@ -253,7 +340,7 @@ pub async fn api_snapshot_shape(
                 max_rows,
                 cursor: query.cursor.clone(),
                 snapshot_id: query.snapshot_id.clone(),
-                rls,
+                rls: rls.clone(),
                 export_lease_if_truncated: true,
             },
         )
@@ -274,8 +361,23 @@ pub async fn api_snapshot_shape(
 
     state.pg_manager.sync_if_ready(&tenant_id).await;
 
-    let (snapshot, post_changes, next_offset, min_retained_offset) =
+    let rls_for_post = rls.clone();
+    let (snapshot, mut post_changes, next_offset, min_retained_offset) =
         align_raw_snapshot_with_slot(&slot, pre_offset, raw, "initial", query.chunk_index);
+    if !snapshot.has_more && rls_for_post.is_some() {
+        let mut seeded: HashSet<String> = snapshot.rows.iter().map(|r| r.key.clone()).collect();
+        post_changes = filter_deltas_for_subscriber_rls(
+            Some(&provider),
+            &tenant_id,
+            &definition,
+            post_changes,
+            rls_for_post.as_ref(),
+            Some(&mut seeded),
+            true,
+        )
+        .await
+        .unwrap_or_default();
+    }
     state.shape_hub.record_snapshot_served();
     if slot.active_subscribers.load(Ordering::Acquire) == 0 {
         state
@@ -320,12 +422,47 @@ pub(crate) async fn pull_shape_aligned(
         .pull_persisted(tenant_id, shape_key, opts.since_offset, opts.limit)
         .await;
 
-    if opts.pref == SnapshotPreference::Never {
-        return Ok(base);
-    }
     let Some(provider) = state.shape_hub.snapshot_provider() else {
         return Ok(base);
     };
+    let filter_base_if_rls = |mut resp: ShapePullResponse,
+                              prov: Arc<dyn ShapeSnapshotProvider>,
+                              rls_opt: Option<SnapshotRlsContext>,
+                              t_id: String,
+                              s_key: String,
+                              hub: Arc<ShapeStreamHub>| async move {
+        if let Some(rls_ctx) = rls_opt {
+            if let Some(slot) = hub.find_existing_slot(&t_id, &s_key).await {
+                let def = slot.inner.read().definition.clone();
+                match filter_deltas_for_subscriber_rls(
+                    Some(&prov),
+                    &t_id,
+                    &def,
+                    resp.changes,
+                    Some(&rls_ctx),
+                    None,
+                    false,
+                )
+                .await
+                {
+                    Ok(filtered) => resp.changes = filtered,
+                    Err(err) => return Err((StatusCode::FORBIDDEN, err)),
+                }
+            }
+        }
+        Ok(resp)
+    };
+    if opts.pref == SnapshotPreference::Never {
+        return filter_base_if_rls(
+            base,
+            provider,
+            opts.rls,
+            tenant_id.to_owned(),
+            shape_key.to_owned(),
+            state.shape_hub.clone(),
+        )
+        .await;
+    }
 
     let has_continuation = opts
         .snapshot_cursor
@@ -343,7 +480,15 @@ pub(crate) async fn pull_shape_aligned(
             SnapshotPreference::Never => false,
         };
     if !want_snapshot {
-        return Ok(base);
+        return filter_base_if_rls(
+            base,
+            provider,
+            opts.rls,
+            tenant_id.to_owned(),
+            shape_key.to_owned(),
+            state.shape_hub.clone(),
+        )
+        .await;
     }
 
     let Some(slot) = state
@@ -376,7 +521,7 @@ pub(crate) async fn pull_shape_aligned(
                 max_rows,
                 cursor: opts.snapshot_cursor,
                 snapshot_id: opts.snapshot_id,
-                rls: opts.rls,
+                rls: opts.rls.clone(),
                 export_lease_if_truncated: true,
             },
         )
@@ -410,6 +555,20 @@ pub(crate) async fn pull_shape_aligned(
         // Hold off incremental deltas until the client finishes draining all snapshot pages.
         post_changes.clear();
     } else {
+        if let Some(rls_ctx) = opts.rls.as_ref() {
+            let mut seeded: HashSet<String> = snapshot.rows.iter().map(|r| r.key.clone()).collect();
+            post_changes = filter_deltas_for_subscriber_rls(
+                Some(&provider),
+                tenant_id,
+                &definition,
+                post_changes,
+                Some(rls_ctx),
+                Some(&mut seeded),
+                true,
+            )
+            .await
+            .map_err(|err| (StatusCode::FORBIDDEN, err))?;
+        }
         let bounded_limit = opts.limit.clamp(1, 2000);
         if post_changes.len() > bounded_limit {
             post_changes.truncate(bounded_limit);
@@ -514,6 +673,8 @@ pub(crate) async fn serve_shape_websocket_aligned(
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let mut snapshot_emitted = false;
     let mut recovered_via_snapshot = false;
+    let mut seeded_from_snapshot = false;
+    let mut subscriber_visible_keys: HashSet<String> = HashSet::new();
 
     if pref != SnapshotPreference::Never {
         if let Some(provider) = state.shape_hub.snapshot_provider() {
@@ -586,6 +747,12 @@ pub(crate) async fn serve_shape_websocket_aligned(
                             };
                             state.shape_hub.record_snapshot_served();
                             recovered_via_snapshot = must_refetch;
+                            seeded_from_snapshot = true;
+                            for r in &first_payload.rows {
+                                if !r.key.is_empty() {
+                                    subscriber_visible_keys.insert(r.key.clone());
+                                }
+                            }
 
                             let should_send_frames = must_refetch
                                 || pref == SnapshotPreference::Always
@@ -632,6 +799,11 @@ pub(crate) async fn serve_shape_websocket_aligned(
                                     {
                                         Ok(mut chunk_raw) => {
                                             seed_slot_known_keys(&slot, &chunk_raw);
+                                            for r in &chunk_raw.rows {
+                                                if !r.key.is_empty() {
+                                                    subscriber_visible_keys.insert(r.key.clone());
+                                                }
+                                            }
                                             delivered_rows += chunk_raw.rows.len();
                                             let hit_cap =
                                                 delivered_rows >= total_cap && chunk_raw.has_more;
@@ -754,7 +926,35 @@ pub(crate) async fn serve_shape_websocket_aligned(
         }
     }
 
-    for ev in backlog {
+    let ws_provider = state.shape_hub.snapshot_provider();
+    let ws_definition = state
+        .shape_hub
+        .find_existing_slot(&tenant_id, &shape_key)
+        .await
+        .map(|s| s.inner.read().definition.clone())
+        .unwrap_or_else(|| crate::shape_stream::ShapeDefinition {
+            tenant_id: tenant_id.clone(),
+            shape_key: canonical_shape_key(&shape_key),
+            schema: "public".to_owned(),
+            table: canonical_shape_key(&shape_key),
+            where_eq: Default::default(),
+            columns: Vec::new(),
+            max_buffer: 1024,
+        });
+
+    let rls_backlog = filter_deltas_for_subscriber_rls(
+        ws_provider.as_ref(),
+        &tenant_id,
+        &ws_definition,
+        backlog,
+        Some(&rls),
+        Some(&mut subscriber_visible_keys),
+        seeded_from_snapshot,
+    )
+    .await
+    .unwrap_or_default();
+
+    for ev in rls_backlog {
         let frame = json!({
             "event": "shape_change",
             "change": ev,
@@ -787,17 +987,36 @@ pub(crate) async fn serve_shape_websocket_aligned(
         return;
     }
 
+    let live_tenant = tenant_id.clone();
     let send_task = tokio::spawn(async move {
         while let Ok(ev) = rx.recv().await {
             if ev.offset <= next_offset {
                 continue;
             }
-            let text = json!({
-                "event": "shape_change",
-                "change": ev,
-            })
-            .to_string();
-            if ws_sender.send(Message::Text(text.into())).await.is_err() {
+            let authorized = filter_deltas_for_subscriber_rls(
+                ws_provider.as_ref(),
+                &live_tenant,
+                &ws_definition,
+                vec![ev],
+                Some(&rls),
+                Some(&mut subscriber_visible_keys),
+                seeded_from_snapshot,
+            )
+            .await
+            .unwrap_or_default();
+            let mut disconnected = false;
+            for out_ev in authorized {
+                let text = json!({
+                    "event": "shape_change",
+                    "change": out_ev,
+                })
+                .to_string();
+                if ws_sender.send(Message::Text(text.into())).await.is_err() {
+                    disconnected = true;
+                    break;
+                }
+            }
+            if disconnected {
                 break;
             }
         }

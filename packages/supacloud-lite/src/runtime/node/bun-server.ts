@@ -3,6 +3,11 @@
  * when the CLI runs under Bun (including single-binary builds) - same backend,
  * same RealtimeSocketLike contract as the node:http path.
  */
+import {
+  LiteShapeError,
+  type LiteShapeConnectParams,
+  type LiteShapeSnapshotMode,
+} from '../realtime/shape-engine.js'
 import type { SupaliteBackendShape } from './server-shared.js'
 
 export interface ServeOptions {
@@ -25,10 +30,27 @@ export interface RunningServer {
 }
 
 /** Per-connection state Bun carries through the websocket lifecycle callbacks. */
-interface WsData {
-  vsn: string
-  /** Realtime session, created on `open` and driven by `message`/`close`. */
-  session?: { onMessage: (data: string | Uint8Array) => void; onClose: () => void }
+type WsData =
+  | {
+      kind: 'phoenix'
+      vsn: string
+      session?: { onMessage: (data: string | Uint8Array) => void; onClose: () => void }
+    }
+  | {
+      kind: 'shape'
+      shapeParams: LiteShapeConnectParams
+      session?: { onMessage: (data: string | Uint8Array) => void; onClose: () => void }
+    }
+
+function parseOptionalInt(raw: string | null): number | undefined {
+  if (!raw) return undefined
+  const n = Number.parseInt(raw, 10)
+  return Number.isFinite(n) ? n : undefined
+}
+
+function parseSnapshotMode(raw: string | null): LiteShapeSnapshotMode | undefined {
+  if (raw === 'auto' || raw === 'always' || raw === 'never') return raw
+  return undefined
 }
 
 /** Bun equivalent of {@link import('./server.js').serve}; same backend contract. */
@@ -41,7 +63,49 @@ export async function serveBun(backend: SupaliteBackendShape, opts: ServeOptions
     async fetch(req: Request, srv: Bun.Server<WsData>) {
       const url = new URL(req.url)
       if (url.pathname.startsWith('/realtime/v1') && req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-        const ok = srv.upgrade(req, { data: { vsn: url.searchParams.get('vsn') ?? '1.0.0' } })
+        const shapeMatch = url.pathname.match(/^\/realtime\/v1\/shapes\/([^/]+)\/([^/]+)\/?$/)
+        if (shapeMatch) {
+          const tenantId = decodeURIComponent(shapeMatch[1]!)
+          const shapeKey = decodeURIComponent(shapeMatch[2]!)
+          const authz = req.headers.get('authorization')
+          const bearer = authz?.toLowerCase().startsWith('bearer ') ? authz.slice(7).trim() : null
+          const token =
+            url.searchParams.get('apikey')?.trim() ||
+            req.headers.get('apikey')?.trim() ||
+            bearer ||
+            undefined
+          try {
+            const ctx = await backend.realtime.authorizeShapeUpgrade({
+              tenantId,
+              shapeKey,
+              token,
+            })
+            const ok = srv.upgrade(req, {
+              data: {
+                kind: 'shape',
+                shapeParams: {
+                  tenantId,
+                  shapeKey,
+                  ctx,
+                  offset: parseOptionalInt(url.searchParams.get('offset')),
+                  snapshot: parseSnapshotMode(url.searchParams.get('snapshot')),
+                  snapshotLimit: parseOptionalInt(url.searchParams.get('snapshot_limit')),
+                  chunkSize: parseOptionalInt(url.searchParams.get('chunk_size')),
+                },
+              },
+            })
+            if (ok) return undefined
+            return new Response('upgrade failed', { status: 400 })
+          } catch (err) {
+            const status = err instanceof LiteShapeError ? err.status : 401
+            const message = err instanceof Error ? err.message : 'Unauthorized'
+            return Response.json({ error: message, message }, { status })
+          }
+        }
+
+        const ok = srv.upgrade(req, {
+          data: { kind: 'phoenix', vsn: url.searchParams.get('vsn') ?? '1.0.0' },
+        })
         if (ok) return undefined
         return new Response('upgrade failed', { status: 400 })
       }
@@ -60,14 +124,15 @@ export async function serveBun(backend: SupaliteBackendShape, opts: ServeOptions
     },
     websocket: {
       open(ws: { data: WsData; send(d: string | Uint8Array): void; close(c?: number, r?: string): void }) {
-        const session = backend.realtime.connect(
-          {
-            send: (data) => ws.send(data),
-            close: (code, reason) => ws.close(code, reason),
-          },
-          { vsn: ws.data.vsn }
-        )
-        ws.data.session = session
+        const socketAdapter = {
+          send: (data: string | Uint8Array) => ws.send(data),
+          close: (code?: number, reason?: string) => ws.close(code, reason),
+        }
+        if (ws.data.kind === 'shape') {
+          ws.data.session = backend.realtime.connectShape(socketAdapter, ws.data.shapeParams)
+        } else {
+          ws.data.session = backend.realtime.connect(socketAdapter, { vsn: ws.data.vsn })
+        }
       },
       message(ws: { data: WsData }, message: string | Uint8Array) {
         ws.data.session?.onMessage(typeof message === 'string' ? message : new Uint8Array(message))

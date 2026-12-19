@@ -19,6 +19,8 @@ export interface RetentionConfig {
   refreshTokenDays?: number
   /** Delete inactive `realtime.crdt_snapshots` older than this many days (0 = keep forever). Default 0. */
   crdtSnapshotDays?: number
+  /** Delete inactive `realtime.shape_streams` and their events older than this many days (0 = keep forever). Default 0. */
+  shapeStreamDays?: number
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -36,6 +38,7 @@ export class RetentionService {
   private readonly auditLogDays: number
   private readonly refreshTokenDays: number
   private readonly crdtSnapshotDays: number
+  private readonly shapeStreamDays: number
 
   constructor(
     private db: Database,
@@ -46,6 +49,7 @@ export class RetentionService {
     this.auditLogDays = config.auditLogDays ?? 90
     this.refreshTokenDays = config.refreshTokenDays ?? 30
     this.crdtSnapshotDays = config.crdtSnapshotDays ?? 0
+    this.shapeStreamDays = config.shapeStreamDays ?? 0
   }
 
   /** Sweep once at boot, then on the configured interval; no-op if already running. */
@@ -104,6 +108,18 @@ export class RetentionService {
     if (this.crdtSnapshotDays > 0) {
       const cutoff = new Date(now.getTime() - this.crdtSnapshotDays * DAY_MS).toISOString()
       await this.run(`delete from realtime.crdt_snapshots where updated_at < $1`, [cutoff])
+    }
+    if (this.shapeStreamDays > 0) {
+      const cutoff = new Date(now.getTime() - this.shapeStreamDays * DAY_MS).toISOString()
+      await this.run(
+        `delete from realtime.shape_stream_events e
+         using realtime.shape_streams s
+         where e.tenant_id = s.tenant_id
+           and e.shape_key = s.shape_key
+           and s.updated_at < $1`,
+        [cutoff]
+      )
+      await this.run(`delete from realtime.shape_streams where updated_at < $1`, [cutoff])
     }
   }
 

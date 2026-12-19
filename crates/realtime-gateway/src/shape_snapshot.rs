@@ -17,7 +17,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_postgres::{error::SqlState, NoTls};
@@ -363,6 +363,24 @@ pub trait ShapeSnapshotProvider: Send + Sync + 'static {
         _snapshot_id: &'a str,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async {})
+    }
+
+    /// Evaluates per-subscriber Row-Level Security visibility for a batch of candidate
+    /// row keys (`"pk"` or `"pk1:pk2"`).
+    ///
+    /// Returns:
+    /// - `Ok(None)` when RLS does not restrict this request (table has `relrowsecurity = false`
+    ///   or `rls.bypasses_rls()` is true), enabling zero-overhead pass-through.
+    /// - `Ok(Some(visible_keys))` containing strictly the subset of `candidate_keys`
+    ///   currently visible to `rls` under PostgreSQL `SELECT` RLS policies.
+    fn filter_visible_keys<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        _definition: &'a ShapeDefinition,
+        _candidate_keys: &'a [String],
+        _rls: &'a SnapshotRlsContext,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>> {
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -774,6 +792,53 @@ fn build_snapshot_select_sql(
     Ok(Some((sql, params)))
 }
 
+fn build_rls_key_probe_sql(
+    definition: &ShapeDefinition,
+    table_cols: &[IntrospectedColumn],
+) -> Option<String> {
+    let by_name: HashMap<&str, &IntrospectedColumn> =
+        table_cols.iter().map(|c| (c.name.as_str(), c)).collect();
+    let mut pk_cols: Vec<&IntrospectedColumn> =
+        table_cols.iter().filter(|c| c.pk_ord > 0).collect();
+    pk_cols.sort_by_key(|c| c.pk_ord);
+    let key_cols: Vec<&IntrospectedColumn> = if !pk_cols.is_empty() {
+        pk_cols
+    } else if let Some(id_col) = by_name.get("id").copied() {
+        vec![id_col]
+    } else {
+        table_cols
+            .iter()
+            .filter(|c| c.att_generated != "v")
+            .collect()
+    };
+    if key_cols.is_empty() {
+        return None;
+    }
+
+    let table_ref = format!(
+        "{}.{}",
+        quote_pg_ident(&definition.schema),
+        quote_pg_ident(&definition.table)
+    );
+    if key_cols.len() == 1 {
+        let col = key_cols[0];
+        let qcol = quote_pg_ident(&col.name);
+        Some(format!(
+            "SELECT (t.{qcol})::text AS row_key FROM {table_ref} t WHERE t.{qcol} = ANY(($1::text[])::{0}[])",
+            col.sql_type
+        ))
+    } else {
+        let parts: Vec<String> = key_cols
+            .iter()
+            .map(|c| format!("(t.{})::text", quote_pg_ident(&c.name)))
+            .collect();
+        let row_key_expr = format!("concat_ws(':', {})", parts.join(", "));
+        Some(format!(
+            "SELECT {row_key_expr} AS row_key FROM {table_ref} t WHERE {row_key_expr} = ANY($1::text[])"
+        ))
+    }
+}
+
 impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
     fn query_table_snapshot_page<'a>(
         &'a self,
@@ -1149,6 +1214,113 @@ impl ShapeSnapshotProvider for PostgresShapeSnapshotProvider {
             }
         })
     }
+
+    fn filter_visible_keys<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        definition: &'a ShapeDefinition,
+        candidate_keys: &'a [String],
+        rls: &'a SnapshotRlsContext,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>> {
+        Box::pin(async move {
+            if rls.bypasses_rls() {
+                return Ok(None);
+            }
+            let (endpoint, client) = self.checkout_tenant_client(tenant_id).await?;
+            client
+                .batch_execute("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY")
+                .await
+                .map_err(|e| format!("failed to open RLS key-probe tx: {e}"))?;
+
+            let meta_rows = match client
+                .query(
+                    INTROSPECT_TABLE_SQL,
+                    &[&definition.schema, &definition.table, &rls.role.as_str()],
+                )
+                .await
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    return Err(format!(
+                        "failed to introspect {}.{} for RLS probe: {err}",
+                        definition.schema, definition.table
+                    ));
+                }
+            };
+
+            if meta_rows.is_empty() {
+                let _ = client.batch_execute("ROLLBACK").await;
+                return Ok(Some(HashSet::new()));
+            }
+
+            let rls_enabled: bool = meta_rows[0].get(2);
+            let target_role_exists: bool = meta_rows[0].get(3);
+            if !rls_enabled {
+                if client.batch_execute("COMMIT").await.is_ok() {
+                    self.return_tenant_client(tenant_id, endpoint, client);
+                }
+                return Ok(None);
+            }
+            if candidate_keys.is_empty() {
+                if !target_role_exists {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    return Err(format!(
+                        "subscriber JWT role '{}' does not exist on RLS-enabled table",
+                        rls.role
+                    ));
+                }
+                if client.batch_execute("COMMIT").await.is_ok() {
+                    self.return_tenant_client(tenant_id, endpoint, client);
+                }
+                return Ok(Some(HashSet::new()));
+            }
+
+            let cols: Vec<IntrospectedColumn> = meta_rows
+                .into_iter()
+                .map(|r| IntrospectedColumn {
+                    name: r.get(4),
+                    sql_type: r.get(5),
+                    pk_ord: r.get(6),
+                    att_generated: r.get(7),
+                })
+                .collect();
+
+            if let Err(err) =
+                apply_tx_rls_context(&client, Some(rls), rls_enabled, target_role_exists).await
+            {
+                let _ = client.batch_execute("ROLLBACK").await;
+                return Err(err);
+            }
+
+            let Some(probe_sql) = build_rls_key_probe_sql(definition, &cols) else {
+                let _ = client.batch_execute("COMMIT").await;
+                return Ok(Some(HashSet::new()));
+            };
+
+            let res = client.query(&probe_sql, &[&candidate_keys]).await;
+            let commit_ok = client.batch_execute("COMMIT").await.is_ok();
+            if commit_ok && res.is_ok() {
+                self.return_tenant_client(tenant_id, endpoint, client);
+            }
+
+            match res {
+                Ok(rows) => {
+                    let mut visible = HashSet::with_capacity(rows.len());
+                    for r in rows {
+                        if let Some(k) = r.get::<_, Option<String>>(0) {
+                            visible.insert(k);
+                        }
+                    }
+                    Ok(Some(visible))
+                }
+                Err(err) if err.code() == Some(&SqlState::INVALID_TEXT_REPRESENTATION) => {
+                    Ok(Some(HashSet::new()))
+                }
+                Err(err) => Err(format!("RLS key visibility probe failed: {err}")),
+            }
+        })
+    }
 }
 
 /// Deterministic in-memory snapshot provider supporting point-in-time frozen MVCC
@@ -1373,6 +1545,41 @@ impl ShapeSnapshotProvider for MemoryShapeSnapshotProvider {
             if ok {
                 self.leases.remove(snapshot_id);
             }
+        })
+    }
+
+    fn filter_visible_keys<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        definition: &'a ShapeDefinition,
+        candidate_keys: &'a [String],
+        rls: &'a SnapshotRlsContext,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>> {
+        Box::pin(async move {
+            if rls.bypasses_rls() {
+                return Ok(None);
+            }
+            let tkey = (
+                tenant_id.to_owned(),
+                definition.schema.clone(),
+                definition.table.clone(),
+            );
+            let Some(policy) = self.rls_policies.read().get(&tkey).cloned() else {
+                return Ok(None);
+            };
+            let tables = self.tables.read();
+            let mut visible = HashSet::new();
+            if let Some(table_rows) = tables.get(&tkey) {
+                for key in candidate_keys {
+                    if let Some(raw_row) = table_rows.get(key) {
+                        if policy(raw_row, rls) && definition.matches_and_project(raw_row).is_some()
+                        {
+                            visible.insert(key.clone());
+                        }
+                    }
+                }
+            }
+            Ok(Some(visible))
         })
     }
 }
