@@ -38,7 +38,14 @@ try {
     outdir: tmpDir,
     target: "bun",
     format: "esm",
-    minify: false,
+    env: "disable",
+    define: {
+      "process.env.NODE_ENV": "process.env.NODE_ENV",
+    },
+    minify: {
+      whitespace: true,
+      syntax: true,
+    },
     sourcemap: "none",
     naming: {
       entry: "worker-executor.js",

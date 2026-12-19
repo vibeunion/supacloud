@@ -164,15 +164,22 @@ impl AsyncSchedulerRuntime {
             .map(|n| n.clamp(1, 900) as i32)
             .unwrap_or(60);
         let lease_secs = (timeout_sec + RUN_LEASE_GRACE_SECONDS).clamp(1, 3_600);
-        let renewed = client
+        let lease_secs_f64 = f64::from(lease_secs);
+        let renewed = match client
             .execute(
                 "UPDATE public.scheduled_function_runs
-                 SET lease_until = NOW() + make_interval(secs => $2), updated_at = NOW()
+                 SET lease_until = NOW() + make_interval(secs => $2::double precision), updated_at = NOW()
                  WHERE id = $1 AND status = 'running'",
-                &[&run_id, &lease_secs],
+                &[&run_id, &lease_secs_f64],
             )
             .await
-            .unwrap_or(0);
+        {
+            Ok(count) => count,
+            Err(error) => {
+                warn!(run_id = %run_id, %error, "Failed to renew scheduled function run lease");
+                return;
+            }
+        };
         if renewed != 1 {
             return;
         }

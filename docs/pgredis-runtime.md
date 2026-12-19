@@ -1,8 +1,6 @@
-# pgredis Runtime
+# pgredis Runtime (Consolidated into Rust `supacloud-data-gateway`)
 
-`pgredis-runtime` 是 SupaCloud 独立的 PostgreSQL 缓存数据面。它基于
-`@postgresx/noredis`，按项目维护隔离的 PostgreSQL 连接池和有界 L1，本身不承担队列、
-网关限流或持久业务数据。
+SupaCloud 的 PostgreSQL 缓存、应用级配额限流与分布式租约锁数据面已统一收敛至单轨原生 Rust `supacloud-data-gateway`（默认内部端口 `:9112`），旧版独立 Bun `packages/pgredis-runtime` 二进制与容器已正式退役。它按项目维护隔离的 PostgreSQL 连接池和有界 L1，本身不承担队列、网关级 IP 限流或持久业务数据。
 
 上游 pgredis 仓库：`git@github.com:vibeunion/postgresx.git`，对应目录为
 `packages/pgredis`。发布包名暂为 `@postgresx/noredis`；同步上游代码时应使用 SSH 地址。
@@ -127,7 +125,7 @@ Management API 会重新构造内部请求，调用方无法通过 body 覆盖�
 Management API：
 
 ```dotenv
-PGREDIS_RUNTIME_INTERNAL_URL=http://pgredis-runtime:9010
+PGREDIS_RUNTIME_INTERNAL_URL=http://127.0.0.1:9112
 PGREDIS_RUNTIME_INTERNAL_TOKEN=<at-least-32-bytes>
 PGREDIS_RUNTIME_INTERNAL_TIMEOUT_MS=5000
 ```
@@ -149,10 +147,7 @@ PGREDIS_RUNTIME_MAX_KEYS_PER_REQUEST=100
 PGREDIS_RUNTIME_SINGLE_INSTANCE=false
 ```
 
-Docker 部署中，Management API、Edge Runtime 与 `pgredis-runtime` 共享私有
-`edge-pgredis` 网络；只有 runtime 额外加入数据库私网。systemd 安装由 `install.sh` 生成并同步
-同一内部令牌，并默认监听 `127.0.0.1:9011`，避免与宿主机 `supacloud-image` 的 `9010` 冲突。
-可用 `PGREDIS_RUNTIME_PORT` 覆盖 systemd 端口，但安装器会拒绝已由 `supacloud-image` 占用的 `9010`。
+Docker 与 Podman 部署中，Management API、Edge Runtime 与 `data-gateway` 共享私有 `edge-pgredis` 网络；只有 `data-gateway` 额外加入数据库私网。systemd 安装由 `install.sh` 生成并同步同一内部令牌，统一由 Rust `supacloud-data-gateway` 监听 `127.0.0.1:9112`（可通过 `DATA_GATEWAY_PORT` 覆盖）。
 
 ## 连接与并发
 

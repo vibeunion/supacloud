@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { AppError } from "./errors";
 
 const NullableText = Type.Union([Type.String({ maxLength: 64 * 1024 }), Type.Null()]);
@@ -33,6 +33,7 @@ export const BackgroundInvocationSchema = Type.Object({
 });
 
 export type BackgroundInvocation = Static<typeof BackgroundInvocationSchema>;
+const checkBackgroundInvocation = createPrecompiledTypeBoxCheck(BackgroundInvocationSchema);
 
 const INVOCATION_KEYS = [
   "method", "path", "query", "headers", "body", "body_encoding", "requested_timeout_sec", "auth", "trace",
@@ -92,7 +93,7 @@ function captureInvocation(value: unknown): Record<string, unknown> {
 
 export function parseBackgroundInvocation(value: unknown): BackgroundInvocation {
   const captured = captureInvocation(value);
-  if (!Value.Check(BackgroundInvocationSchema, captured)) {
+  if (!checkBackgroundInvocation(captured)) {
     throw new InvalidBackgroundInvocationError();
   }
   const checked = captured as BackgroundInvocation;

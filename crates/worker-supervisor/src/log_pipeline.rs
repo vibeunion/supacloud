@@ -846,6 +846,17 @@ impl LogPipelineRuntime {
                             warn!(project = %project_ref, "Blocked unsafe log drain egress URL");
                             continue;
                         }
+                        if let Err(reason) = crate::egress_policy::evaluate_project_egress_policy(
+                            &client,
+                            &project_ref,
+                            url_str,
+                            "log_drain",
+                        )
+                        .await
+                        {
+                            warn!(project = %project_ref, %reason, "Blocked log drain by project egress policy");
+                            continue;
+                        }
                         let mut req = self
                             .drain_http
                             .post(url_str)

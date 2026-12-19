@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.0](https://github.com/vibeunion/supacloud/compare/db-v0.37.1...db-v0.38.0) (2026-12-19)
+
+
+### Features
+
+* **rust:** land single-track Rust workspace, CRDT persistence, Pingap edge gateway, and legacy TS cleanup ([#3267](https://github.com/vibeunion/supacloud/issues/3267)) ([6e713b1](https://github.com/vibeunion/supacloud/commit/6e713b1d0f013f38efbbb5e861556c6fba0eb23d))
+
 ## [0.37.1](https://github.com/vibeunion/supacloud/compare/db-v0.37.0...db-v0.37.1) (2026-12-19)
 
 

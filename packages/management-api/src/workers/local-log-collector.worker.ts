@@ -9,7 +9,6 @@ const JOURNAL_UNITS = [
   "supacloud.service",
   "supacloud-edge-gateway.service",
   "supacloud-edge-runtime.service",
-  "supacloud-pgredis-runtime.service",
   "supacloud-realtime.service",
   "supacloud-realtime-gateway.service",
   "supacloud-opsd.service",

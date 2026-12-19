@@ -1,4 +1,4 @@
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   ApplicationIdSchema, ApplicationReleaseIdSchema, ApplicationConfigurationIdSchema,
   applicationPromotionAction, applicationPromotionSteps, applicationPromotionPlanDigest,
@@ -7,6 +7,10 @@ import {
   parseApplicationReleaseTransferPlan,
   type ApplicationPromotionPlan, type ApplicationPromotionPlanContent, type ApplicationConfigurationView,
 } from "@supacloud/delivery";
+
+const checkApplicationId = createPrecompiledTypeBoxCheck(ApplicationIdSchema);
+const checkApplicationReleaseId = createPrecompiledTypeBoxCheck(ApplicationReleaseIdSchema);
+const checkApplicationConfigurationId = createPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema);
 import {
   applicationActivationMutations, parseSuccessfulApplicationActivation, hasCanonicalApplicationActivationJournal,
   hasApplicationPromotionActivationReceipt,
@@ -108,9 +112,9 @@ export class ApplicationPromotions {
   ): Promise<ApplicationPromotionPlan> {
     const input = structuredClone(request);
     if (![input.projectRef, input.sourceProjectRef].every(ref => /^[a-z0-9-]{1,20}$/.test(ref))
-      || ![input.applicationId, input.environmentId, input.sourceEnvironmentId].every(id => Value.Check(ApplicationIdSchema, id))
-      || !Value.Check(ApplicationReleaseIdSchema, input.sourceReleaseId)
-      || input.configurationId !== undefined && !Value.Check(ApplicationConfigurationIdSchema, input.configurationId)) {
+      || ![input.applicationId, input.environmentId, input.sourceEnvironmentId].every(id => checkApplicationId(id))
+      || !checkApplicationReleaseId(input.sourceReleaseId)
+      || input.configurationId !== undefined && !checkApplicationConfigurationId(input.configurationId)) {
       throw new ApplicationPromotionError("APPLICATION_PROMOTION_IDENTITY_INVALID", 400);
     }
     try { return await this.observe(input, owner, reconciling); }

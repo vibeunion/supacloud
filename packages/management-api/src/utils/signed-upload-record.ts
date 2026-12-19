@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import type { SignedUpload } from "../services/storage-store";
 
 const text = Type.String({ minLength: 1, pattern: "^[^\\u0000]+$" });
@@ -22,6 +22,10 @@ const rowSchema = Type.Object({
   auth_token: Type.Union([Type.String(), Type.Null()]),
 });
 
+const checkSignedUploadToken = createPrecompiledTypeBoxCheck(text);
+const checkSignedUpload = createPrecompiledTypeBoxCheck(uploadSchema);
+const checkSignedUploadRow = createPrecompiledTypeBoxCheck(rowSchema);
+
 export class InvalidSignedUploadError extends Error {
   constructor() {
     super("Invalid signed upload record");
@@ -30,11 +34,11 @@ export class InvalidSignedUploadError extends Error {
 }
 
 export function assertSignedUploadToken(token: unknown): asserts token is string {
-  if (!Value.Check(text, token)) throw new InvalidSignedUploadError();
+  if (!checkSignedUploadToken(token)) throw new InvalidSignedUploadError();
 }
 
 export function copySignedUpload(input: unknown): SignedUpload {
-  if (!Value.Check(uploadSchema, input)) throw new InvalidSignedUploadError();
+  if (!checkSignedUpload(input)) throw new InvalidSignedUploadError();
   return {
     ref: input.ref,
     bucket: input.bucket,
@@ -49,7 +53,7 @@ export function readSignedUploadRows(rows: unknown, token: string): SignedUpload
   if (!Array.isArray(rows) || rows.length > 1) throw new InvalidSignedUploadError();
   if (rows.length === 0) return null;
   const row: unknown = rows[0];
-  if (!Value.Check(rowSchema, row) || row.token !== token) throw new InvalidSignedUploadError();
+  if (!checkSignedUploadRow(row) || row.token !== token) throw new InvalidSignedUploadError();
   const expiresAt = Number(row.expires_at);
   if (!Number.isSafeInteger(expiresAt)) throw new InvalidSignedUploadError();
   return copySignedUpload({

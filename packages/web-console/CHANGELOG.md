@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.71.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.71.0...web-console-v0.71.1) (2026-12-19)
+
+
+### Performance Improvements
+
+* **management-api,supacloud-lite:** isolate tenant Bun.build env and precompile TypeBox checks ([#3269](https://github.com/vibeunion/supacloud/issues/3269)) ([f2d97d2](https://github.com/vibeunion/supacloud/commit/f2d97d20c54650f369491cdad209172f04b92837))
+
 ## [0.71.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.70.1...web-console-v0.71.0) (2026-12-19)
 
 

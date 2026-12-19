@@ -94,14 +94,19 @@ COPY packages/edge-runtime ./packages/edge-runtime
 
 WORKDIR /app/packages/edge-runtime
 
-FROM oven/bun:${BUN_VERSION} AS pgredis
+FROM rust:1.100.1-bookworm AS data-gateway-builder
 
-WORKDIR /app/packages/pgredis-runtime
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        pkg-config \
+        protobuf-compiler \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY packages/pgredis-runtime/package.json packages/pgredis-runtime/bun.lock ./
-RUN bun pm fetch && bun install --offline --frozen-lockfile
+WORKDIR /app
+COPY crates ./crates
 
-COPY packages/pgredis-runtime ./
+RUN cargo build --release --locked --manifest-path crates/Cargo.toml \
+      -p supacloud-data-gateway --bin supacloud-data-gateway
 
 FROM postgres:19-bookworm
 ARG TARGETARCH
@@ -166,7 +171,7 @@ COPY --from=management /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=management /app /opt/supacloud/app
 COPY --from=management /opt/supacloud/scripts /opt/supacloud/scripts
 COPY --from=edge /app /opt/supacloud/edge-app
-COPY --from=pgredis /app/packages/pgredis-runtime /opt/supacloud/pgredis
+COPY --from=data-gateway-builder /app/crates/target/release/supacloud-data-gateway /usr/local/bin/supacloud-data-gateway
 COPY --chmod=0755 docker/dev/entrypoint.sh /usr/local/bin/supacloud-dev-entrypoint
 
 RUN set -eux; \
@@ -188,7 +193,7 @@ RUN set -eux; \
       /data \
       /config; \
     chown bun:bun /etc/supabase/pgredis-tenants; \
-    chmod 0755 /usr/local/bin/auth /usr/local/bin/postrust /usr/local/bin/victoria-logs-prod /usr/local/bin/supacloud-edge-gateway /usr/local/bin/bun
+    chmod 0755 /usr/local/bin/auth /usr/local/bin/postrust /usr/local/bin/victoria-logs-prod /usr/local/bin/supacloud-edge-gateway /usr/local/bin/supacloud-data-gateway /usr/local/bin/bun
 
 ENV GOTRUE_DB_MIGRATIONS_PATH=/usr/local/etc/auth/migrations \
     PGRST_SERVER_HOST=0.0.0.0 \

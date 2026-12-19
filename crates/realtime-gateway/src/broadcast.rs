@@ -208,6 +208,13 @@ impl ChannelHub {
             .unwrap_or(false)
     }
 
+    pub fn subscription_private(&self, connection_id: &str, topic: &str) -> bool {
+        self.connections
+            .get(connection_id)
+            .and_then(|conn| conn.subscriptions.get(topic).map(|sub| sub.private))
+            .unwrap_or(false)
+    }
+
     pub fn broadcast_ack_enabled(&self, connection_id: &str, topic: &str) -> bool {
         self.connections
             .get(connection_id)

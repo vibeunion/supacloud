@@ -1,6 +1,8 @@
 import type { SQL } from "bun";
 import { ApplicationConfigurationIdSchema } from "@supacloud/delivery";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
+
+const checkApplicationConfigurationId = createPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema);
 import { sql } from "../db";
 import { stableSha256, stableStringify } from "../utils/stable-json";
 import { applicationRuntimePlan, type ApplicationRuntimeInput } from "./application-runtime";
@@ -103,7 +105,7 @@ function activeRecord(
 ): ApplicationActiveRecord {
   const plan = applicationRuntimePlan(runtime);
   if (hosts !== undefined) applicationGatewayRoute({ runtime, hosts });
-  if (configurationId !== undefined && !Value.Check(ApplicationConfigurationIdSchema, configurationId)) {
+  if (configurationId !== undefined && !checkApplicationConfigurationId(configurationId)) {
     throw new Error("APPLICATION_CONFIGURATION_INVALID_ID");
   }
   return {
@@ -125,7 +127,7 @@ export function parseApplicationActiveRecord(candidate: unknown, desired: {
     || typeof value.configurationDigest !== "string" || !/^[a-f0-9]{64}$/.test(value.configurationDigest)) {
     throw new Error("APPLICATION_ACTIVE_INVALID");
   }
-  if (value.configurationId !== undefined && !Value.Check(ApplicationConfigurationIdSchema, value.configurationId)) {
+  if (value.configurationId !== undefined && !checkApplicationConfigurationId(value.configurationId)) {
     throw new Error("APPLICATION_ACTIVE_INVALID");
   }
   if (value.promotionMutationId !== undefined && !isProjectMutationId(value.promotionMutationId)) {

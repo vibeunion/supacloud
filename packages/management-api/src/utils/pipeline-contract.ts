@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "./compiled-check";
 import { dateSchema } from "./date-schema";
 
 const identifier = Type.String({ pattern: "^[A-Za-z_][A-Za-z0-9_]{0,62}(?![\\s\\S])" });
@@ -25,6 +25,7 @@ export const pipelineInputSchema = Type.Object({
   slot_recovery: Type.Optional(slotRecovery),
 });
 export type PipelineRequest = Static<typeof pipelineInputSchema>;
+const checkPipelineInput = createPrecompiledTypeBoxCheck(pipelineInputSchema);
 
 export class PipelineError extends Error {
   constructor(message: string, readonly statusCode = 400, readonly code = "pipeline_error") {
@@ -42,9 +43,10 @@ const serviceAccountSchema = Type.Object({
   client_email: Type.String({ minLength: 1 }),
   private_key: Type.String({ minLength: 1 }),
 });
+const checkServiceAccount = createPrecompiledTypeBoxCheck(serviceAccountSchema);
 
 export function normalizePipelineInput(raw: unknown) {
-  if (!Value.Check(pipelineInputSchema, raw)) {
+  if (!checkPipelineInput(raw)) {
     throw new PipelineError("Invalid pipeline name, publication_name, destination or runtime settings");
   }
   let serviceAccount: unknown;
@@ -53,7 +55,7 @@ export function normalizePipelineInput(raw: unknown) {
   } catch {
     throw new PipelineError("BigQuery service account key must be valid JSON");
   }
-  if (!Value.Check(serviceAccountSchema, serviceAccount)
+  if (!checkServiceAccount(serviceAccount)
     || !serviceAccount.client_email.trim() || !serviceAccount.private_key.trim()) {
     throw new PipelineError("BigQuery service account key is missing required service account fields");
   }
@@ -81,13 +83,14 @@ const settingsSchema = Type.Object({
   slot_recovery: Type.Optional(slotRecovery),
   max_staleness_mins: Type.Optional(Type.Union([staleness, Type.Null()])),
 });
+const checkPipelineSettings = createPrecompiledTypeBoxCheck(settingsSchema);
 
 function readSettings(value: unknown) {
   let settings: unknown = value;
   if (typeof settings === "string") {
     try { settings = JSON.parse(settings); } catch { throw invalidPipelineRecord(); }
   }
-  if (!Value.Check(settingsSchema, settings)) throw invalidPipelineRecord();
+  if (!checkPipelineSettings(settings)) throw invalidPipelineRecord();
   return {
     batch_wait_ms: settings.batch_wait_ms ?? 5_000,
     sync_workers: settings.sync_workers ?? 4,
@@ -112,6 +115,7 @@ const rowSchema = Type.Object({
   created_at: dateSchema,
   updated_at: dateSchema,
 });
+const checkPipelineRow = createPrecompiledTypeBoxCheck(rowSchema);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -132,7 +136,7 @@ export function readPipelineRows(value: unknown, projectRef: string) {
   return Array.from(value, (raw: unknown) => {
     if (!isRecord(raw)) throw invalidPipelineRecord();
     const row = { ...raw, runtime_id: runtimeId(raw.runtime_id) };
-    if (!Value.Check(rowSchema, row) || row.project_ref !== projectRef
+    if (!checkPipelineRow(row) || row.project_ref !== projectRef
       || ids.has(row.id) || runtimes.has(row.runtime_id)) throw invalidPipelineRecord();
     ids.add(row.id);
     runtimes.add(row.runtime_id);
@@ -166,11 +170,12 @@ const credentialsSchema = Type.Object({
   db_user: identifier,
   db_password: Type.String({ minLength: 1, pattern: "^[^\\u0000]+$" }),
 });
+const checkPipelineCredentials = createPrecompiledTypeBoxCheck(credentialsSchema);
 
 export function readPipelineCredentials(value: unknown, projectRef: string) {
   if (!Array.isArray(value) || value.length > 1) throw invalidPipelineRecord();
   if (value.length === 0) throw new PipelineError("Project not found", 404, "project_not_found");
   const row: unknown = value[0];
-  if (!Value.Check(credentialsSchema, row) || row.ref !== projectRef) throw invalidPipelineRecord();
+  if (!checkPipelineCredentials(row) || row.ref !== projectRef) throw invalidPipelineRecord();
   return { database: row.db_name, username: row.db_user, password: row.db_password };
 }

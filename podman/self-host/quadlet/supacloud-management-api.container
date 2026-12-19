@@ -1,8 +1,8 @@
 [Unit]
-PartOf=supacloud.target supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-pgredis-runtime.service
+PartOf=supacloud.target supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
 Description=SupaCloud Management API
-Requires=supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-pgredis-runtime.service
-After=supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-pgredis-runtime.service
+Requires=supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
+After=supacloud-postgres.service supacloud-edge-gateway.service supacloud-realtime-gateway.service supacloud-victorialogs.service supacloud-data-gateway.service
 
 [Container]
 Image=localhost/supacloud-management-api:local

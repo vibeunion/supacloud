@@ -31,8 +31,9 @@ def render(config_dir: Path) -> None:
             if key.startswith("GOTRUE_") or key == "API_EXTERNAL_URL"
         },
         "postrust": {key: value for key, value in values.items() if key.startswith("PGRST_")},
-        "pgredis-runtime": {
-            key: value for key, value in values.items() if key.startswith("PGREDIS_RUNTIME_")
+        "data-gateway": {
+            key: value for key, value in values.items()
+            if key.startswith(("PGREDIS_RUNTIME_", "DATA_GATEWAY_"))
         },
         "edge-runtime": {
             key: value for key, value in values.items()
@@ -49,6 +50,7 @@ def render(config_dir: Path) -> None:
     }
     projections["edge-runtime"]["PORT"] = "9005"
     projections["management-api"]["PORT"] = "9090"
+    projections["management-api"].setdefault("SUPACLOUD_WORKER_SUPERVISOR_ENGINE", "legacy-bun")
     projections["management-api"]["LEGACY_SECRETS_MIGRATION_FILE"] = "/run/secrets/supacloud-legacy-secrets-migration"
     for key, value in values.items():
         if key in {"GOTRUE_DB_MAX_POOL_SIZE", "GOTRUE_BIN", "GOTRUE_PORT_BASE", "PGRST_PORT_BASE", "ENABLE_SSL"} or key.startswith("GOTRUE_SMTP_"):

@@ -144,6 +144,18 @@ fn map_role_claim(role: Option<&str>) -> Result<ApiPrincipalRole, DataGatewayErr
     }
 }
 
+fn validate_data_plane_jwt_exp(exp: Option<u64>, now_secs: u64) -> Result<(), DataGatewayError> {
+    let Some(exp) = exp else {
+        return Err(DataGatewayError::Unauthorized(
+            "JWT is missing the required exp claim".to_owned(),
+        ));
+    };
+    if exp < now_secs {
+        return Err(DataGatewayError::Unauthorized("JWT expired".to_owned()));
+    }
+    Ok(())
+}
+
 /// Authenticates opaque `sb_publishable_*` / `sb_secret_*` keys and project JWTs
 /// (`HS256` as well as asymmetric `ES256`/`RS256`/`EdDSA` from `tenant.jwks_public_keys`)
 /// using `UnifiedJwtVerifier`'s `moka` cached `DecodingKey` pool.
@@ -186,9 +198,7 @@ pub fn authenticate_credential_with_verifier(
     if !tenant.jwks_public_keys.is_empty() {
         let structural = to_structural_jwks(&tenant.jwks_public_keys);
         if let Some(claims) = verifier.verify_structural_jwks(trimmed, &structural) {
-            if claims.exp.is_some_and(|exp| exp < now_secs) {
-                return Err(DataGatewayError::Unauthorized("JWT expired".to_owned()));
-            }
+            validate_data_plane_jwt_exp(claims.exp, now_secs)?;
             return map_role_claim(claims.role.as_deref());
         }
     }
@@ -196,9 +206,7 @@ pub fn authenticate_credential_with_verifier(
     if let Some(secret_bytes) = jwt_hs256_secret {
         if let Ok(secret_str) = std::str::from_utf8(secret_bytes) {
             if let Some(claims) = verifier.verify_hs256(trimmed, Some(secret_str)) {
-                if claims.exp.is_some_and(|exp| exp < now_secs) {
-                    return Err(DataGatewayError::Unauthorized("JWT expired".to_owned()));
-                }
+                validate_data_plane_jwt_exp(claims.exp, now_secs)?;
                 return map_role_claim(claims.role.as_deref());
             }
             return Err(DataGatewayError::Unauthorized("JWT invalid".to_owned()));
@@ -581,4 +589,17 @@ pub fn format_sse_tail_frame(event: &TailTelemetryEvent) -> String {
         "event: invocation\nid: {}\ndata: {data}\n\n",
         event.request_id
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_data_plane_jwt_exp;
+
+    #[test]
+    fn data_plane_jwt_requires_expiration_claim() {
+        assert!(validate_data_plane_jwt_exp(None, 100).is_err());
+        assert!(validate_data_plane_jwt_exp(Some(99), 100).is_err());
+        assert!(validate_data_plane_jwt_exp(Some(100), 100).is_ok());
+        assert!(validate_data_plane_jwt_exp(Some(101), 100).is_ok());
+    }
 }

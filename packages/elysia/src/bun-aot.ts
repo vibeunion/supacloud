@@ -60,8 +60,10 @@ export function createBunAotApplication<const Http extends AnyElysia = Elysia, R
 }
 
 export {
+  BUN_NATIVE_HTTP_METHODS,
   BunNativeApplicationError,
   createBunNativeApplication,
+  createBunNativeRouter,
   defaultBunNativeErrorResponse,
 } from "./bun-native";
 export type {
@@ -77,12 +79,23 @@ export type {
   BunNativeCompiledCommandBranch,
   BunNativeCompiledController,
   BunNativeCompiledModule,
+  BunNativeCompiledPatternSegment,
   BunNativeCompiledRoute,
   BunNativeErrorContext,
   BunNativeErrorMapper,
   BunNativeHttpContext,
+  BunNativeHttpMethod,
   BunNativeRequestContextFactory,
+  BunNativeRouteHandler,
   BunNativeRouteRegistrar,
+  BunNativeRouter,
+  BunNativeRouterContext,
+  BunNativeRouterOptions,
+  BunNativeRouterRouteOptions,
   BunNativeServeOptions,
   BunNativeServer,
+  CompiledRouteValidators,
+  CompiledValueValidator,
+  ExtractBunNativeRouteParams,
+  TypedValueValidator,
 } from "./bun-native";

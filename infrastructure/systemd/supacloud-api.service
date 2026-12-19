@@ -7,9 +7,8 @@
 [Unit]
 Description=SupaCloud Management API Server (API Role)
 Documentation=https://github.com/supacloud/supacloud
-After=network.target patroni.service supacloud-pgredis-runtime.service
-Wants=patroni.service
-Requires=supacloud-pgredis-runtime.service
+After=network.target patroni.service supacloud-data-gateway.service
+Wants=patroni.service supacloud-data-gateway.service
 StartLimitBurst=5
 StartLimitIntervalSec=60
 

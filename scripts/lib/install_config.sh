@@ -803,7 +803,6 @@ supacloud_write_install_input_config() (
         printf '%s=%q\n' TUS_MAX_SIZE "${TUS_MAX_SIZE:-}"
         printf '%s=%q\n' TUS_MAX_CHUNK_SIZE "${TUS_MAX_CHUNK_SIZE:-}"
         printf '%s=%q\n' MANAGEMENT_API_MAX_REQUEST_BODY_SIZE "${MANAGEMENT_API_MAX_REQUEST_BODY_SIZE:-}"
-        printf '%s=%q\n' PGREDIS_RUNTIME_PORT "${PGREDIS_RUNTIME_PORT:-9011}"
         printf '%s=%q\n' PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-}"
         printf '%s=%q\n' SUPACLOUD_PGBACKREST_CONFIG "${SUPACLOUD_PGBACKREST_CONFIG:-}"
         printf '%s=%q\n' SUPACLOUD_PGBACKREST_STANZA "${SUPACLOUD_PGBACKREST_STANZA:-db-main}"

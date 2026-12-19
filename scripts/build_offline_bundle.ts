@@ -126,12 +126,6 @@ const CORE_ARTIFACT_SPECS: Readonly<
     defaultVersion: "0.45.1",
     systemdUnit: "supacloud-edge-runtime.service",
   },
-  "pgredis-runtime": {
-    relativePath: "core/bin/supacloud-pgredis-runtime",
-    deliveryKind: "native-binary",
-    defaultVersion: "0.17.0",
-    systemdUnit: "supacloud-pgredis-runtime.service",
-  },
   "image-gateway": {
     relativePath: "core/bin/supacloud-image",
     deliveryKind: "native-binary",

@@ -258,7 +258,8 @@ impl AsyncSchedulerRuntime {
         let client = self.control_db.get().await?;
         let rows = client
             .query(
-                "SELECT status, COALESCE(db_name, 'supa_' || ref), COALESCE(service_role_key, ''), COALESCE(config, '{}'::jsonb)
+                "SELECT status, COALESCE(db_name, 'supa_' || ref), COALESCE(service_role_key, ''),
+                        COALESCE(service_role_key_encrypted, ''), COALESCE(config, '{}'::jsonb)
                  FROM public.projects
                  WHERE ref = $1 AND deleted_at IS NULL
                  LIMIT 1",
@@ -266,9 +267,22 @@ impl AsyncSchedulerRuntime {
             )
             .await
             .map_err(|e| e.to_string())?;
-        Ok(rows
-            .first()
-            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))))
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let plaintext: String = row.get(2);
+        let encrypted: String = row.get(3);
+        let service_role_key = if !plaintext.is_empty() {
+            plaintext
+        } else if !encrypted.is_empty() {
+            self.decryptor
+                .decrypt_if_needed(&encrypted, None)
+                .await
+                .map_err(|e| format!("failed to decrypt project service_role_key: {e}"))?
+        } else {
+            String::new()
+        };
+        Ok(Some((row.get(0), row.get(1), service_role_key, row.get(4))))
     }
 
     pub(super) async fn check_gotrue_invoker_and_mirror(

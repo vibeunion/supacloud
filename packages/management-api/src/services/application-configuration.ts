@@ -1,11 +1,13 @@
 import type { SQL } from "bun";
-import { Value } from "typebox/value";
+import { createPrecompiledTypeBoxCheck } from "../utils/compiled-check";
 import {
   ApplicationConfigurationIdSchema, assertApplicationConfigurationScope,
   parseApplicationConfigurationWrite, parseApplicationConfigurationView,
   type ApplicationConfiguration, type ApplicationConfigurationScope,
   type ApplicationConfigurationView, type ApplicationReleaseRecord,
 } from "@supacloud/delivery";
+
+const checkApplicationConfigurationId = createPrecompiledTypeBoxCheck(ApplicationConfigurationIdSchema);
 import { sql } from "../db";
 import { randomUUID } from "node:crypto";
 import { encryptSecret, decryptSecret } from "../utils/secret-crypto";
@@ -130,7 +132,7 @@ export class ApplicationConfigurations {
     scope = structuredClone(scope);
     release = structuredClone(release);
     assertApplicationConfigurationScope(scope);
-    if (!Value.Check(ApplicationConfigurationIdSchema, configurationId)) {
+    if (!checkApplicationConfigurationId(configurationId)) {
       throw new ApplicationConfigurationError("APPLICATION_CONFIGURATION_INVALID_ID", 400);
     }
     const row = await this.readRow(this.database, scope, configurationId);
@@ -161,7 +163,7 @@ export class ApplicationConfigurations {
   }
 
   private async readRow(database: SQL, scope: ApplicationConfigurationScope, configurationId?: string) {
-    if (configurationId !== undefined && !Value.Check(ApplicationConfigurationIdSchema, configurationId)) {
+    if (configurationId !== undefined && !checkApplicationConfigurationId(configurationId)) {
       throw new ApplicationConfigurationError("APPLICATION_CONFIGURATION_INVALID_ID", 400);
     }
     const [row] = configurationId === undefined

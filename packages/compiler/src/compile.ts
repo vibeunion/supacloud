@@ -160,6 +160,7 @@ async function compileProjectNow(options: CompileOptions): Promise<CompileResult
   if (typeSafety.noAnyInGenerated) {
     diagnostics.push(...(await scanGeneratedArtifacts({
       "application.ts": rendered.applicationCode,
+      "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
       "llms.txt": rendered.llmsTxt,
@@ -312,6 +313,7 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
   if (typeSafety.noAnyInGenerated) {
     diagnostics.push(...(await scanGeneratedArtifacts({
       "application.ts": rendered.applicationCode,
+      "validators.ts": rendered.validatorsCode,
       "client.ts": rendered.clientCode,
       "openapi.ts": rendered.openApiCode,
       "llms.txt": rendered.llmsTxt,
@@ -343,6 +345,9 @@ async function checkProjectNow(options: CompileOptions): Promise<CheckProjectRes
     "app.manifest.json": rendered.manifestJson,
     "contracts.manifest.json": rendered.contractsManifestJson,
   };
+  if (rendered.validatorsCode) {
+    expectedFiles["validators.ts"] = rendered.validatorsCode;
+  }
   if (rendered.clientCode) {
     expectedFiles["client.ts"] = rendered.clientCode;
   }

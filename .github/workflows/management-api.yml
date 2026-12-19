@@ -9,7 +9,6 @@ on:
       - "packages/supacloud-js/**"
       - "packages/query/**"
       - "packages/edge-runtime/**"
-      - "packages/pgredis-runtime/**"
       - "packages/supacloud-lite/**"
       - "packages/admin/**"
       - "packages/cli/**"
@@ -226,13 +225,6 @@ jobs:
               bun run ../../scripts/audit_dependencies.ts
           - name: Edge Runtime
             working-directory: packages/edge-runtime
-            script: |
-              bun install --frozen-lockfile
-              bun run typecheck
-              bun test
-              bun run ../../scripts/audit_dependencies.ts
-          - name: Pgredis Runtime
-            working-directory: packages/pgredis-runtime
             script: |
               bun install --frozen-lockfile
               bun run typecheck
@@ -810,7 +802,7 @@ jobs:
   unit-test:
     name: Unit Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout code
@@ -1685,10 +1677,6 @@ jobs:
         working-directory: packages/edge-runtime
         run: bun install --frozen-lockfile
 
-      - name: Install pgredis-runtime dependencies
-        working-directory: packages/pgredis-runtime
-        run: bun install --frozen-lockfile
-
       - name: Build Linux primary binaries
         working-directory: packages/management-api
         run: |
@@ -1787,46 +1775,6 @@ jobs:
           mv supacloud-edge-runtime-macos-amd64 dist/
           mv supacloud-edge-runtime-macos-arm64 dist/
 
-      - name: Build pgredis-runtime binaries
-        working-directory: packages/pgredis-runtime
-        run: |
-          mkdir -p dist
-          bun run build:linux
-          bun run build:macos
-          mv supacloud-pgredis-runtime-linux-amd64 dist/
-          mv supacloud-pgredis-runtime-linux-arm64 dist/
-          mv supacloud-pgredis-runtime-macos-amd64 dist/
-          mv supacloud-pgredis-runtime-macos-arm64 dist/
-
-      - name: Smoke pgredis-runtime Linux amd64 binary
-        working-directory: packages/pgredis-runtime
-        run: |
-          tenants_dir="$(mktemp -d)"
-          PGREDIS_RUNTIME_HOST=127.0.0.1 \
-          PGREDIS_RUNTIME_PORT=19010 \
-          PGREDIS_RUNTIME_TENANTS_DIR="$tenants_dir" \
-          PGREDIS_RUNTIME_INTERNAL_TOKEN="$(openssl rand -hex 32)" \
-            ./dist/supacloud-pgredis-runtime-linux-amd64 > /tmp/supacloud-pgredis-runtime-smoke.log 2>&1 &
-          pid=$!
-          cleanup() {
-            kill "$pid" 2>/dev/null || true
-            rm -rf "$tenants_dir"
-          }
-          trap cleanup EXIT
-          for _ in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:19010/health >/tmp/supacloud-pgredis-runtime-health.json; then
-              cat /tmp/supacloud-pgredis-runtime-health.json
-              exit 0
-            fi
-            if ! kill -0 "$pid" 2>/dev/null; then
-              cat /tmp/supacloud-pgredis-runtime-smoke.log
-              exit 1
-            fi
-            sleep 0.5
-          done
-          cat /tmp/supacloud-pgredis-runtime-smoke.log
-          exit 1
-
       - name: Build Pingap Edge Gateway binaries
         run: EDGE_GATEWAY_BUILD_TARGETS=linux-amd64,linux-arm64 OUT_DIR=packages/management-api/dist bash scripts/build_supacloud_edge_gateway.sh
 
@@ -1837,7 +1785,6 @@ jobs:
           path: |
             packages/management-api/dist/*
             packages/edge-runtime/dist/*
-            packages/pgredis-runtime/dist/*
           retention-days: 7
 
   realtime-gateway-binary:

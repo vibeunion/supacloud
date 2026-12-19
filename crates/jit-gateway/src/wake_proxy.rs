@@ -1,14 +1,19 @@
 use deadpool_postgres::Pool;
+use rustls::pki_types::CertificateDer;
+use rustls::ServerConfig;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::BufReader;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use supacloud_runtime_core::lifecycle::DaemonLifecycle;
 use supacloud_runtime_core::pg_pool::build_pg_pool;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
 pub const PG_SSL_REQUEST_CODE: i32 = 80_877_103;
@@ -368,12 +373,88 @@ impl PgWakeProxyHandle {
     }
 }
 
+#[derive(Clone)]
+struct PgWakeProxyTls {
+    acceptor: TlsAcceptor,
+    require_tls: bool,
+}
+
+#[allow(deprecated)] // Workspace TLS stack uses rustls ring; the newer PQ provider is not a dependency.
+fn load_tls_config_from_env() -> Option<PgWakeProxyTls> {
+    let cert_file = std::env::var("PG_WAKE_PROXY_TLS_CERT_FILE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let key_file = std::env::var("PG_WAKE_PROXY_TLS_KEY_FILE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let (Some(cert_file), Some(key_file)) = (cert_file, key_file) else {
+        return None;
+    };
+    let mut certs: Vec<CertificateDer<'static>> = Vec::new();
+    let cert_reader = File::open(&cert_file).ok()?;
+    for cert in rustls_pemfile::certs(&mut BufReader::new(cert_reader)) {
+        certs.push(cert.ok()?);
+    }
+    if let Ok(ca_file) = std::env::var("PG_WAKE_PROXY_TLS_CA_FILE") {
+        if !ca_file.trim().is_empty() {
+            if let Ok(ca_reader) = File::open(ca_file.trim()) {
+                for cert in rustls_pemfile::certs(&mut BufReader::new(ca_reader)).flatten() {
+                    certs.push(cert);
+                }
+            }
+        }
+    }
+    if certs.is_empty() {
+        warn!("[PgWakeProxy/Rust] TLS certificate file contains no certificates; disabling TLS");
+        return None;
+    }
+    let key_reader = File::open(&key_file).ok()?;
+    let key = rustls_pemfile::private_key(&mut BufReader::new(key_reader)).ok()??;
+    let config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|err| warn!("[PgWakeProxy/Rust] Invalid TLS protocol versions: {err}"))
+            .ok()?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|err| warn!("[PgWakeProxy/Rust] Invalid TLS certificate/key: {err}"))
+            .ok()?;
+    let require_tls = std::env::var("PG_WAKE_PROXY_REQUIRE_TLS")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
+    Some(PgWakeProxyTls {
+        acceptor: TlsAcceptor::from(Arc::new(config)),
+        require_tls,
+    })
+}
+
 pub async fn start_pg_wake_proxy(
     bind_host: &str,
     listen_port: u16,
     upstream_host: String,
     upstream_port: u16,
     resolver: Arc<dyn ProjectWakeResolver>,
+) -> Result<PgWakeProxyHandle, String> {
+    start_pg_wake_proxy_with_tls(
+        bind_host,
+        listen_port,
+        upstream_host,
+        upstream_port,
+        resolver,
+        None,
+    )
+    .await
+}
+
+async fn start_pg_wake_proxy_with_tls(
+    bind_host: &str,
+    listen_port: u16,
+    upstream_host: String,
+    upstream_port: u16,
+    resolver: Arc<dyn ProjectWakeResolver>,
+    tls: Option<PgWakeProxyTls>,
 ) -> Result<PgWakeProxyHandle, String> {
     let listener = TcpListener::bind((bind_host, listen_port))
         .await
@@ -386,14 +467,17 @@ pub async fn start_pg_wake_proxy(
     let lifecycle = DaemonLifecycle::new();
 
     info!(
-        "[PgWakeProxy/Rust] Listening on {} -> {}",
-        local_addr, upstream_addr
+        "[PgWakeProxy/Rust] Listening on {} -> {} ({})",
+        local_addr,
+        upstream_addr,
+        if tls.is_some() { "STARTTLS" } else { "TCP" }
     );
 
     let cancel = lifecycle.token();
     let loop_lifecycle = lifecycle.clone();
     let loop_metrics = Arc::clone(&metrics);
     let up_host = upstream_host.clone();
+    let tls = tls.map(Arc::new);
     lifecycle.spawn(async move {
         loop {
             tokio::select! {
@@ -403,11 +487,20 @@ pub async fn start_pg_wake_proxy(
                     let conn_metrics = Arc::clone(&loop_metrics);
                     let conn_resolver = Arc::clone(&resolver);
                     let conn_up_host = up_host.clone();
+                    let conn_tls = tls.as_ref().map(|cfg| (**cfg).clone());
                     loop_lifecycle.spawn(async move {
                         let _ = stream.set_nodelay(true);
                         conn_metrics.total_connections.fetch_add(1, Ordering::Relaxed);
                         conn_metrics.active_connections.fetch_add(1, Ordering::Relaxed);
-                        handle_pg_client(stream, &conn_up_host, upstream_port, conn_resolver, &conn_metrics).await;
+                        handle_pg_client(
+                            stream,
+                            &conn_up_host,
+                            upstream_port,
+                            conn_resolver,
+                            &conn_metrics,
+                            conn_tls,
+                        )
+                        .await;
                         conn_metrics.active_connections.fetch_sub(1, Ordering::Relaxed);
                     });
                 }
@@ -462,12 +555,14 @@ pub async fn start_configured_pg_wake_proxy_from_env() -> PgWakeProxyHandle {
     }
     let bind_host = std::env::var("PG_WAKE_PROXY_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
     let resolver = Arc::new(PostgresHttpWakeResolver::from_env());
-    match start_pg_wake_proxy(
+    let tls = load_tls_config_from_env();
+    match start_pg_wake_proxy_with_tls(
         &bind_host,
         listen_port,
         upstream_host.clone(),
         upstream_port,
         resolver,
+        tls,
     )
     .await
     {
@@ -479,12 +574,157 @@ pub async fn start_configured_pg_wake_proxy_from_env() -> PgWakeProxyHandle {
     }
 }
 
+async fn evaluate_startup_wake<S>(
+    client: &mut S,
+    database: Option<&str>,
+    user: Option<&str>,
+    resolver: &Arc<dyn ProjectWakeResolver>,
+    metrics: &PgWakeProxyMetrics,
+) -> bool
+where
+    S: AsyncWrite + Unpin,
+{
+    match resolver.resolve_and_wake(database, user).await {
+        Ok(Some((project_ref, decision))) => {
+            if decision.woke {
+                metrics.wake_triggers.fetch_add(1, Ordering::Relaxed);
+            }
+            if !decision.allowed {
+                metrics.rejected_sleeping.fetch_add(1, Ordering::Relaxed);
+                let reason = decision.reason.as_deref().unwrap_or("sleeping");
+                let msg = format!(
+                    "Project '{project_ref}' cannot accept direct database connections ({reason})"
+                );
+                let _ = client
+                    .write_all(&encode_pg_error_response("57P03", &msg))
+                    .await;
+                return false;
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            let _ = client
+                .write_all(&encode_pg_error_response("57P03", &err))
+                .await;
+            return false;
+        }
+    }
+    true
+}
+
+async fn relay_pg_client<S>(
+    mut client: S,
+    startup_buf: Vec<u8>,
+    upstream_host: &str,
+    upstream_port: u16,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut upstream = match TcpStream::connect((upstream_host, upstream_port)).await {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = client
+                .write_all(&encode_pg_error_response(
+                    "57P03",
+                    &format!("Database wake proxy upstream unavailable: {err}"),
+                ))
+                .await;
+            return;
+        }
+    };
+    let _ = upstream.set_nodelay(true);
+    if !startup_buf.is_empty() && upstream.write_all(&startup_buf).await.is_err() {
+        return;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+}
+
+async fn handle_pg_stream<S>(
+    mut client: S,
+    upstream_host: &str,
+    upstream_port: u16,
+    resolver: Arc<dyn ProjectWakeResolver>,
+    metrics: &PgWakeProxyMetrics,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut startup_buf = Vec::with_capacity(512);
+    let mut scratch = [0u8; 4096];
+    loop {
+        match parse_pg_startup_packet(&startup_buf) {
+            ParsedPgStartupPacket::Incomplete => {
+                if startup_buf.len() > MAX_STARTUP_PACKET_BYTES {
+                    let _ = client
+                        .write_all(&encode_pg_error_response(
+                            "08P01",
+                            "Startup packet exceeds maximum length",
+                        ))
+                        .await;
+                    return;
+                }
+                let Ok(n) =
+                    tokio::time::timeout(Duration::from_secs(15), client.read(&mut scratch))
+                        .await
+                        .unwrap_or(Ok(0))
+                else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                startup_buf.extend_from_slice(&scratch[..n]);
+                if startup_buf.len() > MAX_STARTUP_PACKET_BYTES {
+                    let _ = client
+                        .write_all(&encode_pg_error_response(
+                            "08P01",
+                            "Startup packet exceeds maximum length",
+                        ))
+                        .await;
+                    return;
+                }
+            }
+            ParsedPgStartupPacket::Invalid { reason } => {
+                let _ = client
+                    .write_all(&encode_pg_error_response("08P01", &reason))
+                    .await;
+                return;
+            }
+            ParsedPgStartupPacket::SslRequest => {
+                let _ = client
+                    .write_all(&encode_pg_error_response(
+                        "08P01",
+                        "Unexpected SSLRequest after TLS negotiation",
+                    ))
+                    .await;
+                return;
+            }
+            ParsedPgStartupPacket::CancelRequest { .. } => break,
+            ParsedPgStartupPacket::Startup { database, user, .. } => {
+                if !evaluate_startup_wake(
+                    &mut client,
+                    database.as_deref(),
+                    user.as_deref(),
+                    &resolver,
+                    metrics,
+                )
+                .await
+                {
+                    return;
+                }
+                break;
+            }
+        }
+    }
+    relay_pg_client(client, startup_buf, upstream_host, upstream_port).await;
+}
+
 async fn handle_pg_client(
     mut client: TcpStream,
     upstream_host: &str,
     upstream_port: u16,
     resolver: Arc<dyn ProjectWakeResolver>,
     metrics: &PgWakeProxyMetrics,
+    tls: Option<PgWakeProxyTls>,
 ) {
     let mut startup_buf = Vec::with_capacity(512);
     let mut scratch = [0u8; 4096];
@@ -530,6 +770,27 @@ async fn handle_pg_client(
             }
             ParsedPgStartupPacket::SslRequest => {
                 startup_buf.drain(..8);
+                if let Some(tls_cfg) = &tls {
+                    if !startup_buf.is_empty() {
+                        let _ = client
+                            .write_all(&encode_pg_error_response(
+                                "08P01",
+                                "Unexpected pipelined data before TLS handshake",
+                            ))
+                            .await;
+                        return;
+                    }
+                    if client.write_all(b"S").await.is_err() {
+                        return;
+                    }
+                    let _ = client.flush().await;
+                    let Ok(tls_stream) = tls_cfg.acceptor.accept(client).await else {
+                        return;
+                    };
+                    handle_pg_stream(tls_stream, upstream_host, upstream_port, resolver, metrics)
+                        .await;
+                    return;
+                }
                 if client.write_all(b"N").await.is_err() {
                     return;
                 }
@@ -538,56 +799,32 @@ async fn handle_pg_client(
                 break;
             }
             ParsedPgStartupPacket::Startup { database, user, .. } => {
-                match resolver
-                    .resolve_and_wake(database.as_deref(), user.as_deref())
-                    .await
+                if tls.as_ref().is_some_and(|cfg| cfg.require_tls) {
+                    let _ = client
+                        .write_all(&encode_pg_error_response(
+                            "08P01",
+                            "SSL connection is required",
+                        ))
+                        .await;
+                    return;
+                }
+                if !evaluate_startup_wake(
+                    &mut client,
+                    database.as_deref(),
+                    user.as_deref(),
+                    &resolver,
+                    metrics,
+                )
+                .await
                 {
-                    Ok(Some((project_ref, decision))) => {
-                        if decision.woke {
-                            metrics.wake_triggers.fetch_add(1, Ordering::Relaxed);
-                        }
-                        if !decision.allowed {
-                            metrics.rejected_sleeping.fetch_add(1, Ordering::Relaxed);
-                            let reason = decision.reason.as_deref().unwrap_or("sleeping");
-                            let msg = format!(
-                                "Project '{project_ref}' cannot accept direct database connections ({reason})"
-                            );
-                            let _ = client
-                                .write_all(&encode_pg_error_response("57P03", &msg))
-                                .await;
-                            return;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        let _ = client
-                            .write_all(&encode_pg_error_response("57P03", &err))
-                            .await;
-                        return;
-                    }
+                    return;
                 }
                 break;
             }
         }
     }
 
-    let mut upstream = match TcpStream::connect((upstream_host, upstream_port)).await {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = client
-                .write_all(&encode_pg_error_response(
-                    "57P03",
-                    &format!("Database wake proxy upstream unavailable: {err}"),
-                ))
-                .await;
-            return;
-        }
-    };
-    let _ = upstream.set_nodelay(true);
-    if !startup_buf.is_empty() && upstream.write_all(&startup_buf).await.is_err() {
-        return;
-    }
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+    relay_pg_client(client, startup_buf, upstream_host, upstream_port).await;
 }
 
 #[cfg(test)]
