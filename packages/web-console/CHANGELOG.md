@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.70.1](https://github.com/vibeunion/supacloud/compare/web-console-v0.70.0...web-console-v0.70.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ci:** align dependency compatibility pins after dependency updates ([#3250](https://github.com/vibeunion/supacloud/issues/3250)) ([a330630](https://github.com/vibeunion/supacloud/commit/a3306302870423bea9dc6618a62d52c82e0074d7))
+
+
+### Miscellaneous Chores
+
+* **deps-dev:** bump @sveltejs/kit in /packages/web-console ([#3232](https://github.com/vibeunion/supacloud/issues/3232)) ([8be9c41](https://github.com/vibeunion/supacloud/commit/8be9c4148b21b17f832888aea99d08d458d3b02a))
+* **deps-dev:** bump bits-ui in /packages/web-console ([#3230](https://github.com/vibeunion/supacloud/issues/3230)) ([94f4943](https://github.com/vibeunion/supacloud/commit/94f4943ad43e10e1d447e03f925cb8231dcb9318))
+* **deps-dev:** bump vite from 8.4.1 to 8.4.3 in /packages/web-console ([#3225](https://github.com/vibeunion/supacloud/issues/3225)) ([0118ab2](https://github.com/vibeunion/supacloud/commit/0118ab248d2a692820d16caa7b0b1ec8420ec07e))
+* **deps:** bump @tanstack/svelte-query in /packages/web-console ([#3233](https://github.com/vibeunion/supacloud/issues/3233)) ([fa3a24c](https://github.com/vibeunion/supacloud/commit/fa3a24c735e9b7f046a511bdf641f28a587e2737))
+* **deps:** bump typebox from 1.4.7 to 1.4.9 in /packages/web-console ([#3228](https://github.com/vibeunion/supacloud/issues/3228)) ([ad39439](https://github.com/vibeunion/supacloud/commit/ad394392168250f4f9237e3650d72539c8c063a6))
+
 ## [0.70.0](https://github.com/vibeunion/supacloud/compare/web-console-v0.69.0...web-console-v0.70.0) (2026-12-18)
 
 
