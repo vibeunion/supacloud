@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/vibeunion/supacloud/compare/function-adapter-v0.11.5...function-adapter-v0.12.0) (2026-12-19)
+
+
+### Features
+
+* **runtime,aot:** upgrade Bun baseline to 1.5.0 with TypeBox static AOT codegen and native Bun.serve host ([#3262](https://github.com/vibeunion/supacloud/issues/3262)) ([21f8ba3](https://github.com/vibeunion/supacloud/commit/21f8ba39628a55314c3c83eb9c2e88aa5de6a9e6))
+
 ## [0.11.5](https://github.com/vibeunion/supacloud/compare/function-adapter-v0.11.4...function-adapter-v0.11.5) (2026-12-19)
 
 

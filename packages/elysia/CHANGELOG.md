@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.53.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.52.0...elysia-v0.53.0) (2026-12-19)
+
+
+### Features
+
+* **runtime,aot:** upgrade Bun baseline to 1.5.0 with TypeBox static AOT codegen and native Bun.serve host ([#3262](https://github.com/vibeunion/supacloud/issues/3262)) ([21f8ba3](https://github.com/vibeunion/supacloud/commit/21f8ba39628a55314c3c83eb9c2e88aa5de6a9e6))
+
+
+### Bug Fixes
+
+* **aot:** harden static validator codegen and Bun native policy guards ([#3264](https://github.com/vibeunion/supacloud/issues/3264)) ([f678036](https://github.com/vibeunion/supacloud/commit/f67803694daba770c4be363e7c486bc3e28c1a03))
+
 ## [0.52.0](https://github.com/vibeunion/supacloud/compare/elysia-v0.51.2...elysia-v0.52.0) (2026-12-19)
 
 
