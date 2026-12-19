@@ -35,7 +35,7 @@ describe("platform AOT capture isolation", () => {
         globalThis.Worker = class { constructor() { throw new Error("capture started a Worker"); } };
         Bun.serve = () => { throw new Error("capture started a listener"); };
         const { app } = await import(${JSON.stringify(entry)});
-        if (!app || app["~routes"].length === 0) throw new Error("capture did not export routes");
+        if (!app || Object.keys(app.routes ?? {}).length === 0) throw new Error("capture did not export routes");
         console.log("CAPTURE_OK");
         process.exit(0);
       `], {

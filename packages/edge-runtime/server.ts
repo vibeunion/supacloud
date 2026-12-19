@@ -12,7 +12,13 @@ import { createEdgeOtlpSpanExporter } from "./otlp-exporter";
 import { traceSampleRate } from "./tracing";
 import { projectReleaseMembers } from "./project-release";
 import { createProjectReleasePreheatRoutes, PROJECT_PREHEAT_SCHEMA } from "./project-release-preheat";
-import { Elysia } from "elysia";
+import { createBunNativeRouter } from "@supacloud/elysia/bun-native/router";
+import {
+  checkEdgeFunctionNameParam,
+  checkEdgeProjectFunctionParams,
+  checkEdgeProjectParam,
+  checkImmutableFunctionVersionMetadata,
+} from "./generated/aot-validators";
 import {
   WorkerPool,
   resolveMaxConcurrentExecutions,
@@ -319,11 +325,11 @@ function isPathInside(candidate: string, base: string): boolean {
 }
 
 function isSafeProjectRef(value: string): boolean {
-  return PROJECT_REF_PATTERN.test(value);
+  return checkEdgeProjectParam({ ref: value });
 }
 
 function isSafeFunctionSlug(value: string): boolean {
-  return FUNCTION_SLUG_PATTERN.test(value);
+  return checkEdgeFunctionNameParam({ functionName: value });
 }
 
 function getProjectModuleEpoch(projectRef: string): number {
@@ -1163,14 +1169,12 @@ async function immutableVersionConfig(
     throw new Error("Function version metadata must be an object");
   }
   const record = metadata as Record<string, unknown>;
-  if (record.version !== version
-    || typeof record.verify_jwt !== "boolean"
-    || typeof record.artifact_sha256 !== "string") {
+  if (!checkImmutableFunctionVersionMetadata(metadata) || metadata.version !== version) {
     throw new Error("Function version metadata does not match its immutable version");
   }
   const compatFields = parseFunctionCompatFields(record);
   return {
-    verify_jwt: record.verify_jwt,
+    verify_jwt: metadata.verify_jwt,
     bytecode: functionBytecodeMode(record.bytecode),
     framework: record.framework === "elysia"
       || record.framework === "hono"
@@ -1181,7 +1185,7 @@ async function immutableVersionConfig(
     ...compatFields,
     activationId: null,
     targetState: "active",
-    artifactSha256: record.artifact_sha256,
+    artifactSha256: metadata.artifact_sha256,
     authorityKind: "historical",
     capabilities: functionCapabilities(record.capabilities),
     limits: functionLimits(record.limits),
@@ -1791,7 +1795,7 @@ async function handleFunctionRequest(
   });
 }
 
-const app = new Elysia()
+const app = createBunNativeRouter({ name: "supacloud-edge-runtime" })
   .use(createProjectReleasePreheatRoutes({
     authorize: requireInternalAuth,
     epoch: () => ({
@@ -1880,9 +1884,7 @@ const app = new Elysia()
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
     const activationId = activationIdHeader(c.request);
-    if (!activationId
-      || !isSafeProjectRef(c.params.ref)
-      || !isSafeFunctionSlug(c.params.slug)) {
+    if (!activationId || !checkEdgeProjectFunctionParams(c.params)) {
       return badRequest("Invalid Function activation identity");
     }
     try {
@@ -1903,9 +1905,7 @@ const app = new Elysia()
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
     const activationId = activationIdHeader(c.request);
-    if (!activationId
-      || !isSafeProjectRef(c.params.ref)
-      || !isSafeFunctionSlug(c.params.slug)) {
+    if (!activationId || !checkEdgeProjectFunctionParams(c.params)) {
       return badRequest("Invalid Function activation identity");
     }
     const state = await commitFunctionActivationFence(
@@ -1923,9 +1923,7 @@ const app = new Elysia()
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
     const activationId = activationIdHeader(c.request);
-    if (!activationId
-      || !isSafeProjectRef(c.params.ref)
-      || !isSafeFunctionSlug(c.params.slug)) {
+    if (!activationId || !checkEdgeProjectFunctionParams(c.params)) {
       return badRequest("Invalid Function activation identity");
     }
     const state = await abortFunctionActivationFence(
@@ -1943,9 +1941,7 @@ const app = new Elysia()
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
     const activationId = activationIdHeader(c.request);
-    if (!activationId
-      || !isSafeProjectRef(c.params.ref)
-      || !isSafeFunctionSlug(c.params.slug)) {
+    if (!activationId || !checkEdgeProjectFunctionParams(c.params)) {
       return badRequest("Invalid Function activation identity");
     }
     const state = await functionActivationState(
@@ -1962,7 +1958,7 @@ const app = new Elysia()
   .post("/invalidate/:ref/:slug", async (c) => {
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
-    if (!isSafeProjectRef(c.params.ref) || !isSafeFunctionSlug(c.params.slug)) {
+    if (!checkEdgeProjectFunctionParams(c.params)) {
       return badRequest("Invalid project reference or function slug");
     }
     const leaseUnavailable = activationLeaseUnavailable();
@@ -1991,7 +1987,7 @@ const app = new Elysia()
   .post("/invalidate-env/:ref", async (c) => {
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
-    if (!isSafeProjectRef(c.params.ref)) {
+    if (!checkEdgeProjectParam(c.params)) {
       return badRequest("Invalid project reference");
     }
     const leaseUnavailable = activationLeaseUnavailable();
@@ -2009,7 +2005,7 @@ const app = new Elysia()
   .get("/internal/runtime-env-observation/:ref", (c) => {
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
-    if (!isSafeProjectRef(c.params.ref)) {
+    if (!checkEdgeProjectParam(c.params)) {
       return badRequest("Invalid project reference");
     }
     return runtimeEnvObservation(c.params.ref);
@@ -2036,7 +2032,7 @@ const app = new Elysia()
   .post("/preheat/:ref/:slug", async (c) => {
     const authError = requireInternalAuth(c.request);
     if (authError) return authError;
-    if (!isSafeProjectRef(c.params.ref) || !isSafeFunctionSlug(c.params.slug)) {
+    if (!checkEdgeProjectFunctionParams(c.params)) {
       return badRequest("Invalid project reference or function slug");
     }
 
@@ -2381,7 +2377,7 @@ const gracefulShutdown = async (signal: string, exitCode = 0) => {
   console.log(`[EdgeRuntime] Received ${signal}, shutting down gracefully...`);
 
   try {
-    app.stop();
+    await app.stop();
   } catch {
   }
 
