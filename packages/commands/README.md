@@ -1,5 +1,12 @@
 # @supacloud/commands
 
+## Peer compatibility
+
+`@supacloud/commands` pins its optional `typebox` peer exactly. A TypeBox peer
+change is a breaking pre-1.0 change: publish it as a new minor line so
+generated applications using an earlier `^0.x` range remain on their tested
+TypeBox tuple.
+
 ## Schema and Execution Policies
 
 `@supacloud/commands/typebox` exports `createTypeBoxTransactionalCommand`.
