@@ -23,9 +23,9 @@ export {
   type VibecodingI18nStore,
   type VibecodingOfficeCellDataType,
   type VibecodingOfficeColumnSpec,
-  type VibecodingOfficeRowIssue,
   type VibecodingOfficeSheetSpec,
   type VibecodingOfficeTabularAdapter,
+  type VibecodingOfficeRowIssue,
   type VibecodingRealtimeEventPayload,
   type VibecodingRealtimeState,
   type VibecodingRealtimeStore,
@@ -63,6 +63,28 @@ export {
   type SvelteAuthzLabelOptions,
   type SvelteAuthzLocale,
 } from "./authz";
+
+export {
+  createProcedureQueryClient,
+  createSvelteProcedureMutation,
+  createSvelteProcedureQuery,
+  getSharedProcedureQueryClient,
+  resetSharedProcedureQueryClient,
+  resolveProcedureDataState,
+  useProcedureMutation,
+  useProcedureQuery,
+  type ProcedureDataStateInput,
+  type ProcedureDataStateView,
+  type ProcedureQueryRuntimeOptions,
+  type ProcedureUiDataState,
+  type ResolveProcedureDataStateOptions,
+  type SvelteProcedureMutationConfig,
+  type SvelteProcedureMutationState,
+  type SvelteProcedureMutationStore,
+  type SvelteProcedureQueryOptions,
+  type SvelteProcedureQueryState,
+  type SvelteProcedureQueryStore,
+} from "./query";
 
 /** Call during component initialization. Destruction cancels work, never persistent locks. */
 export function createSvelteCommandScope(options: {

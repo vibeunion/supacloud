@@ -1,12 +1,57 @@
 # @supacloud/app-svelte
 
-Svelte 5 lifecycle binding for `@supacloud/contracts`. No Angular dependency.
+Svelte 5 lifecycle and lightweight procedure bindings for `@supacloud/contracts` and `@supacloud/query`. No Angular dependency, and no root Context Provider required.
 
-For generated procedure queries and mutations, use the framework-neutral
-[`@supacloud/js/query`](../supacloud-js/QUERY.md) options with `@tanstack/svelte-query`.
-This package continues to own component/target/navigation lifetime only. Pass
-an attempt's signal through the mutation's `execution.signal`; do not create a
-second cache, session store or Svelte-specific procedure engine.
+## Zero-Provider Reactive Procedure Queries & Mutations
+
+Standalone Svelte 5 apps that adopt component libraries directly without mounting a full `<QueryClientProvider>` or `AdminProvider` can bind generated `@supacloud/query` options via `useProcedureQuery` and `useProcedureMutation` (reusing the shared `@tanstack/query-core` cache via `getSharedProcedureQueryClient()` in the browser while isolating SSR renders automatically):
+
+```svelte
+<script lang="ts">
+  import { derived, writable } from "svelte/store";
+  import { createQueryAdapter } from "@supacloud/query";
+  import {
+    getSharedProcedureQueryClient,
+    useProcedureMutation,
+    useProcedureQuery,
+  } from "@supacloud/app-svelte/query";
+
+  const queryClient = getSharedProcedureQueryClient();
+  const api = createQueryAdapter(client, {
+    keyPrefix: [projectRef, tenantId, actorId],
+    queryClient,
+  });
+
+  const range = writable<"today" | "7d" | "30d">("today");
+  const stats = useProcedureQuery(
+    derived(range, ($range) =>
+      api.stats.summary.queryOptions({ query: { range: $range } }),
+    ),
+    { staleTime: 20_000 },
+  );
+
+  const reprocess = useProcedureMutation(
+    api.jobs.reprocess.mutationOptions({ queryClient }),
+  );
+</script>
+
+{#if $stats.dataState.blocking}
+  <DataState state={$stats.dataState.blocking} onRetry={() => stats.refresh()} />
+{:else if $stats.data}
+  {#if $stats.refreshing}
+    <DataState state="refreshing" />
+  {/if}
+  <MetricCards summary={$stats.data} />
+{/if}
+```
+
+- `$stats.initialLoading` (`isFetching && data === undefined`) and `$stats.dataState.blocking === "loading"` appear only on the cold initial load.
+- Switching `$range` or triggering a tag-invalidating `useProcedureMutation` retains previous `$stats.data` (`keepPreviousData: true` by default) and sets `$stats.refreshing === true` (`$stats.dataState.state === "refreshing"`), eliminating skeleton flicker.
+- Pair fast SQL summary endpoints (`COUNT(*) FILTER (WHERE ...)` + `createReadCacheAspect({ ttlSeconds: 15, staleWhileRevalidateSeconds: 45, singleflight: true })` from `@supacloud/app/aspects`) with lazy secondary procedures (`enabled: activeTab === "quality"`) so heavy quality/distribution breakdowns never block first paint.
+
+## Command Lifetime Scopes
+
+Pass an attempt's signal through a mutation's `execution.signal`; do not create a second cache, session store, or duplicate procedure engine.
 
 ```svelte
 <script lang="ts">
