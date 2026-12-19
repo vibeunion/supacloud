@@ -188,7 +188,6 @@ jobs:
           bun install --frozen-lockfile
           bash scripts/prepare_management_api_dependencies.sh
           (cd packages/edge-runtime && bun install --frozen-lockfile)
-          (cd packages/pgredis-runtime && bun install --frozen-lockfile)
           (cd packages/web-console && bun install --frozen-lockfile)
           go install github.com/caddyserver/xcaddy/cmd/xcaddy@v0.4.7
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
@@ -221,7 +220,6 @@ jobs:
           # 2. Bun compiled control-plane & runtime binaries
           (cd packages/management-api && bun run scripts/build-standalone.ts --target="$BUN_TARGET" --outfile="$STAGE_DIR/core/bin/supacloud")
           (cd packages/edge-runtime && bun run scripts/build-compiled.ts --target "$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-edge-runtime")
-          (cd packages/pgredis-runtime && bun build server.ts --compile --target="$BUN_TARGET" --outfile "$STAGE_DIR/core/bin/supacloud-pgredis-runtime")
 
           # 3. Postrust pinned release build
           OUT_DIR="$STAGE_DIR/core/bin" bash scripts/build_supacloud_postrust.sh
@@ -289,7 +287,7 @@ jobs:
 
           for required in \
             core/bin/supacloud core/bin/postrust core/bin/gotrue core/bin/supacloud-realtime-gateway \
-            core/bin/supacloud-caddy core/bin/supacloud-edge-runtime core/bin/supacloud-pgredis-runtime \
+            core/bin/supacloud-caddy core/bin/supacloud-edge-runtime \
             core/bin/supacloud-image core/bin/supacloud-image-onnx core/bin/supacloud-jit-gateway \
             core/bin/supacloud-opsd core/bin/supacloud-data-gateway core/bin/supacloud-worker-supervisor \
             core/bin/victoria-logs-prod core/web-console/dist.tar core/images/supacloud-postgres-19.oci.tar; do

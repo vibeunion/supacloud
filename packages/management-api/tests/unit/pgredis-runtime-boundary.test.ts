@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const repoRoot = join(import.meta.dir, "../../..", "..");
@@ -17,14 +17,18 @@ function composeService(source: string, service: string): string {
   return nextBoundary < 0 ? body : body.slice(0, nextBoundary);
 }
 
-describe("pgredis-runtime platform boundary", () => {
-  test("installs a dedicated systemd data plane before the Management API", () => {
+describe("pgredis-runtime single-track Rust data-gateway boundary", () => {
+  test("retires standalone Bun pgredis-runtime and consolidates onto supacloud-data-gateway.service", () => {
     const installer = readRepoFile("install.sh");
-    const runtimeUnit = readRepoFile("infrastructure/systemd/supacloud-pgredis-runtime.service");
+    const managementUnit = readRepoFile("infrastructure/systemd/supacloud.service");
+    const dataGatewayUnit = readRepoFile("infrastructure/systemd/supacloud-data-gateway.service");
     const edgeUnit = readRepoFile("infrastructure/systemd/supacloud-edge-runtime.service");
 
+    expect(existsSync(join(repoRoot, "packages/pgredis-runtime"))).toBe(false);
+    expect(existsSync(join(repoRoot, "infrastructure/systemd/supacloud-pgredis-runtime.service"))).toBe(false);
     expect(installer.indexOf("install_pgredis_runtime\n")).toBeLessThan(installer.indexOf("install_management_api\n"));
-    expect(installer).toContain("select_pgredis_runtime_binary_source");
+    expect(installer).not.toContain("select_pgredis_runtime_binary_source");
+    expect(installer).not.toContain("SUPACLOUD_PGREDIS_ENGINE");
     expect(installer).toContain("PGREDIS_RUNTIME_INTERNAL_URL");
     expect(installer).toContain("begin_pgredis_install_transaction");
     expect(installer).toContain("rollback_pgredis_install_transaction");
@@ -32,18 +36,13 @@ describe("pgredis-runtime platform boundary", () => {
     expect(installer).toContain("abort_pgredis_install_transaction 143");
     expect(installer).toContain('supacloud_capture_file_snapshot "$PGREDIS_RUNTIME_BIN_FILE"');
     expect(installer).toContain('supacloud_capture_directory_snapshot "$PGREDIS_RUNTIME_SOURCE_DIR"');
-    expect(runtimeUnit).toContain("EnvironmentFile=-/etc/supabase/pgredis-runtime.env");
-    expect(runtimeUnit).toContain("ExecStart=/usr/local/bin/supacloud-pgredis-runtime");
-    expect(runtimeUnit).toContain("User=supacloud-pgredis");
-    expect(runtimeUnit).toContain("Environment=PGREDIS_RUNTIME_HOST=127.0.0.1");
-    expect(runtimeUnit).toContain("Wants=patroni.service");
-    expect(runtimeUnit).not.toContain("Requires=patroni.service");
-    expect(runtimeUnit).toContain("127.0.0.1:@EDGE_RUNTIME_PORT@/health");
-    expect(installer).toContain('PGREDIS_RUNTIME_PORT="${PGREDIS_RUNTIME_PORT:-9011}"');
-    expect(installer).toContain("PGREDIS_RUNTIME_PORT=9010 conflicts with the SupaCloud image service");
     expect(installer).toContain("SUPACLOUD_PGBACKREST_CONFIG");
-    expect(runtimeUnit).toContain("ExecStartPost=/usr/bin/curl");
-    expect(edgeUnit).toContain("supacloud-pgredis-runtime.service");
+    expect(managementUnit).toContain("Wants=patroni.service supacloud-data-gateway.service");
+    expect(managementUnit).not.toContain("supacloud-pgredis-runtime.service");
+    expect(dataGatewayUnit).toContain("Environment=DATA_GATEWAY_PORT=9112");
+    expect(dataGatewayUnit).toContain("Environment=PGREDIS_RUNTIME_TENANTS_DIR=/etc/supabase/pgredis-tenants");
+    expect(edgeUnit).toContain("supacloud-data-gateway.service");
+    expect(edgeUnit).not.toContain("supacloud-pgredis-runtime.service");
     expect(edgeUnit).toContain("User=supacloud-edge");
     expect(edgeUnit).toContain("Group=supacloud-edge");
     expect(edgeUnit).toContain("EnvironmentFile=-/etc/supabase/edge-runtime.env");
@@ -56,21 +55,22 @@ describe("pgredis-runtime platform boundary", () => {
       .toBeLessThan(installer.indexOf("supacloud_upgrade_gotrue_binary"));
   });
 
-  test("keeps self-host pgredis private to Edge and PostgreSQL networks", () => {
+  test("keeps self-host Rust data-gateway private to Edge and PostgreSQL networks", () => {
     const compose = readRepoFile("docker/self-host/docker-compose.yml");
-    const pgredis = composeService(compose, "pgredis-runtime");
+    const dataGateway = composeService(compose, "data-gateway");
     const caddy = composeService(compose, "caddy");
 
-    expect(pgredis).not.toContain("ports:");
-    expect(pgredis).toContain("pgredis-database");
-    expect(pgredis).toContain("edge-pgredis");
-    expect(pgredis).toContain("pgredis-tenant-config");
-    expect(pgredis).not.toContain("tenant-config:/etc/supabase/tenants");
-    expect(caddy).not.toContain("pgredis-runtime");
+    expect(compose).not.toContain("\n  pgredis-runtime:\n");
+    expect(dataGateway).not.toContain("ports:");
+    expect(dataGateway).toContain("pgredis-database");
+    expect(dataGateway).toContain("edge-pgredis");
+    expect(dataGateway).toContain("pgredis-tenant-config");
+    expect(dataGateway).not.toContain("tenant-config:/etc/supabase/tenants");
+    expect(caddy).not.toContain("data-gateway");
     expect(caddy).not.toContain("edge-pgredis");
   });
 
-  test("keeps the single development container from publishing pgredis", () => {
+  test("keeps the single development container from publishing data-gateway PgRedis port", () => {
     const compose = readRepoFile("docker/dev/docker-compose.yml");
     const parsed = Bun.YAML.parse(compose) as {
       services: Record<string, { ports?: string[] }>;
@@ -78,19 +78,17 @@ describe("pgredis-runtime platform boundary", () => {
 
     expect(Object.keys(parsed.services)).toEqual(["dev"]);
     expect(parsed.services.dev?.ports?.join("\n") ?? "").not.toContain("9010");
-    expect(compose).toContain("PGREDIS_RUNTIME_HOST: 127.0.0.1");
+    expect(parsed.services.dev?.ports?.join("\n") ?? "").not.toContain("9112");
+    expect(compose).toContain("DATA_GATEWAY_BIND_HOST: 127.0.0.1");
     expect(compose).toContain("pgredis-tenant-config:/etc/supabase/pgredis-tenants");
     expect(compose).not.toContain("pgredis-database");
   });
 
   test("does not add a second queue or gateway rate limiter", () => {
-    const runtimeApp = readRepoFile("packages/pgredis-runtime/src/app.ts");
-    const runtimePackage = readRepoFile("packages/pgredis-runtime/package.json");
+    const rustDataGatewayCargo = readRepoFile("crates/data-gateway/Cargo.toml");
     const sdk = readRepoFile("packages/supacloud-js/src/index.ts");
 
-    expect(runtimeApp).not.toContain('t.Literal("queue")');
-    expect(runtimeApp).not.toContain('t.Literal("rateLimit")');
-    expect(runtimePackage).not.toContain("pg-boss");
+    expect(rustDataGatewayCargo).not.toContain("pg-boss");
     expect(sdk).toContain("pgmq_public");
   });
 
@@ -104,6 +102,7 @@ describe("pgredis-runtime platform boundary", () => {
     expect(edgeManager).not.toContain("...process.env");
     expect(edgeManager).toContain("EDGE_RUNTIME_USER requires setpriv");
     expect(managementConfig).toContain('process.platform === "linux" ? "supacloud-edge" : ""');
+    expect(managementConfig).toContain('const pgredisEngine = "rust" as const;');
     expect(sandbox).not.toContain("kvStores");
     expect(sandbox).toContain("Subprocess execution is disabled");
   });

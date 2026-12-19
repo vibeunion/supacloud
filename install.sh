@@ -104,7 +104,7 @@ SUPACLOUD_INSTALL_KEYS=(
     JIT_DATABASE_GATEWAY_ENGINE JIT_DATABASE_GATEWAY_CONTROL_PORT
     SUPACLOUD_REALTIME_ENGINE
     SUPACLOUD_POSTGRES_MAJOR_UPGRADE_PROVIDER_EXECUTOR
-    PGREDIS_RUNTIME_PORT PGREDIS_RUNTIME_INTERNAL_URL
+    PGREDIS_RUNTIME_INTERNAL_URL
     SUPACLOUD_PGBACKREST_CONFIG SUPACLOUD_PGBACKREST_STANZA
     SUPACLOUD_PGBACKREST_USER SUPACLOUD_PGBACKREST_BIN SUPACLOUD_PITR_ENABLED
 )
@@ -1486,13 +1486,6 @@ select_edge_runtime_binary_source() {
         "${SCRIPT_DIR}/packages/edge-runtime/${asset_name}"
 }
 
-select_pgredis_runtime_binary_source() {
-    local asset_name="$1"
-    supacloud_select_binary_source "$asset_name" \
-        "${SCRIPT_DIR}/packages/pgredis-runtime/dist/${asset_name}" \
-        "${SCRIPT_DIR}/packages/pgredis-runtime/${asset_name}"
-}
-
 select_caddy_binary_source() {
     local asset_name="$1"
     supacloud_select_binary_source "$asset_name" \
@@ -1826,139 +1819,22 @@ abort_management_install_transaction() {
     exit "$exit_status"
 }
 
-ensure_pgredis_runtime_user() {
-    if ! getent group supacloud-pgredis >/dev/null 2>&1; then
-        groupadd --system supacloud-pgredis || return 1
-    fi
-    if ! id supacloud-pgredis >/dev/null 2>&1; then
-        useradd --system --no-create-home --home-dir /nonexistent \
-            --shell /usr/sbin/nologin --gid supacloud-pgredis supacloud-pgredis || return 1
-    fi
-    if [[ "$(id -gn supacloud-pgredis)" != "supacloud-pgredis" ]]; then
-        log_error "Existing supacloud-pgredis user does not use the dedicated supacloud-pgredis group"
-        return 1
-    fi
-}
-
 install_pgredis_runtime() {
-    log_step "Installing pgredis-runtime data plane..."
-    supacloud_resolve_artifact_policy || return 1
-    local PGR_BIN_NAME=""
-    local PGR_BIN_SOURCE=""
-    local PGR_BIN_TARGET="$PGREDIS_RUNTIME_BIN_FILE"
-    local USE_COMPILED_BINARY=false
-    local ARCH
-    PGREDIS_RUNTIME_PORT="${PGREDIS_RUNTIME_PORT:-9011}"
-    if [[ ! "$PGREDIS_RUNTIME_PORT" =~ ^[0-9]+$ ]] \
-        || (( PGREDIS_RUNTIME_PORT < 1 || PGREDIS_RUNTIME_PORT > 65535 )); then
-        log_error "Invalid PGREDIS_RUNTIME_PORT: $PGREDIS_RUNTIME_PORT"
-        return 1
-    fi
-    if [[ "$PGREDIS_RUNTIME_PORT" == "9010" ]]; then
-        log_error "PGREDIS_RUNTIME_PORT=9010 conflicts with the SupaCloud image service"
-        return 1
-    fi
-    ARCH=$(uname -m)
-    if [[ "$ARCH" == "x86_64" ]]; then
-        PGR_BIN_NAME="supacloud-pgredis-runtime-linux-amd64"
-    elif [[ "$ARCH" == "aarch64" ]]; then
-        PGR_BIN_NAME="supacloud-pgredis-runtime-linux-arm64"
-    fi
-
-    ensure_pgredis_runtime_user || return 1
-    mkdir -p "$PGREDIS_RUNTIME_SOURCE_DIR"
-    install -d -o supacloud-pgredis -g supacloud-pgredis -m 0700 \
-        "$PGREDIS_TENANT_CONFIG_DIR"
-    local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}}"
-    if [[ "$effective_pgredis_engine" != "legacy-bun" ]]; then
-        local pgredis_token
-        pgredis_token="$(supacloud_stable_secret "$PGREDIS_RUNTIME_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN "$(openssl rand -hex 32)")"
-        supacloud_write_service_env_pairs "$PGREDIS_RUNTIME_ENV_FILE" \
-            PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
-            PGREDIS_RUNTIME_HOST 127.0.0.1 \
-            PGREDIS_RUNTIME_PORT "${DATA_GATEWAY_PORT:-9112}" \
-            PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" || return 1
-        chmod 600 "$PGREDIS_RUNTIME_ENV_FILE"
-        systemctl disable --now supacloud-pgredis-runtime >/dev/null 2>&1 || true
-        log_info "pgredis-runtime consolidated into Rust supacloud-data-gateway (127.0.0.1:${DATA_GATEWAY_PORT:-9112}); standalone Bun service skipped"
-        return 0
-    fi
-    if [[ -z "$PGR_BIN_NAME" && "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
-        log_error "Forced release mode does not support architecture: $ARCH"
-        return 1
-    fi
-    if [[ -n "$PGR_BIN_NAME" ]]; then
-        if [[ "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" == "release" ]]; then
-            PGR_BIN_SOURCE=$(select_pgredis_runtime_binary_source "$PGR_BIN_NAME") || return 1
-        else
-            PGR_BIN_SOURCE=$(select_pgredis_runtime_binary_source "$PGR_BIN_NAME" || true)
-        fi
-    fi
-
-    if [[ -n "$PGR_BIN_SOURCE" ]]; then
-        supacloud_atomic_install_binary "$PGR_BIN_SOURCE" "$PGR_BIN_NAME" "$PGR_BIN_TARGET" || return 1
-        USE_COMPILED_BINARY=true
-        log_info "Compiled pgredis-runtime binary installed to $PGR_BIN_TARGET"
-    fi
-    if [[ "$USE_COMPILED_BINARY" == "false" && "$SUPACLOUD_RESOLVED_ARTIFACT_MODE" != "local" ]]; then
-        log_error "Release mode requires a compiled pgredis-runtime binary"
-        return 1
-    fi
-
-    local PGR_EXEC_START
-    if [[ "$USE_COMPILED_BINARY" == "true" ]]; then
-        PGR_EXEC_START="$PGR_BIN_TARGET"
-    else
-        local PGR_SRC="${SCRIPT_DIR}/packages/pgredis-runtime"
-        if [[ ! -d "$PGR_SRC" ]]; then
-            log_error "Local pgredis-runtime source is missing: $PGR_SRC"
-            return 1
-        fi
-        cp -rf "$PGR_SRC"/* "$PGREDIS_RUNTIME_SOURCE_DIR"/
-        if ! command -v bun >/dev/null 2>&1; then
-            ensure_bun_version
-        fi
-        (cd "$PGREDIS_RUNTIME_SOURCE_DIR" && bun install --frozen-lockfile 2>/dev/null) || \
-            (cd "$PGREDIS_RUNTIME_SOURCE_DIR" && bun install) || return 1
-        PGR_EXEC_START="/usr/local/bin/bun server.ts"
-    fi
-
+    log_step "Configuring PgRedis tenant directory and retiring legacy Bun pgredis-runtime..."
+    install -d -o root -g root -m 0700 "$PGREDIS_TENANT_CONFIG_DIR" || return 1
     local pgredis_token
-    local edge_tls_ca_file edge_tls_insecure_skip_verify
     pgredis_token="$(supacloud_stable_secret "$PGREDIS_RUNTIME_ENV_FILE" PGREDIS_RUNTIME_INTERNAL_TOKEN "$(openssl rand -hex 32)")"
-    edge_tls_ca_file="${SUPACLOUD_EDGE_TLS_CA_FILE:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_EDGE_TLS_CA_FILE)}"
-    edge_tls_insecure_skip_verify="${SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY:-$(supacloud_env_value "$MANAGEMENT_ENV_FILE" SUPACLOUD_EDGE_TLS_INSECURE_SKIP_VERIFY)}"
     supacloud_write_service_env_pairs "$PGREDIS_RUNTIME_ENV_FILE" \
         PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token" \
         PGREDIS_RUNTIME_HOST 127.0.0.1 \
-        PGREDIS_RUNTIME_PORT "$PGREDIS_RUNTIME_PORT" \
-        PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" \
-        PGREDIS_RUNTIME_CAPABILITY_MAX_TTL_MS "${PGREDIS_RUNTIME_CAPABILITY_MAX_TTL_MS:-600000}" \
-        PGREDIS_RUNTIME_MAX_TENANTS "${PGREDIS_RUNTIME_MAX_TENANTS:-128}" \
-        PGREDIS_RUNTIME_CONNECTIONS_PER_TENANT "${PGREDIS_RUNTIME_CONNECTIONS_PER_TENANT:-2}" \
-        PGREDIS_RUNTIME_TENANT_IDLE_MS "${PGREDIS_RUNTIME_TENANT_IDLE_MS:-300000}" \
-        PGREDIS_RUNTIME_L1_MAX_ENTRIES "${PGREDIS_RUNTIME_L1_MAX_ENTRIES:-1000}" \
-        PGREDIS_RUNTIME_L1_TTL_MS "${PGREDIS_RUNTIME_L1_TTL_MS:-30000}" \
-        PGREDIS_RUNTIME_L1_NEGATIVE_TTL_MS "${PGREDIS_RUNTIME_L1_NEGATIVE_TTL_MS:-0}" \
-        PGREDIS_RUNTIME_L1_MAX_BYTES "${PGREDIS_RUNTIME_L1_MAX_BYTES:-0}" \
-        PGREDIS_RUNTIME_L1_MAX_ENTRY_BYTES "${PGREDIS_RUNTIME_L1_MAX_ENTRY_BYTES:-0}" \
-        PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS "${PGREDIS_RUNTIME_CLEANUP_INTERVAL_MS:-60000}" \
-        PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE "${PGREDIS_RUNTIME_CLEANUP_BATCH_SIZE:-500}" || return 1
+        PGREDIS_RUNTIME_PORT "${DATA_GATEWAY_PORT:-9112}" \
+        PGREDIS_RUNTIME_TENANTS_DIR "$PGREDIS_TENANT_CONFIG_DIR" || return 1
     chmod 600 "$PGREDIS_RUNTIME_ENV_FILE"
-
-    local systemd_src="${SCRIPT_DIR}/infrastructure/systemd/supacloud-pgredis-runtime.service"
-    if [[ ! -f "$systemd_src" ]]; then
-        log_error "Missing pgredis-runtime systemd unit: $systemd_src"
-        return 1
-    fi
-    render_edge_runtime_systemd_unit "$systemd_src" \
-        "$PGREDIS_RUNTIME_UNIT_FILE" "$PGR_EXEC_START" "$PGREDIS_RUNTIME_PORT" \
-        "$PGREDIS_RUNTIME_SOURCE_DIR"
-    systemctl daemon-reload || return 1
-    systemctl enable supacloud-pgredis-runtime || return 1
-    systemctl restart supacloud-pgredis-runtime || return 1
-    supacloud_wait_http_health "http://127.0.0.1:${PGREDIS_RUNTIME_PORT}/health" || return 1
-    log_info "pgredis-runtime is ready on 127.0.0.1:${PGREDIS_RUNTIME_PORT}"
+    systemctl disable --now supacloud-pgredis-runtime >/dev/null 2>&1 || true
+    rm -f "$PGREDIS_RUNTIME_UNIT_FILE" "$PGREDIS_RUNTIME_BIN_FILE"
+    rm -rf -- "$PGREDIS_RUNTIME_SOURCE_DIR"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    log_info "pgredis-runtime consolidated into Rust supacloud-data-gateway (127.0.0.1:${DATA_GATEWAY_PORT:-9112}); legacy Bun artifacts retired"
 }
 # ========== S3 Storage Installation ==========
 install_s3_storage() {
@@ -3688,15 +3564,10 @@ install_management_api() {
     REALTIME_DB_ENC_KEY="${REALTIME_DB_ENC_KEY:-$(supacloud_stable_secret "$MANAGEMENT_ENV_FILE" REALTIME_DB_ENC_KEY "$(openssl rand -base64 18 | tr -d '\n=+/ ' | cut -c1-16)")}"
     local pgredis_token pgbackrest_config
     local effective_data_gateway_engine="${SUPACLOUD_DATA_GATEWAY_ENGINE:-rust}"
-    local effective_pgredis_engine="${SUPACLOUD_PGREDIS_ENGINE:-$effective_data_gateway_engine}"
     local effective_pg_wake_proxy_engine="${SUPACLOUD_PG_WAKE_PROXY_ENGINE:-${JIT_DATABASE_GATEWAY_ENGINE:-rust}}"
     local default_pgredis_internal_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
     local default_pgredis_owner="root:root"
     local default_locks_gateway_url="http://127.0.0.1:${DATA_GATEWAY_PORT:-9112}"
-    if [[ "$effective_pgredis_engine" == "legacy-bun" ]]; then
-        default_pgredis_internal_url="http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9011}"
-        default_pgredis_owner="supacloud-pgredis:supacloud-pgredis"
-    fi
     if [[ "$effective_data_gateway_engine" == "legacy-bun" ]]; then
         default_locks_gateway_url=""
     fi
@@ -3764,7 +3635,6 @@ install_management_api() {
         EDGE_RUNTIME_GROUP supacloud-edge \
         EDGE_MAX_BODY_SIZE_MB "${EDGE_MAX_BODY_SIZE_MB:-}" \
         SUPACLOUD_DATA_GATEWAY_ENGINE "$effective_data_gateway_engine" \
-        SUPACLOUD_PGREDIS_ENGINE "$effective_pgredis_engine" \
         SUPACLOUD_PG_WAKE_PROXY_ENGINE "$effective_pg_wake_proxy_engine" \
         SUPACLOUD_WORKER_SUPERVISOR_ENGINE "${SUPACLOUD_WORKER_SUPERVISOR_ENGINE:-$effective_data_gateway_engine}" \
         PGREDIS_RUNTIME_INTERNAL_URL "${PGREDIS_RUNTIME_INTERNAL_URL:-$default_pgredis_internal_url}" \

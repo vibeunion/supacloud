@@ -23,7 +23,7 @@ Usage: install.sh [options]
 
 Installs the single-node SupaCloud profile using Podman Quadlet and systemd.
 It provisions the bundled PostgreSQL, Caddy, GoTrue, Postrust, Realtime,
-Management API, Edge Runtime, pgredis runtime and VictoriaLogs components.
+Management API, Edge Runtime, Rust Data Gateway and VictoriaLogs components.
 
 Options:
   --public-url URL       Public gateway URL for a new environment
@@ -247,13 +247,15 @@ ensure_env MASTER_TOKEN "$master_token"
 ensure_env EDGE_FUNCTIONS_DIR /data/functions
 ensure_env TENANTS_DIR /etc/supabase/tenants
 ensure_env TENANT_CONFIG_DIR /etc/supabase/tenants
+http_scheme="http"
+ensure_env DATA_GATEWAY_INTERNAL data-gateway:9112
 ensure_env PGREDIS_TENANT_CONFIG_DIR /etc/supabase/pgredis-tenants
 ensure_env PGREDIS_TENANT_CONFIG_OWNER bun:bun
-ensure_env PGREDIS_RUNTIME_INTERNAL_URL http://pgredis-runtime:9010
+ensure_env PGREDIS_RUNTIME_INTERNAL_URL "${http_scheme}://data-gateway:9112"
 ensure_env SUPACLOUD_WORKER_SUPERVISOR_ENGINE legacy-bun
 ensure_env PGREDIS_RUNTIME_INTERNAL_TOKEN "$pgredis_token"
-ensure_env PGREDIS_RUNTIME_HOST 0.0.0.0
-ensure_env PGREDIS_RUNTIME_PORT 9010
+ensure_env DATA_GATEWAY_BIND_HOST 0.0.0.0
+ensure_env DATA_GATEWAY_PORT 9112
 ensure_env PGREDIS_RUNTIME_TENANTS_DIR /etc/supabase/pgredis-tenants
 ensure_env SUPACLOUD_LOGS_ENABLED true
 ensure_env VICTORIALOGS_URL http://victorialogs:9428
@@ -335,7 +337,7 @@ if [[ "$SKIP_BUILD" != "true" && "$DRY_RUN" != "true" ]]; then
   podman build --pull=missing --build-arg "TARGETARCH=$image_arch" -f "$SCRIPT_DIR/postgres/Containerfile" -t localhost/supacloud-postgres:local "$SCRIPT_DIR/postgres"
   podman build --pull=missing -f "$SCRIPT_DIR/management-api.Containerfile" -t localhost/supacloud-management-api:local "$REPO_ROOT"
   podman build --pull=missing -f "$SCRIPT_DIR/edge-runtime.Containerfile" -t localhost/supacloud-edge-runtime:local "$REPO_ROOT"
-  podman build --pull=missing -f "$SCRIPT_DIR/pgredis-runtime.Containerfile" -t localhost/supacloud-pgredis-runtime:local "$REPO_ROOT"
+  podman build --pull=missing -f "$SCRIPT_DIR/data-gateway.Containerfile" -t localhost/supacloud-data-gateway:local "$REPO_ROOT"
   podman build --pull=missing -f "$SCRIPT_DIR/caddy/Containerfile" -t localhost/supacloud-caddy:local "$SCRIPT_DIR/caddy"
   podman build --pull=missing -f "$REPO_ROOT/docker/self-host/postrust/Dockerfile" -t localhost/supacloud-postrust:local "$REPO_ROOT"
 fi

@@ -89,8 +89,11 @@ start_detached victorialogs /usr/local/bin/victoria-logs-prod \
 start_detached caddy caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
 wait_for_http caddy "http://127.0.0.1:2019/config/"
 
-start_in pgredis /opt/supacloud/pgredis bun run server.ts
-wait_for_http pgredis "http://127.0.0.1:${PGREDIS_RUNTIME_PORT:-9010}/health"
+start_detached data-gateway env \
+  DATA_GATEWAY_BIND_HOST="${DATA_GATEWAY_BIND_HOST:-127.0.0.1}" \
+  DATA_GATEWAY_PORT="${DATA_GATEWAY_PORT:-9112}" \
+  /usr/local/bin/supacloud-data-gateway
+wait_for_http data-gateway "127.0.0.1:${DATA_GATEWAY_PORT:-9112}/health"
 
 start_detached gotrue auth
 start_detached postrust postrust
